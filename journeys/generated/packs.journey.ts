@@ -6,8 +6,9 @@
  *
  * - every rule in the installed `pack.json` is listed as running, with nothing awaiting approval;
  * - every rule that ships examples of code, switched on alone, steers a scripted coding-agent session on its `caught`
- *   example, gets no new violation from its `passes` fix, and is listed once, and only it, by the session's violations, the rules'
- *   activity and the dashboard's Sessions page. The pack's other rules report on the same code, so one rule runs at a
+ *   example, gets no new violation from its `passes` fix, and is listed, and only it, by the session's violations, the
+ *   rules' activity and the dashboard's Sessions page, as often as its `caught` example breaks it: a rule broken at two
+ *   places is two violations (decision 0793). The pack's other rules report on the same code, so one rule runs at a
  *   time. Only the session's own (ongoing) findings count: the dashboard shows no scan's.
  *
  * A pack with no rule that ships examples gets the load check only.
@@ -27,7 +28,7 @@ import { sampleRules, shippedExamples, type ExampleFile, type ShippedExample } f
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, type Host, type TurnResult } from "../support/scripted-agent.js";
-import type { EffectiveRule } from "../support/state-checks.js";
+import { violationsOf, type EffectiveRule, type RuleActivity } from "../support/state-checks.js";
 
 const PACK_PREFIX = "@neralabs/rerail-pack-";
 const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
@@ -234,6 +235,8 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
       const session = scriptedSession(installed(), host, sessionId);
       const problems: string[] = [];
       const late: string[] = [];
+      // How many violations each rule's caught example has: a rule broken at two places in it is two (decision 0793).
+      const caughtCount = new Map<string, number>();
       let started = false;
       try {
         await session.start();
@@ -244,13 +247,14 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
           const caught = await session.write(example.caught.path, example.caught.text);
           await auditSettled(api, sessionId);
           const found = await ongoing(api, sessionId, example.ruleId);
-          if (found.total !== 1) problems.push(`${example.ruleId}: ${found.total} violations after its caught example, expected 1`);
-          else if (found.violations[0]?.logged !== false) problems.push(`${example.ruleId}: its violation was logged only, not steered`);
+          caughtCount.set(example.ruleId, found.total);
+          if (found.total === 0) problems.push(`${example.ruleId}: no violation after its caught example`);
+          else if (found.violations.some((violation) => violation.logged !== false)) problems.push(`${example.ruleId}: a violation of its caught example was logged only, not steered`);
           place(example.passes);
           const fix = await session.write(example.passes.path, example.passes.text);
           await auditSettled(api, sessionId);
           const fixed = await ongoing(api, sessionId, example.ruleId);
-          if (fixed.total !== 1) problems.push(`${example.ruleId}: ${fixed.total} violations after its fix, expected the 1 from the caught example`);
+          if (fixed.total !== found.total) problems.push(`${example.ruleId}: ${fixed.total} violations after its fix, expected the ${found.total} of its caught example`);
           // The steer names the rule in the turn of the edit; an audit that outlasts the hook's wait is steered a turn later.
           if (!steersNaming(caught, example.ruleId)) {
             if (steersNaming(fix, example.ruleId)) late.push(example.ruleId);
@@ -264,19 +268,25 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
       }
       if (late.length > 0) console.warn(`${id} through ${host}: ${late.length} of ${run.length} steers came a turn late, after the hook's wait for the audit: ${late.join(", ")}`);
 
-      // Only the session's own (ongoing) findings count: exactly the examples' rules, once each.
+      // Only the session's own (ongoing) findings count: exactly the examples' rules, each as often as its caught example breaks it.
+      const counted = (rule: string): number => caughtCount.get(rule) ?? 0;
+      const total = expected.reduce((sum, rule) => sum + counted(rule), 0);
       const all = await ongoing(api, sessionId);
       const listed = all.violations.map((violation) => violation.ruleId).sort();
-      if (JSON.stringify(listed) !== JSON.stringify(expected)) problems.push(`/api/violations lists ${JSON.stringify(listed)}, expected ${JSON.stringify(expected)}`);
+      const wanted = expected.flatMap((rule) => Array.from({ length: counted(rule) }, () => rule));
+      if (JSON.stringify(listed) !== JSON.stringify(wanted)) problems.push(`/api/violations lists ${JSON.stringify(listed)}, expected ${JSON.stringify(wanted)}`);
       expect(problems, `${id} through ${host}`).toEqual([]);
       expect(all.nextCursor, "every violation is on the first page").toBeNull();
 
       const { session: recorded } = await api.get<{ session: { startedAt: number } }>(`/api/sessions/${sessionId}`);
       const { sessions } = await api.get<{ sessions: Array<{ sessionId: string; violationCount: number }> }>("/api/sessions");
-      expect(sessions.find((each) => each.sessionId === sessionId)?.violationCount, "the session's violation count").toBe(run.length);
-      const { rules: activity, sessions: sessionActivity } = await api.get<{ rules: Record<string, { distinctViolations: number; sessions: number }>; sessions: { withViolations: number } }>("/api/rules/activity", { since: String(recorded.startedAt), repository: repositoryKey });
-      expect(Object.entries(activity).filter(([, each]) => each.distinctViolations > 0).map(([rule]) => rule).sort(), "rules with activity since the session started").toEqual(expected);
-      for (const rule of expected) expect(activity[rule], rule).toMatchObject({ distinctViolations: 1, sessions: 1 });
+      expect(sessions.find((each) => each.sessionId === sessionId)?.violationCount, "the session's violation count").toBe(total);
+      const { rules: activity, sessions: sessionActivity } = await api.get<{ rules: Record<string, RuleActivity>; sessions: { withViolations: number } }>("/api/rules/activity", { since: String(recorded.startedAt), repository: repositoryKey });
+      expect(Object.entries(activity).filter(([, each]) => violationsOf(each) > 0).map(([rule]) => rule).sort(), "rules with activity since the session started").toEqual(expected);
+      for (const rule of expected) {
+        expect(violationsOf(activity[rule]!), `${rule}'s violations since the session started`).toBe(counted(rule));
+        expect(activity[rule], rule).toMatchObject({ sessions: 1 });
+      }
       expect(sessionActivity.withViolations, "sessions with violations").toBe(1);
 
       // The dashboard's Sessions page for the session: its violation count, and its rule filter lists each rule once.
@@ -284,7 +294,7 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
       const dashboard = await openDashboard(installed(), `/?repository=${encodeURIComponent(repositoryKey)}&checkout=${encodeURIComponent(checkout())}&sessionId=${encodeURIComponent(sessionId)}#sessions`);
       try {
         const { page } = dashboard;
-        await expectPage(page.locator(".shead")).toContainText(`${run.length} ${run.length === 1 ? "violation" : "violations"}`);
+        await expectPage(page.locator(".shead")).toContainText(`${total} ${total === 1 ? "violation" : "violations"}`);
         // The page loads the transcript a page at a time, newest first, and lists the rules of the violations in what it loaded.
         const earlier = page.locator('[data-act="earlier"]');
         for (let pages = 0; pages < 500 && await earlier.isVisible(); pages++) {
@@ -293,9 +303,9 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
         }
         await expectPage(page.locator("#srule option")).toHaveCount(run.length + 1);
         const options = await page.locator("#srule option").allTextContents();
-        expect(options[0], "the rule filter's first option").toBe(`All rules · ${run.length}`);
-        const wanted = expected.map((rule) => `${truncate(titles.get(rule) ?? rule, 60)} · 1`).sort();
-        expect(options.slice(1).sort(), "the rules the dashboard lists for the session").toEqual(wanted);
+        expect(options[0], "the rule filter's first option").toBe(`All rules · ${total}`);
+        const filters = expected.map((rule) => `${truncate(titles.get(rule) ?? rule, 60)} · ${counted(rule)}`).sort();
+        expect(options.slice(1).sort(), "the rules the dashboard lists for the session").toEqual(filters);
       } finally {
         await dashboard.close();
       }

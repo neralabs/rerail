@@ -176,8 +176,9 @@ function createBody(agent: CommandFileAgent, { cli, packageRoot, shell }: AgentC
   return {
     text: createRuleInstructions({ cli, packageRoot, request: typedWords(agent, "rerail-create"), shell }),
     // `rules export --output` writes any path, so Claude Code asks before it runs. `rules evidence`, `rules show` and
-    // `rules test` only read; `rules add` adds or changes a rule that runs at once (a copy turns its original off), and
-    // is pre-approved as the risk the threat model accepts (T1). `rules import` replaces the person's rules and is
+    // `rules test` only read; `rules add` changes a rule kept on this computer or makes an edited copy of a By Rerail
+    // rule, which runs at once (a copy turns its original off), and is pre-approved as the risk the threat model accepts
+    // (T1); it refuses a new rule, which the agent writes as a file in `.rerail/rules/`. `rules import` replaces the person's rules and is
     // refused in a coding agent's session, so it is not listed.
     allowed: [`${cli} rules evidence *`, `${cli} rules show *`, `${cli} rules test *`, `${cli} rules add *`],
   };

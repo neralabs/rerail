@@ -26,7 +26,7 @@ function packRank(pack) {
 }
 
 /** Custom rules' hover: what the list holds, since its name alone does not say. */
-const CUSTOM_TIP = `${CUSTOM_RULES}: the rules that aren’t from a pack, in the repo or on this computer`;
+const CUSTOM_TIP = `${CUSTOM_RULES}: the rules that aren’t from a pack, in the repo’s .rerail/rules folder`;
 
 /** The items the repository adds: Custom rules once it has one (`custom`, else null), and its packs. */
 function repositoryItems() {

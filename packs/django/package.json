@@ -1,13 +1,14 @@
 {
   "name": "@neralabs/rerail-pack-django",
-  "version": "0.2.3",
-  "description": "Rerail rule pack: Django practice rules for models, querysets, transactions, views and settings.",
+  "version": "0.2.4",
+  "description": "Rerail rule pack: Django and Django REST framework practice rules for models, querysets, transactions, views, settings, serializers, permissions and pagination.",
   "keywords": [
     "rerail",
     "rerail-pack",
     "coding-agent",
     "rules",
     "django",
+    "djangorestframework",
     "python"
   ],
   "license": "Apache-2.0",

@@ -4,7 +4,9 @@ name: Performance
 # step and records file:
 #   engine  one process over one repository (benchmark/perf/engine.ts): edits, packs (against the npm `latest` release,
 #           measured the same night: the drift anchor), sql;
-#   daemon  one daemon over many worktrees and concurrent sessions (benchmark/perf/worktrees.ts).
+#   daemon  one daemon over many worktrees and concurrent sessions (benchmark/perf/worktrees.ts): the worktrees suite,
+#           and the realistic suite (two real repositories, short-lived sessions, CPU load) in a step and timeout of
+#           its own, so neither suite's run can cut the other's short.
 # Both run on the dedicated performance runner (`perf-linux`: the rerail-perf stack's machine,
 # scripts/perf/perf-runner.yml, kept free of other load), so the numbers of one night compare with another's.
 # It stops itself when idle; the wake job starts it. It takes only this workflow's runs, never one a pull request
@@ -66,7 +68,7 @@ jobs:
           done
 
       - name: Assume the performance role
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.PERF_AWS_ROLE_ARN }}
           aws-region: ${{ vars.PERF_AWS_REGION }}
@@ -80,7 +82,7 @@ jobs:
     name: Measure
     needs: wake
     runs-on: [self-hosted, linux, perf-linux]
-    timeout-minutes: 240
+    timeout-minutes: 330
     env:
       RERAIL_PERF_REF: ${{ inputs.ref || github.ref_name }}
       RERAIL_PERF_MACHINE_CLASS: ${{ vars.PERF_MACHINE_CLASS }}
@@ -139,14 +141,24 @@ jobs:
             --engine target/profiling/rerail-engine --sql-runner target/profiling/examples/sql-executor-bench \
             --baseline "$BASELINE" --packs typescript,rust --cpus "$PERF_CPUS" --repeats 3
 
-      # Each worktree count's records are written as it finishes, so a timeout keeps the smaller counts'.
+      # Each worktree count's records are written as it finishes, so a timeout keeps the earlier ones'.
       - name: Daemon slice
         if: ${{ !cancelled() }}
         timeout-minutes: 120
         run: |
           set -euo pipefail
           node --import tsx benchmark/perf/worktrees.ts --out "$RUNNER_TEMP/perf/daemon" \
-            --worktrees 1,10,50 --sessions 8 --edits 20 --repeats 3
+            --suites worktrees --worktrees 1,10,50 --sessions 8 --edits 20 --repeats 3
+
+      # 2 workloads (quiet, CPU-loaded) x 3 repetitions, each over two real repositories: its own records file, so a
+      # timeout here never costs the worktrees suite's records.
+      - name: Daemon slice, realistic suite
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          node --import tsx benchmark/perf/worktrees.ts --out "$RUNNER_TEMP/perf/daemon-realistic" \
+            --suites realistic --realistic-sessions 12 --realistic-edits 8 --repeats 3
 
       - name: Keep the records
         if: ${{ !cancelled() }}
@@ -191,7 +203,7 @@ jobs:
           path: ${{ runner.temp }}/records
 
       - name: Assume the performance history role
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.PERF_AWS_ROLE_ARN }}
           aws-region: ${{ vars.PERF_AWS_REGION }}
@@ -202,7 +214,7 @@ jobs:
           aws s3 sync --only-show-errors "s3://$BUCKET/rerail/perf/$MACHINE_CLASS/" "$RUNNER_TEMP/history/"
           mapfile -t current < <(find "$RUNNER_TEMP/records" -name records.jsonl)
           node --import tsx benchmark/perf/compare.ts --history "$RUNNER_TEMP/history" \
-            "${current[@]/#/--current=}" --out "$RUNNER_TEMP/compare"
+            "${current[@]/#/--current=}" --slo default --out "$RUNNER_TEMP/compare"
           cat "$RUNNER_TEMP/compare/compare.md" >> "$GITHUB_STEP_SUMMARY"
 
       # Append-only: one object per night and slice, never overwritten.

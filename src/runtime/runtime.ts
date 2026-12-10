@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import Database from "better-sqlite3";
 import { z } from "zod/v4";
 import {
   ADAPTER_CAPABILITIES,
@@ -119,18 +120,17 @@ function noteCallsAwaitingResult(calls: Set<string>, event: AdapterEvent): void 
 }
 
 /**
- * Which code-rule boundaries of a session whose rules are still opening wait for them, within
- * `REOPENED_RULES_WAIT_MS` (`whileRulesOpen`). `none`: a first start, or a host that does not wait. `needed`: a
- * reopened session in a hook host, whose boundaries that need the rules wait (`needsRules`). `turn-end`: such a session
- * after one of them waited the bound out: only its turn ends still wait, since a turn's end is the last boundary whose
- * answer reaches the agent in that turn, and holding every tool call for rules that take longer would cost each one the
- * bound.
+ * Which code-rule boundaries of a session whose rules are still opening wait for them, within `RULES_OPEN_WAIT_MS`
+ * (`whileRulesOpen`). `none`: a host that does not wait (OMP, Pi). `needed`: a session in a hook host, at its first
+ * start or opened again, whose boundaries that need the rules wait (`needsRules`). `turn-end`: such a session after one
+ * of them waited the bound out: only its turn ends still wait, since a turn's end is the last boundary whose answer
+ * reaches the agent in that turn, and holding every tool call for rules that take longer would cost each one the bound.
  */
 type RulesWait = "none" | "needed" | "turn-end";
 
-/** How a session `recorded` before, opening again in `host`, waits for its rules at its boundaries (`RulesWait`). */
-function rulesWaitOnReopen(recorded: boolean, host: RerailHost): RulesWait {
-  return recorded && ADAPTER_CAPABILITIES[host].toolSurface !== "native" ? "needed" : "none";
+/** How a session opening in `host`, first or again, waits for its rules at its boundaries (`RulesWait`). */
+function rulesWaitWhileOpening(host: RerailHost): RulesWait {
+  return ADAPTER_CAPABILITIES[host].toolSurface !== "native" ? "needed" : "none";
 }
 
 /**
@@ -139,7 +139,7 @@ function rulesWaitOnReopen(recorded: boolean, host: RerailHost): RulesWait {
  * that runs longer goes out at the next hook (with the experimental missed-steer digest, in the digest the turn's end
  * carries instead), and the hook never waits past this.
  */
-const HOOK_EDIT_CHECK_MS = 1_000;
+export const HOOK_EDIT_CHECK_MS = 1_000;
 /**
  * How long an OMP or Pi tool result or turn end waits for the audits of the session's generated edits. An edit's audit
  * takes milliseconds, so its steer still reaches the agent before the next model call; a shell command that wrote
@@ -180,19 +180,21 @@ const RUN_END_WAIT_MS = 15_000;
 const RULES_CHANGED_WAIT_MS = 5_000;
 
 /**
- * How long a code-rule boundary of a reopened session waits for its rules to open. A session opens again on its next
- * event after an idle close (`IDLE_SESSION_MS`), a daemon restart or a resume, and its rules may compile again (about
- * 12 s of CPU for a TypeScript repository's five packs on a Windows laptop). Its first edit went unchecked at its own
- * result while they did, and its steer arrived a turn later. The prompt that reopens the session starts the opening, so
- * the first tool call usually finds it nearly done. Inside the 30 s the hook gives the daemon to answer
- * (`ingestEngineEvent`). Only a boundary whose check needs the rules waits (`needsRules`), and once a tool call or
- * result has waited this out only turn ends wait again (`RulesWait`): rules that take longer would hold every tool call
- * for it.
+ * How long a code-rule boundary of a hook host's session waits for its rules to open. They open after the session
+ * starts, or opens again on its next event after an idle close (`IDLE_SESSION_MS`), a daemon restart or a resume: the
+ * storage attach, and the checkout's first `.rerail` run where the pool starts it at once (`OPEN_WAIT_MS`, 5 s at
+ * most), 1.7 to 3.7 s for 67 to 100 rules on an idle Mac, and rules that compile again take longer (about 12 s of CPU
+ * for a TypeScript repository's five packs on a Windows laptop). A first edit made meanwhile went unchecked at its own
+ * result, and its steer arrived a turn later, or never when the session ended first. The session's start or the prompt
+ * that reopens it starts the opening, so the first tool call usually finds it nearly done. Inside the 30 s the hook
+ * gives the daemon to answer (`ingestEngineEvent`). Only a boundary whose check needs the rules waits (`needsRules`),
+ * and once a tool call or result has waited this out only turn ends wait again (`RulesWait`): rules that take longer
+ * would hold every tool call for it.
  */
-const REOPENED_RULES_WAIT_MS = 20_000;
+const RULES_OPEN_WAIT_MS = 20_000;
 
 /**
- * Whether a code-rule boundary of a reopened session needs its rules, so a steer from it rides its own answer: a call
+ * Whether a code-rule boundary of a session whose rules open needs them, so a steer from it rides its own answer: a call
  * the evaluator checks at its result (`checkAtResult`) and that call's result do, and so does a turn's end, whose
  * walk checks what the turn's shell and other tools wrote. A call that writes nothing the evaluator checks, and its
  * result, go on at once, as every boundary does while a session's first index runs.
@@ -205,15 +207,38 @@ function needsRules(event: AdapterEvent, pending: readonly PendingCodeRuleCall[]
 
 /**
  * What the code-rule boundary `event` of a session whose rules are still opening does (`RulesWait`): `wait` for them
- * within `REOPENED_RULES_WAIT_MS`; go on without them, counted in the session's history among the boundaries they were
- * not yet running at (`skip`); or go on with nothing to count (`pass`): a reopened session's call that writes nothing
- * the evaluator checks at its result, and that call's result, which the rules would not have checked. A first start
- * skips every boundary, since its first index is never waited for.
+ * within `RULES_OPEN_WAIT_MS`; go on without them, counted in the session's history among the boundaries they were
+ * not yet running at (`skip`); or go on with nothing to count (`pass`): a hook host's call that writes nothing the
+ * evaluator checks at its result, and that call's result, which the rules would not have checked. A host that does not
+ * wait (OMP, Pi) skips every boundary.
  */
 function whileRulesOpen(wait: RulesWait, event: AdapterEvent, pending: readonly PendingCodeRuleCall[]): "wait" | "skip" | "pass" {
   if (wait === "none") return "skip";
   if (!needsRules(event, pending)) return "pass";
   return wait === "needed" || event.kind === "turn-end" ? "wait" : "skip";
+}
+
+/**
+ * How a boundary's wait for its session's rules (`workspace`, opening) ends: `open` once they have opened, `late` once
+ * `RULES_OPEN_WAIT_MS` has passed, `gone` as soon as its hook gives up (`signal` aborted). Nothing waits for that
+ * boundary's answer any more, and a tool call's tool may run before the rules open: it goes on without them, its window
+ * opened now, as one is while they open (`CodeRuleBridge.unwatchedCall`), so the session's first walk, which the open
+ * starts, takes what that tool writes for the session's own. Begun once the rules opened, it would have no window
+ * until then, and a walk that finds its write first would take it for another writer's.
+ */
+async function rulesOpenWithin(workspace: Promise<unknown>, signal: AbortSignal | undefined): Promise<"open" | "late" | "gone"> {
+  if (signal?.aborted === true) return "gone";
+  const { promise: gone, resolve } = Promise.withResolvers<"gone">();
+  const abandon = (): void => resolve("gone");
+  signal?.addEventListener("abort", abandon, { once: true });
+  const { promise: late, resolve: elapse } = Promise.withResolvers<"late">();
+  const timer = setTimeout(() => elapse("late"), RULES_OPEN_WAIT_MS);
+  try {
+    return await Promise.race([workspace.then(() => "open" as const, () => "open" as const), late, gone]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abandon);
+  }
 }
 
 /**
@@ -470,7 +495,7 @@ const MERGE_ASSIST_WAIT_MS = 1_000;
 interface PendingCodeRuleCall {
   id: string;
   /**
-   * Whether its result is checked (`checkAtResult`), and so needs a reopened session's rules (`needsRules`): such a
+   * Whether its result is checked (`checkAtResult`), and so needs the session's rules while they open (`needsRules`): such a
    * result waits for them when its call was held in the ledger across a restart, and is counted among the boundaries
    * they were not yet running at once a tool call waited them out; any other result does neither.
    */
@@ -930,9 +955,9 @@ interface RuntimeSessionState {
   /** The evaluator is still opening and owns its own release: closing the session does not wait for it. */
   codeRuleOpening: boolean;
   /**
-   * Which of its code-rule boundaries wait for its rules while they open (`RulesWait`): `needed` once it opened again
-   * (after an idle close, a daemon restart or a resume) in a hook host, `turn-end` once a tool call or result waited
-   * `REOPENED_RULES_WAIT_MS` out, so the opening holds no later tool call.
+   * Which of its code-rule boundaries wait for its rules while they open (`RulesWait`): `needed` in a hook host, as it
+   * starts or opens again (after an idle close, a daemon restart or a resume), `turn-end` once a tool call or result
+   * waited `RULES_OPEN_WAIT_MS` out, so the opening holds no later tool call.
    */
   rulesWait: RulesWait;
   ownerClaim: PolicyOwnerClaim | undefined;
@@ -1374,6 +1399,16 @@ function leftToAnother({ kind }: FoundGitignore): boolean {
   return kind === "missing" || kind === "another account's" || (kind === "unreadable" && process.platform === "win32");
 }
 
+/**
+ * What makes two errors of the control timer one cause, which the daemon's log names once: the error's class and, for a
+ * SQLite error, its result code (`SQLITE_CORRUPT`, `SQLITE_IOERR`). Never its message, whose text names the row, column
+ * or page it met and is SQLite's or the library's to word.
+ */
+function controlErrorCause(error: unknown): string {
+  if (error instanceof Database.SqliteError) return `${Database.SqliteError.name} ${error.code}`;
+  return error instanceof Error ? error.constructor.name : typeof error;
+}
+
 /** Whether a file operation failed because this account may not do it there (EACCES, or EPERM as Windows reports it). */
 function accessRefused(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
@@ -1637,6 +1672,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #controls: SqliteAuditControlStore;
   /** The control timer (`#pollControlsWhileSessionsOpen`): set only while some session is open here. */
   #controlTimer: NodeJS.Timeout | undefined;
+  /**
+   * The cause (`controlErrorCause`) of each error the control timer met since its last tick in which nothing threw,
+   * each written to the daemon's log once by its writer (`#controlsUnread` for a read, `#controlsNotApplied` for what
+   * applies the settings read): a cause that stands writes one line, not four a second.
+   */
+  readonly #controlErrors = new Set<string>();
+  /** The folder this runtime's sessions work in, which the control timer's lines in the daemon's log name. */
+  readonly #workspaceRoot: string;
   /** Set as `dispose` begins: the sessions it closes start no control timer again. */
   #disposing = false;
   readonly #autostart: boolean;
@@ -1691,6 +1734,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     else throw new Error("RerailRuntime requires embedder or modelPath");
     const databasePath = options.databasePath ?? defaultRerailDatabasePath();
     const workspaceRoot = resolve(options.workspaceRoot);
+    this.#workspaceRoot = workspaceRoot;
     let catalogs: CheckoutCatalogs | undefined;
     let sessionStore: SqliteSessionStore | undefined;
     let audits: SqliteAuditStore | undefined;
@@ -1743,12 +1787,79 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * commit by another connection (`rerail settings`, `rerail scan`, the daemon's API), so a session read at the
    * database's current `data_version` is not read again until it moves: an idle daemon then makes one pragma call per
    * tick, however many sessions it holds open.
+   *
+   * An error thrown from a timer reaches Node uncaught and ends the daemon, with every session it holds. A read that
+   * throws here (a damaged page, say) goes to the daemon's log instead, and the tick goes on with the next session. That
+   * session keeps the settings it last read and its queued scans, and its `controlsVersion`, left as it was, has the
+   * next tick read it again. A tick in which nothing threw clears every cause the log named (`#controlsReadAgain`).
    */
   #pollAuditControls(): void {
-    const version = this.#controls.dataVersion();
-    for (const [sessionId, state] of this.#sessions) {
-      if (state.controlsVersion !== version) this.#scheduleAuditRequests(sessionId, version);
+    let version: number;
+    try {
+      version = this.#controls.dataVersion();
+    } catch (error) {
+      this.#controlsUnread(error);
+      return;
     }
+    const read = [...this.#sessions]
+      .filter(([, state]) => state.controlsVersion !== version)
+      .map(([sessionId, state]) => this.#readControls(sessionId, state, version));
+    if (read.every(Boolean)) this.#controlsReadAgain();
+  }
+
+  /**
+   * `#scheduleAuditRequests` for the control timer, the read and what applies its settings each under its own catch:
+   * false when either threw, with the error in the daemon's log, else true, for a session that takes none now too.
+   */
+  #readControls(sessionId: string, state: RuntimeSessionState, version: number): boolean {
+    if (state.closed || state.ownerClaim === undefined) return true;
+    let settings: CheckoutAuditSettings;
+    try {
+      settings = this.#workspaceSettings(state);
+    } catch (error) {
+      this.#controlsUnread(error);
+      return false;
+    }
+    try {
+      this.#applyControls(sessionId, state, settings, version);
+      return true;
+    } catch (error) {
+      this.#controlsNotApplied(error);
+      return false;
+    }
+  }
+
+  /** Writes why the control timer could not read to the daemon's log, once for each cause until a tick in which nothing threw. */
+  #controlsUnread(error: unknown): void {
+    const cause = controlErrorCause(error);
+    if (this.#controlErrors.has(cause)) return;
+    this.#controlErrors.add(cause);
+    const message = error instanceof Error ? error.message : String(error);
+    // On one line: a validation error's message spans several.
+    process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message.replace(/\s*\n\s*/gu, " ")}. `
+      + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n");
+  }
+
+  /**
+   * Writes an error thrown as a session took the settings it read (its steer strategy, its evaluator's settings) to the
+   * daemon's log in its own words and with its stack, once for each cause until a tick in which nothing threw: the read
+   * worked, so the fault is this build's, and its stack locates it.
+   */
+  #controlsNotApplied(error: unknown): void {
+    const cause = `applying ${controlErrorCause(error)}`;
+    if (this.#controlErrors.has(cause)) return;
+    this.#controlErrors.add(cause);
+    process.stderr.write(`rerail daemon: could not apply the scan settings for ${this.#workspaceRoot}: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  }
+
+  /**
+   * After a tick in which nothing threw: clears every cause the daemon's log named, and says once that the scan settings
+   * are read again, so the next failure of any cause is written again.
+   */
+  #controlsReadAgain(): void {
+    if (this.#controlErrors.size === 0) return;
+    this.#controlErrors.clear();
+    process.stderr.write(`rerail daemon: the scan settings for ${this.#workspaceRoot} are read again.\n`);
   }
 
   /** Stopped repositories record and steer nothing, even in sessions that attached before the stop. */
@@ -1886,7 +1997,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
     await withRuleFilesRead(() => state.ruleSync?.refresh());
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
-    const bridge = CODE_RULE_BOUNDARIES[event.kind] === true ? await this.#codeRuleWorkspaceNow(state, event) : state.codeRuleBridge;
+    const bridge = CODE_RULE_BOUNDARIES[event.kind] === true ? await this.#codeRuleWorkspaceNow(state, event, signal) : state.codeRuleBridge;
     // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
     // checkout's rules asked for, and no other session waits with it.
     await withRuleFilesRead(() => bridge?.refreshCodeRules());
@@ -2260,21 +2371,24 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * The session's evaluator for a code-rule boundary. One still opening (indexing the repository, compiling its rules)
-   * is not waited for at a session's first start, so the agent is never held up by a first index: such a boundary is
-   * answered without code rules and recorded in the session's history. The boundary's own check is skipped, but the file
-   * stays checked: the first pass once the evaluator is open finds the edit and checks it, so its steer can arrive a
-   * turn later. A reopened session waits for its rules instead at a boundary that needs them (`whileRulesOpen`), within
-   * `REOPENED_RULES_WAIT_MS`, so its first edit is checked at its own result as every later one is. Once a tool call or
-   * result has waited that out, later ones go on without code rules as at a first start, and only turn ends still wait.
-   * A reopened session's boundary that needs no rules goes on at once and is not recorded: it skipped no check.
+   * The session's evaluator for a code-rule boundary. A hook host's session whose evaluator is still opening (attaching
+   * its storage, compiling its rules, their first `.rerail` run) waits for it at a boundary that needs it
+   * (`whileRulesOpen`), within `RULES_OPEN_WAIT_MS`, at its first start as when it opens again: its first edit is then
+   * begun as every later one is, its file's text read before the tool runs and its call claimed in the repository's
+   * claims, and checked at its own result. The session's first index, its baseline walk, runs behind the open and is
+   * not waited for. Once a tool call or result has waited the bound out, later ones go on without code rules, and only
+   * turn ends still wait. A boundary that goes on without them is answered so and recorded in the session's history; the
+   * file stays checked: the first pass once the evaluator is open finds the edit and checks it, so its steer can arrive
+   * a turn later. OMP and Pi wait at no boundary. A boundary that needs no rules goes on at once and is not recorded: it
+   * skipped no check.
    */
-  async #codeRuleWorkspaceNow(state: RuntimeSessionState, event: AdapterEvent): Promise<CodeRuleBridge | undefined> {
+  async #codeRuleWorkspaceNow(state: RuntimeSessionState, event: AdapterEvent, signal?: AbortSignal): Promise<CodeRuleBridge | undefined> {
     if (!state.codeRuleOpening) return await state.codeRuleWorkspace;
     const step = whileRulesOpen(state.rulesWait, event, state.pendingCodeRuleCalls);
     if (step === "wait") {
-      if (await settledWithin(state.codeRuleWorkspace, REOPENED_RULES_WAIT_MS)) return await state.codeRuleWorkspace;
-      state.rulesWait = "turn-end";
+      const waited = await rulesOpenWithin(state.codeRuleWorkspace, signal);
+      if (waited === "open") return await state.codeRuleWorkspace;
+      if (waited === "late") state.rulesWait = "turn-end";
     }
     if (step !== "pass") this.#recordRulesPending(state, event);
     return undefined;
@@ -2993,7 +3107,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     const arrived = held.handTo(opened.steerOwner);
     const settings = { ...this.#auditSettings, ...auditSettings };
     opened.codeRuleOpening = true;
-    opened.rulesWait = rulesWaitOnReopen(recordedStart !== undefined, session.host);
+    opened.rulesWait = rulesWaitWhileOpening(session.host);
     opened.codeRuleWorkspace = this.#openCodeRuleWorkspace(opened, bridge, auditor, ledger.entries, settings).then(open => {
       if (open === undefined) {
         retired = true;
@@ -3102,6 +3216,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // which a session open before the record takes when it opens again.
     const dispatchedBy = session.dispatchedBy ?? this.#sessionStore.storedLineage(session.sessionId);
     return new CodeRuleBridge(checkout.cwd, auditor, {
+      // Its calls are claimed for it from the first, while its rules still open.
+      sessionId: session.sessionId,
       // Every session of the checkout reads it through one reader, whichever of its folders the session opened in.
       readerRoot: checkout.root,
       observations: this.#sourceObservations,
@@ -3553,7 +3669,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * not yet delivered (`ownSteers`) or a finding held for the yield's digest, among them those its ledger gave back as
    * it opened again (`owedNow`: a scan opens a suspended session with no event to take them), or a scan (`#owesScan`).
    * A steer would reach the agent with the next event all the same, but the session that event opened again would hold
-   * the agent's next edit or command while its rules compile again (`REOPENED_RULES_WAIT_MS`), or check its edit only
+   * the agent's next edit or command while its rules compile again (`RULES_OPEN_WAIT_MS`), or check its edit only
    * at the turn end in a host that does not wait: a session left in memory checks it at once. A subagent's steer keeps
    * no session open: one that stopped may never call again, and the ledger keeps the steer for it.
    */
@@ -3794,19 +3910,30 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state.eventDeliveries.set(sample.eventId, [...state.eventDeliveries.get(sample.eventId) ?? [], delivery]);
   }
 
-  /**
-   * Internal testing: explicit audit requests, the work behind `rerail scan` and `audit_requests_create`. `version` is
-   * the database's `data_version` the control timer read; the session counts as read at it once its queue is claimed
-   * from, and a session busy with a request is read again on the next tick.
-   */
-  #scheduleAuditRequests(sessionId: string, version?: number): void {
+  /** Internal testing: explicit audit requests, the work behind `rerail scan` and `audit_requests_create`. */
+  #scheduleAuditRequests(sessionId: string): void {
     const state = this.#sessions.get(sessionId);
     if (state === undefined || state.closed || state.ownerClaim === undefined) return;
-    // Read by the folder as the session spelt it and the repository it was recorded in, the facts its row holds, never
-    // through the row: another program can remove a running session's row (a database put back from a copy), and
-    // neither the control timer nor the session's events need it. The session's next recorded event puts the row back,
-    // and this runtime's claim on the session with it (`#claimAgain`).
-    const settings = this.#controls.getWorkspaceSettings(state.descriptor.cwd, this.#repositoryKey(state.checkout)) ?? this.#auditSettings;
+    this.#applyControls(sessionId, state, this.#workspaceSettings(state));
+  }
+
+  /**
+   * The scan settings saved for the session's folder, else the runtime's. Read by the folder as the session spelt it and
+   * the repository it was recorded in, the facts its row holds, never through the row: another program can remove a
+   * running session's row (a database put back from a copy), and neither the control timer nor the session's events
+   * need it. The session's next recorded event puts the row back, and this runtime's claim on the session with it
+   * (`#claimAgain`).
+   */
+  #workspaceSettings(state: RuntimeSessionState): CheckoutAuditSettings {
+    return this.#controls.getWorkspaceSettings(state.descriptor.cwd, this.#repositoryKey(state.checkout)) ?? this.#auditSettings;
+  }
+
+  /**
+   * Hands `settings` to the session and starts its queued audit requests. `version` is the database's `data_version` the
+   * control timer read; the session counts as read at it once its queue is claimed from, and a session busy with a
+   * request is read again on the next tick.
+   */
+  #applyControls(sessionId: string, state: RuntimeSessionState, settings: CheckoutAuditSettings, version?: number): void {
     state.steerStrategy = effectiveSteerStrategy(settings);
     state.codeRuleBridge?.updateSettings(settings);
     if (state.auditRequestWork !== undefined) return;

@@ -55,6 +55,146 @@ export const libraryAttachments = stored => stored.folderStates
 /** Only a rule created by you, added here on its own, has Delete; a pack's rules are switched, the pack removed. */
 export const canDelete = stored => stored.origin === "user" && libraryAttachments(stored).length > 0;
 
+/**
+ * Only an enabled rule kept on this computer that is not an edited copy of a By Rerail rule can be moved into
+ * `.rerail/rules/`, and only when the dashboard is scoped to a checkout so the sheet reads `.rerail/rules/`.
+ * Edited copies stay on this computer until `.rerail` holds rule settings.
+ */
+export const canMoveToRepo = (stored, hasCheckout = true) =>
+  Boolean(hasCheckout) && canDelete(stored) && !stored.copiedFromRuleId && Boolean(stored.enabled);
+
+/** A repo rule in `.rerail/rules/` that still has a local fallback copy on this computer can have that local copy removed when scoped to a checkout. */
+export const canRemoveLocalCopy = (stored, hasCheckout = true) =>
+  Boolean(hasCheckout) && stored.origin === "pack" && stored.hasLocalFallback === true;
+
+/** Quiet explanation shown in Source for an edited copy of a By Rerail rule, which stays on this computer. */
+export const editedCopyNote = copiedFromRuleId =>
+  `Edited copy of ${copiedFromRuleId}. Stays on this computer until .rerail holds rule settings.`;
+
+/** Strip `refs/heads/` or `refs/remotes/` from a Git ref name for plain display. */
+function shortBranchRef(ref) {
+  if (typeof ref !== "string" || ref.trim() === "") return null;
+  return ref.replace(/^refs\/(?:heads|remotes)\//u, "");
+}
+
+/** The last folder segment of a checkout path, handling POSIX and Windows separators; null when absent or root-only. */
+function checkoutFolderName(checkoutPath) {
+  if (typeof checkoutPath !== "string") return null;
+  const trimmed = checkoutPath.replace(/[\\/]+$/u, "");
+  if (trimmed === "") return null;
+  const name = trimmed.split(/[\\/]/u).pop();
+  if (!name || /^[a-z]:$/iu.test(name)) return null;
+  return name;
+}
+
+/** Checkout target label combining checkout folder name and optional branch, e.g. `storefront (main)` or `storefront`. */
+export function checkoutTargetLabel(checkoutPath, branch) {
+  const name = checkoutFolderName(checkoutPath);
+  if (name === null) return "";
+  const cleanBranch = shortBranchRef(branch);
+  return cleanBranch !== null ? `${name} (${cleanBranch})` : name;
+}
+
+/** Explanation shown above the "Move to repo" button, naming the target checkout and branch when known. */
+export function movePromptNote(checkoutPath, branch) {
+  const target = checkoutTargetLabel(checkoutPath, branch);
+  return target !== ""
+    ? `Move this rule into .rerail/rules in ${target} to share it with your team through Git.`
+    : "Move this rule into .rerail/rules to share it with your team through Git.";
+}
+
+/** The toast once a library rule is written into `.rerail/rules/` (or confirmed already there). */
+export function moveToRepoText(result) {
+  const path = result?.relativePath || ".rerail/rules/";
+  const target = checkoutTargetLabel(result?.checkoutPath, result?.branch);
+  const where = target !== "" ? `${path} in ${target}` : path;
+  if (result?.alreadyInRepo) return `Already in ${where}.`;
+  const base = `Moved to ${where} — commit it to share with your team.`;
+  const warning = Array.isArray(result?.warnings) && result.warnings.length > 0 ? result.warnings[0] : null;
+  return warning ? `${base} ${warning}` : base;
+}
+
+/** Summary toast after moving multiple rules kept on this computer into `.rerail/rules/`. */
+export function moveAllToRepoText({ moved = 0, alreadyInRepo = 0, failed = 0, checkoutPath = null, branch = null } = {}) {
+  const target = checkoutTargetLabel(checkoutPath, branch);
+  const where = target !== "" ? `.rerail/rules/ in ${target}` : ".rerail/rules/";
+  const countRules = n => (n === 1 ? "1 rule" : `${n} rules`);
+  if (moved > 0 && failed === 0) {
+    const extra = alreadyInRepo > 0 ? ` (${alreadyInRepo} already in repo)` : "";
+    const pronoun = moved === 1 ? "it" : "them";
+    return `Moved ${countRules(moved)} to ${where}${extra} — commit ${pronoun} to share with your team.`;
+  }
+  if (moved > 0 && failed > 0) {
+    return `Moved ${countRules(moved)} to ${where}; ${failed} couldn’t be moved. Commit the moved ${moved === 1 ? "rule" : "rules"} and check the rest.`;
+  }
+  if (alreadyInRepo > 0 && failed === 0) {
+    return alreadyInRepo === 1
+      ? `1 rule is already in ${where}.`
+      : `All ${alreadyInRepo} rules are already in ${where}.`;
+  }
+  if (alreadyInRepo > 0 && failed > 0) {
+    return `${countRules(alreadyInRepo)} already in ${where}; ${failed} couldn’t be moved.`;
+  }
+  if (failed > 0) {
+    return failed === 1
+      ? "Couldn’t move the rule to repo. Try again."
+      : `Couldn’t move any of the ${failed} rules to repo. Try again.`;
+  }
+  return "No rules to move.";
+}
+
+/** Plain-English failure toast for a rule migration or local-copy cleanup action. */
+function migrationActionFailed(what, error) {
+  if (error?.name === "NotOnDisk") return failed(what, error);
+  switch (error?.name) {
+    case "Unreachable": return `${what}. Can’t reach Rerail; check that it’s running.`;
+    case "WriteTimeout": return `${what}. Rerail didn’t respond. Try again.`;
+    case "DatabaseBusy":
+    case "AccessRequired": return failed(what, error);
+    default: break;
+  }
+  if (typeof error?.apiMessage === "string" && error.apiMessage.trim() !== "") return failed(what, error.apiMessage);
+  return `${what}. Try again.`;
+}
+
+/** The toast when moving a rule into `.rerail/rules/` fails. */
+export const moveToRepoFailedText = error => migrationActionFailed("Couldn’t move to repo", error);
+
+/** The toast after attempting to remove a migrated rule's local fallback copy. */
+export function cleanLocalCopyText(result) {
+  if (result?.cleaned) {
+    return result.detachedOnly
+      ? "Removed local copy from this repo. Still kept for other repos."
+      : "Removed local copy. This repo now uses the file in .rerail/rules.";
+  }
+  if (result?.waitingForMerge) {
+    const branch = shortBranchRef(result.waitingForMerge.defaultBranch);
+    if (result.waitingForMerge.diverged) {
+      const target = branch ?? "the default branch";
+      return `The file on ${target} differs from your local copy. Review the difference, or choose Remove anyway.`;
+    }
+    return branch !== null
+      ? `Not on ${branch} yet. Merge .rerail/rules/ first, or choose Remove anyway.`
+      : "No default branch found to confirm merge. Commit .rerail/rules/ first, or choose Remove anyway.";
+  }
+  return "No local copy to remove.";
+}
+
+/** The note in the Source section while waiting for confirmation to force-remove an unmerged or diverged local copy. */
+export function cleanWaitNote(wait) {
+  const branch = shortBranchRef(wait?.defaultBranch);
+  if (wait?.diverged) {
+    const target = branch ?? "the default branch";
+    return `The file on ${target} differs from your local copy. Review the difference, or remove your local copy anyway.`;
+  }
+  return branch !== null
+    ? `Not on ${branch} yet. Commit, merge, and run git fetch first, or remove your local copy now.`
+    : "No default branch found to confirm merge. Keep the local copy until teammates have .rerail/rules/, or remove it now.";
+}
+
+/** The toast when removing a migrated rule's local fallback copy fails. */
+export const cleanLocalCopyFailedText = error => migrationActionFailed("Couldn’t remove local copy", error);
+
 /** What deleting a rule from this repository does, before the second click: `{ repo, pastViolations, on }`. */
 export function deleteConsequences({ repo, pastViolations, on }) {
   return [

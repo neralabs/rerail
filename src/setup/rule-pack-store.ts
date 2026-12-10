@@ -22,10 +22,12 @@ import {
   packDirectoriesOnDisk,
   readRuleCatalog,
 } from "../engine/catalog/rule-catalog.js";
-import type { RuleCatalog, SkippedRulePack } from "../engine/catalog/repository-model.js";
+import { packInstallReason, type RuleCatalog, type SkippedRulePack } from "../engine/catalog/repository-model.js";
+import { sentence } from "../engine/diagnostics/sentence.js";
 import { scanRepository, type RepositoryScan } from "../engine/catalog/rule-pack-matcher.js";
 import {
   explainNoFit,
+  mergedPackSuccessor,
   packIdOfPackage,
   RULE_PACK_PACKAGE_NAME,
   rulePackPackageName,
@@ -678,10 +680,64 @@ async function restorePrefix(store: PackStore, before: ReadonlyMap<string, Prefi
 }
 
 /**
- * What a checked install did: the packs it installed or changed, each of which loads; or why not, with the prefix put
- * back as it was.
+ * A retired pack of Rerail's own (`MERGED_RULE_PACKS`) taken out because the pack its rules moved into, under the same
+ * rule ids, holds them now.
  */
-export type PackInstall = { readonly installed: readonly PackVersion[] } | { readonly problem: string };
+export interface MergedPack {
+  /** The retired pack's package. */
+  readonly packageName: string;
+  /** The id of the pack that holds its rules now. */
+  readonly into: string;
+  /** The version of `into` installed in its place, when none was installed before. */
+  readonly installed?: string;
+}
+
+/**
+ * The retired pack `packageName`, as a `MergedPack`, when it is Rerail's own and `catalog` loads the pack it moved into
+ * holding every one of `ruleIds`, its rules; none otherwise, so a retired pack whose rules have nowhere else to run stays.
+ */
+function mergedInto(packageName: string | null, ruleIds: readonly string[], catalog: RuleCatalog): MergedPack[] {
+  const into = packageName === null ? undefined : mergedPackSuccessor(packageName);
+  const holder = into === undefined ? undefined : catalog.packs.get(into);
+  if (holder === undefined || !ruleIds.every(id => holder.rules.some(rule => rule.id === id))) return [];
+  return [{ packageName: packageName!, into: into! }];
+}
+
+/**
+ * Uninstalls `merged`, under the packs lock the caller holds, and returns those it took out. One npm could not take out
+ * is left installed: it loads no rule, its successor holding them all, and the next `rerail packs update` tries again.
+ */
+async function removeMerged(store: PackStore, merged: readonly MergedPack[]): Promise<MergedPack[]> {
+  if (merged.length === 0) return [];
+  try {
+    await store.remove(merged.map(pack => pack.packageName));
+    return [...merged];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * What a checked install did: the packs it installed or changed, each of which loads, and the retired packs it took out
+ * because those hold their rules now; or why not, with the prefix put back as it was.
+ */
+export type PackInstall = { readonly installed: readonly PackVersion[]; readonly merged: readonly MergedPack[] } | { readonly problem: string };
+
+type InstallRefusal = { readonly text: string; readonly fromSchema: boolean };
+
+function whyPackInstallFailed(catalog: RuleCatalog, packageName: string | null, lead: string): InstallRefusal {
+  const skipped = catalog.skipped.find(entry => entry.packageName === packageName);
+  if (skipped === undefined) return { text: `${lead}: the catalog does not load it`, fromSchema: false };
+  const installReason = skipped[packInstallReason];
+  return { text: `${lead}: ${installReason ?? skippedReason(skipped)}`, fromSchema: installReason !== undefined };
+}
+
+function installRefusalText(problems: readonly InstallRefusal[]): string {
+  // Drop a schema reason's closing period before a semicolon, but keep dots in unquoted names in other reasons.
+  const reason = problems.map(({ text, fromSchema }) =>
+    fromSchema ? text.replace(/\.\s*$/u, "") : text).join("; ");
+  return problems.at(-1)?.fromSchema === true ? sentence(reason) : `${reason}.`;
+}
 
 /**
  * One install into `store.home`'s packs, checked, holding the packs lock throughout so no other install changes the
@@ -714,18 +770,18 @@ async function installChecked(
     const catalog = loadRuleCatalog(home);
     const loads = (id: string, packageName: string | null, version: string | null): boolean =>
       catalog.packs.get(id)?.packageName === packageName && catalog.packs.get(id)?.version === version;
-    const whyLeftOut = (packageName: string | null): string => {
-      const skipped = catalog.skipped.find(entry => entry.packageName === packageName);
-      return skipped === undefined ? "the catalog does not load it" : skippedReason(skipped);
-    };
     const named = new Set(expected.map(pack => pack.id));
+    const stopped = loadedBefore.filter(pack => !named.has(pack.id) && !loads(pack.id, pack.packageName, pack.version));
+    // A retired pack whose rules the pack it moved into now holds stops loading by design: it is taken out, not put back.
+    const merged = stopped.flatMap(pack => mergedInto(pack.packageName, pack.rules.map(rule => rule.id), catalog));
     const problems = [
-      ...expected.filter(pack => !loads(pack.id, pack.packageName, pack.version)).map(pack => `${packSpec(pack)} cannot be used: ${whyLeftOut(pack.packageName)}`),
-      ...loadedBefore.filter(pack => !named.has(pack.id) && !loads(pack.id, pack.packageName, pack.version))
-        .map(pack => `${pack.packageName ?? pack.id} would stop loading: ${whyLeftOut(pack.packageName)}`),
+      ...expected.filter(pack => !loads(pack.id, pack.packageName, pack.version))
+        .map(pack => whyPackInstallFailed(catalog, pack.packageName, `${packSpec(pack)} cannot be used`)),
+      ...stopped.filter(pack => !merged.some(entry => entry.packageName === pack.packageName))
+        .map(pack => whyPackInstallFailed(catalog, pack.packageName, `${pack.packageName ?? pack.id} would stop loading`)),
     ];
-    if (problems.length === 0) return { installed: expected };
-    return { problem: `${problems.join("; ")}. ${await restorePrefix(store, before)}` };
+    if (problems.length === 0) return { installed: expected, merged: await removeMerged(store, merged) };
+    return { problem: `${installRefusalText(problems)} ${await restorePrefix(store, before)}` };
   });
 }
 
@@ -764,10 +820,14 @@ export interface FailedPackUpdate {
   readonly problem: string;
 }
 
-/** What `updatePacks` did: the packs it moved, those it could not, and why a pack could not be checked. */
+/**
+ * What `updatePacks` did: the packs it moved, those it could not, the retired packs it took out because the packs their
+ * rules moved into hold them now, and why a pack could not be checked.
+ */
 export interface PackUpdateRun {
   readonly updated: readonly PackUpdate[];
   readonly failed: readonly FailedPackUpdate[];
+  readonly merged: readonly MergedPack[];
   readonly problems: readonly string[];
 }
 
@@ -777,6 +837,7 @@ export interface PackUpdateRun {
  * (`installChecked`), so one npm cannot install, or that does not load, is put back alone and the others still move. A
  * pack whose installed version changed since the check (another `rerail packs add` in between) is left as it is now.
  * An error that is no one pack's own (the packs lock held past its wait) ends the run there, reporting what moved first.
+ * Then each retired pack of Rerail's own still installed moves to the pack its rules went into (`moveMergedPacks`).
  */
 export async function updatePacks(store: PackStore, progress: Progress = NO_PROGRESS, npm: NpmRunner = runNpm): Promise<PackUpdateRun> {
   const { home } = store;
@@ -787,6 +848,8 @@ export async function updatePacks(store: PackStore, progress: Progress = NO_PROG
   );
   const updated: PackUpdate[] = [];
   const failed: FailedPackUpdate[] = [];
+  const merged: MergedPack[] = [];
+  let stopped = false;
   for (const [index, update] of check.updates.entries()) {
     const pack: PackVersion = { packageName: update.packageName, id: packIdOfPackage(update.packageName)!, version: update.available };
     let result: PackInstall;
@@ -806,10 +869,92 @@ export async function updatePacks(store: PackStore, progress: Progress = NO_PROG
       const why = (error instanceof Error ? error.message : String(error)).replace(/\.+$/u, "");
       failed.push({ update, problem: `${why}. \`rerail packs list\` shows what is installed now.` });
       failed.push(...check.updates.slice(index + 1).map(next => ({ update: next, problem: `not tried, since updating ${update.packageName} stopped` })));
+      stopped = true;
       break;
     }
     if ("problem" in result) failed.push({ update, problem: result.problem });
-    else if (result.installed.length > 0) updated.push(update);
+    else {
+      if (result.installed.length > 0) updated.push(update);
+      merged.push(...result.merged);
+    }
   }
-  return { updated, failed, problems: check.problems };
+  if (!stopped) {
+    const moved = await moveMergedPacks(store, progress, npm);
+    failed.push(...moved.failed);
+    merged.push(...moved.merged);
+    return { updated, failed, merged, problems: [...check.problems, ...moved.problems] };
+  }
+  return { updated, failed, merged, problems: check.problems };
+}
+
+/** The rule ids of the pack installed as `packageName` in `home`, read from its `pack.json`; undefined when unreadable. */
+function installedRuleIds(packageName: string, home: string): string[] | undefined {
+  try {
+    const pack = JSON.parse(readFileSync(join(installedPacksPrefix(home), "node_modules", packageName, "pack.json"), "utf8")) as { rules?: unknown };
+    if (!Array.isArray(pack.rules)) return undefined;
+    return pack.rules.flatMap(rule => typeof fieldOf(rule, "id") === "string" ? [fieldOf(rule, "id") as string] : []);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What moving the retired packs did, in `PackUpdateRun`'s terms. */
+type MergedMove = Pick<PackUpdateRun, "failed" | "merged" | "problems">;
+const NOTHING_MOVED: MergedMove = { failed: [], merged: [], problems: [] };
+
+/**
+ * Each retired pack of Rerail's own still installed in `store.home` (`MERGED_RULE_PACKS`) that the update did not take
+ * out, moved to the pack its rules went into (`moveMergedPack`).
+ */
+async function moveMergedPacks(store: PackStore, progress: Progress, npm: NpmRunner): Promise<MergedMove> {
+  const retired = installedPackDirectories(store.home).map(installedPackageName).filter(name => mergedPackSuccessor(name) !== undefined);
+  const moves: MergedMove[] = [];
+  for (const packageName of retired) moves.push(await moveMergedPack(store, progress, npm, packageName));
+  return { failed: moves.flatMap(move => move.failed), merged: moves.flatMap(move => move.merged), problems: moves.flatMap(move => move.problems) };
+}
+
+/**
+ * Retired pack `packageName`: taken out when the pack its rules went into is loaded and holds them; otherwise, when that
+ * pack is not installed, its newest version the active core loads is installed (`installSuccessor`). When that pack is
+ * installed but does not hold them yet (no newer version of it fits), the retired pack stays, and its rules run.
+ */
+async function moveMergedPack(store: PackStore, progress: Progress, npm: NpmRunner, packageName: string): Promise<MergedMove> {
+  const ruleIds = installedRuleIds(packageName, store.home);
+  if (ruleIds === undefined) return NOTHING_MOVED;
+  const held = mergedInto(packageName, ruleIds, loadRuleCatalog(store.home));
+  if (held.length > 0) return { ...NOTHING_MOVED, merged: await withPacksLock(store.home, async () => await removeMerged(store, held)) };
+  return await installSuccessor(store, progress, npm, packageName);
+}
+
+/**
+ * Installs the newest version the active core loads of the pack retired pack `packageName` went into, when none is
+ * installed, checked as any update is: the retired pack is taken out once it holds its rules (`installChecked`). A
+ * version that does not hold them yet is taken out again: it would add a pack the person never asked for. When npm
+ * cannot be asked, the retired pack stays and the run names why, as for any pack it could not check.
+ */
+async function installSuccessor(store: PackStore, progress: Progress, npm: NpmRunner, packageName: string): Promise<MergedMove> {
+  const { home } = store;
+  const into = rulePackPackageName(mergedPackSuccessor(packageName)!);
+  if (installedPackVersion(into, home) !== null) return NOTHING_MOVED;
+  let update: PackUpdate | undefined;
+  try {
+    // Asked as an update from no version: every version up to the channel's is a candidate.
+    update = await outsideAnyProject(async cwd =>
+      await newestFittingVersion(npm, cwd, { packageName: into, version: "0.0.0" }, updateChannel(home), activeCoreVersion(home)));
+  } catch (error) {
+    return { ...NOTHING_MOVED, problems: [`${into}: ${fetchProblemReason(into, error)}`] };
+  }
+  if (update === undefined) return NOTHING_MOVED;
+  const pack: PackVersion = { packageName: into, id: packIdOfPackage(into)!, version: update.available };
+  const installed = await progress.step(`Installing ${packSpec(pack)} in place of ${packageName}`, async () => await installChecked(
+    store,
+    before => before.has(into) ? [] : [packSpec(pack)],
+    changed => changed.includes(into) ? [pack] : [],
+  ));
+  if ("problem" in installed) return { ...NOTHING_MOVED, failed: [{ update, problem: installed.problem }] };
+  if (installed.merged.length === 0) {
+    await withPacksLock(home, async () => await store.remove([into]));
+    return NOTHING_MOVED;
+  }
+  return { ...NOTHING_MOVED, merged: installed.merged.map(merged => ({ ...merged, installed: update.available })) };
 }

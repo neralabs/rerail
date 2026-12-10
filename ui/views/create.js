@@ -43,9 +43,9 @@ export function render(root) {
     h("p.pintro", null, "Rules are written with your coding agent. Open a session in this repo and type:"),
     commandBlock(CREATE_COMMAND),
     h("p.pintro", null, "Your coding agent writes a rule in your own words, changes one, or gets rule suggestions for this repo from its sessions and standards. Each is tested on this repo and read back before it’s added."),
-    // Where a new rule goes: the repo first, where it is shared through Git; this computer only when the person asks.
+    // Where a new rule goes: the repo's .rerail/rules folder, shared through Git once committed.
     h("p.pintro", null, `A new rule goes in ${repo ? `${repo}’s` : "the repo’s"} `, h("span.mono", null, ".rerail/rules"),
-      " folder, where everyone using Rerail in this repo gets it. You can also keep a rule on this computer only. Your coding agent asks which you want. New rules are listed in ",
+      " folder, shared through Git once committed, and is listed in ",
       h("b", null, CUSTOM_RULES), "."),
     placesToStart(suggestions)));
 }

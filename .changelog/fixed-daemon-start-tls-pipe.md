@@ -1,0 +1,1 @@
+On macOS and Linux, the daemon names and refuses a TLS certificate or key pipe with no writer, at start and on a restart, instead of waiting for one while holding the Rerail home. A pipe whose writer has not finished within 10 seconds of the start of the TLS reads is refused by name.

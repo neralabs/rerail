@@ -468,7 +468,7 @@ and `/healthz` report it as `dev` rather than `bundled`.
 Open a pull request against `main` that links its issue, if it has one. Changes are squash-merged after review.
 
 - `npm run check` passes: the type check, the layer boundaries, the repository structure gate, Windows-safe paths,
-  child processes started only through `src/engine/child-process.ts`, renames only through `src/engine/file-replace.ts`,
+  child processes started only through `src/engine/child-process.ts`, renames and links only through `src/engine/file-replace.ts`,
   test folders removed only through `test/support/platform/remove-folder.ts`, checkout paths resolved only through
   `src/engine/catalog/checkout-control.ts`, opens that refuse a symlink only through `src/engine/no-follow.ts`, no
   internal references (ticket IDs, `nera-` names outside the public list), and `allowScripts` denying the install
@@ -489,7 +489,7 @@ Open a pull request against `main` that links its issue, if it has one. Changes 
   changed for the person upgrading, in plain language, in a sentence or two (at most 60 words), and leaves out commit
   hashes, ticket ids, pull request numbers and repository-internal maintenance; CI fails a pull request whose entry or
   summary says otherwise ([release notes](docs/release.md#release)).
-- Tests cover the behavior you changed.
+- Tests cover the behavior you changed ([writing and reviewing tests](docs/testing.md)).
 - Docs are updated in the same pull request, not a later one. A change to commands, coding agents or setup updates
   `README.md` and the pages under `docs/` that describe it, and `context7.json` where its rules or folders name what
   changed.

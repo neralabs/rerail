@@ -16,9 +16,11 @@ import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../package-root.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
 import { CURRENT_LINK, defaultRerailHome } from "../storage/rerail-home.js";
 import { ruleFileSha256, ruleFilesGeneration } from "../rr/rr-rule-reads.js";
-import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
+import { packInstallReason, type RuleCatalog, type SkippedRulePack } from "./repository-model.js";
 import {
   compareRulePacks,
+  mergedPackSuccessor,
+  PackSchemaError,
   packIdOfPackage,
   readRulePack,
   RERAIL_PUBLISHER,
@@ -26,6 +28,7 @@ import {
   rulePackPublisher,
   RulePackBeingReadError,
   type LoadedRulePack,
+  type RulePack,
   type RulePackLocalSource,
 } from "./rule-packs.js";
 import { packCompileChecks, type PackCompileChecks, type PackVerdict } from "./pack-compile-checks.js";
@@ -242,9 +245,21 @@ function packProblem(
     const range = packageJson.peerDependencies[RERAIL_PACKAGE_NAME];
     if (range === undefined || !semver.satisfies(options.coreVersion, range, { includePrerelease: true })) return coreRangeProblem(range, options.coreVersion);
   }
+  return ruleClash(pack, holders, owner);
+}
+
+/**
+ * Why `pack` cannot load beside the packs whose rules `owner` maps to their pack's id (`holders` naming each), when one
+ * of its rule ids is taken: for a retired pack of Rerail's own beside the pack its rules moved into, that it is replaced.
+ */
+function ruleClash(pack: RulePack, holders: ReadonlyMap<string, string>, owner: ReadonlyMap<string, string>): string | undefined {
   const taken = pack.rules.find(rule => owner.has(rule.id));
-  if (taken !== undefined) return `rule ${taken.id} is already in ${holders.get(owner.get(taken.id)!)}`;
-  return undefined;
+  if (taken === undefined) return undefined;
+  const into = owner.get(taken.id)!;
+  if (pack.packageName !== null && mergedPackSuccessor(pack.packageName) === into) {
+    return `its rules are in the ${into} pack now, which replaces it; \`rerail packs update\` removes it`;
+  }
+  return `rule ${taken.id} is already in ${holders.get(into)}`;
 }
 
 /**
@@ -388,6 +403,10 @@ function skippedPack(path: string, reason: string): SkippedRulePack {
   return { path, packageName: installedAs(path) ?? packageName, version, reason };
 }
 
+function installReasonOf(coreRange: string | undefined, error: unknown): { [packInstallReason]?: string } {
+  return coreRange === undefined && error instanceof PackSchemaError ? { [packInstallReason]: error.installReason } : {};
+}
+
 /**
  * Changes whenever a pack is added, removed, changes version or package, or any of its rule documents or `pack.json`
  * changes.
@@ -449,7 +468,7 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
       const reason = coreRange ?? (error instanceof Error ? error.message : String(error));
       const entry = coreRange === undefined && error instanceof RulePackBeingReadError ? { ...skippedPack(directory, reason), beingRead: true as const } : skippedPack(directory, reason);
       reserve(directory, entry.packageName);
-      skipped.push({ at, entry });
+      skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error) } });
     }
   });
   const loaded: LoadedRulePack[] = [];

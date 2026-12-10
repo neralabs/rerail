@@ -35,7 +35,7 @@ Packs that port a linter are [linter-equivalent](#linter-equivalent) to it.
 | Function complexity | language | counts like lizard 1.24.0 | 8 (8) | Python, TypeScript, JavaScript, PHP, Blade, Rust, Vue or Java source outside tests. See [Function complexity](#function-complexity). |
 | JavaScript | language | ESLint 10.11.0, eslint-plugin-unicorn 76.0.0 | 121 (36) | JavaScript or TypeScript source. ESLint core rules apply to both; eslint-plugin-unicorn rules to JavaScript files only. |
 | TypeScript | language | typescript-eslint 8.70.1, @vitest/eslint-plugin 1.6.27 | 65 (23) | a `typescript` dependency, or `*.ts`/`*.tsx` files |
-| Python | language | Ruff 0.16.9, Bandit 1.9.4 | 538 (317) | Python source outside tests, scripts and docs |
+| Python | language | Ruff 0.16.9, Bandit 1.9.4, and Rerail's own practice and security rules | 541 (320) | Python source outside tests, scripts and docs |
 | PHP | language | PHP_CodeSniffer 4.0.4, PHPStan 2.2.16, Psalm 6.19.1 | 15 (5) | PHP source: `*.php` files, not Blade views |
 | Blade | language | Bladestan 0.11.7, tlint 9.7.0, blade-parser 2.1.0 | 10 (8) | Blade templates: `*.blade.php` files |
 | Rust | language | Clippy 0.1.99 (Rust 1.99.0) | 33 (17) | `*.rs` files |
@@ -44,16 +44,13 @@ Packs that port a linter are [linter-equivalent](#linter-equivalent) to it.
 | Node.js | framework | eslint-plugin-n 18.4.1 | 37 (11) | a Node.js server framework (`express`, `koa`, `fastify`, `@nestjs/core` and others) or `electron` dependency, or `*.cjs`/`*.mjs`/`*.cts`/`*.mts` files outside tests, scripts, fixtures and configuration |
 | Vue | framework | eslint-plugin-vue 10.11.1 | 23 (21) | `*.vue` files |
 | React | framework | eslint-plugin-react 7.37.5, eslint-plugin-react-hooks 7.1.1 | 51 (32) | a `react` dependency, or `*.jsx` files |
-| Django | framework | none: Rerail's own rules | 22 (22) | a `django` dependency in `requirements*.txt` or `pyproject.toml`, or a `manage.py` |
-| Django REST framework | framework | none: Rerail's own rules | 6 (6) | a `djangorestframework` dependency |
+| Django | framework | none: Rerail's own rules, Django REST framework's included | 28 (28) | a `django` or `djangorestframework` dependency in `requirements*.txt` or `pyproject.toml`, or a `manage.py` |
 | FastAPI | framework | none: Rerail's own rules | 8 (8) | a `fastapi` dependency |
 | Pydantic | framework | none: Rerail's own rules | 7 (7) | a `pydantic` dependency |
 | SQLAlchemy | framework | none: Rerail's own rules | 3 (3) | a `sqlalchemy`, `sqlmodel` or `flask-sqlalchemy` dependency |
 | Alembic | framework | none: Rerail's own rules | 4 (4) | an `alembic` dependency, or an `alembic.ini` |
 | Celery | framework | none: Rerail's own rules | 6 (6) | a `celery` dependency |
-| pytest | framework | none: Rerail's own rules | 2 (2) | a `pytest` dependency, or a `conftest.py` |
-| Python practice | language | none: Rerail's own rules | 1 (1) | `*.py` files |
-| Python security | language | none: Rerail's own rules | 2 (2) | `*.py` files |
+| Pytest | framework | none: Rerail's own rules | 2 (2) | a `pytest` dependency, or a `conftest.py` |
 | TanStack Query | framework | none: Rerail's own rules | 3 (3) | a `@tanstack/react-query`, `@tanstack/query-core` or other `@tanstack/*-query` dependency |
 | Prisma | framework | none: Rerail's own rules | 3 (3) | an `@prisma/client` or `prisma` dependency, or a `schema.prisma` |
 | Postgres migrations | framework | none: Rerail's own rules | 4 (4) | SQL migration files: `**/migrations/**/*.sql`, `**/drizzle/**/*.sql` |
@@ -241,7 +238,7 @@ It must be named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` (`<id>` from 
 
 <a id="a-worktrees-own-rules"></a>
 
-A repository can carry its own rules in `.rerail/rules/` at its top level, with no pack, install or attachment.
+A repository can carry its own rules in `.rerail/rules/` at its top level, with no pack, install or attachment. New rules from `/rerail-create` go here; run `rerail rules move` to move existing rules kept on this computer into `.rerail/rules/`.
 
 Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads each checkout's folder as pack `worktree`: a file runs in the checkout that holds it, and once committed, in every checkout of the branch. Only the top level's `.rerail/rules/` is read this way: a `.rerail` further down, such as `web/.rerail`, runs only when the top level's `.rerail/packs.json` lists it, as a pack named for its path ([rule packs declared in the repository](repository-packs.md#the-file)). Each rule runs as it is set. A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
 

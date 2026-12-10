@@ -1,1 +1,0 @@
-Rerail now shows an icon in the macOS menu bar, the Windows notification area or the Linux system tray while its daemon runs. Its menu shows Rerail's status, version and each repository's rules on, opens the dashboard, Settings or the documentation, and updates, restarts or stops Rerail. A daemon started with `RERAIL_TRAY=0` or `RERAIL_TRAY=false` shows none.

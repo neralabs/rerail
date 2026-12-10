@@ -34,7 +34,7 @@ export { auditRequestSchema } from "./audit/audit-control-schema.js";
 export { SqliteAuditControlStore } from "./audit/audit-control.js";
 export { SqliteAuditReader, SqliteAuditStore } from "./audit/audit-store.js";
 export {
-  AUDIT_ATTRIBUTIONS, type AuditAttribution, type AuditInput, type AuditRecord, type AuditRecorder, type AuditResult, isUnreadFailure,
+  AUDIT_ATTRIBUTIONS, type AuditAttribution, type AuditFailure, type AuditInput, type AuditRecord, type AuditRecorder, type AuditResult, isCoverageGap, isUnreadFailure,
   LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
 } from "./audit/audit.js";
 export { loadPackRuleDocuments } from "./catalog/rule-documents.js";
@@ -217,7 +217,7 @@ export {
 } from "./storage/schema.js";
 export { bundledModelPath, ENTRY_POINTS, PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "./package-root.js";
 export { RERAIL_HOSTS, type CodingAgentState } from "./adapter-contract.js";
-export { agentSession } from "./agent-session.js";
+export { agentSession, withoutAgentMarkers } from "./agent-session.js";
 export { type ApiCaller } from "./catalog/repository-model.js";
 export {
   DEFAULT_MERGE_ASSIST_SETTINGS,

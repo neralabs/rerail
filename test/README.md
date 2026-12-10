@@ -1,6 +1,7 @@
 # test
 
-Unit tests, run by `npm test` (vitest over this directory). They mirror the layers of [`src/`](../src/README.md):
+Unit tests, run by `npm test` (vitest over this directory). See [`docs/testing.md`](../docs/testing.md) for how to
+choose the right test layer and keep tests deterministic and concise. They mirror the layers of [`src/`](../src/README.md):
 `test/engine/` tests `src/engine/`, `test/hosts/<harness>/` tests `src/hosts/<harness>/`, and so on. A test under
 `test/<layer>/` may import its own layer's modules; anything else in `src/` it reaches through that layer's `index.ts`
 (`npm run check:boundaries`).

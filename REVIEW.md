@@ -32,6 +32,21 @@ The code owners are the required reviewers of the `test-data-upload` environment
 
 Reject the deployment when anything does not follow from the PR: the run then commits nothing and changes no lock, and the comment says the publish failed.
 
+## Scope, helper reuse, and test restraint
+
+Apply these checks during review without asking authors to split work into follow-up pull requests. The remedy is always to omit unasked extras, simplify in place, reuse an existing helper, or prove the behaviour once with a smaller test. Grade findings from this section as `follow-up` or `nit` (never a `blocker`, `needsRun`, risk bump, or escalation, unless a test is broken/flaky, fails to exercise the bug, or breaches a hard gate in [What blocks a merge here](#what-blocks-a-merge-here)).
+
+- **Keep scope tight to the issue.** Flag unrequested user-visible or lifecycle behaviour, speculative hardening, unasked CI workflows, or unrelated test fakes and harnesses outside the issue's ask. Omit unasked extras or get maintainer agreement on the issue before building them. A tiny fix to an adjacent instance of the exact same bug does not need to be split into a second pull request.
+- **Smallest fix and helper reuse (do not over-engineer error handling).** Flag bespoke state, bookkeeping, or hand-rolled helpers where an existing repository helper or a simple direct implementation is enough. Do not escalate simple error handling into speculative complexity (for example, turning a single log line or shared log-once helper into custom per-cause tracking and recovery machinery) unless a requirement or decision record asks for it. Leave stateful machinery alone when the behaviour genuinely requires it (such as backoff, retry limits, or reconnection).
+- **Minimal tests at the right layer.** The bullets below are the self-contained bot bar (see [docs/testing.md](docs/testing.md) for the fuller guide and exemplars). Flag tests that:
+  - boot a full daemon, spawn `dist/` CLI binaries, or make external network calls when a direct module call proves the same logic, or duplicate unit-test branches across many integration cases (loopback/in-process layer tests in `test/daemon/` and `test/api/`, fixture-setup subprocesses like `git` via `runProgram`, and process-boundary tests belong in `test/`);
+  - poll multiple real timer ticks or use blind `delay(ms)` sleeps instead of deterministic fake timers (scoped `toFake` when crossing OS/native seams) and callbacks/spies;
+  - repeat uniform per-permutation cases sharing the same setup and assertion shape instead of one table-driven `it.each` test (or a shared-setup loop);
+  - assert arbitrary structural ceilings, reimplemented library internals, or noisy wall-clock timing ratios rather than the contract, or test ad-hoc fakes written for a single feature or fix (leave deterministic resource-cost guards — SQL queries, FS syscalls, subprocess spawns — and tests of shared `test/support/` infrastructure alone); or
+  - add disproportionate scaffolding solely to answer a minor nit.
+
+  Hard repository gates in [CONTRIBUTING.md](CONTRIBUTING.md#before-you-open-a-pull-request) (`lint-config` 100% coverage, Rust tests, end-to-end skill runs) and [docs/windows.md](docs/windows.md#where-windows-is-tested) take precedence. Keep deterministic resource-cost guards, complex crash/lock-race reproductions justified by the failure mode, and a small number of focused integration or e2e cases where real process, host, or UI wiring needs verification.
+
 ## Known gaps
 
 - PRs from forks run no CI: maintainers don't approve fork runs, since CI is costly to run. Review a fork's PR as a proposal; what goes in is ported to a branch here, where CI runs ([CONTRIBUTING.md](CONTRIBUTING.md#proposing-a-change-from-your-fork)).
@@ -49,6 +64,7 @@ Reject the deployment when anything does not follow from the PR: the run then co
 - `src/setup/`: installs rerail into users' agents.
 - `LICENSES/` and `scripts/check/licence-allowlist.json`: licensing.
 - User-facing surfaces: the dashboard (`ui/`), the tray (`tray/`), the session footer and terminal status (`src/presentation/`), the `rerail` command line (`src/cli/`), the skills a coding agent follows for a Rerail command (`skills/`) and the agent-directory plugins (`plugins/`). A person approves every change to them; see [User-facing changes](#user-facing-changes).
+- Testing standards: `docs/testing.md` (alongside `REVIEW.md` itself, changes to testing guidance require maintainer review).
 
 ## User-facing changes
 
@@ -60,6 +76,15 @@ A change to what Rerail's users see or do is approved by a person, never by the 
 - what a session, an audit or the daemon does that a user would notice: when Rerail steers, blocks, waits or stays quiet.
 
 Not user-facing: a bug fix that makes a surface do what its documentation already says without changing its wording, layout or options; refactors, performance and tests with no visible change; docs; CI. A published pack's rules are judged by the pack bar in [What blocks a merge here](#what-blocks-a-merge-here), not by this section. An escalation is not a blocker: when the change is otherwise sound, the review comments and the code owners decide.
+
+## Docs, comments and prose
+
+On top of the team-wide prose bar in `team-context.md`, watch for Rerail's recurring duplication and placement traps. Judge only prose this PR adds or substantially expands, default to `keep` when borderline, and grade as `follow-up` or `nit` (never a blocker, `needsRun`, risk bump or escalation, so prose findings never fail a PR or withhold approval):
+
+- **One canonical place for checks and owners.** `scripts/check/check-owned-builtins.mjs` (and each owning module such as `src/engine/file-replace.ts`) owns its rule table, helper names and exceptions. `docs/windows.md`, `scripts/README.md` and `CONTRIBUTING.md` should summarize in a clause and point to the owner, not mirror its rows, helper list or non-Windows mechanics.
+- **No stale benchmarks or incident backstories in comments.** Keep the local "why" in JSDoc or code comments; drop one-off timings, current caller inventories and PR histories (link the PR or issue instead).
+- **Put model limits in the code, not only in the PR body.** Non-trivial new or changed test helpers and safety models (such as crash or filesystem models under `test/support/`) need a concise file header stating their assumptions and limits.
+- **Changelogs match the exact scope.** Flag `.changelog/` entries that over-claim what changed (for example claiming a whole subsystem changed when only a fallback path did).
 
 ## Reviewer settings
 
@@ -102,7 +127,8 @@ Machine-readable. Paths use CODEOWNERS syntax. A PR touching a high-risk path is
     "src/presentation/",
     "src/cli/",
     "/skills/",
-    "/plugins/"
+    "/plugins/",
+    "/docs/testing.md"
   ],
   "generatedPaths": [
     "*.generated.*",

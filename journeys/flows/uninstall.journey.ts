@@ -26,6 +26,9 @@ import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { knownBug } from "../support/known-bugs.js";
 import { slashCommands } from "../support/inventories.js";
+import type { StepContext } from "../review/recorder.js";
+import { sandboxReview } from "../review/sandbox-review.js";
+import { reviewedSetUp } from "../review/setup-steps.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
@@ -79,13 +82,16 @@ async function sandboxWithData(name: string, rerailHome?: "default"): Promise<{ 
 
 /**
  * Runs the removal the installed `/rerail-uninstall` file tells the agent to run when the person picks it: the file's
- * command line with exactly `args`. Fails when the file has no such line.
+ * command line with exactly `args`. Fails when the file has no such line. Recorded as `step`'s command when given: only
+ * the removal that keeps a backup is a step of the review.
  */
-async function removeAsAgentDoes(sandbox: Sandbox, args: string[]): Promise<{ stdout: string; stderr: string }> {
+async function removeAsAgentDoes(sandbox: Sandbox, args: string[], step?: StepContext): Promise<{ stdout: string; stderr: string }> {
   const forms = installedInvocations(sandbox.home, "claude-code", "rerail-uninstall", BEFORE_SESSION);
   const form = forms.find((each) => each.length === args.length && args.every((word, index) => each[index] === word));
   expect(form, `the installed rerail-uninstall file runs rerail ${args.join(" ")}; its commands: ${forms.map((each) => each.join(" ")).join(" | ")}`).toBeDefined();
-  const removed = await sandbox.rerail(form!, { actor: { agent: "claude-code", sessionId: BEFORE_SESSION } });
+  const remove = () => sandbox.rerail(form!, { actor: { agent: "claude-code", sessionId: BEFORE_SESSION } });
+  const removed = await (step === undefined ? remove() : step.typed(remove));
+  step?.text(removed.stdout);
   expect(removed.status, `rerail ${args.join(" ")}\n${removed.stdout}\n${removed.stderr}`).toBe(0);
   return removed;
 }
@@ -131,6 +137,8 @@ describe("uninstall keeping a backup, then reinstall", () => {
     if (sandbox === undefined) throw new Error("the sandbox was not set up");
     return sandbox;
   };
+  /** The journey review shows this removal, the one that keeps a backup; deleting everything is not a step of it. */
+  const review = sandboxReview("uninstall", () => installed(), () => kept?.candidate ?? "");
 
   beforeAll(async () => {
     failed = true;
@@ -153,21 +161,24 @@ describe("uninstall keeping a backup, then reinstall", () => {
   it("removes Rerail from every coding agent and the computer, and backs up the rules and history", async () => {
     const rerail = installed();
     expect(commandFilesOf(rerail).filter(existsSync), "the command files set-up registered").not.toEqual([]);
-    const removed = await removeAsAgentDoes(rerail, ["install", "--remove"]);
+    await review.step("remove", async (step) => {
+      const removed = await removeAsAgentDoes(rerail, ["install", "--remove"], step);
 
-    const folder = /^Backup: (.+) holds your rules and history/mu.exec(removed.stdout)?.[1];
-    expect(folder, `the removal names its backup:\n${removed.stdout}`).toBeDefined();
-    backup = folder!;
-    expect(existsSync(join(backup, "rerail.sqlite")), `the database in the backup ${backup}`).toBe(true);
+      const folder = /^Backup: (.+) holds your rules and history/mu.exec(removed.stdout)?.[1];
+      expect(folder, `the removal names its backup:\n${removed.stdout}`).toBeDefined();
+      backup = folder!;
+      expect(existsSync(join(backup, "rerail.sqlite")), `the database in the backup ${backup}`).toBe(true);
 
-    expect(commandFilesOf(rerail).filter(existsSync), "command files left in the coding agents").toEqual([]);
-    for (const left of ["current", "versions", "bin", "rerail.sqlite"]) expect(existsSync(join(rerail.rerailHome, left)), `${left} in the Rerail home`).toBe(false);
-    expect(daemonRuns(rerail), "the daemon").toBe(false);
+      expect(commandFilesOf(rerail).filter(existsSync), "command files left in the coding agents").toEqual([]);
+      for (const left of ["current", "versions", "bin", "rerail.sqlite"]) expect(existsSync(join(rerail.rerailHome, left)), `${left} in the Rerail home`).toBe(false);
+      expect(daemonRuns(rerail), "the daemon").toBe(false);
+    });
   }, 300_000);
 
   it("is set up again with `npx @neralabs/rerail setup`", async () => {
     const rerail = installed();
-    await setUpRerail(rerail, { version: kept!.candidate, agents: HOSTS });
+    // Only set-up's run is a step: its questions are fresh-install's.
+    await reviewedSetUp(review, { install: "set-up-again", answers: {} }, (progress) => setUpRerail(rerail, { version: kept!.candidate, agents: HOSTS, progress }));
     expect(commandFilesOf(rerail).filter(existsSync).length, "command files after set-up").toBeGreaterThan(0);
   }, 900_000);
 
@@ -182,9 +193,12 @@ describe("uninstall keeping a backup, then reinstall", () => {
     const api = daemonClient(rerail);
     const { rules } = await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
     const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions", { limit: "200" });
-    bug.expectFixed(() => {
-      expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
-      expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
+    await review.step("restored", async (step) => {
+      step.knownBug(732);
+      bug.expectFixed(() => {
+        expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
+        expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
+      });
     });
   }, 300_000);
 
@@ -219,18 +233,21 @@ describe("uninstall keeping a backup, then reinstall", () => {
     const sessionId = "uninstall-after";
     const api = daemonClient(rerail);
     const session = scriptedSession(rerail, "claude-code", sessionId);
-    await session.start();
+    await review.step("session-start", (step) => step.sessionEvent(session, () => session.start()));
     try {
       // Another file than the first session broke: the same text again in the same file is no edit to check.
       const file = { path: `src/${RULE.marker}Again.ts`, text: breakingFile(RULE).text };
-      const broken = await session.write(file.path, file.text);
-      await auditSettled(api, sessionId);
-      const fixed = await session.write(file.path, "current();\n");
-      await auditSettled(api, sessionId);
-      // The steer comes in the edit's turn, or in the next when the first audit of a daemon that just started outlasts the hook's wait.
-      const steer = steerFor(file.path, broken, fixed);
-      expect(steer, `${RULE.id} steers:\n${broken.output}\n${fixed.output}`).toBeDefined();
-      expect(steer!.text).toContain(RULE.id);
+      await review.step("steered", async (step) => {
+        const broken = await step.agentCall(session, () => session.write(file.path, file.text));
+        await auditSettled(api, sessionId);
+        const fixed = await session.write(file.path, "current();\n");
+        await auditSettled(api, sessionId);
+        // The steer comes in the edit's turn, or in the next when the first audit of a daemon that just started outlasts the hook's wait.
+        const steer = steerFor(file.path, broken, fixed);
+        if (steerFor(file.path, broken) === undefined && steer !== undefined) step.steer("late");
+        expect(steer, `${RULE.id} steers:\n${broken.output}\n${fixed.output}`).toBeDefined();
+        expect(steer!.text).toContain(RULE.id);
+      });
       const { violations } = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId, ruleId: RULE.id, since: "0", limit: "200" });
       expect(violations.map((each) => each.logged), "the session's own findings of the rule, steered").toEqual([false]);
     } finally {

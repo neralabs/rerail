@@ -13,7 +13,7 @@ import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
 import { outcomesOf } from "../history-model.js";
-import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, deleteConsequences, splitPath } from "./rule-sheet-model.js";
+import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, canMoveToRepo, canRemoveLocalCopy, cleanWaitNote, deleteConsequences, editedCopyNote, movePromptNote, splitPath } from "./rule-sheet-model.js";
 import { sheetState, syncSheetState, askRule } from "./rule-sheet-actions.js";
 
 const kv = rows => rows.flatMap(([k, v, cls]) => [h("dt", null, k), h("dd", { class: cls }, v)]);
@@ -63,6 +63,7 @@ function buildRule() {
   el.statsNone = h("p.pstats-none");
   el.description = h("p.desc");
   el.source = h("dl.kv");
+  el.sourceAction = h("div");
   el.applies = h("p");
   el.sees = h("section.psec.sees");
   el.recent = h("div");
@@ -72,7 +73,7 @@ function buildRule() {
     h("div.enf", null, h("div.enfhead", null, h("div.lbl", null, "On a violation"), el.enforcement), el.modes, el.modeText),
     el.stats, el.statsNone,
     h("section.psec", null, h("h3", null, "Description"), el.description),
-    h("section.psec", null, h("h3", null, "Source"), el.source),
+    h("section.psec", null, h("h3", null, "Source"), el.source, el.sourceAction),
     h("section.psec", null, h("h3", null, "Where it applies"), el.applies),
     el.sees,
     h("section.psec.sep", null, h("h3", null, "Recent history"), el.recent),
@@ -158,6 +159,61 @@ function renderSource(stored, id) {
     ["Rule id", id, "mono"],
     ...editRows(stored, fmtDay),
   ]));
+  renderSourceAction(stored, id);
+}
+
+/**
+ * Migration actions inside Source: "Move to repo" for a movable rule kept on this computer (when scoped to a
+ * checkout and turned on), quiet muted notes explaining why a local rule cannot move yet (edited copy, turned off, or
+ * repository-only view), or "Remove local copy" (with a merge-check confirmation when unmerged or diverged) for a
+ * repo rule that still has a local fallback copy.
+ */
+function renderSourceAction(stored, id) {
+  const hasCheckout = Boolean(ui.scope?.checkout);
+  const localCustom = isCustomRule(stored) && !isRepoRule(stored);
+  const copiedFrom = localCustom && stored.copiedFromRuleId ? stored.copiedFromRuleId : null;
+  const turnedOff = localCustom && !copiedFrom && canDelete(stored) && !stored.enabled;
+  const needsCheckout = localCustom && !copiedFrom && canDelete(stored) && Boolean(stored.enabled) && !hasCheckout;
+  const movable = localCustom && canMoveToRepo(stored, hasCheckout);
+  const hasFallback = isRepoRule(stored) && canRemoveLocalCopy(stored, hasCheckout);
+  const show = movable || hasFallback || copiedFrom !== null || turnedOff || needsCheckout;
+  setAttr(p.sourceAction, "hidden", !show);
+  if (!show) { setContent(p.sourceAction, "none", () => null); return; }
+  const moving = sheetState.movingId === id;
+  const cleaning = sheetState.cleaningId === id;
+  const wait = hasFallback && sheetState.cleanWait?.ruleId === id ? sheetState.cleanWait : null;
+  const checkoutPath = ui.scope?.checkout ?? null;
+  const branch = data.checkoutBranch ?? null;
+  setContent(p.sourceAction, JSON.stringify([id, movable, hasFallback, copiedFrom, turnedOff, needsCheckout, moving, cleaning, wait?.defaultBranch ?? null, wait?.diverged === true, wait !== null, checkoutPath, branch]), () => {
+    if (copiedFrom !== null) {
+      return h("div.psrc-act", null, h("p.muted", null, editedCopyNote(copiedFrom)));
+    }
+    if (turnedOff) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, "Turn this rule on before moving it to ", h("span.mono", null, ".rerail/rules"), " — repo files run for everyone."));
+    }
+    if (needsCheckout) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, "Open a checkout of this repo to move this rule into ", h("span.mono", null, ".rerail/rules"), "."));
+    }
+    if (movable) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, movePromptNote(checkoutPath, branch)),
+        h("div.psrc-btns", null,
+          h("button.btn.sm", { "data-act": "movetorepo", "data-i": id, disabled: moving }, moving ? "Moving…" : "Move to repo")));
+    }
+    if (wait !== null) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, cleanWaitNote(wait)),
+        h("div.psrc-btns", null,
+          h("button.btn.sm", { "data-act": "cleancancel", disabled: cleaning }, "Cancel"),
+          h("button.btn.sm", { "data-act": "cleanlocalforce", "data-i": id, disabled: cleaning }, cleaning ? "Removing…" : "Remove anyway")));
+    }
+    return h("div.psrc-act", null,
+      h("p.muted", null, "A local copy is still kept on this computer as a fallback for branches without ", h("span.mono", null, ".rerail/rules"), "."),
+      h("div.psrc-btns", null,
+        h("button.btn.sm", { "data-act": "cleanlocal", "data-i": id, disabled: cleaning }, cleaning ? "Removing…" : "Remove local copy")));
+  });
 }
 
 /** What the coding agent sees, read-only, with Edit handing a new text to the coding agent. */

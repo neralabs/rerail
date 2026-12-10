@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { JobResult } from "../../conformance/languages/runner.js";
-import { parseShard, readResults, shardJobs, WorkerPool, writeResults, type JobOutline } from "../../conformance/languages/shards.js";
+import { orderEvaluationChunks, parseShard, readResults, shardJobs, shardPackJobs, WorkerPool, writeResults, type JobOutline } from "../../conformance/languages/shards.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 
 const SILENT_WORKER = fileURLToPath(new URL("../support/processes/silent-conformance-worker.mjs", import.meta.url));
@@ -39,6 +39,62 @@ describe("shardJobs", () => {
       const ranks = fixtures!.map(job => rank.get(JOBS[job]!.group)!);
       expect(ranks, `shard ${index}`).toEqual(ranks.toSorted((a, b) => a - b));
     }
+  });
+
+  it("spreads 2 and 4 equal jobs onto distinct shards with no midpoint-stripe collision", () => {
+    for (const n of [2, 4]) {
+      const equal: JobOutline[] = Array.from({ length: n }, () => ({ source: "samples", weight: 100, group: "" }));
+      const nonEmpty = Array.from({ length: 8 }, (_, index) => shardJobs(equal, { index: index + 1, count: 8 }).flat()).filter(list => list.length > 0);
+      expect(nonEmpty.length, `${n} equal jobs across 8 shards`).toBe(n);
+      expect(nonEmpty.every(list => list.length === 1)).toBe(true);
+    }
+  });
+
+  it("balances weight globally across packs via LPT rather than piling every pack's heaviest job on shard 1", () => {
+    const packs: JobOutline[][] = Array.from({ length: 12 }, (_, pack) => [
+      { source: "fixtures", weight: 500 + pack * 10, group: "" },
+      { source: "samples", weight: 300 + pack * 5, group: "" },
+      { source: "samples", weight: 100, group: "" },
+    ]);
+    const shardCount = 8;
+    const loads = Array.from({ length: shardCount }, (_, index) => {
+      const assigned = shardPackJobs(packs, { index: index + 1, count: shardCount });
+      return assigned.reduce((sum, blocks, pack) => sum + blocks.flat().reduce((s, job) => s + packs[pack]![job]!.weight, 0), 0);
+    });
+    const max = Math.max(...loads);
+    const min = Math.min(...loads);
+    // Every pack's jobs are partitioned cleanly and total load stays tightly balanced across all 8 shards.
+    expect(max / min).toBeLessThan(1.3);
+    for (const [pack, jobs] of packs.entries()) {
+      const ran = Array.from({ length: shardCount }, (_, index) => shardPackJobs(packs, { index: index + 1, count: shardCount })[pack]!.flat()).flat();
+      expect(ran.toSorted((a, b) => a - b)).toEqual(jobs.map((_, index) => index));
+    }
+  });
+
+  it("distributes zero-weight jobs evenly across shards", () => {
+    const zero: JobOutline[] = Array.from({ length: 8 }, () => ({ source: "samples", weight: 0, group: "" }));
+    const counts = Array.from({ length: 4 }, (_, index) => shardJobs(zero, { index: index + 1, count: 4 }).flat().length);
+    expect(counts).toEqual([2, 2, 2, 2]);
+  });
+});
+
+describe("orderEvaluationChunks", () => {
+  it("dispatches chunks heaviest-first across packs while preserving every assigned job", () => {
+    const packs: JobOutline[][] = [
+      [{ source: "samples", weight: 10, group: "" }, { source: "samples", weight: 20, group: "" }],
+      [{ source: "samples", weight: 500, group: "" }, { source: "samples", weight: 100, group: "" }],
+    ];
+    const assignments = shardPackJobs(packs, { index: 1, count: 1 });
+    const chunks = orderEvaluationChunks(packs, assignments, 3);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (let i = 1; i < chunks.length; i += 1) {
+      expect(chunks[i - 1]!.weight).toBeGreaterThanOrEqual(chunks[i]!.weight);
+    }
+    expect(chunks[0]!.pack).toBe(1);
+    expect(chunks[0]!.jobs).toContain(0);
+    const seen = packs.map(() => [] as number[]);
+    for (const chunk of chunks) seen[chunk.pack]!.push(...chunk.jobs);
+    expect(seen.map(list => list.toSorted((a, b) => a - b))).toEqual([[0, 1], [0, 1]]);
   });
 });
 

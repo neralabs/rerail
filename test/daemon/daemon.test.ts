@@ -1,20 +1,22 @@
 import { existsSync, watch } from "node:fs";
 import { on } from "node:events";
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
-import { Server as NetServer } from "node:net";
+import { Server as NetServer, type Socket } from "node:net";
 import { chmod, lstat, mkdtemp, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv-provider.js";
 import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { mcpToolRegistration, publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
+import { createRerailMcpHandler, DatabaseApiStores, mcpToolRegistration, publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
 import {
   assertHostBindable,
   DEFAULT_DAEMON_PORT,
@@ -40,8 +42,8 @@ import {
 } from "../../src/runtime/index.js";
 import { MOCK_CONVERSATION_RULES, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import {
-  type AdapterEvent, leaveUntaken, openRerailDatabase, recordHookFailure, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore,
-  SqliteAuditControlStore, UNTAKEN_EVENTS_DIR, untakenFolderId, type UntakenPass,
+  type AdapterEvent, leaveUntaken, loadRuleCatalog, openRerailDatabase, recordHookFailure, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore,
+  SqliteAuditControlStore, UNTAKEN_EVENTS_DIR, untakenFolderId, upsertLibraryRule, type UntakenPass,
 } from "../../src/engine/index.js";
 import { type ClaudeStatusFiles, keepClaudeStatusFiles, presentedSessionNoteRules, steerDashboard } from "../../src/presentation/index.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
@@ -173,16 +175,22 @@ describe("Rerail daemon", () => {
 
   afterEach(stopDaemons);
 
-  /** `fetch` refuses a caller-supplied `Host`; only a raw request can imitate a rebinding page or a port mapping. */
+  /**
+   * `fetch` refuses a caller-supplied `Host`; only a raw request can imitate a rebinding page or a port mapping. `address`
+   * is the daemon's URL. Each request opens its own connection (`agent: false`): Node's shared pool can still hold a
+   * connection the daemon that accepted it has closed, and hand it to the next daemon on the same port, which never
+   * sees the request.
+   */
   function rawRequest(
-    daemon: RerailDaemon,
+    address: string,
     path: string,
     { method = "GET", headers = {}, body }: { method?: string; headers?: Record<string, string>; body?: string } = {},
   ): Promise<{ status: number; body: unknown }> {
     const { promise, resolve, reject } = Promise.withResolvers<{ status: number; body: unknown }>();
-    const outgoing = httpRequest(new URL(path, daemon.url), {
+    const outgoing = httpRequest(new URL(path, address), {
       method,
       setHost: false,
+      agent: false,
       headers: {
         [ACCESS_HEADER]: ACCESS,
         ...(body === undefined ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(body) }),
@@ -664,10 +672,24 @@ describe("Rerail daemon", () => {
     expect(await getJson(daemon, "/api/library-rules")).toEqual({ status: 200, body: { rules: [], quarantined: [] } });
     for (const removed of ["/api/rule-context", "/api/rules"]) expect((await getJson(daemon, removed)).status).toBe(404);
 
-    const created = await sendJson(daemon, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule });
-    expect(created).toMatchObject({ status: 200, body: { rule: { kind: "code", revision: codeRule.revision, rule: codeRule, copiedFromRuleId: null }, attached: null } });
+    // Brand-new non-pack rules cannot be created via library_rules_upsert (they live in .rerail/rules/).
+    expect(await sendJson(daemon, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule }))
+      .toMatchObject({ status: 409, body: { error: "new-rules-in-repo" } });
+
+    // Seed existing library rules so library_rules_upsert edits them in place.
+    const seededDb = openRerailDatabase(join(root, "rerail.sqlite"));
+    try {
+      const catalog = loadRuleCatalog();
+      upsertLibraryRule(seededDb, catalog, codeRule, "code");
+      upsertLibraryRule(seededDb, catalog, conversationRule, "conversation");
+    } finally {
+      seededDb.$client.close();
+    }
+
+    const updated = await sendJson(daemon, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule });
+    expect(updated).toMatchObject({ status: 200, body: { rule: { kind: "code", revision: codeRule.revision, rule: codeRule, copiedFromRuleId: null }, attached: null } });
     expect(await sendJson(daemon, `/api/library-rules/${conversationRule.id}`, "PUT", { kind: "conversation", rule: conversationRule })).toMatchObject({
-      status: 200, body: { rule: { kind: "conversation", revision: 1, rule: conversationRule } },
+      status: 200, body: { rule: { kind: "conversation", revision: 2, rule: conversationRule } },
     });
 
     expect(await sendJson(daemon, "/api/library-rules/other", "PUT", { kind: "code", rule: codeRule })).toMatchObject({ status: 400, body: { error: "rule-id-mismatch" } });
@@ -1460,11 +1482,9 @@ describe("Rerail daemon", () => {
   const MCP_CASE_CHECKED_TOOLS = { upsert: "library_rules_upsert", list: "library_rules_list" } as const;
 
   // Set-up, not what a case checks: the first tools/list in a process writes every tool's schemas as JSON Schema, about
-  // a quarter of a second at rest and over 3 s on a fifth of one core, and an SDK client compiles a check of each
-  // answer against its tool's output schema, over 3 s more there for the two tools the MCP case checks, whose answers
-  // hold the rule document. The file lists the tools once before its cases, through an SDK client that compiles those
-  // two checks, so each case's listing is a later one whichever of them runs first, the MCP case's client finds the
-  // checks by their schema's text, and a case's limit holds only what that case checks.
+  // a quarter of a second at rest and over 3 s on a fifth of one core. Before the cases, an SDK client lists the tools
+  // and compiles the two reply checks the MCP case uses. Each case then gets a later listing, the MCP case's client
+  // finds its checks by schema text, and a case's time limit covers only what that case checks.
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     try {
@@ -1517,9 +1537,16 @@ describe("Rerail daemon", () => {
       expect(upsert.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
 
       const conversationRule = MOCK_CONVERSATION_RULES[1]!;
+      // Seed the existing library rule so library_rules_upsert updates it in place.
+      const seededDb = openRerailDatabase(join(root, "rerail.sqlite"));
+      try {
+        upsertLibraryRule(seededDb, loadRuleCatalog(), conversationRule, "conversation");
+      } finally {
+        seededDb.$client.close();
+      }
       const created = await client.callTool({ name: MCP_CASE_CHECKED_TOOLS.upsert, arguments: { id: conversationRule.id, kind: "conversation", rule: conversationRule } });
       expect(created.isError).toBeFalsy();
-      expect(created.structuredContent).toMatchObject({ rule: { kind: "conversation", revision: 1, rule: conversationRule }, attached: null });
+      expect(created.structuredContent).toMatchObject({ rule: { kind: "conversation", revision: 2, rule: conversationRule }, attached: null });
       const listed = await client.callTool({ name: MCP_CASE_CHECKED_TOOLS.list, arguments: {} });
       expect(listed.structuredContent).toMatchObject({ rules: [{ rule: { id: conversationRule.id } }] });
       const missing = await client.callTool({ name: "library_rules_get", arguments: { id: "nope" } });
@@ -1531,20 +1558,99 @@ describe("Rerail daemon", () => {
     }
   });
 
-  it("lists each MCP tool as the SDK itself writes it from the operation's schemas", async () => {
-    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
-    const daemon = await start();
-    const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+  const MCP_URL = "http://localhost/mcp";
+  const ruleGet = operations.find(operation => operation.id === "library_rules_get")!;
+
+  function listInProcess(offered: readonly (typeof operations)[number][]): Promise<Tool[]> {
+    // Listing tools does not open the database.
+    const stores = new DatabaseApiStores(":memory:", { health: () => { throw new Error("not listing health"); }, origin: () => MCP_URL });
+    const mcp = createRerailMcpHandler(stores, offered, { version: "0.0.0-test" });
+    const request = toolsListRequest(MCP_URL);
+    request.headers.set("host", "localhost");
+    return mcp(request).then(listedTools);
+  }
+
+  it("lists each MCP tool as the SDK writes it, with shared output definitions", async () => {
+    const tools = await listInProcess(operations);
     const sdk = new McpServer({ name: "rerail", version: "0.0.0-test" });
-    for (const tool of tools) {
-      sdk.registerTool(tool.name, mcpToolRegistration(operations.find(operation => operation.id === tool.name)!), () => ({ content: [] }));
+    for (const operation of operations) {
+      sdk.registerTool(operation.id, mcpToolRegistration(operation), () => ({ content: [] }));
     }
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
     await sdk.connect(transport);
     try {
-      expect(tools).toEqual(await listedTools(await transport.handleRequest(toolsListRequest("http://127.0.0.1/mcp"))));
+      const sdkTools = await listedTools(await transport.handleRequest(toolsListRequest(MCP_URL)));
+      const withoutOutput = ({ outputSchema, ...tool }: Tool) => tool;
+      const withoutId = ({ $id, ...schema }: NonNullable<Tool["outputSchema"]>) => schema;
+      expect(tools.map(withoutOutput)).toStrictEqual(sdkTools.map(withoutOutput));
+      for (const tool of tools) {
+        const output = operations.find(operation => operation.id === tool.name)!.output;
+        const expected = output instanceof z.ZodObject ? z.toJSONSchema(output, { target: "draft-7", io: "output", reused: "ref" }) : undefined;
+        const schema = tool.outputSchema;
+        expect(schema && withoutId(schema), tool.name).toStrictEqual(expected);
+      }
     } finally {
       await sdk.close();
+    }
+  });
+
+  it("lists a repeated output part once and refers to it from both fields", async () => {
+    const entry = z.object({ label: z.string() });
+    const output = z.object({ first: entry, second: entry });
+    const [tool] = await listInProcess([{ ...ruleGet, output }]);
+    const first = z.object({ $ref: z.string() }).safeParse(tool?.outputSchema?.properties?.["first"]);
+    expect(first.success).toBe(true);
+    if (!first.success) throw first.error;
+    const ref = first.data.$ref;
+    expect(ref).toMatch(/^#\/definitions\/[^/]+$/u);
+    expect(tool?.outputSchema?.properties?.["second"]).toEqual({ $ref: ref });
+    expect(tool?.outputSchema).toHaveProperty(["definitions", ref.slice("#/definitions/".length)], {
+      type: "object", properties: { label: { type: "string" } }, required: ["label"], additionalProperties: false,
+    });
+  });
+
+  it("lists each output schema with an ID stable across listings and distinct for another tool or schema", async () => {
+    const output = z.object({ label: z.string() });
+    const first = { ...ruleGet, output };
+    const offered = [first, { ...first, id: "other_tool" }];
+    const ids = (tools: Tool[]): unknown[] => tools.map(tool => tool.outputSchema?.["$id"]);
+    const original = ids(await listInProcess(offered));
+    expect(original).toEqual([
+      expect.stringMatching(/^urn:rerail:mcp:output:library_rules_get:[0-9a-f]{64}$/u),
+      expect.stringMatching(/^urn:rerail:mcp:output:other_tool:[0-9a-f]{64}$/u),
+    ]);
+    const relisted = await listInProcess(offered.map(operation => ({ ...operation })));
+    expect(ids(relisted)).toEqual(original);
+    expect(original[0]).not.toBe(original[1]);
+    const changed = { ...first, output: z.object({ label: z.number() }) };
+    expect(ids(await listInProcess([changed]))[0]).not.toBe(original[0]);
+  });
+
+  it("lets an MCP client accept a valid code rule and reject a broken rule in a reply", async () => {
+    const tools = await listInProcess([ruleGet]);
+    const rule = MOCK_CODE_RULES[0]!;
+    const record = { kind: "code", revision: 1, payloadHash: "hash", copiedFromRuleId: null, createdAt: 0, updatedAt: 0, rule };
+    const valid = { rule: record };
+    let reply: Record<string, unknown> = valid;
+    // Send both replies without server-side validation so only the client's listed check can refuse the broken one.
+    const server = new Server({ name: "rerail-test", version: "0.0.0" }, { capabilities: { tools: {} } });
+    server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
+    server.setRequestHandler(CallToolRequestSchema, () => ({ content: [], structuredContent: reply }));
+    const client = new Client({ name: "rerail-test", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    try {
+      await client.connect(clientTransport);
+      await client.listTools();
+      const call = { name: ruleGet.id, arguments: { id: rule.id } };
+      expect((await client.callTool(call)).structuredContent).toEqual(reply);
+      const broken = { ...rule, id: 42 };
+      // A malformed wire reply is intentionally outside CodeRule's TypeScript type.
+      reply = { rule: { ...record, rule: broken } };
+      await expect(client.callTool(call)).rejects.toThrow(/structured content does not match.*\/rule\/rule\/id/iu);
+    } finally {
+      await client.close();
+      await server.close();
     }
   });
 
@@ -1703,7 +1809,7 @@ describe("Rerail daemon", () => {
   it("accepts API writes whose Origin is a known host on the requested port and refuses every other", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
-    const remove = (headers: Record<string, string>) => rawRequest(daemon, "/api/presentation-preferences?repository=&host=", { method: "DELETE", headers });
+    const remove = (headers: Record<string, string>) => rawRequest(daemon.url, "/api/presentation-preferences?repository=&host=", { method: "DELETE", headers });
     const bound = `127.0.0.1:${daemon.port}`;
     // `port: 0` can bind any ephemeral port, 35831 included: the mapped port must differ from the bound one.
     const mapped = daemon.port === 35831 ? 35832 : 35831;
@@ -1732,32 +1838,32 @@ describe("Rerail daemon", () => {
     // A DNS-rebinding page reaches the loopback socket under its own name; that name is the only tell.
     // (Node itself answers a missing, empty, or malformed `Host` with 400 before the app runs.)
     for (const host of ["evil.example:4737", `evil.example:${daemon.port}`, "evil.example"]) {
-      expect(await rawRequest(daemon, "/api/sessions/x/events", { headers: { host } })).toEqual(misdirected);
-      expect(await rawRequest(daemon, "/healthz", { headers: { host } })).toEqual(misdirected);
-      expect(await rawRequest(daemon, "/", { headers: { host } })).toEqual(misdirected);
-      expect(await rawRequest(daemon, "/mcp", { method: "POST", headers: { host, accept: "application/json, text/event-stream" }, body: mcpCall })).toEqual(misdirected);
-      expect(await rawRequest(daemon, "/native/session", { method: "POST", headers: { host }, body: "{}" })).toEqual(misdirected);
+      expect(await rawRequest(daemon.url, "/api/sessions/x/events", { headers: { host } })).toEqual(misdirected);
+      expect(await rawRequest(daemon.url, "/healthz", { headers: { host } })).toEqual(misdirected);
+      expect(await rawRequest(daemon.url, "/", { headers: { host } })).toEqual(misdirected);
+      expect(await rawRequest(daemon.url, "/mcp", { method: "POST", headers: { host, accept: "application/json, text/event-stream" }, body: mcpCall })).toEqual(misdirected);
+      expect(await rawRequest(daemon.url, "/native/session", { method: "POST", headers: { host }, body: "{}" })).toEqual(misdirected);
     }
 
     // Every loopback spelling on any port, since a port mapping may present one the daemon never bound.
     for (const host of ["localhost:4737", "127.0.0.1:4737", "[::1]:4737", "LOCALHOST", `127.0.0.1:${daemon.port}`]) {
-      expect(await rawRequest(daemon, "/healthz", { headers: { host } })).toMatchObject({ status: 200, body: { status: "ok" } });
-      expect(await rawRequest(daemon, "/api/sessions", { headers: { host } })).toEqual({ status: 200, body: { sessions: [], total: 0, nextCursor: null } });
+      expect(await rawRequest(daemon.url, "/healthz", { headers: { host } })).toMatchObject({ status: 200, body: { status: "ok" } });
+      expect(await rawRequest(daemon.url, "/api/sessions", { headers: { host } })).toEqual({ status: 200, body: { sessions: [], total: 0, nextCursor: null } });
     }
-    expect((await rawRequest(daemon, "/", { headers: { host: "localhost:4737" } })).status).toBe(200);
+    expect((await rawRequest(daemon.url, "/", { headers: { host: "localhost:4737" } })).status).toBe(200);
   });
 
   it("also answers to the hostnames named by --public-host", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start({ publicHosts: ["Rerail.Example"] });
-    expect(await rawRequest(daemon, "/healthz", { headers: { host: "rerail.example:8443" } })).toMatchObject({ status: 200 });
-    expect(await rawRequest(daemon, "/healthz", { headers: { host: "127.0.0.1:4737" } })).toMatchObject({ status: 200 });
-    expect(await rawRequest(daemon, "/healthz", { headers: { host: "evil.example" } })).toEqual({ status: 421, body: { error: "host-not-allowed" } });
+    expect(await rawRequest(daemon.url, "/healthz", { headers: { host: "rerail.example:8443" } })).toMatchObject({ status: 200 });
+    expect(await rawRequest(daemon.url, "/healthz", { headers: { host: "127.0.0.1:4737" } })).toMatchObject({ status: 200 });
+    expect(await rawRequest(daemon.url, "/healthz", { headers: { host: "evil.example" } })).toEqual({ status: 421, body: { error: "host-not-allowed" } });
     const remove = "/api/presentation-preferences?repository=&host=";
-    expect(await rawRequest(daemon, remove, {
+    expect(await rawRequest(daemon.url, remove, {
       method: "DELETE", headers: { origin: "https://rerail.example", host: "rerail.example" },
     })).toEqual({ status: 200, body: { removed: 0 } });
-    expect(await rawRequest(daemon, remove, {
+    expect(await rawRequest(daemon.url, remove, {
       method: "DELETE", headers: { origin: "https://evil.example", host: "rerail.example" },
     })).toEqual({ status: 403, body: { error: "api-origin-forbidden" } });
   });
@@ -1769,8 +1875,8 @@ describe("Rerail daemon", () => {
     // `lookupDaemon` and the container health check dial exactly this URL, sending `Host: 0.0.0.0:<port>`.
     const probed = await fetch(new URL("/healthz", daemon.url));
     expect(probed.status).toBe(200);
-    expect(await rawRequest(daemon, "/healthz", { headers: { host: "0.0.0.0:4737" } })).toMatchObject({ status: 200 });
-    expect(await rawRequest(daemon, "/healthz", { headers: { host: "evil.example" } })).toEqual({ status: 421, body: { error: "host-not-allowed" } });
+    expect(await rawRequest(daemon.url, "/healthz", { headers: { host: "0.0.0.0:4737" } })).toMatchObject({ status: 200 });
+    expect(await rawRequest(daemon.url, "/healthz", { headers: { host: "evil.example" } })).toEqual({ status: 421, body: { error: "host-not-allowed" } });
   });
 
   it("requires its access capability on every request but the page's own files, on loopback too", async () => {
@@ -1793,17 +1899,17 @@ describe("Rerail daemon", () => {
     expect(routes.length).toBeGreaterThan(30);
     for (const [path, method] of [...routes, ["/healthz", "GET"], ["/healthz", "HEAD"], ["/openapi.json", "GET"], ["/mcp", "POST"], ["/native/session", "POST"], ["/sessions/abc", "GET"]] as const) {
       const body = method === "GET" || method === "HEAD" ? {} : { body: "{}" };
-      const answer = (headers: Record<string, string>) => rawRequest(daemon, path, { method, headers, ...body });
+      const answer = (headers: Record<string, string>) => rawRequest(daemon.url, path, { method, headers, ...body });
       const expected = method === "HEAD" ? { status: 401, body: "" } : refused;
       expect(await answer({ ...without, origin: `http://${host}` }), `${method} ${path}`).toEqual(expected);
       expect(await answer({ host, [ACCESS_HEADER]: `${ACCESS}x` }), `${method} ${path}`).toEqual(expected);
       expect(await answer({ host, [ACCESS_HEADER]: ACCESS.slice(0, -1) }), `${method} ${path}`).toEqual(expected);
       expect(await answer({ ...without, cookie: `rerail-access=${ACCESS}` }), `${method} ${path}`).toEqual(expected);
     }
-    expect(await rawRequest(daemon, `/api/sessions?rerail-access=${ACCESS}`, { headers: without })).toEqual(refused);
-    expect(await rawRequest(daemon, "/api/sessions", { headers: { host } })).toEqual({ status: 200, body: { sessions: [], total: 0, nextCursor: null } });
+    expect(await rawRequest(daemon.url, `/api/sessions?rerail-access=${ACCESS}`, { headers: without })).toEqual(refused);
+    expect(await rawRequest(daemon.url, "/api/sessions", { headers: { host } })).toEqual({ status: 200, body: { sessions: [], total: 0, nextCursor: null } });
     // The capability guards the native bridge too, on top of that bridge's own bearer token.
-    expect((await rawRequest(daemon, "/native/session", { method: "POST", headers: { host }, body: "{}" })).body).toEqual({ error: "native-authorization-invalid" });
+    expect((await rawRequest(daemon.url, "/native/session", { method: "POST", headers: { host }, body: "{}" })).body).toEqual({ error: "native-authorization-invalid" });
 
     // The page's own files load without it: they are the package's, and the page then sends the capability it keeps.
     // The address that opened it may carry the capability, so nothing it loads names that address.
@@ -1814,8 +1920,8 @@ describe("Rerail daemon", () => {
     }
     expect((await globalThis.fetch(new URL("/app.js", daemon.url), { method: "HEAD" })).status).toBe(200);
     // Only those: no file under `/api/`, and no other method, is one of them.
-    expect((await rawRequest(daemon, "/api/x.js", { headers: without })).status).toBe(401);
-    expect((await rawRequest(daemon, "/app.js", { method: "POST", headers: without, body: "{}" })).status).toBe(401);
+    expect((await rawRequest(daemon.url, "/api/x.js", { headers: without })).status).toBe(401);
+    expect((await rawRequest(daemon.url, "/app.js", { method: "POST", headers: without, body: "{}" })).status).toBe(401);
   }, 30_000);
 
   // An open dashboard tab sends the capability to whatever listens on the daemon's port once the daemon stops; what it
@@ -1829,7 +1935,7 @@ describe("Rerail daemon", () => {
     expect(captured).toMatch(/^[\w-]{43}$/u);
     expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(captured);
     if (process.platform !== "win32") expect((await stat(accessTokenFile)).mode & 0o777).toBe(0o600);
-    expect((await rawRequest(first, "/healthz", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: captured } })).status).toBe(200);
+    expect((await rawRequest(first.url, "/healthz", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: captured } })).status).toBe(200);
     await first.close();
 
     const second = await start({ accessTokenFile }, true);
@@ -1837,9 +1943,9 @@ describe("Rerail daemon", () => {
     expect(current).not.toBe(captured);
     // The home's file names the daemon that now runs.
     expect((await readFile(accessTokenFile, "utf8")).trim()).toBe(current);
-    expect(await rawRequest(second, "/api/repositories", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: captured } }))
+    expect(await rawRequest(second.url, "/api/repositories", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: captured } }))
       .toMatchObject({ status: 401, body: { error: "access-required" } });
-    expect((await rawRequest(second, "/healthz", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: current } })).status).toBe(200);
+    expect((await rawRequest(second.url, "/healthz", { headers: { host: "127.0.0.1", [ACCESS_HEADER]: current } })).status).toBe(200);
     await second.close();
 
     // Reachable from other machines, the capability is per launch too, and the home's file is left alone.
@@ -1852,11 +1958,11 @@ describe("Rerail daemon", () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
     const host = "127.0.0.1";
-    const exchange = async (code: string) => await rawRequest(daemon, "/access/token", { method: "POST", headers: { host, [ACCESS_HEADER]: "", "x-rerail-access-code": code } });
+    const exchange = async (code: string) => await rawRequest(daemon.url, "/access/token", { method: "POST", headers: { host, [ACCESS_HEADER]: "", "x-rerail-access-code": code } });
 
     // Only a holder of the capability is issued a code.
-    expect((await rawRequest(daemon, "/access/code", { method: "POST", headers: { host, [ACCESS_HEADER]: "" } })).status).toBe(401);
-    const issued = await rawRequest(daemon, "/access/code", { method: "POST", headers: { host } });
+    expect((await rawRequest(daemon.url, "/access/code", { method: "POST", headers: { host, [ACCESS_HEADER]: "" } })).status).toBe(401);
+    const issued = await rawRequest(daemon.url, "/access/code", { method: "POST", headers: { host } });
     expect(issued.status).toBe(200);
     const { code } = issued.body as { code: string };
     expect(code).toMatch(/^[\w-]{43}$/u);
@@ -1868,8 +1974,8 @@ describe("Rerail daemon", () => {
     expect(await exchange("never-issued")).toMatchObject({ status: 401, body: { error: "access-code-invalid" } });
     expect(await exchange("")).toMatchObject({ status: 401, body: { error: "access-code-invalid" } });
     // The code never stands in for the capability.
-    const other = (await rawRequest(daemon, "/access/code", { method: "POST", headers: { host } })).body as { code: string };
-    expect((await rawRequest(daemon, "/api/repositories", { headers: { host, [ACCESS_HEADER]: other.code } })).status).toBe(401);
+    const other = (await rawRequest(daemon.url, "/access/code", { method: "POST", headers: { host } })).body as { code: string };
+    expect((await rawRequest(daemon.url, "/api/repositories", { headers: { host, [ACCESS_HEADER]: other.code } })).status).toBe(401);
     // The daemon's own links carry a code of their own, never the capability.
     const link = new URL(dashboardLink(daemon.state(), daemon.dashboardCode()));
     expect([...link.searchParams.values()]).not.toContain(ACCESS);
@@ -1904,23 +2010,23 @@ describe("Rerail daemon", () => {
     expect(opening.hash).toBe("#rules");
     const code = opening.searchParams.get("rerail-access")!;
     expect(code).toMatch(/^[\w-]{43}$/u);
-    const exchange = async () => await rawRequest(daemon, "/access/token", { method: "POST", headers: { host, [ACCESS_HEADER]: "", "x-rerail-access-code": code } });
+    const exchange = async () => await rawRequest(daemon.url, "/access/token", { method: "POST", headers: { host, [ACCESS_HEADER]: "", "x-rerail-access-code": code } });
     expect(await exchange()).toEqual({ status: 200, body: { accessToken: ACCESS } });
     expect((await exchange()).status).toBe(401);
 
     // The daemon's answer names where the page opened, never the link or its code.
-    const answered = await rawRequest(daemon, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page }) });
+    const answered = await rawRequest(daemon.url, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page }) });
     expect(answered).toEqual({ status: 200, body: { opening: "system-browser" } });
     // Only a holder of the capability, and only a page of this dashboard.
-    expect((await rawRequest(daemon, "/access/open", { method: "POST", headers: { host, [ACCESS_HEADER]: "" }, body: JSON.stringify({ page }) })).status).toBe(401);
-    expect(await rawRequest(daemon, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page: "https://example.test/" }) }))
+    expect((await rawRequest(daemon.url, "/access/open", { method: "POST", headers: { host, [ACCESS_HEADER]: "" }, body: JSON.stringify({ page }) })).status).toBe(401);
+    expect(await rawRequest(daemon.url, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page: "https://example.test/" }) }))
       .toMatchObject({ status: 400, body: { error: "invalid-request" } });
     expect(opened).toHaveLength(2);
 
     // No browser could start where the daemon runs: the command is told so, and why, and still gets no link.
     answer = { opening: "none", reason: "xdg-open is not on a PATH entry Rerail may run a program from" };
     expect(await openDashboardThroughDaemon(page, home, fakeMachine(process.platform, { env: {} }))).toEqual(answer);
-    expect(await rawRequest(daemon, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page }) })).toEqual({ status: 200, body: answer });
+    expect(await rawRequest(daemon.url, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page }) })).toEqual({ status: 200, body: answer });
   });
 
   // As 0.2.3's kept capability let a connected browser in after a restart, a browser connected once gets each later
@@ -1935,10 +2041,10 @@ describe("Rerail daemon", () => {
       Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(challenge))).toString("base64url");
     const page = (daemon: RerailDaemon) => ({ host: new URL(daemon.url).host, origin: new URL(daemon.url).origin, [ACCESS_HEADER]: "" });
     const resume = async (daemon: RerailDaemon, key: string, headers: Record<string, string> = page(daemon)) => {
-      const asked = await rawRequest(daemon, "/access/challenge", { method: "POST", headers });
+      const asked = await rawRequest(daemon.url, "/access/challenge", { method: "POST", headers });
       if (asked.status !== 200) return asked;
       const { challenge } = asked.body as { challenge: string };
-      return await rawRequest(daemon, "/access/resume", { method: "POST", headers, body: JSON.stringify({ key, challenge, signature: await sign(challenge) }) });
+      return await rawRequest(daemon.url, "/access/resume", { method: "POST", headers, body: JSON.stringify({ key, challenge, signature: await sign(challenge) }) });
     };
 
     // Whoever holds the capability, or reads a link a command printed, gets a code that registers no key: it could
@@ -1946,15 +2052,15 @@ describe("Rerail daemon", () => {
     const opened: string[] = [];
     const first = await start({ browserKeysFile, openPage: async (link) => { opened.push(link); return { opening: "system-browser" }; } }, true);
     const capability = first.state().accessToken!;
-    const exchange = async (code: string) => await rawRequest(first, "/access/token", {
+    const exchange = async (code: string) => await rawRequest(first.url, "/access/token", {
       method: "POST", headers: { ...page(first), "x-rerail-access-code": code }, body: JSON.stringify({ publicKey }),
     });
-    const printed = await rawRequest(first, "/access/code", { method: "POST", headers: { host: page(first).host, [ACCESS_HEADER]: capability } });
+    const printed = await rawRequest(first.url, "/access/code", { method: "POST", headers: { host: page(first).host, [ACCESS_HEADER]: capability } });
     expect(await exchange((printed.body as { code: string }).code)).toEqual({ status: 200, body: { accessToken: capability } });
     expect(existsSync(browserKeysFile)).toBe(false);
 
     // The page the daemon's own opener was handed gives its key's public half with that link's code, which no caller saw.
-    const asked = await rawRequest(first, "/access/open", {
+    const asked = await rawRequest(first.url, "/access/open", {
       method: "POST", headers: { host: page(first).host, [ACCESS_HEADER]: capability }, body: JSON.stringify({ page: first.url }),
     });
     expect(asked).toEqual({ status: 200, body: { opening: "system-browser" } });
@@ -1982,5 +2088,35 @@ describe("Rerail daemon", () => {
     // A daemon reachable off loopback remembers no browser.
     const remote = await start({ browserKeysFile, host: "0.0.0.0" }, true);
     expect((await resume(remote, browserKey)).status).toBe(401);
+  });
+
+  // The restart case above starts a daemon on the port of one it closed. On Windows 11 under load, Node's shared pool
+  // still held a connection the closed daemon had accepted, and the next request went out on it and was reset.
+  it("asks a daemon started on a closed server's port on a new connection, never on one that server kept open", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    // The earlier server answers once and keeps the connection, then stops listening: a request that reaches it again
+    // is reset, as one on the closed daemon's kept connection was.
+    const kept: Socket[] = [];
+    const earlier = new NetServer((socket) => {
+      kept.push(socket);
+      socket.once("data", () => {
+        socket.write("HTTP/1.1 204 No Content\r\nconnection: keep-alive\r\n\r\n");
+        socket.once("data", () => socket.resetAndDestroy());
+      });
+    });
+    try {
+      await new Promise<void>((resolveListening) => earlier.listen(0, "127.0.0.1", () => resolveListening()));
+      const { port } = earlier.address() as { port: number };
+      expect((await rawRequest(`http://127.0.0.1:${port}/`, "/")).status).toBe(204);
+      earlier.close();
+
+      const next = await start({ port });
+      // A request sent on the kept connection is reset unanswered: the reset stands where the daemon's answer would.
+      const answer = await rawRequest(next.url, "/healthz", { headers: { host: new URL(next.url).host } }).catch((error: unknown) => error);
+      expect(answer).toMatchObject({ status: 200 });
+    } finally {
+      if (earlier.listening) earlier.close();
+      for (const socket of kept) socket.destroy();
+    }
   });
 });

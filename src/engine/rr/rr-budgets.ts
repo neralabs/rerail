@@ -51,6 +51,16 @@ const DEADLINE_MS = 10 * 60_000;
  */
 const DESCRIBE_DEADLINE_MS = 60_000;
 
+/**
+ * 60 seconds, for a file-local `.rerail` check (`rr-local-pool.ts`): single-file `inputFiles` runs take milliseconds
+ * to ~1 second, so a minute is far past normal runtime (matching `ENGINE_CALL_DEADLINE_MS` and `DESCRIBE_DEADLINE_MS`)
+ * while still bounding a pathological rule.
+ */
+const LOCAL_CHECK_DEADLINE_MS = 60_000;
+
+/** The variable that replaces the file-local worker pool size (`localWorkerCount`). */
+export const RR_LOCAL_WORKERS = "RERAIL_RR_LOCAL_WORKERS";
+
 /** The variable that replaces `DESCRIBE_DEADLINE_MS`. */
 export const RR_DESCRIBE_DEADLINE = "RERAIL_RR_DESCRIBE_DEADLINE_MS";
 
@@ -88,7 +98,7 @@ const RR_STORE = "RERAIL_RR_STORE";
  * the engine reads its includes from) do reach the child.
  */
 export const RUNNER_SETTINGS: ReadonlySet<string> = new Set([
-  "RERAIL_RR_DEADLINE_MS", RR_DESCRIBE_DEADLINE, "RERAIL_RR_MEMORY_MB", "RERAIL_RR_THREADS", RR_STORE, "RERAIL_RR_QUIET_MS",
+  "RERAIL_RR_DEADLINE_MS", RR_DESCRIBE_DEADLINE, "RERAIL_RR_MEMORY_MB", "RERAIL_RR_THREADS", RR_STORE, "RERAIL_RR_QUIET_MS", RR_LOCAL_WORKERS,
 ]);
 
 /**
@@ -121,6 +131,29 @@ export function turnWaitMs(deadlineMs?: number, environment: NodeJS.ProcessEnv =
  */
 export function describeBudgets(environment: NodeJS.ProcessEnv = process.env): RrBudgets {
   return { deadlineMs: positive(environment, RR_DESCRIBE_DEADLINE) ?? DESCRIBE_DEADLINE_MS, ...childLimits(environment, availableParallelism()) };
+}
+
+/**
+ * The budgets of a file-local `.rerail` worker (`rr-local-pool.ts`): 1 engine thread (single-file checks never need
+ * multi-core fan-out), no checkout store, the process's memory cap, and a 60 s deadline (`RERAIL_RR_DEADLINE_MS`
+ * replaces it when set).
+ */
+export function localWorkerBudgets(environment: NodeJS.ProcessEnv = process.env): RrBudgets {
+  return {
+    deadlineMs: positive(environment, "RERAIL_RR_DEADLINE_MS") ?? LOCAL_CHECK_DEADLINE_MS,
+    threads: 1,
+    memoryBytes: rrMemoryBytes(environment),
+    store: false,
+  };
+}
+
+/**
+ * How many 1-thread file-local `.rerail` workers the pool keeps at most: `RERAIL_RR_LOCAL_WORKERS` when set, else a
+ * quarter of the machine's cores clamped to 1..4, so concurrent agent edits run in parallel without taking more than
+ * half the machine beside the cross-file index lane.
+ */
+export function localWorkerCount(environment: NodeJS.ProcessEnv = process.env): number {
+  return positive(environment, RR_LOCAL_WORKERS) ?? Math.max(1, Math.min(4, Math.floor(availableParallelism() / 4)));
 }
 
 /**
