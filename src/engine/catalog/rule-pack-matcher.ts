@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync, type Dirent } from "node:fs";
 import { dirname, join, posix, relative, sep } from "node:path";
 import { checkoutRealpath, withinCheckout } from "./checkout-control.js";
 import { readTomlStringLists } from "./lint-config/formats/lint-config-formats.js";
-import { IGNORED_DIRECTORIES } from "../code-rule/ignored-directories.js";
+import { IGNORED_DIRECTORIES, UNNAMED_IGNORED_DIRECTORIES } from "../code-rule/ignored-directories.js";
 import { GitUnavailableError, runGit } from "../git.js";
 import { compareDeterministicStrings } from "../stable-json.js";
 
@@ -71,8 +71,6 @@ function readableEntries(directory: string): Dirent[] {
 }
 
 const notScannedFolder = (name: string): boolean => IGNORED_DIRECTORIES.has(name) || FIXTURE_DIRECTORIES.has(name);
-/** Version control's and Rerail's own folders hold no project code: skipped like the others, but never named. */
-const UNNAMED_FOLDERS = new Set([".git", ".hg", ".svn", ".rerail"]);
 
 interface Walked {
   readonly files: string[];
@@ -140,7 +138,7 @@ export function listRepositoryFiles(root: string): Pick<RepositoryScan, "files" 
     : [...walked.notEntered].sort(compareDeterministicStrings).map(folder => ({ folder }));
   return {
     files,
-    notScanned: notScanned.filter(({ folder }) => !UNNAMED_FOLDERS.has(folder)),
+    notScanned: notScanned.filter(({ folder }) => !UNNAMED_IGNORED_DIRECTORIES.has(folder)),
     git: walked === undefined,
     stoppedEarly: (walked?.pending.length ?? 0) > 0,
   };

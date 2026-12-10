@@ -961,9 +961,10 @@ one and each worktree) share.
   A JSON code rule check whose engine call takes more than 60 s is given up, its workspace closed so other
   repositories' checks go on, and its audit recorded as failed; a `.rerail` run keeps the deadlines above.
 - **Which files.** A `.rerail` run reads the files Git lists in the checkout (tracked, and untracked ones Git does
-  not ignore), leaving out the folders Rerail's own walks never enter (`node_modules`, `dist`, `.git`, `.venv` and the
-  like). It reads no file Git ignores, even where the repository's audits are set not to follow `.gitignore`, and no
-  file named like one holding secrets ([what a coding agent may read](#what-a-coding-agent-may-read)).
+  not ignore), leaving out the folders Rerail's own walks never enter at any depth (`.git`, `.hg`, `.svn`, `.rerail`,
+  `.venv`, `__pycache__`, `node_modules`, `dist`, `build`, `.next`, `.turbo`, `coverage`, `target` and `vendor`, even
+  when Git does not ignore them). It reads no file Git ignores, even where the repository's audits are set not to follow
+  `.gitignore`, and no file named like one holding secrets ([what a coding agent may read](#what-a-coding-agent-may-read)).
   Findings in a checkout nested in this one are left to that checkout's own rules.
 - **Options and fixes.** A rule runs with the values the repository's settings give the options it reads; rules given
   the same values share one run, and each other set of values takes a run of its own in the same process. A finding of a rule that offers a fix carries it, and its steer shows it as a suggested fix, as a JSON
@@ -1142,7 +1143,7 @@ The default ignores what the rest of an edited file already broke. Saved setting
 
 With `RERAIL_EXPERIMENTAL_FIRST_REPOSITORY_AUDIT=1` ([internal testing](internal-testing.md)), each repository gets one automatic full-repository, `log`-only audit at its first session, never repeated; without it, none runs. A later user-requested scan becomes the repository's latest audit without changing saved defaults. History filters never change evaluation settings.
 
-**Scope and outcomes.** Explicit repository scans cover the whole eligible workspace. Git-diff scans take tracked, staged and untracked changed files at request time; an empty diff fails rather than scanning everything. Automatic AI-output evaluation keeps using captured preimages and changed ranges.
+**Scope and outcomes.** Explicit repository scans cover the whole eligible workspace, skipping folders named `.git`, `.hg`, `.svn`, `.rerail`, `.venv`, `__pycache__`, `node_modules`, `dist`, `build`, `.next`, `.turbo`, `coverage`, `target` and `vendor` at any depth even when Git does not ignore them (a headless `rerail scan` lists skipped non-VCS folders with non-ignored files in `skippedFolders`; see [Headless scan](headless-scan.md#the-report-rerailscan1)). Git-diff scans take tracked, staged and untracked changed files at request time; an empty diff fails rather than scanning everything. Automatic AI-output evaluation keeps using captured preimages and changed ranges.
 
 </details>
 

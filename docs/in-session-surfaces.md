@@ -304,7 +304,7 @@ Recorded:
 Not recorded:
 
 - A shell write inside an ignored folder, file by file: the walk never enters such a folder, which is what keeps it fast. The change to the ignore rules that put the folder out of reach is recorded, if a session saw it.
-- Anything under the built-in folders Rerail never reads (`.git`, `node_modules`, `dist`, `build`, `vendor` and the rest of `IGNORED_DIRECTORIES`), whatever the setting.
+- Anything under the built-in folders Rerail never reads at any depth (`.git`, `.hg`, `.svn`, `.rerail`, `.venv`, `__pycache__`, `node_modules`, `dist`, `build`, `.next`, `.turbo`, `coverage`, `target`, `vendor`), whatever the setting.
 - A `.gitignore` above the session's folder, when the session starts below its checkout's root: the walk starts at the session's folder.
 - An excludes file named by the system gitconfig, which only an administrator writes, or by a file an `include.path` pulls in.
 

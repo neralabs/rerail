@@ -19,7 +19,7 @@
  * the check, not a coding agent's tool call, so nothing it finds is a steer.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { eq } from "drizzle-orm";
@@ -39,10 +39,11 @@ import { READS_LEFT_OUT_TOKEN_CODE } from "../engine/code-rule/code-rule-compile
 import { clean } from "../harness/setup-screens.js";
 import type { CodeRuleViolation } from "../engine/code-rule/code-rule.js";
 import { CheckoutCatalogs, type CheckoutEligibility, startingCheckout } from "../engine/code-rule/code-rule-dsl-catalog.js";
+import { IGNORED_DIRECTORIES, UNNAMED_IGNORED_DIRECTORIES } from "../engine/code-rule/ignored-directories.js";
 import { readGitBlobs, runGit, runGitWithoutBlocking, type GitResult } from "../engine/git.js";
 import { defaultRerailDatabasePath, openRerailDatabase, openRerailDatabaseAsIs, type RerailDatabase } from "../engine/storage/database.js";
 import { libraryRules, repositories } from "../engine/storage/schema.js";
-import { ruleDocumentDigest } from "../engine/stable-json.js";
+import { compareDeterministicStrings, ruleDocumentDigest } from "../engine/stable-json.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
 import type { PackStore } from "../setup/rule-pack-store.js";
@@ -117,11 +118,27 @@ export interface ScanReport {
    * version runs them again.
    */
   notRun: ScanNotRun[];
+  /**
+   * Non-VCS folders in the checkout whose non-ignored files the scan left out because their name is on Rerail's
+   * built-in ignore list (`IGNORED_DIRECTORIES`), sorted by path. Neither violations nor failures, so they do not fail
+   * the scan.
+   */
+  skippedFolders: ScanSkippedFolder[];
   summary: { violations: number; failures: number };
 }
 
 export interface ScanNotRun {
   ruleId: string;
+  reason: string;
+}
+
+/** A folder in the checkout whose files the scan did not enter because its name is on Rerail's built-in ignore list. */
+export interface ScanSkippedFolder {
+  /** Repository-relative path of the folder (`src/main/java/com/example/build`), with `/` separators. */
+  path: string;
+  /** How many non-ignored files in the checkout sit under this folder. */
+  fileCount: number;
+  /** Why the scan did not enter the folder. */
   reason: string;
 }
 
@@ -149,6 +166,10 @@ export interface HeadlessScanOptions {
 }
 
 const SCAN_GIT_BUFFER = 256 * 1024 * 1024;
+/** `git ls-files -t` tag of an entry a sparse checkout left off disk (the skip-worktree bit). */
+const SKIP_WORKTREE_TAG = "S";
+/** Maximum skipped folders printed individually in human-readable `rerail scan` output; `--json` lists all. */
+const MAX_DESCRIBED_SKIPPED_FOLDERS = 10;
 
 function git(cwd: string, args: readonly string[]): string {
   return answered(args, runGit(cwd, args, { maxBuffer: SCAN_GIT_BUFFER }));
@@ -688,6 +709,79 @@ function homePacks(rules: ReadonlyMap<string, ScanRule>): ScanPack[] {
   });
 }
 
+/** The non-ignored files on disk that Git lists in `root` (tracked, less deleted and skip-worktree, plus untracked). */
+function repositoryFiles(root: string): string[] {
+  const tagged = runGit(root, ["ls-files", "-t", "--cached", "--others", "--exclude-standard", "-z"], { maxBuffer: SCAN_GIT_BUFFER });
+  if (tagged.status !== 0) return [];
+  const listed = nulList(tagged.stdout).filter(entry => !entry.startsWith(`${SKIP_WORKTREE_TAG} `)).map(entry => entry.slice(2));
+  const deletedResult = runGit(root, ["ls-files", "--deleted", "-z"], { maxBuffer: SCAN_GIT_BUFFER });
+  const deleted = new Set(deletedResult.status === 0 ? nulList(deletedResult.stdout) : []);
+  return [...new Set(listed)].filter(path => !deleted.has(path));
+}
+
+/** Non-symlink directories in `paths` under `root`, shallowest first and without trailing slashes. */
+function walkedSubdirectories(root: string, paths: readonly string[]): string[] {
+  return paths
+    .map(path => path.replace(/\\/gu, "/").replace(/\/+$/u, ""))
+    .filter(path => {
+      try { return path.length > 0 && lstatSync(join(root, path)).isDirectory(); } catch { return false; }
+    })
+    .sort((left, right) => left.split("/").length - right.split("/").length);
+}
+
+/**
+ * The first built-in ignored folder in `file` at or below `fromSegment`, or undefined when none is named (version
+ * control and `.rerail` hold no project code, so they are skipped without being named).
+ */
+function skippedFolderOfFile(file: string, fromSegment: number): { path: string; name: string } | undefined {
+  const segments = file.split("/");
+  for (let index = fromSegment; index < segments.length - 1; index += 1) {
+    const name = segments[index]!;
+    if (!IGNORED_DIRECTORIES.has(name)) continue;
+    return UNNAMED_IGNORED_DIRECTORIES.has(name) ? undefined : { path: segments.slice(0, index + 1).join("/"), name };
+  }
+  return undefined;
+}
+
+/**
+ * Segment index where a directory walk checks entries for `file`: `0` for a whole-repository scan (`dirs === null`),
+ * the matching walked directory's depth when `file` sits below one of `dirs`, or undefined outside walked directories.
+ */
+function walkStartSegment(file: string, dirs: readonly string[] | null): number | undefined {
+  if (dirs === null) return 0;
+  for (const dir of dirs) {
+    if (dir === ".") return 0;
+    if (file.startsWith(`${dir}/`)) return dir.split("/").length;
+  }
+  return undefined;
+}
+
+/** Increments the skipped-folder file count for `file` when a walk over `dirs` skips one of its parent folders. */
+function recordSkippedFile(file: string, dirs: readonly string[] | null, counts: Map<string, { name: string; fileCount: number }>): void {
+  const start = walkStartSegment(file, dirs);
+  const found = start === undefined ? undefined : skippedFolderOfFile(file, start);
+  if (found === undefined) return;
+  const existing = counts.get(found.path);
+  if (existing === undefined) counts.set(found.path, { name: found.name, fileCount: 1 });
+  else existing.fileCount += 1;
+}
+
+/**
+ * Folders in `root` whose non-ignored files a repository walk skips because their name is in `IGNORED_DIRECTORIES`
+ * (excluding VCS and `.rerail`). File-only scans (`--scope git-diff` or `--path <file>`) do not walk folders, so they
+ * report none unless a directory was passed via `--path`.
+ */
+function skippedScanFolders(root: string, paths: readonly string[] | null, audited: boolean): ScanSkippedFolder[] {
+  if (!audited) return [];
+  const dirs = paths === null ? null : walkedSubdirectories(root, paths);
+  if (dirs !== null && dirs.length === 0) return [];
+  const counts = new Map<string, { name: string; fileCount: number }>();
+  for (const file of repositoryFiles(root)) recordSkippedFile(file, dirs, counts);
+  return [...counts]
+    .sort(([left], [right]) => compareDeterministicStrings(left, right))
+    .map(([path, { name, fileCount }]) => ({ path, fileCount, reason: `Rerail skips folders named ${name}` }));
+}
+
 /** Runs the scan in its scratch folder and reports it: the scan's own database, always, with the home's only read and closed before the scan runs. */
 async function scanReport(
   scratch: string, options: HeadlessScanOptions,
@@ -712,6 +806,7 @@ async function scanReport(
   const rules = scanRules(audits, refRuleIds, options.rulesRef);
   const violations = scanViolations(audits, rules, root);
   const { audited, completed, failures } = scanOutcome(audits, unaudited, refRules?.skipped ?? []);
+  const skippedFolders = skippedScanFolders(root, paths, audited);
   return {
     schema: SCAN_SCHEMA,
     scanId,
@@ -734,6 +829,7 @@ async function scanReport(
     violations,
     failures,
     notRun,
+    skippedFolders,
     summary: { violations: violations.length, failures: failures.length },
   };
 }
@@ -752,7 +848,18 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
   return withScanScratch(home, scratch => scanReport(scratch, options, { root, home, useHome, packs, declared, scanId, startedAt }));
 }
 
-/** One line per violation, failure and rule on that does not run, then a summary: the text `rerail scan` prints without `--json`. */
+/** One line per skipped folder (up to `MAX_DESCRIBED_SKIPPED_FOLDERS`, with a `+N more` line if capped). */
+function describeSkippedFolders(skippedFolders: readonly ScanSkippedFolder[]): string[] {
+  const lines = skippedFolders.slice(0, MAX_DESCRIBED_SKIPPED_FOLDERS).map(({ path, fileCount, reason }) => {
+    const files = `${fileCount} ${fileCount === 1 ? "file" : "files"}`;
+    return `skipped folder ${clean(path)}/ (${files}): ${clean(reason)}`;
+  });
+  const extra = skippedFolders.length - MAX_DESCRIBED_SKIPPED_FOLDERS;
+  if (extra > 0) lines.push(`skipped folders: +${extra} more (pass --json to list all)`);
+  return lines;
+}
+
+/** One line per violation, failure, rule on that does not run and skipped folder, then a summary: the text `rerail scan` prints without `--json`. */
 export function describeScan(report: ScanReport): string {
   const lines = report.violations.map(violation => {
     const at = violation.path === null ? "" : `${violation.path}${violation.start === null ? "" : `:${violation.start.line}:${violation.start.column}`} `;
@@ -761,6 +868,7 @@ export function describeScan(report: ScanReport): string {
   for (const failure of report.failures) lines.push(`failure ${failure.code}${failure.path === null ? "" : ` ${failure.path}`}: ${failure.message}`);
   // A pack's name, in the reason, is what its pack.json says: no control characters reach the terminal.
   for (const { ruleId, reason } of report.notRun) lines.push(`not run [${clean(ruleId)}]: ${clean(reason)}`);
+  lines.push(...describeSkippedFolders(report.skippedFolders));
   const scope = report.scope === "git-diff" ? `git-diff${report.base === null ? "" : ` against ${report.base.ref}`}` : "repository";
   lines.push(`Scan ${report.status}: ${report.repository.displayName} (${scope}), ${report.rules.length} rules, ${report.summary.violations} violations, ${report.summary.failures} failures`);
   return lines.join("\n");
