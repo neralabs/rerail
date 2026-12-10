@@ -1,9 +1,9 @@
 /**
  * The journey review's HTML: one page per reviewed journey, with its emotion arc, each step's input beside the product's
- * output and its measures on every platform, and an index page that strings the journeys into the overall flow with a
- * journey-by-platform grid. Pure functions of the review data: no file, clock or network is read, every product text is
- * escaped, and images are inlined, so a page has no external asset. The platform switch is CSS alone, so a page read
- * from a downloaded artifact needs no script.
+ * output and its measures on every platform, and an index page that strings the journeys into the overall flow, with a
+ * table per platform of a row per step and a column per run, this run's beside earlier runs'. Pure functions of the
+ * review data: no file, clock or network is read, every product text is escaped, and images are inlined, so a page has
+ * no external asset. The platform switch is CSS alone, so a page read from a downloaded artifact needs no script.
  */
 import { attentionLine, capToReference, formatMs, judgeJourney, needsAttention, overage, type BudgetStatus, type StepVerdict } from "./compare.js";
 import { REFERENCE_PLATFORM, REVIEW_PLATFORMS, type JourneySpec, type ReviewRecord, type Score, type Screenshot, type SteerArrival, type StepInput, type StepRecord, type StepSpec, type Where } from "./types.js";
@@ -14,6 +14,8 @@ export interface RunInfo {
   runUrl?: string;
   /** The commit whose journeys ran. */
   commit?: string;
+  /** The branch the run was on (`GITHUB_REF_NAME`). */
+  branch?: string;
   /** When the pages were built, ISO 8601. */
   builtAt: string;
 }
@@ -647,12 +649,18 @@ figure{margin:14px 0 0}figcaption{font-size:12px;font-weight:600;color:var(--mut
 .matrix thead th b{display:block;font-size:14px;color:var(--foreground)}.matrix thead th small{font-weight:400}
 .matrix tbody th{font-weight:400;min-width:260px;max-width:380px}.matrix tbody th a{font-weight:600;font-size:14.5px;text-decoration:none;color:var(--foreground)}.matrix tbody th a:hover{color:var(--brand-foreground);text-decoration:underline}
 .matrix .sub{display:block;font-size:12.5px;color:var(--muted-foreground);margin-top:2px}
-.matrix details{margin-top:6px;font-size:12.5px;color:var(--muted-foreground)}.matrix summary{cursor:pointer;color:var(--stuck-foreground)}.matrix details ul{margin:6px 0 0;padding-left:18px}.matrix details li{margin:3px 0}
-.steps{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 6px}
 .sq{display:grid;place-items:center;width:16px;height:16px;border-radius:4px;background:var(--neutral);color:#fff}.sq .ico{width:11px;height:11px;stroke-width:2.6}.sq:hover{transform:scale(1.25);box-shadow:var(--lift)}
 .sq.s1,.sq.s2{background:var(--good)}.sq.s-1{background:var(--friction)}.sq.s-2{background:var(--stuck)}.sq.unrun{background:transparent;box-shadow:inset 0 0 0 1.5px var(--neutral)}
 .cellnote{font-size:12px;color:var(--muted-foreground)}.cellnote.bad{color:var(--stuck-foreground)}
 .na{color:var(--subtle-foreground);font-size:12.5px}
+.sq.none{background:transparent;box-shadow:inset 0 0 0 1.5px var(--border)}.sq.none::after{content:"";width:4px;height:4px;border-radius:50%;background:var(--subtle-foreground)}.sq.worse{box-shadow:0 0 0 2px var(--card),0 0 0 3.5px var(--stuck)}
+.history table{width:auto;min-width:100%}.history th,.history td{padding:3px 8px;border-bottom:0}.history tbody tr.first>*{border-top:1px solid var(--border);padding-top:10px}.history tbody tr:last-child>*{padding-bottom:10px}
+.history thead th{white-space:nowrap}.history thead th.run{text-align:left;font-size:12px}.history thead th.run small{display:block;max-width:110px;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--subtle-foreground);font-family:var(--font-mono);font-size:11px}
+.history .now{background:var(--brand-subtle)}.history thead th.now{background:color-mix(in srgb,var(--brand) 10%,var(--background))}
+.history tbody th.journey{vertical-align:top;min-width:240px;max-width:340px;font-weight:400}.history th.journey .cellnote{display:block;margin-top:2px}
+.history tbody th.os{font-weight:400;font-size:12px;color:var(--muted-foreground);white-space:nowrap;min-width:0;max-width:none;vertical-align:middle}
+.history .strip{display:flex;gap:3px}.history .strip .sq{width:14px;height:14px;border-radius:3px;flex:none}.history .strip .sq .ico{width:10px;height:10px}.history td.then{padding-left:14px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:var(--muted-foreground);margin:0 0 6px}.keynote{font-size:12px;color:var(--muted-foreground);margin:0 0 14px;max-width:90ch}.key span{display:inline-flex;align-items:center;gap:6px}.key .sq{width:14px;height:14px;border-radius:3px}.key .sq .ico{width:10px;height:10px}.key .sq:hover{transform:none;box-shadow:none}
 footer{font-size:12.5px;color:var(--muted-foreground);border-top:1px solid var(--border);padding-top:16px;margin-top:36px;max-width:90ch}
 @media (max-width:820px){main,.topbar .in{padding-left:16px;padding-right:16px}.by,.cand code,.product{display:none}.switch{position:static;width:100%}.seg{padding:6px 10px}.matrix tbody th{min-width:150px}h1{font-size:25px}.tops,.outcome{grid-template-columns:1fr}.exchange{grid-template-columns:1fr}.arrow{height:14px}.arrow::before,.arrow::after{display:none}.seg{min-width:0;flex:1}}
@@ -723,28 +731,105 @@ ${footer(run, primary.platform)}`;
   return page(`Journey review · ${spec.title}`, primary.core, body, switchStyle(platforms));
 }
 
-/** A journey's cell on one platform of the index's grid: a square per step, linking to its card. */
-function gridCell(review: JourneyReview, view: PlatformView): string {
-  if (view.verdicts === undefined) return `<td><span class="na">Not run on this platform</span></td>`;
-  const squares = view.verdicts.map((verdict, index) => stepSquare(review, verdict, index)).join("");
-  const attention = view.verdicts.filter(needsAttention).length;
-  const unrun = view.verdicts.filter((verdict) => verdict.record === undefined).length;
-  return `<td data-os="${platformKey(view.platform)}"><div class="steps">${squares}</div><span class="cellnote${attention === 0 ? "" : " bad"}">${escapeHtml(cellNote(attention, unrun, view.platform === REFERENCE_PLATFORM))}</span></td>`;
+/** A run whose review data the index shows beside this run's, so a step that got worse stands out. */
+export interface HistoryRun {
+  /** The run's page, which its column's heading links to. */
+  runUrl?: string;
+  /** The commit whose journeys ran. */
+  commit?: string;
+  /** The branch the run was on; the heading names it when it is not main. */
+  branch?: string;
+  /** When its review was built, ISO 8601. */
+  builtAt: string;
+  records: ReviewRecord[];
 }
 
-/** A step's square in the grid, coloured by its score there, with what happened in its tooltip. */
-function stepSquare(review: JourneyReview, verdict: StepVerdict, index: number): string {
-  const ran = verdict.record !== undefined;
-  const what = !ran ? "not run" : needsAttention(verdict) ? attentionLine(verdict) : FEELINGS[verdict.score].word;
+/** The most earlier runs the index shows. */
+export const HISTORY_RUNS = 10;
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** An ISO 8601 time as a column heading reads it, in UTC: `2026-12-10T08:45:06Z` reads `Dec 10, 08:45`. */
+export function shortTime(iso: string): string {
+  const match = /^\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2})/u.exec(iso);
+  return match === null ? iso : `${MONTHS[Number(match[1]) - 1] ?? match[1]} ${Number(match[2])}, ${match[3]}`;
+}
+
+/** The reviews of `records`, one per spec that has any, judged with this run's budgets so every column reads alike. */
+export function reviewsOf(specs: readonly JourneySpec[], records: readonly ReviewRecord[]): JourneyReview[] {
+  return specs.flatMap((spec) => {
+    const own = records.filter((record) => record.journey === spec.id);
+    return own.length === 0 ? [] : [reviewJourney(spec, own)];
+  });
+}
+
+/** One column of the index: a run's verdicts by journey, then platform. A journey or platform with no record is absent. */
+interface Column {
+  /** This run's column links each square to its step's card; an earlier run's to that run's page. */
+  current: boolean;
+  run: { runUrl?: string; commit?: string; branch?: string; builtAt: string };
+  verdicts: Map<string, Map<string, StepVerdict[]>>;
+}
+
+function columnOf(reviews: readonly JourneyReview[], platforms: readonly string[], current: boolean, run: Column["run"]): Column {
+  const verdicts = new Map(
+    reviews.map((review) => [review.spec.id, new Map(platformViews(review, platforms).flatMap((view) => (view.verdicts === undefined ? [] : [[view.platform, view.verdicts] as const])))] as const),
+  );
+  return { current, run, verdicts };
+}
+
+/** A column's heading: when it ran, linking to the run, and its commit, with its branch when that is not main. */
+function columnHead(column: Column): string {
+  const when = column.current ? "This run" : shortTime(column.run.builtAt);
+  const linked = column.run.runUrl === undefined || column.current ? escapeHtml(when) : `<a href="${escapeHtml(column.run.runUrl)}">${escapeHtml(when)}</a>`;
+  const commit = column.run.commit === undefined ? "" : column.run.commit.slice(0, 7);
+  const branch = column.run.branch === undefined || column.run.branch === "main" ? "" : column.run.branch;
+  const under = [column.current ? shortTime(column.run.builtAt) : "", commit, branch].filter((part) => part !== "").map(escapeHtml).join("<br>");
+  return `<th scope="col" class="run${column.current ? " now" : ""}"${branch === "" ? "" : ` title="${escapeHtml(branch)}"`}>${linked}<small>${under}</small></th>`;
+}
+
+/** What a square's tooltip says happened at a step. */
+function squareWhat(verdict: StepVerdict): string {
+  if (verdict.record === undefined) return "not reached";
   const capped = verdict.cappedFrom === undefined ? "" : `, as on ${platformName(REFERENCE_PLATFORM)}`;
-  const name = `${escapeHtml(verdict.spec.title)}: ${escapeHtml(what + capped)}`;
-  const glyph = ran && verdict.score !== 0 ? icon(FEELINGS[verdict.score].icon) : "";
-  return `<a class="sq ${ran ? `s${verdict.score}` : "unrun"}" href="${pageFile(review.spec.id)}#step-${index + 1}" title="${index + 1}. ${name}" aria-label="Step ${index + 1}, ${name}">${glyph}</a>`;
+  return (needsAttention(verdict) ? attentionLine(verdict) : FEELINGS[verdict.score].word) + capped;
 }
 
 /**
- * Under a grid cell's squares: how many steps need attention, and how many the run never reached. Off the reference
- * platform response times are not judged, so a clean cell there says no step needs attention, not that all are in budget.
+ * A step's square in one run, coloured by its score there, with what happened in its tooltip. It is ringed when the
+ * step reads worse than in the nearest earlier run that reached it: a regression.
+ */
+function historySquare(spec: JourneySpec, index: number, platform: string, column: Column, verdict: StepVerdict | undefined, earlier: StepVerdict | undefined): string {
+  const step = spec.steps[index]!;
+  const where = `${platformName(platform)}${column.current ? "" : `, ${shortTime(column.run.builtAt)}`}`;
+  if (verdict === undefined) {
+    const name = escapeHtml(`${index + 1}. ${step.title} (${where}): no data`);
+    return `<i class="sq none" title="${name}" aria-label="${name}"></i>`;
+  }
+  const ran = verdict.record !== undefined;
+  const worse = ran && earlier !== undefined && verdict.score < earlier.score;
+  const name = escapeHtml(`${index + 1}. ${step.title} (${where}): ${squareWhat(verdict)}${worse ? ", worse than the run before" : ""}`);
+  const glyph = ran && verdict.score !== 0 ? icon(FEELINGS[verdict.score].icon) : "";
+  const classes = `sq ${ran ? `s${verdict.score}` : "unrun"}${worse ? " worse" : ""}`;
+  const href = column.current ? `${pageFile(spec.id)}#step-${index + 1}` : column.run.runUrl;
+  return href === undefined ? `<i class="${classes}" title="${name}" aria-label="${name}">${glyph}</i>` : `<a class="${classes}" href="${escapeHtml(href)}" title="${name}" aria-label="${name}">${glyph}</a>`;
+}
+
+/** The step's verdict on `platform` in `column`, when the column's run has a record of the journey there. */
+const verdictIn = (column: Column, spec: JourneySpec, platform: string, index: number): StepVerdict | undefined => column.verdicts.get(spec.id)?.get(platform)?.[index];
+
+/** The nearest column right of `at` that reached the step on `platform`, for the regression ring. */
+function earlierReached(columns: readonly Column[], at: number, spec: JourneySpec, platform: string, index: number): StepVerdict | undefined {
+  for (const column of columns.slice(at + 1)) {
+    const verdict = verdictIn(column, spec, platform, index);
+    if (verdict?.record !== undefined) return verdict;
+  }
+  return undefined;
+}
+
+/**
+ * Under a journey's title: how many steps need attention in this run, and how many it never reached. Off the reference
+ * platform response times are not judged, so a clean journey there says no step needs attention, not that all are in budget.
  */
 function cellNote(attention: number, unrun: number, reference: boolean): string {
   const parts = [attention === 0 ? "" : `${attention} need${attention === 1 ? "s" : ""} attention`, unrun === 0 ? "" : `${unrun} not run`].filter((part) => part !== "");
@@ -752,43 +837,70 @@ function cellNote(attention: number, unrun: number, reference: boolean): string 
   return reference ? "Every step within budget" : "No step needs attention";
 }
 
-/** The index: the reviewed journeys in the overall flow's order, in a grid of a square per step on each platform. */
-export function renderIndex(reviews: readonly JourneyReview[], missing: readonly JourneySpec[], run: RunInfo): string {
+/** A journey's note under its title: this run's state on the reference platform, or that it has no data. */
+function journeyNote(spec: JourneySpec, columns: readonly Column[], reviewed: boolean): { text: string; bad: boolean } {
+  const byPlatform = columns[0]!.verdicts.get(spec.id);
+  if (!reviewed || byPlatform === undefined) return { text: "No review data in this run", bad: true };
+  const [platform, verdicts] = byPlatform.has(REFERENCE_PLATFORM) ? [REFERENCE_PLATFORM, byPlatform.get(REFERENCE_PLATFORM)!] : [...byPlatform.entries()][0]!;
+  const attention = verdicts.filter(needsAttention).length;
+  const unrun = verdicts.filter((verdict) => verdict.record === undefined).length;
+  return { text: `${cellNote(attention, unrun, platform === REFERENCE_PLATFORM)} on ${platformName(platform)}`, bad: attention > 0 };
+}
+
+/**
+ * A journey's rows: one per platform, its title spanning them, and in each run's column the platform's squares, a step
+ * each in order, so the steps line up from platform to platform and from run to run.
+ */
+function journeyRows(spec: JourneySpec, platforms: readonly string[], columns: readonly Column[], reviewed: boolean): string {
+  const note = journeyNote(spec, columns, reviewed);
+  const title = reviewed ? `<a href="${pageFile(spec.id)}">${escapeHtml(spec.title)}</a>` : `<b>${escapeHtml(spec.title)}</b>`;
+  const head = `<th scope="rowgroup" rowspan="${platforms.length}" class="journey">${title}<span class="sub">${spec.steps.length} steps</span><span class="cellnote${note.bad ? " bad" : ""}">${escapeHtml(note.text)}</span></th>`;
+  const rows = platforms.map((platform, row) => {
+    const cells = columns
+      .map((column, at) => {
+        const squares = spec.steps.map((_, index) => historySquare(spec, index, platform, column, verdictIn(column, spec, platform, index), earlierReached(columns, at, spec, platform, index))).join("");
+        return `<td class="${column.current ? "now" : "then"}"><div class="strip">${squares}</div></td>`;
+      })
+      .join("");
+    return `<tr class="${row === 0 ? "first" : ""}">${row === 0 ? head : ""}<th scope="row" class="os">${escapeHtml(platformName(platform))}</th>${cells}</tr>`;
+  });
+  return `<tbody>${rows.join("")}</tbody>`;
+}
+
+/**
+ * The index: one table, a block of rows per reviewed journey in the overall flow's order, a row per platform in it, and
+ * a column per run: this run's first, then up to {@link HISTORY_RUNS} earlier runs, newest first, each judged with this
+ * run's budgets. A cell is the platform's steps in that run, a square each, so a journey reads as a tight matrix of
+ * platforms by steps, run by run. `specs` is every reviewed journey, in that order; one with no review in this run is
+ * listed with no data, as is any step an earlier run did not record.
+ */
+export function renderIndex(reviews: readonly JourneyReview[], specs: readonly JourneySpec[], run: RunInfo, history: readonly HistoryRun[] = []): string {
+  const ordered = [...specs, ...reviews.map((review) => review.spec).filter((spec) => !specs.includes(spec))];
+  const reviewed = new Set(reviews.map((review) => review.spec.id));
   const records = reviews.flatMap((review) => [review.primary, ...review.others]);
-  const platforms = platformsOf(records);
-  const allViews = reviews.map((review) => platformViews(review, platforms));
-  const head = platforms
-    .map((platform) => {
-      const verdicts = allViews.flatMap((views) => views.find((view) => view.platform === platform)?.verdicts ?? []);
-      const attention = verdicts.filter(needsAttention).length;
-      const journeys = allViews.filter((views) => views.some((view) => view.platform === platform && view.record !== undefined)).length;
-      return `<th scope="col"><b>${escapeHtml(platformName(platform))}</b><small>${journeys} journeys, ${attention} step${attention === 1 ? "" : "s"} need${attention === 1 ? "s" : ""} attention${platform === REFERENCE_PLATFORM ? "<br>budget reference" : ""}</small></th>`;
-    })
-    .join("");
-  const rows = reviews
-    .map((review, at) => {
-      const attention = review.verdicts.filter(needsAttention);
-      const detail =
-        attention.length === 0
-          ? ""
-          : `<details><summary>What needs attention on ${escapeHtml(platformName(review.primary.platform))}</summary><ul>${attention.map((verdict) => `<li>${escapeHtml(verdict.spec.title)}: ${escapeHtml(attentionLine(verdict))}</li>`).join("")}</ul></details>`;
-      return `<tr><th scope="row"><a href="${pageFile(review.spec.id)}">${escapeHtml(review.spec.title)}</a><span class="sub">${review.verdicts.length} steps</span>${detail}</th>${allViews[at]!.map((view) => gridCell(review, view)).join("")}</tr>`;
-    })
-    .concat(missing.map((spec) => `<tr><th scope="row"><span class="sub"><b>${escapeHtml(spec.title)}</b></span></th><td colspan="${platforms.length}"><span class="na">No review data in this run</span></td></tr>`))
-    .join("\n");
+  const earlier = [...history].sort((a, b) => b.builtAt.localeCompare(a.builtAt)).slice(0, HISTORY_RUNS);
+  const platforms = platformsOf([...records, ...earlier.flatMap((each) => each.records)]);
+  const columns = [
+    columnOf(reviews, platforms, true, run),
+    ...earlier.map((each) => columnOf(reviewsOf(ordered, each.records), platforms, false, each)),
+  ];
+  const shown = platforms.filter((platform) => columns.some((column) => [...column.verdicts.values()].some((byPlatform) => byPlatform.has(platform))));
+  const rowsOf = shown.length === 0 ? [REFERENCE_PLATFORM] : shown;
   // Every record of a run is of one candidate; were they not, each is named, so no page passes one off as another.
   const cores = [...new Set(records.map((record) => record.core))];
   const tags = [...new Set(cores.map((core) => releaseCandidate(core).tag))];
+  const rest = earlier.length === 0 ? "" : `, then the ${earlier.length === 1 ? "run" : `${earlier.length} runs`} before it, newest first`;
   const candidate =
     cores.length === 0
       ? `<h1>The overall flow, journey by journey</h1>`
       : `<h1>Release candidate ${tags.map(escapeHtml).join(", ")}</h1>
-<p class="lede">${cores.map((core) => escapeHtml(candidateLine(core))).join("<br>")} The journeys in the order a person meets them, with a square per step on each platform.</p>`;
+<p class="lede">${cores.map((core) => escapeHtml(candidateLine(core))).join("<br>")} The journeys in the order a person meets them, a row per platform with a square per step: this run's first${rest}.</p>`;
   const keySquare = (score: Score): string => `<i class="sq s${score}">${score === 0 ? "" : icon(FEELINGS[score].icon)}</i>`;
-  const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and never reads happier than ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s response time for the same step allows.</p>`;
+  const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span><span><i class="sq none"></i>No data</span><span><i class="sq s-1 worse"></i>Worse than the run before</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and never reads happier than ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s response time for the same step allows. Earlier runs are judged with this run's budgets.</p>`;
   const body = `${candidate}
 ${key}
-<div class="matrix"><table><thead><tr><th scope="col">Journey</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
+<div class="matrix history"><table><thead><tr><th scope="col">Journey</th><th scope="col"><span class="sr">Platform</span></th>${columns.map(columnHead).join("")}</tr></thead>
+${ordered.map((spec) => journeyRows(spec, rowsOf, columns, reviewed.has(spec.id))).join("\n")}</table></div>
 ${footer(run, reviews[0]?.primary.platform ?? REFERENCE_PLATFORM)}`;
   return page(tags.length === 0 ? "Journey review" : `Journey review · ${tags.join(", ")}`, cores.length === 1 ? cores[0] : undefined, body);
 }

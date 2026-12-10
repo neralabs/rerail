@@ -5,14 +5,14 @@ import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JOURNEYS } from "./manifest.js";
-import { buildReview, readRecords, reviewHeadline, runInfo, summaryLines } from "./review/build.js";
+import { buildReview, readHistory, readRecords, reviewHeadline, runInfo, summaryLines, writeData } from "./review/build.js";
 import { attentionLine, budgetStatus, capToReference, formatMs, judgeStep, overage } from "./review/compare.js";
 import { journeyReview } from "./review/recorder.js";
 import { redactText } from "./review/redact.js";
 import { sandboxRedaction } from "./review/sandbox-review.js";
 import { reviewedSetUp } from "./review/setup-steps.js";
 import type { SetupProgress, SetupScreens } from "./support/install.js";
-import { ansiToHtml, escapeHtml, hookResponses, hurtsMost, releaseCandidate, renderIndex, renderJourney, reviewJourney, wouldHelp } from "./review/render.js";
+import { ansiToHtml, escapeHtml, HISTORY_RUNS, hookResponses, hurtsMost, releaseCandidate, renderIndex, renderJourney, reviewJourney, shortTime, wouldHelp, type HistoryRun } from "./review/render.js";
 import { REVIEWED_JOURNEYS, reviewedJourney } from "./review/steps.js";
 import type { JourneySpec, ReviewRecord, StepRecord, StepSpec } from "./review/types.js";
 
@@ -245,6 +245,43 @@ describe("the review page", () => {
     expect(renderIndex([], [JOURNEY], RUN)).not.toContain("Release candidate");
   });
 
+  it("puts each journey on the index as a row per platform of a square per step, in a column per run: this run's, then earlier runs newest first", () => {
+    const now = reviewJourney(JOURNEY, [record([ran({ id: "a" }), ran({ id: "b", responseMs: 20_000 })]), record([ran({ id: "a" })], "win32-x64")]);
+    const earlier = (builtAt: string, steps: StepRecord[], extra: Partial<HistoryRun> = {}): HistoryRun => ({ builtAt, runUrl: `https://example.test/runs/${builtAt.slice(8, 10)}`, records: [record(steps)], ...extra });
+    const history = [
+      earlier("2026-12-05T07:20:00.000Z", [ran({ id: "a" }), ran({ id: "b" })], { commit: "0123456789abcdef", branch: "a-branch" }),
+      earlier("2026-12-06T07:20:00.000Z", [ran({ id: "a" }), ran({ id: "b" })], { commit: "fedcba9876543210" }),
+    ];
+    const html = renderIndex([now], [JOURNEY], { ...RUN, commit: "aaaaaaaaaaaa" }, history);
+    expect(html.match(/<table>/gu), "one table").toHaveLength(1);
+    // The columns: this run's, then Dec 6's, then Dec 5's, whatever order the history came in.
+    const heads = [...html.matchAll(/<th scope="col" class="run[^"]*"[^>]*>(.*?)<small>(.*?)<\/small>/gu)].map(([, when = "", under = ""]) => `${when.replace(/<[^>]+>/gu, "")} | ${under}`);
+    expect(heads).toEqual(["This run | Dec 7, 00:00<br>aaaaaaa", "Dec 6, 07:20 | fedcba9", "Dec 5, 07:20 | 0123456<br>a-branch"]);
+    // A row per platform with data in any run, Linux x64 first, each with a square per step in each run.
+    const rows = [...html.matchAll(/<th scope="row" class="os">(.*?)<\/th>(.*?)<\/tr>/gu)];
+    expect(rows.map(([, os]) => os)).toEqual(["Linux x64", "Windows x64"]);
+    for (const [, , cells = ""] of rows) for (const strip of cells.split('<div class="strip">').slice(1)) expect(strip.match(/class="sq /gu), "a square per step").toHaveLength(JOURNEY.steps.length);
+    // Step B went over budget this run after two runs within it: its square is ringed.
+    expect(html).toMatch(/<a class="sq s-1 worse" href="fresh-install\.html#step-2" title="2\. Step B \(Linux x64\): 20 s \(acceptable 10 s\), worse than the run before"/u);
+    expect(html, "an earlier run's square links to its run").toContain('href="https://example.test/runs/06" title="1. Step A (Linux x64, Dec 6, 07:20): ');
+    expect(html, "a step no earlier run recorded is never worse").not.toMatch(/Step C[^"]*worse/u);
+    // Windows x64 has no earlier record: no data there.
+    expect(html).toContain('<i class="sq none" title="1. Step A (Windows x64, Dec 6, 07:20): no data"');
+    // A journey with no record in this run: listed, with no data in this run's column.
+    const missing = renderIndex([], [JOURNEY], RUN, history);
+    expect(missing).toContain("No review data in this run");
+    expect(missing).toContain('<i class="sq none" title="1. Step A (Linux x64): no data"');
+    expect(shortTime("2026-01-02T03:04:05Z")).toBe("Jan 2, 03:04");
+  });
+
+  it(`shows at most ${HISTORY_RUNS} earlier runs, the newest`, () => {
+    const history = Array.from({ length: HISTORY_RUNS + 2 }, (_, day): HistoryRun => ({ builtAt: `2026-11-${String(day + 10).padStart(2, "0")}T07:00:00.000Z`, records: [record([ran({ id: "a" })])] }));
+    const html = renderIndex([reviewJourney(JOURNEY, [record([ran({ id: "a" })])])], [JOURNEY], RUN, history);
+    expect(html.match(/<th scope="col" class="run"/gu)).toHaveLength(HISTORY_RUNS);
+    expect(html).toContain("Nov 21, 07:00");
+    expect(html).not.toContain("Nov 11, 07:00");
+  });
+
   it("shows the coding agent's mistake only for a journey that has one", () => {
     expect(renderJourney(reviewJourney(JOURNEY, [record(steps)]), RUN)).toContain("The mistake");
     const { mistake: _left, ...noAgent } = JOURNEY;
@@ -398,8 +435,24 @@ describe("building the review", () => {
     expect(readFileSync(output, "utf8")).toBe("earlier=kept\nheadline=no review data in this run\n");
   });
 
+  it("writes this run's data without screenshots or output, and reads earlier runs' back as history", () => {
+    const history = scratch();
+    const shot = { png: "iVBOR", width: 1, height: 1, pins: [] };
+    writeData([record([ran({ id: "a", productText: "Added.", screenshot: shot })])], join(history, "7"), { ...RUN, runUrl: "https://example.test/runs/7", branch: "main" });
+    mkdirSync(join(history, "8"));
+    writeFileSync(join(history, "8", "fresh-install.linux-x64.json"), JSON.stringify(record([ran({ id: "a" })])));
+    mkdirSync(join(history, "9"));
+    writeFileSync(join(history, "9", "run.json"), "{");
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const runs = readHistory(history);
+    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([expect.stringMatching(/run\.json is left out, as it could not be read as JSON: /u)]);
+    warned.mockRestore();
+    expect(runs, "a folder without run.json is no run").toEqual([{ ...RUN, runUrl: "https://example.test/runs/7", branch: "main", records: [record([ran({ id: "a" })])] }]);
+    expect(readHistory(join(history, "none"))).toEqual([]);
+  });
+
   it("names the run from GitHub's variables", () => {
-    expect(runInfo({ GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "7", JOURNEYS_COMMIT: "abc" }, RUN.builtAt)).toEqual({ ...RUN, runUrl: "https://github.com/o/r/actions/runs/7", commit: "abc" });
+    expect(runInfo({ GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "7", JOURNEYS_COMMIT: "abc", GITHUB_REF_NAME: "main" }, RUN.builtAt)).toEqual({ ...RUN, runUrl: "https://github.com/o/r/actions/runs/7", commit: "abc", branch: "main" });
     expect(runInfo({}, RUN.builtAt)).toEqual(RUN);
   });
 });

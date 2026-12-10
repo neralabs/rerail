@@ -37,8 +37,13 @@ within optimal. +2 only from a person.
 
 ## Reading a page
 
-The index is a grid: a row per journey, a column per platform (Linux x64, macOS arm64, Windows x64), and a square per
-step coloured by its score there, linking to the step. On a journey's page, the platform switch picks whose arc, output
+The index is one table: a block of rows per journey in the overall flow's order, a row per platform in it (Linux x64,
+macOS arm64, Windows x64), and a column per run: this run's first, then up to ten earlier runs, newest first. A cell is
+the platform's steps in that run, a square each coloured by its score, so the steps line up from platform to platform
+and from run to run. A square links to its step's card in this run's column and to the run's page in the others.
+Earlier runs are judged with this run's budgets, so a column reads alike whenever its run was, and a square that reads
+worse than the nearest earlier run that reached the step is ringed: a regression. A run with no record of a journey on
+a platform shows its steps there as no data. On a journey's page, the platform switch picks whose arc, output
 and scores show; the measures table under each step always has every platform, with the picked one marked. A step's
 card puts its input beside Rerail's output, then what was expected beside what happened. Off Linux x64, where response times are
 not judged, a step's score never reads happier than Linux x64's response time for it allows (`capToReference`); the
@@ -56,6 +61,12 @@ so. Response times move with the runner's load, so they
 are compared with the budgets on Linux x64 only (`REFERENCE_PLATFORM`); the other platforms' times show beside them.
 Interactions and steers are compared everywhere. The run summary lists each step that needs attention on Linux x64, and
 each reviewed journey with no Linux x64 data, so it never reads clean without it.
+
+The history comes from main's nightly runs (`journeys-nightly.yml`). Each run's `summary` job uploads its review data
+as the artifact `journeys-review-data` (`build.ts --data`: which run it is, and its records without screenshots or
+output, kept 90 days), and downloads the data of main's latest nightly runs before it builds the pages (`--history`).
+Listing those runs needs `actions: read`, which every caller of `journeys.yml` grants. A run whose data is gone, or a
+download that fails, only leaves that run out.
 
 The nightly run (`journeys-nightly.yml`) links the review from its tracking issue: `journeys.yml` gives the uploaded
 artifact's address and the summary's head line as its `review-url` and `review-headline` outputs, and each text the
