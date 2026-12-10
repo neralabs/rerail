@@ -5,7 +5,9 @@ import { describe, expect, it } from "vitest";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
-import { recordedRuleFiles, recordEveryRepositoryRules } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
+import { checkoutRecordedRules, recordedRepositoryRules, recordedRuleFiles, recordEveryRepositoryRules } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
+import { checkouts } from "../../../../src/engine/storage/schema.js";
+import { eq } from "drizzle-orm";
 import { exportRulesDump, importRulesDump, type RulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
 import { loadCheckoutRuleSet, setUpRepository } from "../../../../src/engine/catalog/rule-configuration.js";
 import { WORKTREE_PACK_ID } from "../../../../src/engine/catalog/worktree-pack.js";
@@ -107,6 +109,26 @@ describe("a repository's own rules in every checkout of it", () => {
     expect(modeIn(db, linked, "no-print")).toBe("steer");
     // Its own checkout leaves the broken file's rule out, as it did before rules were recorded.
     expect(modeIn(db, main, "no-print")).toBeUndefined();
+    // Another change in the main checkout records it again whole: the broken file's last good copy stays.
+    writeRule(main, "no-input.json", jsonRule("no-input", "log"));
+    expect(modeIn(db, linked, "no-input")).toBe("log");
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
+  });
+
+  it("records a linked worktree's own rules for that checkout alone, and forgets them with the checkout", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("linked");
+    writeRule(linked, "no-input.json", jsonRule("no-input", "steer"));
+    expect(modeIn(db, linked, "no-input")).toBe("steer");
+
+    expect(checkoutRecordedRules(db, linked).map(rule => [rule.ruleId, rule.fileName])).toEqual([["no-input", "no-input.json"]]);
+    expect(modeIn(db, main, "no-input")).toBeUndefined();
+    const { repositoryKey } = recordCheckout(db, main, "person");
+    expect(recordedRepositoryRules(db, repositoryKey)).toEqual([]);
+
+    db.delete(checkouts).where(eq(checkouts.checkoutPath, linked)).run();
+    expect(checkoutRecordedRules(db, linked)).toEqual([]);
   });
 
   it("drops a clone's rules once the clone is gone from disk", async () => {

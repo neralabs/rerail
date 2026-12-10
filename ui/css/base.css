@@ -147,7 +147,7 @@ body[data-scrolled="1"] .topbar{box-shadow:var(--bar-shadow)}
 @media (min-width:1100px){ .navtoggle{margin-left:calc(8px - var(--gutter));margin-right:calc(var(--gutter) - 58px)} }
 html[data-nav="hidden"] .cwrap{display:block}
 html[data-nav="hidden"] #sidenav{display:none!important}
-/* The repository as a pill; a chevron and a menu only when Rerail knows another repo to switch to. */
+/* The repository as a pill; a chevron and a menu only when there is another repo, or another checkout of this one, to choose. */
 .repopick{position:relative;display:flex;align-items:center;margin-left:-6px}
 .repopill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:var(--pill);background:var(--menu-rest);font-size:13px;color:var(--muted-foreground)}
 button.repopill{padding-right:8px}
@@ -168,6 +168,19 @@ button.repopill:hover,.repopill[aria-expanded="true"]{background:var(--subtle);c
 .rglyph{grid-column:1;grid-row:1;display:inline-flex;width:20px;height:20px;padding:3px;color:var(--brand-foreground)}
 .rglyph .ico,.rcheck .ico,.rgo .ico{display:block}
 .repomenu .sub{margin:3px 0 0;padding:8px 10px 6px;border-top:1px solid var(--border);font-size:12px;line-height:1.5;color:var(--muted-foreground)}
+/* A repository with several checkouts: its option, and beside it the expander of its checkouts (a caret that turns
+ * down when open); the list hangs under the repository's name on a rule, an option per checkout without the glyph. */
+.repoitem{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px}
+.rexpand{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--radius-md);color:var(--muted-foreground)}
+.rexpand:hover,.rexpand[aria-expanded="true"]{background:var(--subtle);color:var(--foreground)}
+.rexpand .ico{display:block;transform:rotate(-90deg);transition:transform .15s}
+.rexpand[aria-expanded="true"] .ico{transform:none}
+.rcheckouts{display:grid;gap:1px;margin:0 0 3px 20px;padding-left:6px;border-left:1px solid var(--border)}
+.repomenu .rcheckouts [role="option"]{grid-template-columns:minmax(0,1fr) 16px}
+.repomenu .rcheckouts [role="option"] b,.repomenu .rcheckouts [role="option"] .rline{grid-column:1}
+.repomenu .rcheckouts [role="option"] .rcheck{grid-column:2}
+.rcheckouts .rnote{margin:0;padding:7px 10px;font-size:12px;color:var(--muted-foreground)}
+.rcheckouts .rnote.err{color:var(--danger-foreground)}
 .status{margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;color:var(--muted-foreground);font-size:12px;text-align:right}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--success);flex:none}
 .status .verwrap{display:inline-flex;align-items:center;gap:8px;margin-right:6px}

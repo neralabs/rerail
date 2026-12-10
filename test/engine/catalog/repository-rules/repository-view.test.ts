@@ -71,6 +71,16 @@ describe("a repository's own rules read with no checkout, as the dashboard's rep
         body: JSON.stringify({ repository: repositoryKey, owner: "repository", targets: [{ kind: "rule", id: "no-print" }], mode: "steer" }),
       });
       expect(set.status).toBe(200);
+
+      // The checkout list reads each checkout as it is: the worktree's own rule, which no main checkout holds, is its alone.
+      mkdirSync(join(root, "linked", ".rerail", "rules"), { recursive: true });
+      writeFileSync(join(root, "linked", ".rerail", "rules", "no-input.json"), JSON.stringify(codeRule("no-input", { mode: "steer" })));
+      const listed2 = await app.request(`/api/repository/checkouts?${query}`);
+      expect(listed2.status).toBe(200);
+      expect(((await listed2.json()) as { checkouts: unknown[] }).checkouts).toEqual([
+        { checkoutPath: main, main: true, branch: "main", state: "stopped", onlyHere: [] },
+        { checkoutPath: join(root, "linked"), main: false, branch: "linked", state: "stopped", onlyHere: [{ ruleId: "no-input", fileName: "no-input.json" }] },
+      ]);
     } finally {
       stores.close();
     }

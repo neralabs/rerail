@@ -395,6 +395,17 @@ declare module "*/ui/routes.js" {
   export function bootRoute(search: string, hash: string): Route & { view: ViewName };
   export function urlFor(href: string, route: Partial<Route>, session?: string | null): string;
   export function repositoryUrl(href: string, key: string | null): string;
+  export function checkoutUrl(href: string, key: string, checkoutPath: string): string;
+}
+
+declare module "*/ui/render/repos.js" {
+  /** A checkout as `GET /api/repository/checkouts` lists it. */
+  export interface RepositoryCheckout {
+    checkoutPath: string; main: boolean; branch: string | null; state: "stopped" | "not-set-up" | "started";
+    onlyHere: ReadonlyArray<{ ruleId: string; fileName: string }>;
+  }
+  export interface CheckoutRow { checkoutPath: string; label: string; line: string; selected: boolean }
+  export function checkoutRows(checkouts: readonly RepositoryCheckout[], scopedCheckout: string | null): CheckoutRow[];
 }
 
 declare module "*/ui/views/index.js" {

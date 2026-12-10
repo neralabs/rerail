@@ -306,27 +306,39 @@ export const libraryRules = sqliteTable(
 );
 
 /**
- * The rule files of a repository's own rules (`.rerail/rules/`) as Rerail last read them in one of its checkouts on this
- * machine, one row per rule id, so every checkout of the repository runs them, committed or not (`recorded-rules.ts`).
- * The checkouts' files are what counts: a row follows its file, from the main checkout first, then the checkout recorded
- * first, and goes when no checkout holds the file any more. Only a checkout whose folder is gone leaves its row standing.
+ * The rule files of a repository's own rules (`.rerail/rules/`) as Rerail last read them, one row per checkout and file
+ * (`recorded-rules.ts`): a copy of each checkout's folder, never a choice between checkouts. Which copy runs where is
+ * read from these rows: every checkout runs the main checkouts' (the one recorded first, where two hold a rule id) and
+ * its own files; a linked worktree's rows run nowhere else, and the dashboard lists them as that checkout's. A row
+ * follows its file: written when the file loads, kept with the last copy that loaded while the file is broken, gone with
+ * the file, and gone with its checkout when Rerail forgets it.
  */
-export const repositoryRuleFiles = sqliteTable(
-  "repository_rule_files",
+export const checkoutRuleFiles = sqliteTable(
+  "checkout_rule_files",
   {
+    /** The checkout whose `.rerail/rules/` holds the file. */
+    checkoutPath: text("checkout_path")
+      .notNull()
+      .references(() => checkouts.checkoutPath, { onDelete: "cascade", onUpdate: "cascade" }),
+    /** The file's name in `.rerail/rules/`. */
+    fileName: text("file_name").notNull(),
     repositoryKey: text("repository_key")
       .notNull()
       .references(() => repositories.repositoryKey, { onDelete: "cascade", onUpdate: "cascade" }),
+    /**
+     * Whether the checkout is a clone's own (its `.git` a folder, or none), not a linked worktree: only a main checkout's
+     * rows run in the repository's other checkouts.
+     */
+    main: integer("main", { mode: "boolean" }).notNull(),
     ruleId: text("rule_id").notNull(),
-    /** The file's name in `.rerail/rules/`. */
-    fileName: text("file_name").notNull(),
-    /** The checkout whose file the row holds. */
-    checkoutPath: text("checkout_path").notNull(),
     document: text("document_json", { mode: "json" }).$type<RecordedRuleDocument>().notNull(),
     payloadHash: text("payload_hash").notNull(),
     recordedAt: integer("recorded_at").notNull(),
   },
-  table => [primaryKey({ columns: [table.repositoryKey, table.ruleId] })],
+  table => [
+    primaryKey({ columns: [table.checkoutPath, table.fileName] }),
+    index("checkout_rule_files_repository").on(table.repositoryKey),
+  ],
 );
 
 /** What a person approved, while rule approval existed: one rule's content, or one pack's content at one version. */

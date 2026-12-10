@@ -71,6 +71,18 @@ export const repositoryContextSchema = z.object({
   }).strict().nullable().describe("The checkout the target or the calling agent names; null for a repository-only target."),
 }).strict();
 
+export const repositoryCheckoutsSchema = z.object({
+  repositoryKey: z.string(),
+  checkouts: z.array(z.object({
+    checkoutPath: z.string(),
+    main: z.boolean().describe("A clone's own checkout, whose .rerail/rules run in the repository's other checkouts; false for a linked worktree."),
+    branch: z.string().nullable().describe("Its Git branch, or detached at <short-sha>; null outside Git or when Git cannot say."),
+    state: startStateSchema.describe("The effective state in this checkout."),
+    onlyHere: z.array(z.object({ ruleId: z.string(), fileName: z.string() }).strict())
+      .describe("Rules in this checkout's .rerail/rules that no main checkout holds: they run in this checkout alone."),
+  }).strict()),
+}).strict();
+
 export const deciderSchema = z.discriminatedUnion("by", [
   z.object({ by: z.literal("checkout"), checkoutPath: z.string(), folder: z.string(), target: z.enum(RULE_SETTING_TARGET_KINDS) }).strict(),
   z.object({ by: z.literal("repository"), folder: z.string(), target: z.enum(RULE_SETTING_TARGET_KINDS) }).strict(),

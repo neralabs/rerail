@@ -60,7 +60,7 @@ import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
-import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { checkoutRecordedRules, checkoutsOnDisk, recordCheckoutRules, recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import {
   checkoutBranchName,
   cleanMigratedLibraryRules,
@@ -87,6 +87,7 @@ import {
   linkBodySchema,
   quarantinedRuleSchema,
   rerailRuleBody,
+  repositoryCheckoutsSchema,
   repositoryContextSchema,
   repositoryRulesSchema,
   repositorySummarySchema,
@@ -725,6 +726,36 @@ export const repositoryOperations: readonly Operation[] = [
           state: stateOf(effectiveStatus(stores.database(), target.checkout)),
           ...(target.checkout.idRefused === undefined ? {} : { idRefused: idRefusedNotice(target.checkout.idRefused, target.checkout.recordedCloneId) }),
         },
+      };
+    },
+  }),
+  defineOperation({
+    id: "repository_checkouts_list",
+    method: "GET",
+    path: "/api/repository/checkouts",
+    summary: "List a repository's checkouts on this computer that a person accepted, main checkouts first: each one's path, whether it is a clone's own checkout (main) or a linked worktree, its Git branch (or detached at <short-sha>, null outside Git), its effective state, and the rules in its .rerail/rules that no main checkout holds (onlyHere): a linked worktree's rules, which run there alone until they reach a main checkout. Reads each checkout's .rerail/rules and its branch, so it is for a person picking a checkout, not for polling.",
+    query: z.object({ ...targetShape }).strict(),
+    output: repositoryCheckoutsSchema,
+    handler: async (stores, input, caller) => {
+      const target = resolveTarget(stores, input, caller, false);
+      const db = stores.database();
+      const installed = stores.ruleCatalog();
+      const repositoryKey = target.repository.repositoryKey;
+      const present = checkoutsOnDisk(db, repositoryKey);
+      // What each checkout holds now, its own folder read, so a worktree no session works in is listed as it is.
+      for (const checkout of present) recordCheckoutRules(db, installed, { repositoryKey, checkoutPath: checkout.checkoutPath });
+      const running = new Set(recordedRepositoryRules(db, repositoryKey).map(rule => rule.ruleId));
+      const stateAt = listedCheckoutStates(target.repository);
+      return {
+        repositoryKey,
+        checkouts: await Promise.all(present.map(async ({ checkoutPath, main }) => ({
+          checkoutPath,
+          main,
+          branch: await checkoutBranchName(checkoutPath).catch(() => null),
+          state: stateOf(stateAt(checkoutPath).status),
+          onlyHere: checkoutRecordedRules(db, checkoutPath).filter(rule => !running.has(rule.ruleId))
+            .map(({ ruleId, fileName }) => ({ ruleId, fileName })),
+        }))),
       };
     },
   }),
