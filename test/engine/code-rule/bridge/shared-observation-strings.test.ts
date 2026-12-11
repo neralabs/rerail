@@ -6,7 +6,10 @@ import { type ObservedSource, type SourceObservationCache } from "../../../../sr
 import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { auditor, checkoutsAt, createBridge, git, registerBridgeCleanup, response, workingIn, workspace } from "./support/bridge-harness.js";
+import { discovery } from "./support/bridge-mocks.js";
 import { CheckedStrings, readHeapStrings } from "./support/heap-strings.js";
+
+vi.mock("node:fs/promises", async importOriginal => (await import("./support/bridge-mocks.js")).mockFsPromises(await importOriginal()));
 
 registerBridgeCleanup();
 
@@ -41,6 +44,7 @@ it.each(["a second session's baseline", "an unchanged walk"])("keeps the earlier
   const root = await workspace();
   git(root, "init", "--quiet");
   await writeFile(join(root, path), "value = 1184\n");
+  discovery.stamps.set(join(root, path), 1);
   const observations: SourceObservationCache = new Map();
   const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
   const options = { observations, readers: repository.readers };
@@ -111,6 +115,35 @@ it("keeps one relative path and digest for each pair of checkout readers and wal
     return { pair: `${donor} to ${recipient}`, copies, absoluteBackings };
   });
   expect(counts).toEqual(pairs.map(([donor, recipient]) => ({ pair: `${donor} to ${recipient}`, copies: 2, absoluteBackings: 0 })));
+}, 30_000);
+
+it("shares cached strings when a checkout reopens beside an active peer", async () => {
+  const root = await workspace();
+  const { linked } = await seedCheckouts(root, false);
+  discovery.stamps.set(join(root, path), 1);
+  const observations: SourceObservationCache = new Map();
+  const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
+  const options = { observations, readers: repository.readers };
+  const codeRules = auditor(async (_id, batch) => response(batch));
+
+  const first = createBridge(root, codeRules, options);
+  await first.openWorkspace("first");
+  await first.settleWalk();
+  await first.close();
+  expect(observations.get(root)?.get(path)?.digest).toBeDefined();
+  expect(repository.readers.at(root)).toBeUndefined();
+
+  const peer = createBridge(linked, codeRules, options);
+  await peer.openWorkspace("peer");
+  await peer.settleWalk();
+  const reopened = createBridge(root, codeRules, options);
+  await reopened.openWorkspace("reopened");
+  await reopened.settleWalk();
+
+  const strings = new CheckedStrings();
+  capture(repository.readers.at(linked)?.state.observed, strings);
+  capture(repository.readers.at(root)?.state.observed, strings);
+  expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
 }, 30_000);
 
 it("shares a resumed reader's held observation with a checkout opened during suspension", async () => {
