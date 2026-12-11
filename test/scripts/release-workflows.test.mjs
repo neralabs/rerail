@@ -499,8 +499,15 @@ describe("journeys.yml", () => {
       repositories: "${{ steps.consumers.outputs.repositories }}",
       "permission-actions": "write",
     });
+    // A token GitHub would not make still leaves a result for each set: the run step records that none ran, and why.
+    expect(token["continue-on-error"]).toBe(true);
     const run = canaries.steps[runs(canaries.steps, "canaries.mjs run")];
-    expect(run.env).toEqual({ GH_TOKEN: `\${{ steps.${token.id}.outputs.token }}`, RERAIL_CANARY_CONSUMERS: "${{ secrets.RERAIL_CANARY_CONSUMERS }}" });
+    expect(run.if).toBeUndefined();
+    expect(run.env).toEqual({
+      GH_TOKEN: `\${{ steps.${token.id}.outputs.token }}`,
+      RERAIL_CANARY_CONSUMERS: "${{ secrets.RERAIL_CANARY_CONSUMERS }}",
+      RERAIL_CANARY_TOKEN_OUTCOME: `\${{ steps.${token.id}.outcome }}`,
+    });
     expect(run.run).toContain('>> "$GITHUB_STEP_SUMMARY"');
     const upload = canaries.steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
     expect(upload).toBeGreaterThan(runs(canaries.steps, "canaries.mjs run"));

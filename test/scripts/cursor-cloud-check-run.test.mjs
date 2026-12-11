@@ -1,15 +1,17 @@
 // What scripts/dev/cursor-cloud/check-run.mjs makes of a Cursor cloud agent's set-up, as the VM's times.txt records it:
 // the steps ci-vm.sh ran in the mode the run asked for (a build of the checkout, or a published candidate from npm), and,
 // for a candidate, that the Rerail the VM set up is that candidate. The fixture holds only times.txt, so every other
-// check fails; these tests read only the set-up and version lines.
+// check fails; these tests read only the set-up and version lines. Also ci-vm.sh's candidate steps, and how run-agent.mjs
+// ends at its deadline, against a stand-in for Cursor's API on this machine.
 //
 //   node --test test/scripts/cursor-cloud-check-run.test.mjs   (part of npm run test:scripts)
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createServer } from "node:http";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -149,5 +151,75 @@ describe("ci-vm.sh candidate set-up", () => {
 
   it("leaves a candidate set up as it is when its own start already ran", () => {
     assert.deepEqual(candidateStep("0.2.7").calls, ["version", "version"]);
+  });
+});
+
+const RUN_AGENT = join(dirname(CHECK_RUN), "run-agent.mjs");
+
+/**
+ * A stand-in for Cursor's API in which the agent's first run never finishes. Answers what run-agent.mjs asks on its way
+ * to that run, and records every request.
+ */
+async function stuckCursor() {
+  const requests = [];
+  const routes = {
+    "GET /v1/agents?limit=100": { items: [] },
+    "GET /v1/environments?repo=github.com%2Fexample-org%2Frepo": { items: [{ id: "env-1" }] },
+    "GET /v1/environments/env-1/builds/active": { type: "build", buildId: "build-1" },
+    "GET /v1/environments/env-1/builds/build-1": { id: "build-1", status: "SUCCEEDED", createdAt: "2026-12-11T00:00:00Z" },
+    "GET /v1/environments/env-1/builds?limit=5": { items: [] },
+    "GET /v1/environments/env-1": { id: "env-1" },
+    "POST /v1/agents": { agent: { id: "agent-1", url: "https://cursor.test/agent-1" }, run: { id: "run-1" } },
+    "GET /v1/agents/agent-1/runs/run-1": { id: "run-1", status: "RUNNING" },
+    "GET /v1/agents/agent-1/artifacts": { items: [] },
+    "DELETE /v1/agents/agent-1": {},
+  };
+  const server = createServer((request, response) => {
+    const route = `${request.method} ${request.url}`;
+    requests.push(route);
+    const body = routes[route];
+    response.writeHead(body === undefined ? 404 : 200, { "content-type": "application/json" });
+    response.end(JSON.stringify(body ?? { error: "not found" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { url: `http://127.0.0.1:${server.address().port}`, requests, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+/** run-agent.mjs against `api`, asynchronously so the stand-in can answer: its exit code and output. */
+function runAgent(api, args) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [RUN_AGENT, ...args], { env: { ...process.env, CURSOR_API_KEY: "test-key", RERAIL_CURSOR_API: api }, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.stderr.on("data", (chunk) => { output += chunk; });
+    child.on("close", (code) => resolve({ code, output }));
+  });
+}
+
+describe("run-agent.mjs at its deadline", () => {
+  it("stops waiting at --deadline-ms, then still saves what the agent recorded, writes its summary and deletes the agent", async () => {
+    const cursor = await stuckCursor();
+    const out = mkdtempSync(join(scratch, "run-agent-"));
+    try {
+      const started = Date.now();
+      const { code, output } = await runAgent(cursor.url, [
+        "--repo", "https://github.com/example-org/repo", "--branch", "main", "--ref", "0123456789abcdef",
+        "--build-after", "2026-12-01T00:00:00Z", "--out", out, "--deadline-ms", "1500",
+      ]);
+      assert.equal(code, 1, output);
+      assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`);
+      assert.match(output, /run-1: still RUNNING at the deadline/u);
+      assert.equal(JSON.parse(readFileSync(join(out, "summary.json"), "utf8")).agentId, "agent-1");
+      assert.ok(cursor.requests.includes("GET /v1/agents/agent-1/artifacts"), cursor.requests.join("\n"));
+      assert.ok(cursor.requests.includes("DELETE /v1/agents/agent-1"), cursor.requests.join("\n"));
+    } finally {
+      await cursor.close();
+    }
+  });
+
+  it("refuses an API address other than this machine's, which would be sent Cursor's key", async () => {
+    const { code, output } = await runAgent("https://api.example.test", ["--repo", "https://github.com/example-org/repo"]);
+    assert.equal(code, 64);
+    assert.match(output, /RERAIL_CURSOR_API/u);
   });
 });

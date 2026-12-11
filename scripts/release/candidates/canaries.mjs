@@ -71,11 +71,25 @@ export function parseConsumers(json) {
   return consumers.map(({ label, repository, workflow, ref }) => ({ label, repository, workflow, ref }));
 }
 
-/** Why a parsed result.json is not one, or undefined. */
+/** A version as npm and run-agent.mjs take one: nothing that could write Markdown into the summary. */
+const VERSION = /^[0-9A-Za-z.+-]+$/u;
+/** An npm package name, scoped or not. */
+const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/u;
+
+/**
+ * Why a parsed result.json is not one, or undefined. Its versions and pack names go into the reason the summary prints
+ * where the promotion is approved, so each must have the shape of one.
+ */
 function resultProblem(parsed) {
   if (!nonEmpty(parsed?.core)) return "no core";
+  if (!VERSION.test(parsed.core)) return "core is not a version";
   const { packs } = parsed;
-  return typeof packs === "object" && packs !== null && !Array.isArray(packs) ? undefined : "packs is not an object";
+  if (typeof packs !== "object" || packs === null || Array.isArray(packs)) return "packs is not an object";
+  for (const [name, version] of Object.entries(packs)) {
+    if (!PACKAGE_NAME.test(name)) return "a pack name is not a package name";
+    if (typeof version !== "string" || !VERSION.test(version)) return "a pack version is not a version";
+  }
+  return undefined;
 }
 
 /** A consumer's `result.json`: the versions its run installed, or why it cannot be read. */
@@ -94,7 +108,7 @@ export function readResult(path) {
 function versionProblem(set, { core, packs }) {
   if (core !== set.core) return `ran core ${core}, not the candidate ${set.core}`;
   for (const [name, version] of Object.entries(packs)) {
-    if (!(name in set.packs)) return `ran ${name}, which the candidate set does not hold`;
+    if (!Object.hasOwn(set.packs, name)) return `ran ${name}, which the candidate set does not hold`;
     if (set.packs[name] !== version) return `ran ${name} ${version}, not the candidate's ${set.packs[name]}`;
   }
   return undefined;
@@ -113,10 +127,14 @@ export function verdict(set, run, read, missing = "no run") {
   return problem === undefined ? { result: "passed", reason: "" } : { result: "failed", reason: problem };
 }
 
-/** The run summary's section: one line per consumer, by label, with no repository and no link (this repository is public). */
-export function canarySummary(entries, hash) {
+/**
+ * The run summary's section: one line per consumer, by label, with no repository and no link (this repository is public).
+ * `problem` is why no canary ran, when the consumer list could not be used.
+ */
+export function canarySummary(entries, hash, problem) {
   const lines = ["### Consumer canaries", "", `Informational: they never block a promotion. Candidate set \`${hash}\`.`, ""];
-  if (entries.length === 0) lines.push("No consumers are configured (RERAIL_CANARY_CONSUMERS).");
+  if (problem !== undefined) lines.push(`No canary ran: ${problem}.`);
+  else if (entries.length === 0) lines.push("No consumers are configured (RERAIL_CANARY_CONSUMERS).");
   for (const { label, requestId, verdict: { result, reason } } of entries) {
     lines.push(`- **${label}**: ${result}${reason === "" ? "" : ` — ${reason}`} (run \`rerail canary ${requestId}\`)`);
   }
@@ -271,14 +289,22 @@ function requiredOptions(argv, names) {
   return found;
 }
 
-/** The consumers the secret lists, or why it lists none it can run: `{ consumers, problem }`. */
+/**
+ * The consumers the secret lists, or why it lists none this run can start: `{ consumers, problem }`. `repositories` and
+ * `run` share it, so a list the App token cannot reach (a consumer of another owner) starts nothing, and says why.
+ */
 function consumersOf(env) {
   if (!nonEmpty(env.RERAIL_CANARY_CONSUMERS)) return { consumers: [] };
+  let consumers;
   try {
-    return { consumers: parseConsumers(env.RERAIL_CANARY_CONSUMERS) };
+    consumers = parseConsumers(env.RERAIL_CANARY_CONSUMERS);
   } catch (error) {
     return { consumers: [], problem: error.message };
   }
+  const problem = ownerProblem(consumers, env.GITHUB_REPOSITORY_OWNER ?? "")
+    // journeys.yml's token step, which may fail without failing the job (`continue-on-error`).
+    ?? (env.RERAIL_CANARY_TOKEN_OUTCOME === "failure" ? "the App token for the consumers could not be made" : undefined);
+  return problem === undefined ? { consumers } : { consumers: [], problem };
 }
 
 const runUrlOf = (env) => (env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` : "");
@@ -287,7 +313,6 @@ async function runCommand(argv, io) {
   const found = requiredOptions(argv, ["set", "out"]);
   const { hash, ...set } = JSON.parse(readFileSync(resolvePath(io.cwd, found.set), "utf8"));
   const { consumers, problem } = consumersOf(io.env);
-  if (problem !== undefined) io.print(`### Consumer canaries\n\nNo canary ran: ${problem}.\n`);
   const entries = await runCanaries({
     set,
     hash,
@@ -298,8 +323,8 @@ async function runCommand(argv, io) {
     runUrl: runUrlOf(io.env),
     scratch: mkdtempSync(join(tmpdir(), "rerail-canaries-")),
   });
-  writeFileSync(resolvePath(io.cwd, found.out), `${JSON.stringify({ hash, set: { core: set.core, packs: set.packs }, entries }, null, 2)}\n`);
-  if (problem === undefined) io.print(canarySummary(entries, hash));
+  writeFileSync(resolvePath(io.cwd, found.out), `${JSON.stringify({ hash, set: { core: set.core, packs: set.packs }, entries, problem }, null, 2)}\n`);
+  io.print(canarySummary(entries, hash, problem));
   return 0;
 }
 
@@ -319,10 +344,7 @@ function ownerProblem(consumers, owner) {
  */
 async function repositoriesCommand(argv, io) {
   if (argv.length > 0) throw new UsageError(`unknown argument ${argv[0]}`);
-  const found = consumersOf(io.env);
-  const owner = io.env.GITHUB_REPOSITORY_OWNER ?? "";
-  const problem = found.problem ?? ownerProblem(found.consumers, owner);
-  const consumers = problem === undefined ? found.consumers : [];
+  const { consumers, problem } = consumersOf(io.env);
   if (problem !== undefined) io.print(`canaries: no token: ${problem}`);
   for (const { repository } of consumers) io.print(`::add-mask::${repository}\n::add-mask::${repository.split("/")[1]}`);
   const names = consumers.map(({ repository }) => repository.split("/")[1]);
@@ -340,8 +362,8 @@ async function summaryForSet(core, io) {
   const dir = mkdtempSync(join(tmpdir(), "rerail-canaries-"));
   const got = await (io.exec ?? ghProcess)(["run", "download", String(pass.workflow_run.id), "-R", io.env.GITHUB_REPOSITORY, "-n", name, "-D", dir]);
   if (got.code !== 0) throw new Error(`gh run download: ${firstLine(got.stderr)}`);
-  const { entries } = JSON.parse(readFileSync(join(dir, "canaries.json"), "utf8"));
-  return canarySummary(entries, hash);
+  const { entries, problem } = JSON.parse(readFileSync(join(dir, "canaries.json"), "utf8"));
+  return canarySummary(entries, hash, problem);
 }
 
 async function showCommand(argv, io) {

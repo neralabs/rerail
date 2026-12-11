@@ -234,8 +234,14 @@ const PACK = "@neralabs/rerail-pack-complexity";
  */
 const NAME_PREFIX = `Rerail cloud journey ${process.env.GITHUB_RUN_ID ?? `local-${process.pid}`}`;
 
-/** An attempt's bound: a Build when the active one is stale, the set-up, and the agent's turns; run-agent.mjs ends a turn at 45 minutes. */
+/**
+ * An attempt's bound: a Build when the active one is stale, the set-up, and the agent's turns. run-agent.mjs ends the
+ * attempt itself at `AGENT_DEADLINE_MS` (`--deadline-ms`), so it still saves what the VM recorded, writes summary.json and
+ * deletes its agent; the process is killed only if that clean-up hangs past `ATTEMPT_MS`.
+ */
 const ATTEMPT_MS = 50 * 60_000;
+/** When run-agent.mjs stops waiting on Cursor: time enough left for its downloads and the agent's deletion. */
+const AGENT_DEADLINE_MS = ATTEMPT_MS - 5 * 60_000;
 /** check-run.mjs reads files only. */
 const CHECK_MS = 60_000;
 
@@ -267,9 +273,11 @@ function attempt(attemptNumber: number, core: string, pack: string): void {
     "--packs", `complexity@${pack}`,
     "--name-prefix", NAME_PREFIX,
     ...(noProjectCommands === undefined ? [] : ["--no-slash-command"]),
+    "--deadline-ms", String(AGENT_DEADLINE_MS),
     "--out", out,
   ], { cwd: REPOSITORY_ROOT, encoding: "utf8", timeout: ATTEMPT_MS, maxBuffer: 64 * 1024 * 1024 });
-  // A turn that did not finish still leaves what the VM recorded; check-run.mjs says what it shows.
+  // A turn that did not finish by the deadline still leaves what the VM recorded, which run-agent.mjs downloaded;
+  // check-run.mjs says what it shows.
   const check = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(CURSOR_CLOUD, "check-run.mjs"), out], {
     cwd: REPOSITORY_ROOT,
     encoding: "utf8",

@@ -695,9 +695,12 @@ jobs:
           RERAIL_CANARY_CONSUMERS: ${{ secrets.RERAIL_CANARY_CONSUMERS }}
         run: node scripts/release/candidates/canaries.mjs repositories
 
+      # A token GitHub will not make (an error, or the App not installed on a consumer) fails this step alone: the run
+      # step still records, for `show`, that no canary ran and why, rather than leaving no result for the set.
       - id: app-token
         name: Get the neralabs-ci app token
         if: steps.consumers.outputs.repositories != ''
+        continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
@@ -710,6 +713,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           RERAIL_CANARY_CONSUMERS: ${{ secrets.RERAIL_CANARY_CONSUMERS }}
+          RERAIL_CANARY_TOKEN_OUTCOME: ${{ steps.app-token.outcome }}
         run: >-
           node scripts/release/candidates/canaries.mjs run --set "$RUNNER_TEMP/set/candidate-set.json"
           --out "$RUNNER_TEMP/canaries.json" >> "$GITHUB_STEP_SUMMARY"

@@ -31,7 +31,10 @@ the canaries; a run of `journeys.yml` by hand runs them unless given `-f canarie
   - **passed:** the run concluded `success` and its `result.json` names the candidate set's versions.
   - **failed:** the run concluded otherwise, or it ran other versions than the candidate set's.
   - **no result:** the workflow could not be started, its run was not found within 2 minutes, it did not finish within
-    45 minutes, or it left no readable `result.json`.
+    45 minutes, or it left no readable `result.json` (one whose versions and pack names have the shape of a version and
+    a package name).
+  - **No canary ran**, with the reason, instead of a line per consumer: the consumer list is not valid, it names a
+    repository of another owner, or GitHub would not make the App token.
 - **Privacy.** This repository is public, and so are its run pages, logs and artifacts. None of them names a consumer
   repository, links to a canary run, or holds a check's name. Each line gives the run's request id instead: a member of
   the organization finds the canary run in the consumer's Actions by its name, `rerail canary <request id>`.

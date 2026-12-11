@@ -55,6 +55,13 @@ describe("verdict", () => {
     });
   });
 
+  it("fails a run of a pack named like an inherited key, as one the set does not hold", () => {
+    assert.deepEqual(verdict(SET, RUN, read({ core: "0.2.4", packs: { constructor: "0.1.0" } })), {
+      result: "failed",
+      reason: "ran constructor, which the candidate set does not hold",
+    });
+  });
+
   it("passes a run of the candidate core and some of its packs", () => {
     assert.deepEqual(verdict(SET, RUN, read({ core: "0.2.4", packs: { "@neralabs/rerail-pack-react": "0.1.13" } })), { result: "passed", reason: "" });
   });
@@ -67,7 +74,15 @@ describe("readResult", () => {
     assert.deepEqual(readResult(path), { result: { core: "0.2.4", packs: {} } });
   });
 
-  for (const [name, text] of [["not JSON", "not json"], ["no core", '{"packs":{}}'], ["packs not an object", '{"core":"0.2.4","packs":"x"}']]) {
+  for (const [name, text] of [
+    ["not JSON", "not json"],
+    ["no core", '{"packs":{}}'],
+    ["packs not an object", '{"core":"0.2.4","packs":"x"}'],
+    // The reason a version or pack name goes into is printed as Markdown where the promotion is approved.
+    ["a core that is not a version", JSON.stringify({ core: "0.2.4\n- **Other**: passed", packs: {} })],
+    ["a pack version that is not a version", JSON.stringify({ core: "0.2.4", packs: { "@neralabs/rerail-pack-react": "0.1.13 **passed**" } })],
+    ["a pack name that is not an npm name", JSON.stringify({ core: "0.2.4", packs: { "- **Other**: passed": "0.1.0" } })],
+  ]) {
     it(`gives a problem for a result.json with ${name}`, () => {
       const path = join(scratch, `${name}.json`);
       writeFileSync(path, text);
@@ -110,6 +125,12 @@ describe("canarySummary", () => {
 
   it("gives each consumer's label, result, reason and request id, and the set's hash", () => {
     for (const text of ["Reviewer", "Fleet", "passed", "no result — no canary workflow", "9-1-0", "9-1-1", "abc123"]) assert.ok(summary.includes(text), text);
+  });
+
+  it("says why no canary ran when one is recorded, not that none are configured", () => {
+    const text = canarySummary([], "abc123", "Fleet's repository is not example-org's");
+    assert.ok(text.includes("No canary ran: Fleet's repository is not example-org's."), text);
+    assert.ok(!text.includes("No consumers are configured"), text);
   });
 
   it("names no repository and links nowhere", () => {
@@ -287,7 +308,7 @@ describe("main", () => {
   it("writes and prints nothing that names a consumer's repository or links to its run", async () => {
     const out = join(scratch, "canaries.json");
     const { exec } = fakeExec({ "example-org/consumer-a": PASSING });
-    const env = { RERAIL_CANARY_CONSUMERS: JSON.stringify([CONSUMER_A]), GITHUB_RUN_ID: "9", GITHUB_RUN_ATTEMPT: "1" };
+    const env = { RERAIL_CANARY_CONSUMERS: JSON.stringify([CONSUMER_A]), GITHUB_RUN_ID: "9", GITHUB_RUN_ATTEMPT: "1", GITHUB_REPOSITORY_OWNER: "example-org" };
     const { printed, io } = withIo(env, exec);
     assert.equal(await main(["run", "--set", setFile(), "--out", out], io), 0);
     const written = readFileSync(out, "utf8");
@@ -373,6 +394,31 @@ describe("main", () => {
     assert.match(text, /RERAIL_CANARY_CONSUMERS is not valid JSON/u);
     assert.ok(!text.includes("consumer-a") && !text.includes("rerail-canary.yml"), text);
     assert.deepEqual(JSON.parse(readFileSync(out, "utf8")).entries, []);
+  });
+
+  it("starts no canary for a consumer of another owner, says why, and records the reason for `show`", async () => {
+    const out = join(scratch, "other-owner.json");
+    const { exec, calls } = fakeExec({});
+    const env = { RERAIL_CANARY_CONSUMERS: JSON.stringify([CONSUMER_A, { ...CONSUMER_B, repository: "other-org/consumer-b" }]), GITHUB_REPOSITORY_OWNER: "example-org" };
+    const { printed, io } = withIo(env, exec);
+    assert.equal(await main(["run", "--set", setFile(), "--out", out], io), 0);
+    assert.equal(calls.length, 0);
+    assert.match(printed.join("\n"), /No canary ran: Fleet's repository is not example-org's\./u);
+    assert.ok(!printed.join("\n").includes("other-org"), printed.join("\n"));
+    const written = JSON.parse(readFileSync(out, "utf8"));
+    assert.deepEqual(written.entries, []);
+    assert.equal(canarySummary(written.entries, written.hash, written.problem), printed.join("\n"));
+  });
+
+  it("starts no canary when the App token step failed, and says so instead of a gh error per consumer", async () => {
+    const out = join(scratch, "no-token.json");
+    const { exec, calls } = fakeExec({});
+    const env = { RERAIL_CANARY_CONSUMERS: JSON.stringify([CONSUMER_A]), GITHUB_REPOSITORY_OWNER: "example-org", RERAIL_CANARY_TOKEN_OUTCOME: "failure" };
+    const { printed, io } = withIo(env, exec);
+    assert.equal(await main(["run", "--set", setFile(), "--out", out], io), 0);
+    assert.equal(calls.length, 0);
+    assert.match(printed.join("\n"), /No canary ran: the App token for the consumers could not be made\./u);
+    assert.equal(JSON.parse(readFileSync(out, "utf8")).problem, "the App token for the consumers could not be made");
   });
 
   describe("repositories", () => {

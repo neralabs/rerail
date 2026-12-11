@@ -7,10 +7,13 @@
 // agent, and any an earlier run left.
 //
 //   CURSOR_API_KEY=… node scripts/dev/cursor-cloud/run-agent.mjs --repo https://github.com/o/r --branch <b> --ref <sha> --out <dir>
-//     [--candidate <version> --packs <pack@version>] [--name-prefix <name>]
+//     [--candidate <version> --packs <pack@version>] [--name-prefix <name>] [--no-slash-command] [--deadline-ms <ms>]
 //
 // With --candidate, the VM sets up that published release candidate from npm instead of building the branch
 // (ci-vm.sh), for the release journeys' Cursor Cloud journey; --name-prefix keeps its agents apart from cursor-cloud.yml's.
+// --deadline-ms ends the whole run that long after it starts, before whoever started it gives up on it, so it still
+// saves what the agent recorded, writes summary.json and deletes the agent. RERAIL_CURSOR_API points it at a stand-in
+// for Cursor's API on this machine, for its tests.
 //
 // Cursor refuses a commit as the agent's starting point (`400 [invalid_argument]`, though its docs say it takes one),
 // so the agent starts on the branch; `--ref` is the commit expected there, and the diagnostics print the one the VM
@@ -19,7 +22,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
-const API = "https://api.cursor.com";
+/** Cursor's API, or a stand-in on this machine (its tests): never another address, which would get Cursor's key. */
+const API = process.env.RERAIL_CURSOR_API || "https://api.cursor.com";
+if (API !== "https://api.cursor.com" && !/^http:\/\/127\.0\.0\.1:\d+$/u.test(API)) {
+  console.error(`run-agent.mjs: RERAIL_CURSOR_API must be http://127.0.0.1:<port>, not ${JSON.stringify(API)}`);
+  process.exit(64);
+}
 const TERMINAL = new Set(["FINISHED", "ERROR", "CANCELLED", "EXPIRED"]);
 const POLL_MS = 15_000;
 const RUN_DEADLINE_MS = 45 * 60_000;
@@ -30,12 +38,17 @@ const { values } = parseArgs({
     "build-after": { type: "string" }, candidate: { type: "string" }, packs: { type: "string" },
     "name-prefix": { type: "string", default: "Rerail cloud CI" },
     "no-slash-command": { type: "boolean", default: false },
+    "deadline-ms": { type: "string" },
   },
 });
 const key = process.env.CURSOR_API_KEY;
 if (!key || !values.repo || !values.branch || !values.ref || !values.out || !values["build-after"]) {
   console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --branch <branch> --ref <sha> --build-after <iso time> --out <dir> [--model <id>]"
-    + " [--candidate <version> --packs <pack@version>] [--name-prefix <name>] [--no-slash-command]");
+    + " [--candidate <version> --packs <pack@version>] [--name-prefix <name>] [--no-slash-command] [--deadline-ms <ms>]");
+  process.exit(64);
+}
+if (values["deadline-ms"] !== undefined && !/^[1-9][0-9]*$/u.test(values["deadline-ms"])) {
+  console.error(`run-agent.mjs: --deadline-ms takes a whole number of milliseconds (got ${JSON.stringify(values["deadline-ms"])})`);
   process.exit(64);
 }
 // Both are spliced into the agent's shell command, so only the shapes a version and a pack spec take (ci-vm.sh checks
@@ -160,7 +173,7 @@ async function saveEnvironments() {
 }
 
 async function finished(agentId, runId, label) {
-  const deadline = Date.now() + RUN_DEADLINE_MS;
+  const deadline = Math.min(Date.now() + RUN_DEADLINE_MS, DEADLINE);
   for (;;) {
     const run = await call("GET", `/v1/agents/${agentId}/runs/${runId}`);
     if (TERMINAL.has(run.status)) {
@@ -168,8 +181,8 @@ async function finished(agentId, runId, label) {
       console.log(`${label}: ${run.status} in ${Math.round((run.durationMs ?? 0) / 1000)} s`);
       return run;
     }
-    if (Date.now() > deadline) throw new Error(`${label}: still ${run.status} after ${RUN_DEADLINE_MS / 60_000} min`);
-    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    if (Date.now() >= deadline) throw new Error(`${label}: still ${run.status} at the deadline (${deadlineText(deadline, RUN_DEADLINE_MS)})`);
+    await pause(deadline);
   }
 }
 
@@ -257,7 +270,7 @@ async function ensureBuild() {
   }
   const { id } = await call("POST", builds, {});
   console.log(`build ${id}: started, as the active one is ${active.type === "build" ? `older than ${values["build-after"]}` : "Cursor's default image"}`);
-  const deadline = Date.now() + BUILD_DEADLINE_MS;
+  const deadline = Math.min(Date.now() + BUILD_DEADLINE_MS, DEADLINE);
   for (;;) {
     const build = await call("GET", `${builds}/${id}`);
     if (build.status !== "IN_PROGRESS") {
@@ -266,12 +279,22 @@ async function ensureBuild() {
       console.log(`build ${id}: SUCCEEDED`);
       return;
     }
-    if (Date.now() > deadline) throw new Error(`build ${id}: still IN_PROGRESS after ${BUILD_DEADLINE_MS / 60_000} min`);
-    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    if (Date.now() >= deadline) throw new Error(`build ${id}: still IN_PROGRESS at the deadline (${deadlineText(deadline, BUILD_DEADLINE_MS)})`);
+    await pause(deadline);
   }
 }
 
 const started = Date.now();
+/** When the whole run ends: `--deadline-ms` after it started, or never. */
+const DEADLINE = values["deadline-ms"] === undefined ? Infinity : started + Number(values["deadline-ms"]);
+/** Which deadline `deadline` is, for an error: the whole run's, or its own `limitMs`. */
+function deadlineText(deadline, limitMs) {
+  return deadline === DEADLINE ? `--deadline-ms ${values["deadline-ms"]}` : `${limitMs / 60_000} min`;
+}
+/** Waits one poll, never past `deadline`. */
+function pause(deadline) {
+  return new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(POLL_MS, deadline - Date.now()))));
+}
 await deleteLeftovers().catch(error => console.error(`leftovers: ${error.message}`));
 await ensureBuild();
 const created = await createAgent();
@@ -285,9 +308,10 @@ try {
     const run = await followUp(agentId, runs.at(-1).id, PROMPTS[index]);
     runs.push(await finished(agentId, run.id, `run-${index + 1}`));
   }
-  await downloadArtifacts(agentId);
-  await saveEnvironments().catch(error => console.error(`environments: ${error.message}`));
 } finally {
+  // What the VM recorded, also when a turn did not finish: check-run.mjs says what it shows.
+  await downloadArtifacts(agentId).catch(error => console.error(`artifacts: ${error.message}`));
+  await saveEnvironments().catch(error => console.error(`environments: ${error.message}`));
   save("summary.json", {
     agentId,
     ref: values.ref,
