@@ -90,7 +90,7 @@ import { runRuleDraftCommand } from "./rule-draft.js";
 import { runRuleEvidenceCommand } from "./rule-evidence.js";
 import { libraryRuleMigrationStatusLines, runRuleMigrationCommand } from "./migration/rule-migration-cli.js";
 import { runEngineCommand } from "./engine-cli.js";
-import { packageManifest, type PackageManifest, usage } from "./usage/usage.js";
+import { packageManifest, type PackageManifest, usage, usageLines } from "./usage/usage.js";
 import { runShowMeCommand } from "./show-me.js";
 import { endOnceWritten, runMergeAssistCommand } from "./merge-assist-cli.js";
 import { runSupportBundleCommand } from "./support-bundle.js";
@@ -190,6 +190,11 @@ function leftOutPackLines(coreVersion: string, leftOut: readonly string[]): stri
 async function updatePacksWithActiveVersion(home: string, updater: ManagedUpdater): Promise<number> {
   if (installedPackDirectories(home).length === 0) return 0;
   return await runChild(process.execPath, [join(updater.currentLink, ENTRY_POINTS.cli), MANAGED_CHILD_ARGUMENT, "packs", "update"]);
+}
+
+/** `rerail update --help`: the `rerail update` lines of `rerail help`, so the two cannot drift apart. */
+function updateUsage(): string {
+  return ["Usage:", ...usageLines().filter(line => line.startsWith("rerail update")).map(line => `  ${line}`)].join("\n");
 }
 
 function selectedChannel(args: readonly string[]): string | undefined {
@@ -646,6 +651,10 @@ async function runUpdateCommand(
   policy?: SignedUpdatePolicy,
 ): Promise<number> {
   const action = args[0];
+  if (action === "--help" || action === "-h" || action === "help") {
+    process.stdout.write(`${updateUsage()}\n`);
+    return 0;
+  }
   if (action === "status") {
     printStatus(await updater.status());
     return 0;

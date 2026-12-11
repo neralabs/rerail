@@ -120,6 +120,61 @@ describe("rerail packs add", () => {
     await expect(runPacksCommand(["add", "typescript", "--ignore-scripts=false"], () => "usage", store)).rejects.toThrow("not npm options");
     expect(installs).toEqual([]);
   });
+
+  it("says why a pack named again stays left out at the version it is pinned to, after the list, and fails", async () => {
+    const home = temporaryHome();
+    installPackDirectory(thirdPartyPack(join(home, "copies"), "rerail-pack-lint", "lint", "0.3.0", "<0.1.0"), "rerail-pack-lint", home, "0.3.0");
+    // npm keeps a saved exact version: installing the bare package name again changes nothing.
+    const installs: string[][] = [];
+    const store: PackStore = {
+      home,
+      fetch: async () => ({ fetched: [], problems: [], release: async () => {} }),
+      install: async specs => void installs.push([...specs]),
+      remove: async () => {},
+    };
+    const output: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation(chunk => (output.push(String(chunk)), true));
+
+    await expect(runPacksCommand(["add", "rerail-pack-lint"], () => "usage", store)).rejects.toThrow(
+      /^rerail-pack-lint@0\.3\.0 was not added: Rerail leaves it out, since it is for Rerail <0\.1\.0, and this Rerail is [^ ]+\. Adding a pack by its name keeps the version installed: `rerail packs update` moves it to the newest version that fits, or `rerail packs add rerail-pack-lint@<version>` installs the version you name\.$/u,
+    );
+
+    expect(installs).toEqual([["rerail-pack-lint"]]);
+    expect(output.join("")).toContain("  left out: rerail-pack-lint@0.3.0: ");
+    // Named twice, once at its version: said once.
+    const twice = runPacksCommand(["add", "rerail-pack-lint", "rerail-pack-lint@0.3.0"], () => "usage", store);
+    await expect(twice).rejects.toThrow(/^rerail-pack-lint@0\.3\.0 was not added: [^\n]+$/u);
+  });
+
+  it("says why a pack whose core range cannot be read stays left out, and fails", async () => {
+    const home = temporaryHome();
+    installPackDirectory(thirdPartyPack(join(home, "copies"), "rerail-pack-lint", "lint", "0.3.0", "not-a-range"), "rerail-pack-lint", home, "0.3.0");
+    const store: PackStore = {
+      home,
+      fetch: async () => ({ fetched: [], problems: [], release: async () => {} }),
+      install: async () => {},
+      remove: async () => {},
+    };
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+    await expect(runPacksCommand(["add", "rerail-pack-lint"], () => "usage", store)).rejects.toThrow(
+      /^rerail-pack-lint@0\.3\.0 was not added: Rerail leaves it out, since it is for Rerail not-a-range, and this Rerail is [^ ]+\. Adding a pack by its name keeps the version installed: /u,
+    );
+  });
+
+  it("leaves a pack left out for a reason other than its core range to the list, and succeeds", async () => {
+    const home = temporaryHome();
+    // Installed under another package than its package.json names: left out, and no version of it is what fits.
+    installPackDirectory(thirdPartyPack(join(home, "copies"), "rerail-pack-lint", "lint", "0.3.0"), "rerail-pack-other", home, "0.3.0");
+    const store: PackStore = {
+      home,
+      fetch: async () => ({ fetched: [], problems: [], release: async () => {} }),
+      install: async () => {},
+      remove: async () => {},
+    };
+
+    expect(await packsOutput(["add", "rerail-pack-other"], store)).toMatch(/^ {2}left out: rerail-pack-other@0\.3\.0: it is installed as rerail-pack-other/mu);
+  });
 });
 
 describe("rerail packs add in a checkout", () => {
