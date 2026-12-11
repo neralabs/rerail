@@ -1,6 +1,7 @@
 import { rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailHost } from "../engine/adapter-contract.js";
+import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import { readRepositoryState } from "../presentation/session-presentation.js";
 import { isRerailStarted } from "../runtime/repository-start.js";
@@ -29,6 +30,8 @@ import { HOOK_DAEMON_WAIT_MS, WAITED_START_FAILED_FILE, WAITED_START_RETRY_MS } 
 import { recordHookFailure, thrownReason } from "../engine/storage/hook-records/hook-failures.js";
 import {
   bindSteerReceipt,
+  pendingPath,
+  sessionFilesMayExist,
   withSessionLock,
   type HookEventLoop,
   type HookHost,
@@ -348,7 +351,15 @@ async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutpu
     // subagents, which all carry the parent's session id, do not queue behind each other's checks until one gives up.
     // Each answer's facts are kept for the adapter, which then asks the daemon for none of them again.
     let facts: EventAnswerFacts = {};
-    const ingest = (adapterEvent: AdapterEvent, handover?: EventHandover) => lock.released(() => link.ingest(adapterEvent, configuration, handover?.written))
+    let hasSteer = false;
+    let pending: string | undefined;
+    const needsRouting = ({ deliveries }: Awaited<ReturnType<EngineLink["ingest"]>>): boolean => {
+      // Some hooks ingest several events before routing all of their steers together.
+      hasSteer ||= deliveries.some(delivery => steers(delivery.requested));
+      return hasSteer || sessionFilesMayExist(lock, pending ??= pendingPath(storageRoot, hook.host, session.sessionId));
+    };
+    const ingest = (adapterEvent: AdapterEvent, handover?: EventHandover) =>
+      lock.released(() => link.ingest(adapterEvent, configuration, handover?.written), needsRouting)
       .then(({ eventId: _eventId, deliveries, ...answered }) => {
         facts = { ...facts, ...answered };
         return deliveries;

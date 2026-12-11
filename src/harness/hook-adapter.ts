@@ -170,7 +170,7 @@ export async function routeDeliveries(
   lock?: SessionLock,
 ): Promise<HeldDelivery[]> {
   const incoming = deliveries.filter(delivery => steers(delivery.requested));
-  if (lock !== undefined && incoming.length === 0 && !sessionFilesMayExist(lock, path)) return [];
+  if (lock !== undefined && incoming.length === 0 && !(lock.routingNeededAtAnswer?.() ?? sessionFilesMayExist(lock, path))) return [];
   return await withSessionFiles(lock, async () => {
     const pending = [...await readPending(path, hook), ...incoming];
     const carried = contextEvents[hook] === true ? pending.filter(delivery => delivery.agentId === agentId) : [];
@@ -376,14 +376,16 @@ async function releaseLock(path: string, owner: string, platform: NodeJS.Platfor
 
 /**
  * Guards a session's files. `kept` takes the lock and holds it through any `released` calls inside `work`, as Cursor's
- * transcript ingest needs. Otherwise `released` drops the lock while waiting for the daemon. An eager lock retakes it
- * after that wait; a lazy lock waits for the next `kept`.
+ * transcript ingest needs. Otherwise `released` drops the lock while waiting for the daemon. It retakes the lock
+ * before returning an answer if the lock is eager or `needsRouting` says the answer has work to route.
  */
 export interface SessionLock {
-  released<T>(work: () => Promise<T>): Promise<T>;
+  released<T>(work: () => Promise<T>, needsRouting?: (answer: T) => boolean): Promise<T>;
   kept<T>(work: () => Promise<T>): Promise<T>;
   /** A lock file is present but this hook does not hold it. */
   contended?(): boolean;
+  /** The decision at the daemon's answer. An idle answer must not pick up a steer published after it returned. */
+  routingNeededAtAnswer?(): boolean | undefined;
 }
 
 /** Whether an entry exists without following a symlink at its name. */
@@ -412,7 +414,7 @@ export function withSessionFiles<T>(lock: SessionLock | undefined, work: () => P
 }
 
 export interface SessionLockOptions {
-  /** Takes the lock only for work passed to `kept`. */
+  /** Skips taking the lock on entry. */
   lazy?: boolean;
   /** The platform whose errors for a lock file being deleted count as the lock being taken; this process's by default. */
   platform?: NodeJS.Platform;
@@ -472,10 +474,24 @@ async function withLockFile<T>(
     if (stopHolding !== undefined) return;
     await (taking ??= acquire().finally(() => { taking = undefined; }));
   };
+  const drop = async (stop: () => void): Promise<boolean> => {
+    stop();
+    try {
+      await releaseLock(path, owner, timing.platform);
+    } catch {
+      // The file would not go. Send the event while holding the lock rather than losing it.
+      stopHolding = hold(path, owner, timing.heartbeatMs);
+      return false;
+    }
+    stopHolding = undefined;
+    return true;
+  };
   if (!timing.lazy) await take();
   let keeping = 0;
+  let needsRoutingAtAnswer: boolean | undefined;
   const lock: SessionLock = {
     contended: () => stopHolding === undefined && lockFilePresent(path, timing.platform),
+    routingNeededAtAnswer: () => needsRoutingAtAnswer,
     async kept(work) {
       await take();
       keeping += 1;
@@ -485,21 +501,19 @@ async function withLockFile<T>(
         keeping -= 1;
       }
     },
-    async released(work) {
-      if (stopHolding === undefined || keeping > 0) return await work();
-      stopHolding();
+    async released(work, needsRouting) {
+      needsRoutingAtAnswer = undefined;
+      if (keeping > 0 || (stopHolding !== undefined && !await drop(stopHolding))) return await work();
+      let takeBeforeReturn = !timing.lazy;
       try {
-        await releaseLock(path, owner, timing.platform);
-      } catch {
-        // The lock file would not go: the work runs holding the lock, where its event was lost.
-        stopHolding = hold(path, owner, timing.heartbeatMs);
-        return await work();
-      }
-      stopHolding = undefined;
-      try {
-        return await work();
+        const answer = await work();
+        if (!takeBeforeReturn) {
+          needsRoutingAtAnswer = needsRouting?.(answer);
+          takeBeforeReturn = needsRoutingAtAnswer === true;
+        }
+        return answer;
       } finally {
-        if (!timing.lazy) await take();
+        if (takeBeforeReturn) await take();
       }
     },
   };
