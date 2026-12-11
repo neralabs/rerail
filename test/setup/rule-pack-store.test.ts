@@ -454,7 +454,7 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
     await installPackVersions([typescriptAt("0.1.1")], copies);
     const store: PackStore = { ...copies, install: async () => { throw new Error("npm error code ENOTFOUND\nnpm error network request failed"); } };
 
-    expect(await installPackVersions([typescriptAt("0.1.2")], store)).toBe("could not reach the npm registry (ENOTFOUND): check your network, proxy, or registry in ~/.npmrc. Nothing was changed.");
+    expect(await installPackVersions([typescriptAt("0.1.2")], store)).toBe("could not reach the npm registry (ENOTFOUND): its host name did not resolve: check the registry address (`npm config get registry`) and your DNS. `npm ping` checks that npm can reach the registry. Nothing was changed.");
     expect(copies.installs).toHaveLength(1);
     expect(loadRuleCatalog(home).packs.get("typescript")?.version).toBe("0.1.1");
   });
