@@ -91,6 +91,8 @@ describe("folderDigests and checkDigests", () => {
     const before = pinned();
     writeFileSync(join(folder, entry("vue").file), "something else");
     expect(() => checkDigests(folder, before)).toThrow(`${entry("vue").file} is not the file the pack job packed`);
+    // The way out it names: never the pack job alone, which would record what an earlier attempt's job left.
+    expect(() => checkDigests(folder, before)).toThrow("re-run all jobs, never the pack job alone");
   });
 
   it("refuses a replaced manifest, which tag and publish read the versions and files from", () => {

@@ -605,5 +605,10 @@ export function checkDigests(folder, pinned) {
   });
   const names = new Set(found.map((entry) => entry.name));
   for (const name of Object.keys(digests)) if (!names.has(name)) problems.push(`${name} is missing`);
-  if (problems.length > 0) throw new Error(`${folder} is not what the pack job packed: ${problems.join("; ")}`);
+  if (problems.length > 0) {
+    throw new Error(
+      `${folder} is not what the pack job packed: ${problems.join("; ")}. A job of this run replaced it: find out which ` +
+        "before releasing. Then re-run all jobs, never the pack job alone, which would record artifacts that job could have replaced",
+    );
+  }
 }

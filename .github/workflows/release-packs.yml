@@ -353,7 +353,9 @@ jobs:
   # attempt's artifacts of the others. A failed validate job skips it, and with it the tags and the publish. It records
   # each file's sha256 as its output, `digests`, before the cores job runs a released core: any job in the run can
   # replace the run's artifacts, but only this one sets its outputs, so every job that reads the tarballs back checks
-  # them against it first (folderDigests and checkDigests in packs.mjs).
+  # them against it first (folderDigests and checkDigests in packs.mjs). Never re-run it alone: without the validate
+  # jobs it records the packed-<id> artifacts as an earlier attempt's jobs left them, which its cores job could have
+  # replaced. Re-run all jobs, or the failed ones.
   pack:
     name: Collect the pack tarballs
     needs: [plan, validate]
@@ -416,8 +418,10 @@ jobs:
   # releases that core. Only a release runs it, a push or the Release pull request's dry run: another pull request
   # holds packs whose range the next Release pull request has yet to raise. A released core is code this workflow did
   # not build, so it runs here, after the pack job has recorded the tarballs' digests, in a job with a read-only token
-  # and no secret. Its code can still reach the run's artifact token and replace `rule-packs`, which the tag and publish
-  # jobs then refuse. It checks the digests before any core runs, so the cores load the tarballs that are published.
+  # and no secret. Its code can still reach the run's token and replace `rule-packs`, which the tag and publish jobs
+  # then refuse. It checks the digests before any core runs, so the cores load the tarballs that are published. The
+  # token also writes the run's caches and other artifacts, so a released core is otherwise trusted as Rerail's own
+  # releases are.
   cores:
     name: Load each pack with the published cores its range admits
     needs: [plan, pack]
