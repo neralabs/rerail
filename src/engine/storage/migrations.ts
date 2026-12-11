@@ -10,7 +10,11 @@
  * `floor` and an older build keeps opening the file. Which steps a file has run is recorded in
  * `schema_migrations`; an id this build does not know (a newer build's step) is left alone.
  */
+import { lstatSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { sql } from "drizzle-orm";
+import { physicalPath } from "../catalog/checkout-control.js";
+import { filePlacementInputs, worktreeGitFolderGone } from "../catalog/checkouts/git-placement.js";
 import type { RerailDatabase } from "./database.js";
 import { schemaMigrations } from "./schema.js";
 
@@ -320,6 +324,77 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
       if (!tables.has("audit_violations") || !tables.has("audits")) return;
       database.run(sql`UPDATE audit_violations SET workspace_root = (SELECT audits.workspace_root FROM audits WHERE audits.audit_id = audit_violations.audit_id)`);
+    },
+  },
+  {
+    // A checkout's `main`: true for a clone's own checkout (Git's `RepositoryIdentityLocation.main`) or a folder outside
+    // Git; false for a linked worktree. Persisted on `checkouts` so a linked worktree cannot promote itself by deleting
+    // `.git`, and so `checkout_rule_files` reads `repository_key` and `main` directly from `checkouts`. No floor: an
+    // older build never reads `main`, and its inserts take `false` (safe default).
+    id: "checkouts-main",
+    up(database) {
+      addColumn(database, "checkouts", "main", "integer DEFAULT false NOT NULL");
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      if (!tables.has("checkouts")) return;
+      const rows = database.all<{ checkout_path: string }>(sql`SELECT checkout_path FROM checkouts`);
+      for (const row of rows) {
+        try {
+          if (!statSync(row.checkout_path).isDirectory()) continue;
+          const inputs = filePlacementInputs(row.checkout_path);
+          let isMain: boolean;
+          if (inputs !== undefined) {
+            // Matches Git's `commonDirectory === gitDirectory`: regular clones, submodules and `--separate-git-dir`
+            // clones have no `commondir` file (`linkedCommon === undefined`); linked worktrees do.
+            isMain = inputs.linkedCommon === undefined;
+          } else if (worktreeGitFolderGone(row.checkout_path)) {
+            isMain = false;
+          } else {
+            let gitIsFile = false;
+            try {
+              gitIsFile = lstatSync(join(row.checkout_path, ".git")).isFile();
+            } catch {
+              gitIsFile = false;
+            }
+            isMain = !gitIsFile;
+          }
+          if (isMain) {
+            database.run(sql`UPDATE checkouts SET main = true WHERE checkout_path = ${row.checkout_path}`);
+          }
+        } catch {
+          // Off-disk checkout stays false (automatic recording promotes it when Git confirms it is main).
+        }
+      }
+    },
+  },
+  {
+    // Each session's canonical checkout root (`checkoutRealpath`), indexed for fast, cross-platform checkout filtering
+    // (avoiding raw `cwd` case/symlink mismatches on Windows and macOS). Backfills existing rows using `physicalPath`
+    // against recorded checkouts. No floor: an older build never reads the column and inserts NULL.
+    id: "sessions-checkout-path",
+    up(database) {
+      addColumn(database, "sessions", "checkout_path", "text");
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      if (!tables.has("sessions")) return;
+      const checkoutLookup = new Map<string, string>();
+      if (tables.has("checkouts")) {
+        for (const row of database.all<{ checkout_path: string }>(sql`SELECT checkout_path FROM checkouts`)) {
+          const normalized = resolve(row.checkout_path);
+          checkoutLookup.set(process.platform === "win32" ? normalized.toLowerCase() : normalized, row.checkout_path);
+        }
+      }
+      const matchCheckout = (real: string): string => {
+        for (let current = resolve(real); ; current = dirname(current)) {
+          const hit = checkoutLookup.get(process.platform === "win32" ? current.toLowerCase() : current);
+          if (hit !== undefined) return hit;
+          const parent = dirname(current);
+          if (parent === current) return real;
+        }
+      };
+      const cwds = database.all<{ cwd: string }>(sql`SELECT DISTINCT cwd FROM sessions WHERE checkout_path IS NULL`);
+      const update = database.$client.prepare("UPDATE sessions SET checkout_path = ? WHERE checkout_path IS NULL AND cwd = ?");
+      for (const { cwd } of cwds) {
+        update.run(matchCheckout(physicalPath(cwd)), cwd);
+      }
     },
   },
 ];

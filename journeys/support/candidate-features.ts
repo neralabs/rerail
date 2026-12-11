@@ -129,6 +129,22 @@ export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.6";
  */
 export const FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT = "0.2.6";
 
+// TODO(#1568): set to the first core release that runs a main checkout's `.rerail/rules/` in every checkout once one is tagged.
+/**
+ * The first core release that runs the rules a main checkout of a repository holds in `.rerail/rules/`, committed or
+ * not, in every checkout of that repository (its linked worktrees, its other clones), as Rerail recorded them (#1568);
+ * an older one runs a checkout's own rules only in the checkout that holds them.
+ */
+export const FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT = "0.2.7";
+
+// TODO(#1569): set to the first core release whose `rules export` and `rules import` carry `.rerail/rules/` once one is tagged.
+/**
+ * The first core release whose `rerail rules export` writes each repository's recorded `.rerail/rules/` rules into the
+ * dump (the repository's `rules`, by file name), and whose `rerail rules import` writes them into the `.rerail/rules/` of
+ * that repository's main checkout on the importing machine (#1569); an older one exports the library and settings alone.
+ */
+export const FIRST_CORE_MOVING_REPOSITORY_RULES = "0.2.7";
+
 // TODO(PR 1609): set to the first core release that contains the uninstall's question (PR 1609) once one is tagged.
 /**
  * The first core release whose uninstall asks whether to keep the data or remove everything: `rerail install --remove`
