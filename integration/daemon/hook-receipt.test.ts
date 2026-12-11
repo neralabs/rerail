@@ -1,5 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { sessionStartNote, type AdapterDelivery } from "../../src/engine/index.js";
@@ -16,6 +16,10 @@ it("records the steer printed by the built Claude Code hook with an explicit emb
   const entry = new URL("../../dist/hosts/claude/claude-hook.js", import.meta.url);
   const { serveHook, runClaudeHook } = await import(/* @vite-ignore */ entry.href) as ClaudeHook;
   const root = await temporaryDirectory();
+  const callerEnv = join(root, "caller.env");
+  const callerExport = "export RERAIL_SESSION_ID=caller\n";
+  await writeFile(callerEnv, callerExport);
+  vi.stubEnv("CLAUDE_ENV_FILE", callerEnv);
   vi.stubEnv("CLAUDE_PROJECT_DIR", root);
   const options = hookOptions(root);
   const pending = pendingPath(options.storageRoot!, "claude-code", "session-1");
@@ -26,12 +30,14 @@ it("records the steer printed by the built Claude Code hook with an explicit emb
   await writeFile(pending, JSON.stringify([steer]));
 
   const written = { stdout: "", stderr: "" };
+  vi.stubEnv("CLAUDE_ENV_FILE", undefined);
   await serveHook(input => runClaudeHook(input, options), {
     stdin: Readable.from([JSON.stringify({ cwd: root, session_id: "session-1", hook_event_name: "SessionStart", source: "startup" })]),
     stdout: { write(chunk, callback) { written.stdout += chunk; callback(); } },
     stderr: { write(chunk) { written.stderr += chunk; } },
   });
 
+  expect(await readFile(callerEnv, "utf8")).toBe(callerExport);
   expect(written.stderr).toBe("");
   const note = sessionStartNote(undefined, "claude-code", "session-1", { setUp: true, ruleCount: null });
   expect(JSON.parse(written.stdout)).toEqual({

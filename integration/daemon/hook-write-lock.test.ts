@@ -75,7 +75,9 @@ interface HookAnswer {
 async function hook(input: Record<string, unknown>, projectDir: string, nodeArgs: readonly string[] = []): Promise<HookAnswer> {
   const started = performance.now();
   const child = spawn(process.execPath, [...nodeArgs, ...HOOK], {
-    cwd: projectDir, env: environment({ CLAUDE_PROJECT_DIR: projectDir }), stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+    cwd: projectDir,
+    env: environment({ CLAUDE_PROJECT_DIR: projectDir, CLAUDE_ENV_FILE: undefined, NODE_COMPILE_CACHE: join(root, "node-compile-cache") }),
+    stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
   });
   child.stdin.end(JSON.stringify(input));
   const [stdout, stderr] = await Promise.all([text(child.stdout), text(child.stderr), once(child, "close")]);
@@ -466,8 +468,14 @@ it("answers a confirmed stop without loading the database or local runtime", asy
   expect(answer.stdout).toBe("{}\n");
   expect(answer.stderr).toBe("");
 
-  const start = await hook({ session_id: "after-stop", cwd: repo, hook_event_name: "SessionStart", source: "startup" }, repo);
+  const callerEnv = join(root, "caller.env");
+  const callerExport = "export RERAIL_SESSION_ID=caller\n";
+  await writeFile(callerEnv, callerExport);
+  vi.stubEnv("CLAUDE_ENV_FILE", callerEnv);
+  const start = await hook({ session_id: "after-stop", cwd: repo, hook_event_name: "SessionStart", source: "startup" }, repo)
+    .finally(() => vi.unstubAllEnvs());
   expect(contextOf(start)).toMatch(/Rerail is on in this repo/u);
+  expect(await readFile(callerEnv, "utf8")).toBe(callerExport);
 }, 60_000);
 
 /** Scan settings as a newer build can save them: a mode this version does not take, and a key it does not know. */
