@@ -233,11 +233,7 @@ async function runHostHookOnce(
     configuration: { storageRoot, databasePath, modelPath, workspaceRoot: workspace },
     arrivedAt: options.arrivedAt ?? Date.now(),
   };
-  if (options.embedder !== undefined) {
-    const target = hookModulePath("./hook-embedded.js", ENTRY_POINTS.hookEmbedded);
-    const { runEmbeddedHook } = await import(target) as typeof import("./hook-embedded.js");
-    return await runEmbeddedHook(hook, options.embedder);
-  }
+  if (options.embedder !== undefined) return await runWithEmbedder(hook, options.embedder);
   // A daemon upgrading in its start answers nothing for minutes, so every hook, a session's start too, leaves its event
   // for it at once instead of waiting and losing it.
   const upgrading = upgradingDaemon(options);
@@ -327,6 +323,17 @@ async function leaveForStart(hook: HookRun): Promise<HookOutput> {
 function lostEvent(daemon: Exclude<HookDaemon, { status: "running" | "absent" }>, hook: HookRun): HookOutput {
   recordHookFailure({ host: hook.host, event: hook.event, reason: lostEventReason(daemon), session: hook.session.sessionId });
   return {};
+}
+
+async function runWithEmbedder(hook: HookRun, embedder: SemanticEmbedder): Promise<HookOutput> {
+  const { session, storageRoot, databasePath } = hook;
+  const target = hookModulePath("./hook-embedded.js", ENTRY_POINTS.hookEmbedded);
+  const { runEmbeddedHook, recordOwnReceipt } = await import(target) as typeof import("./hook-embedded.js");
+  return withSessionLock(storageRoot, hook.host, session.sessionId, async lock => {
+    const output = await runEmbeddedHook(hook, embedder, lock);
+    // The adapter that prepared the output also holds the receipt callback that the emitter will use.
+    return bindSteerReceipt(output, (receiptId, ruleIds) => recordOwnReceipt(databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
+  });
 }
 
 /** Runs the hook's handler under its session's lock with the daemon at `link` as its event loop. */
