@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { watchEventLoopBlocking } from "../../src/daemon/event-loop-blocking.js";
 
 /** Blocks the event loop for `ms`, as a synchronous Git call or a database write waiting for a lock would. */
@@ -8,13 +8,23 @@ function blockEventLoop(ms: number): void {
 }
 
 describe("the daemon's watch for a blocked event loop", () => {
+  // Only the watch's timer is fake: the test says when it looks. The event loop's busy time it reads
+  // (`eventLoopUtilization`) and the clock the block runs by stay real.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   // A hook that waits out a blocked event loop gives up before its event reaches the daemon, and the daemon log said nothing
   // of why (#1042).
   it("writes a line saying how long the event loop was blocked", async () => {
     const lines: string[] = [];
     onTestFinished(watchEventLoopBlocking(line => lines.push(line)));
     blockEventLoop(1_500);
-    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lines).toHaveLength(1);
     const [, blocked, git] = /^rerail daemon: the event loop was blocked for (\d+) ms, so no hook, status line or dashboard request was answered meanwhile; synchronous Git calls took (\d+) ms of it\n$/u.exec(lines[0]!) ?? [];
     expect(Number(blocked)).toBeGreaterThan(1_000);
     // No Git ran: the block was this test's own.
@@ -24,9 +34,7 @@ describe("the daemon's watch for a blocked event loop", () => {
   it("writes nothing while the event loop is free", async () => {
     const lines: string[] = [];
     onTestFinished(watchEventLoopBlocking(line => lines.push(line)));
-    // Real time, not fake timers: the watch reads the event loop's own busy time, which only real time moves. Two of
-    // the watch's 250 ms looks pass meanwhile.
-    await new Promise<void>(done => setTimeout(done, 600));
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(lines).toEqual([]);
   });
 });
