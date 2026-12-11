@@ -259,7 +259,8 @@ describe("run-agent.mjs at its deadline", () => {
     try {
       const { code, output } = await runAgent(cursor.url, [...STUCK_RUN, "--out", out, "--deadline-ms", "500", "--cleanup-ms", "1000"]);
       assert.equal(code, 1, output);
-      assert.match(output, /artifacts: /u);
+      // The listing was cut off at the clean-up's own bound, which the error names with what the last try met.
+      assert.match(output, /artifacts: GET \/v1\/agents\/agent-1\/artifacts: no time left before --cleanup-ms \(last try: .+\)/u);
       assert.ok(cursor.requests.includes("DELETE /v1/agents/agent-1"), cursor.requests.join("\n"));
     } finally {
       await cursor.close();

@@ -129,6 +129,14 @@ const REQUEST_TIMEOUT_MS = 90_000;
  * downloads, the agent's deletion, the environments). A request under way then is stopped.
  */
 let requestsUntil = Infinity;
+/** Which bound `requestsUntil` is, for an error: `--deadline-ms`, `--cleanup-ms`, or the deletion's or environments' own. */
+let requestsBound = "--deadline-ms";
+
+/** Sets the bound every request from now on must end by, and its name. */
+function boundRequests(until, name) {
+  requestsUntil = until;
+  requestsBound = name;
+}
 
 /**
  * One API request. A read or a delete that fails without an answer, or with a 5xx, is tried up to three times, all
@@ -136,24 +144,32 @@ let requestsUntil = Infinity;
  */
 async function call(method, path, body) {
   const retries = method === "GET" || method === "DELETE" ? 3 : 1;
+  /** What the last try met, for the error once no time is left for another. */
+  let lastTry;
   for (let attempt = 1; ; attempt += 1) {
     const left = requestsUntil - Date.now();
-    if (left <= 0) throw new Error(`${method} ${path}: no time left before the deadline`);
+    if (left <= 0) throw new Error(`${method} ${path}: no time left before ${requestsBound}${lastTry === undefined ? "" : ` (last try: ${lastTry})`}`);
     let response;
+    let text;
     try {
+      // The answer's body too: a timeout may stop it after its headers came.
       response = await fetch(`${API}${path}`, {
         method,
         headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, left)),
       });
+      text = await response.text();
     } catch (error) {
-      if (attempt >= retries) throw new Error(`${method} ${path}: ${error.cause?.message ?? error.message}`);
+      lastTry = error.cause?.message ?? error.message;
+      if (attempt >= retries) throw new Error(`${method} ${path}: ${lastTry}`);
       await new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(attempt * 5_000, requestsUntil - Date.now()))));
       continue;
     }
-    const text = await response.text();
-    if (response.status >= 500 && attempt < retries) continue;
+    if (response.status >= 500 && attempt < retries) {
+      lastTry = `HTTP ${response.status}`;
+      continue;
+    }
     if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status} ${text.slice(0, 500)}`);
     return text === "" ? {} : JSON.parse(text);
   }
@@ -194,13 +210,17 @@ async function finished(agentId, runId, label) {
   const deadline = Math.min(Date.now() + RUN_DEADLINE_MS, DEADLINE);
   let status = "unread";
   for (;;) {
-    if (Date.now() >= deadline) throw new Error(`${label}: still ${status} at the deadline (${deadlineText(deadline, RUN_DEADLINE_MS)})`);
+    const reached = Date.now() >= deadline;
+    const stillText = (now) => `${label}: still ${now} at the deadline (${deadlineText(deadline, RUN_DEADLINE_MS)})`;
+    // At the whole run's deadline no request may start; at a turn's own limit the run is read once more.
+    if (reached && deadline === DEADLINE) throw new Error(stillText(status));
     const run = await call("GET", `/v1/agents/${agentId}/runs/${runId}`);
     if (TERMINAL.has(run.status)) {
       save(`api/${label}.json`, run);
       console.log(`${label}: ${run.status} in ${Math.round((run.durationMs ?? 0) / 1000)} s`);
       return run;
     }
+    if (reached) throw new Error(stillText(run.status));
     status = run.status;
     await pause(deadline);
   }
@@ -319,7 +339,7 @@ async function ensureBuild() {
 const started = Date.now();
 /** When the whole run ends: `--deadline-ms` after it started, or never. */
 const DEADLINE = values["deadline-ms"] === undefined ? Infinity : started + Number(values["deadline-ms"]);
-requestsUntil = DEADLINE;
+boundRequests(DEADLINE, "--deadline-ms");
 /** Which deadline `deadline` is, for an error: the whole run's, or its own `limitMs`. */
 function deadlineText(deadline, limitMs) {
   return deadline === DEADLINE ? `--deadline-ms ${values["deadline-ms"]}` : `${limitMs / 60_000} min`;
@@ -356,11 +376,11 @@ try {
     runs: runs.map(({ id, status, durationMs, result }) => ({ id, status, durationMs, result })),
   });
   for (const [index, run] of runs.entries()) save(`run-${index + 1}-reply.md`, `${run.result ?? ""}\n`);
-  requestsUntil = Date.now() + Number(values["cleanup-ms"]);
+  boundRequests(Date.now() + Number(values["cleanup-ms"]), "--cleanup-ms");
   await downloadArtifacts(agentId).catch(error => console.error(`artifacts: ${error.message}`));
-  requestsUntil = Date.now() + DELETE_MS;
+  boundRequests(Date.now() + DELETE_MS, `the deletion's ${DELETE_MS / 1000} s`);
   if (process.env.KEEP_AGENT !== "1") await call("DELETE", `/v1/agents/${agentId}`).catch(error => console.error(`delete: ${error.message}`));
-  requestsUntil = Date.now() + ENVIRONMENTS_MS;
+  boundRequests(Date.now() + ENVIRONMENTS_MS, `the environments' ${ENVIRONMENTS_MS / 1000} s`);
   await saveEnvironments().catch(error => console.error(`environments: ${error.message}`));
 }
 process.exit(runs.length === PROMPTS.length && runs.every(run => run.status === "FINISHED") ? 0 : 1);
