@@ -37,6 +37,16 @@ function jsonDrafts(blocks: Array<{ name: string; format: string; text: string }
 const draftBlocks = [...texts].flatMap(([file, text]) => draftBlocksOf(file.slice(SKILL.length + 1), text));
 const guideBlocks = (await Promise.all(GUIDES.map(async name => draftBlocksOf(`docs/${name}`, await readFile(resolve("docs", name), "utf8"))))).flat();
 const drafts = jsonDrafts(draftBlocks);
+
+/** The body of SKILL.md's `## <heading>` section, up to the next one. */
+function section(heading: string): string {
+  const skill = texts.get(join(SKILL, "SKILL.md"))!;
+  const start = skill.indexOf(`\n## ${heading}\n`);
+  if (start === -1) throw new Error(`SKILL.md is missing section ## ${heading}`);
+  const bodyStart = start + `\n## ${heading}\n`.length;
+  const next = skill.indexOf("\n## ", bodyStart);
+  return next === -1 ? skill.slice(bodyStart) : skill.slice(bodyStart, next);
+}
 const guideDrafts = jsonDrafts(guideBlocks);
 const rerailDrafts = draftBlocks.filter(draft => draft.format === "rerail");
 const guideRerailDrafts = guideBlocks.filter(draft => draft.format === "rerail");
@@ -86,13 +96,6 @@ describe("rerail-create skill", () => {
 
   it("writes new rules from Suggest and Write into .rerail/rules/ only, keeping rules add for Tune and Scope", () => {
     const skill = texts.get(join(SKILL, "SKILL.md"))!;
-    const section = (heading: string): string => {
-      const start = skill.indexOf(`\n## ${heading}\n`);
-      if (start === -1) throw new Error(`SKILL.md is missing section ## ${heading}`);
-      const bodyStart = start + `\n## ${heading}\n`.length;
-      const next = skill.indexOf("\n## ", bodyStart);
-      return next === -1 ? skill.slice(bodyStart) : skill.slice(bodyStart, next);
-    };
     const suggest = section("Suggest");
     const write = section("Write");
     const tune = section("Tune");
@@ -120,6 +123,18 @@ describe("rerail-create skill", () => {
     expect(tune).not.toMatch(/run `rerail rules move --rule/u);
     expect(skill).not.toContain("rerail rules migrate");
     expect(scope).toContain("rerail rules add <tmp>/<name>.rerail");
+  });
+
+  it("takes a convention being adopted as a reason for the rule, asking once, not as the repo disagreeing", () => {
+    const write = section("Write");
+    expect(write).toContain("Is this a convention you're adopting?");
+    expect(write).toContain("never ask the person to argue for it");
+    expect(write).toContain("they stay as they are until someone edits them.");
+    expect(write).not.toContain("A rule that matches hundreds of places fights the repo's convention.");
+    // Suggest finds conventions the repo keeps: it leaves out what most of the repo breaks, and asks nothing.
+    expect(section("Suggest")).toContain("question about a convention being adopted is Write's alone");
+    const quality = texts.get(join(SKILL, "references", "rule-quality.md"))!;
+    expect(quality).toMatch(/^\| Repo agreement \| Matches in no more than about 25 files, or the person is adopting this convention \|/mu);
   });
 
   it.each(files.map(file => [file.slice(SKILL.length + 1), file]))("%s links only to files that exist", async (_, file) => {
