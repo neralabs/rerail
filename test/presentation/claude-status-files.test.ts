@@ -181,7 +181,7 @@ describe("the Claude Code status files the daemon keeps", () => {
     expect(readdirSync(folder)).toEqual([]);
   });
 
-  it("keeps reading a named session at SQLite's file-list limit", () => {
+  it("still accepts the 32,764 file names the original query supported", () => {
     recordSilentSession("named", 1);
     store.closeSession("named", 2);
     // SQLite accepts 32,766 bindings; the original query reserved two for host and cutoff.
@@ -191,33 +191,52 @@ describe("the Claude Code status files the daemon keeps", () => {
   });
 
   it("reads no events for a finished session without a file during refresh", async () => {
-    recordSession("still-open", workspace, 3);
+    const open = recordSession("still-open", workspace, 3);
     const now = Date.now();
-    recordSilentSession("ended-without-file", now);
-    store.closeSession("ended-without-file", now);
+    store.append({ sessionId: open.sessionId, kind: "user-prompt", payload: {}, observedAt: now }, open);
+    for (const id of ["ended-with-file", "ended-without-file"]) {
+      recordSilentSession(id, now);
+      store.closeSession(id, now);
+    }
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "ended-with-file"), "an earlier daemon's line\n");
 
-    // Count the sessions whose event timestamps SQLite reads during the pass, without changing their values.
-    const reads = new Set<string>();
+    const reads: string[] = [];
+    const selected = new Set<string>();
     const watched = new WeakSet<Database.Database>();
+    const database = stores.database().$client;
+    function watch(connection: Database.Database): void {
+      connection.function("read_event_time", { deterministic: true }, (id: string, at: number) => {
+        reads.push(id);
+        return at;
+      });
+      watched.add(connection);
+    }
+    watch(database);
+    // Make SQLite report reads of the timestamp itself, even through main.events. Keep the stored values and index.
+    database.exec(`ALTER TABLE events RENAME COLUMN observed_at TO recorded_at;
+      ALTER TABLE events ADD COLUMN observed_at INTEGER AS (read_event_time(session_id, recorded_at)) VIRTUAL`);
     const prepare = Database.prototype.prepare;
     const observe = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, source: string) {
-      if (this.readonly && !watched.has(this)) {
-        watched.add(this);
-        this.function("read_event_time", (sessionId: string, observedAt: number) => {
-          reads.add(sessionId);
-          return observedAt;
-        });
-        this.exec(`CREATE TEMP VIEW events AS SELECT session_id, sequence, event_id, kind, payload_json, payload_v8,
-          read_event_time(session_id, observed_at) AS observed_at FROM main.events`);
-      }
+      if (this.name === database.name && !watched.has(this)) watch(this);
       return prepare.call(this, source);
+    });
+    const select = stores.reader.drawnSessions.bind(stores.reader);
+    const selection = vi.spyOn(stores.reader, "drawnSessions").mockImplementation((...args) => {
+      const before = reads.length;
+      const sessions = select(...args);
+      for (const id of reads.slice(before)) selected.add(id);
+      return sessions;
     });
     try {
       await keeper().refresh();
     } finally {
+      selection.mockRestore();
       observe.mockRestore();
     }
-    expect([...reads]).toEqual(["still-open"]);
+    // Rendering the footer can read events too. Only the selection can satisfy the positive check.
+    expect([...selected].sort()).toEqual(["ended-with-file", "still-open"]);
+    expect(reads).not.toContain("ended-without-file");
     expect(shown(drawn("still-open")![2]!)).toBe("R E R A I L ● 3 rules");
   });
 
