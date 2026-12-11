@@ -2,7 +2,7 @@
 .engine "0.3.0"
 .description "Avoid fixed wall-clock sleeps and multi-tick real-timer polling in unit tests; use fake timers or await an explicit event."
 .language typescript
-.mode log
+.mode steer
 .scope include "test/**/*.ts", "test/**/*.tsx", "test/**/*.mts", "test/**/*.cts", "test/**/*.js", "test/**/*.mjs"
 .scope exclude "**/node_modules/**"
 

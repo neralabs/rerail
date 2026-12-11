@@ -22,6 +22,7 @@ import {
 } from "../../../src/engine/native/main-instance.js";
 import { mainContentStoreDirectory } from "../../../src/engine/native/rerail-build.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { stubUserHome } from "../../support/user-home.js";
 
 const packageRoot = resolve(import.meta.dirname, "..", "..", "..");
 const mainInstanceModule = pathToFileURL(join(packageRoot, "src", "engine", "native", "main-instance.ts")).href;
@@ -118,8 +119,7 @@ describe("the single main instance", () => {
 
   it("lets only the main instance open a store in the machine-wide store directory", async () => {
     const home = await temporaryDirectory();
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
+    stubUserHome(home);
     const mainStore = join(mainContentStoreDirectory(), "content-v1.sqlite");
     const checkoutStore = join(home, "checkout", ".rerail", "content-v1.sqlite");
     await mkdir(mainContentStoreDirectory(), { recursive: true });
@@ -138,8 +138,7 @@ describe("the single main instance", () => {
 
   it("names why this process's code rules can open no content store, and nothing once they can", async () => {
     const home = await temporaryDirectory();
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
+    stubUserHome(home);
     // No store named: this checkout's tests are a dev build, with the checkout's own store.
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", "");
     expect(contentStoreProblem()).toBeUndefined();

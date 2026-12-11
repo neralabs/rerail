@@ -2,7 +2,7 @@
 .engine "0.3.0"
 .description "Avoid asserting wall-clock durations or timing ratios in tests; guard performance by counting deterministic work instead."
 .language typescript
-.mode log
+.mode steer
 .scope include "test/**/*.ts", "test/**/*.tsx", "test/**/*.js", "test/**/*.mjs", "integration/**/*.ts", "integration/**/*.tsx", "integration/**/*.js", "integration/**/*.mjs"
 .scope exclude "**/node_modules/**"
 

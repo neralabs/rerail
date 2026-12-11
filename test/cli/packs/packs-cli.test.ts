@@ -13,6 +13,7 @@ import { directoryPackStore, repositoryPackVersions } from "../../support/direct
 import { installPack, installPackDirectory, linkingPackStore, thirdPartyPack, withOlderTokenRule } from "../../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
+import { stubUserHome } from "../../support/user-home.js";
 
 /** The folder whose Git calls, and its subfolders', give no answer, as a Git that runs past its time limit; none when undefined. */
 const unanswering = vi.hoisted((): { folder: string | undefined } => ({ folder: undefined }));
@@ -744,8 +745,7 @@ describe("rerail packs recommend", () => {
     const personHome = realpathSync(temporaryHome());
     mkdirSync(join(personHome, ".codex", "plugins", "app"), { recursive: true });
     writeFileSync(join(personHome, ".codex", "plugins", "app", "main.py"), "x = 1\n");
-    vi.stubEnv("HOME", personHome);
-    vi.stubEnv("USERPROFILE", personHome);
+    stubUserHome(personHome);
     const store = directoryPackStore(repositoryPath("packs"), ["python"], temporaryHome());
     const fetch = vi.spyOn(store, "fetch");
     const refused = "Run rerail packs recommend inside a repository, or name one with --repo <dir>. It does not read your home folder, so nothing was read.";

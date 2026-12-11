@@ -19,6 +19,7 @@ import { removeInstalledPacks } from "../support/installed-packs.js";
 import { fakeSetupEnvironment, type FakeSetupEnvironment } from "../support/fake-setup-environment.js";
 import { attachedPacks } from "../support/attached-packs.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { stubUserHome } from "../support/user-home.js";
 
 const SETUP_TIMEOUT_MS = 120_000;
 /** The pack set-up offers the TypeScript fixture, at the version its "Yes" answer carries (`--packs`). */
@@ -309,7 +310,7 @@ describe("rerail setup, the command", { timeout: SETUP_TIMEOUT_MS }, () => {
       writeFileSync(join(home, "consent.json"), JSON.stringify({ sessions: { approvedAt: "2026-10-16T00:00:00.000Z" } }));
     }
     vi.stubEnv("RERAIL_HOME", home);
-    vi.stubEnv("HOME", join(setup.root, "user"));
+    stubUserHome(join(setup.root, "user"));
     vi.spyOn(process, "cwd").mockReturnValue(setup.repo);
     const said: string[] = [];
     const io: SetupIo = { lane: "agent", say: text => { said.push(text); }, close: () => {} };
