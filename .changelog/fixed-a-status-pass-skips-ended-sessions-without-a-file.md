@@ -1,1 +1,1 @@
-Rerail spends less time refreshing Claude Code status lines when you have a long history of finished sessions.
+When refreshing Claude Code status lines, Rerail now skips finished sessions whose status lines are already gone.
