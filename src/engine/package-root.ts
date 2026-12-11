@@ -42,6 +42,7 @@ export const ENTRY_POINTS = {
   /** The uninstall's child process that reads a process's start through the engine (`src/engine/process-reader.ts`). */
   processReader: "dist/engine/process-reader.js",
   claudeHook: "dist/hosts/claude/claude-hook.js",
+  claudeWarmHook: "dist/hosts/claude/claude-warm-hook.js",
   claudeHookRunner: "dist/hosts/claude/claude-hook-runner.js",
   claudeHookAdapter: "dist/hosts/claude/claude-hook-adapter.js",
   claudeStatus: "dist/hosts/claude/claude-status.js",

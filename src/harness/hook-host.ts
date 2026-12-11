@@ -75,6 +75,15 @@ async function readHookStart(workspace: string, databasePath?: string): Promise<
   return (await loadHookFallback()).isRerailStarted(workspace, databasePath);
 }
 
+export async function recordHookReceipt(
+  endpoint: EngineEndpoint,
+  configuration: EngineRuntimeConfiguration,
+  databasePath: string,
+  receipt: { session: AdapterSession; receiptId: string; ruleIds: string[] },
+): Promise<void> {
+  await (await loadHookFallback()).recordReceipt(engineLink(endpoint), configuration, databasePath, receipt);
+}
+
 /** What a session starting in `workspace` where Rerail is off tells the person (`offHereNote`). */
 export async function hookOffHereNote(host: RerailHost, workspace: string, databasePath?: string): Promise<string | undefined> {
   return (await loadHookFallback()).offHereNote(host, workspace, databasePath);

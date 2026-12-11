@@ -103,7 +103,7 @@ export async function handleClaudeEvent(
   const { sessionLock: lock } = eventLoop;
   const hook = requiredText(input, "hook_event_name");
   const sessionId = requiredText(input, "session_id");
-  const events = await withBackgroundKnown(claudeHookEvents(input), backgroundPath(storageRoot, sessionId), lock);
+  const events = await withBackgroundKnown(claudeHookEvents(input), () => backgroundPath(storageRoot, sessionId), lock);
   const deliveries: AdapterDelivery[] = [];
   for (const event of events) deliveries.push(...await eventLoop.ingest(event));
   if (hook === "SessionStart") await passLineage(env, sessionId);
@@ -144,12 +144,12 @@ async function clearClaudeSession(storageRoot: string, sessionId: string, lock: 
  * subagent leaves running meanwhile makes it again. A file that cannot be made leaves the session's later `Stop` without
  * its `background-ended`, nothing else: the call is sent all the same.
  */
-async function withBackgroundKnown(events: readonly AdapterEvent[], path: string, lock: SessionLock | undefined): Promise<readonly AdapterEvent[]> {
+async function withBackgroundKnown(events: readonly AdapterEvent[], pathOf: () => string, lock: SessionLock | undefined): Promise<readonly AdapterEvent[]> {
   if (events.some(event => event.kind === "call" && event.effect?.kind === "command" && event.effect.background)) {
-    await withSessionFiles(lock, () => writeFixedRecord(CLAUDE_BACKGROUND_MARK, path).catch(() => undefined));
+    await withSessionFiles(lock, () => writeFixedRecord(CLAUDE_BACKGROUND_MARK, pathOf()).catch(() => undefined));
   }
   if (!events.some(event => event.kind === "background-ended")) return events;
-  if (await takeBackgroundMark(path, lock)) return events;
+  if (await takeBackgroundMark(pathOf(), lock)) return events;
   return events.filter(event => event.kind !== "background-ended");
 }
 
@@ -181,6 +181,20 @@ interface ClaudeAnswerAt {
   env: NodeJS.ProcessEnv;
   answered: EventAnswerFacts;
   lock: SessionLock | undefined;
+}
+
+/** Routes and links deliveries already returned by the daemon (used when the warm fast path receives steers or sees pending files). */
+export async function answerClaudeDeliveries(
+  input: HookInput,
+  deliveries: readonly AdapterDelivery[],
+  answered: EventAnswerFacts,
+  storageRoot: string,
+  env: NodeJS.ProcessEnv = process.env,
+  lock: SessionLock | undefined = undefined,
+): Promise<HookOutput> {
+  const hook = requiredText(input, "hook_event_name");
+  const sessionId = requiredText(input, "session_id");
+  return await answerClaudeHook(input, { hook, sessionId, storageRoot, env, answered, lock }, deliveries);
 }
 
 /**

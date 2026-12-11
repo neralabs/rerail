@@ -2,9 +2,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { hookText, type RerailEventLoop } from "../../engine/adapter-contract.js";
 import { claudeWorkspace, supportsClaudeHook } from "./claude-event-adapter.js";
 import type * as ClaudeHookAdapter from "./claude-hook-adapter.js";
-import { endsOnceWritten, serveHook, serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
+import type { WarmClaudeHookResult } from "./claude-warm-hook.js";
+import { bindSteerReceipt, endsOnceWritten, serveHook, serveHookEntry, withSessionLock, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
 import { recordHookFailure, thrownReason } from "../../engine/storage/hook-records/hook-failures.js";
-import { answerAutostartOff, hookOffHereOutput, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
+import { answerAutostartOff, hookOffHereOutput, hookRerailStarted, recordHookReceipt, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
 
 export { serveHook };
 
@@ -77,6 +78,48 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
     handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot), event)
     .catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
   return handed.left ? endsOnceWritten(output) : output;
+}
+
+/** Routes deliveries already returned by the warm fast path without re-posting `/events`. */
+export async function routeWarmClaudeHook(
+  input: HookInput,
+  warm: Extract<WarmClaudeHookResult, { readonly status: "needs-routing" }>,
+): Promise<HookOutput> {
+  const { answerClaudeDeliveries } = await loadClaudeHookAdapter();
+  const workspace = claudeWorkspace(input.cwd);
+  const sessionId = requiredText(input, "session_id");
+  const session = { host: "claude-code" as const, sessionId, cwd: workspace };
+  const endpoint = {
+    socketPath: warm.daemon.kernelSocketPath,
+    ...(warm.daemon.accessToken === undefined ? {} : { accessToken: warm.daemon.accessToken }),
+  };
+  return await withSessionLock(warm.storageRoot, "claude-code", sessionId, async lock => {
+    const output = await answerClaudeDeliveries(input, warm.deliveries, warm.facts, warm.storageRoot, process.env, lock);
+    return bindSteerReceipt(output, async (receiptId, ruleIds) => {
+      await recordHookReceipt(endpoint, warm.configuration, warm.configuration.databasePath, { session, receiptId, ruleIds: [...ruleIds] });
+    });
+  }, { lazy: true });
+}
+
+/** Continuation invoked by `claude-warm-hook.ts` after reading stdin when the full path or steer routing is needed. */
+export async function serveWarmContinuation(
+  entryUrl: string,
+  rawStdin: string,
+  parsedInput: HookInput | undefined,
+  warm: WarmClaudeHookResult | undefined,
+): Promise<void> {
+  const replayStdin: AsyncIterable<string> = {
+    async *[Symbol.asyncIterator]() {
+      yield rawStdin;
+    },
+  };
+  const handler = async (input: HookInput): Promise<HookOutput> => {
+    if (warm !== undefined && warm.status === "needs-routing" && parsedInput !== undefined) {
+      return await routeWarmClaudeHook(parsedInput, warm);
+    }
+    return await runClaudeHook(input);
+  };
+  await serveHookEntry(entryUrl, handler, { streams: { stdin: replayStdin, stdout: process.stdout, stderr: process.stderr } });
 }
 
 /** Entry point invoked by `claude-hook.ts` after enabling Node's compile cache. */

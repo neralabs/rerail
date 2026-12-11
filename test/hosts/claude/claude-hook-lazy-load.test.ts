@@ -50,6 +50,7 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
     await build({
       entryPoints: [
         "src/hosts/claude/claude-hook.ts",
+        "src/hosts/claude/claude-warm-hook.ts",
         "src/hosts/claude/claude-hook-runner.ts",
         "src/hosts/claude/claude-hook-adapter.ts",
       ],
