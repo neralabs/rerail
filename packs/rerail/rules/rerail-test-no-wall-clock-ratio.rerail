@@ -1,0 +1,376 @@
+.policy "rerail-test-no-wall-clock-ratio" revision 1
+.description "Avoid asserting wall-clock durations or timing ratios in tests; guard performance by counting deterministic work instead."
+.language typescript
+.mode log
+.scope include "test/**/*.ts", "test/**/*.tsx", "test/**/*.js", "test/**/*.mjs", "integration/**/*.ts", "integration/**/*.tsx", "integration/**/*.js", "integration/**/*.mjs"
+.scope exclude "**/node_modules/**"
+
+// Reports a test assertion that puts an upper bound on a measured duration D. Wall-clock limits flake when the
+// machine is busy.
+//   Forms: expect(D).toBeLessThan / toBeLessThanOrEqual, expect(D).not.toBeGreaterThan, expect(X).toBeGreaterThan(D),
+//   chai expect(D).to.be.below / lessThan / at.most, assert.isBelow(D, x) / isAtMost, assert.isAbove(x, D),
+//   expect(D < X) / assert(D < X) / assert.ok(X > D), and `if (D > X) throw …`.
+// A measured duration is:
+//   - the difference of two readings of one clock (performance.now, Date.now / new Date(), process.uptime, hrtime);
+//   - process.hrtime(start);
+//   - the result of a helper named for timing (timeRun, measure…) or of a local helper that returns a duration;
+//   - a value named elapsed / took / latency / duration.
+// Readings and durations are followed through variables, assignments, arithmetic with constants, Math.min/max,
+// returned objects and local helpers. They are not followed through calls of other functions, so a deadline the
+// code computes from a reading (`nextRunAfter(now) - now`) is a value, not a measurement.
+// Not reported, because they are not speed bounds or are deterministic:
+//   - lower bounds (`elapsed >= 1000`);
+//   - values named only `…Ms` (configured or recorded times);
+//   - polling-wait deadlines: an assertion in a loop, or in a self-retrying function, that sleeps between tries and
+//     measures from a reading taken before it;
+//   - test-runner timeouts;
+//   - code under fake timers: useFakeTimers / setSystemTime in the test, in its describe's or the file's
+//     beforeEach/beforeAll (unless a nearer hook restores real timers), in a local helper that installs them, or
+//     inside the callback of a with…Clock / fake…Clock helper.
+// Known gap: a timing returned by a helper imported from another file whose name does not say it times.
+
+#include "tsx/names.rerail"
+#include "tsx/eslint-a-common.rerail"
+
+.decl fn_kind(k: symbol)
+fn_kind("arrow_function"). fn_kind("function_expression"). fn_kind("function_declaration").
+fn_kind("generator_function_declaration"). fn_kind("generator_function"). fn_kind("method_definition").
+.decl loop_kind(k: symbol)
+loop_kind("for_statement"). loop_kind("for_in_statement"). loop_kind("while_statement"). loop_kind("do_statement").
+.decl loop_or_fn(k: symbol)
+loop_or_fn(k) :- loop_kind(k).
+loop_or_fn(k) :- fn_kind(k).
+
+// ---- clock readings and durations -----------------------------------------------------------------------------
+// clock_value(x, m): x is a reading of clock m ("wall", "perf", "up", "hr") or a measured duration ("d").
+// carries_time(e, m): expression e evaluates to such a value.
+.decl clock_value(x: node, m: symbol)
+.decl carries_time(e: node, m: symbol)
+clock_value(x, "wall") :- kind(x, "member_expression"), field(x, "property", p), text(p, "now"), field(x, "object", o),
+    (text(o, "Date") ; text(o, "globalThis.Date")).
+clock_value(x, "perf") :- kind(x, "member_expression"), field(x, "property", p), text(p, "now"), field(x, "object", o),
+    (text(o, "performance") ; text(o, "globalThis.performance")).
+clock_value(x, "perf") :- kind(x, "member_expression"), field(x, "property", p), text(p, "now"), field(x, "object", o),
+    kind(o, "identifier"), sym_of(o, q), suffix("perf_hooks#performance", q).
+// `new Date()` and `new Date` with no arguments.
+clock_value(x, "wall") :- kind(x, "new_expression"), field(x, "constructor", c), text(c, "Date"), call_arg_count(x, 0).
+clock_value(x, "wall") :- kind(x, "new_expression"), field(x, "constructor", c), text(c, "Date"), !field(x, "arguments", _).
+clock_value(x, "up") :- kind(x, "member_expression"), text(x, "process.uptime").
+clock_value(x, "hr") :- kind(x, "member_expression"), field(x, "property", p), text(p, "bigint"), field(x, "object", o),
+    (text(o, "process.hrtime") ; text(o, "hrtime")).
+// hrtime() is a reading; hrtime(start) is already a duration.
+clock_value(c, "hr") :- kind(c, "call_expression"), field(c, "function", f), (text(f, "process.hrtime") ; text(f, "hrtime")),
+    call_arg_count(c, 0).
+clock_value(c, "d") :- kind(c, "call_expression"), field(c, "function", f), (text(f, "process.hrtime") ; text(f, "hrtime")),
+    call_arg_count(c, 1).
+// The difference of two readings of one clock is a measured duration.
+clock_value(b, "d") :- kind(b, "binary_expression"), op(b, "-"), field(b, "left", l), carries_time(l, m), m != "d",
+    field(b, "right", r), carries_time(r, m).
+
+// A helper named for timing returns a duration: timeRun(...), measure(...), elapsed(...).
+clock_value(c, "d") :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"),
+    match("(?:time|timed|benchmark|stopwatch|elapsed|measureTime|measureDuration|measureElapsed)(?:[A-Z_].*)?|measure|[a-z][A-Za-z]*Timed(?:[A-Z_].*)?|(?:ms|millis|secs|seconds|duration|elapsed|time)Of(?:[A-Z_].*)?", f).
+// A value named for a measured duration: elapsed, tookMs, latencyMs, durationMs (not a bare `…Ms`).
+.decl duration_name(n: node)
+duration_name(n) :- (kind(n, "identifier") ; kind(n, "property_identifier") ; kind(n, "shorthand_property_identifier")),
+    match("(?:elapsed|took|latency|duration)(?:[A-Z_0-9].*)?|.*[a-z0-9_](?:Elapsed|Took|Latency|Duration)(?:[A-Z_0-9].*)?", n).
+clock_value(n, "d") :- duration_name(n), !kind(n, "property_identifier").
+clock_value(x, "d") :- kind(x, "member_expression"), field(x, "property", p), duration_name(p).
+
+// ---- following values -----------------------------------------------------------------------------------------
+carries_time(e, m) :- clock_value(e, m).
+// Constants: numbers and ALL_CAPS names.
+.decl constant_number(e: node)
+constant_number(e) :- kind(e, "number").
+constant_number(e) :- kind(e, "identifier"), match("[A-Z][A-Z0-9_]*", e).
+constant_number(e) :- (kind(e, "parenthesized_expression") ; kind(e, "unary_expression")), child(e, c, _), constant_number(c).
+constant_number(e) :- kind(e, "binary_expression"), field(e, "left", l), constant_number(l), field(e, "right", r), constant_number(r).
+
+// Wrappers that keep the value.
+carries_time(e, m) :- (kind(e, "parenthesized_expression") ; kind(e, "non_null_expression") ; kind(e, "as_expression")
+    ; kind(e, "satisfies_expression") ; kind(e, "await_expression") ; kind(e, "unary_expression")
+    ; kind(e, "spread_element") ; kind(e, "array") ; kind(e, "object") ; kind(e, "ternary_expression")),
+    child(e, c, _), carries_time(c, m).
+carries_time(e, m) :- kind(e, "pair"), field(e, "value", c), carries_time(c, m).
+carries_time(e, m) :- (kind(e, "member_expression") ; kind(e, "subscript_expression")), field(e, "object", c), carries_time(c, m).
+carries_time(e, m) :- kind(e, "call_expression"), field(e, "function", c), carries_time(c, m).
+// Arithmetic: a reading or a duration with a constant keeps its kind; two durations make one; a duration scaled or
+// divided by anything stays one.
+carries_time(e, m) :- kind(e, "binary_expression"), field(e, "left", c), field(e, "right", o), carries_time(c, m), constant_number(o).
+carries_time(e, m) :- kind(e, "binary_expression"), field(e, "right", c), field(e, "left", o), carries_time(c, m), constant_number(o).
+carries_time(e, "d") :- kind(e, "binary_expression"), field(e, "left", c), carries_time(c, "d"), field(e, "right", o), carries_time(o, "d").
+carries_time(e, "d") :- kind(e, "binary_expression"), (op(e, "*") ; op(e, "/")), (field(e, "left", c) ; field(e, "right", c)), carries_time(c, "d").
+// Math.min / max / abs / round, Number(), BigInt() of a timed argument.
+carries_time(e, m) :- kind(e, "call_expression"), field(e, "function", f),
+    (match("Math\\.(?:min|max|abs|round|floor|ceil|trunc)", f) ; text(f, "Number") ; text(f, "BigInt")),
+    call_arg(e, a, _), carries_time(a, m).
+// A call given a callback that returns a timed value: Array.from({ length: 5 }, () => time()).
+carries_time(e, m) :- kind(e, "call_expression"), call_arg(e, a, _), (kind(a, "arrow_function") ; kind(a, "function_expression")),
+    returns_timed(a, m).
+// A function value that returns a timed value: `{ totalMs: () => total }`.
+carries_time(e, m) :- (kind(e, "arrow_function") ; kind(e, "function_expression")), returns_timed(e, m).
+
+// local_fn(s, f): declaration site s defines local function f (a function declaration or `const f = () => …`).
+.decl local_fn(s: node, f: node)
+local_fn(s, s) :- kind(s, "function_declaration").
+local_fn(s, f) :- kind(s, "variable_declarator"), field(s, "value", f), (kind(f, "arrow_function") ; kind(f, "function_expression")).
+.decl returns_timed(f: node, m: symbol)
+returns_timed(g, m) :- fn_kind(k), kind(g, k), field(g, "body", b), !kind(b, "statement_block"), carries_time(b, m).
+returns_timed(g, m) :- kind(r, "return_statement"), nearest(r, g, fn_kind), child(r, e, _), carries_time(e, m).
+
+// assigned_to(s, rhs): the variable declared at s is assigned rhs later (`=`, `+=`, …).
+.decl assigned_to(s: node, rhs: node)
+assigned_to(s, rhs) :- (kind(a, "assignment_expression") ; kind(a, "augmented_assignment_expression")),
+    field(a, "left", l), kind(l, "identifier"), ref_site(l, s), field(a, "right", rhs).
+// declared_var_ref(r, s): r reads the variable declared by declarator s.
+.decl declared_var_ref(r: node, s: node)
+declared_var_ref(r, s) :- (kind(r, "identifier") ; kind(r, "shorthand_property_identifier")), ref_site(r, s),
+    kind(s, "variable_declarator").
+// A variable holding a timed value: its initializer or a later assignment.
+clock_value(r, m) :- declared_var_ref(r, s), !local_fn(s, _), field(s, "value", v), carries_time(v, m).
+clock_value(r, m) :- declared_var_ref(r, s), assigned_to(s, rhs), carries_time(rhs, m).
+// Destructured from a timed value: `const { wallMs } = await runTimed(...)`, `const [a, b] = timings`.
+clock_value(r, m) :- kind(r, "identifier"), ref_site(r, s), within(s, pat), (kind(pat, "object_pattern") ; kind(pat, "array_pattern")),
+    field(d, "name", pat), kind(d, "variable_declarator"), field(d, "value", v), carries_time(v, m).
+clock_value(r, m) :- kind(r, "identifier"), ref_site(r, pat), (kind(pat, "object_pattern") ; kind(pat, "array_pattern")),
+    field(d, "name", pat), kind(d, "variable_declarator"), field(d, "value", v), carries_time(v, m).
+// An array that collects durations: `times.push(performance.now() - t)`, then `Math.max(...times)`.
+.decl pushed_into(s: node, v: node)
+pushed_into(s, v) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), (text(p, "push") ; text(p, "unshift")), field(f, "object", o), kind(o, "identifier"),
+    ref_site(o, s), kind(s, "variable_declarator"), call_arg(c, v, _).
+clock_value(r, "d") :- declared_var_ref(r, s), pushed_into(s, v), carries_time(v, "d").
+// A local function that returns a timed value: its name, so its calls are timed.
+clock_value(r, m) :- kind(r, "identifier"), ref_site(r, s), local_fn(s, g), returns_timed(g, m).
+
+// ---- assertions -----------------------------------------------------------------------------------------------
+.decl measured_duration(e: node)
+measured_duration(e) :- carries_time(e, "d").
+
+// expect_call(e, s): `expect(s)` or `expect.soft(s)`.
+.decl expect_call(e: node, s: node)
+expect_call(e, s) :- kind(e, "call_expression"), field(e, "function", f), (text(f, "expect") ; text(f, "expect.soft")),
+    call_arg(e, s, 0).
+// expect_matcher(m, s, name, negated, a): m is `expect(s).name(a)` or `expect(s).not.name(a)`.
+.decl expect_matcher(m: node, s: node, x: symbol, neg: number, a: node)
+expect_matcher(m, s, x, 0, a) :- kind(m, "call_expression"), field(m, "function", mf), kind(mf, "member_expression"),
+    field(mf, "object", o), expect_call(o, s), field(mf, "property", p), text(p, x), call_arg(m, a, 0).
+expect_matcher(m, s, x, 1, a) :- kind(m, "call_expression"), field(m, "function", mf), kind(mf, "member_expression"),
+    field(mf, "object", no), kind(no, "member_expression"), field(no, "property", np), text(np, "not"),
+    field(no, "object", o), expect_call(o, s), field(mf, "property", p), text(p, x), call_arg(m, a, 0).
+
+.decl upper_matcher(x: symbol)
+upper_matcher("toBeLessThan"). upper_matcher("toBeLessThanOrEqual").
+.decl lower_matcher(x: symbol)
+lower_matcher("toBeGreaterThan"). lower_matcher("toBeGreaterThanOrEqual").
+.decl chai_upper_matcher(x: symbol)
+chai_upper_matcher("below"). chai_upper_matcher("lessThan"). chai_upper_matcher("lt"). chai_upper_matcher("most").
+chai_upper_matcher("lte"). chai_upper_matcher("within").
+
+// `D < X` or `X > D`: the duration is bounded from above.
+.decl upper_bound_cmp(b: node)
+upper_bound_cmp(b) :- kind(b, "binary_expression"), (op(b, "<") ; op(b, "<=")), field(b, "left", l), measured_duration(l).
+upper_bound_cmp(b) :- kind(b, "binary_expression"), (op(b, ">") ; op(b, ">=")), field(b, "right", r), measured_duration(r).
+// `D > X` or `X < D`: the duration is over a limit (the failure condition of a hand-written check).
+.decl over_limit_cond(b: node)
+over_limit_cond(b) :- kind(b, "binary_expression"), (op(b, ">") ; op(b, ">=")), field(b, "left", l), measured_duration(l).
+over_limit_cond(b) :- kind(b, "binary_expression"), (op(b, "<") ; op(b, "<=")), field(b, "right", r), measured_duration(r).
+
+.decl assert_callee(f: node)
+assert_callee(f) :- (text(f, "assert") ; text(f, "assert.ok") ; text(f, "assert.isTrue") ; text(f, "expect") ; text(f, "expect.soft")).
+
+.decl timing_assertion(a: node)
+timing_assertion(m) :- expect_matcher(m, s, x, 0, _), upper_matcher(x), measured_duration(s).
+timing_assertion(m) :- expect_matcher(m, s, x, 1, _), lower_matcher(x), measured_duration(s).
+timing_assertion(m) :- expect_matcher(m, s, x, 0, a), lower_matcher(x), !measured_duration(s), measured_duration(a).
+// chai: expect(d).to.be.below(x), expect(d).to.be.at.most(x)
+timing_assertion(m) :- kind(m, "call_expression"), field(m, "function", mf), kind(mf, "member_expression"),
+    field(mf, "property", p), text(p, x), chai_upper_matcher(x), field(mf, "object", o), within(e, o), expect_call(e, s),
+    measured_duration(s).
+timing_assertion(c) :- kind(c, "call_expression"), field(c, "function", f), (text(f, "assert.isBelow") ; text(f, "assert.isAtMost")),
+    call_arg(c, s, 0), measured_duration(s).
+timing_assertion(c) :- kind(c, "call_expression"), field(c, "function", f), (text(f, "assert.isAbove") ; text(f, "assert.isAtLeast")),
+    call_arg(c, s, 1), measured_duration(s), call_arg(c, o, 0), !measured_duration(o).
+timing_assertion(c) :- kind(c, "call_expression"), field(c, "function", f), assert_callee(f), call_arg(c, b0, 0),
+    deparen(b0, b), upper_bound_cmp(b).
+// A hand-written assertion: `if (elapsed > 500) throw …`.
+timing_assertion(i) :- kind(i, "if_statement"), field(i, "condition", c), deparen(c, b), over_limit_cond(b),
+    field(i, "consequence", t), (kind(t, "throw_statement") ; has(t, _, "throw_statement")).
+
+// ---- exemption: polling-wait deadlines --------------------------------------------------------------------------
+// The assertion sits in a loop, or in a function that calls itself again, that pauses between tries, and it measures
+// from a reading taken before that loop or function began.
+.decl assertion_reads_var(a: node, s: node)
+assertion_reads_var(a, s) :- timing_assertion(a), within(r, a), declared_var_ref(r, s).
+.decl calls_itself(g: node)
+calls_itself(g) :- local_fn(site, g), kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"),
+    ref_site(f, site), within(c, g).
+// A wait pauses between tries (sleep, delay, setTimeout…); a loop that only does work is not a wait.
+.decl pauses(l: node)
+pauses(l) :- loop_or_fn(k), kind(l, k), within(c, l), kind(c, "call_expression"), field(c, "function", f),
+    match("(?i)(?:.*\\.)?(?:[a-z]*sleep[a-z]*|[a-z]*delay[a-z]*|pause|wait|settimeout|setimmediate|nexttick|tick)", f).
+.decl polling_deadline(a: node)
+polling_deadline(a) :- timing_assertion(a), nearest(a, l, loop_or_fn), loop_kind(k), kind(l, k), pauses(l),
+    assertion_reads_var(a, s), !within(s, l).
+polling_deadline(a) :- timing_assertion(a), nearest(a, g, fn_kind), calls_itself(g), pauses(g),
+    assertion_reads_var(a, s), !within(s, g).
+
+// ---- exemption: fake timers -----------------------------------------------------------------------------------
+// installs_fake_timers(c): vi/jest/sinon fake timers, a fake-clock helper, or a call of a local function doing either.
+.decl installs_fake_timers(c: node)
+installs_fake_timers(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    (text(p, "useFakeTimers") ; text(p, "setSystemTime") ; text(p, "install")), field(f, "object", o),
+    (text(o, "vi") ; text(o, "jest") ; text(o, "FakeTimers") ; text(o, "sinon")).
+installs_fake_timers(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"),
+    match("(?:with|use|install|freeze|frozen|fake|mock|stub)[A-Za-z]*Clock[A-Za-z]*|[a-z][A-Za-z]*Fake[A-Za-z]*Timers?", f).
+installs_fake_timers(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"), ref_site(f, s), local_fn(s, g),
+    installs_fake_timers(c2), nearest(c2, g, fn_kind).
+// beforeEach(fn) / beforeAll(fn) whose callback installs fake timers.
+.decl fake_timer_hook(h: node)
+fake_timer_hook(h) :- kind(h, "call_expression"), field(h, "function", f), (text(f, "beforeEach") ; text(f, "beforeAll")),
+    call_arg(h, g, 0), installs_fake_timers(c), nearest(c, g, fn_kind).
+.decl fake_hook_callback(g: node)
+fake_hook_callback(g) :- fake_timer_hook(h), call_arg(h, g, 0).
+.decl under_fake_timers(a: node)
+// In the same test (or describe) function as the fake-timer call.
+under_fake_timers(a) :- timing_assertion(a), installs_fake_timers(c), nearest(c, g, fn_kind), !fake_hook_callback(g), within(a, g).
+// Inside the callback a fake-clock helper runs.
+under_fake_timers(a) :- timing_assertion(a), installs_fake_timers(c), within(a, c).
+// Under a hook in an enclosing describe, or at the top of the file.
+under_fake_timers(a) :- timing_assertion(a), fake_timer_hook(h), nearest(h, g, fn_kind), within(a, g), !back_on_real_timers(a).
+under_fake_timers(a) :- timing_assertion(a), fake_timer_hook(h), !nearest(h, _, fn_kind), docof(h, d), docof(a, d),
+    !back_on_real_timers(a).
+// A nested describe whose own beforeEach/beforeAll restores real timers puts its tests back on the real clock.
+.decl real_timer_hook(h: node)
+real_timer_hook(h) :- kind(h, "call_expression"), field(h, "function", f), (text(f, "beforeEach") ; text(f, "beforeAll")),
+    call_arg(h, g, 0), kind(c, "call_expression"), field(c, "function", cf), kind(cf, "member_expression"),
+    field(cf, "property", p), text(p, "useRealTimers"), nearest(c, g, fn_kind).
+.decl back_on_real_timers(a: node)
+back_on_real_timers(a) :- timing_assertion(a), real_timer_hook(h), nearest(h, g, fn_kind), within(a, g).
+
+.violation WALL_CLOCK_ASSERT(at: node) "Don't bound measured time here: elapsed-ms limits and timing ratios flake on a busy machine. Delete this assertion and instead assert a count of the work done (queries, rows read, syscalls, spawns, passes), e.g. with a spy or counter; don't just loosen the number or move it into a helper or loop. Leave polling-wait deadlines, fake-timer clocks and test-runner timeouts (`it(..., 60_000)`) as they are."
+WALL_CLOCK_ASSERT(a) :- timing_assertion(a), !under_fake_timers(a), !polling_deadline(a).
+
+// ---- tests --------------------------------------------------------------------------------------------------
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
+
+// Other clocks, matchers and assertion styles.
+.test caught_other_spellings exactly
+    .fixture "integration/speed.test.ts" ```
+        import { performance as perf } from "node:perf_hooks";
+        import { expect, it } from "vitest";
+        import { assert } from "vitest";
+
+        const now = () => Date.now();
+
+        it("is fast", async () => {
+          const t0 = perf.now();
+          await work();
+          const elapsed = perf.now() - t0;
+          expect(elapsed).toBeLessThanOrEqual(200);
+          const begun = now();
+          await work();
+          expect(now() - begun < 300).toBe(true);
+          expect(1_000).toBeGreaterThan(Date.now() - begun);
+          const start = new Date();
+          await work();
+          assert.ok(new Date().getTime() - start.getTime() < 50);
+          let durationMs = 0;
+          durationMs = measure();
+          expect(durationMs).not.toBeGreaterThan(100);
+          const s = process.hrtime.bigint();
+          await work();
+          if (process.hrtime.bigint() - s > 5_000_000n) throw new Error("too slow");
+        });
+        ```
+    .expect WALL_CLOCK_ASSERT at "integration/speed.test.ts":11
+    .expect WALL_CLOCK_ASSERT at "integration/speed.test.ts":14
+    .expect WALL_CLOCK_ASSERT at "integration/speed.test.ts":15
+    .expect WALL_CLOCK_ASSERT at "integration/speed.test.ts":18
+    .expect WALL_CLOCK_ASSERT at "integration/speed.test.ts":21
+    .expect WALL_CLOCK_ASSERT at "integration/speed.test.ts":24
+.end
+
+// A ratio of two durations from a local timing helper.
+.test caught_ratio_helper exactly
+    .fixture "test/engine/scan.test.ts" ```
+        import { expect, it } from "vitest";
+
+        function timeIt(run: () => void): number {
+          const at = performance.now();
+          run();
+          return performance.now() - at;
+        }
+
+        it("scales linearly", () => {
+          const small = timeIt(() => scan(1_000));
+          const big = timeIt(() => scan(10_000));
+          expect(big / small).toBeLessThan(15);
+        });
+        ```
+    .expect WALL_CLOCK_ASSERT at "test/engine/scan.test.ts":12
+.end
+
+// Durations collected into an array, then bounded by their maximum.
+.test caught_collected_samples exactly
+    .fixture "test/engine/batch.test.ts" ```
+        import { expect, it } from "vitest";
+
+        it("keeps every batch quick", () => {
+          const times: number[] = [];
+          for (let i = 0; i < 10; i += 1) {
+            const t = performance.now();
+            runBatch(i);
+            times.push(performance.now() - t);
+          }
+          expect(Math.max(...times)).toBeLessThan(50);
+        });
+        ```
+    .expect WALL_CLOCK_ASSERT at "test/engine/batch.test.ts":10
+.end
+
+// Counters, polling deadlines, runner timeouts, lower bounds, computed deadlines and fake timers stay quiet.
+.test passed_counters_deadlines_and_lower_bounds exactly
+    .fixture "test/engine/cost.test.ts" ```
+        import { expect, it, vi } from "vitest";
+
+        async function waitFor(check: () => boolean, timeoutMs = 5_000): Promise<void> {
+          const deadline = Date.now() + timeoutMs;
+          while (!check()) {
+            if (Date.now() > deadline) throw new Error("timed out");
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+        }
+
+        it("reads few rows", async () => {
+          const reads = countQueries();
+          await waitFor(() => reads.done);
+          expect(reads.count()).toBeLessThan(5);
+          expect(reads.rows).toBeLessThanOrEqual(20);
+          expect(config.timeoutMs).toBeLessThan(60_000);
+        }, 60_000);
+
+        it("backs off at least a second", async () => {
+          const began = Date.now();
+          await retryOnce();
+          expect(Date.now() - began).toBeGreaterThanOrEqual(1_000);
+        });
+
+        it("reads a start time close to the real one", () => {
+          const started = processStartedAt(process.pid);
+          expect(Math.abs(started - (Date.now() - process.uptime() * 1_000))).toBeLessThan(1_000);
+          const before = Date.now();
+          const deadline = computeDeadline();
+          const after = Date.now();
+          expect(deadline).toBeGreaterThanOrEqual(before + 5_000);
+          expect(deadline).toBeLessThanOrEqual(after + 5_000);
+        });
+
+        it("uses fake timers", () => {
+          vi.useFakeTimers();
+          const began = Date.now();
+          vi.advanceTimersByTime(500);
+          expect(Date.now() - began).toBeLessThan(1_000);
+        });
+        ```
+.end
