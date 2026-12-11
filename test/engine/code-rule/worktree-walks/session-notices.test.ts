@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { type Dir, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { link, mkdir, mkdtemp, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import type * as FileSystem from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,7 +18,7 @@ import { effectOf } from "../../../support/engine/tool-effects.js";
  * Every folder a walk listed, by its absolute path: a whole walk lists each folder of the session folder. `after` holds,
  * by a folder's absolute path, what runs once the next listing of it was read to its end.
  */
-const listed = vi.hoisted(() => ({ folders: [] as string[], after: new Map<string, () => Promise<void>>() }));
+const listed = vi.hoisted(() => ({ folders: [] as string[], after: new Map<string, () => Promise<void>>(), denied: new Set<string>() }));
 /**
  * While `on`: each path looked at (lstat), by its absolute path, the most looks in flight at once, and each path whose
  * spelling was looked at (realpath).
@@ -42,12 +42,23 @@ vi.mock("node:fs/promises", async importOriginal => {
     opendir: async (...args: Parameters<typeof actual.opendir>) => {
       const folder = String(args[0]);
       listed.folders.push(folder);
+      if (listed.denied.has(folder)) throw Object.assign(new Error("EACCES: permission denied, opendir"), { code: "EACCES" });
       const listing = await actual.opendir(...args);
       const after = listed.after.get(folder);
       if (after === undefined) return listing;
       listed.after.delete(folder);
-      // Only the walk's `for await` reads the listing.
-      return { async *[Symbol.asyncIterator]() { yield* listing; await after(); } } as unknown as Dir;
+      const iterate = listing[Symbol.asyncIterator].bind(listing);
+      const read = listing.read.bind(listing);
+      let drained: Promise<void> | undefined;
+      const atEnd = () => drained ??= after();
+      return Object.assign(listing, {
+        async *[Symbol.asyncIterator]() { yield* iterate(); await atEnd(); },
+        async read() {
+          const entry = await read();
+          if (entry === null) await atEnd();
+          return entry;
+        },
+      });
     },
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
       if (!looked.on) return await actual.lstat(...args);
@@ -75,6 +86,7 @@ afterEach(async () => {
   await Promise.all(folders.splice(0).map(async folder => await removeFolder(folder)));
   listed.folders.length = 0;
   listed.after.clear();
+  listed.denied.clear();
   held.clear();
   Object.assign(looked, { on: false, paths: [], inFlight: 0, most: 0, spelled: [] });
 });
@@ -104,17 +116,15 @@ async function linkedOutside(root: string, files: readonly string[]): Promise<st
   return outside;
 }
 
-/**
- * A bridge over `root` whose walk of the other worktrees (none here) takes its notices from `watch`, as the engine
- * service's walks share the engine's, opened, with its first walks done.
- */
-async function opened(root: string, watch: StampTreeWatch): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
+type WatchSource = "constructed walk" | "lazy walk" | "session only";
+
+/** Opens the session, leaving its baseline in flight. */
+async function startSession(root: string, watch: StampTreeWatch, source: WatchSource = "constructed walk"): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
   const audits: CodeRuleEditBatch[] = [];
   const auditor: CodeRuleAuditor = {
     openWorkspace: async () => undefined,
     acceptsPath: () => true,
-    // The session works in its own checkout alone: the walk of the other worktrees runs, with none to read.
-    workingCheckout: () => root,
+    ...(source === "session only" ? {} : { workingCheckout: () => root }),
     auditGeneratedEdits: async (_sessionId, batch) => {
       audits.push(batch);
       return { revision: batch.revision, disposition: "continue", violations: [], failures: [] };
@@ -124,12 +134,22 @@ async function opened(root: string, watch: StampTreeWatch): Promise<{ bridge: Co
   const shared = new SharedTreeWatch(watch);
   watches.push(shared);
   const worktreeWalks = new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: shared.user() }), sessionWatch: () => shared.user() });
-  const bridge = new CodeRuleBridge(root, auditor, { worktreeWalks });
+  const bridge = new CodeRuleBridge(root, auditor, source === "constructed walk"
+    ? { worktreeWalks }
+    : { worktreeWalks: () => worktreeWalks, ...(source === "session only" ? { sessionWatch: () => shared.user() } : {}) });
   bridges.push(bridge);
   await bridge.openWorkspace("session-1");
-  // The session's first walk of the other worktrees, after its first passes, hands the folder its watch; the next pass
-  // reads the folder whole with the watch up, and on Linux one more, once the watch took up the folders it walked.
-  for (let pass = 0; pass < 3; pass += 1) await bridge.checkpoint("turn");
+  return { bridge, audits };
+}
+
+/** Waits for the startup walks. Skip the turn checkpoints to test the first turn. */
+async function opened(root: string, watch: StampTreeWatch, warm = true, source?: WatchSource): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
+  const { bridge, audits } = await startSession(root, watch, source);
+  if (warm) {
+    for (let pass = 0; pass < 3; pass += 1) await bridge.checkpoint("turn");
+  } else {
+    await bridge.settleWalk();
+  }
   // The walk of the other worktrees takes the watch's notices too: none runs while a test's command writes.
   await bridge.settleWorktreeWalk();
   listed.folders.length = 0;
@@ -202,6 +222,49 @@ describe("a shell command's result reads the session folder by its change notice
     expect(listed.folders).toEqual([]);
     expect(audits.at(-1)?.edits).toEqual([expect.objectContaining({ path: "src/pkg_0/m.py", deleted: true })]);
     expect(audits).toHaveLength(2);
+  });
+
+  it.each(["lazy walk", "session only"] as const)("reads by notices at the first command result after the baseline: %s", async source => {
+    const root = await workspace();
+    const { bridge, audits } = await opened(root, platformWatch(), false, source);
+    const edited = join(root, "src", "pkg_0", "m.py");
+    looked.on = true;
+
+    await command(bridge, "shell-1", async () => await writeFile(edited, "eval(x)\n"));
+    expect(listed.folders).toEqual([]);
+    const unchanged = [join(root, "src", "pkg_1", "m.py"), join(root, "src", "pkg_2", "m.py")];
+    expect(looked.paths.filter(path => unchanged.includes(path))).toEqual([]);
+    expect(audits.flatMap(batch => batch.edits.map(({ path, generatedText }) => ({ path, generatedText })))).toEqual([
+      { path: "src/pkg_0/m.py", generatedText: "eval(x)\n" },
+    ]);
+  });
+
+  it("reports at a tool-free Stop a folder that became unreadable during another Stop's scan", async () => {
+    const root = await workspace();
+    const locked = join(root, "src", "pkg_0");
+    await unlink(join(locked, "m.py"));
+    const { bridge } = await opened(root, platformWatch(), false);
+    const drained = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    listed.after.set(locked, async () => {
+      drained.resolve();
+      await release.promise;
+    });
+    const stopping = bridge.checkpoint("turn");
+    try {
+      expect(await Promise.race([drained.promise.then(() => "listed"), stopping.then(() => "answered")])).toBe("listed");
+      listed.denied.add(locked);
+      // A subagent's Stop asks for both walks before waiting for them.
+      const alsoStopping = bridge.awaitWalks();
+      release.resolve();
+      const [answer] = await Promise.all([stopping, alsoStopping]);
+      expect(answer.failures).toEqual([{
+        clauseId: "source-discovery", code: "source-incomplete", message: "src/pkg_0: EACCES: permission denied, opendir", stage: "scan",
+      }]);
+    } finally {
+      release.resolve();
+      await stopping;
+    }
   });
 
   it("checks at a command's own result a file it was still writing when another command's result read the folder", async () => {
