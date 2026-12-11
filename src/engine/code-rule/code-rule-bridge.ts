@@ -3412,7 +3412,7 @@ export class CodeRuleBridge {
     const before = this.#checkouts.registered().size;
     for (const path of asked) {
       const checkout = auditor.workingCheckout(sessionPath(root, path));
-      if (checkout !== undefined) this.#registerCheckout(checkout);
+      if (checkout !== undefined) this.#checkouts.register(checkout);
     }
     // A checkout new to the session is one of its walk's from now: the call that reached it ran there, so no walk of
     // the session folder answers that call for it before the first read of it takes the call's writes as its own.
@@ -4409,43 +4409,63 @@ export class CodeRuleBridge {
     return worktrees;
   }
 
-  #registerCheckout(checkout: string): void {
-    this.#checkouts.register(checkout);
-    this.#releasedCheckouts.delete(checkout);
+  #releasedForWalk(discovery: SourceDiscovery): Map<string, Array<readonly [CodeRuleBridge, symbol]>> {
+    const released = new Map<string, Array<readonly [CodeRuleBridge, symbol]>>();
+    for (const member of this.#membersOf(discovery)) {
+      if (member.#releasedCheckouts.size === 0) continue;
+      const registered = member.#checkouts.registered();
+      for (const [checkout, release] of member.#releasedCheckouts) {
+        // A call may already have reached the returned checkout.
+        if (registered.has(checkout)) member.#releasedCheckouts.delete(checkout);
+        else appendToGroup(released, checkout, [member, release]);
+      }
+    }
+    return released;
   }
 
   /** The shared walk checks released paths without putting them back into the session's rule refresh. */
   async #restoreCheckouts(discovery: SourceDiscovery): Promise<void> {
-    const released = new Map<string, Array<readonly [CodeRuleBridge, symbol]>>();
-    for (const member of this.#membersOf(discovery)) {
-      for (const [checkout, release] of member.#releasedCheckouts) appendToGroup(released, checkout, [member, release]);
-    }
+    const released = this.#releasedForWalk(discovery);
     const parents = new Map<string, string[]>();
     for (const checkout of released.keys()) appendToGroup(parents, dirname(checkout), checkout);
     const groups = [...parents];
     for (let start = 0; start < groups.length && !this.#abandoned(discovery); start += OBSERVATION_CONCURRENCY) {
       const found = await Promise.all(groups.slice(start, start + OBSERVATION_CONCURRENCY).map(([parent, checkouts]) => possiblyReturned(parent, checkouts)));
-      const candidates = found.flat();
-      for (let next = 0; next < candidates.length && !this.#abandoned(discovery); next += OBSERVATION_CONCURRENCY) {
-        await Promise.all(candidates.slice(next, next + OBSERVATION_CONCURRENCY).map(checkout => this.#restoreCheckout(discovery, checkout, released.get(checkout)!)));
-      }
+      await this.#restoreCandidates(discovery, released, found.flat());
+    }
+  }
+
+  async #restoreCandidates(
+    discovery: SourceDiscovery, released: ReadonlyMap<string, ReadonlyArray<readonly [CodeRuleBridge, symbol]>>, candidates: readonly string[],
+  ): Promise<void> {
+    for (let next = 0; next < candidates.length && !this.#abandoned(discovery); next += OBSERVATION_CONCURRENCY) {
+      await Promise.all(candidates.slice(next, next + OBSERVATION_CONCURRENCY).map(checkout => this.#restoreCheckout(discovery, checkout, released.get(checkout)!)));
+    }
+  }
+
+  async #placeReturned(checkout: string): Promise<boolean> {
+    try {
+      await access(checkout);
+      await this.#placeReached?.(checkout);
+      return true;
+    } catch {
+      return false;
     }
   }
 
   async #restoreCheckout(discovery: SourceDiscovery, checkout: string, released: ReadonlyArray<readonly [CodeRuleBridge, symbol]>): Promise<void> {
-    try {
-      await access(checkout);
-      await this.#placeReached?.(checkout);
-    } catch {
-      return;
-    }
+    if (!await this.#placeReturned(checkout)) return;
     if (this.#abandoned(discovery) || worktreeFolder(checkout) !== "present") return;
     const probe = sessionPath(discovery.root, join(checkout, CALL_FOLDER_PROBE));
     this.#auditor.refreshOwners?.([probe]);
     if (this.#auditor.workingCheckout?.(probe) !== checkout) return;
-    for (const [member, release] of released) {
-      if (member.#closing === undefined && member.#releasedCheckouts.get(checkout) === release) member.#registerCheckout(checkout);
-    }
+    for (const [member, release] of released) member.#registerReturned(checkout, release);
+  }
+
+  #registerReturned(checkout: string, release: symbol): void {
+    if (this.#closing !== undefined || this.#releasedCheckouts.get(checkout) !== release) return;
+    this.#checkouts.register(checkout);
+    this.#releasedCheckouts.delete(checkout);
   }
 
   /** A missing folder releases the state its sessions hold for it, but not the path to look for on a later walk. */
@@ -4465,23 +4485,32 @@ export class CodeRuleBridge {
   }
 
   #releaseCheckouts(gone: ReadonlySet<string>, contains: (path: string) => boolean): void {
-    for (const checkout of gone) {
-      if (this.#checkouts.unregister !== undefined && this.#checkouts.registered().has(checkout)) {
-        this.#releasedCheckouts.set(checkout, Symbol());
-        this.#checkouts.unregister(checkout);
-      }
-      this.#ownAuditor.forgetCheckout?.(checkout);
-    }
+    this.#releaseRegistrations(gone);
     for (const paths of [this.#agentsOfPath, this.#adopted]) {
       for (const path of paths.keys()) if (contains(path)) paths.delete(path);
     }
     this.#forgetRemovedTexts(contains);
   }
 
+  #releaseRegistrations(gone: ReadonlySet<string>): void {
+    const registered = this.#checkouts.registered();
+    for (const checkout of gone) {
+      if (this.#checkouts.unregister !== undefined && registered.has(checkout)) {
+        this.#releasedCheckouts.set(checkout, Symbol());
+        this.#checkouts.unregister(checkout);
+      }
+      this.#ownAuditor.forgetCheckout?.(checkout);
+    }
+  }
+
+  #clearHeldNames(contains: (path: string) => boolean): void {
+    for (const path of this.#heldNames) if (contains(path)) this.#heldNames.delete(path);
+  }
+
   #forgetRemovedTexts(contains: (path: string) => boolean): void {
     // An auditor without checkout release still holds the file. Keep its name, not its text, for a replacement log.
     const forgets = this.#ownAuditor.forgetCheckout !== undefined;
-    if (forgets) for (const path of this.#heldNames) if (contains(path)) this.#heldNames.delete(path);
+    if (forgets) this.#clearHeldNames(contains);
     for (const [path, entry] of this.#texts) {
       if (!contains(path)) continue;
       if (!forgets && HELD_BY_EVALUATOR[entry.origin]) this.#heldNames.add(path);
