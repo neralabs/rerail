@@ -1,4 +1,6 @@
-# 0796 — A `.rerail` file names its target engine version with `.engine "<semver>"`
+# 0798 — A `.rerail` file names its target engine version with `.engine "<semver>"`
+
+Numbered 0796 where it was written (unicornfish-rollup-2); 0798 since main's 0796 is a `.rerail` rule turned off over budget.
 
 **Status:** built (2026-12-07)
 
