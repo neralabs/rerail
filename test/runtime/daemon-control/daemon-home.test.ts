@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { closeSync, existsSync, openSync } from "node:fs";
 import type * as FileSystem from "node:fs/promises";
-import { mkdir, mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -199,8 +199,12 @@ describe("the daemons of a Rerail home", () => {
       first.go();
       await first.exited;
       await until(() => launchers(home).length === 1, 20_000);
-      // Past the 5 s a claim holds unrenewed, within the 15 s a start waits for the start lock.
-      await delay(7_000);
+      // Backdate the claim past the 5 s it holds unrenewed, then wait for the launcher waiting on the start lock to
+      // renew it before the second hook arrives.
+      const claim = join(home, AUTOSTART_CLAIM_FILE);
+      const stale = new Date(Date.now() - 10_000);
+      await utimes(claim, stale, stale);
+      await until(async () => (await stat(claim)).mtimeMs > stale.getTime() + 1_000, 20_000, "the launcher renewed its claim");
       later.go();
       await later.exited;
       expect(launchers(home)).toHaveLength(1);
@@ -602,16 +606,22 @@ describe("the daemons of a Rerail home", () => {
   it.skipIf(process.platform === "win32")("writes no daemon.json into a home made again where its own was, once its own was moved away", async () => {
     const daemon = daemonProcess(home, env, ["--port", "0"]);
     others.push(daemon);
+    const lostHome = `no longer holds the Rerail home at ${home}`;
+    let stderr = "";
+    const sawLostHome = Promise.withResolvers<void>();
+    daemon.stderr!.on("data", (chunk: string) => {
+      stderr += chunk;
+      if (stderr.includes(lostHome)) sawLostHome.resolve();
+    });
     await until(async () => await recordedPid(home) === daemon.pid, 30_000);
     const moved = `${home}-moved`;
     await rename(home, moved);
     try {
       await mkdir(home);
-      // The daemon checks its record every second.
-      await delay(3_000);
+      await sawLostHome.promise;
       expect(existsSync(stateFile)).toBe(false);
       await ended(daemon);
-      expect(await exitMessage(daemon)).toContain(`no longer holds the Rerail home at ${home}`);
+      expect(await exitMessage(daemon)).toContain(lostHome);
     } finally {
       await ended(daemon);
       await removeFolder(moved);
@@ -635,13 +645,10 @@ describe("the daemons of a Rerail home", () => {
     process.kill(first.pid, "SIGKILL");
     await until(() => !processAlive(first.pid));
     await after(other.pid!);
-    const asked = Date.now();
+    // A home whose daemon runs without its record makes a stop or a start wait 15 s and then fail; nothing runs here.
     expect(await stopDaemon(home)).toBe("not-running");
     const next = await startDaemon(control(), options());
     expect(next.started).toBe(true);
-    // A home whose daemon runs without its record makes a stop or a start wait 15 s; nothing runs here. The start itself
-    // launches a daemon, which takes seconds on a busy Windows machine.
-    expect(Date.now() - asked).toBeLessThan(15_000);
     expect(liveDaemons(home)).toEqual([next.daemon.state.pid]);
   }, 60_000);
 

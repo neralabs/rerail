@@ -13,6 +13,7 @@ import { directoryPackStore, repositoryPackVersions } from "../../support/direct
 import { installPack, installPackDirectory, linkingPackStore, thirdPartyPack, withOlderTokenRule } from "../../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
+import { stubUserHome } from "../../support/user-home.js";
 
 /** The folder whose Git calls, and its subfolders', give no answer, as a Git that runs past its time limit; none when undefined. */
 const unanswering = vi.hoisted((): { folder: string | undefined } => ({ folder: undefined }));
@@ -421,6 +422,18 @@ describe("rerail packs add in a checkout", () => {
     expect(addedPacks(home, second.checkout, second.repositoryKey).packs).toEqual([]);
   });
 
+  it("does not add a second period when a database refusal already ends with one", async () => {
+    const home = temporaryHome();
+    const { checkout } = recordedCheckout(home);
+    writeFileSync(join(home, "rerail.sqlite"), "not a sqlite database");
+
+    const error = await addIn(checkout, [thirdPartyPack(join(home, "copies"), "rerail-pack-demo", "demo")], linkingPackStore(home, {}))
+      .catch((caught: unknown) => caught);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toMatch(/^Not added to a repository: .+\. The pack is installed: run `rerail packs add` again/u);
+    expect(message).not.toContain(".. The pack is installed:");
+  });
+
   it("adds a pack kept in a checkout outside Git that Rerail knows to its repository, run from a folder it does not know", async () => {
     const home = temporaryHome();
     const checkout = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-notes-")));
@@ -744,8 +757,7 @@ describe("rerail packs recommend", () => {
     const personHome = realpathSync(temporaryHome());
     mkdirSync(join(personHome, ".codex", "plugins", "app"), { recursive: true });
     writeFileSync(join(personHome, ".codex", "plugins", "app", "main.py"), "x = 1\n");
-    vi.stubEnv("HOME", personHome);
-    vi.stubEnv("USERPROFILE", personHome);
+    stubUserHome(personHome);
     const store = directoryPackStore(repositoryPath("packs"), ["python"], temporaryHome());
     const fetch = vi.spyOn(store, "fetch");
     const refused = "Run rerail packs recommend inside a repository, or name one with --repo <dir>. It does not read your home folder, so nothing was read.";

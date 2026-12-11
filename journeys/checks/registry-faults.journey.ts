@@ -9,7 +9,7 @@
  *   current, the candidate's `rerail update` is checked for the one step it runs against npm, its check for a newer
  *   Rerail. Its download and signature steps are the ones set-up's install runs (`installVersion`), checked above.
  * - Offline (a network that takes packets and never answers): `rerail start` in a repository not set up yet ends
- *   within 60 s, names the registry, and changes nothing. Open bug #633: set-up waits on npm with no bound.
+ *   within 60 s, names the registry, and changes nothing (#633, fixed from FIRST_CORE_BOUNDING_PACK_DISCOVERY).
  * - A registry that drops each connection: `rerail update` fails, changes nothing, and its message names the
  *   registry and says what to do. Open bug #557.
  *
@@ -20,11 +20,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { candidateCoreVersion } from "../support/candidate-features.js";
+import { candidateCoreVersion, FIRST_CORE_BOUNDING_PACK_DISCOVERY, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE, resolveLatestSet, type CandidateSet } from "../support/candidate-set.js";
 import { changedFiles, fileHashes } from "../support/file-hashes.js";
 import { answerArgs, assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail, type SetupStep } from "../support/install.js";
-import { knownBug } from "../support/known-bugs.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { buildRepository, createSandbox, type Sandbox } from "../support/sandbox.js";
 import { npmStepsPrintedLate } from "../support/step-lines.js";
@@ -66,7 +65,7 @@ const LOG = /\.log$/u;
  *   packs (`src/engine/catalog/pack-compile-checks.ts`);
  * - `launcher-path.json`, which records the launcher's place on PATH (each set-up that handles PATH writes it again,
  *   with the time, `src/setup/shell-path.ts`), not set-up's work on the repository, the coding agents or Rerail's
- *   state: a set-up offline that stops as #633 asks still writes it, so comparing it would keep the known bug known;
+ *   state: a set-up offline that stops as #633 asks still writes it, so comparing it would fail that check for it;
  * - `lastCheckAt` of `update-state.json`, the time `rerail update` last asked npm, which it records answered or not (the
  *   updater's `update`, `src/setup/updater.ts`); the rest of that file, the channel and the versions, is compared.
  */
@@ -121,9 +120,9 @@ function parsedStep(stdout: string): SetupStep | undefined {
 }
 
 /**
- * Runs set-up in `repo` as a person, `rerail start --json` and then each answer the defaults give, until it finishes, a
- * step prints no question, or `OFFLINE_CAP_MS` passes, when the step running is ended. Answers how it ended, what it
- * printed, and the questions it asked.
+ * Runs set-up in `repo` as a person, `rerail start --json` and then each answer until pack discovery finishes and
+ * declines `confirm-packs` ("Not now") so nothing is turned on, or `OFFLINE_CAP_MS` passes, when the step running is
+ * ended. Answers how it ended, what it printed, and the questions it asked.
  */
 async function setUpOffline(sandbox: Sandbox, repo: string): Promise<{ ended: boolean; elapsedMs: number; output: string; asked: string[] }> {
   const started = Date.now();
@@ -137,6 +136,12 @@ async function setUpOffline(sandbox: Sandbox, repo: string): Promise<{ ended: bo
     const step = parsedStep(run.stdout);
     if (run.killed || step === undefined || step.question === null) return { ended: !run.killed, elapsedMs: Date.now() - started, output, asked };
     asked.push(step.question.id);
+    if (step.question.id === "confirm-packs") {
+      const notNow = step.question.options.find((option) => option.answer === "not-now");
+      if (notNow === undefined) throw new Error(`set-up asked confirm-packs, which offers no "not-now" answer:\n${step.screen}`);
+      args = [...notNow.next.args];
+      continue;
+    }
     args = answerArgs(step);
   }
   throw new Error(`set-up did not finish in ${MOST_SETUP_STEPS} steps`);
@@ -184,7 +189,10 @@ describe("set-up when npm is slow, then offline", () => {
     sandbox.registry.fault(undefined);
   }, SLOW_SETUP_TIMEOUT_MS);
 
-  knownBug(633, "offline, set-up in a new repository ends within 60 s, names the registry, and changes nothing", async (bug) => {
+  it("offline, set-up in a new repository ends within 60 s, names the registry, and changes nothing (#633)", async (context) => {
+    if (predatesRelease(candidate.core, FIRST_CORE_BOUNDING_PACK_DISCOVERY)) {
+      context.skip(`core ${candidate.core} predates bounded pack discovery (${FIRST_CORE_BOUNDING_PACK_DISCOVERY})`);
+    }
     const sandbox = holder.get();
     await assertCandidateInstalled(sandbox, candidate.core);
     const repo = join(sandbox.root, "repo-offline");
@@ -200,14 +208,12 @@ describe("set-up when npm is slow, then offline", () => {
     keep(sandbox, "offline-changed.txt", changed.join("\n"));
     // Set-up began: it asked its first question, so what follows is set-up meeting the registry.
     expect(offline.asked.length, `set-up's questions before it stopped:\n${offline.output}`).toBeGreaterThan(0);
-    // Set-up went to the registry once it was offline, so a wait that follows is a wait on npm, fixed or not.
+    // Set-up went to the registry once it was offline, so a wait that follows is a wait on npm.
     expect(heldOffline.length, "requests the registry took while offline").toBeGreaterThan(0);
-    bug.expectFixed(() => {
-      expect(offline.ended, `set-up ended by itself, within ${OFFLINE_CAP_MS / 1000} s`).toBe(true);
-      expect(offline.elapsedMs).toBeLessThanOrEqual(OFFLINE_BOUND_MS);
-      expect(offline.output, "set-up names the registry").toContain(registryHost(sandbox));
-      expect(changed, "files set-up changed").toEqual([]);
-    });
+    expect(offline.ended, `set-up ended by itself, within ${OFFLINE_CAP_MS / 1000} s`).toBe(true);
+    expect(offline.elapsedMs).toBeLessThanOrEqual(OFFLINE_BOUND_MS);
+    expect(offline.output, "set-up names the registry").toContain(registryHost(sandbox));
+    expect(changed, "files set-up changed").toEqual([]);
   }, OFFLINE_CAP_MS + AROUND_OFFLINE_SETUP_MS);
 });
 
@@ -254,7 +260,8 @@ describe("update when npm is slow, then failing", () => {
     expect(assertNpmStepsPrintedFirst(sandbox, checked.stderrLines, checked.endedAt)).toContain("Checking npm for the newest Rerail on latest…");
   }, SLOW_UPDATE_TIMEOUT_MS);
 
-  knownBug(557, "a registry that drops the connection: rerail update names the registry and what to do, and changes nothing", async (bug) => {
+  // Fails while #557 is open.
+  it("a registry that drops the connection: rerail update names the registry and what to do, and changes nothing (#557)", async () => {
     const sandbox = holder.get();
     // The update above made the candidate current; the daemon of today's latest runs until a hook replaces it.
     expect(await candidateCoreVersion(sandbox)).toBe(candidate.core);
@@ -270,10 +277,8 @@ describe("update when npm is slow, then failing", () => {
     expect(output).toMatch(/ECONNRESET|socket hang up/u);
     expect(changedFiles(before, personsFiles(sandbox, sandbox.repo)), "files the failed update changed").toEqual([]);
     expect(await candidateCoreVersion(sandbox)).toBe(candidate.core);
-    bug.expectFixed(() => {
-      expect(output, "the message names the registry").toContain(registryHost(sandbox));
-      expect(output, "the message says nothing was changed").toMatch(/nothing (?:was|has been) changed/iu);
-      expect(output, "the message names a command that checks the registry").toContain("npm ping");
-    });
+    expect(output, "the message names the registry").toContain(registryHost(sandbox));
+    expect(output, "the message says nothing was changed").toMatch(/nothing (?:was|has been) changed/iu);
+    expect(output, "the message names a command that checks the registry").toContain("npm ping");
   }, FAILED_UPDATE_CAP_MS + 60_000);
 });

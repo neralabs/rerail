@@ -127,6 +127,7 @@ describe("rerail's command dispatch", () => {
     [["install", "--nope"], "Unknown install option: --nope"],
     [["install", "--refresh", "--remove"], "install --refresh takes no other options"],
     [["install", "--delete-data"], "install --delete-data goes with --remove"],
+    [["install", "--keep-data"], "install --keep-data goes with --remove"],
     [["scan", "--nope"], "Unknown option: --nope"],
     [["scan", "--pack"], "--pack requires a value"],
     [["scan", "--paths-from"], "--paths-from requires a value"],

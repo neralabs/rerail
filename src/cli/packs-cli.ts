@@ -10,6 +10,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
 import { shellWord } from "../engine/command-line.js";
+import { sentence } from "../engine/diagnostics/sentence.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { agentSession, type AgentSession } from "../engine/agent-session.js";
 import { isHomeFolder, physicalPath } from "../engine/catalog/checkout-control.js";
@@ -19,7 +20,8 @@ import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { ruleAttachments } from "../engine/storage/schema.js";
 import { activeCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
-import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
+import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../engine/catalog/worktree-pack.js";
+import { recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
 import { streamProgress } from "../runtime/progress.js";
 import { workspacePacks, workspaceStartState, type WorkspacePacks } from "../runtime/repository-start.js";
@@ -184,21 +186,48 @@ function notRunningLine(home: string, checkoutRoot: string, inIt = true): string
 }
 
 /**
- * The rules of the checkout at `checkoutRoot` in its own `.rerail/rules`, whether they run, and the documents there
- * left out, as `rerail packs list` prints them in a checkout; nothing without such rules.
+ * The rules its repository's other checkouts hold that the checkout at `checkoutRoot` runs as Rerail recorded them
+ * (`recorded-rules.ts`), with the checkout each came from by rule id; none where Rerail has no record of it.
+ */
+function recordedFor(home: string, checkoutRoot: string, installed: RuleCatalog): { files: RuleFile[]; from: Map<string, string> } {
+  const databasePath = join(home, RERAIL_DATABASE_FILE);
+  if (!existsSync(databasePath)) return { files: [], from: new Map() };
+  const database = openRerailDatabase(databasePath);
+  try {
+    const checkout = lookupCheckoutAt(database, repositoryIdentityLocation(checkoutRoot));
+    if (checkout === undefined) return { files: [], from: new Map() };
+    const files = recordedRuleFiles(database, installed, checkout);
+    const from = new Map(recordedRepositoryRules(database, checkout.repositoryKey).map(rule => [rule.ruleId, rule.checkoutPath]));
+    return { files, from };
+  } finally {
+    database.$client.close();
+  }
+}
+
+/**
+ * The rules of the checkout at `checkoutRoot` in its own `.rerail/rules` and those other checkouts of its repository
+ * hold, whether they run, and the documents left out, as `rerail packs list` prints them in a checkout; nothing without
+ * such rules.
  */
 function worktreeLines(home: string, checkoutRoot: string): string[] {
   const installed = loadRuleCatalog(home);
-  const catalog = worktreeRuleCatalog(installed, checkoutRoot);
+  const recorded = recordedFor(home, checkoutRoot, installed);
+  const catalog = worktreeRuleCatalog(installed, checkoutRoot, undefined, recorded.files);
   if (catalog === installed) return [];
   const pack = catalog.packs.get(WORKTREE_PACK_ID);
   const rules = pack !== undefined && isWorktreePack(pack) ? pack.rules : [];
+  const ownPack = worktreeRuleCatalog(installed, checkoutRoot).packs.get(WORKTREE_PACK_ID);
+  const own = new Set(isWorktreePack(ownPack) ? ownPack!.rules.map(rule => rule.id) : []);
   const directory = worktreeRulesDirectory(checkoutRoot);
   const notRunning = rules.length === 0 ? undefined : notRunningLine(home, checkoutRoot);
+  const fromElsewhere = (id: string): string => {
+    const checkout = own.has(id) ? undefined : recorded.from.get(id);
+    return checkout === undefined ? "" : `, from ${clean(worktreeRulesDirectory(checkout))}`;
+  };
   return [
-    `This repository's own rules, in ${clean(directory)} (pack ${WORKTREE_PACK_ID}): ${rules.length}`,
+    `This repository's own rules, in ${clean(directory)} and its other checkouts (pack ${WORKTREE_PACK_ID}): ${rules.length}`,
     ...(notRunning === undefined ? [] : [notRunning]),
-    ...rules.map(rule => `  ${clean(rule.id)} (${rule.kind}, ${rule.mode})`),
+    ...rules.map(rule => `  ${clean(rule.id)} (${rule.kind}, ${rule.mode}${fromElsewhere(rule.id)})`),
     ...catalog.skipped.slice(installed.skipped.length)
       .map(skipped => `  left out: ${clean(relative(directory, skipped.path) || skipped.path)}: ${clean(skipped.reason)}`),
   ];
@@ -284,7 +313,7 @@ async function recommend(args: readonly string[], usage: () => string, store: Pa
   const repo = options.get("--repo");
   const { workspaceRoot } = repositoryIdentityLocation(repo === undefined ? process.cwd() : folderFromAnswer(repo, homedir()));
   if (isHomeFolder(workspaceRoot)) throw new Error(HOME_FOLDER_REFUSED);
-  const discovery = await discoverPacks(workspaceRoot, store);
+  const discovery = await discoverPacks(workspaceRoot, store, streamProgress(process.stderr));
   const here = workspacePacks(workspaceRoot, join(store.home, RERAIL_DATABASE_FILE));
   write([
     ...recommendHeading(discovery, workspaceRoot),
@@ -562,7 +591,7 @@ function unknownRepositoryLine(ids: readonly string[], { root, folders }: Unknow
 
 /** Why `rerail packs add` added nothing after installing: the database's `error`, and what adds the pack then. */
 function notAddedProblem(error: unknown): string {
-  return `Not added to a repository: ${clean(error instanceof Error ? error.message : String(error))}. `
+  return `${sentence(`Not added to a repository: ${clean(error instanceof Error ? error.message : String(error))}`)} `
     + "The pack is installed: run `rerail packs add` again, or add it on the dashboard's Rule packs page (rerail manage).";
 }
 
