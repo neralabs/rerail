@@ -31,7 +31,7 @@ The package ships no rules. Each rule is one of:
 - **By its publisher** (`By @acme`): from a third party's pack (`rerail-pack-<id>` or `@<scope>/rerail-pack-<id>`), not reviewed by Rerail.
 - **Custom rules**: on this computer, stored once per machine in the library; or in the repo, in the repository's own `.rerail/rules` folder ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
 
-`rerail rules move [--repo <dir>] [--rule <id>] [--remove-local [--force]] [--all] [--no-prompt]` writes custom rules kept on this computer into a checkout's `.rerail/rules/` folder (keeping the local copy as a fallback for other branches; matching local copies auto-retire once on the default branch, or `--remove-local` removes them); edited copies of By Rerail rules stay on this computer until `.rerail` holds rule settings. `rerail rules export` writes the library and all repository configuration to `$RERAIL_HOME/rules.json` (or `--output <file>`); `rerail rules import <file>` loads it back; it is a person's command, refused in a coding agent's session.
+`rerail rules move [--repo <dir>] [--rule <id>] [--remove-local [--force]] [--all] [--no-prompt]` writes custom rules kept on this computer into a checkout's `.rerail/rules/` folder (keeping the local copy as a fallback for other branches; matching local copies auto-retire once on the default branch, or `--remove-local` removes them); edited copies of By Rerail rules stay on this computer until `.rerail` holds rule settings. When a moved JSON code rule uses an unsupported language feature, `rules move` gives the compiler's reason on stderr and keeps stdout and the exit status unchanged. `rerail rules export` writes the library and all repository configuration to `$RERAIL_HOME/rules.json` (or `--output <file>`); `rerail rules import <file>` loads it back; it is a person's command, refused in a coding agent's session.
 
 <details>
 <summary>Pack rules, edited copies and backups</summary>
@@ -1021,6 +1021,8 @@ A draft is `{ kind, rule, folder?, cases: { caught: [...], passed: [...] } }`. `
 <details>
 <summary>Test output and add details</summary>
 
+- When the engine is unavailable or an experimental feature is off, `rules test` says why no tests ran and exits 1. With `--json`, `ok` is `false`, `valid` is `null`, and `error` gives the reason.
+- When an installed pack's JSON code rule uses an unsupported language feature, `rules show` gives the compiler's reason on stderr and keeps the draft on stdout.
 - A case some clause couldn't check (say, unparseable) shows `not checked (<reason>)`, never passed.
 - The pass lists files the rule couldn't check and counts in-scope binary files, which no rule reads.
 - Text output shows the first five matches and files; `--json` shows all. Path and `file`-query matches have no line.

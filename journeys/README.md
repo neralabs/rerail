@@ -77,14 +77,10 @@ the candidate itself ships (its own `rerail help`, the command files its set-up 
 candidate lacks is skipped as "not in <version>", unless today's `latest` had it, which fails as a regression
 (`support/inventories.ts`, which reads `latest`'s source at its release tag).
 
-## A check of a bug still open
+## A bug still open
 
-`knownBug(<issue>, "<what>", async (bug) => …)` (`support/known-bugs.ts`) checks what the product documents for a bug
-that is open: it passes while the bug holds, and fails, asking to be switched on as a plain test, once the bug is
-fixed. Its preconditions run before `bug.expectFixed(…)`, so an unrelated failure fails it instead of reading as the
-bug. `unfiledBug("<what>", …)` is the same for a bug no issue records yet. The issue goes in `KNOWN_BUGS`. The run
-summary lists each one still open. A bug that came with a release gives `knownBug` a last argument that returns why
-the candidate does not have it, for a candidate that predates that release: the check is skipped with that reason.
+A journey asserts what the product documents, and fails while a bug breaks it: there is no list of known bugs that
+passes in its place. Name the issue in the test's title or a comment beside the assertion.
 
 ## Exempting an item
 
@@ -142,9 +138,8 @@ on Linux x64 (with S5's Claude Code session on macOS arm64 and Windows x64 too),
 set it tested as the artifact `journeys-pass-<hash>`. Each promotion refuses unless a pass names the set npm holds once
 it is approved (`scripts/release/candidates/journeys-record.mjs check`;
 [docs/release.md](../docs/release.md#before-promoting)).
-The run summary lists only failures and the passed count, a known bug whose check found it fixed (switch the check on
-as a plain test), the known bugs still open, each agent journey that passed only on its retry, and the packs left out
-of the candidate set, so not tested, with why.
+The run summary lists only failures and the passed count, each agent journey that passed only on its retry, and the
+packs left out of the candidate set, so not tested, with why.
 
 `.github/workflows/journeys-nightly.yml` runs it every night on `main`. It names the build
 `<core's next version>-main.g<commit>` (`scripts/release/candidates/main-build.mjs`): a version npm does not hold, newer

@@ -7,6 +7,7 @@ import {
 } from "../../src/engine/transcript-boundary.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
+import { stubUserHome } from "../support/user-home.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -142,7 +143,7 @@ function linksToSecretFolder(): { base: string; repo: string; app: string } {
   for (const folder of [join(repo, "docs"), join(base, "home"), join(base, "temp"), join(base, "out")]) {
     linkFolder(secrets, join(folder, "cfg"));
   }
-  for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, join(base, "home"));
+  stubUserHome(join(base, "home"));
   for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, join(base, "temp"));
   return { base, repo, app };
 }
