@@ -23,8 +23,9 @@
  *    Codex and Cursor, a rule kept on this computer (`keepOnThisComputer`: from the release that keeps a new rule in the
  *    repository's `.rerail/rules/`, one a person brought from an earlier release) and a session it steered, the removal
  *    the installed `rerail-uninstall` command file names takes Rerail out of every coding agent and the Rerail home and
- *    backs the rules and history up. `npx @neralabs/rerail setup` sets it up again; the rules and history are not back
- *    (#732, a known bug), the backup holds them, and the rule read out of it steers a new session;
+ *    backs the rules and history up. `npx @neralabs/rerail setup` sets it up again, and the journey asserts the rules and
+ *    history are back; they are not (#732, closed as not planned), so that step fails. The backup holds them, and the
+ *    rule read out of it steers a new session;
  * 3. leaves for good: in a sandbox of its own, with the Rerail home where a person has it, the removal that deletes
  *    everything leaves no Rerail file in the home, the Rerail home or any coding agent's configuration, apart from the
  *    `<file>.<timestamp>.bak` copies of the agents' own configuration, which the removal keeps for the person
@@ -44,7 +45,6 @@ import { addDraft, breakingFile, keepOnThisComputer, type CreatedRule, type Rule
 import { apiSnapshot, daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail } from "../support/install.js";
 import { slashCommands } from "../support/inventories.js";
-import { knownBug } from "../support/known-bugs.js";
 import { listenerPids } from "../support/port-listeners.js";
 import type { StepContext } from "../review/recorder.js";
 import { sandboxReview } from "../review/sandbox-review.js";
@@ -532,23 +532,18 @@ describe("2. uninstall keeping a backup, then set Rerail up again", () => {
     expect(commandFilesOf(rerail).filter(existsSync).length, "command files after set-up").toBeGreaterThan(0);
   }, 900_000);
 
-  // No documented way restores the uninstall backup, and set-up does not restore it. The removal says "Install Rerail again
-  // and restore this backup" and the skill says "ask it to restore the backup", but set-up brings nothing back, and no
-  // document says how. This asserts the user path: uninstall keeping a backup, set up again, and the rules and history are
-  // back, with no step of our own.
-  knownBug(732, "the rules and history are not back once Rerail is set up again after an uninstall that kept a backup", async (bug) => {
+  // The user path: uninstall keeping a backup, set up again, and the rules and history are back, with no step of our own.
+  // The removal says "Install Rerail again and restore this backup" and the skill says "ask it to restore the backup", but
+  // set-up brings nothing back, and no document says how. #732 was closed as not planned, so this fails until it does.
+  it("has the rules and history back once Rerail is set up again after an uninstall that kept a backup", async () => {
     const rerail = installed();
-    // The bug's preconditions: set-up ran again and its daemon answers.
     expect(commandFilesOf(rerail).filter(existsSync).length, "command files after set-up").toBeGreaterThan(0);
     const api = daemonClient(rerail);
-    const { rules } = await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
-    const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions", { limit: "200" });
-    await review.step("restored", async (step) => {
-      step.knownBug(732);
-      bug.expectFixed(() => {
-        expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
-        expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
-      });
+    await review.step("restored", async () => {
+      const { rules } = await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
+      const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions", { limit: "200" });
+      expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
+      expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
     });
   }, 300_000);
 

@@ -4,6 +4,7 @@ import type { JourneySpec } from "../types.js";
 
 export const updateAndLeave: JourneySpec = {
   id: "update-and-leave",
+  name: "Update and Uninstall",
   title: "Updating from today's release with rerail update, then uninstalling with a backup and installing again",
   who: "A developer on today's release of Rerail, with a rule of their own and history, when a new release comes out, and later when they remove Rerail for now.",
   goal: "Update to the new release and keep their rule, history and steering; uninstall keeping a backup, set Rerail up again, and have the rules and history back.",
