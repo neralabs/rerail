@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { mkdtemp, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseApiStores } from "../../src/api/index.js";
 import { defaultRerailDatabasePath, loadRuleCatalog, openRerailDatabase, ruleConfigurationSignature, STATUS_LINES_FOLDER } from "../../src/engine/index.js";
@@ -189,18 +190,35 @@ describe("the Claude Code status files the daemon keeps", () => {
     expect(stores.reader.drawnSessions("claude-code", 3, names).map(s => s.sessionId)).toEqual(["named"]);
   });
 
-  it("skips recently ended sessions without status files when reading a status pass", async () => {
+  it("reads no events for a finished session without a file during refresh", async () => {
     recordSession("still-open", workspace, 3);
     const now = Date.now();
-    for (let i = 0; i < 10; i += 1) {
-      const sessionId = `ended-${i}`;
-      recordSilentSession(sessionId, now);
-      store.closeSession(sessionId, now);
+    recordSilentSession("ended-without-file", now);
+    store.closeSession("ended-without-file", now);
+
+    // Count the sessions whose event timestamps SQLite reads during the pass, without changing their values.
+    const reads = new Set<string>();
+    const watched = new WeakSet<Database.Database>();
+    const prepare = Database.prototype.prepare;
+    const observe = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, source: string) {
+      if (this.readonly && !watched.has(this)) {
+        watched.add(this);
+        this.function("read_event_time", (sessionId: string, observedAt: number) => {
+          reads.add(sessionId);
+          return observedAt;
+        });
+        this.exec(`CREATE TEMP VIEW events AS SELECT session_id, sequence, event_id, kind, payload_json, payload_v8,
+          read_event_time(session_id, observed_at) AS observed_at FROM main.events`);
+      }
+      return prepare.call(this, source);
+    });
+    try {
+      await keeper().refresh();
+    } finally {
+      observe.mockRestore();
     }
-    await keeper().refresh();
+    expect([...reads]).toEqual(["still-open"]);
     expect(shown(drawn("still-open")![2]!)).toBe("R E R A I L ● 3 rules");
-    const sessions = stores.reader.drawnSessions("claude-code", now - 7 * DAY_MS, readdirSync(folder));
-    expect(sessions.map(session => session.sessionId)).toEqual(["still-open"]);
   });
 
   it("leaves everything in the folder that is not a session's status file, or a write of one cut short", async () => {
