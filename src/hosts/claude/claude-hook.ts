@@ -70,8 +70,8 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
   }
   const handed = { left: false };
   const handsOver = event === "SessionEnd" && options.embedder === undefined;
-  const output = await runHostHook("claude-code", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot, lock) =>
-    handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot, process.env, lock), event)
+  const output = await runHostHook("claude-code", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
+    handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot), event)
     .catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
   return handed.left ? endsOnceWritten(output) : output;
 }

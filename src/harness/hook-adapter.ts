@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Writable } from "node:stream";
-import { isConflictNotice, isSteerRule, type AdapterDelivery, type ConflictNotice, type RerailHost, type SteerRule } from "../engine/adapter-contract.js";
+import { isConflictNotice, isSteerRule, type AdapterDelivery, type ConflictNotice, type RerailEventLoop, type RerailHost, type SteerRule } from "../engine/adapter-contract.js";
 import { RULE_MODES, steers } from "../engine/catalog/rule-mode.js";
 import { processState } from "../engine/process-liveness.js";
 import { asLateSteer } from "../engine/code-rule/rerail-steer.js";
@@ -23,6 +23,11 @@ export type HookInput = Record<string, unknown>;
 export type HookOutput = Record<string, unknown>;
 export type HookHost = Extract<RerailHost, "claude-code" | "codex" | "cursor">;
 export type EventTable = Readonly<Record<string, true>>;
+
+/** A daemon-backed hook can take its session lock when it needs to read or write session files. */
+export interface HookEventLoop extends RerailEventLoop {
+  readonly sessionLock?: SessionLock;
+}
 
 type ReceiptRecorder = (receiptId: string, ruleIds: readonly string[]) => void | Promise<void>;
 interface PreparedGuidance {

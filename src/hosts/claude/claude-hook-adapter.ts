@@ -1,7 +1,7 @@
 import { appendFile, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
-  answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop,
+  answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts,
 } from "../../engine/adapter-contract.js";
 import { shellWord } from "../../engine/command-line.js";
 import { readLedgerFile } from "../../engine/storage/ledger-paths.js";
@@ -18,6 +18,7 @@ import {
   withSessionFiles,
   type EventTable,
   type HeldDelivery,
+  type HookEventLoop,
   type HookInput,
   type HookOutput,
   type SessionLock,
@@ -111,11 +112,11 @@ async function sessionNote(hook: string, session: AdapterSession, answered: Even
 
 export async function handleClaudeEvent(
   input: HookInput,
-  eventLoop: RerailEventLoop,
+  eventLoop: HookEventLoop,
   storageRoot: string,
   env: NodeJS.ProcessEnv = process.env,
-  lock?: SessionLock,
 ): Promise<HookOutput> {
+  const { sessionLock: lock } = eventLoop;
   const hook = requiredText(input, "hook_event_name");
   const sessionId = requiredText(input, "session_id");
   const events = await withBackgroundKnown(claudeHookEvents(input), backgroundPath(storageRoot, sessionId), lock);

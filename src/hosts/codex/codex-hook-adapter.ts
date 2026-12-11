@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { answeredFacts, hookText, type AdapterDelivery, type RerailEventLoop } from "../../engine/adapter-contract.js";
+import { answeredFacts, hookText, type AdapterDelivery } from "../../engine/adapter-contract.js";
 import { heldList, readHeldList } from "../../harness/pending/held-file.js";
 import { CODEX_PATCH_CALLS, writeRecord } from "../../runtime/session-records.js";
 import { codexHookEvents, shellPatchCall, shellPatchResults } from "./codex-event-adapter.js";
@@ -16,6 +16,7 @@ import {
   withSessionLock,
   type EventTable,
   type HeldDelivery,
+  type HookEventLoop,
   type HookInput,
   type HookOutput,
   type SessionLock,
@@ -118,10 +119,10 @@ async function savePatches(path: string, ids: readonly (string | undefined)[], h
 
 export async function handleCodexEvent(
   input: HookInput,
-  eventLoop: RerailEventLoop,
+  eventLoop: HookEventLoop,
   storageRoot: string,
-  lock?: SessionLock,
 ): Promise<HookOutput> {
+  const { sessionLock: lock } = eventLoop;
   const hook = requiredText(input, "hook_event_name");
   const sessionId = requiredText(input, "session_id");
   const deliveries: AdapterDelivery[] = [];
