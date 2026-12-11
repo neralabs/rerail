@@ -87,6 +87,7 @@ import { configurationProblems, repositoryConfiguration, type ConfiguredPack, ty
 import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
 import { packAttachmentFolders, PACKS_FILE, PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
 import { listedPackCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
+import { sentence } from "../engine/diagnostics/sentence.js";
 import type { SetupQuestion, SetupQuestionId, SetupStep } from "../harness/setup-step.js";
 
 /**
@@ -1035,7 +1036,7 @@ async function useConfiguration(run: Run, repository: Repository, chosen: boolea
   } catch (error) {
     if (!(error instanceof PacksFileError)) throw error;
     return askToUseConfiguration(run, repository, chosen, configuration,
-      `${error.message}. The packs it lists are installed in Rerail, but none was added to ${repository.name}.`);
+      `${sentence(error.message)} The packs it lists are installed in Rerail, but none was added to ${repository.name}.`);
   }
   const attachments = published.flatMap(pack => packAttachmentFolders(pack).map(folder => ({ packId: pack.id, folder })));
   return start(run, repository, { kind: "configured", attachments, configs });
