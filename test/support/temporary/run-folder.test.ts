@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
@@ -379,8 +379,9 @@ describe("a test run's temporary folders", () => {
 
     expect(run.code, run.output).toBe(0);
     const used = await readFile(join(tests, "socket", NOTE), "utf8");
-    expect([dirname(used), basename(used)]).toEqual([resolved, expect.stringMatching(RUN_FOLDER)]);
-    expect(await readdir(temp)).not.toContain(basename(used));
+    expect([await realpath(dirname(used)), basename(used)]).toEqual([resolved, expect.stringMatching(RUN_FOLDER)]);
+    expect(Buffer.byteLength(used) + DEEPEST_SOCKET_BYTES).toBeLessThanOrEqual(SOCKET_PATH_BYTES);
+    await expect(lstat(used)).rejects.toMatchObject({ code: "ENOENT" });
   }, 120_000);
 
   it.skipIf(process.platform === "win32").each(["direct path", "symlink"])("go in /tmp when the temp folder, given by %s, leaves no room for the deepest socket", async spelling => {
@@ -388,15 +389,14 @@ describe("a test run's temporary folders", () => {
     const temp = await tempOfLength(CRAMPED_TEMP_BYTES);
     const input = spelling === "symlink" ? join(dirname(temp), "s") : temp;
     if (input !== temp) await symlink(temp, input);
-    const run = startRun(join(tests, "socket"), input);
 
-    const result = await run.ended;
+    const run = await startRun(join(tests, "socket"), input).ended;
 
-    expect(result.code, result.output).toBe(0);
+    expect(run.code, run.output).toBe(0);
     const used = await readFile(join(tests, "socket", NOTE), "utf8");
     expect([await realpath(dirname(used)), basename(used)]).toEqual([await realpath("/tmp"), expect.stringMatching(RUN_FOLDER)]);
     expect(await readdir(temp)).toEqual([]);
-    expect((await readdir("/tmp")).filter(name => name.startsWith(`rv-${run.child.pid}-`))).toEqual([]);
+    await expect(lstat(used)).rejects.toMatchObject({ code: "ENOENT" });
   }, 120_000);
 
   it.skipIf(process.platform === "win32")("keep the live run when TMPDIR and the short fallback name the same directory", async () => {

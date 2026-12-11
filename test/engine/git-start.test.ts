@@ -579,7 +579,9 @@ async function reads() {
   const before = process.threadCpuUsage().system;
   for (let i = 0; i < 20; i += 1) head = await gitHead(${JSON.stringify(root)});
   const mainThreadSystemMs = (process.threadCpuUsage().system - before) / 20000;
-  fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ head, nodeStarts, mainThreadSystemMs }));
+  const out = ${JSON.stringify(out)};
+  fs.writeFileSync(out + ".tmp", JSON.stringify({ head, nodeStarts, mainThreadSystemMs }));
+  fs.renameSync(out + ".tmp", out);
 }
 `);
   const env = watchedEnvironment(home);
@@ -642,7 +644,9 @@ async function reads() {
   const blocking = { head: git.runGit(root, ["rev-parse", "HEAD"]).stdout.trim(), kept: git.gitExecutable() };
   fs.renameSync(second, second + "-gone");
   const streamed = { head: await git.gitHead(root), kept: git.gitExecutable() };
-  fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ before, blocking, streamed, nodeStarts }));
+  const out = ${JSON.stringify(out)};
+  fs.writeFileSync(out + ".tmp", JSON.stringify({ before, blocking, streamed, nodeStarts }));
+  fs.renameSync(out + ".tmp", out);
 }
 `);
   const env = watchedEnvironment(home);
