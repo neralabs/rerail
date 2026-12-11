@@ -21,6 +21,79 @@ import { getSystemErrorName } from "node:util";
 import { endProcessTree, spawn, spawnSync } from "./child-process.js";
 import { endInThread, startGitOnCallingThread, threadStart } from "./git-starter/git-thread.js";
 
+/**
+ * The coarse semantic question a Git process start answers, so diagnostics can show which kinds of reads start Git
+ * most often and whether they block the calling thread.
+ */
+export type GitQuestion =
+  | "locate-checkout"
+  | "list-worktrees"
+  | "read-remote"
+  | "read-git-install"
+  | "read-ignore-files"
+  | "read-config"
+  | "read-head"
+  | "read-history"
+  | "list-changed-files"
+  | "read-submodules"
+  | "read-attributes"
+  | "read-objects"
+  | "guard-check"
+  | "update-index"
+  | "other";
+
+/** How many Git processes started for one question, and how many of them blocked the calling thread. */
+export interface GitQuestionCount {
+  readonly total: number;
+  readonly blocking: number;
+}
+
+/** Snapshot of every Git process started in this process since startup (or the last {@link resetGitStartCounts}). */
+export interface GitStartCounts {
+  readonly total: number;
+  readonly blocking: number;
+  readonly nonBlocking: number;
+  readonly byQuestion: Readonly<Partial<Record<GitQuestion, GitQuestionCount>>>;
+}
+
+const startedByQuestion = new Map<GitQuestion, { total: number; blocking: number }>();
+let totalStarted = 0;
+let blockingStarted = 0;
+
+/** Records one Git process start under `question`, tracking blocking (`runGitSync`) starts apart from non-blocking (`startGit`). */
+function recordGitStart(question: GitQuestion, blocking: boolean): void {
+  totalStarted += 1;
+  if (blocking) blockingStarted += 1;
+  let entry = startedByQuestion.get(question);
+  if (entry === undefined) {
+    entry = { total: 0, blocking: 0 };
+    startedByQuestion.set(question, entry);
+  }
+  entry.total += 1;
+  if (blocking) entry.blocking += 1;
+}
+
+/** Snapshot of the Git processes started in this process, broken down by question and blocking vs non-blocking. */
+export function gitStartCounts(): GitStartCounts {
+  const byQuestion: Partial<Record<GitQuestion, GitQuestionCount>> = {};
+  for (const [question, counts] of startedByQuestion) {
+    byQuestion[question] = { total: counts.total, blocking: counts.blocking };
+  }
+  return {
+    total: totalStarted,
+    blocking: blockingStarted,
+    nonBlocking: totalStarted - blockingStarted,
+    byQuestion,
+  };
+}
+
+/** Resets this process's Git start counters to zero; for tests. */
+export function resetGitStartCounts(): void {
+  totalStarted = 0;
+  blockingStarted = 0;
+  startedByQuestion.clear();
+}
+
 /** A Git process as its readers use it: Node's child, or one the engine or the starter thread started. */
 export interface GitProcess<Stderr extends Readable | null = Readable | null> extends EventEmitter {
   readonly pid: number | undefined;
@@ -102,9 +175,10 @@ export function startGitThroughNode(): void {
  * `executable` with `args` and `env`, its stdin and stdout on pipes and its stderr on one too (`"pipe"`) or on the null
  * device (`"ignore"`), as `child_process.spawn` starts it with those options.
  */
-export function startGit(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, stderr: "pipe"): GitProcess<Readable>;
-export function startGit(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, stderr: "ignore"): GitProcess<null>;
-export function startGit(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, stderr: "pipe" | "ignore"): GitProcess {
+export function startGit(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, stderr: "pipe", question?: GitQuestion): GitProcess<Readable>;
+export function startGit(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, stderr: "ignore", question?: GitQuestion): GitProcess<null>;
+export function startGit(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, stderr: "pipe" | "ignore", question: GitQuestion = "other"): GitProcess {
+  recordGitStart(question, false);
   const started = engine === undefined ? undefined : startedByEngine(engine, executable, args, env, stderr === "pipe");
   if (started !== undefined && engine !== undefined) return engineGit(started, engine.reapGit);
   const threaded = threadStart(executable, args, env, stderr);
@@ -185,7 +259,8 @@ const SPAWN_SYNC_MAX_BUFFER = 1024 * 1024;
  * with `encoding: "utf8"` and `limits`: through the engine where {@link startGitWithoutCopying} turned it on, so the
  * wait is Git's run and no copy of this process; else, and for any run the engine cannot start, through `spawnSync`.
  */
-export function runGitSync(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, limits: GitRunLimits = {}): GitRunResult {
+export function runGitSync(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, limits: GitRunLimits = {}, question: GitQuestion = "other"): GitRunResult {
+  recordGitStart(question, true);
   const ran = engine === undefined ? undefined : ranByEngine(engine, executable, args, env, limits);
   if (ran !== undefined) return ran;
   const result = spawnSync(executable, [...args], { encoding: "utf8", ...limits, env });

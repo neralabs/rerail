@@ -12,6 +12,8 @@ vi.mock("../../src/engine/child-process.js", { spy: true });
 import { spawn, spawnSync } from "../../src/engine/child-process.js";
 import { findGit, gitCrlfPaths, gitHead, gitModifiedOrUntrackedPaths, readGitBlobIds, readGitBlobs, runGit, runGitAsync, type RunGitOptions } from "../../src/engine/git.js";
 import {
+  gitStartCounts,
+  resetGitStartCounts,
   runGitSync,
   startGit,
   startGitThroughNode,
@@ -691,6 +693,38 @@ describe.runIf(LINUX)("the daemon's process entry", () => {
       nodeStarts: [first, second],
     });
   }, 90_000);
+});
+
+describe("Git start counts", () => {
+  it("counts starts by semantic question and separates blocking from non-blocking starts", async () => {
+    const root = await repository();
+    resetGitStartCounts();
+    expect(gitStartCounts()).toEqual({ total: 0, blocking: 0, nonBlocking: 0, byQuestion: {} });
+
+    runGit(root, ["rev-parse", "--show-toplevel"], { question: "locate-checkout" });
+    runGit(root, ["rev-parse", "--verify", "HEAD"]);
+    await gitHead(root);
+    await runGitAsync(root, ["remote"], { question: "read-remote" });
+
+    const snapshot = gitStartCounts();
+    expect(snapshot).toEqual({
+      total: 4,
+      blocking: 2,
+      nonBlocking: 2,
+      byQuestion: {
+        "locate-checkout": { total: 1, blocking: 1 },
+        other: { total: 1, blocking: 1 },
+        "read-head": { total: 1, blocking: 0 },
+        "read-remote": { total: 1, blocking: 0 },
+      },
+    });
+
+    // Later starts do not mutate an earlier snapshot.
+    await gitHead(root);
+    expect(snapshot.total).toBe(4);
+    expect(gitStartCounts().total).toBe(5);
+    expect(gitStartCounts().byQuestion["read-head"]).toEqual({ total: 2, blocking: 0 });
+  });
 });
 
 describe.runIf(WINDOWS)("the daemon's process entry, on Windows", () => {

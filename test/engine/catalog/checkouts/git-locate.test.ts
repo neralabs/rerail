@@ -397,6 +397,8 @@ describe("the daemon's line for an ask Git gave no answer", () => {
     await fail("failed");
     await fail("never-ran");
     await expect(identity.repositoryIdentityLocationAsync(top)).resolves.toMatchObject({ git: true });
+    // Move a placement input so the cached placement invalidates and the next read asks Git again.
+    git(top, "config", "core.worktree", top);
     await fail("never-ran");
     const lines = said();
     expect(lines).toHaveLength(3);

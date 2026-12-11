@@ -13,7 +13,7 @@ import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { spawn } from "../engine/child-process.js";
 import { nodeForChildren } from "../engine/node/node-path.js";
 import { replaceFile } from "../engine/file-replace.js";
-import { prepareDaemonGit } from "../engine/git.js";
+import { gitStartCounts, prepareDaemonGit } from "../engine/git.js";
 import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submodules.js";
 import type { CodingAgentState } from "../engine/adapter-contract.js";
 import {
@@ -1092,6 +1092,7 @@ export class RerailDaemon {
       experiments: enabledExperiments(),
       update: this.#updateChecks?.newest() ?? null,
       updateChannel: this.#options.updateChannel?.() ?? null,
+      gitStarts: gitStartCounts(),
     };
   }
 

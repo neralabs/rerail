@@ -11,7 +11,7 @@
  * again only when their text changed, or when it did not name them the last time.
  */
 import { lstatSync, readFileSync } from "node:fs";
-import { gitConfigFiles, gitExcludeFiles, type GitReads, gitTrackedIgnoredReader, gitUnmergedReader } from "../git.js";
+import { gitIgnoreAndConfigFiles, type GitReads, gitTrackedIgnoredReader, gitUnmergedReader } from "../git.js";
 
 /** One walk's look at one worktree. `HEAD` and the worktree's own index are read for its findings (`WorktreeFindings`). */
 export interface WorktreeLook {
@@ -88,14 +88,20 @@ export interface WalkFiles {
  * checkout's index reader, kept while a session watches the worktree.
  */
 export class WorktreeLooks {
-  readonly #readUnmerged = gitUnmergedReader();
-  readonly #readTrackedIgnored = gitTrackedIgnoredReader();
+  readonly #readUnmerged: ReturnType<typeof gitUnmergedReader>;
+  readonly #readTrackedIgnored: ReturnType<typeof gitTrackedIgnoredReader>;
   readonly #mountInfo: () => string | undefined;
   /** By worktree, the ignore files Git named for it, and their text then. */
   readonly #ignoreFiles = new Map<string, { readonly paths: readonly string[]; readonly text: string }>();
 
   /** `mountInfo`: the mount table, `/proc/self/mountinfo` by default on Linux; none elsewhere. */
-  constructor(options: { mountInfo?: () => string | undefined } = {}) {
+  constructor(options: {
+    mountInfo?: () => string | undefined;
+    readUnmerged?: ReturnType<typeof gitUnmergedReader>;
+    readTrackedIgnored?: ReturnType<typeof gitTrackedIgnoredReader>;
+  } = {}) {
+    this.#readUnmerged = options.readUnmerged ?? gitUnmergedReader();
+    this.#readTrackedIgnored = options.readTrackedIgnored ?? gitTrackedIgnoredReader();
     this.#mountInfo = options.mountInfo ?? (process.platform === "linux" ? procMountInfo : () => undefined);
   }
 
@@ -153,12 +159,10 @@ export class WorktreeLooks {
   }
 }
 
-/** The ignore files Git names for `root` (`gitExcludeFiles`, then `gitConfigFiles`); undefined when it does not name both. */
+/** The ignore and config files Git names for `root` ({@link gitIgnoreAndConfigFiles}); undefined when Git does not name them. */
 async function ignoreFilesNamed(git: GitReads, root: string): Promise<string[] | undefined> {
-  const excludes = await git.run(signal => gitExcludeFiles(root, { signal }));
-  if (excludes === undefined) return undefined;
-  const configs = await git.run(signal => gitConfigFiles(root, { signal }));
-  return configs === undefined ? undefined : [...excludes, ...configs];
+  const named = await git.run(signal => gitIgnoreAndConfigFiles(root, { signal }));
+  return named === undefined ? undefined : [...named.excludeFiles, ...named.configFiles];
 }
 
 /** The text of each of `paths`, after its path, read once per walk. */

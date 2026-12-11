@@ -27,7 +27,7 @@ import {
   type PublishedPack,
   type RepositoryPack,
 } from "../engine/catalog/packs-file/packs-file.js";
-import { readGitBlobs, runGit } from "../engine/git.js";
+import { readGitBlobs, runGit, type GitQuestion } from "../engine/git.js";
 import { fetchProblemReason, npmPackStore, type PackStore } from "../setup/rule-pack-store.js";
 
 /** One pack a scan ran, as its report names it. */
@@ -76,8 +76,8 @@ export interface DeclaredScanPacks {
 /** A file of a pack at a ref larger than this is left out, and the pack then fails to load with why. */
 const MAX_REF_PACK_FILE_BYTES = 16 * 1024 * 1024;
 
-function gitOutput(root: string, args: readonly string[]): string | null {
-  const result = runGit(root, args, { maxBuffer: 256 * 1024 * 1024 });
+function gitOutput(root: string, args: readonly string[], question: GitQuestion): string | null {
+  const result = runGit(root, args, { maxBuffer: 256 * 1024 * 1024, question });
   if (result.error !== undefined) throw result.error;
   return result.status === 0 ? result.stdout : null;
 }
@@ -102,12 +102,12 @@ export async function declaredPacksOf(root: string, rulesRef: string | undefined
     const packs = readPacksFile(root);
     return packs === undefined ? undefined : { packs, label: PACKS_FILE };
   }
-  const commit = gitOutput(root, ["rev-parse", "--verify", "--quiet", `${rulesRef}^{commit}`])?.trim();
+  const commit = gitOutput(root, ["rev-parse", "--verify", "--quiet", `${rulesRef}^{commit}`], "read-history")?.trim();
   if (commit === undefined) throw new Error(`--rules-ref ${rulesRef} is not a commit in ${root}`);
   const label = `${rulesRef}:${PACKS_FILE}`;
   // Each part of the path is looked up in its own tree, so a symbolic link `.rerail` lists nothing, as it would be
   // left unread in a checkout.
-  const entry = treeEntries(gitOutput(root, ["ls-tree", "-z", commit, "--", PACKS_FILE]) ?? "").find(found => found.path === PACKS_FILE);
+  const entry = treeEntries(gitOutput(root, ["ls-tree", "-z", commit, "--", PACKS_FILE], "read-objects") ?? "").find(found => found.path === PACKS_FILE);
   if (entry === undefined) return undefined;
   if (!isRegularBlob(entry)) throw new PacksFileError(`${label} is not a regular file`);
   const blob = (await readGitBlobs(root, [entry.object], { maxBlobBytes: MAX_PACKS_FILE_BYTES })).get(entry.object);
@@ -129,12 +129,12 @@ const packFileInside = (inside: string): boolean => inside === "pack.json" || in
  * nothing is written outside `into`.
  */
 async function repositoryPackAtCommit(root: string, commit: string, label: string, pack: RepositoryPack, into: string): Promise<string> {
-  if (gitOutput(root, ["cat-file", "-t", `${commit}:${pack.path}`])?.trim() !== "tree") {
+  if (gitOutput(root, ["cat-file", "-t", `${commit}:${pack.path}`], "read-objects")?.trim() !== "tree") {
     throw new PacksFileError(`${label} lists ${pack.path}, which is not a folder at that commit`);
   }
   const directory = join(into, basename(pack.path));
   const prefix = `${pack.path}/`;
-  const files = treeEntries(gitOutput(root, ["ls-tree", "-r", "-z", commit, "--", prefix]) ?? "")
+  const files = treeEntries(gitOutput(root, ["ls-tree", "-r", "-z", commit, "--", prefix], "read-objects") ?? "")
     .map(entry => ({ ...entry, inside: entry.path.slice(prefix.length) }))
     .filter(entry => entry.path.startsWith(prefix) && isRegularBlob(entry))
     .filter(entry => entry.inside.split("/").every(part => part !== "" && part !== "." && part !== ".." && !/[\\:]/u.test(part)))
@@ -193,7 +193,7 @@ function loadedPack(catalog: RuleCatalog, entry: DeclaredPackDirectory): ScanPac
 function checkPackFoldersAtCommit(root: string, commit: string, label: string, pack: DeclaredPack): void {
   for (const folder of pack.folders ?? []) {
     const parts = folder.split("/");
-    const inTree = parts.every((_, index) => gitOutput(root, ["cat-file", "-t", `${commit}:${parts.slice(0, index + 1).join("/")}`])?.trim() === "tree");
+    const inTree = parts.every((_, index) => gitOutput(root, ["cat-file", "-t", `${commit}:${parts.slice(0, index + 1).join("/")}`], "read-objects")?.trim() === "tree");
     if (!inTree) throw new PacksFileError(`${label} lists the folder ${folder} for ${declaredPackLabel(pack)}, which is not a folder at that commit`);
   }
 }

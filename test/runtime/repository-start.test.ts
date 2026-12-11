@@ -7,9 +7,11 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   defaultRerailDatabasePath,
+  gitStartCounts,
   openRerailDatabase,
   loadRuleCatalog,
   repositoryIdentityLocation,
+  resetGitStartCounts,
   lookupCheckout,
   recordCheckout,
   listRepositoryRules,
@@ -21,6 +23,7 @@ import {
   DAEMON_KEEPS_RUNNING,
   isRerailStarted,
   readOnlyStartState,
+  readWorkspaceStatus,
   RepositoryStartWatch,
   sessionNoteRules,
   startStateReader,
@@ -614,6 +617,27 @@ describe("repository start state", () => {
     } finally {
       creator.close();
     }
+  });
+
+  it("readWorkspaceStatus resolves location, state, checkout and acceptance in a single lookup", async () => {
+    const root = await temporary("rerail-status-read-");
+    const repo = gitRepository(join(root, "unrecorded"));
+    const databasePath = join(root, "rerail.sqlite");
+    const db = openRerailDatabase(databasePath);
+    db.$client.close();
+
+    resetGitStartCounts();
+    const status = readWorkspaceStatus(repo, databasePath);
+    expect(status).toMatchObject({ state: "stopped", checkout: undefined, unaccepted: false, location: { git: true, main: true, workspaceRoot: repo } });
+    expect(gitStartCounts()).toEqual({
+      total: 3,
+      blocking: 3,
+      nonBlocking: 0,
+      byQuestion: {
+        "locate-checkout": { total: 1, blocking: 1 },
+        "read-remote": { total: 2, blocking: 2 },
+      },
+    });
   });
 });
 

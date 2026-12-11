@@ -12,7 +12,7 @@ vi.mock("../../src/engine/child-process.js", { spy: true });
 
 import { endProcessTree } from "../../src/engine/child-process.js";
 import {
-  askedInThread, findGit, gitBehindLauncher, gitBranchTips, gitCandidates, gitCommitsBetween, gitConfigFiles, gitCrlfPaths, gitExcludeFiles, gitExecutable, gitHead, gitHome,
+  askedInThread, findGit, gitBehindLauncher, gitBranchTips, gitCandidates, gitCommitsBetween, gitConfigFiles, gitCrlfPaths, gitExcludeFiles, gitExecutable, gitHead, gitHome, gitIgnoreAndConfigFiles, gitStartCounts, resetGitStartCounts,
   gitInstalled, gitLook, gitModifiedOrUntrackedListing, gitModifiedOrUntrackedPaths, GitReads, GitUnavailableError, gitUnmergedReader,
   gitStartEnvironment, headMovedOnlyByCommits, ProcessGit, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
 } from "../../src/engine/git.js";
@@ -807,6 +807,30 @@ describe("gitExcludeFiles", () => {
       const drive = share.slice(0, 2);
       expect((await gitConfigFiles(root, { env: { ...withoutHome, HOMEDRIVE: drive, HOMEPATH: share.slice(2) }, platform: "win32" }))?.slice(2)).toEqual(globals);
     }
+  });
+
+  it("reads exclude and configuration files together in two Git processes instead of three", async () => {
+    const { root, home } = await isolatedRepository();
+    git(root, "config", "core.excludesFile", "~/ignores");
+    git(root, "worktree", "add", "--quiet", join(home, "linked"));
+    const linked = join(home, "linked");
+
+    resetGitStartCounts();
+    const combined = await gitIgnoreAndConfigFiles(linked);
+    const counts = gitStartCounts();
+
+    expect(combined).toEqual({
+      excludeFiles: await gitExcludeFiles(linked),
+      configFiles: await gitConfigFiles(linked),
+    });
+    expect(counts).toEqual({
+      total: 2,
+      blocking: 0,
+      nonBlocking: 2,
+      byQuestion: { "read-ignore-files": { total: 2, blocking: 0 } },
+    });
+    expect(await gitIgnoreAndConfigFiles(home)).toBeUndefined();
+    expect(await gitIgnoreAndConfigFiles(root, { signal: AbortSignal.abort() })).toBeUndefined();
   });
 });
 

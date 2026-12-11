@@ -20,6 +20,7 @@ import { parseArguments } from "../daemon/daemon.js";
 import { SqliteAuditReader } from "../engine/audit/audit-store.js";
 import type { AuditAttribution, AuditRecord, LogReason } from "../engine/audit/audit.js";
 import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
+import type { GitStartCounts } from "../engine/git.js";
 import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
 import {
   listRepositories,
@@ -181,6 +182,8 @@ export interface SupportBundle {
     /** How long the daemon took to answer its health probe, a first probe it missed included. */
     answeredInMs?: number;
     engine?: { ok: boolean; version?: string; error?: string };
+    /** Git processes this daemon has started, by question and blocking vs non-blocking. */
+    gitStarts?: GitStartCounts;
   };
   codingAgents: string[] | null;
   repository: {
@@ -723,7 +726,7 @@ function daemonSection(lookup: DaemonLookup, started: number): SupportBundle["da
   // A daemon of a release before the engine's proof is asked nothing: its record says which release it is.
   if (lookup.status === "older") return { status: "older", version: lookup.state.version, ui: lookup.state.ui };
   if (lookup.status !== "running") return { status: lookup.status };
-  const { version, ui, uptimeMs, native } = lookup.health;
+  const { version, ui, uptimeMs, native, gitStarts } = lookup.health;
   return {
     status: lookup.status,
     version,
@@ -731,6 +734,7 @@ function daemonSection(lookup: DaemonLookup, started: number): SupportBundle["da
     uptimeMs,
     answeredInMs: Math.round(performance.now() - started),
     engine: native.ok ? { ok: true, version: native.kernelVersion } : { ok: false, error: native.error },
+    ...(gitStarts === undefined ? {} : { gitStarts }),
   };
 }
 

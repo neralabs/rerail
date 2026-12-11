@@ -46,7 +46,7 @@ export function revisionArgument(revision: string): boolean {
 
 /** The branch checked out in `root`, or null when HEAD is detached. */
 export async function currentBranchAsync(root: string): Promise<string | null> {
-  const ref = (await gitReadAsync(root, ["symbolic-ref", "--quiet", "HEAD"]))?.trim();
+  const ref = (await gitReadAsync(root, ["symbolic-ref", "--quiet", "HEAD"], { question: "read-head" }))?.trim();
   return ref?.startsWith("refs/heads/") === true ? ref.slice("refs/heads/".length) : null;
 }
 
@@ -61,7 +61,7 @@ const BASE_CANDIDATES = ["refs/remotes/origin/main", "refs/remotes/origin/master
 export async function baseBranchAsync(root: string): Promise<{ ref: string; name: string } | null> {
   const listed = await gitReadAsync(root, [
     "for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)", "refs/remotes/origin", "refs/heads/main", "refs/heads/master",
-  ], { maxBuffer: 16 * 1024 * 1024 });
+  ], { maxBuffer: 16 * 1024 * 1024, question: "read-history" });
   const commits = new Set<string>();
   let originHead: string | undefined;
   for (const line of (listed ?? "").split("\n")) {
@@ -114,19 +114,19 @@ const firstLine = (output: string | undefined): string | null => output?.trim().
 /** The best common ancestor of two commits, or null when they share none or either is unknown. */
 export async function mergeBaseAsync(root: string, a: string, b: string): Promise<string | null> {
   if (!revisionArgument(a) || !revisionArgument(b)) return null;
-  return firstLine(await gitReadAsync(root, ["merge-base", "--end-of-options", a, b]));
+  return firstLine(await gitReadAsync(root, ["merge-base", "--end-of-options", a, b], { question: "read-history" }));
 }
 
 /** Whether `ancestor` is `descendant` or one of its ancestors; false when either is unknown. */
 export async function isAncestorAsync(root: string, ancestor: string, descendant: string): Promise<boolean> {
   if (!revisionArgument(ancestor) || !revisionArgument(descendant)) return false;
-  return (await runRead(root, ["merge-base", "--is-ancestor", "--end-of-options", ancestor, descendant])).status === 0;
+  return (await runRead(root, ["merge-base", "--is-ancestor", "--end-of-options", ancestor, descendant], { question: "read-history" })).status === 0;
 }
 
 /** The commit `revision` resolves to, without blocking; null when it names none. */
 export async function resolveCommit(root: string, revision: string): Promise<string | null> {
   if (!revisionArgument(revision)) return null;
-  return firstLine(await gitReadAsync(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${revision}^{commit}`]));
+  return firstLine(await gitReadAsync(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${revision}^{commit}`], { question: "read-history" }));
 }
 
 /**
@@ -134,7 +134,7 @@ export async function resolveCommit(root: string, revision: string): Promise<str
  * `rebase-apply/head-name`; null when no rebase of a branch is in progress.
  */
 export async function branchBeingRebased(root: string): Promise<string | null> {
-  const paths = await gitReadAsync(root, ["rev-parse", "--git-path", "rebase-merge/head-name", "--git-path", "rebase-apply/head-name"]);
+  const paths = await gitReadAsync(root, ["rev-parse", "--git-path", "rebase-merge/head-name", "--git-path", "rebase-apply/head-name"], { question: "read-history" });
   for (const path of (paths ?? "").split("\n").filter(line => line !== "")) {
     const name = await readFile(resolve(root, path), "utf8").then(text => text.trim(), () => "");
     if (name.startsWith("refs/heads/")) return name.slice("refs/heads/".length);
@@ -146,7 +146,7 @@ export async function branchBeingRebased(root: string): Promise<string | null> {
 export async function upstreamOf(root: string, branch: string): Promise<string | null> {
   // No `--end-of-options`: `rev-parse --symbolic-full-name` prints it back; the check keeps an option out.
   if (!revisionArgument(branch)) return null;
-  return firstLine(await gitReadAsync(root, ["rev-parse", "--symbolic-full-name", `${branch}@{upstream}`]));
+  return firstLine(await gitReadAsync(root, ["rev-parse", "--symbolic-full-name", `${branch}@{upstream}`], { question: "read-history" }));
 }
 
 const GITHUB_HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;

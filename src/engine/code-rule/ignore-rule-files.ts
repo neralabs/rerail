@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
-import { gitConfigFiles, gitExcludeFiles, GitReads, type GitReadOptions } from "../git.js";
+import { gitExcludeFiles, gitIgnoreAndConfigFiles, GitReads, type GitReadOptions } from "../git.js";
 
 /**
  * A change to Git's ignore rules in a session that can make them ignore more. `ignoresMore` holds each pattern the file
@@ -145,8 +145,10 @@ export class IgnoreRuleFiles {
     for (const checkout of checkouts) {
       if (this.#checkouts.has(checkout)) continue;
       this.#checkouts.add(checkout);
-      for (const file of await this.#named(gitExcludeFiles, checkout)) await this.#watchExcludeFile(file);
-      for (const file of await this.#named(gitConfigFiles, checkout)) {
+      const named = await this.#git.run(signal => gitIgnoreAndConfigFiles(checkout, { signal }));
+      if (named === undefined) continue;
+      for (const file of named.excludeFiles) await this.#watchExcludeFile(file);
+      for (const file of named.configFiles) {
         if (!this.#configStamps.has(file)) this.#configStamps.set(file, await stampOf(file));
       }
     }

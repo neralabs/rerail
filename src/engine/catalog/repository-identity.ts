@@ -308,7 +308,7 @@ async function keptOnceTopPlaced(requested: string, options: GitReadOptions): Pr
 async function locatedWithoutBlocking(requested: string, gitFolderThere: boolean, options: GitReadOptions): Promise<Located> {
   const searched = searchedUp(requested);
   const none = gitFindsNone(requested, gitFolderThere);
-  const result = none === undefined ? await runGitAsync(requested, LOCATE_ARGS, options).catch(noGitInstalled) : undefined;
+  const result = none === undefined ? await runGitAsync(requested, LOCATE_ARGS, { ...options, question: "locate-checkout" }).catch(noGitInstalled) : undefined;
   const location = locatedFrom(requested, result, none, options.signal);
   return { location, byGit: true, searched };
 }
@@ -422,9 +422,13 @@ function rememberGitPlaced(common: string): void {
  * Git.
  */
 export async function repositoryIdentityLocationAsync(workspace: string, signal?: AbortSignal): Promise<RepositoryIdentityLocation> {
+  if (signal?.aborted !== true) {
+    const placed = await placeWithoutBlocking(workspace, { signal });
+    if (placed !== undefined) return placed;
+  }
   const requested = resolve(workspace);
   const none = gitFindsNone(requested);
-  const result = none === undefined ? await runGitAsync(requested, LOCATE_ARGS, { signal }).catch(noGitInstalled) : undefined;
+  const result = none === undefined ? await runGitAsync(requested, LOCATE_ARGS, { signal, question: "locate-checkout" }).catch(noGitInstalled) : undefined;
   return locatedFrom(requested, result, none, signal);
 }
 
@@ -437,7 +441,7 @@ function noGitInstalled(error: unknown): undefined {
 /** Git's top level, common directory and Git directory for `requested`; undefined when Git is not installed. */
 function locateInGit(requested: string): ReturnType<typeof runGit> | undefined {
   try {
-    return runGit(requested, LOCATE_ARGS);
+    return runGit(requested, LOCATE_ARGS, { question: "locate-checkout" });
   } catch (error) {
     return noGitInstalled(error);
   }
@@ -826,7 +830,7 @@ function upToTop(searched: readonly Searched[], top: string): readonly Searched[
 }
 
 function listWorktrees(checkout: string, commonDirectory: string, contents: string): WorktreeRegistry & { readonly contents: string } | undefined {
-  return listed(commonDirectory, contents, runGit(checkout, WORKTREE_LIST_ARGS));
+  return listed(commonDirectory, contents, runGit(checkout, WORKTREE_LIST_ARGS, { question: "list-worktrees" }));
 }
 
 const WORKTREE_LIST_ARGS: readonly string[] = ["worktree", "list", "--porcelain"];
@@ -861,7 +865,7 @@ async function listedWithoutBlocking(checkout: string, place: RegistryPlace, opt
   const contents = registryContents(place.commonDirectory);
   const known = storedList(place, contents);
   if (known !== undefined) return known;
-  const registry = listed(place.commonDirectory, contents, await runGitAsync(checkout, WORKTREE_LIST_ARGS, options));
+  const registry = listed(place.commonDirectory, contents, await runGitAsync(checkout, WORKTREE_LIST_ARGS, { ...options, question: "list-worktrees" }));
   // A Git that did not answer, or listed another repository's registry, leaves the registry to the calls after it.
   if (registry === undefined || !listsRegistryOf(registry)) return undefined;
   keepList(place, registry);
@@ -1042,7 +1046,7 @@ function readOrCreateIdentity(identityPath: string, candidate: () => string): st
 function gitCloneId(location: RepositoryIdentityLocation): string {
   const existing = readIdentityFile(location.identityPath);
   if (existing !== undefined) return existing;
-  const legacyId = legacyIdAnswer(location.workspaceRoot, runGit(location.workspaceRoot, LEGACY_ID_ARGS));
+  const legacyId = legacyIdAnswer(location.workspaceRoot, runGit(location.workspaceRoot, LEGACY_ID_ARGS, { question: "read-config" }));
   // Git keeps whole config values, so none is cut short: every well-formed one is an id, `git:42` too.
   return readOrCreateIdentity(location.identityPath, () => CLONE_ID.test(legacyId) ? legacyId : `git:${randomUUID()}`);
 }
@@ -1107,7 +1111,7 @@ export function readRemoteAnswer(root: string): RemoteAnswer {
   // The read ends at the first ask Git gives no answer to: it is unanswered from then on, and the next ask would cost
   // another start, or wait as long again.
   for (let step = remoteStep(answers); "ask" in step && answers.every(answer => answer.status === 0); step = remoteStep(answers)) {
-    answers.push(runGit(root, step.ask));
+    answers.push(runGit(root, step.ask, { question: "read-remote" }));
   }
   return answeredRemote(source, answers);
 }
@@ -1137,7 +1141,7 @@ export async function learnRemoteAddress(root: string, options: GitReadOptions =
   if (source === undefined || keptRemote(source) !== undefined) return;
   const answers: GitResult[] = [];
   // Each question depends on the answer before it.
-  for (let step = remoteStep(answers); "ask" in step; step = remoteStep(answers)) answers.push(await runGitAsync(root, step.ask, options));
+  for (let step = remoteStep(answers); "ask" in step; step = remoteStep(answers)) answers.push(await runGitAsync(root, step.ask, { ...options, question: "read-remote" }));
   answeredRemote(source, answers);
 }
 

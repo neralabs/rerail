@@ -594,7 +594,7 @@ export class WorktreeWalks {
     this.#gapMs = options.gapMs ?? WORKTREE_WALK_GAP_MS;
     this.#fullWalkMs = options.fullWalkMs ?? WORKTREE_FULL_WALK_MS;
     this.#notices = options.notices ?? new WorktreeNotices();
-    this.#looks = options.looks ?? new WorktreeLooks();
+    this.#looks = options.looks ?? new WorktreeLooks({ readUnmerged: this.#readUnmerged, readTrackedIgnored: this.#readTrackedIgnored });
     this.#onWatching = options.onWatching;
     this.#sessionWatch = options.sessionWatch;
   }
