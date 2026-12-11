@@ -1,0 +1,1 @@
+When the daemon answers a Claude Code or Codex tool hook, the hook skips its session lock if the answer and session have no steer work, no other hook of that session may be writing a steer, and no other session state needs updating. It also skips removing a pending-steer file that does not exist.
