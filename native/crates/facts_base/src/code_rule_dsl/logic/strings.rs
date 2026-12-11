@@ -498,6 +498,7 @@ impl Vocabulary {
     }
 }
 
+pub mod clone_lines;
 pub mod functions;
 pub mod git;
 

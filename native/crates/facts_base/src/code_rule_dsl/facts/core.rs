@@ -1518,6 +1518,7 @@ pub fn input_columns(rel: &str) -> Option<&'static [&'static str]> {
         "docof" => &["n", "d"],
         "source" => &["d", "sp"],
         "src_line" => &["d", "l", "sp"],
+        "clone_line" => &["d", "i", "l", "before", "after"],
         "str_part" => &["lit", "i", "v", "at", "spec"],
         "str_part_word" => &["lit", "i", "w", "at", "spec"],
         "str_part_start" => &["lit", "i", "l", "c"],

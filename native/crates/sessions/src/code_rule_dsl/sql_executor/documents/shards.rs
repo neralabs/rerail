@@ -200,7 +200,7 @@ fn domains(name: &str) -> (&'static [usize], &'static [usize]) {
         "guest_of" | "guest_place" => (&[1], &[]),
         "str_part" | "str_part_word" => (&[0, 3], &[]),
         "doc" | "pkg" | "unpackaged" | "tape_error" | "path_part" | "file_name" | "source" | "src_line" | "split_line"
-        | "lf_line" | "line_count" | "syntax_error" | "doc_grammar" | "doc_role" | "tape_of" => (&[], &[0]),
+        | "lf_line" | "clone_line" | "line_count" | "syntax_error" | "doc_grammar" | "doc_role" | "tape_of" => (&[], &[0]),
         // A program's document underneath is its file's shard's.
         "rr_program" => (&[], &[1]),
         "name" | "text" | "str" | "strprefix" | "comment" | "value" | "static_value" | "static_value_type_of" | "value_type_of" | "rr_value_lit" | "intval"

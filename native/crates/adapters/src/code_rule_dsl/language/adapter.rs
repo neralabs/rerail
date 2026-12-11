@@ -101,6 +101,8 @@ pub trait Adapter: 'static {
     /// the family's crate, its lists of statements and its labels. Every family declares one: a node path is made
     /// in every language.
     const NODE_PATH: rerail_lang::code_rule_dsl::path_tables::PathTables;
+    /// Whether `#` starts a line comment in the family's files (`clone_line` skips them).
+    const HASH_COMMENTS: bool = false;
     type Scope: ScopeRules;
     type Value: ValueRules;
     type Arguments: ArgumentRules;
@@ -293,6 +295,9 @@ impl<A: Adapter> super::LanguageBase for pack::Pack<A> {
     }
     fn parsed_by_forte(&self) -> bool {
         A::PARSED_BY_FORTE
+    }
+    fn hash_comments(&self) -> bool {
+        A::HASH_COMMENTS
     }
     fn paren_kinds(&self) -> &'static [&'static str] {
         <<A as Adapter>::Scope as ScopeRules>::PAREN_KINDS

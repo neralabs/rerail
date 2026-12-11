@@ -2876,6 +2876,37 @@ roots(k) :- kind(s, "string"), parsed(s, "annotation", r), kind(r, k).
     assert!(!names.iter().any(|n| n[0].starts_with("Nope")), "{names:?}");
 }
 
+/// `clone_line` and `@window_key` run through the engine: two Python documents sharing a 3-line run get equal window
+/// keys despite indentation, blank lines and `#` comments (resolved from Python's adapter via the language registry),
+/// a guest document yields no `clone_line` rows, and `language::hash_comments` checks `.PY`/`.pyi` vs `.ts`/`.txt`.
+#[test]
+fn clone_line_and_window_key_run_through_the_engine() {
+    let a_py = "x: \"int\" = 0\nfirst = 1\nsecond = 2\nthird = 3\n";
+    let b_py = "prefix = 9\n\n    first   = 1\n# skipped in python\nsecond = 2\nthird = 3\n";
+    let rule = r#"
+.decl win(p: symbol, l: number, k: number)
+win(p, l, k) :- clone_line(d, i, l, b, _), j = i + 2, clone_line(d, j, _, _, a), k = @window_key(b, a, 3), doc(d, p, _).
+.decl shared(p1: symbol, l1: number, p2: symbol, l2: number)
+shared(p1, l1, p2, l2) :- win(p1, l1, k), win(p2, l2, k), p1 < p2.
+.decl guest_doc(g: doc)
+guest_doc(g) :- kind(s, "string"), parsed(s, "annotation", r), docof(r, g).
+.decl guest_clone(g: doc)
+guest_clone(g) :- guest_doc(g), clone_line(g, _, _, _, _).
+.output shared, guest_doc, guest_clone
+"#;
+    let [shared, guest_doc, guest_clone] = <[Vec<Vec<String>>; 3]>::try_from(
+        guests_run("clonelines", &[("a.py", a_py), ("b.py", b_py)], rule, &["shared", "guest_doc", "guest_clone"]),
+    ).unwrap();
+    assert_eq!(shared, [shown_row(&["a.py", "2", "b.py", "3"])]);
+    assert_eq!(guest_doc.len(), 1, "guest annotation document exists");
+    assert!(guest_clone.is_empty(), "a guest document yields no clone_line rows: {guest_clone:?}");
+    // Registry-driven hash-comment resolution is case-insensitive and adapter-owned.
+    assert!(crate::code_rule_dsl::language::hash_comments(None, "src/A.PY"));
+    assert!(crate::code_rule_dsl::language::hash_comments(None, "src/a.pyi"));
+    assert!(!crate::code_rule_dsl::language::hash_comments(None, "src/c.ts"));
+    assert!(!crate::code_rule_dsl::language::hash_comments(None, "README.txt"));
+}
+
 /// Decision 0431 §7 (it replaces Q30): a string a rule parses is a tape value, stored with its text behind the run,
 /// so the next run finds it by the text and parses nothing (R6). The host's source is stored, and so is the
 /// annotation's text, as it is (no wrapper). Decision 0466 R6: its tape is stored under the fragment's own tag, and

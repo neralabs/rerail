@@ -37,6 +37,7 @@ pub trait LanguagePack: Send + Sync {
     fn import_targets(&self) -> bool;
     fn parsed_by_forte(&self) -> bool;
     fn node_path(&self) -> rerail_lang::code_rule_dsl::path_tables::PathTables;
+    fn hash_comments(&self) -> bool;
     fn name<'e>(&self, text: std::borrow::Cow<'e, str>) -> std::borrow::Cow<'e, str>;
     fn parse_input<'e>(&self, source: &'e str) -> std::borrow::Cow<'e, str>;
     fn module_path(&self, file: &std::path::Path) -> Option<serde_json::Value>;
@@ -236,6 +237,9 @@ impl<A: Adapter + SyntaxRules> LanguagePack for Pack<A> {
     }
     fn node_path(&self) -> rerail_lang::code_rule_dsl::path_tables::PathTables {
         <A as Adapter>::NODE_PATH
+    }
+    fn hash_comments(&self) -> bool {
+        <A as Adapter>::HASH_COMMENTS
     }
     fn name<'e>(&self, text: std::borrow::Cow<'e, str>) -> std::borrow::Cow<'e, str> {
         <A as Adapter>::name(text)

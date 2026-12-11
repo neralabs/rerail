@@ -18,6 +18,7 @@ impl Adapter for Python {
     const JSX_RUNTIMES: bool = false;
     const DECLARATION_FILES: bool = false;
     const STRIPS_BOM: bool = false;
+    const HASH_COMMENTS: bool = true;
     const COMMENT_KINDS: &'static [&'static str] = &["comment"];
     // Node paths' tables (decision 0722): the slots generated into `python_paths.rs` by `rerail-engine node-path-table`,
     // the kinds whose children are a list of statements, and the language's own labels.

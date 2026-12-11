@@ -155,6 +155,32 @@ struct LineIndex {
 }
 
 impl Lines {
+    /// Python `str.splitlines()` line boundaries (`clone_line`): CRLF is one boundary; LF, CR, VT, FF, FS, GS, RS,
+    /// NEL, U+2028 and U+2029 also split; empty input yields no lines and a terminal boundary adds no trailing line.
+    fn split_python(src: &str) -> impl Iterator<Item = &str> {
+        let mut chars = src.char_indices().peekable();
+        let mut start = 0;
+        std::iter::from_fn(move || {
+            while let Some((at, c)) = chars.next() {
+                if matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+                    let line = &src[start..at];
+                    start = at + c.len_utf8();
+                    if c == '\r' && chars.peek().is_some_and(|(_, c)| *c == '\n') {
+                        let (at, _) = chars.next().unwrap();
+                        start = at + 1;
+                    }
+                    return Some(line);
+                }
+            }
+            if start < src.len() {
+                let line = &src[start..];
+                start = src.len();
+                Some(line)
+            } else {
+                None
+            }
+        })
+    }
     /// A line ends at `breaks`' terminators. A last line without a terminator counts, and so an empty file has one
     /// empty line (Ruff, ESLint and the JSON engine report a finding in it at line 1); a lone `\r` that ends a
     /// `Breaks::Newline` document is left out of its last line's text.
@@ -675,6 +701,8 @@ pub(super) struct CoreRows {
     syntax_error: Vector<[i64; 3]>,
     source: Vector<[i64; 2]>,
     src_line: Vector<[i64; 3]>,
+    /// `clone_line(d, i, l, before, after)` (`logic::strings::clone_lines`).
+    clone_line: Vector<[i64; 5]>,
     line_count: Vector<[i64; 2]>,
     str_part: Vector<[i64; 5]>,
     str_part_start: Vector<[i64; 4]>,
@@ -687,7 +715,7 @@ pub(super) struct CoreRows {
 impl CoreRows {
     /// The bytes of its rows so far (a copy's size, decision 0353's row 7).
     pub(super) fn bytes(&self) -> usize {
-        std::mem::size_of_val(self.name.as_slice()) + std::mem::size_of_val(self.str.as_slice()) + std::mem::size_of_val(self.strprefix.as_slice()) + std::mem::size_of_val(self.value.as_slice()) + std::mem::size_of_val(self.comment.as_slice()) + std::mem::size_of_val(self.syntax_error.as_slice()) + std::mem::size_of_val(self.source.as_slice()) + std::mem::size_of_val(self.src_line.as_slice()) + std::mem::size_of_val(self.line_count.as_slice()) + std::mem::size_of_val(self.str_part.as_slice()) + std::mem::size_of_val(self.str_part_start.as_slice()) + std::mem::size_of_val(self.str_part_word.as_slice()) + std::mem::size_of_val(self.def_digest.as_slice()) + std::mem::size_of_val(self.ast_match.as_slice())
+        std::mem::size_of_val(self.name.as_slice()) + std::mem::size_of_val(self.str.as_slice()) + std::mem::size_of_val(self.strprefix.as_slice()) + std::mem::size_of_val(self.value.as_slice()) + std::mem::size_of_val(self.comment.as_slice()) + std::mem::size_of_val(self.syntax_error.as_slice()) + std::mem::size_of_val(self.source.as_slice()) + std::mem::size_of_val(self.src_line.as_slice()) + std::mem::size_of_val(self.clone_line.as_slice()) + std::mem::size_of_val(self.line_count.as_slice()) + std::mem::size_of_val(self.str_part.as_slice()) + std::mem::size_of_val(self.str_part_start.as_slice()) + std::mem::size_of_val(self.str_part_word.as_slice()) + std::mem::size_of_val(self.def_digest.as_slice()) + std::mem::size_of_val(self.ast_match.as_slice())
     }
 }
 
@@ -928,6 +956,14 @@ impl CoreRows {
         self.syntax_error.push([i64::from(p.key()), i64::from(*l), string(msg) as i64]);
     }
 
+    /// A file's `clone_line` rows: its lines split as Python `str.splitlines()`, those a duplicate-code check counts,
+    /// each with its index among them and the rolling hash before and after it (`logic::strings::clone_lines`).
+    pub(super) fn clone_lines(&mut self, p: &Projected, hash_comments: bool) {
+        let key = i64::from(p.key());
+        let rows = crate::code_rule_dsl::logic::strings::clone_lines::clone_lines(hash_comments, Lines::split_python(&p.f().source));
+        self.clone_line.extend(rows.into_iter().map(|[i, l, before, after]| [key, i, l, before, after]));
+    }
+
     /// A document's rows: its source and lines (a file's own, `own_text`; a guest's text is part of its file's). Their
     /// text, and its tokens', is the `text` view's (`Projected::text_spans`).
     pub(super) fn document(&mut self, p: &Projected, own_text: bool, projection: &super::Projection) {
@@ -1043,6 +1079,7 @@ impl CoreRows {
             ("syntax_error", make(&["d", "l", "msg"], &self.syntax_error, [false, false, true], atom)),
             ("source", pair(&["d", "sp"], &self.source)),
             ("src_line", make(&["d", "l", "sp"], &self.src_line, [false, false, false], atom)),
+            ("clone_line", make(&["d", "i", "l", "before", "after"], &self.clone_line, [false; 5], atom)),
             ("line_count", pair(&["d", "k"], &self.line_count)),
             ("str_part", make(&["lit", "i", "v", "at", "spec"], &self.str_part, [false, false, true, false, false], atom)),
             ("str_part_word", make(&["lit", "i", "w", "at", "spec"], &self.str_part_word, [false, false, true, false, false], atom)),

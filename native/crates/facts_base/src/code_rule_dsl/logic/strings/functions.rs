@@ -44,6 +44,8 @@ const FUNCTIONS: &[(&str, &[Kind], Kind)] = &[
     ("slice", &[Text, Number, Number], Text),
     ("count_matches", &[Text, Text], Number),
     ("sha256", &[Text], Text),
+    // `core.rerail`'s `@window_key(before, after, n)`: the key of a run of `clone_line`s (`strings::clone_lines`).
+    ("window_key", &[Number, Number, Number], Number),
     // The repository holding the run's root (`strings::git`): its index and objects, whose answers move between runs;
     // a kept stratum that calls one is kept by their digest (`retain::GIT`).
     ("git_commit", &[Text], Number),
@@ -407,6 +409,7 @@ pub fn eval(name: &str, text: &[&str], numbers: &[i64]) -> Value {
         "qname" | "pkg_up" | "join_nonempty" | "head" | "dir" | "join" | "glob_sub" | "package_of" => text_value(eval_path(name, text, numbers)),
         "replace_all" | "convert" | "slice" | "rx_group" | "rx_extract" | "rx_replace" | "str_between" => text_value(eval_pattern(name, text, numbers)),
         "lower" | "ascii_lower" | "sha256" | "json_str" | "str_concat" | "nfkc" | "py_repr" | "to_precision" | "shell_unquote" => text_value(eval_format(name, text, numbers)),
+        "window_key" => super::clone_lines::window_key(numbers[0], numbers[1], numbers[2]).map_or(Value::Null, Value::Integer),
         "py_parses" | "py_consecutive_names" | "is_lowercase" | "is_uppercase" | "is_cased_lowercase" | "is_cased_uppercase" | "ed25519_ok" => eval_language(name, text),
         "git_commit" | "git_has" | "git_tracked" | "semver_valid" | "semver_subset" | "count_matches" | "str_cmp" | "to_number" => eval_query(name, text),
         "to_float" | "float_add" | "float_sub" | "float_mul" | "float_div" | "float_str" => eval_float(name, text, numbers),

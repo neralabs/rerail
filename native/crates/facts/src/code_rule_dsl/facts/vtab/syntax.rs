@@ -5362,6 +5362,7 @@ impl Batch {
         let mut long_text_nodes = Vec::new();
         // Asked once for the batch, not per node (a lookup in the program's set of read relations).
         let (wants_parts, wants_part_starts, wants_words) = (projection.wants("str_part"), projection.wants("str_part_start"), projection.wants("str_part_word"));
+        let wants_clone_lines = core && projection.wants("clone_line");
         // Only a program that reads it: every node's hash is a symbol.
         let wants_units = core && projection.reads.as_ref().is_some_and(|r| r.contains("def_digest"));
         // `rx_span`'s regexes, compiled once for the run's projection (`CompiledSpans`).
@@ -5535,6 +5536,11 @@ impl Batch {
                 let s = crate::code_rule_dsl::logic::profile::span(|| "core document rows".into());
                 c.document(p, guest.is_none(), projection);
                 drop(s);
+                // A file's own lines: a guest's text is part of its file's.
+                if wants_clone_lines && guest.is_none() {
+                    let hash = crate::code_rule_dsl::language::hash_comments(crate::code_rule_dsl::language::from_tape_tag(tag), &d.path);
+                    c.clone_lines(p, hash);
+                }
                 if let Some(dialect) = dialect
                     && wants_units
                     && !withheld
