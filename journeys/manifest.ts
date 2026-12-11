@@ -1,9 +1,15 @@
 /**
  * The journeys and what each covers. Every `*.journey.ts` has one entry here, so the coverage check can compare what
  * the product ships (`support/inventories.ts`) with what the journeys exercise.
+ *
+ * Two suites: the flows are the user stories the journey review shows (`review/steps.ts`), six scripted ones in
+ * `flows/` and the agent tier's skills journey, which plays the first two with a real Claude Code; the checks
+ * (`checks/`, and `agent/real-agents.journey.ts`) are generated or exhaustive coverage that catches drift, and the review
+ * does not show them. A new behaviour is a step of a flow, or a test outside the journeys, never a new journey
+ * (`README.md`, "Adding to the journeys").
  */
 
-import { runCommands } from "./generated/commands.js";
+import { runCommands } from "./checks/commands.js";
 
 /** The items of each inventory a journey exercises; the values are the inventory's own keys. */
 export interface Covers {
@@ -21,49 +27,122 @@ export interface JourneyDeclaration {
   id: string;
   /** The journey's file, relative to `journeys/`. */
   file: string;
+  /** `flow`: a user story the journey review shows; `check`: coverage that catches drift, not reviewed. */
+  suite: "flow" | "check";
   /** `scripted`: a scripted agent sends the hook events; `agent`: a real coding agent drives the session. */
   tier: "scripted" | "agent";
   covers: Covers;
 }
 
-/** One entry per `*.journey.ts`; each journey's task adds its own. */
+/** One entry per `*.journey.ts`: the flows in the review's order, then the checks. */
 export const JOURNEYS: JourneyDeclaration[] = [
   {
-    id: "fresh-install",
-    file: "flows/fresh-install.journey.ts",
+    id: "first-day",
+    file: "flows/first-day.journey.ts",
+    suite: "flow",
     tier: "scripted",
     covers: {
-      commands: ["setup", "status", "version"],
+      commands: ["setup", "status", "version", "session", "start", "stop", "state", "manage", "show-me", "update check"],
+      slashCommands: ["rerail", "rerail-manage", "rerail-create", "rerail-stop", "rerail-start", "rerail-update", "rerail-uninstall", "rerail-help", "rerail-show-me", "rerail-bug-report"],
+      routes: ["GET /api/repository", "GET /api/repositories", "GET /api/rule-packs", "GET /api/violations", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code", "codex", "cursor"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:codex:shell", "write:cursor:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "own-rules",
+    file: "flows/own-rules.journey.ts",
+    suite: "flow",
+    tier: "scripted",
+    covers: {
+      commands: ["rules test", "rules add", "rules show", "packs", "feedback", "feedback list"],
+      routes: ["GET /api/repositories", "GET /api/library-rules", "GET /api/repository/rules", "PUT /api/repository/settings", "GET /api/violations", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "agent-skills",
+    file: "agent/skills.journey.ts",
+    suite: "flow",
+    tier: "agent",
+    covers: {
+      commands: ["setup", "status", "version", "state", "stop", "start", "session", "manage", "show-me", "update", "install"],
+      skills: ["install", "rerail-create", "rerail-bug-report"],
+      slashCommands: ["rerail", "rerail-manage", "rerail-create", "rerail-stop", "rerail-start", "rerail-update", "rerail-uninstall", "rerail-help", "rerail-show-me", "rerail-bug-report"],
+      routes: ["GET /api/repositories", "GET /api/repository", "GET /api/repository/rules", "GET /api/library-rules", "GET /api/rule-packs", "GET /api/violations"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "packs",
+    file: "flows/packs.journey.ts",
+    suite: "flow",
+    tier: "scripted",
+    covers: {
+      commands: ["packs", "packs add", "packs update", "packs remove", "packs recommend"],
+      routes: ["GET /api/repositories", "GET /api/rule-packs", "GET /api/rule-packs/recommendations", "PUT /api/repository/attachments", "GET /api/repository/rules", "GET /api/violations"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:new", "before:clean", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "team",
+    file: "flows/team.journey.ts",
+    suite: "flow",
+    tier: "scripted",
+    covers: {
+      commands: ["setup", "rules export", "rules import"],
+      routes: ["GET /api/repositories", "GET /api/repository/rules", "PUT /api/repository/settings", "GET /api/violations", "GET /api/sessions/{sessionId}", "GET /api/presentation", "POST /api/checkouts/accept"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:old-violations", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "working-day",
+    file: "flows/working-day.journey.ts",
+    suite: "flow",
+    tier: "scripted",
+    covers: {
+      commands: ["daemon stop", "session"],
+      routes: ["GET /api/repositories", "GET /api/repository/rules", "GET /api/violations", "GET /api/audits", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code", "codex", "cursor"],
+      situations: [
+        "where:main-checkout", "where:linked-worktree", "where:other-worktree",
+        "write:claude-code:edit-tool", "write:claude-code:shell", "write:cursor:shell", "write:codex:edit-tool", "write:git-command",
+        "before:clean", "before:old-violations", "sessions:one", "sessions:two", "install:day-two", "network:online",
+      ],
+    },
+  },
+  {
+    id: "update-and-leave",
+    file: "flows/update-and-leave.journey.ts",
+    suite: "flow",
+    tier: "scripted",
+    covers: {
+      commands: ["update", "update status", "rules add", "rules show", "packs", "install", "setup", "daemon stop"],
+      routes: ["GET /api/repositories", "GET /api/repository/checkouts", "GET /api/repository/rules", "GET /api/library-rules", "GET /api/rule-packs", "GET /api/rules/activity", "GET /api/sessions", "GET /api/violations"],
+      hosts: ["claude-code", "codex", "cursor"],
+      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "install:upgraded-from-latest", "install:upgraded-from-older-release", "network:online"],
+    },
+  },
+  {
+    id: "pack-recommendations",
+    file: "checks/pack-recommendations.journey.ts",
+    suite: "check",
+    tier: "scripted",
+    covers: {
+      commands: ["setup", "version", "session"],
       routes: ["GET /api/repository", "GET /api/repositories", "GET /api/rule-packs"],
       hosts: ["claude-code", "codex", "cursor"],
       situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:codex:shell", "write:cursor:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
   {
-    id: "upgrade",
-    file: "flows/upgrade.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["update", "update status", "rules add", "packs"],
-      routes: ["GET /api/library-rules", "GET /api/rule-packs", "GET /api/rules/activity", "GET /api/sessions", "GET /api/violations"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:upgraded-from-latest", "install:upgraded-from-older-release", "network:online"],
-    },
-  },
-  {
-    id: "registry-faults",
-    file: "flows/registry-faults.journey.ts",
-    tier: "scripted",
-    covers: {
-      // "update": the slow update to the candidate runs today's latest's updater; the candidate's own runs only its
-      // check of npm, since nothing on npm is newer than it.
-      commands: ["setup", "start", "update", "update status"],
-      situations: ["install:fresh", "install:upgraded-from-latest", "network:online", "network:offline", "network:registry-error"],
-    },
-  },
-  {
-    id: "packs",
-    file: "generated/packs.journey.ts",
+    id: "published-packs",
+    file: "checks/published-packs.journey.ts",
+    suite: "check",
     tier: "scripted",
     covers: {
       commands: ["packs", "packs add"],
@@ -74,164 +153,20 @@ export const JOURNEYS: JourneyDeclaration[] = [
   },
   {
     id: "commands",
-    file: "generated/commands.journey.ts",
-    tier: "scripted",
-    covers: { commands: runCommands(), situations: ["install:fresh", "network:online"] },
-  },
-  {
-    id: "slash-commands",
-    file: "flows/slash-commands.journey.ts",
+    file: "checks/commands.journey.ts",
+    suite: "check",
     tier: "scripted",
     covers: {
-      commands: ["start", "stop", "state", "manage", "show-me", "update check"],
-      slashCommands: ["rerail", "rerail-manage", "rerail-create", "rerail-stop", "rerail-start", "rerail-update", "rerail-uninstall", "rerail-help", "rerail-show-me", "rerail-bug-report"],
-      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}"],
-      hosts: ["claude-code", "codex", "cursor"],
-      situations: ["where:main-checkout", "before:clean", "sessions:one", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "rule-creation",
-    file: "flows/rule-creation.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["rules test", "rules add", "rules show", "session"],
-      routes: ["GET /api/library-rules", "GET /api/repository/rules"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "pack-creation",
-    file: "flows/pack-creation.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["packs add", "packs recommend"],
-      routes: ["GET /api/rule-packs/recommendations", "PUT /api/repository/attachments"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "pack-upgrade",
-    file: "flows/pack-upgrade.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["packs", "packs add", "packs update", "packs remove"],
-      routes: ["GET /api/rule-packs", "GET /api/repository/rules"],
-      situations: ["before:new", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "feedback",
-    file: "flows/feedback.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["feedback", "feedback list"],
-      routes: ["GET /api/violations"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "move-rules",
-    file: "flows/move-rules.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["rules export", "rules import"],
-      routes: ["GET /api/repository/rules", "PUT /api/repository/settings", "GET /api/violations"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "uninstall",
-    file: "flows/uninstall.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["install", "setup", "rules show"],
-      routes: ["GET /api/repositories", "GET /api/library-rules", "GET /api/sessions", "GET /api/violations"],
-      hosts: ["claude-code", "codex", "cursor"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "worktree",
-    file: "flows/worktree.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["session"],
-      routes: ["GET /api/repository/rules", "GET /api/violations", "GET /api/audits", "GET /api/sessions/{sessionId}"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "where:linked-worktree", "write:claude-code:edit-tool", "write:claude-code:shell", "write:git-command", "before:old-violations", "sessions:one", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "old-violations",
-    file: "flows/old-violations.journey.ts",
-    tier: "scripted",
-    covers: {
-      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:claude-code:shell", "write:git-command", "before:old-violations", "sessions:two", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "shell-writes",
-    file: "flows/shell-writes.journey.ts",
-    tier: "scripted",
-    covers: {
-      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}"],
-      hosts: ["claude-code", "codex", "cursor"],
-      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:shell", "write:codex:edit-tool", "write:cursor:shell", "before:clean", "sessions:one", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "noisy-rule",
-    file: "flows/noisy-rule.journey.ts",
-    tier: "scripted",
-    covers: {
-      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}", "PUT /api/repository/settings"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "two-sessions",
-    file: "flows/two-sessions.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["provenance claim", "provenance dispatch"],
-      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}", "PUT /api/provenance/claims", "PUT /api/provenance/dispatch"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:edit-tool", "write:claude-code:shell", "before:clean", "sessions:two", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "day-two",
-    file: "flows/day-two.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["daemon stop", "daemon start", "start", "rules add"],
-      routes: ["GET /api/repositories", "GET /api/violations", "GET /api/sessions/{sessionId}"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:day-two", "network:online"],
-    },
-  },
-  {
-    id: "teammate-clone",
-    file: "flows/teammate-clone.journey.ts",
-    tier: "scripted",
-    covers: {
-      commands: ["setup"],
-      routes: ["GET /api/repositories", "GET /api/repository/rules", "GET /api/violations", "GET /api/sessions/{sessionId}", "GET /api/presentation", "POST /api/checkouts/accept"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:old-violations", "sessions:one", "install:fresh", "network:online"],
+      commands: runCommands(),
+      // `provenance claim` and `provenance dispatch` are run cases: the routes they call.
+      routes: ["PUT /api/provenance/claims", "PUT /api/provenance/dispatch", "GET /api/sessions/{sessionId}"],
+      situations: ["install:fresh", "network:online"],
     },
   },
   {
     id: "api-routes",
-    file: "flows/api-routes.journey.ts",
+    file: "checks/api-routes.journey.ts",
+    suite: "check",
     tier: "scripted",
     covers: {
       commands: ["settings"],
@@ -249,36 +184,27 @@ export const JOURNEYS: JourneyDeclaration[] = [
     },
   },
   {
-    id: "agent-skills",
-    file: "agent/skills.journey.ts",
-    tier: "agent",
+    id: "registry-faults",
+    file: "checks/registry-faults.journey.ts",
+    suite: "check",
+    tier: "scripted",
     covers: {
-      commands: ["setup", "status", "version", "state", "stop", "start", "session", "manage", "show-me", "update", "install"],
-      skills: ["install", "rerail-create", "rerail-bug-report"],
-      slashCommands: ["rerail", "rerail-manage", "rerail-create", "rerail-stop", "rerail-start", "rerail-update", "rerail-uninstall", "rerail-help", "rerail-show-me", "rerail-bug-report"],
-      routes: ["GET /api/repositories", "GET /api/repository", "GET /api/repository/rules", "GET /api/library-rules", "GET /api/rule-packs", "GET /api/violations"],
-      hosts: ["claude-code"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
+      // "update": the slow update to the candidate runs today's latest's updater; the candidate's own runs only its
+      // check of npm, since nothing on npm is newer than it.
+      commands: ["setup", "start", "update", "update status"],
+      situations: ["install:fresh", "install:upgraded-from-latest", "network:online", "network:offline", "network:registry-error"],
     },
   },
   {
     id: "real-agents",
     file: "agent/real-agents.journey.ts",
+    suite: "check",
     tier: "agent",
     covers: {
       commands: ["setup", "rules test", "rules add"],
       routes: ["GET /api/violations"],
       hosts: ["claude-code", "codex", "cursor", "omp", "pi"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:codex:shell", "write:cursor:edit-tool", "write:omp:edit-tool", "write:pi:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
-    },
-  },
-  {
-    id: "cursor-cloud",
-    file: "agent/cursor-cloud.journey.ts",
-    tier: "agent",
-    covers: {
-      hosts: ["cursor"],
-      situations: ["install:cursor-cloud"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:codex:shell", "write:cursor:edit-tool", "write:omp:edit-tool", "write:pi:edit-tool", "before:clean", "sessions:one", "install:fresh", "install:cursor-cloud", "network:online"],
     },
   },
 ];

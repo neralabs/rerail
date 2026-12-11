@@ -29,12 +29,13 @@ const { values } = parseArgs({
     repo: { type: "string" }, ref: { type: "string" }, branch: { type: "string" }, out: { type: "string" }, model: { type: "string" },
     "build-after": { type: "string" }, candidate: { type: "string" }, packs: { type: "string" },
     "name-prefix": { type: "string", default: "Rerail cloud CI" },
+    "no-slash-command": { type: "boolean", default: false },
   },
 });
 const key = process.env.CURSOR_API_KEY;
 if (!key || !values.repo || !values.branch || !values.ref || !values.out || !values["build-after"]) {
   console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --branch <branch> --ref <sha> --build-after <iso time> --out <dir> [--model <id>]"
-    + " [--candidate <version> --packs <pack@version>] [--name-prefix <name>]");
+    + " [--candidate <version> --packs <pack@version>] [--name-prefix <name>] [--no-slash-command]");
   process.exit(64);
 }
 // Both are spliced into the agent's shell command, so only the shapes a version and a pack spec take (ci-vm.sh checks
@@ -86,6 +87,9 @@ const steps = (edit) => [
 const PROMPTS = [
   steps("Create the file cloud-ci/greet.ts with an exported function greet(name: string): string that returns \"Hello, \" + name, and the comment // CLOUD_CI_MARKER on the line above it."),
   steps("Add the line // CLOUD_CI_MARKER again at the top of cloud-ci/greet.ts, creating the file if it is missing."),
+  // Turn 3: Cursor expands the project's `/rerail` command (check-run.mjs, "slash command"). A candidate older than the
+  // first core release that writes `.cursor/commands/` has none, so the release journey leaves it out (--no-slash-command).
+  ...(values["no-slash-command"] ? [] : ["/rerail"]),
 ];
 
 const out = values.out;
@@ -277,9 +281,9 @@ console.log(`agent ${agentId}: ${created.agent.url}`);
 const runs = [];
 try {
   runs.push(await finished(agentId, created.run.id, "run-1"));
-  if (runs[0].status === "FINISHED") {
-    const run = await followUp(agentId, runs[0].id, PROMPTS[1]);
-    runs.push(await finished(agentId, run.id, "run-2"));
+  for (let index = 1; index < PROMPTS.length && runs.at(-1)?.status === "FINISHED"; index += 1) {
+    const run = await followUp(agentId, runs.at(-1).id, PROMPTS[index]);
+    runs.push(await finished(agentId, run.id, `run-${index + 1}`));
   }
   await downloadArtifacts(agentId);
   await saveEnvironments().catch(error => console.error(`environments: ${error.message}`));

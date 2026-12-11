@@ -806,6 +806,8 @@ pub trait LanguageBase: Send + Sync {
     fn import_targets(&self) -> bool;
     /// Whether Forte parses its files (`Adapter::PARSED_BY_FORTE`).
     fn parsed_by_forte(&self) -> bool;
+    /// Whether `#` starts a line comment in its files (`Adapter::HASH_COMMENTS`).
+    fn hash_comments(&self) -> bool;
     /// The kinds of its parenthesized expressions (`ScopeRules::PAREN_KINDS`).
     fn paren_kinds(&self) -> &'static [&'static str];
 }
@@ -813,6 +815,13 @@ pub trait LanguageBase: Send + Sync {
 /// `family`'s base, where its pack is registered (a family left out of the build has none).
 pub fn registered_base(family: Family) -> Option<&'static dyn LanguageBase> {
     BASES[family as usize].get().copied()
+}
+
+/// Whether files of `dialect` (or at `path`, resolved through the language registry's suffixes) treat `#` as a line
+/// comment (`Adapter::HASH_COMMENTS`).
+pub fn hash_comments(dialect: Option<GrammarDialect>, path: &str) -> bool {
+    let dialect = dialect.or_else(|| label_of_path(path).and_then(dialect_by_label));
+    dialect.is_some_and(|d| registered_base(Family::of(d)).is_some_and(|base| base.hash_comments()))
 }
 
 /// What tree-sitter parses for a file of `dialect`: its family's `Adapter::parse_input`.

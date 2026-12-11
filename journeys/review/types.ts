@@ -33,8 +33,27 @@ export interface Budget {
   steer?: true;
 }
 
-/** A score on the emotion arc, from −2 (stuck) to +2 (delighted). */
-export type Score = -2 | -1 | 0 | 1 | 2;
+/**
+ * A step's score: the sum of its measures' points (`compare.ts`), from −2 (it failed, or every measure is over budget)
+ * up to a point for each measure its budget has; or a person's score.
+ */
+export type Score = number;
+
+/**
+ * How a step went at a glance, for its colour and icon: −2 failed, −1 a measure over budget, 0 passed with a measure
+ * only within acceptable, +1 passed with every measure within optimal; +2 only from a person's score.
+ */
+export type Tone = -2 | -1 | 0 | 1 | 2;
+
+/**
+ * What the person or coding agent gave the product at a step, as it is typed: a command, a set-up question's answer, a
+ * prompt typed to the coding agent, the agent's tool call (scripted), or the dashboard view or control.
+ */
+export interface StepInput {
+  kind: "command" | "answer" | "prompt" | "call" | "click";
+  /** As it is typed, with `<repo>`, `<candidate>` and the like for what a run fills in. */
+  text: string;
+}
 
 /** One step of a reviewed journey, as `steps/<journey>.ts` declares it. */
 export interface StepSpec {
@@ -42,6 +61,8 @@ export interface StepSpec {
   id: string;
   title: string;
   where: Where;
+  /** The step's input, which the page shows beside the product's output; a step with no action of its own leaves it out. */
+  input?: StepInput;
   /** What the person or agent did, in the first person's terms. */
   did: string;
   /** What they expected the product to do. */
@@ -49,14 +70,17 @@ export interface StepSpec {
   budget: Budget;
   /** The change design and product propose for the step, once it is over budget or failing. */
   fix?: string;
-  /** A person's score, which replaces the derived one; the page says a person set it. */
-  score?: { value: Score; reason: string };
+  /** A person's score, from −2 to +2, which replaces the measures' sum and sets the colour; the page says a person set it. */
+  score?: { value: Tone; reason: string };
 }
 
 /** A reviewed journey: the page's header and its steps, in the order they happen. */
 export interface JourneySpec {
   /** The manifest's journey id (`manifest.ts`). */
   id: string;
+  /** A short name, in a few words, that the index lists the journey by and its page heads with: `Rule Creation`. */
+  name: string;
+  /** What the journey covers, in a line, under its name on its page. */
   title: string;
   /** Who the person is. */
   who: string;
@@ -96,8 +120,6 @@ export interface StepRecord {
   passed: boolean;
   /** Why it did not, the first line of the error. */
   failure?: string;
-  /** An open known bug the step runs into (`known-bugs.ts`), as `#<issue>`. */
-  knownBug?: string;
 }
 
 /** One journey's review data from one run on one platform: `<journey>.<platform>.json`. */
@@ -110,5 +132,11 @@ export interface ReviewRecord {
   steps: StepRecord[];
 }
 
-/** The platform whose response times are compared with the budgets; the others are shown beside them. */
+/** The platform a journey's page opens on and the run summary reports on; every platform is judged against the same budgets. */
 export const REFERENCE_PLATFORM = "linux-x64";
+
+/**
+ * The platforms the journeys run on (`journeys.yml`'s jobs), in the order the pages show them: a journey with no record
+ * from one says it did not run there. A record from a platform not listed is shown after them.
+ */
+export const REVIEW_PLATFORMS: readonly string[] = [REFERENCE_PLATFORM, "darwin-arm64", "win32-x64"];

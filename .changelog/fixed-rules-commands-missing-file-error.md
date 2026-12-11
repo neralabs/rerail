@@ -1,0 +1,1 @@
+`rerail rules test`, `rerail rules add`, and `rerail rules import` now report a missing, directory, or unreadable file in Rerail's own words—naming the path and what to pass—instead of printing Node's raw filesystem errors, including in `rerail rules test --json`.

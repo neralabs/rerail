@@ -849,9 +849,6 @@ describe("source-scoped steers", () => {
         database.close();
       }
     }
-    /** How long a write waits for another connection's write lock before it fails (`busy_timeout`, database.ts). */
-    const BUSY_TIMEOUT_MS = 5_000;
-
     // The turn end's own event puts a removed row back before the walk. A row removed while the walk runs is first found
     // gone by the first place's write, in the transaction that writes the turn end's places; the claim that the put-back
     // writes again goes through another connection, which would wait out the busy timeout behind that transaction. The
@@ -879,16 +876,15 @@ describe("source-scoped steers", () => {
           removals += 1;
           throw Object.assign(new Error(denial(folder)), { code: "EACCES" });
         });
-        const startedAt = performance.now();
+        // If the claim write ran inside the discovery-gaps write transaction on this same thread, its second connection
+        // would hit SQLITE_BUSY behind the open transaction, log a claim error, and leave `policy_session_owners` empty.
         expect(await turnEnd(runtime, 2)).toEqual([]);
-        const tookMs = performance.now() - startedAt;
         expect({ removed: removals > 0, ...rowAndClaim(store) }).toEqual({ removed: true, ...claimed });
         expect(gapRows(store).map(row => row.payload)).toEqual([
           { boundary: "turn", path: "locked", reason: denial(locked) },
           { boundary: "turn", path: "locked2", reason: denial(locked2) },
         ]);
         expect(stderr.mock.calls.map(([text]) => String(text)).filter(text => text.includes("claim"))).toEqual([]);
-        expect(tookMs).toBeLessThan(BUSY_TIMEOUT_MS);
       } finally {
         stderr.mockRestore();
         await runtime.dispose();
@@ -1600,16 +1596,25 @@ describe("source-scoped steers", () => {
     }, 30_000);
 
     // The case 05af1bfdf found on #665: a call the daemon takes up only after its tool wrote, as when its hook gave up
-    // while the rules opened. Its files then hold the tool's write, which is no "before".
+    // while the rules opened. Its files then hold the tool's write, which is no "before". The hook gives up once the call
+    // waits for the rules (the first to listen for it), and the tool writes at once, before the call goes on.
     it("still checks the edit of a call its hook gave up on while the rules opened, after the tool wrote", async () => {
       const test = await startingFixture();
       await test.start();
       const hook = new AbortController();
+      const waiting = Promise.withResolvers<void>();
+      const listen = hook.signal.addEventListener.bind(hook.signal);
+      vi.spyOn(hook.signal, "addEventListener").mockImplementation((...args) => {
+        listen(...args);
+        if (args[0] === "abort") waiting.resolve();
+      });
       const call = test.call("write", "Write", { file_path: join(test.root, "made.py"), content: "NEEDLE\r\n" }, hook.signal);
+      await waiting.promise;
       hook.abort();
       await writeFile(join(test.root, "made.py"), "NEEDLE\r\n");
+      // The call goes on without the rules, which open seconds later (`RULES_OPEN_WAIT_MS`): their first walk finds the write.
+      expect(await call).toEqual([]);
       test.attachments.workspaces[0]!.release();
-      await call;
       const told = [...await test.result("write", "Write"), ...await test.turnEnd("turn")];
       expect(told).toEqual([needleAt("made.py", 1)]);
     }, 30_000);
@@ -1673,6 +1678,8 @@ describe("source-scoped steers", () => {
         kind: "result", eventId: "result", sessionId: session.sessionId,
         toolCallId: "write", toolName: "write", output: "written",
       })).toEqual([]);
+      // No OMP boundary waits for the evaluator (`RulesWait` `none`): its failure is recorded once its open has settled.
+      await runtime.codeRulesOpened(session.sessionId);
       expect(audits.list({ sessionId: session.sessionId }).audits).toEqual([
         expect.objectContaining({
           status: "failed",
@@ -1709,8 +1716,8 @@ describe("source-scoped steers", () => {
     const session = { host: "omp" as const, sessionId: "unrecorded-failure", cwd: root };
     try {
       await runtime.ingest({ kind: "session-start", eventId: "start", session });
-      // A turn boundary waits for the evaluator to have opened or failed.
-      await expect(runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId: session.sessionId, text: "" })).resolves.toEqual([]);
+      // No OMP boundary waits for the evaluator (`RulesWait` `none`): the session ends once its open has failed.
+      await runtime.codeRulesOpened(session.sessionId);
       await expect(runtime.ingest({ kind: "session-end", eventId: "end", sessionId: session.sessionId })).resolves.toEqual([]);
       expect(start).toHaveBeenCalled();
       expect(store.session(session.sessionId)).toMatchObject({ endedAt: expect.any(Number) });

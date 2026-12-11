@@ -33,7 +33,7 @@ import {
   type NativeGitIgnoreMatcher,
 } from "../engine/native/native.js";
 import { nativeGitAccess } from "../engine/native/git-access.js";
-import { bundledCodeRuleDslDirectory, CodeRuleCompileError, EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
+import { bundledCodeRuleDslDirectory, CodeRuleCompileError, compiledCodeRuleLanguageNotSupported, EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
 import { CODE_RULE_FORMAT, codeRuleSchema, type CodeRule } from "../engine/code-rule/code-rule-schema.js";
 import { ConversationRuleRegistry } from "../engine/catalog/registry.js";
 import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
@@ -48,8 +48,9 @@ import {
 import { runRerailPolicies, type RrDescription, type RrRunOutcome } from "../engine/rr/rr-runner.js";
 import { inRuleScope } from "../engine/rr/rr-rule-scope.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
-import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
+import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, personalRulesEnabled } from "../engine/experimental-features.js";
 import { checkoutStatus, createCheckoutResolver, followsGitignore, lookupCheckout, placedCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { addAttachment, listRepositoryRules, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
 import { ruleFilenameSlug } from "../engine/catalog/migration/rule-migration.js";
@@ -75,6 +76,10 @@ import { physicalPath, withinCheckout } from "../engine/catalog/checkout-control
 import type { CodeRuleSourceLanguage } from "../engine/code-rule/code-rule.js";
 import { UNLISTED_TEXT_LANGUAGE } from "../engine/code-rule/code-rule-languages.js";
 import { clean } from "../harness/setup-screens.js";
+import { readCliFile } from "./project-cli.js";
+
+const TEST_FILE_EXPECTED = "a draft JSON file, a rule JSON file, or a .rerail file";
+const ADD_FILE_EXPECTED = "a draft JSON file or a .rerail rule file";
 
 /** How many repository matches and unchecked files the text report shows; the JSON report lists every one. */
 const REPOSITORY_SHOWN = 5;
@@ -147,10 +152,12 @@ export interface RuleDraftUncheckedFile {
   message: string;
 }
 
-export interface RuleDraftReport {
-  ok: boolean;
-  valid: boolean;
-  error?: string;
+type RuleDraftVerdict =
+  | { valid: true; ok: boolean; error?: never }
+  | { valid: false; ok: false; error: string }
+  | { valid: null; ok: false; error: string };
+
+export type RuleDraftReport = RuleDraftVerdict & {
   /**
    * Why `rules add` would refuse the draft as it is, in the words it gives. Checked for a code rule: absent where
    * `rules add` would add it, and where Rerail cannot tell.
@@ -199,13 +206,21 @@ export interface RuleDraftReport {
      */
     notCompleted?: string;
   } | null;
-}
+};
 
 /** A draft the schema, the Engine, or a case rejects; `rules test` reports it rather than throwing. */
 export class RuleDraftError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "RuleDraftError";
+  }
+}
+
+/** Validation could not run (the Engine is unavailable or a feature is off); `rules test` reports `valid: null`. */
+class UncheckedRuleDraftError extends RuleDraftError {
+  constructor(message: string) {
+    super(message);
+    this.name = "UncheckedRuleDraftError";
   }
 }
 
@@ -281,9 +296,9 @@ function asDraft(value: unknown): unknown {
  * that check a pack's own rules parse drafts without this.
  */
 function refuseExperimentsOff(draft: RuleDraft): RuleDraft {
-  if (draft.kind === "conversation" && !conversationRulesEnabled()) throw new RuleDraftError(experimentOffMessage("CONVERSATION_RULES"));
+  if (draft.kind === "conversation" && !conversationRulesEnabled()) throw new UncheckedRuleDraftError(experimentOffMessage("CONVERSATION_RULES"));
   if (draft.rule.mode === "block" && !blockModeEnabled() && storedLibraryMode(draft.rule.id) !== "block") {
-    throw new RuleDraftError(`${experimentOffMessage("BLOCK_MODE")} ${BLOCK_STEERS_NOTE} Set its mode to steer.`);
+    throw new UncheckedRuleDraftError(`${experimentOffMessage("BLOCK_MODE")} ${BLOCK_STEERS_NOTE} Set its mode to steer.`);
   }
   return draft;
 }
@@ -295,7 +310,7 @@ function storedLibraryMode(id: string): RuleMode | undefined {
 
 /** The draft in `file`; with `bareRule`, a rule document on its own is read as a draft with no cases (`asDraft`), marked `bare`. */
 export function readRuleDraft(file: string, options: { readonly bareRule?: boolean } = {}): RuleDraft {
-  const text = readFileSync(resolve(file), "utf8");
+  const text = readRuleFile(file, options.bareRule === true ? TEST_FILE_EXPECTED : ADD_FILE_EXPECTED);
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -308,12 +323,20 @@ export function readRuleDraft(file: string, options: { readonly bareRule?: boole
   return wrapped === value ? draft : { ...draft, bare: true };
 }
 
+function readRuleFile(file: string, expected: string): string {
+  try {
+    return readCliFile(file, expected);
+  } catch (error) {
+    throw new RuleDraftError(errorMessage(error));
+  }
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function engineUnavailable(ruleId: string, reason: string): RuleDraftError {
-  return new RuleDraftError(`the Engine is unavailable, so rule ${ruleId} cannot be checked: ${reason}`);
+function engineUnavailable(ruleId: string, reason: string): UncheckedRuleDraftError {
+  return new UncheckedRuleDraftError(`the Engine is unavailable, so rule ${ruleId} cannot be checked: ${reason}`);
 }
 
 /** Compile with the same source text and bundled capabilities the catalog's compile check uses, keeping the result to evaluate. */
@@ -805,6 +828,9 @@ export async function testRuleDraftFile(file: string, repo: string): Promise<Rul
   try {
     return await testRuleDraft(refuseExperimentsOff(readRuleDraft(file, { bareRule: true })), repo);
   } catch (error) {
+    if (error instanceof UncheckedRuleDraftError) {
+      return { ok: false, valid: null, error: error.message, cases: [], repository: null };
+    }
     if (!(error instanceof RuleDraftError)) throw error;
     return { ok: false, valid: false, error: error.message, cases: [], repository: null };
   }
@@ -899,10 +925,13 @@ export async function testRerailRuleFile(file: string, repo: string): Promise<Ru
  */
 function readRerailTest(file: string, directory: string): { rerail: RerailFile; rule: RerailRule; tests: AddedRuleTests; binding: NativeBinding } | RuleDraftReport {
   try {
-    const rerail = readRerailFile(file);
+    const rerail = readRerailFile(file, TEST_FILE_EXPECTED);
     const rule = rerail.described.ok ? rerailRuleOf([{ described: rerail.described, source: rerail.source }]) : editedRule(rerail, directory);
     return { rerail, rule, tests: engineTests(rerail, rule), binding: loadNativeBinding() };
   } catch (error) {
+    if (error instanceof UncheckedRuleDraftError) {
+      return { ok: false, valid: null, error: error.message, cases: [], repository: null };
+    }
     if (!(error instanceof RuleDraftError)) throw error;
     return { ok: false, valid: false, error: error.message, cases: [], repository: null };
   }
@@ -1153,18 +1182,23 @@ function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, chec
   if (ruleCatalog.documents.has(edit.id) && !inLibrary) {
     return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited, changedByAgent);
   }
-  if (!inLibrary) {
+  if (!inLibrary && !personalRulesEnabled()) {
     const slug = ruleFilenameSlug(edit.id);
     const ext = typeof edit.edited === "function" ? RERAIL_DOCUMENT_EXTENSION : ".json";
     throw new RuleDraftError(
       `New custom rules live in .rerail/rules/ inside your repository, not on this computer. Save this rule as .rerail/rules/${slug}${ext} instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).`,
     );
   }
+  if (!inLibrary && teamRuleIdConflict(database, ruleCatalog, edit.id, checkout)) {
+    throw new RuleDraftError(
+      `Rule ${edit.id} is already a team rule in ${WORKTREE_RULES_FOLDER}/. Override it with settings instead of creating a personal rule with the same id.`,
+    );
+  }
   const refusal = copyFromElsewhereRefusal(database, checkout, edit.id, () => ruleCatalog);
   if (refusal !== undefined) throw new RuleDraftError(refusal);
   const stored = storedEdit(database, ruleCatalog, edit, changedByAgent);
   const { folders, setUp } = attachLibraryRule(database, checkout, edit.id, edit.folder);
-  const notes = stored.copiedFromRuleId === null
+  const notes = stored.copiedFromRuleId === null && !personalRulesEnabled()
     ? ["This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/."]
     : [];
   return { ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes };
@@ -1188,19 +1222,15 @@ interface RerailFile {
 }
 
 /** The `.rerail` rule file `file`, read by the engine where it is; refused where it cannot be read or names no `.policy` id. */
-function readRerailFile(file: string): RerailFile {
+function readRerailFile(file: string, expected: string): RerailFile {
   const path = resolve(file);
-  let source: string;
-  try {
-    source = readFileSync(path, "utf8");
-  } catch (error) {
-    throw new RuleDraftError(`${file} cannot be read: ${errorMessage(error)}`);
-  }
+  const source = readRuleFile(file, expected);
   let described: RrDescription;
   try {
+    loadNativeBinding();
     [described] = describeRerailRules([path]) as [RrDescription];
   } catch (error) {
-    throw new RuleDraftError(`the Engine is unavailable, so ${file} cannot be checked: ${errorMessage(error)}`);
+    throw new UncheckedRuleDraftError(`the Engine is unavailable, so ${file} cannot be checked: ${errorMessage(error)}`);
   }
   const id = described.ok ? described.id : policyIdOf(source);
   if (id === undefined) throw new RuleDraftError(described.ok ? `${file} names no .policy id` : described.error);
@@ -1362,7 +1392,7 @@ export function addRerailRuleFile(
   session: AgentSession | undefined = agentSession(),
   cwd: string = process.cwd(),
 ): AddedRule {
-  const read = readRerailFile(file);
+  const read = readRerailFile(file, ADD_FILE_EXPECTED);
   const database = openRerailDatabase(databasePath);
   try {
     const checkout = addTarget(database, repo, session, cwd);
@@ -1552,7 +1582,9 @@ function byRerailShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bundl
   const notes = [...notRun === undefined ? [] : [`${id} does not run, whether it is on or off. ${clean(notRun)}`], ...shown.notes];
   if (shown.draft.kind === "rerail") return rerailShown(shown.draft.rule, notes);
   const draft = withPackTitle(shown.draft, ruleCatalog);
-  return { draft, notes: [...notes, ...untitledNotes(draft)] };
+  const inactive = draft.kind === "code" ? compiledCodeRuleLanguageNotSupported(draft.rule) : undefined;
+  const inactiveNotes = inactive === undefined ? [] : [`${id} is stored but does not run: ${clean(inactive.reason)}`];
+  return { draft, notes: [...inactiveNotes, ...notes, ...untitledNotes(draft)] };
 }
 
 function caseLine(result: RuleDraftCaseResult): string {
@@ -1665,7 +1697,8 @@ function verdictLine(report: RuleDraftReport): string {
 }
 
 export function formatRuleDraftReport(report: RuleDraftReport): string {
-  if (!report.valid) return `● The rule is not valid: ${report.error ?? "unknown error"}`;
+  if (report.valid === null) return `● Could not finish validating the rule; no tests ran: ${report.error}`;
+  if (!report.valid) return `● The rule is not valid: ${report.error}`;
   return [
     "● The rule is valid.",
     ...report.cases.map(caseLine),

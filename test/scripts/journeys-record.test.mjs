@@ -1,7 +1,6 @@
 // The release journeys' pass record (scripts/release/candidates/journeys-record.mjs): `resolve` names the candidate set
 // a run tests, `check` lets a promotion through only when a passing run recorded exactly the set npm holds now, and
-// `summary` writes the run's failures, the known bugs a run found fixed, and the agent journeys that passed only on
-// their retry. npm and the GitHub API are stubbed: these tests reach no network.
+// `summary` writes the run's failures and the agent journeys that passed only on their retry. npm and the GitHub API are stubbed: these tests reach no network.
 //
 //   node --test test/scripts/journeys-record.test.mjs   (part of npm run test:scripts)
 
@@ -304,13 +303,11 @@ describe("journeys-record summary", () => {
     testResults: [{ name: `/home/runner/work/rerail/rerail/${file}`, assertionResults: tests }],
   });
 
-  it("lists failures only, with the passed count, known bugs found fixed as switch-ons, and agent journeys that passed only on their retry", async () => {
+  it("lists failures only, with the passed count, and agent journeys that passed only on their retry", async () => {
     const results = mkdtempSync(join(scratch, "results-"));
     job(results, "scripted-linux", report("journeys/flows/upgrade.journey.ts", [
       test("upgrade keeps the created rule", "passed"),
       test("upgrade moves the packs", "failed", "AssertionError: expected '0.1.12' to be '0.1.13'\n    at upgrade.journey.ts:40:3"),
-      test("known bug #642: the daemon restarts after an update", "failed", "Error: known bug #642 no longer holds: its assertion passed. Make the check a plain test, and take the issue out of KNOWN_BUGS."),
-      test("known bug #731: rule mode has no control", "passed"),
     ]));
     // A1 failed its first attempt and passed its second; A3 failed both, so it is a failure, not a retry that passed.
     job(results, "agent-linux", report("journeys/agent/skills.journey.ts", [
@@ -328,10 +325,9 @@ describe("journeys-record summary", () => {
 
     const { code, output } = await run(["summary", "--results", results, "--jobs", "scripted-linux,scripted-windows,agent-linux", "--run-url", "https://github.test/runs/5"]);
     assert.equal(code, 0, output);
-    assert.match(output, /\*\*3 passed\*\*, 3 failed, 1 job wrote no results\./u);
+    assert.match(output, /\*\*2 passed\*\*, 2 failed, 1 job wrote no results\./u);
     assert.match(output, /scripted-linux.*journeys\/flows\/upgrade\.journey\.ts.*upgrade moves the packs.*expected '0\.1\.12' to be '0\.1\.13'/u);
     assert.doesNotMatch(output, /upgrade keeps the created rule/u);
-    assert.match(output, /fixed: switch on.*#642/u);
     assert.match(output, /scripted-windows.*no results/u);
     assert.match(output, /agent-linux.*A3 bug report files nothing.*no shell call ran support-bundle/u);
     assert.match(output, /passed on retry\n\n- agent-linux: agent tier A1 the install skill sets Rerail up \(first attempt: the model stalled\)/u);
@@ -365,7 +361,7 @@ describe("journeys-record summary", () => {
 
 describe("journeys-record summary of a journey whose set-up failed", () => {
   // vitest 5.1's JSON report and default output (coloured, as on GitHub's runners) for two files: a describe whose
-  // beforeAll threw, beside one that passed a known bug's check, and a file-level beforeAll that threw. The report marks
+  // beforeAll threw, beside one that passed, and a file-level beforeAll that threw. The report marks
   // each test of a failed set-up skipped and its file failed; only the file-level hook's error is in the report.
   const REPORT = {
     numTotalTests: 4, numPassedTests: 1, numFailedTests: 0, numPendingTests: 3, numTodoTests: 0, success: false,
@@ -374,7 +370,7 @@ describe("journeys-record summary of a journey whose set-up failed", () => {
         assertionResults: [
           { ancestorTitles: ["fresh install"], fullName: "fresh install checks one thing", status: "skipped", title: "checks one thing", failureMessages: [], meta: {} },
           { ancestorTitles: ["fresh install"], fullName: "fresh install checks another", status: "skipped", title: "checks another", failureMessages: [], meta: {} },
-          { ancestorTitles: ["shell writes"], fullName: "shell writes known bug #1325: cursor: a shell write in another worktree is no session's", status: "passed", title: "known bug #1325: cursor: a shell write in another worktree is no session's", duration: 0.8, failureMessages: [], meta: {} },
+          { ancestorTitles: ["shell writes"], fullName: "shell writes cursor: a shell write in another worktree is no session's", status: "passed", title: "cursor: a shell write in another worktree is no session's", duration: 0.8, failureMessages: [], meta: {} },
         ],
         status: "failed",
         message: "",
@@ -455,12 +451,10 @@ describe("journeys-record summary of a journey whose set-up failed", () => {
     assert.match((await run(["summary", "--results", results(skipped, ""), "--jobs", "scripted-linux"])).output, /1 failed[\s\S]*no journey ran: every one was skipped/u);
   });
 
-  it("lists the known bugs whose checks found them still there, once each, and the packs the set left out", async () => {
-    const report = { ...REPORT, testResults: [...REPORT.testResults, { name: "/r/journeys/flows/upgrade.journey.ts", status: "passed", message: "", assertionResults: [{ title: "known bug, not filed yet: the update installs every engine", fullName: "upgrade known bug, not filed yet: the update installs every engine", status: "passed", failureMessages: [] }] }] };
+  it("lists the packs the set left out", async () => {
     const set = join(mkdtempSync(join(scratch, "set-")), "candidate-set.json");
     writeFileSync(set, JSON.stringify({ core: "0.2.3", packs: {}, leftOut: { "@neralabs/rerail-pack-prisma": "0.1.0 needs @neralabs/rerail >=0.2.3-0, which leaves out 0.2.2", "@neralabs/rerail-pack-fastapi": NOT_ON_NPM } }));
-    const { output } = await run(["summary", "--results", results(report), "--jobs", "scripted-linux", "--set", set]);
-    assert.match(output, /### Known bugs still open\n\n- known: #1325 cursor: a shell write in another worktree is no session's \(scripted-linux\)\n- known: not filed yet, the update installs every engine \(scripted-linux\)/u);
+    const { output } = await run(["summary", "--results", results(REPORT), "--jobs", "scripted-linux", "--set", set]);
     assert.match(output, /### Packs left out of the candidate set, so not tested\n\n- @neralabs\/rerail-pack-fastapi: not on npm yet\n- @neralabs\/rerail-pack-prisma: 0\.1\.0 needs/u);
   });
 });

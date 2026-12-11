@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -64,6 +64,17 @@ describe("check-run.mjs set-up", () => {
     });
   }
 
+  it("skips the project-command checks, saying why, for a candidate that predates them", () => {
+    const why = "the candidate 0.2.4 predates project /rerail commands (first in 0.2.7)";
+    const lines = check(times(CANDIDATE_STEPS, ["version: 0.2.4"]), { RERAIL_CLOUD_CANDIDATE: "0.2.4", RERAIL_CLOUD_SKIP_PROJECT_COMMANDS: why });
+    for (const name of ["commands", "slash command"]) assert.equal(line(lines, name), `INFO ${name}: skipped: ${why}`);
+  });
+
+  it("runs the project-command checks unless told the candidate predates them", () => {
+    const lines = check(times(CANDIDATE_STEPS, ["version: 0.2.4"]), { RERAIL_CLOUD_CANDIDATE: "0.2.4" });
+    for (const name of ["commands", "slash command"]) assert.match(line(lines, name), /^FAIL /u, name);
+  });
+
   it("fails the version check when the VM recorded no version", () => {
     const lines = check(times(CANDIDATE_STEPS), { RERAIL_CLOUD_CANDIDATE: "0.2.4" });
     assert.match(line(lines, "version"), /^FAIL version: .*no version line/u);
@@ -94,6 +105,33 @@ function candidateSetup(next) {
   return result.stdout.trim();
 }
 
+/**
+ * Runs ci-vm.sh's `candidate` step against a stand-in `~/.rerail/bin/rerail` that first prints `installed`, and the
+ * candidate once updated; returns each call the stand-in got and the version line written to times.txt.
+ */
+function candidateStep(installed) {
+  const folder = mkdtempSync(join(scratch, "ci-vm-"));
+  const bin = join(folder, "home", ".rerail", "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "rerail"), [
+    "#!/bin/sh",
+    `echo "$*" >>"${join(folder, "calls.txt")}"`,
+    `if [ "$1" = version ]; then if [ -f "${join(folder, "updated")}" ]; then echo "rerail 0.2.7"; else echo "rerail ${installed}"; fi; fi`,
+    `if [ "$1" = update ]; then touch "${join(folder, "updated")}"; fi`,
+    "",
+  ].join("\n"), { mode: 0o755 });
+  const step = readFileSync(CI_VM, "utf8").match(/^candidate\(\) \{\n[\s\S]*?^\}\n/mu)?.[0];
+  assert.ok(step, "ci-vm.sh has no candidate function");
+  const result = spawnSync("bash", ["-c", `set -euo pipefail\nCANDIDATE=0.2.7\nTIMES=times.txt\n${step}candidate`], {
+    cwd: folder,
+    env: { ...process.env, HOME: join(folder, "home") },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const calls = readFileSync(join(folder, "calls.txt"), "utf8").trim().split("\n").map(call => call.replaceAll(realpathSync(folder), "<checkout>"));
+  return { calls, times: readFileSync(join(folder, "times.txt"), "utf8").trim() };
+}
+
 describe("ci-vm.sh candidate set-up", () => {
   it("sets up npm's latest, as a person does, when next is the candidate: the update then takes it to the candidate", () => {
     assert.equal(candidateSetup("0.2.4"), "core=latest packs=complexity@0.1.9");
@@ -101,5 +139,15 @@ describe("ci-vm.sh candidate set-up", () => {
 
   it("sets up the candidate itself once next has moved past it, so the journey still tests what is promoted", () => {
     assert.equal(candidateSetup("0.2.5"), "core=0.2.4 packs=complexity@0.1.9");
+  });
+
+  it("starts the updated candidate for Cursor Cloud, as the VM's next boot would, so its own start writes the checkout's files", () => {
+    const { calls, times } = candidateStep("0.2.6");
+    assert.deepEqual(calls, ["version", "update --channel next", "start --cursor-cloud --repo <checkout>", "version"]);
+    assert.equal(times, "version: rerail 0.2.7");
+  });
+
+  it("leaves a candidate set up as it is when its own start already ran", () => {
+    assert.deepEqual(candidateStep("0.2.7").calls, ["version", "version"]);
   });
 });

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { eq } from "drizzle-orm";
-import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -26,10 +26,12 @@ import {
   readCreatedRerailRule,
   storeLibraryRule,
   upsertLibraryRule,
+  LANGUAGE_REGISTRY,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
-import { installJsonPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
+import { installJsonPack, installPackDirectory, withJsonRules, withOlderTokenRule } from "../support/installed-packs.js";
+import { unsupportedCompilerReason } from "../support/rule-configuration-builders.js";
 import { repositoryPath } from "../support/oracles.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
@@ -270,6 +272,79 @@ describe("rerail rules test", () => {
     expect(exit).toBe(1);
     expect(report).toMatchObject({ ok: false, valid: false, cases: [], repository: null });
     expect(report.error).toContain("acme:no-console-log does not compile");
+  });
+
+  it.each([
+    {
+      label: "engine unavailable for a JSON code draft",
+      kind: "code" as const,
+      env: (repo: string) => ({ RERAIL_ENGINE_PATH: join(repo, "missing.node") }),
+      expectedError: "RERAIL_ENGINE_PATH does not exist",
+    },
+    {
+      label: "engine unavailable for a JSON conversation draft",
+      kind: "conversation" as const,
+      env: (repo: string) => ({ RERAIL_ENGINE_PATH: join(repo, "missing.node") }),
+      expectedError: "RERAIL_ENGINE_PATH does not exist",
+    },
+    {
+      label: "engine unavailable for a .rerail rule file",
+      kind: "rerail" as const,
+      env: (repo: string) => ({ RERAIL_ENGINE_PATH: join(repo, "missing.node") }),
+      expectedError: "RERAIL_ENGINE_PATH does not exist",
+    },
+    {
+      label: "conversation rules experiment off",
+      kind: "conversation" as const,
+      env: () => ({ RERAIL_EXPERIMENTAL_CONVERSATION_RULES: "0" }),
+      expectedError: "RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1",
+    },
+    {
+      label: "block mode experiment off",
+      kind: "block" as const,
+      env: () => ({ RERAIL_EXPERIMENTAL_BLOCK_MODE: "0" }),
+      expectedError: "RERAIL_EXPERIMENTAL_BLOCK_MODE=1",
+    },
+  ])("reports valid: null (not invalid) when validation cannot run: $label", async ({ kind, env, expectedError }) => {
+    const repo = await repository();
+    const file = kind === "rerail"
+      ? (() => {
+        const path = join(repo, "ordinary.rerail");
+        writeFileSync(path, RR_PASSING);
+        return path;
+      })()
+      : writeDraft(repo, kind === "conversation"
+        ? {
+          kind: "conversation",
+          rule: {
+            id: "local:print-reminder",
+            title: "Print reminder",
+            mode: "steer",
+            match: { field: "input.command", regex: "^printf " },
+            sample: { source: "tool:Bash", boundary: "tool-call" },
+            action: { content: "Review the printed message." },
+            repeat: { mode: "always" },
+          },
+        }
+        : { kind: "code", rule: { ...noConsolePolicy(), mode: kind === "block" ? "block" : "steer" } });
+
+    for (const [key, value] of Object.entries(env(repo))) vi.stubEnv(key, value);
+    try {
+      const { exit, report } = await testReport(file, repo);
+      const text = await run("test", [file, "--repo", repo]);
+
+      expect(exit).toBe(1);
+      expect(report).toMatchObject({ ok: false, valid: null, cases: [], repository: null });
+      expect(report.error).toContain(expectedError);
+      expect(text.exit).toBe(1);
+      expect(text.stderr).toBe("");
+      expect(text.stdout).toContain(expectedError);
+      const prefix = text.stdout.replace(report.error ?? "", "");
+      expect(prefix).not.toMatch(/\b(?:in)?valid\b/i);
+      expect(prefix).toContain("no tests ran");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reports a rule body that does not match its kind as not valid", async () => {
@@ -747,7 +822,7 @@ describe("rerail rules test", () => {
 
     const { exit, report } = await testReport(file, repo);
     expect(exit).not.toBe(0);
-    expect(report).toMatchObject({ ok: false, valid: false });
+    expect(report).toMatchObject({ ok: false, valid: null });
     expect(report.error).toContain("RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1");
 
     const added = await run("add", [file, "--repo", repo]);
@@ -898,18 +973,39 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
     }
   });
 
-  it("reports a .rerail path that is not there, with --json too, as no pass", async () => {
+  it.each([
+    ["a missing .json draft", "nonexist.json", "does not exist; pass a draft JSON file, a rule JSON file, or a .rerail file", false],
+    ["a missing .rerail file", "nonexist.rerail", "does not exist; pass a draft JSON file, a rule JSON file, or a .rerail file", false],
+    ["a directory", "drafts", "is a directory, not a file; pass a draft JSON file, a rule JSON file, or a .rerail file", true],
+  ])("reports %s in Rerail's own words, with --json too, as no pass", async (_label, name, reason, makeDirectory) => {
     const repo = await repository();
-    const file = join(repo, "nonexist.rerail");
+    const target = join(repo, name);
+    if (makeDirectory) mkdirSync(target);
 
-    const { exit, report } = await testReport(file, repo);
-    const text = await run("test", [file, "--repo", repo]);
+    const { exit, report } = await testReport(target, repo);
+    const text = await run("test", [target, "--repo", repo]);
+    const expected = `${target} ${reason}`;
 
     expect(exit).toBe(1);
-    expect(report).toMatchObject({ ok: false, valid: false, repository: null });
-    // In the words rules add gives a file it cannot read.
-    expect(report.error).toContain(`${file} cannot be read: `);
-    expect(text.stdout).toContain(`● The rule is not valid: ${file} cannot be read: `);
+    expect(text.exit).toBe(1);
+    expect(report).toEqual({ ok: false, valid: false, error: expected, cases: [], repository: null });
+    expect(text.stdout).toBe(`● The rule is not valid: ${expected}\n`);
+    expect(report.error).not.toMatch(/ENOENT|EISDIR|no such file or directory/u);
+  });
+
+  it("reports an unreadable rule file without Node's raw EACCES error", async ({ skip }) => {
+    skip(!POSIX_MODES || process.getuid?.() === 0, NO_POSIX_MODES);
+    const repo = await repository({ "unreadable.json": "{}\n" });
+    const file = join(repo, "unreadable.json");
+    chmodSync(file, 0o000);
+    try {
+      const { exit, report } = await testReport(file, repo);
+      expect(exit).toBe(1);
+      expect(report).toEqual({ ok: false, valid: false, error: `${file} cannot be read: permission denied`, cases: [], repository: null });
+      expect(report.error).not.toContain("EACCES");
+    } finally {
+      chmodSync(file, 0o600);
+    }
   });
 
   it("reports a .rerail file that does not parse, though it holds no test, as no pass", async () => {
@@ -959,6 +1055,25 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
 });
 
 describe("rerail rules add", () => {
+  it.each([
+    ["a missing .json draft", "nonexist.json", "does not exist; pass a draft JSON file or a .rerail rule file", false],
+    ["a missing .rerail file", "nonexist.rerail", "does not exist; pass a draft JSON file or a .rerail rule file", false],
+    ["a directory", "drafts", "is a directory, not a file; pass a draft JSON file or a .rerail rule file", true],
+  ])("refuses %s in Rerail's own words without printing raw Node errors", async (_label, name, reason, makeDirectory) => {
+    const repo = await repository();
+    const target = join(repo, name);
+    if (makeDirectory) mkdirSync(target);
+
+    const added = await run("add", [target, "--repo", repo]);
+
+    expect(added).toEqual({
+      exit: 1,
+      stdout: "",
+      stderr: `● The rule was not added: ${target} ${reason}\n`,
+    });
+    expect(added.stderr).not.toMatch(/ENOENT|EISDIR|no such file or directory/u);
+  });
+
   it("refuses a brand-new JSON custom rule and directs the user to .rerail/rules/<slug>.json without writing to library_rules", async () => {
     const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-new-refusal-"));
     directories.push(home);
@@ -988,6 +1103,36 @@ describe("rerail rules add", () => {
       expect(scopedResult.stderr).toContain("Save this rule as .rerail/rules/acme-no-console-log.json instead");
 
       expect(rulesOf(repo)).toMatchObject({ library: [], setUp: true, repository: [] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("allows brand-new personal library rules when RERAIL_EXPERIMENTAL_PERSONAL_RULES=1 and refuses team rule ids", async () => {
+    const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-personal-exp-"));
+    directories.push(home);
+    vi.stubEnv("RERAIL_HOME", home);
+    vi.stubEnv("RERAIL_EXPERIMENTAL_PERSONAL_RULES", "1");
+    try {
+      const teamRule = { ...noConsolePolicy(), id: "acme:team-rule" };
+      const repo = await repository({ ".rerail/rules/team-rule.json": JSON.stringify(teamRule) });
+      setUpEmpty(repo);
+
+      const personalDraft = writeDraft(repo, {
+        kind: "code",
+        rule: { ...noConsolePolicy(), id: "personal:no-console-log" },
+      });
+      const added = await run("add", [personalDraft, "--repo", repo]);
+      expect(added.exit).toBe(0);
+      expect(added.stderr).toBe("");
+      expect(added.stdout).not.toContain(LEGACY_MOVE_NOTE);
+      expect(rulesOf(repo).library).toContain("personal:no-console-log");
+
+      const collidingDraft = writeDraft(repo, { kind: "code", rule: teamRule });
+      const refused = await run("add", [collidingDraft, "--repo", repo]);
+      expect(refused.exit).toBe(1);
+      expect(refused.stderr).toContain("acme:team-rule is already a team rule in .rerail/rules/");
+      expect(rulesOf(repo).library).not.toContain("acme:team-rule");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -1329,6 +1474,39 @@ describe("rerail rules add", () => {
         expect(exit).toBe(0);
         expect(stderr.split("\n")[0]).toBe(`● ${SHIPPED} does not run, whether it is on or off. ${loadRuleCatalog().notRun.get(SHIPPED)}`);
         expect(loadRuleCatalog().notRun.get(SHIPPED)).toMatch(/^This Rerail no longer runs the rule as Function complexity /u);
+      } finally {
+        installJsonPack("complexity");
+      }
+    });
+
+    it("puts the compiler's reason on stderr when an installed pack's JSON code rule uses an unsupported capability", async ({ skip }) => {
+      const language = LANGUAGE_REGISTRY.find(entry => entry.status === "supported" && entry.capabilities.scope === "not-supported-yet")?.id;
+      skip(language === undefined, "No fixture language lacks scope");
+      const repo = await repository();
+      setUpWithComplexity(repo);
+      const packCopy = withJsonRules(repositoryPath("packs", "complexity"), join(repo, "unsupported-pack"), [SHIPPED]);
+      const rulePath = join(packCopy, "rules", `${SHIPPED}.json`);
+      const original = JSON.parse(readFileSync(rulePath, "utf8")) as Record<string, unknown>;
+      const unsupportedRule = {
+        ...original,
+        clauses: [{
+          id: "sem",
+          forbid: { ast: { language, rule: { kind: "identifier", resolves: { unresolved: true } } } },
+          violation: { anchor: "witness.span", code: "SEM", message: "Resolve this name." },
+        }],
+      };
+      writeFileSync(rulePath, JSON.stringify(unsupportedRule));
+      const reason = unsupportedCompilerReason(unsupportedRule);
+
+      installPackDirectory(packCopy, "complexity");
+      try {
+        const { exit, draft, stderr } = await show(repo, SHIPPED);
+
+        expect(exit).toBe(0);
+        expect(draft).toEqual({ kind: "code", rule: { ...unsupportedRule, title: packTitle(SHIPPED) } });
+        const [notice, ownership] = stderr.split("\n");
+        expect(notice).toBe(`● ${SHIPPED} is stored but does not run: ${reason}`);
+        expect(ownership).toContain(`${SHIPPED} ships with Rerail.`);
       } finally {
         installJsonPack("complexity");
       }

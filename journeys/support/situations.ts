@@ -81,14 +81,17 @@ export function useGitIdentity(sandbox: Sandbox): void {
   gitAsPerson(sandbox, ["config", "--global", "commit.gpgsign", "false"]);
 }
 
-/** Writes `files` (path relative to `cwd` → text) and commits them as the person, in `cwd` (the repository by default). */
+/**
+ * Writes `files` (path relative to `cwd` → text) and commits them as the person, in `cwd` (the repository by default),
+ * with the person's name and address whether or not {@link useGitIdentity} has run yet.
+ */
 export function commitFiles(sandbox: Sandbox, files: Record<string, string>, message: string, cwd: string = sandbox.repo): void {
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(cwd, path)), { recursive: true });
     writeFileSync(join(cwd, path), text);
   }
   gitAsPerson(sandbox, ["add", "--", ...Object.keys(files)], cwd);
-  gitAsPerson(sandbox, ["commit", "-q", "-m", message], cwd);
+  gitAsPerson(sandbox, ["-c", `user.name=${IDENTITY.name}`, "-c", `user.email=${IDENTITY.email}`, "-c", "commit.gpgsign=false", "commit", "-q", "-m", message], cwd);
 }
 
 /** The repository's current branch. */

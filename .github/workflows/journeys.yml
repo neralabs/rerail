@@ -27,13 +27,13 @@ name: Release journeys
 # Jobs: `plan` resolves the set once, so every job tests the same core version. The scripted tier runs on Linux x64,
 # macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
 # journey on macOS arm64 and Windows x64 too. `cursor-cloud` has a real Cursor cloud agent set the candidate up from npm
-# on its VM (journeys/agent/cursor-cloud.journey.ts). `canaries`, when asked for, runs each consumer repository's canary workflow
+# on its VM (C1 in journeys/agent/real-agents.journey.ts). `canaries`, when asked for, runs each consumer repository's canary workflow
 # on the set and reports, never failing the run (docs/release-canaries.md). Only when every test job passed does `record` upload the set as the artifact
 # `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
 # moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
-# passed count, the known bugs found fixed and those still open, the agent journeys that passed on their retry, and the
-# packs the set left out. It also builds the journey review, the artifact `journeys-review`: a page per reviewed
-# journey with each step's response time and interactions against its budget (journeys/review/README.md).
+# passed count, the agent journeys that passed on their retry, and the packs the set left out. It also builds the
+# journey review, the artifact `journeys-review`: a page per reviewed journey with each step's response time and
+# interactions against its budget (journeys/review/README.md).
 #
 # No job runs in the `release` environment, so the run starts without an approval. The agent jobs get only the
 # provider variables CI's provider-smoke and real-sessions jobs use, and only on the step that runs the journeys. They
@@ -151,12 +151,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Everything but the agent tier, on the three platforms the release's install checks use. Each job's results (vitest's
+  # Everything but the agent tier, on the three platforms the release's install checks use: the six scripted flows and
+  # the scripted checks (journeys/README.md, "There are two suites"). Each job's results (vitest's
   # JSON report and the run's log) and the `artifacts` folder of each sandbox a failed journey kept are uploaded; a
   # passing journey keeps no sandbox, and a failed one keeps only its `artifacts` here (RERAIL_JOURNEY_KEEP): its whole
   # sandbox is about 1.5 GB, and the kept ones filled the macOS runner's disk (#1534). The pack journeys, one file run in
   # order, have jobs of their own: on Windows they take about an hour, and with the rest in one job the run passed its
-  # time limit before it finished (#1534).
+  # time limit before it finished (#1534). Those are the published-packs check: the `packs` part; `flows` runs the rest.
   scripted:
     name: Scripted journeys (${{ matrix.name }})
     needs: plan
@@ -244,7 +245,7 @@ jobs:
           RERAIL_JOURNEY_REVIEW_DIR: ${{ runner.temp }}/journeys/review
         run: |
           set -eo pipefail
-          packs=journeys/generated/packs.journey.ts
+          packs=journeys/checks/published-packs.journey.ts
           if [ "$PART" = packs ]; then files=("$packs"); else files=(--exclude 'journeys/agent/**' --exclude "$packs"); fi
           # Two journeys at a time: each runs npx installs and a daemon, and more at once starve the runner, so a daemon
           # comes up after set-up stopped waiting for it (#537).
@@ -558,7 +559,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The Cursor Cloud journey (journeys/agent/cursor-cloud.journey.ts): a real Cursor cloud agent, on a VM booted from
+  # The Cursor Cloud journey (C1 in journeys/agent/real-agents.journey.ts, whose S5 this job skips: it runs without
+  # `--agent`): a real Cursor cloud agent, on a VM booted from
   # this repository's Cursor Build, sets the candidate up from npm and is steered by it; check-run.mjs judges what the
   # VM recorded. The agent starts on a branch, never a commit (run-agent.mjs), so it runs that branch's ci-vm.sh: the
   # run's own branch, or main for a release run, which runs on a tag. Only on the run's own commit, as the agent jobs,
@@ -620,7 +622,7 @@ jobs:
             echo "::error::The Cursor Cloud journey needs the repository secret CURSOR_API_KEY"
             exit 1
           fi
-          npm run journeys -- --core "$CORE" journeys/agent/cursor-cloud.journey.ts \
+          npm run journeys -- --core "$CORE" journeys/agent/real-agents.journey.ts \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
           # A job that ran no journey (no report, or the journey skipped) must not count as passed.
           node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
@@ -797,6 +799,10 @@ jobs:
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # `actions: read` lists main's nightly runs and downloads their review data, the review's history. Each caller grants it.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       review-url: ${{ steps.review-upload.outputs.artifact-url }}
       review-headline: ${{ steps.review.outputs.headline }}
@@ -850,10 +856,43 @@ jobs:
           node scripts/release/candidates/journeys-record.mjs summary --results "$RUNNER_TEMP/results" \
             --jobs "$jobs" "${set[@]}" --run-url "$RUN_URL" --recorded "$RECORDED" >> "$GITHUB_STEP_SUMMARY"
 
+      # The review's history: the review data of main's latest nightly runs (journeys-nightly.yml), which the index shows
+      # beside this run's, newest first. Informational: a run without the artifact (from before it, or past its
+      # retention) leaves an empty folder, which build.ts skips; any other download error is a warning; and a failure to
+      # list the runs fails this step (pipefail, from `shell: bash`), which only leaves out history.
+      - name: Download the review history
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/review-history"
+          # Only this repository's own scheduled or dispatched runs: a fork's pull request can run its copy of the workflow
+          # on a branch it names main. Each event is listed apart, filtered by the API, so such runs never push this
+          # repository's runs out of the list.
+          runs=""
+          for event in schedule workflow_dispatch; do
+            runs+="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/journeys-nightly.yml/runs?branch=main&status=completed&event=$event&per_page=12" \
+              --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\") | \"\(.created_at) \(.id)\"")"$'\n'
+          done
+          printf '%s' "$runs" | sort -r | awk 'NF && n++ < 12 { print $2 }' |
+            while read -r id; do
+              if [ "$id" = "$GITHUB_RUN_ID" ]; then continue; fi
+              if ! error="$(gh run download "$id" --repo "$GITHUB_REPOSITORY" --name journeys-review-data --dir "$RUNNER_TEMP/review-history/$id" 2>&1)"; then
+                case "$error" in
+                  # gh's two answers for a run without the artifact: one with no artifacts at all, one with others.
+                  *"no valid artifacts"* | *"no artifact matches"*) echo "No review data in run $id" ;;
+                  *) echo "::warning::The review data of run $id could not be downloaded: ${error//$'\n'/ }" ;;
+                esac
+              fi
+            done
+
       # The journey review (journeys/review/README.md): a page per reviewed journey, with each step's response time and
-      # interactions against its budget, for design and product. Informational: what is over budget is listed in the
-      # summary and never fails the run, and nothing of it bears on the pass `record` uploads.
-      # Even when an earlier step failed, as on the runs where something went wrong; build.ts takes a missing folder.
+      # interactions against its budget, for design and product, and an index with the history above. Informational:
+      # what is over budget is listed in the summary and never fails the run, and nothing of it bears on the pass
+      # `record` uploads. Even when an earlier step failed, as on the runs where something went wrong; build.ts takes a
+      # missing folder. `--data` writes this run's review data for later runs' history.
       - id: review
         name: Build the journey review
         if: ${{ !cancelled() }}
@@ -862,7 +901,8 @@ jobs:
           JOURNEYS_COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           node --import tsx journeys/review/build.ts --in "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/journeys-review" \
-            --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT"
+            --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT" \
+            --history "$RUNNER_TEMP/review-history" --data "$RUNNER_TEMP/journeys-review-data"
 
       - id: review-upload
         name: Upload the journey review
@@ -873,3 +913,14 @@ jobs:
           path: ${{ runner.temp }}/journeys-review/
           if-no-files-found: ignore
           retention-days: 30
+
+      # This run's review data, without screenshots or output (tens of kilobytes): a later run's history. Kept as long as
+      # an artifact can be, so the history reaches back that far.
+      - name: Upload the review data
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-review-data
+          path: ${{ runner.temp }}/journeys-review-data/
+          if-no-files-found: ignore
+          retention-days: 90

@@ -24,9 +24,7 @@
 //     The run summary, in Markdown: the failures of each job (one folder `journeys-results-<job>` holding vitest's
 //     JSON report `results.json` and the run's log `journeys.log`), among them a journey whose set-up (`beforeAll`)
 //     failed, which vitest reports as skipped tests in a failed file, or whose teardown (`afterAll`) failed after its
-//     tests passed; a job that wrote no report; each known bug whose
-//     check found it fixed ("fixed: switch on"); each known bug still open, as its check found it; each agent journey
-//     that passed only on its retry (from the `Agent journey retried` annotations in the log); the packs the set left
+//     tests passed; a job that wrote no report; each agent journey that passed only on its retry (from the `Agent journey retried` annotations in the log); the packs the set left
 //     out, and why; and the passed count. Passing tests are not listed. `--recorded` is the record job's result: any
 //     but `success` says no pass was recorded, so jobs that all passed never read as a pass the promotion will find. It
 //     never fails: a report it cannot read is named in the summary.
@@ -339,9 +337,6 @@ function unescapeAnnotation(text) {
 }
 
 const RETRIED = /^::warning title=Agent journey retried::(.*?): attempt \d+ of \d+ failed, so another runs in a fresh sandbox: (.*)$/u;
-const KNOWN_BUG_FIXED = /^(?:Error: )?(known bug #\d+|the known bug) no longer holds: its assertion passed/u;
-/** The title `knownBug` and `unfiledBug` give a check (journeys/support/known-bugs.ts). */
-const KNOWN_BUG_TITLE = /^known bug(?: #(\d+)|, not filed yet): (.*)$/u;
 /** A colour or style sequence of a terminal; GitHub's runners get vitest's coloured output in the log. */
 const TERMINAL_STYLE = /\u001b\[[0-9;]*m/gu;
 
@@ -416,11 +411,9 @@ function readJob(results, job) {
   return { ...readReport(JSON.parse(readFileSync(join(folder, "results.json"), "utf8"))), retried: readRetries(log), failedSuites: readFailedSuites(log) };
 }
 
-/** Files a failed test under `part`: a known bug's check that found the bug fixed, or a failure. */
+/** Files a failed test under `part` as a failure. */
 function addFailure(part, job, test) {
-  const bug = KNOWN_BUG_FIXED.exec(firstLine(test.failure));
-  if (bug === null) part.failures.push({ job, file: test.file, test: test.name, error: firstLine(test.failure) });
-  else part.fixed.push({ job, file: test.file, test: test.name, bug: bug[1] });
+  part.failures.push({ job, file: test.file, test: test.name, error: firstLine(test.failure) });
 }
 
 /**
@@ -453,24 +446,16 @@ function setUpWhat(failed, suite) {
  * run at all; undefined when the job has a failure, or vitest did not fail.
  */
 function unexplainedFailure(job, read, part) {
-  if (part.failures.length + part.fixed.length > 0 || (read.success && read.ran > 0)) return undefined;
+  if (part.failures.length > 0 || (read.success && read.ran > 0)) return undefined;
   return { job, file: "", test: "", error: `${read.ran === 0 ? "no journey ran: every one was skipped" : "vitest failed outside any test (an unhandled error)"}; see the job's log` };
 }
 
-/** The open known bugs whose checks passed, which they do while the bug holds. */
-function openBugs(job, passed) {
-  return passed.flatMap((test) => {
-    const bug = KNOWN_BUG_TITLE.exec(test.title);
-    return bug === null ? [] : [{ issue: bug[1], name: bug[2], job }];
-  });
-}
-
 /**
- * A job's part of the summary: passed count, failures (each its job, journey file, test and error's first line), known
- * bugs found fixed and those still open, retries that passed, and no report.
+ * A job's part of the summary: passed count, failures (each its job, journey file, test and error's first line), retries
+ * that passed, and no report.
  */
 function summarizeJob(job, read) {
-  const part = { passed: 0, failures: [], fixed: [], open: [], retriedPasses: [], unreported: [] };
+  const part = { passed: 0, failures: [], retriedPasses: [], unreported: [] };
   if (read === undefined) {
     part.unreported.push({ job, file: "", test: "", error: "no results: the job ended before the journeys wrote their report; see its log" });
     return part;
@@ -480,20 +465,9 @@ function summarizeJob(job, read) {
   for (const test of read.tests.filter((one) => one.status === "failed")) addFailure(part, job, test);
   for (const failed of read.setUpFailed) addSetUpFailure(part, job, failed, read.failedSuites.get(failed.file) ?? []);
   part.failures.push(...[unexplainedFailure(job, read, part)].filter((failure) => failure !== undefined));
-  part.open = openBugs(job, passed);
   const passedNames = new Set(passed.map((test) => test.name));
   for (const retry of read.retried.filter((one) => passedNames.has(one.name))) part.retriedPasses.push(`- ${job}: ${retry.name} (first attempt: ${retry.failure})`);
   return part;
-}
-
-/** The open known bugs the jobs' checks found still there, each once, with the jobs that found it. */
-function openBugLines(open) {
-  const byBug = new Map();
-  for (const { issue, name, job } of open) {
-    const key = `${issue ?? ""}\u0000${name}`;
-    byBug.set(key, { issue, name, jobs: [...(byBug.get(key)?.jobs ?? []), job] });
-  }
-  return [...byBug.values()].map(({ issue, name, jobs }) => `- known: ${issue === undefined ? "not filed yet," : `#${issue}`} ${name} (${[...new Set(jobs)].join(", ")})`);
 }
 
 /** The packs the candidate set left out, and why, from its `candidate-set.json`; a line saying so when it cannot be read. */
@@ -505,9 +479,6 @@ function leftOutLines(setPath) {
     return [`- the candidate set could not be read: ${firstLine(error instanceof Error ? error.message : String(error))}`];
   }
 }
-
-/** A known bug whose check found it fixed, as the summary lists it. */
-const fixedLine = ({ job, file, test, bug }) => `- fixed: switch on. ${job}: \`${file}\` › ${test}: ${bug} no longer reproduces. Make the check a plain test and take the issue out of \`KNOWN_BUGS\`.`;
 
 /** A heading and its lines, or nothing when it has none. */
 const section = (heading, lines) => (lines.length === 0 ? [] : ["", `### ${heading}`, "", ...lines]);
@@ -521,7 +492,7 @@ export function countsLine(passed, failed, unreported) {
 
 /** The summary's Markdown from a run's results ({@link summarizeRun}): the counts, then only what needs a person's attention. */
 function renderSummary(run, runUrl, leftOut, recorded) {
-  const failed = run.failures.length + run.fixed.length;
+  const failed = run.failures.length;
   const unreported = run.unreported.length;
   const failures = [...run.failures, ...run.unreported].map(failureRow);
   const table = failures.length === 0 ? [] : ["| Job | Journey | Test | Error |", "|---|---|---|---|", ...failures];
@@ -532,8 +503,6 @@ function renderSummary(run, runUrl, leftOut, recorded) {
     countsLine(run.passed, failed, unreported),
     ...(recorded === undefined || recorded === "success" ? [] : ["", `**No pass was recorded** (the record job: ${recorded}), so no promotion counts this run.`]),
     ...section("Failures", table),
-    ...section("Known bugs fixed", run.fixed.map(fixedLine)),
-    ...section("Known bugs still open", openBugLines(run.open)),
     ...section("Agent journeys that passed on retry", run.retriedPasses),
     ...section("Packs left out of the candidate set, so not tested", leftOut),
     ...link,
@@ -554,14 +523,13 @@ function summarizeJobSafely(results, job) {
 /**
  * A run's results, from each of `jobs`' folder `journeys-results-<job>` under `results`: the passed count; `failures`
  * and `unreported` (a job that wrote no report it could read), each `{ job, file, test, error }` with `file` and `test`
- * empty when the failure is of no one journey or test; the known bugs whose checks found them `fixed`, which count as
- * failures (each `{ job, file, test, bug }`), and those still `open`; and the agent journeys that passed only on their
- * retry. It never throws.
+ * empty when the failure is of no one journey or test; and the agent journeys that passed only on their retry. It never
+ * throws.
  */
 export function summarizeRun(results, jobs) {
   const parts = jobs.map((job) => summarizeJobSafely(results, job));
   const all = (key) => parts.flatMap((part) => part[key]);
-  return { passed: parts.reduce((sum, part) => sum + part.passed, 0), failures: all("failures"), unreported: all("unreported"), fixed: all("fixed"), open: all("open"), retriedPasses: all("retriedPasses") };
+  return { passed: parts.reduce((sum, part) => sum + part.passed, 0), failures: all("failures"), unreported: all("unreported"), retriedPasses: all("retriedPasses") };
 }
 
 // The summary never fails its job: the recording run must conclude successfully for its pass to count, so a summary

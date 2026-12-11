@@ -372,6 +372,10 @@ jobs:
     name: Release journeys
     needs: [metadata, publish, dist-tags]
     if: needs.metadata.outputs.promotable == 'true'
+    # journeys.yml's summary reads main's nightly runs for the review's history.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/journeys.yml
     with:
       core: ${{ needs.metadata.outputs.version }}

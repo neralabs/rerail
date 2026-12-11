@@ -117,6 +117,9 @@ candidate() {
   # `rerail version` prints "rerail <version>".
   if [ "$("$rerail" version | head -n 1)" != "rerail $CANDIDATE" ]; then
     "$rerail" update --channel next
+    # The environment's `start` runs `rerail start --cursor-cloud` at each boot; after an update the VM's next boot runs
+    # the candidate's, which writes the checkout's files (`.cursor/commands/`) as the candidate has them, not `latest`.
+    "$rerail" start --cursor-cloud --repo "$(pwd)"
   fi
   version="$("$rerail" version | head -n 1)"
   echo "version: $version" >>"$TIMES"
@@ -173,6 +176,16 @@ else
   echo "--- boot $(date -u +%FT%TZ) at $(git rev-parse HEAD)" >>"$TIMES"
   build_start
 fi
+# Remove the home-dir copies set-up wrote so turn 3's `/rerail` proves the project `.cursor/commands/` files work on their own.
+rm -f "$HOME/.cursor/commands"/rerail*.md
+# Record what `rerail start --cursor-cloud` wrote under .cursor/commands/ and excluded in Git, for check-run.mjs.
+{
+  echo "--- commands ---"
+  ls -1 .cursor/commands 2>/dev/null | sort || true
+  echo "--- exclude ---"
+  exclude="$(git rev-parse --git-path info/exclude)"
+  [ -f "$exclude" ] && grep -E '^\.cursor/(hooks\.json|commands/)' "$exclude" | sort || true
+} >"$STATE/cloud-commands.txt"
 # What set-up left in `git status` (nothing, check-run.mjs checks), before the agent edits.
 git status --short >"$STATE/git-status.txt"
 echo "$(date -u +%H:%M:%S) ready" >>"$TIMES"

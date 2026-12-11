@@ -14,6 +14,7 @@ import { SqliteSessionReader } from "../runtime/session-store.js";
 import { parseJsonWithoutDuplicateKeys } from "../engine/json-duplicate-keys.js";
 import { listRepositories, lookupCheckout, repositoryHistoryIds } from "../engine/catalog/repository-registry.js";
 import { defaultRulesDumpPath, exportRulesDump, importRulesDump } from "../engine/catalog/rule-bootstrap.js";
+import { recordEveryRepositoryRules } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { agentRunsText, agentSession } from "../engine/agent-session.js";
 
 /** Where `rerail update` leaves a consistent copy of the Rerail database before it switches versions. */
@@ -128,6 +129,26 @@ function keepSnapshot(staged: string | undefined, databasePath: string): void {
 }
 
 /**
+ * Read a UTF-8 file passed on the command line, turning common filesystem failures into messages in Rerail's own
+ * words (naming `file` and `expected`, what to pass) instead of Node's raw `ENOENT` / `EISDIR` / `EACCES` text.
+ */
+export function readCliFile(file: string, expected: string): string {
+  try {
+    return readFileSync(resolve(file), "utf8");
+  } catch (error) {
+    throw new Error(cliFileReadError(file, error, expected));
+  }
+}
+
+function cliFileReadError(file: string, error: unknown, expected: string): string {
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  if (code === "ENOENT" || code === "ENOTDIR") return `${file} does not exist; pass ${expected}`;
+  if (code === "EISDIR") return `${file} is a directory, not a file; pass ${expected}`;
+  if (code === "EACCES" || code === "EPERM") return `${file} cannot be read: permission denied`;
+  return `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+/**
  * `rerail rules export|import`: the library and every repository's configuration, as a rules dump. Importing is a
  * person's: it replaces rules created by you, so a coding agent's session (`agent-session.ts`) is refused.
  */
@@ -150,7 +171,10 @@ export function runRulesCommand(
     const output = rawOutput === undefined ? defaultRulesDumpPath(database) : resolve(rawOutput);
     const db = openRerailDatabase(database);
     let dump;
+    let leftOut;
     try {
+      // The rules in each accepted main checkout's `.rerail/rules/` as they are now, committed or not, go in the dump.
+      leftOut = recordEveryRepositoryRules(db, loadRuleCatalog());
       dump = exportRulesDump(db);
     } finally {
       db.$client.close();
@@ -158,6 +182,9 @@ export function runRulesCommand(
     mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
     replaceFileSync(output, `${JSON.stringify(dump, null, 2)}\n`, { mode: 0o600 });
     stdout.write(`Exported ${dump.library.length} rules created by you and ${dump.repositories.length} repositories from ${database} to ${output}\n`);
+    const own = dump.repositories.reduce((count, repository) => count + (repository.rules?.length ?? 0), 0);
+    if (own > 0) stdout.write(`Exported ${own} ${plural(own, "rule")} from repositories' .rerail/rules\n`);
+    for (const file of leftOut) stdout.write(`Left out ${file.path}: ${file.reason}\n`);
     return 0;
   }
   if (action === "import") {
@@ -165,18 +192,33 @@ export function runRulesCommand(
     if (session !== undefined) throw new Error(`${agentRunsText("rules import", session)}: it replaces your rules. Run it in a terminal of your own.`);
     const file = args[1];
     if (file === undefined || file.startsWith("--")) throw new Error(`rules import needs a dump file\n\n${usage()}`);
-    parseArguments(args.slice(2), { flags: [], options: [] }, argument => `Unknown rules import option: ${argument}\n\n${usage()}`);
+    const parsed = parseArguments(args.slice(2), { flags: ["--replace"], options: [] }, argument => `Unknown rules import option: ${argument}\n\n${usage()}`);
+    const replace = parsed.flags.has("--replace");
     const source = resolve(file);
-    const value = parseJsonWithoutDuplicateKeys(readFileSync(source, "utf8"), source);
+    const value = parseJsonWithoutDuplicateKeys(readCliFile(file, "a rules dump file from rerail rules export"), source);
     const db = openRerailDatabase(database);
+    let refusedCount = 0;
     try {
-      const report = importRulesDump(db, loadRuleCatalog(), value);
+      const report = importRulesDump(db, loadRuleCatalog(), value, { replace });
       stdout.write(`Imported ${report.library} rules created by you and ${report.repositories} repositories from ${source} into ${database}\n`);
+      for (const rule of report.repositoryRules.written) {
+        stdout.write(rule.files.length === 0
+          ? `${rule.ruleId}: already in ${rule.repositoryKey}'s .rerail/rules\n`
+          : `${rule.ruleId}: wrote ${rule.files.join(", ")}\n`);
+      }
+      for (const rule of report.repositoryRules.keptExisting) {
+        stdout.write(`${rule.ruleId}: kept existing ${rule.files.join(", ")} (pass --replace to overwrite)\n`);
+      }
+      for (const rule of report.repositoryRules.onThisComputer) {
+        stdout.write(`${rule.ruleId}: kept on this computer for ${rule.repositoryKey}, which has no main checkout here; \`rerail rules move\` there moves it into .rerail/rules\n`);
+      }
+      for (const rule of report.repositoryRules.refused) stdout.write(`${rule.ruleId}: not written for ${rule.repositoryKey}: ${rule.reason}\n`);
+      refusedCount = report.repositoryRules.refused.length;
       if (report.onBlock.length > 0) stdout.write(`On Block: ${report.onBlock.join(", ")}. ${BLOCK_STEERS_NOTE}\n`);
     } finally {
       db.$client.close();
     }
-    return 0;
+    return refusedCount > 0 ? 1 : 0;
   }
   throw new Error(`Unknown rules action: ${action ?? "(none)"}\n\n${usage()}`);
 }

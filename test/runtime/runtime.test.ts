@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type AdapterDelivery,
@@ -36,6 +35,7 @@ withExperiments("CONVERSATION_RULES");
 
 const directories: string[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   await Promise.all(directories.splice(0).map(async path => await removeFolder(path)));
 });
@@ -88,6 +88,8 @@ describe("Rerail session startup", () => {
     const callbacks: RuleSteerDelivery[] = [];
     const deliveries: AdapterDelivery[] = [];
     const delivered = Promise.withResolvers<void>();
+    // Holds the first evaluator's failure until the test lets it go, as a real open fails after its reads.
+    const failOpen = Promise.withResolvers<void>();
     const runtime = new RerailRuntime({
       autostart: false,
       workspaceRoot: root,
@@ -112,7 +114,10 @@ describe("Rerail session startup", () => {
             await steerDelivery.requestSteer(sessionId, "steer", `Observation ${attempt}`, {
               revision: 0, scope: [], background: true,
             });
-            if (attempt === 1) throw new Error("Workspace attachment failed");
+            if (attempt === 1) {
+              await failOpen.promise;
+              throw new Error("Workspace attachment failed");
+            }
           },
           acceptsPath: () => true,
           auditGeneratedEdits: async (_sessionId, batch) => ({
@@ -126,8 +131,10 @@ describe("Rerail session startup", () => {
     const opened = { host: "omp" as const, sessionId: "opened-observation", cwd: root };
     try {
       await runtime.ingest({ kind: "session-start", eventId: "failed", session: failed });
-      // A turn boundary waits for the evaluator to have opened or failed.
+      // A first start's turn end goes on while its evaluator still opens (`whileRulesOpen`): it waits for nothing.
       expect(await runtime.ingest({ kind: "turn-end", eventId: "failed-turn", sessionId: failed.sessionId, text: "" })).toEqual([]);
+      failOpen.resolve();
+      await runtime.codeRulesOpened(failed.sessionId);
       expect(await callbacks[0]!.requestSteer(failed.sessionId, "steer", "Late observation", {
         revision: 0, scope: [], background: true,
       })).toBe("discarded");
@@ -141,6 +148,7 @@ describe("Rerail session startup", () => {
         expect.objectContaining({ sessionId: opened.sessionId, content: "Observation 2" }),
       ]);
     } finally {
+      failOpen.resolve();
       await runtime.dispose();
     }
   });
@@ -299,6 +307,8 @@ describe("A scan requested while the session's evaluator is still opening", () =
     const root = await mkdtemp(join(tmpdir(), "rerail-scan-opening-"));
     directories.push(root);
     const databasePath = join(root, "rerail.sqlite");
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const openStarted = Promise.withResolvers<void>();
     const opening = Promise.withResolvers<void>();
     const scans: string[] = [];
     const runtime = new RerailRuntime({
@@ -314,7 +324,7 @@ describe("A scan requested while the session's evaluator is still opening", () =
         embed: async texts => texts.map(() => new Float32Array([1, 0])),
       },
       createAuditor: ({ audits, workspaceRoot }) => ({
-        openWorkspace: async () => { await opening.promise; },
+        openWorkspace: async () => { openStarted.resolve(); await opening.promise; },
         acceptsPath: () => true,
         auditGeneratedEdits: async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue", violations: [], failures: [] }),
         audit: async (sessionId, input) => {
@@ -333,18 +343,23 @@ describe("A scan requested while the session's evaluator is still opening", () =
     });
     const session = { host: "omp" as const, sessionId: "scan-opening", cwd: root };
     await runtime.ingest({ kind: "session-start", eventId: "start", session });
+    await openStarted.promise;
     const controls = new SqliteAuditControlStore(databasePath);
     const request = (await controls.requestAudit(session.sessionId, { scope: "repository" }));
     // It waits, queued, for the evaluator: claimed at once, the scan's writes would come whenever the rules had compiled,
     // each waiting up to 5 s for a write lock another process took meanwhile.
     const statusOf = () => controls.listAuditRequests(session.sessionId).find(item => item.id === request.id)?.status;
-    await delay(600);
+    await vi.advanceTimersByTimeAsync(600);
     expect(statusOf()).toBe("queued");
     const settled = async () => {
-      await vi.waitFor(() => expect(statusOf()).not.toMatch(/^(queued|running)$/), { timeout: 10_000 });
+      await vi.waitFor(() => {
+        vi.advanceTimersByTime(250);
+        expect(statusOf()).not.toMatch(/^(queued|running)$/);
+      }, { timeout: 10_000 });
       return controls.listAuditRequests(session.sessionId).find(item => item.id === request.id)!;
     };
     const close = async () => {
+      vi.useRealTimers();
       opening.resolve();
       await runtime.dispose();
       controls.close();
@@ -482,6 +497,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
     const walkChecks: Promise<void>[] = [];
     /** What each wait for the session's edit checks asked for: `steering`, or every edit. */
     const settles: Array<"steering" | undefined> = [];
+    const secondSettle = Promise.withResolvers<void>();
     const unwaitedAsked = Promise.withResolvers<void>();
     let auditor: CodeRuleAuditor | undefined;
     const runtime = new RerailRuntime({
@@ -519,6 +535,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
         // With `steering`, the edits that may steer only: a walk's `log` checks are not waited for.
         settleGeneratedEdits: async only => {
           settles.push(only);
+          if (settles.length === 2) secondSettle.resolve();
           checking.resolve();
           await Promise.all(only === "steering" && !steeringWaitsForLog ? checks : [...checks, ...walkChecks]);
         },
@@ -568,7 +585,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
         revision: 0, checkpoints: ["edit"], mode: "log", edits: [{ path: "b.ts", language: "typescript", generatedText: "export const b = 1;\n" }],
       });
     };
-    return { runtime, root, session, check, checking, steered, edit, lateEdit, turnEnd, walk, walkQueued, settles, unwaitedAsked, unwaitedChecks };
+    return { runtime, root, session, check, checking, steered, edit, lateEdit, turnEnd, walk, walkQueued, settles, secondSettle, unwaitedAsked, unwaitedChecks };
   }
 
   /** `a.ts`'s finding as a steer renders it, and the digest that lists it at the end of the agent's run. */
@@ -844,7 +861,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
   // In repository scope one audit of the whole repository checks each batch, a walk's `log` batch too, and a wait for
   // the edits that may steer waits for them all: behind a turn end that stopped waiting for them, a result waits for none.
   it("answers an OMP tool call's result at once after a turn end stopped waiting for log edits its own wait would wait for too", async () => {
-    const { runtime, check, checking, edit, turnEnd, walk, walkQueued, settles } = await hookSession("omp", { steeringWaitsForLog: true });
+    const { runtime, check, checking, edit, turnEnd, walk, walkQueued, settles, secondSettle } = await hookSession("omp", { steeringWaitsForLog: true });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       await walkQueued();
@@ -854,14 +871,13 @@ describe("Rerail tool results waiting for their edit's check", () => {
       expect(await ending).toEqual([]);
 
       const { answering } = await edit("t1", BAD);
-      let answered = false;
-      void answering.then(() => {
-        answered = true;
-      });
       // The result answers, or begins a wait of its own, which would end only at its own ten seconds.
-      await vi.waitFor(() => expect(answered || settles.length > 1).toBe(true), { timeout: 20_000, interval: 50 });
+      const outcome = await Promise.race([
+        answering.then(deliveries => ({ kind: "answered" as const, deliveries })),
+        secondSettle.promise.then(() => ({ kind: "waited" as const })),
+      ]);
+      expect(outcome).toEqual({ kind: "answered", deliveries: [] });
       expect(settles).toEqual([undefined]);
-      expect(await answering).toEqual([]);
     } finally {
       vi.useRealTimers();
       walk.resolve();

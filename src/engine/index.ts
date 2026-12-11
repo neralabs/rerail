@@ -34,7 +34,7 @@ export { auditRequestSchema } from "./audit/audit-control-schema.js";
 export { SqliteAuditControlStore } from "./audit/audit-control.js";
 export { SqliteAuditReader, SqliteAuditStore } from "./audit/audit-store.js";
 export {
-  AUDIT_ATTRIBUTIONS, type AuditAttribution, type AuditInput, type AuditRecord, type AuditRecorder, type AuditResult, isUnreadFailure,
+  AUDIT_ATTRIBUTIONS, type AuditAttribution, type AuditFailure, type AuditInput, type AuditRecord, type AuditRecorder, type AuditResult, isCoverageGap, isUnreadFailure,
   LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
 } from "./audit/audit.js";
 export { loadPackRuleDocuments } from "./catalog/rule-documents.js";
@@ -130,7 +130,7 @@ export {
   steerRules, type SteerFinding, type SteerTrigger,
 } from "./code-rule/rerail-steer.js";
 export { steerOrigin, steerTitle, type SteerRuleSource } from "./code-rule/steer-origin.js";
-export { parseJsonWithoutDuplicateKeys } from "./json-duplicate-keys.js";
+export { findDuplicateJsonKeys, parseJsonWithoutDuplicateKeys } from "./json-duplicate-keys.js";
 export {
   encodeCodeRuleWorkspaceRequest,
   RESULT_PAGE_BYTES,
@@ -203,6 +203,7 @@ export {
   presentationPreferences,
   repositories,
   repositoryAudits,
+  checkoutRuleFiles,
   setupReviews,
   ruleAttachments,
   ruleViolationRollup,

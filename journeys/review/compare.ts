@@ -1,16 +1,29 @@
 /**
- * Compares what a run measured for a step with the step's performance budget (`steps/<journey>.ts`), and derives the step's
- * score on the emotion arc. Informational only: nothing here fails a job or bears on the pass that gates promotion.
+ * Compares what a run measured for a step with the step's performance budget (`steps/<journey>.ts`), and scores the step
+ * a measure at a time. Informational only: nothing here fails a job or bears on the pass that gates promotion.
  */
-import type { JourneySpec, Score, StepRecord, StepSpec, Threshold } from "./types.js";
+import type { JourneySpec, Score, StepRecord, StepSpec, Threshold, Tone } from "./types.js";
+
+export type { Tone } from "./types.js";
 
 /**
  * Where one measure falls: within the budget's optimal threshold, within its acceptable one, over it, not measured in
- * the run, or not compared (the budget leaves the measure out, or the platform is not the reference one).
+ * the run, or not compared (the budget leaves the measure out).
  */
 export type BudgetStatus = "optimal" | "acceptable" | "over" | "not-measured" | "not-compared";
 
-/** A step's measures against its budget, and its derived (or a person's) score. */
+/** What a step is scored on. */
+export type Measure = "result" | "response" | "interactions" | "steer";
+
+/** One measure's part of a step's score, with why, as its badge says it. */
+export interface MeasurePoints {
+  measure: Measure;
+  points: number;
+  /** Why it got those points, in a few words: `Optimal response time`, `Over the interaction budget`. */
+  why: string;
+}
+
+/** A step's measures against its budget, and its score: its measures' points summed, or a person's score. */
 export interface StepVerdict {
   spec: StepSpec;
   /** Undefined when the run never reached the step: an earlier step or the journey's set-up failed. */
@@ -18,8 +31,11 @@ export interface StepVerdict {
   response: BudgetStatus;
   interactions: BudgetStatus;
   steer: BudgetStatus;
+  /** Each measure's points; none when the run never reached the step. */
+  points: MeasurePoints[];
   score: Score;
-  scoredBy: "derived" | "person";
+  tone: Tone;
+  scoredBy: "measures" | "person";
 }
 
 /** Where `value` falls against `threshold`. A value at a threshold is within it. */
@@ -31,42 +47,83 @@ export function budgetStatus(value: number | undefined, threshold: Threshold | u
   return "over";
 }
 
+/** A status's points: +1 within optimal, 0 within acceptable or not measured, −1 over budget. */
+const STATUS_POINTS: Record<BudgetStatus, number> = { optimal: 1, acceptable: 0, "not-measured": 0, over: -1, "not-compared": 0 };
+
+const WHY: Record<Exclude<Measure, "result">, Record<Exclude<BudgetStatus, "not-compared">, string>> = {
+  response: { optimal: "Optimal response time", acceptable: "Acceptable response time", over: "Response time over budget", "not-measured": "Response time not measured" },
+  interactions: { optimal: "Within the interaction budget", acceptable: "Within the acceptable interactions", over: "Over the interaction budget", "not-measured": "Interactions not measured" },
+  steer: { optimal: "Steered at the edit's result", acceptable: "Steered late", over: "No steer", "not-measured": "Steer not measured" },
+};
+
 /**
- * Judges a step from its record. `reference` says whether the record is from the reference platform: only there are
- * response times compared, since they move with the runner's load; interactions and steers are compared everywhere.
- *
- * The derived score: −2 when the step's assertions failed or it runs into an open known bug; −1 when a measure is over
- * budget; 0 when a measure is only within acceptable, not measured, or the step never ran; +1 when every measure
- * compared is within optimal. Only a person's score in `steps/<journey>.ts` gives +2, and it replaces the derived one.
+ * Each measure's points for a step that ran. The result: +1 for the expected output; a failure scores −2 on its own, as
+ * how fast or how few the interactions were means nothing once the output is wrong. Then, for each measure the budget
+ * has: the response time and the interactions, +1 within optimal, 0 within acceptable, −1 over; the steer, +1 at the
+ * edit's result, 0 late, −1 none.
  */
-export function judgeStep(spec: StepSpec, record: StepRecord | undefined, options: { reference: boolean }): StepVerdict {
-  const response = options.reference ? budgetStatus(record?.responseMs, spec.budget.responseMs) : "not-compared";
+function measurePoints(record: StepRecord, statuses: Record<Exclude<Measure, "result">, BudgetStatus>): MeasurePoints[] {
+  if (!record.passed) return [{ measure: "result", points: -2, why: "Not the expected output" }];
+  const measures = (["response", "interactions", "steer"] as const).filter((measure) => statuses[measure] !== "not-compared");
+  return [
+    { measure: "result", points: 1, why: "Expected output" },
+    ...measures.map((measure) => {
+      const status = statuses[measure] as Exclude<BudgetStatus, "not-compared">;
+      return { measure, points: STATUS_POINTS[status], why: WHY[measure][status] };
+    }),
+  ];
+}
+
+/**
+ * A step's tone from its measures: failed, a measure over budget, one only within acceptable, or every measure within
+ * optimal. A measure the run did not record makes a step that passed with nothing over budget blank (`isBlank`).
+ */
+function toneOf(record: StepRecord | undefined, statuses: readonly BudgetStatus[]): Tone {
+  if (record === undefined) return 0;
+  if (!record.passed) return -2;
+  if (statuses.includes("over")) return -1;
+  return statuses.includes("acceptable") ? 0 : 1;
+}
+
+/**
+ * Judges a step from its record on any platform, each measure against the same budget. Its score is its measures'
+ * points summed (`measurePoints`); a step the run never reached scores 0. A person's score in `steps/<journey>.ts`
+ * replaces the sum.
+ */
+export function judgeStep(spec: StepSpec, record: StepRecord | undefined): StepVerdict {
+  const response = budgetStatus(record?.responseMs, spec.budget.responseMs);
   const interactions = budgetStatus(record?.interactions, spec.budget.interactions);
   const steer: BudgetStatus = spec.budget.steer === undefined ? "not-compared" : record?.steer === undefined ? "not-measured" : { "at-result": "optimal" as const, late: "acceptable" as const, none: "over" as const }[record.steer];
-  const verdict = { spec, record, response, interactions, steer };
-  if (spec.score !== undefined) return { ...verdict, score: spec.score.value, scoredBy: "person" };
-  return { ...verdict, score: derivedScore(record, [response, interactions, steer]), scoredBy: "derived" };
+  const points = record === undefined ? [] : measurePoints(record, { response, interactions, steer });
+  const verdict = { spec, record, response, interactions, steer, points };
+  if (spec.score !== undefined) return { ...verdict, score: spec.score.value, tone: spec.score.value, scoredBy: "person" };
+  const score = points.reduce((sum, each) => sum + each.points, 0);
+  return { ...verdict, score, tone: toneOf(record, [response, interactions, steer]), scoredBy: "measures" };
 }
-
-function derivedScore(record: StepRecord | undefined, statuses: BudgetStatus[]): Score {
-  if (record === undefined) return 0;
-  if (failedOrBug(record)) return -2;
-  if (statuses.includes("over")) return -1;
-  return statuses.some((status) => status === "acceptable" || status === "not-measured") ? 0 : 1;
-}
-
-/** Whether the step's assertions failed, or it runs into an open known bug. */
-const failedOrBug = (record: StepRecord): boolean => !record.passed || record.knownBug !== undefined;
 
 /** Each step of `journey` judged from `steps`, a run's records, in the journey's order. */
-export function judgeJourney(journey: JourneySpec, steps: readonly StepRecord[], options: { reference: boolean }): StepVerdict[] {
-  return journey.steps.map((spec) => judgeStep(spec, steps.find((step) => step.id === spec.id), options));
+export function judgeJourney(journey: JourneySpec, steps: readonly StepRecord[]): StepVerdict[] {
+  return journey.steps.map((spec) => judgeStep(spec, steps.find((step) => step.id === spec.id)));
 }
 
-/** Whether the step needs attention: a failure, an open known bug, or a measure over budget. */
+/** The most points a step can score: a point for its result and one for each other measure its budget has. */
+export function maxPoints(spec: StepSpec): number {
+  return 2 + (spec.budget.responseMs === undefined ? 0 : 1) + (spec.budget.steer === undefined ? 0 : 1);
+}
+
+/**
+ * Whether the step shows blank on the index and its page: the run never reached it, or it passed with nothing over
+ * budget and a measure the run did not record, so its colour would say more than the run knows.
+ */
+export function isBlank(verdict: StepVerdict): boolean {
+  const statuses = [verdict.response, verdict.interactions, verdict.steer];
+  return verdict.record === undefined || (verdict.scoredBy === "measures" && verdict.tone >= 0 && statuses.includes("not-measured"));
+}
+
+/** Whether the step needs attention: a failure, or a measure over budget. */
 export function needsAttention(verdict: StepVerdict): boolean {
   const record = verdict.record;
-  return (record !== undefined && failedOrBug(record)) || [verdict.response, verdict.interactions, verdict.steer].includes("over");
+  return (record !== undefined && !record.passed) || [verdict.response, verdict.interactions, verdict.steer].includes("over");
 }
 
 /**
@@ -95,7 +152,6 @@ export function attentionLine(verdict: StepVerdict): string {
   if (record === undefined) return "not run";
   const parts: Array<[boolean, () => string]> = [
     [!record.passed, () => `failed: ${record.failure ?? "an assertion of the step"}`],
-    [record.knownBug !== undefined, () => `open bug ${record.knownBug}`],
     [verdict.response === "over", () => `${formatMs(record.responseMs!)} (acceptable ${formatMs(spec.budget.responseMs!.acceptable)})`],
     [verdict.interactions === "over", () => `${record.interactions} interactions (acceptable ${spec.budget.interactions.acceptable})`],
     [verdict.steer === "over", () => "no steer"],

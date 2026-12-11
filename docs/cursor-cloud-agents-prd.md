@@ -131,11 +131,15 @@ sequenceDiagram
 Run from the checkout by Cursor's environment script when the container starts. In order:
 
 1. Starts Rerail in the checkout, as `rerail start` does.
-2. Writes Rerail's Cursor hook entries into `<checkout>/.cursor/hooks.json`, with this VM's absolute paths: the same
-   entries `planCursor` writes to `~/.cursor/hooks.json`, merged into any entries already there.
-3. Keeps that file out of git:
-   - untracked: adds `.cursor/hooks.json` to `.git/info/exclude`;
-   - tracked (the repository commits its own hooks): `git update-index --skip-worktree .cursor/hooks.json`.
+2. Writes Rerail's Cursor hook entries into `<checkout>/.cursor/hooks.json` (with this VM's absolute paths: the same
+   entries `planCursor` writes to `~/.cursor/hooks.json`, merged into any entries already there) and Rerail's
+   `/rerail-*` command files into `<checkout>/.cursor/commands/` (the same files local Cursor writes to
+   `~/.cursor/commands/`, leaving any non-Rerail command file with the same name untouched and removing retired Rerail
+   command files).
+3. Keeps those files out of git (never excluding `.cursor/commands/` wholesale, so the repository's own commands stay
+   tracked):
+   - untracked: adds `.cursor/hooks.json` and each managed `.cursor/commands/<name>.md` to `.git/info/exclude`;
+   - tracked (the repository commits its own file): `git update-index --skip-worktree <path>`.
 4. Starts the daemon and waits until it answers, as the `sessionStart` hook waits today.
 5. Records the cloud-mode marker where every hook of this checkout reads it. It is a file, not an environment
    variable: we don't know that variables exported by the environment script reach hook processes.
@@ -267,7 +271,9 @@ the repository, and it is no required check.
 | writes | Each logged `Write` has its `call` and `result`, by `tool_use_id` | both |
 | turn 2 | A `user-prompt` holds the text `beforeSubmitPrompt` sent; still one `session-start` and one placeholder | both |
 | set-up | The last boot in `times.txt` ran every `step` of `ci-vm.sh` and reached `ready` | `times.txt` |
+| commands | All 10 `/rerail-*` command files exist in `.cursor/commands/` and each is listed in `.git/info/exclude` | `cloud-commands.txt` |
 | git status | Nothing after set-up; at the last turn's end, nothing but `cloud-ci/` | `git-status.txt`, `git-status-turn-end.txt` |
+| slash command | Turn 3 sends `/rerail` and Cursor Cloud natively expands it into a `session cursor` call without reading `.cursor/commands/rerail*` | `cursor-hook-payloads.jsonl` |
 | steer | A `steering-delivered` receipt names `cloud-ci-marker`: the steer was in a hook's answer | `rerail.sqlite`, the ledgers |
 
 The steer check is reported, not enforced, until CC-8 is fixed: set `RERAIL_CLOUD_ENFORCE_STEER` to `"1"` in the
@@ -414,3 +420,4 @@ Add new issues here as they come in. Each one is either covered by a requirement
 | CC-9 | Cursor sends `postToolUseFailure` with an empty `tool_use_id` (a Read of a missing file, continuing chat). The hook threw on it: the failure was not recorded, the hook failure log got an entry, and the call stayed open until the turn's end | The hook keeps each open call's id by its tool and input, and forgets it once the call's result or failure arrives; such a failure takes the latest open match's id (`cursor-tool-calls.ts`); one with no match is recorded under an id of its own | Fixed |
 | CC-10 | Cursor sent a `preToolUse` Read, a `postToolUseFailure` with the same `tool_use_id`, then a `preToolUse` Write with that id again | A test against a running daemon (`cursor-cloud-hooks.test.ts`) shows the Write is still checked and steered in its own `postToolUse`: the code-rule bridge ends the Read's call at its failure, before the Write's begins. The test stays as the guard | Checked: no loss |
 | CC-11 | `rerail rules show <id>` said "there is no rule" for a rule in the worktree's `.rerail/rules`, which `rerail packs list` lists (pack `worktree`) | `rules show` reads the worktree's own rules too, and says the rule changes in its file and runs in Log until approved | Fixed |
+| CC-12 | `/rerail-*` commands didn't appear in Cursor on a cloud agent: set-up wrote commands only to `~/.cursor/commands/` (ignored by cloud agents) and installing mid-session didn't reload commands in the running session | R1.2, R1.3: `rerail start --cursor-cloud` writes Rerail's `/rerail-*` commands into `<checkout>/.cursor/commands/` (leaving non-Rerail files untouched) and excludes each managed file in `.git/info/exclude`; written in `install` (Build time) so new sessions boot with them, and set-up's summary explicitly tells users to open a new session (or reload/restart Cursor) | Fixed |

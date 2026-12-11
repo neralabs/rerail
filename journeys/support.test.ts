@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/registry/candidate-registry.js";
-import { candidateSetHash, createNpmVersionsView, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, resolveSetFittingCore, type NpmView, type Packument } from "./support/candidate-set.js";
+import { candidateSetHash, createNpmVersionsView, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, resolveRollingUpgradeCores, resolveSetFittingCore, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink, dashboardLink } from "./support/daemon-client.js";
 import { agentEnvironment, attemptFailure, beforeAgentRuns, checkPluginPins, cleanLauncherOutput, coreReferences, FailedBeforeAgentRun, ghCalls, ghWrites, launcherArgs, noteAgentRun, requireDisposableRunner, requireProviderVariables, shellCallsOf, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
 import { removeStale, stateFolder, takePortBlock } from "./support/port-blocks.js";
@@ -156,6 +156,41 @@ describe("resolving the set an older core runs", () => {
   it("answers no package for npm's E404, and throws on any other failure", async () => {
     expect(await createNpmVersionsView(failedExec(NPM_E404_STDOUT))("@neralabs/rerail-pack-fastapi")).toBeUndefined();
     await expect(createNpmVersionsView(failedExec(NPM_E404_STDOUT.replace("E404", "ETIMEDOUT")))("@neralabs/rerail-pack-react")).rejects.toThrow("Command failed");
+  });
+});
+
+describe("resolving the rolling upgrade window", () => {
+  const coreVersions = (versions: string[]): NpmView => async (name) => (
+    name === CORE ? { "dist-tags": {}, versions: Object.fromEntries(versions.map((version) => [version, {}])) } : undefined
+  );
+
+  it.each([
+    {
+      name: "takes the newest count releases below latest plus floor when older",
+      versions: ["0.1.5", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7-next.1"],
+      input: { latest: "0.2.6", count: 2, floor: "0.2.1" },
+      expected: ["0.2.5", "0.2.4", "0.2.1"],
+    },
+    {
+      name: "rolls forward as new releases publish while keeping floor",
+      versions: ["0.2.1", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.3.0"],
+      input: { latest: "0.3.0", count: 2, floor: "0.2.1" },
+      expected: ["0.2.7", "0.2.6", "0.2.1"],
+    },
+    {
+      name: "does not duplicate floor when it already sits inside the window",
+      versions: ["0.2.1", "0.2.2", "0.2.3"],
+      input: { latest: "0.2.3", count: 2, floor: "0.2.1" },
+      expected: ["0.2.2", "0.2.1"],
+    },
+    {
+      name: "returns empty when latest is at the floor",
+      versions: ["0.2.1"],
+      input: { latest: "0.2.1", count: 2, floor: "0.2.1" },
+      expected: [],
+    },
+  ])("$name", async ({ versions, input, expected }) => {
+    expect(await resolveRollingUpgradeCores(input, coreVersions(versions))).toEqual(expected);
   });
 });
 
@@ -616,13 +651,14 @@ describe("the sandbox", () => {
     }
   });
 
-  it("keeps the whole inherited PATH after the stub folder, and a real gh signed out", async () => {
+  it("keeps the whole inherited PATH after the stub folder and Rerail's launcher folder, and a real gh signed out", async () => {
     const sandbox = await createSandbox({ name: "gh-path", repo: "empty" });
     try {
       const env = sandbox.env("person");
       const folders = (env.PATH ?? "").split(delimiter);
       expect(folders[0]).toBe(join(sandbox.root, "bin"));
-      expect(folders.slice(1)).toEqual((process.env.PATH ?? "").split(delimiter));
+      expect(folders[1], "the launcher folder set-up adds to a person's shell profile").toBe(join(sandbox.rerailHome, "bin"));
+      expect(folders.slice(2)).toEqual((process.env.PATH ?? "").split(delimiter));
       for (const variable of ["GH_CONFIG_DIR", "APPDATA", "LOCALAPPDATA"]) {
         if (variable === "GH_CONFIG_DIR" || process.platform === "win32") expect(env[variable]?.startsWith(sandbox.root)).toBe(true);
       }

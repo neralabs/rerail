@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { type BigIntStats, constants, type Dirent, existsSync } from "node:fs";
-import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, unlink } from "node:fs/promises";
+import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -52,6 +52,7 @@ import { containsSecret, scrubSecrets } from "../secret-scrub.js";
 import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./ignore-rule-files.js";
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
 import { WorktreeLooks } from "./worktree-look.js";
+import { type ObservedFiles, shareObservation } from "./attribution/observation-strings.js";
 import { CheckoutReaders, type CheckoutReader } from "./attribution/checkout-reader.js";
 import { FolderPaths, folderAuditor } from "./attribution/folder-auditor.js";
 import { type CallOutcome, type ClaimingCall, RepositoryClaims } from "./attribution/claims.js";
@@ -201,9 +202,8 @@ function sourceLocation(absolute: string, path: string): SourceLocation {
   return { absolute, path, language: language ?? UNLISTED_TEXT_LANGUAGE, unlisted: language === undefined };
 }
 /**
- * `source` as a baseline keeps it: without its text or deletion mark. A source that carries neither is kept as it is, so
- * every session whose walk found it unchanged holds the one object the runtime's shared observations hold, not a copy
- * of every file of the checkout each.
+ * `source` without its text or deletion mark. A source that carries neither is already an observation and needs no copy.
+ * A walk can keep the same observation from this checkout's earlier walk or the runtime's shared baseline.
  */
 function observation(source: Source): ObservedSource {
   if (!("text" in source) && !("deleted" in source)) return source;
@@ -1131,6 +1131,8 @@ interface SourceDiscovery {
   /** Filesystem-clock reading taken as the session folder's last finished walk began; `startedAt` until one finishes. */
   walkedFrom: number;
   readonly root: string;
+  /** The physical Git directory shared by this checkout and its linked worktrees. */
+  readonly commonGit: string | undefined;
   /** Set once the last session reading the folder left it. */
   cancelled: boolean;
   /** Resolves once every requested pass has run; undefined while no walk is in flight. */
@@ -1374,6 +1376,8 @@ interface SourceWalk {
    * same repository below the start is a checkout of its own, which the walk leaves out (`linkedWorktreeOf`).
    */
   readonly gitCommon: () => Promise<string | undefined>;
+  /** The root's `.git` entry, from the listing the walk already reads. */
+  readonly rootGitEntry?: (entry: Dirent | undefined) => void;
   /** What the walk asks of each file and folder it finds: the auditor's `walkView` for this walk, or the auditor. */
   readonly view: WalkView;
   /**
@@ -2038,7 +2042,9 @@ async function wholeListing(walk: SourceWalk, folder: string, listing: AsyncIter
     if (walk.discovery.cancelled) return [];
     entries.push(entry);
   }
-  walk.view.folderListed?.(folder, entries.some(entry => mayBeGitEntry(entry.name)));
+  const git = entries.find(entry => mayBeGitEntry(entry.name));
+  walk.view.folderListed?.(folder, git !== undefined);
+  if (folder === "") walk.rootGitEntry?.(git);
   return entries;
 }
 
@@ -2062,11 +2068,14 @@ function once<T>(read: () => Promise<T>): () => Promise<T> {
   return () => (kept ??= read());
 }
 
-/** The common Git folder (physical) of the checkout whose top folder is `top`; undefined where it cannot be read. */
-async function gitCommonFolder(top: string): Promise<string | undefined> {
+/** The physical common Git folder, using the root listing's entry type when the walk has already read it. */
+async function gitCommonFolder(top: string, listed?: Dirent): Promise<string | undefined> {
   try {
     const entry = join(top, ".git");
-    if ((await lstat(entry)).isDirectory()) return await realpath(entry);
+    // A case variant in the listing may be a different entry on a case-sensitive volume.
+    const exact = listed?.name === ".git" ? listed : undefined;
+    const type = exact ?? await lstat(entry);
+    if ((type.isSymbolicLink() ? await stat(entry) : type).isDirectory()) return await realpath(entry);
     const named = /^gitdir: (.+)/u.exec(await readFile(entry, "utf8"))?.[1]?.trim();
     if (named === undefined) return undefined;
     const gitFolder = resolve(top, named);
@@ -2245,7 +2254,11 @@ function walkPath(walk: SourceWalk, absolute: string): string {
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
   if (!absolute.startsWith(prefix)) return sessionPath(root, absolute);
   const below = absolute.slice(prefix.length);
-  return sep === "/" ? below : below.replaceAll(sep, "/");
+  return ownString(sep === "/" ? below : below.replaceAll(sep, "/"));
+}
+/** Copy the text without keeping the backing string of a V8 slice. A separator replacement with no matches does not copy. */
+function ownString(text: string): string {
+  return [text.slice(0, 1), text.slice(1)].join("");
 }
 /** `configuredPath` (as a tool names it) relative to the session folder `root`, `/`-separated; undefined for the folder itself or another drive. */
 function sessionRelativePath(root: string, configuredPath: string): string | undefined {
@@ -2512,6 +2525,8 @@ export class CodeRuleBridge {
   readonly #pending = new Map<string, PendingEdit>();
   /** Finished edits kept rewindable by their tool call, from `finish` until `release`. */
   readonly #rewindable = new Map<string, RewindableEdit>();
+  /** The files a rollback is writing (`#rollBack`): Rerail's own writes, which no walk takes as a change. */
+  readonly #rollingBack = new Set<string>();
   /** Command tool calls whose results must reconcile shell writes. */
   readonly #commands = new Set<string>();
   /**
@@ -2901,10 +2916,10 @@ export class CodeRuleBridge {
    * What a reader of the folder at `root` holds as the first session there opens it: nothing read yet, from where `from`
    * says the session's walks stood, with what it observed of the sources it held before a suspension.
    */
-  #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen">): SourceDiscovery {
+  #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen"> & { readonly commonGit: string | undefined }): SourceDiscovery {
     return {
-      startedAt: from.since, walkedFrom: from.since, root, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
-      wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#detached.observed, view: this.#detached.view,
+      startedAt: from.since, walkedFrom: from.since, root, commonGit: from.commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
+      wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#resumedObservations(root, from.commonGit), view: this.#detached.view,
       versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
       heads: new Map(from.gitSeen.heads), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
       readUnmerged: gitUnmergedReader(), toolCalls: this.#unwatched,
@@ -2917,6 +2932,20 @@ export class CodeRuleBridge {
       quiet: new Map(),
       passes: 0,
     };
+  }
+
+  /** Share the saved strings when the reader joins, after any peer that opened during the evaluator's wait. */
+  #resumedObservations(root: string, commonGit: string | undefined): Map<string, ObservedSource> {
+    const saved = this.#detached.observed;
+    if (saved.size === 0 || commonGit === undefined) return saved;
+    const peers = [...this.#peerSources(root, commonGit)];
+    if (peers.length === 0) return saved;
+    const observed = new Map<string, ObservedSource>();
+    for (const source of saved.values()) {
+      const shared = shareObservation(source, undefined, peers);
+      observed.set(shared.path, shared);
+    }
+    return observed;
   }
 
   /**
@@ -2990,8 +3019,9 @@ export class CodeRuleBridge {
       this.#folder = folder;
       this.#rerailState = await Promise.all(this.#rerailStateGiven.map(physicalPath));
       const held = this.#resume?.held;
+      const commonGit = await gitCommonFolder(root);
       // Before the evaluator opens, which takes seconds: a shell write the agent makes meanwhile finds the text it left.
-      const from = await this.#takeResume(root, startedAt);
+      const from = { ...await this.#takeResume(root, startedAt), commonGit };
       await this.#auditor.openWorkspace(sessionId);
       return { root, folder, held, from };
     } catch (error) {
@@ -3193,7 +3223,9 @@ export class CodeRuleBridge {
    * agent whose edit tool may run with no hook (`ProvenanceCapabilities.editsHooked`) opens one for each turn the same
    * way, as such writes are seen by no call. `effect` is what the call does, none for a turn's window; the files it
    * writes are the window's, so a later call's capture of one of them knows it holds an edit no walk has checked yet
-   * (`#unobservedOpeningEdit`). `cwd` is the folder it runs in, as its adapter named it.
+   * (`#unobservedOpeningEdit`). `cwd` is the folder it runs in, as its adapter named it. `since` is when the runtime took
+   * the call up, where that was before now: a call that waited for the rules while its hook gave up, so its tool may
+   * have written before the call went on. Its window opens then, now without it.
    */
   async unwatchedCall(
     toolCallId: string,
@@ -3202,9 +3234,10 @@ export class CodeRuleBridge {
       readonly input?: unknown;
       readonly cwd?: string | undefined;
       readonly agentId?: string | undefined;
+      readonly since?: number | undefined;
     } = {},
   ): Promise<void> {
-    const at = await this.#toolCallClock();
+    const at = call.since ?? await this.#toolCallClock();
     const { effect } = call;
     const named = effect === undefined ? [] : await this.#sessionPaths(writtenFiles(effect));
     const root = this.#discovery?.root ?? await this.#readerFolderNow() ?? resolve(this.#cwd);
@@ -3618,8 +3651,9 @@ export class CodeRuleBridge {
    * unfinished, or still rewindable, covers any of them (rolling back over its write would undo it). Each file is
    * replaced whole, so a failed write leaves it as it was; when putting already rolled-back files back fails too, those
    * files stay rolled back and are reported. The rollback is observed as Rerail's own write, so no walk reports it as an
-   * uncaptured edit, and audited in `log` mode, so the evaluator holds the restored source without a steer for it; that
-   * audit failing is logged, never a reason to lose what was rolled back. Undefined when nothing was rolled back.
+   * uncaptured edit, nor what a file held while it was written or put back after a failure, and audited in `log` mode,
+   * so the evaluator holds the restored source without a steer for it; that audit failing is logged, never a reason to
+   * lose what was rolled back. Undefined when nothing was rolled back.
    */
   async rewind(toolCallId: string, revision: number, scope: readonly string[]): Promise<RewoundEdit | undefined> {
     const rewindable = this.#takeRewindable(toolCallId, revision, scope.map(path => this.#folderPaths.toReader(path)));
@@ -3649,9 +3683,24 @@ export class CodeRuleBridge {
     if (this.#abandoned(discovery) || this.#shared(toolCallId, preimages.keys())) return undefined;
     const root = discovery.root;
     const targets = await this.#rollbackTargets(root, preimages, after);
-    const written = targets === undefined ? undefined : await this.#writeRollback(toolCallId, targets);
+    if (targets === undefined) return undefined;
+    // A walk that reads a file while Rerail writes it leaves it alone, and one that began before the writes ended
+    // leaves it to the next walk (`#toolChanges`), which reads it as the rollback left it: put back, or holding the
+    // edit's text again where putting another file back failed. A walk that took the text a file held in between for
+    // another writer's change would audit it at a newer revision, which drops the steer of the edit.
+    const paths = targets.map(target => target.location.path);
+    for (const path of paths) this.#rollingBack.add(path);
+    let written: RollbackTarget[] | undefined;
+    try {
+      written = await this.#writeRollback(toolCallId, targets);
+      if (written !== undefined) await this.#auditRollback(discovery, toolCallId, root, written);
+    } finally {
+      for (const path of paths) {
+        this.#touchSource(discovery, path);
+        this.#rollingBack.delete(path);
+      }
+    }
     if (written === undefined) return undefined;
-    await this.#auditRollback(discovery, toolCallId, root, written);
     return {
       revision: this.#revision,
       restored: written.filter(target => target.preimage.text !== undefined).map(target => this.#folderPaths.toSession(target.location.path)),
@@ -3736,7 +3785,6 @@ export class CodeRuleBridge {
     const edits: CodeRuleEdit[] = [];
     for (const { location, current } of written) {
       const source = await this.#readSource(root, location.path);
-      this.#touchSource(discovery, location.path);
       if (source === undefined) continue;
       this.#updateObservedSource(source);
       const edit = this.#editFromToolSource(source, current.text === undefined ? {} : { text: current.text });
@@ -4622,7 +4670,9 @@ export class CodeRuleBridge {
    * which Git ignores, as the session would name them. Paths are relative to the worktree, so every session watching it
    * takes the same snapshot; undefined when this session closed while it read. The session's rules are refreshed once
    * per walk, before its first read (`rules`): every session watching takes what it reads, and its rules, as of its
-   * last event, may predate a rule another session's event already applies.
+   * last event, may predate a rule another session's event already applies. The worktree's rules are built off the
+   * daemon's thread before the read asks which files they read (`prepareRules`): a call into it may still be compiling
+   * them there, and the read's first question would otherwise compile them again on the thread.
    */
   async #scanWorktree(discovery: SourceDiscovery, request: WorktreeScan, rules: { current: boolean }): Promise<WorktreeScanned | undefined> {
     if (this.#abandoned(discovery)) return undefined;
@@ -4630,6 +4680,8 @@ export class CodeRuleBridge {
       rules.current = true;
       this.refreshCodeRules();
     }
+    await this.#auditor.prepareRules?.([join(request.root, CALL_FOLDER_PROBE)]);
+    if (this.#abandoned(discovery)) return undefined;
     const prefix = sessionPath(discovery.root, request.root);
     const named = (path: string): string => (path === "" ? prefix : `${prefix}/${path}`);
     const asked: WalkView = this.#auditor.walkView?.(request.root) ?? this.#auditor;
@@ -4641,16 +4693,25 @@ export class CodeRuleBridge {
     const abandoned = (): boolean => this.#abandoned(discovery);
     const scope: WalkScope = { root: request.root, startedAt: request.startedAt, get cancelled() { return abandoned(); } };
     const seen = { folders: new Set<string>(), leftOut: new Set<string>() };
+    let gitEntry: Dirent | undefined;
     const scan = await this.#observeSources({
       discovery: scope, checkoutOf: path => this.#owningCheckout(discovery.root, named(path)), view,
       observedAt: request.observedAt, previousSources: request.previous, captureChanges: request.captureChanges,
       baselineRoots: request.baselineRoots, buffers: new WalkReadBuffers(MAX_SOURCE_BYTES + 1),
-      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip, gitCommon: once(() => gitCommonFolder(request.root)),
+      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip,
+      gitCommon: once(() => gitCommonFolder(request.root)),
+      rootGitEntry: entry => { gitEntry = entry; },
       // Its findings serve every session watching the worktree, so only the records of them all spare a refusal its look.
       held: request.held,
       withdrawn: request.withdrawn,
     });
-    return abandoned() ? undefined : { ...scan, seen };
+    // Reuse the listing for identity. The late `.git` existence check still follows Git's verdicts.
+    const commonGit = gitEntry === undefined ? undefined : await gitCommonFolder(request.root, gitEntry);
+    return abandoned() ? undefined : { ...scan, seen, strings: this.#worktreeStringPeers(request.root, commonGit) };
+  }
+
+  #worktreeStringPeers(root: string, commonGit: string | undefined) {
+    return commonGit === undefined ? undefined : { commonGit, peers: () => this.#peerSources(root, commonGit) };
   }
 
   /**
@@ -5048,7 +5109,7 @@ export class CodeRuleBridge {
   #keepToolView(path: string, before: ObservedSource | undefined): void {
     if (this.#observed.has(path) || this.#worktreeView.isHidden(path)) return;
     if (before === undefined) this.#unobserve(path);
-    else this.#observe(before);
+    else this.#keepObservation(before);
   }
 
   /**
@@ -5560,9 +5621,9 @@ export class CodeRuleBridge {
       || (walk.previous.has(path) && commandWriting(current));
   }
 
-  /** The paths a tool call in progress has captured: its finish, not a walk, reports them. */
+  /** The paths a tool call in progress has captured, or a rollback is writing: their finish, not a walk, reports them. */
   #pendingPaths(): Set<string> {
-    const paths = new Set<string>();
+    const paths = new Set<string>(this.#rollingBack);
     for (const pending of this.#pending.values())
       for (const path of pending.preimages.keys()) paths.add(path);
     return paths;
@@ -5875,17 +5936,43 @@ export class CodeRuleBridge {
     else if (!baselinePath) this.#unobserve(path);
   }
 
-  /**
-   * Keeps `source` as what the session last observed of its path, keyed by the path string the observation holds: an
-   * unchanged source's observation is the one every session sharing baseline observations holds, and so is its path. In
-   * another worktree it is kept only where it differs from the snapshot the session took, so the session holds nothing
-   * of its own for the files no tool call of it saw.
-   */
+  /** Keep a source the reader observed, sharing its strings if it is new to the reader. */
   #observe(source: Source): void {
-    const observed = observation(source);
+    this.#keepObservation(this.#readerObservation(source));
+  }
+
+  /** Key an observation by its own path. In another worktree, keep it only where it differs from the held snapshot. */
+  #keepObservation(observed: ObservedSource): void {
     this.#worktreeView.unhide(observed.path);
     if (this.#worktreeView.holds(observed.path, observed)) this.#observed.delete(observed.path);
     else this.#observed.set(observed.path, observed);
+  }
+
+  #readerObservation(source: Source): ObservedSource {
+    const discovery = this.#discovery;
+    if (discovery?.commonGit === undefined) return observation(source);
+    const earlier = discovery.observed.get(source.path);
+    const cached = earlier === undefined ? this.#observations?.get(discovery.root)?.get(source.path) : undefined;
+    return shareObservation(source, earlier, this.#peerSources(discovery.root, discovery.commonGit), cached);
+  }
+
+  /** Read through the existing holders. The lookup takes no ownership of any observation map. */
+  *#peerSources(root: string, commonGit: string | undefined): Iterable<ObservedFiles> {
+    if (commonGit === undefined) return;
+    for (const reader of this.#readers.active()) {
+      if (reader.root !== root && reader.state.commonGit === commonGit) yield reader.state.observed;
+    }
+    for (const peers of this.#walkPeers()) yield* peers(root, commonGit);
+  }
+
+  *#walkPeers(): Iterable<WorktreeWatch["peerSources"]> {
+    const seen = new Set<WorktreeWatch["peerSources"]>();
+    for (const { state } of this.#readers.active()) {
+      const peers = state.worktrees.watch?.peerSources;
+      if (peers === undefined || seen.has(peers)) continue;
+      seen.add(peers);
+      yield peers;
+    }
   }
 
   /**
