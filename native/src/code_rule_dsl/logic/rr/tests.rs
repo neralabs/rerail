@@ -3409,6 +3409,31 @@ Call(c) :- kind(c, "call").
     ], "{outcome:?}");
 }
 
+#[test]
+fn test_fails_when_fixture_is_binary_and_dropped() {
+    let dir = crate::code_rule_dsl::prefilter::tests::temp().with_extension("rr-binary-fixture");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("rule.rerail");
+    std::fs::write(&file, r#".policy "t:binary" revision 1
+.language python
+.scope include "**/*.py"
+.violation Call(at: node) code "C1" "a call"
+Call(c) :- kind(c, "call").
+.test binary_fixture
+    .fixture "binary.py" from "binary.py"
+    .expect count C1 = 0
+.end
+"#).unwrap();
+    std::fs::write(dir.join("binary.py"), b"f()\x00\xff\n").unwrap();
+    let tests = super::testing::tests(&file).unwrap();
+    let outcome = super::testing::run(&file, &tests[0], &dir.join("work")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        outcome.failures.iter().any(|f| f.contains("binary.py") && f.contains("Binary source cannot be evaluated")),
+        "expected source-incomplete failure for dropped binary fixture, got {outcome:?}"
+    );
+}
+
 /// A file the report is given by name is read, tests or none: one that is not there, or that does not parse, is an
 /// error. The files a directory holds are read only when they may hold a test, so a directory's other files pass unread.
 #[test]

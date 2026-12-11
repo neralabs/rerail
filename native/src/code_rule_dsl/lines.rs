@@ -4,6 +4,74 @@ use crate::code_rule_dsl::language::Family;
 use crate::code_rule_dsl::language::GrammarDialect;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::ops::Range;
+
+/// The share of a file's bytes, in percent, its error regions must cover for the file to count as
+/// not read at all. Below it, sound clauses run around the regions (`source-partial`); at it or
+/// above, what the parser recovered is mostly guesswork (a tree-sitter grammar that gave up
+/// returns one ERROR over the whole file), so no AST clause runs there.
+const UNREAD_PERCENT: usize = 50;
+
+/// The failure message an AST clause gets on a file the parser did not read; persisted results
+/// store it, and `SyntaxReading::Unread` carries the detail reported in its place.
+pub const UNREAD: &str = "file did not parse";
+/// The `source-incomplete` failure of an AST clause a file's syntax errors kept out.
+pub const SYNTAX_ERRORS: &str = "file has syntax errors";
+
+/// How much of a file with syntax errors its AST clauses read, with the message to report.
+pub enum SyntaxReading {
+    /// Sound clauses ran outside the error regions (`source-partial`).
+    Partial(String),
+    /// The regions cover at least `UNREAD_PERCENT` of the file: no AST clause ran there
+    /// (`source-incomplete`, `UNREAD`).
+    Unread(String),
+}
+
+/// Merges overlapping or identical ERROR / MISSING byte ranges in sorted start order.
+pub fn merge_error_ranges(mut found: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    found.sort_by_key(|range| (range.start, range.end));
+    let mut regions: Vec<Range<usize>> = Vec::with_capacity(found.len());
+    for range in found {
+        match regions.last_mut() {
+            Some(last) if range.start < last.end || *last == range => {
+                last.end = last.end.max(range.end);
+            }
+            _ => regions.push(range),
+        }
+    }
+    regions
+}
+
+/// Human-readable message for a partially read file with non-empty merged `regions`.
+pub fn partial_syntax_message(regions: &[Range<usize>], lines: &LineTable) -> String {
+    let (line, column) = lines.point(regions[0].start);
+    format!(
+        "file has syntax errors; AST clauses ran outside {} error region(s), first at line {}, column {}",
+        regions.len(),
+        line + 1,
+        column + 1
+    )
+}
+
+/// How a file of `source_len` bytes with non-empty merged error `regions` is read. An empty file's
+/// regions (zero-width MISSING tokens) cover none of it.
+pub fn syntax_reading(
+    regions: &[Range<usize>],
+    lines: &LineTable,
+    source_len: usize,
+) -> SyntaxReading {
+    let covered: usize = regions.iter().map(|region| region.end - region.start).sum();
+    if source_len == 0 || covered * 100 < source_len * UNREAD_PERCENT {
+        return SyntaxReading::Partial(partial_syntax_message(regions, lines));
+    }
+    let (line, column) = lines.point(regions[0].start);
+    SyntaxReading::Unread(format!(
+        "{UNREAD}: error regions cover {}% of it, first at line {}, column {}",
+        covered * 100 / source_len,
+        line + 1,
+        column + 1
+    ))
+}
 
 /// A diagnostic span: the byte offsets of its start and end, and their 0-based lines and byte
 /// columns. It serializes as the JSON object of those six fields, its fields declared in key

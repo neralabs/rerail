@@ -5,12 +5,12 @@
  * run past a budget is reported `killed`, never thrown.
  */
 import { resolve } from "node:path";
-import type { RrDescription, RrFinding, RrRunRequest, RrRunResult, RrToolCall } from "../native/native.js";
+import type { RrDescription, RrFinding, RrRunRequest, RrRunResult, RrSourceGap, RrToolCall } from "../native/native.js";
 import { PACKAGE_ROOT } from "../package-root.js";
 import { describeBudgets, RR_DESCRIBE_DEADLINE, type RrBudgets, rrBudgets } from "./rr-budgets.js";
 import { type RrChildOutcome, type RrKillReason, runChild, runChildSync } from "./rr-child-process.js";
 
-export type { RrDescription, RrFinding, RrRunRequest, RrToolCall } from "../native/native.js";
+export type { RrDescription, RrFinding, RrRunRequest, RrSourceGap, RrToolCall } from "../native/native.js";
 export type { RrKillReason } from "./rr-child-process.js";
 export type { RrBudgets } from "./rr-budgets.js";
 
@@ -49,7 +49,7 @@ export function rrRunOptions(rules: readonly RunRule[]): Record<string, Readonly
 
 export type RrRunOutcome =
   | {
-      status: "completed"; findings: RrFinding[]; failures: { policy: string | null; message: string }[]; files: number; wallMs: number; peakRssBytes: number;
+      status: "completed"; findings: RrFinding[]; failures: { policy: string | null; message: string }[]; sourceGaps?: RrSourceGap[]; files: number; wallMs: number; peakRssBytes: number;
       /** A session's run only (`rr-session.ts`): the files it read, as its start listed them. */
       paths?: readonly string[];
     }
@@ -155,6 +155,6 @@ export async function runRerailPolicies(run: RrRun): Promise<RrRunOutcome> {
   const outcome = await runChild(runRequest(run), { cwd: resolve(run.root), budgets: budget, signal: run.signal, reported: run.reported });
   if (outcome.status === "killed") return { ...outcome, budgets: budget };
   if (outcome.status !== "completed") return outcome;
-  const { findings, failures, files } = outcome.value as RrRunResult;
-  return { status: "completed", findings, failures, files, wallMs: outcome.wallMs, peakRssBytes: outcome.peakRssBytes };
+  const { findings, failures, sourceGaps, files } = outcome.value as RrRunResult;
+  return { status: "completed", findings, failures, ...(sourceGaps === undefined ? {} : { sourceGaps }), files, wallMs: outcome.wallMs, peakRssBytes: outcome.peakRssBytes };
 }

@@ -331,6 +331,111 @@ pub struct Report {
     pub(crate) not_per_document: Option<String>,
     /// What phase 0's observer did during the run: stats, answers reused, files hashed, directories listed.
     pub files_observed: crate::content_store::observe::Counts,
+    /// Per-file syntax or parse gaps (`path -> (code, message)`): files with syntax errors (`source-partial` /
+    /// `source-incomplete`), binary sources, or files the parser could not read.
+    pub source_gaps: BTreeMap<String, (String, String)>,
+}
+
+/// The per-file source gap of `facts`, if its syntax tree has errors. Delegates to `lines::syntax_reading` so the
+/// 50% unread threshold and message prefixes stay identical to `soundness::SyntaxErrors::reading`.
+fn syntax_gap(facts: &core::Facts) -> Option<(String, String)> {
+    if !facts.syntax_errors() {
+        return None;
+    }
+    let ranges: Vec<std::ops::Range<usize>> = facts
+        .errors()
+        .iter()
+        .map(|&id| {
+            let (start, end) = facts.span(id);
+            (start as usize)..(end as usize)
+        })
+        .collect();
+    let regions = crate::code_rule_dsl::lines::merge_error_ranges(ranges);
+    if regions.is_empty() {
+        return None;
+    }
+    match crate::code_rule_dsl::lines::syntax_reading(&regions, &facts.lines, facts.source.len()) {
+        crate::code_rule_dsl::lines::SyntaxReading::Unread(message) => Some(("source-incomplete".to_owned(), message)),
+        crate::code_rule_dsl::lines::SyntaxReading::Partial(message) => Some(("source-partial".to_owned(), message)),
+    }
+}
+
+/// Per-file source-gap accumulator kept outside `run_observed` so cold builds, memo hits, binary skips, and memo
+/// writes share one helper without adding branching inside the main loop.
+#[derive(Default)]
+struct GapTracker {
+    source_gaps: parking_lot::Mutex<BTreeMap<String, (String, String)>>,
+    doc_gaps: parking_lot::Mutex<HashMap<i64, (String, String)>>,
+}
+
+/// Per-file `source-incomplete` message for a grammar file skipped because it contains a NUL byte.
+pub const BINARY_SOURCE_GAP: &str = "Binary source cannot be evaluated";
+/// Per-file `source-incomplete` message for a file the parser could not produce any tree for (`Built::Unparsed`).
+pub const UNPARSED_SOURCE_GAP: &str = "file did not parse: parser could not parse source";
+
+impl GapTracker {
+    fn record_binary(&self, path: &str) {
+        self.source_gaps
+            .lock()
+            .insert(path.to_owned(), ("source-incomplete".to_owned(), BINARY_SOURCE_GAP.to_owned()));
+    }
+
+    fn record_unparsed(&self, path: &str) {
+        self.source_gaps
+            .lock()
+            .insert(path.to_owned(), ("source-incomplete".to_owned(), UNPARSED_SOURCE_GAP.to_owned()));
+    }
+
+    fn record_facts(&self, doc_id: i64, path: &str, facts: &core::Facts) {
+        if let Some(gap) = syntax_gap(facts) {
+            self.source_gaps.lock().insert(path.to_owned(), gap.clone());
+            self.doc_gaps.lock().insert(doc_id, gap);
+        }
+    }
+
+    fn record_memo(&self, path: &str, entry: &memo::Entry) {
+        if let Some(gap) = memo::source_gap(entry) {
+            self.source_gaps.lock().insert(path.to_owned(), gap);
+        }
+    }
+
+    fn attach_to_entries(&self, memoised: bool, entries: &mut HashMap<i64, memo::Entry>) {
+        if !memoised {
+            return;
+        }
+        let gaps = self.doc_gaps.lock();
+        for (d, entry) in entries {
+            if let Some((code, message)) = gaps.get(d) {
+                memo::put_source_gap(entry, code, message);
+            }
+        }
+    }
+
+    fn into_map(self) -> BTreeMap<String, (String, String)> {
+        self.source_gaps.into_inner()
+    }
+}
+
+/// Reads `path` under `root` as source text. A text-only file that is not UTF-8 or a file gone since listing is
+/// skipped; a grammar file that is not UTF-8 is skipped with a binary gap when it holds a NUL byte, else decoded
+/// lossily so one malformed file never aborts the run.
+fn read_corpus_source(root: &Path, path: &str, label: &str, gaps: &GapTracker) -> Result<Option<String>> {
+    match std::fs::read_to_string(root.join(path)) {
+        Ok(source) => Ok(Some(source)),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            if text_document(path, label) {
+                return Ok(None);
+            }
+            let bytes = std::fs::read(root.join(path)).map_err(|err| Error::Plan(format!("{path}: {err}")))?;
+            if bytes.contains(&0) {
+                gaps.record_binary(path);
+                return Ok(None);
+            }
+            Ok(Some(texts::decode(bytes)))
+        }
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(Error::Plan(format!("{path}: {e}"))),
+    }
 }
 
 /// Whether a run of `programs` over `root` that consulted `consulted` (`Report::consulted`) would consult the same
@@ -4819,6 +4924,7 @@ fn run_observed(
         /// Whether `found` is the entry's outputs alone (decision 0117 step 1): the file is as the keeper counted it.
         outputs: bool,
     }
+    let gaps = GapTracker::default();
     // The tapes of the files the run's waves will load (a phase's, its loads'), read before the first wave (decision
     // 0104), by source: set below, once the memo's entries the waves may find are known.
     let wave_tapes: std::sync::OnceLock<HashMap<crate::content_store::SourceId, crate::content_store::TapeFrame>> = std::sync::OnceLock::new();
@@ -4894,14 +5000,8 @@ fn run_observed(
                 if let Some(source) = source_texts.text(&root.join(path), keep) {
                     return Ok(Some(source));
                 }
-                let source = match std::fs::read_to_string(root.join(path)) {
-                    Ok(source) => source,
-                    // A text file that is not UTF-8 (an image, an archive) is no document: its wave finds it so.
-                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(path, label) => return Ok(None),
-                    // A file gone since the run listed it (or under a folder now a file) has left the corpus
-                    // (decision 0785): its wave finds it so.
-                    Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
-                    Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
+                let Some(source) = read_corpus_source(root, path, label, &gaps)? else {
+                    return Ok(None);
                 };
                 crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, source.len() as u64);
                 Ok(Some(source))
@@ -5272,14 +5372,11 @@ fn run_observed(
                         let _read = crate::code_rule_dsl::logic::profile::span(|| "read".into());
                         // Held from the run's digests (decision 0300), as of the stat it was read at.
                         let held = source_texts.text(&root.join(path), true);
-                        let text = match held.map_or_else(|| std::fs::read_to_string(root.join(path)), Ok) {
-                            Ok(text) => text,
-                            // A text file that is not UTF-8 (an image, an archive) is no document.
-                            Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(path, label) => return Ok(None),
-                            // A file gone since the run listed it (or under a folder now a file) has left the corpus
-                            // (decision 0785).
-                            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
-                            Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
+                        let Some(text) = (match held {
+                            Some(text) => Some(text),
+                            None => read_corpus_source(root, path, label, &gaps)?,
+                        }) else {
+                            return Ok(None);
                         };
                         crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, text.len() as u64);
                         let now = if looking { std::fs::metadata(root.join(path)).ok().map(|m| crate::content_store::FileStat::of(&m)) } else { None };
@@ -5316,7 +5413,7 @@ fn run_observed(
     let partial_hits = std::sync::atomic::AtomicUsize::new(0);
     // The file-local program pruned to each set of relations partial hits miss (`cone_of`), made once a run.
     let cones: parking_lot::Mutex<HashMap<BTreeSet<String>, Arc<lower::Lowered>>> = parking_lot::Mutex::new(HashMap::new());
-    let build_doc = |d: &i64, path: &String, module: Option<Arc<str>>, unbuilt: Unbuilt| -> Result<(Option<memo::Content>, Option<[u8; 32]>, syntax::Document)> {
+    let build_doc = |d: &i64, path: &String, module: Option<Arc<str>>, unbuilt: Unbuilt| -> Result<Option<(Option<memo::Content>, Option<[u8; 32]>, syntax::Document)>> {
         let Unbuilt { text: source, content: source_id, digest, tape, partial } = unbuilt;
         // The content's digest, which names its memo entry: the writer is given it, not left to read it (decision 0104).
         // A stored source's, from its text where it was not hashed to look it up (a file the stat index knew): handed
@@ -5341,7 +5438,11 @@ fn run_observed(
         if text_document(path, label) {
             let facts = Arc::new(core::text(Arc::new(source)));
             let digest = core::digest(&facts);
-            return Ok((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest, facts, guest: None, module, tape: None }));
+            return Ok(Some((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest, facts, guest: None, module, tape: None })));
+        }
+        if source.as_bytes().contains(&0) {
+            gaps.record_binary(path);
+            return Ok(None);
         }
         let file = core::Source { language: label.to_owned(), source: Arc::new(source) };
         // Tapes kept across runs where the run has the persistent store (`tape_cache`).
@@ -5362,8 +5463,12 @@ fn run_observed(
         };
         let facts = match built.map_err(|e| Error::Plan(format!("{path}: {e:?}")))? {
             Built::Facts(f) => Arc::new(f),
-            Built::Unparsed => return Err(Error::Plan(format!("{path} did not parse"))),
+            Built::Unparsed => {
+                gaps.record_unparsed(path);
+                return Ok(None);
+            }
         };
+        gaps.record_facts(*d, path, &facts);
         if let Some(references) = &references {
             // W's reference graph parses the file again with tree-sitter and summarizes it in Rust: work with no
             // device form, named apart from the tape and facts it sits beside.
@@ -5376,7 +5481,7 @@ fn run_observed(
         let digest_span = crate::code_rule_dsl::logic::profile::span(|| "digest".into());
         let digest = core::digest(&facts);
         drop(digest_span);
-        Ok((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest, facts, guest: None, module, tape }))
+        Ok(Some((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest, facts, guest: None, module, tape })))
     };
     // Files resolved a window at a time (`resolve`), so a window's sources are all the builder holds unparsed: one
     // window at a time, in order, each a job of its own, and each file's tree and facts then built as a job.
@@ -5400,7 +5505,7 @@ fn run_observed(
                 if memoised {
                     crate::code_rule_dsl::logic::profile::warm_fault("a document missed the memo", || path.clone());
                 }
-                build_doc(d, path, module.clone(), u).map(|(c, digest, doc)| Some((c, Err((doc, digest)))))
+                build_doc(d, path, module.clone(), u).map(|built| built.map(|(c, digest, doc)| (c, Err((doc, digest)))))
             }
         }
     };
@@ -6250,6 +6355,7 @@ fn run_observed(
                             // Measured with the evaluated files' rows once the chunks are done ("measure the base rows
                             // held"). They were also kept whole and measured again, so a memo hit's rows counted twice.
                         }
+                        gaps.record_memo(&path, &entry);
                         // Gathered by relation across the batch's hits: one statement per relation below, not one per row.
                         own_docs.push(entry.key);
                         for (rel, (width, values)) in entry.rows {
@@ -6265,7 +6371,7 @@ fn run_observed(
                                 }
                             }
                         }
-                        for (rel, (columns, rows)) in entry.outputs.into_iter().filter(|(r, _)| !r.starts_with(memo::GUESTS)) {
+                        for (rel, (columns, rows)) in entry.outputs.into_iter().filter(|(r, _)| !memo::is_meta_output(r)) {
                             outputs.entry(rel.clone()).or_default().push(Arc::new(rows));
                             node_columns.insert(rel, columns);
                         }
@@ -6518,6 +6624,7 @@ fn run_observed(
                 }
             }
         }
+        gaps.attach_to_entries(memoised, &mut entries);
         native.extend(gather(got, &mut outputs, &mut node_columns, &outputs_of).into_iter().map(|k| format!("local:{k}")));
         let _export = crate::code_rule_dsl::logic::profile::span(|| "export to cross".into());
         let mut attribute = |rel: &str, rows: &dyn crate::code_rule_dsl::facts::vtab::Source| {
@@ -6621,7 +6728,7 @@ fn run_observed(
             }
             // Their outputs' rows, as a hit's are (`memo replay`): into the run's outputs, and kept in the new entries.
             for (d, e) in docs.iter().map(|d| (d, &chunk_partials[d])) {
-                for (rel, (columns, rows)) in e.outputs.iter().filter(|(r, _)| !cone.contains(*r) && !r.starts_with(memo::GUESTS)) {
+                for (rel, (columns, rows)) in e.outputs.iter().filter(|(r, _)| !cone.contains(*r) && !memo::is_meta_output(r)) {
                     outputs.entry(rel.clone()).or_default().push(Arc::new(rows.clone()));
                     node_columns.insert(rel.clone(), columns.clone());
                     if let Some(entry) = entries.get_mut(d) {
@@ -9565,7 +9672,7 @@ fn run_observed(
     if !nested && !phase0::active() {
         crate::code_rule_dsl::logic::profile::run_ends(crate::code_rule_dsl::logic::profile::snapshot());
     }
-    let report = Report { settings: (!settings_scopes.is_empty()).then(|| settings.all()), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_kept, cross: cross_counts, prepared: origin, cross_strata, cross_kept, cone_kept, cone_rounds, cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_changed, cross_again, cross_delta_counts, consulted, not_per_document, files_observed: Default::default(), plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
+    let report = Report { settings: (!settings_scopes.is_empty()).then(|| settings.all()), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_kept, cross: cross_counts, prepared: origin, cross_strata, cross_kept, cone_kept, cone_rounds, cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_changed, cross_again, cross_delta_counts, consulted, not_per_document, files_observed: Default::default(), source_gaps: gaps.into_map(), plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
     handed.succeeded();
     Ok(report)
 }

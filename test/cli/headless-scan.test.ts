@@ -507,4 +507,77 @@ describe("headless rerail scan", () => {
     expect(await runAuditCommand("scan", ["--repo", root, "--fail-on-violations"], { home: root, stdout })).toBe(SCAN_VIOLATIONS_EXIT);
     await expect(runAuditCommand("scan", ["--repo", root, "--base", "main"], { home: root, stdout })).rejects.toThrow("--base applies only to --scope git-diff");
   });
+
+  it.each(["json", "rerail"] as const)(
+    "completes %s-rule scans across git-diff, --path, and whole checkout when a changed file does not parse, reporting per-file gaps and exiting 3 with --fail-on-violations",
+    { timeout: 120_000 },
+    async kind => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), `rerail-scan-unparseable-${kind}-`)));
+      roots.push(root);
+      git(root, "init", "--quiet", "--initial-branch=main");
+      if (kind === "json") {
+        writeRule(root, "no-console.json", {
+          format: "rerail.policy/v1", id: "scan-no-console", revision: 1, mode: "steer",
+          description: "Keep console out of JS files.",
+          scope: { include: ["**/*.js"], exclude: [] },
+          clauses: [{
+            id: "console",
+            violation: { code: "NO_CONSOLE", anchor: "witness.span", message: "No console" },
+            forbid: { ast: { language: "typescript", rule: { kind: "identifier", resolves: { global: ["console"] } } } },
+          }],
+        });
+      } else {
+        mkdirSync(join(root, ".rerail", "rules"), { recursive: true });
+        writeFileSync(join(root, ".rerail", "rules", "no-console.rerail"), [
+          '.policy "scan-no-console" revision 1',
+          '.description "Keep console out of JS files."',
+          ".language typescript",
+          ".mode steer",
+          '.scope include "**/*.js"',
+          '.violation C(at: node) code "NO_CONSOLE" "No console"',
+          'C(n) :- kind(n, "identifier"), text(n, "console").',
+          "",
+        ].join("\n"));
+      }
+      git(root, "add", ".rerail");
+      git(root, "commit", "--quiet", "-m", "rules");
+      writeFileSync(join(root, "good.js"), "console.log(1);\n");
+      writeFileSync(join(root, "broken.js"), "function ( {\n");
+
+      const cases: Array<{ name: string; options: Partial<Parameters<typeof runHeadlessScan>[0]>; expectBroken: boolean }> = [
+        { name: "git-diff (good + broken)", options: { scope: "git-diff" }, expectBroken: true },
+        { name: "--path good.js broken.js", options: { scope: "repository", paths: ["good.js", "broken.js"] }, expectBroken: true },
+        { name: "--path good.js only", options: { scope: "repository", paths: ["good.js"] }, expectBroken: false },
+        { name: "whole checkout", options: { scope: "repository" }, expectBroken: true },
+      ];
+      for (const { name, options, expectBroken } of cases) {
+        const report = await scan(root, options);
+        expect(report.status, name).toBe("completed");
+        expect(report.violations, name).toEqual([expect.objectContaining({ ruleId: "scan-no-console", path: "good.js" })]);
+        if (expectBroken) {
+          expect(report.failures, name).toEqual([
+            expect.objectContaining({ path: "broken.js", code: "source-incomplete" }),
+          ]);
+        } else {
+          expect(report.failures, name).toEqual([]);
+        }
+      }
+
+      const stdout = { write: () => true };
+      expect(await runAuditCommand("scan", ["--repo", root, "--scope", "git-diff", "--no-send"], { home: root, stdout })).toBe(0);
+      expect(await runAuditCommand("scan", ["--repo", root, "--scope", "git-diff", "--fail-on-violations", "--no-send"], { home: root, stdout })).toBe(SCAN_VIOLATIONS_EXIT);
+      expect(await runAuditCommand("scan", ["--repo", root, "--path", "good.js", "--path", "broken.js", "--fail-on-violations", "--no-send"], { home: root, stdout })).toBe(SCAN_VIOLATIONS_EXIT);
+    },
+  );
+
+  it("still returns status failed with the failure message and exits 1 on a real engine error even with --fail-on-violations", async () => {
+    const root = checkout();
+    writeFileSync(join(root, "huge.py"), "NEEDLE\n".repeat(10_001));
+    let output = "";
+    const stdout = { write: (text: string) => { output += text; return true; } };
+    expect(await runAuditCommand("scan", ["--repo", root, "--scope", "git-diff", "--json", "--fail-on-violations", "--no-send"], { home: root, stdout })).toBe(1);
+    const report = JSON.parse(output) as ScanReport;
+    expect(report.status).toBe("failed");
+    expect(report.failures).toEqual([expect.objectContaining({ code: "witness-limit", path: "huge.py", message: expect.stringMatching(/\S/u) })]);
+  });
 });

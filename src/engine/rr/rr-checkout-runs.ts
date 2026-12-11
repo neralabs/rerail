@@ -4,7 +4,7 @@
  * (`rr-edit-runs.ts`), and the `.rerail` part of each audit it was asked for (`rr-audit-run.ts`). The checkout's
  * code-rule enforcer holds one, and tells it of its opening, edits, audits, rule changes and its end.
  */
-import type { AuditMode, AuditOwner, AuditRecorder, AuditRuleProvenance, AuditScope } from "../audit/audit.js";
+import type { AuditFailure, AuditMode, AuditOwner, AuditRecorder, AuditRuleProvenance, AuditScope } from "../audit/audit.js";
 import type { CodeRuleEdit } from "../code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import type { SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
@@ -276,6 +276,7 @@ export class CheckoutRerailRuns {
     auditId: string | undefined,
     streamed: T,
     appendPage: (pageIndex: number, page: RrAuditResults) => void,
+    prepareFailures?: (failures: readonly AuditFailure[]) => { unbounded: AuditFailure[]; listed: AuditFailure[] },
   ): Promise<T> {
     const run = auditId === undefined ? undefined : this.#audits.get(auditId);
     if (run === undefined) return streamed;
@@ -285,10 +286,11 @@ export class CheckoutRerailRuns {
     } finally {
       this.#audits.delete(auditId!);
     }
-    const failures = [...streamed.failures, ...added.failures];
+    const prepared = prepareFailures?.(added.failures) ?? { unbounded: [...added.failures], listed: [...added.failures] };
+    const failures = [...streamed.failures, ...prepared.unbounded];
     const violationCount = streamed.violationCount + added.violations.length;
     if (!streamed.paged) return { ...streamed, violations: [...streamed.violations, ...added.violations], failures, violationCount };
-    appendPage(streamed.pageCount, added);
+    appendPage(streamed.pageCount, { violations: added.violations, failures: prepared.listed });
     return { ...streamed, failures, violationCount, pageCount: streamed.pageCount + 1 };
   }
   /** The audit ended without its results (it failed): its `.rerail` run is killed. */

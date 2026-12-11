@@ -327,6 +327,40 @@ fn diagnostic(row: &crate::code_rule_dsl::logic::plan::output::Row<'_>) -> Resul
     Ok(serde_json::Value::Object(finding))
 }
 
+/// Merges per-file source gaps into `into`, keeping `source-incomplete` over `source-partial` for the same path.
+pub(crate) fn merge_source_gaps(
+    into: &mut std::collections::BTreeMap<String, (String, String)>,
+    from: impl IntoIterator<Item = (String, (String, String))>,
+) {
+    for (path, (code, message)) in from {
+        if !matches!(into.get(&path), Some((existing, _)) if existing == "source-incomplete") {
+            into.insert(path, (code, message));
+        }
+    }
+}
+
+/// Serializes per-file source gaps as `[{"path", "code", "message"}]`.
+pub(crate) fn source_gaps_json(gaps: &std::collections::BTreeMap<String, (String, String)>) -> Vec<serde_json::Value> {
+    gaps.iter()
+        .map(|(path, (code, message))| serde_json::json!({"path": path, "code": code, "message": message}))
+        .collect()
+}
+
+/// Reads `"sourceGaps"` JSON entries into `(path, (code, message))`.
+pub(crate) fn read_source_gaps(value: &serde_json::Value) -> Vec<(String, (String, String))> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some((
+                item["path"].as_str()?.to_owned(),
+                (item["code"].as_str()?.to_owned(), item["message"].as_str()?.to_owned()),
+            ))
+        })
+        .collect()
+}
+
 /// `run_rr` of a program already read: a file's, or a test's (decision 0130, `rr::testing`). Its findings are those
 /// its `.violation`s' `suppress` lines keep (`rr_host::suppressions`).
 pub fn run_program(
@@ -341,8 +375,13 @@ pub fn run_program(
     suppressions.add(program.settings.iter().map(|(key, text)| (key.as_str(), text.as_str())))?;
     let (rows, reports) = program_runs(&program, root, out, options, &suppressions)?;
     let phases: Vec<_> = reports.iter().flat_map(|report| &report.phases).collect();
+    let mut source_gaps = std::collections::BTreeMap::new();
+    for report in &reports {
+        merge_source_gaps(&mut source_gaps, report.source_gaps.clone());
+    }
     Ok(
         serde_json::json!({"diagnostics": rows,
+                         "sourceGaps": source_gaps_json(&source_gaps),
                          "files": reports.iter().map(|report| report.files).sum::<usize>(),
                          "nodes": reports.iter().map(|report| report.nodes).sum::<usize>(),
                          "metadata": metadata,
@@ -401,7 +440,7 @@ pub fn run_policies(
     out: &std::path::Path,
     options: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let (mut diagnostics, mut runs) = (Vec::new(), Vec::new());
+    let (mut diagnostics, mut runs, mut source_gaps) = (Vec::new(), Vec::new(), std::collections::BTreeMap::new());
     // One run for the file observer: each root asked of the journal once for the batch.
     let _observed = super::logic::plan::corpus::ObservedBatch::begin();
     // Every policy's includes resolved by one run of phase 0 (`bootstrap.rerail`) over all of them, each graph kept for
@@ -419,14 +458,15 @@ pub fn run_policies(
             Some(found) => found,
             None => {
                 let report = run_rr(path, root, &out.join(k.to_string()), options).map_err(|e| format!("{}: {e}", path.display()))?;
-                let run = serde_json::json!({"path": path.display().to_string(), "files": report["files"], "metadata": report["metadata"], "together": 1});
+                let run = serde_json::json!({"path": path.display().to_string(), "files": report["files"], "metadata": report["metadata"], "sourceGaps": report["sourceGaps"], "together": 1});
                 (report["diagnostics"].as_array().cloned().unwrap_or_default(), run)
             }
         };
+        merge_source_gaps(&mut source_gaps, read_source_gaps(&run["sourceGaps"]));
         diagnostics.extend(found);
         runs.push(run);
     }
-    Ok(serde_json::json!({"diagnostics": diagnostics, "runs": runs}))
+    Ok(serde_json::json!({"diagnostics": diagnostics, "runs": runs, "sourceGaps": source_gaps_json(&source_gaps)}))
 }
 
 /// The batch's policies of one language run as one pack (decision 0168): libraries read, lowered, hidden and evaluated
@@ -659,6 +699,7 @@ fn run_pack(
     // Whether member `m` is in the run of `dialect`.
     let reads = |m: usize, dialect: Option<&str>| dialect.is_none_or(|d| group.reads[m].contains(&d));
     let mut files = vec![0; group.members.len()];
+    let mut member_gaps: Vec<std::collections::BTreeMap<String, (String, String)>> = vec![std::collections::BTreeMap::new(); group.members.len()];
     let mut outputs = Vec::with_capacity(runs.len());
     for (dialect, dir) in &runs {
         let mut options = with_reuse(options);
@@ -669,8 +710,9 @@ fn run_pack(
         let Ok(report) = corpus::run_with_options(&members, root, None, dir, "program", binding, 1 << 18, &Default::default(), &options) else {
             return Ok(None);
         };
-        for (_, n) in files.iter_mut().enumerate().filter(|(m, _)| reads(*m, *dialect)) {
+        for (m, n) in files.iter_mut().enumerate().filter(|(m, _)| reads(*m, *dialect)) {
             *n += report.files;
+            merge_source_gaps(&mut member_gaps[m], report.source_gaps.clone());
         }
         outputs.push(output::Outputs::open(dir).map_err(|e| e.to_string())?);
     }
@@ -689,7 +731,7 @@ fn run_pack(
     }
     let flags = outputs[0].images().last().map_or(0, output::Image::flags);
     let mut done = Vec::with_capacity(group.members.len());
-    for ((((&k, found), rows), metadata), files) in group.members.iter().zip(each).zip(rows).zip(&group.metadata).zip(files) {
+    for (((((&k, found), rows), metadata), files), gaps) in group.members.iter().zip(each).zip(rows).zip(&group.metadata).zip(files).zip(member_gaps) {
         let own = out.join(k.to_string());
         std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
         // Its own outputs, a base of its findings alone (decision 0239).
@@ -699,7 +741,7 @@ fn run_pack(
             image.rows_of(rel, &types, rows);
         }
         output::write(&own, &image.finish()).map_err(|e| format!("{}: {e}", own.display()))?;
-        let run = serde_json::json!({"path": paths[k].display().to_string(), "files": files, "metadata": metadata, "together": group.members.len()});
+        let run = serde_json::json!({"path": paths[k].display().to_string(), "files": files, "metadata": metadata, "sourceGaps": source_gaps_json(&gaps), "together": group.members.len()});
         done.push((found, run));
     }
     Ok(Some(done))

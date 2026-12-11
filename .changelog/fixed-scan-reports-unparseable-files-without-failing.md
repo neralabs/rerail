@@ -1,0 +1,1 @@
+Syntax and parse gaps no longer fail audits in any scope (`rerail scan --scope git-diff` and `--path`, session audits, and `.rerail` edit checks), and `.rerail` rules now report unparseable or partially parsed files as per-file `source-incomplete` or `source-partial` gaps instead of failing the rule.

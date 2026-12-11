@@ -1356,3 +1356,45 @@ fn run_kept_with_input_files_lists_only_non_secret_input_files_and_matches_full_
     let kept_a: Vec<&Value> = kept["findings"].as_array().unwrap().iter().collect();
     assert_eq!(kept_a, full_a, "{kept:#} vs {full:#}");
 }
+
+/// Files with syntax errors or binary bytes produce per-file `sourceGaps` (`source-incomplete` / `source-partial`)
+/// without failing any `.rerail` policy or dropping findings on valid files, across cold runs, whole-run cutoffs,
+/// and per-file memo hits after another file changes.
+#[test]
+fn reports_per_file_source_gaps_for_unparseable_and_partial_files_across_runs() {
+    let root = folder(
+        "rr-host-source-gaps",
+        &[
+            ("good.js", "const hit = 1;\n"),
+            ("broken.js", "function ( {\n"),
+            ("partial.js", "const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\nconst x = ;\n"),
+            ("nul_utf8.js", "const hit = 1;\0\n"),
+        ],
+    );
+    std::fs::write(root.join("binary.js"), b"\xff\xfe\x00\x01binary\n").unwrap();
+    let policy = ".policy \"rr-host-gaps\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation Hit(at: node) code \"HIT\" \"hit\"\nHit(n) :- kind(n, \"identifier\"), text(n, \"hit\").\n";
+    let rules = folder("rr-host-source-gaps-rules", &[("gaps.rerail", policy)]);
+    let cold = run_over(&root, &[rules.join("gaps.rerail")]);
+    let warm_cutoff = run_over(&root, &[rules.join("gaps.rerail")]);
+    std::fs::write(root.join("good.js"), "const hit = 2;\n").unwrap();
+    let warm_memo = run_over(&root, &[rules.join("gaps.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    for (label, result) in [("cold", &cold), ("warm_cutoff", &warm_cutoff), ("warm_memo", &warm_memo)] {
+        assert_eq!(result["failures"], json!([]), "{label}: {result:#}");
+        let finding_paths: Vec<&str> = result["findings"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(finding_paths, vec!["good.js"], "{label}: {result:#}");
+        let gaps: std::collections::BTreeMap<&str, (&str, &str)> = result["sourceGaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| (g["path"].as_str().unwrap(), (g["code"].as_str().unwrap(), g["message"].as_str().unwrap())))
+            .collect();
+        assert_eq!(gaps.keys().copied().collect::<Vec<_>>(), vec!["binary.js", "broken.js", "nul_utf8.js", "partial.js"], "{label}: {result:#}");
+        assert_eq!(gaps["broken.js"].0, "source-incomplete", "{label}: {gaps:?}");
+        assert!(gaps["broken.js"].1.starts_with("file did not parse: "), "{label}: {gaps:?}");
+        assert_eq!(gaps["partial.js"].0, "source-partial", "{label}: {gaps:?}");
+        assert!(gaps["partial.js"].1.starts_with("file has syntax errors"), "{label}: {gaps:?}");
+        assert_eq!(gaps["binary.js"], ("source-incomplete", "Binary source cannot be evaluated"), "{label}: {gaps:?}");
+        assert_eq!(gaps["nul_utf8.js"], ("source-incomplete", "Binary source cannot be evaluated"), "{label}: {gaps:?}");
+    }
+}

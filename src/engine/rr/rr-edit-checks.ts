@@ -21,7 +21,7 @@
  */
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
-import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap, isSourceGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
@@ -32,7 +32,7 @@ import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny } from "./rr-rule-scope.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
-import { rrFindingId, rrRunFailures, type RrStopped, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrFindingId, rrRunFailures, rrSourceGapFailures, type RrStopped, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 
 /** What the session's checks of one checkout give its edit checks. */
 export interface RerailEditChecksHost {
@@ -186,8 +186,13 @@ export class RerailEditChecks {
     const found = rrViolations(ran.outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
     const own = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
     const violations = [...own, ...this.#causedElsewhere(check, found, ran.before)];
-    const failures = [...check.changed, ...rrRunFailures(ran.outcome.failures, check.rules)];
-    const status = current.length === 0 ? "superseded" : failures.length > 0 ? "failed" : "completed";
+    const reportedPaths = new Set(reported.map(file => file.edit.path));
+    const failures = [
+      ...check.changed,
+      ...rrRunFailures(ran.outcome.failures, check.rules),
+      ...rrSourceGapFailures(ran.outcome.sourceGaps, path => reportedPaths.has(path)),
+    ];
+    const status = current.length === 0 ? "superseded" : failures.some(item => !isCoverageGap(item) && !isSourceGap(item)) ? "failed" : "completed";
     this.#finish(check, { status, violations, failures });
     await this.#steer(check, reported, violations);
   }
