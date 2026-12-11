@@ -792,6 +792,7 @@
       "document": "rules/rerail-test-deterministic-waits.rerail",
       "title": "Use fake timers or explicit events instead of fixed sleeps or real-tick polling in unit tests",
       "group": "Testing",
+      "tags": ["testing", "async"],
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",
@@ -813,6 +814,7 @@
       "document": "rules/rerail-test-no-wall-clock-ratio.rerail",
       "title": "Assert deterministic work counts instead of wall-clock durations or timing ratios in tests",
       "group": "Testing",
+      "tags": ["testing"],
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",
@@ -834,6 +836,7 @@
       "document": "rules/rerail-test-use-stub-user-home.rerail",
       "title": "Use stubUserHome instead of stubbing HOME or USERPROFILE directly in tests",
       "group": "Testing",
+      "tags": ["testing", "filesystem"],
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",
