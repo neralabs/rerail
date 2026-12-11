@@ -17,6 +17,10 @@ import { withExperiments } from "../../support/environment/experiments.js";
 
 withExperiments("CONVERSATION_RULES", "SEMANTIC_TOOLS");
 
+// Every test here builds real sessions (native model, engine, rule catalog); on a loaded CI runner a
+// build alone can pass the 5 s default, whichever test happens to pay the cold start.
+vi.setConfig({ testTimeout: 30_000 });
+
 /** The checkout rule's steer for a step of the conversation, as `host` sends it: Pi's says it is Rerail's. */
 function checkoutSteer(host: "omp" | "pi"): string {
   const steer = steerBlock({ kind: "tool" }, [{ ruleId: "checkout", mode: "steer", message: "Check checkout requirements." }]);

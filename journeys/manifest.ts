@@ -122,9 +122,9 @@ export const JOURNEYS: JourneyDeclaration[] = [
     tier: "scripted",
     covers: {
       commands: ["update", "update status", "rules add", "rules show", "packs", "install", "setup", "daemon stop"],
-      routes: ["GET /api/repositories", "GET /api/repository/rules", "GET /api/library-rules", "GET /api/rule-packs", "GET /api/rules/activity", "GET /api/sessions", "GET /api/violations"],
+      routes: ["GET /api/repositories", "GET /api/repository/checkouts", "GET /api/repository/rules", "GET /api/library-rules", "GET /api/rule-packs", "GET /api/rules/activity", "GET /api/sessions", "GET /api/violations"],
       hosts: ["claude-code", "codex", "cursor"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "install:upgraded-from-latest", "install:upgraded-from-older-release", "network:online"],
+      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "install:upgraded-from-latest", "install:upgraded-from-older-release", "network:online"],
     },
   },
   {

@@ -2,6 +2,7 @@
  * Attribution over the API (docs/attribution-registry.md, "Storage"): audits and violations say whose change they
  * read, a rule's activity counts unattributed violations apart, and provenance is recorded through it.
  */
+import { realpathSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -322,5 +323,92 @@ describe("attribution over the API", () => {
 
     expect((await put("/api/provenance/dispatch", { sessionId: "missing", by: { sessionId: WRITER.sessionId } })).status).toBe(404);
     expect((await put("/api/provenance/dispatch", { sessionId: WRITER.sessionId, by: { sessionId: WRITER.sessionId } })).status).toBe(400);
+  });
+
+  it("filters violations, sessions and rule activity by checkout, separating main checkouts from nested and sibling worktrees", async () => {
+    const base = realpathSync.native(root);
+    const main = join(base, "main");
+    const nested = join(main, ".claude", "worktrees", "agent-1");
+    const sibling = join(base, "wt-sibling");
+    database.insert(checkouts).values([
+      { checkoutPath: main, repositoryKey: "repo", cloneId: "clone", started: null, createdAt: 2, lastSeenAt: 2, accepted: true },
+      { checkoutPath: nested, repositoryKey: "repo", cloneId: "clone", started: null, createdAt: 3, lastSeenAt: 3, accepted: true },
+      { checkoutPath: sibling, repositoryKey: "repo", cloneId: "clone", started: null, createdAt: 4, lastSeenAt: 4, accepted: true },
+    ]).run();
+
+    sessionStore.openSession({ host: "codex", sessionId: "s-main", cwd: join(main, "src") }, 1_000, "repo");
+    sessionStore.openSession({ host: "claude-code", sessionId: "s-nested", cwd: nested }, 1_100, "repo");
+    sessionStore.openSession({ host: "cursor", sessionId: "s-sibling", cwd: sibling }, 1_200, "repo");
+
+    const record = (sessionId: string | null, workspaceRoot: string, path: string, at: number, attribution: AuditAttribution): string => {
+      const id = auditStore.start({
+        sessionId: sessionId ?? "s-main",
+        workspaceRoot,
+        scope: "touched-files",
+        mode: "steer",
+        revision: 1,
+        catalogRevision: null,
+        ruleRevisions: [{ ruleId: RULE, revision: 1 }],
+        paths: [path],
+        attribution,
+        ...(sessionId === null ? {} : { claimants: [{ sessionId }] }),
+      });
+      auditStore.finish(id, { status: "completed", violations: [violation(path)], failures: [] });
+      database.update(audits).set({ startedAt: at, finishedAt: at + 20 }).where(eq(audits.auditId, id)).run();
+      return id;
+    };
+
+    const mainAudit = record("s-main", main, "src/main.ts", 2_000, "writer");
+    const mainUnattributed = record(null, main, "src/unattributed.ts", 2_050, "unattributed");
+    const nestedAudit = record("s-nested", nested, "src/nested.ts", 2_100, "writer");
+    const siblingAudit = record("s-sibling", sibling, "src/sibling.ts", 2_200, "writer");
+    sessionStore.append({ sessionId: "s-main", kind: "steering-delivered", observedAt: 2_300, payload: { ruleIds: [RULE] } });
+    sessionStore.append({ sessionId: "s-nested", kind: "steering-delivered", observedAt: 2_310, payload: { ruleIds: [RULE] } });
+
+    const repoViolations = await getJson<{ total: number; violations: Array<{ auditId: string }> }>("/api/violations?since=0&repository=repo");
+    expect(repoViolations.total).toBe(4);
+    expect(repoViolations.violations.map(entry => entry.auditId)).toEqual([siblingAudit, nestedAudit, mainUnattributed, mainAudit]);
+
+    const repoSessions = await getJson<{ total: number; sessions: Array<{ sessionId: string }> }>("/api/sessions?since=0&repository=repo");
+    expect(repoSessions.total).toBe(3);
+
+    const check = async (checkout: string, expectedAudits: string[], expectedSessions: string[], expectedActivity: Record<string, unknown>, expectedSummary: Record<string, unknown>) => {
+      const q = `since=0&repository=repo&checkout=${encodeURIComponent(checkout)}`;
+      const v = await getJson<{ total: number; violations: Array<{ auditId: string }> }>(`/api/violations?${q}`);
+      expect(v.total, `violations total for ${checkout}`).toBe(expectedAudits.length);
+      expect(v.violations.map(entry => entry.auditId), `violations for ${checkout}`).toEqual(expectedAudits);
+
+      const s = await getJson<{ total: number; sessions: Array<{ sessionId: string; violationCount: number }> }>(`/api/sessions?${q}`);
+      expect(s.total, `sessions total for ${checkout}`).toBe(expectedSessions.length);
+      expect(s.sessions.map(entry => entry.sessionId), `sessions for ${checkout}`).toEqual(expectedSessions);
+
+      const a = await getJson<{ rules: Record<string, Record<string, unknown>>; sessions: Record<string, number> }>(`/api/rules/activity?${q}`);
+      expect(a.rules[RULE], `rule activity for ${checkout}`).toMatchObject(expectedActivity);
+      expect(a.sessions, `session summary for ${checkout}`).toEqual(expectedSummary);
+    };
+
+    // The unattributed violation counts in main's figures too, with its audit (#1617).
+    await check(main, [mainUnattributed, mainAudit], ["s-main"],
+      { violations: 2, unattributedViolations: 1, sessions: 1, audits: 2, rerails: 1, deliveredViolations: 1 },
+      { started: 1, active: 1, withViolations: 1, steers: 1 });
+    await check(nested, [nestedAudit], ["s-nested"],
+      { violations: 1, unattributedViolations: 0, sessions: 1, audits: 1, rerails: 1, deliveredViolations: 1 },
+      { started: 1, active: 1, withViolations: 1, steers: 1 });
+    await check(sibling, [siblingAudit], ["s-sibling"],
+      { violations: 1, unattributedViolations: 0, sessions: 1, audits: 1, rerails: 0, deliveredViolations: 0 },
+      { started: 1, active: 1, withViolations: 1, steers: 0 });
+
+    // Cross-checkout work: a session opened in main that audits a file in sibling appears in sibling's sessions too,
+    // so sibling never shows "1 session with violations of 0 sessions".
+    const crossAudit = record("s-main", sibling, "src/cross.ts", 2_400, "writer");
+    const siblingAfter = await getJson<{ total: number; sessions: Array<{ sessionId: string }> }>(
+      `/api/sessions?since=0&repository=repo&checkout=${encodeURIComponent(sibling)}`,
+    );
+    expect(siblingAfter.total).toBe(2);
+    expect(siblingAfter.sessions.map(entry => entry.sessionId).sort()).toEqual(["s-main", "s-sibling"]);
+    const siblingViolationsAfter = await getJson<{ total: number; violations: Array<{ auditId: string }> }>(
+      `/api/violations?since=0&repository=repo&checkout=${encodeURIComponent(sibling)}`,
+    );
+    expect(siblingViolationsAfter.violations.map(entry => entry.auditId)).toContain(crossAudit);
   });
 });

@@ -35,4 +35,6 @@ export function resolveCandidateSet(input: { core: string }, view?: NpmView, pac
 export function resolveLatestSet(view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;
 /** The set an older core runs: each pack at its newest stable version whose peer range admits `core`. */
 export function resolveSetFittingCore(core: string, view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;
+/** The rolling window of older stable core releases to test upgrades from, plus `floor` when older than the window. */
+export function resolveRollingUpgradeCores(input: { latest: string; count: number; floor: string }, view?: NpmView): Promise<string[]>;
 export function candidateSetHash(set: Pick<CandidateSet, "core" | "packs">): string;

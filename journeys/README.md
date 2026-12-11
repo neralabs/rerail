@@ -24,9 +24,10 @@ There are two suites:
   5. `working-day`: the next morning a session restarts the daemon; edits in a linked worktree and by shell command
      are steered; two sessions at once are each steered for their own writes; code that already breaks a rule steers
      no one.
-  6. `update-and-leave`: an update from today's `latest` and from the oldest release tested keeps the rules, history
-     and steering; an uninstall that keeps the data, then a set-up again that brings it back; then an uninstall that
-     removes everything.
+  6. `update-and-leave`: an update from today's `latest`, a rolling window of the two releases before it, and the oldest
+     release tested keeps the rules, history and steering without touching repository files, and spreads uncommitted
+     main-checkout `.rerail/rules/` to linked worktrees; an uninstall that keeps the data, then a set-up again that
+     brings it back; then an uninstall that removes everything.
 
   The agent tier's `agent/skills.journey.ts` plays the first two with a real Claude Code, and is reviewed as a flow.
 - **Checks** are generated or exhaustive coverage that catches drift, and are not reviewed: in `checks/`, every command
@@ -67,8 +68,8 @@ test the core on `next`. A journey of a feature that `main` has and no release h
 gated on the candidate's version, never on probing for the feature (a probe would skip the check that catches a
 release losing it):
 
-1. Add `FIRST_CORE_<FEATURE>` to `support/candidate-features.ts`: the first core release that will have it, with a
-   `TODO` naming the pull request, to correct once that release is tagged.
+1. Add `FIRST_CORE_<FEATURE>` to `support/candidate-features.ts`: the first core release that will have it, noting
+   `(PR #N, not yet tagged)` in its doc comment (replaced with `, first tagged in vX.Y.Z` once that release is tagged).
 2. In the journey, `if (predatesRelease(candidate.core, FIRST_CORE_<FEATURE>)) context.skip("<why>")`. A prerelease of
    that release counts as the release.
 

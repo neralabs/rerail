@@ -4,9 +4,10 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { LazyReadonlyRerailDatabase, openRerailDatabase } from "../../../src/engine/storage/database.js";
+import { LazyReadonlyRerailDatabase, openRerailDatabase, openRerailDatabaseAsIs } from "../../../src/engine/storage/database.js";
 import {
   RERAIL_BASELINE_SCHEMA_VERSION,
   RERAIL_MIGRATIONS,
@@ -14,13 +15,15 @@ import {
   addColumn,
   type Migration,
 } from "../../../src/engine/storage/migrations.js";
-import { ruleSettings } from "../../../src/engine/storage/schema.js";
+import { checkoutRuleFiles, checkouts, repositories, ruleSettings } from "../../../src/engine/storage/schema.js";
 import { listRepositoryRules, loadRuleCatalog } from "../../../src/engine/index.js";
 import { RERAIL_SCHEMA_STATEMENTS } from "../../../src/engine/storage/schema-sql.generated.js";
 import { RERAIL_BASELINE_SCHEMA_STATEMENTS } from "../../../src/engine/storage/baseline-schema.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { installPack, uninstallPack } from "../../support/installed-packs.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { runProgram } from "../../support/processes/run-program.js";
+import { physicalPath } from "../../../src/engine/catalog/checkout-control.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -119,6 +122,69 @@ describe("the baseline schema", () => {
     openRerailDatabase(path).$client.close();
     openRerailDatabase(path, { readonly: true }).$client.close();
     expect(stampOf(path)).toEqual({ tables: [...BASELINE_TABLES, "later_feature"].sort(), version: RERAIL_SCHEMA_VERSION });
+  });
+
+  it("lets an older Rerail open a database holding checkout_rule_files, cascade checkout and repository deletes, and upgrade from a pre-checkout_rule_files file", async () => {
+    const path = await temporaryDatabase();
+    const newer = openRerailDatabase(path);
+    try {
+      expect(newer.$client.pragma("user_version", { simple: true })).toBe(RERAIL_BASELINE_SCHEMA_VERSION);
+      for (const key of ["remote:example/kept", "remote:example/dropped"]) {
+        newer.insert(repositories).values({ repositoryKey: key, displayName: key, createdAt: 1, updatedAt: 1 }).run();
+      }
+      newer.insert(checkouts).values([
+        { checkoutPath: "/kept/main", repositoryKey: "remote:example/kept", cloneId: "c1", accepted: true, main: true, createdAt: 1, lastSeenAt: 1 },
+        { checkoutPath: "/kept/wt", repositoryKey: "remote:example/kept", cloneId: "c1", accepted: true, main: false, createdAt: 2, lastSeenAt: 2 },
+        { checkoutPath: "/dropped/main", repositoryKey: "remote:example/dropped", cloneId: "c2", accepted: true, main: true, createdAt: 3, lastSeenAt: 3 },
+      ]).run();
+      const doc = { kind: "json" as const, text: '{"format":"rerail.policy/v1","id":"r1"}' };
+      newer.insert(checkoutRuleFiles).values([
+        { checkoutPath: "/kept/main", fileName: "r1.json", ruleId: "r1", document: doc, payloadHash: "sha256:1", recordedAt: 1 },
+        { checkoutPath: "/kept/wt", fileName: "r2.json", ruleId: "r2", document: doc, payloadHash: "sha256:2", recordedAt: 2 },
+        { checkoutPath: "/dropped/main", fileName: "r3.json", ruleId: "r3", document: doc, payloadHash: "sha256:3", recordedAt: 3 },
+      ]).run();
+    } finally {
+      newer.$client.close();
+    }
+
+    // An older Rerail opens the file with PRAGMA foreign_keys = ON and knows nothing about checkout_rule_files:
+    // its schema floor matches, its tables read and write normally, and deleting a checkout or repository cascades cleanly.
+    const olderStatements = RERAIL_SCHEMA_STATEMENTS.filter(statement => !statement.includes("checkout_rule_files"));
+    const older = openRerailDatabase(path);
+    try {
+      for (const statement of olderStatements) older.$client.exec(statement);
+      older.insert(ruleSettings).values({ ownerKind: "repository", ownerId: "remote:example/kept", targetKind: "pack", targetId: "worktree", mode: "log", updatedAt: 10 }).run();
+      older.delete(checkouts).where(eq(checkouts.checkoutPath, "/kept/wt")).run();
+      older.delete(repositories).where(eq(repositories.repositoryKey, "remote:example/dropped")).run();
+      expect(older.select({ path: checkouts.checkoutPath }).from(checkouts).all()).toEqual([{ path: "/kept/main" }]);
+    } finally {
+      older.$client.close();
+    }
+    openRerailDatabaseAsIs(path).$client.close();
+
+    const reopened = openRerailDatabase(path, { readonly: true });
+    try {
+      expect(reopened.select({ path: checkoutRuleFiles.checkoutPath, ruleId: checkoutRuleFiles.ruleId }).from(checkoutRuleFiles).all())
+        .toEqual([{ path: "/kept/main", ruleId: "r1" }]);
+    } finally {
+      reopened.$client.close();
+    }
+
+    // Upgrading an older database that predates checkout_rule_files adds the table cleanly on writable or read-only open
+    // without raising user_version, while openRerailDatabaseAsIs refuses without mutating the file.
+    const prePath = await temporaryDatabase();
+    stampedFile(prePath, "DROP TABLE checkout_rule_files;");
+    const beforeUpgrade = settledBytes(prePath);
+    expect(() => openRerailDatabaseAsIs(prePath)).toThrow(/checkout_rule_files/u);
+    expect(readFileSync(prePath)).toEqual(beforeUpgrade);
+
+    const upgraded = openRerailDatabase(prePath, { readonly: true });
+    try {
+      expect(upgraded.select().from(checkoutRuleFiles).all()).toEqual([]);
+    } finally {
+      upgraded.$client.close();
+    }
+    expect(stampOf(prePath)).toEqual({ tables: BASELINE_TABLES, version: RERAIL_BASELINE_SCHEMA_VERSION });
   });
 
   it("refuses a file written by a newer Rerail, writable or read-only, and leaves it untouched", async () => {
@@ -514,7 +580,7 @@ describe("the migration path", () => {
       // Twice: the first refusal must not change the file's mode so that the next reader upgrades it after all.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         expect(() => listRepositoryRules(openRerailDatabase(path, { readonly: true }), loadRuleCatalog(), "repo"))
-          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout, audit-change-source, audit-unattributed-counted, audit-claimant-evidence\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
+          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout, checkouts-main, sessions-checkout-path, audit-change-source, audit-unattributed-counted, audit-claimant-evidence\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
         expect(statSync(path).mode).toBe(mode);
       }
     } finally {
@@ -794,5 +860,79 @@ describe("a writer's delete", () => {
     deleting.$client.close();
 
     expect(readFileSync(path).toString("latin1")).not.toContain(secret);
+  });
+});
+
+describe("checkouts-main and sessions-checkout-path migrations", () => {
+  function git(cwd: string, ...args: string[]): string {
+    return runProgram("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", "-c", "protocol.file.allow=always", ...args], { cwd }).trim();
+  }
+
+  it("marks regular repos, submodules, and --separate-git-dir clones as main = 1 and linked worktrees as main = 0", async () => {
+    const path = await temporaryDatabase();
+    const workspace = physicalPath(dirname(path));
+    const subSource = join(workspace, "sub-src");
+    await mkdir(subSource, { recursive: true });
+    git(subSource, "init", "-q", "-b", "main");
+    await writeFile(join(subSource, "sub.txt"), "sub\n");
+    git(subSource, "add", ".");
+    git(subSource, "commit", "-q", "-m", "sub");
+
+    const mainRepo = join(workspace, "main-repo");
+    await mkdir(mainRepo, { recursive: true });
+    git(mainRepo, "init", "-q", "-b", "main");
+    await writeFile(join(mainRepo, "README.md"), "# main\n");
+    git(mainRepo, "add", ".");
+    git(mainRepo, "commit", "-q", "-m", "init");
+    git(mainRepo, "submodule", "add", "-q", subSource, "vendor/sub");
+    git(mainRepo, "commit", "-q", "-m", "add submodule");
+    const submodulePath = physicalPath(join(mainRepo, "vendor", "sub"));
+
+    const linkedWt = join(workspace, "linked-wt");
+    git(mainRepo, "worktree", "add", "-q", "-b", "wt", linkedWt);
+
+    const separateWork = join(workspace, "separate-work");
+    const separateGit = join(workspace, "separate.git");
+    git(workspace, "init", "-q", `--separate-git-dir=${separateGit}`, separateWork);
+
+    // Seed pre-migration DB where checkouts-main has not run yet and all rows have main = 0.
+    stampedFile(path, `
+      DELETE FROM schema_migrations WHERE id IN ('checkouts-main', 'sessions-checkout-path');
+      INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0);
+      INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted, accepted_by_person, main) VALUES
+        ('${physicalPath(mainRepo)}', 'repo', 'c1', 0, 0, 1, 1, 0),
+        ('${submodulePath}', 'repo', 'c2', 0, 0, 1, 1, 0),
+        ('${physicalPath(separateWork)}', 'repo', 'c3', 0, 0, 1, 1, 0),
+        ('${physicalPath(linkedWt)}', 'repo', 'c4', 0, 0, 1, 1, 0);
+      INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, checkout_path) VALUES
+        ('s-root', 'codex', '${physicalPath(mainRepo)}', 'repo', 1, NULL),
+        ('s-sub', 'codex', '${join(physicalPath(mainRepo), "vendor")}', 'repo', 2, NULL),
+        ('s-sub2', 'codex', '${join(physicalPath(mainRepo), "vendor")}', 'repo', 3, NULL),
+        ('s-wt', 'codex', '${physicalPath(linkedWt)}', 'repo', 4, NULL);
+    `);
+
+    openRerailDatabase(path).$client.close();
+    const reader = new Database(path, { readonly: true });
+    try {
+      const mainFlags = Object.fromEntries(
+        (reader.prepare("SELECT checkout_path, main FROM checkouts").all() as Array<{ checkout_path: string; main: number }>)
+          .map(row => [row.checkout_path, row.main]),
+      );
+      expect(mainFlags[physicalPath(mainRepo)]).toBe(1);
+      expect(mainFlags[submodulePath]).toBe(1);
+      expect(mainFlags[physicalPath(separateWork)]).toBe(1);
+      expect(mainFlags[physicalPath(linkedWt)]).toBe(0);
+
+      const sessionPaths = Object.fromEntries(
+        (reader.prepare("SELECT session_id, checkout_path FROM sessions").all() as Array<{ session_id: string; checkout_path: string }>)
+          .map(row => [row.session_id, row.checkout_path]),
+      );
+      expect(sessionPaths["s-root"]).toBe(physicalPath(mainRepo));
+      expect(sessionPaths["s-sub"]).toBe(physicalPath(mainRepo));
+      expect(sessionPaths["s-sub2"]).toBe(physicalPath(mainRepo));
+      expect(sessionPaths["s-wt"]).toBe(physicalPath(linkedWt));
+    } finally {
+      reader.close();
+    }
   });
 });

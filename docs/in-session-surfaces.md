@@ -40,7 +40,7 @@ Terminal only: `rerail settings`, `rerail status`, `rerail update check`, `rerai
 - **OMP and Pi:** native extension commands. `/rerail-create` and `/rerail-show-me` hand instructions to the agent; `/rerail-uninstall` asks you with a selector.
 - **Claude Code:** setup adds hooks, adds Rerail to your status line, and writes commands to `~/.claude/commands/` with their tool permissions. `/rerail-start` may run set-up's commands without re-asking, so in a repository not set up the agent relays each set-up question to you. `/rerail-uninstall` is not pre-approved; Claude Code asks first.
 - **Codex:** one skill per command in `~/.codex/skills/<name>/SKILL.md`, invoked as `$rerail`, `$rerail-manage`, and so on. Codex's hook trust and command approval still apply; it may ask before `$rerail` reads the local daemon.
-- **Cursor:** the same commands in `~/.cursor/commands/`.
+- **Cursor:** the same commands in `~/.cursor/commands/` (and in `<checkout>/.cursor/commands/`, kept out of Git, on a Cursor cloud agent VM via `rerail start --cursor-cloud`).
 
 </details>
 
@@ -233,7 +233,7 @@ In Claude Code, Codex and Cursor, the session's edits, shell commands and turn e
 In OMP and Pi nothing waits for the rules to open:
 
 - Edits made meanwhile are not checked at their own result; the first pass once the rules open checks every changed file.
-- OMP's footer shows ` · indexing` while it lasts, only if it takes over half a second.
+- OMP's and Pi's footers show ` · indexing` while it lasts, only if it takes over half a second.
 - The dashboard timeline says code rules were not yet running at those steps.
 
 The daemon frees what a session that sends nothing for 30 minutes holds in memory. The session stays open, since its
@@ -304,7 +304,7 @@ Recorded:
 Not recorded:
 
 - A shell write inside an ignored folder, file by file: the walk never enters such a folder, which is what keeps it fast. The change to the ignore rules that put the folder out of reach is recorded, if a session saw it.
-- Anything under the built-in folders Rerail never reads (`.git`, `node_modules`, `dist`, `build`, `vendor` and the rest of `IGNORED_DIRECTORIES`), whatever the setting.
+- Anything under the built-in folders Rerail never reads at any depth (`.git`, `node_modules`, `dist`, `build`, `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)), whatever the setting.
 - A `.gitignore` above the session's folder, when the session starts below its checkout's root: the walk starts at the session's folder.
 - An excludes file named by the system gitconfig, which only an administrator writes, or by a file an `include.path` pulls in.
 
@@ -366,7 +366,7 @@ It only reads: it never starts a daemon, runs a check or writes anything. OMP an
 <summary>Suffixes appended when they apply</summary>
 
 - ` · worktree` after the rule count, while the checkout runs its own rules from `.rerail/rules` ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)). Links to their pack page: `R E R A I L ● 27 rules · worktree · steered 3×`.
-- ` · indexing` in OMP, not Pi, during indexing ([above](#edits-made-by-shell-commands-and-before-rules-are-ready)).
+- ` · indexing` in OMP and Pi during indexing ([above](#edits-made-by-shell-commands-and-before-rules-are-ready)).
 - `engine unavailable` if the rule engine could not load, or this Rerail has no [content store](how-setup-works.md#the-content-store) for code rules; `rerail status` gives the reason.
 - `audit failed (N failures)` if the latest audit failed; N counts every failure, including any beyond its list of at most 20. An audit with one failure says it instead: `audit failed: <file>: <reason>`, or `audit failed: <reason>` when it names no file, its reason cut to 120 characters.
 - For a completed audit with gaps: `N files not checked`, `N rules over budget in this checkout` (`.rerail` rules whose run over the checkout passed its deadline or memory, or never got its turn: [troubleshooting](troubleshooting.md#the-status-line-says-n-rules-over-budget-in-this-checkout-or-a-rerail-check-says-not-checked-)), `N rules ran out of work`, `N rules stopped by file work`.

@@ -35,25 +35,31 @@ export async function candidateCoreVersion(sandbox: Pick<Sandbox, "rerail">): Pr
  */
 export const FIRST_CORE_WITH_ENGINE_PACKAGES = "0.2.1";
 
-// TODO(PR 1045): set to the first core release that contains 31b8c5d4e5 (PR #1045) once one is tagged.
-/** The first core release with `GET /api/rule-packs/published`, the packs Add rule packs offers; an older core answers 404. */
+/**
+ * The first core release with `GET /api/rule-packs/published`, the packs Add rule packs offers; an older core answers
+ * 404 (PR #1045, 31b8c5d4e5, first tagged in v0.2.3).
+ */
 export const FIRST_CORE_WITH_PUBLISHED_PACKS = "0.2.3";
 
-// TODO(PR 1298): set to the first core release that contains c7a6039437 (PR 1298, the approval guard's removal) once one is tagged.
-/** The first core release without the approval guard: nothing asks for an approval, and every rule and pack runs as set. */
+/**
+ * The first core release without the approval guard: nothing asks for an approval, and every rule and pack runs as set
+ * (PR #1298, c7a6039437, first tagged in v0.2.3).
+ */
 export const FIRST_CORE_WITHOUT_APPROVAL_GUARD = "0.2.3";
 
-// TODO(PR 1295): set to the first core release that contains 348c37acfc (PR 1295) once one is tagged.
 /**
  * The first core release that reads each change once and gives it to the agent that made it: a write in another
  * worktree, by a Cursor session running there (#1325) or a `cd <worktree> && …` command (#1030), is its writer's; a
  * write during another session's shell call is not that session's too (#1028); and `git stash pop` steers no one (#1326).
- * It also reads Codex's edit tool (`apply_patch`) and has `rerail provenance claim` and `dispatch`.
+ * It also reads Codex's edit tool (`apply_patch`) and has `rerail provenance claim` and `dispatch` (PR #1295, 348c37acfc,
+ * first tagged in v0.2.3).
  */
 export const FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT = "0.2.3";
 
-// TODO(PR 1232): set to the first core release that contains cee2bdc297 (PR 1232) once one is tagged.
-/** The first core release whose `rerail rules add` takes a `.rerail` rule; an older one takes a draft's JSON alone. */
+/**
+ * The first core release whose `rerail rules add` takes a `.rerail` rule; an older one takes a draft's JSON alone
+ * (PR #1232, cee2bdc297, first tagged in v0.2.3).
+ */
 export const FIRST_CORE_ADDING_RERAIL_RULES = "0.2.3";
 
 /**
@@ -99,11 +105,11 @@ export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
  */
 export const FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE = "0.2.6";
 
-// TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
 /**
  * The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. From it,
  * `rerail packs recommend` says which suggested packs are added here and ends with the command for the others, or
- * with none; an older one always ends `Install them with: rerail packs add …`.
+ * with none; an older one always ends `Install them with: rerail packs add …` (PR #1198, 959ae92e57, first tagged in
+ * v0.2.3).
  */
 export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";
 
@@ -123,6 +129,22 @@ export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.6";
  */
 export const FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT = "0.2.6";
 
+// TODO(#1568): set to the first core release that runs a main checkout's `.rerail/rules/` in every checkout once one is tagged.
+/**
+ * The first core release that runs the rules a main checkout of a repository holds in `.rerail/rules/`, committed or
+ * not, in every checkout of that repository (its linked worktrees, its other clones), as Rerail recorded them (#1568);
+ * an older one runs a checkout's own rules only in the checkout that holds them.
+ */
+export const FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT = "0.2.7";
+
+// TODO(#1569): set to the first core release whose `rules export` and `rules import` carry `.rerail/rules/` once one is tagged.
+/**
+ * The first core release whose `rerail rules export` writes each repository's recorded `.rerail/rules/` rules into the
+ * dump (the repository's `rules`, by file name), and whose `rerail rules import` writes them into the `.rerail/rules/` of
+ * that repository's main checkout on the importing machine (#1569); an older one exports the library and settings alone.
+ */
+export const FIRST_CORE_MOVING_REPOSITORY_RULES = "0.2.7";
+
 // TODO(PR 1609): set to the first core release that contains the uninstall's question (PR 1609) once one is tagged.
 /**
  * The first core release whose uninstall asks whether to keep the data or remove everything: `rerail install --remove`
@@ -137,3 +159,10 @@ export function uninstallDryRuns(version: string): string[][] {
   if (predatesRelease(version, FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA)) return [["install", "--remove", "--dry-run"]];
   return [["install", "--remove", "--keep-data", "--dry-run"], ["install", "--remove", "--delete-data", "--dry-run"]];
 }
+
+// Assumes the #633 fix ships in 0.2.7; update if it ships in a later core release.
+/**
+ * The first core release whose pack discovery bounds its npm wait so an offline or blackholed registry fails cleanly
+ * within a minute and names the registry (#633); an older core waits out npm's 5-minute default twice.
+ */
+export const FIRST_CORE_BOUNDING_PACK_DISCOVERY = "0.2.7";
