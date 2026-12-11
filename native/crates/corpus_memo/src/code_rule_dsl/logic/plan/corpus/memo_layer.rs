@@ -782,7 +782,8 @@ fn value_row_digest(row: &[Value], atoms: &Atoms) -> u64 {
         match v {
             Value::Int(i) => vals.push(*i),
             Value::Str(s) => {
-                let Some(id) = atoms.get(s) else {
+                // Pure in-memory lookup (matching `export_key_digests` below): never triggers an SQL `catch_up` read.
+                let Some(id) = atoms.with_interner(|interner| interner.get(s.as_ref())) else {
                     return hash_value_row_u64(row);
                 };
                 vals.push(i64::from(id));
@@ -3337,6 +3338,8 @@ pub fn persist_async(store: Arc<ContentStore>, args: PersistArgs) {
     let builder = std::thread::Builder::new().name("rerail-memo-layer".into());
     if let Ok(handle) = builder.spawn(move || {
         crate::code_rule_dsl::logic::profile::engine_thread();
+        // Persistence runs behind the run (decision 0104) while `carry` still carries the parent wave's `Stage`.
+        crate::code_rule_dsl::logic::profile::behind_the_run();
         let _in = carry.enter("memo_layer::persist_async");
         // Bind moved captures after `_in` so `Arc<ContentStore>` drops inside the carried run (decision 0442).
         let (store, args) = (store, args);

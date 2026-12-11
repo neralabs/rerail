@@ -194,6 +194,8 @@ pub fn put_async_with(
     let builder = std::thread::Builder::new().name("rerail-frame-put".into());
     match builder.spawn(move || {
         crate::code_rule_dsl::logic::profile::engine_thread();
+        // Frame persistence runs behind the run (decision 0104) while `carry` still carries the parent wave's `Stage`.
+        crate::code_rule_dsl::logic::profile::behind_the_run();
         let _in = carry.enter("frame::put_async");
         let _state = state_here.enter();
         // Bind moved captures as locals after `_in` so they drop while still inside the carried run
