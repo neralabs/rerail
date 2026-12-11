@@ -219,38 +219,38 @@ describe("a shell command's result reads the session folder by its change notice
 
     await command(bridge, "shell-1", async () => await writeFile(edited, "eval(x)\n"));
     expect(listed.folders).toEqual([]);
-    expect(new Set(looked.paths.filter(path => path.endsWith("m.py")))).toEqual(new Set([edited]));
-    expect(checked(audits)).toEqual([["src/pkg_0/m.py"]]);
+    const unchanged = [join(root, "src", "pkg_1", "m.py"), join(root, "src", "pkg_2", "m.py")];
+    expect(looked.paths.filter(path => unchanged.includes(path))).toEqual([]);
+    expect(audits.flatMap(batch => batch.edits.map(({ path, generatedText }) => ({ path, generatedText })))).toEqual([
+      { path: "src/pkg_0/m.py", generatedText: "eval(x)\n" },
+    ]);
   });
 
-  it("reports at a tool-free Stop a folder that became unreadable after the startup walk listed it", async () => {
+  it("reports at a tool-free Stop a folder that became unreadable during another Stop's scan", async () => {
     const root = await workspace();
     const locked = join(root, "src", "pkg_0");
     await unlink(join(locked, "m.py"));
+    const { bridge } = await opened(root, platformWatch(), false);
     const drained = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const pause = async (): Promise<void> => {
+    listed.after.set(locked, async () => {
       drained.resolve();
       await release.promise;
-    };
-    // Linux already rereads new watched folders after the baseline. Overlap that confirmation pass there.
-    listed.after.set(locked, process.platform === "linux" ? async () => { listed.after.set(locked, pause); } : pause);
-    const { bridge } = await startSession(root, platformWatch());
-    expect(await Promise.race([drained.promise.then(() => "listed"), bridge.settleWalk().then(() => "idle")])).toBe("listed");
-    listed.denied.add(locked);
-    const schedule = globalThis.setTimeout;
-    const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) => {
-      // The Stop queues its read in the same stack that starts its wait. Only then can the old read finish.
-      if (ms === BOUNDARY_DISCOVERY_WAIT_MS) release.resolve();
-      return schedule(callback, ms, ...args);
     });
+    const stopping = bridge.checkpoint("turn");
     try {
-      expect((await bridge.checkpoint("turn")).failures).toEqual([{
+      expect(await Promise.race([drained.promise.then(() => "listed"), stopping.then(() => "answered")])).toBe("listed");
+      listed.denied.add(locked);
+      // A subagent's Stop asks for both walks before waiting for them.
+      const alsoStopping = bridge.awaitWalks();
+      release.resolve();
+      const [answer] = await Promise.all([stopping, alsoStopping]);
+      expect(answer.failures).toEqual([{
         clauseId: "source-discovery", code: "source-incomplete", message: "src/pkg_0: EACCES: permission denied, opendir", stage: "scan",
       }]);
     } finally {
-      timer.mockRestore();
       release.resolve();
+      await stopping;
     }
   });
 

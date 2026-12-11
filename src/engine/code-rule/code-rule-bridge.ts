@@ -50,6 +50,7 @@ import { binaryPrefix } from "./binary-prefix.js";
 import { sensitiveByName } from "../path-boundary.js";
 import { containsSecret, scrubSecrets } from "../secret-scrub.js";
 import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./ignore-rule-files.js";
+import type { TreeWatch } from "./tree-watch.js";
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
 import { WorktreeLooks } from "./worktree-look.js";
 import { CheckoutReaders, type CheckoutReader } from "./attribution/checkout-reader.js";
@@ -2532,6 +2533,7 @@ export class CodeRuleBridge {
   readonly #onChangedFile: ((path: string, agentId: string | undefined) => void) | undefined;
   /** The walk of the other worktrees this session shares with others (`worktreeWalks`), else its own, made on first use. */
   #worktreeWalks: WorktreeWalks | (() => WorktreeWalks) | undefined;
+  readonly #sessionWatch: (() => TreeWatch | undefined) | undefined;
   /** The calls of every agent of the repository (`claims`), else this session's own, made on first use. */
   #claims: RepositoryClaims | (() => RepositoryClaims) | undefined;
   /** The checkouts the session works in (`checkouts`): its calls register them, and its walk of other checkouts reads them. */
@@ -2686,6 +2688,8 @@ export class CodeRuleBridge {
        * watch it.
        */
       worktreeWalks?: WorktreeWalks | (() => WorktreeWalks);
+      /** A watch of the session folder, available before the session joins a shared worktree walk. */
+      sessionWatch?: () => TreeWatch | undefined;
       /**
        * The calls of every agent of the bridge's repository, in its runtime or engine service; its own otherwise. Shared,
        * a session takes a change only where the repository's claims give it to the session (`RepositoryClaims`).
@@ -2788,6 +2792,7 @@ export class CodeRuleBridge {
     this.#onIgnoreRulesChanged = options.onIgnoreRulesChanged;
     this.#worktreeWalkGapMs = options.worktreeWalkGapMs;
     this.#worktreeWalks = options.worktreeWalks;
+    this.#sessionWatch = options.sessionWatch;
     this.#claims = options.claims;
     this.#claimsOfCheckout = options.claimsOfCheckout;
     this.#checkouts = options.checkouts ?? ownCheckouts();
@@ -4380,6 +4385,13 @@ export class CodeRuleBridge {
     });
   }
 
+  #watchSessionFolder(discovery: SourceDiscovery): void {
+    if (this.#auditor.workingCheckout === undefined) return;
+    // The baseline can outlive the repository's current walk. Resolve that walk only when joining it.
+    const walks = this.#worktreeWalks;
+    discovery.notices.use(this.#sessionWatch?.() ?? (typeof walks === "function" ? undefined : walks?.sessionWatch()));
+  }
+
   #sharedWorktreeWalks(): WorktreeWalks {
     // A walk given as a function is taken now, at the first walk, so the repository's walk this session joins is the one
     // its other sessions watch then, not one dropped since the session opened.
@@ -4462,7 +4474,7 @@ export class CodeRuleBridge {
   async #walkSources(discovery: SourceDiscovery, checkpoint: DiscoveryCheckpoint, wholeAsked: boolean): Promise<void> {
     const whole = readsWholeFolder(discovery, wholeAsked);
     // Start the watch with the baseline so its follow-up pass can confirm the Linux folder watches before a command result needs them.
-    if (this.#auditor.workingCheckout !== undefined) discovery.notices.use(this.#sharedWorktreeWalks().sessionWatch());
+    this.#watchSessionFolder(discovery);
     // Read beside the walk, as the pass begins: Git names the files once a session, so a whole pass, the session's
     // first among them, never waits for it; one that may read by notices waits, for files Git has named.
     const ignores = discovery.ignoreFiles.ignoresOf(discovery.git, discovery.root);

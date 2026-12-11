@@ -1,10 +1,12 @@
 import * as childProcess from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:child_process", { spy: true });
+vi.mock("node:fs/promises", { spy: true });
 
 /** What each placement's submodule read waits for first, by the checkout it reads: nothing unless a case sets it. */
 const submoduleReads = vi.hoisted(() => ({ before: (_checkout: string): Promise<void> | undefined => undefined }));
@@ -41,7 +43,8 @@ vi.mock("../../../src/engine/code-rule/checkout-code-rule-router.js", async () =
   return actual;
 });
 
-import { codeRuleSchema } from "../../../src/engine/index.js";
+import { codeRuleSchema, RepositoryWorktreeWalks } from "../../../src/engine/index.js";
+import { StampTreeWatch } from "../../engine/code-rule/worktree-walks/support/stamp-tree-watch.js";
 import { RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
 import { testEmbedder } from "../../support/hook-events.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
@@ -216,6 +219,60 @@ describe("a repository's first events in a daemon", () => {
       placing.resolve();
       submoduleReads.before = () => undefined;
       await runtime.dispose();
+    }
+  });
+
+  it("shares the scan of another checkout when a session closes during a new session's baseline", { timeout: 30_000 }, async () => {
+    const { root, checkouts, databasePath } = startedRepository(2);
+    const [main, second, third] = checkouts as [string, string, string];
+    setUpTestRepository(main, { library: [{ kind: "code", rule: printRule }] }, databasePath);
+    const worktreeWalks = new RepositoryWorktreeWalks({ gapMs: 0, treeWatch: new StampTreeWatch({ byFolder: process.platform === "linux" }) });
+    const runtime = new RerailRuntime({ storageRoot: join(root, "sessions"), databasePath, workspaceRoot: main, autostart: false, embedder: testEmbedder, worktreeWalks, discoveryWaitMs: Infinity });
+    const opens = async (sessionId: string, cwd: string): Promise<void> => {
+      await runtime.ingest({ kind: "session-start", eventId: `${sessionId}-start`, session: { host: "claude-code", sessionId, cwd } });
+      await runtime.codeRulesOpened(sessionId);
+    };
+    const stops = (sessionId: string, eventId: string) => runtime.ingest({ kind: "agent-stop", eventId, sessionId, agentId: "helper" });
+    const visits = async (sessionId: string): Promise<void> => {
+      const call = { sessionId, toolCallId: `${sessionId}-visit`, toolName: "Bash", input: { command: "pwd" }, cwd: main };
+      await runtime.ingest({ kind: "call", eventId: `${sessionId}-call`, ...call, effect: effectOf(call.toolName, call.input) });
+      await runtime.ingest({ kind: "result", eventId: `${sessionId}-result`, ...call, output: "" });
+    };
+    const listing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const opendir = vi.mocked(fs.opendir);
+    const { opendir: realOpendir } = await vi.importActual<typeof fs>("node:fs/promises");
+    const mainListings = (): number => opendir.mock.calls.filter(([path]) => path === main).length;
+    try {
+      await opens("first", main);
+      await stops("first", "first-stop");
+      opendir.mockImplementation(async (...args) => {
+        if (args[0] === second) {
+          listing.resolve();
+          await release.promise;
+        }
+        return await realOpendir(...args);
+      });
+      await opens("second", second);
+      await listing.promise;
+      await runtime.closeSession("first");
+      await opens("third", third);
+      // Both sessions have worked in the first checkout, which no longer has a reader of its own.
+      const before = mainListings();
+      await visits("third");
+      await stops("third", "third-stop");
+      const scannedByThird = mainListings();
+      expect(scannedByThird).toBeGreaterThan(before);
+
+      release.resolve();
+      await visits("second");
+      await stops("second", "second-stop");
+      expect(mainListings() - scannedByThird).toBe(0);
+    } finally {
+      release.resolve();
+      await runtime.dispose();
+      worktreeWalks.close();
+      opendir.mockReset();
     }
   });
 
