@@ -123,6 +123,21 @@ test.describe("History by rule over a mature repository", () => {
     await expect(summary).toHaveText("5 Log only violations in the last 30 days", { useInnerText: true });
   });
 
+  test("keeps the filtered total when matching violations cannot be shown", async ({ page, rerail }) => {
+    const ruleId = "typescript-eslint-no-non-null-assertion";
+    await page.route(url => url.pathname === "/api/violations" && url.searchParams.get("ruleId") === ruleId
+      && url.searchParams.get("outcome") === "declined", route =>
+      route.fulfill({ json: { violations: [], total: 1, nextCursor: null } }));
+    await page.goto(await rerail.dashboard("mature", { hash: `history?outcome=declined&rule=${ruleId}` }));
+
+    const empty = content(page).locator(".hnone h3");
+    await expect(empty).toHaveText("Matching violations could not be shown.");
+    await expect(empty).toBeVisible();
+    const summary = content(page).locator(".hsum .tsum");
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText(/\b1 declined violation\b/u);
+  });
+
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "activity?rule=eslint-eqeqeq" }));
 
