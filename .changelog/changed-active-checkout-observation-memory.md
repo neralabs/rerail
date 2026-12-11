@@ -1,1 +1,1 @@
-Rerail uses less daemon memory when sessions read linked worktrees that share a common Git folder. Matching file paths and content digests share memory, while Rerail still tracks changes in each checkout separately.
+Rerail can use less daemon memory when sessions read several linked worktrees of one repository. When Rerail recognizes the worktrees as part of the same repository, it shares matching file paths and content digests but tracks changes in each checkout separately.
