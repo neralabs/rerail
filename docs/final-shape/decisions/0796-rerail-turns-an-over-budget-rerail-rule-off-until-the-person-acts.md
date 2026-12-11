@@ -93,7 +93,8 @@ for a check (another checkout's cold run of the same set reads more, under a lon
   again; a stop made through a link to the checkout is still the repository's; once the rule is edited, it reads as
   running and counts as on, and the status line counts it no longer.
 - `ui-rule-not-running.test.ts`: the dashboard reads such a rule as not running, turned off by Rerail, with the API's
-  reason, and does not count it as on.
+  reason, and does not count it as on; its row's badge and its Enforcement tag, in every rule table, say "Turned off
+  by Rerail" with the reason on hover.
 - `ui-rule-not-running.test.ts`, rendered: the rule's panel heads `Turned off by Rerail: over budget.` with the reason and Try again
   for that rule, also after another rule of the same stop; the Overview's banner names each rule, each opening its
   panel, with Try again for all; the rules list badges each row, the reason on hover.

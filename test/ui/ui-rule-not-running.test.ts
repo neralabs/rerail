@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRerailApi, DatabaseApiStores, operations } from "../../src/api/index.js";
 import { type RuleCatalog, PACKAGE_ROOT, readRuleCatalog, recordCheckout, ruleSettings, setUpRepository } from "../../src/engine/index.js";
 import { toStoredRules } from "../../ui/poll.js";
+import { enforcementOf } from "../../ui/render/enforcement.js";
 import { renderPanel } from "../../ui/render/panel.js";
 import { sheetState } from "../../ui/render/rule-sheet-actions.js";
 import { renderRuleTable } from "../../ui/render/rules.js";
@@ -171,12 +172,16 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     expect(root.findButtons("tryagainall").map(button => button.textContent)).toEqual(["Try them all again"]);
   });
 
-  it("badges its row in the rules list Turned off by Rerail, with the reason on hover", () => {
+  it("badges its row in the rules list, and its Enforcement column, Turned off by Rerail, with the reason on hover", () => {
     const root = installDom();
     twoStopped();
     renderRuleTable(root, [...data.rules.values()]);
-    const badges = root.findAll(node => node.tag === "span" && node.textContent === "Turned off by Rerail");
-    expect(badges).toHaveLength(2);
-    expect(badges[0]!.getAttribute("title")).toBe(REASON);
+    // Each row's badge by its title, and its Enforcement tag (the column of every rule table: Overview, a pack's page,
+    // Custom rules), whose hover is the reason too.
+    const tagged = root.findAll(node => node.tag === "span" && node.textContent === "Turned off by Rerail");
+    expect(tagged).toHaveLength(4);
+    expect(tagged.map(node => node.getAttribute("title"))).toEqual([REASON, REASON, REASON, REASON]);
+    expect(enforcementOf(data.rules.get("complexity-cyclomatic-typescript") as Parameters<typeof enforcementOf>[0]))
+      .toMatchObject({ label: "Turned off by Rerail", tip: REASON });
   });
 });
