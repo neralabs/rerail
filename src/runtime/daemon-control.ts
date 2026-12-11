@@ -29,7 +29,7 @@ import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./daemon/engine-proof.js";
-import { untakenFor } from "../engine/storage/hook-records/untaken-events.js";
+import { hasUntakenEvents, untakenFor } from "../engine/storage/hook-records/untaken-events.js";
 import { schemaUpgradeUnderway, type SchemaUpgrade } from "../engine/storage/schema-upgrade.js";
 import { formatDuration } from "../engine/storage/duration.js";
 import { databasePipeListed, enginePipeListed, isNamedPipe, listPipes, pipeListed, pipeNameOf, pipeServer, type PipeServer, type PipeServerAnswer } from "./daemon/engine-pipe.js";
@@ -1923,10 +1923,11 @@ export async function runningDaemonEngineEndpoint(deadline?: number, machine: Da
  * The daemon the home records, when a hook already waited its whole wait for it and left an event it has not taken
  * since (`untakenFor`): its event loop has not run since then, so a hook asks it nothing and leaves its event behind
  * that one. Only an event in the folder the daemon watches counts (`DaemonState.untakenFolder`), and only while the
- * daemon may still run (`recordedDaemonMayRun`). Reads two files, and on Linux connects once; waits for nothing.
+ * daemon may still run (`recordedDaemonMayRun`). With no event file, the hook reads no daemon state.
  */
 export async function daemonLeftEventUntaken(machine: DaemonMachine = THIS_MACHINE): Promise<DaemonState | undefined> {
   const home = defaultRerailHome(machine.env);
+  if (!hasUntakenEvents(home)) return undefined;
   // A state file that cannot be read says nothing here: the hook asks the daemon, which records why it failed.
   const state = await readDaemonState(join(home, DAEMON_STATE_FILE), machine.platform).catch(() => undefined);
   if (state?.untakenFolder === undefined || !untakenFor(home, state.pid, state.untakenFolder)) return undefined;
