@@ -11,7 +11,7 @@ import { WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.j
 import type { SessionCheckouts } from "../../../../src/engine/code-rule/attribution/registrations.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { asyncGitCalls, discovery, listings } from "./support/bridge-mocks.js";
-import { auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, modifyDeleteBranches, opened, passes, registerBridgeCleanup, repositoryPath, response, shell, shellInWorktree, twoBranches, withWorktree, workingIn, workspace } from "./support/bridge-harness.js";
+import { agentEdits, auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, modifyDeleteBranches, opened, passes, registerBridgeCleanup, repositoryPath, response, shell, shellInWorktree, twoBranches, unattributedBatches, withWorktree, workingIn, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
 vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
@@ -51,7 +51,7 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     expect([changed, kept].map(file => resume?.held.get(repositoryPath(root, file))?.digest)).toEqual([digest("old\nviolation\nmine\n"), digest("b = 1\n")]);
     // Another writer, while the session is suspended. The reopened session works in the worktree again; its walk has no
     // read before it to tell the change from, so no session made it and none records it; the session, which held its
-    // text, audits the file again with no lines of its own, as it does in its own folder.
+    // text, takes the file's text as another writer's, with no audit of its own (#1617).
     await writeFile(changed, "old\nviolation\nmine\ntheirs\n");
     const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
     const second = createBridge(root, { ...auditor(auditGeneratedEdits), ...extra }, {
@@ -65,10 +65,6 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     // The unchanged file's text was read back as the session opened, so its later shell edit there is measured from it.
     await shellInWorktree(second, () => writeFile(kept, "b = 1\ntheirs\n"), worktree);
     expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits, batch.mode])).toEqual([
-      [[{
-        path: repositoryPath(root, changed), language: "python",
-        previousText: "old\nviolation\nmine\ntheirs\n", generatedText: "old\nviolation\nmine\ntheirs\n",
-      }], "log"],
       [[{ path: repositoryPath(root, kept), language: "python", previousText: "b = 1\n", generatedText: "b = 1\ntheirs\n" }], undefined],
     ]);
   });
@@ -184,7 +180,7 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     const { worktree, extra, checkouts } = await withWorktree(root, join(await workspace(), "w"));
     const { bridge, auditGeneratedEdits } = await opened(root, extra, { checkouts });
     await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n"), root);
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.mode, batch.attributed])).toEqual([["log", { attribution: "unattributed", logReason: "unattributed" }]]);
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.mode, batch.attributed])).toEqual([["log", { attribution: "unattributed", logReason: "unattributed", origin: "unknown" }]]);
   });
 
   it("measures a shell edit to a file changed before the session, in a worktree inside its folder, from the text first seen", async () => {
@@ -289,20 +285,37 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     ]);
   });
 
-  it.each(eitherWay)("records nothing a merge wrote beside a modify/delete conflict, in a checkout inside another worktree%s", async (_name, earlier) => {
+  /**
+   * What `auditGeneratedEdits` audited as no agent's change (#1617): nothing at a checkout's first sight, its baseline,
+   * and once a walk has read the checkout (`earlier`), Git's change in one audit in Log, measured from what it replaced.
+   */
+  function gitAudited(auditGeneratedEdits: Parameters<typeof unattributedBatches>[0], earlier: boolean, edits: readonly unknown[]) {
+    expect(unattributedBatches(auditGeneratedEdits).map(batch => [batch.mode, batch.edits])).toEqual(earlier ? [["log", edits]] : []);
+    expect(agentEdits(auditGeneratedEdits)).toEqual([]);
+  }
+  const MERGED_BOTH = (root: string, nested: string) => ({
+    path: repositoryPath(root, join(nested, "src", "both.py")), language: "python", previousText: "1\n2\n3\n4\n5\n6\nours\n",
+  });
+  const SWITCHED = (root: string, nested: string) => [
+    { ...MERGED_BOTH(root, nested), generatedText: "theirs\n2\n3\n4\n5\n6\n7\n" },
+    { path: repositoryPath(root, join(nested, "src", "gone.py")), language: "python", deleted: true, previousReadError: "Source was deleted without a captured preimage" },
+  ];
+
+  it.each(eitherWay)("audits what a merge wrote beside a modify/delete conflict once, as no agent's change, in a checkout inside another worktree%s", async (_name, earlier) => {
     const { root, nested, extra, checkouts } = await checkoutInWorktree({ both: true });
     const { bridge, auditGeneratedEdits } = await openedOn(root, nested, extra, checkouts, earlier);
     await shellInWorktree(bridge, stopMerge(nested), nested);
     expect(await readFile(join(nested, "src", "both.py"), "utf8")).toBe("theirs\n2\n3\n4\n5\n6\nours\n");
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    gitAudited(auditGeneratedEdits, earlier, [{ ...MERGED_BOTH(root, nested), generatedText: "theirs\n2\n3\n4\n5\n6\nours\n" }]);
   });
 
-  it.each(eitherWay)("records nothing a branch switch wrote or removed in a checkout inside another worktree%s, and a file written and committed after it from the branch's text", async (_name, earlier) => {
+  it.each(eitherWay)("audits what a branch switch wrote or removed once, as no agent's change, in a checkout inside another worktree%s, and a file written and committed after it from the branch's text", async (_name, earlier) => {
     const { root, nested, extra, checkouts } = await checkoutInWorktree({ both: true });
     const path = join(nested, "src", "both.py");
     const { bridge, auditGeneratedEdits } = await openedOn(root, nested, extra, checkouts, earlier);
     await shellInWorktree(bridge, () => git(nested, "switch", "--quiet", "other"), nested);
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    gitAudited(auditGeneratedEdits, earlier, SWITCHED(root, nested));
+    auditGeneratedEdits.mockClear();
     // Measured from `other`'s blob only by the `HEAD` the switch left: read before the worktrees' walk, each time.
     await shellInWorktree(bridge, async () => {
       await writeFile(path, "theirs\n2\n3\n4\n5\n6\n7\nmine\n");
@@ -355,14 +368,15 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     ]);
   });
 
-  it.each(eitherWay)("records nothing a branch switch wrote in a checkout inside another worktree whose walk dropped what it kept%s, and a file written and committed after it from the branch's text", async (_name, earlier) => {
+  it.each(eitherWay)("audits what a branch switch wrote once, as no agent's change, in a checkout inside another worktree whose walk dropped what it kept%s, and a file written and committed after it from the branch's text", async (_name, earlier) => {
     const { root, nested, extra: working, checkouts } = await checkoutInWorktree({ both: true });
     const { extra, failing } = failingCheckouts(working);
     const path = join(nested, "src", "both.py");
     const { bridge, auditGeneratedEdits } = await openedOn(root, nested, extra, checkouts, earlier);
     await walkUnlisted(bridge, failing);
     await shellThenWalk(bridge, () => git(nested, "switch", "--quiet", "other"), nested);
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    gitAudited(auditGeneratedEdits, earlier, SWITCHED(root, nested));
+    auditGeneratedEdits.mockClear();
     await shellThenWalk(bridge, async () => {
       await writeFile(path, "theirs\n2\n3\n4\n5\n6\n7\nmine\n");
       git(nested, "commit", "--quiet", "-am", "mine");
@@ -586,8 +600,8 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
 
   // A session lets go of a worktree whose folder went, and one added again at its path is new to it, but the evaluator
   // still holds the text the session's edit left of a file there: the first sight takes the file, though Git's listing
-  // leaves it out, and audits it in `log` mode, which replaces that text with Git's.
-  it("records a file it edited in a worktree Git removed and added again at its path, which Git's listing leaves out", async () => {
+  // leaves it out, as another writer's, with no audit (#1617), and the session's next edit is measured from Git's text.
+  it("takes as another writer's a file it edited in a worktree Git removed and added again at its path, which Git's listing leaves out", async () => {
     const root = await twoBranches();
     const { worktree, extra, checkouts } = await withWorktree(root, join(await workspace(), "w"));
     const { bridge, auditGeneratedEdits } = await opened(root, extra, { checkouts });
@@ -601,7 +615,11 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     git(root, "worktree", "add", "--quiet", worktree, "other");
     auditGeneratedEdits.mockClear();
     await shellInWorktree(bridge, () => undefined);
-    expect(editModes(auditGeneratedEdits)).toEqual([[repositoryPath(root, file), "log"]]);
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    await shellInWorktree(bridge, () => writeFile(file, "old\nviolation\nours\n"), worktree);
+    expect(agentEdits(auditGeneratedEdits)).toEqual([
+      [{ path: repositoryPath(root, file), language: "python", previousText: "old\nviolation\n", generatedText: "old\nviolation\nours\n" }],
+    ]);
   });
 
   // A worktree's first walk is its baseline for every change another writer made there before it (#534), but a change

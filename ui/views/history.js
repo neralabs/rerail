@@ -6,8 +6,9 @@
  * steer of it reached the agent), or Declined (a steer of it the agent declined with `rerail feedback`). The All · Log only · Steered · Declined chips (`?outcome=`) rank the list
  * by one outcome's count. Each row is one violation (decision 0793), however many checks found it ("found 3 times"); it
  * shows its outcome, its steers when it had more than one, and the agent's reasons under a declined one.
- * Violations no agent claimed (unattributed) are in no outcome: the summary shows how many beside the rule's figures,
- * a link to those alone (`?attribution=unattributed`), and their rows read No session · unattributed. A shared violation's
+ * Violations no agent claimed (unattributed) count in the rule's figures as Log only, and the summary shows how many of
+ * them there are, a link to those alone (`?attribution=unattributed`); their rows read No session · unattributed, or
+ * the Git command that made the change. A shared violation's
  * row names each agent whose edits were in it. Each row names the checkout or worktree its check ran in.
  */
 import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
@@ -292,8 +293,8 @@ function renderSummary(line, id) {
 }
 
 /**
- * Beside the figures, never in them: how many of the rule's violations no agent claimed, a link to those alone, and
- * under that filter the way back to all of them.
+ * Of the figures: how many of the rule's violations no agent claimed, a link to those alone, and under that filter the
+ * way back to all of them.
  */
 function renderUnattributed(link, n) {
   const only = ui.histAttribution === "unattributed";

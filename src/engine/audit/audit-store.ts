@@ -25,6 +25,7 @@ import {
   type AuditScope,
   type AuditStatus,
   type AuditRuleProvenance,
+  type Claimant,
   type LogReason,
 } from "./audit.js";
 import type { AgentRef } from "../adapter-contract.js";
@@ -327,8 +328,8 @@ export interface RepositoryAuditEntryPage {
 /**
  * What one rule's audits in a time range say about it; absent evidence is zeros, never a guess. A violation is the
  * rule broken at one place in one checkout (`violationIdentity`, decision 0793): each counts once however many audits
- * found it, so a rule's figure is the length of its list less its unattributed rows. Unattributed audits
- * (`AuditAttribution`) stay out of every figure but `unattributedViolations`.
+ * found it, so a rule's figure is the length of its list. Unattributed audits (`AuditAttribution`) count as any other's
+ * (#1617), and `unattributedViolations` says how many of the violations only they found.
  */
 export interface RuleActivityTotals {
   violations: number;
@@ -338,7 +339,7 @@ export interface RuleActivityTotals {
   audits: number;
   /** Of `violations`, those every audit in range recorded in Log mode, the coding agent never told: the mode at the time, not the rule's mode now. */
   loggedViolations: number;
-  /** Violations unattributed audits in range recorded and no agent's audit in range found, each once as for `violations`, counted apart. */
+  /** Of `violations`, those only unattributed audits in range found, no agent's audit: changes no agent claimed, which steered no one. */
   unattributedViolations: number;
 }
 
@@ -391,6 +392,10 @@ export interface ViolationHistoryEntry {
   attribution: AuditAttribution | null;
   /** Why the audit ran in Log mode; null for a Steer audit or one recorded before it. */
   logReason: LogReason | null;
+  /** Where the change the audit checked came from (`AuditRecord.origin`); `ongoing` for one recorded before sources were. */
+  origin: AuditOrigin;
+  /** The Git command that made it, where `origin` is `git` and Rerail could tell (`AuditRecord.gitOperation`). */
+  gitOperation: string | null;
 }
 
 export interface ViolationHistoryPage {
@@ -460,6 +465,16 @@ function paging(query: Pick<AuditQuery, "limit" | "offset">): { limit: number; o
   };
 }
 
+/**
+ * Where the change `input` checks came from, as recorded (`AuditInput.origin`): what its start says, else what its
+ * attribution proves, else `unknown`. Never `ongoing`, which only audits recorded before sources were kept hold (#1617).
+ * The Git operation only with a Git origin.
+ */
+function changeOrigin(input: AuditInput): { origin: AuditOrigin; gitOperation: string | null } {
+  const origin = input.origin ?? (input.attribution === "writer" || input.attribution === "tie" ? "agent" : "unknown");
+  return { origin, gitOperation: origin === "git" ? input.gitOperation ?? null : null };
+}
+
 function record(source: AuditSource, row: AuditReadRow, claimants: AgentRef[]): AuditRecord {
   const { ruleRevisions, ruleProvenance, paths, violations, failures } = readLists(source, row);
   const blindFiles = blindFilePaths(failures);
@@ -470,6 +485,7 @@ function record(source: AuditSource, row: AuditReadRow, claimants: AgentRef[]): 
     recordedBy: row.recordedBy,
     attribution: row.attribution,
     logReason: row.logReason,
+    gitOperation: row.gitOperation,
     claimants,
     workspaceRoot: row.workspaceRoot,
     scope: row.scope,
@@ -492,24 +508,36 @@ function record(source: AuditSource, row: AuditReadRow, claimants: AgentRef[]): 
   };
 }
 
-/** The records of `rows`, each with its claimants, read for all of them in one statement. */
+/** The records of `rows`, each with its claimants and their evidence, read for all of them in one statement. */
 function records(source: AuditSource, rows: readonly AuditReadRow[]): AuditRecord[] {
-  const claimants = readClaimants(source.database, rows.map(row => row.auditId));
+  const claimants = readClaimants(source.database, rows.map(row => row.auditId), true);
   return rows.map(row => record(source, row, claimants.get(row.auditId) ?? []));
 }
 
-/** `AuditReader.claimants`: an `agent_id` of `''` is the session's own agent, which an `AgentRef` names with none. */
-function readClaimants(database: RerailDatabase, auditIds: readonly string[]): Map<string, AgentRef[]> {
-  const claimants = new Map<string, AgentRef[]>();
+/**
+ * `AuditReader.claimants`: an `agent_id` of `''` is the session's own agent, which an `AgentRef` names with none. With
+ * `evidence`, each claimant with what Rerail kept of why it claims the change (`Claimant`); absent for one recorded
+ * before.
+ */
+function readClaimants(database: RerailDatabase, auditIds: readonly string[], evidence = false): Map<string, Claimant[]> {
+  const claimants = new Map<string, Claimant[]>();
   if (auditIds.length === 0) return claimants;
   // The ids go in as one JSON array, as `workspaceRoots` passes them.
-  const rows = database.select({ auditId: auditClaimants.auditId, sessionId: auditClaimants.sessionId, agentId: auditClaimants.agentId })
+  const rows = database.select({
+    auditId: auditClaimants.auditId, sessionId: auditClaimants.sessionId, agentId: auditClaimants.agentId,
+    basis: auditClaimants.basis, toolCallId: auditClaimants.toolCallId,
+  })
     .from(auditClaimants)
     .where(sql`${auditClaimants.auditId} IN (SELECT value FROM json_each(${JSON.stringify(auditIds)}))`)
     .orderBy(sql`rowid`)
     .all();
-  for (const { auditId, sessionId, agentId } of rows) {
-    const claimant: AgentRef = agentId === "" ? { sessionId } : { sessionId, agentId };
+  for (const { auditId, sessionId, agentId, basis, toolCallId } of rows) {
+    const claimant: Claimant = {
+      sessionId,
+      ...(agentId === "" ? {} : { agentId }),
+      ...(evidence && basis !== null ? { basis } : {}),
+      ...(evidence && toolCallId !== null ? { toolCallId } : {}),
+    };
     const known = claimants.get(auditId);
     if (known === undefined) claimants.set(auditId, [claimant]);
     else known.push(claimant);
@@ -542,8 +570,9 @@ function auditOwner(database: RerailDatabase, input: AuditInput): Pick<typeof au
  */
 function claimantRows(auditId: string, input: AuditInput): Array<typeof auditClaimants.$inferInsert> {
   if (input.attribution === "unattributed") return [];
-  const claimants = input.claimants ?? (input.attribution === "writer" ? [{ sessionId: input.sessionId }] : []);
-  const rows = new Map(claimants.map(({ sessionId, agentId = "" }) => [JSON.stringify([sessionId, agentId]), { auditId, sessionId, agentId }]));
+  const claimants: readonly Claimant[] = input.claimants ?? (input.attribution === "writer" ? [{ sessionId: input.sessionId }] : []);
+  const rows = new Map(claimants.map(({ sessionId, agentId = "", basis = null, toolCallId = null }) =>
+    [JSON.stringify([sessionId, agentId]), { auditId, sessionId, agentId, basis, toolCallId }]));
   return [...rows.values()];
 }
 
@@ -878,19 +907,16 @@ function listRepositoryAuditEntries(
  * decision; a coding agent must not change this count to contradict it, and stops to ask a maintainer if a change
  * seems to need it. Every finding of a violation in range is one violation however many audits recorded it, or
  * sessions it was reported to; it is Log only when every finding of it in range was. The rollup rows in range drive
- * the read, each an `audit_violations_key` probe for its owner's findings, so the unattributed findings, most of a long
- * history, are not read; a session's findings and the repository's are probed apart, each with `=`
- * (`audit-history.ts`).
+ * the read, each an `audit_violations_key` probe for its owner's findings; a session's findings and the repository's are
+ * probed apart, each with `=` (`audit-history.ts`).
  *
  * A rule's sessions are those whose audits recorded one, and those that claimed a tie that did (`audit_claimants`; an
  * unattributed audit has no claimant): a tie belongs to no session, and each session that claimed it was steered for it.
  * In one repository's figures, both the tie and the session are that repository's.
  *
- * Unattributed violations have no rollup row and their audits no rule set use; they are counted apart, from
- * `audit_violations` (its `audit_violations_place` index, which holds what the count reads), by the same identity: the
- * repository's own check records an unfixed violation again every time it runs, which adds no violation, and one an
- * agent's audit found in range is that violation, counted with the rule's others, so a place counts here only when
- * every finding of it in range is unattributed.
+ * An unattributed audit's findings count as any other's (#1617), by the same identity: the repository's own check
+ * records an unfixed violation again every time it runs, which adds no violation. Of them, `unattributedViolations`
+ * holds those whose every finding in range is unattributed: one an agent's audit found too is that agent's.
  */
 function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Repository, checkout?: string): Map<string, RuleActivityTotals> {
   const inCheckout = (alias: string) => (checkout === undefined ? sql`` : sql` AND ${sql.raw(`${alias}.workspace_root`)} = ${checkout}`);
@@ -921,48 +947,39 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
     ),
     recorded AS MATERIALIZED (
       SELECT seen.ruleId AS ruleId, ${violationIdentity("violation")} AS violation, violation.logged AS logged,
-        violation.session_id AS sessionId, violation.started_at AS startedAt
+        violation.session_id AS sessionId, violation.started_at AS startedAt, violation.attribution IS 'unattributed' AS unattributed
       FROM seen CROSS JOIN ${auditViolations} violation
         ON violation.session_id = seen.sessionId AND violation.rule_id = seen.ruleId
           AND violation.violation_key = seen.violationKey AND violation.started_at >= ${since}
       WHERE seen.sessionId IS NOT NULL${inCheckout("violation")}
       UNION ALL
-      SELECT seen.ruleId, ${violationIdentity("violation")}, violation.logged, NULL, violation.started_at
+      SELECT seen.ruleId, ${violationIdentity("violation")}, violation.logged, NULL, violation.started_at, violation.attribution IS 'unattributed'
       FROM seen CROSS JOIN ${auditViolations} violation
         ON violation.session_id IS NULL AND violation.rule_id = seen.ruleId
           AND violation.violation_key = seen.violationKey AND violation.started_at >= ${since}
-      WHERE seen.sessionId IS NULL AND violation.repository_id = seen.repositoryId AND violation.attribution IS NOT 'unattributed'${inCheckout("violation")}
+      WHERE seen.sessionId IS NULL AND violation.repository_id = seen.repositoryId${inCheckout("violation")}
     ),
-    -- One row for each violation: Log only when every finding of it in range was logged.
+    -- One row for each violation: Log only when every finding of it in range was logged, unattributed when every one was.
     decided AS (
-      SELECT ruleId, violation, min(logged) AS logged FROM recorded GROUP BY ruleId, violation
+      SELECT ruleId, violation, min(logged) AS logged, min(unattributed) AS unattributed FROM recorded GROUP BY ruleId, violation
     ),
     violations AS (
-      SELECT ruleId, count(*) AS violations, sum(logged) AS loggedViolations FROM decided GROUP BY ruleId
+      SELECT ruleId, count(*) AS violations, sum(logged) AS loggedViolations, sum(unattributed) AS unattributedViolations
+      FROM decided GROUP BY ruleId
     ),
+    -- Each session that claimed a tie found in range: read from the ties alone, as the rollup's rows of no session hold
+    -- the repository's unattributed violations too, which no session claims.
     claimed AS (
-      SELECT DISTINCT seen.ruleId AS ruleId, claim.session_id AS sessionId, violation.started_at AS startedAt
-      FROM seen CROSS JOIN ${auditViolations} violation
-        ON violation.session_id IS NULL AND violation.rule_id = seen.ruleId
-          AND violation.violation_key = seen.violationKey AND violation.started_at >= ${since}
+      SELECT DISTINCT violation.rule_id AS ruleId, claim.session_id AS sessionId, violation.started_at AS startedAt
+      FROM ${auditViolations} violation INDEXED BY audit_violations_tie
       JOIN ${auditClaimants} claim ON claim.audit_id = violation.audit_id
-      WHERE seen.sessionId IS NULL AND violation.repository_id = seen.repositoryId AND ${scopedSessions(sql`claim.session_id`, repositoryId)}${inCheckout("violation")}
+      WHERE violation.attribution = 'tie' AND violation.rule_id IS NOT NULL AND violation.started_at >= ${since}
+        AND ${scopedOwner(sql`violation.session_id`, sql`violation.repository_id`, repositoryId)}
+        AND ${scopedSessions(sql`claim.session_id`, repositoryId)}${inCheckout("violation")}
     ),
     reach AS (
       SELECT ruleId, count(DISTINCT sessionId) AS sessions, max(lastSeenAt) AS lastSeenAt
       FROM (${reachSource})
-      GROUP BY ruleId
-    ),
-    -- Each violation in range no agent's audit found: its findings, read in place order from the place index alone.
-    unattributed AS (
-      SELECT ruleId, count(*) AS unattributedViolations FROM (
-        SELECT found.rule_id AS ruleId
-        FROM ${auditViolations} found INDEXED BY audit_violations_place
-        WHERE found.rule_id IS NOT NULL AND found.started_at >= ${since}
-          AND ${scopedOwner(sql`found.session_id`, sql`found.repository_id`, repositoryId)}${inCheckout("found")}
-        GROUP BY found.rule_id, found.workspace_root, found.violation_key
-        HAVING max(found.attribution IS NOT 'unattributed') = 0
-      )
       GROUP BY ruleId
     ),
     uses AS (
@@ -979,8 +996,6 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
     measured AS (
       SELECT ruleId FROM violations
       UNION
-      SELECT ruleId FROM unattributed
-      UNION
       SELECT ruleId FROM audited
     )
     SELECT
@@ -990,11 +1005,10 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
       reach.lastSeenAt AS lastSeenAt,
       coalesce(audited.audits, 0) AS audits,
       coalesce(violations.loggedViolations, 0) AS loggedViolations,
-      coalesce(unattributed.unattributedViolations, 0) AS unattributedViolations
+      coalesce(violations.unattributedViolations, 0) AS unattributedViolations
     FROM measured
     LEFT JOIN violations ON violations.ruleId = measured.ruleId
     LEFT JOIN reach ON reach.ruleId = measured.ruleId
-    LEFT JOIN unattributed ON unattributed.ruleId = measured.ruleId
     LEFT JOIN audited ON audited.ruleId = measured.ruleId
   `);
   return new Map(rows.map(row => [row.ruleId, {
@@ -1069,6 +1083,8 @@ interface HistoryRow {
   findings: string;
   attribution: AuditAttribution | null;
   logReason: LogReason | null;
+  origin: AuditOrigin;
+  gitOperation: string | null;
 }
 
 /**
@@ -1107,6 +1123,8 @@ function readableHistory(source: AuditSource, rows: readonly HistoryRow[]): Viol
         .map(([auditId, ruleId, sessionId, at, logged]) => ({ auditId, ruleId, sessionId, at, logged: logged === 1 })),
       attribution: row.attribution,
       logReason: row.logReason,
+      origin: row.origin,
+      gitOperation: row.gitOperation,
     });
   }
   return entries;
@@ -1274,6 +1292,7 @@ function listViolationHistory(source: AuditSource, query: ViolationHistoryQuery,
       (CASE WHEN held.readable THEN ${audits.violations} -> ('$[' || page.ordinal || ']') END) AS payload,
       page.audit_id AS auditId, page.ordinal AS ordinal, page.session_id AS sessionId, page.started_at AS at,
       ${sessions.host} AS host, page.attribution AS attribution, ${audits.logReason} AS logReason,
+      ${audits.origin} AS origin, ${audits.gitOperation} AS gitOperation,
       (SELECT min(each.logged) FROM members each WHERE each.page_audit = page.audit_id AND each.page_ordinal = page.ordinal) AS logged,
       (SELECT json_group_array(json_array(each.audit_id, each.rule_id, each.session_id, each.started_at, each.logged))
         FROM (SELECT * FROM members each WHERE each.page_audit = page.audit_id AND each.page_ordinal = page.ordinal
@@ -1330,7 +1349,6 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
           workspaceRoot: input.workspaceRoot,
           scope: input.scope,
           mode: input.mode,
-          origin: input.origin ?? "ongoing",
           revision: input.revision,
           catalogRevision: input.catalogRevision,
           ruleRevisions: input.ruleRevisions,
@@ -1347,6 +1365,7 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
           failures: [],
           attribution: input.attribution ?? null,
           logReason: input.logReason ?? null,
+          ...changeOrigin(input),
         })
         .run();
       if (claimants.length > 0) database.insert(auditClaimants).values(claimants).run();

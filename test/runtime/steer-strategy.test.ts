@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   codeRuleSchema,
@@ -148,6 +149,14 @@ describe("The rewind steer strategy", () => {
         content: expect.stringContaining("Rerail rolled back these files because the edit breaks the rule below: `existing.py` is back as before the edit."),
       })]);
       expect(await readFile(join(session.root, "existing.py"), "utf8")).toBe(before);
+      // The rollback's audit, in Log, records Rerail as what made the change (#1617).
+      const database = new Database(join(session.root, "rerail.sqlite"), { readonly: true });
+      try {
+        expect(database.prepare("SELECT mode, log_reason AS logReason, origin FROM audits WHERE origin = 'rerail'").all())
+          .toEqual([{ mode: "log", logReason: "rewind", origin: "rerail" }]);
+      } finally {
+        database.close();
+      }
       // The turn's walk sees Rerail's own write, not an uncaptured edit, and the restored file's own violation is not steered.
       expect(await session.turnEnd()).toEqual([]);
       expect(await session.prompt()).toEqual([]);

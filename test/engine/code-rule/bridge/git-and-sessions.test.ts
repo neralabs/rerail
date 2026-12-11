@@ -3,12 +3,13 @@ import { appendFile, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { CodeRuleBridge, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
+import { CodeRuleBridge, type SessionReaders, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
+import { CheckoutReaders } from "../../../../src/engine/code-rule/attribution/checkout-reader.js";
 import { RepositoryClaims } from "../../../../src/engine/code-rule/attribution/claims.js";
 import type { CodeRuleEditBatch } from "../../../../src/engine/code-rule/code-rule.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { asyncGitCalls, discovery } from "./support/bridge-mocks.js";
-import { auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, listsBranches, nestedCheckout, opened, passes, readsHead, registerBridgeCleanup, response, shell, twoBranches, whileVerdictsRead, workingIn, workspace } from "./support/bridge-harness.js";
+import { agentEdits, auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, listsBranches, nestedCheckout, opened, passes, readsHead, registerBridgeCleanup, response, shell, twoBranches, unattributedBatches, whileVerdictsRead, workingIn, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
 vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
@@ -31,18 +32,22 @@ describe("CodeRuleBridge and Git's own writes under core.autocrlf", () => {
     return root;
   }
 
-  it("audits nothing a checkout wrote with CRLF line breaks", async () => {
+  it("audits what a checkout wrote with CRLF line breaks once, as no agent's, from the text it held before", async () => {
     const root = await crlfBranches();
     const { bridge, auditGeneratedEdits } = await opened(root);
-    await expect(shell(bridge, () => git(root, "checkout", "--quiet", "other"))).resolves.toEqual([]);
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    await shell(bridge, () => git(root, "checkout", "--quiet", "other"));
+    expect(agentEdits(auditGeneratedEdits)).toEqual([]);
+    expect(unattributedBatches(auditGeneratedEdits).flatMap(batch => batch.edits)).toContainEqual(
+      { path: "src/a.py", language: "python", previousText: "old\r\n", generatedText: "old\r\nviolation\r\n" },
+    );
   });
 
-  it("audits nothing restored from another branch with CRLF line breaks", async () => {
+  it("audits what was restored from another branch with CRLF line breaks once, as no agent's", async () => {
     const root = await crlfBranches();
     const { bridge, auditGeneratedEdits } = await opened(root);
-    await expect(shell(bridge, () => git(root, "checkout", "other", "--", "src/a.py"))).resolves.toEqual([]);
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    await shell(bridge, () => git(root, "checkout", "other", "--", "src/a.py"));
+    expect(agentEdits(auditGeneratedEdits)).toEqual([]);
+    expect(unattributedBatches(auditGeneratedEdits).map(batch => batch.edits.map(edit => edit.path))).toEqual([["src/a.py"]]);
   });
 
   it("audits a shell write with an LF line a checkout never writes, though another branch holds its text with LF", async () => {
@@ -89,8 +94,8 @@ describe("CodeRuleBridge and Git's own writes under core.autocrlf", () => {
       git(root, "checkout", "--", "src/a.py");
       await awaitClockAfter(join(root, "src", "a.py"));
       const { bridge, auditGeneratedEdits } = await opened(root);
-      await expect(shell(bridge, () => git(root, "checkout", "--quiet", "other")), setup.attributes).resolves.toEqual([]);
-      expect(auditGeneratedEdits, setup.attributes).not.toHaveBeenCalled();
+      await shell(bridge, () => git(root, "checkout", "--quiet", "other"));
+      expect(agentEdits(auditGeneratedEdits), setup.attributes).toEqual([]);
     }
   });
 
@@ -114,24 +119,45 @@ describe("CodeRuleBridge and Git's own writes under core.autocrlf", () => {
       await awaitClockAfter(join(root, "src", "a.py"));
       const { bridge, auditGeneratedEdits } = await opened(root);
       // A checkout writes every LF without its CR as CRLF here, whatever else the blob holds.
-      await expect(shell(bridge, () => git(root, "checkout", "--quiet", "other")), setup.attributes).resolves.toEqual([]);
-      expect(auditGeneratedEdits, setup.attributes).not.toHaveBeenCalled();
+      await shell(bridge, () => git(root, "checkout", "--quiet", "other"));
+      expect(agentEdits(auditGeneratedEdits), setup.attributes).toEqual([]);
     }
   });
 });
 
 describe("CodeRuleBridge and Git's own writes", () => {
   it.each([
-    ["checkout", ["checkout", "--quiet", "other"]],
-    ["switch", ["switch", "--quiet", "other"]],
-    ["a fast-forward merge", ["merge", "--quiet", "--ff-only", "other"]],
-    ["a rebase", ["rebase", "--quiet", "other"]],
-    ["a hard reset", ["reset", "--quiet", "--hard", "other"]],
-  ])("audits nothing %s rewrote", async (_name, command) => {
+    ["checkout", ["checkout", "--quiet", "other"], "checkout"],
+    ["switch", ["switch", "--quiet", "other"], "checkout"],
+    ["a fast-forward merge", ["merge", "--quiet", "--ff-only", "other"], "merge"],
+    ["a rebase", ["rebase", "--quiet", "other"], "rebase"],
+    ["a hard reset", ["reset", "--quiet", "--hard", "other"], "reset"],
+  ])("audits what %s rewrote once, as no agent's change, in Log, with Git's operation, measured from the files it replaced (#1617)", async (_name, command, operation) => {
     const root = await twoBranches();
     const { bridge, auditGeneratedEdits } = await opened(root);
-    await expect(shell(bridge, () => git(root, ...command))).resolves.toEqual([]);
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    await shell(bridge, () => git(root, ...command));
+    expect(agentEdits(auditGeneratedEdits)).toEqual([]);
+    const audits = unattributedBatches(auditGeneratedEdits);
+    expect(audits.map(batch => [batch.mode, batch.attributed])).toEqual([
+      ["log", { attribution: "unattributed", logReason: "unattributed", origin: "git", gitOperation: operation }],
+    ]);
+    expect([...audits[0]!.edits].sort((a, b) => a.path.localeCompare(b.path))).toEqual([
+      { path: "src/a.py", language: "python", previousText: "old\n", generatedText: "old\nviolation\n" },
+      { path: "src/gone.py", language: "python", previousReadError: "Source was deleted without a captured preimage", deleted: true },
+      { path: "src/new.py", language: "python", generatedText: "violation\n" },
+    ]);
+  });
+
+  // Review of #1628 (F1): a file the commit Git moved from does not hold, but which the session saw, is no file Git added:
+  // the walk found it with the digest it had (`uncapturedDigest`), so its audit is measured from the text the session
+  // last saw, not from none, which would report every line as Git's.
+  it("measures Git's write over an untracked file the session wrote from the text the session saw", async () => {
+    const root = await twoBranches();
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    await shell(bridge, () => writeFile(join(root, "src", "new.py"), "mine\n"));
+    await shell(bridge, () => git(root, "reset", "--quiet", "--hard", "other"));
+    const edits = unattributedBatches(auditGeneratedEdits).flatMap(batch => batch.edits).filter(edit => edit.path === "src/new.py");
+    expect(edits).toEqual([{ path: "src/new.py", language: "python", previousText: "mine\n", generatedText: "violation\n" }]);
   });
 
   it.each([
@@ -145,13 +171,13 @@ describe("CodeRuleBridge and Git's own writes", () => {
     ["a restore from its source", (root: string) => git(root, "restore", "--source", "other", "src/a.py")],
     // Rerail cannot tell a write of the same bytes from a restore, and takes it for one (docs/reference.md).
     ["a plain write of exactly its text", (root: string) => writeFile(join(root, "src", "a.py"), "old\nviolation\n")],
-  ])("audits nothing restored from another branch by %s, and measures the next shell edit from it", async (_name, restore) => {
+  ])("audits what was restored from another branch by %s once, as no agent's, and measures the next shell edit from it", async (_name, restore) => {
     const root = await twoBranches();
     const { bridge, auditGeneratedEdits } = await opened(root);
-    await expect(shell(bridge, () => restore(root))).resolves.toEqual([]);
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    await shell(bridge, () => restore(root));
+    expect(unattributedBatches(auditGeneratedEdits).map(batch => batch.edits.map(edit => edit.path))).toEqual([["src/a.py"]]);
     await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nviolation\nmine\n"));
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+    expect(agentEdits(auditGeneratedEdits)).toEqual([
       [{ path: "src/a.py", language: "python", previousText: "old\nviolation\n", generatedText: "old\nviolation\nmine\n" }],
     ]);
   });
@@ -183,7 +209,7 @@ describe("CodeRuleBridge and Git's own writes", () => {
     const { bridge, auditGeneratedEdits } = await opened(root);
     await shell(bridge, () => git(root, "checkout", "--quiet", "other"));
     await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nviolation\nmine\n"));
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+    expect(agentEdits(auditGeneratedEdits)).toEqual([
       [{ path: "src/a.py", language: "python", previousText: "old\nviolation\n", generatedText: "old\nviolation\nmine\n" }],
     ]);
   });
@@ -193,7 +219,7 @@ describe("CodeRuleBridge and Git's own writes", () => {
     const { bridge, auditGeneratedEdits } = await opened(root);
     git(root, "checkout", "--quiet", "other");
     await bridge.checkpoint("turn");
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    expect(agentEdits(auditGeneratedEdits)).toEqual([]);
   });
 
   it("keeps auditing a file written and committed in one command, against the tree before the commit", async () => {
@@ -291,9 +317,10 @@ describe("CodeRuleBridge and Git's own writes", () => {
       left = whileVerdictsRead(listsBranches, () => git(root, "commit", "--quiet", "-m", "mine"));
     });
     expect(left).toEqual([]);
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+    expect(agentEdits(auditGeneratedEdits)).toEqual([
       [{ path: "src/mine.py", language: "python", generatedText: "mine\n" }],
     ]);
+    expect(unattributedBatches(auditGeneratedEdits).map(batch => batch.edits.map(edit => edit.path))).toEqual([["src/new.py"]]);
   });
 
   // Reading Git again costs one more process only where a reading takes a change for Git's: a walk whose changes Git did
@@ -325,7 +352,7 @@ describe("CodeRuleBridge and Git's own writes", () => {
       );
     });
     expect(left).toEqual([]);
-    expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits)).toEqual([
+    expect(agentEdits(auditGeneratedEdits).flat()).toEqual([
       { path: "src/late.py", language: "python", generatedText: "late\n" },
     ]);
   });
@@ -362,26 +389,27 @@ describe("CodeRuleBridge and Git's own writes", () => {
       git(root, "checkout", "--quiet", "other");
       await writeFile(join(root, "src", "a.py"), "old\nviolation\nmine\n");
     });
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+    expect(agentEdits(auditGeneratedEdits)).toEqual([
       [{ path: "src/a.py", language: "python", previousText: "old\nviolation\n", generatedText: "old\nviolation\nmine\n" }],
     ]);
   });
 
-  it("still tells the auditor, with no generated lines and in log mode, of a file this session had changed", async () => {
+  it("audits a file this session had changed that Git restored once, as no agent's, in Log, with no generated lines", async () => {
     const root = await twoBranches();
     const { bridge, auditGeneratedEdits } = await opened(root);
     await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nmine\n"));
     await shell(bridge, () => git(root, "restore", "src/a.py"));
     expect(auditGeneratedEdits.mock.calls.at(-1)?.[1]).toMatchObject({
       mode: "log",
-      edits: [{ path: "src/a.py", language: "python", previousText: "old\n", generatedText: "old\n" }],
+      attributed: { attribution: "unattributed" },
+      edits: [{ path: "src/a.py", language: "python", previousText: "old\nmine\n", generatedText: "old\n" }],
     });
     expect(auditGeneratedEdits).toHaveBeenCalledTimes(2);
   });
 
   // No walk reads the `HEAD` of a checkout inside the session's folder until one finds a change in it. The reading of
   // Git's verdicts that stands then keeps its `HEAD` as the checkout's first snapshot, which the restore is judged from.
-  it("still tells the auditor, in log mode, of a file it had changed that Git restored, in a checkout inside the session's folder", async () => {
+  it("audits a file it had changed that Git restored once, as no agent's, in a checkout inside the session's folder", async () => {
     const { root, nested, extra } = await nestedCheckout();
     git(nested, "config", "core.autocrlf", "false");
     const { bridge, auditGeneratedEdits } = await opened(root, extra);
@@ -389,7 +417,8 @@ describe("CodeRuleBridge and Git's own writes", () => {
     await shell(bridge, () => git(nested, "restore", "src/gone.py"));
     expect(auditGeneratedEdits.mock.calls.at(-1)?.[1]).toMatchObject({
       mode: "log",
-      edits: [{ path: "lib/src/gone.py", language: "python", previousText: "gone\nours\n", generatedText: "gone\nours\n" }],
+      attributed: { attribution: "unattributed" },
+      edits: [{ path: "lib/src/gone.py", language: "python", previousText: "gone\nours\nmine\n", generatedText: "gone\nours\n" }],
     });
     expect(auditGeneratedEdits).toHaveBeenCalledTimes(2);
   });
@@ -397,7 +426,7 @@ describe("CodeRuleBridge and Git's own writes", () => {
   // The same, where a command commits there as the first walk to find a change in that checkout reads Git: the walk's
   // first reading read `HEAD` before the commit. The reading that stands read it after, so the restore that follows is
   // judged from the commit, not from a `HEAD` the checkout no longer had.
-  it("still tells the auditor, in log mode, of a file Git restored in a checkout inside the session's folder whose first walk met a commit", async () => {
+  it("audits a file Git restored once, as no agent's, in a checkout inside the session's folder whose first walk met a commit", async () => {
     const { root, nested, extra } = await nestedCheckout();
     git(nested, "config", "core.autocrlf", "false");
     const { bridge, auditGeneratedEdits } = await opened(root, extra);
@@ -412,7 +441,8 @@ describe("CodeRuleBridge and Git's own writes", () => {
     await shell(bridge, () => git(nested, "restore", "src/gone.py"));
     expect(auditGeneratedEdits.mock.calls.at(-1)?.[1]).toMatchObject({
       mode: "log",
-      edits: [{ path: "lib/src/gone.py", language: "python", previousText: "gone\nours\n", generatedText: "gone\nours\n" }],
+      attributed: { attribution: "unattributed" },
+      edits: [{ path: "lib/src/gone.py", language: "python", previousText: "gone\nours\nmine\n", generatedText: "gone\nours\n" }],
     });
     expect(auditGeneratedEdits).toHaveBeenCalledTimes(2);
   });
@@ -455,14 +485,15 @@ describe("CodeRuleBridge and Git's own writes", () => {
     }
   });
 
-  it("audits nothing a merge wrote when it stopped on a conflict, and a later shell edit from the conflicted text", async () => {
+  it("audits what a merge wrote when it stopped on a conflict once, as no agent's, and a later shell edit from the conflicted text", async () => {
     const root = await twoBranches();
     await writeFile(join(root, "src", "a.py"), "old\nours\n");
     git(root, "commit", "--quiet", "-am", "ours");
     await awaitClockAfter(join(root, "src", "a.py"));
     const { bridge, auditGeneratedEdits } = await opened(root);
     await shell(bridge, () => { try { git(root, "merge", "--quiet", "other"); } catch { /* The conflict is the point. */ } });
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    expect(agentEdits(auditGeneratedEdits)).toEqual([]);
+    expect(unattributedBatches(auditGeneratedEdits).flatMap(batch => batch.edits)).toContainEqual(expect.objectContaining({ path: "src/a.py", previousText: "old\nours\n" }));
     await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nresolved\n"));
     const [edit] = auditGeneratedEdits.mock.calls.at(-1)![1].edits;
     expect(edit).toMatchObject({ path: "src/a.py", generatedText: "old\nresolved\n" });
@@ -470,16 +501,16 @@ describe("CodeRuleBridge and Git's own writes", () => {
     expect(edit?.previousReadError).toBeUndefined();
   });
 
-  it("audits nothing a merge wrote when it stopped on a modify/delete conflict, and a later shell edit from our text", async () => {
+  it("audits what a merge wrote when it stopped on a modify/delete conflict once, as no agent's, and a later shell edit from our text", async () => {
     const root = await twoBranches();
     await writeFile(join(root, "src", "gone.py"), "gone\nours\n");
     git(root, "commit", "--quiet", "-am", "ours");
     await awaitClockAfter(join(root, "src", "gone.py"));
     const { bridge, auditGeneratedEdits } = await opened(root);
     await shell(bridge, () => { try { git(root, "merge", "--quiet", "other"); } catch { /* The conflict is the point. */ } });
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    expect(agentEdits(auditGeneratedEdits)).toEqual([]);
     await shell(bridge, () => writeFile(join(root, "src", "gone.py"), "gone\nours\nmine\n"));
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+    expect(agentEdits(auditGeneratedEdits)).toEqual([
       [{ path: "src/gone.py", language: "python", previousText: "gone\nours\n", generatedText: "gone\nours\nmine\n" }],
     ]);
   });
@@ -700,13 +731,13 @@ describe("CodeRuleBridge and Git's own writes", () => {
     expect(auditGeneratedEdits.mock.calls[0]?.[1].mode).not.toBe("log");
   });
 
-  it("audits nothing a merge wrote beside a modify/delete conflict, in a worktree of another repository inside the session's folder that it works in", async () => {
+  it("audits what a merge wrote beside a modify/delete conflict only as no agent's, in a worktree of another repository inside the session's folder that it works in", async () => {
     const { root, nested } = await nestedCheckout({ both: true, linked: true });
     const { bridge, auditGeneratedEdits } = await opened(root, checkoutsAt(root, [nested]), { checkouts: workingIn(nested) });
     await shell(bridge, () => { try { git(nested, "merge", "--quiet", "other"); } catch { /* The conflict is the point. */ } });
     await bridge.settleWorktreeWalk();
     expect(await readFile(join(nested, "src", "both.py"), "utf8")).toBe("theirs\n2\n3\n4\n5\n6\nours\n");
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    expect(agentEdits(auditGeneratedEdits)).toEqual([]);
   });
 
   it("starts no Git process for a checkout inside the session's folder until its index file changes", async () => {
@@ -783,12 +814,13 @@ describe("CodeRuleBridge and Git's own writes", () => {
 
 describe("CodeRuleBridge and another session's writes", () => {
   /** Two sessions open on `root` in this process, sharing its observations as the runtime does, with their baselines taken. */
-  async function twoSessions(root: string) {
+  /** Two sessions in `root`, each with its own reader of it unless given `readers` to share, as one daemon's are. */
+  async function twoSessions(root: string, readers?: SessionReaders) {
     const observations: SourceObservationCache = new Map();
     const claims = new RepositoryClaims();
     const open = async (sessionId: string) => {
       const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
-      const bridge = createBridge(root, auditor(auditGeneratedEdits), { observations, claims });
+      const bridge = createBridge(root, auditor(auditGeneratedEdits), { observations, claims, ...(readers === undefined ? {} : { readers }) });
       await bridge.openWorkspace(sessionId);
       await bridge.checkpoint("turn");
       return { bridge, auditGeneratedEdits };
@@ -909,18 +941,40 @@ describe("CodeRuleBridge and another session's writes", () => {
     ]);
   });
 
-  it("tells the auditor, with no generated lines and in log mode, of a file it had changed that the other session then changed", async () => {
+  // The other session's own result audited its change: this one takes it as another writer's, with no audit of its own
+  // (#1617), and measures its next shell edit of the file from it.
+  it("takes the other session's change to a file it had changed as another writer's, with no audit", async () => {
     const root = await twoBranches();
     const [a, b] = await twoSessions(root);
     await shell(b.bridge, () => appendFile(join(root, "src", "a.py"), "theirs\n"));
     await awaitClockPastNow();
     await shell(a.bridge, () => appendFile(join(root, "src", "a.py"), "mine\n"));
     await b.bridge.checkpoint("turn");
-    expect(b.auditGeneratedEdits.mock.calls.at(-1)?.[1]).toMatchObject({
-      mode: "log",
-      edits: [{ path: "src/a.py", language: "python", previousText: "old\ntheirs\nmine\n", generatedText: "old\ntheirs\nmine\n" }],
-    });
-    expect(b.auditGeneratedEdits).toHaveBeenCalledTimes(2);
+    expect(b.auditGeneratedEdits).toHaveBeenCalledTimes(1);
+    await shell(b.bridge, () => appendFile(join(root, "src", "a.py"), "again\n"));
+    expect(b.auditGeneratedEdits.mock.calls.at(-1)?.[1].edits).toEqual([
+      { path: "src/a.py", language: "python", previousText: "old\ntheirs\nmine\n", generatedText: "old\ntheirs\nmine\nagain\n" },
+    ]);
+  });
+
+  // #1617: the session whose evaluator did not audit Git's change keeps Git's text for its next edit, but its evaluator
+  // never held that text, so a suspension does not hand it on as the session's.
+  it("holds no text Git wrote that another session audited, keeping it for its next edit only", async () => {
+    const root = await twoBranches();
+    await writeFile(join(root, "src", "a.py"), "old\nours\n");
+    git(root, "commit", "--quiet", "-am", "ours");
+    await awaitClockAfter(join(root, "src", "a.py"));
+    const sessions = await twoSessions(root, new CheckoutReaders());
+    const [a, b] = sessions;
+    await shell(a.bridge, () => { try { git(root, "merge", "--quiet", "other"); } catch { /* The conflict is the point. */ } });
+    await b.bridge.checkpoint("turn");
+    const auditedBy = sessions.filter(({ auditGeneratedEdits }) => unattributedBatches(auditGeneratedEdits).length > 0);
+    expect(auditedBy).toHaveLength(1);
+    const other = sessions.find(session => session !== auditedBy[0])!;
+    expect(other.auditGeneratedEdits).not.toHaveBeenCalled();
+    expect([...(await other.bridge.walkResume())?.held.keys() ?? []]).not.toContain("src/a.py");
+    await shell(other.bridge, () => writeFile(join(root, "src", "a.py"), "old\nresolved\n"));
+    expect(other.auditGeneratedEdits.mock.calls.at(-1)?.[1].edits[0]?.previousText).toContain("<<<<<<<");
   });
 
   it("takes a removal for the session whose command made it, by its folder's stamp", async () => {

@@ -1,4 +1,5 @@
 import type { AgentRef } from "../../adapter-contract.js";
+import type { ClaimBasis } from "../../audit/audit.js";
 import { reaches } from "./command-reach.js";
 
 /**
@@ -62,7 +63,7 @@ export class RepositoryClaims {
     this.#forgetReleased(at);
     let calls = this.#running.get(key);
     if (calls === undefined) this.#running.set(key, (calls = new Map()));
-    if (!calls.has(callId)) calls.set(callId, { ...call, start: at, agent });
+    if (!calls.has(callId)) calls.set(callId, { ...call, start: at, agent, callId });
   }
 
   /** The call ends at `at`; `ok` says its result came and did not fail, as only then an edit tool's result checked its write. */
@@ -136,7 +137,8 @@ export class RepositoryClaims {
    * across its stamp (`covering`), so an agent this registry judged out is told apart from one it knows nothing of.
    * `checkoutOf` names the checkout a folder is in, as the asker names the change's: asked at each decision, so a
    * worktree Git added after a call began is found where it is now. `declared` are the agents a program said wrote the
-   * file (`rerail provenance claim`): each claims it as a call running in its home would, never above that.
+   * file (`rerail provenance claim`): each claims it as a call running in its home would, never above that. Each
+   * claimant comes with the evidence that put it in its rank (`evidence`), so a wrong tie can be traced (#1617).
    */
   claimsOn(change: ObservedChange, checkoutOf: (folder: string) => string = folder => folder, declared: readonly AgentRef[] = []): Claims {
     // A folder reaches its own checkout, and every checkout nested below it, as a command run there writes anywhere under it.
@@ -150,7 +152,12 @@ export class RepositoryClaims {
       return found;
     };
     const covering = new Map<string, AgentRef>();
-    const rank: Array<Map<string, AgentRef>> = [new Map(), new Map(), new Map(), new Map()];
+    const rank: Array<Map<string, ClaimEvidence & { readonly start: number }>> = [new Map(), new Map(), new Map(), new Map()];
+    // An agent's evidence in a rank is its call that began last there: the one nearest the change.
+    const claim = (tier: number, key: string, call: KeptCall, basis: ClaimBasis): void => {
+      const held = rank[tier]!.get(key);
+      if (held === undefined || held.start <= call.start) rank[tier]!.set(key, { agent: call.agent, basis, callId: call.callId, start: call.start });
+    };
     for (const call of this.#calls()) {
       if (!ranAcross(call, change.stamp, change.since)) continue;
       const key = agentKey(call.agent);
@@ -158,28 +165,37 @@ export class RepositoryClaims {
       // A read writes nothing, and a dispatch's writes are the dispatched agent's own calls: either only covers the stamp.
       if (call.kind === "read" || call.kind === "dispatch") continue;
       const tier = atHome(key) ? 2 : 3;
+      const present: ClaimBasis = tier === 2 ? "in-checkout" : "reached-in";
       if (call.kind === "edit") {
         // An edit tool writes only the files it names: one whose result did not check it claims them by time alone.
-        if (call.named.includes(change.path)) rank[call.end !== undefined && call.outcome === "ok" ? 0 : tier]!.set(key, call.agent);
+        if (!call.named.includes(change.path)) continue;
+        if (call.end !== undefined && call.outcome === "ok") claim(0, key, call, "edit-tool");
+        else claim(tier, key, call, present);
         continue;
       }
       // A call that names no folder runs in its agent's home.
-      if (call.targets.some(target => reaches(target, change.path))) rank[1]!.set(key, call.agent);
-      else if (call.folders.length > 0 ? inCheckout(call.folders) : atHome(key)) rank[tier]!.set(key, call.agent);
+      if (call.targets.some(target => reaches(target, change.path))) claim(1, key, call, "command-target");
+      else if (call.folders.length > 0 ? inCheckout(call.folders) : atHome(key)) claim(tier, key, call, present);
     }
     for (const agent of declared) {
       const key = agentKey(agent);
       covering.set(key, agent);
-      rank[atHome(key) ? 2 : 3]!.set(key, agent);
+      // A call of the agent's in the rank is evidence enough; the declaration is kept where there is none.
+      const tier = atHome(key) ? 2 : 3;
+      if (!rank[tier]!.has(key)) rank[tier]!.set(key, { agent, basis: "declared", start: Number.NEGATIVE_INFINITY });
     }
     // Presence alone (rank 3, homed or reached in) never claims for an agent that started another claimant there: a
     // subagent's main agent, or the session whose command started this one.
-    const present = [...rank[2]!.values(), ...rank[3]!.values()];
+    const present = [...rank[2]!.values(), ...rank[3]!.values()].map(({ agent }) => agent);
     for (const claimants of [rank[2]!, rank[3]!]) {
-      for (const [key, agent] of [...claimants]) if (present.some(other => this.#startedAgent(agent, other))) claimants.delete(key);
+      for (const [key, { agent }] of [...claimants]) if (present.some(other => this.#startedAgent(agent, other))) claimants.delete(key);
     }
-    const deciding = rank.find(claimants => claimants.size > 0);
-    return { agents: [...(deciding?.values() ?? [])], covering: [...covering.values()] };
+    const deciding = [...(rank.find(claimants => claimants.size > 0)?.values() ?? [])];
+    return {
+      agents: deciding.map(({ agent }) => agent),
+      evidence: deciding.map(({ agent, basis, callId }) => (callId === undefined ? { agent, basis } : { agent, basis, callId })),
+      covering: [...covering.values()],
+    };
   }
 
   /** Whether `ancestor` started `agent`, directly or through the agents between them. */
@@ -234,8 +250,19 @@ export interface ObservedChange {
 export interface Claims {
   /** The agents the change is attributed to; two or more is a tie, none is no claim. */
   readonly agents: readonly AgentRef[];
+  /** What put each of `agents` in the deciding rank, in the same order. */
+  readonly evidence: readonly ClaimEvidence[];
   /** Every agent with a call that ran across the change's stamp, claimant or not. */
   readonly covering: readonly AgentRef[];
+}
+
+/**
+ * Why an agent claims a change (`ClaimBasis`), and the call that did, where one did: a program's declaration names none.
+ */
+export interface ClaimEvidence {
+  readonly agent: AgentRef;
+  readonly basis: ClaimBasis;
+  readonly callId?: string;
 }
 
 /** The most finished calls kept for an agent; past this the oldest go, and a change made in one is judged without it. */
@@ -256,6 +283,7 @@ export const RELEASED_CALLS_MS = 1_200_000;
 
 interface RunningCall extends ClaimingCall {
   readonly agent: AgentRef;
+  readonly callId: string;
   readonly start: number;
 }
 

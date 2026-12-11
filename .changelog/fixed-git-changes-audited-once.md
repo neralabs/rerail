@@ -1,0 +1,1 @@
+A branch switch, merge, rebase or reset is now checked once for the repository, from the files it replaced, and its findings name the Git command; before, each open session checked Git's files as its own work, from their new text. Every check records where its change came from, and a shared change records each session's tool call.

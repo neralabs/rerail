@@ -261,11 +261,14 @@ describe("RerailLocalChecks", () => {
       },
     } as unknown as RrLocalPool;
 
-    const started: { owner: string | undefined }[] = [];
+    const started: { owner: string | undefined; origin?: string | undefined; gitOperation?: string | undefined }[] = [];
     const results: AuditResult[] = [];
     const steers: string[] = [];
     const audits: AuditRecorder = {
-      start: record => { started.push({ owner: record.owner }); return `audit-${started.length}`; },
+      start: record => {
+        started.push({ owner: record.owner, ...(record.origin === undefined ? {} : { origin: record.origin }), ...(record.gitOperation === undefined ? {} : { gitOperation: record.gitOperation }) });
+        return `audit-${started.length}`;
+      },
       finish: (_id, result) => { results.push(result); },
       progress: () => undefined,
       interrupt: () => undefined,
@@ -289,15 +292,16 @@ describe("RerailLocalChecks", () => {
     await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1\n", previousText: "" }], 1, "ai-output", "steer", "session");
     expect(ran).toHaveLength(0);
 
-    // Formatter's write arrives as owner "repository": it must NOT consume or delete the session's preimage.
-    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\n", previousText: "const bad = 1\n" }], 2, "ai-output", "steer", "repository");
-    expect(started).toEqual([{ owner: "repository" }]);
+    // Formatter's write arrives as owner "repository": it must NOT consume or delete the session's preimage. Its audit
+    // records where the change came from (#1617).
+    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\n", previousText: "const bad = 1\n" }], 2, "ai-output", "steer", "repository", { origin: "unknown" });
+    expect(started).toEqual([{ owner: "repository", origin: "unknown" }]);
     expect(steers).toEqual([]);
 
     // Session's next write still uses its original preimage (previousText: "") and steers on the earlier bad line.
     writeFileSync(join(root, "a.ts"), "const bad = 1;\nconst ok = 2;\n");
     await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\nconst ok = 2;\n", previousText: "const bad = 1;\n" }], 3, "ai-output", "steer", "session");
-    expect(started).toEqual([{ owner: "repository" }, { owner: "session" }]);
+    expect(started).toEqual([{ owner: "repository", origin: "unknown" }, { owner: "session", origin: "agent" }]);
     expect(results[1]!.violations).toHaveLength(1);
     expect(steers).toHaveLength(1);
 
@@ -311,5 +315,46 @@ describe("RerailLocalChecks", () => {
     await retried;
     expect(ran).toHaveLength(3);
     expect(steers).toHaveLength(2);
+  });
+
+  // Review of #1628 (F2): one audit records one origin, so deferred files of changes made otherwise are checked apart.
+  it("checks the deferred files of changes made otherwise apart at turn end, each in an audit of its own origin", async () => {
+    const root = tempDir("rr-local-origins-");
+    const tsRule = makeRule(tempDir("rr-local-origins-rules-"), "no-bad", ["**/*.ts"], "typescript");
+    const ran: string[][] = [];
+    const pool = {
+      run: async (request: RrLocalRequest): Promise<RrLocalOutcome> => {
+        ran.push([...request.inputFiles]);
+        return { status: "completed", files: request.inputFiles.length, wallMs: 1, peakRssBytes: 1, failures: [], findings: [] };
+      },
+    } as unknown as RrLocalPool;
+    const started: { origin: string | undefined; paths: readonly string[] | undefined }[] = [];
+    const audits: AuditRecorder = {
+      start: record => `audit-${started.push({ origin: record.origin, paths: record.paths })}`,
+      finish: () => undefined,
+      progress: () => undefined,
+      interrupt: () => undefined,
+    };
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => [tsRule],
+      catalogRevision: () => "v1",
+      audits,
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool,
+    });
+    // Both files differ on disk from what their change wrote, so both wait for the turn's end.
+    writeFileSync(join(root, "agent.ts"), "other\n");
+    writeFileSync(join(root, "rewound.ts"), "other\n");
+    await checks.check([{ path: "agent.ts", language: "typescript", generatedText: "const a = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    await checks.check([{ path: "rewound.ts", language: "typescript", generatedText: "const b = 1;\n", previousText: "" }], 2, "ai-output", "log", "session", { origin: "rerail" });
+    expect(ran).toEqual([]);
+    writeFileSync(join(root, "agent.ts"), "const a = 1;\n");
+    writeFileSync(join(root, "rewound.ts"), "const b = 1;\n");
+    await checks.turnEnded();
+    expect(started).toEqual([{ origin: "agent", paths: ["agent.ts"] }, { origin: "rerail", paths: ["rewound.ts"] }]);
+    expect(ran).toEqual([["agent.ts"], ["rewound.ts"]]);
   });
 });

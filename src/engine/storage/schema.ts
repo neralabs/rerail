@@ -8,6 +8,7 @@ import {
   AUDIT_ORIGINS,
   AUDIT_STATUSES,
   AUDIT_SCOPES,
+  CLAIM_BASES,
   LOG_REASONS,
   type AuditAttribution,
   type AuditFailure,
@@ -468,7 +469,10 @@ export const audits = sqliteTable(
     workspaceRoot: text("workspace_root").notNull(),
     scope: text("scope", { enum: AUDIT_SCOPES }).$type<AuditScope>().notNull(),
     mode: text("mode", { enum: AUDIT_MODES }).$type<AuditMode>().notNull(),
-    /** What started the audit (`AuditOrigin`); an older Rerail's inserts take the default. */
+    /**
+     * Where the change the audit checks came from (`AuditOrigin`), or `scan`. Every insert names it; the default stays
+     * because the step that added the column (`audits-origin`) gave every row before it that value, read from here.
+     */
     origin: text("origin", { enum: AUDIT_ORIGINS }).$type<AuditOrigin>().notNull().default("ongoing"),
     revision: integer("revision").notNull(),
     /** Immutable catalog digest the run evaluated against; null when it never reached evaluation. */
@@ -505,6 +509,8 @@ export const audits = sqliteTable(
     attribution: text("attribution", { enum: AUDIT_ATTRIBUTIONS }).$type<AuditAttribution>(),
     /** Why the audit ran in Log mode (`LogReason`); null for a Steer audit or one recorded before it. */
     logReason: text("log_reason", { enum: LOG_REASONS }).$type<LogReason>(),
+    /** Of a change Git made (`origin` `git`), the operation its reflog names; null for any other origin, or where it names none. */
+    gitOperation: text("git_operation"),
   },
   table => [
     index("audits_session_started").on(table.sessionId, table.startedAt, table.auditId),
@@ -531,7 +537,8 @@ export const audits = sqliteTable(
 /**
  * The agents an audit steered (`AuditInput.claimants`): a writer audit's one, which its session owns, and each agent of
  * a tie, which no session owns. `agent_id` is `''` for the session's own agent. A session's views read a tie through
- * these rows. They go with their audit.
+ * these rows. They go with their audit. Each keeps the evidence its agent had (`Claimant`), so a wrong tie can be
+ * traced.
  */
 export const auditClaimants = sqliteTable(
   "audit_claimants",
@@ -541,10 +548,15 @@ export const auditClaimants = sqliteTable(
       .references(() => audits.auditId, { onDelete: "cascade" }),
     sessionId: text("session_id").notNull(),
     agentId: text("agent_id").notNull().default(""),
+    /** Why the agent claims the change (`ClaimBasis`); null for a claimant recorded before Rerail kept it. */
+    basis: text("basis", { enum: CLAIM_BASES }),
+    /** The agent's tool call that claims it; null for a declaration, or a claimant recorded before. */
+    toolCallId: text("tool_call_id"),
   },
   table => [
     primaryKey({ columns: [table.auditId, table.sessionId, table.agentId] }),
     index("audit_claimants_session").on(table.sessionId, table.auditId),
+    check("audit_claimants_basis", sql`${table.basis} IN (${sql.raw(inList(CLAIM_BASES))})`),
   ],
 );
 
@@ -654,10 +666,14 @@ export const auditViolations = sqliteTable(
     // The same maxima for a repository's own audits, whose rows share the null session.
     index("audit_violations_repository_key").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.sessionId} IS NULL`),
     // A violation's findings, whatever their owner: one index probe by its rule, checkout and key (decision 0793). It
-    // holds the owner and attribution too, so the history's total, its tests of which finding a violation is shown by,
-    // and a rule's unattributed violations, which the rollup leaves out, read the index alone.
+    // holds the owner and attribution too, so the history's total and its tests of which finding a violation is shown by
+    // read the index alone.
     index("audit_violations_place").on(table.ruleId, table.workspaceRoot, table.violationKey, table.startedAt, table.sessionId,
       table.repositoryId, table.attribution),
+    // A tie's findings, which a session's figures read as its own (`TIED` in `session-store.ts`) and a rule's sessions
+    // count the claimants of (`ruleActivity`): few among the repository's, whose unattributed findings the rollup holds
+    // as well (#1617).
+    index("audit_violations_tie").on(table.repositoryId, table.ruleId, table.violationKey).where(sql`${table.attribution} = 'tie'`),
   ],
 );
 
@@ -880,7 +896,7 @@ export function sessionInCheckout(checkoutPath: string): SQL {
     OR EXISTS (
       SELECT 1 FROM ${audits}
       WHERE ${audits.sessionId} = ${sessions.sessionId}
-        AND ${audits.origin} = 'ongoing'
+        AND ${audits.origin} <> 'scan'
         AND ${audits.workspaceRoot} = ${checkoutPath}
     )
     OR EXISTS (
@@ -888,7 +904,7 @@ export function sessionInCheckout(checkoutPath: string): SQL {
       JOIN ${audits} claimed_audit ON claimed_audit.audit_id = claim.audit_id
       WHERE claim.session_id = ${sessions.sessionId}
         AND claimed_audit.session_id IS NULL
-        AND claimed_audit.origin = 'ongoing'
+        AND claimed_audit.origin <> 'scan'
         AND claimed_audit.workspace_root = ${checkoutPath}
     ))`;
 }

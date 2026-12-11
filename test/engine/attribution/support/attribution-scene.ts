@@ -14,7 +14,7 @@ import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join, relative, sep } from "node:path";
 import Database from "better-sqlite3";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import { DatabaseApiStores, invokeOperation, operations } from "../../../../src/api/index.js";
 import { ADAPTER_CAPABILITIES, type AdapterDelivery, type AdapterEvent, type AdapterSession, type CallEffect, type RerailHost } from "../../../../src/engine/adapter-contract.js";
 import { SqliteAuditStore, type RuleActivityTotals, type ViolationHistoryEntry } from "../../../../src/engine/audit/audit-store.js";
@@ -75,6 +75,10 @@ export interface RecordedAudit {
   readonly workspaceRoot: string;
   /** `writer`, `tie` or `unattributed`. */
   readonly attribution: string | undefined;
+  /** Where the change came from: `agent`, `git`, `rerail`, `unknown`, `scan` or `none` (#1617). */
+  readonly origin: string;
+  /** Of Git's change, the operation its reflog names. */
+  readonly gitOperation: string | undefined;
   /** The paths it checked, relative to `workspaceRoot`. */
   readonly paths: readonly string[];
   /** One entry per violation it found. */
@@ -98,6 +102,8 @@ function joined(...answers: Answer[]): Answer {
 
 /** A call begun and not ended: `end` is its result. */
 export interface RunningCall {
+  /** The call's tool call id, as the host named it. */
+  readonly id: string;
   /** What the call's start answered (`PreToolUse`): where Rerail could stop or steer the call itself. */
   readonly started: Answer;
   end(options?: { failed?: boolean }): Promise<Answer>;
@@ -198,6 +204,8 @@ export interface Scene {
   auditsOf(path: string): RecordedAudit[];
   /** The sessions an audit steered (`audit_claimants`). */
   claimants(auditId: string): string[];
+  /** The evidence each of an audit's claimants had (`audit_claimants`), by session. */
+  evidence(auditId: string): Array<{ session: string; basis: string | null; toolCallId: string | null }>;
   /** The rule's figures in History by rule. */
   activity(): (RuleActivityTotals & Record<string, unknown>) | undefined;
   /** The rule's violations in the history, newest first, as the dashboard lists them. */
@@ -206,6 +214,10 @@ export interface Scene {
   watched(): string[];
   /** The session that started `sessionId`, as the store records it (`sessions.dispatched_by_*`); undefined for none. */
   lineage(sessionId: string): { sessionId: string; agentId?: string } | undefined;
+  /**
+   * Ends the scene, once every audit it recorded names its change's source: none left null, none `unknown` for an
+   * agent's change, and every claimant with its evidence (#1617).
+   */
   close(): Promise<void>;
 }
 
@@ -340,13 +352,13 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
           const toolCallId = nextId("write");
           const started = await call(toolCallId, "Write", { file_path: path, content: text }, { kind: "edit", files: [path] }, cwd);
           await writeFileIn(path, text);
-          return { started, end: async ({ failed = false } = {}) => await result(toolCallId, "Write", failed) };
+          return { id: toolCallId, started, end: async ({ failed = false } = {}) => await result(toolCallId, "Write", failed) };
         },
         async shell(command, { cwd, background = false } = {}) {
           const toolCallId = nextId("shell");
           const input = { command, ...(background ? { run_in_background: true } : {}) };
           const started = await call(toolCallId, "Bash", input, { kind: "command", command, shell: "posix", background }, cwd);
-          return { started, end: async ({ failed = false } = {}) => await result(toolCallId, "Bash", failed) };
+          return { id: toolCallId, started, end: async ({ failed = false } = {}) => await result(toolCallId, "Bash", failed) };
         },
         async run(command, run, { cwd, touches } = {}) {
           const running = await calls.shell(command, cwd === undefined ? {} : { cwd });
@@ -425,6 +437,8 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
           mode: row.mode as "steer" | "log",
           workspaceRoot: String(row.workspace_root),
           attribution: row.attribution === undefined || row.attribution === null ? undefined : String(row.attribution),
+          origin: String(row.origin),
+          gitOperation: row.git_operation === undefined || row.git_operation === null ? undefined : String(row.git_operation),
           paths: JSON.parse(String(row.paths_json ?? "[]")) as string[],
           ruleIds: violations.flatMap(violation => (violation.ruleId === undefined ? [] : [violation.ruleId])),
         };
@@ -488,6 +502,15 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
         database.close();
       }
     },
+    evidence(auditId) {
+      const database = new Database(databasePath, { readonly: true });
+      try {
+        return database.prepare(`SELECT session_id AS session, basis, tool_call_id AS toolCallId FROM audit_claimants
+          WHERE audit_id = ? ORDER BY session_id`).all(auditId) as Array<{ session: string; basis: string | null; toolCallId: string | null }>;
+      } finally {
+        database.close();
+      }
+    },
     activity: () => store.ruleActivity(0).get(RULE) as (RuleActivityTotals & Record<string, unknown>) | undefined,
     history: () => store.listViolationHistory({ since: 0, ruleId: RULE, limit: 100 }).violations as Array<ViolationHistoryEntry & Record<string, unknown>>,
     watched: () => checkouts.filter(checkout => watch.folders.has(checkout)),
@@ -508,6 +531,17 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
       walks.close();
       store.close();
       opening.mockRestore();
+      const database = new Database(databasePath, { readonly: true });
+      try {
+        const count = (query: string) => (database.prepare(query).get() as { n: number }).n;
+        expect({
+          withoutOrigin: count("SELECT count(*) AS n FROM audits WHERE origin = 'ongoing'"),
+          agentsUnknown: count("SELECT count(*) AS n FROM audits WHERE origin = 'unknown' AND attribution IS NOT 'unattributed'"),
+          claimantsWithoutEvidence: count("SELECT count(*) AS n FROM audit_claimants WHERE basis IS NULL"),
+        }, "every audit names where its change came from (#1617)").toEqual({ withoutOrigin: 0, agentsUnknown: 0, claimantsWithoutEvidence: 0 });
+      } finally {
+        database.close();
+      }
     },
   };
 }

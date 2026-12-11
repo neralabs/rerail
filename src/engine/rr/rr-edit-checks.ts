@@ -21,13 +21,13 @@
  */
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
-import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, type ChangeMadeBy, isCoverageGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import type { CheckoutRrSession, RrSessionCheck, RrSessionFindings } from "./rr-checkout-session.js";
-import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
+import { asWritten, MADE_BY_AGENT, reportScope, type Gathered } from "./rr-edit-runs.js";
 import { ruleSetFingerprints } from "./rr-over-budget.js";
 import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -107,10 +107,12 @@ export class RerailEditChecks {
    * change no session made (`owner` `repository`) is recorded as the repository's and steers no one, and only the
    * session's own files go to the runs after edits, as they run only for a session.
    */
-  async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
+  async check(
+    edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session", madeBy: ChangeMadeBy = MADE_BY_AGENT,
+  ): Promise<void> {
     if (this.#closed) return;
-    this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner);
-    const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, revision, scope, mode));
+    this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode, madeBy }, owner);
+    const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, { revision, scope, mode, madeBy }));
     const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
     this.#handOver(files.filter(file => !written.includes(file)), owner);
     if (written.length === 0) return;
@@ -121,7 +123,7 @@ export class RerailEditChecks {
   }
 
   /** The files of `edits` the session could not read, each recorded as a failure to read it, none run. */
-  #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner): void {
+  #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode" | "madeBy">, owner: AuditOwner): void {
     if (edits.length === 0) return;
     const check = this.#begin(edits.map(edit => ({ edit, base: edit, ...at })), owner);
     const failures = edits.map(edit => ({ clauseId: "source", code: "source-incomplete" as const, message: edit.readError!, path: edit.path, stage: "read" as const }));
@@ -148,11 +150,11 @@ export class RerailEditChecks {
   }
 
   /** `edit` as a check's file: it reports what was written since the oldest edit of it no check reported. */
-  #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode): Gathered {
+  #gathered(edit: CodeRuleEdit, at: Pick<Gathered, "revision" | "scope" | "mode" | "madeBy">): Gathered {
     const base = this.#bases.get(edit.path) ?? edit;
     this.#bases.set(edit.path, base);
-    this.#newest.set(edit.path, revision);
-    return { edit, base, revision, scope, mode };
+    this.#newest.set(edit.path, at.revision);
+    return { edit, base, ...at };
   }
 
   /**
@@ -267,6 +269,7 @@ export class RerailEditChecks {
       ruleRevisions: rules.map(rule => ({ ruleId: rule.id, revision: rule.provenance.revision })),
       paths: files.map(file => file.edit.path),
       ruleProvenance: rules.map(rule => rule.provenance),
+      ...files.at(-1)!.madeBy,
     }));
   }
 

@@ -89,31 +89,31 @@ describe("History's rule list", () => {
 });
 
 describe("unattributed violations in History", () => {
-  it("stay out of every outcome, and list beside the rule's figures under All only", () => {
+  // #1617: each counts once in the rule's figures, as Log only (its audit was a Log audit, which told no one).
+  it("count in the rule's figures as Log only, and are said apart as how many of them", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")], ["b", storedRule("b", "Beta")], ["c", storedRule("c", "Gamma")]]);
     data.activity = {
-      a: fired(2, { unattributedViolations: 4 }),
-      b: fired(0, { unattributedViolations: 3 }),
+      a: fired(6, { loggedViolations: 4, unattributedViolations: 4 }),
+      b: fired(3, { loggedViolations: 3, unattributedViolations: 3 }),
       c: fired(1, { loggedViolations: 1 }),
       off: fired(0, { measured: false, unattributedViolations: 5 }),
     };
 
-    expect(outcomesOf("a")).toEqual({ all: 2, logged: 0, steered: 2, unsent: 0, declined: 0 });
+    expect(outcomesOf("a")).toEqual({ all: 6, logged: 4, steered: 2, unsent: 0, declined: 0 });
     expect(unattributedOf("a")).toBe(4);
     expect(unattributedOf("off")).toBe(0);
-    // A rule whose only violations in range are unattributed lists under All, after those with counted ones.
-    expect(rankedRules("all").map(r => [r.id, r.count, r.unattributed])).toEqual([["a", 2, 4], ["c", 1, 0], ["b", 0, 3]]);
+    expect(rankedRules("all").map(r => [r.id, r.count, r.unattributed])).toEqual([["a", 6, 4], ["b", 3, 3], ["c", 1, 0]]);
     expect(rankedRules("steered").map(r => r.id)).toEqual(["a"]);
-    expect(rankedRules("logged").map(r => r.id)).toEqual(["c"]);
+    expect(rankedRules("logged").map(r => r.id)).toEqual(["a", "b", "c"]);
   });
 
   it("keep History from reading empty, in range or before it", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")]]);
-    data.activity = { a: fired(0, { unattributedViolations: 1 }) };
+    data.activity = { a: fired(1, { loggedViolations: 1, unattributedViolations: 1 }) };
     expect(historyEmpty()).toBeNull();
 
     data.activity = {};
-    data.activityAll = { a: fired(0, { unattributedViolations: 1 }) };
+    data.activityAll = { a: fired(1, { loggedViolations: 1, unattributedViolations: 1 }) };
     data.activityAllSessions = { started: 2, withViolations: 0 };
     expect(historyEmpty()).toEqual({ kind: "nothingInRange" });
   });

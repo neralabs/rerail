@@ -276,7 +276,7 @@ describe("a walk of the other worktrees with change notices", () => {
     expect(edits(noticed)).toEqual(edits(everyWorktree));
   });
 
-  it("records nothing a merge wrote beside a modify/delete conflict in a checkout inside another worktree, and a shell edit of the conflicted file, as walks of every worktree do", async () => {
+  it("audits what a merge wrote beside a modify/delete conflict once, in a checkout inside another worktree, and records a shell edit of the conflicted file, as walks of every worktree do", async () => {
     const { worktrees, checkouts } = await repository();
     const nested = join(worktrees[2]!, "lib");
     await mkdir(nested);
@@ -306,7 +306,12 @@ describe("a walk of the other worktrees with change notices", () => {
     for (const { auditGeneratedEdits } of sessions) auditGeneratedEdits.mockClear();
     expect(() => git(nested, "merge", "--quiet", "other")).toThrow();
     await turn(...sessions);
-    expect(edits(noticed)).toEqual([]);
+    // What the merge wrote is audited once, as no agent's change (#1617), by each daemon: each session here is one's.
+    expect(edits(noticed)).toEqual(edits(everyWorktree));
+    expect(edits(noticed)).toEqual([
+      [[{ path: "../w3/lib/both.py", language: "python", previousText: "1\n2\n3\n4\n5\n6\nours\n", generatedText: "theirs\n2\n3\n4\n5\n6\nours\n" }], "log"],
+    ]);
+    for (const { auditGeneratedEdits } of sessions) auditGeneratedEdits.mockClear();
     await awaitClockAfter(join(nested, "both.py"));
     await commandWrites(sessions, nested, noticing, worktrees[2]!, join(nested, "gone.py"), "gone\nours\nmine\n");
     await turn(...sessions);

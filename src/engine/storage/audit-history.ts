@@ -22,8 +22,8 @@ import { sql, type SQL } from "drizzle-orm";
  * (`schema.ts`). A row of one kind is matched by its own key with `=`, in a statement of its own (`ownerKeys`), so each
  * lookup takes its index: an `IS` or an `OR` over both kinds would read the whole table.
  *
- * Each derived violation carries its audit's `attribution` too. An unattributed audit's violations are listed, but stay
- * out of the rollup and its rule set out of `audit_rule_set_uses` (`COUNTED`): a rule's figures never count them.
+ * Each derived violation carries its audit's `attribution` too. An unattributed audit's violations count as any other's
+ * (#1617): they are in the rollup, and its rule set in `audit_rule_set_uses`. The figures tell them apart by it.
  */
 
 /**
@@ -79,23 +79,17 @@ export function violationCopiesSql(audit: string, from: string, where: string): 
         ORDER BY violation.key ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)`;
 }
 
-/** Whether `audit` is one the derived tables hold: an ongoing audit. Its `origin` never changes after its insert. */
-const ONGOING = (audit: string): string => `${audit}.origin = 'ongoing'`;
-
-/**
- * Whether `row` (an audit or a derived violation) counts in a rule's figures: any attribution but `unattributed`, null
- * included. An audit's attribution never changes after its insert.
- */
-const COUNTED = (row: string): string => `${row}.attribution IS NOT 'unattributed'`;
+/** Whether `audit` is one the derived tables hold: any but a scan. Its `origin` never changes after its insert. */
+const NOT_SCAN = (audit: string): string => `${audit}.origin <> 'scan'`;
 
 /**
  * The `audit_violations` rows of the audit a trigger holds as `NEW`, from its entries at ordinal `from` on: repeats
- * of a (rule, key) among them collapse onto the first copy (`violationCopiesSql`). None for a scan (`ONGOING`).
+ * of a (rule, key) among them collapse onto the first copy (`violationCopiesSql`). None for a scan (`NOT_SCAN`).
  */
 const violationRows = (from: string): string => `SELECT NEW.audit_id, entry.ordinal, NEW.session_id, NEW.started_at, entry.rule_id, entry.violation_key, entry.logged,
     NEW.repository_id, NEW.attribution, NEW.workspace_root
     FROM (
-      ${violationCopiesSql("NEW", "json_each(NEW.violations_json) violation", `violation.key >= ${from} AND ${ONGOING("NEW")}`)}
+      ${violationCopiesSql("NEW", "json_each(NEW.violations_json) violation", `violation.key >= ${from} AND ${NOT_SCAN("NEW")}`)}
     ) entry
     WHERE entry.copy = 1`;
 
@@ -165,11 +159,11 @@ const REPLACE_VIOLATIONS = `
 
 /**
  * Creates the rule set of `audit`'s `rule_revisions_json` and its members unless it exists, then records the audit's
- * use of it; nothing for a scan (`ONGOING`), and no use for an unattributed audit (`COUNTED`).
+ * use of it; nothing for a scan (`NOT_SCAN`).
  */
 const USE_RULE_SET = (audit: string): string => `
   INSERT INTO audit_rule_sets (rule_revisions_json)
-    SELECT ${audit}.rule_revisions_json WHERE ${ONGOING(audit)}
+    SELECT ${audit}.rule_revisions_json WHERE ${NOT_SCAN(audit)}
       AND NOT EXISTS (SELECT 1 FROM audit_rule_sets WHERE rule_revisions_json = ${audit}.rule_revisions_json);
   INSERT INTO audit_rule_set_rules (rule_set_id, rule_id)
     SELECT DISTINCT rule_set.rule_set_id, json_extract(revision.value, '$.ruleId')
@@ -179,7 +173,7 @@ const USE_RULE_SET = (audit: string): string => `
       AND NOT EXISTS (SELECT 1 FROM audit_rule_set_rules member WHERE member.rule_set_id = rule_set.rule_set_id);
   INSERT INTO audit_rule_set_uses (audit_id, session_id, started_at, rule_set_id, repository_id)
     SELECT ${audit}.audit_id, ${audit}.session_id, ${audit}.started_at, rule_set_id, ${audit}.repository_id
-    FROM audit_rule_sets WHERE rule_revisions_json = ${audit}.rule_revisions_json AND ${ONGOING(audit)} AND ${COUNTED(audit)};`;
+    FROM audit_rule_sets WHERE rule_revisions_json = ${audit}.rule_revisions_json AND ${NOT_SCAN(audit)};`;
 
 /**
  * The rows with `row`'s owner, rule and violation key, as two conditions: a session's rows, and the repository's (no
@@ -206,11 +200,11 @@ const RAISE_ROLLUP = `${ownerKeys("NEW").map(key => `
     WHERE ${ownerKeys("NEW").map(key => `NOT EXISTS (SELECT 1 FROM rule_violation_rollup WHERE ${key})`).join(" AND ")};`;
 
 /**
- * The latest start of `OLD`'s owner, rule and key in `audit_violations` among the sightings that count (`COUNTED`) where
- * `extra` holds; null for none. Each walks its key's index back from the latest and stops at the first that holds.
+ * The latest start of `OLD`'s owner, rule and key in `audit_violations` among the sightings where `extra` holds; null
+ * for none. Each walks its key's index back from the latest and stops at the first that holds.
  */
 const latestSighting = (extra: string): string =>
-  `coalesce(${ownerKeys("OLD").map(key => `(SELECT max(started_at) FROM audit_violations WHERE ${key} AND ${COUNTED("audit_violations")}${extra})`).join(", ")})`;
+  `coalesce(${ownerKeys("OLD").map(key => `(SELECT max(started_at) FROM audit_violations WHERE ${key}${extra})`).join(", ")})`;
 
 /** A removed sighting may have held a maximum: recompute the row from what is left, or drop it. */
 const RECOMPUTE_ROLLUP = `${ownerKeys("OLD").map(key => `
@@ -228,11 +222,11 @@ const changed = (column: string): string => ["audit_id", "session_id", "started_
 /** Applied, in order, after the tables on every open; see the module comment before changing one. */
 export const AUDIT_HISTORY_TRIGGER_STATEMENTS: readonly string[] = [
   `CREATE TRIGGER IF NOT EXISTS \`audit_violations_rollup_insert\` AFTER INSERT ON \`audit_violations\`
-  WHEN NEW.rule_id IS NOT NULL AND ${COUNTED("NEW")}
+  WHEN NEW.rule_id IS NOT NULL
   BEGIN${RAISE_ROLLUP}
   END`,
   `CREATE TRIGGER IF NOT EXISTS \`audit_violations_rollup_delete\` AFTER DELETE ON \`audit_violations\`
-  WHEN OLD.rule_id IS NOT NULL AND ${COUNTED("OLD")}
+  WHEN OLD.rule_id IS NOT NULL
   BEGIN${RECOMPUTE_ROLLUP}
   END`,
   `CREATE TRIGGER IF NOT EXISTS \`audits_history_insert\` AFTER INSERT ON \`audits\`

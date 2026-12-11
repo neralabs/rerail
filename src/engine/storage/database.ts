@@ -356,16 +356,25 @@ function upgradeBeforeReading(path: string, database: RerailDatabase, migrations
     if (stamp.version < RERAIL_BASELINE_SCHEMA_VERSION && stamp.version !== 1) return undefined;
     const change = shapeChange(database, stamp.version, migrations);
     if (change !== undefined && change.raising.length > 0) {
-      throw new Error(
-        `${path} needs this Rerail's schema steps (${change.ids}) before it can be read, and ${change.raising.join(", ")} raise its `
-          + "schema floor, which a read-only open does not do. Start Rerail first (rerail daemon start), which runs them.",
-      );
+      throw new Error(raisingRefusal(path, change));
     }
     return change?.what;
   } catch (error) {
     database.$client.close();
     throw error;
   }
+}
+
+/**
+ * Why a read-only open refuses a file with a pending step that raises the floor, for the person who updated Rerail and
+ * ran a command that only reads before its daemon started: what to run, that it can take a while, that older versions
+ * lose the file after it, and the steps by id, each that raises the floor marked, for a bug report.
+ */
+function raisingRefusal(path: string, change: ShapeChange): string {
+  const steps = change.ids.split(", ").map(id => (change.raising.includes(id) ? `${id} (raises the floor)` : id)).join(", ");
+  return `${path} needs upgrading for this Rerail before it can be read, which a command that only reads leaves to Rerail itself. `
+    + "Start Rerail (rerail daemon start) to upgrade it; on a long history that can take a minute, and older Rerail versions "
+    + `cannot open it after. Steps: ${steps}.`;
 }
 
 /** What a writer changes in a file before this build reads it: in a person's words, and the pending steps by id. */

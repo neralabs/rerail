@@ -8,7 +8,7 @@ import { WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.j
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { asyncGitCalls, decodedReads, discovery, readBuffers } from "./support/bridge-mocks.js";
-import { addedAgain, auditor, awaitClockAfter, checkoutsAt, createBridge, directories, git, gitReads, holdDiscovery, modifyDeleteBranches, nestedCheckout, opened, recordedIn, registerBridgeCleanup, repositoryPath, requestDiscovery, response, settled, shell, shellInWorktree, twoBranches, withWorktree, workingIn, workspace, worktreeWalkHeld, writtenThere } from "./support/bridge-harness.js";
+import { addedAgain, agentEdits, auditor, awaitClockAfter, checkoutsAt, createBridge, directories, git, gitReads, holdDiscovery, modifyDeleteBranches, nestedCheckout, opened, recordedIn, registerBridgeCleanup, repositoryPath, requestDiscovery, response, settled, shell, shellInWorktree, twoBranches, withWorktree, workingIn, workspace, worktreeWalkHeld, writtenThere } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
 vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
@@ -767,11 +767,11 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await bridge.settleWorktreeWalk();
     // Its first read is its baseline, as of any worktree new to the session (#534): the failed audit of the removed
     // worktree's change is not made of the new one's file, and a write there after is measured from the new one's text.
-    // The session kept the text its failed audit was to leave as the evaluator's, so the first sight of the new file
-    // tells the evaluator its text in Log, with no lines of its own, as for any file the evaluator holds.
+    // The session kept the text its failed audit was to leave as the evaluator's, so it takes the new file's text as
+    // another writer's, with no audit (#1617).
     const prefix = `${repositoryPath(root, worktree)}/`;
     expect(batches.flatMap(batch => batch.edits.filter(edit => edit.path.startsWith(prefix)).map(edit => [edit.previousText, edit.generatedText, batch.mode])))
-      .toEqual([["old\nviolation\n", "old\nviolation\nmine\n", undefined], ["old\nmine\n", "old\nmine\n", "log"]]);
+      .toEqual([["old\nviolation\n", "old\nviolation\nmine\n", undefined]]);
     expect(await writtenThere(bridge, worktree, () => batches)).toEqual([["a.py", "old\nmine\n"]]);
   });
 
@@ -950,11 +950,11 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     return { looked: looked !== undefined, startedThere };
   }
 
-  /** The one batch a walk audits: the session's write `besideAWrite` made, its preimage recovered from `HEAD`. */
+  /** The one batch a walk audits for an agent: the session's write `besideAWrite` made, its preimage recovered from `HEAD`. */
   function writeAudited(root: string, writer: string) {
-    return [[[{
+    return [[{
       path: repositoryPath(root, join(writer, "src", "a.py")), language: "python", previousText: "old\nviolation\n", generatedText: "old\nviolation\nmine\n",
-    }], undefined]];
+    }]];
   }
 
   // A walk recovers the preimage of each write it keeps from the Git of that write's checkout. A worktree being removed
@@ -965,17 +965,17 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await writeFile(join(removed, "src", "a.py"), "old\nviolation\ntheirs\n");
     await rm(join(removed, "src", "new.py"));
     expect(await startedFromTheLook(bridge, removed, () => rm(join(removed, ".git")))).toEqual({ looked: true, startedThere: [] });
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits, batch.mode])).toEqual(writeAudited(root, writer));
+    expect(agentEdits(auditGeneratedEdits)).toEqual(writeAudited(root, writer));
   });
 
-  // Nor does a worktree whose every change Git wrote: none of them is audited.
+  // Nor does a worktree whose every change Git wrote: they are audited once, as no agent's change, from what Git read.
   it("starts no Git in a worktree whose changes Git wrote, recovering another worktree's preimage", async () => {
     const root = await twoBranches();
     const { writer, other: switched, bridge, auditGeneratedEdits } = await besideAWrite(root);
     // `main` lacks `src/new.py`, so the walk looks for the `.git` entry there.
     git(switched, "checkout", "--quiet", "--detach", "main");
     expect(await startedFromTheLook(bridge, switched, async () => {})).toEqual({ looked: true, startedThere: [] });
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits, batch.mode])).toEqual(writeAudited(root, writer));
+    expect(agentEdits(auditGeneratedEdits)).toEqual(writeAudited(root, writer));
   });
 
   it("reports no deletions for a worktree removed while its own walk ran, with no other walk between", async () => {

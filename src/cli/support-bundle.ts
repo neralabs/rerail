@@ -18,7 +18,7 @@ import { dirname, join, resolve } from "node:path";
 import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
 import { SqliteAuditReader } from "../engine/audit/audit-store.js";
-import type { AuditAttribution, AuditRecord, LogReason } from "../engine/audit/audit.js";
+import type { AuditAttribution, AuditOrigin, AuditRecord, LogReason } from "../engine/audit/audit.js";
 import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
 import {
@@ -142,6 +142,10 @@ export interface SupportBundleAudit {
   /** Whose change it read (`writer`, `tie`, `unattributed`); null for an audit from before attribution. */
   attribution: AuditAttribution | null;
   logReason: LogReason | null;
+  /** Where the change it read came from, or `scan` (`AuditOrigin`); `ongoing` for an audit from before Rerail kept it. */
+  origin: AuditOrigin;
+  /** Of a change Git made, the operation its reflog names; null otherwise. */
+  gitOperation: string | null;
   /** How many agents the change is attributed to; their sessions are not named. */
   claimantCount: number;
 }
@@ -631,6 +635,8 @@ function reportedAudit(audit: AuditRecord): SupportBundleAudit {
     blindFileCount: audit.blindFileCount,
     attribution: audit.attribution,
     logReason: audit.logReason,
+    origin: audit.origin,
+    gitOperation: audit.gitOperation,
     claimantCount: audit.claimants.length,
   };
 }

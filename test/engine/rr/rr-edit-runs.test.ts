@@ -70,9 +70,14 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
   };
   const started: AuditInput[] = [];
   const finished: AuditResult[] = [];
+  /** Each finished audit's id and status, in the order they finished. */
+  const finishedAudits: [string, AuditResult["status"]][] = [];
   const audits: AuditRecorder = {
     start: input => `audit-${started.push(input)}`,
-    finish: (_auditId, result) => void finished.push(result),
+    finish: (auditId, result) => {
+      finished.push(result);
+      finishedAudits.push([auditId, result.status]);
+    },
     progress: () => undefined,
     interrupt: () => undefined,
   };
@@ -95,7 +100,7 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
     queue,
   });
   const write = (revision: number, ...written: CodeRuleEdit[]) => edits.gather(written, revision, scope, "steer");
-  return { runs, started, finished, steers, edits, write, slots };
+  return { runs, started, finished, finishedAudits, steers, edits, write, slots };
 }
 
 const written = (path: string, generatedText = "x = 1\n", previousText?: string): CodeRuleEdit =>
@@ -313,6 +318,58 @@ describe("a session's .rerail runs after its edits", () => {
 });
 
 describe("a session's .rerail runs when the session or its rules change", () => {
+  // Review of #1628 (F2): one audit records one origin, so a rewind gathered beside an agent's edit runs apart.
+  it("runs the files of changes made otherwise apart, each in an audit of its own origin, the next as the first settles", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, started, finished, edits, write } = session([assert]);
+    onDisk("made/agent.py", "x = 1\n");
+    onDisk("made/rewound.py", "x = 2\n");
+    // The rewind is gathered first; the agent's edit, which steers, runs first all the same.
+    edits.gather([written("made/rewound.py", "x = 2\n")], 1, "touched-files", "log", { origin: "rerail" });
+    write(2, written("made/agent.py"));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    expect(started.map(({ origin, paths }) => ({ origin, paths }))).toEqual([{ origin: "agent", paths: ["made/agent.py"] }]);
+    runs[0]!.end(completed([]));
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    expect(started.map(({ origin, mode, paths }) => ({ origin, mode, paths }))).toEqual([
+      { origin: "agent", mode: "steer", paths: ["made/agent.py"] },
+      { origin: "rerail", mode: "log", paths: ["made/rewound.py"] },
+    ]);
+    runs[1]!.end(completed([]));
+    await vi.waitFor(() => expect(finished).toHaveLength(2));
+  });
+
+  // Review of #1628 (F5): a group held back runs ahead of any newer one, and a session closed first records it.
+  it("runs a group held back ahead of the agent's newer edits, and records it interrupted when the session closes first", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, started, finishedAudits, edits, write } = session([assert]);
+    onDisk("held/agent.py", "x = 1\n");
+    onDisk("held/rewound.py", "x = 2\n");
+    onDisk("held/later.py", "x = 3\n");
+    write(1, written("held/agent.py"));
+    edits.gather([written("held/rewound.py", "x = 2\n")], 2, "touched-files", "log", { origin: "rerail" });
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    // The agent writes again while the first run goes on: the rewind it held back still runs next.
+    write(3, written("held/later.py", "x = 3\n"));
+    runs[0]!.end(completed([]));
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    expect(started.map(({ origin, paths }) => ({ origin, paths }))).toEqual([
+      { origin: "agent", paths: ["held/agent.py"] },
+      { origin: "rerail", paths: ["held/rewound.py"] },
+    ]);
+    // The agent's newer edit is held back now; the session closes before its run starts.
+    edits.close();
+    expect(started.map(({ origin, paths }) => ({ origin, paths }))).toEqual([
+      { origin: "agent", paths: ["held/agent.py"] },
+      { origin: "rerail", paths: ["held/rewound.py"] },
+      { origin: "agent", paths: ["held/later.py"] },
+    ]);
+    // Each audit finishes once: the first run's, the rewind's run left as the session closed, and the held-back edit's.
+    expect(finishedAudits.toSorted(([left], [right]) => left.localeCompare(right))).toEqual([
+      ["audit-1", "completed"], ["audit-2", "interrupted"], ["audit-3", "interrupted"],
+    ]);
+  });
+
   it("kills the run when the session closes and records its audit interrupted", async () => {
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
     const { runs, finished, edits, write } = session([assert]);

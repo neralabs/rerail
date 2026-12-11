@@ -10,7 +10,7 @@ import { linkFolder } from "../../../support/platform/links.js";
 import { removeFolder, runningIn } from "../../../support/platform/remove-folder.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { asyncGitCalls, decodedReads, discovery, listings } from "./support/bridge-mocks.js";
-import { atMost, auditor, awaitClockAfter, changedCheckouts, commitAll, createBridge, directories, firstSightEdits, git, holdDiscovery, holdListingsAgain, holdNextListingAgain, ledgerForms, LISTING_AGAIN_WAIT_MS, LISTINGS_AGAIN_AT_ONCE, mostHoldingSlots, opened, passes, readEnded, registerBridgeCleanup, releases, response, settled, shell, windowsShortName, withoutSlotWaits, workspace, writtenBy } from "./support/bridge-harness.js";
+import { agentEdits, atMost, auditor, awaitClockAfter, changedCheckouts, commitAll, createBridge, directories, firstSightEdits, git, holdDiscovery, holdListingsAgain, holdNextListingAgain, ledgerForms, LISTING_AGAIN_WAIT_MS, LISTINGS_AGAIN_AT_ONCE, mostHoldingSlots, opened, passes, readEnded, registerBridgeCleanup, releases, response, settled, shell, unattributedBatches, windowsShortName, withoutSlotWaits, workspace, writtenBy } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
 vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
@@ -210,7 +210,7 @@ describe("CodeRuleBridge", () => {
       revision: 1,
       checkpoints: ["edit", "function"],
       edits: [{ path: "src/a.py", language: "python", previousText: "before\n", generatedText: "tool edit\n" }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "edit-1"),
     }]]);
 
     // A turn checkpoint waits for the walk instead of reporting partial coverage.
@@ -229,7 +229,7 @@ describe("CodeRuleBridge", () => {
         revision: 1,
         checkpoints: ["edit", "function"],
         edits: [{ path: "src/a.py", language: "python", previousText: "before\n", generatedText: "tool edit\n" }],
-        attributed: writtenBy("session-1"),
+        attributed: writtenBy("session-1", "edit-1"),
       }],
       // Made while no call of the session ran, the external edit is no agent's: audited once in Log, as unattributed,
       // from the text the tool edit left.
@@ -238,7 +238,7 @@ describe("CodeRuleBridge", () => {
         checkpoints: ["final"],
         mode: "log",
         edits: [{ path: "src/a.py", language: "python", previousText: "tool edit\n", generatedText: "external edit\n" }],
-        attributed: { attribution: "unattributed", logReason: "unattributed" },
+        attributed: { attribution: "unattributed", logReason: "unattributed", origin: "unknown" },
       }],
     ]);
   });
@@ -264,7 +264,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousReadError: "Source changed outside a tool with a captured preimage", generatedText: "cursor.execute('SELECT 1')\n",
       }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "shell-1", "in-checkout"),
     }]]);
 
     // A read-only command and a read tool find nothing new.
@@ -407,6 +407,27 @@ describe("CodeRuleBridge", () => {
         previousReadError: "Source changed outside a tool with a captured preimage", generatedText: "bbbb\nmine\n",
       },
     ]]);
+  });
+
+  // #1617: an audit of Git's change measured from no known text would report every line of the file as new, so Git's
+  // revert of a source whose first-sight text was past the budget is no audit, and the next edit is measured from it.
+  it("audits nothing Git wrote over a source whose text it never kept, and measures the next shell edit from Git's text", async () => {
+    const root = await workspace();
+    const file = join(root, "src", "b.py");
+    await writeFile(file, "old\n");
+    commitAll(root);
+    await writeFile(file, "bbbb\n");
+    await awaitClockAfter(file);
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, auditor(auditGeneratedEdits), { firstSightTextBytes: 0 });
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    await shell(bridge, () => git(root, "checkout", "--quiet", "--", "src/b.py"));
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    await shell(bridge, () => writeFile(file, "old\nmine\n"));
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+      [{ path: "src/b.py", language: "python", previousText: "old\n", generatedText: "old\nmine\n" }],
+    ]);
   });
 
   it("measures a shell edit from the text a later walk first saw in a folder the baseline could not read", async () => {
@@ -890,7 +911,7 @@ describe("CodeRuleBridge", () => {
     await removeFolder(root, { retry: false });
   });
 
-  it("audits nothing Git wrote over a file changed before the session, and measures the next shell edit from Git's text", async () => {
+  it("audits what Git wrote over a file changed before the session once, as no agent's change, and measures the next shell edit from Git's text (#1617)", async () => {
     const root = await workspace();
     const dirty = join(root, "src", "dirty.py");
     await writeFile(dirty, "committed\n");
@@ -900,15 +921,17 @@ describe("CodeRuleBridge", () => {
     const { bridge, auditGeneratedEdits } = await opened(root);
     // The session's first sight of the file is no change of its own, and no longer the file's text once Git wrote over it.
     await shell(bridge, () => git(root, "stash", "--quiet"));
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    expect(unattributedBatches(auditGeneratedEdits).map(batch => [batch.mode, batch.edits])).toEqual([
+      ["log", [{ path: "src/dirty.py", language: "python", previousText: "uncommitted\n", generatedText: "committed\n" }]],
+    ]);
     await shell(bridge, () => writeFile(dirty, "committed\nmine\n"));
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+    expect(agentEdits(auditGeneratedEdits)).toEqual([
       [{ path: "src/dirty.py", language: "python", previousText: "committed\n", generatedText: "committed\nmine\n" }],
     ]);
   });
 
   // #1326: a stash the session's command pops was stashed before; what it restores is the repository's, not the agent's.
-  it.each(["git stash pop", "git stash apply --index", "cd src && git -C .. stash pop stash@{0}"])("audits nothing `%s` restores, and measures the next shell edit from it", async command => {
+  it.each(["git stash pop", "git stash apply --index", "cd src && git -C .. stash pop stash@{0}"])("audits what `%s` restores once, as no agent's change, and measures the next shell edit from it (#1617)", async command => {
     const root = await workspace();
     const dirty = join(root, "src", "dirty.py");
     await writeFile(dirty, "committed\n");
@@ -919,9 +942,11 @@ describe("CodeRuleBridge", () => {
     await bridge.begin("pop-1", effectOf("Bash", { command }), { command });
     git(root, "stash", command.includes("apply") ? "apply" : "pop", "--quiet");
     await bridge.finish("pop-1");
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    expect(unattributedBatches(auditGeneratedEdits).map(batch => [batch.mode, batch.edits])).toEqual([
+      ["log", [{ path: "src/dirty.py", language: "python", previousText: "committed\n", generatedText: "stashed\n" }]],
+    ]);
     await shell(bridge, () => writeFile(dirty, "stashed\nmine\n"));
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+    expect(agentEdits(auditGeneratedEdits)).toEqual([
       [{ path: "src/dirty.py", language: "python", previousText: "stashed\n", generatedText: "stashed\nmine\n" }],
     ]);
   });
@@ -958,7 +983,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousText: "replacement baseline\n", generatedText: "replacement edit\n",
       }],
-      attributed: writtenBy("replacement-session"),
+      attributed: writtenBy("replacement-session", "replacement-edit"),
     }]]);
     expect(engine.close).toHaveBeenCalledTimes(1);
   });
@@ -994,7 +1019,7 @@ describe("CodeRuleBridge", () => {
           previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "external creation\n",
         },
       ],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "shell-1", "in-checkout"),
     }]]);
     await bridge.checkpoint("turn");
     expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
@@ -1026,7 +1051,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "cursor.execute('SELECT 1')\n",
       }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "shell-1", "in-checkout"),
     }]]);
   });
 

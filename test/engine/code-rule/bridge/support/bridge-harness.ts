@@ -14,6 +14,7 @@ import {
   ledgerPreimage,
   type Preimage,
 } from "../../../../../src/engine/code-rule/code-rule-bridge.js";
+import type { ClaimBasis } from "../../../../../src/engine/audit/audit.js";
 import type { CodeRuleAuditor, CodeRuleEditBatch, CodeRuleResponse } from "../../../../../src/engine/code-rule/code-rule.js";
 import type { ReportedPreimage } from "../../../../../src/engine/code-rule/tool-result/reported-preimage.js";
 import { effectOf } from "../../../../support/engine/tool-effects.js";
@@ -207,9 +208,13 @@ export function response(batch: CodeRuleEditBatch) {
   return { revision: batch.revision, disposition: "continue" as const, violations: [], failures: [] };
 }
 
-/** How an audit of `sessionId`'s own change is attributed: to it alone, as the writer (`CodeRuleEditBatch.attributed`). */
-export function writtenBy(sessionId: string): CodeRuleEditBatch["attributed"] {
-  return { attribution: "writer", claimants: [{ sessionId }] };
+/**
+ * How an audit of `sessionId`'s own change is attributed: to it alone, as the writer (`CodeRuleEditBatch.attributed`),
+ * with the evidence it had: its call `toolCallId`, which captured the change itself (`tool-call`) or, for a command's
+ * write a walk found, ran in the checkout the session works in (`in-checkout`).
+ */
+export function writtenBy(sessionId: string, toolCallId: string, basis: ClaimBasis = "tool-call"): CodeRuleEditBatch["attributed"] {
+  return { attribution: "writer", claimants: [{ sessionId, basis, toolCallId }], origin: "agent" };
 }
 
 /**
@@ -331,6 +336,24 @@ export async function opened(root: string, extra: Partial<CodeRuleAuditor> = {},
   await bridge.checkpoint("turn");
   await bridge.settleWorktreeWalk();
   return { bridge, auditGeneratedEdits };
+}
+
+/** The batches an auditor mock was given (`opened`'s `auditGeneratedEdits`). */
+type AuditCalls = { readonly mock: { readonly calls: ReadonlyArray<readonly [string, CodeRuleEditBatch]> } };
+
+/** Whether `batch` is the audit of a change no agent made: Git's, or another writer's, recorded once, in Log (#1617). */
+function noAgents(batch: CodeRuleEditBatch): boolean {
+  return batch.attributed?.attribution === "unattributed";
+}
+
+/** The edits of each batch an agent's change made, in order: every batch but those no agent made (`noAgents`). */
+export function agentEdits(audits: AuditCalls): CodeRuleEditBatch["edits"][] {
+  return audits.mock.calls.filter(([, batch]) => !noAgents(batch)).map(([, batch]) => batch.edits);
+}
+
+/** The batches of the changes no agent made (Git's among them), each its one audit in Log, in order. */
+export function unattributedBatches(audits: AuditCalls): CodeRuleEditBatch[] {
+  return audits.mock.calls.filter(([, batch]) => noAgents(batch)).map(([, batch]) => batch);
 }
 
 /** Runs `run` as a shell tool call of `bridge`, in `cwd` where its host names one, and what the call's finish answered. */

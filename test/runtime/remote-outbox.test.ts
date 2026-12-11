@@ -157,7 +157,7 @@ describe("remote sink outbox", () => {
     await outbox().sync({ force: true });
     const records = sink.requests.flatMap(request => request.records);
     const of = (type: string, id: string) => records.filter(item => item.type === type && String(item.id).startsWith(id));
-    expect([...of("audit", auditId), ...of("audit", scanId)].map(item => item.origin)).toEqual(["ongoing", "scan"]);
+    expect([...of("audit", auditId), ...of("audit", scanId)].map(item => item.origin)).toEqual(["unknown", "scan"]);
     const [ongoing, scanned] = [of("violation", auditId), of("violation", scanId)];
     expect([ongoing.map(item => [item.id, item.logged]), scanned.map(item => [item.id, item.logged])])
       .toEqual([[[`${auditId}:0`, true]], [[`${scanId}:0`, true]]]);

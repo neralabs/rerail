@@ -1925,7 +1925,8 @@ describe("source-scoped steers", () => {
           path: "route.py", language: "python",
           previousReadError: expect.any(String), generatedText: "cursor.execute('SELECT 1')\n",
         }],
-        attributed: { attribution: "writer", claimants: [{ sessionId }] },
+        // The shell call ran in the checkout as the file was written: that is its claim, and the call that makes it.
+        attributed: { attribution: "writer", claimants: [{ sessionId, basis: "in-checkout", toolCallId: "shell-1" }], origin: "agent" },
       }]);
       expect(writeBoundary).toEqual([expect.objectContaining({ content: "CURSOR_EXECUTE revision 1" })]);
 
@@ -1994,14 +1995,14 @@ describe("source-scoped steers", () => {
         expect(batches).toEqual([{
           revision: 1, checkpoints: ["edit", "function"],
           edits: [{ path: "route.py", language: "python", previousText: "transaction.fetch_value('SELECT 1')\n", generatedText: "cursor.execute('SELECT 1')\n" }],
-          attributed: { attribution: "writer", claimants: [{ sessionId: test.session.sessionId }] },
+          attributed: { attribution: "writer", claimants: [{ sessionId: test.session.sessionId, basis: "tool-call", toolCallId: "call_patch" }], origin: "agent" },
         }]);
         // Another writer, while no call of the session runs: with the patch's hooks seen, the turn is no call of its own,
         // so the change is no agent's: audited once in Log as unattributed, and steering no one.
         await writeFile(join(test.root, "other.py"), "NEEDLE = 1\n");
         expect(await codex.stop()).toEqual([]);
         expect(batches.slice(1)).toEqual([expect.objectContaining({
-          mode: "log", attributed: { attribution: "unattributed", logReason: "unattributed" },
+          mode: "log", attributed: { attribution: "unattributed", logReason: "unattributed", origin: "unknown" },
           edits: [expect.objectContaining({ path: "other.py", generatedText: "NEEDLE = 1\n" })],
         })]);
       } finally { await test.close(); }
@@ -2028,7 +2029,7 @@ describe("source-scoped steers", () => {
         await second.runtime.ingest({ kind: "user-prompt", eventId: "prompt-after-restart", sessionId, text: "go on" });
         await writeFile(join(root, "other.py"), "NEEDLE = 1\n");
         expect(await second.runtime.ingest({ kind: "turn-end", eventId: "turn-after-restart", sessionId, text: "done" })).toEqual([]);
-        expect(batches).toEqual([expect.objectContaining({ mode: "log", attributed: { attribution: "unattributed", logReason: "unattributed" } })]);
+        expect(batches).toEqual([expect.objectContaining({ mode: "log", attributed: { attribution: "unattributed", logReason: "unattributed", origin: "unknown" } })]);
       } finally { await second.close(); }
     });
   });

@@ -1592,7 +1592,7 @@ describe("mechanical code rule regressions", () => {
   });
 
   // The dashboard counts the session's own audits, never what someone's `rerail scan` found in the checkout.
-  it.each(["touched-files", "repository"] as const)("records the audits of edits as ongoing and those asked for as scans (%s scope)", async (scope) => {
+  it.each(["touched-files", "repository"] as const)("records the audits of edits as no scan and those asked for as scans (%s scope)", async (scope) => {
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder, scope, mode: "steer" });
     try {
@@ -1608,7 +1608,7 @@ describe("mechanical code rule regressions", () => {
       const [repositoryScan] = await enforcer.audit("audit-origin", { scope: "repository", mode: "log" });
       const [pathScan] = await enforcer.audit("audit-origin", { scope: "touched-files", mode: "log", paths: ["api/a.py"] });
       expect(ongoing.length).toBeGreaterThan(0);
-      expect(ongoing.map(auditId => audits.get(auditId)?.origin)).toEqual(ongoing.map(() => "ongoing"));
+      expect(ongoing.map(auditId => audits.get(auditId)?.origin)).not.toContain("scan");
       expect([repositoryScan, pathScan].map(auditId => audits.get(auditId!)?.origin)).toEqual(["scan", "scan"]);
       expect(audits.get(pathScan!)?.result?.violations).toEqual([expect.objectContaining({ path: "api/a.py", code: "NEEDLE" })]);
     } finally { await enforcer.close(); }
@@ -1657,29 +1657,30 @@ describe("mechanical code rule regressions", () => {
       });
       await enforcer.settleGeneratedEdits();
       // The write's own `.rerail` check is an audit of the `.rerail` rule alone; no audit carries the JSON rule.
-      const ongoing = [...audits.values()].filter(audit => audit.scope === "repository" && audit.origin === "ongoing");
+      const ongoing = [...audits.values()].filter(audit => audit.scope === "repository" && audit.origin !== "scan");
       expect(ongoing.flatMap(audit => audit.ruleRevisions.map(rule => rule.ruleId))).not.toContain("test:needle");
     } finally { await enforcer.close(); }
   });
 
-  // A change no agent made is checked for the repository, in Log (`rr-edit-checks.ts`): its owner goes with it. One only
-  // another session's agent claims is that session's to check.
+  // A change no agent made is checked for the repository, in Log (`rr-edit-checks.ts`): its owner goes with it, and what
+  // made it (#1617). One only another session's agent claims is that session's to check.
   it.each([
-    ["writer", {}, "session"],
-    ["unattributed", { attribution: "unattributed" }, "repository"],
-    ["other", { attribution: "writer", claimants: [{ sessionId: "another" }] }, undefined],
-  ] as const)("checks a write attributed %s in the checkout's .rerail session, with its owner", async (name, attributed, owner) => {
+    ["writer", { attribution: "writer", origin: "agent" }, "session", { origin: "agent" }],
+    ["unattributed", { attribution: "unattributed", origin: "git", gitOperation: "merge" }, "repository", { origin: "git", gitOperation: "merge" }],
+    ["unattributed with no origin", { attribution: "unattributed" }, "repository", { origin: "unknown" }],
+    ["other", { attribution: "writer", claimants: [{ sessionId: "another" }], origin: "agent" }, undefined, undefined],
+  ] as const)("checks a write attributed %s in the checkout's .rerail session, with its owner and origin", async (name, attributed, owner, madeBy) => {
     const { recorder } = recordingAudits();
     const enforcer = await rerailOnlyFixture(recorder, "touched-files");
     const gather = vi.spyOn(CheckoutRerailRuns.prototype, "gather").mockImplementation(() => undefined);
     try {
-      await enforcer.openWorkspace(`rerail-${name}`);
+      await enforcer.openWorkspace(`rerail-${name.replaceAll(" ", "-")}`);
       const mode = owner === "repository" ? "log" : "steer";
       const edits = [{ path: "lib/report.py", language: "python" as const, generatedText: "assert True\n" }];
-      await enforcer.auditGeneratedEdits(`rerail-${name}`, { revision: 1, checkpoints: ["edit"], mode, attributed, edits });
+      await enforcer.auditGeneratedEdits(`rerail-${name.replaceAll(" ", "-")}`, { revision: 1, checkpoints: ["edit"], mode, attributed, edits });
       await enforcer.settleGeneratedEdits();
       if (owner === undefined) expect(gather).not.toHaveBeenCalled();
-      else expect(gather).toHaveBeenCalledExactlyOnceWith(edits, 1, "touched-files", mode, owner);
+      else expect(gather).toHaveBeenCalledExactlyOnceWith(edits, 1, "touched-files", mode, owner, madeBy);
     } finally {
       gather.mockRestore();
       await enforcer.close();

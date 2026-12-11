@@ -128,7 +128,7 @@ describe("the baseline schema", () => {
     const path = await temporaryDatabase();
     const newer = openRerailDatabase(path);
     try {
-      expect(newer.$client.pragma("user_version", { simple: true })).toBe(RERAIL_BASELINE_SCHEMA_VERSION);
+      expect(newer.$client.pragma("user_version", { simple: true })).toBe(RERAIL_SCHEMA_VERSION);
       for (const key of ["remote:example/kept", "remote:example/dropped"]) {
         newer.insert(repositories).values({ repositoryKey: key, displayName: key, createdAt: 1, updatedAt: 1 }).run();
       }
@@ -184,7 +184,7 @@ describe("the baseline schema", () => {
     } finally {
       upgraded.$client.close();
     }
-    expect(stampOf(prePath)).toEqual({ tables: BASELINE_TABLES, version: RERAIL_BASELINE_SCHEMA_VERSION });
+    expect(stampOf(prePath)).toEqual({ tables: BASELINE_TABLES, version: RERAIL_SCHEMA_VERSION });
   });
 
   it("refuses a file written by a newer Rerail, writable or read-only, and leaves it untouched", async () => {
@@ -318,17 +318,23 @@ describe("the baseline schema", () => {
   // Review of #49 (F1, user decision): 0.1.0-next.1 (main before the migration path) wrote files stamped 1 in the
   // baseline's shape without `schema_migrations`; Rerail adopts them at the baseline. Any other file stamped 1 (such
   // as 0.1.0-next.0's, whose tables differ) is still refused and left as it is.
-  it("adopts a file stamped 1 in 0.1.0-next.1's shape at the baseline, with its rows, writable or read-only", async () => {
-    for (const readonly of [false, true]) {
-      const path = await temporaryDatabase();
-      await nextOneFile(path);
-      const database = openRerailDatabase(path, { readonly });
-      try {
-        expect(database.$client.prepare("SELECT session_id FROM sessions").pluck().all()).toEqual(["kept"]);
-      } finally {
-        database.$client.close();
-      }
-      expect(stampOf(path)).toEqual({ tables: BASELINE_TABLES, version: RERAIL_SCHEMA_VERSION });
+  // A read-only open of such a file is refused while a step that raises the floor is pending (below), as this build's
+  // `audit-origin-sources` is for any file from before it.
+  it("adopts a file stamped 1 in 0.1.0-next.1's shape at the baseline, with its rows, in a writer", async () => {
+    const path = await temporaryDatabase();
+    await nextOneFile(path);
+    const database = openRerailDatabase(path);
+    try {
+      expect(database.$client.prepare("SELECT session_id FROM sessions").pluck().all()).toEqual(["kept"]);
+    } finally {
+      database.$client.close();
+    }
+    expect(stampOf(path)).toEqual({ tables: BASELINE_TABLES, version: RERAIL_SCHEMA_VERSION });
+    const reader = openRerailDatabase(path, { readonly: true });
+    try {
+      expect(reader.$client.prepare("SELECT session_id FROM sessions").pluck().all()).toEqual(["kept"]);
+    } finally {
+      reader.$client.close();
     }
   });
 
@@ -337,10 +343,10 @@ describe("the baseline schema", () => {
   it("leaves adopting a file stamped 1 to the writer while a step that raises the floor is pending", async () => {
     const path = await temporaryDatabase();
     await nextOneFile(path);
-    const raising: Migration = { id: "raise-floor", floor: RERAIL_BASELINE_SCHEMA_VERSION + 1, up: () => {} };
+    const raising: Migration = { id: "raise-floor", floor: RERAIL_SCHEMA_VERSION + 1, up: () => {} };
     const migrations = [...RERAIL_MIGRATIONS, raising];
     expect(() => openRerailDatabase(path, { readonly: true, migrations })).toThrow(
-      /needs this Rerail's schema steps \(.*raise-floor\) before it can be read, and raise-floor raise its schema floor, which a read-only open does not do\. Start Rerail first \(rerail daemon start\), which runs them\.$/u,
+      /needs upgrading for this Rerail before it can be read, which a command that only reads leaves to Rerail itself\. Start Rerail \(rerail daemon start\) to upgrade it; on a long history that can take a minute, and older Rerail versions cannot open it after\. Steps: .*raise-floor \(raises the floor\)\.$/u,
     );
     expect(stampOf(path).version).toBe(1);
   });
@@ -367,6 +373,11 @@ function migrationState(path: string): { recorded: string[]; note: boolean; vers
   } finally {
     database.close();
   }
+}
+
+/** This build's own steps, then `extra`: a file the tests below make has run the first already. */
+function steps(...extra: Migration[]): Migration[] {
+  return [...RERAIL_MIGRATIONS, ...extra];
 }
 
 /** The ids a file records once this build's own steps and `noteStep` have run. */
@@ -541,13 +552,19 @@ describe("the migration path", () => {
   });
 
   // Review 1, finding 4: a database the migration path's baseline wrote (before rule_settings had suppressions and
-  // config_json) read by this build's read-only consumers, such as set-up's summary and the status line's rule count,
-  // before any writer of this build opened it.
-  it("lets a read-only consumer list a baseline database's rules before any writer of this build has run", async () => {
+  // config_json) read by this build's read-only consumers, such as set-up's summary and the status line's rule count.
+  // `audit-origin-sources` raises the floor (#1617), so before this build's daemon or a command that writes has run the
+  // steps, such a consumer is told to start Rerail, and the file is left as it was; after, it reads the rules.
+  it("tells a read-only consumer of a baseline database to start Rerail first, then lists its rules once a writer has run", async () => {
     const path = await baselineFile(`
       INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0);
       INSERT INTO rule_attachments (repository_key, folder, source_kind, source_id, created_at) VALUES ('repo', '', 'pack', 'complexity', 0);
       INSERT INTO rule_settings (owner_kind, owner_id, folder, target_kind, target_id, "on", updated_at) VALUES ('repository', 'repo', '', 'rule', 'complexity-cyclomatic-python', 0, 0)`);
+    const before = settledBytes(path);
+    expect(() => openRerailDatabase(path, { readonly: true }))
+      .toThrow(/needs upgrading for this Rerail before it can be read, which a command that only reads leaves to Rerail itself\. Start Rerail \(rerail daemon start\) to upgrade it; on a long history that can take a minute, and older Rerail versions cannot open it after\. Steps: .*audit-origin-sources \(raises the floor\).*\.$/u);
+    expect(readFileSync(path).equals(before)).toBe(true);
+    openRerailDatabase(path).$client.close();
     installPack("complexity");
     const reader = openRerailDatabase(path, { readonly: true });
     try {
@@ -557,7 +574,7 @@ describe("the migration path", () => {
       reader.$client.close();
       uninstallPack("complexity");
     }
-    expect(stampOf(path).version).toBe(RERAIL_BASELINE_SCHEMA_VERSION);
+    expect(stampOf(path).version).toBe(RERAIL_SCHEMA_VERSION);
     expect(shapeOf(path)).toEqual(shapeOf(await (async () => {
       const fresh = await temporaryDatabase();
       openRerailDatabase(fresh).$client.close();
@@ -566,7 +583,9 @@ describe("the migration path", () => {
   });
 
   // Self-review: a reader that cannot write the baseline file used to get it in its old shape, and this build's rules
-  // readers then failed on rule_settings columns it lacks. It is refused with the reason instead, and left untouched.
+  // readers then failed on rule_settings columns it lacks. It is refused with the reason instead, and left untouched:
+  // since `audit-origin-sources` raises the floor (#1617), that the steps wait for a writer, which says what keeps it
+  // from writing the file when it runs.
   it("refuses a read-only open of a baseline database this process cannot upgrade, naming the steps and why", async () => {
     const path = await baselineFile(`
       INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0);
@@ -580,7 +599,7 @@ describe("the migration path", () => {
       // Twice: the first refusal must not change the file's mode so that the next reader upgrades it after all.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         expect(() => listRepositoryRules(openRerailDatabase(path, { readonly: true }), loadRuleCatalog(), "repo"))
-          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout, checkouts-main, sessions-checkout-path\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
+          .toThrow(/needs upgrading for this Rerail before it can be read, which a command that only reads leaves to Rerail itself\. Start Rerail \(rerail daemon start\) to upgrade it; on a long history that can take a minute, and older Rerail versions cannot open it after\. Steps: .*audit-origin-sources \(raises the floor\).*\.$/u);
         expect(statSync(path).mode).toBe(mode);
       }
     } finally {
@@ -698,11 +717,11 @@ describe("the migration path", () => {
     const path = await temporaryDatabase();
     stampedFile(path, SETTING_ROW);
     const runs = { count: 0 };
-    openRerailDatabase(path, { migrations: [noteStep(runs)] }).$client.close();
-    openRerailDatabase(path, { migrations: [noteStep(runs)] }).$client.close();
+    openRerailDatabase(path, { migrations: steps(noteStep(runs)) }).$client.close();
+    openRerailDatabase(path, { migrations: steps(noteStep(runs)) }).$client.close();
     expect(runs.count).toBe(1);
     // An additive step leaves the floor where it was.
-    expect(migrationState(path)).toEqual({ recorded: WITH_NOTE, note: true, version: RERAIL_BASELINE_SCHEMA_VERSION });
+    expect(migrationState(path)).toEqual({ recorded: WITH_NOTE, note: true, version: RERAIL_SCHEMA_VERSION });
     const database = new Database(path, { readonly: true });
     try {
       expect(database.prepare("SELECT owner_id, note FROM rule_settings").all()).toEqual([{ owner_id: "repo", note: null }]);
@@ -714,16 +733,16 @@ describe("the migration path", () => {
   it("records every step of a new file as run without running one, at the floor they reach", async () => {
     const path = await temporaryDatabase();
     const runs = { count: 0 };
-    openRerailDatabase(path, { migrations: [noteStep(runs, RERAIL_BASELINE_SCHEMA_VERSION + 1)] }).$client.close();
+    openRerailDatabase(path, { migrations: steps(noteStep(runs, RERAIL_SCHEMA_VERSION + 1)) }).$client.close();
     expect(runs.count).toBe(0);
-    expect(migrationState(path)).toEqual({ recorded: ["add-rule-settings-note"], note: false, version: RERAIL_BASELINE_SCHEMA_VERSION + 1 });
+    expect(migrationState(path)).toEqual({ recorded: WITH_NOTE, note: false, version: RERAIL_SCHEMA_VERSION + 1 });
   });
 
   it("raises the floor for a step older builds would misread, so they refuse the file", async () => {
     const path = await temporaryDatabase();
     openRerailDatabase(path).$client.close();
-    const raised = RERAIL_BASELINE_SCHEMA_VERSION + 1;
-    openRerailDatabase(path, { migrations: [noteStep({ count: 0 }, raised)] }).$client.close();
+    const raised = RERAIL_SCHEMA_VERSION + 1;
+    openRerailDatabase(path, { migrations: steps(noteStep({ count: 0 }, raised)) }).$client.close();
     expect(migrationState(path)).toMatchObject({ note: true, version: raised });
     expectRefused(path, newerRefusal(path, raised));
   });
@@ -739,9 +758,9 @@ describe("the migration path", () => {
         throw new Error("step failed");
       },
     };
-    expect(() => openRerailDatabase(path, { migrations: [failing] })).toThrow("step failed");
+    expect(() => openRerailDatabase(path, { migrations: steps(failing) })).toThrow("step failed");
     expect(settledBytes(path)).toEqual(before);
-    expect(migrationState(path)).toEqual({ recorded: WITHOUT_NOTE, note: false, version: RERAIL_BASELINE_SCHEMA_VERSION });
+    expect(migrationState(path)).toEqual({ recorded: WITHOUT_NOTE, note: false, version: RERAIL_SCHEMA_VERSION });
   });
 
   // An older build reads and writes a file a newer build changed additively: Drizzle names every column it reads
@@ -749,7 +768,7 @@ describe("the migration path", () => {
   it("lets an older build open, read and write a file a newer build migrated additively", async () => {
     const path = await temporaryDatabase();
     stampedFile(path, SETTING_ROW);
-    openRerailDatabase(path, { migrations: [noteStep({ count: 0 })] }).$client.close();
+    openRerailDatabase(path, { migrations: steps(noteStep({ count: 0 })) }).$client.close();
     const older = openRerailDatabase(path);
     try {
       older.insert(ruleSettings).values({ ownerKind: "checkout", ownerId: "/checkout", targetKind: "pack", targetId: "p", mode: "log", updatedAt: 1 }).run();
@@ -768,8 +787,8 @@ describe("the migration path", () => {
   it("adds no column to a table the file does not have yet, which the DDL then creates whole", async () => {
     const path = await temporaryDatabase();
     stampedFile(path, "DROP TABLE rule_settings");
-    openRerailDatabase(path, { migrations: [noteStep({ count: 0 })] }).$client.close();
-    expect(migrationState(path)).toEqual({ recorded: WITH_NOTE, note: false, version: RERAIL_BASELINE_SCHEMA_VERSION });
+    openRerailDatabase(path, { migrations: steps(noteStep({ count: 0 })) }).$client.close();
+    expect(migrationState(path)).toEqual({ recorded: WITH_NOTE, note: false, version: RERAIL_SCHEMA_VERSION });
     const reopened = drizzle(new Database(path, { readonly: true }));
     try {
       expect(reopened.select().from(ruleSettings).all()).toEqual([]);
@@ -784,16 +803,16 @@ describe("the migration path", () => {
     const path = await temporaryDatabase();
     stampedFile(path, SETTING_ROW);
     const runs = { count: 0 };
-    const reader = openRerailDatabase(path, { readonly: true, migrations: [noteStep(runs)] });
+    const reader = openRerailDatabase(path, { readonly: true, migrations: steps(noteStep(runs)) });
     try {
       expect(reader.$client.prepare("SELECT owner_id, note FROM rule_settings").all()).toEqual([{ owner_id: "repo", note: null }]);
       expect(() => reader.$client.exec("DELETE FROM rule_settings")).toThrow(/readonly/u);
     } finally {
       reader.$client.close();
     }
-    openRerailDatabase(path, { readonly: true, migrations: [noteStep(runs)] }).$client.close();
+    openRerailDatabase(path, { readonly: true, migrations: steps(noteStep(runs)) }).$client.close();
     expect(runs.count).toBe(1);
-    expect(migrationState(path)).toEqual({ recorded: WITH_NOTE, note: true, version: RERAIL_BASELINE_SCHEMA_VERSION });
+    expect(migrationState(path)).toEqual({ recorded: WITH_NOTE, note: true, version: RERAIL_SCHEMA_VERSION });
   });
 
   // Self-review: a reader that cannot write the file used to get it in its old shape, which this build's readers would
@@ -801,18 +820,19 @@ describe("the migration path", () => {
   // Review of #49 (F5): a step that raises the floor is the writer's; a reader that skipped every step because one
   // raises it would then query a shape the file lacks, so a read-only open says what to do instead.
   it("leaves a step that raises the floor to the writer, also with an additive one pending, and refuses a read-only open of a file it cannot upgrade", async () => {
-    for (const migrations of [
-      [noteStep({ count: 0 }, RERAIL_BASELINE_SCHEMA_VERSION + 1)],
-      [noteStep({ count: 0 }), { id: "raise-floor", floor: RERAIL_BASELINE_SCHEMA_VERSION + 1, up: () => {} }],
+    for (const pending of [
+      [noteStep({ count: 0 }, RERAIL_SCHEMA_VERSION + 1)],
+      [noteStep({ count: 0 }), { id: "raise-floor", floor: RERAIL_SCHEMA_VERSION + 1, up: () => {} }],
     ]) {
       const raising = await temporaryDatabase();
       stampedFile(raising, SETTING_ROW);
-      const ids = migrations.map(migration => migration.id).join(", ");
-      expect(() => openRerailDatabase(raising, { readonly: true, migrations })).toThrow(new Error(
-        `${raising} needs this Rerail's schema steps (${ids}) before it can be read, and ${migrations.filter(migration => migration.floor !== undefined).map(migration => migration.id).join(", ")} `
-          + "raise its schema floor, which a read-only open does not do. Start Rerail first (rerail daemon start), which runs them.",
+      const named = pending.map(migration => (migration.floor === undefined ? migration.id : `${migration.id} (raises the floor)`)).join(", ");
+      expect(() => openRerailDatabase(raising, { readonly: true, migrations: steps(...pending) })).toThrow(new Error(
+        `${raising} needs upgrading for this Rerail before it can be read, which a command that only reads leaves to Rerail itself. `
+          + "Start Rerail (rerail daemon start) to upgrade it; on a long history that can take a minute, and older Rerail versions "
+          + `cannot open it after. Steps: ${named}.`,
       ));
-      expect(migrationState(raising)).toEqual({ recorded: WITHOUT_NOTE, note: false, version: RERAIL_BASELINE_SCHEMA_VERSION });
+      expect(migrationState(raising)).toEqual({ recorded: WITHOUT_NOTE, note: false, version: RERAIL_SCHEMA_VERSION });
     }
 
     const locked = await temporaryDatabase();
@@ -823,14 +843,14 @@ describe("the migration path", () => {
     try {
       // Twice: the first refusal must not change the file's mode so that the next reader upgrades it after all.
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        expect(() => openRerailDatabase(locked, { readonly: true, migrations: [noteStep({ count: 0 })] }))
+        expect(() => openRerailDatabase(locked, { readonly: true, migrations: steps(noteStep({ count: 0 })) }))
           .toThrow(/needs this Rerail's schema steps \(add-rule-settings-note\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
         expect(statSync(locked).mode).toBe(lockedMode);
       }
     } finally {
       chmodSync(locked, 0o600);
     }
-    expect(migrationState(locked)).toEqual({ recorded: WITHOUT_NOTE, note: false, version: RERAIL_BASELINE_SCHEMA_VERSION });
+    expect(migrationState(locked)).toEqual({ recorded: WITHOUT_NOTE, note: false, version: RERAIL_SCHEMA_VERSION });
   });
 
   // Review of #49 (F6): only a reader that may not write the file is told to fix permissions; any other failure of the
@@ -839,8 +859,8 @@ describe("the migration path", () => {
     const path = await temporaryDatabase();
     stampedFile(path, SETTING_ROW);
     const failing: Migration = { id: "fails", up: () => { throw new Error("step failed"); } };
-    expect(() => openRerailDatabase(path, { readonly: true, migrations: [failing] })).toThrow(new Error("step failed"));
-    expect(migrationState(path)).toEqual({ recorded: WITHOUT_NOTE, note: false, version: RERAIL_BASELINE_SCHEMA_VERSION });
+    expect(() => openRerailDatabase(path, { readonly: true, migrations: steps(failing) })).toThrow(new Error("step failed"));
+    expect(migrationState(path)).toEqual({ recorded: WITHOUT_NOTE, note: false, version: RERAIL_SCHEMA_VERSION });
   });
 });
 
@@ -934,5 +954,79 @@ describe("checkouts-main and sessions-checkout-path migrations", () => {
     } finally {
       reader.close();
     }
+  });
+});
+
+// #1617: an audit's `origin` says where its change came from. The step widens the column's CHECK in place, in either
+// definition a file can hold: the one `audits-origin` added to a file from before origins, which the baseline test above
+// migrates, and the one the DDL of a release with origins created a new file with, at the end of the table.
+describe("audit-origin-sources migration", () => {
+  const NARROW = `CHECK("audits"."origin" IN ('ongoing', 'scan'))`;
+  const WIDE = `CHECK("audits"."origin" IN ('ongoing', 'scan', 'agent', 'git', 'rerail', 'unknown', 'none'))`;
+
+  /** A file a release with origins created new, which has not run the step: its audits as `statements` seed them. */
+  function releasedFile(path: string, definition: (stored: string) => string, statements = ""): void {
+    stampedFile(path, "");
+    const database = new Database(path);
+    try {
+      database.exec("DELETE FROM schema_migrations WHERE id = 'audit-origin-sources'; ALTER TABLE audits DROP COLUMN git_operation");
+      const stored = database.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'audits'").pluck().get() as string;
+      const version = database.pragma("schema_version", { simple: true }) as number;
+      database.unsafeMode(true);
+      database.pragma("writable_schema = ON");
+      database.prepare("UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = 'audits'").run(definition(stored));
+      database.pragma(`schema_version = ${version + 1}`);
+      database.pragma("writable_schema = RESET");
+      database.unsafeMode(false);
+      database.pragma(`user_version = ${RERAIL_BASELINE_SCHEMA_VERSION}`);
+      database.exec(statements);
+    } finally {
+      database.close();
+    }
+  }
+
+  const audit = (id: string, origin: string): string => `INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, origin, revision,
+    rule_revisions_json, rule_provenance_json, paths_json, started_at, status, violations_json, failures_json)
+    VALUES ('${id}', 's1', '/w', 'touched-files', 'steer', '${origin}', 1, '[]', '[]', '[]', 1, 'completed', '[]', '[]');`;
+
+  it("widens the CHECK of a file a release created, keeps every audit's origin, and raises the floor so that release refuses it", async () => {
+    const path = await temporaryDatabase();
+    releasedFile(path, stored => stored.replace(WIDE, NARROW), `INSERT INTO sessions (session_id, host, cwd, started_at) VALUES ('s1', 'claude', '/w', 1);
+      ${audit("before", "ongoing")} ${audit("asked", "scan")}`);
+    const narrowed = new Database(path);
+    try {
+      expect(() => narrowed.exec(audit("refused", "agent"))).toThrow(/CHECK constraint failed: audits_origin/u);
+    } finally {
+      narrowed.close();
+    }
+
+    const upgraded = openRerailDatabase(path);
+    try {
+      upgraded.$client.exec(audit("after", "agent"));
+      expect(upgraded.$client.prepare("SELECT audit_id, origin FROM audits ORDER BY audit_id").all()).toEqual([
+        { audit_id: "after", origin: "agent" }, { audit_id: "asked", origin: "scan" }, { audit_id: "before", origin: "ongoing" },
+      ]);
+    } finally {
+      upgraded.$client.close();
+    }
+    expect(migrationState(path).version).toBe(RERAIL_SCHEMA_VERSION);
+    expect(RERAIL_SCHEMA_VERSION).toBeGreaterThan(RERAIL_BASELINE_SCHEMA_VERSION);
+    const fresh = await temporaryDatabase();
+    openRerailDatabase(fresh).$client.close();
+    expect(shapeOf(path).audits).toEqual(shapeOf(fresh).audits);
+    // The release before it supports the baseline's schema version only.
+    const released = RERAIL_MIGRATIONS.filter(migration => migration.id !== "audit-origin-sources");
+    expect(() => openRerailDatabase(path, { migrations: released })).toThrow(new Error(
+      `${path} was written by a newer Rerail (schema v${RERAIL_SCHEMA_VERSION}); this Rerail supports schema v${RERAIL_BASELINE_SCHEMA_VERSION}. `
+        + "Update Rerail to open it, or move the file aside to start fresh.",
+    ));
+  });
+
+  it("refuses an audits table whose origin CHECK it does not know, and leaves the file as it was", async () => {
+    const path = await temporaryDatabase();
+    releasedFile(path, stored => stored.replace(WIDE, `CHECK("audits"."origin" IN ('ongoing', 'scan', 'other'))`));
+    const before = settledBytes(path);
+    expect(() => openRerailDatabase(path)).toThrow(`audits does not define ${NARROW} once, so it cannot be widened to ${WIDE}`);
+    expect(settledBytes(path)).toEqual(before);
   });
 });

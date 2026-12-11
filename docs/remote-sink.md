@@ -115,7 +115,7 @@ one is the batch header; each further line is a record:
 {"type":"session","id":"<session id>","host":"claude-code","cwd":"/abs","repositoryKey":"…","startedAt":…,"endedAt":…|null}
 {"type":"event","id":"<machineId>:<sequence>","sessionId":"…","eventId":"…","kind":"user-prompt","observedAt":…,"sequence":42,"payload":{…}}
 {"type":"rule","id":"sha256:…","ruleId":"no-todo","kind":"code","mode":"steer","document":{…}}
-{"type":"audit","id":"<audit id>","sessionId":"…"|null,"repositoryKey":null|"…","workspaceRoot":"…","scope":"repository","mode":"log","origin":"ongoing","status":"completed","startedAt":…,"finishedAt":…,"ruleRevisions":[…],"ruleProvenance":[…],"paths":[…],"failures":[…],"failureCount":0,"attribution":"writer"|"tie"|"unattributed"|null,"logReason":"rule"|"approval"|"unattributed"|"rewind"|null,"claimants":[{"sessionId":"…","agentId":"…"}]}
+{"type":"audit","id":"<audit id>","sessionId":"…"|null,"repositoryKey":null|"…","workspaceRoot":"…","scope":"repository","mode":"log","origin":"agent"|"git"|"rerail"|"unknown"|"scan"|"none"|"ongoing","status":"completed","startedAt":…,"finishedAt":…,"ruleRevisions":[…],"ruleProvenance":[…],"paths":[…],"failures":[…],"failureCount":0,"attribution":"writer"|"tie"|"unattributed"|null,"logReason":"rule"|"approval"|"unattributed"|"rewind"|null,"gitOperation":"…"|null,"claimants":[{"sessionId":"…","agentId":"…","basis":"tool-call"|"edit-tool"|"command-target"|"in-checkout"|"reached-in"|"declared","toolCallId":"…"}]}
 {"type":"violation","id":"<audit id>:<ordinal>","auditId":"…","sessionId":"…"|null,"ruleId":"…","violationKey":"…","logged":true,"attribution":"writer","code":"…","clauseId":"…","mode":"log","message":"…","path":"…","start":{"line":3,"column":5},"end":{"line":3,"column":9},"span":{…},"payloadHash":"sha256:…"}
 {"type":"scan","id":"<scanId>", …the rerail.scan/1 report…}
 {"type":"gap","id":"…","stream":"event","fromSequence":7,"toSequence":9,"reason":"deleted-locally"}
@@ -131,9 +131,10 @@ one is the batch header; each further line is a record:
   `batchId`, so a batch resent after a lost answer can be stored once.
 - **Order.** Referenced records come first, in the same or an earlier batch: repositories, rules and sessions before
   events, audits and violations.
-- **Origin.** An audit's `origin` is `ongoing`, the session's own edits checked as they happen, or `scan`, one
-  someone asked for (`rerail scan --session`, the first repository audit). The dashboard leaves a scan out; a remote
-  still gets its violations, as `violation` records of that audit.
+- **Origin.** An audit's `origin` says where the change it checked came from: `agent` (an agent's tool call, in `claimants`), `git` (its command in `gitOperation` where the reflog names one), `rerail` (Rerail's rollback of an edit), `unknown` (nothing tells: a person, an editor or another process), `scan` (no change: one someone asked for), `none` (no change and no scan: a failure of Rerail's own), or `ongoing` (a change recorded before Rerail kept where it came from). A scan is one someone asked
+  for (`rerail scan --session`, the first repository audit). The dashboard leaves a scan out; a remote still gets its
+  violations, as `violation` records of that audit. Before 0.3.0 every audit but a scan was `ongoing`; an audit sent
+  before keeps `ongoing`.
 - **Owner.** An audit belongs to a session, or with `sessionId` null to the repository `repositoryKey` names: an
   unattributed change (`attribution: "unattributed"`), a tie (`"tie"`, its agents in `claimants`), or, from before
   attribution (`attribution` null), a change the walk of the repository's other worktrees found that no session made.

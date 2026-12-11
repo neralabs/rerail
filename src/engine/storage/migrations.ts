@@ -397,6 +397,46 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    // An audit's `origin` says where the change it checks came from (#1617): `agent`, `git` (its operation in
+    // `git_operation`), `rerail`, `unknown`, or `none` for a failure that checked no change, as well as `scan`. Audits
+    // recorded before keep `ongoing`, which reads as a change recorded before Rerail kept where it came from: no row is
+    // rewritten, and the CHECK is widened in place (`widenCheck`), so the step takes no longer on a large history. Raises
+    // the floor: an older build counts and lists only `ongoing` audits as the session's work (its history triggers, the
+    // checkout filter, its remote sink), so it would leave out every audit this one records.
+    id: "audit-origin-sources",
+    floor: RERAIL_BASELINE_SCHEMA_VERSION + 1,
+    up(database) {
+      widenCheck(database, "audits", `CHECK("audits"."origin" IN ('ongoing', 'scan'))`,
+        `CHECK("audits"."origin" IN ('ongoing', 'scan', 'agent', 'git', 'rerail', 'unknown', 'none'))`);
+      addColumn(database, "audits", "git_operation", "text");
+    },
+  },
+  {
+    // Unattributed violations count in a rule's figures (#1617). The history triggers are dropped, and the DDL right
+    // after creates them again counting them; what was derived while they did not is filled in
+    // (`UNATTRIBUTED_COUNTED`). No floor of its own: `audit-origin-sources` before it raises the floor, so no build that
+    // reads the rollup and rule-set uses without unattributed audits opens the file after this step.
+    id: "audit-unattributed-counted",
+    up(database) {
+      for (const trigger of AUDIT_HISTORY_TRIGGERS) database.run(sql.raw(`DROP TRIGGER IF EXISTS \`${trigger}\``));
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      const derived = ["audits", "audit_violations", "audit_rule_sets", "audit_rule_set_uses", "rule_violation_rollup"];
+      if (!derived.every(table => tables.has(table))) return;
+      for (const statement of UNATTRIBUTED_COUNTED) database.run(sql.raw(statement));
+    },
+  },
+  {
+    // A claimant's evidence (#1617): why its agent claims the audit's change (`basis`), and the tool call that does
+    // (`tool_call_id`). Claimants recorded before keep null: no row is rewritten. No floor: an older build never reads
+    // the columns, and its inserts leave them null.
+    id: "audit-claimant-evidence",
+    up(database) {
+      addColumn(database, "audit_claimants", "basis",
+        `text CONSTRAINT "audit_claimants_basis" CHECK("audit_claimants"."basis" IN ('tool-call', 'edit-tool', 'command-target', 'in-checkout', 'reached-in', 'declared'))`);
+      addColumn(database, "audit_claimants", "tool_call_id", "text");
+    },
+  },
 ];
 
 /**
@@ -600,6 +640,33 @@ const UNATTRIBUTED_REPAIR: readonly string[] = [
 ];
 
 /**
+ * `audit-unattributed-counted`'s backfill: each unattributed audit's use of its rule set, which its insert made
+ * already, and each repository rollup row of a key an unattributed audit found, recomputed from every sighting of it. It
+ * does the rollup's work itself: the triggers are dropped.
+ */
+const UNATTRIBUTED_COUNTED: readonly string[] = [
+  `INSERT INTO audit_rule_set_uses (audit_id, session_id, started_at, rule_set_id, repository_id)
+    SELECT audit.audit_id, audit.session_id, audit.started_at, rule_set.rule_set_id, audit.repository_id
+    FROM audits audit JOIN audit_rule_sets rule_set ON rule_set.rule_revisions_json = audit.rule_revisions_json
+    WHERE audit.attribution = 'unattributed' AND audit.origin <> 'scan'
+      AND NOT EXISTS (SELECT 1 FROM audit_rule_set_uses used WHERE used.audit_id = audit.audit_id)`,
+  `CREATE TEMP TABLE unattributed_counted_keys AS
+    SELECT DISTINCT repository_id, rule_id, violation_key FROM audit_violations
+    WHERE attribution = 'unattributed' AND session_id IS NULL AND repository_id IS NOT NULL AND rule_id IS NOT NULL`,
+  `DELETE FROM rule_violation_rollup WHERE session_id IS NULL
+    AND (repository_id, rule_id, violation_key) IN (SELECT repository_id, rule_id, violation_key FROM temp.unattributed_counted_keys)`,
+  `INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id, last_steered_at)
+    SELECT NULL, kept.rule_id, kept.violation_key, max(kept.started_at), max(CASE WHEN kept.logged = 1 THEN kept.started_at END),
+      kept.repository_id, max(CASE WHEN kept.logged = 0 THEN kept.started_at END)
+    FROM temp.unattributed_counted_keys counted
+    JOIN audit_violations kept
+      ON kept.session_id IS NULL AND kept.repository_id = counted.repository_id AND kept.rule_id = counted.rule_id
+        AND kept.violation_key = counted.violation_key
+    GROUP BY kept.repository_id, kept.rule_id, kept.violation_key`,
+  "DROP TABLE temp.unattributed_counted_keys",
+];
+
+/**
  * `audit_rule_provenances` and its digest index, and `audit_rule_provenance_step`, as `audit-rule-provenance-once`
  * introduced them.
  */
@@ -782,22 +849,49 @@ export function rebuildTable(database: RerailDatabase, table: string, ddl: strin
 
 /**
  * Drops a column's NOT NULL from `table` in place, unless the table does not exist yet or its definition no longer
- * holds `column` (the column as its definition reads, `` `name` type NOT NULL ``): SQLite's documented procedure for a
- * change that leaves every row and index valid (https://www.sqlite.org/lang_altertable.html#otheralter), which rewrites
- * neither. Only the stored definition changes, so the columns stay in the order the file has them, whichever steps
- * added them. Defensive mode refuses an edit of `sqlite_schema`, so it is lifted for the edit alone; the schema
- * version moves on, so every other connection to the file reads the new definition.
+ * holds `column` (the column as its definition reads, `` `name` type NOT NULL ``) (`editDefinition`).
  */
 function dropNotNull(database: RerailDatabase, table: string, column: string): void {
-  const client = database.$client;
-  const stored = client.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").pluck().get(table) as string | undefined;
+  const stored = storedDefinition(database, table);
   if (stored === undefined || !stored.includes(column)) return;
   if (stored.indexOf(column) !== stored.lastIndexOf(column)) throw new Error(`${table} defines ${column} more than once`);
+  editDefinition(database, table, stored.replace(column, column.replace(/ NOT NULL$/u, "")));
+}
+
+/**
+ * Widens a CHECK of `table` in place from `narrow` to `wide`, as its definition reads them, unless the table does not
+ * exist yet or already reads `wide` (`editDefinition`): every row that met the narrow CHECK meets the wide one. Throws
+ * where the definition holds neither, rather than leave a CHECK that refuses what this build writes.
+ */
+function widenCheck(database: RerailDatabase, table: string, narrow: string, wide: string): void {
+  const stored = storedDefinition(database, table);
+  if (stored === undefined || stored.includes(wide)) return;
+  if (!stored.includes(narrow) || stored.indexOf(narrow) !== stored.lastIndexOf(narrow)) {
+    throw new Error(`${table} does not define ${narrow} once, so it cannot be widened to ${wide}`);
+  }
+  editDefinition(database, table, stored.replace(narrow, wide));
+}
+
+/** The `CREATE TABLE` statement the file stores for `table`; undefined for a table it does not have. */
+function storedDefinition(database: RerailDatabase, table: string): string | undefined {
+  return database.$client.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").pluck().get(table) as string | undefined;
+}
+
+/**
+ * Replaces the stored definition of `table` with `definition`: SQLite's documented procedure for a change that leaves
+ * every row and index valid (https://www.sqlite.org/lang_altertable.html#otheralter), which rewrites neither, so it
+ * takes no longer on a large table than on an empty one. Only the stored definition changes, so the columns stay in the
+ * order the file has them, whichever steps added them. Defensive mode refuses an edit of `sqlite_schema`, so it is
+ * lifted for the edit alone; the schema version moves on, so every other connection to the file reads the new
+ * definition.
+ */
+function editDefinition(database: RerailDatabase, table: string, definition: string): void {
+  const client = database.$client;
   const version = client.pragma("schema_version", { simple: true }) as number;
   client.unsafeMode(true);
   try {
     client.pragma("writable_schema = ON");
-    client.prepare("UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = ?").run(stored.replace(column, column.replace(/ NOT NULL$/u, "")), table);
+    client.prepare("UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = ?").run(definition, table);
     client.pragma(`schema_version = ${version + 1}`);
   } finally {
     client.pragma("writable_schema = RESET");
