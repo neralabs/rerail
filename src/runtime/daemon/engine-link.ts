@@ -1,196 +1,29 @@
 import { Agent, request, type ClientRequest } from "node:http";
-import {
-  STEER_STRATEGIES,
-  type AdapterDelivery,
-  type AdapterEvent,
-  type AdapterSession,
-  type ConflictNotice,
-  type SessionNoteRules,
-  type SteerRule,
-} from "../../engine/adapter-contract.js";
-import { RULE_MODES } from "../../engine/catalog/rule-mode.js";
+import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
+import {
+  decodeEngineRefusal,
+  decodeRerailEventResult,
+  EngineRequestSchema,
+  EVENT_ANSWER_HEADER,
+  EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
+  RERAIL_EVENT_MAX_FRAME_BYTES,
+  type EngineRuntimeConfiguration,
+  type RerailEventErrorCode,
+  type RerailEventSuccessFrame,
+  type SteerReceipt,
+} from "../event-protocol.js";
+
+export type { EngineRuntimeConfiguration };
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
 /** The path a hook posts the receipt of a steer its answer carried to (`EngineLink.handReceipt`). */
 export const RECEIPTS_PATH = "/receipts";
 
-export const RERAIL_EVENT_MAX_FRAME_BYTES = 1024 * 1024;
-export const EVENT_ANSWER_HEADER = "x-rerail-event-answer";
-export const EVENT_ANSWER_WITH_FACTS = 2;
-export const EVENT_ANSWER_WITH_UNACCEPTED_NOTE = 3;
-
-export type EngineRefusalCode = "invalid-event" | "inactive-session" | "unsupported-version" | "internal-error" | "overloaded";
-
-export interface EngineRuntimeConfiguration {
-  storageRoot: string;
-  modelPath: string;
-  /** Absent selects the engine service's own database. */
-  databasePath?: string | undefined;
-  workspaceRoot?: string | undefined;
-}
-
-export interface EngineSteerReceipt {
-  session: AdapterSession;
-  receiptId: string;
-  ruleIds: string[];
-}
-
-export interface EngineEventAnswer {
-  eventId: string;
-  deliveries: AdapterDelivery[];
-  dashboard?: string | null;
-  sessionNote?: SessionNoteRules;
-}
-
-const REFUSAL_CODES: ReadonlySet<string> = new Set(["invalid-event", "inactive-session", "unsupported-version", "internal-error", "overloaded"]);
-const RULE_MODE_SET: ReadonlySet<string> = new Set(RULE_MODES);
-const MECHANISM_SET: ReadonlySet<string> = new Set(["observe", "native-queue", "additional-context", "deferred-context"]);
-const STRATEGY_SET: ReadonlySet<string> = new Set(STEER_STRATEGIES);
-const STEER_RULE_KEYS: ReadonlySet<string> = new Set(["id", "title", "state", "origin", "url"]);
-const CONFLICT_KEYS: ReadonlySet<string> = new Set(["id", "text", "url"]);
-const DELIVERY_KEYS: ReadonlySet<string> = new Set([
-  "sessionId", "agentId", "requested", "mechanism", "content", "ruleIds", "rules", "strategy", "toolCallId", "rewound", "conflict",
-]);
-const SESSION_NOTE_TRUE_KEYS: ReadonlySet<string> = new Set(["setUp", "ruleCount"]);
-const SESSION_NOTE_FALSE_KEYS: ReadonlySet<string> = new Set(["setUp", "accepted"]);
-const ANSWER_KEYS: ReadonlySet<string> = new Set(["eventId", "deliveries", "dashboard", "sessionNote"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function nonEmptyString(value: unknown, label: string): string {
-  if (typeof value !== "string" || value.length === 0) throw new Error(`Invalid ${label}`);
-  return value;
-}
-
-function assertAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>, label: string): void {
-  for (const key of Object.keys(record)) {
-    if (!allowed.has(key)) throw new Error(`Unexpected key ${key} in ${label}`);
-  }
-}
-
-function parseStringArray(value: unknown, label: string): string[] {
-  if (!Array.isArray(value) || !value.every(item => typeof item === "string")) throw new Error(`Invalid ${label}`);
-  return value;
-}
-
-function parseSteerRule(value: unknown): SteerRule {
-  if (!isRecord(value)) throw new Error("Invalid steer rule");
-  assertAllowedKeys(value, STEER_RULE_KEYS, "steer rule");
-  const id = nonEmptyString(value.id, "steer rule id");
-  if (value.state !== "steered" && value.state !== "logged") throw new Error("Invalid steer rule state");
-  if (value.title !== undefined && typeof value.title !== "string") throw new Error("Invalid steer rule title");
-  if (value.origin !== undefined && typeof value.origin !== "string") throw new Error("Invalid steer rule origin");
-  if (value.url !== undefined && typeof value.url !== "string") throw new Error("Invalid steer rule url");
-  return {
-    id,
-    state: value.state,
-    ...(value.title === undefined ? {} : { title: value.title }),
-    ...(value.origin === undefined ? {} : { origin: value.origin }),
-    ...(value.url === undefined ? {} : { url: value.url }),
-  };
-}
-
-function parseConflictNotice(value: unknown): ConflictNotice {
-  if (!isRecord(value)) throw new Error("Invalid conflict notice");
-  assertAllowedKeys(value, CONFLICT_KEYS, "conflict notice");
-  const id = nonEmptyString(value.id, "conflict notice id");
-  if (typeof value.text !== "string") throw new Error("Invalid conflict notice text");
-  if (value.url !== undefined && typeof value.url !== "string") throw new Error("Invalid conflict notice url");
-  return { id, text: value.text, ...(value.url === undefined ? {} : { url: value.url }) };
-}
-
-function parseDelivery(value: unknown): AdapterDelivery {
-  if (!isRecord(value)) throw new Error("Invalid delivery");
-  assertAllowedKeys(value, DELIVERY_KEYS, "delivery");
-  const sessionId = nonEmptyString(value.sessionId, "delivery sessionId");
-  if (value.agentId !== undefined) nonEmptyString(value.agentId, "delivery agentId");
-  if (typeof value.requested !== "string" || !RULE_MODE_SET.has(value.requested)) throw new Error("Invalid delivery requested mode");
-  if (typeof value.mechanism !== "string" || !MECHANISM_SET.has(value.mechanism)) throw new Error("Invalid delivery mechanism");
-  if (typeof value.content !== "string") throw new Error("Invalid delivery content");
-  const ruleIds = parseStringArray(value.ruleIds, "delivery ruleIds");
-  const rules = value.rules === undefined
-    ? []
-    : Array.isArray(value.rules) ? value.rules.map(parseSteerRule) : (() => { throw new Error("Invalid delivery rules"); })();
-  if (value.strategy !== undefined && (typeof value.strategy !== "string" || !STRATEGY_SET.has(value.strategy))) {
-    throw new Error("Invalid delivery strategy");
-  }
-  if (value.toolCallId !== undefined) nonEmptyString(value.toolCallId, "delivery toolCallId");
-  const rewound = value.rewound === undefined ? undefined : parseStringArray(value.rewound, "delivery rewound");
-  const conflict = value.conflict === undefined ? undefined : parseConflictNotice(value.conflict);
-  return {
-    sessionId,
-    ...(value.agentId === undefined ? {} : { agentId: value.agentId as string }),
-    requested: value.requested as AdapterDelivery["requested"],
-    mechanism: value.mechanism as AdapterDelivery["mechanism"],
-    content: value.content,
-    ruleIds,
-    rules,
-    ...(value.strategy === undefined ? {} : { strategy: value.strategy as NonNullable<AdapterDelivery["strategy"]> }),
-    ...(value.toolCallId === undefined ? {} : { toolCallId: value.toolCallId as string }),
-    ...(rewound === undefined ? {} : { rewound }),
-    ...(conflict === undefined ? {} : { conflict }),
-  };
-}
-
-function parseSessionNoteRules(value: unknown): SessionNoteRules {
-  if (!isRecord(value) || typeof value.setUp !== "boolean") throw new Error("Invalid sessionNote");
-  if (value.setUp) {
-    assertAllowedKeys(value, SESSION_NOTE_TRUE_KEYS, "sessionNote");
-    const count = value.ruleCount;
-    if (count !== null && (typeof count !== "number" || !Number.isInteger(count) || count < 0)) {
-      throw new Error("Invalid sessionNote ruleCount");
-    }
-    return { setUp: true, ruleCount: count };
-  }
-  assertAllowedKeys(value, SESSION_NOTE_FALSE_KEYS, "sessionNote");
-  if (value.accepted !== undefined && value.accepted !== false) throw new Error("Invalid sessionNote accepted");
-  return value.accepted === false ? { setUp: false, accepted: false } : { setUp: false };
-}
-
-/** Parses the daemon's strict JSON answer to `/events` without loading Zod. */
-function decodeEventAnswer(text: string): EngineEventAnswer {
-  const parsed: unknown = JSON.parse(text);
-  if (!isRecord(parsed)) throw new Error("Invalid kernel response frame");
-  assertAllowedKeys(parsed, ANSWER_KEYS, "kernel response");
-  const eventId = nonEmptyString(parsed.eventId, "kernel response eventId");
-  if (!Array.isArray(parsed.deliveries)) throw new Error("Invalid kernel response deliveries");
-  const deliveries = parsed.deliveries.map(parseDelivery);
-  if (parsed.dashboard !== undefined && parsed.dashboard !== null && typeof parsed.dashboard !== "string") {
-    throw new Error("Invalid kernel response dashboard");
-  }
-  const sessionNote = parsed.sessionNote === undefined ? undefined : parseSessionNoteRules(parsed.sessionNote);
-  return {
-    eventId,
-    deliveries,
-    ...(parsed.dashboard === undefined ? {} : { dashboard: parsed.dashboard as string | null }),
-    ...(sessionNote === undefined ? {} : { sessionNote }),
-  };
-}
-
-function decodeRefusal(text: string): { code: EngineRefusalCode; message: string } | undefined {
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (!isRecord(parsed) || typeof parsed.error !== "string" || typeof parsed.code !== "string") return undefined;
-    return REFUSAL_CODES.has(parsed.code) ? { code: parsed.code as EngineRefusalCode, message: parsed.error } : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The body that hands `event` to the engine service: over its socket, or left untaken in the home (`untaken-events.ts`). */
 export function engineRequestBody(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): string {
-  nonEmptyString(event.eventId, "eventId");
-  if (configuration !== undefined) {
-    nonEmptyString(configuration.storageRoot, "configuration.storageRoot");
-    nonEmptyString(configuration.modelPath, "configuration.modelPath");
-    if (configuration.databasePath !== undefined) nonEmptyString(configuration.databasePath, "configuration.databasePath");
-    if (configuration.workspaceRoot !== undefined) nonEmptyString(configuration.workspaceRoot, "configuration.workspaceRoot");
-  }
-  const body = JSON.stringify(configuration === undefined ? { event } : { event, configuration });
+  const body = JSON.stringify(EngineRequestSchema.parse({ event, configuration }));
   if (Buffer.byteLength(body) > RERAIL_EVENT_MAX_FRAME_BYTES) throw new RangeError("Kernel event exceeds frame limit");
   return body;
 }
@@ -210,16 +43,16 @@ function answerWaitMs(endpoint: EngineEndpoint): number {
  */
 class EngineRefusalError extends Error {
   override readonly name = "EngineRefusalError";
-  readonly code: EngineRefusalCode;
+  readonly code: RerailEventErrorCode;
 
-  constructor(message: string, code: EngineRefusalCode) {
+  constructor(message: string, code: RerailEventErrorCode) {
     super(message);
     this.code = code;
   }
 }
 
 function failedAnswer(status: number, text: string): Error {
-  const refusal = decodeRefusal(text);
+  const refusal = decodeEngineRefusal(text);
   return refusal === undefined ? new Error(`Kernel request failed (${status}): ${text}`) : new EngineRefusalError(refusal.message, refusal.code);
 }
 
@@ -269,7 +102,7 @@ async function postEngineEvent(
   configuration: EngineRuntimeConfiguration | undefined,
   call: EngineCall,
   written?: () => void,
-): Promise<EngineEventAnswer> {
+): Promise<RerailEventSuccessFrame> {
   const body = engineRequestBody(event, configuration);
   const { sent, answer } = postEngine(endpoint, call, EVENTS_PATH, body);
   // Once the whole body is handed to the connection.
@@ -277,7 +110,7 @@ async function postEngineEvent(
   sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
   const { status, text } = await answer;
   if (status !== 200) throw failedAnswer(status, text);
-  const result = decodeEventAnswer(text);
+  const result = decodeRerailEventResult(text);
   if (result.eventId !== event.eventId) throw new Error("Kernel response event identity mismatch");
   return result;
 }
@@ -301,7 +134,7 @@ export async function ingestEngineEventAnswer(
   configuration?: EngineRuntimeConfiguration,
   agent: Agent | false = false,
   written?: () => void,
-): Promise<EngineEventAnswer> {
+): Promise<RerailEventSuccessFrame> {
   return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) } }, written);
 }
 
@@ -311,7 +144,7 @@ export async function ingestEngineEventAnswer(
  */
 async function handEngineReceipt(
   post: EnginePost,
-  receipt: EngineSteerReceipt,
+  receipt: SteerReceipt,
   configuration: EngineRuntimeConfiguration | undefined,
   signal?: AbortSignal,
 ): Promise<boolean> {
@@ -335,12 +168,12 @@ async function handEngineReceipt(
  */
 export interface EngineLink {
   /** The daemon's whole answer to `event`, its facts included (`ingestEngineEventAnswer`); `written` once it is sent. */
-  ingest(event: AdapterEvent, configuration?: EngineRuntimeConfiguration, written?: () => void): Promise<EngineEventAnswer>;
+  ingest(event: AdapterEvent, configuration?: EngineRuntimeConfiguration, written?: () => void): Promise<RerailEventSuccessFrame>;
   /**
    * Hands `receipt` to the service that answered the events (`handEngineReceipt`); false when it did not take it.
    * `signal` ends the wait for its answer.
    */
-  handReceipt(receipt: EngineSteerReceipt, configuration?: EngineRuntimeConfiguration, signal?: AbortSignal): Promise<boolean>;
+  handReceipt(receipt: SteerReceipt, configuration?: EngineRuntimeConfiguration, signal?: AbortSignal): Promise<boolean>;
 }
 
 export function engineLink(endpoint: EngineEndpoint): EngineLink {

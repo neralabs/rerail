@@ -21,7 +21,7 @@ import {
   type SteerLines,
 } from "../../harness/hook-adapter.js";
 import { conflictLine, headlineText, steerHeadlines, type HeadlineLinkStyle } from "../../engine/code-rule/rerail-steer.js";
-import { linkDeliveries, linkedByAnswer, presentedSessionStartNote } from "../../presentation/hook-presentation.js";
+import { linkDeliveries, linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
 import { terminalDrawsHyperlinks } from "../../presentation/terminal-hyperlinks.js";
 import { colourDepth, rerailMark } from "../../presentation/rerail-mark.js";
 

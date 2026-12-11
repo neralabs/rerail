@@ -10,7 +10,8 @@ import type { AdapterDelivery, AdapterEvent, EventAnswerFacts, HeldSession } fro
 import { SqliteAuditControlStore } from "../engine/audit/audit-control.js";
 import { forgetFreedOwnerLocks, holdOwnerLock, someOwnerLockFreed } from "../engine/audit/owner-lock.js";
 import {
-  AdapterEventSchema,
+  EngineConfigurationSchema,
+  EngineRequestSchema,
   encodeEngineRefusal,
   encodeRerailEventResult,
   EVENT_ANSWER_HEADER,
@@ -127,22 +128,6 @@ export const IDLE_SESSION_MS = 30 * 60_000;
 const OWING_SESSION_IDLE_MS = 24 * 60 * 60_000;
 /** How often the engine service looks for idle sessions. */
 const IDLE_SWEEP_MS = 60_000;
-const ConfigurationSchema = z
-  .object({
-    storageRoot: z.string().min(1),
-    modelPath: z.string().min(1),
-    /** Absent selects the engine service's own database. */
-    databasePath: z.string().min(1).optional(),
-    workspaceRoot: z.string().min(1).optional(),
-  })
-  .strict();
-const RequestSchema = z
-  .object({
-    event: AdapterEventSchema,
-    configuration: ConfigurationSchema.optional(),
-  })
-  .strict();
-
 /** One event as a hook hands it to the engine service, with the configuration of the runtime that takes it. */
 export interface EngineRequest {
   event: AdapterEvent;
@@ -151,7 +136,7 @@ export interface EngineRequest {
 
 /** `value`, read from a request's body or an untaken event's file, as a request the engine service takes; throws when it is not one. */
 export function parseEngineRequest(value: unknown): EngineRequest {
-  const { event, configuration } = RequestSchema.parse(value);
+  const { event, configuration } = EngineRequestSchema.parse(value);
   return { event, configuration };
 }
 
@@ -1233,7 +1218,7 @@ function hookRequestSignal(response: ServerResponse): AbortSignal {
   return request.signal;
 }
 
-const ReceiptRequestSchema = z.object({ receipt: SteerReceiptSchema, configuration: ConfigurationSchema.optional() }).strict();
+const ReceiptRequestSchema = z.object({ receipt: SteerReceiptSchema, configuration: EngineConfigurationSchema.optional() }).strict();
 
 /** What a request to the engine socket asks for, by its method and path. */
 type EngineRoute = "proof" | "event" | "receipt";

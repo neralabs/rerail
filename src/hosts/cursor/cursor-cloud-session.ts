@@ -6,7 +6,7 @@ import { steers } from "../../engine/catalog/rule-mode.js";
 import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pending/held-file.js";
 import { CURSOR_CLOUD_START, writeRecord } from "../../runtime/session-records.js";
 import { pendingPath, persistPending } from "../../harness/hook-adapter.js";
-import { linkedByAnswer, presentedSessionStartNote } from "../../presentation/hook-presentation.js";
+import { linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
 import { recordSendsOwnText } from "./cursor-transcript.js";
 
 /**

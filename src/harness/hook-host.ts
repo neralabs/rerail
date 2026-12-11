@@ -3,14 +3,14 @@ import { join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailEventLoop, RerailHost } from "../engine/adapter-contract.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import { readRepositoryState } from "../presentation/hook-presentation.js";
+import { readRepositoryState } from "../presentation/session-presentation.js";
 import {
   engineLink,
   engineRequestBody,
-  RERAIL_EVENT_MAX_FRAME_BYTES,
   type EngineLink,
   type EngineRuntimeConfiguration,
 } from "../runtime/daemon/engine-link.js";
+import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";

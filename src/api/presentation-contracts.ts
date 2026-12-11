@@ -1,9 +1,6 @@
 import { z } from "zod";
 import { REPOSITORY_START_STATES } from "../engine/catalog/repository-model.js";
 import { PRESENTATION_PRESENCES } from "../engine/storage/presentation-presence.js";
-import { rulesDashboardUrl, type RulesDashboardScope } from "./dashboard-url.js";
-
-export { rulesDashboardUrl, type RulesDashboardScope };
 
 /*
  * What a passive footer reader (the Claude Code status line, every host's footer) needs from `GET /api/presentation`,
@@ -23,6 +20,7 @@ export const presentationDaemonSchema = z.object({
 
 /** Which repository (and checkout) the dashboard opens on. */
 export const rulesDashboardScopeSchema = z.object({ repositoryKey: z.string(), checkoutPath: z.string().nullable() });
+export type RulesDashboardScope = z.infer<typeof rulesDashboardScopeSchema>;
 
 /** The answer's start state, as the daemon's contract describes it. */
 export const repositoryStateSchema = z.enum(REPOSITORY_START_STATES)
@@ -84,3 +82,15 @@ export const presentationReadSchema = z.object({
 });
 export type PresentationRead = z.infer<typeof presentationReadSchema>;
 export type PresentedSession = z.infer<typeof presentedSessionSchema>;
+
+/** `<origin>/?repository=<key>&checkout=<path>#rules`: the rules view of the dashboard, scoped when a scope is known. */
+export function rulesDashboardUrl(origin: URL | string, scope?: RulesDashboardScope | null): string {
+  const url = new URL(origin);
+  url.search = "";
+  if (scope !== undefined && scope !== null) {
+    url.searchParams.set("repository", scope.repositoryKey);
+    if (scope.checkoutPath !== null) url.searchParams.set("checkout", scope.checkoutPath);
+  }
+  url.hash = "rules";
+  return url.href;
+}

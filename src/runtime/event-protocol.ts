@@ -124,6 +124,21 @@ const DeliverySchema: z.ZodType<AdapterDelivery> = z.object({
 
 const EventFrameSchema = z.object({ event: AdapterEventSchema }).strict();
 
+export const EngineConfigurationSchema = z.object({
+  storageRoot: z.string().min(1),
+  modelPath: z.string().min(1),
+  /** Absent selects the engine service's own database. */
+  databasePath: z.string().min(1).optional(),
+  workspaceRoot: z.string().min(1).optional(),
+}).strict();
+export type EngineRuntimeConfiguration = z.infer<typeof EngineConfigurationSchema>;
+
+/** The HTTP request that hands an event to the daemon, also stored when the daemon could not take it. */
+export const EngineRequestSchema = z.object({
+  event: AdapterEventSchema,
+  configuration: EngineConfigurationSchema.optional(),
+}).strict();
+
 /**
  * The header a hook sends with an event when it reads the answer's `dashboard` and `sessionNote`, with the answer
  * version it reads. The answer schema is strict, so a daemon adds those fields only for a hook that asks: a hook

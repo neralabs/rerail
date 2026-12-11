@@ -4,7 +4,8 @@
  * by `hook-host.ts` so normal daemon-backed hooks never load SQLite, Drizzle or the daemon runtime.
  */
 import { openRecordWriter } from "../engine/storage/record-writes.js";
-import type { EngineLink, EngineRuntimeConfiguration, EngineSteerReceipt } from "../runtime/daemon/engine-link.js";
+import type { EngineLink, EngineRuntimeConfiguration } from "../runtime/daemon/engine-link.js";
+import type { SteerReceipt } from "../runtime/event-protocol.js";
 import { isRerailStarted } from "../runtime/repository-start.js";
 import { steerReceiptWrite } from "../runtime/session-store.js";
 
@@ -21,7 +22,7 @@ export async function recordReceipt(
   link: EngineLink,
   configuration: EngineRuntimeConfiguration,
   databasePath: string,
-  receipt: EngineSteerReceipt,
+  receipt: SteerReceipt,
 ): Promise<void> {
   const write = steerReceiptWrite(databasePath, receipt);
   const writer = openRecordWriter(databasePath);
@@ -47,7 +48,7 @@ export async function recordReceipt(
  * Records the receipt of a steer the answer of a hook that runs its own runtime (tests, embedded hosts) carried, once
  * that answer is written.
  */
-export function recordOwnReceipt(databasePath: string, receipt: EngineSteerReceipt): void {
+export function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): void {
   const writer = openRecordWriter(databasePath);
   try {
     writer.write(steerReceiptWrite(databasePath, receipt));

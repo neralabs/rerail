@@ -25,7 +25,7 @@ import {
   withSessionLock,
 } from "../../harness/hook-adapter.js";
 import { headlineText, steerHeadlines } from "../../engine/code-rule/rerail-steer.js";
-import { linkDeliveries, linkedByAnswer, presentedSessionStartNote } from "../../presentation/hook-presentation.js";
+import { linkDeliveries, linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 
 export type CursorHookInput = HookInput;
