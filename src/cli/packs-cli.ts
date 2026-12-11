@@ -18,7 +18,7 @@ import { checkoutStatus, lookupCheckout, lookupCheckoutAt, recordCheckout, refus
 import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { ruleAttachments } from "../engine/storage/schema.js";
-import { activeCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { activeCoreVersion, installedPackDirectories, loadRuleCatalog, unreadCoreRangeProblem } from "../engine/catalog/rule-catalog.js";
 import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
 import { streamProgress } from "../runtime/progress.js";
@@ -632,28 +632,31 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
   const here = addToCheckout(namedPacks(specs, catalog), args, store.home, process.cwd());
   write([...installedLines(store.home), ...mergedPackLines(added.merged), ...warnings, ...here.lines]);
   if (here.problem !== undefined) throw new Error(here.problem);
-  const leftOut = leftOutNamedPacks(specs, catalog);
+  const leftOut = leftOutNamedPacks(specs, catalog, activeCoreVersion(store.home));
   if (leftOut.length > 0) throw new Error(leftOut.join("\n"));
   return 0;
 }
 
 /**
- * Why each pack `rerail packs add` named by id or package name is still left out after the install: npm keeps the
- * version a pack is pinned to (`--save-exact`), so naming an installed pack again changes nothing, and a version left
- * out by its core range stays left out and is added to no repository. Says what moves it.
+ * Why each pack `rerail packs add` named by id or package name is still left out by its core range after the install:
+ * npm keeps the version a pack is pinned to (`--save-exact`), so naming an installed pack again changes nothing, and
+ * that version stays left out and is added to no repository. Says what moves it. A pack skipped for another reason
+ * (an id it cannot take, a document it cannot read) is left to the list, whose line names that reason.
  */
-function leftOutNamedPacks(specs: readonly string[], catalog: RuleCatalog): string[] {
-  return specs.filter(spec => !isAbsolute(spec)).flatMap(spec => {
+function leftOutNamedPacks(specs: readonly string[], catalog: RuleCatalog, coreVersion: string): string[] {
+  const lines = new Map<string, string>();
+  for (const spec of specs.filter(spec => !isAbsolute(spec))) {
     const skipped = catalog.skipped.find(found => found.packageName === specPackage(spec));
-    if (skipped === undefined || skipped.packageName === null) return [];
+    if (skipped === undefined || skipped.packageName === null || lines.has(skipped.packageName)) continue;
+    if (unreadCoreRangeProblem(skipped.path, coreVersion) !== skipped.reason) continue;
     const name = clean(rulePackShortName(skipped.packageName));
     const installed = skipped.version === null ? "" : `@${clean(skipped.version)}`;
-    return [
-      `${name}${installed} was not added: Rerail leaves it out, since ${clean(skipped.reason)}. `
-        + `Adding a pack by its name keeps the version installed: \`rerail packs update\` moves it to the newest version that fits, `
-        + `or \`rerail packs add ${name}@<version>\` installs the version you name.`,
-    ];
-  });
+    const byName = spec === specPackage(spec) ? "Adding a pack by its name keeps the version installed: " : "";
+    lines.set(skipped.packageName, `${name}${installed} was not added: Rerail leaves it out, since ${clean(skipped.reason)}. `
+      + `${byName}\`rerail packs update\` moves it to the newest version that fits, `
+      + `or \`rerail packs add ${name}@<version>\` installs the version you name.`);
+  }
+  return [...lines.values()];
 }
 
 /** `rerail packs remove`: uninstalls the packs named under the packs lock, then lists what is installed. */

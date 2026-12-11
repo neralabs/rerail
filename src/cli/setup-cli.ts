@@ -528,6 +528,9 @@ const RULE_PACK_PREFIX_ENTRIES: ReadonlySet<string> = new Set(["node_modules", "
 /** In the Rerail home: the person's one approval that Rerail may read their coding agent sessions (T2b). */
 export const CONSENT_FILE = "consent.json";
 
+/** Which update `packsLeftOutAfterOldUpdater` last spoke of, so it speaks of each one once. */
+const OLD_UPDATER_PACKS_HINT_FILE = "old-updater-packs-hint.json";
+
 /**
  * What Rerail itself writes in its home, by the name its writer gives it: settings, records, locks, `rerail activate`'s
  * profiles and device secrets, `rules export`'s dump, the pack verdicts a catalog read keeps, the remote sink's
@@ -564,6 +567,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   CURRENT_LINK,
   LAUNCHER_DIR,
   SCRUB_HINT_FILE,
+  OLD_UPDATER_PACKS_HINT_FILE,
   CURSOR_CLOUD_MARKER,
   WAITED_START_FAILED_FILE,
   RR_CHILDREN_FOLDER,
@@ -953,23 +957,30 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
 const FIRST_UPDATER_MOVING_PACKS = "0.2.1";
 
 /**
- * After an update run by a release before {@link FIRST_UPDATER_MOVING_PACKS}: the installed rule packs this version
- * leaves out that the version it replaced loaded, and the command that moves them. Such an updater only names those
- * packs, and 0.1.0 to 0.1.4 suggest `rerail packs add <id>`, which keeps the version installed; this refresh is the one
- * step of that update the new version runs. Undefined after an update from a later release, which runs
- * `rerail packs update` next, when nothing is left out, or when the update state or the packs cannot be read.
+ * Once after an update run by a release before {@link FIRST_UPDATER_MOVING_PACKS}: the installed rule packs this
+ * version leaves out that the version it replaced loaded, and the command that moves them. Such an updater only names
+ * those packs, and 0.1.0 to 0.1.4 suggest `rerail packs add <id>`, which keeps the version installed; this refresh is the
+ * one step of that update the new version runs. The update state keeps `previous` past later refreshes and updates that
+ * find nothing new, so `OLD_UPDATER_PACKS_HINT_FILE` records the update spoken of. Undefined after an update from a
+ * later release, which runs `rerail packs update` next, when nothing is left out, once said, or when the update state
+ * or the packs cannot be read.
  */
 async function packsLeftOutAfterOldUpdater(context: SetupContext): Promise<string | undefined> {
   try {
     const { current, previous } = await context.updater.readState();
     if (previous === undefined || compareSemver(previous.version, FIRST_UPDATER_MOVING_PACKS) >= 0) return undefined;
+    const update = `${previous.version} -> ${current.version}`;
+    const marker = join(context.home, OLD_UPDATER_PACKS_HINT_FILE);
+    if (existsSync(marker) && (JSON.parse(readFileSync(marker, "utf8")) as { update?: unknown }).update === update) return undefined;
     const leftOut = packsLeftOutByCore(context.home, current.version, previous.version);
     if (leftOut.length === 0) return undefined;
+    // Not being able to record it only means the lines show again on the next refresh.
+    await writeFile(marker, `${JSON.stringify({ update })}\n`, { mode: 0o600 }).catch(() => undefined);
     const one = leftOut.length === 1;
     return [
       `Rerail ${current.version} leaves out ${one ? "this rule pack" : `these ${leftOut.length} rule packs`}, so repositories that add ${one ? "it run none of its" : "them run none of their"} rules:`,
       ...leftOut.map(line => `  ${line}`),
-      `Rerail ${previous.version}'s update does not move rule packs: run \`rerail packs update\` to move each one to the newest version that fits. \`rerail packs add <id>\` keeps the version installed.`,
+      `Rerail ${previous.version}'s update does not move rule packs: run \`rerail packs update\` to move each one to the newest version that fits; one with no such version stays left out. \`rerail packs add <id>\` keeps the version installed.`,
     ].join("\n");
   } catch {
     return undefined;

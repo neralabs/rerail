@@ -371,7 +371,7 @@ export function packsWithRulesNotRun(catalog: RuleCatalog): { readonly name: str
  * rule documents this core cannot read: a pack made for a newer Rerail, which is then told so and not shown the
  * schema's refusal of what it does not know.
  */
-function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined): string | undefined {
+export function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined): string | undefined {
   if (coreVersion === undefined) return undefined;
   let range: unknown;
   try {

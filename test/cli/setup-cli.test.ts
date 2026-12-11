@@ -974,9 +974,13 @@ describe("rerail install --refresh", () => {
 
     const lines = [
       "Rerail 1.0.0 leaves out this rule pack, so repositories that add it run none of its rules:\n  rerail-pack-acme@0.3.0: ",
-      `Rerail ${previous}'s update does not move rule packs: run \`rerail packs update\` to move each one to the newest version that fits. \`rerail packs add <id>\` keeps the version installed.\n`,
+      `Rerail ${previous}'s update does not move rule packs: run \`rerail packs update\` to move each one to the newest version that fits; one with no such version stays left out. \`rerail packs add <id>\` keeps the version installed.\n`,
     ];
     for (const line of lines) expect(output.stdout().includes(line)).toBe(named);
+    // The update state keeps `previous` past this refresh: the next one, or an update that finds nothing new, says it no more.
+    const again = captureOutput();
+    expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+    expect(again.stdout()).not.toContain("leaves out this rule pack");
   });
 
   it("asks to scrub what earlier versions stored last, set apart, so the update's other lines cannot bury it", async () => {

@@ -140,6 +140,23 @@ describe("rerail packs add", () => {
 
     expect(installs).toEqual([["rerail-pack-lint"]]);
     expect(output.join("")).toContain("  left out: rerail-pack-lint@0.3.0: ");
+    // Named twice, once at its version: said once.
+    const twice = runPacksCommand(["add", "rerail-pack-lint", "rerail-pack-lint@0.3.0"], () => "usage", store);
+    await expect(twice).rejects.toThrow(/^rerail-pack-lint@0\.3\.0 was not added: [^\n]+$/u);
+  });
+
+  it("leaves a pack left out for a reason other than its core range to the list, and succeeds", async () => {
+    const home = temporaryHome();
+    // Installed under another package than its package.json names: left out, and no version of it is what fits.
+    installPackDirectory(thirdPartyPack(join(home, "copies"), "rerail-pack-lint", "lint", "0.3.0"), "rerail-pack-other", home, "0.3.0");
+    const store: PackStore = {
+      home,
+      fetch: async () => ({ fetched: [], problems: [], release: async () => {} }),
+      install: async () => {},
+      remove: async () => {},
+    };
+
+    expect(await packsOutput(["add", "rerail-pack-other"], store)).toMatch(/^ {2}left out: rerail-pack-other@0\.3\.0: it is installed as rerail-pack-other/mu);
   });
 });
 
