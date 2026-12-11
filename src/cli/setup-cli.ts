@@ -971,7 +971,7 @@ async function packsLeftOutAfterOldUpdater(context: SetupContext): Promise<strin
     if (previous === undefined || compareSemver(previous.version, FIRST_UPDATER_MOVING_PACKS) >= 0) return undefined;
     const update = `${previous.version} -> ${current.version}`;
     const marker = join(context.home, OLD_UPDATER_PACKS_HINT_FILE);
-    if (existsSync(marker) && (JSON.parse(readFileSync(marker, "utf8")) as { update?: unknown }).update === update) return undefined;
+    if (recordedUpdate(marker) === update) return undefined;
     const leftOut = packsLeftOutByCore(context.home, current.version, previous.version);
     if (leftOut.length === 0) return undefined;
     // Not being able to record it only means the lines show again on the next refresh.
@@ -982,6 +982,15 @@ async function packsLeftOutAfterOldUpdater(context: SetupContext): Promise<strin
       ...leftOut.map(line => `  ${line}`),
       `Rerail ${previous.version}'s update does not move rule packs: run \`rerail packs update\` to move each one to the newest version that fits; one with no such version stays left out. \`rerail packs add <id>\` keeps the version installed.`,
     ].join("\n");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The update `marker` records, or undefined when there is none or it cannot be read: such a marker counts as missing. */
+function recordedUpdate(marker: string): unknown {
+  try {
+    return (JSON.parse(readFileSync(marker, "utf8")) as { update?: unknown } | null)?.update;
   } catch {
     return undefined;
   }

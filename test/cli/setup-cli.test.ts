@@ -983,6 +983,23 @@ describe("rerail install --refresh", () => {
     expect(again.stdout()).not.toContain("leaves out this rule pack");
   });
 
+  it("names the packs left out after an update from 0.1.x when the record of saying so cannot be read", async () => {
+    const { context, packageRoot } = await fixture();
+    installPackDirectory(thirdPartyPack(join(context.home, "copy"), "rerail-pack-acme", "acme", "0.3.0", "<1.0.0"), "rerail-pack-acme", context.home, "0.3.0");
+    await writeFile(join(context.home, UPDATE_STATE_FILE), JSON.stringify({
+      schemaVersion: 1,
+      channel: "latest",
+      current: { version: "1.0.0", packageRoot },
+      previous: { version: "0.1.0", packageRoot: join(dirname(packageRoot), "older") },
+    }));
+    await writeFile(join(context.home, "old-updater-packs-hint.json"), "");
+    const output = captureOutput();
+
+    expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+    expect(output.stdout()).toContain("Rerail 1.0.0 leaves out this rule pack, so repositories that add it run none of its rules:\n");
+  });
+
   it("asks to scrub what earlier versions stored last, set apart, so the update's other lines cannot bury it", async () => {
     const { context } = await fixture();
     await mkdir(context.home, { recursive: true });

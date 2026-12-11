@@ -229,23 +229,24 @@ function packProblem(
   directory: string,
   claims: { readonly holders: ReadonlyMap<string, string>; readonly owner: ReadonlyMap<string, string>; readonly reserved: ReadonlyMap<string, string> },
   options: RuleCatalogOptions,
-): string | undefined {
+): { readonly reason: string; readonly coreRange?: true } | undefined {
   const { pack, packageJson } = loaded;
   const { holders, owner, reserved } = claims;
   // A package.json that names another package than npm installed would borrow that package's publisher and precedence.
   const as = installedAs(directory);
-  if (as !== undefined && packageJson?.name !== as) return `it is installed as ${as}, but its package.json names ${packageJson?.name ?? "no package"}`;
+  if (as !== undefined && packageJson?.name !== as) return { reason: `it is installed as ${as}, but its package.json names ${packageJson?.name ?? "no package"}` };
   const holder = holders.get(pack.id);
-  if (holder !== undefined) return `pack id ${pack.id} is taken by ${holder}`;
+  if (holder !== undefined) return { reason: `pack id ${pack.id} is taken by ${holder}` };
   // Repositories add packs by id: while Rerail's own pack for an id is installed, no other pack runs in its place.
   const keeper = reserved.get(pack.id);
-  if (keeper !== undefined && pack.publisher !== RERAIL_PUBLISHER) return `pack id ${pack.id} is kept for ${keeper}, which is installed but left out`;
+  if (keeper !== undefined && pack.publisher !== RERAIL_PUBLISHER) return { reason: `pack id ${pack.id} is kept for ${keeper}, which is installed but left out` };
   if (options.coreVersion !== undefined) {
-    if (packageJson === undefined) return `pack ${pack.id} has no package.json naming the core versions it fits`;
+    if (packageJson === undefined) return { reason: `pack ${pack.id} has no package.json naming the core versions it fits` };
     const range = packageJson.peerDependencies[RERAIL_PACKAGE_NAME];
-    if (range === undefined || !semver.satisfies(options.coreVersion, range, { includePrerelease: true })) return coreRangeProblem(range, options.coreVersion);
+    if (range === undefined || !semver.satisfies(options.coreVersion, range, { includePrerelease: true })) return { reason: coreRangeProblem(range, options.coreVersion), coreRange: true };
   }
-  return ruleClash(pack, holders, owner);
+  const clash = ruleClash(pack, holders, owner);
+  return clash === undefined ? undefined : { reason: clash };
 }
 
 /**
@@ -371,7 +372,7 @@ export function packsWithRulesNotRun(catalog: RuleCatalog): { readonly name: str
  * rule documents this core cannot read: a pack made for a newer Rerail, which is then told so and not shown the
  * schema's refusal of what it does not know.
  */
-export function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined): string | undefined {
+function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined): string | undefined {
   if (coreVersion === undefined) return undefined;
   let range: unknown;
   try {
@@ -468,7 +469,7 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
       const reason = coreRange ?? (error instanceof Error ? error.message : String(error));
       const entry = coreRange === undefined && error instanceof RulePackBeingReadError ? { ...skippedPack(directory, reason), beingRead: true as const } : skippedPack(directory, reason);
       reserve(directory, entry.packageName);
-      skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error) } });
+      skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error), ...(coreRange === undefined ? {} : { coreRange: true as const }) } });
     }
   });
   const loaded: LoadedRulePack[] = [];
@@ -479,10 +480,10 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
   for (const { at, directory, loaded: pack } of read.sort((left, right) => comparePackPrecedence(left.loaded, right.loaded))) {
     const claimed = packProblem(pack, directory, { holders, owner, reserved }, options);
     const verdict = claimed === undefined ? engineVerdict(pack, options, engine) : undefined;
-    const problem = claimed ?? verdict?.problem ?? undefined;
+    const problem = claimed?.reason ?? verdict?.problem ?? undefined;
     if (problem !== undefined) {
       reserve(directory, pack.pack.packageName);
-      skipped.push({ at, entry: skippedPack(directory, problem) });
+      skipped.push({ at, entry: { ...skippedPack(directory, problem), ...(claimed?.coreRange === true ? { coreRange: true as const } : {}) } });
       continue;
     }
     holders.set(pack.pack.id, pack.pack.packageName ?? directory);

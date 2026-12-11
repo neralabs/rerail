@@ -237,6 +237,11 @@ export interface SkippedRulePack {
    * wrong with it, and it loads once that read lands.
    */
   readonly beingRead?: true;
+  /**
+   * Set when it is left out for its core range: the range its `package.json` gives is not one this core is in, a
+   * range that cannot be read included. Another version of it may fit, where a pack left out for another reason does not.
+   */
+  readonly coreRange?: true;
 }
 
 /** The rules and packs installed on this machine (`rule-catalog.ts`). */
