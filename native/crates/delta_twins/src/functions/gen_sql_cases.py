@@ -43,4 +43,4 @@ for s in ["", "a", "a.b.c", "pkg.mod.name", "é.ü.x"]:
         for n in range(-7, 8):
             out.append(f'(F::Substr, &[t({s_(s)}), n({i}), n({n})], {lit(q("SELECT substr(?1, ?2 + 1, ?3)", s, i, n))}),')
 print(sqlite3.sqlite_version, len(out))
-open("sql_cases.rs","w").write("// SQLite " + sqlite3.sqlite_version + "'s answers (Python's sqlite3), written by gen_sql_cases.py (beside it): the main engine's\n// `sqlite_functions_as_sqlite_has_them` and `substr_is_sqlites` cases.\n&[\n" + "\n".join("    " + l for l in out) + "\n]\n")
+open("sql_cases.rs","w").write("// SQLite " + sqlite3.sqlite_version + "'s answers (Python's sqlite3), written by gen_sql_cases.py (beside it): the main engine's\n// `sqlite_functions_as_sqlite_has_them` and `substr_is_sqlites` cases.\n{\n&[\n" + "\n".join("    " + l for l in out) + "\n]\n}\n")

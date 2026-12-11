@@ -1621,7 +1621,7 @@ impl<L: Layout> P<'_, L> {
         Ok(())
     }
 
-    /// `raw_text 0`.
+    /// `raw_text#0`.
     fn raw_text_x_0(&mut self) -> R {
         self.deeper()?;
         loop {

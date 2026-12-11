@@ -1,5 +1,6 @@
 // SQLite 3.54.1's answers (Python's sqlite3), written by gen_sql_cases.py (beside it): the main engine's
 // `sqlite_functions_as_sqlite_has_them` and `substr_is_sqlites` cases.
+{
 &[
     (F::SqlSubstr, &[t(""), n(1), n(1)], Some(T(""))),
     (F::SqlSubstr2, &[t(""), n(1)], Some(T(""))),
@@ -1437,3 +1438,4 @@
     (F::Substr, &[t("é.ü.x"), n(7), n(6)], Some(T(""))),
     (F::Substr, &[t("é.ü.x"), n(7), n(7)], Some(T(""))),
 ]
+}

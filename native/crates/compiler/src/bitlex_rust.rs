@@ -262,6 +262,11 @@ fn flag_cond(f: &str) -> Cond {
     }
 }
 
+/// A rule's name sanitized for a Rust doc comment (internal choice names use `\0` as a separator).
+fn doc_name(name: &str) -> String {
+    name.replace('\0', "#")
+}
+
 /// A rule's function name: the rule's, apart from Rust's keywords and the runtime's own.
 fn rule_fn(name: &str) -> String {
     let n = ident(name);
@@ -1884,7 +1889,8 @@ impl<'a> G<'a> {
             _ => unreachable!(),
         };
         let root = self.order.first() == Some(&name);
-        let mut out = format!("    /// `{name}`.\n    fn {}(&mut self) -> R {{\n", rule_fn(name));
+        let doc = doc_name(name);
+        let mut out = format!("    /// `{doc}`.\n    fn {}(&mut self) -> R {{\n", rule_fn(name));
         if nested && self.counts_depth(name) {
             out.push_str("        self.deeper()?;\n");
         }
@@ -1902,7 +1908,7 @@ impl<'a> G<'a> {
         }
         if let Some(one) = self.statements(name, body)? {
             let _ = writeln!(out, "{}    }}\n", self.statement_loop(name, "self.statement()", "")?);
-            let _ = write!(out, "    /// A statement of `{name}`: one of its repetition, as the lean parser's `statement`.\n    fn statement(&mut self) -> R {{\n");
+            let _ = write!(out, "    /// A statement of `{doc}`: one of its repetition, as the lean parser's `statement`.\n    fn statement(&mut self) -> R {{\n");
             code(&mut out, self.code(one, &[], name)?);
             out.push_str("        Ok(())\n");
         } else if root {
