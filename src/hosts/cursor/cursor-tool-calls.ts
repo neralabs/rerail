@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
+import { z } from "zod/v4";
 import { stableJsonText } from "../../engine/stable-json.js";
 import { heldList, readHeldList, type HeldRead } from "../../harness/pending/held-file.js";
-import { CURSOR_TOOL_CALLS, CursorToolCallsSchema, writeRecord, type KeptCall } from "../../runtime/session-records.js";
+import { CURSOR_TOOL_CALLS, writeRecord, type KeptCall } from "../../runtime/session-records.js";
 import type { HookInput } from "../../harness/hook-adapter.js";
 import { hookName } from "./cursor-transcript.js";
+
+const CursorToolCallsSchema = z.array(z.object({ key: z.string(), toolUseId: z.string() }).strict());
 
 /**
  * The session's open tool calls as their `preToolUse` named them, beside its held steers' file (`<pending>.calls`,

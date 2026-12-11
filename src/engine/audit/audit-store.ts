@@ -13,6 +13,7 @@ import { scrubValueBut } from "../secret-scrub.js";
 import {
   blindFilePaths,
   RERAIL_RUN_CLAUSE,
+  VIOLATION_IDENTITY,
   type AuditAttribution,
   type AuditFailure,
   type AuditRecorder,
@@ -47,14 +48,7 @@ import {
   type AuditRow,
 } from "../storage/schema.js";
 
-/**
- * The values that identify a violation across audits (`violationKeySql`: clause, path, span, code), and its id, rule
- * and mode: `storedViolations` keeps them as they are, so history counts it as before, and so does a session ledger in
- * a finding a closed session owes, which the session reads back.
- */
-export const VIOLATION_IDENTITY: ReadonlySet<keyof CodeRuleViolation> = new Set(
-  ["id", "ruleId", "clauseId", "code", "mode", "path", "span"] satisfies Array<keyof CodeRuleViolation>,
-);
+export { VIOLATION_IDENTITY };
 /** The values that say which rule, clause, file and stage a failure is of, and why a file was blind. */
 const FAILURE_IDENTITY: ReadonlySet<keyof AuditFailure> = new Set(
   ["ruleId", "clauseId", "code", "path", "stage", "blind"] satisfies Array<keyof AuditFailure>,

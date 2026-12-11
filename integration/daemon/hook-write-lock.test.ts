@@ -167,6 +167,16 @@ function auditedFiles(sessionId: string): string[] {
   }
 }
 
+function steerReceipts(sessionId: string): Array<{ eventId: string; payload: string }> {
+  const database = new Database(join(process.env.RERAIL_HOME!, "rerail.sqlite"), { readonly: true });
+  try {
+    return database.prepare(`SELECT event_id AS eventId, payload_json AS payload FROM events
+      WHERE session_id = ? AND kind = 'steering-delivered'`).all(sessionId) as Array<{ eventId: string; payload: string }>;
+  } finally {
+    database.close();
+  }
+}
+
 beforeAll(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "rerail-hook-write-lock-")));
   repo = join(root, "app");
@@ -193,7 +203,11 @@ describe("the Claude Code hook while another process holds the database's write 
     expect(contextOf(start)).toMatch(/Rerail is on in this repo/u);
     await hook({ session_id: sessionId, cwd: repo, hook_event_name: "UserPromptSubmit", prompt_id: "prompt-1", prompt: "Add it." }, repo);
     await untilRulesCheck(sessionId);
+    const previous = new Set(steerReceipts(sessionId).map(({ eventId }) => eventId));
     const free = await editTurn(sessionId, join(repo, "src", "app", "free_edit.py"));
+    // With no other writer holding the lock, the installed hook records the new receipt before it exits.
+    expect(steerReceipts(sessionId).filter(({ eventId }) => !previous.has(eventId)).map(({ payload }) => payload))
+      .toEqual([JSON.stringify({ ruleIds: [RULE] })]);
     // The holder gives the lock back only once the clean turn's Stop has answered, so every hook of both turns answers
     // while it is held. A hook whose daemon waited for the lock on its thread would wait out SQLite's busy timeout and
     // fail with the lock's error on stderr; one that waited until the lock is free would never answer.

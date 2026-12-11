@@ -13,7 +13,7 @@ import semver from "semver";
 import { spawn, spawnShown } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { programOnPath, windowsSystemProgram } from "../engine/system-programs.js";
-import { trustedPathEntries, trustedProgramOnPath } from "../engine/git.js";
+import { trustedPathEntries, trustedProgramOnPath } from "../engine/git-guard/trusted-path.js";
 import { loadNativeBinding } from "../engine/native/native.js";
 import {
   forgetHomeDaemonHolder,

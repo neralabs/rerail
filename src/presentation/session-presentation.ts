@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import {
-  ADAPTER_CAPABILITIES, type AdapterDelivery, type AdapterSession, type EventAnswerFacts, type RerailHost,
+  ADAPTER_CAPABILITIES, type AdapterSession, type RerailHost,
 } from "../engine/adapter-contract.js";
 import {
   presentationDaemonSchema,
@@ -15,15 +15,36 @@ import {
 } from "../api/presentation-contracts.js";
 import { withinCheckout } from "../engine/catalog/checkout-control.js";
 import {
-  DAEMON_STATE_FILE, daemonAccessHeaders, daemonFetch, readDaemonState, recordedDaemonAlive, recordedDaemonStatus, recordedDaemonStatusForEvent,
+  DAEMON_STATE_FILE, daemonAccessHeaders, daemonFetch, readDaemonState, recordedDaemonAlive, recordedDaemonStatus,
   type DaemonState, type RecordedDaemon,
 } from "../runtime/daemon-control.js";
 import type { RepositoryStartState } from "../engine/catalog/repository-model.js";
 import type { PresentationPresence } from "../engine/storage/presentation-presence.js";
-import { cappedLine, ruleUrl, sessionPageUrl, sessionStartNote, type SessionNoteRules } from "../engine/code-rule/rerail-steer.js";
+import { cappedLine, sessionPageUrl } from "../engine/code-rule/rerail-steer.js";
 import { conflictUrl } from "../engine/merge-assist/conflict-note.js";
 import { colourDepth, RERAIL_MARK_TEXT, rerailMark, stateMark, type TerminalEnv } from "./rerail-mark.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
+import {
+  dashboardOrigin,
+  FOOTER_DAEMON_HOSTS,
+  linkDeliveries,
+  linkedByAnswer,
+  presentedSessionNoteRules,
+  presentedSessionStartNote,
+  readRepositoryState,
+  steerDashboard,
+} from "./hook-presentation.js";
+
+export {
+  dashboardOrigin,
+  FOOTER_DAEMON_HOSTS,
+  linkDeliveries,
+  linkedByAnswer,
+  presentedSessionNoteRules,
+  presentedSessionStartNote,
+  readRepositoryState,
+  steerDashboard,
+};
 
 export type { PresentationPresence } from "../engine/storage/presentation-presence.js";
 
@@ -264,119 +285,6 @@ function onPresentation(
 }
 
 /**
- * The dashboard the session-start note links into for `cwd`: the Rerail home daemon's recorded URL when it is
- * loopback, scoped to `cwd`'s repository and checkout (`?repository=&checkout=`) when the daemon names them, so the
- * session page opens in that repository rather than on the picker. Undefined when there is none, or the daemon is
- * bound somewhere a browser should not be sent (`0.0.0.0`). Passive: never starts anything.
- */
-export async function dashboardOrigin(cwd: string): Promise<string | undefined> {
-  return steerDashboard(cwd);
-}
-
-/**
- * The session-start note of `session` for a hook (Claude Code, Codex, Cursor): its dashboard link and what it says of
- * the rules come from the daemon's answer to the session's start (`answered`), and are read from the daemon after that
- * answer only where it carried none (a daemon older than those facts).
- */
-export async function presentedSessionStartNote(session: AdapterSession, answered: EventAnswerFacts): Promise<string> {
-  const dashboard = await steerDashboard(session.cwd, answered);
-  return sessionStartNote(dashboard, session.host, session.sessionId, await presentedSessionNoteRules(session, answered));
-}
-
-/**
- * Deliveries with each of their rules linked to its page on `cwd`'s dashboard, scoped to its repository: the link the
- * person's `why?` opens; and the conflict a note surfaces linked to its card on the Merge Assist page (`open`). The
- * runtime records no link; each coding agent's adapter links them as it hands them over, and without a dashboard
- * leaves them unlinked.
- */
-export async function linkDeliveries<Delivery extends AdapterDelivery>(
-  deliveries: readonly Delivery[], cwd: string | undefined, answered: EventAnswerFacts = {},
-): Promise<Delivery[]> {
-  if (cwd === undefined) return deliveries.map(delivery => ({ ...delivery }));
-  // Hooks call this on every event, and most events deliver nothing: only a rule or a conflict still to link is worth
-  // asking the daemon. A steer a hook held keeps the links of the answer that found it (`linkedByAnswer`) while the
-  // daemon still listens where they point.
-  const current = await currentLinks(deliveries, cwd);
-  const dashboard = current.some(unlinked) ? await steerDashboard(cwd, answered) : undefined;
-  if (dashboard === undefined) return current.map(delivery => ({ ...delivery }));
-  return current.map(delivery => linked(delivery, dashboard));
-}
-
-/**
- * `deliveries` with each link a held steer kept dropped where the Rerail home's state file names a daemon at another
- * origin (one restarted that could not get its port back), so `linkDeliveries` links it again from the daemon that
- * answers. The state file is read only when a delivery holds a link, and nothing is asked of the daemon; where it names
- * no daemon a hook may link to, or cannot be read, nothing says the links moved and they stay.
- */
-async function currentLinks<Delivery extends AdapterDelivery>(deliveries: readonly Delivery[], cwd: string): Promise<readonly Delivery[]> {
-  if (!deliveries.some(holdsLink)) return deliveries;
-  const daemon = await verifyDaemon(cwd).catch(() => "daemon unavailable");
-  if (typeof daemon === "string") return deliveries;
-  return deliveries.map(delivery => linksAt(delivery, daemon.origin.origin));
-}
-
-/** Whether `delivery` holds a rule or a conflict linked already. */
-function holdsLink(delivery: AdapterDelivery): boolean {
-  return delivery.rules.some(rule => rule.url !== undefined) || delivery.conflict?.url !== undefined;
-}
-
-/** `delivery` with each link it holds kept only where it points at `origin`. */
-function linksAt<Delivery extends AdapterDelivery>(delivery: Delivery, origin: string): Delivery {
-  const at = (url: string | undefined): string | undefined => url !== undefined && URL.canParse(url) && new URL(url).origin === origin ? url : undefined;
-  const { conflict } = delivery;
-  return {
-    ...delivery,
-    rules: delivery.rules.map(rule => ({ ...rule, url: at(rule.url) })),
-    ...(conflict === undefined ? {} : { conflict: { ...conflict, url: at(conflict.url) } }),
-  };
-}
-
-/**
- * `deliveries` linked into the dashboard the daemon's answer named (`answered`), asking nothing: a hook links the steers
- * it holds for a later event with the answer that found them, so that event, whose own answer usually links nothing,
- * reads nothing after it. As they are where the answer named no dashboard: the later event links them then.
- */
-export function linkedByAnswer<Delivery extends AdapterDelivery>(deliveries: readonly Delivery[], answered: EventAnswerFacts): Delivery[] {
-  const dashboard = answered.dashboard;
-  if (dashboard === undefined || dashboard === null) return [...deliveries];
-  return deliveries.map(delivery => linked(delivery, dashboard));
-}
-
-/** Whether `delivery` holds a rule or a conflict with no link yet. */
-function unlinked(delivery: AdapterDelivery): boolean {
-  return delivery.rules.some(rule => rule.url === undefined) || (delivery.conflict !== undefined && delivery.conflict.url === undefined);
-}
-
-/** `delivery` with each rule and its conflict linked into `dashboard`, keeping a link it already holds. */
-function linked<Delivery extends AdapterDelivery>(delivery: Delivery, dashboard: string): Delivery {
-  const { conflict } = delivery;
-  return {
-    ...delivery,
-    rules: delivery.rules.map(rule => ({ ...rule, url: rule.url ?? ruleUrl(dashboard, rule.id) })),
-    ...(conflict === undefined ? {} : { conflict: { ...conflict, url: conflict.url ?? conflictUrl(dashboard, conflict.id) } }),
-  };
-}
-
-/**
- * The dashboard a steer's `why?` links point into for `cwd`: the origin scoped to `cwd`'s repository and checkout
- * (`?repository=&checkout=`) when the daemon names them, else the bare origin. Never starts anything. The daemon's
- * answer to the event (`answered`) gives it where it carries it, so the hook asks nothing more of a daemon that may be
- * busy again by then; a daemon older than that field is asked as before.
- */
-export async function steerDashboard(cwd: string, answered: EventAnswerFacts = {}): Promise<string | undefined> {
-  if (answered.dashboard !== undefined) return answered.dashboard ?? undefined;
-  try {
-    const daemon = await verifyDaemon(cwd);
-    if (typeof daemon === "string") return undefined;
-    const url = new URL(rulesDashboardUrl(daemon.origin, await dashboardScope(daemon)));
-    url.hash = "";
-    return url.href;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * The part of `repository_context_get` the dashboard link needs. Not the operation's own strict schema: a daemon of
  * another version may answer with more or fewer repository fields, and the link needs none of them.
  */
@@ -492,12 +400,6 @@ async function liveHealth(daemon: VerifiedDaemon): Promise<z.infer<typeof health
   }
 }
 
-/**
- * The hosts a footer reads a daemon on: loopback's. One bound anywhere else gets no read and its links are drawn
- * nowhere, since a browser should not be sent there.
- */
-export const FOOTER_DAEMON_HOSTS: readonly string[] = ["127.0.0.1", "[::1]", "localhost"];
-
 /** Whether `origin`, the URL `state` records, is one a footer reads: loopback, http or pinned https, and bare. */
 function isFooterDaemonOrigin(origin: URL, state: DaemonState): boolean {
   return isFooterDaemonTransport(origin, state) && FOOTER_DAEMON_HOSTS.includes(origin.hostname) && isBareOrigin(origin);
@@ -543,18 +445,6 @@ export async function readRulesDashboard({ cwd }: RulesDashboardRequest): Promis
   } catch {
     return { url: null, reason: "unavailable" };
   }
-}
-
-/**
- * Whether Rerail is started in `cwd`'s repository, from the live host daemon, or null when none
- * answers. One request: the recorded pid must be alive and the reply must parse as a presentation.
- * Passive, and free of SQLite, so hooks and hosts that cannot load the binding (OMP runs on Bun)
- * ask this first.
- */
-export async function readRepositoryState(cwd: string, host: RerailHost): Promise<RepositoryStartState | null> {
-  // A hook's start check, before its event: it waits for a busy daemon's engine pipe as main's hook did.
-  const { state } = await daemonRepositoryState(cwd, host, recordedDaemonStatusForEvent);
-  return state === "not-answering" ? null : state;
 }
 
 /**
@@ -791,16 +681,4 @@ export async function readRerailSummary({ host, sessionId, cwd, startState }: Re
 /** The rules page of the daemon that gave `answer`, scoped as the answer names; null with no answer. */
 function rulesPage(answer: LiveResponse | undefined): string | null {
   return answer === undefined ? null : rulesDashboardUrl(answer.daemon.origin, answer.response.scope ?? null);
-}
-
-/**
- * What the session-start note says about the session's rules, as the daemon presents them (hosts that cannot open the
- * database). Read on demand: the note is the agent's, so the person's footer preference (silent) must not hide that the
- * repository is not set up. The daemon's answer to the session's start (`answered`) gives it where it carries it.
- */
-export async function presentedSessionNoteRules(session: AdapterSession, answered: EventAnswerFacts = {}): Promise<SessionNoteRules> {
-  if (answered.sessionNote !== undefined) return answered.sessionNote;
-  const presentation = await readPresentation({ sessionId: session.sessionId, host: session.host, cwd: session.cwd, onDemand: true });
-  if (presentation.status !== "not-set-up") return { setUp: true, ruleCount: presentation.counts?.rules ?? null };
-  return presentation.accepted === false ? { setUp: false, accepted: false } : { setUp: false };
 }

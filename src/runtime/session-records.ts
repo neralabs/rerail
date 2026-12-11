@@ -1,10 +1,9 @@
 import { constants } from "node:fs";
 import { type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
-import { z } from "zod/v4";
 import type { AdapterDelivery, CallEffect, ConflictNotice, SteerRule } from "../engine/adapter-contract.js";
-import { VIOLATION_IDENTITY } from "../engine/audit/audit-store.js";
-import { ledgerPreimage, type Preimage } from "../engine/code-rule/code-rule-bridge.js";
+import { VIOLATION_IDENTITY } from "../engine/audit/audit.js";
+import { ledgerPreimage, type Preimage } from "../engine/code-rule/tool-result/ledger-preimage.js";
 import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
 import { replaceFile } from "../engine/file-replace.js";
 import type { ContentItem, ContentMetadata, ContentRef, Watermark, WatermarkAssignment } from "../engine/native/semantic-types.js";
@@ -324,16 +323,17 @@ function withValues(record: Readonly<Record<string, unknown>>, values: Readonly<
   return changed.length === 0 ? record : { ...record, ...Object.fromEntries(changed) };
 }
 
-export const CursorToolCallsSchema = z.array(z.object({ key: z.string(), toolUseId: z.string() }).strict());
-export type KeptCall = z.infer<typeof CursorToolCallsSchema>[number];
+export interface KeptCall {
+  key: string;
+  toolUseId: string;
+}
 
-export const CursorTranscriptStateSchema = z.object({
-  path: z.string().nullable(),
-  offset: z.number().int().nonnegative(),
-  latestAssistantText: z.string(),
-  nativeTextMode: z.boolean(),
-}).strict();
-export type CursorTranscriptState = z.infer<typeof CursorTranscriptStateSchema>;
+export interface CursorTranscriptState {
+  path: string | null;
+  offset: number;
+  latestAssistantText: string;
+  nativeTextMode: boolean;
+}
 
 /** What Cursor's tool-call file keeps of each call as written: the digest of its tool and input, and Cursor's id for it. */
 const TOOL_CALL_KEPT: ReadonlySet<keyof KeptCall> = new Set(["key", "toolUseId"] satisfies Array<keyof KeptCall>);

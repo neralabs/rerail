@@ -6,7 +6,14 @@ import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pendin
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
 import { recordHookFailure } from "../../engine/storage/hook-records/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
-import { CURSOR_TRANSCRIPT_MARK, CursorTranscriptStateSchema, writeRecord, type CursorTranscriptState } from "../../runtime/session-records.js";
+import { CURSOR_TRANSCRIPT_MARK, writeRecord, type CursorTranscriptState } from "../../runtime/session-records.js";
+
+const CursorTranscriptStateSchema = z.object({
+  path: z.string().nullable(),
+  offset: z.number().int().nonnegative(),
+  latestAssistantText: z.string(),
+  nativeTextMode: z.boolean(),
+}).strict();
 
 const TranscriptPartSchema = z
   .object({

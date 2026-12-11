@@ -32,8 +32,8 @@ import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
  * sets it, as for a hook slow to reach the daemon.
  */
 const links = vi.hoisted(() => ({ beforeSendMs: 0 }));
-vi.mock("../../../src/runtime/engine-service.js", async () => {
-  const actual = await vi.importActual<typeof import("../../../src/runtime/engine-service.js")>("../../../src/runtime/engine-service.js");
+vi.mock("../../../src/runtime/daemon/engine-link.js", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/runtime/daemon/engine-link.js")>("../../../src/runtime/daemon/engine-link.js");
   return {
     ...actual,
     engineLink: (...args: Parameters<typeof actual.engineLink>) => {

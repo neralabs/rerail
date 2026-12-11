@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { replaceFile } from "../../engine/file-replace.js";
-import { defaultRerailDatabasePath } from "../../engine/storage/database.js";
+import { defaultRerailDatabasePath } from "../../engine/storage/rerail-home.js";
 
 /**
  * The marker `rerail start --cursor-cloud` leaves in the Rerail home: this machine is a Cursor cloud agent's VM, where

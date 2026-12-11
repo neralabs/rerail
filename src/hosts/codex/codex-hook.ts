@@ -1,10 +1,10 @@
 import { hookText } from "../../engine/adapter-contract.js";
 import { handleCodexEvent, supportsCodexHook } from "./codex-hook-adapter.js";
 import { serveHook, serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
-import { offHereNote } from "../../harness/off-here.js";
 import {
   answerAutostartOff,
   DaemonUnreachableError,
+  hookOffHereNote,
   hookRerailStarted,
   runHostHook,
   withDaemonDeadline,
@@ -40,7 +40,7 @@ export async function runCodexHook(input: HookInput, options: HookOptions = {}):
   const startsSession = event === "SessionStart";
   if (!await hookRerailStarted("codex", workspace, options.databasePath)) {
     const note = startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source"))
-      ? offHereNote("codex", workspace, options.databasePath)
+      ? await hookOffHereNote("codex", workspace, options.databasePath)
       : undefined;
     return note === undefined ? {} : { systemMessage: note };
   }

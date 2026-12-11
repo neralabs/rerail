@@ -1,16 +1,21 @@
 import { rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailEventLoop, RerailHost } from "../engine/adapter-contract.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import { readRepositoryState } from "../presentation/session-presentation.js";
-import { isRerailStarted } from "../runtime/repository-start.js";
-import { RerailRuntime } from "../runtime/runtime.js";
-import { engineLink, engineRequestBody, type EngineLink, type EngineRuntimeConfiguration } from "../runtime/engine-service.js";
-import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
+import { readRepositoryState } from "../presentation/hook-presentation.js";
+import {
+  engineLink,
+  engineRequestBody,
+  RERAIL_EVENT_MAX_FRAME_BYTES,
+  type EngineLink,
+  type EngineRuntimeConfiguration,
+} from "../runtime/daemon/engine-link.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
-import { defaultRerailHome } from "../engine/storage/rerail-home.js";
+import { defaultRerailDatabasePath, defaultRerailHome } from "../engine/storage/rerail-home.js";
+import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import {
   autostartDaemon,
   autostartOff,
@@ -35,57 +40,35 @@ import {
   type SessionLock,
 } from "./hook-adapter.js";
 import type { SemanticEmbedder } from "../engine/native/semantic-types.js";
-import { steerReceiptWrite } from "../runtime/session-store.js";
-import type { SteerReceipt } from "../runtime/event-protocol.js";
-import { openRecordWriter } from "../engine/storage/record-writes.js";
-import { defaultRerailDatabasePath } from "../engine/storage/database.js";
 import { rerailRunsIn } from "../engine/catalog/repository-model.js";
+import type * as HookFallback from "./hook-fallback.js";
 
 export * from "./hook-adapter.js";
 
+let fallbackModule: Promise<typeof HookFallback> | undefined;
+
 /**
- * Records the receipt of a steer the hook's answer carried, once that answer is written, never holding the hook on
- * another connection's write lock longer than its own record did. While the lock is free the hook records it at once
- * (`RecordWriter.writeNow`), as before. While another connection holds it, the hook hands the receipt to the daemon
- * that answered the event, which keeps it until the lock is given back, and meanwhile tries the lock again as SQLite's
- * busy wait did (`RecordWriter.writeWhenFree`): the hook ends once the daemon takes the receipt, once a try records it,
- * or at the busy timeout. A daemon that does not take it (one from before receipts were handed over, one gone, one
- * whose record failed) leaves the tries to run, as the hook's own wait did; once they reach the busy timeout too, the
- * hook fails with why, as SQLite's busy error failed it before. One that read it and has not answered by then keeps it.
+ * Loads the SQLite/Drizzle/runtime fallback bundle lazily at run time. The specifier is assembled at run time so
+ * esbuild never pulls SQLite, Drizzle or `RerailRuntime` into the hook bundles (`claude-hook.js`, `codex-hook.js`,
+ * `cursor-hook.js`); when running unbundled TypeScript sources (Vitest), resolves the sibling module directly.
  */
-async function recordReceipt(link: EngineLink, configuration: EngineRuntimeConfiguration, databasePath: string, receipt: SteerReceipt): Promise<void> {
-  const write = steerReceiptWrite(databasePath, receipt);
-  const writer = openRecordWriter(databasePath);
-  const stop = new AbortController();
-  let refused = false;
-  try {
-    if (writer.writeNow(write)) return;
-    const written = writer.writeWhenFree(write, stop.signal);
-    const handed = link.handReceipt(receipt, configuration, stop.signal).then(taken => {
-      refused = !taken;
-      return taken || written;
-    });
-    if (!await Promise.race([written, handed]) && refused) {
-      throw new Error("the steer's receipt was not recorded: another process held the database's write lock past the busy timeout, and the Rerail daemon did not take it");
-    }
-  } finally {
-    stop.abort();
-    writer.close();
+function loadHookFallback(): Promise<typeof HookFallback> {
+  if (fallbackModule === undefined) {
+    const selfPath = fileURLToPath(import.meta.url);
+    const inSource = selfPath.startsWith(`${join(PACKAGE_ROOT, "src")}${sep}`);
+    const source = "./hook-fallback.js";
+    const target = inSource ? source : pathToFileURL(join(PACKAGE_ROOT, ENTRY_POINTS.hookFallback)).href;
+    fallbackModule = import(target) as Promise<typeof HookFallback>;
   }
+  return fallbackModule;
 }
 
 /**
- * Records the receipt of a steer the answer of a hook that runs its own runtime (tests, embedded hosts) carried, once
- * that answer is written: through the record writer, whose use's close makes it, waiting for another connection's write
- * lock no longer than the busy timeout, as the hook's own record always did.
+ * What a session starting in `workspace` where Rerail is off tells the person (`offHereNote`), loaded lazily so normal
+ * daemon-backed hooks never pull SQLite or Drizzle into their bundle.
  */
-function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): void {
-  const writer = openRecordWriter(databasePath);
-  try {
-    writer.write(steerReceiptWrite(databasePath, receipt));
-  } finally {
-    writer.close();
-  }
+export async function hookOffHereNote(host: RerailHost, workspace: string, databasePath?: string): Promise<string | undefined> {
+  return (await loadHookFallback()).offHereNote(host, workspace, databasePath);
 }
 
 /**
@@ -100,7 +83,7 @@ export async function hookRerailStarted(host: RerailHost, workspace: string, dat
     const answered = await readRepositoryState(workspace, host);
     if (answered !== null) return rerailRunsIn(answered);
   }
-  return isRerailStarted(workspace, databasePath);
+  return (await loadHookFallback()).isRerailStarted(workspace, databasePath);
 }
 
 export interface HookOptions {
@@ -230,23 +213,12 @@ async function runHostHookOnce(
   const { storageRoot, modelPath } = resolveSessionPaths(workspace, options);
   const databasePath = options.databasePath ?? defaultRerailDatabasePath();
   const session: AdapterSession = { host, sessionId, cwd: workspace };
-  const { embedder } = options;
-  if (embedder !== undefined) {
-    return withSessionLock(storageRoot, host, sessionId, async lock => {
-      const runtime = new RerailRuntime({ storageRoot, databasePath, workspaceRoot: workspace, embedder });
-      try {
-        const output = await handle(runtime, storageRoot, lock);
-        return bindSteerReceipt(output, (receiptId, ruleIds) => recordOwnReceipt(databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
-      } finally {
-        await runtime.dispose();
-      }
-    });
-  }
   const hook: HookRun = {
     host, session, event, storageRoot, databasePath, handle,
     configuration: { storageRoot, databasePath, modelPath, workspaceRoot: workspace },
     arrivedAt: options.arrivedAt ?? Date.now(),
   };
+  if (options.embedder !== undefined) return await runEmbeddedHook(hook, options.embedder);
   // A daemon upgrading in its start answers nothing for minutes, so every hook, a session's start too, leaves its event
   // for it at once instead of waiting and losing it.
   const upgrading = upgradingDaemon(options);
@@ -265,6 +237,20 @@ async function runHostHookOnce(
 }
 
 /** What one hook run needs to hand its event on and answer its coding agent. */
+async function runEmbeddedHook(hook: HookRun, embedder: SemanticEmbedder): Promise<HookOutput> {
+  const { host, session, storageRoot, databasePath } = hook;
+  const { RerailRuntime, recordOwnReceipt } = await loadHookFallback();
+  return withSessionLock(storageRoot, host, session.sessionId, async lock => {
+    const runtime = new RerailRuntime({ storageRoot, databasePath, workspaceRoot: session.cwd, embedder });
+    try {
+      const output = await hook.handle(runtime, storageRoot, lock);
+      return bindSteerReceipt(output, (receiptId, ruleIds) => recordOwnReceipt(databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
+    } finally {
+      await runtime.dispose();
+    }
+  });
+}
+
 interface HookRun {
   host: HookHost;
   session: AdapterSession;
@@ -356,7 +342,9 @@ async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutpu
         throw unreachable(error);
       });
     const output = await hook.handle({ ingest, answerFacts: () => facts }, storageRoot, lock);
-    return bindSteerReceipt(output, (receiptId, ruleIds) => recordReceipt(link, configuration, databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
+    return bindSteerReceipt(output, async (receiptId, ruleIds) => {
+      await (await loadHookFallback()).recordReceipt(link, configuration, databasePath, { session, receiptId, ruleIds: [...ruleIds] });
+    });
   });
 }
 

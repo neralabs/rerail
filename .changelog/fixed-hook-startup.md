@@ -1,0 +1,1 @@
+Claude Code, Codex and Cursor hooks no longer load Rerail's database and daemon code before sending an event to a running daemon. Hooks load that code only when they need it, such as to record a steer.
