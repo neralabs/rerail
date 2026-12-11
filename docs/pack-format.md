@@ -1098,7 +1098,11 @@ The publish gate is:
   (`packedPackRefusals` in `scripts/release/core.mjs`). The Release pull request raised the range for its own commit,
   and a run can pack a later one (one whose run was cancelled is released by the next push's), whose rules a core the
   range admits may refuse. A range whose oldest core is not on npm yet passes only on the commit that releases that
-  core, whose own engine the validation above ran. Only a release runs it: a push, or the Release pull request's dry run;
+  core, whose own engine the validation above ran. Only a release runs it: a push, or the Release pull request's dry run.
+  It runs in a job of its own once the tarballs are packed and their sha256 recorded, and the tag and publish jobs
+  refuse a tarball or manifest that is not the one packed, so within a run attempt a released core's code can't swap
+  what is published. It still holds the run's token, so it can write the run's caches and other artifacts, and a
+  released core is otherwise trusted as Rerail's own releases are;
 - the tag, made as soon as the checks above pass and before anything is published, so a pack's release never
   waits on npm; then, side by side, its GitHub Release and `npm publish --access public --tag next` with npm trusted
   publishing (the `release` environment, so a reviewer approves the run).
@@ -1111,7 +1115,9 @@ Packs publish one by one, and a failed publish leaves its tags and Releases stan
 tagged and on npm: every run's plan reads npm for each tagged version and publishes again one npm doesn't have, with a
 warning naming it. So re-running the run (all jobs or only the failed ones) or the next push to `main` finishes it,
 with no time limit, and a run whose plan can't read npm fails rather than call the version released. One the registry
-already has counts as published. A version older than the pack's `latest` or `next` (an old run re-run after a newer one
+already has counts as published. Never re-run the **Collect the pack tarballs** job alone: it would record the digests
+of the validate jobs' artifacts as an earlier attempt's jobs left them, and a released core could have replaced those.
+A version older than the pack's `latest` or `next` (an old run re-run after a newer one
 shipped) is never published, since that would put `next` behind `latest` or move it back; the run fails naming it. The
 **Published dist-tags** job lists each published pack's dist-tags in the run summary, read with no npm login. It fails
 if a pack can't be read that way (it isn't public), if `next` is not the version just published, or if `next` is older

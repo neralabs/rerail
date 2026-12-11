@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CODE_RULE_AST_LANGUAGES, CODE_RULE_EMBEDDING_LANGUAGES } from "../../../src/engine/code-rule/code-rule-languages.js";
-import { codeRuleMessageVariables, codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.js";
+import { codeRuleEvidenceQuerySchema, codeRuleMessageVariables, codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.js";
 import { validateCodeRule } from "../../../src/engine/rules.js";
 
 const astRule = (
@@ -63,6 +63,29 @@ describe("code rule language mirror", () => {
 
     expect(codeRuleSchema.safeParse(document).error?.message).toBe(expected);
     expect(result.ok ? undefined : JSON.stringify(result.issues, null, 2)).toBe(expected);
+  });
+
+  it("quotes punctuation and names in option-name and closure-set schema issues", () => {
+    const rule = astRule("python", { kind: "pass_statement" });
+    const badOption = codeRuleSchema.safeParse({
+      ...rule,
+      clauses: [{ id: "d", define: { options: { "9bad": { type: "boolean", default: false } } } }, ...rule.clauses],
+    });
+    expect(badOption.error?.issues[0]?.message)
+      .toBe("an option's name starts with a letter or `_` and holds letters, digits, `_`, `-` and `.`.");
+
+    const duplicateClosure = codeRuleEvidenceQuerySchema.safeParse({
+      evidence: {
+        as: "rows",
+        query: { ast: { language: "python", rule: { kind: "identifier" } } },
+        project: { x: "file.path" },
+        closure: [
+          { name: "s.", contains: { out1: "x" } },
+          { name: "s.", contains: { out2: "x" } },
+        ],
+      },
+    });
+    expect(duplicateClosure.error?.issues[0]?.message).toBe('Duplicate closure set "s.".');
   });
 
   it("validates a single aggregate gate inside a persisted define clause", () => {

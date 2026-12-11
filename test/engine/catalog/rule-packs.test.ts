@@ -27,6 +27,7 @@ import {
 } from "../../../src/engine/catalog/rule-packs.js";
 import { installedPacksPrefix } from "../../../src/engine/catalog/rule-catalog.js";
 import { readRuleDocument } from "../../../src/engine/catalog/rule-documents.js";
+import { joinReasons, sentence } from "../../../src/engine/diagnostics/sentence.js";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 import { CALLER_CWD_HEADER } from "../../../src/engine/catalog/repository-model.js";
@@ -97,6 +98,32 @@ async function withTestPacks(repository = false): Promise<readonly RulePack[]> {
   return readRulePacks([typescript, ...(repository ? [acme] : [])]);
 }
 
+describe("diagnostic sentence helpers", () => {
+  it.each([
+    ["plain clause", "plain clause."],
+    ["already ended.", "already ended."],
+    ["already ended.  ", "already ended."],
+    ["urgent!", "urgent!"],
+    ["question?", "question?"],
+    ['has id "no-pass."', 'has id "no-pass.".'],
+    ["holds `_`, `-` and `.`", "holds `_`, `-` and `.`."],
+  ])("ends %j once as %j", (input, expected) => {
+    expect(sentence(input)).toBe(expected);
+  });
+
+  it.each([
+    [["one.", "two."], "one; two."],
+    [["one.", "two"], "one; two."],
+    [['has id "no-pass."', "pack.json: invalid"], 'has id "no-pass."; pack.json: invalid.'],
+    [['has id "no-pass."'], 'has id "no-pass.".'],
+    [["holds `_`, `-` and `.`.", "other."], "holds `_`, `-` and `.`; other."],
+    [["wait...", "next"], "wait...; next."],
+    [["first.", "what?"], "first; what?"],
+  ])("joins %j into %j", (input, expected) => {
+    expect(joinReasons(input)).toBe(expected);
+  });
+});
+
 describe("rule pack definitions", () => {
   const conversation = { ...MOCK_CONVERSATION_RULES[0]!, id: "talk" };
   const codeRule = { ...typescriptRule.rule, id: "cyclomatic" };
@@ -149,7 +176,7 @@ describe("rule pack definitions", () => {
     expect(() => readRulePacks(missing)).toThrow("Rule pack one lists missing, whose document rules/missing.json does not exist");
     const otherId = await packFolder([definition("one", "cyclomatic")]);
     writeFileSync(join(otherId[0]!, "rules", "cyclomatic.json"), JSON.stringify(conversation));
-    expect(() => readRulePacks(otherId)).toThrow("Rule pack one lists cyclomatic, but rules/cyclomatic.json has id talk");
+    expect(() => readRulePacks(otherId)).toThrow('Rule pack one lists cyclomatic, but rules/cyclomatic.json has id "talk"');
   });
 
   it("reject a rule id in another style, or a document not named for its id", async () => {

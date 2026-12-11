@@ -220,30 +220,36 @@ How checkouts and worktrees inherit this: [Rule scoping](rule-scoping.md#start-a
 
 ## Remove
 
-Removal keeps your rules and history unless you ask to delete them. `/rerail-uninstall` in a coding agent offers both.
+`rerail install --remove` asks one question: uninstall and keep your data, or remove everything. Your data is the rules
+kept on this computer, the history and the settings. `/rerail-uninstall` in a coding agent asks the same question.
 
 ```sh
 rerail rules export --output ~/rerail-rules.json   # optional: a portable copy of your rules
 rerail install --remove --dry-run                  # print what would change
-rerail install --remove                            # remove, keeping a backup
-rerail install --remove --delete-data              # remove and delete everything; cannot be undone
+rerail install --remove                            # asks: keep your data, or remove everything
+rerail install --remove --keep-data                # uninstall and keep your data, without asking
+rerail install --remove --delete-data              # remove everything, without asking; cannot be undone
 ```
 
+Where nobody can be asked, as in a coding agent's shell, CI or a script, and neither flag is given, it keeps your data.
 Restart open coding agent sessions afterwards.
 
 <details>
 <summary>What removal keeps and deletes</summary>
 
 `rerail install --remove` takes Rerail out of every coding agent and off `PATH`, backing up each file it changes and
-leaving other tools' entries alone. It stops the daemon and moves your database into `~/.rerail-clean-YYYYMMDD/`.
+leaving other tools' entries alone. It stops the daemon, then deletes, naming each path, `~/.rerail/current`, the
+launcher, every version, the rule packs and the cache `~/.cache/rerail` (on Windows
+`%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there).
 
-It then deletes, naming each path, `~/.rerail/current`, the launcher, every version, the rule packs and the cache
-`~/.cache/rerail` (on Windows `%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there).
-Your settings, logs and records stay in `~/.rerail`.
+Keeping your data leaves it where it is, in `~/.rerail`: `rerail.sqlite` holds the rules kept on this computer and
+every repository's history, and the other files there are Rerail's settings, logs and records. Set Rerail up again with
+`npx @neralabs/rerail setup` and they are back, with nothing to restore. To delete them later, run
+`npx @neralabs/rerail install --remove --delete-data`.
 
-`rerail install --remove --delete-data` deletes the database, its backups, the checkouts' session ledgers, the cache
-and everything else Rerail wrote in `~/.rerail`, then `~/.rerail` itself. Nothing it deletes can be restored. Its
-output names what it cannot reach, with the command that deletes each.
+Removing everything deletes the database, the backups an earlier release's uninstall made, the checkouts' session
+ledgers, the cache and everything else Rerail wrote in `~/.rerail`, then `~/.rerail` itself. Nothing it deletes can be
+restored. Its output names what it cannot reach, with the command that deletes each.
 
 </details>
 

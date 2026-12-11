@@ -164,7 +164,7 @@ export function unsupportedRerailRule(described: RerailDescription, entryMode: R
  * documents are one rule, so each carries its id, revision and mode, and all read files or all read tool calls.
  */
 export function rerailPartMismatch(first: RerailDescription, part: RerailDescription): string | undefined {
-  if (part.id !== first.id) return `has id ${part.id}; every document of a rule carries the rule's id, ${first.id}`;
+  if (part.id !== first.id) return `has id ${JSON.stringify(part.id)}; every document of a rule carries the rule's id, ${JSON.stringify(first.id)}`;
   if (part.revision !== first.revision) return `is revision ${part.revision} and the rule's first document ${first.revision}; a rule's documents carry one revision`;
   if (part.mode !== first.mode) return `is on .mode ${part.mode} and the rule's first document on ${first.mode}; a rule's documents carry one mode`;
   if (part.scope.toolCalls !== first.scope.toolCalls) return "reads tool calls where the rule's first document does not, or the other way; a rule's documents all read files or all read tool calls";

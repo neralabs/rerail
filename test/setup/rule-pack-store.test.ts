@@ -362,6 +362,28 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
     expect(problem).toMatch(/cannot be used: .*\. Then putting back @neralabs\/rerail-pack-typescript@file:.* failed: nospc no space left on device\. `rerail packs list` shows what is installed now\.$/u);
   });
 
+  it("strips npm's trailing period so install and rollback refusals end with one period", async () => {
+    const home = temporaryHome();
+    const copies = copiesStore(home, { "0.1.1": FITS, "9.0.0": ">=9.0.0" });
+    await installPackVersions([typescriptAt("0.1.1")], copies);
+    const installFail: PackStore = {
+      ...copies,
+      install: async () => { throw new Error("npm error code ETARGET\nnpm error notarget No matching version found for @neralabs/rerail-pack-typescript@0.1.9."); },
+    };
+    expect(await installPackVersions([typescriptAt("0.1.9")], installFail))
+      .toBe("notarget No matching version found for @neralabs/rerail-pack-typescript@0.1.9. Nothing was changed.");
+
+    const rollbackFail: PackStore = {
+      ...copies,
+      async install(specs) {
+        if (specs.some(spec => spec.includes("@file:"))) throw new Error("npm error code ETARGET\nnpm error notarget No matching version found for @neralabs/rerail-pack-typescript@0.1.1.");
+        await copies.install(specs);
+      },
+    };
+    expect(await installPackVersions([typescriptAt("9.0.0")], rollbackFail))
+      .toMatch(/Then putting back @neralabs\/rerail-pack-typescript@file:.* failed: notarget No matching version found for @neralabs\/rerail-pack-typescript@0\.1\.1\. `rerail packs list` shows what is installed now\.$/u);
+  });
+
   it("says nothing was changed when npm fails and leaves the packs as they were, putting nothing back", async () => {
     const home = temporaryHome();
     const copies = copiesStore(home, { "0.1.1": FITS });
@@ -392,7 +414,7 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
 });
 
 describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
-  it("keeps a non-schema refusal's final dot before the next refusal", async () => {
+  it("quotes a malformed glob ending in a dot before the next refusal", async () => {
     const home = temporaryHome();
     const first = thirdPartyPack(join(home, "copies"), "rerail-pack-first", "first");
     const second = thirdPartyPack(join(home, "copies"), "rerail-pack-second", "second");
@@ -403,7 +425,7 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
 
     const result = await addPackSpecs([first, second], linkingPackStore(home, {}));
 
-    expect(result).toEqual({ problem: expect.stringContaining("Unclosed { in glob **/*{foo.; rerail-pack-second@1.0.0 cannot be used: pack.json:") });
+    expect(result).toEqual({ problem: expect.stringContaining('Unclosed { in glob "**/*{foo."; rerail-pack-second@1.0.0 cannot be used: pack.json:') });
     expect(installedPackVersion("rerail-pack-first", home)).toBeNull();
     expect(installedPackVersion("rerail-pack-second", home)).toBeNull();
   });
@@ -470,6 +492,38 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
     const result = await addPackSpecs([folder], linkingPackStore(home, {}));
     const problem = "problem" in result ? result.problem : "";
     expect(problem.replace(/\s+/gu, " ")).toContain(`${reason}. Nothing was changed.`);
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it.each([
+    {
+      name: "a mismatched rule ID ending in a dot",
+      document: {
+        format: "rerail.policy/v1", id: "demo-pass-statement.", revision: 1, mode: "steer", description: "Every pass statement.",
+        scope: { include: ["**/*"], exclude: [] },
+        clauses: [{
+          id: "p",
+          forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } },
+          violation: { anchor: "witness.span", code: "PASS", message: "Remove this pass statement." },
+        }],
+      },
+      expected: 'has id "demo-pass-statement.". Nothing was changed.',
+    },
+    {
+      name: "a document that is neither a code rule nor a conversation rule",
+      document: { id: "demo-pass-statement", mode: "steer", match: { operator: "gte", threshold: 0.8 }, sample: { source: "assistant-text", boundary: "sentence" }, action: { content: "Avoid this." } },
+      expected: "is required by a similarity match. Nothing was changed.",
+    },
+  ])("distinguishes dots in names and ends once for $name", async ({ document, expected }) => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "rules", "demo-pass-statement.json"), JSON.stringify(document));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    expect(problem).toContain(expected);
+    expect(problem).not.toContain(".. Nothing was changed.");
     expect(installedPackVersion(name, home)).toBeNull();
   });
 

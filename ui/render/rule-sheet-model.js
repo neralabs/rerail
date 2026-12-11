@@ -33,14 +33,15 @@ export const LOG_NOTE = "Not sent while this rule is on Log.";
 
 const COPY_NOTE = "Added to Custom rules as your edited copy. This one turns off.";
 
-/** What saving a new message does: an edit that is a copy (`copy`, a pack's rule) says so, and on Log nothing reaches the agent. */
-export const agentSeesHint = ({ copy, log }) => [
+/** What saving a new message does: an edit that is a copy (`copy`, a pack's rule) says so, and on Log nothing reaches the agent.
+ * Empty while `copy` is `null` (pack definition pending), so the editor stays available without guessing whether saving makes a copy. */
+export const agentSeesHint = ({ copy, log }) => (copy === null ? "" : [
   ...(copy ? [COPY_NOTE] : []),
   log ? LOG_NOTE : "Reaches open sessions once your agent saves it.",
-].join(" ");
+].join(" "));
 
 /** What saving a change from the prompt box does: as `agentSeesHint`, for a change to more than the message. */
-export const askHint = ({ copy }) => [...(copy ? [COPY_NOTE] : []), "Applies in open sessions once your agent saves it."].join(" ");
+export const askHint = ({ copy }) => (copy === null ? "" : [...(copy ? [COPY_NOTE] : []), "Applies in open sessions once your agent saves it."].join(" "));
 
 const DAY_FORMAT = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", year: "numeric" });
 
