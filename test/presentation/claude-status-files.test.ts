@@ -198,11 +198,9 @@ describe("the Claude Code status files the daemon keeps", () => {
       recordSilentSession(id, now);
       store.closeSession(id, now);
     }
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, "ended-with-file"), "an earlier daemon's line\n");
 
     const reads: string[] = [];
-    const selected = new Set<string>();
+    const selected: string[][] = [];
     const watched = new WeakSet<Database.Database>();
     const database = stores.database().$client;
     function watch(connection: Database.Database): void {
@@ -214,8 +212,8 @@ describe("the Claude Code status files the daemon keeps", () => {
     }
     watch(database);
     // Make SQLite report reads of the timestamp itself, even through main.events. Keep the stored values and index.
-    database.exec(`ALTER TABLE events RENAME COLUMN observed_at TO recorded_at;
-      ALTER TABLE events ADD COLUMN observed_at INTEGER AS (read_event_time(session_id, recorded_at)) VIRTUAL`);
+    database.exec(`ALTER TABLE events RENAME COLUMN observed_at TO test_observed_at;
+      ALTER TABLE events ADD COLUMN observed_at INTEGER AS (read_event_time(session_id, test_observed_at)) VIRTUAL`);
     const prepare = Database.prototype.prepare;
     const observe = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, source: string) {
       if (this.name === database.name && !watched.has(this)) watch(this);
@@ -225,17 +223,20 @@ describe("the Claude Code status files the daemon keeps", () => {
     const selection = vi.spyOn(stores.reader, "drawnSessions").mockImplementation((...args) => {
       const before = reads.length;
       const sessions = select(...args);
-      for (const id of reads.slice(before)) selected.add(id);
+      selected.push([...new Set(reads.slice(before))].sort());
       return sessions;
     });
     try {
-      await keeper().refresh();
+      const kept = keeper();
+      await kept.refresh();
+      writeFileSync(join(folder, "ended-with-file"), "an earlier daemon's line\n");
+      await kept.refresh();
     } finally {
       selection.mockRestore();
       observe.mockRestore();
     }
     // Rendering the footer can read events too. Only the selection can satisfy the positive check.
-    expect([...selected].sort()).toEqual(["ended-with-file", "still-open"]);
+    expect(selected).toEqual([["still-open"], ["ended-with-file", "still-open"]]);
     expect(reads).not.toContain("ended-without-file");
     expect(shown(drawn("still-open")![2]!)).toBe("R E R A I L ● 3 rules");
   });
