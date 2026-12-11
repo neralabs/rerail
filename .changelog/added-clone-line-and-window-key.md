@@ -1,0 +1,1 @@
+The `.rerail` rule engine adds the native `clone_line` relation (normalized, non-blank, non-comment lines with rolling hashes; `#` comments are skipped for languages whose adapter declares them, such as Python) and the `@window_key` function for keying duplicate-code windows. Line- and AST-based duplicate-block rules are added as documentation spikes, not shipped in a rule pack.

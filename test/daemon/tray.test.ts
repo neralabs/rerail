@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +13,7 @@ import { accountHome, displayHomePath, MENU_REPOSITORIES, offeredRelease, openTr
 import { fakeMachine } from "../support/platform/daemon-machine.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { until } from "../support/processes/daemon-home.js";
+import { stubUserHome } from "../support/user-home.js";
 
 /** A test sets `next` to answer the tray's next spawn itself; every other spawn is Node's own. */
 const spawned = vi.hoisted(() => ({ next: undefined as (() => unknown) | undefined }));
@@ -351,8 +351,7 @@ describe("accountHome", () => {
 
   it("is the account's own home folder, not a sandbox's HOME", () => {
     const sandbox = join(tmpdir(), "rerail-tray-sandbox-user");
-    vi.stubEnv("HOME", sandbox);
-    vi.stubEnv("USERPROFILE", sandbox);
+    stubUserHome(sandbox);
     expect(accountHome()).toBe(userInfo().homedir);
   });
 });
@@ -366,6 +365,7 @@ describe("startTray", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     tray?.close();
     tray = undefined;
     vi.unstubAllEnvs();
@@ -436,18 +436,23 @@ describe("startTray", () => {
   const updateLabels = () => received().map(line => (JSON.parse(line) as { update: { label: string } | null }).update?.label);
 
   it("writes the first state at once and only on change", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let current = health();
-    start({ current: () => current, intervalMs: 20 });
+    const calls = start({ current: () => current, intervalMs: 20 });
     await until(() => received().length === 1, 10_000, "the first state");
     expect(JSON.parse(received()[0]!)).toMatchObject({ status: "Rerail is running", update: null });
-    await delay(150);
-    expect(received()).toHaveLength(1);
+    vi.advanceTimersByTime(100);
+    expect(calls.health).toBeGreaterThanOrEqual(6);
 
     current = health({ healthy: false, native: { ok: false, error: "no binding" } });
+    vi.advanceTimersByTime(20);
     await until(() => received().length === 2, 10_000, "the changed state");
     expect(JSON.parse(received()[1]!)).toMatchObject({ healthy: false, status: "Rerail needs attention: native kernel unavailable" });
-    await delay(150);
-    expect(received()).toHaveLength(2);
+    vi.advanceTimersByTime(100);
+    tray?.close();
+    tray = undefined;
+    await until(() => received().at(-1) === "eof", 10_000, "the end of stdin");
+    expect(received()).toHaveLength(3);
   });
 
   it("open calls openUrl with the dashboard link", async () => {
@@ -465,11 +470,10 @@ describe("startTray", () => {
   it("a repository's row opens the dashboard at that repository, and a key the menu does not list opens nothing", async () => {
     const calls = start({
       repositories: () => [repository("web", { on: 3, total: 3 })],
-      replies: [['{"action":"repository","repository":"key:other"}\n', '{"action":"repository"}\n', '{"action":"repository","repository":"key:web"}\n']],
+      replies: [['{"action":"repository","repository":"key:other"}\n', '{"action":"repository"}\n', '{"action":"repository","repository":"key:web"}\n', '{"action":"open"}\n']],
     });
-    await until(() => calls.opened.length === 1, 10_000, "the repository's page");
-    await delay(100);
-    expect(calls.opened).toEqual(["http://127.0.0.1:4737/?access=secret&repository=key%3Aweb"]);
+    await until(() => calls.opened.length === 2, 10_000, "the repository's page and trailing open");
+    expect(calls.opened).toEqual(["http://127.0.0.1:4737/?access=secret&repository=key%3Aweb", "http://127.0.0.1:4737/?access=secret"]);
     expect(JSON.parse(received()[0]!)).toMatchObject({ repositories: { rows: [{ key: "key:web", label: "web · 3 rules on", running: true }], more: null } });
   });
 
@@ -480,6 +484,7 @@ describe("startTray", () => {
   });
 
   it("repositories that cannot be read are logged once, keep the rows last read, and leave the status line current", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let fails = false;
     let current = health();
     const calls = start({
@@ -492,10 +497,11 @@ describe("startTray", () => {
     });
     await until(() => received().length === 1, 10_000, "the first state");
     fails = true;
-    await until(() => calls.logs.length === 1, 10_000, "the failed read");
+    vi.advanceTimersByTime(20);
+    expect(calls.logs).toHaveLength(1);
     current = health({ healthy: false, native: { ok: false, error: "no binding" } });
+    vi.advanceTimersByTime(100);
     await until(() => received().length === 2, 10_000, "the changed status");
-    await delay(100);
     expect(calls.logs).toEqual(["rerail tray: could not read the repositories for the menu: database busy"]);
     expect(JSON.parse(received()[1]!)).toMatchObject({
       healthy: false,
@@ -516,9 +522,8 @@ describe("startTray", () => {
   });
 
   it("restart calls daemon.restart once", async () => {
-    const calls = start({ replies: ['{"action":"restart"}\n'] });
-    await until(() => calls.restarted === 1, 10_000, "the restart");
-    await delay(100);
+    const calls = start({ replies: [['{"action":"restart"}\n', '{"action":"open"}\n']] });
+    await until(() => calls.opened.length === 1, 10_000, "the trailing open after restart");
     expect(calls.restarted).toBe(1);
     expect(calls.stopped).toBe(0);
     // daemon.log says why the daemon restarted.
@@ -535,11 +540,10 @@ describe("startTray", () => {
     let finish: (code: number) => void = () => undefined;
     const calls = start({
       current: offered,
-      replies: ['{"action":"update"}\n{"action":"update"}\n', '{"action":"update"}\n'],
+      replies: ['{"action":"update"}\n{"action":"update"}\n', '{"action":"update"}\n{"action":"open"}\n'],
       runUpdate: () => new Promise(resolve => (finish = resolve)),
     });
-    await until(() => received().length === 2, 10_000, "the running state");
-    await delay(150);
+    await until(() => received().length === 2 && calls.opened.length === 1, 10_000, "the running state and ignored update clicks");
     expect(calls.updates).toBe(1);
     expect(updateLabels()).toEqual(["Update to 0.2.3", "Updating to 0.2.3…"]);
 
@@ -556,13 +560,11 @@ describe("startTray", () => {
     let latest = "0.2.3";
     const calls = start({
       current: () => health({ update: { latest, checkedAt: 0 } }),
-      // A click on the done line is no update; the one on the next release's is.
-      replies: ['{"action":"update"}\n', null, '{"action":"update"}\n', '{"action":"update"}\n'],
+      // A click on the done line is no update; the trailing open confirms it was handled before the next release is found.
+      replies: ['{"action":"update"}\n', null, '{"action":"update"}\n{"action":"open"}\n', '{"action":"update"}\n'],
     });
-    await until(() => received().length === 3, 10_000, "the done state");
+    await until(() => received().length === 3 && calls.opened.length === 1, 10_000, "the done state and its click");
     expect(updateLabels().at(-1)).toBe("Updated to 0.2.3. New sessions use it.");
-    // The click on the done line is handled, and runs nothing, before the next release is found.
-    await delay(150);
     expect(calls.updates).toBe(1);
     latest = "0.2.4";
     await until(() => received().length === 6, 10_000, "the next update");
@@ -612,13 +614,15 @@ describe("startTray", () => {
   });
 
   it("tray exit is logged once and not retried", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     vi.stubEnv("FAKE_TRAY_STDERR", "rerail-tray: no system tray host");
     vi.stubEnv("FAKE_TRAY_EXIT", "2");
     const calls = start();
     await until(() => calls.logs.some(line => line.startsWith("rerail tray: exited")), 10_000, "the exit");
     const healthReads = calls.health;
     const pid = readFileSync(join(folder, "pid"), "utf8");
-    await delay(200);
+    vi.advanceTimersByTime(200);
+    expect(vi.getTimerCount()).toBe(0);
     expect(calls.logs).toEqual(["rerail tray: no system tray host", "rerail tray: exited (2)"]);
     expect(calls.health).toBe(healthReads);
     // A second tray would have written its own pid.
@@ -656,7 +660,8 @@ describe("startTray", () => {
     expect(calls.logs).toEqual(["rerail tray: the update to 0.2.3 failed: no node"]);
   });
 
-  it("a menu state that cannot be made is logged once, and the menu keeps its last state", async () => {
+  it("a menu state that cannot be made is logged once while failing, keeps its last state, and logs again after a recovery", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let fails = false;
     const calls = start({
       current: () => {
@@ -666,36 +671,20 @@ describe("startTray", () => {
       intervalMs: 20,
     });
     await until(() => received().length === 1, 10_000, "the first state");
+    const failureLine = "rerail tray: could not read the daemon's state for the menu: database closed";
     fails = true;
-    await until(() => calls.logs.length > 0, 10_000, "the failed read");
-    await delay(150);
-    expect(calls.logs).toEqual(["rerail tray: could not read the daemon's state for the menu: database closed"]);
-    expect(received()).toHaveLength(1);
-  });
-
-  it("a menu state that cannot be made again, after the state was read once more, is logged again", async () => {
-    let fails = false;
-    const calls = start({
-      current: () => {
-        if (fails) throw new Error("database closed");
-        return health();
-      },
-      intervalMs: 20,
-    });
-    await until(() => received().length === 1, 10_000, "the first state");
-    fails = true;
-    await until(() => calls.logs.length === 1, 10_000, "the first failed read");
+    vi.advanceTimersByTime(100);
+    expect(calls.logs).toEqual([failureLine]);
     // The read comes back with the state the menu already shows, so nothing is sent, and then fails again.
     fails = false;
-    const reads = calls.health;
-    await until(() => calls.health > reads + 2, 10_000, "reads that succeed");
+    vi.advanceTimersByTime(40);
     fails = true;
-    await until(() => calls.logs.length === 2, 10_000, "the second failed read");
-    expect(calls.logs).toEqual([
-      "rerail tray: could not read the daemon's state for the menu: database closed",
-      "rerail tray: could not read the daemon's state for the menu: database closed",
-    ]);
-    expect(received()).toHaveLength(1);
+    vi.advanceTimersByTime(100);
+    expect(calls.logs).toEqual([failureLine, failureLine]);
+    tray?.close();
+    tray = undefined;
+    await until(() => received().at(-1) === "eof", 10_000, "the end of stdin");
+    expect(received()).toHaveLength(2);
   });
 
   it("a tray whose pipes could not be opened is logged once", async () => {
@@ -716,18 +705,19 @@ describe("startTray", () => {
       return child;
     };
     startTray(options(logged));
-    await delay(50);
+    await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
     expect(logged).toEqual(["rerail tray: could not start: spawn EMFILE"]);
 
     // With no error at all, it still says so.
     const silent: string[] = [];
     spawned.next = () => Object.assign(new EventEmitter(), { stdin: null, stdout: null, stderr: null });
     startTray(options(silent));
-    await delay(50);
+    await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
     expect(silent).toEqual(["rerail tray: could not start: its pipes could not be opened"]);
   });
 
   it("a tray that cannot start is logged once", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     vi.stubEnv("FAKE_TRAY_LINES", join(folder, "lines"));
     const logs: string[] = [];
     tray = startTray({
@@ -741,7 +731,8 @@ describe("startTray", () => {
       intervalMs: 20,
     });
     await until(() => logs.length > 0, 10_000, "the failed start");
-    await delay(200);
+    vi.advanceTimersByTime(200);
+    expect(vi.getTimerCount()).toBe(0);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toMatch(/^rerail tray: could not start: /u);
   });
@@ -768,6 +759,7 @@ describe("startTray", () => {
   });
 
   it("close ends the tray", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const calls = start();
     await until(() => received().length === 1, 10_000, "the first state");
     const pid = Number(readFileSync(join(folder, "pid"), "utf8"));
@@ -775,7 +767,8 @@ describe("startTray", () => {
     tray = undefined;
     await until(() => received().at(-1) === "eof", 10_000, "the tray reading its end of stdin");
     await until(() => !alive(pid), 10_000, "the tray's exit");
-    await delay(100);
+    vi.advanceTimersByTime(100);
+    expect(vi.getTimerCount()).toBe(0);
     expect(calls.logs).toEqual([]);
   });
 });
@@ -817,7 +810,7 @@ describe("runRerailUpdate", () => {
   });
 
   it("resolves non-zero, and says why, for an update ended by a signal or never started", async () => {
-    await expect(runRerailUpdate(home, {}, ended({ exit: null }))).resolves.toEqual({ code: 1, reason: "exited with code signal" });
+    await expect(runRerailUpdate(home, {}, ended({ exit: null }))).resolves.toEqual({ code: 1, reason: "was ended by a signal" });
     // The update wrote nothing to daemon.log: only this reason says why.
     await expect(runRerailUpdate(home, {}, ended({ error: new Error("spawn ENOENT") }))).resolves.toEqual({
       code: 1,

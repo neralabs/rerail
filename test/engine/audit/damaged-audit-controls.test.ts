@@ -1,7 +1,6 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteAuditControlStore } from "../../../src/engine/audit/audit-control.js";
@@ -290,18 +289,21 @@ describe("a checkout's saved scan settings that do not read whole, saved in the 
       holder.pragma("ignore_check_constraints = ON");
       holder.exec("BEGIN IMMEDIATE");
       holder.prepare("UPDATE audit_settings SET settings_json = ?").run(text);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       let made: unknown;
       const saving = records.writeWhenFree(database => { made = controls.updateSettings("a", { mode: "log" }, database); }, stop.signal);
       // The issue's hold: 2 s, across the writer's tries.
-      await delay(2_000);
+      await vi.advanceTimersByTimeAsync(2_000);
       expect(made).toBeUndefined();
       holder.exec("COMMIT");
+      await vi.advanceTimersByTimeAsync(100);
       expect(await saving).toBe(true);
       expect(made).toEqual(saved);
       expect(JSON.parse(settingsText(path) as string)).toEqual(stored);
       expect(logged().match(/rerail: /gu)).toHaveLength(1);
       expect(logged()).toContain(line);
     } finally {
+      vi.useRealTimers();
       stop.abort(); records.close(); holder.close(); controls.close();
     }
   }, 20_000);
