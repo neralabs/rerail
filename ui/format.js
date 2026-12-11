@@ -63,6 +63,13 @@ export const shortStamp = (t, now = Date.now()) => new Date(t).toLocaleString(un
   ...(new Date(t).getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }),
 });
 
+/** A run's time limit, as a person reads it: "800 ms", "1.5 s", "90 s", "10 min". */
+export function limitLabel(ms) {
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000 || ms % 60_000 !== 0) return `${Number((ms / 1000).toFixed(1))} s`;
+  return `${ms / 60_000} min`;
+}
+
 /** "45m", "2h 10m", "3d 4h". */
 export function duration(ms) {
   const m = Math.max(0, Math.round(ms / 60_000));

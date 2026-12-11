@@ -2,7 +2,7 @@
  * Page-side derivations from a rule as `toStoredRules` maps it from `GET /api/repository/rules`. Nothing
  * here is persisted; the rule document, its effective `mode`, `origin`, `source` and per-folder states are the inputs.
  */
-import { collapse } from "./format.js";
+import { checkoutOf, collapse, limitLabel, shortStamp } from "./format.js";
 
 /** `origin`: "pack" for rules that come in an installed rule pack, "user" for rules created by you (the library). */
 export const isFromPack = stored => stored.origin === "pack";
@@ -89,10 +89,33 @@ export const isRunning = stored => stored.enabled && !stored.configError && !sto
 /** Whether Rerail turned the rule off because a run of it passed its budget (decision 0796): the person's setting keeps it on. */
 export const isBudgetStopped = stored => stored.inactive?.code === "budget-stop";
 
+/**
+ * What the dashboard says of a rule Rerail turned off for its budget (decision 0796), in two short sentences: what
+ * happened, from the stop's facts, and what brings it back. The API's `reason`, written for a coding agent and the
+ * command line, says the same at length; it stands in where the facts are missing.
+ */
+export function budgetStopWords(stored) {
+  const { passedIn, budget, since, reason } = stored.inactive;
+  if (budget === undefined || passedIn === undefined || since === undefined) return { what: reason, fix: "" };
+  const limit = budget.kind === "deadline" ? `${limitLabel(budget.deadlineMs)} deadline` : `${budget.memoryMib} MiB memory cap`;
+  const setting = budget.kind === "deadline" ? "RERAIL_RR_DEADLINE_MS" : "RERAIL_RR_MEMORY_MB";
+  return {
+    what: `A run in ${checkoutOf({ checkout: passedIn }).name} passed its ${limit} on ${shortStamp(since)}. It stays on in your settings, but no checkout runs it until you act.`,
+    fix: `To run it again, raise ${setting} and restart the daemon. Or narrow its folders and choose Try again.`,
+  };
+}
+
+/** The dashboard's words for a budget stop, as one hover text. */
+export function budgetStopText(stored) {
+  const { what, fix } = budgetStopWords(stored);
+  return fix === "" ? what : `${what} ${fix}`;
+}
+
 /** Why a rule switched on runs nowhere, in a sentence; null when it runs, or is off. */
 export function notRunningReason(stored) {
   if (!stored.enabled) return null;
   if (stored.configError) return `Its options don't apply: ${stored.configError}`;
+  if (isBudgetStopped(stored)) return budgetStopText(stored);
   return stored.inactive?.reason ?? null;
 }
 

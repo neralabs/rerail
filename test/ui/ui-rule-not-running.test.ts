@@ -11,7 +11,8 @@ import { enforcementOf } from "../../ui/render/enforcement.js";
 import { renderPanel } from "../../ui/render/panel.js";
 import { sheetState } from "../../ui/render/rule-sheet-actions.js";
 import { renderRuleTable } from "../../ui/render/rules.js";
-import { isBudgetStopped, isRunning, notRunningReason } from "../../ui/derive.js";
+import { budgetStopWords, isBudgetStopped, isRunning, notRunningReason } from "../../ui/derive.js";
+import { limitLabel, shortStamp } from "../../ui/format.js";
 import { data, matches, runningCount, setScope, ui } from "../../ui/state.js";
 import { renderBudgetStops } from "../../ui/views/overview.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -123,9 +124,16 @@ function stoppedRule(id: string, title: string): Record<string, unknown> {
     copiedFromRuleId: null,
     hasLocalFallback: false,
     configError: null,
-    inactive: { code: "budget-stop", reason: REASON, since: Date.UTC(2026, 11, 11, 19, 51), checkouts: ["/work/app"] },
+    inactive: {
+      code: "budget-stop", reason: REASON, since: Date.UTC(2026, 11, 11, 19, 51), checkouts: ["/work/app"], passedIn: "/work/app",
+      budget: { kind: "deadline", deadlineMs: 600_000 },
+    },
   };
 }
+
+// What the dashboard says of it instead, from those facts: two short sentences.
+const WHAT = `A run in app passed its 10 min deadline on ${shortStamp(Date.UTC(2026, 11, 11, 19, 51))}. It stays on in your settings, but no checkout runs it until you act.`;
+const FIX = "To run it again, raise RERAIL_RR_DEADLINE_MS and restart the daemon. Or narrow its folders and choose Try again.";
 
 describe("a .rerail rule Rerail turned off for its budget, in the dashboard", () => {
   afterEach(() => {
@@ -155,7 +163,10 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     ui.panel = { kind: "rule", id: "complexity-cyclomatic-typescript" };
     renderPanel(root);
     expect(root.textContent).toContain("Turned off by Rerail: over budget.");
-    expect(root.textContent).toContain(REASON);
+    // Its own short words, not the API's reason, which is written for a coding agent and the command line.
+    expect(root.textContent).toContain(WHAT);
+    expect(root.textContent).toContain(FIX);
+    expect(root.textContent).not.toContain(REASON);
     expect(root.findButtons("tryagain").map(button => button.getAttribute("data-i"))).toEqual(["complexity-cyclomatic-typescript"]);
     // The same reason, another rule: its own Try again.
     ui.panel = { kind: "rule", id: "complexity-cyclomatic-javascript" };
@@ -180,8 +191,18 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     // Custom rules), whose hover is the reason too.
     const tagged = root.findAll(node => node.tag === "span" && node.textContent === "Turned off by Rerail");
     expect(tagged).toHaveLength(4);
-    expect(tagged.map(node => node.getAttribute("title"))).toEqual([REASON, REASON, REASON, REASON]);
+    expect(tagged.map(node => node.getAttribute("title"))).toEqual(Array(4).fill(`${WHAT} ${FIX}`));
     expect(enforcementOf(data.rules.get("complexity-cyclomatic-typescript") as Parameters<typeof enforcementOf>[0]))
-      .toMatchObject({ label: "Turned off by Rerail", tip: REASON });
+      .toMatchObject({ label: "Turned off by Rerail", tip: `${WHAT} ${FIX}` });
+  });
+
+  it("words a stop at the memory cap for memory, and falls back to the API's reason where the stop's facts are missing", () => {
+    const stored = { inactive: { reason: REASON, since: Date.UTC(2026, 11, 11, 19, 51), passedIn: "/work/feature/", budget: { kind: "memory" as const, memoryMib: 4096 } } };
+    expect(budgetStopWords(stored)).toEqual({
+      what: `A run in feature passed its 4096 MiB memory cap on ${shortStamp(Date.UTC(2026, 11, 11, 19, 51))}. It stays on in your settings, but no checkout runs it until you act.`,
+      fix: "To run it again, raise RERAIL_RR_MEMORY_MB and restart the daemon. Or narrow its folders and choose Try again.",
+    });
+    expect(budgetStopWords({ inactive: { reason: REASON } })).toEqual({ what: REASON, fix: "" });
+    expect([800, 1_500, 90_000, 300_000, 600_000].map(limitLabel)).toEqual(["800 ms", "1.5 s", "90 s", "5 min", "10 min"]);
   });
 });

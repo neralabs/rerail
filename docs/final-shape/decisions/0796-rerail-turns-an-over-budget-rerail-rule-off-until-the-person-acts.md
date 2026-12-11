@@ -41,7 +41,8 @@ it off, and says so on every surface the person and the agent read, with what br
    No run after edits is made for the set: it would read the checkout cold too.
 3. **On means running** (`repository_rules_get`). A `.rerail` rule of a stopped set has `inactive` with code
    `budget-stop`: a reason saying when Rerail turned it off, which run passed which budget, in which checkouts checks
-   were skipped since and what brings it back, and the same facts as fields (`since`, `checkouts`). It is not counted
+   were skipped since and what brings it back, and the same facts as fields (`since`, `checkouts`, `passedIn`, and
+   `budget`: which budget the run passed and what it was then). It is not counted
    among the rules that are on, in the rules list or the repository list (`repositoryRuleCounts`). The answer's entity
    tag carries `budgetStopsVersion`, since the stops are not in the database. The rule's own setting is untouched.
    A rule reads as turned off only where a stop holds it as it is now: an edited rule, or one with other values,
@@ -53,7 +54,12 @@ it off, and says so on every surface the person and the agent read, with what br
    rules as well (`stoppedCheckoutsDigest`).
 4. **The dashboard says so where the person looks.** The Overview opens with a banner naming the rules Rerail turned
    off, each opening its panel, with Try again for all of them; the rules list badges each `Turned off by Rerail`; its
-   panel heads `Turned off by Rerail: over budget.` with the reason and a Try again button.
+   panel heads `Turned off by Rerail: over budget.` with Try again. The dashboard words the stop itself from those
+   fields, in two short sentences (`budgetStopWords`): which checkout's run passed which budget and when, that it stays
+   on in the person's settings but no checkout runs it, and the setting to raise or Try again after narrowing it. The
+   API's `reason` is written for a coding agent and the command line, which read it whole; in the panel it repeated
+   the checkout's path and sent the person to the dashboard they were in. The badge's hover says the same two
+   sentences.
 5. **The status line says `N rules turned off by Rerail: over budget`**, linked to the dashboard, counting the
    session's repository's rules that are on and that a stop names (`turnedOffRuleCount`), and `N rules` no longer
    counts them. A rule the person turns off, or a pack taken out, is not counted. The latest audit's own item, `N
@@ -102,10 +108,12 @@ for a check (another checkout's cold run of the same set reads more, under a lon
   reading that worktree's rules.
 - `ui-rule-not-running.test.ts`: the dashboard reads such a rule as not running, turned off by Rerail, with the API's
   reason, and does not count it as on; its row's badge and its Enforcement tag, in every rule table, say "Turned off
-  by Rerail" with the reason on hover.
-- `ui-rule-not-running.test.ts`, rendered: the rule's panel heads `Turned off by Rerail: over budget.` with the reason and Try again
-  for that rule, also after another rule of the same stop; the Overview's banner names each rule, each opening its
-  panel, with Try again for all; the rules list badges each row, the reason on hover.
+  by Rerail" with the dashboard's two sentences on hover.
+- `ui-rule-not-running.test.ts`, rendered: the rule's panel heads `Turned off by Rerail: over budget.` with the
+  dashboard's two sentences, not the API's reason, and Try again for that rule, also after another rule of the same
+  stop; the Overview's banner names each rule, each opening its panel, with Try again for all; the rules list badges
+  each row, the same sentences on hover; a memory stop is worded for memory, and a stop without its facts reads the
+  API's reason.
 - `api-agent-scope.test.ts`: Try again is refused to a coding agent naming another repository.
 - `setup-cli.test.ts`: `--delete-data` deletes the stops file.
 - `session-presentation.test.ts`: the status line's item and its link.
