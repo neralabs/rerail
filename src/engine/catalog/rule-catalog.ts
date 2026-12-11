@@ -16,7 +16,7 @@ import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../package-root.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
 import { CURRENT_LINK, defaultRerailHome } from "../storage/rerail-home.js";
 import { ruleFileSha256, ruleFilesGeneration } from "../rr/rr-rule-reads.js";
-import { packInstallReason, type RuleCatalog, type SkippedRulePack } from "./repository-model.js";
+import { packCoreRange, packInstallReason, type RuleCatalog, type SkippedRulePack } from "./repository-model.js";
 import {
   compareRulePacks,
   mergedPackSuccessor,
@@ -469,7 +469,7 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
       const reason = coreRange ?? (error instanceof Error ? error.message : String(error));
       const entry = coreRange === undefined && error instanceof RulePackBeingReadError ? { ...skippedPack(directory, reason), beingRead: true as const } : skippedPack(directory, reason);
       reserve(directory, entry.packageName);
-      skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error), ...(coreRange === undefined ? {} : { coreRange: true as const }) } });
+      skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error), ...(coreRange === undefined ? {} : { [packCoreRange]: true as const }) } });
     }
   });
   const loaded: LoadedRulePack[] = [];
@@ -483,7 +483,7 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
     const problem = claimed?.reason ?? verdict?.problem ?? undefined;
     if (problem !== undefined) {
       reserve(directory, pack.pack.packageName);
-      skipped.push({ at, entry: { ...skippedPack(directory, problem), ...(claimed?.coreRange === true ? { coreRange: true as const } : {}) } });
+      skipped.push({ at, entry: { ...skippedPack(directory, problem), ...(claimed?.coreRange === true ? { [packCoreRange]: true as const } : {}) } });
       continue;
     }
     holders.set(pack.pack.id, pack.pack.packageName ?? directory);

@@ -15,7 +15,7 @@ import { agentSession, type AgentSession } from "../engine/agent-session.js";
 import { isHomeFolder, physicalPath } from "../engine/catalog/checkout-control.js";
 import { repositoryIdentityLocation, repositoryName, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import { checkoutStatus, lookupCheckout, lookupCheckoutAt, recordCheckout, refuseUnacceptedForAgent, type RecordedBy } from "../engine/catalog/repository-registry.js";
-import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
+import { packCoreRange, type CheckoutContext, type RuleCatalog } from "../engine/catalog/repository-model.js";
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { ruleAttachments } from "../engine/storage/schema.js";
 import { activeCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -639,7 +639,7 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
 
 /**
  * Why each pack `rerail packs add` named by id or package name is still left out for its core range after the install
- * (`SkippedRulePack.coreRange`, a range that cannot be read included):
+ * (`packCoreRange`, a range that cannot be read included):
  * npm keeps the version a pack is pinned to (`--save-exact`), so naming an installed pack again changes nothing, and
  * that version stays left out and is added to no repository. Says what moves it. A pack skipped for another reason
  * (an id it cannot take, a document it cannot read) is left to the list, whose line names that reason.
@@ -649,7 +649,7 @@ function leftOutNamedPacks(specs: readonly string[], catalog: RuleCatalog): stri
   for (const spec of specs.filter(spec => !isAbsolute(spec))) {
     const skipped = catalog.skipped.find(found => found.packageName === specPackage(spec));
     if (skipped === undefined || skipped.packageName === null || lines.has(skipped.packageName)) continue;
-    if (skipped.coreRange !== true) continue;
+    if (skipped[packCoreRange] !== true) continue;
     const name = clean(rulePackShortName(skipped.packageName));
     const installed = skipped.version === null ? "" : `@${clean(skipped.version)}`;
     const byName = spec === specPackage(spec) ? "Adding a pack by its name keeps the version installed: " : "";
