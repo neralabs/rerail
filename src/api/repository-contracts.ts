@@ -112,6 +112,11 @@ export const inactiveRuleSchema = z
     reason: z.string(),
     since: z.number().int().optional().describe("budget-stop only: epoch milliseconds Rerail turned the rule off."),
     checkouts: z.array(z.string()).optional().describe("budget-stop only: the checkouts whose checks of the rule were recorded as not checked since."),
+    passedIn: z.string().optional().describe("budget-stop only: the checkout whose run passed the budget."),
+    budget: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("deadline"), deadlineMs: z.number().int().positive() }).strict(),
+      z.object({ kind: z.literal("memory"), memoryMib: z.number().int().positive() }).strict(),
+    ]).optional().describe("budget-stop only: the budget the run passed, with what it was for that run."),
   })
   .strict()
   .describe("The rule is on but not evaluated now. language-not-supported: its language, or a capability it reads, is not supported yet. reads-left-out-token: this Rerail no longer runs the rule as its installed pack writes it; the pack's next version runs it again. being-read: Rerail is still reading its .rerail file; it runs once that read is done, no broken rule. experimental-off: a conversation rule, while the daemon runs without conversation rules (internal testing). budget-stop: Rerail turned this .rerail rule off in every checkout of the repository because a run of it passed its deadline or memory cap; the person's setting keeps it on, reason says what to do, and repository_rules_try_again runs it again.");
@@ -143,7 +148,12 @@ export function inactiveOf(kind: string, rule: unknown, notRun?: string | null):
 
 /** The `inactive` field of a `.rerail` rule of a stopped set (`stop`, decision 0796): on, and not running now. */
 export function budgetStopInactive(stop: BudgetStop): InactiveRule {
-  return { code: BUDGET_STOP_CODE, reason: budgetStopReason(stop), since: stop.since, checkouts: [...stop.checkouts] };
+  return {
+    code: BUDGET_STOP_CODE, reason: budgetStopReason(stop), since: stop.since, checkouts: [...stop.checkouts], passedIn: stop.passedIn,
+    budget: stop.reason === "deadline"
+      ? { kind: "deadline", deadlineMs: stop.budgets.deadlineMs }
+      : { kind: "memory", memoryMib: Math.round(stop.budgets.memoryBytes / 1024 ** 2) },
+  };
 }
 
 /** One of a `.rerail` rule's files as the API returns it: its language, scope and text. */

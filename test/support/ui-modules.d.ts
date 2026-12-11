@@ -144,6 +144,8 @@ declare module "*/ui/derive.js" {
   export function isRunning(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): boolean;
   export function notRunningReason(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): string | null;
   export function isBudgetStopped(stored: { inactive?: { code?: string } | null }): boolean;
+  export function budgetStopWords(stored: { inactive: { reason: string; since?: number; passedIn?: string; budget?: { kind: "deadline"; deadlineMs: number } | { kind: "memory"; memoryMib: number } } }): { what: string; fix: string };
+  export function budgetStopText(stored: { inactive: { reason: string; since?: number; passedIn?: string; budget?: { kind: "deadline"; deadlineMs: number } | { kind: "memory"; memoryMib: number } } }): string;
   export const RISK_LABELS: ReadonlyArray<readonly [string, string]>;
   export function packSuppressions(rules: readonly object[]): string;
   export function inPack(rule: object, packId: string): boolean;
@@ -278,6 +280,7 @@ declare module "*/ui/api.js" {
 }
 
 declare module "*/ui/format.js" {
+  export function limitLabel(ms: number): string;
   /** "9:02 AM": a list row's end on its start's day. */
   export function shortClock(t: number): string;
   /** "Dec 3, 9:02 AM", with the year only when it is not `now`'s (default: the clock's). */
