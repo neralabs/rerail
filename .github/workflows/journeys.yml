@@ -704,6 +704,38 @@ jobs:
               fi
             done
 
+      # The run of the latest release, the version npm's `latest` points at, which the index compares every run with for
+      # regressions (`--release`): the newest of this repository's runs, of release.yml on that version's tag or of
+      # journeys.yml dispatched by hand, whose review data is of that core. None found only leaves the comparison out.
+      - name: Download the latest release's review data
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/review-release"
+          latest="$(npm view @neralabs/rerail dist-tags.latest 2>/dev/null || true)"
+          if ! [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::warning::npm named no latest release of @neralabs/rerail (${latest:-nothing}): the review compares with none"
+            exit 0
+          fi
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=v$latest&event=push&status=completed&per_page=10" \
+            --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\") | \"\(.created_at) \(.id)\"")"$'\n'
+          runs+="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/journeys.yml/runs?event=workflow_dispatch&status=completed&per_page=10" \
+            --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\") | \"\(.created_at) \(.id)\"")"
+          for id in $(printf '%s\n' "$runs" | sort -r | awk 'NF { print $2 }'); do
+            if [ "$id" = "$GITHUB_RUN_ID" ]; then continue; fi
+            folder="$RUNNER_TEMP/review-release/$id"
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name journeys-review-data --dir "$folder" >/dev/null 2>&1 \
+              && jq -r '.core // empty' "$folder"/*.json 2>/dev/null | grep -qxF "$latest"; then
+              echo "The latest release, $latest, is compared with from run $id"
+              exit 0
+            fi
+            rm -rf "$folder"
+          done
+          echo "::notice::No run of the latest release, $latest, has review data: the review compares with none"
+
       # The journey review (journeys/review/README.md): a page per reviewed journey, with each step's response time and
       # interactions against its budget, for design and product, and an index with the history above. Informational:
       # what is over budget is listed in the summary and never fails the run, and nothing of it bears on the pass
@@ -718,7 +750,8 @@ jobs:
         run: |
           node --import tsx journeys/review/build.ts --in "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/journeys-review" \
             --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT" \
-            --history "$RUNNER_TEMP/review-history" --data "$RUNNER_TEMP/journeys-review-data"
+            --history "$RUNNER_TEMP/review-history" --release "$RUNNER_TEMP/review-release" \
+            --data "$RUNNER_TEMP/journeys-review-data"
 
       - id: review-upload
         name: Upload the journey review
