@@ -1,7 +1,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, type PathLike } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, type PathLike } from "node:fs";
+import { lstat, mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { createCheckoutResolver, recordCheckout } from "../../../src/engine/cata
 import { runGitSync, startGit } from "../../../src/engine/git-start.js";
 import { openRerailDatabase, type RerailDatabase } from "../../../src/engine/storage/database.js";
 import { startStateReader } from "../../../src/runtime/index.js";
+import { POSIX_MODES } from "../../support/platform/file-mode.js";
 import { linkFolder } from "../../support/platform/links.js";
 import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
 import { runProgram } from "../../support/processes/run-program.js";
@@ -20,6 +21,11 @@ vi.mock("node:fs", async importOriginal => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const realpathSync = Object.assign(vi.fn(actual.realpathSync), { native: vi.fn(actual.realpathSync.native) });
   return { ...actual, lstatSync: vi.fn(actual.lstatSync), mkdirSync: vi.fn(actual.mkdirSync), realpathSync };
+});
+
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, lstat: vi.fn(actual.lstat), realpath: vi.fn(actual.realpath) };
 });
 
 const temporaryDirectories: string[] = [];
@@ -35,6 +41,8 @@ afterEach(async () => {
   vi.mocked(mkdirSync).mockReset();
   vi.mocked(realpathSync).mockReset();
   vi.mocked(realpathSync.native).mockReset();
+  vi.mocked(lstat).mockReset();
+  vi.mocked(realpath).mockReset();
   for (const database of openDatabases.splice(0)) database.$client.close();
   await Promise.all(temporaryDirectories.splice(0).map(path => removeFolder(path)));
 });
@@ -493,14 +501,21 @@ describe("each folder shape gets Git's answer, and Git is asked only where a .gi
   });
 });
 
-async function expectGitAfterPathError(folder: string, code: string): Promise<void> {
+async function refusePathReads(folder: string, code: string): Promise<void> {
   const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const promises = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
   const error = Object.assign(new Error(`${code}: ${folder}`), { code });
-  const fail = (path: PathLike): void => { if (path === folder) throw error; };
+  const fail = (path: PathLike): void => {
+    if (typeof path === "string" && (path === folder || path.startsWith(folder + sep))) throw error;
+  };
   vi.mocked(realpathSync).mockImplementation((...args) => { fail(args[0]); return fs.realpathSync(...args); });
   vi.mocked(realpathSync.native).mockImplementation((...args) => { fail(args[0]); return fs.realpathSync.native(...args); });
   vi.mocked(lstatSync).mockImplementation((...args) => { fail(args[0]); return fs.lstatSync(...args); });
+  vi.mocked(realpath).mockImplementation(async (...args) => { fail(args[0]); return promises.realpath(...args); });
+  vi.mocked(lstat).mockImplementation(async (...args) => { fail(args[0]); return promises.lstat(...args); });
+}
 
+async function expectGitAfterPathError(folder: string): Promise<void> {
   const before = gitStarts();
   expect((await repositoryIdentityLocationAsync(folder)).git).toBe(false);
   expect(gitStarts() - before).toBe(1);
@@ -521,16 +536,32 @@ describe("the location read off the thread", () => {
     }
   });
 
-  it("asks Git when both path reads are denied with EACCES", async () => {
-    const folder = folderAt(await plainRoot(), "denied", "checkout");
+  const realPermissions = POSIX_MODES && (process.geteuid?.() ?? 0) !== 0;
+  it(realPermissions ? "asks Git when path reads hit real EACCES" : "asks Git when path reads get injected EACCES", async () => {
+    const denied = folderAt(await plainRoot(), "denied");
+    const folder = folderAt(denied, "checkout");
+    if (!realPermissions) {
+      await refusePathReads(folder, "EACCES");
+      await expectGitAfterPathError(folder);
+      return;
+    }
 
-    await expectGitAfterPathError(folder, "EACCES");
+    // Deny traversal of the parent so even lstat of the checkout fails.
+    chmodSync(denied, 0o000);
+    try {
+      await expect(lstat(folder)).rejects.toMatchObject({ code: "EACCES" });
+      await expectGitAfterPathError(folder);
+    } finally {
+      chmodSync(denied, 0o700);
+    }
   });
 
   it("asks Git when both path reads report ENOTDIR", async () => {
     const root = withFile(await plainRoot(), "file", "");
+    const folder = join(root, "file", "child");
+    await refusePathReads(folder, "ENOTDIR");
 
-    await expectGitAfterPathError(join(root, "file", "child"), "ENOTDIR");
+    await expectGitAfterPathError(folder);
   });
 
   it("is the blocking read's for a linked worktree whose main checkout was deleted, with no Git, since Git refuses it", async () => {
