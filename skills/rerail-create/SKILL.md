@@ -168,6 +168,10 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      existing code, it tells an agent that changes a line holding the old form to rewrite it, which can turn a small
      edit into a migration, and Log shows where it would fire before anyone is told. Where new code goes in folders of
      its own, offer Steer with a scope that leaves the existing code's folders out instead.
+     That reason holds for the default audit scope, `ai-output`, which reports only the lines an edit adds or changes.
+     `rerail settings --session "$RERAIL_SESSION_ID" --json` gives this checkout's `settings.scope`: under
+     `touched-files`, a Steer rule tells an agent about every old-form place in any file it edits, so offer Steer only
+     with a scope that leaves the existing code out.
    - **When following it needs something the repo lacks** (step 1), write the message so it is true before and after
      that lands: "Use a Pydantic model. If `pydantic` is not a dependency yet, add it to `pyproject.toml`." Put one line
      above the card: `Needs: pydantic is not in pyproject.toml; I'll need to add it the first time this steers.`
@@ -255,7 +259,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      web/ (…)". A rule across files says what is missing, as the whole row: "3 modules in src/cli have no test in
      test/cli (src/cli/deploy-cli.ts:1, …)". For a convention being adopted, the row reads "Would have caught 312
      existing places; they stay as they are until someone edits them." (under the folders, as above, where they
-     narrow it): Rerail tells an agent only about lines it adds or changes. A run
+     narrow it): a Log rule tells no one, and with the default `ai-output` audit scope a Steer rule tells an agent only
+     about lines it adds or changes (step 2). A run
      that did not complete makes the row `Not sure: its run over this repo did not complete`, and the rule Log. A command
      rule gets no repo pass, so its Tested row gives the cases: "Caught 4 of 4 cases, let 5 of 5 through". That alone is
      no reason for `Not sure`.

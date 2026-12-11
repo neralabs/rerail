@@ -37,6 +37,9 @@ function jsonDrafts(blocks: Array<{ name: string; format: string; text: string }
 const draftBlocks = [...texts].flatMap(([file, text]) => draftBlocksOf(file.slice(SKILL.length + 1), text));
 const guideBlocks = (await Promise.all(GUIDES.map(async name => draftBlocksOf(`docs/${name}`, await readFile(resolve("docs", name), "utf8"))))).flat();
 const drafts = jsonDrafts(draftBlocks);
+const guideDrafts = jsonDrafts(guideBlocks);
+const rerailDrafts = draftBlocks.filter(draft => draft.format === "rerail");
+const guideRerailDrafts = guideBlocks.filter(draft => draft.format === "rerail");
 
 /** The body of SKILL.md's `## <heading>` section, up to the next one. */
 function section(heading: string): string {
@@ -47,9 +50,6 @@ function section(heading: string): string {
   const next = skill.indexOf("\n## ", bodyStart);
   return next === -1 ? skill.slice(bodyStart) : skill.slice(bodyStart, next);
 }
-const guideDrafts = jsonDrafts(guideBlocks);
-const rerailDrafts = draftBlocks.filter(draft => draft.format === "rerail");
-const guideRerailDrafts = guideBlocks.filter(draft => draft.format === "rerail");
 
 let repo = "";
 
@@ -130,6 +130,8 @@ describe("rerail-create skill", () => {
     expect(write).toContain("Is this a convention you're adopting?");
     expect(write).toContain("never ask the person to argue for it");
     expect(write).toContain("they stay as they are until someone edits them.");
+    // That holds for the default ai-output audit scope; a checkout set to touched-files is told of whole edited files.
+    expect(write).toContain('`rerail settings --session "$RERAIL_SESSION_ID" --json` gives this checkout\'s `settings.scope`');
     expect(write).not.toContain("A rule that matches hundreds of places fights the repo's convention.");
     // Suggest finds conventions the repo keeps: it leaves out what most of the repo breaks, and asks nothing.
     expect(section("Suggest")).toContain("question about a convention being adopted is Write's alone");
