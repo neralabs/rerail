@@ -200,10 +200,8 @@ describe("every other folder, and every worktree whose files Git might read othe
     linkFolder(join(main, "src"), join(root, "into-checkout"));
     linkFolder(join(root, "outside"), join(main, "out-of-checkout"));
 
-    const folders = [join(root, "into-checkout"), join(main, "out-of-checkout"), join(root, "gone")];
-    expect(expectGitsAnswers(...folders)).toBe(folders.length);
-    // A plain folder with no Git folder in it or above it is answered as Git would, with no Git process (outsideGit).
-    expect(expectGitsAnswers(join(root, "outside"))).toBe(0);
+    expect(expectGitsAnswers(join(root, "into-checkout"), join(main, "out-of-checkout"))).toBe(2);
+    expect(expectGitsAnswers(join(root, "outside"), join(root, "gone"))).toBe(0);
   });
 
   it("a worktree moved by hand, one whose HEAD Git has not written yet, and one whose repository sets an extension", async () => {
@@ -262,7 +260,7 @@ describe("every other folder, and every worktree whose files Git might read othe
     expect(expectGitsAnswers(main, join(root, "linked"))).toBe(1);
 
     git(main, "worktree", "move", join(root, "mover"), join(root, "moved"));
-    expect(expectGitsAnswers(join(root, "moved"), join(root, "mover"))).toBe(1);
+    expect(expectGitsAnswers(join(root, "moved"), join(root, "mover"))).toBe(0);
 
     await rename(main, join(root, "relocated"));
     // The worktree's Git folder moved with the repository, so Git refuses it: answered so with no Git process.
@@ -479,11 +477,11 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     expect(expectGitsAnswers(web)).toBe(1);
   });
 
-  it("asks Git again once the checkout is removed", async () => {
+  it("answers without asking Git once the checkout is removed", async () => {
     const { top, web } = await placedTop();
     expect(expectGitsAnswers(web, web)).toBe(1);
     await removeFolder(top);
-    expect(expectGitsAnswers(web)).toBe(1);
+    expect(expectGitsAnswers(web)).toBe(0);
   });
 
   it("asks Git again once the top level's config names another folder as its work tree", async () => {
