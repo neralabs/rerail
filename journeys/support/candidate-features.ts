@@ -123,7 +123,7 @@ export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.6";
  */
 export const FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT = "0.2.6";
 
-// TODO(the PR that adds it): set to the first core release that contains the uninstall's question once one is tagged.
+// TODO(PR 1609): set to the first core release that contains the uninstall's question (PR 1609) once one is tagged.
 /**
  * The first core release whose uninstall asks whether to keep the data or remove everything: `rerail install --remove`
  * takes `--keep-data` or `--delete-data`, keeps the data in the Rerail home rather than moving it into a
