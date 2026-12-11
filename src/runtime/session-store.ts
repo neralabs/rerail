@@ -1299,18 +1299,17 @@ export class SqliteSessionReader {
   drawnSessions(host: AdapterSession["host"], since: number, sessionIds: readonly string[]): DrawnSession[] {
     const database = this.#database.open();
     if (database === undefined) return [];
-    const ids = sql.join(sessionIds.map(sessionId => sql`${sessionId}`), sql`, `);
-    const namedRow = sessionIds.length === 0 ? sql`0` : sql`session.session_id IN (${ids})`;
-    const namedDrawn = sessionIds.length === 0 ? sql`0` : sql`drawn.sessionId IN (${ids})`;
+    // Bind the file names once for both filters so large status folders stay within SQLite's parameter limit.
     // Skip ended sessions without a file before looking up their last event.
     return database.all<DrawnSession>(sql`
+      WITH named(session_id) AS MATERIALIZED (SELECT value FROM json_each(${JSON.stringify(sessionIds)}))
       SELECT * FROM (
         SELECT
           session.session_id AS sessionId, session.cwd AS cwd, session.ended_at AS endedAt,
           coalesce((SELECT event.observed_at FROM ${events} AS event WHERE event.session_id = session.session_id
             ORDER BY event.sequence DESC LIMIT 1), session.started_at) AS lastActiveAt
-        FROM ${sessions} AS session WHERE session.host = ${host} AND (session.ended_at IS NULL OR ${namedRow})
-      ) AS drawn WHERE drawn.lastActiveAt >= ${since} OR ${namedDrawn}
+        FROM ${sessions} AS session WHERE session.host = ${host} AND (session.ended_at IS NULL OR session.session_id IN named)
+      ) AS drawn WHERE drawn.lastActiveAt >= ${since} OR drawn.sessionId IN named
     `);
   }
 
