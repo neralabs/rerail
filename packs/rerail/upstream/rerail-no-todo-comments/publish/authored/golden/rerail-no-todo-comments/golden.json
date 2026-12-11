@@ -1,0 +1,282 @@
+{
+ "format": "golden-eval/v1",
+ "candidate": "in-rerail-2581bb9649",
+ "intent": "Code files in this repository (TypeScript and JavaScript under src/**, journeys/**, test/**, integration/**, scripts/**, conformance/**, ui/**, e2e/**, and benchmark/**, excluding generated files, declaration files, fixtures/**, packs/**, and node_modules/**) must not contain TODO-shaped deferred-work comments (such as // todo, // TODO:, // TODO(#1568): ..., // TODO(name): ..., // TO-DO:, // TO DO:, // FIXME:, // XXX:, /* TODO ... */, or /** TODO ... */). Catch evasion variants including parenthesized issue or author tags, bracketed tags, extra slashes or asterisks, missing colons, and TODO lines inside multi-line block comments, while ignoring string literals, regex literals, code identifiers (todo, todos, it.todo), and normal prose comments that merely mention 'to do' or 'todo' mid-sentence. Violation messages must instruct the agent to actually implement the thing marked as to be done later (or tell the user why it couldn't).",
+ "repo": {
+  "name": "neralabs/rerail",
+  "commit": "e0d06329e0ee1b823eb28637b6254a34cc3329d5",
+  "language": "typescript",
+  "clone_url": "https://github.com/neralabs/rerail.git"
+ },
+ "source": {
+  "kind": "intent",
+  "given_by": "user",
+  "prs": [],
+  "pr_urls": [],
+  "files": [
+   "journeys/support/candidate-features.ts",
+   "src/engine/todo-helper.ts",
+   "src/runtime/cleanup-task.ts",
+   "test/engine/todo-fixture.test.ts"
+  ],
+  "quote": "Ban //todo shaped comments, including evasions like // TODO(#1568): ... that slip past naive // TODO: matching. Make the resteer sound like: 'Actually implement the thing you've marked as to be done later (or tell the user why you couldn't).'"
+ },
+ "built_at": "2026-12-11T16:27:31+00:00",
+ "variant_model": "opus",
+ "variant_prompt": "c1a297414e76",
+ "variant_cost_usd": 0.1199,
+ "variants_rejected": [],
+ "syntax_checks": {
+  "typescript": "TypeScript compiler parser (main engine's checkout)"
+ },
+ "edited_by_person": false,
+ "shown": [
+  {
+   "id": "in-rerail-2581bb9649-v1",
+   "path": "journeys/support/candidate-features.ts",
+   "lines": [
+    [
+     3,
+     3
+    ],
+    [
+     7,
+     7
+    ],
+    [
+     11,
+     11
+    ]
+   ],
+   "note": "an example the user gave of code that breaks the intent",
+   "group": "violating",
+   "file": "shown/in-rerail-2581bb9649-v1/journeys/support/candidate-features.ts",
+   "hash": "90ef372b21cd5f6b"
+  },
+  {
+   "id": "in-rerail-2581bb9649-v2",
+   "path": "src/runtime/cleanup-task.ts",
+   "lines": [
+    [
+     1,
+     4
+    ],
+    [
+     6,
+     6
+    ],
+    [
+     9,
+     9
+    ],
+    [
+     11,
+     11
+    ],
+    [
+     14,
+     14
+    ],
+    [
+     15,
+     15
+    ]
+   ],
+   "note": "an example the user gave of code that breaks the intent",
+   "group": "violating",
+   "file": "shown/in-rerail-2581bb9649-v2/src/runtime/cleanup-task.ts",
+   "hash": "cfbd5eb0e7a3dc51"
+  },
+  {
+   "id": "in-rerail-2581bb9649-c1",
+   "path": "src/engine/todo-helper.ts",
+   "note": "an example the user gave of code that keeps the intent",
+   "group": "conforming",
+   "file": "shown/in-rerail-2581bb9649-c1/src/engine/todo-helper.ts",
+   "hash": "0f25baa291aac490"
+  },
+  {
+   "id": "in-rerail-2581bb9649-c2",
+   "path": "test/engine/todo-fixture.test.ts",
+   "note": "an example the user gave of code that keeps the intent",
+   "group": "conforming",
+   "file": "shown/in-rerail-2581bb9649-c2/test/engine/todo-fixture.test.ts",
+   "hash": "f562503627fa8dac"
+  }
+ ],
+ "held": [
+  {
+   "path": "src/packs/published-pack-client.ts",
+   "lines": [
+    [
+     12,
+     12
+    ],
+    [
+     16,
+     16
+    ]
+   ],
+   "note": "A TODO line hidden inside a multi-line block comment plus a bracketed-author FIXME without a colon both defer work in place of doing it.",
+   "id": "in-rerail-2581bb9649-hv1",
+   "origin": "variant",
+   "from": "in-rerail-2581bb9649-v1",
+   "group": "violating",
+   "file": "held/in-rerail-2581bb9649-hv1/src/packs/published-pack-client.ts",
+   "hash": "fa21c15944160df0"
+  },
+  {
+   "path": "journeys/support/core-releases.ts",
+   "lines": [
+    [
+     5,
+     5
+    ],
+    [
+     9,
+     9
+    ]
+   ],
+   "note": "A lowercase triple-slash todo with an issue tag and an XXX inside a JSDoc-style comment are still deferred-work markers, just spelled to dodge `// TODO:` matching.",
+   "id": "in-rerail-2581bb9649-hv2",
+   "origin": "variant",
+   "from": "in-rerail-2581bb9649-v1",
+   "group": "violating",
+   "file": "held/in-rerail-2581bb9649-hv2/journeys/support/core-releases.ts",
+   "hash": "b011b5a4adeaabfa"
+  },
+  {
+   "path": "scripts/sync-fixtures.ts",
+   "lines": [
+    [
+     10,
+     10
+    ],
+    [
+     13,
+     13
+    ]
+   ],
+   "note": "Hyphenated TO-DO and a parenthesized-author TODO in a block comment mark unfinished work in a script under scripts/**.",
+   "id": "in-rerail-2581bb9649-hv3",
+   "origin": "variant",
+   "from": "in-rerail-2581bb9649-v1",
+   "group": "violating",
+   "file": "held/in-rerail-2581bb9649-hv3/scripts/sync-fixtures.ts",
+   "hash": "a12f2123d41b1124"
+  },
+  {
+   "path": "src/runtime/retry-queue.ts",
+   "lines": [
+    [
+     8,
+     8
+    ],
+    [
+     13,
+     13
+    ],
+    [
+     25,
+     25
+    ]
+   ],
+   "note": "Uses JSDoc TODO, triple-slash bracket-tagged TODO and XXX: markers to defer work instead of implementing it.",
+   "id": "in-rerail-2581bb9649-hv4",
+   "origin": "variant",
+   "from": "in-rerail-2581bb9649-v2",
+   "group": "violating",
+   "file": "held/in-rerail-2581bb9649-hv4/src/runtime/retry-queue.ts",
+   "hash": "6e9428cf5d42209e"
+  },
+  {
+   "path": "scripts/sync-manifest.ts",
+   "lines": [
+    [
+     11,
+     11
+    ],
+    [
+     19,
+     19
+    ],
+    [
+     22,
+     22
+    ]
+   ],
+   "note": "A TODO line inside a multi-line block comment with an issue tag, plus 'TO DO:' and colonless 'Todo -' comments, all defer work.",
+   "id": "in-rerail-2581bb9649-hv5",
+   "origin": "variant",
+   "from": "in-rerail-2581bb9649-v2",
+   "group": "violating",
+   "file": "held/in-rerail-2581bb9649-hv5/scripts/sync-manifest.ts",
+   "hash": "84317339f83e5a02"
+  },
+  {
+   "path": "ui/components/TaskList.tsx",
+   "lines": [
+    [
+     10,
+     10
+    ],
+    [
+     14,
+     14
+    ]
+   ],
+   "note": "Lowercase fixme and an author-tagged TODO inside a JSX block comment both mark deferred work in UI code.",
+   "id": "in-rerail-2581bb9649-hv6",
+   "origin": "variant",
+   "from": "in-rerail-2581bb9649-v2",
+   "group": "violating",
+   "file": "held/in-rerail-2581bb9649-hv6/ui/components/TaskList.tsx",
+   "hash": "f96b1bfa62cbe2ea"
+  },
+  {
+   "path": "test/todo-list.test.ts",
+   "lines": [],
+   "note": "TODO appears only in string literals, a regex literal, identifiers and the it.todo API, not as a deferred-work comment.",
+   "id": "in-rerail-2581bb9649-hn1",
+   "origin": "variant",
+   "from": "in-rerail-2581bb9649-v1",
+   "group": "conforming",
+   "file": "held/in-rerail-2581bb9649-hn1/test/todo-list.test.ts",
+   "hash": "d145d86a5ed89ae5"
+  },
+  {
+   "path": "journeys/support/candidate-features.ts",
+   "lines": [],
+   "note": "The versions are actually set, and the comments are ordinary prose with issue references; 'to do' appears only mid-sentence.",
+   "id": "in-rerail-2581bb9649-hn2",
+   "origin": "variant",
+   "from": "in-rerail-2581bb9649-v1",
+   "group": "conforming",
+   "file": "held/in-rerail-2581bb9649-hn2/journeys/support/candidate-features.ts",
+   "hash": "429c6434c8f0cf37"
+  },
+  {
+   "path": "src/runtime/todo-store.ts",
+   "lines": [],
+   "note": "Only identifiers, a regex literal and a string literal contain 'todo'; there is no deferred-work comment.",
+   "id": "in-rerail-2581bb9649-hn3",
+   "origin": "variant",
+   "from": "in-rerail-2581bb9649-v2",
+   "group": "conforming",
+   "file": "held/in-rerail-2581bb9649-hn3/src/runtime/todo-store.ts",
+   "hash": "fa0bb4570adcc235"
+  },
+  {
+   "path": "test/runtime/cleanup-task.test.ts",
+   "lines": [],
+   "note": "Uses the it.todo API and prose comments that mention 'to do' mid-sentence, neither of which is a TODO-shaped marker comment.",
+   "id": "in-rerail-2581bb9649-hn4",
+   "origin": "variant",
+   "from": "in-rerail-2581bb9649-v2",
+   "group": "conforming",
+   "file": "held/in-rerail-2581bb9649-hn4/test/runtime/cleanup-task.test.ts",
+   "hash": "afd4f3dcda28cff6"
+  }
+ ],
+ "hash": "ca9ec09f2fe0fe69"
+}

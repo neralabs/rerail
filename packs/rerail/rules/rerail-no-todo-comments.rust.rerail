@@ -2,8 +2,8 @@
 .description "Ban TODO, FIXME, XXX and to-do comments in repository code; implement the deferred work or tell the user why it could not be done."
 .language rust
 .mode steer
-.scope include "native/src/**/*.rs", "tray/src/**/*.rs"
-.scope exclude "**/target/**", "**/fixtures/**", "**/*.generated.rs"
+.scope include "native/src/**/*.rs", "native/crates/**/*.rs", "native/examples/**/*.rs", "native/fuzz/**/*.rs", "native/lab/**/*.rs", "native/wasm/**/*.rs", "native/build.rs", "tray/**/*.rs", "accel/**/*.rs", "tools/**/*.rs", "scripts/**/*.rs"
+.scope exclude "**/target/**", "**/vendor/**", "**/fixtures/**", "**/*.generated.rs"
 
 // Rust companion policy to rerail-no-todo-comments.rerail: flags deferred-work markers
 // (TODO, FIXME, XXX, TO-DO, TO DO) in Rust line comments (`//`, `///`, `//!`) and block

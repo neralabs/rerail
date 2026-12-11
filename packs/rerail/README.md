@@ -13,9 +13,9 @@ rule's Gaps say which, and what has to land before it can steer. Every rule is a
 
 The pack is private (`"private": true` in its `package.json`): it is never published, and
 `rerail packs add ./packs/rerail` installs it from this checkout. Each rule was drafted with `rerail rules test` and
-checked against the repository's history; the cases it was drafted with are in
-[`fixtures/rerail/<rule id>.cases.json`](../../fixtures/rerail/), and
-`test/cli/rerail-pack/` runs them. The history behind each rule is in [HISTORY.md](HISTORY.md), and the
+checked against the repository's history; legacy drafted cases sit in
+[`fixtures/rerail/<rule id>.cases.json`](../../fixtures/rerail/), newer rules keep their cases and golden evaluation
+corpora in S3 pack test data under [`packs/rerail/upstream/`](upstream/), and `test/cli/rerail-pack/` runs them. The history behind each rule is in [HISTORY.md](HISTORY.md), and the
 drafts not shipped are in [candidates/README.md](candidates/README.md).
 
 The repository pass of `rerail rules test` does not read hidden folders, so the counts it gives for the two workflow
@@ -690,9 +690,10 @@ Gaps: 0 matches across the repository. Misses dynamic property keys computed out
 ### `rerail-no-todo-comments`
 
 Flags deferred-work comment markers (`TODO`, `FIXME`, `XXX`, `TO-DO`, `TO DO`) across repository code in TypeScript,
-JavaScript (`src/`, `journeys/`, `test/`, `integration/`, `scripts/`, `conformance/`, `ui/`, `e2e/`, `benchmark/`) and
-Rust (`native/src/`, `tray/src/`), excluding declaration files, generated files, fixtures, top-level `packs/` and
-`node_modules/`. Catches evasion shapes that slip past naive `// TODO:` matching, including bare `//todo`,
+JavaScript (`src/`, `journeys/`, `test/`, `integration/`, `scripts/`, `conformance/`, `ui/`, `e2e/`, `benchmark/`,
+`tools/`) and Rust (`native/src/`, `native/crates/`, `native/examples/`, `native/fuzz/`, `native/lab/`,
+`native/wasm/`, `native/build.rs`, `tray/`, `accel/`, `tools/`, `scripts/`), excluding declaration files, generated
+files, fixtures, top-level `packs/`, `native/vendor/` and `node_modules/`. Catches evasion shapes that slip past naive `// TODO:` matching, including bare `//todo`,
 punctuated `// TODO.`, parenthesized issue or author tags (`// TODO(#1568): …`, `// TODO(alice) …`), bracketed tags
 (`// [TODO] …`, `// FIXME [jeff] …`), hyphen/hash tags (`// TODO-1234: …`, `// FIXME-jeff: …`, `// TODO#12 …`), extra
 slashes, stars or bangs (`/// TODO …`, `//! XXX: …`, `/*!todo … */`), `@todo`, hyphenated/spaced forms (`// to-do: …`,
