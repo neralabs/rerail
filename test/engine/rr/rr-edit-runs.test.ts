@@ -334,6 +334,34 @@ describe("a session's .rerail runs when the session or its rules change", () => 
     await vi.waitFor(() => expect(finished).toHaveLength(2));
   });
 
+  // Review of #1628 (F5): a group held back runs ahead of any newer one, and a session closed first records it.
+  it("runs a group held back ahead of the agent's newer edits, and records it interrupted when the session closes first", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, started, finished, edits, write } = session([assert]);
+    onDisk("held/agent.py", "x = 1\n");
+    onDisk("held/rewound.py", "x = 2\n");
+    onDisk("held/later.py", "x = 3\n");
+    write(1, written("held/agent.py"));
+    edits.gather([written("held/rewound.py", "x = 2\n")], 2, "touched-files", "log", { origin: "rerail" });
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    // The agent writes again while the first run goes on: the rewind it held back still runs next.
+    write(3, written("held/later.py", "x = 3\n"));
+    runs[0]!.end(completed([]));
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    expect(started.map(({ origin, paths }) => ({ origin, paths }))).toEqual([
+      { origin: "agent", paths: ["held/agent.py"] },
+      { origin: "rerail", paths: ["held/rewound.py"] },
+    ]);
+    // The agent's newer edit is held back now; the session closes before its run starts.
+    edits.close();
+    expect(started.map(({ origin, paths }) => ({ origin, paths }))).toEqual([
+      { origin: "agent", paths: ["held/agent.py"] },
+      { origin: "rerail", paths: ["held/rewound.py"] },
+      { origin: "agent", paths: ["held/later.py"] },
+    ]);
+    expect(finished.map(result => result.status)).toEqual(["completed", "interrupted", "interrupted"]);
+  });
+
   it("kills the run when the session closes and records its audit interrupted", async () => {
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
     const { runs, finished, edits, write } = session([assert]);

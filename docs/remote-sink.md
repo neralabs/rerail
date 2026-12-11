@@ -133,8 +133,8 @@ one is the batch header; each further line is a record:
   events, audits and violations.
 - **Origin.** An audit's `origin` says where the change it checked came from: `agent` (an agent's tool call, in `claimants`), `git` (its command in `gitOperation` where the reflog names one), `rerail` (Rerail's rollback of an edit), `unknown` (nothing tells: a person, an editor or another process), `scan` (no change: one someone asked for), `none` (no change and no scan: a failure of Rerail's own), or `ongoing` (a change recorded before Rerail kept where it came from). A scan is one someone asked
   for (`rerail scan --session`, the first repository audit). The dashboard leaves a scan out; a remote still gets its
-  violations, as `violation` records of that audit. Before 0.3.0 every audit but a scan was `ongoing`, and the record
-  had a separate `source`; an audit sent before keeps `ongoing`.
+  violations, as `violation` records of that audit. Before 0.3.0 every audit but a scan was `ongoing`; an audit sent
+  before keeps `ongoing`.
 - **Owner.** An audit belongs to a session, or with `sessionId` null to the repository `repositoryKey` names: an
   unattributed change (`attribution: "unattributed"`), a tie (`"tie"`, its agents in `claimants`), or, from before
   attribution (`attribution` null), a change the walk of the repository's other worktrees found that no session made.

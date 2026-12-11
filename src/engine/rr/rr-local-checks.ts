@@ -136,7 +136,11 @@ export class RerailLocalChecks {
     if (ready.length === 0) return undefined;
     for (const file of ready) this.#deferred.delete(file.edit.path);
     // One audit records one origin: files deferred from changes made otherwise are checked apart.
-    return Promise.all(madeAlike(ready).map(alike => this.#runWritten(alike, "session"))).then(() => undefined);
+    // Each group is waited for, a failed one's error given once every group has settled.
+    return Promise.allSettled(madeAlike(ready).map(alike => this.#runWritten(alike, "session"))).then(results => {
+      const failed = results.find(result => result.status === "rejected");
+      if (failed !== undefined) throw failed.reason;
+    });
   }
 
   /**
