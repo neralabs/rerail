@@ -70,9 +70,14 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
   };
   const started: AuditInput[] = [];
   const finished: AuditResult[] = [];
+  /** Each finished audit's id and status, in the order they finished. */
+  const finishedAudits: [string, AuditResult["status"]][] = [];
   const audits: AuditRecorder = {
     start: input => `audit-${started.push(input)}`,
-    finish: (_auditId, result) => void finished.push(result),
+    finish: (auditId, result) => {
+      finished.push(result);
+      finishedAudits.push([auditId, result.status]);
+    },
     progress: () => undefined,
     interrupt: () => undefined,
   };
@@ -95,7 +100,7 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
     queue,
   });
   const write = (revision: number, ...written: CodeRuleEdit[]) => edits.gather(written, revision, scope, "steer");
-  return { runs, started, finished, steers, edits, write, slots };
+  return { runs, started, finished, finishedAudits, steers, edits, write, slots };
 }
 
 const written = (path: string, generatedText = "x = 1\n", previousText?: string): CodeRuleEdit =>
@@ -337,7 +342,7 @@ describe("a session's .rerail runs when the session or its rules change", () => 
   // Review of #1628 (F5): a group held back runs ahead of any newer one, and a session closed first records it.
   it("runs a group held back ahead of the agent's newer edits, and records it interrupted when the session closes first", async () => {
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
-    const { runs, started, finished, edits, write } = session([assert]);
+    const { runs, started, finishedAudits, edits, write } = session([assert]);
     onDisk("held/agent.py", "x = 1\n");
     onDisk("held/rewound.py", "x = 2\n");
     onDisk("held/later.py", "x = 3\n");
@@ -359,7 +364,10 @@ describe("a session's .rerail runs when the session or its rules change", () => 
       { origin: "rerail", paths: ["held/rewound.py"] },
       { origin: "agent", paths: ["held/later.py"] },
     ]);
-    expect(finished.map(result => result.status)).toEqual(["completed", "interrupted", "interrupted"]);
+    // Each audit finishes once: the first run's, the rewind's run left as the session closed, and the held-back edit's.
+    expect(finishedAudits.toSorted(([left], [right]) => left.localeCompare(right))).toEqual([
+      ["audit-1", "completed"], ["audit-2", "interrupted"], ["audit-3", "interrupted"],
+    ]);
   });
 
   it("kills the run when the session closes and records its audit interrupted", async () => {
