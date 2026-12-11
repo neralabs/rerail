@@ -119,7 +119,9 @@ pub fn check_file(f: &File, path: &Path, frozen: bool) -> io::Result<()> {
         if frozen && !m.permissions().readonly() {
             let mut perms = m.permissions();
             perms.set_readonly(true);
-            f.set_permissions(perms)?;
+            // `f` may be a read-only `File::open` handle (lacking `FILE_WRITE_ATTRIBUTES` on Windows),
+            // where `File::set_permissions` fails with `ERROR_ACCESS_DENIED` (os error 5).
+            std::fs::set_permissions(path, perms)?;
         }
     }
     #[cfg(not(any(unix, windows)))]
@@ -149,7 +151,19 @@ pub fn mark_frozen(f: &File) -> io::Result<()> {
 
 /// Marks the file at `path` frozen (`mark_frozen`).
 pub fn mark_frozen_at(path: &Path) -> io::Result<()> {
-    mark_frozen(&File::open(path)?)
+    #[cfg(windows)]
+    {
+        let mut perms = std::fs::metadata(path)?.permissions();
+        if !perms.readonly() {
+            perms.set_readonly(true);
+            std::fs::set_permissions(path, perms)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        mark_frozen(&File::open(path)?)
+    }
 }
 
 /// Opens `path` for reading only, checked (`check_file`); `frozen`: it is marked read-only.
@@ -255,6 +269,33 @@ mod tests {
             assert_eq!(open_write(&p, false, false).unwrap_err().kind(), io::ErrorKind::PermissionDenied, "mode {bad:o}");
         }
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        std::fs::remove_dir(&d).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// Opening a writable file as frozen (`open_read(..., true)`) or marking it frozen by path (`mark_frozen_at`)
+    /// sets the read-only attribute without failing with `ERROR_ACCESS_DENIED` on the read-only handle.
+    #[test]
+    fn frozen_open_read_and_mark_frozen_at_set_readonly_on_windows() {
+        let d = std::env::temp_dir().join(format!("rerail-mapped-win-{}", std::process::id()));
+        make_folder(&d).unwrap();
+        let p = d.join("block");
+        drop(open_write(&p, true, true).unwrap());
+        assert!(!std::fs::metadata(&p).unwrap().permissions().readonly());
+        drop(open_read(&p, true).unwrap());
+        assert!(std::fs::metadata(&p).unwrap().permissions().readonly());
+        drop(open_write(&p, false, false).unwrap());
+        assert!(!std::fs::metadata(&p).unwrap().permissions().readonly());
+        mark_frozen_at(&p).unwrap();
+        assert!(std::fs::metadata(&p).unwrap().permissions().readonly());
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_readonly(false);
+        std::fs::set_permissions(&p, perms).unwrap();
         std::fs::remove_file(&p).unwrap();
         std::fs::remove_dir(&d).unwrap();
     }

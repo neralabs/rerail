@@ -49,6 +49,14 @@ pub mod trace_folder {
 
     /// A kept block's file, once its block is gone.
     pub fn remove_block(path: &Path) -> io::Result<()> {
+        #[cfg(windows)]
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+        }
         std::fs::remove_file(path)
     }
 
