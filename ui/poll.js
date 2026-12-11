@@ -14,7 +14,7 @@
  * further pages the person loaded.
  */
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
-import { data, ui, sinceFor, setScope, pagedList, panelRuleId, keepRestoredDates } from "./state.js";
+import { data, ui, sinceFor, setScope, pagedList, packById, panelRuleId, keepRestoredDates } from "./state.js";
 import { toStoredRules } from "./derive.js";
 import { findingsOwner, historyRuleId } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
@@ -260,7 +260,15 @@ async function loadRules() {
   data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "", sentAt);
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
   data.checkoutBranch = body.checkoutBranch ?? null;
+  data.rulesAnswered = true;
+  if (data.packsAnswered && !data.packsPending) recordMissingPacks();
   return true;
+}
+
+/** Pack ids referenced by loaded rules or attachments that are still absent after `/api/rule-packs` settles. */
+function recordMissingPacks() {
+  const referenced = [...data.attachedPacks.keys(), ...[...data.rules.values()].flatMap(r => (r.source?.kind === "pack" ? [r.source.id] : []))];
+  data.missingPacks = new Set(referenced.filter(id => packById(id) === undefined));
 }
 
 /**
@@ -271,11 +279,21 @@ async function loadRules() {
 async function loadPacks() {
   const target = scopeTarget();
   const query = target.checkout !== undefined ? { checkout: target.checkout } : target.repository !== undefined ? { repository: target.repository } : undefined;
-  const body = await fetchFresh(query === undefined ? "/api/rule-packs" : `/api/rule-packs?${new URLSearchParams(query)}`, "packs");
-  if (body === undefined) return false;
-  data.packs = body.packs;
-  data.packsSkipped = body.skipped;
-  return true;
+  const started = generation;
+  data.packsPending = true;
+  try {
+    const body = await fetchFresh(query === undefined ? "/api/rule-packs" : `/api/rule-packs?${new URLSearchParams(query)}`, "packs");
+    if (started !== generation) return false;
+    if (body !== undefined) {
+      data.packs = body.packs;
+      data.packsSkipped = body.skipped;
+      data.packsAnswered = true;
+    }
+    if (data.packsAnswered) recordMissingPacks();
+    return body !== undefined;
+  } finally {
+    if (started === generation) data.packsPending = false;
+  }
 }
 
 /** The daemon's health. Its experiment list gates reads and resets that gate when the daemon restarts. */
@@ -1239,7 +1257,8 @@ export function changeScope(scope) {
   ui.mergeSwitching = false;
   ui.mergeScanning = false;
   Object.assign(data, {
-    repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), activity: {}, activityAll: {},
+    repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
+    packs: [], packsSkipped: [], packsAnswered: false, packsPending: false, missingPacks: new Set(), activity: {}, activityAll: {},
     activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,

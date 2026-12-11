@@ -30,6 +30,7 @@ import type { StepContext } from "../review/recorder.js";
 import { sandboxReview } from "../review/sandbox-review.js";
 import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { candidateSlashCommands, notShippedReason } from "../support/inventories.js";
+import { uninstallDryRuns } from "../support/candidate-features.js";
 import type { CandidateSet } from "../support/candidate-set.js";
 import { AGENT_TIER, builtPlugin, checkPluginPins, CLAUDE_PLUGIN_PATH, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
 import { auditSettled, awaitFindings } from "../support/audit.js";
@@ -277,8 +278,9 @@ const SLASH_CHECKS: Array<{ names: string[]; check: (run: SlashRun) => Promise<v
   {
     names: ["rerail-uninstall"],
     check: async ({ sandbox, candidate, command }) => {
-      // The removal waits for the person's choice, which never comes: only its dry run runs.
-      await expectDryRunRemovedNothing(sandbox, ranCleanly((await command("/rerail-uninstall")).transcriptPath, ["install", "--remove", "--dry-run"]));
+      // The removal waits for the person's answer, which never comes: only its dry runs run, one for each answer.
+      const { transcriptPath } = await command("/rerail-uninstall");
+      for (const dryRun of uninstallDryRuns(candidate.core)) await expectDryRunRemovedNothing(sandbox, ranCleanly(transcriptPath, dryRun));
       await assertCandidateInstalled(sandbox, candidate.core);
     },
   },

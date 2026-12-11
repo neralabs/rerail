@@ -130,7 +130,7 @@ export {
   steerRules, type SteerFinding, type SteerTrigger,
 } from "./code-rule/rerail-steer.js";
 export { steerOrigin, steerTitle, type SteerRuleSource } from "./code-rule/steer-origin.js";
-export { parseJsonWithoutDuplicateKeys } from "./json-duplicate-keys.js";
+export { findDuplicateJsonKeys, parseJsonWithoutDuplicateKeys } from "./json-duplicate-keys.js";
 export {
   encodeCodeRuleWorkspaceRequest,
   RESULT_PAGE_BYTES,

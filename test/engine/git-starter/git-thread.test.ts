@@ -462,13 +462,20 @@ describe("Git started in starter threads, when a read ends or a thread does", ()
     const at = await folder("limit");
     const [starting, release] = [join(at, "starting"), join(at, "release")];
     expect(startGitInThread("win32")).toBe(true);
-    const read = runGitAsync(root, ["rev-parse", "HEAD"], { timeout: 2_000, env: { RERAIL_TEST_START_MARK: starting, RERAIL_TEST_START_WAIT: release } });
-    await until(() => existsSync(starting), 20_000, "the start's wait");
-    // Twice the read's limit on the clock, while its start waits.
-    await new Promise(resolve => setTimeout(resolve, 4_000));
-    await writeFile(release, "");
-    const answer = await read;
-    expect({ status: answer.status, stdout: answer.stdout.trim() }).toEqual({ status: 0, stdout: head });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+    try {
+      const read = runGitAsync(root, ["rev-parse", "HEAD"], { timeout: 2_000, env: { RERAIL_TEST_START_MARK: starting, RERAIL_TEST_START_WAIT: release } });
+      await until(() => existsSync(starting), 20_000, "the start's wait");
+      // Twice the read's limit on the clock, while its start waits before spawn.
+      await vi.advanceTimersByTimeAsync(4_000);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      vi.useRealTimers();
+      await writeFile(release, "");
+      const answer = await read;
+      expect({ status: answer.status, stdout: answer.stdout.trim() }).toEqual({ status: 0, stdout: head });
+    } finally {
+      vi.useRealTimers();
+    }
   }, 30_000);
 
   it("makes two starts asked together at the same time, in two threads", async () => {

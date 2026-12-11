@@ -20,6 +20,7 @@ import type { GitPathProbe, GitProbe } from "../../src/engine/git.js";
 import { processState } from "../../src/engine/process-liveness.js";
 import { honoursNoLazyFetch, partialCloneLacks } from "../support/partial-clone.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { stubUserHome } from "../support/user-home.js";
 
 const actualChildProcess = await vi.importActual<typeof import("node:child_process")>("node:child_process");
 
@@ -748,7 +749,7 @@ describe("gitExcludeFiles", () => {
   async function isolatedRepository(): Promise<{ root: string; home: string }> {
     const home = await realpath(await mkdtemp(join(tmpdir(), "rerail-git-exclude-")));
     roots.push(home);
-    vi.stubEnv("HOME", home);
+    stubUserHome(home);
     vi.stubEnv("XDG_CONFIG_HOME", "");
     vi.stubEnv("GIT_CONFIG_GLOBAL", join(home, "no-gitconfig"));
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");

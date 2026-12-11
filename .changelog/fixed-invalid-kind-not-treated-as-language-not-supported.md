@@ -1,0 +1,1 @@
+An invalid AST kind whose name contains `language-not-supported: ` is now refused as invalid by `rerail rules add` and quarantined as invalid with the full compiler reason by the rule catalog, instead of being stored and skipped as an unsupported language.
