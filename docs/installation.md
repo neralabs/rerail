@@ -193,8 +193,9 @@ Rerunning `npx @neralabs/rerail setup` also updates.
   The daemon restarts on it, on the same port, so reload an open dashboard to see it
   ([how updates hand over](how-setup-works.md#one-main-instance)).
 - Once core is updated, `rerail update` updates each installed rule pack to the newest version that fits it
-  (`rerail packs update` does the same on its own). The update from 0.1.5 runs 0.1.5's updater, which only lists the
-  newer packs: run `rerail packs update` once after it.
+  (`rerail packs update` does the same on its own). An update from 0.1.x runs that version's updater, which only names
+  the packs the new version leaves out (0.1.0 to 0.1.4 suggest `rerail packs add <id>`, which keeps the version
+  installed): run `rerail packs update` once after it, as the new version then says.
 
 </details>
 

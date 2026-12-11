@@ -83,7 +83,7 @@ In short:
 - **Rules in your own words.** `/rerail-create` has your coding agent draft a rule, test it with `rerail rules test`, and after you confirm write it in the repo's `.rerail/rules/`, or keep it on this computer only with `rerail rules add`. `rerail rules evidence` shows what recent sessions suggest a rule for.
 - **Every rule runs as it is set.** A rule you or a coding agent adds, a repository's own rules and a third party's pack run as they are set at once, and their messages reach the coding agent. The dashboard lists every rule and sets any one to Log or off. Rules kept in the repository show in pull requests, where review is the check on them. See [Coding agents](docs/rule-scoping.md#coding-agents).
 - **Local and multi-agent.** One daemon serves Claude Code, Codex, Cursor, OMP and Pi, with a dashboard on your own machine.
-- **Explicit updates.** Nothing updates on its own. `rerail update` backs up the database and validates the new version before switching to it, then moves each installed rule pack to the newest version that fits it. Once a day the daemon asks npm whether a newer Rerail is out, and the dashboard says so; `RERAIL_UPDATE_CHECK=0` turns that off.
+- **Explicit updates.** Nothing updates on its own. `rerail update` backs up the database and validates the new version before switching to it, then moves each installed rule pack to the newest version that fits it. An update from 0.1.x leaves the packs as they are: run `rerail packs update` after it. Once a day the daemon asks npm whether a newer Rerail is out, and the dashboard says so; `RERAIL_UPDATE_CHECK=0` turns that off.
 
 ## Rule packs
 
