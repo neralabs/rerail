@@ -1,9 +1,10 @@
 import * as childProcess from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 vi.mock("node:child_process", { spy: true });
 vi.mock("node:fs/promises", { spy: true });
@@ -43,7 +44,7 @@ vi.mock("../../../src/engine/code-rule/checkout-code-rule-router.js", async () =
   return actual;
 });
 
-import { codeRuleSchema, RepositoryWorktreeWalks } from "../../../src/engine/index.js";
+import { CodeRuleBridge, codeRuleSchema, RepositoryWorktreeWalks } from "../../../src/engine/index.js";
 import { StampTreeWatch } from "../../engine/code-rule/worktree-walks/support/stamp-tree-watch.js";
 import { RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
 import { testEmbedder } from "../../support/hook-events.js";
@@ -109,6 +110,12 @@ async function blockingGitStarts(act: () => Promise<unknown>, installation: bool
   await act();
   const counted = (call: readonly unknown[]): boolean => isGit(call) && (installation || !(call[1] as string[]).includes(`--git-dir=${NULL_DEVICE}`));
   return calls.slice(before).filter(counted).map(([, args]) => (args as string[]).filter((arg, i, all) => arg !== "-c" && all[i - 1] !== "-c"));
+}
+
+function openedBridge(opened: MockInstance<CodeRuleBridge["openWorkspace"]>, sessionId: string): CodeRuleBridge {
+  const bridge = opened.mock.contexts[opened.mock.calls.findIndex(([id]) => id === sessionId)];
+  if (!(bridge instanceof CodeRuleBridge)) throw new Error(`Code rules did not open for ${sessionId}`);
+  return bridge;
 }
 
 describe("a repository's first events in a daemon", () => {
@@ -222,6 +229,46 @@ describe("a repository's first events in a daemon", () => {
     }
   });
 
+  it("uses the daemon's session watch for the first shell result without looking up a clone walk during the baseline", { timeout: 30_000 }, async () => {
+    const { root, checkouts: [main], databasePath } = startedRepository(0);
+    const cwd = main!;
+    setUpTestRepository(cwd, { library: [{ kind: "code", rule: printRule }] }, databasePath);
+    const watch = new StampTreeWatch({ byFolder: process.platform === "linux" });
+    const worktreeWalks = new RepositoryWorktreeWalks({ gapMs: 0, treeWatch: watch });
+    const runtime = new RerailRuntime({ storageRoot: join(root, "sessions"), databasePath, workspaceRoot: cwd, autostart: false, embedder: testEmbedder, worktreeWalks, discoveryWaitMs: Infinity });
+    const sharedWalk = vi.spyOn(worktreeWalks, "of");
+    const opened = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
+    const opendir = vi.mocked(fs.opendir);
+    const { opendir: realOpendir } = await vi.importActual<typeof fs>("node:fs/promises");
+    let lookupsAtBaseline: number | undefined;
+    opendir.mockImplementation(async (...args) => {
+      if (args[0] === cwd) lookupsAtBaseline ??= sharedWalk.mock.calls.length;
+      return await realOpendir(...args);
+    });
+    try {
+      const sessionId = "first-result";
+      await runtime.ingest({ kind: "session-start", eventId: "first-start", session: { host: "claude-code", sessionId, cwd } });
+      await runtime.codeRulesOpened(sessionId);
+      await openedBridge(opened, sessionId).settleWalk();
+      const before = opendir.mock.calls.length;
+      audited.calls.length = 0;
+      const tool = { sessionId, toolCallId: "shell", toolName: "Bash", input: { command: "python3 write.py" }, cwd };
+      await runtime.ingest({ kind: "call", eventId: "first-call", ...tool, effect: effectOf(tool.toolName, tool.input) });
+      writeFileSync(join(cwd, "app.py"), "print(1)\n");
+      await runtime.ingest({ kind: "result", eventId: "first-result", ...tool, output: "" });
+      expect({ lookupsAtBaseline, resultListings: opendir.mock.calls.slice(before).filter(([path]) => path === cwd).length }).toEqual({
+        lookupsAtBaseline: 0, resultListings: 0,
+      });
+      expect(audited.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).toEqual(["app.py"]);
+    } finally {
+      opened.mockRestore();
+      sharedWalk.mockRestore();
+      opendir.mockReset();
+      await runtime.dispose();
+      worktreeWalks.close();
+    }
+  });
+
   it("shares the scan of another checkout when a session closes during a new session's baseline", { timeout: 30_000 }, async () => {
     const { root, checkouts, databasePath } = startedRepository(2);
     const [main, second, third] = checkouts as [string, string, string];
@@ -240,6 +287,7 @@ describe("a repository's first events in a daemon", () => {
     };
     const listing = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    const opened = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
     const opendir = vi.mocked(fs.opendir);
     const { opendir: realOpendir } = await vi.importActual<typeof fs>("node:fs/promises");
     const mainListings = (): number => opendir.mock.calls.filter(([path]) => path === main).length;
@@ -263,13 +311,17 @@ describe("a repository's first events in a daemon", () => {
       await stops("third", "third-stop");
       const scannedByThird = mainListings();
       expect(scannedByThird).toBeGreaterThan(before);
+      const secondBridge = openedBridge(opened, "second");
+      expect(secondBridge.observedDigest("../main/app.py")).toBeUndefined();
 
       release.resolve();
       await visits("second");
       await stops("second", "second-stop");
       expect(mainListings() - scannedByThird).toBe(0);
+      expect(secondBridge.observedDigest("../main/app.py")).toBe(createHash("sha256").update("def total(value):\n    return value * 2\n").digest("hex"));
     } finally {
       release.resolve();
+      opened.mockRestore();
       await runtime.dispose();
       worktreeWalks.close();
       opendir.mockReset();

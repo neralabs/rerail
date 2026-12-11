@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { type Dir, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { link, mkdir, mkdtemp, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import type * as FileSystem from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -47,8 +47,18 @@ vi.mock("node:fs/promises", async importOriginal => {
       const after = listed.after.get(folder);
       if (after === undefined) return listing;
       listed.after.delete(folder);
-      // Only the walk's `for await` reads the listing.
-      return { async *[Symbol.asyncIterator]() { yield* listing; await after(); } } as unknown as Dir;
+      const iterate = listing[Symbol.asyncIterator].bind(listing);
+      const read = listing.read.bind(listing);
+      let drained: Promise<void> | undefined;
+      const atEnd = () => drained ??= after();
+      return Object.assign(listing, {
+        async *[Symbol.asyncIterator]() { yield* iterate(); await atEnd(); },
+        async read() {
+          const entry = await read();
+          if (entry === null) await atEnd();
+          return entry;
+        },
+      });
     },
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
       if (!looked.on) return await actual.lstat(...args);
@@ -106,14 +116,15 @@ async function linkedOutside(root: string, files: readonly string[]): Promise<st
   return outside;
 }
 
-/** Opens the session, leaving its baseline in flight. The session and worktree walks share `watch` as in the daemon. */
-async function startSession(root: string, watch: StampTreeWatch): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
+type WatchSource = "constructed walk" | "lazy walk" | "session only";
+
+/** Opens the session, leaving its baseline in flight. */
+async function startSession(root: string, watch: StampTreeWatch, source: WatchSource = "constructed walk"): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
   const audits: CodeRuleEditBatch[] = [];
   const auditor: CodeRuleAuditor = {
     openWorkspace: async () => undefined,
     acceptsPath: () => true,
-    // The session works in its own checkout alone: the walk of the other worktrees runs, with none to read.
-    workingCheckout: () => root,
+    ...(source === "session only" ? {} : { workingCheckout: () => root }),
     auditGeneratedEdits: async (_sessionId, batch) => {
       audits.push(batch);
       return { revision: batch.revision, disposition: "continue", violations: [], failures: [] };
@@ -123,15 +134,17 @@ async function startSession(root: string, watch: StampTreeWatch): Promise<{ brid
   const shared = new SharedTreeWatch(watch);
   watches.push(shared);
   const worktreeWalks = new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: shared.user() }), sessionWatch: () => shared.user() });
-  const bridge = new CodeRuleBridge(root, auditor, { worktreeWalks });
+  const bridge = new CodeRuleBridge(root, auditor, source === "constructed walk"
+    ? { worktreeWalks }
+    : { worktreeWalks: () => worktreeWalks, ...(source === "session only" ? { sessionWatch: () => shared.user() } : {}) });
   bridges.push(bridge);
   await bridge.openWorkspace("session-1");
   return { bridge, audits };
 }
 
 /** Waits for the startup walks. Skip the turn checkpoints to test the first turn. */
-async function opened(root: string, watch: StampTreeWatch, warm = true): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
-  const { bridge, audits } = await startSession(root, watch);
+async function opened(root: string, watch: StampTreeWatch, warm = true, source?: WatchSource): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
+  const { bridge, audits } = await startSession(root, watch, source);
   if (warm) {
     for (let pass = 0; pass < 3; pass += 1) await bridge.checkpoint("turn");
   } else {
@@ -211,9 +224,9 @@ describe("a shell command's result reads the session folder by its change notice
     expect(audits).toHaveLength(2);
   });
 
-  it("reads by notices at the first command result after the baseline", async () => {
+  it.each(["lazy walk", "session only"] as const)("reads by notices at the first command result after the baseline: %s", async source => {
     const root = await workspace();
-    const { bridge, audits } = await opened(root, platformWatch(), false);
+    const { bridge, audits } = await opened(root, platformWatch(), false, source);
     const edited = join(root, "src", "pkg_0", "m.py");
     looked.on = true;
 
