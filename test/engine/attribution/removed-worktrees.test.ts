@@ -73,9 +73,10 @@ it.each([
   expect(refresh.mock.calls.flatMap(([roots]) => [...roots])).not.toContain(root);
 
   if (b !== undefined) {
-    refresh.mockClear();
-    await b.next();
-    expect(refresh.mock.calls.flatMap(([roots]) => [...roots])).toContain(root);
+    await a.end();
+    expect(s.watched()).toContain(root);
+    await b.end();
+    expect(s.watched()).not.toContain(root);
   }
 });
 
