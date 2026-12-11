@@ -14,6 +14,7 @@ import {
   launcherShim,
   machinePackageSpecs,
   stoppedUpdateLine,
+  EngineRefusedError,
   validateManagedInstallation,
   type Installation,
   type PackageRegistry,
@@ -923,12 +924,19 @@ describe("NpmPackageRegistry", () => {
     await expect(onNext).rejects.toThrow(`${unreachable.message}\nRerail 1.0.0 is still active; updates now follow next.`);
     await expect(onNext).rejects.not.toThrow("Nothing was changed");
     expect((await updater.status()).channel).toBe("next");
+
+    // Where the channel could not be recorded (a full disk, a read-only home), the line does not claim it was.
+    vi.spyOn(updater as unknown as { writeState: () => Promise<void> }, "writeState").mockRejectedValueOnce(new Error("ENOSPC"));
+    const unsaved = updater.update("latest");
+    await expect(unsaved).rejects.toThrow(`${unreachable.message}\nNothing was changed; Rerail 1.0.0 is still active.`);
+    expect((await updater.status()).channel).toBe("next");
   });
 
   it("says once that nothing changed, where the error already says nothing was installed", () => {
-    expect(stoppedUpdateLine("npm failed. Nothing was installed.", "1.0.0")).toBe("Rerail 1.0.0 is still active.");
-    expect(stoppedUpdateLine("could not reach the npm registry (ECONNRESET): the connection was reset.", "1.0.0")).toBe("Nothing was changed; Rerail 1.0.0 is still active.");
-    expect(stoppedUpdateLine("npm failed. Nothing was installed.", "1.0.0", "next")).toBe("Rerail 1.0.0 is still active; updates now follow next.");
+    expect(stoppedUpdateLine(new EngineRefusedError("npm could not install the engine. Nothing was installed."), "1.0.0")).toBe("Rerail 1.0.0 is still active.");
+    // Only the error's type decides it, never its wording.
+    expect(stoppedUpdateLine(new Error("npm failed. Nothing was installed."), "1.0.0")).toBe("Nothing was changed; Rerail 1.0.0 is still active.");
+    expect(stoppedUpdateLine(new EngineRefusedError("npm could not install the engine. Nothing was installed."), "1.0.0", "next")).toBe("Rerail 1.0.0 is still active; updates now follow next.");
   });
 
   it("refuses the update before running any staged code when a signature does not verify", async () => {

@@ -213,7 +213,7 @@ function markRegistryUnusable(error: Error): Error {
 /**
  * Whether `error` means the npm registry itself cannot be used for any package (timed out, unreachable, or
  * missing/expired credentials), whether already wrapped by `runNpm` or thrown raw by a runner, or is the `cause` of an
- * error that says more about it (such as an update's, which adds what is still active).
+ * error that wraps it.
  */
 export function isRegistryUnusable(error: unknown): boolean {
   if (error instanceof CommandTimeoutError) return true;

@@ -258,6 +258,9 @@ function refusalReason({ code, registry }: NpmPackageRefusal, spec: string): str
   return `the registry npm installs from${registry === undefined ? "" : ` (${registry})`} does not have it. A mirror, proxy or allowlist must carry ${specName(spec)} as well as ${RERAIL_PACKAGE_NAME}: check the registry in your npm configuration`;
 }
 
+/** npm refused the engine package a version runs on, so nothing was installed: its message says so already. */
+export class EngineRefusedError extends Error {}
+
 /**
  * Why npm installed nothing, where it refused one of the packages `machineSpecs` names; undefined where it failed for
  * another reason. npm's own error names the package and says nothing of what it is to Rerail.
@@ -267,7 +270,7 @@ function machinePackageRefusal(error: unknown, machineSpecs: readonly string[], 
   for (const spec of machineSpecs) {
     const refusal = npmPackageRefusal(error.message, specName(spec));
     if (refusal !== undefined) {
-      return new Error(`npm could not install ${spec}, the engine ${coreSpec} runs on here (${refusal.code}): ${refusalReason(refusal, spec)}. Nothing was installed.`, { cause: error });
+      return new EngineRefusedError(`npm could not install ${spec}, the engine ${coreSpec} runs on here (${refusal.code}): ${refusalReason(refusal, spec)}. Nothing was installed.`, { cause: error });
     }
   }
   return undefined;
@@ -771,13 +774,14 @@ async function unlinkIfPresent(path: string): Promise<void> {
 
 /**
  * The line an update that stopped before switching versions ends with: which version is still active, and that nothing
- * was changed. Where its error already says nothing was installed, only the first. Where the person named a channel
- * (`recordedChannel`), it was recorded all the same, and the line says so in place of "nothing was changed".
+ * was changed. Where its error already says nothing was installed (`EngineRefusedError`), only the first. Where a
+ * channel the person named was recorded all the same (`recordedChannel`), the line says so in place of "nothing was
+ * changed".
  */
-export function stoppedUpdateLine(message: string, active: string, recordedChannel?: string): string {
+export function stoppedUpdateLine(error: Error, active: string, recordedChannel?: string): string {
   const still = `Rerail ${active} is still active`;
   if (recordedChannel !== undefined) return `${still}; updates now follow ${recordedChannel}.`;
-  return /Nothing was installed\.\s*$/u.test(message) ? `${still}.` : `Nothing was changed; ${still}.`;
+  return error instanceof EngineRefusedError ? `${still}.` : `Nothing was changed; ${still}.`;
 }
 
 export class ManagedUpdater {
@@ -1047,6 +1051,20 @@ export class ManagedUpdater {
   }
 
   /**
+   * The error an update that failed before switching versions throws, once it has recorded the check and, where the
+   * person named one, the channel (a failed bare update leaves the recorded channel as it was). Where the new version
+   * was staged apart, its message adds what is still active and that nothing else changed, unless that channel was
+   * recorded. Where a version was being repaired in place, or a staging folder could not be removed (an
+   * `AggregateError`, from `removeStaging`), something was changed: the error is thrown as it is.
+   */
+  private async stoppedUpdate(error: unknown, state: UpdateState, channel: string | undefined, checkedAt: string, repairing: boolean): Promise<unknown> {
+    const saved = await this.writeState({ ...state, channel: channel ?? state.channel, lastCheckAt: checkedAt }).then(() => true, () => false);
+    if (repairing || !(error instanceof Error) || error instanceof AggregateError) return error;
+    const recorded = saved && channel !== undefined && channel !== state.channel ? channel : undefined;
+    return new Error(`${error.message}\n${stoppedUpdateLine(error, state.current.version, recorded)}`, { cause: error });
+  }
+
+  /**
    * Installs and activates the newest version on `channel`, reporting each step to `progress`, and records the channel,
    * which `rerail packs update` follows. Without a channel it is `latest`, whatever channel is recorded, and recorded
    * only once `latest` has the version running or a newer one: a computer on a `next` build newer than `latest` keeps
@@ -1081,14 +1099,7 @@ export class ManagedUpdater {
         repairing = existsSync(join(this.versionsRoot, availableVersion, "node_modules", "@neralabs", "rerail"));
         next = await this.materializeVersion(availableVersion, progress);
       } catch (error) {
-        // A failed bare update leaves the recorded channel as it was.
-        await this.writeState({ ...state, channel: channel ?? state.channel, lastCheckAt: checkedAt }).catch(() => undefined);
-        // A staging folder that could not be removed is named in the error (`removeStaging`): something was left.
-        if (repairing || !(error instanceof Error) || error instanceof AggregateError) throw error;
-        // The new version is staged apart and the switch had not started: say what is still active, and that nothing
-        // else changed unless a channel the person named was recorded above. The error stays its `cause`, which
-        // `isRegistryUnusable` follows.
-        throw new Error(`${error.message}\n${stoppedUpdateLine(error.message, state.current.version, channel !== undefined && channel !== state.channel ? channel : undefined)}`, { cause: error });
+        throw await this.stoppedUpdate(error, state, channel, checkedAt, repairing);
       }
       await progress.step(`Switching to Rerail ${next.version}`, async () => await this.writeState({
         schemaVersion: 1,
