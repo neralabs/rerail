@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
 import type { RequestOptions } from "node:http";
 import { createRequire } from "node:module";
-import { connect, type Socket } from "node:net";
+import type { Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isNamedPipe, pipeNameOf } from "./engine-pipe.js";
 
@@ -14,6 +14,10 @@ function nodeHttp(): typeof import("node:http") {
 let proofCryptoModule: typeof import("node:crypto") | undefined;
 function proofCrypto(): typeof import("node:crypto") {
   return (proofCryptoModule ??= require("node:crypto") as typeof import("node:crypto"));
+}
+let proofNetModule: typeof import("node:net") | undefined;
+function proofNet(): typeof import("node:net") {
+  return (proofNetModule ??= require("node:net") as typeof import("node:net"));
 }
 
 /**
@@ -139,7 +143,7 @@ type PipeWait = (ms: number) => Promise<void>;
  */
 async function connectPipe(path: string, deadline: number, wait: PipeWait): Promise<Socket | EngineProofAnswer> {
   for (;;) {
-    const socket = connect(pipeConnectPath(path));
+    const socket = proofNet().connect(pipeConnectPath(path));
     const outcome = await connected(socket);
     if (outcome === true) return socket;
     socket.destroy();

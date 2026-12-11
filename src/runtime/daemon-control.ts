@@ -4,7 +4,6 @@ import { mkdir, open, readFile, realpath, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, RequestOptions as HttpRequestOptions } from "node:http";
 import type { Agent as HttpsAgent, RequestOptions as HttpsRequestOptions } from "node:https";
 import { createRequire } from "node:module";
-import { connect } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
@@ -2234,9 +2233,15 @@ async function recordedDaemonMayRun(state: DaemonState, machine: DaemonMachine):
  * when it connects or fails for any other reason (a full queue answers EAGAIN). A connect to a Unix socket ends at once,
  * so this waits for nothing.
  */
+const netRequire = createRequire(import.meta.url);
+let netModule: typeof import("node:net") | undefined;
+function nodeNet(): typeof import("node:net") {
+  return (netModule ??= netRequire("node:net") as typeof import("node:net"));
+}
+
 async function engineSocketListens(socketPath: string): Promise<boolean> {
   const probed = Promise.withResolvers<boolean>();
-  const probe = connect(socketPath);
+  const probe = nodeNet().connect(socketPath);
   probe.once("connect", () => {
     probe.destroy();
     probed.resolve(true);

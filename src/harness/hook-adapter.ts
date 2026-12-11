@@ -35,7 +35,9 @@ interface PreparedGuidance {
   record?: ReceiptRecorder;
 }
 
-const preparedGuidance = new WeakMap<HookOutput, PreparedGuidance>();
+const PREPARED_GUIDANCE_KEY = Symbol.for("rerail.hook.preparedGuidance");
+const preparedGuidance = ((globalThis as Record<symbol, unknown>)[PREPARED_GUIDANCE_KEY]
+  ??= new WeakMap<HookOutput, PreparedGuidance>()) as WeakMap<HookOutput, PreparedGuidance>;
 
 /**
  * `output` as a steer whose receipt is recorded once it is written, crediting `ruleIds`. A note that names no rule (a
@@ -611,7 +613,9 @@ function refreshStep(cli: string): string {
  * Answers whose hook stopped waiting for work it handed on (`endsOnceWritten`): the hook entry's process ends once one
  * is written.
  */
-const handedOn = new WeakSet<HookOutput>();
+const HANDED_ON_KEY = Symbol.for("rerail.hook.handedOn");
+const handedOn = ((globalThis as Record<symbol, unknown>)[HANDED_ON_KEY]
+  ??= new WeakSet<HookOutput>()) as WeakSet<HookOutput>;
 
 /**
  * `output`, for a hook that stopped waiting for the answer to work it handed on: the connection the answer would come

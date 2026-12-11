@@ -1,5 +1,11 @@
-import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { containsSecret, scrubSecrets } from "../../secret-scrub.js";
+
+const preimageCryptoRequire = createRequire(import.meta.url);
+let preimageCryptoModule: typeof import("node:crypto") | undefined;
+function preimageCrypto(): typeof import("node:crypto") {
+  return (preimageCryptoModule ??= preimageCryptoRequire("node:crypto") as typeof import("node:crypto"));
+}
 
 /**
  * A source as a tool call found it: its text, why it could not be read, or neither when it did not exist. A file named
@@ -27,7 +33,7 @@ export interface Preimage {
  */
 export function ledgerPreimage(preimage: Preimage): Preimage {
   if (preimage.text !== undefined && (preimage.secretTarget === true || containsSecret(preimage.text))) {
-    return { withheld: { sha256: createHash("sha256").update(preimage.text).digest("hex"), bytes: Buffer.byteLength(preimage.text) } };
+    return { withheld: { sha256: preimageCrypto().createHash("sha256").update(preimage.text).digest("hex"), bytes: Buffer.byteLength(preimage.text) } };
   }
   return preimage.readError === undefined ? preimage : { ...preimage, readError: scrubSecrets(preimage.readError) };
 }
