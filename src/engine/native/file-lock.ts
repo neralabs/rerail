@@ -17,10 +17,16 @@
  * its engine and one that cannot do not see each other's lock; both run from one package, and so agree, unless two
  * Rerail versions update the home at the same moment.
  */
-import { randomUUID } from "node:crypto";
 import { readFileSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, rmdir, unlink } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join } from "node:path";
+
+const lockCryptoRequire = createRequire(import.meta.url);
+let lockCryptoModule: typeof import("node:crypto") | undefined;
+function lockCrypto(): typeof import("node:crypto") {
+  return (lockCryptoModule ??= lockCryptoRequire("node:crypto") as typeof import("node:crypto"));
+}
 import { heldOnWindows, removeWithRetry, renameWithRetry, replaceFile } from "../file-replace.js";
 import { processState } from "../process-liveness.js";
 import { keepFolderPrivate, type PrivateMachine } from "../storage/private-files.js";
@@ -208,7 +214,7 @@ function runningHolder(record: string): LockHolder | undefined {
  * process reads as running: its lock stays until a person removes the folder.
  */
 async function takeFolderLock(folder: string): Promise<Taken> {
-  const token = randomUUID();
+  const token = lockCrypto().randomUUID();
   const owner = `owner-${token}.json`;
   const staged = `${folder}.${token}.tmp`;
   await mkdir(staged, { mode: 0o700 });

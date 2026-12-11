@@ -2,9 +2,16 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
 import { request, type RequestOptions } from "node:http";
-import { connect, type Socket } from "node:net";
+import { createRequire } from "node:module";
+import type { Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isNamedPipe, pipeNameOf } from "./engine-pipe.js";
+
+const proofNetRequire = createRequire(import.meta.url);
+let proofNetModule: typeof import("node:net") | undefined;
+function proofNet(): typeof import("node:net") {
+  return (proofNetModule ??= proofNetRequire("node:net") as typeof import("node:net"));
+}
 
 /**
  * How a process asks whether the engine on a socket or pipe is this Rerail home's without presenting the home's access
@@ -129,7 +136,7 @@ type PipeWait = (ms: number) => Promise<void>;
  */
 async function connectPipe(path: string, deadline: number, wait: PipeWait): Promise<Socket | EngineProofAnswer> {
   for (;;) {
-    const socket = connect(pipeConnectPath(path));
+    const socket = proofNet().connect(pipeConnectPath(path));
     const outcome = await connected(socket);
     if (outcome === true) return socket;
     socket.destroy();

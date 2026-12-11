@@ -6,7 +6,7 @@ import {
 import { shellWord } from "../../engine/command-line.js";
 import { readLedgerFile } from "../../engine/storage/ledger-paths.js";
 import { CLAUDE_BACKGROUND_MARK, writeFixedRecord } from "../../runtime/session-records.js";
-import { claudeHookEvents, claudeWorkspace } from "./claude-event-adapter.js";
+import { claudeHookEvents, claudeWorkspace, supportsClaudeHook } from "./claude-event-adapter.js";
 import {
   deliveryConflicts,
   deliveryRules,
@@ -25,19 +25,7 @@ import { linkDeliveries, linkedByAnswer, presentedSessionStartNote } from "../..
 import { terminalDrawsHyperlinks } from "../../presentation/terminal-hyperlinks.js";
 import { colourDepth, rerailMark } from "../../presentation/rerail-mark.js";
 
-const CLAUDE_EVENTS: EventTable = {
-  SessionStart: true,
-  SessionEnd: true,
-  UserPromptSubmit: true,
-  MessageDisplay: true,
-  PreToolUse: true,
-  PostToolUse: true,
-  PostToolUseFailure: true,
-  Stop: true,
-  StopFailure: true,
-  SubagentStart: true,
-  SubagentStop: true,
-};
+export { supportsClaudeHook };
 
 /**
  * Events whose `additionalContext` reaches the model beside a tool call, at the session's start, or at `Stop`, where
@@ -59,10 +47,6 @@ const CONTEXT_EVENTS: EventTable = {
 };
 
 const { required: requiredText, optional: optionalText } = hookText("Claude");
-
-export function supportsClaudeHook(input: HookInput): boolean {
-  return CLAUDE_EVENTS[requiredText(input, "hook_event_name")] === true;
-}
 
 /**
  * The person's lines for `deliveries`, one per rule and one per conflict a note surfaces, as one `systemMessage`. Claude
