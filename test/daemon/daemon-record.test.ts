@@ -28,6 +28,7 @@ const originalRerailHome = process.env.RERAIL_HOME;
 const homes: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   gate.next = undefined;
   if (originalRerailHome === undefined) delete process.env.RERAIL_HOME;
   else process.env.RERAIL_HOME = originalRerailHome;
@@ -79,6 +80,7 @@ it("stops writing daemon.json, saying why once, when it no longer holds its home
     said.push(String(chunk));
     return true;
   });
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const daemon = await RerailDaemon.start({
     version: "0.0.0-test",
     databasePath: join(home, "rerail.sqlite"),
@@ -90,13 +92,15 @@ it("stops writing daemon.json, saying why once, when it no longer holds its home
   });
   try {
     await rm(stateFile);
+    await vi.advanceTimersByTimeAsync(20);
     await vi.waitFor(() => expect(existsSync(stateFile)).toBe(true));
     // The home was moved or removed, and maybe made again at its path: a record written there would name this daemon.
     holds = false;
     await rm(stateFile);
+    await vi.advanceTimersByTimeAsync(20);
     await vi.waitFor(() => expect(said.join("")).toContain(`no longer holds the Rerail home at ${home}`));
     const asked = checks;
-    await delay(200);
+    await vi.advanceTimersByTimeAsync(200);
     expect(existsSync(stateFile)).toBe(false);
     // The check ended for good: it asks no more and says so once.
     expect(checks).toBe(asked);

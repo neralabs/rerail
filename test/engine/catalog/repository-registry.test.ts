@@ -9,7 +9,7 @@ import { openRerailDatabase, type RerailDatabase } from "../../../src/engine/sto
 import { openRecordWriter, type RecordWriter } from "../../../src/engine/storage/record-writes.js";
 import { checkouts, mergeAssistState, repositories } from "../../../src/engine/storage/schema.js";
 import { withinCheckout } from "../../../src/engine/catalog/checkout-control.js";
-import type { CheckoutContext, CheckoutRecord, RepositoryStatus } from "../../../src/engine/catalog/repository-model.js";
+import type { CheckoutRecord, RepositoryStatus } from "../../../src/engine/catalog/repository-model.js";
 import {
   adoptRemote,
   checkoutAccepted,
@@ -1308,13 +1308,6 @@ describe("a checkout's record while another process holds the database's write l
     return database.select({ at: checkouts.lastSeenAt }).from(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).get()?.at;
   }
 
-  /** Milliseconds `run` kept this thread. */
-  function msOf(run: () => void): number {
-    const started = process.hrtime.bigint();
-    run();
-    return Number(process.hrtime.bigint() - started) / 1e6;
-  }
-
   // A session's start records its checkout. Before, that write took the lock in an immediate transaction on the daemon's
   // thread at every start, waited the 5 s busy timeout and failed, so the session opened without its start note.
   it("sees a recorded checkout again at once, and moves its seen time once the lock is given back", async () => {
@@ -1324,10 +1317,12 @@ describe("a checkout's record while another process holds the database's write l
     const main = gitRepository(join(root, "main"));
     const recorded = recordCheckout(database, main, "person", 1_000);
     const records = recordWriter(path);
+    // Any direct write on `database` while `holder` holds the lock on this thread would fail immediately with SQLITE_BUSY.
+    database.$client.pragma("busy_timeout = 0");
     const holder = lockHeld(path);
 
-    let seen: CheckoutContext | undefined;
-    expect(msOf(() => { seen = recordCheckout(database, main, "person", 2_000, records); })).toBeLessThan(1_000);
+    const seen = recordCheckout(database, main, "person", 2_000, records);
+    expect(holder.inTransaction).toBe(true);
     expect(seen).toMatchObject({ checkoutPath: main, repositoryKey: recorded.repositoryKey, cloneId: recorded.cloneId });
     expect(seenAt(database, main)).toBe(1_000);
 
