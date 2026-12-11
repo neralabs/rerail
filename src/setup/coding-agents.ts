@@ -274,11 +274,14 @@ export interface ConnectResult {
  * two copies of Rerail loading in it: Pi is registered again while its settings hold both an entry for `root` and
  * Rerail's npm source (a `pi install npm:@neralabs/rerail` since), which swaps that source for `root`, and OMP's plugin
  * install is looked for whenever OMP is connected. A Pi holding only the gallery entry was never connected by set-up, so
- * one left out of `agents` keeps it; naming Pi or `rerail update` swaps it.
+ * one left out of `agents` keeps it; naming Pi or `rerail update` swaps it. `onlyNamed` (`--agents none`) changes no
+ * agent's config but those in `agents`, so Pi keeps both entries.
  */
-export async function connectCodingAgents(root: string, home: string, agents: readonly Harness[], workspaceDir?: string): Promise<ConnectResult> {
+export async function connectCodingAgents(
+  root: string, home: string, agents: readonly Harness[], workspaceDir?: string, { onlyNamed = false }: { onlyNamed?: boolean } = {},
+): Promise<ConnectResult> {
   const connections: AgentConnection[] = [];
-  for (const id of [...agents, ...await piToSwap(root, home, agents)]) {
+  for (const id of [...agents, ...onlyNamed ? [] : await piToSwap(root, home, agents)]) {
     connections.push(await connectAgent(root, home, id, { named: agents.includes(id), workspaceDir }));
   }
   const notes = connections.flatMap(connection => connection.notes);

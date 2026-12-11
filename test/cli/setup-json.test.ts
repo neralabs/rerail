@@ -481,6 +481,23 @@ describe("rerail setup, the command", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(step.screen).toMatch(/^ {2}Will connect to: Cursor$/mu);
   });
 
+  it("carries `--agents none` into every answer, in both lanes, and says it connects none", async () => {
+    const { context, said, io, setup } = await commandFixture();
+    await context.updater.activateRoot(context.packageRoot);
+    mkdirSync(join(setup.root, "user", ".claude"), { recursive: true });
+    expect(await runSetupCommand(["--agents", "none", "--answer", "yes", "--repo", setup.repo], context, io)).toBe(0);
+    const { commands } = agentQuestion(said.join("\n"));
+    expect(commands).toHaveLength(3);
+    for (const command of commands) expect(command).toContain("setup --relay --agents none --answer ");
+    expect(said.join("\n")).toMatch(/^ {2}Will connect to: no coding agent \(--agents none\)$/mu);
+
+    said.length = 0;
+    expect(await runSetupCommand(["--json", "--agents", "none", "--answer", "yes", "--repo", setup.repo], context, io)).toBe(0);
+    const step = JSON.parse(said[0]!) as SetupStep;
+    expect(step.question!.options.map(option => option.next.args.slice(0, 4))).toEqual(Array(3).fill(["setup", "--agents", "none", "--json"]));
+    expect(step.screen).toMatch(/^ {2}Will connect to: no coding agent \(--agents none\)$/mu);
+  });
+
   it("asks the confirm question again for an answer's unknown coding agents, in both lanes", async () => {
     const { context, said, io, setup } = await commandFixture();
     await context.updater.activateRoot(context.packageRoot);

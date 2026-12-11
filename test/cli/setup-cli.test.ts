@@ -66,6 +66,7 @@ import {
   LAUNCHER_PATH_FILE,
   launcherPathMarker,
   ManagedUpdater,
+  registrationRoot as packageRegistrationRoot,
   SEEN_AGENTS_FILE,
   UPDATE_CHECK_FILE,
   UPDATE_LOCK_DIR,
@@ -1442,6 +1443,29 @@ describe("rerail install --refresh", () => {
 
       expect(output.stderr()).toContain("rerail: Rerail could not replace the daemon (Rerail daemon (pid 2147483646) has not answered within 15s), and none is running now; run rerail daemon start.\n");
     });
+  });
+});
+
+describe("set-up's connection of coding agents", () => {
+  // `--agents none`: Pi holding both set-up's entry and Rerail's npm source is the one agent a run naming no agent
+  // still writes to, so it is the one that shows nothing is written.
+  it("changes no coding agent's config with --agents none, and records every one found as seen", async () => {
+    const { context, hostConfigHome } = await fixture();
+    const pi = join(hostConfigHome, ".pi", "agent", "settings.json");
+    await mkdir(dirname(pi), { recursive: true });
+    const settings = JSON.stringify({ packages: [packageRegistrationRoot(context.home, context.packageRoot), "npm:@neralabs/rerail@0.1.0"] });
+    await writeFile(pi, settings);
+    const claude = await readdir(join(hostConfigHome, ".claude"));
+
+    const result = await setupEnvironment(context).connect([], undefined, { onlyNamed: true });
+    expect(result).toMatchObject({ changed: [], failures: [] });
+    expect(await readFile(pi, "utf8")).toBe(settings);
+    expect(await readdir(join(hostConfigHome, ".claude"))).toEqual(claude);
+    expect(JSON.parse(await readFile(join(context.home, SEEN_AGENTS_FILE), "utf8"))).toEqual({ seen: ["pi", "claude-code"] });
+
+    // A run that names no agent without --agents none swaps Pi's npm source, as set-up run again does.
+    await setupEnvironment(context).connect([], undefined);
+    expect(await readFile(pi, "utf8")).not.toBe(settings);
   });
 });
 

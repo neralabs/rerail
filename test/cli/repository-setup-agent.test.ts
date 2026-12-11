@@ -13,7 +13,7 @@ vi.mock("../../src/engine/catalog/rule-pack-matcher.js", async (importOriginal) 
 });
 import { openRerailDatabase } from "../../src/engine/index.js";
 import { recordCheckout } from "../../src/engine/index.js";
-import { parseCodingAgents, runSetup, startRerail } from "../../src/cli/repository-setup.js";
+import { parseCodingAgents, runSetup, setupAgents, startRerail } from "../../src/cli/repository-setup.js";
 import { workspaceStartState } from "../../src/runtime/index.js";
 import { setUpRepository } from "../../src/engine/index.js";
 import { installedPackVersion } from "../../src/setup/index.js";
@@ -202,6 +202,30 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     await runSetup(later, request(setup, environment));
     expect(environment.connections).toHaveLength(1);
     expect(later.text()).toContain("Rerail is on in acme-api");
+  });
+
+  it("starts with --agents none connecting no coding agent, says how to connect one, and a later plain run connects none", async () => {
+    const setup = await fixture();
+    const environment = fakeSetupEnvironment({ found: ["claude-code", "cursor"] });
+    const io = agentIo();
+    expect(await runSetup(io, request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT, ...setupAgents("none", "start") }))).toMatchObject({ status: "started" });
+    expect(environment.connections).toEqual([{ agents: [], repoRoot: setup.repo, onlyNamed: true }]);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    expect(io.text()).toContain("Rerail is connected to no coding agent.");
+    expect(io.text()).toContain("Connect one with rerail install --agents <id> (omp, pi, claude-code, codex, cursor).");
+    expect(environment.agentsSeen()).toEqual(["claude-code", "cursor"]);
+
+    const later = agentIo();
+    expect(await runSetup(later, request(setup, environment))).toMatchObject({ status: "started" });
+    expect(environment.connections).toHaveLength(1);
+  });
+
+  it("takes none for --agents only as set-up's, and refuses an empty list", () => {
+    expect(setupAgents("none", undefined)).toEqual({ agents: [] });
+    expect(setupAgents(" None ", undefined)).toEqual({ agents: [] });
+    // `rerail install --agents` reads the list with `parseCodingAgents`: connecting none would do nothing.
+    expect(() => parseCodingAgents("none")).toThrow("Unknown coding agent: none.");
+    expect(() => setupAgents("", undefined)).toThrow("Name at least one coding agent");
   });
 
   it("tells the person when cmd.exe ran no command, so Claude Code's hooks start with node, and how to try again", async () => {

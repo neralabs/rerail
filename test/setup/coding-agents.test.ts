@@ -200,6 +200,17 @@ describe("connectCodingAgents", () => {
     expect(await piSettings(home)).toEqual({ packages: [root] });
   });
 
+  it("leaves Pi's gallery entry beside its own with onlyNamed, as --agents none asks, and still counts Pi as connected", async () => {
+    const { base, root, home } = await fixture();
+    vi.stubEnv("RERAIL_HOME", join(base, "rerail-home"));
+    await piSettings(home, [root, "npm:@neralabs/rerail@0.1.0"]);
+
+    const result = await connectCodingAgents(root, home, [], undefined, { onlyNamed: true });
+    expect(result.changed).toEqual([]);
+    expect(result.all).toEqual(["pi", "claude-code"]);
+    expect(await piSettings(home)).toEqual({ packages: [root, "npm:@neralabs/rerail@0.1.0"] });
+  });
+
   // The gallery entry alone counts as registered for the managed install, but set-up never connected that Pi.
   it("leaves a Pi holding only the gallery entry alone when the agents named leave Pi out", async () => {
     const { base, root, home } = await fixture();
