@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, open, rm, unlink, writeFile } from "node:fs/promises";
+import { appendFileSync, constants, existsSync, openSync, renameSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFile, mkdir, mkdtemp, open, rename, rm, truncate, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -44,8 +44,8 @@ function failNextLockCreate(code: string): void {
   });
 }
 
-function lockPath(root: string): string {
-  return join(root, "claude-code-locks", `${createHash("sha256").update("session-1").digest("hex")}.lock`);
+function lockPath(root: string, host = "claude-code"): string {
+  return join(root, `${host}-locks`, `${createHash("sha256").update("session-1").digest("hex")}.lock`);
 }
 
 /** A lock file at `root` for session-1 holding `text`, as a hook that ended holding the lock left it. */
@@ -191,21 +191,33 @@ const STEER = {
   ruleIds: [], rules: [],
 } as const;
 
+const WRITES = [writeFile, writeFileSync, appendFile, appendFileSync, truncate, truncateSync];
+const REMOVALS = [rm, rmSync, unlink, unlinkSync];
+const OPENS = [open, openSync];
+const RENAMES = [rename, renameSync];
+
 function clearSessionCalls(): void {
-  for (const operation of [open, openSync, writeFile, writeFileSync, rm, rmSync, unlink, unlinkSync]) vi.mocked(operation).mockClear();
+  for (const operation of [...WRITES, ...REMOVALS, ...OPENS, ...RENAMES]) vi.mocked(operation).mockClear();
+}
+
+function opensForWriting(flags: string | number = "r"): boolean {
+  if (typeof flags === "string") return /[wa+]/.test(flags);
+  const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC } = constants;
+  return (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC)) !== 0;
 }
 
 function writePaths(): string[] {
   return [
-    ...[writeFile, writeFileSync].flatMap(operation => vi.mocked(operation).mock.calls.map(([path]) => String(path))),
-    ...[open, openSync].flatMap(operation => vi.mocked(operation).mock.calls
-      .filter(([, flags]) => flags !== undefined && !["r", "rs", "sr", 0].includes(flags))
-      .map(([path]) => String(path))),
+    ...WRITES.flatMap(operation => vi.mocked(operation).mock.calls.map(([path]) => String(path))),
+    // A writable open also covers writes through the returned descriptor or handle.
+    ...OPENS.flatMap(operation => vi.mocked(operation).mock.calls
+      .filter(([, flags]) => opensForWriting(flags)).map(([path]) => String(path))),
+    ...RENAMES.flatMap(operation => vi.mocked(operation).mock.calls.map(([, to]) => String(to))),
   ];
 }
 
 function removalPaths(): string[] {
-  return [rm, rmSync, unlink, unlinkSync].flatMap(operation => vi.mocked(operation).mock.calls.map(([path]) => String(path)));
+  return [...REMOVALS, ...RENAMES].flatMap(operation => vi.mocked(operation).mock.calls.map(([path]) => String(path)));
 }
 
 async function answerToolCall(request: IncomingMessage, response: ServerResponse, answer: (eventId: string) => Promise<void>): Promise<void> {
@@ -324,6 +336,27 @@ function pauseAfterFirstIngest(ingested: () => void, resume: Promise<void>) {
     }, storage, lock), eventName));
 }
 
+async function watchLockAttempt(lockFile: string, tried: () => void) {
+  const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const sync = await vi.importActual<typeof import("node:fs")>("node:fs");
+  // Wait for the create attempt to settle. A successful open owns the lock before its handle writes.
+  vi.mocked(writeFile).mockImplementation(async (path, ...args) => {
+    try { await real.writeFile(path, ...args); } finally { if (path === lockFile) tried(); }
+  });
+  vi.mocked(open).mockImplementation(async (path, flags, mode) => {
+    try { return await real.open(path, flags, mode); } finally { if (path === lockFile && opensForWriting(flags)) tried(); }
+  });
+  vi.mocked(writeFileSync).mockImplementation((path, ...args) => {
+    try { sync.writeFileSync(path, ...args); } finally { if (path === lockFile) tried(); }
+  });
+  vi.mocked(openSync).mockImplementation((path, flags, mode) => {
+    try { return sync.openSync(path, flags, mode); } finally { if (path === lockFile && opensForWriting(flags)) tried(); }
+  });
+  return () => {
+    for (const operation of [...OPENS, writeFile, writeFileSync]) vi.mocked(operation).mockReset();
+  };
+}
+
 it.each(HOSTS)("the first ingest to return carries the held %s steer even if another reply arrives before routing", async (host, runHook) => {
   const root = await lockRoot();
   const bAtDaemon = Promise.withResolvers<void>();
@@ -340,27 +373,26 @@ it.each(HOSTS)("the first ingest to return carries the held %s steer even if ano
   startTestRepository(root, options.databasePath);
   await persistPending(pendingPath(options.storageRoot, host, "session-1"), [STEER]);
   const pause = pauseAfterFirstIngest(aIngested.resolve, routeA.promise);
-  const replies = Promise.all([runHook(toolInput(root, "read-a"), options), runHook(toolInput(root, "read-b"), options)]);
+  const first = runHook(toolInput(root, "read-a"), options);
+  const second = runHook(toolInput(root, "read-b"), options);
+  const replies = Promise.all([first, second]);
+  let stopWatching: (() => void) | undefined;
   try {
     await waitForHook(Promise.race([aIngested.promise, replies]), "A's ingest");
-    const realFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-    vi.mocked(writeFile).mockImplementationOnce(async (...args) => {
-      // Let B's actual create attempt settle. At this point A either owns the lock or B just took it.
-      try { await realFs.writeFile(...args); } finally { bTriedLock.resolve(); }
-    });
+    stopWatching = await watchLockAttempt(lockPath(options.storageRoot, host), bTriedLock.resolve);
     answerB.resolve();
-    await waitForHook(Promise.race([bTriedLock.promise, replies]), "B's lock attempt");
+    await waitForHook(Promise.race([bTriedLock.promise, second, replies]), "B's lock attempt or reply");
     routeA.resolve();
-    const [first, second] = await replies;
-    expect([JSON.stringify(first), JSON.stringify(second)]).toEqual([
-      '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"Split the function."}}',
-      "{}",
+    expect(await replies).toStrictEqual([
+      { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "Split the function." } },
+      {},
     ]);
   } finally {
     answerB.resolve();
     bAtDaemon.resolve();
     routeA.resolve();
-    await replies.catch(() => undefined);
+    await Promise.allSettled([first, second]);
+    stopWatching?.();
     pause.mockRestore();
     await engine.close();
   }

@@ -1,1 +1,1 @@
-Claude Code and Codex hooks with no steers or other session state to update no longer create and remove a session lock or try to remove a pending-steer file that does not exist.
+When the daemon answers a Claude Code or Codex tool hook and the hook has no steer to route or other session state to update, it no longer creates or removes its session lock or tries to remove a missing pending-steer file.
