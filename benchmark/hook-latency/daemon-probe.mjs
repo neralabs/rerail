@@ -149,7 +149,7 @@ if (traceFile && repoRoot) {
     return als.run(rec, () => origServerEmit.call(this, event, ...args));
   };
 
-  // CPU profiler & event loop delay toggled via SIGUSR2 (1st signal: start; 2nd signal: stop and write).
+  // The parent starts and stops the profiler over the daemon child's IPC channel.
   const elDelay = monitorEventLoopDelay({ resolution: 1 });
   let inspectorSession = null;
   let profiling = false;
@@ -200,8 +200,10 @@ if (traceFile && repoRoot) {
     }
   }
 
-  process.on("SIGUSR2", () => {
-    if (!profiling) void startProfile();
-    else void stopProfile();
+  process.on("message", (command) => {
+    if (command === "start-profile") void startProfile();
+    if (command === "stop-profile") void stopProfile();
   });
+  // The IPC listener must not keep the daemon alive after shutdown.
+  process.channel?.unref();
 }

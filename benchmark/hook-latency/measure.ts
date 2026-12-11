@@ -4,7 +4,7 @@
 //
 // Usage:
 //   node --import tsx benchmark/hook-latency/measure.ts [--out <dir>] [--turns-1 12] [--turns-4 10]
-//       [--turn-gap-ms 2500] [--files 2000] [--worktrees 20] [--keep]
+//       [--turn-gap-ms 2500] [--files 2000] [--worktrees 20] [--single-session] [--skip-uninstrumented] [--keep]
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -22,11 +22,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { availableParallelism, cpus, loadavg, platform, release, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { readHookFailures } from "../../src/engine/index.js";
 import { DAEMON_ACCESS_HEADER } from "../../src/runtime/index.js";
 import {
   chooseLaunch,
@@ -48,9 +48,9 @@ import {
 } from "../perf/daemon-harness.js";
 import { query } from "../perf/verdicts.js";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const HOOK_PROBE = join(HERE, "hook-probe.mjs");
-const DAEMON_PROBE = join(HERE, "daemon-probe.mjs");
+// --import takes ESM specifiers, not paths with drive letters.
+const HOOK_PROBE = new URL("./hook-probe.mjs", import.meta.url).href;
+const DAEMON_PROBE = new URL("./daemon-probe.mjs", import.meta.url).href;
 
 const PACKS = ["complexity", "javascript", "typescript"];
 
@@ -75,6 +75,8 @@ interface Options {
   turnGapMs: number;
   files: number;
   worktrees: number;
+  singleSession: boolean;
+  skipUninstrumented: boolean;
   keep: boolean;
 }
 
@@ -87,6 +89,8 @@ function parseOptions(): Options {
       "turn-gap-ms": { type: "string", default: "2500" },
       files: { type: "string", default: "2000" },
       worktrees: { type: "string", default: "20" },
+      "single-session": { type: "boolean", default: false },
+      "skip-uninstrumented": { type: "boolean", default: false },
       keep: { type: "boolean", default: false },
     },
   });
@@ -102,6 +106,8 @@ function parseOptions(): Options {
     turnGapMs: num("turn-gap-ms", values["turn-gap-ms"]),
     files: num("files", values.files),
     worktrees: num("worktrees", values.worktrees),
+    singleSession: values["single-session"],
+    skipUninstrumented: values["skip-uninstrumented"],
     keep: values.keep,
   };
 }
@@ -303,8 +309,9 @@ async function startInstrumentedDaemon(
         RERAIL_BENCH_CPU_PROFILE: cpuProfileFile,
         RERAIL_BENCH_DAEMON_SUMMARY_FILE: daemonSummaryFile,
       },
-      detached: true,
-      stdio: ["ignore", log, log],
+      detached: process.platform !== "win32",
+      windowsHide: true,
+      stdio: ["ignore", log, log, "ipc"],
     },
   );
   closeSync(log);
@@ -314,6 +321,7 @@ async function startInstrumentedDaemon(
     daemon.exited = signal ?? `exit ${String(code)}`;
   });
   try {
+    await once(child, "spawn");
     const deadline = Date.now() + DAEMON_START_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (daemon.exited !== null) throw new Error(`daemon stopped early (${daemon.exited}); see ${logPath}`);
@@ -334,19 +342,23 @@ async function startInstrumentedDaemon(
     }
     throw new Error(`daemon did not start within ${DAEMON_START_TIMEOUT_MS} ms; see ${logPath}`);
   } catch (error) {
-    await stopDaemon(daemon);
+    if (child.pid !== undefined) await stopDaemon(daemon, env);
+    else liveDaemons.delete(daemon);
     throw error;
   }
 }
 
-async function toggleDaemonProfile(pid: number, waitForFile: string): Promise<void> {
-  process.kill(pid, "SIGUSR2");
+async function controlProfile(daemon: Daemon, command: "start-profile" | "stop-profile", waitForFile: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    daemon.child.send(command, (error) => error ? reject(error) : resolve());
+  });
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
+    if (daemon.exited !== null) throw new Error(`daemon stopped during ${command} (${daemon.exited})`);
     if (existsSync(waitForFile)) return;
     await delay(50);
   }
-  throw new Error(`daemon did not produce ${waitForFile} after SIGUSR2`);
+  throw new Error(`daemon did not produce ${waitForFile} after ${command}`);
 }
 
 // ---------------------------------------------------------------- hook invocation & breakdown
@@ -460,9 +472,7 @@ async function runHook(
   if (code !== 0 || stdout.trim() === "") {
     throw new Error(`hook ${kind} (${sessionId}) failed code=${String(code)} stderr=${stderr.trim()}`);
   }
-  const trace = traceFile !== undefined && existsSync(traceFile)
-    ? (JSON.parse(readFileSync(traceFile, "utf8")) as HookTraceRecord)
-    : undefined;
+  const trace = traceFile === undefined ? undefined : (JSON.parse(readFileSync(traceFile, "utf8")) as HookTraceRecord);
   return {
     kind,
     sessionId,
@@ -864,7 +874,7 @@ async function runScenario(
   try {
     // Wait briefly for initial daemon startup chatter to settle, then start profiling the active workload.
     await delay(300);
-    await toggleDaemonProfile(daemon.pid, `${daemonSummaryFile}.started`);
+    await controlProfile(daemon, "start-profile", `${daemonSummaryFile}.started`);
 
     const sessionPromises: Promise<HookSample[]>[] = [];
     for (let s = 0; s < sessionCount; s += 1) {
@@ -878,17 +888,19 @@ async function runScenario(
     }
     allSamples = (await Promise.all(sessionPromises)).flat();
 
-    await toggleDaemonProfile(daemon.pid, daemonSummaryFile);
+    await controlProfile(daemon, "stop-profile", daemonSummaryFile);
 
-    // Run 3 uninstrumented turns in 1 session to verify probe overhead on hook wall time.
-    uninstrumentedSamples = await runSessionTurns(99, worktrees[Math.min(sessionCount, worktrees.length - 1)]!, 3, 500, {
-      env,
-      runDir,
-      traceDir,
-      instrumented: false,
-    });
+    if (!opts.skipUninstrumented) {
+      // Run 3 uninstrumented turns in 1 session to check probe overhead on hook wall time.
+      uninstrumentedSamples = await runSessionTurns(99, worktrees[Math.min(sessionCount, worktrees.length - 1)]!, 3, 500, {
+        env,
+        runDir,
+        traceDir,
+        instrumented: false,
+      });
+    }
   } finally {
-    await stopDaemon(daemon);
+    await stopDaemon(daemon, env);
   }
 
   const daemonRecords: DaemonTraceRecord[] = existsSync(daemonTraceFile)
@@ -907,6 +919,13 @@ async function runScenario(
     dbPath,
     "SELECT count(*) AS total, sum(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed, sum(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed FROM audits",
   );
+  const { failures } = readHookFailures(rerailHome, 0);
+  if (failures.length > 0) {
+    throw new Error(`${name}: Rerail recorded ${failures.length} hook failures; first: ${failures[0]?.reason}`);
+  }
+  if (!auditCounts?.total || auditCounts.completed !== auditCounts.total || auditCounts.failed !== 0) {
+    throw new Error(`${name}: expected every audit to complete, got ${JSON.stringify(auditCounts)}`);
+  }
   attachParts(allSamples, daemonRecords);
 
   const breakdown = summarizeScenario(allSamples);
@@ -953,9 +972,9 @@ async function main(): Promise<void> {
   console.error(`Host: ${platform()} ${release()}, ${cpus()[0]?.model ?? "unknown"}, ${availableParallelism()} CPUs, load=${loadavg().map((n) => n.toFixed(2)).join(",")}`);
 
   const s1 = await runScenario("1-session", 1, opts.turns1, opts, launch);
-  const s4 = await runScenario("4-sessions", 4, opts.turns4, opts, launch);
+  const s4 = opts.singleSession ? undefined : await runScenario("4-sessions", 4, opts.turns4, opts, launch);
 
-  for (const res of [s1, s4]) {
+  for (const res of s4 === undefined ? [s1] : [s1, s4]) {
     console.log(`\n## ${res.name} (${res.sessions} session(s), ${res.turns} turns/session, ${res.trackedFiles} tracked files, ${res.worktrees} worktrees)`);
     console.log(`All hooks combined: p50=${res.allHookTotal.p50} ms, p95=${res.allHookTotal.p95} ms, max=${res.allHookTotal.max} ms; audits=${JSON.stringify(res.auditCounts)}\n`);
     console.log(formatTable(res.breakdown));

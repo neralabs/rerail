@@ -150,7 +150,7 @@ for (const pack of allPacks) {
   const packageName = engine.rulePackPackageName(pack);
   const installed = join(prefix, "node_modules", packageName);
   mkdirSync(dirname(installed), { recursive: true });
-  if (!existsSync(installed)) symlinkSync(packFolder, installed, "dir");
+  if (!existsSync(installed)) symlinkSync(packFolder, installed, process.platform === "win32" ? "junction" : "dir");
   const { version } = JSON.parse(readFileSync(join(packFolder, "package.json"), "utf8"));
   dependencies[packageName] = version;
 }
@@ -212,8 +212,16 @@ function killGroup(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
-/** SIGKILL to the daemon's process group and to any daemon its state names (its memory ceiling's relaunch). Synchronous. */
+/** End the daemon tree. On Unix also check for a daemon relaunched at its memory ceiling. */
 export function killNow(daemon: Daemon): void {
+  liveDaemons.delete(daemon);
+  if (process.platform === "win32") {
+    if (daemon.child.exitCode === null && daemon.child.signalCode === null) {
+      const result = spawnSync("taskkill.exe", ["/PID", String(daemon.pid), "/T", "/F"], { timeout: 5_000, windowsHide: true });
+      if (result.status !== 0) daemon.child.kill();
+    }
+    return;
+  }
   killGroup(daemon.pid, "SIGKILL");
   try {
     const recorded = DaemonStatePid.parse(JSON.parse(readFileSync(daemon.stateFile, "utf8"))).pid;
@@ -222,10 +230,9 @@ export function killNow(daemon: Daemon): void {
   } catch {
     // No state, or none naming a pid: nothing else to stop.
   }
-  liveDaemons.delete(daemon);
 }
 
-/** Synchronously SIGKILLs every live daemon and background CPU burner. */
+/** Ends every live daemon and background CPU burner before the harness exits. */
 export function killAllChildren(): void {
   for (const daemon of [...liveDaemons]) killNow(daemon);
   for (const burner of [...liveBurners]) {
@@ -238,8 +245,26 @@ export function killAllChildren(): void {
   }
 }
 
-/** SIGTERM to the daemon's process group (its clean shutdown), then SIGKILL to it and any daemon its state names. */
-export async function stopDaemon(daemon: Daemon): Promise<void> {
+async function stopWindowsDaemon(daemon: Daemon, env: Record<string, string>): Promise<void> {
+  try {
+    if (existsSync(daemon.stateFile)) {
+      await run(process.execPath, [join(ROOT, "dist", "cli", "cli.js"), "daemon", "stop"], {
+        env: { ...env, RERAIL_HOME: dirname(daemon.stateFile) },
+        timeout: 30_000,
+        windowsHide: true,
+      });
+    }
+  } finally {
+    killNow(daemon);
+    if (daemon.child.exitCode === null && daemon.child.signalCode === null) {
+      await once(daemon.child, "exit", { signal: AbortSignal.timeout(DAEMON_STOP_TIMEOUT_MS) });
+    }
+  }
+}
+
+/** Ask the daemon to shut down cleanly, then end the process tree if it is still running. */
+export async function stopDaemon(daemon: Daemon, env = inheritedEnv()): Promise<void> {
+  if (process.platform === "win32") return stopWindowsDaemon(daemon, env);
   if (daemon.child.exitCode === null && daemon.child.signalCode === null) {
     const exited = once(daemon.child, "exit");
     killGroup(daemon.pid, "SIGTERM");
