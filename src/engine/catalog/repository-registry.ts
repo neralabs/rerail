@@ -14,7 +14,6 @@ import { mergeAssistExperimentEnabled } from "../experimental-features.js";
 import { agentSession } from "../agent-session.js";
 import type { CheckoutContext, CheckoutRecord, RepositoryKey, RepositoryRecord, RepositoryStatus } from "./repository-model.js";
 import {
-  checkoutFolderMissing,
   folderIdentity,
   GIT_IDENTITY_FILE,
   normalizeRemoteAddress,
@@ -692,8 +691,6 @@ export interface KeptLocation {
   readonly gitEntry: string | undefined;
   /** The folders between the workspace and its top level ({@link foldersBelowTop}); undefined where they could not be read. */
   readonly below: readonly FolderBelowTop[] | undefined;
-  /** The workspace path had no entry when the location was read. */
-  readonly missing: boolean;
   remote?: KeptRemote;
 }
 
@@ -756,11 +753,6 @@ export function stillPlaces(kept: KeptLocation): boolean {
   return folderIdentity(ownGitFolder) === kept.gitEntry;
 }
 
-/** Whether the last location still answers. A missing folder needs only one stat. */
-export function locationStillCurrent(kept: KeptLocation): boolean {
-  return kept.missing ? checkoutFolderMissing(kept.location.workspaceRoot) : stillPlaces(kept);
-}
-
 /** Whether two reads of a clone id file gave the same: one id, no file both times, or one refusal. */
 function sameRead(now: CloneIdRead, kept: CloneIdRead): boolean {
   if (now.kind === "id") return kept.kind === "id" && kept.cloneId === now.cloneId;
@@ -775,14 +767,13 @@ export function locationNow(workspace: string): KeptLocation {
   const location = repositoryIdentityLocation(workspace);
   const gitEntry = location.git ? folderIdentity(join(location.workspaceRoot, ".git")) : undefined;
   const below = location.git ? foldersBelowTop(workspace, location.workspaceRoot) : [];
-  const missing = !location.git && checkoutFolderMissing(location.workspaceRoot);
-  return { location, id: readCloneIdAt(location.identityPath), gitEntry, below, missing };
+  return { location, id: readCloneIdAt(location.identityPath), gitEntry, below };
 }
 
-/** A Git location, or a missing path replacing a location already in `located`. */
+/** {@link locationNow}, kept in `located` when it is in Git. */
 function locatedAfresh(located: Map<string, KeptLocation>, workspace: string): KeptLocation {
   const kept = locationNow(workspace);
-  if (kept.location.git || (kept.missing && located.has(workspace))) located.set(workspace, kept);
+  if (kept.location.git) located.set(workspace, kept);
   else located.delete(workspace);
   return kept;
 }
@@ -791,8 +782,7 @@ function locatedAfresh(located: Map<string, KeptLocation>, workspace: string): K
  * A `lookupCheckout` for many workspaces over one connection, as the daemon answers per request: each workspace's Git
  * location is kept while the clone there is the one it was read with ({@link stillPlaces}), and read afresh, its remote
  * too, once another checkout takes its path or a folder between the workspace and its top level becomes a repository of
- * its own. A missing folder replaces a kept location until its path reappears. An existing folder outside Git is
- * located again each time, so a later `git init` is seen. A checkout's remote is kept
+ * its own; a folder outside Git is located again each time, so a later `git init` is seen. A checkout's remote is kept
  * while its repository's config files read the same and Git answered its read or ran to its time limit
  * ({@link keptRemoteKey}), so a remote changed in place names its repository at the next lookup. The database is read
  * on every call, so adoption and new records show at once.
@@ -807,7 +797,7 @@ export function createCheckoutResolver(db: FileReader): (workspace: string) => C
       throw error;
     }
     const known = located.get(workspace);
-    const kept = known !== undefined && locationStillCurrent(known) ? known : locatedAfresh(located, workspace);
+    const kept = known !== undefined && stillPlaces(known) ? known : locatedAfresh(located, workspace);
     const placement = placementAt(db, kept.location, () => keptRemoteKey(kept), kept.id);
     return placement === undefined ? undefined : { placement, kept };
   };
@@ -831,7 +821,7 @@ const resolverLocations = new WeakMap<(workspace: string) => CheckoutContext | u
  */
 export function resolverPlaced(resolver: (workspace: string) => CheckoutContext | undefined, workspace: string): KeptLocation | undefined {
   const kept = resolverLocations.get(resolver)?.get(workspace);
-  return kept?.location.git === true && stillPlaces(kept) ? kept : undefined;
+  return kept !== undefined && stillPlaces(kept) ? kept : undefined;
 }
 
 /** A checkout a resolver gives, and whether what Rerail recorded places it ({@link recordedPlacement}), not its remote alone. */

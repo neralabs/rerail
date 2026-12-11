@@ -36,10 +36,10 @@ import {
   followsGitignore,
   isOwnRow,
   locationNow,
-  locationStillCurrent,
   recordedCheckoutsReader,
   recordedCheckoutsVersionReader,
   recordStartedWorktree,
+  stillPlaces,
   type KeptLocation,
   type RecordedCheckouts,
   type RecordedCheckoutStatus,
@@ -1057,14 +1057,19 @@ export class CheckoutCatalogs {
    */
   #read(entries: readonly CheckoutEntry[], placeAgain: boolean): void {
     const roots = entries.map(entry => entry.root);
-    let recorded = ownRows(entries, this.#recorded.read(roots), placeAgain);
+    let rows = this.#recorded.read(roots);
+    const recorded = ownRows(entries, rows, placeAgain);
     // One pass over Git's registries for every worktree this read records, and a worktree recorded here may hold another
     // of the entries, so all of them are read again with its row.
     const registries = new WorktreeRegistryPass();
     if (entries.filter(entry => !recorded.has(entry.root) && this.#recordWorktree(entry, registries)).length > 0) {
-      recorded = ownRows(entries, this.#recorded.read(roots), false);
+      rows = this.#recorded.read(roots);
     }
-    for (const entry of entries) this.#apply(entry, recorded.get(entry.root));
+    // Placement may also change without a write, when a stopped worktree returns to its recorded path.
+    for (const entry of entries) {
+      const row = rows.get(entry.root);
+      this.#apply(entry, row !== undefined && ownRow(entry, row.cloneId, false) ? row : undefined);
+    }
   }
 
   #apply(entry: CheckoutEntry, recorded: RecordedCheckoutStatus | undefined): void {
@@ -1087,12 +1092,9 @@ export class CheckoutCatalogs {
 
   /** Records `entry` when it is a worktree of a started clone (`recordStartedWorktree`) by `registries`; whether it did. */
   #recordWorktree(entry: CheckoutEntry, registries: WorktreeRegistryPass): boolean {
-    if (entry.location?.missing === true) {
-      if (locationStillCurrent(entry.location)) return false;
-      entry.location = undefined;
-    }
+    // A folder outside Git may become a checkout, so a location outside Git is read afresh and only a Git one is kept.
     const kept = entry.location?.location.git === true ? entry.location : locationNow(entry.root);
-    if (kept.location.git || kept.missing) entry.location = kept;
+    if (kept.location.git) entry.location = kept;
     return recordStartedWorktree(this.database, entry.root, kept.location, registries);
   }
 
@@ -1159,10 +1161,10 @@ function ownRow(entry: CheckoutEntry, cloneId: string, placeAgain: boolean): boo
   return own;
 }
 
-/** `entry`'s folder as it is now: its kept location while it still answers ({@link locationStillCurrent}), else read afresh. */
+/** `entry`'s folder as it is now: its kept location while that still places it ({@link stillPlaces}), else read afresh. */
 function placedNow(entry: CheckoutEntry): KeptLocation {
   const kept = entry.location;
-  entry.location = kept !== undefined && locationStillCurrent(kept) ? kept : locationNow(entry.root);
+  entry.location = kept !== undefined && stillPlaces(kept) ? kept : locationNow(entry.root);
   return entry.location;
 }
 
