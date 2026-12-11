@@ -327,6 +327,8 @@ impl Block {
         // Its references (`Rel`, `RelSpan`) are read by address: its bytes' provenance is exposed once, here.
         let _ = base.expose_provenance();
         let dirty = backing.is_some();
+        #[cfg(windows)]
+        let is_anon = file.is_none() && backing.is_none();
         let ext = Arc::new(Extent { top: AtomicUsize::new(top), base: AtomicUsize::new(base as usize), ..Extent::default() });
         // Only an anonymous block's pages go to the OS: a slab's are the device buffer's, and a file's are written back.
         let ledger = crate::ledger::Ledger::new(base, reserved, file.is_none() && backing.is_none(), ext.clone());
@@ -346,7 +348,7 @@ impl Block {
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             gpu: std::sync::Mutex::new(None),
             #[cfg(windows)]
-            committed: AtomicUsize::new(if file.is_none() && backing.is_none() { 0 } else { reserved }),
+            committed: AtomicUsize::new(if is_anon { 0 } else { reserved }),
         }
     }
 
