@@ -4,14 +4,17 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
-import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
+import { lookupCheckoutAt, recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
+import { repositoryIdentityLocation } from "../../../../src/engine/catalog/repository-identity.js";
 import {
   checkoutRecordedRules,
   RecordedRuleCache,
   recordedRepositoryRules,
   recordedRuleFiles,
   recordEveryRepositoryRules,
+  ruleFilesRecordedFor,
   SIBLING_READ_INTERVAL_MS,
+  writeRuleIntoCheckout,
 } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { checkoutRuleFiles, checkouts } from "../../../../src/engine/storage/schema.js";
 import { eq } from "drizzle-orm";
@@ -541,5 +544,120 @@ describe("review invariants: security, auto-registered main, single-pass recordi
       { repositoryKey: target.repositoryKey, ruleId: "shared", files: [join(target.path, ".rerail", "rules", "shared.json")] },
     ]);
     expect(modeIn(b, target.path, "shared")).toBe("steer");
+  });
+
+  it("does not fail on FK when reading rules for an unrecorded linked worktree or fresh clone of a known remote", async () => {
+    const remote = await bareRemote();
+    const db = await temporaryDatabase();
+    const main = await cloneOn(db, remote, "main");
+    writeRule(main.path, "committed.json", jsonRule("committed", "steer"));
+    git(main.path, "add", ".");
+    git(main.path, "commit", "--quiet", "-m", "add rule");
+
+    // Linked worktree added after main was recorded — has NO row in `checkouts`.
+    const unrecordedWt = join(dirname(main.path), "later-wt");
+    git(main.path, "worktree", "add", "--quiet", "-b", "later", unrecordedWt);
+    writeRule(unrecordedWt, "wt-only.json", jsonRule("wt-only", "log"));
+    const wtContext = lookupCheckoutAt(db, repositoryIdentityLocation(unrecordedWt));
+    expect(wtContext).toBeDefined();
+    expect(() => recordedRuleFiles(db, testBundle(), wtContext!)).not.toThrow();
+    const wtCatalog = sessionRuleCatalog(testBundle(), unrecordedWt, recordedRuleFiles(db, testBundle(), wtContext!));
+    expect(wtCatalog.documents.has("committed")).toBe(true);
+    expect(wtCatalog.documents.has("wt-only")).toBe(true);
+
+    // Fresh clone of the same remote — placed by remote alone, NO row in `checkouts`.
+    const freshClone = join(dirname(main.path), "fresh-clone");
+    git(dirname(main.path), "clone", "--quiet", main.path, freshClone);
+    git(freshClone, "remote", "set-url", "origin", git(main.path, "remote", "get-url", "origin"));
+    const freshContext = lookupCheckoutAt(db, repositoryIdentityLocation(freshClone));
+    expect(freshContext).toBeDefined();
+    expect(() => recordedRuleFiles(db, testBundle(), freshContext!)).not.toThrow();
+  });
+
+  it("omits identical committed copies in linked worktrees from export left-out report, and reports differing overrides", async () => {
+    const remote = await bareRemote();
+    const db = await temporaryDatabase();
+    const main = await cloneOn(db, remote, "main");
+    writeRule(main.path, "shared.json", jsonRule("shared", "steer"));
+    git(main.path, "add", ".");
+    git(main.path, "commit", "--quiet", "-m", "add shared rule");
+
+    const linked = join(dirname(main.path), "wt-same");
+    git(main.path, "worktree", "add", "--quiet", "-b", "wt-same", linked);
+    recordCheckout(db, linked, "person");
+
+    // Identical committed copy in the linked worktree must NOT be reported as left out.
+    expect(recordEveryRepositoryRules(db, testBundle())).toEqual([]);
+
+    // Editing the linked worktree's copy makes it a local override that IS reported.
+    writeRule(linked, "shared.json", jsonRule("shared", "log"));
+    expect(recordEveryRepositoryRules(db, testBundle())).toEqual([
+      expect.objectContaining({
+        path: join(linked, ".rerail", "rules", "shared.json"),
+        reason: expect.stringContaining("merge into a main checkout to export"),
+      }),
+    ]);
+  });
+
+  it("skips a newer-Rerail .rerail row cleanly in catalog reads without throwing or deleting the DB row", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("wt-downgrade");
+    writeRule(main, "good.json", jsonRule("good", "steer"));
+    const mainContext = recordCheckout(db, main, "person");
+    recordedRuleFiles(db, testBundle(), mainContext);
+
+    // Simulate a newer Rerail writing a `.rerail` row with an extra field (`futureField`) rejected by `storedRerailRuleSchema`.
+    db.$client.prepare(
+      "INSERT INTO checkout_rule_files (checkout_path, file_name, rule_id, document_json, payload_hash, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run(
+      main,
+      "future.rerail",
+      "future-rule",
+      JSON.stringify({ kind: "rerail", stored: { id: "future-rule", source: ".policy \"future-rule\"\n", files: {}, futureField: 1 } }),
+      "sha256:future",
+      Date.now(),
+    );
+
+    const files = ruleFilesRecordedFor(db, mainContext.repositoryKey);
+    const catalog = sessionRuleCatalog(testBundle(), linked, files);
+    expect(catalog.documents.has("good")).toBe(true);
+    expect(catalog.documents.has("future-rule")).toBe(false);
+    expect(catalog.skipped).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: join(main, ".rerail", "rules", "future.rerail") }),
+    ]));
+    // The DB row remains intact for when the user upgrades again.
+    expect(db.select().from(checkoutRuleFiles).where(eq(checkoutRuleFiles.ruleId, "future-rule")).all()).toHaveLength(1);
+  });
+
+  it("rolls back overwritten helper files under --replace when a later target is refused", async () => {
+    const dir = physicalPath(await temporaryDirectory());
+    const helperPath = join(dir, ".rerail", "rules", "lib", "helper.rerail");
+    mkdirSync(dirname(helperPath), { recursive: true });
+    writeFileSync(helperPath, "// original helper\n");
+    // Place a directory at the rule target path AFTER preflight cannot run or via a conflicting write:
+    // Use a subdirectory at the rule target (which preflight catches) vs testing mid-loop refusal with a read-only parent:
+    const ruleDir = join(dir, ".rerail", "rules");
+    // To exercise mid-loop failure after helper overwrite, create a non-writable target file on POSIX (skip on Windows).
+    const ruleTarget = join(ruleDir, "multi.rerail");
+    writeFileSync(ruleTarget, "// original rule\n");
+    if (process.platform !== "win32") {
+      chmodSync(ruleTarget, 0o400);
+      try {
+        const result = writeRuleIntoCheckout(dir, {
+          ruleId: "multi",
+          fileName: "multi.rerail",
+          document: {
+            kind: "rerail",
+            stored: { id: "multi", source: "// updated rule\n", files: { "lib/helper.rerail": "// updated helper\n" } },
+          },
+        }, { replace: true });
+        expect("refused" in result).toBe(true);
+        // Helper file must be restored to its original contents, not left half-written.
+        expect(readFileSync(helperPath, "utf8")).toBe("// original helper\n");
+      } finally {
+        chmodSync(ruleTarget, 0o600);
+      }
+    }
   });
 });

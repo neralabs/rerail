@@ -20,7 +20,7 @@
  * gone from disk runs nowhere, and its rows go with it once Rerail forgets the checkout (`checkouts` cascade).
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import { withoutBusyWait, type RerailDatabase } from "../../storage/database.js";
@@ -32,6 +32,7 @@ import { readRuleFileText } from "../rule-documents.js";
 import {
   createdRulesDirectory,
   storedRerailRuleOf,
+  storedRerailRuleSchema,
   writtenRerailRule,
   type StoredRerailRule,
 } from "../rerail-rules/created-rerail-rule.js";
@@ -142,6 +143,12 @@ function recordCheckout(db: RerailDatabase, installed: RuleCatalog, checkoutPath
   const snapshot = readCheckoutRuleSnapshot(installed, checkoutPath);
   if (lastRecorded.get(memoKey) === snapshot.catalog) return "unchanged";
   if (snapshot.unreadableFolder) return "unchanged";
+  // Skip writing `checkout_rule_files` when no `checkouts` row exists for `checkoutPath` (e.g. an unrecorded worktree
+  // or fresh clone placed by clone/remote alone): its own folder is still read directly from disk by `worktreeRuleCatalog`,
+  // and inserting without a parent `checkouts` row would fail on the foreign key.
+  const hasCheckoutRow = db.select({ path: checkouts.checkoutPath }).from(checkouts)
+    .where(eq(checkouts.checkoutPath, checkoutPath)).get() !== undefined;
+  if (!hasCheckoutRow) return "unchanged";
   const rows = db.select({
     fileName: checkoutRuleFiles.fileName, ruleId: checkoutRuleFiles.ruleId, payloadHash: checkoutRuleFiles.payloadHash,
   }).from(checkoutRuleFiles).where(eq(checkoutRuleFiles.checkoutPath, checkoutPath)).all();
@@ -157,8 +164,13 @@ function recordCheckout(db: RerailDatabase, installed: RuleCatalog, checkoutPath
   }
   const removals = rows.filter(row => !snapshot.loadedOwnFiles.has(row.fileName) && !rowStands(row, snapshot.ownFileIds)).map(row => row.fileName);
   if (writes.length > 0 || removals.length > 0) {
+    let skipped = false;
     try {
       withoutBusyWait(db, () => db.transaction(tx => {
+        if (tx.select({ path: checkouts.checkoutPath }).from(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).get() === undefined) {
+          skipped = true;
+          return;
+        }
         for (const fileName of removals) {
           tx.delete(checkoutRuleFiles).where(and(eq(checkoutRuleFiles.checkoutPath, checkoutPath), eq(checkoutRuleFiles.fileName, fileName))).run();
         }
@@ -172,6 +184,7 @@ function recordCheckout(db: RerailDatabase, installed: RuleCatalog, checkoutPath
       if (isBusy(error)) return "busy";
       throw error;
     }
+    if (skipped) return "unchanged";
   }
   lastRecorded.set(memoKey, snapshot.catalog);
   return writes.length > 0 || removals.length > 0 ? "wrote" : "unchanged";
@@ -251,21 +264,42 @@ export function checkoutRecordedRules(db: RerailDatabase, checkoutPath: string):
  */
 const writtenPaths = new Map<string, string>();
 
-/** A recorded rule as a file of the worktree pack (`RuleFile.recorded`); a `.rerail` rule is written out under `created-rules/`. */
+/**
+ * A recorded rule as a file of the worktree pack (`RuleFile.recorded`); a `.rerail` rule is validated and written out
+ * under `created-rules/`. A row written by a newer Rerail (extra fields, unknown kind, or write failure) is never
+ * thrown into catalog reads — it is returned with `problem` so `worktreeRuleCatalog` reports it in `skipped` under its
+ * main checkout path while other rules keep running and the DB row stays intact.
+ */
 function ruleFileOf(db: RerailDatabase, rule: RecordedRow): RuleFile {
   const from = join(rule.checkoutPath, WORKTREE_RULES_FOLDER, rule.fileName);
-  const recorded = { from, checkoutPath: rule.checkoutPath, payloadHash: rule.payloadHash };
-  if (rule.document.kind === "json") {
-    return { name: rule.fileName, path: from, regular: true, size: Buffer.byteLength(rule.document.text), text: rule.document.text, recorded };
+  const recorded = { from, checkoutPath: rule.checkoutPath, payloadHash: rule.payloadHash, ruleId: rule.ruleId };
+  const doc = rule.document as unknown;
+  if (doc !== null && typeof doc === "object" && "kind" in doc && doc.kind === "json" && "text" in doc && typeof doc.text === "string") {
+    return { name: rule.fileName, path: from, regular: true, size: Buffer.byteLength(doc.text), text: doc.text, recorded };
   }
-  const directory = createdRulesDirectory(db.$client.name);
-  const key = `${directory}\0${rule.payloadHash}`;
-  let path = writtenPaths.get(key);
-  if (path === undefined || !existsSync(path)) {
-    path = writtenRerailRule(directory, rule.document.stored);
-    writtenPaths.set(key, path);
+  if (doc !== null && typeof doc === "object" && "kind" in doc && doc.kind === "rerail" && "stored" in doc) {
+    const parsed = storedRerailRuleSchema.safeParse(doc.stored);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const problem = `${issue?.path.join(".") ?? ""} ${issue?.message ?? "is not a stored .rerail rule"}`.replace(/\s+/gu, " ").trim();
+      return { name: rule.fileName, path: from, regular: true, size: 0, problem, recorded };
+    }
+    const directory = createdRulesDirectory(db.$client.name);
+    const key = `${directory}\0${rule.payloadHash}`;
+    try {
+      let path = writtenPaths.get(key);
+      if (path === undefined || !existsSync(path)) {
+        path = writtenRerailRule(directory, parsed.data);
+        writtenPaths.set(key, path);
+      }
+      return { name: rule.fileName, path, regular: true, size: Buffer.byteLength(parsed.data.source), recorded };
+    } catch (error) {
+      const problem = error instanceof Error ? error.message : String(error);
+      return { name: rule.fileName, path: from, regular: true, size: 0, problem, recorded };
+    }
   }
-  return { name: rule.fileName, path, regular: true, size: Buffer.byteLength(rule.document.stored.source), recorded };
+  const kind = doc !== null && typeof doc === "object" && "kind" in doc ? String((doc as { kind?: unknown }).kind) : "unknown";
+  return { name: rule.fileName, path: from, regular: true, size: 0, problem: `unsupported recorded rule document kind "${kind}"`, recorded };
 }
 
 /**
@@ -339,15 +373,14 @@ export class RecordedRuleCache {
     if (!readonly && recordCheckoutRules(this.#db, installed, checkout, now) === "wrote") changed = true;
     const siblingsReadAt = this.#siblingsReadAt.get(checkout.repositoryKey);
     if (siblingsReadAt === undefined || now - siblingsReadAt >= SIBLING_READ_INTERVAL_MS) {
-      this.#siblingsReadAt.set(checkout.repositoryKey, now);
       const onDiskMain = mainCheckoutsOnDisk(this.#db, checkout.repositoryKey);
       const signature = onDiskMain.join("\0");
       const previous = this.#contributors.get(checkout.repositoryKey);
       if (previous !== undefined && previous !== signature) changed = true;
       this.#contributors.set(checkout.repositoryKey, signature);
-      if (!readonly && combined(onDiskMain.map(path => recordCheckout(this.#db, installed, path, now))) === "wrote") {
-        changed = true;
-      }
+      const results = readonly ? [] : onDiskMain.map(path => recordCheckout(this.#db, installed, path, now));
+      if (results.includes("wrote")) changed = true;
+      if (!results.includes("busy")) this.#siblingsReadAt.set(checkout.repositoryKey, now);
     }
     return changed;
   }
@@ -374,7 +407,7 @@ export function recordEveryRepositoryRules(db: RerailDatabase, installed: RuleCa
   for (const repositoryKey of keys) {
     recordRepositoryRules(db, installed, repositoryKey);
     const onDisk = checkoutsOnDisk(db, repositoryKey);
-    const winners = new Map<string, string>();
+    const winners = new Map<string, { readonly checkoutPath: string; readonly payloadHash: string | undefined }>();
     for (const checkout of onDisk) {
       if (checkout.main) {
         const snapshot = readCheckoutRuleSnapshot(installed, checkout.checkoutPath);
@@ -382,31 +415,37 @@ export function recordEveryRepositoryRules(db: RerailDatabase, installed: RuleCa
           leftOut.push({ repositoryKey, path: skipped.path, reason: skipped.reason });
         }
         for (const [fileName, loaded] of snapshot.loadedOwnFiles) {
+          const document = recordedDocumentOf(loaded);
+          const payloadHash = document === undefined ? undefined : payloadHashOf({ fileName, document });
           const winner = winners.get(loaded.ruleId);
           if (winner === undefined) {
-            winners.set(loaded.ruleId, checkout.checkoutPath);
-          } else {
+            winners.set(loaded.ruleId, { checkoutPath: checkout.checkoutPath, payloadHash });
+          } else if (payloadHash === undefined || winner.payloadHash !== payloadHash) {
             leftOut.push({
               repositoryKey,
               path: join(checkout.checkoutPath, WORKTREE_RULES_FOLDER, fileName),
-              reason: `rule ${loaded.ruleId} is already exported from ${winner}`,
+              reason: `rule ${loaded.ruleId} is already exported from ${winner.checkoutPath}`,
             });
           }
         }
       } else {
         const snapshot = readCheckoutRuleSnapshot(installed, checkout.checkoutPath);
         for (const [fileName, loaded] of snapshot.loadedOwnFiles) {
-          if (winners.has(loaded.ruleId)) {
+          const document = recordedDocumentOf(loaded);
+          const payloadHash = document === undefined ? undefined : payloadHashOf({ fileName, document });
+          const winner = winners.get(loaded.ruleId);
+          if (winner !== undefined) {
+            if (payloadHash !== undefined && winner.payloadHash === payloadHash) continue;
             leftOut.push({
               repositoryKey,
               path: join(checkout.checkoutPath, WORKTREE_RULES_FOLDER, fileName),
-              reason: `linked worktree override of ${loaded.ruleId} is local to ${checkout.checkoutPath} (merge into main to export)`,
+              reason: `linked worktree override of ${loaded.ruleId} is local to ${checkout.checkoutPath} (merge into a main checkout to export)`,
             });
           } else {
             leftOut.push({
               repositoryKey,
               path: join(checkout.checkoutPath, WORKTREE_RULES_FOLDER, fileName),
-              reason: `linked worktree rule ${loaded.ruleId} is local to ${checkout.checkoutPath} and not exported (merge into main to export)`,
+              reason: `linked worktree rule ${loaded.ruleId} is local to ${checkout.checkoutPath} and not exported (merge into a main checkout to export)`,
             });
           }
         }
@@ -553,6 +592,24 @@ export function writeRuleIntoCheckout(
   }
   const written: string[] = [];
   const created: string[] = [];
+  const backups: Array<{ readonly path: string; readonly bytes: Buffer }> = [];
+  const rollback = (): void => {
+    for (const path of created) {
+      try {
+        rmSync(path, { force: true });
+      } catch {
+        // Best-effort rollback of files created during this call.
+      }
+    }
+    for (const backup of backups) {
+      try {
+        writeFileSync(backup.path, backup.bytes);
+      } catch {
+        // Best-effort restore of files overwritten during `--replace`.
+      }
+    }
+  };
+  let writingNew: string | undefined;
   try {
     for (const target of targets) {
       const existed = existsSync(target.path);
@@ -560,16 +617,25 @@ export function writeRuleIntoCheckout(
       mkdirSync(dirname(target.path), { recursive: true });
       if (existed) {
         const refusal = pathRefusal(checkoutPath, target.path);
-        if (refusal !== undefined) return { refused: refusal };
+        if (refusal !== undefined) {
+          rollback();
+          return { refused: refusal };
+        }
+        backups.push({ path: target.path, bytes: readFileSync(target.path) });
         writeFileSync(target.path, target.text);
       } else {
+        writingNew = target.path;
         writeFileSync(target.path, target.text, { flag: "wx" });
         created.push(target.path);
+        writingNew = undefined;
       }
       written.push(target.path);
     }
   } catch (error) {
-    for (const path of created) rmSync(path, { force: true });
+    if (writingNew !== undefined && (error as NodeJS.ErrnoException)?.code !== "EEXIST") {
+      created.push(writingNew);
+    }
+    rollback();
     return { refused: `could not write it: ${error instanceof Error ? error.message : String(error)}` };
   }
   return { written };

@@ -447,10 +447,26 @@ export function createRerailApi(
         }
         if (RESULT_ETAG_OPERATIONS.has(operation.id)) {
           const key = `${operation.id}\u0000${normalizedInput(input)}`;
-          // The history a result reads, and the rule catalog (`rules_activity` lists the installed packs' rules), so
-          // a pack installed or removed shows without waiting for a session to write.
+          // The history a result reads, and the rule catalog (`rules_activity` lists the installed packs' and
+          // repository's `.rerail/rules` rules), so a pack or `.rerail/rules` edit shows without waiting for a session
+          // write. Read the scoped catalog before `historyVersion()` so any rule recording it performs is reflected in
+          // the cached version key.
+          let catalogDigest = stores.ruleCatalog().digest;
+          if (operation.id === "rules_activity") {
+            const repositoryKey = typeof input.repository === "string" ? repositoryKeyOf(stores, input.repository) : undefined;
+            let checkout;
+            if (typeof input.checkout === "string") {
+              try {
+                const found = checkoutAt(stores, input.checkout, false).checkout;
+                if (repositoryKey === undefined || found.repositoryKey === repositoryKey) checkout = found;
+              } catch {
+                checkout = undefined;
+              }
+            }
+            catalogDigest = checkoutRuleCatalog(stores, checkout, repositoryKey).digest;
+          }
           const history = stores.historyVersion();
-          const version = history === undefined ? undefined : `${history}\u0000${stores.ruleCatalog().digest}`;
+          const version = history === undefined ? undefined : `${history}\u0000${catalogDigest}`;
           const known = remembered.get(key);
           if (known !== undefined && known.version === version) {
             return conditional(known.etag) ?? context.json(known.result, 200);

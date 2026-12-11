@@ -26,18 +26,16 @@ function recordedCheckout(stores: RerailApiStores, path: string | undefined): Ch
 /** The repository key a stream's `checkout` or `repository` parameter names, or undefined. */
 function streamRepositoryKey(stores: RerailApiStores, checkout: CheckoutContext | undefined, repository: string | undefined): RepositoryKey | undefined {
   if (checkout !== undefined) return checkout.repositoryKey;
-  if (repository === undefined) return undefined;
-  try {
-    return repositoryKeyOf(stores, repository);
-  } catch {
-    return undefined;
-  }
+  return repository === undefined ? undefined : repositoryKeyOf(stores, repository);
 }
 
-/** Stamps of every contributing main checkout's `.rerail/rules/` for `repositoryKey`, read off the main thread. */
-async function repositoryMainRulesStamp(stores: RerailApiStores, repositoryKey: RepositoryKey | undefined): Promise<string> {
-  if (repositoryKey === undefined) return "";
+/** Stamps of every contributing main checkout's `.rerail/rules/` for the stream's repository, read off the main thread. */
+async function repositoryMainRulesStamp(
+  stores: RerailApiStores, checkout: CheckoutContext | undefined, repository: string | undefined,
+): Promise<string> {
   try {
+    const repositoryKey = streamRepositoryKey(stores, checkout, repository);
+    if (repositoryKey === undefined) return "";
     const paths = mainCheckoutsOnDisk(stores.database(), repositoryKey);
     if (paths.length === 0) return "";
     const stamps = await Promise.all(paths.map(async path => {
@@ -156,10 +154,9 @@ function streamToken(stores: RerailApiStores, salt: string, checkout: string | u
     },
     refresh() {
       const found = recordedCheckout(stores, checkout);
-      const repoKey = streamRepositoryKey(stores, found, repository);
       return [
         ...parts.map(({ read, part }) => part.refresh(() => (found === undefined ? Promise.resolve("") : read(stores, found)))),
-        repoRulesPart.refresh(() => repositoryMainRulesStamp(stores, repoKey)),
+        repoRulesPart.refresh(() => repositoryMainRulesStamp(stores, found, repository)),
       ];
     },
   };

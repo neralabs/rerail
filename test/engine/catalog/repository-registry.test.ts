@@ -1417,4 +1417,28 @@ describe("a checkout's record while another process holds the database's write l
       .toEqual([[worktree, 3_000], [main, 1_000]]);
     expect(settingOwners(database)).toEqual([{ owner_kind: "checkout", owner_id: worktree }]);
   });
+
+  it("promotes a Git-verified main checkout from main = false to true on automatic recording, while keeping a worktree with deleted .git at false", async () => {
+    const root = await temporary("rerail-registry-main-promote-");
+    const database = open(join(root, "rerail.sqlite"));
+    const main = gitRepository(join(root, "main"));
+    const worktree = join(root, "feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    recordCheckout(database, main, "person", 1_000);
+    recordCheckout(database, worktree, "person", 1_000);
+
+    // Simulate main having been off-disk during migration or inserted by an older build (`main = false`).
+    database.update(checkouts).set({ main: false }).where(eq(checkouts.checkoutPath, main)).run();
+    recordCheckout(database, main, "automatic", 2_000);
+    expect(database.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, main)).get()?.main).toBe(true);
+
+    // Deleting a linked worktree's `.git` file and keeping its clone id in `.rerail/repository-id` leaves
+    // `location.git === false`, so automatic recording never promotes it to `main = true`.
+    const cloneId = database.select({ cloneId: checkouts.cloneId }).from(checkouts).where(eq(checkouts.checkoutPath, worktree)).get()!.cloneId;
+    unlinkSync(join(worktree, ".git"));
+    mkdirSync(join(worktree, ".rerail"), { recursive: true });
+    writeFileSync(join(worktree, ".rerail", "repository-id"), `${cloneId}\n`);
+    recordCheckout(database, worktree, "automatic", 3_000);
+    expect(database.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, worktree)).get()?.main).toBe(false);
+  });
 });

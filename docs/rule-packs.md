@@ -278,7 +278,7 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 
 - **`rerail update` touches no repository files.** Updating Rerail never edits `.rerail/rules/` in any checkout or worktree. Existing rules keep running, and recorded copies in `checkout_rule_files` are recompiled with the active engine on load and never deleted on a version change.
 - **Downgrades and older Rerails.** Adding `checkout_rule_files` does not raise the database schema floor (`PRAGMA user_version`), so an older Rerail can still open the database safely. If a checkout or recorded row holds a rule document written for a newer Rerail, an older Rerail skips that rule under its main checkout's path while the remaining rules keep running and the recorded row stays intact.
-- **Future format changes and `.rerail/rerail.json`.** Breaking rule-format changes ship with a dual-read release and an explicit per-repository `rerail rules migrate` committed through Git, paired with an optional top-level `.rerail/rerail.json` (`{ "core": ">=X" }`) so teammates on an older Rerail get a clear `rerail update` message instead of a raw schema refusal ([Repository rules and format upgrades](how-setup-works.md#repository-rules-and-format-upgrades)).
+- **Future format changes and `.rerail/rerail.json` (planned).** Breaking rule-format changes are planned to ship with a dual-read release and an explicit per-repository `rerail rules migrate` committed through Git, paired with an optional top-level `.rerail/rerail.json` (`{ "core": ">=X" }`) so teammates on an older Rerail get a clear `rerail update` message instead of a raw schema refusal ([Repository rules and format upgrades](how-setup-works.md#repository-rules-and-format-upgrades)).
 
 </details>
 

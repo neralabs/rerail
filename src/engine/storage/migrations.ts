@@ -11,9 +11,10 @@
  * `schema_migrations`; an id this build does not know (a newer build's step) is left alone.
  */
 import { lstatSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { sql } from "drizzle-orm";
-import { physicalPath, withinCheckout } from "../catalog/checkout-control.js";
+import { physicalPath } from "../catalog/checkout-control.js";
+import { filePlacementInputs, worktreeGitFolderGone } from "../catalog/checkouts/git-placement.js";
 import type { RerailDatabase } from "./database.js";
 import { schemaMigrations } from "./schema.js";
 
@@ -339,17 +340,28 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       for (const row of rows) {
         try {
           if (!statSync(row.checkout_path).isDirectory()) continue;
-          let gitIsFile = false;
-          try {
-            gitIsFile = lstatSync(join(row.checkout_path, ".git")).isFile();
-          } catch {
-            gitIsFile = false;
+          const inputs = filePlacementInputs(row.checkout_path);
+          let isMain: boolean;
+          if (inputs !== undefined) {
+            // Matches Git's `commonDirectory === gitDirectory`: regular clones, submodules and `--separate-git-dir`
+            // clones have no `commondir` file (`linkedCommon === undefined`); linked worktrees do.
+            isMain = inputs.linkedCommon === undefined;
+          } else if (worktreeGitFolderGone(row.checkout_path)) {
+            isMain = false;
+          } else {
+            let gitIsFile = false;
+            try {
+              gitIsFile = lstatSync(join(row.checkout_path, ".git")).isFile();
+            } catch {
+              gitIsFile = false;
+            }
+            isMain = !gitIsFile;
           }
-          if (!gitIsFile) {
+          if (isMain) {
             database.run(sql`UPDATE checkouts SET main = true WHERE checkout_path = ${row.checkout_path}`);
           }
         } catch {
-          // Off-disk checkout stays false.
+          // Off-disk checkout stays false (automatic recording promotes it when Git confirms it is main).
         }
       }
     },
@@ -363,15 +375,25 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       addColumn(database, "sessions", "checkout_path", "text");
       const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
       if (!tables.has("sessions")) return;
-      const recordedCheckouts = tables.has("checkouts")
-        ? database.all<{ checkout_path: string }>(sql`SELECT checkout_path FROM checkouts`).map(row => row.checkout_path)
-            .sort((left, right) => right.length - left.length)
-        : [];
-      const rows = database.all<{ session_id: string; cwd: string }>(sql`SELECT session_id, cwd FROM sessions WHERE checkout_path IS NULL`);
-      for (const row of rows) {
-        const real = physicalPath(row.cwd);
-        const matched = recordedCheckouts.find(checkout => withinCheckout(checkout, real)) ?? real;
-        database.run(sql`UPDATE sessions SET checkout_path = ${matched} WHERE session_id = ${row.session_id}`);
+      const checkoutLookup = new Map<string, string>();
+      if (tables.has("checkouts")) {
+        for (const row of database.all<{ checkout_path: string }>(sql`SELECT checkout_path FROM checkouts`)) {
+          const normalized = resolve(row.checkout_path);
+          checkoutLookup.set(process.platform === "win32" ? normalized.toLowerCase() : normalized, row.checkout_path);
+        }
+      }
+      const matchCheckout = (real: string): string => {
+        for (let current = resolve(real); ; current = dirname(current)) {
+          const hit = checkoutLookup.get(process.platform === "win32" ? current.toLowerCase() : current);
+          if (hit !== undefined) return hit;
+          const parent = dirname(current);
+          if (parent === current) return real;
+        }
+      };
+      const cwds = database.all<{ cwd: string }>(sql`SELECT DISTINCT cwd FROM sessions WHERE checkout_path IS NULL`);
+      const update = database.$client.prepare("UPDATE sessions SET checkout_path = ? WHERE checkout_path IS NULL AND cwd = ?");
+      for (const { cwd } of cwds) {
+        update.run(matchCheckout(physicalPath(cwd)), cwd);
       }
     },
   },

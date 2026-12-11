@@ -57,12 +57,14 @@ export interface RuleFile {
   readonly size: number;
   /** A JSON rule file's text as Rerail recorded it, read instead of `path`. */
   readonly text?: string;
+  /** Pre-detected problem (e.g. a recorded row written by a newer Rerail that this build cannot load). */
+  readonly problem?: string;
   /**
    * Set for a file another checkout of the repository holds, as Rerail recorded it (`recorded-rules.ts`): `from` is
-   * that file's path (which a reason it is left out names), `checkoutPath` is the origin checkout root, and
-   * `payloadHash` is its stored content digest for cheap catalog stamping.
+   * that file's path (which a reason it is left out names), `checkoutPath` is the origin checkout root, `ruleId` is
+   * its recorded rule id, and `payloadHash` is its stored content digest for cheap catalog stamping.
    */
-  readonly recorded?: { readonly from: string; readonly checkoutPath: string; readonly payloadHash?: string };
+  readonly recorded?: { readonly from: string; readonly checkoutPath: string; readonly payloadHash?: string; readonly ruleId?: string };
 }
 
 /** One own rule file that loaded cleanly during a single-pass folder read. */
@@ -246,13 +248,14 @@ function readRuleFile(file: RuleFile, described: ReadonlyMap<string, RrDescripti
 
 /** The engine's reading of each `.rerail` file among `files`, by path, in one call. */
 function describedRerailFiles(files: readonly RuleFile[], describe: RerailDescriber): ReadonlyMap<string, RrDescription> {
-  const paths = files.filter(isRerailFile).map(file => file.path);
+  const paths = files.filter(file => isRerailFile(file) && file.problem === undefined).map(file => file.path);
   const rows = describe(paths);
   return new Map(paths.map((path, at) => [path, rows[at]!] as const));
 }
 
-/** Why a file in the rules folder is left out unread: it is not a regular file, or it is larger than 1 MiB. */
+/** Why a file in the rules folder is left out unread: a pre-detected problem, not a regular file, or larger than 1 MiB. */
 function fileProblem(file: RuleFile): string | undefined {
+  if (file.problem !== undefined) return file.problem;
   if (!file.regular) return "it is not a regular file";
   return file.size > MAX_RULE_FILE_BYTES ? "it is larger than 1 MiB" : undefined;
 }
@@ -340,6 +343,7 @@ function readDocuments(
     const read = unread === undefined ? readRuleFile(file, described) : { problem: unread };
     if (file.recorded !== undefined) {
       if (ownFailedFileNames.has(file.name)) continue;
+      if (file.recorded.ruleId !== undefined && ownIds.has(file.recorded.ruleId)) continue;
       if ("document" in read && ownIds.has(read.document.rule.id)) continue;
     } else {
       const id = "document" in read
@@ -500,7 +504,7 @@ export function worktreeRuleOrigin(catalog: RuleCatalog, ruleId: string): Worktr
 
 /** Cheap stamp of recorded files: uses stored `payloadHash` when available instead of joining full rule texts. */
 function recordedFilesStamp(recorded: readonly RuleFile[]): string {
-  return recorded.map(file => `${file.name}\0${file.recorded?.checkoutPath ?? ""}\0${file.recorded?.payloadHash ?? file.path}\0${file.recorded?.payloadHash === undefined ? (file.text ?? "") : ""}`).join("\n");
+  return recorded.map(file => `${file.name}\0${file.recorded?.checkoutPath ?? ""}\0${file.recorded?.payloadHash ?? file.path}\0${file.problem ?? ""}\0${file.recorded?.payloadHash === undefined ? (file.text ?? "") : ""}`).join("\n");
 }
 
 /** Whether `directory` exists on disk as a directory (even if unreadable/unlistable). */

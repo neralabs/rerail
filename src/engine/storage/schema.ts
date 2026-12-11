@@ -863,8 +863,9 @@ function pathWithinCheckout(column: SQL | SQLiteColumn, root: string): SQL {
  * 1. Its canonical `checkout_path` equals `checkoutPath`, OR
  * 2. It is a legacy/older-build row with `checkout_path IS NULL` whose `cwd` falls inside `checkoutPath` and not inside
  *    a deeper recorded checkout nested under `checkoutPath`, OR
- * 3. It ran an ongoing audit whose canonical `workspace_root` equals `checkoutPath` (so a session started in `main` that
- *    worked in a linked worktree is attributed to that worktree too, keeping session and violation metrics consistent).
+ * 3. It ran an ongoing audit whose canonical `workspace_root` equals `checkoutPath`, OR
+ * 4. It claimed (via `audit_claimants`) a repository-owned ongoing audit whose canonical `workspace_root` equals
+ *    `checkoutPath` (keeping session counts, `sessions_list`, and `sessionsWithViolations` consistent).
  */
 export function sessionInCheckout(checkoutPath: string): SQL {
   return sql`(${sessions.checkoutPath} = ${checkoutPath}
@@ -881,6 +882,14 @@ export function sessionInCheckout(checkoutPath: string): SQL {
       WHERE ${audits.sessionId} = ${sessions.sessionId}
         AND ${audits.origin} = 'ongoing'
         AND ${audits.workspaceRoot} = ${checkoutPath}
+    )
+    OR EXISTS (
+      SELECT 1 FROM ${auditClaimants} claim
+      JOIN ${audits} claimed_audit ON claimed_audit.audit_id = claim.audit_id
+      WHERE claim.session_id = ${sessions.sessionId}
+        AND claimed_audit.session_id IS NULL
+        AND claimed_audit.origin = 'ongoing'
+        AND claimed_audit.workspace_root = ${checkoutPath}
     ))`;
 }
 

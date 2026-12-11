@@ -201,10 +201,16 @@ function repositoryFilter() {
   return key === undefined ? "" : `&repository=${encodeURIComponent(key)}`;
 }
 
-/** `&repository=<key>` plus `&checkout=<path>` when a checkout is in scope, for activity, violations and sessions. */
+/** Whether the scoped repository shows per-checkout controls (more than one accepted checkout on disk). */
+function multiCheckout() {
+  const repo = data.repository ?? data.repositories.find(entry => entry.repositoryKey === ui.scope?.repository);
+  return repo !== undefined && (repo.activeCheckoutCount ?? repo.checkoutCount) > 1;
+}
+
+/** `&repository=<key>` plus `&checkout=<path>` when scoped to one checkout of a multi-checkout repository, for activity, violations and sessions. */
 function historyFilter() {
   let filter = repositoryFilter();
-  if (ui.scope?.checkout !== undefined) filter += `&checkout=${encodeURIComponent(ui.scope.checkout)}`;
+  if (ui.scope?.checkout !== undefined && multiCheckout()) filter += `&checkout=${encodeURIComponent(ui.scope.checkout)}`;
   return filter;
 }
 
@@ -216,10 +222,18 @@ async function loadRepositories() {
 }
 
 async function loadContext() {
+  const hadRepo = data.repository !== null;
+  const before = multiCheckout();
   const body = await fetchFresh(`/api/repository?${scopeQuery()}`, "context");
   if (body === undefined) return false;
   data.repository = body.repository;
   data.checkout = body.checkout;
+  if (hadRepo && multiCheckout() !== before) {
+    for (const slot of ["activity", "activityAll", "recentSessions", "findings", "ruleFindings", "sessions", "sessionFindings"]) {
+      etags.delete(slot);
+    }
+    queued = true;
+  }
   return true;
 }
 

@@ -372,7 +372,13 @@ export function historyCheckout(
 ): string | undefined {
   if (checkout === undefined) return undefined;
   const resolved = physicalPath(checkout);
-  if (caller.kind === "person") return resolved;
+  if (caller.kind === "person") {
+    try {
+      return checkoutAt(stores, resolved, false).checkout.checkoutPath;
+    } catch {
+      return resolved;
+    }
+  }
   if (caller.checkout === undefined) {
     throw new ApiError(403, "agent-not-permitted",
       `a coding agent reads only the history of the repository it works in; connect through Rerail's MCP bridge from a session in that repository, which names it in ${CALLER_CWD_HEADER}`);

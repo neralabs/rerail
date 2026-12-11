@@ -271,14 +271,15 @@ function recordListedCheckout(
   if (by === "automatic") refuseAutomaticRefile(db, located, listed);
   const { cloneId, location } = resolveCloneId(workspace, placed => refusedCheckoutCloneId(db, placed));
   const checkoutPath = physicalPath(location.workspaceRoot);
+  const resolvedListed = listed ?? automaticListing(db, location, checkoutPath, cloneId, by);
   const seen: SeenAt = {
     location,
     checkoutPath,
     cloneId,
     now,
     by,
-    listed: listed ?? automaticListing(db, location, checkoutPath, cloneId, by),
-    verifiedMainPath: verifiedMainCheckout(db, location, checkoutPath, cloneId),
+    listed: resolvedListed,
+    verifiedMainPath: verifiedMainCheckout(db, location, checkoutPath, cloneId, by, resolvedListed),
   };
   const repositoryKey = (records === undefined ? undefined : seenCheckout(db, records, seen))
     // `db` itself, not the transaction's handle, so a line `listedRow` writes names the file; both run on its one connection.
@@ -294,16 +295,22 @@ function recordListedCheckout(
  * inside `main`.
  */
 function verifiedMainCheckout(
-  db: FileReader, location: RepositoryIdentityLocation, checkoutPath: string, cloneId: string,
+  db: FileReader, location: RepositoryIdentityLocation, checkoutPath: string, cloneId: string, by: RecordedBy, listed: boolean,
 ): string | undefined {
   if (!location.git || location.main) return undefined;
+  if (by !== "person") {
+    const worktreeRow = db.select({ cloneId: checkouts.cloneId, accepted: checkouts.accepted })
+      .from(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).get();
+    const willAccept = worktreeRow?.cloneId === cloneId ? worktreeRow.accepted : listed;
+    if (!willAccept) return undefined;
+  }
   const commonDir = physicalPath(dirname(location.identityPath));
   if (basename(commonDir) !== ".git") return undefined;
   const candidate = physicalPath(dirname(commonDir));
   if (candidate === checkoutPath) return undefined;
   const existing = db.select({ cloneId: checkouts.cloneId, accepted: checkouts.accepted, main: checkouts.main })
     .from(checkouts).where(eq(checkouts.checkoutPath, candidate)).get();
-  if (existing?.cloneId === cloneId && existing.accepted && existing.main) return undefined;
+  if (existing !== undefined && (existing.cloneId !== cloneId || (existing.accepted && existing.main))) return undefined;
   try {
     if (!statSync(candidate).isDirectory()) return undefined;
   } catch {
@@ -387,9 +394,10 @@ interface SeenAt {
  */
 function seenCheckout(db: FileReader, records: RecordWriter, seen: SeenAt): RepositoryKey | undefined {
   if (seen.verifiedMainPath !== undefined) return undefined;
-  const recorded = db.select({ cloneId: checkouts.cloneId, repositoryKey: checkouts.repositoryKey }).from(checkouts)
+  const recorded = db.select({ cloneId: checkouts.cloneId, repositoryKey: checkouts.repositoryKey, main: checkouts.main }).from(checkouts)
     .where(eq(checkouts.checkoutPath, seen.checkoutPath)).get();
   if (recorded?.cloneId !== seen.cloneId) return undefined;
+  if (!recorded.main && seen.location.git && seen.location.main) return undefined;
   records.write(database => { recordCheckoutRow(database, seen); });
   return recorded.repositoryKey;
 }
@@ -434,10 +442,14 @@ function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey
   const person = by === "person";
   const existing = tx.select().from(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).get();
   if (existing?.cloneId === cloneId) {
-    // Only a person's recording may update `main` (e.g. if a path was legitimately replaced); an automatic recording
-    // never promotes a linked worktree (`main: false`) to `main: true`.
+    // A person's recording sets `main` directly; an automatic recording may raise `false -> true` only when Git
+    // confirms a real main checkout (`location.git && location.main`), healing rows that were off-disk during
+    // migration or written by an older build without letting a linked worktree promote itself by deleting `.git`.
+    const promoteMain = !person && !existing.main && location.git && location.main;
     tx.update(checkouts)
-      .set(person ? { lastSeenAt: now, accepted: true, acceptedByPerson: true, main: location.main } : { lastSeenAt: now })
+      .set(person
+        ? { lastSeenAt: now, accepted: true, acceptedByPerson: true, main: location.main }
+        : promoteMain ? { lastSeenAt: now, main: true } : { lastSeenAt: now })
       .where(eq(checkouts.checkoutPath, checkoutPath)).run();
     if ((person || existing.accepted) && seen.verifiedMainPath !== undefined) {
       ensureMainCheckoutRow(tx, seen.verifiedMainPath, existing.repositoryKey, cloneId, now, person);

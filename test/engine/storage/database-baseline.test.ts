@@ -22,6 +22,8 @@ import { RERAIL_BASELINE_SCHEMA_STATEMENTS } from "../../../src/engine/storage/b
 import { fixturesPath } from "../../support/oracles.js";
 import { installPack, uninstallPack } from "../../support/installed-packs.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { runProgram } from "../../support/processes/run-program.js";
+import { physicalPath } from "../../../src/engine/catalog/checkout-control.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -858,5 +860,79 @@ describe("a writer's delete", () => {
     deleting.$client.close();
 
     expect(readFileSync(path).toString("latin1")).not.toContain(secret);
+  });
+});
+
+describe("checkouts-main and sessions-checkout-path migrations", () => {
+  function git(cwd: string, ...args: string[]): string {
+    return runProgram("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", "-c", "protocol.file.allow=always", ...args], { cwd }).trim();
+  }
+
+  it("marks regular repos, submodules, and --separate-git-dir clones as main = 1 and linked worktrees as main = 0", async () => {
+    const path = await temporaryDatabase();
+    const workspace = physicalPath(dirname(path));
+    const subSource = join(workspace, "sub-src");
+    await mkdir(subSource, { recursive: true });
+    git(subSource, "init", "-q", "-b", "main");
+    await writeFile(join(subSource, "sub.txt"), "sub\n");
+    git(subSource, "add", ".");
+    git(subSource, "commit", "-q", "-m", "sub");
+
+    const mainRepo = join(workspace, "main-repo");
+    await mkdir(mainRepo, { recursive: true });
+    git(mainRepo, "init", "-q", "-b", "main");
+    await writeFile(join(mainRepo, "README.md"), "# main\n");
+    git(mainRepo, "add", ".");
+    git(mainRepo, "commit", "-q", "-m", "init");
+    git(mainRepo, "submodule", "add", "-q", subSource, "vendor/sub");
+    git(mainRepo, "commit", "-q", "-m", "add submodule");
+    const submodulePath = physicalPath(join(mainRepo, "vendor", "sub"));
+
+    const linkedWt = join(workspace, "linked-wt");
+    git(mainRepo, "worktree", "add", "-q", "-b", "wt", linkedWt);
+
+    const separateWork = join(workspace, "separate-work");
+    const separateGit = join(workspace, "separate.git");
+    git(workspace, "init", "-q", `--separate-git-dir=${separateGit}`, separateWork);
+
+    // Seed pre-migration DB where checkouts-main has not run yet and all rows have main = 0.
+    stampedFile(path, `
+      DELETE FROM schema_migrations WHERE id IN ('checkouts-main', 'sessions-checkout-path');
+      INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0);
+      INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted, accepted_by_person, main) VALUES
+        ('${physicalPath(mainRepo)}', 'repo', 'c1', 0, 0, 1, 1, 0),
+        ('${submodulePath}', 'repo', 'c2', 0, 0, 1, 1, 0),
+        ('${physicalPath(separateWork)}', 'repo', 'c3', 0, 0, 1, 1, 0),
+        ('${physicalPath(linkedWt)}', 'repo', 'c4', 0, 0, 1, 1, 0);
+      INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, checkout_path) VALUES
+        ('s-root', 'codex', '${physicalPath(mainRepo)}', 'repo', 1, NULL),
+        ('s-sub', 'codex', '${join(physicalPath(mainRepo), "vendor")}', 'repo', 2, NULL),
+        ('s-sub2', 'codex', '${join(physicalPath(mainRepo), "vendor")}', 'repo', 3, NULL),
+        ('s-wt', 'codex', '${physicalPath(linkedWt)}', 'repo', 4, NULL);
+    `);
+
+    openRerailDatabase(path).$client.close();
+    const reader = new Database(path, { readonly: true });
+    try {
+      const mainFlags = Object.fromEntries(
+        (reader.prepare("SELECT checkout_path, main FROM checkouts").all() as Array<{ checkout_path: string; main: number }>)
+          .map(row => [row.checkout_path, row.main]),
+      );
+      expect(mainFlags[physicalPath(mainRepo)]).toBe(1);
+      expect(mainFlags[submodulePath]).toBe(1);
+      expect(mainFlags[physicalPath(separateWork)]).toBe(1);
+      expect(mainFlags[physicalPath(linkedWt)]).toBe(0);
+
+      const sessionPaths = Object.fromEntries(
+        (reader.prepare("SELECT session_id, checkout_path FROM sessions").all() as Array<{ session_id: string; checkout_path: string }>)
+          .map(row => [row.session_id, row.checkout_path]),
+      );
+      expect(sessionPaths["s-root"]).toBe(physicalPath(mainRepo));
+      expect(sessionPaths["s-sub"]).toBe(physicalPath(mainRepo));
+      expect(sessionPaths["s-sub2"]).toBe(physicalPath(mainRepo));
+      expect(sessionPaths["s-wt"]).toBe(physicalPath(linkedWt));
+    } finally {
+      reader.close();
+    }
   });
 });

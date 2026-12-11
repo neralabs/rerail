@@ -173,7 +173,7 @@ export function runRulesCommand(
     let dump;
     let leftOut;
     try {
-      // The rules in every checkout's `.rerail/rules/` as they are now, committed or not, go in the dump.
+      // The rules in each accepted main checkout's `.rerail/rules/` as they are now, committed or not, go in the dump.
       leftOut = recordEveryRepositoryRules(db, loadRuleCatalog());
       dump = exportRulesDump(db);
     } finally {
