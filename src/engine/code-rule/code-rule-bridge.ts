@@ -2697,7 +2697,7 @@ export class CodeRuleBridge {
        * watch it.
        */
       worktreeWalks?: WorktreeWalks | (() => WorktreeWalks);
-      /** A watch of the session folder, available before the session joins a shared worktree walk. */
+      /** Supplies the session folder's watch. If omitted, use the watch offered by `worktreeWalks`. */
       sessionWatch?: () => TreeWatch | undefined;
       /**
        * The calls of every agent of the bridge's repository, in its runtime or engine service; its own otherwise. Shared,
@@ -4410,10 +4410,12 @@ export class CodeRuleBridge {
   }
 
   #watchSessionFolder(discovery: SourceDiscovery): void {
-    if (this.#auditor.workingCheckout === undefined) return;
-    // The baseline can outlive the repository's current walk. Resolve that walk only when joining it.
     const walks = this.#worktreeWalks;
-    discovery.notices.use(this.#sessionWatch?.() ?? (typeof walks === "function" ? undefined : walks?.sessionWatch()));
+    // Borrow the fallback watch without keeping the scanner. It can retire before the session joins the shared walk.
+    const watch = this.#sessionWatch !== undefined
+      ? this.#sessionWatch()
+      : (typeof walks === "function" ? walks() : walks)?.sessionWatch();
+    discovery.notices.use(watch);
   }
 
   #sharedWorktreeWalks(): WorktreeWalks {
