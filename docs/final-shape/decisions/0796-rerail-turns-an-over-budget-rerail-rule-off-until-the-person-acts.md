@@ -25,12 +25,14 @@ it off, and says so on every surface the person and the agent read, with what br
    (its common Git folder): no checkout of it runs the set again. The stop is kept in the Rerail home
    (`rr-budget-stops.json`), so a restarted daemon does not make the same run again. It ends only where:
    - the budget the run passed is set higher (`RERAIL_RR_DEADLINE_MS`, `RERAIL_RR_MEMORY_MB`) than when the stop was
-     made, read at the set's next check, so after the daemon restarts with the new value;
-   - a rule file of the set changes (a pack update or an edit): the stop keeps a digest of the files;
+     made, or an override that set it lower is taken away, read once the daemon restarts with the new value;
+   - a rule file of the set changes (a pack update or an edit), or its options, or a rule is turned off or on: the
+     set's key holds each file's bytes, so that is another set, which runs; a worktree whose own copy of a rule
+     differs runs it too, and leaves the other checkouts' stop alone;
    - the person chooses Try again in the dashboard (`repository_rules_try_again`, people only), for the rule or for
      every rule of the repository Rerail turned off.
-   No time ends it. A set whose rules or options differ is another set, which runs; a cold run of any set that
-   completes shows its rules fit, so a stop none of whose rules is left unrun ends (`clearStop`).
+   No time ends it. A rule a cold run of any set completed with, or that a later stop names, is taken out of a stop,
+   on disk, and a stop none of whose rules is left ends (`clearStop`, `rememberStop`).
 2. **Each check of the set is recorded as not checked**, a `budget-exceeded` coverage gap of each rule, as 0781 §5
    records it, saying that Rerail turned the rules off in every checkout of the repository, when, which checkout's run
    passed which budget, that they stay on in the person's settings, and what brings them back (`budgetStopMessage`).
@@ -43,8 +45,9 @@ it off, and says so on every surface the person and the agent read, with what br
 4. **The dashboard says so where the person looks.** The Overview opens with a banner naming the rules Rerail turned
    off, each opening its panel, with Try again for all of them; the rules list badges each `Turned off by Rerail`; its
    panel heads `Turned off by Rerail: over budget.` with the reason and a Try again button.
-5. **The status line says `N rules turned off by Rerail: over budget`**, linked to the dashboard, from the session's
-   repository's stops (`turnedOffRuleCount`), and `N rules` no longer counts them. The latest audit's own item, `N
+5. **The status line says `N rules turned off by Rerail: over budget`**, linked to the dashboard, counting the
+   session's repository's rules that are on and that a stop names (`turnedOffRuleCount`), and `N rules` no longer
+   counts them. A rule the person turns off, or a pack taken out, is not counted. The latest audit's own item, `N
    rules over budget in this checkout`, stays: it also counts rules killed in that audit and rules whose turn never
    came.
 6. **The agent is told, once per stop** (`budgetStopNote`, `RuleSteerDelivery.requestNote`). After a check of a
@@ -64,10 +67,12 @@ for a check (another checkout's cold run of the same set reads more, under a lon
 ## Checked
 
 - `rr-over-budget.test.ts`: a stop holds until a run completes, keeping when it began; it is kept across a restart in
-  the Rerail home; it ends where its budget is set higher, not where it is lowered or the other budget raised; it ends
-  once a rule file changes, and at Try again for the rule named or all of the repository's; in a Git repository it
-  holds in a worktree, and a run completing in either ends it for both; a changed set runs, and a set's completed run
-  ends the stops whose rules it all ran; the version changes with each change a reader shows.
+  the Rerail home; it ends where a low override is taken away, for a first run and a check, and where its budget is
+  set higher, not where it is lowered or the other budget raised; a changed rule file is another set; Try again ends
+  the stops of the rule named or all of the repository's; in a Git repository a stop holds in a worktree, a run
+  completing in either ends it for both, and a worktree whose own copy of a rule differs runs it and leaves the stop;
+  a completed run takes its rules out of other stops, which stays so after a restart; a later stop takes over its
+  rules; the version changes with each change a reader shows.
 - `rr-checkout-session.test.ts`: a first run past its memory stops the set, its checks unrun with the new message; a
   day later a check still runs nothing, and after Try again the next check reads the checkout cold and runs as before;
   a worktree skips the set, the log told once; a check past its memory in one checkout stops the set in the other too.
@@ -78,8 +83,13 @@ for a check (another checkout's cold run of the same set reads more, under a lon
 - `runtime.test.ts`: the note is handed to the session's agent with its next answer, naming no rule, once.
 - `api-rule-settings.test.ts`: a `.rerail` rule of a stopped set reads as on, `inactive` `budget-stop` with its
   reason, since and checkouts, under a new entity tag; the repository's count of rules that are on drops by one; a
-  session's status line answer counts it apart; Try again is refused to a coding agent and, from a person, runs it
+  session's status line answer counts it apart, and no longer once the person turns it off; Try again is refused to a coding agent and, from a person, runs it
   again; a stop made through a link to the checkout is still the repository's.
 - `ui-rule-not-running.test.ts`: the dashboard reads such a rule as not running, turned off by Rerail, with the API's
   reason, and does not count it as on.
+- `ui-rule-not-running.test.ts`, rendered: the rule's panel heads `Turned off by Rerail: over budget.` with the reason and Try again
+  for that rule, also after another rule of the same stop; the Overview's banner names each rule, each opening its
+  panel, with Try again for all; the rules list badges each row, the reason on hover.
+- `api-agent-scope.test.ts`: Try again is refused to a coding agent naming another repository.
+- `setup-cli.test.ts`: `--delete-data` deletes the stops file.
 - `session-presentation.test.ts`: the status line's item and its link.

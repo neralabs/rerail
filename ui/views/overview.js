@@ -157,7 +157,7 @@ function renderLeftOut(root) {
  * The rules Rerail turned off because a run of them passed their budget (decision 0796), each opening its panel, which
  * says why and what to do, and Try again for all of them. Not dismissible: it goes once they run or are turned off.
  */
-function renderBudgetStops(root) {
+export function renderBudgetStops(root) {
   const stopped = rulesArray().filter(stored => stored.enabled && isBudgetStopped(stored));
   const n = stopped.length;
   const ids = stopped.map(stored => stored.rule.id);

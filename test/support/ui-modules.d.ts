@@ -529,6 +529,15 @@ declare module "*/ui/render/panel.js" {
   export function resetPanelScroll(): void;
 }
 
+declare module "*/ui/render/rules.js" {
+  export function renderRuleTable(root: unknown, rules: readonly unknown[]): void;
+}
+
+declare module "*/ui/views/overview.js" {
+  /** The Overview's banner of the `.rerail` rules Rerail turned off for their budget (decision 0796). */
+  export function renderBudgetStops(root: unknown): void;
+}
+
 declare module "*/ui/render/rule-sheet-actions.js" {
   export const sheetState: {
     ruleId: string | null;
