@@ -6,7 +6,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-0.2.7 brings your repository's rules into every worktree. Rules in your main checkout's `.rerail/rules/`, committed or not, now run in every checkout of the repository on your computer, so agents working side by side in their own worktrees are all steered by them. Rerail also handles many open checkouts better: the daemon can use less memory for them, and trouble in one no longer stops or slows sessions in the others. Uninstalling now asks whether to keep your data, and `/rerail-uninstall` no longer stops Rerail in one repository: use `/rerail-stop`.
+0.2.7 makes the rules in `.rerail/rules/` apply to your whole repository, not just the checkout that holds them. After 0.2.6 moved your custom rules there, each ran only in that checkout, and `rerail rules export` skipped them. Now your main checkout's rules, committed or not, run in every checkout of the repository on your computer, and export and import carry them, so export again if you keep a copy. A rule written in a worktree stays there until you merge it.
 
 ## 0.2.6 (2026-12-09)
 
