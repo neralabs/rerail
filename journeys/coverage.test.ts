@@ -8,8 +8,9 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { EXEMPT } from "./exemptions.js";
-import { COMMAND_CASES } from "./generated/commands.js";
+import { COMMAND_CASES } from "./checks/commands.js";
 import { JOURNEYS, type Covers } from "./manifest.js";
+import { REVIEWED_JOURNEYS } from "./review/steps.js";
 import { cliCommands, hosts, routes, skills, slashCommands } from "./support/inventories.js";
 import { KNOWN_BUGS } from "./support/known-bugs.js";
 import { situations } from "./support/situations.js";
@@ -59,6 +60,17 @@ describe("the journeys' manifest", () => {
 
   it("puts each journey's file under the folder of its tier", () => {
     const wrong = JOURNEYS.filter((journey) => journey.tier === "agent" !== journey.file.startsWith("agent/")).map((journey) => `${journey.id}: ${journey.tier} in ${journey.file}`);
+    expect(wrong).toEqual([]);
+  });
+
+  // The flows are the user stories the review shows; a check is never reviewed (README.md, "The two suites").
+  it("reviews the flows and only them, in the manifest's order", () => {
+    expect(REVIEWED_JOURNEYS.map((journey) => journey.id)).toEqual(JOURNEYS.filter((journey) => journey.suite === "flow").map((journey) => journey.id));
+  });
+
+  it("keeps each scripted flow in flows/ and each scripted check in checks/", () => {
+    const folder = { flow: "flows/", check: "checks/" } as const;
+    const wrong = JOURNEYS.filter((journey) => journey.tier === "scripted" && !journey.file.startsWith(folder[journey.suite])).map((journey) => `${journey.id}: a ${journey.suite} in ${journey.file}`);
     expect(wrong).toEqual([]);
   });
 });

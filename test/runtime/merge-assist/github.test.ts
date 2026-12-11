@@ -1,6 +1,6 @@
 import type { ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -175,12 +175,21 @@ describe("gh invocation", () => {
 
   // gh stands in as a shell script, which Windows does not start without a shell; settling on gh's exit is the same code there.
   it.skipIf(WINDOWS)("answers at its timeout even when a process gh started still holds its output open", async () => {
-    // A gh wrapper that does not exec: the shell is stopped, the process it started keeps stdout open for 5 s.
-    writeFileSync(join(home, "gh"), "#!/bin/sh\n/bin/sleep 5 &\nwait\n");
-    const started = Date.now();
-    const error = await createGithubClient({ env, timeoutMs: 300 }).openPullRequests(REPOSITORY).catch((caught: unknown) => caught);
-    expect(error).toMatchObject({ reason: "timeout" });
-    expect(Date.now() - started).toBeLessThan(3_000);
+    const orphanPidFile = join(home, "orphan.pid");
+    // A gh wrapper that does not exec: the shell is stopped, the process it started keeps stdout open until cleaned up.
+    writeFileSync(join(home, "gh"), `#!/bin/sh\n/bin/sleep 60 &\necho $! > '${orphanPidFile}'\nwait\n`);
+    try {
+      const error = await createGithubClient({ env, timeoutMs: 300 }).openPullRequests(REPOSITORY).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ reason: "timeout" });
+      const pid = Number(readFileSync(orphanPidFile, "utf8").trim());
+      // The process gh started is still alive and holding stdout open: the client answered without waiting for it.
+      expect(() => process.kill(pid, 0)).not.toThrow();
+    } finally {
+      try {
+        const pid = Number(readFileSync(orphanPidFile, "utf8").trim());
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+      } catch { /* never written or already exited */ }
+    }
   });
 
   it("stops gh that prints more than 4 MiB", async () => {

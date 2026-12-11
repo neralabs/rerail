@@ -1257,7 +1257,7 @@ pub const PRAGMA: &str = "cross-rounds";
 pub fn document_column(relation: &str) -> Option<usize> {
     match relation {
         "node" | "doc" | "pkg" | "path_part" | "file_name" | "syntax_error" | "cpython_syntax_error" |
-        "source" | "src_line" | "src_line_lf" | "tape_line" | "split_line" | "lf_line" | "line_count" | "parsed"
+        "source" | "src_line" | "src_line_lf" | "tape_line" | "split_line" | "lf_line" | "clone_line" | "line_count" | "parsed"
         // Decision 0055's: a guest and its host are one file (`corpus::guests` attributes its rows to the host).
         | "doc_role" | "doc_root" | "tape_of" | "guest" | "host_node" => Some(0),
         "docof" => Some(1),

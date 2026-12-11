@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { ChildProcess, execFile, spawn } from "node:child_process";
 import { createPrivateKey } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, readFile, rm, truncate, writeFile, type FileHandle } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -540,13 +541,12 @@ Start-Sleep ${HOLD_MS / 1_000}`;
     for (const leased of [files.keyFile, files.certFile]) {
       const lease = await holdLease(leased);
       if (lease !== "held") skip(`python3 could not hold a lease here: ${lease}`);
-      // An open that waited for the lease would hold the start past `rerail daemon start`'s 15 s wait, and the daemon
-      // would serve this computer after the start reported failure. Main refuses the key without opening either file.
-      const started = performance.now();
+      // An open that waited for the lease would wait for the 45 s lease-break time (past this test's 5 s timeout) and
+      // hold the start past `rerail daemon start`'s 15 s wait. Main refuses the key without waiting on the holder.
       const refused = loadDaemonTls(files);
       await expect(refused).rejects.toThrow(`${files.keyFile} is open to other users (mode 0644)`);
       await expect(refused).rejects.not.toBeInstanceOf(TlsKeyExposedError);
-      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(holdersRun()).toBe(true);
       await endHolders();
     }
   }, 5_000);
@@ -649,17 +649,19 @@ Start-Sleep ${HOLD_MS / 1_000}`;
     await writeFile(files.certFile, cert);
     await writeFile(files.keyFile, key);
     const shared = { platform: "win32" as const, acl: { otherReaders: () => ["BU"] } };
-    await beforeEachNodeStart(`Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOLD_MS});`);
-    const { error, ms, left } = await refusal(files, shared);
+    const afterHold = join(root, "preload-finished");
+    await beforeEachNodeStart(
+      `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${HOLD_MS}); require('node:fs').writeFileSync(${JSON.stringify(afterHold)}, '');`,
+    );
+    const { error, ms, waits, left } = await refusal(files, shared);
     expect(error).not.toBeInstanceOf(TlsKeyExposedError);
     expect((error as Error).message).toContain(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only`);
     // Only the start's 10 s timer gives this reason: the process had not begun when the timer ran out.
     expect((error as Error).message).toContain("did not start within 10 s");
-    // The start gave it the whole 10 s.
+    // The start gave it the whole 10 s, then ended the child (1 s exit wait) before the preload's `HOLD_MS` wait finished.
     expect(ms).toBeGreaterThanOrEqual(10_000);
-    // It did not wait for the process to begin, which the preload holds back for `HOLD_MS` from after the spawn: only
-    // such a start takes this long, however long this machine takes to spawn the process and to end it.
-    expect(ms).toBeLessThan(HOLD_MS);
+    expect(waits).toEqual([10_000, 1_000]);
+    expect(existsSync(afterHold)).toBe(false);
     // It ended the process, which on a busy machine may outlast the start's 1 s wait for its exit: `afterEach` waits.
     expect(left).toEqual([]);
   }, HOLDING_CASE_MS);
