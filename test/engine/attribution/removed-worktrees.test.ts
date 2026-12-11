@@ -1,5 +1,5 @@
 import { accessSync, statSync } from "node:fs";
-import { rename } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CheckoutCodeRuleRouter } from "../../../src/engine/code-rule/checkout-code-rule-router.js";
@@ -51,6 +51,34 @@ it("refreshes only the remaining roots without statting worktree roots", { timeo
   refreshAll.mockClear();
   await a.next();
   expectRefresh([s.main, live]);
+});
+
+it.each([
+  { situation: "another session starts there", ownReader: true },
+  { situation: "a regular file replaces the folder", ownReader: false },
+])("stops refreshing a removed reached worktree when $situation", { timeout: 60_000 }, async ({ ownReader }) => {
+  const s = open = await scene();
+  const a = await s.session("a", s.main);
+  const [root] = s.worktrees;
+  await a.write(join(root, "src", "app.py"), CLEAN);
+  const b = ownReader ? await s.session("b", root) : undefined;
+  const refresh = vi.spyOn(CheckoutCatalogs.prototype, "refreshAll");
+  await a.next();
+  expect(refresh.mock.calls.flatMap(([roots]) => [...roots])).toContain(root);
+
+  await removeFolder(root);
+  if (!ownReader) await writeFile(root, "not a worktree folder");
+  await a.turnEnd();
+  await s.settle();
+  refresh.mockClear();
+  await a.next();
+  expect(refresh.mock.calls.flatMap(([roots]) => [...roots])).not.toContain(root);
+
+  if (b !== undefined) {
+    refresh.mockClear();
+    await b.next();
+    expect(refresh.mock.calls.flatMap(([roots]) => [...roots])).toContain(root);
+  }
 });
 
 it("checks edits in a re-added worktree without carrying over the old file's writer", { timeout: 60_000 }, async () => {
