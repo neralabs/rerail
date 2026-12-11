@@ -1,96 +1,89 @@
 # Rules: say when a stored rule cannot run
 
-For the pull request of branch `JeanFrancoisGagne/a-stored-rule-that-cannot-run-says-so`, not opened yet, head ee96be25336e. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-stored-rule-that-cannot-run-says-so`, not opened yet, head 86c9f1d234f3. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
-**What should the CLI say when it cannot validate or run a rule?**
+**What should the CLI say when it cannot check or run a rule?**
 
-**We recommend:** say where validation stopped or why the stored rule does not run.
+**We recommend:** explain why the check stopped or the saved rule cannot run.
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 242 lines in 4 files: 86 ship, 156 are tests and text | Code owner. CLI output changes need a person's approval. | Approval. REVIEW.md requires human review. | 2 |
+| 179 lines in 4 files: 57 ship, 122 are tests and text | Code owner. CLI output changes need a person's approval. | Approval. REVIEW.md requires a person's approval. | 1 |
 
 ## 2. Intent, and the gap
 
 | Change | Intended | Found | Now |
 |---|---|---|---|
-| Stored rule | Keep the draft and explain inactivity _(Issue #724)_ | CLI omits reason or misstates verdict _(Java rule)_ | Closes the gap. |
+| Rule diagnostic | Keep the rule and explain what stopped _(Issue #724)_ | Incorrect verdict or missing reason _(Rule CLI)_ | Closes the gap. |
 
-Issue #724 shows a Java JSON draft tested, added and shown through the CLI.
+A Java rule uses a feature that Rerail's compiler does not yet support. See #724.
 
 <details><summary>Sources at main, and causes</summary>
 
 | Change | Where main states the intent | The cause, and what was measured |
 |---|---|---|
-| Stored rule | The issue gives the API's inactivity reason and asks for it in the CLI. | Test treats a compiler stop as a verdict. Show and Add do not forward the compiler's reason. |
+| Rule diagnostic | The issue gives the CLI output for a Java rule using name resolution. | Test treated the compiler's unsupported feature as a validation error. Show and Add did not give the compiler's reason for those stored rules. |
 
 </details>
 
 ## 3. Where to look
 
-1. **Read first**, 1 min: `src/cli/rule-draft.ts`: the compiler verdict and stored reason. Does Test leave the verdict open? Do Show and both Add writes give the compiler's reason on stderr?
+1. **Read first**, 2 min: `src/cli/rule-draft.ts`: the unchecked verdict and stored rule notice. Does Test report why no cases ran? Do Show and both Add writes keep their stdout?
 
-**Then skim**, 1 min: One Test case checks the unfinished verdict. Three Show rows and two Add rows check the compiler's reason and what stays on stdout.
+**Then skim**, 1 min: Five CLI regression cases cover Test in text and JSON, both Show paths and both Add writes.
 
 ## 4. Risk against verification
 
-<img src="grid.png" width="544" alt="The changes by risk, high on top, against six checks. Inactive rules, medium risk: fails without the fix holds with a limit, independent review holds with a limit, users lose nothing holds with a limit, rules scan: nothing new holds with a limit, Windows 11: no new failure does not hold yet. CI at this head does not hold yet for every change.">
+<img src="grid.png" width="544" alt="The changes by risk, high on top, against six checks. Rule notice, medium risk: rules scan: nothing new does not hold yet, Windows 11: no new failure does not hold yet. CI at this head does not hold yet for every change.">
 
-The CLI says why a saved rule does not run without adding Java support.
+The CLI explains why the unsupported rule cannot run.
 
 <details><summary>Each limit, and each check that does not hold yet</summary>
 
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
-| Inactive rules | fails without the fix | Storage, the shown draft and Add's stdout stay unchanged. |
-| Inactive rules | independent review | The null JSON verdict applies only when an unsupported feature stops compilation. |
-| Inactive rules | users lose nothing | The command still exits 1 when it cannot finish validation. |
-| Inactive rules | rules scan: nothing new | The draft test file ran 30 times on Linux x64 and on Windows 11 at this head with no failed round. |
-| Inactive rules | Windows 11: no new failure | This CLI change needs a person's approval. |
-| Inactive rules | CI at this head | Hosted CI has not run at this commit. |
+| Rule notice | rules scan: nothing new | The 30 repeats on each system are still due. |
+| Rule notice | Windows 11: no new failure | This CLI change needs a person's approval. |
+| Rule notice | CI at this head | Hosted CI has not run at this commit. |
 
 </details>
 
 ## 5. The changes
 
-**Explain inactive JSON rules**, medium risk: Report unfinished validation and keep Show and Add stdout unchanged.
+**Explain why a rule cannot run**, medium risk: Tell the author what the compiler does not support without hiding the draft or placement.
 
 <details><summary><b>6. The decisions</b></summary>
 
-**What should an unsupported test exit mean?**
+**What exit code should an unchecked test use?**
 
-**We chose** Keep exit 1 and report unfinished validation with valid: null. **Would change our mind:** Revisit if the CLI defines a separate exit code for an unchecked draft.
+**We chose** Keep exit 1 and report unchecked validation with valid: null. **Would change our mind:** Revisit if the CLI defines a separate exit code for an unchecked draft.
 
 | Option | What a user gets | Cost | What it breaks |
 |---|---|---|---|
-| Keep exit 1 **(chosen)** | Scripts still see an unsuccessful test. | Read the report to tell invalid from unchecked. | No exit contract. JSON gives a null verdict. |
-| Return exit 0 | The command exits without an error. | A script can read it as a pass even though no tests ran. | The unsuccessful-test exit. |
+| Keep exit 1 **(chosen)** | Scripts still see an unsuccessful test. | Read the report to tell invalid from unchecked. | No exit contract. |
+| Return exit 0 | The command exits without an error. | A script can read it as a pass even though no cases ran. | The unsuccessful-test exit. |
 
-**Evidence.** The compiler stops before it can check the rest of the draft. It gives a reason but no completed verdict.
+**Evidence.** The Test case supplies two examples. The unchecked report contains no case results.
 
 </details>
 
 <details><summary><b>7. How it fits</b></summary>
 
-The draft stays on Show's stdout. Add's stdout, the rule engine, new-rule placement and migration stay unchanged.
+The rule format, API, native Engine and new-rule placement stay unchanged.
 
-**Shared files.** #1545 places new custom rules in `.rerail/rules/`. Git trial merges with main and #1527 and #1528 are clean. Both pull requests share `docs/reference.md`. No tests ran on those combinations.
+**Shared files.** Main includes #1579 and #1578. Git merged #1496, #1565, #1575, #1576, #1584 and #1587 cleanly. The Git merge conflict in #1528's dashboard code also occurs on main alone; the reference merges cleanly. No tests ran on those combinations.
 
 </details>
 
-<details><summary><b>8. What is not covered</b>: 2 not verified, 4 limits that stay</summary>
+<details><summary><b>8. What is not covered</b>: 1 not verified, 1 limit that stays</summary>
 
-1. **Other unchecked drafts** An unavailable engine or disabled feature can still get an invalid verdict. See #1540.
-2. **Other commands** Move, configured pack Show, pack updates and conversation notices stay unchanged.
+1. **Language support** The fix explains why a Java rule cannot run. It does not add Java name resolution.
 
 **Limits that stay**
 
-- The Test fixture has neither an earlier invalid clause nor any supplied cases.
-- Show compares parsed JSON, not stdout bytes.
-- Add does not read back the edit. Separate buffers do not establish when the CLI writes to each stream.
-- The five name-resolution cases skip if every supported language gains scope. The Java calls case has its own guard.
+- Show compares parsed JSON. Separate buffers do not establish the timing of writes across stdout and stderr.
 
 </details>
 
@@ -100,17 +93,16 @@ We ask no ruling.
 
 <details><summary><b>10. Evidence</b></summary>
 
-The description lists the CLI cases and the JSON compatibility change.
+Reproduce the issue with a Java draft using name resolution, then Show or update the stored rule.
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 and Windows 11 | Draft file | 71 passed on Linux. Windows passed 70 with one platform skip. Without the fix, only the pack-copy row failed on either system because stderr was empty. |
-| Linux x64 | Assertion checks | Dropping the notice or reason failed both Add and all three Show rows. Forwarding only resolves failed only the pack copy. Rewording passed; a false verdict, reversed order or missing ownership failed the affected rows. |
-| Linux x64 | Built CLI and daemon | Two replays per version; four daemon replies at HTTP 200. The two Add and two Show commands kept exit 0 and identical stdout. Only the fixed pack-copy Add printed the new reason. |
-| Linux x64 | Pre-commit and file time | Pre-commit exited 0. Median file time was 8.80 s on main and 10.20 s with the fix, three runs each at different host loads. |
-| Rules review | Reviewer built from the merge base | No new findings. Maximum edited or added complexity was 6. The published reviewer could not load the base's pack. |
-| Git | Trial merges | Trials with main and both overlapping pull requests were clean. |
+| Linux x64 and Windows 11 | Five CLI regression cases | Main failed all five with the tests applied. The merge passed all five. |
+| Linux x64 and Windows 11 | Importer tests | All 41 unit test files passed on main, at the merge and with the Add read-back checks. The Show Me integration test also passed on Linux x64. |
+| Windows 11 | Add write checks | Each skipped write failed its own case. Both Add cases and the compiled CLI replay passed with the writes restored. |
+| Git | Merges | Main and six other pull requests merged cleanly. The Git merge conflict with #1528 is also present on main. |
+| Pre-commit | Add read-back commit | The checks passed. Justfile formatting was skipped because just was unavailable. |
 
-**Sources.** Vitest results and Git merge-tree results.
+**Sources.** Vitest, pre-commit and Git merge-tree output.
 
 </details>
