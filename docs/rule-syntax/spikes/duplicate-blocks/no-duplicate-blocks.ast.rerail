@@ -29,10 +29,10 @@
 // and depth below 256): visit_index has no rows for TypeScript, and the depth tells a node from its first child, which
 // starts where it does.
 .decl at(n: node, v: number)
-at(n, v) :- line(n, a), node_start_column(n, c), ast_depth(n, k), v = (a * 65536 + c) * 256 + k.
+at(n, v) :- node_line_number(n, a), node_start_column(n, c), ast_depth(n, k), v = (a * 65536 + c) * 256 + k.
 .decl sib(d: doc, pv: number, i: number, v: number, h: symbol, a: number, b: number)
 sib(d, pv, i, v, h, a, b) :- child(p, n, i), !kind(n, "comment"), docof(n, d), at(p, pv), at(n, v),
-    h = @tree_digest_hex(n), line(n, a), end_line(n, b).
+    h = @tree_digest_hex(n), node_line_number(n, a), node_end_line_number(n, b).
 .decl gap(d: doc, pv: number, i: number)
 gap(d, pv, i) :- child(p, n, i), kind(n, "comment"), docof(n, d), at(p, pv).
 // after(d, pv, i, w): w is the first sibling after child i (comments skipped).
