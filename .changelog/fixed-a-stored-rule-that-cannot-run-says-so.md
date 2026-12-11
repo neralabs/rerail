@@ -1,0 +1,1 @@
+When a language feature stops compilation, `rerail rules show` explains why a repository or library rule cannot run, and `rerail rules add` gives the same reason after updating a library rule or saving a pack copy. Both keep stdout unchanged. `rerail rules test` reports unfinished validation, exits 1, and gives `valid: null` and the reason in JSON.

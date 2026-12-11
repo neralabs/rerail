@@ -6,6 +6,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { resolveModelPath } from "../runtime/session-paths.js";
 import { z } from "zod";
 import { libraryUpsertBodySchema } from "../api/repository-contracts.js";
+import { languageNotSupportedOf, type CodeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-language-support.js";
 import { parseArguments } from "../daemon/daemon.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
@@ -152,10 +153,14 @@ export interface RuleDraftUncheckedFile {
   message: string;
 }
 
+type UncheckedDraftReason =
+  | { error: string; inactive?: never }
+  | { error?: never; inactive: CodeRuleLanguageNotSupported };
+
 type RuleDraftVerdict =
   | { valid: true; ok: boolean; error?: never }
   | { valid: false; ok: false; error: string }
-  | { valid: null; ok: false; error: string };
+  | ({ valid: null; ok: false } & UncheckedDraftReason);
 
 export type RuleDraftReport = RuleDraftVerdict & {
   /**
@@ -216,9 +221,9 @@ export class RuleDraftError extends Error {
   }
 }
 
-/** Validation could not run (the Engine is unavailable or a feature is off); `rules test` reports `valid: null`. */
+/** Validation could not run; `rules test` reports `valid: null`. */
 class UncheckedRuleDraftError extends RuleDraftError {
-  constructor(message: string) {
+  constructor(message: string, readonly inactive?: CodeRuleLanguageNotSupported) {
     super(message);
     this.name = "UncheckedRuleDraftError";
   }
@@ -354,7 +359,11 @@ function compileCodeRule(rule: CodeRule): { binding: NativeBinding; compiled: Na
   try {
     return { binding, compiled: binding.CodeRuleDslRuntime.compile(sourceText, "json", capabilities) };
   } catch (error) {
-    throw new RuleDraftError(new CodeRuleCompileError(rule.id, errorMessage(error)).message);
+    const reason = errorMessage(error);
+    const inactive = languageNotSupportedOf(reason);
+    const message = new CodeRuleCompileError(rule.id, reason).message;
+    if (inactive !== undefined) throw new UncheckedRuleDraftError(message, inactive);
+    throw new RuleDraftError(message);
   }
 }
 
@@ -829,7 +838,8 @@ export async function testRuleDraftFile(file: string, repo: string): Promise<Rul
     return await testRuleDraft(refuseExperimentsOff(readRuleDraft(file, { bareRule: true })), repo);
   } catch (error) {
     if (error instanceof UncheckedRuleDraftError) {
-      return { ok: false, valid: null, error: error.message, cases: [], repository: null };
+      const reason = error.inactive === undefined ? { error: error.message } : { inactive: error.inactive };
+      return { ok: false, valid: null, ...reason, cases: [], repository: null };
     }
     if (!(error instanceof RuleDraftError)) throw error;
     return { ok: false, valid: false, error: error.message, cases: [], repository: null };
@@ -999,6 +1009,8 @@ export interface AddedRule {
   mode: RuleMode;
   /** What else the person should know: for a `.rerail` rule, that its `.test` blocks could not run, and why. */
   notes: readonly string[];
+  /** The compiler's reason the stored rule does not run, printed separately on stderr. */
+  inactiveNotes: readonly string[];
 }
 
 function libraryWriteError(error: unknown, ruleId: string): RuleDraftError {
@@ -1050,9 +1062,12 @@ function addRerailRuleCopy(
   } catch (error) {
     throw libraryWriteError(error, sourceId);
   }
-  const ruleId = copied.rule.document.rule.id;
-  const name = repositoryName(checkout.checkoutPath);
-  return { ruleId, repositoryName: name, folders: copied.folders, copiedFromRuleId: sourceId, setUp: false, mode: copied.rule.document.rule.mode, notes: [] };
+  const document = copied.rule.document;
+  return {
+    ruleId: document.rule.id, repositoryName: repositoryName(checkout.checkoutPath),
+    folders: copied.folders, copiedFromRuleId: sourceId, setUp: false, mode: document.rule.mode, notes: [],
+    inactiveNotes: storedCodeRuleNotes(document),
+  };
 }
 
 /** An edit `rules add` stores as your rule `id`: a draft's rule, or a `.rerail` rule file. */
@@ -1201,7 +1216,11 @@ function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, chec
   const notes = stored.copiedFromRuleId === null && !personalRulesEnabled()
     ? ["This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/."]
     : [];
-  return { ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes };
+  return {
+    ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders,
+    copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes,
+    inactiveNotes: storedCodeRuleNotes(stored.document),
+  };
 }
 
 /** `edit` stored as your rule, or the {@link RuleDraftError} that says why it is refused. */
@@ -1501,7 +1520,7 @@ function worktreeRuleShown(installed: RuleCatalog, repo: string, id: string): Sh
   }
   return {
     draft: document,
-    notes: [`${id} is this repository's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}): change it by editing its file there.`],
+    notes: [...storedCodeRuleNotes(document), `${id} is this repository's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}): change it by editing its file there.`],
   };
 }
 
@@ -1566,12 +1585,18 @@ function agentReadsLibraryRule(database: RerailDatabase, id: string, cwd: string
   return placed?.recorded === true && users.includes(placed.checkout.repositoryKey);
 }
 
+/** Why a stored JSON code rule cannot run, when the compiler reports an unsupported language or feature. */
+function storedCodeRuleNotes(document: RuleDocument, id = document.rule.id): string[] {
+  const inactive = document.kind === "code" ? compiledCodeRuleLanguageNotSupported(document.rule) : undefined;
+  return inactive === undefined ? [] : [`${id} is stored but does not run: ${clean(inactive.reason)}`];
+}
+
 /** Your rule `own` as `rules show` prints it, seen from `repo`'s repository. */
 function ownRuleShown(database: RerailDatabase, own: LibraryRule, repo: string): ShownRule {
   const checkout = readableCheckout(database, repo);
   const note = ownRuleNote(database, own, repositoryName(checkout?.checkoutPath ?? repo), checkout?.repositoryKey);
   if (own.document.kind === "rerail") return rerailShown(own.document.rule, [note]);
-  return { draft: own.document, notes: [note, ...untitledNotes(own.document)] };
+  return { draft: own.document, notes: [...storedCodeRuleNotes(own.document), note, ...untitledNotes(own.document)] };
 }
 
 /** The By Rerail rule `id` (`bundled`) as `rules show` prints it for `repo`'s repository. */
@@ -1582,9 +1607,7 @@ function byRerailShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bundl
   const notes = [...notRun === undefined ? [] : [`${id} does not run, whether it is on or off. ${clean(notRun)}`], ...shown.notes];
   if (shown.draft.kind === "rerail") return rerailShown(shown.draft.rule, notes);
   const draft = withPackTitle(shown.draft, ruleCatalog);
-  const inactive = draft.kind === "code" ? compiledCodeRuleLanguageNotSupported(draft.rule) : undefined;
-  const inactiveNotes = inactive === undefined ? [] : [`${id} is stored but does not run: ${clean(inactive.reason)}`];
-  return { draft, notes: [...inactiveNotes, ...notes, ...untitledNotes(draft)] };
+  return { draft, notes: [...storedCodeRuleNotes(draft, id), ...notes, ...untitledNotes(draft)] };
 }
 
 function caseLine(result: RuleDraftCaseResult): string {
@@ -1697,7 +1720,10 @@ function verdictLine(report: RuleDraftReport): string {
 }
 
 export function formatRuleDraftReport(report: RuleDraftReport): string {
-  if (report.valid === null) return `● Could not finish validating the rule; no tests ran: ${report.error}`;
+  if (report.valid === null) {
+    const reason = report.inactive === undefined ? report.error : clean(report.inactive.reason);
+    return `● Could not finish validating the rule; no tests ran: ${reason}`;
+  }
   if (!report.valid) return `● The rule is not valid: ${report.error}`;
   return [
     "● The rule is valid.",
@@ -1861,6 +1887,7 @@ async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr:
     stderr.write(`● The rule was not added: ${error.message}\n`);
     return 1;
   }
+  for (const note of added.inactiveNotes) stderr.write(`● ${note}\n`);
   for (const line of addedLines(added)) stdout.write(`${line}\n`);
   // The same dashboard the footer and steers link to, scoped to this checkout's repository when the daemon knows it.
   const dashboard = await readRulesDashboard({ cwd: repo });
