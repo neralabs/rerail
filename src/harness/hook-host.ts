@@ -10,7 +10,7 @@ import {
   type EngineLink,
   type EngineRuntimeConfiguration,
 } from "../runtime/daemon/engine-link.js";
-import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/daemon/event-wire.js";
+import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
@@ -48,25 +48,29 @@ export * from "./hook-adapter.js";
 let fallbackModule: Promise<typeof HookFallback> | undefined;
 
 /**
- * Loads the SQLite/Drizzle/runtime fallback bundle lazily at run time. The specifier is assembled at run time so
- * esbuild never pulls SQLite, Drizzle or `RerailRuntime` into the hook bundles (`claude-hook.js`, `codex-hook.js`,
- * `cursor-hook.js`); when running unbundled TypeScript sources (Vitest), resolves the sibling module directly.
+ * Like OMP's `builtReader`, assemble the specifier at run time so esbuild leaves the module out of the hook bundle.
+ * Unlike OMP, hooks also run from source in tests, and a missing built module is an error rather than a signal to use the CLI.
  */
-function loadHookFallback(): Promise<typeof HookFallback> {
-  if (fallbackModule === undefined) {
-    const selfPath = fileURLToPath(import.meta.url);
-    const inSource = selfPath.startsWith(`${join(PACKAGE_ROOT, "src")}${sep}`);
-    const source = "./hook-fallback.js";
-    const target = inSource ? source : pathToFileURL(join(PACKAGE_ROOT, ENTRY_POINTS.hookFallback)).href;
-    fallbackModule = import(target) as Promise<typeof HookFallback>;
-  }
-  return fallbackModule;
+function hookModulePath(source: string, entryPoint: string): string {
+  return fileURLToPath(import.meta.url).startsWith(`${join(PACKAGE_ROOT, "src")}${sep}`)
+    ? source : pathToFileURL(join(PACKAGE_ROOT, entryPoint)).href;
 }
 
-/**
- * What a session starting in `workspace` where Rerail is off tells the person (`offHereNote`), loaded lazily so normal
- * daemon-backed hooks never pull SQLite or Drizzle into their bundle.
- */
+function loadHookFallback(): Promise<typeof HookFallback> {
+  return fallbackModule ??= (import(hookModulePath("./hook-fallback.js", ENTRY_POINTS.hookFallback)) as Promise<typeof HookFallback>).catch((error: unknown) => {
+    // An update can briefly leave the built module missing. Let the next call try again.
+    fallbackModule = undefined;
+    throw error;
+  });
+}
+
+type ReadLocalStart = (workspace: string, databasePath?: string) => boolean | Promise<boolean>;
+
+async function readHookStart(workspace: string, databasePath?: string): Promise<boolean> {
+  return (await loadHookFallback()).isRerailStarted(workspace, databasePath);
+}
+
+/** What a session starting in `workspace` where Rerail is off tells the person (`offHereNote`). */
 export async function hookOffHereNote(host: RerailHost, workspace: string, databasePath?: string): Promise<string | undefined> {
   return (await loadHookFallback()).offHereNote(host, workspace, databasePath);
 }
@@ -85,14 +89,16 @@ export async function hookOffHereOutput(
  * database; without one, the hook reads the database itself, which never starts a daemon. An
  * explicit database path (tests, embedded hosts) is always read directly, and so is the database while the daemon has
  * left an earlier hook's event untaken (`daemonLeftEventUntaken`): it is not reading, and the read would wait out its
- * limit for nothing.
+ * limit for nothing. The event stream supplies its own reader, since its bundle already links the database.
  */
-export async function hookRerailStarted(host: RerailHost, workspace: string, databasePath?: string): Promise<boolean> {
+export async function hookRerailStarted(
+  host: RerailHost, workspace: string, databasePath?: string, readStarted: ReadLocalStart = readHookStart,
+): Promise<boolean> {
   if (databasePath === undefined && await daemonLeftEventUntaken() === undefined) {
     const answered = await readRepositoryState(workspace, host);
     if (answered !== null) return rerailRunsIn(answered);
   }
-  return (await loadHookFallback()).isRerailStarted(workspace, databasePath);
+  return await readStarted(workspace, databasePath);
 }
 
 export interface HookOptions {
@@ -227,7 +233,11 @@ async function runHostHookOnce(
     configuration: { storageRoot, databasePath, modelPath, workspaceRoot: workspace },
     arrivedAt: options.arrivedAt ?? Date.now(),
   };
-  if (options.embedder !== undefined) return await runEmbeddedHook(hook, options.embedder);
+  if (options.embedder !== undefined) {
+    const target = hookModulePath("./hook-embedded.js", ENTRY_POINTS.hookEmbedded);
+    const { runEmbeddedHook } = await import(target) as typeof import("./hook-embedded.js");
+    return await runEmbeddedHook(hook, options.embedder);
+  }
   // A daemon upgrading in its start answers nothing for minutes, so every hook, a session's start too, leaves its event
   // for it at once instead of waiting and losing it.
   const upgrading = upgradingDaemon(options);
@@ -246,21 +256,7 @@ async function runHostHookOnce(
 }
 
 /** What one hook run needs to hand its event on and answer its coding agent. */
-async function runEmbeddedHook(hook: HookRun, embedder: SemanticEmbedder): Promise<HookOutput> {
-  const { host, session, storageRoot, databasePath } = hook;
-  const { RerailRuntime, recordOwnReceipt } = await loadHookFallback();
-  return withSessionLock(storageRoot, host, session.sessionId, async lock => {
-    const runtime = new RerailRuntime({ storageRoot, databasePath, workspaceRoot: session.cwd, embedder });
-    try {
-      const output = await hook.handle(runtime, storageRoot, lock);
-      return bindSteerReceipt(output, (receiptId, ruleIds) => recordOwnReceipt(databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
-    } finally {
-      await runtime.dispose();
-    }
-  });
-}
-
-interface HookRun {
+export interface HookRun {
   host: HookHost;
   session: AdapterSession;
   /** The hook's event as the coding agent names it, for the hook failure log. */

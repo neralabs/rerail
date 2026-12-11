@@ -5,20 +5,18 @@ import { connect, type Socket } from "node:net";
 import { dirname, resolve as resolvePath } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { z } from "zod/v4";
 import type { AdapterDelivery, AdapterEvent, EventAnswerFacts, HeldSession } from "../engine/adapter-contract.js";
 import { SqliteAuditControlStore } from "../engine/audit/audit-control.js";
 import { forgetFreedOwnerLocks, holdOwnerLock, someOwnerLockFreed } from "../engine/audit/owner-lock.js";
 import {
-  EngineConfigurationSchema,
   EngineRequestSchema,
   encodeEngineRefusal,
   encodeRerailEventResult,
   EVENT_ANSWER_HEADER,
   EVENT_ANSWER_WITH_FACTS,
   EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
+  ReceiptRequestSchema,
   RERAIL_EVENT_MAX_FRAME_BYTES,
-  SteerReceiptSchema,
   type SteerReceipt,
 } from "./event-protocol.js";
 import {
@@ -1217,8 +1215,6 @@ function hookRequestSignal(response: ServerResponse): AbortSignal {
   });
   return request.signal;
 }
-
-const ReceiptRequestSchema = z.object({ receipt: SteerReceiptSchema, configuration: EngineConfigurationSchema.optional() }).strict();
 
 /** What a request to the engine socket asks for, by its method and path. */
 type EngineRoute = "proof" | "event" | "receipt";

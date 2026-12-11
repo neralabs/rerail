@@ -1,1 +1,0 @@
-Claude Code, Codex and Cursor command hooks can send events to a running daemon without first loading Rerail's database and local runtime. They still load that code for local checks or to record a steer receipt.

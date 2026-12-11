@@ -30,6 +30,7 @@ export const ENTRY_POINTS = {
   cli: "dist/cli/cli.js",
   daemon: "dist/cli/daemon-entry.js",
   eventStream: "dist/harness/event-stream.js",
+  hookEmbedded: "dist/harness/hook-embedded.js",
   hookFallback: "dist/harness/hook-fallback.js",
   hookLauncher: "dist/harness/hook-launcher.js",
   repositoryStart: "dist/runtime/repository-start.js",

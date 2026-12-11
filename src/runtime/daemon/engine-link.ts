@@ -1,16 +1,33 @@
 import { Agent, request, type ClientRequest } from "node:http";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
-import type { EngineRuntimeConfiguration, RerailEventSuccessFrame, SteerReceipt } from "../event-protocol.js";
-import { EVENT_ANSWER_HEADER, EVENT_ANSWER_WITH_UNACCEPTED_NOTE, type RerailEventErrorCode } from "./event-wire.js";
-import { decodeEventAnswer, decodeRefusal, engineRequestBody } from "./event-wire-reader.js";
+import {
+  decodeEngineRefusal,
+  decodeRerailEventResult,
+  EngineRequestSchema,
+  EVENT_ANSWER_HEADER,
+  EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
+  ReceiptRequestSchema,
+  RERAIL_EVENT_MAX_FRAME_BYTES,
+  type EngineRuntimeConfiguration,
+  type RerailEventErrorCode,
+  type RerailEventSuccessFrame,
+  type SteerReceipt,
+} from "../event-protocol.js";
 
-export { engineRequestBody, type EngineRuntimeConfiguration };
+export type { EngineRuntimeConfiguration };
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
 /** The path a hook posts the receipt of a steer its answer carried to (`EngineLink.handReceipt`). */
 export const RECEIPTS_PATH = "/receipts";
+
+/** The body that hands `event` to the engine service: over its socket, or left untaken in the home (`untaken-events.ts`). */
+export function engineRequestBody(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): string {
+  const body = JSON.stringify(EngineRequestSchema.parse({ event, configuration }));
+  if (Buffer.byteLength(body) > RERAIL_EVENT_MAX_FRAME_BYTES) throw new RangeError("Kernel event exceeds frame limit");
+  return body;
+}
 
 /**
  * How long the event's request to `endpoint` waits for its answer, from the request: {@link ENGINE_ANSWER_WAIT_MS}, less
@@ -35,16 +52,19 @@ class EngineRefusalError extends Error {
   }
 }
 
+/** Reads a refusal's code and message when the daemon sends them, or reports the status and text. */
 function failedAnswer(status: number, text: string): Error {
-  const refusal = decodeRefusal(text);
+  const refusal = decodeEngineRefusal(text);
   return refusal === undefined ? new Error(`Kernel request failed (${status}): ${text}`) : new EngineRefusalError(refusal.message, refusal.code);
 }
 
+/** The HTTP status and body the engine socket answered with. */
 interface EngineAnswer {
   status: number;
   text: string;
 }
 
+/** Use the agent's connection or a one-use connection (`false`). Send any extra headers beside the capability. */
 interface EngineCall {
   agent: Agent | false;
   headers?: Record<string, string>;
@@ -78,6 +98,7 @@ function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, pa
   return { sent, answer: answer.promise };
 }
 
+/** A post to the engine socket on the link's connection. */
 type EnginePost = (path: string, body: string) => ReturnType<typeof postEngine>;
 
 async function postEngineEvent(
@@ -94,7 +115,7 @@ async function postEngineEvent(
   sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
   const { status, text } = await answer;
   if (status !== 200) throw failedAnswer(status, text);
-  const result = decodeEventAnswer(text);
+  const result = decodeRerailEventResult(text);
   if (result.eventId !== event.eventId) throw new Error("Kernel response event identity mismatch");
   return result;
 }
@@ -124,7 +145,8 @@ export async function ingestEngineEventAnswer(
 
 /**
  * Hands `receipt` to the engine service; true once it took it, recorded or kept until the write lock is given back.
- * False when it did not, so the caller records it itself.
+ * False when the daemon is too old for receipts, the connection drops, or the write fails. The caller then records it
+ * itself. `signal` drops the request when the caller stops waiting; a daemon that already read it still takes it.
  */
 async function handEngineReceipt(
   post: EnginePost,
@@ -132,8 +154,7 @@ async function handEngineReceipt(
   configuration: EngineRuntimeConfiguration | undefined,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const body = JSON.stringify(configuration === undefined ? { receipt } : { receipt, configuration });
-  const { sent, answer } = post(RECEIPTS_PATH, body);
+  const { sent, answer } = post(RECEIPTS_PATH, JSON.stringify(ReceiptRequestSchema.parse({ receipt, configuration })));
   const drop = (): void => void sent.destroy(new Error("The hook stopped waiting for the Rerail daemon"));
   signal?.addEventListener("abort", drop, { once: true });
   try {
@@ -148,7 +169,8 @@ async function handEngineReceipt(
 /**
  * A hook's link to the engine service: its events, and then the receipt of a steer its answer carried when another
  * connection held the database's write lock, go over one connection kept open between them, so the receipt makes no
- * connect of its own.
+ * connect of its own. On Windows, a connect waits up to 30 s when all pipe instances are taken. The daemon closes an
+ * idle connection after 5 s, so a later receipt then reconnects. The open connection does not keep the hook alive.
  */
 export interface EngineLink {
   /** The daemon's whole answer to `event`, its facts included (`ingestEngineEventAnswer`); `written` once it is sent. */

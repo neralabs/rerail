@@ -1,22 +1,19 @@
-/**
- * Rare and fallback paths for one-shot hooks that open SQLite, load Drizzle or construct an in-process
- * `RerailRuntime`. Built as its own standalone bundle (`dist/harness/hook-fallback.js`) and loaded lazily at run time
- * by `hook-host.ts` so normal daemon-backed hooks never load SQLite, Drizzle or the daemon runtime.
- */
+/** The bundle command hooks load for a local start check, a stop note, or a steer receipt. */
 import { openRecordWriter } from "../engine/storage/record-writes.js";
 import type { EngineLink, EngineRuntimeConfiguration } from "../runtime/daemon/engine-link.js";
 import type { SteerReceipt } from "../runtime/event-protocol.js";
 import { isRerailStarted } from "../runtime/repository-start.js";
 import { steerReceiptWrite } from "../runtime/session-store.js";
 
-export { RerailRuntime } from "../runtime/runtime.js";
 export { isRerailStarted };
 export { offHereNote } from "./off-here.js";
 
 /**
  * Records the receipt of a steer the hook's answer carried, once that answer is written, never holding the hook on
  * another connection's write lock longer than its own record did. While the lock is free the hook records it at once
- * (`RecordWriter.writeNow`); otherwise it hands the receipt to the daemon while retrying the lock.
+ * (`RecordWriter.writeNow`); otherwise it hands the receipt to the daemon while retrying the lock. An older daemon,
+ * a daemon that has gone away or one whose write failed leaves the retries to run. If they reach the busy timeout too,
+ * the hook reports why it could not write. A daemon that read the receipt but has not answered by then keeps it.
  */
 export async function recordReceipt(
   link: EngineLink,
@@ -40,19 +37,6 @@ export async function recordReceipt(
     }
   } finally {
     stop.abort();
-    writer.close();
-  }
-}
-
-/**
- * Records the receipt of a steer the answer of a hook that runs its own runtime (tests, embedded hosts) carried, once
- * that answer is written.
- */
-export function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): void {
-  const writer = openRecordWriter(databasePath);
-  try {
-    writer.write(steerReceiptWrite(databasePath, receipt));
-  } finally {
     writer.close();
   }
 }

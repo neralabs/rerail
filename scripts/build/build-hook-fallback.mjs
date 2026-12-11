@@ -1,4 +1,3 @@
-import { stat } from "node:fs/promises";
 import { build } from "esbuild";
 import { ENTRY_POINTS } from "../../dist/engine/package-root.js";
 
@@ -13,4 +12,3 @@ await build({
   external: ["better-sqlite3"],
   outfile,
 });
-if (!(await stat(outfile)).isFile()) throw new Error(`Missing hook fallback bundle: ${outfile}`);

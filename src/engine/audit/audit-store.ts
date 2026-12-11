@@ -48,7 +48,6 @@ import {
   type AuditRow,
 } from "../storage/schema.js";
 
-export { VIOLATION_IDENTITY };
 /** The values that say which rule, clause, file and stage a failure is of, and why a file was blind. */
 const FAILURE_IDENTITY: ReadonlySet<keyof AuditFailure> = new Set(
   ["ruleId", "clauseId", "code", "path", "stage", "blind"] satisfies Array<keyof AuditFailure>,
