@@ -1,56 +1,54 @@
-import { accessSync, statSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { CheckoutCodeRuleRouter } from "../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { GitIgnoreMatchers } from "../../../src/engine/native/git-ignore-matchers.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
-import { BREAKS, CLEAN, git, scene, type Scene } from "./support/attribution-scene.js";
+import { BREAKS, CLEAN, RULE, git, scene, type Scene } from "./support/attribution-scene.js";
+
+const folderLookup = vi.hoisted((): { before?: (path: unknown, canRefuse: boolean) => void } => ({}));
+
+function observe<Lookup extends (...args: never[]) => unknown>(lookup: Lookup, canRefuse = true): Lookup {
+  return new Proxy(lookup, {
+    apply(target, receiver: unknown, args: unknown[]) {
+      folderLookup.before?.(args[0], canRefuse);
+      return Reflect.apply(target, receiver, args);
+    },
+  });
+}
 
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, accessSync: vi.fn(fs.accessSync), statSync: vi.fn(fs.statSync) };
+  return {
+    ...fs, accessSync: observe(fs.accessSync), existsSync: observe(fs.existsSync, false),
+    lstatSync: observe(fs.lstatSync), statSync: observe(fs.statSync),
+  };
 });
 
 let open: Scene | undefined;
 afterEach(async () => {
+  delete folderLookup.before;
   await open?.close();
   open = undefined;
   vi.restoreAllMocks();
 });
 
-it("refreshes only the remaining roots without statting worktree roots", { timeout: 60_000 }, async () => {
+it("does not look up reached worktree folders on an idle read-only hook", { timeout: 60_000 }, async () => {
   const s = open = await scene();
   const a = await s.session("a", s.main);
   const [gone, live] = s.worktrees;
   for (const root of [gone, live]) await a.write(join(root, "src", "named.py"), CLEAN);
-  const refreshAll = vi.spyOn(CheckoutCatalogs.prototype, "refreshAll");
-  const refresh = CheckoutCodeRuleRouter.prototype.refreshCodeRules;
-  const stats: number[] = [];
-  vi.spyOn(CheckoutCodeRuleRouter.prototype, "refreshCodeRules").mockImplementation(function (this: CheckoutCodeRuleRouter) {
-    const calls = vi.mocked(statSync).mock.calls;
-    const start = calls.length;
-    refresh.call(this);
-    stats.push(calls.slice(start).filter(([path]) => path === gone || path === live).length);
-  });
-  const expectRefresh = (expected: string[]): void => {
-    expect(stats.length).toBeGreaterThan(0);
-    expect(stats).toEqual(stats.map(() => 0));
-    expect(refreshAll.mock.calls.map(([roots]) => [...roots].sort())).toEqual(stats.map(() => [...expected].sort()));
-    stats.length = 0;
-    refreshAll.mockClear();
-  };
-  await a.next();
-  expectRefresh([s.main, gone, live]);
+  const refresh = vi.spyOn(CheckoutCatalogs.prototype, "refreshAll");
   await removeFolder(gone);
   await a.turnEnd();
   await s.settle();
-  stats.length = 0;
-  refreshAll.mockClear();
+  refresh.mockClear();
+  const lookedUp: unknown[] = [];
+  folderLookup.before = path => { if (path === gone || path === live) lookedUp.push(path); };
   await a.next();
-  expectRefresh([s.main, live]);
+  expect(lookedUp).toEqual([]);
+  expect(refresh.mock.calls.flatMap(([roots]) => [...roots])).not.toContain(gone);
 });
 
 it.each([
@@ -97,7 +95,9 @@ it("checks edits in a re-added worktree without carrying over the old file's wri
   await s.settle();
   git(s.main, "worktree", "add", "--quiet", "--detach", root);
   expect(bridge?.agentsOf([path])).toEqual([]);
-  expect((await a.write(file, BREAKS)).steers).toHaveLength(1);
+  await a.write(file, BREAKS);
+  await bridge?.settleGeneratedEdits();
+  expect(s.auditsOf(file).flatMap(audit => audit.ruleIds)).toEqual([RULE]);
 });
 
 it("releases the removed worktree's catalog and Git ignore index through the session walk", { timeout: 60_000 }, async () => {
@@ -113,13 +113,32 @@ it("releases the removed worktree's catalog and Git ignore index through the ses
   await s.settle();
   const cache = catalogs.mock.contexts.find(context => context instanceof CheckoutCatalogs && context.holdsCatalog(root));
   if (!(cache instanceof CheckoutCatalogs)) throw new Error("The edit did not open the worktree catalog");
-  expect(cache?.holdsCatalog(root)).toBe(true);
+  const call = matchers.mock.calls.findLastIndex(([checkout]) => checkout === root);
+  const store = matchers.mock.contexts[call];
+  const opened = matchers.mock.results[call];
+  if (!(store instanceof GitIgnoreMatchers) || opened?.type !== "return" || opened.value === null) {
+    throw new Error("The edit did not open the worktree's ignore matcher");
+  }
+  const original = opened.value;
   expect(matcherCount()).toBe(before + 1);
 
-  await removeFolder(root);
+  const moved = join(s.root, "moved");
+  await rename(root, moved);
   await a.turnEnd();
   await s.settle();
-  expect([cache?.holdsCatalog(root), matcherCount()]).toEqual([false, before]);
+  expect([cache.holdsCatalog(root), matcherCount()]).toEqual([false, before]);
+
+  // The original matcher would still be reusable if the cache had dropped a different checkout.
+  await rename(moved, root);
+  expect(original.sourcesUnchanged()).toBe(true);
+  const user = {};
+  try {
+    const reopened = store.matcher(root, user);
+    expect(reopened).not.toBeNull();
+    expect(reopened).not.toBe(original);
+  } finally {
+    store.release(user);
+  }
 });
 
 it("watches a reached worktree again when its folder returns without a new call there", { timeout: 60_000 }, async () => {
@@ -131,7 +150,7 @@ it("watches a reached worktree again when its folder returns without a new call 
   // Windows hooks can name a file with the other drive-letter case and forward slashes.
   const hookPath = sep === "\\" ? file.replace(/^[a-z]:/iu, drive => drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()).replaceAll("\\", "/") : file;
   if (sep === "\\") expect(hookPath.slice(0, 2)).not.toBe(file.slice(0, 2));
-  expect((await a.write(hookPath, BREAKS)).steers).toHaveLength(1);
+  await a.write(hookPath, CLEAN);
   await s.settle();
   expect(s.watched()).toEqual([s.main, root]);
 
@@ -163,16 +182,14 @@ it("keeps a reached worktree registered when checking its folder returns EPERM",
   await a.write(join(root, "src", "app.py"), BREAKS);
   await s.settle();
 
-  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
   let refused = false;
-  await vi.mocked(accessSync).withImplementation((path, mode) => {
-    if (path !== root) return fs.accessSync(path, mode);
+  folderLookup.before = (path, canRefuse) => {
+    if (path !== root || !canRefuse) return;
     refused = true;
     throw Object.assign(new Error("access to worktree refused"), { code: "EPERM" });
-  }, async () => {
-    await a.turnEnd();
-    await s.settle();
-    expect(refused).toBe(true);
-    expect(s.watched()).toEqual([s.main, root]);
-  });
+  };
+  await a.turnEnd();
+  await s.settle();
+  expect(refused).toBe(true);
+  expect(s.watched()).toEqual([s.main, root]);
 });

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { accessSync, type BigIntStats, constants, type Dirent } from "node:fs";
+import { type BigIntStats, constants, type Dirent, statSync } from "node:fs";
 import { access, type FileHandle, lstat, mkdtemp, open, opendir, readdir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -1820,8 +1820,7 @@ function hasErrorCode(error: unknown, code: string): boolean {
 /** One lookup at walk admission. A refusal to look at the folder does not prove it is gone. */
 function worktreeFolder(checkout: string): "present" | "gone" | "unavailable" {
   try {
-    accessSync(checkout);
-    return "present";
+    return statSync(checkout).isDirectory() ? "present" : "gone";
   } catch (error) {
     return vanished(error) ? "gone" : "unavailable";
   }
@@ -4365,11 +4364,10 @@ export class CodeRuleBridge {
 
   /**
    * The other checkouts the sessions reading the folder work in as they are now (`checkouts`), each relative to the
-   * folder in `WorktreeDiscovery.roots`: each registered one but the checkout the folder is in (a checkout around that
-   * one, such as the main checkout around a worktree kept inside it, is another), and but one another session's reader
-   * reads (`CheckoutReaders.reads`), while its top folder stands and it may run rules (`workingCheckout`). One first seen
-   * now is a baseline but for what changed since the session opened, which Git's verdicts judge. One gone took its files
-   * with it, and none of them is an edit.
+   * folder in `WorktreeDiscovery.roots`. A reached checkout whose folder is gone is released, even if another reader
+   * owns its walk. Of the remaining checkouts, this walk reads those that may run rules and have no reader of their
+   * own. One first seen now is a baseline but for what changed since the session opened, which Git's verdicts judge.
+   * One gone took its files with it, and none of them is an edit.
    */
   #syncWorktrees(discovery: SourceDiscovery): readonly string[] {
     const worktrees = this.#worktreesForWalk(discovery);
@@ -4391,7 +4389,12 @@ export class CodeRuleBridge {
     const registered = new Set(this.#membersOf(discovery).flatMap(member => [...member.#checkouts.registered()]));
     if (registered.size === 0) return [];
     const own = this.#owningCheckout(root, "");
-    return [...registered].filter(checkout => checkout !== root && checkout !== own && !this.#readers.reads(checkout));
+    return [...registered].filter(checkout => checkout !== root && checkout !== own);
+  }
+
+  #readsReachedCheckout(root: string, checkout: string): boolean {
+    if (this.#readers.reads(checkout)) return false;
+    return this.#auditor.workingCheckout?.(sessionPath(root, join(checkout, CALL_FOLDER_PROBE))) === checkout;
   }
 
   #worktreesForWalk(discovery: SourceDiscovery): string[] {
@@ -4401,9 +4404,7 @@ export class CodeRuleBridge {
     for (const checkout of this.#worktreeCandidates(discovery)) {
       const state = worktreeFolder(checkout);
       if (state === "gone") gone.add(checkout);
-      if (state === "present" && this.#auditor.workingCheckout?.(sessionPath(root, join(checkout, CALL_FOLDER_PROBE))) === checkout) {
-        worktrees.push(checkout);
-      }
+      if (state === "present" && this.#readsReachedCheckout(root, checkout)) worktrees.push(checkout);
     }
     if (gone.size > 0) this.#releaseRemovedWorktrees(discovery, gone);
     return worktrees;

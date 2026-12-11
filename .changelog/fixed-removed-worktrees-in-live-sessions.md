@@ -1,1 +1,1 @@
-When Rerail finds that a worktree used by an open session is gone, it stops watching it and releases its rule checks from memory. If you add a worktree back at the same path, the session checks new edits there again.
+When a linked worktree disappears, Rerail releases its rule checks from sessions that reached into it. A session that started there still follows its own lifetime. If you add a worktree back at the same path, Rerail checks new edits there again.
