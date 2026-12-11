@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { repositoryIdentityLocation, repositoryIdentityLocationAsync } from "../../../src/engine/catalog/repository-identity.js";
 import { createCheckoutResolver, recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 import { isRepositoryVariable } from "../../../src/engine/git.js";
-import { runGitSync, startGit } from "../../../src/engine/git-start.js";
+import { runGitSync, runGitSyncBytes, startGit } from "../../../src/engine/git-start.js";
 import { openRerailDatabase, type RerailDatabase } from "../../../src/engine/storage/database.js";
 import { startStateReader } from "../../../src/runtime/index.js";
 import { POSIX_MODES } from "../../support/platform/file-mode.js";
@@ -33,6 +33,7 @@ const temporaryDirectories: string[] = [];
 const openDatabases: RerailDatabase[] = [];
 beforeEach(() => {
   vi.mocked(runGitSync).mockClear();
+  vi.mocked(runGitSyncBytes).mockClear();
   vi.mocked(startGit).mockClear();
 });
 
@@ -70,7 +71,7 @@ function gitTop(folder: string): string | undefined {
 
 /** Count both kinds of Git starts without filtering by command. Fixture Git runs bypass this runner. */
 function gitStarts(): number {
-  return vi.mocked(runGitSync).mock.calls.length + vi.mocked(startGit).mock.calls.length;
+  return vi.mocked(runGitSync).mock.calls.length + vi.mocked(runGitSyncBytes).mock.calls.length + vi.mocked(startGit).mock.calls.length;
 }
 
 /** Rerail's answer for `folder` against Git's: whether it is in Git, and its top level when it is. */
@@ -197,6 +198,7 @@ describe("a linked worktree whose main checkout was deleted", () => {
     await removeFolder(main);
     expect(gitTop(worktree), "Git refuses the worktree: its .git file names a Git folder that went with the main checkout").toBeUndefined();
     vi.mocked(runGitSync).mockClear();
+    vi.mocked(runGitSyncBytes).mockClear();
     vi.mocked(startGit).mockClear();
     const resolveCheckout = createCheckoutResolver(db);
     const startState = startStateReader(db);

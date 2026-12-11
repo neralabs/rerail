@@ -37,7 +37,7 @@ import {
 import { CheckoutCodeRuleRouter } from "../../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CheckoutCatalogs, startingCheckout } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
-import { runGitSync, startGit } from "../../../../src/engine/git-start.js";
+import { runGitSync, runGitSyncBytes, startGit } from "../../../../src/engine/git-start.js";
 import { gitText, isRepositoryVariable, runGit, runGitAsync, runGitBytes } from "../../../../src/engine/git.js";
 import { pathsOwnedByCurrentUser } from "../../../../src/engine/native/native.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
@@ -145,7 +145,8 @@ function expectGoneWorktreesAnswers(...folders: string[]): number {
 }
 
 function expectAnswers(folders: readonly string[], answer: (folder: string) => RepositoryIdentityLocation): number {
-  const starts = (): number => vi.mocked(runGitSync).mock.calls.length + vi.mocked(startGit).mock.calls.length;
+  const starts = (): number =>
+    vi.mocked(runGitSync).mock.calls.length + vi.mocked(runGitSyncBytes).mock.calls.length + vi.mocked(startGit).mock.calls.length;
   const before = starts();
   for (const folder of folders) expect(repositoryIdentityLocation(folder), folder).toEqual(answer(folder));
   return starts() - before;
