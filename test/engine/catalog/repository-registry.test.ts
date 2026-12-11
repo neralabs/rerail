@@ -24,6 +24,7 @@ import {
   recordCheckout,
   recordedCheckoutsReader,
   recordedCheckoutsVersionReader,
+  startEverRecorded,
 } from "../../../src/engine/catalog/repository-registry.js";
 import { outsideGit, repositoryIdentityLocation } from "../../../src/engine/catalog/repository-identity.js";
 import { setUpRepository } from "../../../src/engine/catalog/rule-configuration.js";
@@ -1435,5 +1436,77 @@ describe("a checkout's record while another process holds the database's write l
     writeFileSync(join(worktree, ".rerail", "repository-id"), `${cloneId}\n`);
     recordCheckout(database, worktree, "automatic", 3_000);
     expect(database.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, worktree)).get()?.main).toBe(false);
+  });
+
+  it("filters parentCheckouts, checkoutStatus and startEverRecorded in SQL without returning sibling worktrees", async () => {
+    const root = await temporary("rerail-registry-sql-parents-");
+    const database = open(join(root, "rerail.sqlite"));
+    const repositoryKey = "remote:github.com/acme/many-worktrees";
+    database.insert(repositories).values({
+      repositoryKey, displayName: "many", configuredAt: null, started: null, createdAt: 1, updatedAt: 1,
+    }).run();
+
+    const outer = join(root, "workspace");
+    const innerParent = join(outer, "group");
+    const legacyParent = `${outer}${sep}.`;
+    const targetPath = join(innerParent, "wt-001");
+    const falsePrefix = join(innerParent, "wt-00");
+    const rows: Array<typeof checkouts.$inferInsert> = [
+      { checkoutPath: outer, repositoryKey, cloneId: "c", started: true, createdAt: 1, lastSeenAt: 1, accepted: true },
+      { checkoutPath: innerParent, repositoryKey, cloneId: "c", started: null, createdAt: 2, lastSeenAt: 1, accepted: true },
+      { checkoutPath: legacyParent, repositoryKey, cloneId: "c", started: null, createdAt: 3, lastSeenAt: 1, accepted: true },
+      { checkoutPath: falsePrefix, repositoryKey, cloneId: "c", started: true, createdAt: 4, lastSeenAt: 1, accepted: true },
+      { checkoutPath: targetPath, repositoryKey, cloneId: "c", started: null, createdAt: 5, lastSeenAt: 1, accepted: true },
+    ];
+    for (let i = 2; i <= 200; i++) {
+      rows.push({
+        checkoutPath: join(innerParent, `wt-${String(i).padStart(3, "0")}`),
+        repositoryKey,
+        cloneId: "c",
+        started: i % 2 === 0 ? true : null,
+        createdAt: 5 + i,
+        lastSeenAt: 1,
+        accepted: true,
+      });
+    }
+    database.insert(checkouts).values(rows).run();
+
+    let returnedRows = 0;
+    const origPrepare = database.$client.prepare.bind(database.$client);
+    database.$client.prepare = ((sqlText: string) => {
+      const stmt = origPrepare(sqlText);
+      const origAll = stmt.all.bind(stmt);
+      stmt.all = ((...args: unknown[]) => {
+        const res = origAll(...args);
+        if (sqlText.includes("checkouts")) returnedRows += res.length;
+        return res;
+      }) as typeof stmt.all;
+      return stmt;
+    }) as typeof database.$client.prepare;
+
+    const target = { checkoutPath: targetPath, repositoryKey, cloneId: "c", git: true, main: false };
+
+    returnedRows = 0;
+    const parents = parentCheckouts(database, target);
+    expect(parents.map(r => r.checkoutPath)).toEqual([innerParent, outer, legacyParent]);
+    expect(returnedRows).toBe(3);
+
+    returnedRows = 0;
+    const status = checkoutStatus(database, target);
+    expect(status).toEqual({ started: true, setUp: false, startedBy: "parent" });
+    expect(returnedRows).toBe(1);
+
+    returnedRows = 0;
+    expect(startEverRecorded(database, target)).toBe(true);
+    expect(returnedRows).toBe(1);
+
+    // Clear the outer parent's on/off: neither checkoutStatus nor startEverRecorded reads any row from SQLite.
+    database.update(checkouts).set({ started: null }).where(eq(checkouts.checkoutPath, outer)).run();
+    returnedRows = 0;
+    expect(startEverRecorded(database, target)).toBe(false);
+    expect(returnedRows).toBe(0);
+    returnedRows = 0;
+    expect(checkoutStatus(database, target)).toEqual({ started: false, setUp: false, startedBy: "repository" });
+    expect(returnedRows).toBe(0);
   });
 });
