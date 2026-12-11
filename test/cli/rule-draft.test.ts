@@ -84,20 +84,30 @@ function noConsolePolicy(pattern = String.raw`console\.log`) {
   };
 }
 
-const javaCapabilities = LANGUAGE_REGISTRY.find(entry => entry.id === "java")?.capabilities;
+type LanguageEntry = (typeof LANGUAGE_REGISTRY)[number];
 
-function unsupportedJavaDraft(id: string, capability: "scope" | "calls" = "scope") {
+function lacksCapability(language: LanguageEntry, capability: "scope" | "calls"): boolean {
+  return language.status === "supported" && language.capabilities[capability] === "not-supported-yet";
+}
+
+const languageWithoutScope = LANGUAGE_REGISTRY.find(entry => lacksCapability(entry, "scope"))?.id;
+const javaWithoutCalls = LANGUAGE_REGISTRY.find(entry => entry.id === "java" && lacksCapability(entry, "calls"))?.id;
+const NO_LANGUAGE_WITHOUT_SCOPE = "No supported language lacks scope";
+
+function unsupportedDraft(id: string, capability: "scope" | "calls" = "scope") {
+  const language = capability === "scope" ? languageWithoutScope : javaWithoutCalls;
+  if (language === undefined) throw new Error(`No fixture language lacks ${capability}`);
   const rule = capability === "scope"
-    ? { kind: "method_invocation", has: { kind: "identifier", resolves: { global: ["System"] } } }
+    ? { kind: "identifier", resolves: { unresolved: true } }
     : { kind: "method_invocation", calls: { kind: "method_invocation" } };
   return {
     kind: "code",
     rule: {
-      format: "rerail.policy/v1", id, title: "Avoid System calls", revision: 1, mode: "steer",
-      scope: { include: ["**/*.java"], exclude: [] },
+      format: "rerail.policy/v1", id, title: "Rule with an unsupported capability", revision: 1, mode: "steer",
+      scope: { include: ["**/*"], exclude: [] },
       clauses: [{
-        id: "sem", forbid: { ast: { language: "java", rule } },
-        violation: { anchor: "witness.span", code: "SEM", message: "Avoid System calls." },
+        id: "sem", forbid: { ast: { language, rule } },
+        violation: { anchor: "witness.span", code: "SEM", message: "Review this match." },
       }],
     },
   };
@@ -282,9 +292,10 @@ describe("rerail rules test", () => {
     ]);
   });
 
-  it.skipIf(javaCapabilities?.scope !== "not-supported-yet")("leaves a draft unchecked when name resolution stops validation", async () => {
+  it("leaves a draft unchecked when name resolution stops validation", async ({ skip }) => {
+    skip(languageWithoutScope === undefined, NO_LANGUAGE_WITHOUT_SCOPE);
     const repo = await repository();
-    const draft = unsupportedJavaDraft("local:sem");
+    const draft = unsupportedDraft("local:sem");
     const file = writeDraft(repo, { ...draft, cases: {
       caught: [{ path: "Main.java", content: "class Main { void run() { System.exit(0); } }" }],
       passed: [{ path: "Main.java", content: "class Main { void run() {} }" }],
@@ -1186,7 +1197,8 @@ describe("rerail rules add", () => {
     { source: "library update", id: "local:sem-add", capability: "scope" },
     { source: "pack copy", id: "complexity-cyclomatic-java", capability: "calls" },
   ] as const)("gives the compiler's reason when Add stores an inactive $source", async ({ source, id, capability }, { skip }) => {
-    skip(javaCapabilities?.[capability] !== "not-supported-yet", `Java now supports ${capability}`);
+    if (capability === "scope") skip(languageWithoutScope === undefined, NO_LANGUAGE_WITHOUT_SCOPE);
+    else skip(javaWithoutCalls === undefined, `Java now supports ${capability}`);
     const repo = await repository();
     const copy = source === "pack copy";
     if (copy) {
@@ -1196,7 +1208,7 @@ describe("rerail rules add", () => {
       seedCodeLibraryRule({ ...noConsolePolicy(), id });
     }
     const storedId = copy ? `${id}-copy` : id;
-    const draft = unsupportedJavaDraft(id, capability);
+    const draft = unsupportedDraft(id, capability);
     const expectedRule = { ...draft.rule, id: storedId };
     const reason = unsupportedCompilerReason(expectedRule);
     const placement = copy
@@ -1279,11 +1291,12 @@ describe("rerail rules add", () => {
   });
 
   // Relational rules require an experiment; these cases cover the rules Show reads without it.
-  it.skipIf(javaCapabilities?.scope !== "not-supported-yet").each([
+  it.for([
     { owner: "library", id: "local:sem-library" },
     { owner: "repository", id: "local:sem" },
-  ])("shows the $owner draft on stdout and the compiler's reason on stderr", async ({ owner, id }) => {
-    const draft = unsupportedJavaDraft(id);
+  ])("shows the $owner draft on stdout and the compiler's reason on stderr", async ({ owner, id }, { skip }) => {
+    skip(languageWithoutScope === undefined, NO_LANGUAGE_WITHOUT_SCOPE);
+    const draft = unsupportedDraft(id);
     const reason = unsupportedCompilerReason(draft.rule);
     const repo = await repository(owner === "repository" ? { ".rerail/rules/sem.json": JSON.stringify(draft.rule) } : {});
     if (owner === "library") seedCodeLibraryRule(draft.rule);
