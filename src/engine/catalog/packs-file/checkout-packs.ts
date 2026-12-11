@@ -16,7 +16,7 @@ import { activeCoreVersion } from "../rule-catalog.js";
 import { entryBudget, listRulesFolder, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareRulePacks, type RulePack } from "../rule-packs.js";
 import { describeKept } from "../rerail-rules/created-rerail-rule.js";
-import { fileStamp, folderStamps, worktreeRuleCatalog, type RuleFile } from "../worktree-pack.js";
+import { fileStamp, folderStamps, MAX_CACHED_CATALOGS, worktreeRuleCatalog, type RuleFile } from "../worktree-pack.js";
 import {
   declaredPackCatalog,
   packAttachmentFolders,
@@ -153,12 +153,22 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string):
   const stamped = stampedFolders(listed, skipped);
   const stamp = [fileStampNow, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
   const cached = checkoutCatalogs.get(checkoutRoot);
-  if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) return cached.catalog;
+  if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) {
+    checkoutCatalogs.delete(checkoutRoot);
+    checkoutCatalogs.set(checkoutRoot, cached);
+    return cached.catalog;
+  }
   const directories: DeclaredPackDirectory[] = stamped.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
   const declared = directories.length === 0 ? undefined : declaredPackCatalog(directories, { coreVersion: activeCoreVersion(), compile: true });
   const merged = declared === undefined ? installed : withListedPacks(installed, declared, directories);
   const catalog = skipped.length === 0 ? merged : { ...merged, skipped: [...merged.skipped, ...skipped] };
+  checkoutCatalogs.delete(checkoutRoot);
   checkoutCatalogs.set(checkoutRoot, { installed, stamp, catalog });
+  while (checkoutCatalogs.size > MAX_CACHED_CATALOGS) {
+    const oldest = checkoutCatalogs.keys().next().value;
+    if (oldest === undefined) break;
+    checkoutCatalogs.delete(oldest);
+  }
   return catalog;
 }
 

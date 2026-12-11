@@ -20,7 +20,15 @@ import { checkoutRuleFiles, checkouts } from "../../../../src/engine/storage/sch
 import { eq } from "drizzle-orm";
 import { exportRulesDump, importRulesDump, type RulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
 import { loadCheckoutRuleSet, setUpRepository } from "../../../../src/engine/catalog/rule-configuration.js";
-import { WORKTREE_PACK_ID } from "../../../../src/engine/catalog/worktree-pack.js";
+import {
+  forgetCheckoutCatalog,
+  MAX_CACHED_CATALOGS,
+  recordedRuleCatalog,
+  WORKTREE_PACK_ID,
+  worktreeCatalogCacheSize,
+  worktreeRuleCatalog,
+  worktreeRuleOrigin,
+} from "../../../../src/engine/catalog/worktree-pack.js";
 import { openRerailDatabase, type RerailDatabase } from "../../../../src/engine/storage/database.js";
 import { runProgram } from "../../../support/processes/run-program.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -659,5 +667,52 @@ describe("review invariants: security, auto-registered main, single-pass recordi
         chmodSync(ruleTarget, 0o600);
       }
     }
+  });
+
+  it("deduplicates identical worktree rule catalogs across checkouts and bounds/prunes the catalog cache", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const wtA = addWorktree("dedup-a");
+    const wtB = addWorktree("dedup-b");
+    writeRule(main, "shared.json", jsonRule("shared", "steer"));
+    const installed = testBundle();
+    const mainContext = recordCheckout(db, main, "person");
+    const recorded = recordedRuleFiles(db, installed, mainContext);
+
+    // 1. Linked worktrees inheriting main's recorded rules (no own overrides) share the exact same RuleCatalog object
+    // with each other AND with the repository-level recordedRuleCatalog.
+    const catA = worktreeRuleCatalog(installed, wtA, undefined, recorded);
+    const catB = worktreeRuleCatalog(installed, wtB, undefined, recorded);
+    const catRepo = recordedRuleCatalog(installed, mainContext.repositoryKey, recorded);
+    expect(catA).toBe(catB);
+    expect(catA).toBe(catRepo);
+    expect(worktreeRuleOrigin(catA, "shared")).toEqual({ kind: "main", checkoutPath: main });
+
+    // 2. Checkouts holding identical own `.rerail/rules/` files share the exact same heavy Maps
+    // (`documents`, `packs`, `packOf`, `sources`) while preserving distinct per-checkout `worktreeRuleOrigin`.
+    writeRule(wtA, "shared.json", jsonRule("shared", "steer"));
+    writeRule(wtB, "shared.json", jsonRule("shared", "steer"));
+    const ownA = worktreeRuleCatalog(installed, wtA, undefined, recorded);
+    const ownB = worktreeRuleCatalog(installed, wtB, undefined, recorded);
+    expect(ownA).not.toBe(ownB);
+    expect(ownA.documents).toBe(ownB.documents);
+    expect(ownA.packs).toBe(ownB.packs);
+    expect(ownA.packOf).toBe(ownB.packOf);
+    expect(ownA.sources).toBe(ownB.sources);
+    expect(worktreeRuleOrigin(ownA, "shared")).toEqual({ kind: "own", checkoutPath: wtA });
+    expect(worktreeRuleOrigin(ownB, "shared")).toEqual({ kind: "own", checkoutPath: wtB });
+
+    // 3. Cache size stays bounded at MAX_CACHED_CATALOGS across many ephemeral checkouts, and explicit forget evicts.
+    const ephemeralParent = physicalPath(await temporaryDirectory());
+    for (let i = 0; i < MAX_CACHED_CATALOGS + 10; i += 1) {
+      const folder = join(ephemeralParent, `wt-${i}`);
+      mkdirSync(folder);
+      worktreeRuleCatalog(installed, folder, undefined, recorded);
+    }
+    expect(worktreeCatalogCacheSize()).toBeLessThanOrEqual(MAX_CACHED_CATALOGS);
+    const last = join(ephemeralParent, `wt-${MAX_CACHED_CATALOGS + 9}`);
+    const beforeForget = worktreeCatalogCacheSize();
+    forgetCheckoutCatalog(last);
+    expect(worktreeCatalogCacheSize()).toBe(beforeForget - 1);
   });
 });

@@ -36,6 +36,7 @@ import { configFilesText, remoteConfigFiles } from "./checkouts/kept-remote.js";
 import { checkouts, mergeAssistState, repositories, ruleSettings } from "../storage/schema.js";
 import { nameOnce, storedArray, storedItems, type StoredListLog } from "../storage/stored-list.js";
 import { openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
+import { forgetCheckoutCatalog } from "./worktree-pack.js";
 
 type Reader = Pick<RerailDatabase, "select">;
 type Writer = Pick<RerailDatabase, "select" | "insert" | "update" | "delete">;
@@ -1906,7 +1907,9 @@ export async function pruneCheckouts(
   void looking.then(answered, answered);
   const gone = await unlessAborted(looking, signal);
   if (gone === undefined || gone.length === 0 || !await seenTimesMade(db.$client.name, signal)) return [];
-  return db.transaction(tx => forgetCheckouts(tx, gone, now), { behavior: "immediate" });
+  const forgotten = db.transaction(tx => forgetCheckouts(tx, gone, now), { behavior: "immediate" });
+  for (const path of forgotten) forgetCheckoutCatalog(path);
+  return forgotten;
 }
 
 /**

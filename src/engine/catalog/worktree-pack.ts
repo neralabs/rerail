@@ -11,7 +11,7 @@ import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { ZodError } from "zod";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
-import { compareDeterministicStrings } from "../stable-json.js";
+import { compareDeterministicStrings, stableJsonText } from "../stable-json.js";
 import type { RrDescription } from "../rr/rr-runner.js";
 import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
 import { catalogDigest } from "./rule-catalog.js";
@@ -458,19 +458,128 @@ function readFolderPack(
   return { loaded: { pack, packageJson: undefined, documents, sources, packJson: { ...packJson, rules: [...pack.rules] } }, skipped, loadedOwnFiles, ownFileIds, ruleOrigins };
 }
 
-/** `installed` with the folder's pack added and the rule documents it left out reported in `skipped`. */
-function withFolderPack(installed: RuleCatalog, loaded: LoadedRulePack | undefined, skipped: readonly SkippedRulePack[]): RuleCatalog {
-  if (loaded === undefined) return skipped.length === 0 ? installed : { ...installed, skipped: [...installed.skipped, ...skipped] };
-  const ids = loaded.documents.map(document => document.rule.id);
-  return {
-    documents: new Map([...installed.documents, ...loaded.documents.map(document => [document.rule.id, document] as const)]),
-    packs: new Map([...installed.packs.values(), loaded.pack].sort(compareRulePacks).map(pack => [pack.id, pack] as const)),
-    packOf: new Map([...installed.packOf, ...ids.map(id => [id, loaded.pack.id] as const)]),
-    sources: new Map([...installed.sources, ...loaded.sources]),
-    digest: `sha256:${createHash("sha256").update(`${installed.digest}\0${catalogDigest([loaded])}`).digest("hex")}`,
-    skipped: [...installed.skipped, ...skipped],
-    notRun: installed.notRun,
-  };
+/** Maximum per-checkout/per-repository entries retained in `worktreeCatalogs` and `recordedCatalogs` (LRU evicted). */
+export const MAX_CACHED_CATALOGS = 64;
+
+/** Touch `key` in an LRU `Map` (moving it to most-recently-used) and return its value. */
+function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const value = map.get(key);
+  if (value !== undefined) {
+    map.delete(key);
+    map.set(key, value);
+  }
+  return value;
+}
+
+/** Store `key` in a bounded LRU `Map`, evicting the least-recently-used entry past `MAX_CACHED_CATALOGS`. */
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_CACHED_CATALOGS) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** Heavy, immutable map bundle of a folder-extended `RuleCatalog` shared across checkouts with identical rules. */
+type SharedFolderCore = Pick<RuleCatalog, "documents" | "packs" | "packOf" | "sources" | "digest" | "notRun">;
+
+/** Per-`installed` pool of shared map bundles, keyed by content + path identity; weakly held so unused sets GC. */
+const sharedFolderCores = new WeakMap<RuleCatalog, Map<string, WeakRef<SharedFolderCore>>>();
+/** Per-`installed` pool of full `RuleCatalog` objects matching core, skipped entries, and `ruleOrigins`. */
+const sharedFolderCatalogs = new WeakMap<RuleCatalog, Map<string, WeakRef<RuleCatalog>>>();
+
+function poolFor<T extends object>(pools: WeakMap<RuleCatalog, Map<string, WeakRef<T>>>, installed: RuleCatalog): Map<string, WeakRef<T>> {
+  let pool = pools.get(installed);
+  if (pool === undefined) {
+    pool = new Map();
+    pools.set(installed, pool);
+  } else if (pool.size > MAX_CACHED_CATALOGS) {
+    for (const [entryKey, ref] of pool) {
+      if (ref.deref() === undefined) pool.delete(entryKey);
+    }
+  }
+  return pool;
+}
+
+/**
+ * Deduplication key for the four maps (`documents`, `packs`, `packOf`, `sources`) of `withFolderPack`:
+ * includes `digest` (covering `installed.digest`, `packJson`, and every rule's `ruleDocumentDigest`), `.rerail`
+ * file/include paths (so recorded `.rerail` rules under `created-rules/` share while distinct local `.rerail` files
+ * keep their own checkout paths), and raw JSON code-rule `sources`.
+ */
+function folderCoreKey(digest: string, loaded: LoadedRulePack): string {
+  const parts: string[] = [digest];
+  for (const document of loaded.documents) {
+    if (document.kind === "rerail") {
+      parts.push(`rr\0${document.rule.id}\0${document.rule.path}\0${document.rule.includes.map(inc => inc.path).join("\0")}`);
+    } else if (document.kind === "code" && loaded.sources.has(document.rule.id)) {
+      parts.push(`src\0${document.rule.id}\0${stableJsonText(loaded.sources.get(document.rule.id)) ?? ""}`);
+    }
+  }
+  return parts.join("\n");
+}
+
+function skippedSignature(skipped: readonly SkippedRulePack[]): string {
+  return skipped.map(entry => `${entry.path}\0${entry.packageName ?? ""}\0${entry.version ?? ""}\0${entry.reason}`).join("\n");
+}
+
+function originsSignature(origins: ReadonlyMap<string, WorktreeRuleOrigin> | undefined): string {
+  if (origins === undefined || origins.size === 0) return "";
+  return [...origins.entries()]
+    .sort(([left], [right]) => compareDeterministicStrings(left, right))
+    .map(([id, origin]) => `${id}\0${origin.kind}\0${origin.checkoutPath}`)
+    .join("\n");
+}
+
+/**
+ * `installed` with the folder's pack added and the rule documents it left out reported in `skipped`, deduplicated
+ * across checkouts with identical rule sets: identical rule sets with matching `skipped` and `ruleOrigins` return
+ * the exact same `RuleCatalog` reference, and identical rule sets whose `ruleOrigins` or `skipped` differ still share
+ * the exact same `documents`, `packs`, `packOf`, and `sources` Maps in memory.
+ */
+function withFolderPack(
+  installed: RuleCatalog,
+  loaded: LoadedRulePack | undefined,
+  skipped: readonly SkippedRulePack[],
+  ruleOrigins?: ReadonlyMap<string, WorktreeRuleOrigin>,
+): RuleCatalog {
+  if (loaded === undefined) {
+    if (skipped.length === 0) return installed;
+    const catalogPool = poolFor(sharedFolderCatalogs, installed);
+    const fullKey = `empty\0${skippedSignature(skipped)}`;
+    const existing = catalogPool.get(fullKey)?.deref();
+    if (existing !== undefined) return existing;
+    const created: RuleCatalog = { ...installed, skipped: [...installed.skipped, ...skipped] };
+    catalogPool.set(fullKey, new WeakRef(created));
+    return created;
+  }
+  const digest = `sha256:${createHash("sha256").update(`${installed.digest}\0${catalogDigest([loaded])}`).digest("hex")}`;
+  const coreKey = folderCoreKey(digest, loaded);
+  const fullKey = `${coreKey}\0${skippedSignature(skipped)}\0${originsSignature(ruleOrigins)}`;
+  const catalogPool = poolFor(sharedFolderCatalogs, installed);
+  const existingCatalog = catalogPool.get(fullKey)?.deref();
+  if (existingCatalog !== undefined) return existingCatalog;
+
+  const corePool = poolFor(sharedFolderCores, installed);
+  let core = corePool.get(coreKey)?.deref();
+  if (core === undefined) {
+    const ids = loaded.documents.map(document => document.rule.id);
+    core = {
+      documents: new Map([...installed.documents, ...loaded.documents.map(document => [document.rule.id, document] as const)]),
+      packs: new Map([...installed.packs.values(), loaded.pack].sort(compareRulePacks).map(pack => [pack.id, pack] as const)),
+      packOf: new Map([...installed.packOf, ...ids.map(id => [id, loaded.pack.id] as const)]),
+      sources: new Map([...installed.sources, ...loaded.sources]),
+      digest,
+      notRun: installed.notRun,
+    };
+    corePool.set(coreKey, new WeakRef(core));
+  }
+  const catalog: RuleCatalog = { ...core, skipped: [...installed.skipped, ...skipped] };
+  if (ruleOrigins !== undefined && ruleOrigins.size > 0) catalogRuleOrigins.set(catalog, ruleOrigins);
+  catalogPool.set(fullKey, new WeakRef(catalog));
+  return catalog;
 }
 
 /**
@@ -517,6 +626,17 @@ function directoryExists(directory: string): boolean {
   }
 }
 
+/** Drops cached worktree catalog entries for `checkoutRoot` (e.g. when a removed worktree is pruned). */
+export function forgetCheckoutCatalog(checkoutRoot: string): void {
+  worktreeCatalogs.delete(checkoutRoot);
+  worktreeCatalogs.delete(`${checkoutRoot}\0recorded`);
+}
+
+/** Number of checkout entries currently held in `worktreeCatalogs` (exposed for cache-bound testing). */
+export function worktreeCatalogCacheSize(): number {
+  return worktreeCatalogs.size;
+}
+
 /**
  * Single-pass bounded read of `checkoutRoot`'s own `.rerail/rules/` folder, returning its catalog alongside the exact
  * validated loaded files, own file ids, and whether the folder could not be listed (permission error or >5,000 entries).
@@ -525,7 +645,7 @@ export function readCheckoutRuleSnapshot(
   installed: RuleCatalog, checkoutRoot: string, describe: RerailDescriber = describeKept,
 ): CheckoutRuleSnapshot {
   worktreeRuleCatalog(installed, checkoutRoot, describe);
-  const cached = worktreeCatalogs.get(checkoutRoot);
+  const cached = lruGet(worktreeCatalogs, checkoutRoot);
   if (cached !== undefined && cached.installed === installed) return cached.snapshot;
   return {
     catalog: installed,
@@ -585,7 +705,7 @@ export function worktreeRuleCatalog(
   }
   const recordedStamp = recordedFilesStamp(recorded);
   const stampOf = (catalog: RuleCatalog): string => `${folderStamp}\n${recordedStamp}\n${includesStamp(catalog)}`;
-  const cached = worktreeCatalogs.get(key);
+  const cached = lruGet(worktreeCatalogs, key);
   if (cached !== undefined && cached.installed === installed && cached.stamp === stampOf(cached.catalog)) return cached.catalog;
   const ownDirectory = worktreeRulesDirectory(checkoutRoot);
   let unreadableFolder = tooMany !== undefined;
@@ -599,15 +719,14 @@ export function worktreeRuleCatalog(
   const fromElsewhere = recorded.filter(file => file.recorded === undefined || file.recorded.checkoutPath !== checkoutRoot);
   const read = readFolderPack(installed, directory ?? ownDirectory, [...own, ...fromElsewhere], describe, WORKTREE_IDENTITY, checkoutRoot);
   const skipped = tooMany === undefined ? read.skipped : [{ path: directory!, packageName: null, version: null, reason: tooMany }, ...read.skipped];
-  const catalog = withFolderPack(installed, read.loaded, skipped);
-  if (read.ruleOrigins.size > 0) catalogRuleOrigins.set(catalog, read.ruleOrigins);
+  const catalog = withFolderPack(installed, read.loaded, skipped, read.ruleOrigins);
   const snapshot: CheckoutRuleSnapshot = {
     catalog,
     loadedOwnFiles: read.loadedOwnFiles,
     ownFileIds: read.ownFileIds,
     unreadableFolder,
   };
-  worktreeCatalogs.set(key, { installed, stamp: stampOf(catalog), catalog, snapshot });
+  lruSet(worktreeCatalogs, key, { installed, stamp: stampOf(catalog), catalog, snapshot });
   return catalog;
 }
 
@@ -626,11 +745,10 @@ export function recordedRuleCatalog(installed: RuleCatalog, repositoryKey: strin
     return installed;
   }
   const stamp = recordedFilesStamp(recorded);
-  const cached = recordedCatalogs.get(repositoryKey);
+  const cached = lruGet(recordedCatalogs, repositoryKey);
   if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) return cached.catalog;
   const read = readFolderPack(installed, WORKTREE_RULES_FOLDER, recorded, describe, WORKTREE_IDENTITY);
-  const catalog = withFolderPack(installed, read.loaded, read.skipped);
-  if (read.ruleOrigins.size > 0) catalogRuleOrigins.set(catalog, read.ruleOrigins);
-  recordedCatalogs.set(repositoryKey, { installed, stamp, catalog });
+  const catalog = withFolderPack(installed, read.loaded, read.skipped, read.ruleOrigins);
+  lruSet(recordedCatalogs, repositoryKey, { installed, stamp, catalog });
   return catalog;
 }
