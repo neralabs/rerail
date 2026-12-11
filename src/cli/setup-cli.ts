@@ -87,13 +87,13 @@ import { setupPreflight, wslNote } from "../setup/preflight.js";
 import { addLauncherToPath, describeLauncherPath, LAUNCHER_PATH_FILE, launcherPathMarker, recordLauncherPath, removeLauncherFromPath, type LauncherPathChange } from "../setup/shell-path.js";
 import { TerminalInput } from "./setup-menu.js";
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
-import { npmPackStore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
+import { npmPackStore, packsLeftOutByCore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
 import { startedRepositories, workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
 import { notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
 import { colourDepth } from "../presentation/rerail-mark.js";
 import { isStatusFileEntry } from "../presentation/claude-status-files.js";
 import type { SetupStep } from "../harness/setup-step.js";
-import { CURRENT_LINK, LAUNCHER_DIR, LAUNCHER_HEADER, UPDATE_LOCK_DIR, UPDATE_STATE_FILE, VERSIONS_DIR, type ManagedUpdater } from "../setup/updater.js";
+import { compareSemver, CURRENT_LINK, LAUNCHER_DIR, LAUNCHER_HEADER, UPDATE_LOCK_DIR, UPDATE_STATE_FILE, VERSIONS_DIR, type ManagedUpdater } from "../setup/updater.js";
 import { UPDATE_CHECK_FILE } from "../setup/update-check.js";
 import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
@@ -933,18 +933,47 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // on: the refresh every update ends with is that something, once. A set-up that handled PATH leaves a record, and
   // from then on PATH is the person's: a block they took out stays out.
   printLine(await repairLauncherPath(context));
-  // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored.
-  const scrubHint = scrubHintOnce(context.home);
-  if (scrubHint !== undefined) process.stdout.write(scrubHint);
   // Every update ends with this refresh, run by the version it activated: the one place an update hears what that
   // version's engine says of the packs it keeps at their installed versions.
   printLine(installedRulesNotRun(context.home));
+  printLine(await packsLeftOutAfterOldUpdater(context));
   // The version it activated takes over the daemon too, so the dashboard and engine are that version's from now on,
   // not from a coding agent's next hook. The daemon is not the refresh's to fail on: an update goes on to the packs.
   printLine(await replaceOtherPackageDaemon(context).catch(daemonCheckFailed));
   // Auto-retire merged local copies and print a short non-blocking notice if any custom rules remain on this computer.
   // Migration is never allowed to fail the refresh or block `rerail packs update`.
   await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
+  // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored. It
+  // asks the person to run a command, so it comes last, where the update's other lines cannot bury it.
+  const scrubHint = scrubHintOnce(context.home);
+  if (scrubHint !== undefined) process.stdout.write(`\n${scrubHint}`);
+}
+
+/** The first release whose `rerail update` moves the installed rule packs itself, with `rerail packs update`, once this refresh is done. */
+const FIRST_UPDATER_MOVING_PACKS = "0.2.1";
+
+/**
+ * After an update run by a release before {@link FIRST_UPDATER_MOVING_PACKS}: the installed rule packs this version
+ * leaves out that the version it replaced loaded, and the command that moves them. Such an updater only names those
+ * packs, and 0.1.0 to 0.1.4 suggest `rerail packs add <id>`, which keeps the version installed; this refresh is the one
+ * step of that update the new version runs. Undefined after an update from a later release, which runs
+ * `rerail packs update` next, when nothing is left out, or when the update state or the packs cannot be read.
+ */
+async function packsLeftOutAfterOldUpdater(context: SetupContext): Promise<string | undefined> {
+  try {
+    const { current, previous } = await context.updater.readState();
+    if (previous === undefined || compareSemver(previous.version, FIRST_UPDATER_MOVING_PACKS) >= 0) return undefined;
+    const leftOut = packsLeftOutByCore(context.home, current.version, previous.version);
+    if (leftOut.length === 0) return undefined;
+    const one = leftOut.length === 1;
+    return [
+      `Rerail ${current.version} leaves out ${one ? "this rule pack" : `these ${leftOut.length} rule packs`}, so repositories that add ${one ? "it run none of its" : "them run none of their"} rules:`,
+      ...leftOut.map(line => `  ${line}`),
+      `Rerail ${previous.version}'s update does not move rule packs: run \`rerail packs update\` to move each one to the newest version that fits. \`rerail packs add <id>\` keeps the version installed.`,
+    ].join("\n");
+  } catch {
+    return undefined;
+  }
 }
 
 /** Prints `line` on stdout, when there is one. */

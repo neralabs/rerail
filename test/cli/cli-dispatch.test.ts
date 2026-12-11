@@ -141,6 +141,14 @@ describe("rerail's command dispatch", () => {
     refuses(args, message, false);
   }, 60_000);
 
+  it.each([["--help"], ["-h"], ["help"]])("update %s prints the update lines of rerail help and exits 0", flag => {
+    const run = rerail(["update", flag]);
+    expect(run.stdout).toBe(`Usage:\n${usage.split("\n").filter(line => line.startsWith("  rerail update")).join("\n")}\n`);
+    expect(run.stdout).toContain("  rerail update check [--channel <tag>]\n");
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  }, 60_000);
+
   it("bare rerail points a newcomer at rerail setup and rerail help, without the usage, and exits 1", () => {
     const run = rerail([]);
     expect(run.stderr).toBe("rerail: Missing command.\nTo get started, run rerail setup inside one of your repositories.\nrerail help lists every command.\n");

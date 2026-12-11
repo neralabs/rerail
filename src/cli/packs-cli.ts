@@ -632,7 +632,28 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
   const here = addToCheckout(namedPacks(specs, catalog), args, store.home, process.cwd());
   write([...installedLines(store.home), ...mergedPackLines(added.merged), ...warnings, ...here.lines]);
   if (here.problem !== undefined) throw new Error(here.problem);
+  const leftOut = leftOutNamedPacks(specs, catalog);
+  if (leftOut.length > 0) throw new Error(leftOut.join("\n"));
   return 0;
+}
+
+/**
+ * Why each pack `rerail packs add` named by id or package name is still left out after the install: npm keeps the
+ * version a pack is pinned to (`--save-exact`), so naming an installed pack again changes nothing, and a version left
+ * out by its core range stays left out and is added to no repository. Says what moves it.
+ */
+function leftOutNamedPacks(specs: readonly string[], catalog: RuleCatalog): string[] {
+  return specs.filter(spec => !isAbsolute(spec)).flatMap(spec => {
+    const skipped = catalog.skipped.find(found => found.packageName === specPackage(spec));
+    if (skipped === undefined || skipped.packageName === null) return [];
+    const name = clean(rulePackShortName(skipped.packageName));
+    const installed = skipped.version === null ? "" : `@${clean(skipped.version)}`;
+    return [
+      `${name}${installed} was not added: Rerail leaves it out, since ${clean(skipped.reason)}. `
+        + `Adding a pack by its name keeps the version installed: \`rerail packs update\` moves it to the newest version that fits, `
+        + `or \`rerail packs add ${name}@<version>\` installs the version you name.`,
+    ];
+  });
 }
 
 /** `rerail packs remove`: uninstalls the packs named under the packs lock, then lists what is installed. */
