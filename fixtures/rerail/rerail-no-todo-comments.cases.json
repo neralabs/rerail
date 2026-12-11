@@ -2,11 +2,11 @@
   "caught": [
     {
       "path": "journeys/support/candidate-features.ts",
-      "content": "export const FIRST_CORE_WITH_ENGINE_PACKAGES = \"0.2.1\";\n\n// TODO(#1568): set to the first core release that runs a main checkout's `.rerail/rules/` in every checkout once one is tagged.\nexport const FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT = \"0.2.7\";\n"
+      "content": "export const FIRST_CORE_WITH_ENGINE_PACKAGES = \"0.2.1\";\n\n// TODO(PR 1045): set to the first core release that contains 31b8c5d4e5 (PR #1045) once one is tagged.\nexport const FIRST_CORE_WITH_PUBLISHED_PACKS = \"0.2.3\";\n\n// TODO(#1568): set to the first core release once one is tagged.\nexport const EXAMPLE_PENDING_RELEASE = \"0.2.7\";\n"
     },
     {
       "path": "src/runtime/cleanup-task.ts",
-      "content": "export function cleanup(items: string[]): number {\n  //todo handle empty batch cleanly\n  return items.length;\n}\n"
+      "content": "export function cleanup(items: string[]): number {\n  //todo handle empty batch cleanly\n  // TODO-1234: migrate legacy entries\n  // FIXME-jeff: drop temporary shim\n  // TODO#12 wire backoff\n  // TODO.\n  /*!todo finish banner handling */\n  return items.length;\n}\n"
     },
     {
       "path": "src/runtime/dedupe-task.ts",
@@ -42,7 +42,7 @@
     },
     {
       "path": "native/src/example.rs",
-      "content": "/// TODO(#1568): wire incremental invalidation\npub fn run() {\n    //todo handle empty input\n}\n"
+      "content": "/// TODO(#1568): wire incremental invalidation\npub fn run() {\n    //todo handle empty input\n    // TODO-1234: migrate legacy entries\n    // FIXME-jeff: drop fallback\n    // TODO#12 wire retry\n    // TODO.\n}\n"
     }
   ],
   "passed": [

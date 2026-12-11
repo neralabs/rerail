@@ -701,9 +701,8 @@ Inspects comment AST nodes only, so string literals, template literals, regex li
 `todoList`, `it.todo`), marker-word lists (`TODO, FIXME and XXX`), wrapped prose continuations and prose discussing
 marker words (`TODO comments`, `FIXME tags`, `Todo lists …`, `what the model is asked to do:`) pass.
 
-History: Built on #1575 (`journeys/support/candidate-features.ts` `// TODO(#1568): …` and `// TODO(#1569): …`), drafted
-and red-teamed through the `rule-builder` harness (14/14 golden cases and 40/40 red-team attacks), and cleaned up the
-five stale v0.2.3 `// TODO(PR …)` comments remaining in `journeys/support/candidate-features.ts`.
+History: Built on the parenthesized `// TODO(PR …)` comments in `journeys/support/candidate-features.ts` (#1045, #1198,
+#1232, #1295, #1298).
 
 Gaps: 0 matches across the repository. Misses a bare marker followed by one of the prose-about-markers nouns used as a
 verb (such as `// TODO comment out this branch`) and non-code files (`packs/`, `forest/`, Markdown).

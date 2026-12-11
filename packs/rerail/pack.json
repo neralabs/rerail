@@ -831,11 +831,11 @@
       "examples": {
         "caught": {
           "path": "journeys/support/candidate-features.ts",
-          "text": "// TODO(#1568): set to the first core release that runs a main checkout's `.rerail/rules/` in every checkout once one is tagged.\nexport const FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT = \"0.2.7\";\n"
+          "text": "// TODO(PR 1045): set to the first core release that contains 31b8c5d4e5 (PR #1045) once one is tagged.\nexport const FIRST_CORE_WITH_PUBLISHED_PACKS = \"0.2.3\";\n"
         },
         "passes": {
           "path": "journeys/support/candidate-features.ts",
-          "text": "/** The first core release that runs a main checkout's `.rerail/rules/` in every checkout (#1568, first tagged in v0.2.7). */\nexport const FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT = \"0.2.7\";\n"
+          "text": "/** The first core release with `GET /api/rule-packs/published` (PR #1045, 31b8c5d4e5, first tagged in v0.2.3). */\nexport const FIRST_CORE_WITH_PUBLISHED_PACKS = \"0.2.3\";\n"
         }
       }
     }

@@ -30,14 +30,14 @@ prose_follower(w) :- bare_candidate(_, _, _, w),
 .decl bare_candidate(c: node, m: span, k: number, w: span)
 // 1. ALL-CAPS marker at the start of any comment line, followed by a word.
 bare_candidate(c, M, 1, W) :- kind(c, "comment"),
-    match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
-// 2. Any-case marker opening a comment (`//`, `///`, `/*`, `/**`), or opening a new sentence/paragraph line
+    match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+// 2. Any-case marker opening a comment (`//`, `///`, `/*`, `/**`, `/*!`), or opening a new sentence/paragraph line
 //    inside a block comment (after `/*`, a blank `*` line, or a line ending in `.`, `!`, `?`, `:`, `;`),
 //    followed by a word. Wrapped mid-sentence continuation lines (`... reported as\n * todo in ...`) stay quiet.
 bare_candidate(c, M, 2, W) :- kind(c, "comment"),
-    match("(?s)[ \\t]*/[/*]+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+    match("(?s)[ \\t]*/[/*!]+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
 bare_candidate(c, M, 2, W) :- kind(c, "comment"),
-    match("(?s).*(?:(?:/[/*]+|[.!?:;])[ \\t]*\\n|\\n[ \\t]*\\*+[ \\t]*\\n)[ \\t]*\\*+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+    match("(?s).*(?:(?:/[/*!]+|[.!?:;])[ \\t]*\\n|\\n[ \\t]*\\*+[ \\t]*\\n)[ \\t]*\\*+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
 // 3. Any-case marker opening a later sentence or clause (after `.`, `;`, `!`, `?`, `--`, `—`, `–`), followed by a word.
 bare_candidate(c, M, 3, W) :- kind(c, "comment"),
     match("(?s)(?:.*\\n)?[^\\n]*(?:[.;!?]|--|—|–)[ \\t]+[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
@@ -50,24 +50,28 @@ bare_candidate(c, M, 4, W) :- kind(c, "comment"),
 // Clauses 1-4: bare marker word followed by a non-prose word.
 todo_comment(c, M, k) :- bare_candidate(c, M, k, W), !prose_follower(W).
 // 5. ALL-CAPS at line start, or any-case right after a comment opener / new block paragraph,
-//    followed by end-of-line or non-letter punctuation (e.g. `// TODO`, `// TODO - ...`, `/* fixme */`,
+//    followed by end-of-line (with optional trailing `.` or `!`) or non-letter punctuation
+//    (e.g. `// TODO`, `// TODO.`, `// TODO - ...`, `/* fixme */`, `/*!todo fix ... */`,
 //    but NOT comma-separated lists like `// TODO, FIXME and XXX` or hyphenated names like `xxx-large`).
 todo_comment(c, M, 5) :- kind(c, "comment"),
-    match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)(?:[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
+    match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)(?:[.!]?[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
 todo_comment(c, M, 5) :- kind(c, "comment"),
-    match("(?s)[ \\t]*/[/*]+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
+    match("(?s)[ \\t]*/[/*!]+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))(?:[.!]?[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
 todo_comment(c, M, 5) :- kind(c, "comment"),
-    match("(?s).*(?:(?:/[/*]+|[.!?:;])[ \\t]*\\n|\\n[ \\t]*\\*+[ \\t]*\\n)[ \\t]*\\*+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
+    match("(?s).*(?:(?:/[/*!]+|[.!?:;])[ \\t]*\\n|\\n[ \\t]*\\*+[ \\t]*\\n)[ \\t]*\\*+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))(?:[.!]?[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
 // 6. ALL-CAPS marker trailing at the end of a line after a clause boundary or in parens/brackets:
 //    `// Only the first page for now (TODO)`, `// Breaks across DST. FIXME`.
 todo_comment(c, M, 6) :- kind(c, "comment"),
     match("(?s)(?:.*\\n)?[^\\n]*(?:(?:[.;:!?]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]*[)\\]]?[ \\t]*[.!]?[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$).*", c).
 // 7. Any-case marker with an explicit tag shape (`todo:`, `todo(#1568)`, `TODO[jeff]`, `[todo]`, `@todo`,
-//    `to-do:`, `To Do(#1):`) at a line start or after a clause boundary or directive.
+//    `TODO-1234`, `TODO#12`, `FIXME-jeff:`, `to-do:`, `To Do(#1):`) at a line start or after a clause boundary
+//    or directive. Hyphenated author tags (`-name:`) apply to todo/fixme only, so CSS `xxx-large:` stays quiet.
 todo_comment(c, M, 7) :- kind(c, "comment"),
-    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*[(\\[\\]]|[ \\t]*:).*", c).
+    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*[(\\[\\]]|[ \\t]*:|-[0-9]|#[0-9]).*", c).
+todo_comment(c, M, 7) :- kind(c, "comment"),
+    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:todo|fixme))-[A-Za-z][A-Za-z0-9_]*[ \\t]*:.*", c).
 todo_comment(c, M, 8) :- kind(c, "comment"),
-    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:to[- ]do))(?:\\([^)\\n]*\\))?[ \\t]*:.*", c).
+    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:to[- ]do))(?:\\([^)\\n]*\\))?[ \\t]*:.*", c).
 
 // Report at the marker word span itself (so a marker inside a multi-line block comment points to its
 // own line), at most once per line per comment.
@@ -114,6 +118,11 @@ TODO_COMMENT(M) :- todo_comment(c, M, k), line(M, l),
           // Works for now (TODO)
           // Breaks across midnight. FIXME
           // Reads only the top level; todo walk nested folders too
+          // TODO-1234: migrate legacy entries
+          // FIXME-jeff: drop temporary shim
+          // TODO#12 wire backoff
+          // TODO.
+          /*!todo finish banner handling */
           return done;
         }
         ```
@@ -131,6 +140,11 @@ TODO_COMMENT(M) :- todo_comment(c, M, k), line(M, l),
     .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":21
     .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":22
     .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":23
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":24
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":25
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":26
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":27
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":28
 .end
 
 .test catches_jsdoc_lowercase_and_src_packs exactly
