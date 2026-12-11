@@ -1,4 +1,4 @@
-import { Dir, existsSync } from "node:fs";
+import { Dir } from "node:fs";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -245,27 +245,22 @@ it("shares a resumed reader's held observation with a checkout opened during sus
   expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
 }, 30_000);
 
-// On a case-sensitive test volume, model only the listing spelling. Lookups and Git still use the real .git file.
-async function listUppercaseGit(root: string) {
-  const lower = join(root, ".git");
-  const upper = join(root, ".GIT");
-  await rename(lower, upper);
-  if (existsSync(lower)) return undefined;
-  await rename(upper, lower);
+it("shares paths and digests from the real .git file when the listing reports a .GIT folder", async () => {
+  const root = await workspace();
+  const { linked } = await seedCheckouts(root, false);
+  // Change only the listing, so Git and exact-name lookups still see the file on any volume.
   const iterate = Dir.prototype[Symbol.asyncIterator];
-  return vi.spyOn(Dir.prototype, Symbol.asyncIterator).mockImplementation(async function* (this: Dir) {
+  const listedGit = vi.fn();
+  using listing = vi.spyOn(Dir.prototype, Symbol.asyncIterator).mockImplementation(async function* (this: Dir) {
     for await (const entry of iterate.call(this)) {
-      if (this.path === root && entry.name === ".git") entry.name = ".GIT";
+      if (this.path === linked && entry.name === ".git") {
+        listedGit();
+        Object.assign(entry, { name: ".GIT", isDirectory: () => true, isFile: () => false });
+      }
       yield entry;
     }
     return undefined;
   });
-}
-
-it("shares paths and digests when the linked checkout lists its Git file as .GIT", async () => {
-  const root = await workspace();
-  const { linked } = await seedCheckouts(root, false);
-  using listing = await listUppercaseGit(linked);
   const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
   const codeRules = { ...auditor(async (_id, batch) => response(batch)), ...checkoutsAt(root, [linked]) };
   const reader = createBridge(root, codeRules, {
@@ -274,6 +269,7 @@ it("shares paths and digests when the linked checkout lists its Git file as .GIT
   await reader.openWorkspace("first");
   await reader.settleWalk();
   await reader.settleWorktreeWalk();
+  expect(listedGit).toHaveBeenCalled();
 
   const state = repository.readers.at(root)?.state;
   const strings = new CheckedStrings();
