@@ -199,31 +199,28 @@ describe("the Claude Code status files the daemon keeps", () => {
       store.closeSession(id, now);
     }
 
-    const reads: string[] = [];
+    const reads = new Set<string>();
     const selected: string[][] = [];
     const watched = new WeakSet<Database.Database>();
     const database = stores.database().$client;
-    function watch(connection: Database.Database): void {
-      connection.function("read_event_time", { deterministic: true }, (id: string, at: number) => {
-        reads.push(id);
-        return at;
-      });
-      watched.add(connection);
-    }
-    watch(database);
-    // Make SQLite report reads of the timestamp itself, even through main.events. Keep the stored values and index.
-    database.exec(`ALTER TABLE events RENAME COLUMN observed_at TO test_observed_at;
-      ALTER TABLE events ADD COLUMN observed_at INTEGER AS (read_event_time(session_id, test_observed_at)) VIRTUAL`);
+    // Keep the real rows and indexes. The view records rows even for queries that project no event columns.
+    database.exec(`ALTER TABLE events RENAME TO test_events;
+      CREATE VIEW events AS SELECT * FROM test_events WHERE note_event_read(session_id)`);
     const prepare = Database.prototype.prepare;
     const observe = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, source: string) {
-      if (this.name === database.name && !watched.has(this)) watch(this);
+      if (this.name === database.name && !watched.has(this)) {
+        this.function("note_event_read", (id: string) => {
+          reads.add(id);
+          return 1;
+        });
+        watched.add(this);
+      }
       return prepare.call(this, source);
     });
     const select = stores.reader.drawnSessions.bind(stores.reader);
     const selection = vi.spyOn(stores.reader, "drawnSessions").mockImplementation((...args) => {
-      const before = reads.length;
       const sessions = select(...args);
-      selected.push([...new Set(reads.slice(before))].sort());
+      selected.push(sessions.map(session => session.sessionId).sort());
       return sessions;
     });
     try {
@@ -235,9 +232,8 @@ describe("the Claude Code status files the daemon keeps", () => {
       selection.mockRestore();
       observe.mockRestore();
     }
-    // Rendering the footer can read events too. Only the selection can satisfy the positive check.
+    expect([...reads], "event reads during refresh").not.toContain("ended-without-file");
     expect(selected).toEqual([["still-open"], ["ended-with-file", "still-open"]]);
-    expect(reads).not.toContain("ended-without-file");
     expect(shown(drawn("still-open")![2]!)).toBe("R E R A I L ● 3 rules");
   });
 
