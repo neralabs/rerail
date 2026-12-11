@@ -1358,6 +1358,8 @@ interface SourceWalk {
    * this up to date.
    */
   readonly withdrawn: Set<string>;
+  /** Pre-filtered check for Rerail's own state overlapping this walk's root. */
+  readonly keptByRerail: (absolute: string) => boolean;
 }
 /** What a walk of `SourceDiscovery` compares its scan with, all read before it started. */
 interface WalkStart {
@@ -4562,6 +4564,7 @@ export class CodeRuleBridge {
       view: walk.view ?? this.#auditor,
       held: path => this.#holdsRefusal(path),
       withdrawn: discovery.withdrawn,
+      keptByRerail: this.#keptByRerailFor(discovery.root),
     };
   }
 
@@ -4602,7 +4605,7 @@ export class CodeRuleBridge {
   async #readNoticed(walk: SourceWalk, path: string, how: NoticedRead): Promise<boolean> {
     const absolute = resolve(walk.discovery.root, path);
     // Never there for the whole walk either.
-    if (this.#keptByRerail(absolute)) return true;
+    if (walk.keptByRerail(absolute)) return true;
     const entry = await noticedEntry(absolute, path, how);
     // Gone, as the whole walk would not find it: an edit when the last pass saw it.
     if (entry === "gone") return true;
@@ -4650,6 +4653,7 @@ export class CodeRuleBridge {
       // Its findings serve every session watching the worktree, so only the records of them all spare a refusal its look.
       held: request.held,
       withdrawn: request.withdrawn,
+      keptByRerail: this.#keptByRerailFor(request.root),
     });
     // Reuse the listing for identity. The late `.git` existence check still follows Git's verdicts.
     const commonGit = gitEntry === undefined ? undefined : await gitCommonFolder(request.root, gitEntry);
@@ -6019,9 +6023,17 @@ export class CodeRuleBridge {
     seen?.folders.add(folder);
     for (const entry of entries) {
       if (walk.discovery.cancelled) return;
-      if (entry.name === ".git") this.#noteCheckout(walk, join(absolute, entry.name));
-      else if (this.#walksInto(walk, absolute, entry)) walk.stack.push(join(absolute, entry.name));
-      else seen?.leftOut.add(walkPath(walk, join(absolute, entry.name)));
+      if (entry.name === ".git") {
+        this.#noteCheckout(walk, join(absolute, entry.name));
+        continue;
+      }
+      if (neverWalked(entry)) {
+        if (seen !== undefined) seen.leftOut.add(walkPath(walk, join(absolute, entry.name)));
+        continue;
+      }
+      const child = join(absolute, entry.name);
+      if (this.#walksInto(walk, child, entry)) walk.stack.push(child);
+      else seen?.leftOut.add(walkPath(walk, child));
     }
   }
 
@@ -6042,23 +6054,65 @@ export class CodeRuleBridge {
     if (checkout !== undefined) walk.scan.checkouts.add(checkout);
   }
 
-  /** A folder another walk starts at is not walked twice, and Rerail's own state is never walked (`#keptByRerail`). */
-  #walksInto(walk: SourceWalk, absolute: string, entry: Dirent): boolean {
-    if (neverWalked(entry)) return false;
-    const child = join(absolute, entry.name);
-    if (this.#keptByRerail(child)) return false;
+  /** A folder another walk starts at is not walked twice, and Rerail's own state is never walked (`keptByRerail`). */
+  #walksInto(walk: SourceWalk, child: string, entry: Dirent): boolean {
+    if (walk.keptByRerail(child)) return false;
     if (!entry.isDirectory()) return entry.isFile();
     return !walk.roots.has(child) && !ignoredFolder(walk, child);
   }
 
   /**
-   * Whether `absolute` is Rerail's own state, or inside it, as any session reading the folder names it (`rerailState`):
-   * its records and database change at every event, and are no one's change.
+   * Builds a per-walk matcher for Rerail's own state overlapping `root`, refreshing if sibling sessions join or change
+   * their state list while the walk runs. Avoids per-entry array and prefix allocations when state sits outside `root`.
    */
-  #keptByRerail(absolute: string): boolean {
-    for (const member of this.#reader?.members ?? [this])
-      if (member.#rerailState.some(kept => absolute === kept || absolute.startsWith(`${kept}${sep}`))) return true;
-    return false;
+  #keptByRerailFor(root: string): (absolute: string) => boolean {
+    const rootPrefix = `${root}${sep}`;
+    let lastMembers: readonly CodeRuleBridge[] | undefined;
+    let lastMemberCount = -1;
+    let lastStates: readonly (readonly string[])[] = [];
+    let prefixes: Array<{ readonly exact: string; readonly prefix: string }> = [];
+
+    const refresh = (): void => {
+      const members = this.#reader?.members;
+      const count = members === undefined ? 1 : members.length;
+      if (members === lastMembers && count === lastMemberCount) {
+        let unchanged = true;
+        if (members === undefined) {
+          unchanged = lastStates[0] === this.#rerailState;
+        } else {
+          for (let index = 0; index < count; index += 1) {
+            if (lastStates[index] !== members[index]!.#rerailState) {
+              unchanged = false;
+              break;
+            }
+          }
+        }
+        if (unchanged) return;
+      }
+      lastMembers = members;
+      lastMemberCount = count;
+      const list = members ?? [this];
+      lastStates = list.map(member => member.#rerailState);
+      prefixes = [];
+      for (const stateList of lastStates) {
+        for (const kept of stateList) {
+          const prefix = `${kept}${sep}`;
+          if (kept === root || kept.startsWith(rootPrefix) || root.startsWith(prefix)) {
+            prefixes.push({ exact: kept, prefix });
+          }
+        }
+      }
+    };
+
+    refresh();
+    return (absolute: string): boolean => {
+      refresh();
+      for (let index = 0; index < prefixes.length; index += 1) {
+        const entry = prefixes[index]!;
+        if (absolute === entry.exact || absolute.startsWith(entry.prefix)) return true;
+      }
+      return false;
+    };
   }
 
   /**
@@ -6067,28 +6121,38 @@ export class CodeRuleBridge {
    */
   async #observeRegularFile(walk: SourceWalk, absolute: string, info: FoundEntry): Promise<void> {
     const path = walkPath(walk, absolute);
-    if (basename(path) === GITIGNORE || !walk.view.ignoresPath?.(path, false)) await this.#observeFile(walk, sourceLocation(absolute, path), info);
+    if (basename(path) === GITIGNORE || !walk.view.ignoresPath?.(path, false)) await this.#observeFile(walk, absolute, path, info);
     else walk.scan.seen?.leftOut.add(path);
   }
 
   /** Observes a file, noting it when it has another name (`SourceScan.linked`). */
-  async #observeFile(walk: SourceWalk, location: SourceLocation, info: FoundEntry): Promise<void> {
-    if (info.nlink > 1) walk.scan.linked?.note(location.path);
-    const observed = await this.#observedFile(walk, location, info);
-    if (observed !== undefined) walk.scan.sources.set(location.path, observed);
+  async #observeFile(walk: SourceWalk, absolute: string, path: string, info: FoundEntry): Promise<void> {
+    if (info.nlink > 1) walk.scan.linked?.note(path);
+    const previous = walk.previousSources.get(path);
+    const stamp = fileStamp(info);
+    const modifiedAt = Math.max(info.mtimeMs, info.ctimeMs);
+    if (staleStamp(previous, stamp, modifiedAt)) {
+      walk.scan.sources.set(path, previous!);
+      return;
+    }
+    const observed = await this.#observedChangedFile(walk, sourceLocation(absolute, path), info, previous, stamp, modifiedAt);
+    if (observed !== undefined) walk.scan.sources.set(path, observed);
   }
 
   /**
-   * What the walk observes of a file; undefined once the walk is cancelled. A file the auditor does not read keeps the
-   * digest it had, and one whose stamp holds keeps its observation. An unlisted binary file is observed without a read,
-   * nor a read error, so it is not read again while its stamp holds.
+   * What the walk observes of a new or changed file; undefined once the walk is cancelled. A file the auditor does not
+   * read keeps the digest it had, and an unlisted binary file is observed without a read, nor a read error, so it is
+   * not read again while its stamp holds.
    */
-  async #observedFile(walk: SourceWalk, location: SourceLocation, info: FoundEntry): Promise<Source | undefined> {
-    const stamped = { path: location.path, language: location.language, stamp: fileStamp(info), observedAt: walk.observedAt };
-    const previous = walk.previousSources.get(location.path);
-
-    const modifiedAt = Math.max(info.mtimeMs, info.ctimeMs);
-    if (staleStamp(previous, stamped.stamp, modifiedAt)) return previous;
+  async #observedChangedFile(
+    walk: SourceWalk,
+    location: SourceLocation,
+    info: FoundEntry,
+    previous: ObservedSource | undefined,
+    stamp: string,
+    modifiedAt: number,
+  ): Promise<Source | undefined> {
+    const stamped = { path: location.path, language: location.language, stamp, observedAt: walk.observedAt };
     if (!walk.view.acceptsPath(location.path)) return { ...stamped, ...knownDigest(previous) };
     const unread = await unreadFile(location, info);
     if (unread !== undefined) return { ...stamped, modifiedAt, ...unread };
