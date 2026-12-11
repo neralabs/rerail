@@ -36,11 +36,14 @@ import {
 } from "../../../../src/engine/catalog/repository-identity.js";
 import { CheckoutCodeRuleRouter } from "../../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CheckoutCatalogs, startingCheckout } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { runGitSync, startGit } from "../../../../src/engine/git-start.js";
 import { gitText, runGit, runGitAsync } from "../../../../src/engine/git.js";
 import { pathsOwnedByCurrentUser } from "../../../../src/engine/native/native.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 import { linkFolder, symlinkOrSkip } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
+
+vi.mock("../../../../src/engine/git-start.js", { spy: true });
 
 vi.mock("../../../../src/engine/git.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../../../src/engine/git.js")>();
@@ -116,10 +119,10 @@ function expectGoneWorktreesAnswers(...folders: string[]): number {
 }
 
 function expectAnswers(folders: readonly string[], answer: (folder: string) => RepositoryIdentityLocation): number {
-  const calls = (): number => vi.mocked(runGit).mock.calls.length + vi.mocked(runGitAsync).mock.calls.length + vi.mocked(gitText).mock.calls.length;
-  const before = calls();
+  const starts = (): number => vi.mocked(runGitSync).mock.calls.length + vi.mocked(startGit).mock.calls.length;
+  const before = starts();
   for (const folder of folders) expect(repositoryIdentityLocation(folder), folder).toEqual(answer(folder));
-  return calls() - before;
+  return starts() - before;
 }
 
 describe("a linked worktree is placed from the files Git reads, as Git places it", () => {
