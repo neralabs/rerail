@@ -1,0 +1,347 @@
+.policy "rerail-test-no-hand-rolled-log-dedup" revision 1
+.description "Use the shared nameOnce helper or one plain log line instead of hand-rolled flags or seen-sets that suppress repeated error logs."
+.language typescript
+.mode log
+.scope include "src/**/*.ts", "src/**/*.tsx"
+.scope exclude "src/engine/storage/stored-list.ts", "**/*.d.ts", "**/*.test.ts", "**/*.spec.ts", "**/test/**", "**/tests/**", "**/__tests__/**"
+
+// Reports state whose only job is to make a log line be said once. The state must outlive the call: it is
+// module-level, captured from an enclosing function, a `this.` member or a static class field. Three shapes count:
+//   - a gate `if (<reads S>) <log>` whose body holds only log lines and writes of S
+//     (`if (!failing) log(...); failing = true;`, `if (!seen.has(k)) { seen.add(k); stderr.write(...) }`,
+//     `if (msg !== last) { console.error(msg); last = msg; }`);
+//   - an early return `if (<reads S>) return;` followed only by writes of S, declarations, log lines and a bare
+//     return (`if (reported) return; reported = true; stderr.write(...)`);
+//   - a small check-and-write helper (`if (said.has(k)) return false; said.add(k); return true;`) whose call gates
+//     a log line, or a local snapshot of S (`const was = failing;`) read by a log-only gate.
+// A write after a log-only gate (not inside it) counts only when the gate reads S negated (`!failing`,
+// `!seen.has(k)`), so the recovery line `if (failing) log(...); failing = false;` is not reported.
+// The finding sits on the write of S: LOG_ONCE_FLAG for an assignment, LOG_ONCE_SET for a Set/Map/array
+// add/set/push.
+// Log lines: process.stderr/stdout.write, process.emitWarning, console.*, log/warn/logger.* calls, x.error(...),
+// injected say/tell/notify/report callbacks, and one-statement wrappers of these declared in the same file.
+// Not reported, because the state does real work or is not shared: the nameOnce helper's own file and its callers;
+// per-call state (declared in the same function or passed in); gates that also do other work (start-once,
+// reentrancy, memo, cancel and settle guards); teardown/cancel flags, recognised by name; and breakers, where the
+// function keeps retry/backoff/failure-count state or a time computed from now().
+// Not caught: dedup whose check and write sit in unrelated functions, or logs through deeper wrappers.
+
+.decl function_kind(k: symbol)
+function_kind("function_declaration"). function_kind("function_expression"). function_kind("arrow_function").
+function_kind("method_definition"). function_kind("generator_function"). function_kind("generator_function_declaration").
+
+.decl write_kind(k: symbol)
+write_kind("assignment_expression"). write_kind("augmented_assignment_expression"). write_kind("update_expression").
+
+// ---- Log lines -------------------------------------------------------------------------------------------------
+.decl log_direct(k: node)
+log_direct(k) :- kind(k, "call_expression"), field(k, "function", g),
+    match("process\\.stderr\\.write|process\\.emitWarning|console\\.(?:error|warn)|(?:[\\w$#]+\\.)*(?:log|warn|logError|logWarning|logLine|logger\\.\\w+)|(?:[\\w$#]+\\.)+(?:error|warning)|(?:[\\w$#]+\\.)*(?:stderr|logger|log|errorLog)\\.write", g).
+// A callee named for saying something: an injected `notify`, `tell`, `say`, `report…` callback (or one on an injected
+// object). A function or method of that name declared in the file counts only as a log wrapper (below), so
+// `this.#notifyUpdate()` that sends a tray message or `#printHeader()` that writes a table is not a log line.
+log_direct(k) :- kind(k, "call_expression"), field(k, "function", g),
+    ( kind(g, "identifier"), text(g, x) ;
+      kind(g, "member_expression"), field(g, "object", o), !kind(o, "this"), field(g, "property", p), text(p, x) ),
+    match("(?:log|warn|say|tell|notify|report|announce|complain)(?:[A-Z_]\\w*)?", x),
+    docof(k, d), !declared_function(d, x).
+
+// A function, method or function-valued const named x in document d.
+.decl declared_function(d: number, x: symbol)
+declared_function(d, x) :- kind(fd, "function_declaration"), field(fd, "name", n), text(n, x), docof(fd, d).
+declared_function(d, x) :- kind(fd, "method_definition"), field(fd, "name", n), text(n, x), docof(fd, d).
+declared_function(d, x) :- kind(v, "variable_declarator"), field(v, "name", n), text(n, x), field(v, "value", a),
+    (kind(a, "arrow_function") ; kind(a, "function_expression")), docof(v, d).
+
+// A one-statement wrapper of a log line declared in the file (`const say = (l) => { stderr.write(l) }`).
+.decl wrapper_body(b: node)
+wrapper_body(b) :- log_direct(b).
+wrapper_body(b) :- kind(b, "statement_block"), count : { child(b, _, _) } = 1, child(b, s, 0),
+    kind(s, "expression_statement"), child(s, k, 0), log_direct(k).
+
+.decl log_wrapper(d: number, x: symbol)
+log_wrapper(d, x) :- kind(v, "variable_declarator"), field(v, "name", n), text(n, x), field(v, "value", a),
+    kind(a, "arrow_function"), field(a, "body", b), wrapper_body(b), docof(v, d).
+log_wrapper(d, x) :- kind(fd, "function_declaration"), field(fd, "name", n), text(n, x), field(fd, "body", b),
+    wrapper_body(b), docof(fd, d).
+log_wrapper(d, x) :- kind(fd, "method_definition"), field(fd, "name", n), text(n, x), field(fd, "body", b),
+    wrapper_body(b), docof(fd, d).
+
+// A log line: a direct log call, or a call to a wrapper (`say(...)`, `this.say(...)`).
+.decl log_call(k: node)
+log_call(k) :- log_direct(k).
+log_call(k) :- kind(k, "call_expression"), field(k, "function", g), kind(g, "identifier"), text(g, x), docof(k, d),
+    log_wrapper(d, x).
+log_call(k) :- kind(k, "call_expression"), field(k, "function", g), kind(g, "member_expression"), field(g, "object", o),
+    kind(o, "this"), field(g, "property", p), text(p, x), docof(k, d), log_wrapper(d, x).
+
+.decl log_stmt(s: node)
+log_stmt(s) :- kind(s, "expression_statement"), child(s, k, 0), log_call(k).
+
+// ---- State writes ------------------------------------------------------------------------------------------------
+// state_write(s, t, w, c): statement s writes state t at node w; c is "flag" (assignment) or "set" (collection).
+.decl state_write(s: node, t: symbol, w: node, c: symbol)
+state_write(s, t, a, "flag") :- kind(s, "expression_statement"), child(s, a, 0), kind(a, "assignment_expression"),
+    field(a, "left", l), (kind(l, "identifier") ; kind(l, "member_expression") ; kind(l, "subscript_expression")),
+    text(l, t).
+state_write(s, t, m, "set") :- kind(s, "expression_statement"), has(s, m, "call_expression"), field(m, "function", mf),
+    kind(mf, "member_expression"), field(mf, "property", p), (text(p, "add") ; text(p, "set") ; text(p, "push")),
+    field(mf, "object", o), text(o, t).
+
+.decl writes_state(s: node, t: symbol)
+writes_state(s, t) :- state_write(s, t, _, _).
+
+// A statement that ends the guarded code without doing work: a return that calls nothing (`return;`, `return error;`).
+.decl bare_return(s: node)
+bare_return(s) :- kind(s, "return_statement"), count : { has(s, _, "call_expression") } = 0,
+    count : { has(s, _, "new_expression") } = 0, count : { has(s, _, "await_expression") } = 0.
+
+// ---- Gates -------------------------------------------------------------------------------------------------------
+// An if whose condition reads state t, in a document where t is written.
+.decl gate_reads(i: node, t: symbol)
+gate_reads(i, t) :- state_write(s, t, _, _), docof(s, d), kind(i, "if_statement"), docof(i, d), field(i, "condition", c),
+    within(r, c), (kind(r, "identifier") ; kind(r, "member_expression") ; kind(r, "subscript_expression")), text(r, t).
+
+// `if (...) return;` or `if (...) { return; }`.
+.decl early_return(i: node)
+early_return(i) :- kind(i, "if_statement"), field(i, "consequence", b), kind(b, "return_statement").
+early_return(i) :- kind(i, "if_statement"), field(i, "consequence", b), kind(b, "statement_block"),
+    count : { child(b, x, _), !kind(x, "return_statement"), !kind(x, "comment") } = 0.
+
+// The gate's consequence is only log lines (and writes of t), with at least one log line.
+.decl log_only(i: node, t: symbol)
+log_only(i, t) :- gate_reads(i, t), field(i, "consequence", b), log_stmt(b).
+log_only(i, t) :- gate_reads(i, t), field(i, "consequence", b), kind(b, "statement_block"),
+    count : { child(b, x, _), log_stmt(x) } > 0,
+    count : { child(b, x, _), !log_stmt(x), !writes_state(x, t), !kind(x, "lexical_declaration"), !kind(x, "comment"),
+              !bare_return(x) } = 0.
+
+// The gate's condition reads t under a negation: `!failing`, `!seen.has(k)`: "not said yet".
+.decl neg_read(i: node, t: symbol)
+neg_read(i, t) :- log_only(i, t), field(i, "condition", c), has(c, u, "unary_expression"), field(u, "argument", x),
+    ( text(x, t) ; within(r, x), text(r, t) ), match("!.*", u).
+
+// `if (<reads t>) return;` and the statements after it are only log lines, writes of t, declarations, a bare return.
+.decl early_log(i: node, t: symbol)
+early_log(i, t) :- gate_reads(i, t), early_return(i), child(p, i, j),
+    count : { child(p, x, k), k > j, log_stmt(x) } > 0,
+    count : { child(p, x, k), k > j, !log_stmt(x), !writes_state(x, t), !kind(x, "lexical_declaration"),
+              !kind(x, "comment"), !bare_return(x) } = 0.
+
+// The write is guarded by the gate: in its consequence, or a later statement beside it. f is the enclosing function.
+.decl guarded_write(w: node, t: symbol, c: symbol, f: node)
+guarded_write(w, t, c, f) :- log_only(i, t), field(i, "consequence", b), child(b, s, _), state_write(s, t, w, c),
+    nearest(i, f, function_kind).
+guarded_write(w, t, c, f) :- neg_read(i, t), precedes(i, s), state_write(s, t, w, c), nearest(i, f, function_kind).
+guarded_write(w, t, c, f) :- early_log(i, t), precedes(i, s), state_write(s, t, w, c), nearest(i, f, function_kind).
+
+// ---- Check-and-write helpers --------------------------------------------------------------------------------------
+// The body of a function, arrow function or method named x.
+.decl named_body(x: symbol, b: node, d: number)
+named_body(x, b, d) :- kind(fd, "function_declaration"), field(fd, "name", n), text(n, x), field(fd, "body", b), docof(fd, d).
+named_body(x, b, d) :- kind(v, "variable_declarator"), field(v, "name", n), text(n, x), field(v, "value", a),
+    kind(a, "arrow_function"), field(a, "body", b), kind(b, "statement_block"), docof(v, d).
+named_body(x, b, d) :- kind(md, "method_definition"), field(md, "name", n), text(n, x), field(md, "body", b), docof(md, d).
+
+// A helper that is only an early-return check, writes of t and returns:
+// `function first(k) { if (said.has(k)) return false; said.add(k); return true; }`.
+.decl once_helper(x: symbol, d: number, w: node, t: symbol, c: symbol, f: node)
+once_helper(x, d, w, t, c, f) :- named_body(x, b, d), child(b, i, 0), gate_reads(i, t), early_return(i),
+    child(b, s, _), state_write(s, t, w, c), nearest(w, f, function_kind),
+    count : { child(b, y, _), y != i, !writes_state(y, t), !kind(y, "return_statement"), !kind(y, "comment") } = 0.
+
+// A caller's if whose condition calls the helper and whose consequence is only log lines.
+.decl helper_gate(x: symbol, d: number)
+helper_gate(x, d) :- once_helper(x, d, _, _, _, _), kind(i, "if_statement"), docof(i, d), field(i, "condition", c),
+    has(c, k, "call_expression"), field(k, "function", g),
+    ( text(g, x) ; kind(g, "member_expression"), field(g, "property", p), text(p, x) ),
+    field(i, "consequence", b), log_body(b).
+
+// A body of only log lines (with declarations, comments, a bare return), at least one.
+.decl log_body(b: node)
+log_body(b) :- log_stmt(b).
+log_body(b) :- kind(b, "statement_block"), count : { child(b, y, _), log_stmt(y) } > 0,
+    count : { child(b, y, _), !log_stmt(y), !kind(y, "lexical_declaration"), !kind(y, "comment"), !bare_return(y) } = 0.
+
+// ---- Snapshots: logging only on a change of state -----------------------------------------------------------------
+// The check read into a local first: `const was = failing;`, `const first = !warned;`,
+// `const fresh = !seen.has(k);`, `const n = (counts.get(k) ?? 0) + 1;`, then the state is written and a log-only
+// gate reads the local (`if (failing && !was) log(...)`, `if (fresh) log(...)`, `if (n === 1) log(...)`).
+.decl snapshot(x: symbol, t: symbol, f: node)
+snapshot(x, t, f) :- kind(v, "variable_declarator"), field(v, "name", n), kind(n, "identifier"), text(n, x),
+    field(v, "value", e), nearest(v, f, function_kind), state_write(s, t, _, _), nearest(s, f, function_kind),
+    ( text(e, t) ; within(r, e), (kind(r, "identifier") ; kind(r, "member_expression")), text(r, t) ).
+
+.decl change_gate(t: symbol, f: node)
+change_gate(t, f) :- snapshot(x, t, f), kind(i, "if_statement"), nearest(i, f, function_kind), field(i, "condition", c),
+    within(r, c), kind(r, "identifier"), text(r, x), field(i, "consequence", b), log_body(b).
+
+// Every write of state that exists only to dedupe a log line, with its enclosing function f.
+.decl dedup_write(w: node, t: symbol, c: symbol, f: node)
+dedup_write(w, t, c, f) :- guarded_write(w, t, c, f).
+dedup_write(w, t, c, f) :- once_helper(x, d, w, t, c, f), helper_gate(x, d).
+dedup_write(w, t, c, f) :- change_gate(t, f), state_write(s, t, w, c), nearest(s, f, function_kind).
+
+// ---- State that outlives the call ---------------------------------------------------------------------------------
+// The first name of a written target: `seen` for `seen`, `this` for `this.#warned`, `reported` for `reported[key]`.
+.decl root_of(t: symbol, r: symbol)
+root_of(t, r) :- dedup_write(_, t, _, _), match("(?<r>[A-Za-z_$][\\w$]*)(?:[.\\[?].*)?", t).
+
+.decl declared_in_function(x: symbol, f: node)
+declared_in_function(x, f) :- kind(v, "variable_declarator"), field(v, "name", n), kind(n, "identifier"), text(n, x),
+    nearest(v, f, function_kind).
+
+.decl declared_in_doc(x: symbol, d: number)
+declared_in_doc(x, d) :- kind(v, "variable_declarator"), field(v, "name", n), kind(n, "identifier"), text(n, x), docof(v, d).
+
+// A local alias of an outer collection: `const lines = said.get(q) ?? new Set()`.
+.decl outer_alias(x: symbol, f: node)
+outer_alias(x, f) :- root_of(_, x), kind(v, "variable_declarator"), field(v, "name", n), text(n, x), nearest(v, f, function_kind),
+    field(v, "value", e), (k = e ; has(e, k, "call_expression")), kind(k, "call_expression"), field(k, "function", g),
+    kind(g, "member_expression"), field(g, "object", o), text(o, p), docof(v, d), declared_in_doc(p, d),
+    !declared_in_function(p, f).
+
+// t outlives a call of f: a `this.` member, a variable declared in the file outside f (module-level or captured),
+// a local alias of such a collection, or a static class field.
+.decl persistent(t: symbol, f: node)
+persistent(t, f) :- dedup_write(_, t, _, f), root_of(t, "this").
+persistent(t, f) :- dedup_write(w, t, _, f), root_of(t, r), r != "this", !declared_in_function(r, f), docof(w, d),
+    declared_in_doc(r, d).
+persistent(t, f) :- dedup_write(_, t, _, f), root_of(t, r), outer_alias(r, f).
+// A static field of a class: `NodeVersion.#warned`.
+persistent(t, f) :- dedup_write(w, t, _, f), root_of(t, r), docof(w, d), kind(cd, "class_declaration"), docof(cd, d),
+    field(cd, "name", n), text(n, r).
+
+// ---- Exemptions ---------------------------------------------------------------------------------------------------
+// A breaker: the function writes retry/backoff/failure-count state, or a future time (`now() + pause`).
+.decl breaker(f: node)
+breaker(f) :- dedup_write(_, _, _, f), has(f, w, write_kind), (field(w, "left", l) ; field(w, "argument", l)),
+    match("(?i).*(retry|retries|backoff|attempt|rebuild|dropped|failures|outage|reconnect|until|againat|retryat|nextat|delay).*", l).
+breaker(f) :- dedup_write(_, _, _, f), has(f, w, write_kind), field(w, "right", r),
+    match("(?s).*now\\(\\)\\s*\\+.*|.*\\+\\s*[\\w$.#]*now\\(\\).*", r).
+
+// A teardown or cancel flag, by name (`#closed`, `stopping`, `aborted`). Applies to flags only.
+.decl teardown_name(t: symbol)
+teardown_name(t) :- dedup_write(_, t, _, _),
+    match("(?i).*(closed|closing|stopped|stopping|disposed|shutdown|shut|destroyed|released|ended|torn|cancel|abort|settled).*", t).
+
+.violation LOG_ONCE_FLAG(at: node) "Remove this flag that only stops an error from being logged again (logging only when the state changes is the same thing). Log the failure with one plain line each time, or call the shared `nameOnce` helper from src/engine/storage/stored-list.ts to say it once per process and place. Leave it when it also drives real behaviour: a teardown/close guard, or a breaker managing backoff, dropped-event counts or reconnects."
+LOG_ONCE_FLAG(w) :- dedup_write(w, t, "flag", f), persistent(t, f), !teardown_name(t), !breaker(f).
+
+.violation LOG_ONCE_SET(at: node) "Remove this set or map of already-logged errors. Log the failure with one plain line each time, or, to say it once per process and place, call the shared `nameOnce` helper from src/engine/storage/stored-list.ts with the log, the database file and place, and the line. Leave it when the collection also drives real behaviour, such as a breaker's backoff or dropped-event counts."
+LOG_ONCE_SET(w) :- dedup_write(w, t, "set", f), persistent(t, f), !breaker(f).
+
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
+
+// ---- Own cases ----------------------------------------------------------------------------------------------------
+// An instance flag gate and a module-level seen-set with early return.
+.test caught_instance_flag_and_seen_set exactly
+    .fixture "src/daemon/poller.ts" ```
+        const seen = new Set<string>();
+
+        export class Poller {
+          #warned = false;
+
+          tick(error: Error): void {
+            if (!this.#warned) {
+              console.warn(`poll failed: ${error.message}`);
+              this.#warned = true;
+            }
+          }
+        }
+
+        export function report(error: Error): void {
+          if (seen.has(error.message)) return;
+          seen.add(error.message);
+          process.stderr.write(`rerail: ${error.message}\n`);
+        }
+        ```
+    .expect LOG_ONCE_FLAG at "src/daemon/poller.ts":9
+    .expect LOG_ONCE_SET at "src/daemon/poller.ts":16
+.end
+
+// A flag captured by a returned closure, logged through an injected logger.
+.test caught_closure_flag_logger exactly
+    .fixture "src/daemon/watch.ts" ```
+        export function startWatch(logger: { error(line: string): void }): () => void {
+          let reported = false;
+          return () => {
+            try {
+              doWork();
+            } catch (error) {
+              if (reported) return;
+              reported = true;
+              logger.error(`watch failed: ${String(error)}`);
+            }
+          };
+        }
+        declare function doWork(): void;
+        ```
+    .expect LOG_ONCE_FLAG at "src/daemon/watch.ts":8
+.end
+
+// A keyed record of reported flags and a last-message comparison.
+.test caught_other_spellings exactly
+    .fixture "src/runtime/reader.ts" ```
+        const reported: Record<string, boolean> = {};
+        let lastError = "";
+
+        export function readOne(key: string, error: Error): void {
+          if (!reported[key]) {
+            console.error(`cannot read ${key}: ${error.message}`);
+            reported[key] = true;
+          }
+        }
+
+        export function tick(error: Error): void {
+          const message = error.message;
+          if (message !== lastError) {
+            console.error(message);
+            lastError = message;
+          }
+        }
+        ```
+    .expect LOG_ONCE_FLAG at "src/runtime/reader.ts":7
+    .expect LOG_ONCE_FLAG at "src/runtime/reader.ts":15
+.end
+
+// Teardown guard, retry breaker, nameOnce caller and per-call state are all left alone.
+.test passed_teardown_breaker_and_plain exactly
+    .fixture "src/daemon/conn.ts" ```
+        import { nameOnce } from "../engine/storage/stored-list.js";
+
+        export class Conn {
+          #closed = false;
+          #failing = false;
+          #retries = 0;
+
+          close(): void {
+            if (this.#closed) return;
+            this.#closed = true;
+            process.stderr.write("closing the connection\n");
+          }
+
+          fail(error: Error): void {
+            if (!this.#failing) process.stderr.write(`failed, backing off: ${error.message}\n`);
+            this.#failing = true;
+            this.#retries += 1;
+          }
+
+          read(file: string, error: Error): void {
+            process.stderr.write(`read failed: ${error.message}\n`);
+            nameOnce(process.stderr, { file, place: "row" }, `bad row in ${file}\n`);
+          }
+        }
+
+        export function each(errors: Error[]): void {
+          let warned = false;
+          const seen = new Set<string>();
+          for (const error of errors) {
+            if (!warned) console.warn(error.message);
+            warned = true;
+            if (!seen.has(error.message)) console.error(error.message);
+            seen.add(error.message);
+          }
+        }
+        ```
+.end

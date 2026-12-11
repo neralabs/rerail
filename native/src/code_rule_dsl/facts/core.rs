@@ -759,6 +759,7 @@ pub fn input_columns(rel: &str) -> Option<&'static [&'static str]> {
         "source" => &["d", "sp"],
         "src_line" | "src_line_lf" | "tape_line" => &["d", "l", "sp"],
         "split_line" | "lf_line" => &["d", "l", "t"],
+        "clone_line" => &["d", "i", "l", "before", "after"],
         "str_part" => &["lit", "i", "v", "at", "spec"],
         "str_part_word" => &["lit", "i", "w", "at", "spec"],
         "str_part_start" => &["lit", "i", "l", "c"],

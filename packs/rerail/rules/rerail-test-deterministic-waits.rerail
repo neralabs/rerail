@@ -1,0 +1,403 @@
+.policy "rerail-test-deterministic-waits" revision 1
+.description "Avoid fixed wall-clock sleeps and multi-tick real-timer polling in unit tests; use fake timers or await an explicit event."
+.language typescript
+.mode log
+.scope include "test/**/*.ts", "test/**/*.tsx", "test/**/*.mts", "test/**/*.cts", "test/**/*.js", "test/**/*.mjs"
+.scope exclude "**/node_modules/**"
+
+// Reports, in files under test/:
+//  * TEST_FIXED_SLEEP: an awaited plain sleep that an assertion (expect/assert) follows in the same function. The
+//    test waits a fixed time and then checks what happened, or that nothing did. A plain sleep is one of:
+//      await new Promise(r => setTimeout(r, N))   a promise whose only work is the timer
+//      await delay(N)                             setTimeout from node:timers/promises, under any name
+//      await sleep(N)                             a helper named sleep/delay/pause, or a local helper that only sleeps
+//    N must not be a literal under 100 ms. A named or imported constant counts.
+//    Also reported, with or without an assertion: a wait until a condition that only reads the clock
+//    (`until(() => Date.now() >= deadline)`), and a loop of sleeps that only counts or reads the clock. Both are
+//    sleeps spelled as polling. A helper that sleeps for its argument is reported at the call the test asserts on.
+//  * TEST_TICK_POLL: vi.waitFor / vi.waitUntil / expect.poll that waits until a spy or a tick counter reaches at
+//    least N calls (or `toHaveBeenCalledTimes(N)` with N >= 3). That counts real timer ticks.
+// Not reported, on purpose:
+//  * a sleep that is one step of a loop polling a real condition (a socket, a child process, a file);
+//  * a timer used as a deadline (it rejects) inside a promise that settles on an event;
+//  * a sleep no assertion follows: it plays the duration of a fake's work (a lock holder, a slow endpoint);
+//  * callback setTimeout sleeps where vi.useFakeTimers() is installed: the test drives them;
+//  * sleeps under 100 ms, and polls for a small exact call count (< 3), a state, or "at least N" rows, bytes or lines.
+
+#include "tsx/names.rerail"
+#include "tsx/eslint-a-common.rerail"
+
+// ---- delays ---------------------------------------------------------------------------------------------------
+// A number literal of 100 or more (three or more digits, not starting with 0).
+.decl long_literal(d: node)
+long_literal(d) :- kind(d, "number"), match("[1-9][0-9_]{2,}", d).
+// A literal under 100 ms, or a same-file constant bound to one.
+.decl short_delay(d: node)
+short_delay(d) :- kind(d, "number"), !long_literal(d).
+short_delay(d) :- kind(d, "identifier"), text(d, x), docof(d, dc), kind(dl, "variable_declarator"),
+    field(dl, "name", n), text(n, x), field(dl, "value", v), kind(v, "number"), !long_literal(v), docof(dl, dc).
+
+// ---- timers ---------------------------------------------------------------------------------------------------
+// The callback form setTimeout(cb, delay): global, from node:timers, or globalThis/global.setTimeout.
+.decl callback_timer(t: node, d: node)
+callback_timer(t, d) :- kind(t, "call_expression"), field(t, "function", f), kind(f, "identifier"),
+    text(f, "setTimeout"), !promise_timer(t, _), call_arg(t, d, 1).
+callback_timer(t, d) :- kind(t, "call_expression"), field(t, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), text(p, "setTimeout"), field(f, "object", o), (text(o, "globalThis") ; text(o, "global")),
+    call_arg(t, d, 1).
+
+// The promise form setTimeout(delay) from node:timers/promises, imported by name (any alias) or as a namespace.
+.decl timers_promises_module(s: symbol)
+timers_promises_module("node:timers/promises"). timers_promises_module("timers/promises").
+.decl promise_timer(t: node, d: node)
+promise_timer(t, d) :- kind(t, "call_expression"), field(t, "function", f), kind(f, "identifier"),
+    ref_site(f, sp), import_binding(sp, _, s, "setTimeout"), timers_promises_module(s), call_arg(t, d, 0).
+promise_timer(t, d) :- kind(t, "call_expression"), field(t, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), text(p, "setTimeout"), field(f, "object", o), ref_site(o, sp),
+    import_binding(sp, _, s, "*"), timers_promises_module(s), call_arg(t, d, 0).
+
+// ---- fake timers ----------------------------------------------------------------------------------------------
+// Where vi.useFakeTimers() is installed the test drives callback timers. Its scope is the function that calls it,
+// the block around a beforeEach/beforeAll hook that calls it, or the whole file when called at the top level.
+.decl use_fake_timers_call(c: node)
+use_fake_timers_call(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), text(p, "useFakeTimers").
+.decl setup_hook_callback(f: node, h: node)
+setup_hook_callback(f, h) :- kind(h, "call_expression"), field(h, "function", g), kind(g, "identifier"),
+    (text(g, "beforeEach") ; text(g, "beforeAll")), call_arg(h, f, _).
+.decl fake_timer_scope(s: node)
+fake_timer_scope(b) :- use_fake_timers_call(c), nearest(c, f, own_function_kind), setup_hook_callback(f, h),
+    child(st, h, _), child(b, st, _).
+fake_timer_scope(f) :- use_fake_timers_call(c), nearest(c, f, own_function_kind), !setup_hook_callback(f, _).
+fake_timer_scope(p) :- use_fake_timers_call(c), !nearest(c, _, own_function_kind), docof(c, dc),
+    kind(p, "program"), docof(p, dc).
+.decl under_fake_timers(a: node)
+under_fake_timers(a) :- kind(a, "await_expression"), fake_timer_scope(s), within(a, s).
+
+// ---- plain sleeps ---------------------------------------------------------------------------------------------
+// plain_sleep(a): a is `await <plain sleep>` with a delay of 100 ms or more.
+.decl plain_sleep(a: node)
+// `new Promise(...)` whose executor only starts a callback timer, outside fake timers. An arrow callback that
+// mentions reject is a deadline, and any other call in the executor means it also waits on an event.
+plain_sleep(a) :- kind(a, "await_expression"), child(a, e, _), kind(e, "new_expression"), field(e, "constructor", c),
+    text(c, "Promise"), call_arg(e, ex, 0), within(t, ex), callback_timer(t, d), !short_delay(d),
+    !under_fake_timers(a),
+    call_arg(t, cb, 0), !kind(cb, "arrow_function"),
+    count : { within(o, ex), kind(o, "call_expression"), o != t, !within(o, t) } = 0.
+plain_sleep(a) :- kind(a, "await_expression"), child(a, e, _), kind(e, "new_expression"), field(e, "constructor", c),
+    text(c, "Promise"), call_arg(e, ex, 0), within(t, ex), callback_timer(t, d), !short_delay(d),
+    !under_fake_timers(a),
+    call_arg(t, cb, 0), kind(cb, "arrow_function"), !match("(?s).*reject.*", cb),
+    count : { within(o, ex), kind(o, "call_expression"), o != t, !within(o, t) } = 0.
+// The node:timers/promises setTimeout.
+plain_sleep(a) :- kind(a, "await_expression"), child(a, e, _), promise_timer(e, d), !short_delay(d).
+// A one-argument helper named for sleeping, local or imported: sleep(300), delayMs(LONG), pause(1_000).
+plain_sleep(a) :- kind(a, "await_expression"), child(a, e, _), kind(e, "call_expression"), field(e, "function", f),
+    kind(f, "identifier"), match("(?i)(sleep|delay|pause)(ms)?", f), !promise_timer(e, _),
+    call_arg(e, d, 0), (kind(d, "number") ; kind(d, "identifier") ; kind(d, "member_expression") ;
+    kind(d, "binary_expression")), !short_delay(d), call_arg_count(e, 1).
+// A file-local helper under any name that only sleeps: `const wait = (ms) => new Promise(r => setTimeout(r, ms))`,
+// `const settle = promisify(setTimeout)`.
+plain_sleep(a) :- kind(a, "await_expression"), child(a, e, _), kind(e, "call_expression"), field(e, "function", f),
+    kind(f, "identifier"), text(f, x), docof(a, dc), sleep_helper_name(dc, x), call_arg(e, d, 0), !short_delay(d).
+
+// A named function: `const x = () => ...`, `const x = function ...`, or `function x() ...`.
+.decl named_function(v: node, x: symbol)
+named_function(v, x) :- kind(dl, "variable_declarator"), field(dl, "name", n), kind(n, "identifier"), text(n, x),
+    field(dl, "value", v), (kind(v, "arrow_function") ; kind(v, "function_expression")).
+named_function(v, x) :- kind(v, "function_declaration"), field(v, "name", n), text(n, x).
+
+// sleep_helper_name(dc, x): document dc defines x as a helper that only sleeps for a delay it is given.
+.decl sleep_helper_name(dc: number, x: symbol)
+sleep_helper_name(dc, x) :- named_function(v, x), within(t, v), (callback_timer(t, d) ; promise_timer(t, d)),
+    kind(d, "identifier"), single_statement_body(v), !match("(?s).*reject.*", v), docof(v, dc).
+sleep_helper_name(dc, x) :- kind(dl, "variable_declarator"), field(dl, "name", n), kind(n, "identifier"), text(n, x),
+    field(dl, "value", v), kind(v, "call_expression"), field(v, "function", g), match("(util\\.)?promisify", g),
+    call_arg(v, s, 0), text(s, "setTimeout"), docof(dl, dc).
+// An expression body, or a block of exactly one statement.
+.decl single_statement_body(v: node)
+single_statement_body(v) :- field(v, "body", b), !kind(b, "statement_block").
+single_statement_body(v) :- field(v, "body", b), kind(b, "statement_block"),
+    count : { child(b, s, _), statement_node(s) } = 1.
+.decl statement_node(s: node)
+statement_node(s) :- kind(s, k), statement_kind(k).
+.decl statement_kind(k: symbol)
+statement_kind("expression_statement"). statement_kind("return_statement"). statement_kind("lexical_declaration").
+statement_kind("variable_declaration"). statement_kind("if_statement"). statement_kind("for_statement").
+statement_kind("while_statement"). statement_kind("do_statement"). statement_kind("try_statement").
+statement_kind("throw_statement"). statement_kind("function_declaration"). statement_kind("for_in_statement").
+statement_kind("switch_statement").
+
+// ---- helpers that sleep and do more ---------------------------------------------------------------------------
+// sleeping_helper_call(ac, a): a named helper (not a pure sleep helper) sleeps at a for a delay taken from its own
+// parameter, and the test awaits it at ac with a literal of 100 or more: `expect(await readsDuring(450)).toBe(4)`.
+.decl sleeping_helper_call(ac: node, a: node)
+sleeping_helper_call(ac, a) :- plain_sleep(a), !polling_step(a), nearest(a, v, own_function_kind),
+    named_function(v, x), docof(v, dc), !sleep_helper_name(dc, x), !match("(?i)(sleep|delay|pause)(ms)?", x),
+    within(t, a), (callback_timer(t, d) ; promise_timer(t, d)), kind(d, "identifier"), text(d, p),
+    field(v, "parameters", ps), within(pn, ps), kind(pn, "identifier"), text(pn, p),
+    kind(ac, "await_expression"), child(ac, e, _), kind(e, "call_expression"), field(e, "function", f),
+    kind(f, "identifier"), text(f, x), docof(ac, dc), call_arg(e, n, _), long_literal(n).
+// The helper call is asserted on: it sits inside an assertion, or one follows it.
+.decl helper_result_asserted(ac: node)
+helper_result_asserted(ac) :- sleeping_helper_call(ac, _), within(ac, x), assertion(x).
+helper_result_asserted(ac) :- sleeping_helper_call(ac, _), asserted_after(ac).
+
+// ---- clock-only conditions ------------------------------------------------------------------------------------
+// A condition to inspect: a loop's condition, or the expression body of an arrow passed to an awaited call.
+.decl condition_root(x: node)
+condition_root(c) :- loop_node(s), field(s, "condition", c).
+condition_root(b) :- clock_wait_call(_, b).
+.decl condition_part(x: node, y: node)
+condition_part(x, x) :- condition_root(x).
+condition_part(x, y) :- condition_root(x), within(y, x).
+.decl clock_call(c: node)
+clock_call(c) :- kind(c, "call_expression"), field(c, "function", f), (text(f, "Date.now") ; text(f, "performance.now")).
+.decl clock_member(m: node)
+clock_member(m) :- kind(m, "member_expression"), (text(m, "Date.now") ; text(m, "performance.now")).
+.decl ordering_compare(y: node)
+ordering_compare(y) :- kind(y, "binary_expression"), (op(y, "<") ; op(y, ">") ; op(y, "<=") ; op(y, ">=")).
+// clock_only_condition(x): x compares something and calls or reads nothing but Date.now()/performance.now(),
+// so it reads no event: only counters, constants and the clock.
+.decl clock_only_condition(x: node)
+clock_only_condition(x) :- condition_root(x),
+    count : { condition_part(x, y), ordering_compare(y) } > 0,
+    count : { condition_part(x, y), kind(y, "call_expression"), !clock_call(y) } = 0,
+    count : { condition_part(x, y), kind(y, "member_expression"), !clock_member(y) } = 0.
+
+// clock_wait_call(e, b): awaited call e is given an arrow whose expression body b is the condition to wait for.
+.decl clock_wait_call(e: node, b: node)
+clock_wait_call(e, b) :- kind(a, "await_expression"), child(a, e, _), kind(e, "call_expression"), call_arg(e, fa, _),
+    kind(fa, "arrow_function"), field(fa, "body", b), !kind(b, "statement_block").
+
+// ---- sleeps inside loops --------------------------------------------------------------------------------------
+.decl own_function_kind(k: symbol)
+own_function_kind("arrow_function"). own_function_kind("function_expression").
+own_function_kind("function_declaration"). own_function_kind("method_definition").
+own_function_kind("generator_function_declaration").
+.decl loop_kind(k: symbol)
+loop_kind("while_statement"). loop_kind("do_statement"). loop_kind("for_statement"). loop_kind("for_in_statement").
+.decl loop_node(s: node)
+loop_node(s) :- kind(s, k), loop_kind(k).
+// The nearest loop or function around a sleep; only a loop counts.
+.decl loop_or_function_kind(k: symbol)
+loop_or_function_kind("while_statement"). loop_or_function_kind("do_statement").
+loop_or_function_kind("for_statement"). loop_or_function_kind("for_in_statement").
+loop_or_function_kind("arrow_function"). loop_or_function_kind("function_expression").
+loop_or_function_kind("function_declaration"). loop_or_function_kind("method_definition").
+loop_or_function_kind("generator_function_declaration").
+.decl sleep_in_loop(a: node, s: node)
+sleep_in_loop(a, s) :- plain_sleep(a), nearest(a, s, loop_or_function_kind), loop_node(s).
+// A loop whose condition only reads the clock or a counter and that never returns or breaks: a sleep, not a poll.
+.decl clock_only_loop(s: node)
+clock_only_loop(s) :- loop_node(s), field(s, "condition", c), clock_only_condition(c),
+    !has(s, _, "return_statement"), !has(s, _, "break_statement").
+// Any other loop leaves on an event (a file, socket or child answers): the sleep is one step of that poll.
+.decl polling_step(a: node)
+polling_step(a) :- sleep_in_loop(a, s), !clock_only_loop(s).
+
+// ---- assertions -----------------------------------------------------------------------------------------------
+// expect(...), assert(...), expect.x(...) or assert.x(...).
+.decl assertion(x: node)
+assertion(x) :- kind(x, "call_expression"), field(x, "function", f), kind(f, "identifier"),
+    (text(f, "expect") ; text(f, "assert")).
+assertion(x) :- kind(x, "call_expression"), field(x, "function", f), kind(f, "member_expression"),
+    field(f, "object", o), kind(o, "identifier"), (text(o, "expect") ; text(o, "assert")).
+// A wait this rule may report if an assertion follows it.
+.decl wait_point(a: node)
+wait_point(a) :- plain_sleep(a).
+wait_point(ac) :- sleeping_helper_call(ac, _).
+// asserted_after(a): a later statement of a block around a, in a's own function (or at the top level), asserts.
+.decl asserted_after(a: node)
+asserted_after(a) :- wait_point(a), nearest(a, fn, own_function_kind), within(st, fn), within(a, st), child(b, st, i),
+    kind(b, "statement_block"), child(b, st2, j), j > i, within(x, st2), assertion(x).
+asserted_after(a) :- wait_point(a), !nearest(a, _, own_function_kind), within(a, st), child(b, st, i),
+    kind(b, "program"), child(b, st2, j), j > i, within(x, st2), assertion(x).
+
+.violation TEST_FIXED_SLEEP(at: node) "Replace this fixed wall-clock wait: install vi.useFakeTimers() and step time with vi.advanceTimersByTimeAsync(...) before asserting, or await the explicit event the code emits (a promise, a spy call, a socket message). To show nothing happened, advance fake timers past the period, then assert. Polling on the clock or a counter is the same sleep. Leave a wait alone only when it is a short step of a loop polling a real OS, child-process, socket, SQLite or filesystem event where fake timers deadlock."
+// A plain sleep, not a step of a real poll, followed by an assertion.
+TEST_FIXED_SLEEP(a) :- plain_sleep(a), !polling_step(a), asserted_after(a).
+// A sleep in a loop that only counts or reads the clock.
+TEST_FIXED_SLEEP(a) :- sleep_in_loop(a, s), clock_only_loop(s).
+// A helper that sleeps and is asserted on: both the sleep inside it and the call.
+TEST_FIXED_SLEEP(a) :- sleeping_helper_call(ac, a), helper_result_asserted(ac).
+TEST_FIXED_SLEEP(ac) :- sleeping_helper_call(ac, _), helper_result_asserted(ac).
+// Waiting until a condition that only reads the clock.
+TEST_FIXED_SLEEP(a) :- clock_wait_call(e, b), clock_only_condition(b), child(a, e, _).
+
+// ---- multi-tick polling ---------------------------------------------------------------------------------------
+// vi.waitFor(...), vi.waitUntil(...) or expect.poll(...).
+.decl poll_call(w: node)
+poll_call(w) :- kind(w, "call_expression"), field(w, "function", f), kind(f, "member_expression"),
+    field(f, "object", o), field(f, "property", p),
+    (text(o, "vi"), (text(p, "waitFor") ; text(p, "waitUntil")) ; text(o, "expect"), text(p, "poll")).
+
+// reads_tick_count(x): x reads a spy's record (`fn.mock.calls`, `fn.mock.results`) or a tick counter.
+.decl reads_tick_count(x: node)
+reads_tick_count(x) :- kind(m, "member_expression"), field(m, "property", p), text(p, "mock"), within(m, x).
+reads_tick_count(x) :- counter_ref(x).
+reads_tick_count(x) :- counter_ref(r), within(r, x).
+// A name the file bumps somewhere: `ticks++`, `calls += 1`, or an array a callback pushes to.
+.decl counter_ref(r: node)
+counter_ref(r) :- kind(r, "identifier"), text(r, x), docof(r, dc), bumped_name(dc, x).
+.decl bumped_name(dc: number, x: symbol)
+bumped_name(dc, x) :- kind(u, "update_expression"), child(u, id, _), kind(id, "identifier"), text(id, x), docof(u, dc).
+bumped_name(dc, x) :- kind(u, "augmented_assignment_expression"), field(u, "left", id), kind(id, "identifier"),
+    text(id, x), docof(u, dc).
+// `flushedAt.push(Date.now())` inside an inline callback (not one stored in a variable), read as `flushedAt.length`.
+bumped_name(dc, x) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), text(p, "push"), field(f, "object", o), kind(o, "identifier"), text(o, x),
+    nearest(c, cb, own_function_kind), (kind(cb, "arrow_function") ; kind(cb, "function_expression")),
+    !bound_to_variable(cb), docof(c, dc).
+.decl bound_to_variable(cb: node)
+bound_to_variable(cb) :- kind(dl, "variable_declarator"), field(dl, "value", cb).
+
+// toHaveBeenCalledTimes(N) with N >= 3: the spy is called on each tick.
+.decl called_three_or_more_times(m: node)
+called_three_or_more_times(m) :- kind(m, "call_expression"), field(m, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), text(p, "toHaveBeenCalledTimes"), call_arg(m, n, 0), kind(n, "number"),
+    match("[3-9]|[1-9][0-9_]+", n).
+
+// at_least_check(m, s): m checks that s is at least N: N >= 2 with >= / toBeGreaterThanOrEqual, N >= 1 with
+// > / toBeGreaterThan. s is the expect(...) call or the comparison's left side.
+.decl at_least_check(m: node, s: node)
+at_least_check(m, o) :- kind(m, "call_expression"), field(m, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), text(p, "toBeGreaterThanOrEqual"), call_arg(m, n, 0), kind(n, "number"),
+    match("[2-9]|[1-9][0-9_]+", n), field(f, "object", o).
+at_least_check(m, o) :- kind(m, "call_expression"), field(m, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), text(p, "toBeGreaterThan"), call_arg(m, n, 0), kind(n, "number"),
+    match("[1-9][0-9_]*", n), field(f, "object", o).
+at_least_check(m, l) :- kind(m, "binary_expression"), op(m, ">="), field(m, "right", n), kind(n, "number"),
+    match("[2-9]|[1-9][0-9_]+", n), field(m, "left", l).
+at_least_check(m, l) :- kind(m, "binary_expression"), op(m, ">"), field(m, "right", n), kind(n, "number"),
+    match("[1-9][0-9_]*", n), field(m, "left", l).
+
+.violation TEST_TICK_POLL(at: node) "This waits in real time until a spy or tick counter reaches N calls (including toHaveBeenCalledTimes(N) with N >= 3), which polls across real timer ticks. Use vi.useFakeTimers() and step each tick with vi.advanceTimersByTimeAsync(...), asserting after each step, or wait on an explicit signal (a spy implementation that resolves a promise on its Nth call). Waiting for one event (a small exact count under 3, or a final state) is fine."
+// A poll whose callback checks that a spy or counter is at least N.
+TEST_TICK_POLL(w) :- poll_call(w), within(m, w), at_least_check(m, s), reads_tick_count(s).
+// expect.poll(() => spy.mock.calls.length).toBeGreaterThan(N): the poll itself is the checked value.
+TEST_TICK_POLL(w) :- poll_call(w), at_least_check(_, w), reads_tick_count(w).
+// A poll that waits for toHaveBeenCalledTimes(3 or more).
+TEST_TICK_POLL(w) :- poll_call(w), within(m, w), called_three_or_more_times(m).
+
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
+
+// ---- inline cases ---------------------------------------------------------------------------------------------
+// A deadline loop that returns once a file answers is a real poll.
+.test passed_deadline_loop_returns_on_file exactly
+    .fixture "test/support/probe.ts" ```
+        import { readFile } from "node:fs/promises";
+        import { setTimeout as sleep } from "node:timers/promises";
+        export async function probeAnswer(answer: string): Promise<unknown> {
+          const deadline = Date.now() + 40_000;
+          while (Date.now() < deadline) {
+            try {
+              return JSON.parse(await readFile(answer, "utf8"));
+            } catch {
+              await sleep(100);
+            }
+          }
+          throw new Error("no answer");
+        }
+        ```
+.end
+
+// Waiting for a bumped counter >= 4 and for toHaveBeenCalledTimes(6).
+.test caught_counter_and_call_times exactly
+    .fixture "test/runtime/ticks.test.ts" ```
+        import { expect, it, vi } from "vitest";
+        it("ticks", async () => {
+          let ticks = 0;
+          const flush = vi.fn();
+          const timer = startTicker({ onTick: () => { ticks++; flush(); }, intervalMs: 100 });
+          await vi.waitFor(() => expect(ticks).toBeGreaterThanOrEqual(4), { timeout: 5_000 });
+          await vi.waitFor(() => expect(flush).toHaveBeenCalledTimes(6));
+          timer.stop();
+        });
+        ```
+    .expect TEST_TICK_POLL at "test/runtime/ticks.test.ts":6
+    .expect TEST_TICK_POLL at "test/runtime/ticks.test.ts":7
+.end
+
+// ---- more inline cases ----------------------------------------------------------------------------------------
+// Aliased timers/promises, a local sleep helper, globalThis.setTimeout, and expect.poll on mock calls.
+.test caught_other_spellings exactly
+    .fixture "test/runtime/retry.test.ts" ```
+        import { setTimeout as pause } from "node:timers/promises";
+        import { expect, it, vi } from "vitest";
+        const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+        it("retries", async () => {
+          const retry = vi.fn();
+          start(retry);
+          await pause(1_000);
+          await sleep(500);
+          await new Promise(done => { globalThis.setTimeout(done, 250); });
+          await expect.poll(() => retry.mock.calls.length).toBeGreaterThan(2);
+          expect(retry).toHaveBeenCalled();
+        });
+        ```
+    .expect TEST_FIXED_SLEEP at "test/runtime/retry.test.ts":7
+    .expect TEST_FIXED_SLEEP at "test/runtime/retry.test.ts":8
+    .expect TEST_FIXED_SLEEP at "test/runtime/retry.test.ts":9
+    .expect TEST_TICK_POLL at "test/runtime/retry.test.ts":10
+.end
+
+// A delay given by a named constant.
+.test caught_named_delay_in_test exactly
+    .fixture "test/daemon/quiet.test.ts" ```
+        import { setTimeout as delay } from "node:timers/promises";
+        import { expect, it, vi } from "vitest";
+        const QUIET_MS = 400;
+        it("stays quiet", async () => {
+          const writes = vi.fn();
+          start(writes, { intervalMs: 50 });
+          await delay(QUIET_MS);
+          expect(writes).not.toHaveBeenCalled();
+        });
+        ```
+    .expect TEST_FIXED_SLEEP at "test/daemon/quiet.test.ts":7
+.end
+
+// A sleep that plays a lock holder's work, with no assertion after it in its function.
+.test passed_held_work exactly
+    .fixture "test/harness/lock.test.ts" ```
+        import { expect, it } from "vitest";
+        it("keeps the lock while the holder works", async () => {
+          const order: string[] = [];
+          const holder = withLock(root, async () => {
+            await new Promise(resolve => setTimeout(resolve, 600));
+            order.push("holder done");
+          });
+          await holder;
+          expect(order).toEqual(["holder done"]);
+        });
+        ```
+.end
+
+// Event waits, exact counts, short sleeps, and a loop polling a spy are all left alone.
+.test passed_event_waits exactly
+    .fixture "test/runtime/events.test.ts" ```
+        import { setTimeout as delay } from "node:timers/promises";
+        import { expect, it, vi } from "vitest";
+        async function until(done: () => boolean, timeoutMs = 15_000): Promise<void> {
+          const deadline = Date.now() + timeoutMs;
+          while (!done()) {
+            if (Date.now() > deadline) throw new Error("timed out");
+            await new Promise(resolve => setTimeout(resolve, 200));
+          }
+        }
+        it("waits on events", async () => {
+          vi.useFakeTimers();
+          const writes = vi.fn();
+          start(writes);
+          await vi.advanceTimersByTimeAsync(5_000);
+          vi.useRealTimers();
+          await until(() => writes.mock.calls.length > 0);
+          await vi.waitFor(() => expect(writes).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+          await vi.waitFor(() => expect(writes.mock.calls.length).toBeGreaterThan(0));
+          await delay(20);
+          for (let i = 0; i < 50 && !writes.mock.calls.length; i++) await delay(100);
+          expect(writes).toHaveBeenCalled();
+        });
+        ```
+.end

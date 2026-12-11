@@ -5,7 +5,7 @@ written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken be
 repository with a `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
 `docs/rule-packs.md`).
 
-The pack ships 34 rules: 14 in Steer mode, which steer the coding agent in the session, and 20 in Log mode, which only
+The pack ships 37 rules: 14 in Steer mode, which steer the coding agent in the session, and 23 in Log mode, which only
 record. A Steer rule matches nothing on `main` today. A rule is in Log when code the maintainers merged still breaks
 it, when the place the code should use does not exist yet, or when it should run a while before it steers. Each Log
 rule's Gaps say which, and what has to land before it can steer. Every rule is a code rule but
@@ -57,6 +57,9 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Native engine | `rerail-origin-ranges` | Ranges mapped by `host_range`/`host_span` instead of `Origin` | Log |
 | Native engine | `rerail-store-reads-in-documents` | Content-store source or tape reads outside `workspace/documents.rs` | Log |
 | Native engine | `rerail-walk-limits-native` | A Rust repository walk's skipped folders or limits restated | Log |
+| Testing | `rerail-test-deterministic-waits` | Fixed wall-clock sleeps or multi-tick real-timer polling in unit tests | Log |
+| Testing | `rerail-test-no-wall-clock-ratio` | Wall-clock elapsed-time or timing-ratio assertions in tests | Log |
+| Testing | `rerail-test-use-stub-user-home` | Direct `HOME` or `USERPROFILE` env stubbing in tests instead of `stubUserHome` | Log |
 
 ## Rule details
 
@@ -639,3 +642,49 @@ Gaps: Log because the options do not reach the module graph walk yet, and thread
 matches today, `MAX_GRAPH_BYTES`, `MAX_GRAPH_ENTRIES` and `IGNORED_DIRECTORIES` in `module_graph.rs`. Misses
 dependency checks such as `part == "node_modules" || part.starts_with('.')`, classifier arms, inline test loaders
 written as `==` chains or bare `matches!`, and names in doc comments. The graph's 1 MiB per-file limit is not flagged.
+
+### `rerail-test-deterministic-waits`
+
+Flags unit tests under `test/` that wait on fixed wall-clock sleeps (`delay(N)` / `sleep(N)` / `setTimeout` promise
+sleeps of 100 ms or more followed by an assertion, or clock-only polling loops) or `vi.waitFor` / `expect.poll` calls
+accumulating multiple real timer ticks (`>= N` calls on a spy or counter). Use `vi.useFakeTimers()` (scoping `toFake`
+across non-fakeable OS/native seams) or await an explicit event or callback instead (see `docs/testing.md`). Short
+sleeps inside real I/O polling loops, `Promise.race` timeout deadlines, sleeps under 100 ms, and event-driven
+`vi.waitFor` waits on a single state transition or a small exact call count (fewer than 3 calls; `toHaveBeenCalledTimes(N)`
+with `N >= 3` counts as tick polling) pass.
+
+History: Built on #667 (`test/daemon/remote-sink.test.ts` 300 ms / 600 ms sleeps), #1327 (`native-session-server.test.ts`
+and `engine-service-runtimes.test.ts` waiting on five real 250 ms timer ticks), and #1520 (`test/daemon/tray.test.ts`
+fixed `delay()` calls). Verified against the `rerail-test` golden evaluation suite in `packs/rerail/upstream/rerail-test/`.
+
+Gaps: Log while existing legacy sleeps on `main` (46 matches across `test/`) are migrated to deterministic fake timers
+or event signals; switches to Steer once legacy sites are cleaned up.
+
+### `rerail-test-no-wall-clock-ratio`
+
+Flags tests under `test/` and `integration/` that assert upper bounds on measured wall-clock durations or timing ratios
+(`performance.now()`, `Date.now()`, `process.hrtime()`, `process.uptime()`, or local timing helpers). Guard
+performance with deterministic work counts (SQL statements, rows read, filesystem syscalls, subprocess spawns) instead
+of load-sensitive elapsed-time checks (see `docs/testing.md`). Polling-wait deadlines, lower-bound checks, fake-timer
+clocks, and Vitest test-runner timeouts pass.
+
+History: Built on #1050 (`test/engine/secret-scrub.test.ts` linear-time ratio assertion), #1054
+(`test/engine/audit/audit-rule-provenance.test.ts` 20-25 ms SQLite read assertions fixed in #1055), and #1490
+(`test/daemon/daemon-tls.test.ts` 1 s `performance.now()` assertion). Verified against `packs/rerail/upstream/rerail-test/`.
+
+Gaps: Log while existing timing assertions on `main` (53 matches) are replaced with deterministic work counters;
+switches to Steer once legacy sites are migrated.
+
+### `rerail-test-use-stub-user-home`
+
+Flags tests under `test/` and `integration/` (excluding `support/` helper directories) that stub `HOME` or
+`USERPROFILE` directly via `vi.stubEnv`, `process.env`, `Reflect.set`, or `Object.assign` instead of calling
+`stubUserHome` from `test/support/user-home.ts`, which moves both variables so Windows never reads or writes the real
+profile. Unsetting (`undefined` / `""`), platform-precedence tests that set `HOME` and `USERPROFILE` to different paths,
+child-process `env` objects, and reads of `process.env.HOME` pass.
+
+History: Built on #1143 (`git-locate.test.ts`), #1221 (`git.test.ts`), #1472 (`setup-json.test.ts`), and #1520
+(`tray.test.ts`). Verified against `packs/rerail/upstream/rerail-test/`.
+
+Gaps: Log while existing direct `HOME`/`USERPROFILE` stubs on `main` (29 matches) are migrated to `stubUserHome`;
+switches to Steer once legacy sites are migrated.
