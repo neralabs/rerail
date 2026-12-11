@@ -878,11 +878,12 @@ describe("running a coding agent's hook command as the agent runs it", () => {
 
   it("pipes the event file into Cursor's line in PowerShell on Windows, as Cursor does", () => {
     const command = "Invoke-Command -ScriptBlock { $input | node 'C:\\h\\cursor-hook.js' }";
-    expect(hookSpawn("cursor", { command }, "win32", event)).toEqual({
-      file: "powershell.exe",
-      args: ["-NoProfile", "-NonInteractive", "-Command", `$OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-Content -LiteralPath 'C:\\sandbox\\hook-events\\it''s.json' -Raw -Encoding UTF8 | & { $input | ${command} }`],
-      stdin: false,
-    });
+    const spawned = hookSpawn("cursor", { command }, "win32", event);
+    expect(spawned).toMatchObject({ file: "powershell.exe", stdin: false });
+    expect(spawned.args.slice(0, -1)).toEqual(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+    expect(Buffer.from(spawned.args.at(-1)!, "base64").toString("utf16le")).toBe(
+      `$OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-Content -LiteralPath 'C:\\sandbox\\hook-events\\it''s.json' -Raw -Encoding UTF8 | & { $input | ${command} }`,
+    );
   });
 
   it("refuses a Claude Code command line on Windows, where set-up registers only the exec form", () => {

@@ -38,6 +38,24 @@ function removedMessage(id) {
 /** Keep or switch off pack `id` during the review of a repository not set up yet. */
 export const keepPack = (id, keep) => writes.keepPack(id, keep, keptMessage(id, keep), `Couldn’t turn ${packName(id)} ${keep ? "on" : "off"}`);
 
+/**
+ * Runs again rule `id`, or every rule of the repository, that Rerail turned off because a run of it passed its budget:
+ * at its next check.
+ */
+async function tryAgain(id) {
+  const stored = id === undefined ? undefined : data.rules.get(id);
+  const key = data.repository?.repositoryKey;
+  if ((id !== undefined && !stored) || key === undefined) return;
+  const what = stored === undefined ? "These rules" : titleOf(stored);
+  try {
+    await send("POST", "/api/repository/rules/try-again", { repository: key, ...(id === undefined ? {} : { ruleId: id }) });
+    toast(`${what} ${stored === undefined ? "run" : "runs"} again at the next check.`);
+  } catch (error) {
+    toast(failed(`Couldn’t run ${stored === undefined ? "these rules" : what} again`, error));
+  }
+  await refreshNow();
+}
+
 /** Start or stop every checkout of a repository (people only; it clears each checkout's own value). */
 async function setRepository(key, verb) {
   // Settings lists every repository, so the one acted on is named from that list, not from the repository shown.
@@ -60,6 +78,8 @@ export const commonActions = {
   viewpack: id => openPack(id),
   close: () => closePanel(),
   toggle: id => toggleRule(id),
+  tryagain: id => tryAgain(id),
+  tryagainall: () => tryAgain(undefined),
   // During the review of a repository not set up yet, Add and Remove are the review's switch.
   addpack: id => (reviewing() ? keepPack(id, true) : writes.addPacks([id], `${packName(id)} added. ${addedRulesText(packById(id))}`, `Couldn’t add ${packName(id)}`)),
   removepack: id => {

@@ -1,0 +1,1 @@
+A `.rerail` rule whose first run passed its budget was skipped in every checkout until the daemon restarted, while the dashboard showed it as on. Rerail now turns it off openly: the dashboard, status line and agent say why and how to bring it back. It stays off until you raise the budget, change the rule or choose Try again.

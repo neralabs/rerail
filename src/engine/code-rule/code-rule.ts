@@ -1566,6 +1566,11 @@ export interface RuleSteerDelivery {
    * answer is consumed. An ai-output auditor then reports that steer's lines again with the source's next edit.
    */
   undelivered?(sessionId: string, path: string): boolean;
+  /**
+   * A note to the session's agent naming no finding: `.rerail` rules Rerail turned off because a run of them passed
+   * its budget (decision 0796). It rides the agent's next answer, as a steer does, and is said once.
+   */
+  requestNote?(sessionId: string, content: string): void;
 }
 export interface AuditSettings {
   scope?: AuditScope;

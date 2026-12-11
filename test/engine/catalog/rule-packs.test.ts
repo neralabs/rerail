@@ -732,7 +732,7 @@ describe("rule pack API", () => {
         ],
       });
 
-      npm = { unread: "could not reach the npm registry (https://registry.npmjs.org, ENOTFOUND): check your network, proxy, or registry in ~/.npmrc" };
+      npm = { unread: "could not reach the npm registry (https://registry.npmjs.org, ENOTFOUND): its host name did not resolve: check the registry address (`npm config get registry`) and your DNS. `npm ping` checks that npm can reach the registry." };
       expect(await get(published)).toEqual({ repositoryKey, checkoutPath: checkout, readAt: null, unread: npm.unread, packs: [] });
       expect(refreshes).toEqual([true, true]);
 

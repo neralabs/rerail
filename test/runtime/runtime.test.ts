@@ -299,6 +299,48 @@ describe("Rerail session startup", () => {
       await runtime.dispose();
     }
   });
+  it("hands a budget-stop note to the session's agent with its next answer, naming no rule, once", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-session-budget-note-"));
+    directories.push(root);
+    let delivery: RuleSteerDelivery | undefined;
+    const runtime = new RerailRuntime({
+      autostart: false,
+      workspaceRoot: root,
+      storageRoot: join(root, "sessions"),
+      databasePath: join(root, "rerail.sqlite"),
+      embedder: {
+        fingerprint: () => ({
+          modelId: "test", revision: "1", dimensions: 2,
+          weightsSha256: "test", tokenizerSha256: "test", kernelFormatVersion: 1,
+        }),
+        embed: async texts => texts.map(() => new Float32Array([1, 0])),
+      },
+      createAuditor: ({ steerDelivery }) => {
+        delivery = steerDelivery;
+        return {
+          openWorkspace: async () => undefined,
+          acceptsPath: () => true,
+          auditGeneratedEdits: async (_sessionId, batch) => ({
+            revision: batch.revision, disposition: "continue", violations: [], failures: [],
+          }),
+          close: async () => undefined,
+        };
+      },
+    });
+    const session = { host: "omp" as const, sessionId: "budget-note", cwd: root };
+    try {
+      await runtime.ingest({ kind: "session-start", eventId: "start", session });
+      await runtime.codeRulesOpened(session.sessionId);
+      delivery!.requestNote!(session.sessionId, "Rerail: Rerail turned the .rerail rule a off in every checkout of this repository");
+      // An unknown session takes none.
+      delivery!.requestNote!("another", "Rerail: not this one");
+      const delivered = await runtime.collectDeliveries(session.sessionId);
+      expect(delivered).toEqual([expect.objectContaining({ content: "Rerail: Rerail turned the .rerail rule a off in every checkout of this repository", ruleIds: [], strategy: "message" })]);
+      expect(await runtime.collectDeliveries(session.sessionId)).toEqual([]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });
 
 describe("A scan requested while the session's evaluator is still opening", () => {

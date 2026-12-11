@@ -16,6 +16,7 @@ import { RerailLocalChecks } from "./rr-local-checks.js";
 import { LOCAL_POOL, type RrLocalPool } from "./rr-local-pool.js";
 import { type RrRunTiming, RrRunQueue, rrRunQueue } from "./rr-run-queue.js";
 import { RrRunSlots } from "./rr-run-slots.js";
+import { budgetStopNote } from "./rr-violations.js";
 
 export interface CheckoutRerailHost {
   readonly sessionId: string;
@@ -83,6 +84,8 @@ export class CheckoutRerailRuns {
   #rulesWarming: Promise<void> | undefined;
   /** The checks of this session's edits that may steer and that no boundary waited for, until each ends. */
   readonly #unwaited = new Set<Promise<void>>();
+  /** The budget stops this session's agent was told of (`#tellBudgetStop`), each by its rules and since when. */
+  readonly #toldStops = new Set<string>();
 
   constructor(host: CheckoutRerailHost, localPool: RrLocalPool = LOCAL_POOL) {
     this.#host = host;
@@ -96,6 +99,20 @@ export class CheckoutRerailRuns {
     this.#edits = new RerailEditRuns({ ...host, rules: crossRules, catalogRevision, queue: editQueue(host.workspaceRoot) });
     this.#session = holdCheckoutRrSession(host.workspaceRoot);
     this.#checks = new RerailEditChecks({ ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files) });
+  }
+
+  /**
+   * A check of this session's edits ended: where the session's rules are stopped for the repository at a budget
+   * (decision 0796), so the check did not run them, the session's agent is told, once per stop, which rules are on but
+   * not running, why, until when, and that the person decides what fixes it.
+   */
+  #tellBudgetStop(): void {
+    const stop = this.#session.budgetStop;
+    if (stop === undefined) return;
+    const key = `${stop.since}\0${stop.ruleIds.join("\0")}`;
+    if (this.#toldStops.has(key)) return;
+    this.#toldStops.add(key);
+    this.#host.steerTarget.delivery.requestNote?.(this.#host.sessionId, budgetStopNote(stop));
   }
 
   /**
@@ -165,7 +182,8 @@ export class CheckoutRerailRuns {
       } else {
         const waitCross = waitMs !== undefined && this.#session.quickWithin(waitMs);
         const settled = this.#session.ready && owner === "session" && mode !== "log";
-        const crossCheck = this.#checks.check(crossTaken, revision, scope, mode, owner, madeBy);
+        const checked = this.#checks.check(crossTaken, revision, scope, mode, owner, madeBy);
+        const crossCheck = owner === "session" ? checked.then(() => this.#tellBudgetStop()) : checked;
         if (waitCross) waited.push(crossCheck);
         else this.#leaveUnwaited(crossCheck, settled);
       }

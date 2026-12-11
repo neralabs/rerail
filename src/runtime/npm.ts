@@ -212,12 +212,13 @@ function markRegistryUnusable(error: Error): Error {
 
 /**
  * Whether `error` means the npm registry itself cannot be used for any package (timed out, unreachable, or
- * missing/expired credentials), whether already wrapped by `runNpm` or thrown raw by a runner.
+ * missing/expired credentials), whether already wrapped by `runNpm` or thrown raw by a runner, or is the `cause` of an
+ * error that wraps it.
  */
 export function isRegistryUnusable(error: unknown): boolean {
   if (error instanceof CommandTimeoutError) return true;
   if (!(error instanceof Error)) return false;
-  if (REGISTRY_UNUSABLE in error) return true;
+  if (REGISTRY_UNUSABLE in error || (error.cause !== undefined && isRegistryUnusable(error.cause))) return true;
   return NPM_UNAUTHORIZED.test(error.message) || unreachableRegistryReason(error.message) !== undefined;
 }
 
@@ -229,19 +230,65 @@ function unauthorizedError(error: unknown): Error | undefined {
   return markRegistryUnusable(new Error(`npm registry credentials are missing or expired. Run \`npm login\` to refresh them. (${line.trim()})`, { cause: error }));
 }
 
-/** Why npm could not reach its registry, in one line with what to check; undefined when npm failed for another reason. */
-export function unreachableRegistryReason(message: string): string | undefined {
+/**
+ * The debug log npm writes for a failed run: `A complete log of this run can be found in: <path>`, or from npm 8 and
+ * earlier the path alone on the next line, after its `npm ERR!` prefix.
+ */
+const NPM_LOG_PATH = /A complete log of this run can be found in:?[ \t]*(?:\r?\nnpm (?:ERR!|error)[ \t]+)?(\S[^\r\n]*?)\r?$/mu;
+
+/** What a passing network fault calls for: the connection opened and dropped, or never answered in time. */
+const TRY_AGAIN = "This is usually a passing network problem: try again; if it keeps failing, a VPN, proxy or firewall may be cutting the connection.";
+/** The command that shows which registry npm asks, for the faults that point at its address. */
+const CHECK_ADDRESS = "the registry address (`npm config get registry`)";
+
+/** What each of npm's network error codes means, and what to try first. */
+const UNREACHABLE_ADVICE: Record<string, string> = {
+  ECONNRESET: `the connection was reset. ${TRY_AGAIN}`,
+  ETIMEDOUT: `the connection timed out. ${TRY_AGAIN}`,
+  ERR_SOCKET_TIMEOUT: `the connection timed out. ${TRY_AGAIN}`,
+  "timed out": `the registry accepted the connection and never answered. ${TRY_AGAIN}`,
+  ENOTFOUND: `its host name did not resolve: check ${CHECK_ADDRESS} and your DNS.`,
+  EAI_AGAIN: `its host name did not resolve: check ${CHECK_ADDRESS} and your DNS.`,
+  ECONNREFUSED: `nothing accepted the connection: a local proxy or registry may be down, or ${CHECK_ADDRESS} is wrong.`,
+  ENETUNREACH: "there is no network route to it: check your network connection or VPN.",
+  EHOSTUNREACH: "there is no network route to it: check your network connection or VPN.",
+};
+
+/**
+ * Why npm could not reach its registry, in one line: the registry (where npm's output names none, `configured`, the one
+ * npm's configuration gives), what npm's error code means and what to try first, a command that checks the connection,
+ * and npm's own log where it wrote one. Undefined when npm failed for another reason.
+ */
+export function unreachableRegistryReason(message: string, configured?: string): string | undefined {
   const code = NPM_UNREACHABLE.exec(message)?.[1] ?? (NPM_TIMEOUT.test(message) ? "timed out" : undefined);
   if (code === undefined) return undefined;
-  const url = NPM_FETCH_URL.exec(message)?.[1];
+  const url = NPM_FETCH_URL.exec(message)?.[1] ?? configured;
   const registry = url === undefined ? undefined : URL.parse(url)?.origin;
-  return `could not reach the npm registry (${registry === undefined ? code : `${registry}, ${code}`}): check your network, proxy, or registry in ~/.npmrc`;
+  const log = NPM_LOG_PATH.exec(message)?.[1];
+  return `could not reach the npm registry (${registry === undefined ? code : `${registry}, ${code}`}): ${UNREACHABLE_ADVICE[code]} \`npm ping\` checks that npm can reach the registry.${log === undefined ? "" : ` npm's full log: ${log}`}`;
 }
 
-function unreachableError(error: unknown): Error | undefined {
-  if (!(error instanceof Error)) return undefined;
-  const reason = unreachableRegistryReason(error.message);
-  return reason === undefined ? undefined : markRegistryUnusable(new Error(reason, { cause: error }));
+/** How long the question of which registry npm asks may take, once npm could not reach it. */
+const REGISTRY_QUESTION_TIMEOUT_MS = 10_000;
+
+/**
+ * The registry npm's configuration gives for the first scoped package `args` name (`@scope:registry`), else its
+ * `registry`; undefined where npm cannot say. Asked only once npm could not reach a registry it did not name.
+ */
+async function configuredRegistry(args: readonly string[], options: NpmOptions): Promise<string | undefined> {
+  const scope = args.map(argument => /^(@[^/@\s]+)\//u.exec(argument)?.[1]).find(found => found !== undefined);
+  for (const key of [...(scope === undefined ? [] : [`${scope}:registry`]), "registry"]) {
+    const answer = await spawnNpm(["config", "get", key], { ...options, timeoutMs: REGISTRY_QUESTION_TIMEOUT_MS }).catch(() => undefined);
+    const registry = answer?.stdout.trim();
+    if (registry !== undefined && /^https?:\/\//u.test(registry)) return registry;
+  }
+  return undefined;
+}
+
+async function unreachableError(error: unknown, args: readonly string[], options: NpmOptions): Promise<Error | undefined> {
+  if (!(error instanceof Error) || unreachableRegistryReason(error.message) === undefined) return undefined;
+  const configured = NPM_FETCH_URL.test(error.message) ? undefined : await configuredRegistry(args, options);
+  return markRegistryUnusable(new Error(unreachableRegistryReason(error.message, configured), { cause: error }));
 }
 
 async function spawnNpm(args: readonly string[], options: NpmOptions): Promise<CommandResult> {
@@ -269,7 +316,7 @@ export const runNpm: NpmRunner = async (args, options = {}) => {
       const subcommand = npmSubcommand(args);
       throw new CommandTimeoutError(subcommand === undefined ? "npm" : `npm ${subcommand}`, error.timeoutMs, error.output, { cause: error });
     }
-    throw unauthorizedError(error) ?? unreachableError(error) ?? error;
+    throw unauthorizedError(error) ?? await unreachableError(error, args, options) ?? error;
   }
 };
 
@@ -298,7 +345,8 @@ export interface CheckRegistryOptions {
 /**
  * Fails, as `runNpm` words it, when npm cannot fetch `spec`'s metadata from its registry now. Against a registry that
  * is down npm answers from its cache, however stale, once its retries are spent, so an install waits them out for every
- * package in turn; one request with an empty cache finds out in seconds. npm set to work offline is left to it.
+ * package in turn; one request with an empty cache finds out in seconds. npm set to work offline is left to it. npm
+ * writes no log of it (`--logs-max=0`): it would go in that cache, removed with the folder, and a failure would name it.
  */
 export async function checkRegistry(spec: string, npm: NpmRunner = runNpm, options: CheckRegistryOptions = {}): Promise<void> {
   const fetchTimeoutMs = options.fetchTimeoutMs ?? 30_000;
@@ -306,7 +354,7 @@ export async function checkRegistry(spec: string, npm: NpmRunner = runNpm, optio
   await outsideAnyProject(async (directory) => {
     try {
       await npm(
-        ["view", spec, "version", "--cache", join(directory, "cache"), "--no-update-notifier", `--fetch-timeout=${fetchTimeoutMs}`],
+        ["view", spec, "version", "--cache", join(directory, "cache"), "--logs-max=0", "--no-update-notifier", `--fetch-timeout=${fetchTimeoutMs}`],
         { cwd: directory, timeoutMs },
       );
     } catch (error) {
