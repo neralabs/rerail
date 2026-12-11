@@ -166,3 +166,9 @@ export function uninstallDryRuns(version: string): string[][] {
  * within a minute and names the registry (#633); an older core waits out npm's 5-minute default twice.
  */
 export const FIRST_CORE_BOUNDING_PACK_DISCOVERY = "0.2.7";
+
+/**
+ * The first core release whose `rerail start --cursor-cloud` writes the `/rerail` command files into the checkout's
+ * `.cursor/commands/`, kept out of Git, where a Cursor cloud agent expands them (PR #1576, c8c61324ee, not yet tagged).
+ */
+export const FIRST_CORE_WITH_PROJECT_CURSOR_COMMANDS = "0.2.7";

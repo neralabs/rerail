@@ -379,10 +379,55 @@ jobs:
     uses: ./.github/workflows/journeys.yml
     with:
       core: ${{ needs.metadata.outputs.version }}
+      canaries: true
     # The provider keys by name: the agent jobs run coding agents with full permissions, so nothing else of the release's.
+    # The App key and the consumer list reach only the consumer canaries' job, which runs no agent.
     secrets:
       AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
       CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      RERAIL_CANARY_CONSUMERS: ${{ secrets.RERAIL_CANARY_CONSUMERS }}
+
+  # The consumer canaries' results for the version about to be promoted (scripts/release/candidates/canaries.mjs show),
+  # on the run's page before the promotion's approval is asked: a release run's own, or, run by hand with `latest`, the
+  # newest a run recorded for the set npm holds. Informational: it never fails, and promote's condition never reads it.
+  canaries-shown:
+    name: Consumer canaries for ${{ inputs.latest || needs.metadata.outputs.version }}
+    needs: [metadata, journeys]
+    if: >-
+      ${{
+        !cancelled() && (
+          (github.event_name == 'workflow_dispatch' && inputs.latest && !inputs.publish && github.ref == 'refs/heads/main') ||
+          needs.metadata.outputs.promotable == 'true'
+        )
+      }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # canaries.mjs resolves the candidate set with candidate-set.mjs, which needs semver. No install script runs.
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Show the consumer canaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.latest || needs.metadata.outputs.version }}
+        run: node scripts/release/candidates/canaries.mjs show --core "$VERSION" >> "$GITHUB_STEP_SUMMARY"
 
   # Promotes core to `latest`, or puts it back. A release run of a plain version ends here: once the release is tested
   # on `next`, a person approves the `release` environment and this job points `latest` at it (docs/release.md,
@@ -404,7 +449,7 @@ jobs:
   # pass too, unless it puts core back to a version older than `latest`, or names the version `latest` already is.
   promote:
     name: Point latest at ${{ inputs.latest || needs.metadata.outputs.version }}
-    needs: [metadata, publish, journeys]
+    needs: [metadata, publish, journeys, canaries-shown]
     if: >-
       ${{
         !cancelled() && (

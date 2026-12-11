@@ -7,6 +7,16 @@
 // agent, and any an earlier run left.
 //
 //   CURSOR_API_KEY=… node scripts/dev/cursor-cloud/run-agent.mjs --repo https://github.com/o/r --branch <b> --ref <sha> --out <dir>
+//     [--candidate <version> --packs <pack@version>] [--name-prefix <name>] [--no-slash-command] [--deadline-ms <ms>]
+//     [--cleanup-ms <ms>]
+//
+// With --candidate, the VM sets up that published release candidate from npm instead of building the branch
+// (ci-vm.sh), for the release journeys' Cursor Cloud journey; --name-prefix keeps its agents apart from cursor-cloud.yml's.
+// --deadline-ms ends the whole run that long after it starts, before whoever started it gives up on it, so it still
+// writes summary.json, saves what the agent recorded and deletes the agent: every request, one under way at the
+// deadline included, ends by it. The clean-up then takes at most --cleanup-ms (2 minutes unless given) to download, 90 s
+// to delete the agent, retries included, and 30 s to read Cursor's environments. RERAIL_CURSOR_API points it at a stand-in
+// for Cursor's API on this machine, for its tests.
 //
 // Cursor refuses a commit as the agent's starting point (`400 [invalid_argument]`, though its docs say it takes one),
 // so the agent starts on the branch; `--ref` is the commit expected there, and the diagnostics print the one the VM
@@ -15,20 +25,61 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
-const API = "https://api.cursor.com";
+/** Cursor's API, or a stand-in on this machine (its tests): never another address, which would get Cursor's key. */
+const API = process.env.RERAIL_CURSOR_API || "https://api.cursor.com";
+if (API !== "https://api.cursor.com" && !/^http:\/\/127\.0\.0\.1:\d+$/u.test(API)) {
+  console.error(`run-agent.mjs: RERAIL_CURSOR_API must be http://127.0.0.1:<port>, not ${JSON.stringify(API)}`);
+  process.exit(64);
+}
 const TERMINAL = new Set(["FINISHED", "ERROR", "CANCELLED", "EXPIRED"]);
 const POLL_MS = 15_000;
 const RUN_DEADLINE_MS = 45 * 60_000;
 
-/** The name every agent this starts carries, so a later run finds one it could not delete. */
-const NAME_PREFIX = "Rerail cloud CI";
+const { values } = parseArgs({
+  options: {
+    repo: { type: "string" }, ref: { type: "string" }, branch: { type: "string" }, out: { type: "string" }, model: { type: "string" },
+    "build-after": { type: "string" }, candidate: { type: "string" }, packs: { type: "string" },
+    "name-prefix": { type: "string", default: "Rerail cloud CI" },
+    "no-slash-command": { type: "boolean", default: false },
+    "deadline-ms": { type: "string" },
+    "cleanup-ms": { type: "string", default: "120000" },
+  },
+});
+const key = process.env.CURSOR_API_KEY;
+if (!key || !values.repo || !values.branch || !values.ref || !values.out || !values["build-after"]) {
+  console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --branch <branch> --ref <sha> --build-after <iso time> --out <dir> [--model <id>]"
+    + " [--candidate <version> --packs <pack@version>] [--name-prefix <name>] [--no-slash-command] [--deadline-ms <ms>] [--cleanup-ms <ms>]");
+  process.exit(64);
+}
+for (const option of ["deadline-ms", "cleanup-ms"]) {
+  if (values[option] !== undefined && !/^[1-9][0-9]*$/u.test(values[option])) {
+    console.error(`run-agent.mjs: --${option} takes a whole number of milliseconds (got ${JSON.stringify(values[option])})`);
+    process.exit(64);
+  }
+}
+// Both are spliced into the agent's shell command, so only the shapes a version and a pack spec take (ci-vm.sh checks
+// the same). A candidate needs its packs: install.sh sets up none without them.
+const candidateGiven = values.candidate !== undefined || values.packs !== undefined;
+if (candidateGiven && !(/^[0-9A-Za-z.+-]+$/u.test(values.candidate ?? "") && /^[a-z0-9-]+@[0-9A-Za-z.+-]+$/u.test(values.packs ?? ""))) {
+  console.error(`run-agent.mjs: --candidate takes a version and --packs one pack@version, both or neither (got ${JSON.stringify(values.candidate)} and ${JSON.stringify(values.packs)})`);
+  process.exit(64);
+}
 
 /**
- * Sets Rerail up from the agent's checkout (ci-vm.sh), unless an earlier turn on this VM did. The agent runs it: booted
- * from a Build, the VM never ran the environment's `start` on the agent's branch (2026-11-30). The Build's hooks file is
- * read at boot, and its entries (ci-hook.sh) run Rerail's hook once this has written `ready`.
+ * The name every agent this starts carries, so a later run finds one it could not delete. The release journeys give
+ * each run its own (`--name-prefix`), so no run deletes another's agent.
  */
-const SETUP = "[ -f ~/rerail-cloud-ci/ready ] || scripts/dev/cursor-cloud/ci-vm.sh start >/dev/null 2>&1; "
+const NAME_PREFIX = values["name-prefix"];
+
+/** ci-vm.sh's arguments: a build of the checkout, or the published candidate from npm. */
+const START = candidateGiven ? `start --candidate ${values.candidate} --packs ${values.packs}` : "start";
+
+/**
+ * Sets Rerail up (ci-vm.sh), unless an earlier turn on this VM did. The agent runs it: booted from a Build, the VM never
+ * ran the environment's `start` on the agent's branch (2026-11-30). The Build's hooks file is read at boot, and its
+ * entries (ci-hook.sh) run Rerail's hook once this has written `ready`.
+ */
+const SETUP = `[ -f ~/rerail-cloud-ci/ready ] || scripts/dev/cursor-cloud/ci-vm.sh ${START} >/dev/null 2>&1; `
   + "echo \"ready: $(cat ~/rerail-cloud-ci/ready 2>/dev/null || echo no)\"; cat ~/rerail-cloud-ci/failed 2>/dev/null";
 
 /** What every reply ends with: the VM's commit and set-up, whether this VM ran an earlier turn, the hooks seen, Rerail's state. */
@@ -55,17 +106,11 @@ const steps = (edit) => [
 const PROMPTS = [
   steps("Create the file cloud-ci/greet.ts with an exported function greet(name: string): string that returns \"Hello, \" + name, and the comment // CLOUD_CI_MARKER on the line above it."),
   steps("Add the line // CLOUD_CI_MARKER again at the top of cloud-ci/greet.ts, creating the file if it is missing."),
-  "/rerail",
+  // Turn 3: Cursor expands the project's `/rerail` command (check-run.mjs, "slash command"). A candidate older than the
+  // first core release that writes `.cursor/commands/` has none, so the release journey leaves it out (--no-slash-command).
+  ...(values["no-slash-command"] ? [] : ["/rerail"]),
 ];
 
-const { values } = parseArgs({
-  options: { repo: { type: "string" }, ref: { type: "string" }, branch: { type: "string" }, out: { type: "string" }, model: { type: "string" }, "build-after": { type: "string" } },
-});
-const key = process.env.CURSOR_API_KEY;
-if (!key || !values.repo || !values.branch || !values.ref || !values.out || !values["build-after"]) {
-  console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --branch <branch> --ref <sha> --build-after <iso time> --out <dir> [--model <id>]");
-  process.exit(64);
-}
 const out = values.out;
 mkdirSync(join(out, "api"), { recursive: true });
 
@@ -79,25 +124,52 @@ function save(name, value) {
 /** How long one request may take; a follow-up's POST once got no answer at all for 5 minutes. */
 const REQUEST_TIMEOUT_MS = 90_000;
 
-/** One API request. A read or a delete that fails without an answer, or with a 5xx, is tried up to three times. */
+/**
+ * When every request must have ended, retries included: the run's deadline, then each step of the clean-up's own (the
+ * downloads, the agent's deletion, the environments). A request under way then is stopped.
+ */
+let requestsUntil = Infinity;
+/** Which bound `requestsUntil` is, for an error: `--deadline-ms`, `--cleanup-ms`, or the deletion's or environments' own. */
+let requestsBound = "--deadline-ms";
+
+/** Sets the bound every request from now on must end by, and its name. */
+function boundRequests(until, name) {
+  requestsUntil = until;
+  requestsBound = name;
+}
+
+/**
+ * One API request. A read or a delete that fails without an answer, or with a 5xx, is tried up to three times, all
+ * within `requestsUntil`.
+ */
 async function call(method, path, body) {
   const retries = method === "GET" || method === "DELETE" ? 3 : 1;
+  /** What the last try met, for the error once no time is left for another. */
+  let lastTry;
   for (let attempt = 1; ; attempt += 1) {
+    const left = requestsUntil - Date.now();
+    if (left <= 0) throw new Error(`${method} ${path}: no time left before ${requestsBound}${lastTry === undefined ? "" : ` (last try: ${lastTry})`}`);
     let response;
+    let text;
     try {
+      // The answer's body too: a timeout may stop it after its headers came.
       response = await fetch(`${API}${path}`, {
         method,
         headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, left)),
       });
+      text = await response.text();
     } catch (error) {
-      if (attempt >= retries) throw new Error(`${method} ${path}: ${error.cause?.message ?? error.message}`);
-      await new Promise(resolve => setTimeout(resolve, attempt * 5_000));
+      lastTry = error.cause?.message ?? error.message;
+      if (attempt >= retries) throw new Error(`${method} ${path}: ${lastTry}`);
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(attempt * 5_000, requestsUntil - Date.now()))));
       continue;
     }
-    const text = await response.text();
-    if (response.status >= 500 && attempt < retries) continue;
+    if (response.status >= 500 && attempt < retries) {
+      lastTry = `HTTP ${response.status}`;
+      continue;
+    }
     if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status} ${text.slice(0, 500)}`);
     return text === "" ? {} : JSON.parse(text);
   }
@@ -113,10 +185,11 @@ async function followUp(agentId, previousRunId, text) {
     return created.run ?? created;
   } catch (error) {
     console.error(`follow-up: ${error.message}`);
-    for (let waited = 0; waited < 180_000; waited += POLL_MS) {
+    const until = Math.min(Date.now() + 180_000, DEADLINE);
+    while (Date.now() < until) {
       const { latestRunId } = await call("GET", `/v1/agents/${agentId}`);
       if (latestRunId !== undefined && latestRunId !== previousRunId) return { id: latestRunId };
-      await new Promise(resolve => setTimeout(resolve, POLL_MS));
+      await pause(until);
     }
     throw error;
   }
@@ -134,30 +207,48 @@ async function saveEnvironments() {
 }
 
 async function finished(agentId, runId, label) {
-  const deadline = Date.now() + RUN_DEADLINE_MS;
+  const deadline = Math.min(Date.now() + RUN_DEADLINE_MS, DEADLINE);
+  let status = "unread";
   for (;;) {
+    const reached = Date.now() >= deadline;
+    const stillText = (now) => `${label}: still ${now} at the deadline (${deadlineText(deadline, RUN_DEADLINE_MS)})`;
+    // At the whole run's deadline no request may start; at a turn's own limit the run is read once more.
+    if (reached && deadline === DEADLINE) throw new Error(stillText(status));
     const run = await call("GET", `/v1/agents/${agentId}/runs/${runId}`);
     if (TERMINAL.has(run.status)) {
       save(`api/${label}.json`, run);
       console.log(`${label}: ${run.status} in ${Math.round((run.durationMs ?? 0) / 1000)} s`);
       return run;
     }
-    if (Date.now() > deadline) throw new Error(`${label}: still ${run.status} after ${RUN_DEADLINE_MS / 60_000} min`);
-    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    if (reached) throw new Error(stillText(run.status));
+    status = run.status;
+    await pause(deadline);
   }
 }
 
+/**
+ * Downloads the agent's artifacts within `requestsUntil` (the clean-up's --cleanup-ms). One that fails is named and the
+ * next is still tried; a download still running then is stopped.
+ */
 async function downloadArtifacts(agentId) {
   const listing = await call("GET", `/v1/agents/${agentId}/artifacts`);
   save("api/artifacts.json", listing);
   const items = listing.items ?? listing.artifacts ?? [];
+  let saved = 0;
   for (const { path } of items) {
-    const { url } = await call("GET", `/v1/agents/${agentId}/artifacts/download?path=${encodeURIComponent(path)}`);
-    const file = await fetch(url);
-    if (!file.ok) throw new Error(`artifact ${path}: HTTP ${file.status}`);
-    save(join("artifacts", path), Buffer.from(await file.arrayBuffer()));
+    try {
+      const { url } = await call("GET", `/v1/agents/${agentId}/artifacts/download?path=${encodeURIComponent(path)}`);
+      const left = requestsUntil - Date.now();
+      if (left <= 0) throw new Error("no time left before --cleanup-ms");
+      const file = await fetch(url, { signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, left)) });
+      if (!file.ok) throw new Error(`HTTP ${file.status}`);
+      save(join("artifacts", path), Buffer.from(await file.arrayBuffer()));
+      saved += 1;
+    } catch (error) {
+      console.error(`artifact ${path}: ${error.cause?.message ?? error.message}`);
+    }
   }
-  console.log(`artifacts: ${items.length}`);
+  console.log(`artifacts: ${saved} of ${items.length} saved`);
 }
 
 /**
@@ -201,7 +292,7 @@ async function createAgent() {
 /** Deletes the agents earlier runs started and could not delete, by their name. */
 async function deleteLeftovers() {
   const { items = [] } = await call("GET", "/v1/agents?limit=100");
-  for (const agent of items.filter(agent => agent.name?.startsWith(NAME_PREFIX))) {
+  for (const agent of items.filter(agent => agent.name?.startsWith(`${NAME_PREFIX} `))) {
     await call("DELETE", `/v1/agents/${agent.id}`).then(() => console.log(`deleted leftover ${agent.id}`), error => console.error(`leftover ${agent.id}: ${error.message}`));
   }
 }
@@ -231,7 +322,7 @@ async function ensureBuild() {
   }
   const { id } = await call("POST", builds, {});
   console.log(`build ${id}: started, as the active one is ${active.type === "build" ? `older than ${values["build-after"]}` : "Cursor's default image"}`);
-  const deadline = Date.now() + BUILD_DEADLINE_MS;
+  const deadline = Math.min(Date.now() + BUILD_DEADLINE_MS, DEADLINE);
   for (;;) {
     const build = await call("GET", `${builds}/${id}`);
     if (build.status !== "IN_PROGRESS") {
@@ -240,12 +331,26 @@ async function ensureBuild() {
       console.log(`build ${id}: SUCCEEDED`);
       return;
     }
-    if (Date.now() > deadline) throw new Error(`build ${id}: still IN_PROGRESS after ${BUILD_DEADLINE_MS / 60_000} min`);
-    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    if (Date.now() >= deadline) throw new Error(`build ${id}: still IN_PROGRESS at the deadline (${deadlineText(deadline, BUILD_DEADLINE_MS)})`);
+    await pause(deadline);
   }
 }
 
 const started = Date.now();
+/** When the whole run ends: `--deadline-ms` after it started, or never. */
+const DEADLINE = values["deadline-ms"] === undefined ? Infinity : started + Number(values["deadline-ms"]);
+boundRequests(DEADLINE, "--deadline-ms");
+/** Which deadline `deadline` is, for an error: the whole run's, or its own `limitMs`. */
+function deadlineText(deadline, limitMs) {
+  return deadline === DEADLINE ? `--deadline-ms ${values["deadline-ms"]}` : `${limitMs / 60_000} min`;
+}
+/** Waits one poll, or until `deadline` is past if that comes first. */
+function pause(deadline) {
+  return new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(POLL_MS, deadline - Date.now() + 1))));
+}
+/** How long the agent's deletion may take, its retries included, and then the environments' diagnostics. */
+const DELETE_MS = REQUEST_TIMEOUT_MS;
+const ENVIRONMENTS_MS = 30_000;
 await deleteLeftovers().catch(error => console.error(`leftovers: ${error.message}`));
 await ensureBuild();
 const created = await createAgent();
@@ -256,12 +361,14 @@ const runs = [];
 try {
   runs.push(await finished(agentId, created.run.id, "run-1"));
   for (let index = 1; index < PROMPTS.length && runs.at(-1)?.status === "FINISHED"; index += 1) {
+    if (Date.now() >= DEADLINE) throw new Error(`run-${index + 1}: not started, at the deadline (${deadlineText(DEADLINE, 0)})`);
     const run = await followUp(agentId, runs.at(-1).id, PROMPTS[index]);
     runs.push(await finished(agentId, run.id, `run-${index + 1}`));
   }
-  await downloadArtifacts(agentId);
-  await saveEnvironments().catch(error => console.error(`environments: ${error.message}`));
 } finally {
+  // The summary first, then what the VM recorded (also when a turn did not finish: check-run.mjs says what it shows),
+  // within --cleanup-ms, then the agent's deletion, and Cursor's environments last: no download or diagnostic can cost
+  // the deletion.
   save("summary.json", {
     agentId,
     ref: values.ref,
@@ -269,6 +376,11 @@ try {
     runs: runs.map(({ id, status, durationMs, result }) => ({ id, status, durationMs, result })),
   });
   for (const [index, run] of runs.entries()) save(`run-${index + 1}-reply.md`, `${run.result ?? ""}\n`);
+  boundRequests(Date.now() + Number(values["cleanup-ms"]), "--cleanup-ms");
+  await downloadArtifacts(agentId).catch(error => console.error(`artifacts: ${error.message}`));
+  boundRequests(Date.now() + DELETE_MS, `the deletion's ${DELETE_MS / 1000} s`);
   if (process.env.KEEP_AGENT !== "1") await call("DELETE", `/v1/agents/${agentId}`).catch(error => console.error(`delete: ${error.message}`));
+  boundRequests(Date.now() + ENVIRONMENTS_MS, `the environments' ${ENVIRONMENTS_MS / 1000} s`);
+  await saveEnvironments().catch(error => console.error(`environments: ${error.message}`));
 }
 process.exit(runs.length === PROMPTS.length && runs.every(run => run.status === "FINISHED") ? 0 : 1);

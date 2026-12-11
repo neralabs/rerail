@@ -204,7 +204,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
       commands: ["setup", "rules test", "rules add"],
       routes: ["GET /api/violations"],
       hosts: ["claude-code", "codex", "cursor", "omp", "pi"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:codex:shell", "write:cursor:edit-tool", "write:omp:edit-tool", "write:pi:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:codex:shell", "write:cursor:edit-tool", "write:omp:edit-tool", "write:pi:edit-tool", "before:clean", "sessions:one", "install:fresh", "install:cursor-cloud", "network:online"],
     },
   },
 ];

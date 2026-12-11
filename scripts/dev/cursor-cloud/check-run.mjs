@@ -29,6 +29,11 @@ function expectedCommands() {
 }
 
 const ENFORCE_STEER = process.env.RERAIL_CLOUD_ENFORCE_STEER === "1";
+/**
+ * Why the project-command checks do not apply, when the journey runs a candidate older than the first core release that
+ * writes `.cursor/commands/` (journeys/support/candidate-features.ts): run-agent.mjs then sends no `/rerail` turn.
+ */
+const SKIP_PROJECT_COMMANDS = process.env.RERAIL_CLOUD_SKIP_PROJECT_COMMANDS || undefined;
 
 const out = process.argv[2];
 if (out === undefined || !existsSync(out)) {
@@ -147,10 +152,15 @@ function readLedgerSteers(vm) {
     .map(entry => entry.delivery);
 }
 
-/** The set-up's steps, as ci-vm.sh runs them (`step "<name>" …`). */
+/** The published candidate the run set up (ci-vm.sh --candidate), or undefined for a build of the checkout. */
+const CANDIDATE = process.env.RERAIL_CLOUD_CANDIDATE || undefined;
+
+/** The steps of the mode the run asked for: the `step "…"` names inside ci-vm.sh's candidate_start or build_start. */
 function setupSteps() {
   const script = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ci-vm.sh"), "utf8");
-  return [...script.matchAll(/^step "([^"]+)"/gmu)].map(match => match[1]);
+  const mode = CANDIDATE === undefined ? "build_start" : "candidate_start";
+  const body = script.match(new RegExp(`^${mode}\\(\\) \\{\\n([\\s\\S]*?)^\\}`, "mu"))?.[1] ?? "";
+  return [...body.matchAll(/^\s+step "([^"]+)"/gmu)].map(match => match[1]);
 }
 
 const isWriteOfEdited = payload => payload.tool_name === "Write" && String(payload.tool_input?.file_path ?? "").endsWith(`/${EDITED}`);
@@ -235,6 +245,21 @@ function checkSetup(vm) {
     + `${missing.length === 0 ? "" : ` (not: ${missing.join(", ")})`}${failed.length === 0 ? "" : `; ${failed.join("; ")}`}; ready: ${ready ? "yes" : "no"}`);
 }
 
+/** The last boot's section of times.txt, or undefined when the VM left none. */
+function lastBoot(vm) {
+  const times = vm === undefined ? undefined : readText(join(vm, "times.txt"));
+  return times?.split(/^(?=--- boot )/mu).filter(section => section.startsWith("--- boot ")).at(-1);
+}
+
+/** For a published candidate: the Rerail the VM set up (its `version:` line, "rerail <version>") is that candidate. */
+function checkVersion(vm) {
+  if (CANDIDATE === undefined) return;
+  const line = lastBoot(vm)?.match(/^version: (.*)$/mu)?.[1];
+  if (line === undefined) return check("version", false, `no version line in the last boot's times.txt; the candidate is ${CANDIDATE}`);
+  const version = line.trim().split(/\s+/u).at(-1);
+  check("version", version === CANDIDATE, `the VM runs ${line.trim()}; the candidate is ${CANDIDATE}`);
+}
+
 /** `git status --short` as ci-vm.sh left it after set-up (must be empty), and at the last turn's end (only the test's folder). */
 function checkGitStatus(vm) {
   const lines = name => readText(join(vm ?? "", name))?.split("\n").filter(line => line.trim() !== "");
@@ -248,6 +273,7 @@ function checkGitStatus(vm) {
 
 /** Checks that `rerail start --cursor-cloud` wrote every `.cursor/commands/rerail*.md` file and excluded each in Git. */
 function checkCommands(vm) {
+  if (SKIP_PROJECT_COMMANDS !== undefined) return report("commands", `skipped: ${SKIP_PROJECT_COMMANDS}`);
   const text = vm === undefined ? undefined : readText(join(vm, "cloud-commands.txt"));
   if (text === undefined) return check("commands", false, "no cloud-commands.txt in the artifacts");
   const sections = new Map();
@@ -273,6 +299,7 @@ function checkCommands(vm) {
 
 /** Verifies turn 3's `/rerail` follow-up was expanded by Cursor Cloud into `cli.js session cursor` without reading the command file. */
 function checkSlashCommand(log) {
+  if (SKIP_PROJECT_COMMANDS !== undefined) return report("slash command", `skipped: ${SKIP_PROJECT_COMMANDS}`);
   const payloads = log?.payloads ?? [];
   const turn3Start = payloads.findLastIndex(payload => payload.hook_event_name === "beforeSubmitPrompt" && typeof payload.prompt === "string");
   const turn3Prompt = turn3Start === -1 ? undefined : payloads[turn3Start].prompt;
@@ -325,6 +352,7 @@ function checkAgent(summary) {
   checkWrites(log, db);
   checkTurnTwo(summary.agentId, log, db);
   checkSetup(vm);
+  checkVersion(vm);
   checkCommands(vm);
   checkGitStatus(vm);
   checkSteer(summary.agentId, db, readLedgerSteers(vm));

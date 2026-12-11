@@ -2,13 +2,18 @@
 # The set-up of the Cursor cloud agent test, .github/workflows/cursor-cloud.yml (docs/cursor-cloud-agents-prd.md,
 # "Pre-merge test plan"), on an agent's VM working in this checkout:
 #
-#   scripts/dev/cursor-cloud/ci-vm.sh start
+#   scripts/dev/cursor-cloud/ci-vm.sh start [--candidate <version> --packs <pack@version>]
 #
 # The test's agent runs it as its first command (run-agent.mjs): booted from a Build, the VM never ran the
-# environment's `start` on the agent's branch (2026-11-30), so the environment has none. It builds Rerail from the
-# checkout, packs it as a release would (core and this machine's engine package; the engine is the last release's,
-# from `npm run engine:pull`), and sets it up through install.sh's local registry, so the agent runs exactly that
-# commit; it also adds a rule the test's prompt breaks on purpose. The hooks come from the Build
+# environment's `start` on the agent's branch (2026-11-30), so the environment has none. Without --candidate
+# (build_start), it builds Rerail from the checkout, packs it as a release would (core and this machine's engine
+# package; the engine is the last release's, from `npm run engine:pull`), and sets it up through install.sh's local
+# registry, so the agent runs exactly that commit. With --candidate (candidate_start, the release journeys' Cursor Cloud
+# journey), it sets up a published release candidate from npmjs as a user does: install.sh with no bundle installs
+# `latest`, then, when that is not the candidate, `rerail update --channel next`, the path a release-candidate tester
+# takes. Both go through npm's signatures (`npm audit signatures`), which a local registry would leave unchecked, since
+# it publishes no keys; the version set up goes to times.txt for check-run.mjs. Either way it adds a rule the test's
+# prompt breaks on purpose. The hooks come from the Build
 # (ci-build.sh), since a cloud agent reads .cursor/hooks.json only as its VM boots: they run ci-hook.sh, which does
 # nothing until this ends by writing `ready` (or `failed`, with the step that failed). How long each step took goes
 # to times.txt, the whole output to start.log.
@@ -91,23 +96,86 @@ EOF
   grep -qxF 'artifacts/' "$exclude" 2>/dev/null || printf 'artifacts/\n' >>"$exclude"
 }
 
-if [ "${1:-}" != start ]; then
-  echo "usage: $0 start" >&2
+# install.sh sets up npm's `latest`, as a person does, and `candidate` then updates it to `next`: the path a
+# release-candidate tester takes. Once `next` has moved past the candidate (a newer one published while this one awaits
+# its approval), that path no longer reaches it, so install.sh sets up the candidate itself.
+setup_candidate() {
+  local next
+  next="$(npm view @neralabs/rerail dist-tags.next 2>/dev/null || true)"
+  if [ "$next" = "$CANDIDATE" ]; then
+    env RERAIL_PACKS="$PACKS" scripts/dev/cursor-cloud/install.sh
+  else
+    echo "next is ${next:-unknown}, not the candidate $CANDIDATE: setting the candidate up itself" >&2
+    env RERAIL_CORE="$CANDIDATE" RERAIL_PACKS="$PACKS" scripts/dev/cursor-cloud/install.sh
+  fi
+}
+
+# The candidate set up from npmjs: install.sh gave `latest` or the candidate; a candidate on `next` is one update away. The version the
+# VM runs goes to times.txt, where check-run.mjs compares it with the candidate.
+candidate() {
+  local rerail="$HOME/.rerail/bin/rerail" version
+  # `rerail version` prints "rerail <version>".
+  if [ "$("$rerail" version | head -n 1)" != "rerail $CANDIDATE" ]; then
+    "$rerail" update --channel next
+    # The environment's `start` runs `rerail start --cursor-cloud` at each boot; after an update the VM's next boot runs
+    # the candidate's, which writes the checkout's files (`.cursor/commands/`) as the candidate has them, not `latest`.
+    "$rerail" start --cursor-cloud --repo "$(pwd)"
+  fi
+  version="$("$rerail" version | head -n 1)"
+  echo "version: $version" >>"$TIMES"
+}
+
+# Each mode's steps: check-run.mjs reads the `step "…"` names inside each function to know what a finished set-up ran.
+build_start() {
+  step "node 24" node24
+  node24_on_path
+  step "model" lfs_model
+  step "npm ci" npm ci --no-audit --no-fund
+  step "build:js" npm run build:js
+  step "engine:pull" npm run engine:pull
+  step "pack" pack
+  step "rule" rule
+  step "set-up and start" env RERAIL_PR_BUNDLE="$STATE/bundle" RERAIL_PACKS=complexity@0.1.9 scripts/dev/cursor-cloud/install.sh
+}
+
+candidate_start() {
+  step "node 24" node24
+  node24_on_path
+  step "rule" rule
+  step "set-up and start" setup_candidate
+  step "candidate" candidate
+}
+
+usage() {
+  echo "usage: $0 start [--candidate <version> --packs <pack@version>]" >&2
   exit 64
+}
+
+[ "${1:-}" = start ] || usage
+shift
+CANDIDATE=""
+PACKS=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --candidate) CANDIDATE="${2:-}"; shift 2 || usage ;;
+    --packs) PACKS="${2:-}"; shift 2 || usage ;;
+    *) usage ;;
+  esac
+done
+# Spliced into the agent's shell command by run-agent.mjs, which checks the same shapes.
+if [ -n "$CANDIDATE$PACKS" ]; then
+  [[ "$CANDIDATE" =~ ^[0-9A-Za-z.+-]+$ && "$PACKS" =~ ^[a-z0-9-]+@[0-9A-Za-z.+-]+$ ]] || usage
 fi
 exec > >(tee -a "$STATE/start.log") 2>&1
 
 rm -f "$STATE/ready" "$STATE/failed"
-echo "--- boot $(date -u +%FT%TZ) at $(git rev-parse HEAD)" >>"$TIMES"
-step "node 24" node24
-node24_on_path
-step "model" lfs_model
-step "npm ci" npm ci --no-audit --no-fund
-step "build:js" npm run build:js
-step "engine:pull" npm run engine:pull
-step "pack" pack
-step "rule" rule
-step "set-up and start" env RERAIL_PR_BUNDLE="$STATE/bundle" RERAIL_PACKS=complexity@0.1.9 scripts/dev/cursor-cloud/install.sh
+if [ -n "$CANDIDATE" ]; then
+  echo "--- boot $(date -u +%FT%TZ) at $(git rev-parse HEAD) (candidate $CANDIDATE)" >>"$TIMES"
+  candidate_start
+else
+  echo "--- boot $(date -u +%FT%TZ) at $(git rev-parse HEAD)" >>"$TIMES"
+  build_start
+fi
 # Remove the home-dir copies set-up wrote so turn 3's `/rerail` proves the project `.cursor/commands/` files work on their own.
 rm -f "$HOME/.cursor/commands"/rerail*.md
 # Record what `rerail start --cursor-cloud` wrote under .cursor/commands/ and excluded in Git, for check-run.mjs.

@@ -250,13 +250,21 @@ function promotionsOption(promote) {
   throw new UsageError("--promote takes the promote plan's JSON list");
 }
 
+/**
+ * The newest artifact named `name` that a run which could record a pass uploaded (`pass`), and why each newer one does
+ * not count (`refusals`). Any run can upload an artifact of any name, so the consumer canaries' results
+ * (canaries.mjs show) are found this way too. Throws when the GitHub API cannot be read.
+ */
+export async function findRecord(name, io) {
+  const listed = await getJson(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, io);
+  // Only the first 100 records are read; a pass beyond them fails closed, as a missing one.
+  return findPass((listed.artifacts ?? []).filter((artifact) => artifact.name === name), io);
+}
+
 /** The pass record for `hash`, and why each other record does not count; undefined, once said, when the API cannot be read. */
 async function readPass(hash, io) {
-  const name = passArtifactName(hash);
   try {
-    const listed = await getJson(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, io);
-    // Only the first 100 records are read; a pass beyond them fails closed, as a missing one.
-    return await findPass((listed.artifacts ?? []).filter((artifact) => artifact.name === name), io);
+    return await findRecord(passArtifactName(hash), io);
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
     io.print(`::error::Reading the journeys' pass records failed: ${error.message}`);

@@ -26,7 +26,9 @@ name: Release journeys
 #
 # Jobs: `plan` resolves the set once, so every job tests the same core version. The scripted tier runs on Linux x64,
 # macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
-# journey on macOS arm64 and Windows x64 too. Only when every job passed does `record` upload the set as the artifact
+# journey on macOS arm64 and Windows x64 too. `cursor-cloud` has a real Cursor cloud agent set the candidate up from npm
+# on its VM (C1 in journeys/agent/real-agents.journey.ts). `canaries`, when asked for, runs each consumer repository's canary workflow
+# on the set and reports, never failing the run (docs/release-canaries.md). Only when every test job passed does `record` upload the set as the artifact
 # `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
 # moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
 # passed count, the agent journeys that passed on their retry, and the packs the set left out. It also builds the
@@ -55,12 +57,23 @@ on:
         required: false
         default: false
         type: boolean
+      canaries:
+        description: Whether to run the consumer canaries (docs/release-canaries.md) on the set; informational, never failing the run
+        required: false
+        default: false
+        type: boolean
     secrets:
       AZURE_OPENAI_API_KEY:
         description: The Azure AI key for Claude Code (Foundry), Codex, OMP and Pi
         required: false
       CURSOR_API_KEY:
         description: Cursor's CLI key
+        required: false
+      RELEASE_APP_PRIVATE_KEY:
+        description: The neralabs-ci app's key, for the token that starts the consumers' canary runs
+        required: false
+      RERAIL_CANARY_CONSUMERS:
+        description: The consumers whose canary workflows run on the set (docs/release-canaries.md); a secret, so the public log never shows them
         required: false
     # The journey review (journeys/review/README.md), for the nightly's tracking issue: empty when the run built none.
     outputs:
@@ -82,6 +95,11 @@ on:
         required: false
         default: ""
         type: string
+      canaries:
+        description: Whether to run the consumer canaries (docs/release-canaries.md) on the set; informational, never failing the run
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -541,12 +559,180 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The Cursor Cloud journey (C1 in journeys/agent/real-agents.journey.ts, whose S5 this job skips: it runs without
+  # `--agent`): a real Cursor cloud agent, on a VM booted from
+  # this repository's Cursor Build, sets the candidate up from npm and is steered by it; check-run.mjs judges what the
+  # VM recorded. The agent starts on a branch, never a commit (run-agent.mjs), so it runs that branch's ci-vm.sh: the
+  # run's own branch, or main for a release run, which runs on a tag. Only on the run's own commit, as the agent jobs,
+  # and never on a build: the VM installs from npm, which holds no build.
+  cursor-cloud:
+    name: Cursor Cloud journey
+    needs: plan
+    if: needs.plan.outputs.commit == github.sha && !inputs.build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/node-deps
+
+      - name: Make the results' folder
+        run: mkdir -p "$RUNNER_TEMP/journeys/cursor-cloud"
+
+      # The branch the agent starts on and its head, and when main last changed what the Cursor Build installs, which
+      # run-agent.mjs needs a Build newer than (cursor-cloud.yml's "When the Build's hooks last changed").
+      - id: cloud
+        name: The branch the agent runs and its Build's last change
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch="$GITHUB_REF_NAME"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then branch=main; fi
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" --jq .sha)"
+          after="$(for path in .cursor/environment.json scripts/dev/cursor-cloud/ci-build.sh scripts/dev/cursor-cloud/ci-hook.sh; do
+            gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&path=$path&per_page=1" --jq '.[0].commit.committer.date // empty'
+          done | sort | tail -n 1)"
+          {
+            echo "branch=$branch"
+            echo "sha=${sha:?no head for $branch}"
+            echo "after=${after:?main has none of the Build files}"
+          } >> "$GITHUB_OUTPUT"
+
+      # The steer is reported, not enforced, while cursor-cloud.yml's is (RERAIL_CLOUD_ENFORCE_STEER).
+      - name: Run the Cursor Cloud journey
+        env:
+          CORE: ${{ needs.plan.outputs.core }}
+          RESULTS: ${{ runner.temp }}/journeys
+          RERAIL_CLOUD_OUT: ${{ runner.temp }}/journeys/cursor-cloud
+          RERAIL_JOURNEY_CURSOR_CLOUD: "1"
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          RERAIL_CLOUD_ENFORCE_STEER: "0"
+          RERAIL_CLOUD_BRANCH: ${{ steps.cloud.outputs.branch }}
+          RERAIL_CLOUD_SHA: ${{ steps.cloud.outputs.sha }}
+          RERAIL_CLOUD_BUILD_AFTER: ${{ steps.cloud.outputs.after }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CURSOR_API_KEY" ]; then
+            echo "::error::The Cursor Cloud journey needs the repository secret CURSOR_API_KEY"
+            exit 1
+          fi
+          npm run journeys -- --core "$CORE" journeys/agent/real-agents.journey.ts \
+            --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
+          # A job that ran no journey (no report, or the journey skipped) must not count as passed.
+          node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
+
+      # The agent's replies and the VM's records are uploaded, and the repository is public: the Cursor key is blanked
+      # wherever one printed it.
+      - id: redact
+        name: Blank the Cursor key in the results
+        if: always()
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        run: node scripts/release/candidates/journeys-record.mjs redact --folder "$RUNNER_TEMP/journeys" --variables CURSOR_API_KEY
+
+      # Only once the key is blanked: an upload after a failed blanking could publish it.
+      - name: Upload the results and what the agent's VM recorded
+        if: always() && steps.redact.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-results-cursor-cloud
+          path: |
+            ${{ runner.temp }}/journeys/results.json
+            ${{ runner.temp }}/journeys/journeys.log
+            ${{ runner.temp }}/journeys/cursor-cloud/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The consumer canaries (docs/release-canaries.md): each consumer repository's own canary workflow, started on the set
+  # and waited for (scripts/release/candidates/canaries.mjs run). Informational: the job never fails the run, and
+  # neither record nor summary needs it, so a red canary never holds back the pass or the promotion; a person reads it
+  # before approving. Its results, by consumer label, go to this job's summary and to the artifact
+  # `journeys-canaries-<hash>`, which the promotion's `canaries-shown` job prints when it runs in another run. Like the
+  # agent jobs, only on the run's own commit: its token starts workflows in other repositories. The token is the
+  # neralabs-ci app's, limited to the consumers' repositories, and the consumers are a secret whose repositories are
+  # masked before the token step prints them, since this repository's logs are public and a consumer's name may not be.
+  canaries:
+    name: Consumer canaries
+    needs: plan
+    if: needs.plan.outputs.commit == github.sha && inputs.canaries && !inputs.build
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # canaries.mjs reads the set with candidate-set.mjs, which needs semver. No install script runs.
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Download the candidate set
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: journeys-candidate-set
+          path: ${{ runner.temp }}/set
+
+      # The consumers' repositories, each masked in the log before any step prints it, for the token below. None (no
+      # consumer configured, or a list it cannot use): no token, and the run step says why.
+      - id: consumers
+        name: List the consumers' repositories
+        env:
+          RERAIL_CANARY_CONSUMERS: ${{ secrets.RERAIL_CANARY_CONSUMERS }}
+        run: node scripts/release/candidates/canaries.mjs repositories
+
+      # A token GitHub will not make (an error, or the App not installed on a consumer) fails this step alone: the run
+      # step still records, for `show`, that no canary ran and why, rather than leaving no result for the set.
+      - id: app-token
+        name: Get the neralabs-ci app token
+        if: steps.consumers.outputs.repositories != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.consumers.outputs.repositories }}
+          permission-actions: write
+
+      - name: Run the consumers' canaries
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RERAIL_CANARY_CONSUMERS: ${{ secrets.RERAIL_CANARY_CONSUMERS }}
+          RERAIL_CANARY_TOKEN_OUTCOME: ${{ steps.app-token.outcome }}
+        run: >-
+          node scripts/release/candidates/canaries.mjs run --set "$RUNNER_TEMP/set/candidate-set.json"
+          --out "$RUNNER_TEMP/canaries.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the canary results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-canaries-${{ needs.plan.outputs.hash }}
+          path: ${{ runner.temp }}/canaries.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
   # The pass record: only after every job passed, and only for the set npm still holds. A set that moved during the run
   # (a pack published to `next` meanwhile) was not the one every job installed, so the run records nothing; run it again.
   # Never for a build: npm holds no such set, and no promotion may count it.
   record:
     name: Record the pass
-    needs: [plan, scripted, agent, agent-windows, agent-macos]
+    needs: [plan, scripted, agent, agent-windows, agent-macos, cursor-cloud]
     if: success() && !inputs.build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -611,7 +797,7 @@ jobs:
   # failed would block the promotion.
   summary:
     name: Run summary
-    needs: [plan, scripted, agent, agent-windows, agent-macos, record]
+    needs: [plan, scripted, agent, agent-windows, agent-macos, cursor-cloud, record]
     if: always()
     # Its install and download steps can fail too; record needs nothing of it, and no failure here may fail the run.
     continue-on-error: true
@@ -661,6 +847,7 @@ jobs:
           AGENT: ${{ needs.agent.result }}
           AGENT_WINDOWS: ${{ needs.agent-windows.result }}
           AGENT_MACOS: ${{ needs.agent-macos.result }}
+          CURSOR_CLOUD: ${{ needs.cursor-cloud.result }}
         run: |
           set=()
           if [ -f "$RUNNER_TEMP/set/candidate-set.json" ]; then set=(--set "$RUNNER_TEMP/set/candidate-set.json"); fi
@@ -669,6 +856,7 @@ jobs:
           if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi
           if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi
           if [ "$AGENT_MACOS" != skipped ]; then jobs="$jobs,agent-macos"; fi
+          if [ "$CURSOR_CLOUD" != skipped ]; then jobs="$jobs,cursor-cloud"; fi
           node scripts/release/candidates/journeys-record.mjs summary --results "$RUNNER_TEMP/results" \
             --jobs "$jobs" "${set[@]}" --run-url "$RUN_URL" --recorded "$RECORDED" >> "$GITHUB_STEP_SUMMARY"
 
