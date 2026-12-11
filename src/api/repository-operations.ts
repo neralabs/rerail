@@ -516,7 +516,10 @@ function stoppedCheckouts(stores: RerailApiStores, repositoryKey: string, stops:
  * of a turned-off rule shows. Empty where nothing is turned off.
  */
 export function stoppedCheckoutsDigest(stores: RerailApiStores, repositoryKey: string): string {
-  const stops = budgetStops().filter(repositoryStops(stores, repositoryKey));
+  const all = budgetStops();
+  // Nothing turned off, the common case: no checkout is read.
+  if (all.length === 0) return "";
+  const stops = all.filter(repositoryStops(stores, repositoryKey));
   if (stops.length === 0) return "";
   return stoppedCheckouts(stores, repositoryKey, stops)
     .map(checkout => `${checkout.checkoutPath}=${checkoutRuleCatalog(stores, checkout, repositoryKey).digest}`).join(",");

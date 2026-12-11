@@ -17,7 +17,7 @@
  * same rule. A stop none of whose rules is left ends.
  */
 import { createHash } from "node:crypto";
-import { readFileSync, rmSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { filePlacementInputs } from "../catalog/checkouts/git-placement.js";
@@ -120,13 +120,27 @@ function changed(): void {
  */
 const repositories = new Map<string, { readonly entry: string; readonly common: string }>();
 
+/**
+ * What tells `root`'s `.git` entry from another at its path: its file id, read as bigint as `git-placement.ts` reads it
+ * (a number rounds a Windows file id), and its creation time, since a new entry can take a removed one's id. Where the
+ * file system keeps no creation time, its change time instead, which also changes when the entry's folder does, so the
+ * repository is read again then. Undefined where there is no entry or it cannot be read.
+ */
+function gitEntryIdentity(root: string): string | undefined {
+  try {
+    const found = lstatSync(join(root, ".git"), { bigint: true, throwIfNoEntry: false });
+    if (found === undefined) return undefined;
+    return `${found.dev}:${found.ino}:${found.birthtimeNs === 0n ? `c${found.ctimeNs}` : found.birthtimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The repository of the checkout at `root`: its common Git folder, read from its `.git` entry; the checkout itself outside Git. */
 export function repositoryOf(root: string): string {
-  const found = statSync(join(root, ".git"), { throwIfNoEntry: false });
-  // A folder outside Git is read again: it may become a checkout.
-  if (found === undefined) return filePlacementInputs(root)?.realCommon ?? root;
-  // A new entry can reuse the inode of one removed, so its creation time tells them apart too.
-  const entry = `${found.dev}:${found.ino}:${found.birthtimeMs}`;
+  const entry = gitEntryIdentity(root);
+  // A folder outside Git is read again, as it may become a checkout, and so is one whose entry cannot be read now.
+  if (entry === undefined) return filePlacementInputs(root)?.realCommon ?? root;
   const known = repositories.get(root);
   if (known?.entry === entry) return known.common;
   const common = filePlacementInputs(root)?.realCommon;

@@ -8,6 +8,7 @@ import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MOD
 import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import { checkoutAcceptance, placedCheckout } from "../engine/catalog/repository-registry.js";
+import { budgetStops } from "../engine/rr/rr-over-budget.js";
 import { RERAIL_HOSTS, type AgentRef } from "../engine/adapter-contract.js";
 import { internalTesting } from "../engine/internal-testing.js";
 import { agentTranscriptPayload } from "../engine/transcript-boundary.js";
@@ -397,7 +398,8 @@ function sessionResponse(stores: RerailApiStores, caller: ApiCaller, sessionId: 
  */
 function withTurnedOff(stores: RerailApiStores, session: StoredSessionSummary, hud: SessionHud): SessionHud {
   const repositoryId = session.repositoryId;
-  if (repositoryId === null) return hud;
+  // Nothing turned off, the common case: the session's checkout is not looked up.
+  if (repositoryId === null || budgetStops().length === 0) return hud;
   const checkout = stores.checkouts()(session.cwd);
   const turnedOff = turnedOffRuleCount(stores, repositoryId, checkout?.repositoryKey === repositoryId ? checkout : undefined);
   if (turnedOff === 0) return hud;

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -112,6 +112,20 @@ describe("budget stops of .rerail rule sets", () => {
     git("commit", "-q", "--allow-empty", "-m", "first");
     git("worktree", "add", "-q", reused);
     expect(repositoryOf(reused)).toBe(realpathSync(join(other, ".git")));
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("reads a checkout whose .git entry it cannot read as its own repository, without throwing or keeping it", () => {
+    const closed = join(folders, "closed");
+    mkdirSync(closed);
+    execFileSync("git", ["-C", closed, "init", "-q"]);
+    chmodSync(closed, 0o000);
+    try {
+      expect(repositoryOf(closed)).toBe(closed);
+    } finally {
+      chmodSync(closed, 0o755);
+    }
+    // Readable again, it is read again: nothing was kept while it could not be.
+    expect(repositoryOf(closed)).toBe(realpathSync(join(closed, ".git")));
   });
 
   it("ends where an override that set a low deadline is taken away, for a first run and for a check", () => {
