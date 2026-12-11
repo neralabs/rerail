@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
@@ -122,13 +122,12 @@ async function scratch(): Promise<{ temp: string; tests: string }> {
 
 /**
  * An empty temp folder `bytes` long, outside this run's folder, as a TMPDIR set by hand may be, so a run there picks
- * its run folder's place as such a run does. Its parent in /tmp is named rerail-vitest-*, so a later run removes it a
- * day after a kill left it.
+ * its run folder's place as such a run does. Count the resolved spelling even when /tmp is a symlink.
  */
 async function tempOfLength(bytes: number): Promise<string> {
-  const root = await mkdtemp("/tmp/rerail-vitest-k-");
+  const root = await mkdtemp("/tmp/rvf-");
   scratches.push(root);
-  const temp = join(root, "t".repeat(bytes - root.length - 1));
+  const temp = join(root, "t".repeat(bytes - Buffer.byteLength(await realpath(root)) - 1));
   await mkdir(temp);
   return temp;
 }
@@ -376,14 +375,16 @@ describe("a test run's temporary folders", () => {
     expect(run.code, run.output).toBe(0);
     // The socket test file's temp folder was a run folder in `temp`.
     const used = await readFile(join(tests, "socket", NOTE), "utf8");
-    expect([dirname(used), basename(used)]).toEqual([temp, expect.stringMatching(RUN_FOLDER)]);
+    expect([dirname(used), basename(used)]).toEqual([await realpath(temp), expect.stringMatching(RUN_FOLDER)]);
     expect(await readdir(temp)).toEqual([]);
   }, 120_000);
 
-  it.skipIf(process.platform === "win32")("go in /tmp when the deepest socket a test binds would not fit below a run folder in the temp folder", async () => {
+  it.skipIf(process.platform === "win32").each(["direct path", "symlink"])("go in /tmp when the temp folder, given by %s, leaves no room for the deepest socket", async spelling => {
     const { tests } = await scratch();
     const temp = await tempOfLength(CRAMPED_TEMP_BYTES);
-    const run = startRun(join(tests, "socket"), temp);
+    const input = spelling === "symlink" ? join(dirname(temp), "s") : temp;
+    if (input !== temp) await symlink(temp, input);
+    const run = startRun(join(tests, "socket"), input);
 
     const result = await run.ended;
 

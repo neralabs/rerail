@@ -32,7 +32,7 @@
  * kill, as before.
  */
 import { readFileSync, readlinkSync, type Stats } from "node:fs";
-import { chmod, lstat, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { basename, isAbsolute, join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -115,14 +115,17 @@ interface Folder {
  * did before there was a run folder. vitest passes the project whose setup this is.
  */
 export default async function setUpRunFolder(project: TestProject): Promise<() => Promise<void>> {
-  const parent = runFolderParent();
+  // Count and use the same spelling even when TMPDIR is a short symlink to a long directory.
+  const given = tmpdir();
+  const temp = process.platform === "win32" ? given : await realpath(given).catch(() => given);
+  const parent = runFolderParent(temp);
   const folder = await makeRunFolder(parent);
   if (folder === undefined) return async () => undefined;
   const place = thisPlace();
   const owner: Owner = { pid: process.pid, place: place ?? "", touchedMs: Date.now(), copies: moduleCopies(project) };
   await writeOwner(folder, owner);
   const stopHeartbeat = startHeartbeat(join(folder, OWNER_FILE), HEARTBEAT_MS);
-  const ended = removeEndedRuns(await endedFolders([parent, tmpdir()], folder, place));
+  const ended = removeEndedRuns(await endedFolders([parent, temp], folder, place));
   const restoreVariables = pointVariablesAt(folder);
   return async () => {
     restoreVariables();
@@ -150,8 +153,7 @@ export function inRunFolder(path: string = tmpdir()): boolean {
  * then see another order. Windows sockets are named pipes, with no such limit. A run started inside another run's
  * folder stays there, so that run's end removes what this one leaves.
  */
-function runFolderParent(): string {
-  const temp = tmpdir();
+function runFolderParent(temp: string): string {
   if (process.platform === "win32" || inRunFolder(temp)) return temp;
   const deepestSocket = Buffer.byteLength(join(temp, `${PREFIX}${process.pid}-XXXXXX`)) + DEEPEST_SOCKET_BYTES;
   return deepestSocket <= SOCKET_PATH_BYTES ? temp : (process.env[SHORT_TEMP_VARIABLE] ?? SHORT_TEMP);
