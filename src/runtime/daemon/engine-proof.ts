@@ -1,10 +1,17 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
-import { request, type RequestOptions } from "node:http";
+import type { RequestOptions } from "node:http";
+import { createRequire } from "node:module";
 import { connect, type Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isNamedPipe, pipeNameOf } from "./engine-pipe.js";
+
+const require = createRequire(import.meta.url);
+let httpModule: typeof import("node:http") | undefined;
+function nodeHttp(): typeof import("node:http") {
+  return (httpModule ??= require("node:http") as typeof import("node:http"));
+}
 
 /**
  * How a process asks whether the engine on a socket or pipe is this Rerail home's without presenting the home's access
@@ -161,7 +168,7 @@ async function askForProof(route: RequestOptions, accessToken: string, challenge
   const expected = engineProof(accessToken, challenge);
   const { promise, resolve } = Promise.withResolvers<EngineProofAnswer>();
   let answered = false;
-  const outgoing = request({
+  const outgoing = nodeHttp().request({
     ...route,
     method: "POST",
     path: ENGINE_PROOF_PATH,
