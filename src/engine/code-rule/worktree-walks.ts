@@ -252,6 +252,8 @@ export type ReadTurn = <T>(read: () => Promise<T>) => Promise<T>;
 export interface WorktreeWatcher {
   /** The filesystem's clock (`filesystemClock`). */
   clock(): Promise<number>;
+  /** Looks for released checkouts before taking the walk's starting state. */
+  prepare?(): Promise<void> | undefined;
   /** Called as each walk begins, before it reads anything; undefined once the session has closed or cannot say. */
   start(): WatcherWalk | undefined;
 }
@@ -819,36 +821,38 @@ export class WorktreeWalks {
 
   /** One walk, for every session asking and every session sharing a worktree with one; returns the sessions that asked. */
   async #walkOnce(): Promise<Watching[]> {
-    const starts = this.#start();
+    // A request during checkout lookup belongs to the next walk, as one during a scan does.
+    const requested = new Set(this.#watching.filter(watching => watching.requested));
+    const answers = new Map(this.#watching.map(watching => [watching, watching.asked]));
+    const preparing = [...answers.keys()].map(watching => watching.watcher.prepare?.()).filter(work => work !== undefined);
+    if (preparing.length > 0) await Promise.all(preparing);
+    const starts = this.#start(answers);
     this.#forget([...starts.values()].map(walk => walk.worktrees));
-    const askers = [...starts.keys()].filter(watching => watching.requested);
-    const walking = this.#walkers(starts);
+    const askers = [...starts.keys()].filter(watching => requested.has(watching));
+    const walking = this.#walkers(starts, requested);
     if (walking.size === 0) return askers;
-    // The asks each session had made as the walk began are what this walk answers.
-    const answers = new Map([...walking.keys()].map(watching => [watching, watching.asked]));
     const found = await this.#read(walking);
     for (const [watching, walk] of walking) this.#deliver(watching, { walk, found, answers: answers.get(watching)! });
     return askers;
   }
 
   /** Each open session's part in the walk beginning now; one that cannot say has its request dropped. */
-  #start(): Map<Watching, WatcherWalk> {
+  #start(answers: ReadonlyMap<Watching, number>): Map<Watching, WatcherWalk> {
     const starts = new Map<Watching, WatcherWalk>();
-    for (const watching of [...this.#watching]) {
+    for (const [watching, answered] of answers) {
+      if (watching.closed) continue;
       let walk: WatcherWalk | undefined;
       try {
         walk = watching.watcher.start();
       } catch {
         walk = undefined;
       }
-      if (walk === undefined) {
-        // Nothing is left for it to wait for.
-        watching.requested = false;
-        watching.answered = watching.asked;
-        continue;
+      if (watching.asked === answered) watching.requested = false;
+      if (walk === undefined) watching.answered = answered;
+      else {
+        watching.worktrees = walk.worktrees;
+        starts.set(watching, walk);
       }
-      watching.worktrees = walk.worktrees;
-      starts.set(watching, walk);
     }
     return starts;
   }
@@ -858,16 +862,10 @@ export class WorktreeWalks {
    * takes it too, so no session holds an older snapshot of a worktree than the walk has made. Each takes every
    * worktree it watches.
    */
-  #walkers(starts: ReadonlyMap<Watching, WatcherWalk>): Map<Watching, WatcherWalk> {
+  #walkers(starts: ReadonlyMap<Watching, WatcherWalk>, requested: ReadonlySet<Watching>): Map<Watching, WatcherWalk> {
     const asked = new Set<string>();
-    for (const [watching, walk] of starts) if (watching.requested) for (const root of walk.worktrees) asked.add(root);
-    const walking = new Map<Watching, WatcherWalk>();
-    for (const [watching, walk] of starts) {
-      if (!watching.requested && ![...walk.worktrees].some(root => asked.has(root))) continue;
-      watching.requested = false;
-      walking.set(watching, walk);
-    }
-    return walking;
+    for (const [watching, walk] of starts) if (requested.has(watching)) for (const root of walk.worktrees) asked.add(root);
+    return new Map([...starts].filter(([watching, walk]) => requested.has(watching) || [...walk.worktrees].some(root => asked.has(root))));
   }
 
   /**

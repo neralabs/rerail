@@ -2,8 +2,9 @@
  * The checkouts each live session works in (docs/attribution-registry.md, C1–C3), and so the ones the engine watches and
  * reads: the checkout a session starts in, each checkout one of its calls ran in (by the folder its hook names, or a
  * leading `cd`, `pushd` or `git -C`), and each checkout an edit tool named a file in. When a walk finds a reached
- * checkout gone, the session lets go of it. The session's end or suspension lets go of all its checkouts at once.
- * The last release stops the watch. Checkouts are physical top folders.
+ * checkout gone, the session lets go of it. A later walk can register a checkout again at the same path. The session's
+ * end or suspension lets go of all its checkouts at once. The last release stops the watch. Checkouts are physical top
+ * folders.
  */
 
 /** Where the registrations watch a checkout from its first registration to its last release (`FolderPlaces`). */
