@@ -396,5 +396,18 @@ describe("attribution over the API", () => {
     await check(sibling, [siblingAudit], ["s-sibling"],
       { violations: 1, unattributedViolations: 0, sessions: 1, audits: 1, rerails: 0, deliveredViolations: 0 },
       { started: 1, active: 1, withViolations: 1, steers: 0 });
+
+    // Cross-checkout work: a session opened in main that audits a file in sibling appears in sibling's sessions too,
+    // so sibling never shows "1 session with violations of 0 sessions".
+    const crossAudit = record("s-main", sibling, "src/cross.ts", 2_400, "writer");
+    const siblingAfter = await getJson<{ total: number; sessions: Array<{ sessionId: string }> }>(
+      `/api/sessions?since=0&repository=repo&checkout=${encodeURIComponent(sibling)}`,
+    );
+    expect(siblingAfter.total).toBe(2);
+    expect(siblingAfter.sessions.map(entry => entry.sessionId).sort()).toEqual(["s-main", "s-sibling"]);
+    const siblingViolationsAfter = await getJson<{ total: number; violations: Array<{ auditId: string }> }>(
+      `/api/violations?since=0&repository=repo&checkout=${encodeURIComponent(sibling)}`,
+    );
+    expect(siblingViolationsAfter.violations.map(entry => entry.auditId)).toContain(crossAudit);
   });
 });

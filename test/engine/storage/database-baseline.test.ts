@@ -131,15 +131,15 @@ describe("the baseline schema", () => {
         newer.insert(repositories).values({ repositoryKey: key, displayName: key, createdAt: 1, updatedAt: 1 }).run();
       }
       newer.insert(checkouts).values([
-        { checkoutPath: "/kept/main", repositoryKey: "remote:example/kept", cloneId: "c1", accepted: true, createdAt: 1, lastSeenAt: 1 },
-        { checkoutPath: "/kept/wt", repositoryKey: "remote:example/kept", cloneId: "c1", accepted: true, createdAt: 2, lastSeenAt: 2 },
-        { checkoutPath: "/dropped/main", repositoryKey: "remote:example/dropped", cloneId: "c2", accepted: true, createdAt: 3, lastSeenAt: 3 },
+        { checkoutPath: "/kept/main", repositoryKey: "remote:example/kept", cloneId: "c1", accepted: true, main: true, createdAt: 1, lastSeenAt: 1 },
+        { checkoutPath: "/kept/wt", repositoryKey: "remote:example/kept", cloneId: "c1", accepted: true, main: false, createdAt: 2, lastSeenAt: 2 },
+        { checkoutPath: "/dropped/main", repositoryKey: "remote:example/dropped", cloneId: "c2", accepted: true, main: true, createdAt: 3, lastSeenAt: 3 },
       ]).run();
       const doc = { kind: "json" as const, text: '{"format":"rerail.policy/v1","id":"r1"}' };
       newer.insert(checkoutRuleFiles).values([
-        { checkoutPath: "/kept/main", fileName: "r1.json", repositoryKey: "remote:example/kept", main: true, ruleId: "r1", document: doc, payloadHash: "sha256:1", recordedAt: 1 },
-        { checkoutPath: "/kept/wt", fileName: "r2.json", repositoryKey: "remote:example/kept", main: false, ruleId: "r2", document: doc, payloadHash: "sha256:2", recordedAt: 2 },
-        { checkoutPath: "/dropped/main", fileName: "r3.json", repositoryKey: "remote:example/dropped", main: true, ruleId: "r3", document: doc, payloadHash: "sha256:3", recordedAt: 3 },
+        { checkoutPath: "/kept/main", fileName: "r1.json", ruleId: "r1", document: doc, payloadHash: "sha256:1", recordedAt: 1 },
+        { checkoutPath: "/kept/wt", fileName: "r2.json", ruleId: "r2", document: doc, payloadHash: "sha256:2", recordedAt: 2 },
+        { checkoutPath: "/dropped/main", fileName: "r3.json", ruleId: "r3", document: doc, payloadHash: "sha256:3", recordedAt: 3 },
       ]).run();
     } finally {
       newer.$client.close();
@@ -171,7 +171,7 @@ describe("the baseline schema", () => {
     // Upgrading an older database that predates checkout_rule_files adds the table cleanly on writable or read-only open
     // without raising user_version, while openRerailDatabaseAsIs refuses without mutating the file.
     const prePath = await temporaryDatabase();
-    stampedFile(prePath, "DROP INDEX checkout_rule_files_repository; DROP TABLE checkout_rule_files;");
+    stampedFile(prePath, "DROP TABLE checkout_rule_files;");
     const beforeUpgrade = settledBytes(prePath);
     expect(() => openRerailDatabaseAsIs(prePath)).toThrow(/checkout_rule_files/u);
     expect(readFileSync(prePath)).toEqual(beforeUpgrade);
@@ -578,7 +578,7 @@ describe("the migration path", () => {
       // Twice: the first refusal must not change the file's mode so that the next reader upgrades it after all.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         expect(() => listRepositoryRules(openRerailDatabase(path, { readonly: true }), loadRuleCatalog(), "repo"))
-          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
+          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout, checkouts-main, sessions-checkout-path\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
         expect(statSync(path).mode).toBe(mode);
       }
     } finally {

@@ -139,6 +139,16 @@ describe("migrating and cleaning library rules through the API", () => {
       expect(clash.status).toBe(409);
       expect(await clash.json()).toMatchObject({ error: "team-rule-id-taken" });
       expect(getLibraryRule(stores.database(), teamId)).toBeUndefined();
+
+      // Omitting attach must still refuse taking a team rule's id.
+      const unattachedClash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "code", rule: teamRule }),
+      });
+      expect(unattachedClash.status).toBe(409);
+      expect(await unattachedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
+      expect(getLibraryRule(stores.database(), teamId)).toBeUndefined();
     } finally {
       if (previous === undefined) delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
       else process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = previous;

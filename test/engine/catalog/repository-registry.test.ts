@@ -1179,9 +1179,11 @@ describe("the repository registry", () => {
     git(main, "worktree", "add", "-q", "-b", "child", worktree);
     git(main, "worktree", "add", "-q", "-b", "other", other);
     if (recordMain) recordCheckout(database, main, "person");
-    // Sessions that start only in worktrees record those alone; Git is asked in one that is on disk.
+    // Recording a linked worktree auto-registers its main checkout; for the unrecorded-main case (e.g. a pre-existing
+    // DB where main was never recorded), remove main's row before pruning so Git is asked through `other`.
     recordCheckout(database, other, "person");
     recordCheckout(database, worktree, "person");
+    if (!recordMain) database.delete(checkouts).where(eq(checkouts.checkoutPath, main)).run();
     checkoutSetting(database, worktree);
     git(main, "worktree", "remove", worktree);
     expect(existsSync(join(main, ".worktrees"))).toBe(true);

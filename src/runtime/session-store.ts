@@ -523,7 +523,7 @@ function sessionsMatching(
   return and(
     since === undefined ? undefined : sql`${lastActiveAt} >= ${since}`,
     repositoryFilter(repositoryIds),
-    checkout === undefined ? undefined : sessionInCheckout(sessions.cwd, checkout),
+    checkout === undefined ? undefined : sessionInCheckout(checkout),
   );
 }
 
@@ -805,6 +805,15 @@ function sessionConflictFooter(database: RerailDatabase, sessionId: string, owne
   return mergeAssist === undefined ? {} : { mergeAssist };
 }
 
+/** Canonical checkout root holding `cwd` (deepest recorded checkout through symlinks, else `physicalPath(cwd)`). */
+function resolveSessionCheckoutPath(database: RerailDatabase, cwd: string): string {
+  const real = physicalPath(cwd);
+  return database.select({ path: checkouts.checkoutPath }).from(checkouts).all()
+    .map(row => row.path)
+    .filter(path => withinCheckout(path, real))
+    .sort((left, right) => right.length - left.length)[0] ?? real;
+}
+
 /** The deepest recorded checkout holding the session's working folder, read through symlinks. */
 function sessionCheckout(database: RerailDatabase, sessionId: string): string | undefined {
   const session = database.select({ cwd: sessions.cwd }).from(sessions).where(eq(sessions.sessionId, sessionId)).get();
@@ -871,20 +880,24 @@ export class SqliteSessionStore {
     }
     this.#opened = true;
     this.#sessionRepositories.set(session.sessionId, repositoryKey);
-    this.#records.write(database => database
-      .insert(sessions)
-      .values({ ...session, repositoryId: repositoryKey, startedAt, endedAt: null, ...dispatchedColumns(session) })
-      .onConflictDoUpdate({
-        target: sessions.sessionId,
-        set: {
-          host: session.host,
-          cwd: session.cwd,
-          endedAt: null,
-          ...(repositoryKey === null ? {} : { repositoryId: repositoryKey }),
-          ...dispatchedColumns(session),
-        },
-      })
-      .run());
+    this.#records.write(database => {
+      const checkoutPath = resolveSessionCheckoutPath(database, session.cwd);
+      database
+        .insert(sessions)
+        .values({ ...session, checkoutPath, repositoryId: repositoryKey, startedAt, endedAt: null, ...dispatchedColumns(session) })
+        .onConflictDoUpdate({
+          target: sessions.sessionId,
+          set: {
+            host: session.host,
+            cwd: session.cwd,
+            checkoutPath,
+            endedAt: null,
+            ...(repositoryKey === null ? {} : { repositoryId: repositoryKey }),
+            ...dispatchedColumns(session),
+          },
+        })
+        .run();
+    });
   }
 
   /** A stable identity makes reopen idempotent; missing history can never become complete later. */
@@ -1264,7 +1277,8 @@ function insertEvent(database: RerailDatabase, row: EventRow, restore: typeof se
     return false;
   } catch (error) {
     if (restore === undefined || !isForeignKeyFailure(error)) throw error;
-    database.insert(sessions).values(restore).onConflictDoNothing().run();
+    const checkoutPath = restore.checkoutPath ?? resolveSessionCheckoutPath(database, restore.cwd);
+    database.insert(sessions).values({ ...restore, checkoutPath }).onConflictDoNothing().run();
     database.insert(events).values(row).onConflictDoNothing().run();
     return true;
   }
@@ -1547,7 +1561,7 @@ export class SqliteSessionReader {
       .where(and(
         gte(sessions.startedAt, since),
         repositoryFilter(repositoryIds ?? this.#repositoryIds),
-        checkout === undefined ? undefined : sessionInCheckout(sessions.cwd, checkout),
+        checkout === undefined ? undefined : sessionInCheckout(checkout),
       )).get()?.total ?? 0;
   }
 

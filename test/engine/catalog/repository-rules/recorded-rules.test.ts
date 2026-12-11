@@ -5,7 +5,14 @@ import { describe, expect, it } from "vitest";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
-import { checkoutRecordedRules, recordedRepositoryRules, recordedRuleFiles, recordEveryRepositoryRules } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
+import {
+  checkoutRecordedRules,
+  RecordedRuleCache,
+  recordedRepositoryRules,
+  recordedRuleFiles,
+  recordEveryRepositoryRules,
+  SIBLING_READ_INTERVAL_MS,
+} from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { checkoutRuleFiles, checkouts } from "../../../../src/engine/storage/schema.js";
 import { eq } from "drizzle-orm";
 import { exportRulesDump, importRulesDump, type RulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
@@ -383,12 +390,11 @@ describe("upgrading and downgrading with recorded repository rules", () => {
     writeRule(main, "future-only.json", futureText);
 
     const { repositoryKey } = recordCheckout(db, main, "person");
+    expect(repositoryKey).toBeTruthy();
     // Simulate a newer Rerail having recorded future-only.json in checkout_rule_files before a downgrade.
     db.insert(checkoutRuleFiles).values({
       checkoutPath: main,
       fileName: "future-only.json",
-      repositoryKey,
-      main: true,
       ruleId: "future-only",
       document: { kind: "json", text: futureText },
       payloadHash: "sha256:future-v2",
@@ -402,5 +408,138 @@ describe("upgrading and downgrading with recorded repository rules", () => {
     expect(modeIn(db, linked, "no-print")).toBe("steer");
     expect(modeIn(db, linked, "future-only")).toBeUndefined();
     expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["future-only", "no-print"]);
+  });
+});
+
+describe("review invariants: security, auto-registered main, single-pass recording, cache invalidation and v2 import/export", () => {
+  it("prevents a linked worktree from promoting itself to main by deleting its .git file", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const agent = addWorktree("agent");
+    const other = addWorktree("other");
+    writeRule(agent, "inject.json", jsonRule("inject", "steer"));
+    expect(modeIn(db, agent, "inject")).toBe("steer");
+    expect(modeIn(db, other, "inject")).toBeUndefined();
+    expect(modeIn(db, main, "inject")).toBeUndefined();
+
+    // Even if a coding agent removes .git in its linked worktree and rewrites the rule, checkouts.main stays false.
+    rmSync(join(agent, ".git"), { force: true });
+    writeRule(agent, "inject.json", jsonRule("inject", "log"));
+    expect(modeIn(db, other, "inject")).toBeUndefined();
+    expect(modeIn(db, main, "inject")).toBeUndefined();
+    expect(db.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, agent)).get()).toEqual({ main: false });
+  });
+
+  it("auto-registers a linked worktree's main checkout on first recording so main is on and its rules spread immediately", async () => {
+    const db = await temporaryDatabase();
+    const base = physicalPath(await temporaryDirectory());
+    const main = join(base, "main");
+    mkdirSync(main, { recursive: true });
+    git(main, "init", "--quiet", "-b", "main");
+    writeFileSync(join(main, "README.md"), "# repo\n");
+    git(main, "add", ".");
+    git(main, "commit", "--quiet", "-m", "init");
+    const linked = join(base, "wt-first");
+    git(main, "worktree", "add", "--quiet", "-b", "feat", linked);
+    writeRule(main, "from-main.json", jsonRule("from-main", "steer"));
+
+    // Start Rerail directly in the linked worktree without ever visiting main.
+    const linkedCheckout = recordCheckout(db, linked, "person");
+    setUpRepository(db, linkedCheckout.repositoryKey, { packs: [] });
+    const mainRow = db.select({ main: checkouts.main, accepted: checkouts.accepted, started: checkouts.started })
+      .from(checkouts).where(eq(checkouts.checkoutPath, main)).get();
+    expect(mainRow).toEqual({ main: true, accepted: true, started: null });
+    expect(modeIn(db, linked, "from-main")).toBe("steer");
+  });
+
+  it("persists the valid file's bytes when an earlier filename with the same rule id is schema-invalid", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("linked");
+    writeRule(main, "a-broken.json", JSON.stringify({ format: "rerail.policy/v1", id: "dup-id", clauses: "not-an-array" }));
+    writeRule(main, "b-valid.json", jsonRule("dup-id", "steer"));
+
+    expect(modeIn(db, main, "dup-id")).toBe("steer");
+    expect(modeIn(db, linked, "dup-id")).toBe("steer");
+    expect(checkoutRecordedRules(db, main).map(row => ({ fileName: row.fileName, ruleId: row.ruleId }))).toEqual([
+      { fileName: "b-valid.json", ruleId: "dup-id" },
+    ]);
+  });
+
+  it("does not fall back to main's copy when a worktree's own JSON rule file is broken mid-edit (unparseable)", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("linked");
+    writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
+    writeRule(linked, "no-print.json", jsonRule("no-print", "log"));
+    expect(modeIn(db, linked, "no-print")).toBe("log");
+
+    writeRule(linked, "no-print.json", '{ "id": "no-print", ');
+    expect(modeIn(db, linked, "no-print")).toBeUndefined();
+    expect(modeIn(db, main, "no-print")).toBe("steer");
+  });
+
+  it("invalidates RecordedRuleCache on the sibling interval when a contributing main clone is removed from disk", async () => {
+    const remote = await bareRemote();
+    const db = await temporaryDatabase();
+    const first = await cloneOn(db, remote, "first");
+    const second = await cloneOn(db, remote, "second");
+    writeRule(second.path, "from-second.json", jsonRule("from-second", "steer"));
+
+    let clock = 1_000;
+    const cache = new RecordedRuleCache(db, () => clock);
+    const installed = testBundle();
+    const firstCtx = recordCheckout(db, first.path, "person");
+    expect(cache.files(installed, firstCtx).map(f => f.name)).toEqual(["from-second.json"]);
+
+    // Delete the second clone from disk; once the sibling interval elapses, RecordedRuleCache drops its rules.
+    await removeFolder(second.path);
+    clock += SIBLING_READ_INTERVAL_MS;
+    expect(cache.files(installed, firstCtx)).toEqual([]);
+  });
+
+  it("reports omitted linked-worktree rules on export, writes dump v2 when rules exist, and supports keep-existing vs --replace on import", async () => {
+    const remote = await bareRemote();
+    const a = await temporaryDatabase();
+    const source = await cloneOn(a, remote, "a");
+    const linked = join(dirname(source.path), "wt-local");
+    git(source.path, "worktree", "add", "--quiet", "-b", "wt", linked);
+    recordCheckout(a, linked, "person");
+
+    // Without any repository rules, dump stays v1.
+    expect(exportRulesDump(a).version).toBe(1);
+
+    writeRule(source.path, "shared.json", jsonRule("shared", "steer"));
+    writeRule(linked, "local-only.json", jsonRule("local-only", "log"));
+    const leftOut = recordEveryRepositoryRules(a, testBundle());
+    expect(leftOut).toEqual([
+      expect.objectContaining({
+        path: join(linked, ".rerail", "rules", "local-only.json"),
+        reason: expect.stringContaining("linked worktree rule local-only"),
+      }),
+    ]);
+
+    const dump = JSON.parse(JSON.stringify(exportRulesDump(a))) as RulesDump;
+    expect(dump.version).toBe(2);
+
+    // Import into a target clone that already has a different version of shared.json:
+    // default preserves the existing file in keptExisting; { replace: true } overwrites it.
+    const b = await temporaryDatabase();
+    const target = await cloneOn(b, remote, "b");
+    writeRule(target.path, "shared.json", jsonRule("shared", "log"));
+    const kept = importRulesDump(b, testBundle(), dump);
+    expect(kept.repositoryRules.refused).toEqual([]);
+    expect(kept.repositoryRules.keptExisting).toEqual([
+      { repositoryKey: target.repositoryKey, ruleId: "shared", files: [join(target.path, ".rerail", "rules", "shared.json")] },
+    ]);
+    expect(modeIn(b, target.path, "shared")).toBe("log");
+
+    const replaced = importRulesDump(b, testBundle(), dump, { replace: true });
+    expect(replaced.repositoryRules.refused).toEqual([]);
+    expect(replaced.repositoryRules.keptExisting).toEqual([]);
+    expect(replaced.repositoryRules.written).toEqual([
+      { repositoryKey: target.repositoryKey, ruleId: "shared", files: [join(target.path, ".rerail", "rules", "shared.json")] },
+    ]);
+    expect(modeIn(b, target.path, "shared")).toBe("steer");
   });
 });

@@ -47,6 +47,8 @@ export const repositorySummarySchema = z.object({
   followGitignore: z.boolean()
     .describe("Whether audits leave out files Git ignores (.gitignore, .git/info/exclude, global excludes); sessions started after a change use the new value."),
   checkoutCount: z.number().int().nonnegative(),
+  activeCheckoutCount: z.number().int().nonnegative().optional()
+    .describe("Accepted checkouts of this repository currently present on disk (matches GET /api/repository/checkouts)."),
 }).strict();
 
 const checkoutStateSchema = z.object({
@@ -203,6 +205,11 @@ const effectiveRuleBase = {
     .describe("The By Rerail rule a rule created by you is an edited copy of; making the copy turned that rule off where the copy is added. Null for any other rule."),
   hasLocalFallback: z.boolean().optional()
     .describe("Set to true when a rule loaded from .rerail/rules/ also still has a movable local fallback copy in this computer's library; omitted otherwise."),
+  ruleOrigin: z.object({
+    kind: z.enum(["own", "main"]),
+    checkoutPath: z.string(),
+  }).strict().optional()
+    .describe("For a repository rule (.rerail/rules/), whether it came from the scoped checkout itself (`own`) or was recorded from a main checkout (`main`)."),
 };
 export const effectiveRuleSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, ...effectiveRuleBase, ...inactiveField }).strict(),

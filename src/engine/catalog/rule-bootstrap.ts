@@ -48,8 +48,9 @@ function assertDumpCompiles(path: string, documents: ReadonlyArray<{ readonly la
   }
 }
 
-/** The machine rules dump: the library and each repository's configuration. */
+/** The machine rules dump: v1 holds library + repo config; v2 adds repositories' `.rerail/rules/` files. */
 export const RULES_DUMP_VERSION = 1 as const;
+export const RULES_DUMP_WITH_REPO_RULES_VERSION = 2 as const;
 
 const libraryEntrySchema = z.object({
   kind: z.enum(RULE_KINDS),
@@ -121,7 +122,7 @@ const repositoryEntrySchema = z.object({
 }).strict();
 
 const rulesDumpSchema = z.object({
-  version: z.literal(RULES_DUMP_VERSION),
+  version: z.union([z.literal(RULES_DUMP_VERSION), z.literal(RULES_DUMP_WITH_REPO_RULES_VERSION)]),
   exportedAt: z.string(),
   library: z.array(libraryEntrySchema),
   repositories: z.array(repositoryEntrySchema),
@@ -131,6 +132,8 @@ export type RulesDump = z.infer<typeof rulesDumpSchema>;
 
 export interface RulesDumpImportOptions {
   readonly now?: number;
+  /** When true, overwrite existing `.rerail/rules/` files whose content differs from the dump. */
+  readonly replace?: boolean;
 }
 
 export interface RulesDumpImportReport {
@@ -143,11 +146,13 @@ export interface RulesDumpImportReport {
   readonly onBlock: readonly string[];
   /**
    * Where each of the repositories' own rules went: written into the `.rerail/rules/` of the repository's main checkout
-   * on this machine (`written`, with the files written; none where the same files were there), kept on this computer and
-   * added to the repository where it has no checkout here (`onThisComputer`), or left out with why (`refused`).
+   * on this machine (`written`, with the files written; none where the same files were there), preserved untouched where
+   * the checkout already held different content and `--replace` was not passed (`keptExisting`), kept on this computer
+   * and added to the repository where it has no checkout here (`onThisComputer`), or refused with why (`refused`).
    */
   readonly repositoryRules: {
     readonly written: ReadonlyArray<{ readonly repositoryKey: string; readonly ruleId: string; readonly files: readonly string[] }>;
+    readonly keptExisting: ReadonlyArray<{ readonly repositoryKey: string; readonly ruleId: string; readonly files: readonly string[] }>;
     readonly onThisComputer: ReadonlyArray<{ readonly repositoryKey: string; readonly ruleId: string }>;
     readonly refused: ReadonlyArray<{ readonly repositoryKey: string; readonly ruleId: string; readonly reason: string }>;
   };
@@ -183,30 +188,32 @@ export function exportRulesDump(db: RerailDatabase, now = new Date()): RulesDump
   const unread = settings.filter(setting => setting.unread !== null).length;
   if (unread > 0) throw new Error(`cannot export ${unread} rule setting(s) whose stored options are no JSON object`);
   const repositoryRows = readableRepositoryRows(db);
+  const exportedRepositories = repositoryRows.map(row => {
+    const rules = recordedRepositoryRules(db, row.repositoryKey).map(({ ruleId, fileName, document }) => ({ ruleId, fileName, document }));
+    return {
+      repositoryKey: row.repositoryKey,
+      displayName: row.displayName,
+      aliases: row.aliases,
+      configuredAt: row.configuredAt,
+      attachments: attachments.filter(attachment => attachment.repositoryKey === row.repositoryKey)
+        .map(({ folder, sourceKind, sourceId }) => ({ folder, sourceKind, sourceId })),
+      settings: settings.filter(setting => setting.ownerId === row.repositoryKey
+        && (setting.on !== null || setting.mode !== null || setting.suppressions !== null || setting.config !== null))
+        .map(({ folder, targetKind, targetId, on, mode, suppressions, config, origin }) => ({
+          folder, targetKind, targetId, on, mode,
+          ...(suppressions === null ? {} : { suppressions }),
+          ...(config === null ? {} : { config }),
+          ...(origin === null ? {} : { origin }),
+        })),
+      ...(rules.length === 0 ? {} : { rules }),
+    };
+  });
+  const hasRepositoryRules = exportedRepositories.some(repository => (repository.rules?.length ?? 0) > 0);
   return {
-    version: RULES_DUMP_VERSION,
+    version: hasRepositoryRules ? RULES_DUMP_WITH_REPO_RULES_VERSION : RULES_DUMP_VERSION,
     exportedAt: now.toISOString(),
     library,
-    repositories: repositoryRows.map(row => {
-      const rules = recordedRepositoryRules(db, row.repositoryKey).map(({ ruleId, fileName, document }) => ({ ruleId, fileName, document }));
-      return {
-        repositoryKey: row.repositoryKey,
-        displayName: row.displayName,
-        aliases: row.aliases,
-        configuredAt: row.configuredAt,
-        attachments: attachments.filter(attachment => attachment.repositoryKey === row.repositoryKey)
-          .map(({ folder, sourceKind, sourceId }) => ({ folder, sourceKind, sourceId })),
-        settings: settings.filter(setting => setting.ownerId === row.repositoryKey
-          && (setting.on !== null || setting.mode !== null || setting.suppressions !== null || setting.config !== null))
-          .map(({ folder, targetKind, targetId, on, mode, suppressions, config, origin }) => ({
-            folder, targetKind, targetId, on, mode,
-            ...(suppressions === null ? {} : { suppressions }),
-            ...(config === null ? {} : { config }),
-            ...(origin === null ? {} : { origin }),
-          })),
-        ...(rules.length === 0 ? {} : { rules }),
-      };
-    }),
+    repositories: exportedRepositories,
   };
 }
 
@@ -265,8 +272,8 @@ function repositoryRuleDocument(db: RerailDatabase, entry: z.infer<typeof reposi
 export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, value: unknown, options: RulesDumpImportOptions = {}): RulesDumpImportReport {
   const now = options.now ?? Date.now();
   const version = typeof value === "object" && value !== null ? (value as { version?: unknown }).version : undefined;
-  if (version !== RULES_DUMP_VERSION) {
-    throw new Error(`a v${String(version)} rules dump can't be imported; export it again with this Rerail (v${RULES_DUMP_VERSION})`);
+  if (version !== RULES_DUMP_VERSION && version !== RULES_DUMP_WITH_REPO_RULES_VERSION) {
+    throw new Error(`a v${String(version)} rules dump can't be imported; export it again with this Rerail (v${RULES_DUMP_WITH_REPO_RULES_VERSION})`);
   }
   const dump = rulesDumpSchema.parse(value);
   const documents = dump.library.map((entry, index) => ({ document: dumpDocument(db, entry, index), entry }));
@@ -281,6 +288,7 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
   const toCheckouts: Array<{ readonly repositoryKey: string; readonly checkoutPath: string; readonly entry: (typeof ownRules)[number]["entry"] }> = [];
   const onThisComputer: Array<{ readonly repositoryKey: string; readonly ruleId: string }> = [];
   const written: Array<RulesDumpImportReport["repositoryRules"]["written"][number]> = [];
+  const keptExisting: Array<RulesDumpImportReport["repositoryRules"]["keptExisting"][number]> = [];
   const refused: Array<RulesDumpImportReport["repositoryRules"]["refused"][number]> = [];
   db.transaction(tx => {
     for (const { document, entry } of documents) {
@@ -322,8 +330,9 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
     }
   }, { behavior: "immediate" });
   for (const { repositoryKey, checkoutPath, entry } of toCheckouts) {
-    const wrote = writeRuleIntoCheckout(checkoutPath, entry);
+    const wrote = writeRuleIntoCheckout(checkoutPath, entry, { ...(options.replace === true ? { replace: true } : {}) });
     if ("refused" in wrote) refused.push({ repositoryKey, ruleId: entry.ruleId, reason: wrote.refused });
+    else if (wrote.keptExisting !== undefined && wrote.keptExisting.length > 0) keptExisting.push({ repositoryKey, ruleId: entry.ruleId, files: wrote.keptExisting });
     else written.push({ repositoryKey, ruleId: entry.ruleId, files: wrote.written });
   }
   for (const repositoryKey of new Set(toCheckouts.map(rule => rule.repositoryKey))) recordRepositoryRules(db, ruleCatalog, repositoryKey);
@@ -332,7 +341,7 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
     ...dump.repositories.flatMap(repository => repository.settings.filter(setting => setting.mode === "block")
       .map(setting => (setting.targetKind === "pack" ? `pack ${setting.targetId}` : setting.targetId))),
   ]);
-  return { library: documents.length, repositories: dump.repositories.length, onBlock: [...onBlock], repositoryRules: { written, onThisComputer, refused } };
+  return { library: documents.length, repositories: dump.repositories.length, onBlock: [...onBlock], repositoryRules: { written, keptExisting, onThisComputer, refused } };
 }
 
 type DumpRepository = RulesDump["repositories"][number];

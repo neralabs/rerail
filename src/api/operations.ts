@@ -765,7 +765,7 @@ export const operations: readonly Operation[] = [
       };
       const rules: Record<string, RuleActivity> = {};
       // A coding agent's rules are its own repository's, as its counts are: never the machine's whole library.
-      for (const entry of activityRules(stores, callerRepositoryKey(stores, caller) ?? input.repository)) {
+      for (const entry of activityRules(stores, callerRepositoryKey(stores, caller) ?? input.repository, checkout)) {
         rules[entry.id] = catalogRuleActivity(entry, counts);
       }
       addRemovedRuleActivity(rules, counts);

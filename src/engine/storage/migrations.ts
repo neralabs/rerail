@@ -10,7 +10,10 @@
  * `floor` and an older build keeps opening the file. Which steps a file has run is recorded in
  * `schema_migrations`; an id this build does not know (a newer build's step) is left alone.
  */
+import { lstatSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { sql } from "drizzle-orm";
+import { physicalPath, withinCheckout } from "../catalog/checkout-control.js";
 import type { RerailDatabase } from "./database.js";
 import { schemaMigrations } from "./schema.js";
 
@@ -320,6 +323,56 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
       if (!tables.has("audit_violations") || !tables.has("audits")) return;
       database.run(sql`UPDATE audit_violations SET workspace_root = (SELECT audits.workspace_root FROM audits WHERE audits.audit_id = audit_violations.audit_id)`);
+    },
+  },
+  {
+    // A checkout's `main`: true for a clone's own checkout (Git's `RepositoryIdentityLocation.main`) or a folder outside
+    // Git; false for a linked worktree. Persisted on `checkouts` so a linked worktree cannot promote itself by deleting
+    // `.git`, and so `checkout_rule_files` reads `repository_key` and `main` directly from `checkouts`. No floor: an
+    // older build never reads `main`, and its inserts take `false` (safe default).
+    id: "checkouts-main",
+    up(database) {
+      addColumn(database, "checkouts", "main", "integer DEFAULT false NOT NULL");
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      if (!tables.has("checkouts")) return;
+      const rows = database.all<{ checkout_path: string }>(sql`SELECT checkout_path FROM checkouts`);
+      for (const row of rows) {
+        try {
+          if (!statSync(row.checkout_path).isDirectory()) continue;
+          let gitIsFile = false;
+          try {
+            gitIsFile = lstatSync(join(row.checkout_path, ".git")).isFile();
+          } catch {
+            gitIsFile = false;
+          }
+          if (!gitIsFile) {
+            database.run(sql`UPDATE checkouts SET main = true WHERE checkout_path = ${row.checkout_path}`);
+          }
+        } catch {
+          // Off-disk checkout stays false.
+        }
+      }
+    },
+  },
+  {
+    // Each session's canonical checkout root (`checkoutRealpath`), indexed for fast, cross-platform checkout filtering
+    // (avoiding raw `cwd` case/symlink mismatches on Windows and macOS). Backfills existing rows using `physicalPath`
+    // against recorded checkouts. No floor: an older build never reads the column and inserts NULL.
+    id: "sessions-checkout-path",
+    up(database) {
+      addColumn(database, "sessions", "checkout_path", "text");
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      if (!tables.has("sessions")) return;
+      const recordedCheckouts = tables.has("checkouts")
+        ? database.all<{ checkout_path: string }>(sql`SELECT checkout_path FROM checkouts`).map(row => row.checkout_path)
+            .sort((left, right) => right.length - left.length)
+        : [];
+      const rows = database.all<{ session_id: string; cwd: string }>(sql`SELECT session_id, cwd FROM sessions WHERE checkout_path IS NULL`);
+      for (const row of rows) {
+        const real = physicalPath(row.cwd);
+        const matched = recordedCheckouts.find(checkout => withinCheckout(checkout, real)) ?? real;
+        database.run(sql`UPDATE sessions SET checkout_path = ${matched} WHERE session_id = ${row.session_id}`);
+      }
     },
   },
 ];

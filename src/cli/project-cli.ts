@@ -192,27 +192,33 @@ export function runRulesCommand(
     if (session !== undefined) throw new Error(`${agentRunsText("rules import", session)}: it replaces your rules. Run it in a terminal of your own.`);
     const file = args[1];
     if (file === undefined || file.startsWith("--")) throw new Error(`rules import needs a dump file\n\n${usage()}`);
-    parseArguments(args.slice(2), { flags: [], options: [] }, argument => `Unknown rules import option: ${argument}\n\n${usage()}`);
+    const parsed = parseArguments(args.slice(2), { flags: ["--replace"], options: [] }, argument => `Unknown rules import option: ${argument}\n\n${usage()}`);
+    const replace = parsed.flags.has("--replace");
     const source = resolve(file);
     const value = parseJsonWithoutDuplicateKeys(readCliFile(file, "a rules dump file from rerail rules export"), source);
     const db = openRerailDatabase(database);
+    let refusedCount = 0;
     try {
-      const report = importRulesDump(db, loadRuleCatalog(), value);
+      const report = importRulesDump(db, loadRuleCatalog(), value, { replace });
       stdout.write(`Imported ${report.library} rules created by you and ${report.repositories} repositories from ${source} into ${database}\n`);
       for (const rule of report.repositoryRules.written) {
         stdout.write(rule.files.length === 0
           ? `${rule.ruleId}: already in ${rule.repositoryKey}'s .rerail/rules\n`
           : `${rule.ruleId}: wrote ${rule.files.join(", ")}\n`);
       }
+      for (const rule of report.repositoryRules.keptExisting) {
+        stdout.write(`${rule.ruleId}: kept existing ${rule.files.join(", ")} (pass --replace to overwrite)\n`);
+      }
       for (const rule of report.repositoryRules.onThisComputer) {
-        stdout.write(`${rule.ruleId}: kept on this computer for ${rule.repositoryKey}, which has no checkout here; \`rerail rules move\` there moves it into .rerail/rules\n`);
+        stdout.write(`${rule.ruleId}: kept on this computer for ${rule.repositoryKey}, which has no main checkout here; \`rerail rules move\` there moves it into .rerail/rules\n`);
       }
       for (const rule of report.repositoryRules.refused) stdout.write(`${rule.ruleId}: not written for ${rule.repositoryKey}: ${rule.reason}\n`);
+      refusedCount = report.repositoryRules.refused.length;
       if (report.onBlock.length > 0) stdout.write(`On Block: ${report.onBlock.join(", ")}. ${BLOCK_STEERS_NOTE}\n`);
     } finally {
       db.$client.close();
     }
-    return 0;
+    return refusedCount > 0 ? 1 : 0;
   }
   throw new Error(`Unknown rules action: ${action ?? "(none)"}\n\n${usage()}`);
 }

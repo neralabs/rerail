@@ -32,7 +32,7 @@ import { BEING_READ_CODE } from "../code-rule/code-rule-compile.js";
 import type { RuleMode } from "./rule-mode.js";
 import type { RulePackRule } from "./rule-packs.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
-import { checkoutRuleFiles, libraryRules, repositories, ruleAttachments, ruleSettings, type RuleKind } from "../storage/schema.js";
+import { checkoutRuleFiles, checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, type RuleKind } from "../storage/schema.js";
 import { clearSetupReview } from "./setup-review.js";
 import { nameOnce } from "../storage/stored-list.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
@@ -278,7 +278,9 @@ function readRows(db: RerailDatabase, ruleCatalog: RuleCatalog, repositoryKey: R
   const ids = libraryIdsOf(ruleCatalog, attachments);
   const library = ids.length === 0 ? [] : storedLibraryRows(db, inArray(libraryRules.ruleId, ids)).map(row => libraryEntry(row, named));
   const recorded = db.select({ ruleId: checkoutRuleFiles.ruleId, payloadHash: checkoutRuleFiles.payloadHash, checkoutPath: checkoutRuleFiles.checkoutPath })
-    .from(checkoutRuleFiles).where(eq(checkoutRuleFiles.repositoryKey, repositoryKey)).all();
+    .from(checkoutRuleFiles)
+    .innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutRuleFiles.checkoutPath))
+    .where(eq(checkouts.repositoryKey, repositoryKey)).all();
   return { configuredAt: repository?.configuredAt ?? null, attachments, settings, library, recorded };
 }
 
@@ -339,8 +341,9 @@ function signatureStatement(db: RerailDatabase) {
       FROM ${ruleSettings} WHERE (${ruleSettings.ownerKind} = 'repository' AND ${ruleSettings.ownerId} = ${key})
       OR (${ruleSettings.ownerKind} = 'checkout' AND ${ruleSettings.ownerId} IN (SELECT value FROM json_each(${owners}))))`,
     library: sql<string>`(SELECT json_group_array(json_array(${libraryRules.ruleId}, ${libraryRules.revision}, ${libraryRules.payloadHash}, ${libraryRules.changedByAgent})) FROM ${libraryRules})`,
-    recorded: sql<string>`(SELECT json_group_array(json_array(${checkoutRuleFiles.ruleId}, ${checkoutRuleFiles.payloadHash}, ${checkoutRuleFiles.checkoutPath}))
-      FROM ${checkoutRuleFiles} WHERE ${checkoutRuleFiles.repositoryKey} = ${key})`,
+    recorded: sql<string>`(SELECT json_group_array(json_array(checkout_rule_files.rule_id, checkout_rule_files.payload_hash, checkout_rule_files.checkout_path))
+      FROM checkout_rule_files INNER JOIN checkouts ON checkouts.checkout_path = checkout_rule_files.checkout_path
+      WHERE checkouts.repository_key = ${key})`,
   }).from(sql`(SELECT 1)`).prepare();
 }
 
@@ -431,8 +434,9 @@ export function ruleConfigurationVersionReader(db: RerailDatabase): () => string
       FROM ${ruleSettings})`,
     library: sql<string>`(SELECT json_group_array(json_array(${libraryRules.ruleId}, ${libraryRules.revision}, ${libraryRules.payloadHash}, ${libraryRules.changedByAgent})) FROM ${libraryRules})`,
     // A repository's own rules another process recorded from one of its checkouts (`recorded-rules.ts`).
-    recorded: sql<string>`(SELECT json_group_array(json_array(${checkoutRuleFiles.repositoryKey}, ${checkoutRuleFiles.ruleId},
-      ${checkoutRuleFiles.payloadHash}, ${checkoutRuleFiles.checkoutPath})) FROM ${checkoutRuleFiles})`,
+    recorded: sql<string>`(SELECT json_group_array(json_array(checkouts.repository_key, checkout_rule_files.rule_id,
+      checkout_rule_files.payload_hash, checkout_rule_files.checkout_path))
+      FROM checkout_rule_files INNER JOIN checkouts ON checkouts.checkout_path = checkout_rule_files.checkout_path)`,
   }).from(sql`(SELECT 1)`).prepare();
   return () => JSON.stringify(statement.get());
 }

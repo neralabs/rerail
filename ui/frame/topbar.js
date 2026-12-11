@@ -251,8 +251,8 @@ let menuOpen = false;
 /** The open checkout list: repository `key`, its `checkouts` once read (`null` until then), the read's `error` text. */
 let checkoutList = null;
 
-/** A repository whose checkouts the menu can list: it has more than one. */
-const hasCheckouts = repo => repo !== undefined && repo.checkoutCount > 1;
+/** A repository whose checkouts the menu can list: it has more than one accepted checkout on disk. */
+const hasCheckouts = repo => repo !== undefined && (repo.activeCheckoutCount ?? repo.checkoutCount) > 1;
 /** The repository the page shows, as the list of repositories has it; `undefined` before its context loads. */
 const shownRepo = () => data.repositories.find(repo => repo.repositoryKey === data.repository?.repositoryKey);
 
@@ -296,7 +296,7 @@ function renderRepoPick() {
   if (!can && menuOpen) setMenuOpen(false);
   const parts = [h("b", null, label), ...(checkout === null ? [] : [h("span.rchk", null, `/ ${checkout}`)])];
   setContent(el, JSON.stringify([label, checkout, ui.scope === null, can, menuOpen, data.repository?.repositoryKey]), () => (can
-    ? h(`button.repopill${ui.scope === null ? ".none" : ""}`, { "data-act": "repomenu", "aria-haspopup": "listbox", "aria-expanded": String(menuOpen), title: checkout === null ? "Switch repo or checkout" : `${label} · ${ui.scope.checkout}` },
+    ? h(`button.repopill${ui.scope === null ? ".none" : ""}`, { "data-act": "repomenu", "aria-haspopup": "dialog", "aria-expanded": String(menuOpen), title: checkout === null ? "Switch repo or checkout" : `${label} · ${ui.scope.checkout}` },
       ...parts, icon("caret", 11))
     : h(`span.repopill.static${ui.scope === null ? ".none" : ""}`, { title: data.repository?.repositoryKey ?? null }, ...parts)));
   renderRepoMenu(el.firstChild);
@@ -338,8 +338,9 @@ function renderRepoMenu(pill) {
   const layer = $("repolayer");
   if (!menuOpen) { setContent(layer, "", () => null); return; }
   const current = data.repository?.repositoryKey, focus = menuFocus(layer);
-  setContent(layer, JSON.stringify([data.repositories, current, ui.scope?.checkout, checkoutList]), () => h("div.repomenu", { role: "listbox", "aria-label": "Repos" },
-    data.repositories.map(repo => repoItem(repo, current)),
+  setContent(layer, JSON.stringify([data.repositories, current, ui.scope?.checkout, checkoutList]), () => h("div.repomenu", { role: "dialog", "aria-label": "Repos" },
+    h("div.rmenulist", { role: "listbox", "aria-label": "Repositories and checkouts" },
+      data.repositories.map(repo => repoItem(repo, current))),
     h("p.sub", null, repoHint())));
   if (focus !== null && !layer.contains(document.activeElement)) {
     [...layer.querySelectorAll("[data-act]")].find(el => el.dataset.act === focus[0] && el.dataset.i === focus[1])?.focus({ preventScroll: true });

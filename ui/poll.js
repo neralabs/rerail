@@ -1050,7 +1050,11 @@ function startOver(next) {
   void refresh();
 }
 
-const changesPath = () => (ui.scope?.checkout === undefined ? "/api/changes" : `/api/changes?${new URLSearchParams({ checkout: ui.scope.checkout })}`);
+const changesPath = () => {
+  if (ui.scope?.checkout !== undefined) return `/api/changes?${new URLSearchParams({ checkout: ui.scope.checkout })}`;
+  const repo = data.repository?.repositoryKey ?? ui.scope?.repository;
+  return repo === undefined ? "/api/changes" : `/api/changes?${new URLSearchParams({ repository: repo })}`;
+};
 
 /**
  * Runs `run` holding one of the browser's free stream slots; `false` at once, nothing run, when none is free. Without
