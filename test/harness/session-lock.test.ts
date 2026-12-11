@@ -1,18 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, constants, existsSync, openSync, renameSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, open, rename, rm, truncate, unlink, writeFile } from "node:fs/promises";
+import { appendFileSync, constants, existsSync, openSync, readFileSync, renameSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFile, mkdir, mkdtemp, open, readFile, rename, rm, truncate, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pendingPath, persistPending, routeDeliveries, withSessionLock } from "../../src/harness/hook-adapter.js";
 import * as hookHost from "../../src/harness/hook-host.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
 import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, engineProof, parseEngineRequest } from "../../src/runtime/index.js";
+import { serveText } from "../support/hook-events.js";
 import { recordAsDaemon, testEngineEndpoint } from "../support/platform/engine-endpoint.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { startTestRepository } from "../support/started-repository.js";
@@ -206,18 +207,22 @@ function opensForWriting(flags: string | number = "r"): boolean {
   return (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC)) !== 0;
 }
 
+function nativePath(path: unknown): string {
+  return path instanceof URL ? fileURLToPath(path) : String(path);
+}
+
 function writePaths(): string[] {
   return [
-    ...WRITES.flatMap(operation => vi.mocked(operation).mock.calls.map(([path]) => String(path))),
+    ...WRITES.flatMap(operation => vi.mocked(operation).mock.calls.map(([path]) => nativePath(path))),
     // A writable open also covers writes through the returned descriptor or handle.
     ...OPENS.flatMap(operation => vi.mocked(operation).mock.calls
-      .filter(([, flags]) => opensForWriting(flags)).map(([path]) => String(path))),
-    ...RENAMES.flatMap(operation => vi.mocked(operation).mock.calls.map(([, to]) => String(to))),
+      .filter(([, flags]) => opensForWriting(flags)).map(([path]) => nativePath(path))),
+    ...RENAMES.flatMap(operation => vi.mocked(operation).mock.calls.map(([, to]) => nativePath(to))),
   ];
 }
 
 function removalPaths(): string[] {
-  return [...REMOVALS, ...RENAMES].flatMap(operation => vi.mocked(operation).mock.calls.map(([path]) => String(path)));
+  return [...REMOVALS, ...RENAMES].flatMap(operation => vi.mocked(operation).mock.calls.map(([path]) => nativePath(path)));
 }
 
 async function answerToolCall(request: IncomingMessage, response: ServerResponse, answer: (eventId: string) => Promise<void>): Promise<void> {
@@ -336,25 +341,30 @@ function pauseAfterFirstIngest(ingested: () => void, resume: Promise<void>) {
     }, storage, lock), eventName));
 }
 
-async function watchLockAttempt(lockFile: string, tried: () => void) {
+async function watchLockContest(lockFile: string, sawOwner: () => void) {
   const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
   const sync = await vi.importActual<typeof import("node:fs")>("node:fs");
-  // Wait for the create attempt to settle. A successful open owns the lock before its handle writes.
-  vi.mocked(writeFile).mockImplementation(async (path, ...args) => {
-    try { await real.writeFile(path, ...args); } finally { if (path === lockFile) tried(); }
+  // B can read A's owner record before trying to create the lock or after finding it taken.
+  vi.mocked(readFile).mockImplementation(async (path, ...args) => {
+    const owner = await real.readFile(path, ...args);
+    if (nativePath(path) === lockFile) sawOwner();
+    return owner;
   });
-  vi.mocked(open).mockImplementation(async (path, flags, mode) => {
-    try { return await real.open(path, flags, mode); } finally { if (path === lockFile && opensForWriting(flags)) tried(); }
-  });
-  vi.mocked(writeFileSync).mockImplementation((path, ...args) => {
-    try { sync.writeFileSync(path, ...args); } finally { if (path === lockFile) tried(); }
-  });
-  vi.mocked(openSync).mockImplementation((path, flags, mode) => {
-    try { return sync.openSync(path, flags, mode); } finally { if (path === lockFile && opensForWriting(flags)) tried(); }
+  vi.mocked(readFileSync).mockImplementation((path, ...args) => {
+    const owner = sync.readFileSync(path, ...args);
+    if (nativePath(path) === lockFile) sawOwner();
+    return owner;
   });
   return () => {
-    for (const operation of [...OPENS, writeFile, writeFileSync]) vi.mocked(operation).mockReset();
+    vi.mocked(readFile).mockReset();
+    vi.mocked(readFileSync).mockReset();
   };
+}
+
+async function parsedToolReply(runHook: typeof runClaudeHook, input: ReturnType<typeof toolInput>, options: Parameters<typeof runClaudeHook>[1]): Promise<unknown> {
+  const { stdout, stderr } = await serveText(event => runHook(event, options), JSON.stringify(input));
+  expect(stderr).toBe("");
+  return JSON.parse(stdout);
 }
 
 it.each(HOSTS)("the first ingest to return carries the held %s steer even if another reply arrives before routing", async (host, runHook) => {
@@ -369,19 +379,19 @@ it.each(HOSTS)("the first ingest to return carries the held %s steer even if ano
   const { options } = engine;
   const aIngested = Promise.withResolvers<void>();
   const routeA = Promise.withResolvers<void>();
-  const bTriedLock = Promise.withResolvers<void>();
+  const bSawOwner = Promise.withResolvers<void>();
   startTestRepository(root, options.databasePath);
   await persistPending(pendingPath(options.storageRoot, host, "session-1"), [STEER]);
   const pause = pauseAfterFirstIngest(aIngested.resolve, routeA.promise);
-  const first = runHook(toolInput(root, "read-a"), options);
-  const second = runHook(toolInput(root, "read-b"), options);
+  const first = parsedToolReply(runHook, toolInput(root, "read-a"), options);
+  const second = parsedToolReply(runHook, toolInput(root, "read-b"), options);
   const replies = Promise.all([first, second]);
   let stopWatching: (() => void) | undefined;
   try {
     await waitForHook(Promise.race([aIngested.promise, replies]), "A's ingest");
-    stopWatching = await watchLockAttempt(lockPath(options.storageRoot, host), bTriedLock.resolve);
+    stopWatching = await watchLockContest(lockPath(options.storageRoot, host), bSawOwner.resolve);
     answerB.resolve();
-    await waitForHook(Promise.race([bTriedLock.promise, second, replies]), "B's lock attempt or reply");
+    await waitForHook(Promise.race([bSawOwner.promise, second, replies]), "B seeing the lock owner or replying");
     routeA.resolve();
     expect(await replies).toStrictEqual([
       { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "Split the function." } },
