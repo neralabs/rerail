@@ -1723,6 +1723,69 @@
           "text": ".policy \"current-engine\" revision 1\n.engine \"0.3.0\"\n.language python\n.mode steer\n"
         }
       }
+    },
+    {
+      "id": "rerail-test-deterministic-waits",
+      "document": "rules/rerail-test-deterministic-waits.rerail",
+      "title": "Use fake timers or explicit events instead of fixed sleeps or real-tick polling in unit tests",
+      "group": "Testing",
+      "dimensions": {
+        "risk": "test-quality",
+        "layer": "tests",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "test/daemon/remote-sink.test.ts",
+          "text": "import { expect, it } from \"vitest\";\n\nit(\"sends nothing while disabled\", async () => {\n  await new Promise(resolve => setTimeout(resolve, 300));\n  expect(requests).toHaveLength(0);\n});\n"
+        },
+        "passes": {
+          "path": "test/daemon/heap-ceiling.test.ts",
+          "text": "import { expect, it, vi } from \"vitest\";\n\nit(\"checks once per interval\", async () => {\n  vi.useFakeTimers();\n  await vi.advanceTimersByTimeAsync(1_000);\n  expect(checks).toBe(1);\n});\n"
+        }
+      }
+    },
+    {
+      "id": "rerail-test-no-wall-clock-ratio",
+      "document": "rules/rerail-test-no-wall-clock-ratio.rerail",
+      "title": "Assert deterministic work counts instead of wall-clock durations or timing ratios in tests",
+      "group": "Testing",
+      "dimensions": {
+        "risk": "test-quality",
+        "layer": "tests",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "test/engine/secret-scrub.test.ts",
+          "text": "import { expect, it } from \"vitest\";\n\nit(\"scans quickly\", () => {\n  const started = performance.now();\n  scrubSecrets(input);\n  expect(performance.now() - started).toBeLessThan(500);\n});\n"
+        },
+        "passes": {
+          "path": "test/api/api-repository-context-cost.test.ts",
+          "text": "import { expect, it } from \"vitest\";\n\nit(\"uses bounded SQL queries\", () => {\n  const queries = countQueries(() => loadContext());\n  expect(queries).toBeLessThanOrEqual(4);\n});\n"
+        }
+      }
+    },
+    {
+      "id": "rerail-test-use-stub-user-home",
+      "document": "rules/rerail-test-use-stub-user-home.rerail",
+      "title": "Use stubUserHome instead of stubbing HOME or USERPROFILE directly in tests",
+      "group": "Testing",
+      "dimensions": {
+        "risk": "test-quality",
+        "layer": "tests",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "test/engine/git.test.ts",
+          "text": "import { it, vi } from \"vitest\";\n\nit(\"uses isolated home\", () => {\n  vi.stubEnv(\"HOME\", tempHome);\n});\n"
+        },
+        "passes": {
+          "path": "test/api/api-http.test.ts",
+          "text": "import { it } from \"vitest\";\nimport { stubUserHome } from \"../support/user-home.js\";\n\nit(\"uses isolated home\", () => {\n  stubUserHome(tempHome);\n});\n"
+        }
+      }
     }
   ]
 }
