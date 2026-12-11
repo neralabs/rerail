@@ -1,13 +1,14 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Readable } from "node:stream";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { sessionStartNote, type AdapterDelivery } from "../../src/engine/index.js";
 import { pendingPath, type serveHook } from "../../src/harness/index.js";
 import type { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { hookOptions, sessionDatabaseQuery, temporaryDirectories } from "../../test/support/hook-events.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-built-hook-");
+afterEach(() => vi.unstubAllEnvs());
 
 type ClaudeHook = { serveHook: typeof serveHook; runClaudeHook: typeof runClaudeHook };
 
@@ -15,6 +16,7 @@ it("records the steer printed by the built Claude Code hook with an explicit emb
   const entry = new URL("../../dist/hosts/claude/claude-hook.js", import.meta.url);
   const { serveHook, runClaudeHook } = await import(/* @vite-ignore */ entry.href) as ClaudeHook;
   const root = await temporaryDirectory();
+  vi.stubEnv("CLAUDE_PROJECT_DIR", root);
   const options = hookOptions(root);
   const pending = pendingPath(options.storageRoot!, "claude-code", "session-1");
   const steer: AdapterDelivery = {
@@ -32,8 +34,13 @@ it("records the steer printed by the built Claude Code hook with an explicit emb
 
   expect(written.stderr).toBe("");
   const note = sessionStartNote(undefined, "claude-code", "session-1", { setUp: true, ruleCount: null });
-  expect(written.stdout).toBe(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `${note}\n\nUse the project logger.` } })}\n`);
-  const rows = sessionDatabaseQuery<{ payload: string }>(root, "SELECT payload_json AS payload FROM events WHERE kind = 'steering-delivered'");
+  expect(JSON.parse(written.stdout)).toEqual({
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `${note}\n\nUse the project logger.` },
+  });
+  const rows = sessionDatabaseQuery<{ sessionId: string; payload: string }>(
+    root, "SELECT session_id AS sessionId, payload_json AS payload FROM events WHERE kind = 'steering-delivered'",
+  );
   expect(rows).toHaveLength(1);
+  expect(rows[0]!.sessionId).toBe("session-1");
   expect(JSON.parse(rows[0]!.payload)).toEqual({ ruleIds: ["rule:logger"] });
 });
