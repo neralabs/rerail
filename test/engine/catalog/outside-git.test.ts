@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync,
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { repositoryIdentityLocation, repositoryIdentityLocationAsync } from "../../../src/engine/catalog/repository-identity.js";
 import { createCheckoutResolver, recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 import { runGitSync, startGit } from "../../../src/engine/git-start.js";
@@ -24,6 +24,11 @@ vi.mock("node:fs", async importOriginal => {
 
 const temporaryDirectories: string[] = [];
 const openDatabases: RerailDatabase[] = [];
+beforeEach(() => {
+  vi.mocked(runGitSync).mockClear();
+  vi.mocked(startGit).mockClear();
+});
+
 afterEach(async () => {
   vi.unstubAllEnvs();
   vi.mocked(lstatSync).mockReset();
@@ -53,11 +58,8 @@ function gitTop(folder: string): string | undefined {
 }
 
 /** Count both kinds of Git starts without filtering by command. Fixture Git runs bypass this runner. */
-function gitStarts(folder?: string): number {
-  const starts = [...vi.mocked(runGitSync).mock.calls, ...vi.mocked(startGit).mock.calls];
-  if (folder === undefined) return starts.length;
-  const requested = resolve(folder);
-  return starts.filter(([, args]) => args[args.indexOf("-C") + 1] === requested).length;
+function gitStarts(): number {
+  return vi.mocked(runGitSync).mock.calls.length + vi.mocked(startGit).mock.calls.length;
 }
 
 /** Rerail's answer for `folder` against Git's: whether it is in Git, and its top level when it is. */
@@ -69,9 +71,9 @@ function expectGitsAnswer(folder: string): void {
 
 /** Whether Rerail asked Git about `folder` while it gave Git's answer for it. */
 function askedWhileAnswering(folder: string): boolean {
-  const before = gitStarts(folder);
+  const before = gitStarts();
   expectGitsAnswer(folder);
-  return gitStarts(folder) > before;
+  return gitStarts() > before;
 }
 
 function database(root: string): RerailDatabase {
@@ -121,7 +123,7 @@ describe("a folder outside Git", () => {
       expect(startState(folder)).toBe("stopped");
     }
 
-    expect(gitStarts(folder)).toBe(0);
+    expect(gitStarts()).toBe(0);
   });
 
   it("Rerail runs in starts no Git process to look for a remote each time a session starts there", async () => {
@@ -132,7 +134,7 @@ describe("a folder outside Git", () => {
 
     for (let session = 0; session < 3; session += 1) expect(recordCheckout(db, folder, "person").git).toBe(false);
 
-    expect(gitStarts(folder)).toBe(0);
+    expect(gitStarts()).toBe(0);
   });
 
   it("is placed in a repository made in it or above it after it was asked about", async () => {
@@ -194,7 +196,7 @@ describe("a linked worktree whose main checkout was deleted", () => {
       expect(startState(worktree)).toBe("stopped");
     }
 
-    expect(gitStarts(worktree)).toBe(0);
+    expect(gitStarts()).toBe(0);
   });
 
   it("keeps its recorded clone id when its main checkout, moved away, comes back after the location was read", async () => {
@@ -241,7 +243,7 @@ describe("a linked worktree whose main checkout was deleted", () => {
 
     const location = repositoryIdentityLocation(worktree);
     expect({ git: location.git, gitFolderGone: location.gitFolderGone }).toEqual({ git: false, gitFolderGone });
-    expect(gitStarts(worktree)).toBe(asks);
+    expect(gitStarts()).toBe(asks);
   });
 });
 
@@ -261,11 +263,10 @@ describe("a linked worktree whose .git file names its Git folder by a relative p
   it("starts Git once however often it is placed through that link, as when it is placed by its own path", async () => {
     const root = await plainRoot();
     const link = relativeWorktreeByLink(root);
-    vi.mocked(runGitSync).mockClear();
-    vi.mocked(startGit).mockClear();
+    const before = gitStarts();
 
     for (let ask = 0; ask < 4; ask += 1) expect(repositoryIdentityLocation(link).git).toBe(true);
-    expect(gitStarts(link)).toBe(1);
+    expect(gitStarts() - before).toBe(1);
   });
 });
 
@@ -500,9 +501,9 @@ async function expectGitAfterPathError(folder: string, code: string): Promise<vo
   vi.mocked(realpathSync.native).mockImplementation((...args) => { fail(args[0]); return fs.realpathSync.native(...args); });
   vi.mocked(lstatSync).mockImplementation((...args) => { fail(args[0]); return fs.lstatSync(...args); });
 
-  const before = gitStarts(folder);
+  const before = gitStarts();
   expect((await repositoryIdentityLocationAsync(folder)).git).toBe(false);
-  expect(gitStarts(folder) - before).toBe(1);
+  expect(gitStarts() - before).toBe(1);
 }
 
 describe("the location read off the thread", () => {
@@ -510,11 +511,14 @@ describe("the location read off the thread", () => {
     const root = await plainRoot();
     const main = checkout(root, "main");
     git(main, "worktree", "add", "-q", join(root, "linked"));
-    const outside = folderAt(root, "notes");
-    const folders = [main, folderAt(main, "src"), join(root, "linked"), outside, join(root, "gone")];
+    const inGit = [main, folderAt(main, "src"), join(root, "linked")];
+    const outsideGit = [folderAt(root, "notes"), join(root, "gone")];
 
-    for (const folder of folders) expect(await repositoryIdentityLocationAsync(folder), folder).toEqual(repositoryIdentityLocation(folder));
-    expect(gitStarts(outside) + gitStarts(join(root, "gone"))).toBe(0);
+    for (const folder of [...inGit, ...outsideGit]) {
+      const before = gitStarts();
+      expect(await repositoryIdentityLocationAsync(folder), folder).toEqual(repositoryIdentityLocation(folder));
+      if (outsideGit.includes(folder)) expect(gitStarts() - before, folder).toBe(0);
+    }
   });
 
   it("asks Git when both path reads are denied with EACCES", async () => {
@@ -534,7 +538,7 @@ describe("the location read off the thread", () => {
     const worktree = goneMainWorktree(root);
 
     expect(await repositoryIdentityLocationAsync(worktree)).toEqual(repositoryIdentityLocation(worktree));
-    expect(gitStarts(worktree)).toBe(0);
+    expect(gitStarts()).toBe(0);
   });
 
   it("starts no Git once its signal is aborted, so even a checkout reads as outside Git", async () => {
