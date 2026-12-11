@@ -7,7 +7,7 @@
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
-import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
+import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN, tagLabel } from "../derive.js";
 import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, dimensionsOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
@@ -157,7 +157,7 @@ function renderSource(stored, id) {
   // A third party's pack names its publisher beside it: Rerail has not reviewed it.
   const from = where !== null ? null : pack ? ["Rule pack", packOriginName(pack)] : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
   // A rule's tags are listed here, since its row does not show them.
-  const tags = [...tagsOf(stored)].sort((a, b) => a.localeCompare(b));
+  const tags = tagsOf(stored).map(tagLabel).sort((a, b) => a.localeCompare(b));
   // Its risk comes first, as the chip its row shows, with the same hover; a rule with no risk has no such row.
   const dimensions = dimensionsOf(stored);
   setContent(p.source, JSON.stringify([id, where, from, tags, dimensions ?? null, editRowsKey(stored)]), () => kv([

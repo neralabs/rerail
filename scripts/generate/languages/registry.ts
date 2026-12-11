@@ -236,8 +236,8 @@ export const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
 
 /**
  * The languages the dashboard lists (every one but a guest language, built with another and read only inside its files),
- * each with its name, the file suffixes of its dialects, and the languages its rules run on (`runsOn`, its dialects'
- * languages: a `typescript` rule runs on JavaScript files too). Throws for a listed language with no name in
+ * each with its name and the languages its rules run on (`runsOn`, its dialects' languages: a `typescript` rule runs on
+ * JavaScript files too). Throws for a listed language with no name in
  * `LANGUAGE_NAMES`, or a name for no listed language.
  */
 export function dashboardLanguages(entries: readonly LanguageEntry[]) {
@@ -251,15 +251,14 @@ export function dashboardLanguages(entries: readonly LanguageEntry[]) {
   return listed.map(entry => ({
     id: entry.id,
     name: LANGUAGE_NAMES[entry.id]!,
-    suffixes: entry.dialects.flatMap(dialect => dialect.suffixes),
     runsOn: [...new Set((entry.runsOn ?? entry.dialects.map(dialect => dialect.label)).map(label => languageOf.get(label)!))],
   }));
 }
 
 /**
  * `ui/models/languages.generated.js`: the dashboard's languages (`dashboardLanguages`), so it keeps no table of the
- * languages themselves. The one table left there is `PACK_LANGUAGE` in `ui/models/languages.js` (the language each of
- * Rerail's packs is filed under on Add rule packs), until a pack says its languages.
+ * languages themselves. Which languages a rule reads and a pack is for come from the daemon (`languages` on each rule
+ * of `GET /api/repository/rules` and on each pack of `GET /api/rule-packs`).
  */
 export function renderDashboardLanguagesModule(entries: readonly LanguageEntry[] = readLanguageRegistry()): string {
   return [
@@ -267,7 +266,7 @@ export function renderDashboardLanguagesModule(entries: readonly LanguageEntry[]
     "",
     "/**",
     " * The languages a rule can affect, for the Language or framework filter: each one's id (what a rule's `language`",
-    " * names), its name, the file suffixes of its dialects, and the languages its rules run on.",
+    " * names), its name and the languages its rules run on.",
     " */",
     "export const LANGUAGES = [",
     ...dashboardLanguages(entries).map(language => `  ${JSON.stringify(language)},`),

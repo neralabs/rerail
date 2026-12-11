@@ -77,6 +77,22 @@ export const codeRuleLanguageDialects = (language: CodeRuleAstLanguage): readonl
   return "runsOn" in entry ? entry.runsOn : entry.dialects.map(dialect => dialect.label);
 };
 export const codeRuleDialectFamily = (dialect: CodeRuleDialectLabel): CodeRuleLanguageFamily => CODE_RULE_DIALECTS[dialect].family;
+/** The language each supported dialect is one of (`tsx` is TypeScript's). */
+const DIALECT_LANGUAGES: ReadonlyMap<CodeRuleDialectLabel, CodeRuleAstLanguage> = new Map(
+  SUPPORTED.flatMap(entry => entry.dialects.map(dialect => [dialect.label, entry.id as CodeRuleAstLanguage] as const)),
+);
+/** The language a supported dialect is one of: the registry entry that lists it (`tsx` is `typescript`'s). */
+export const codeRuleDialectLanguage = (dialect: CodeRuleDialectLabel): CodeRuleAstLanguage => DIALECT_LANGUAGES.get(dialect)!;
+/**
+ * The language whose files a guest language is read inside (its `builtWith`: a Python format string is read inside
+ * Python files), else the language itself.
+ */
+export const codeRuleHostLanguage = (language: CodeRuleAstLanguage): CodeRuleAstLanguage => {
+  const entry: RegistryEntry = ENTRIES[language];
+  return "builtWith" in entry ? (entry.builtWith as CodeRuleAstLanguage) : language;
+};
+/** Every supported dialect, in the registry's order. */
+export const CODE_RULE_DIALECT_LABELS: readonly CodeRuleDialectLabel[] = [...DIALECT_LANGUAGES.keys()];
 /** Each supported dialect suffix and the dialect it selects, for `languageOfPath`. Planned languages route nothing. */
 export const CODE_RULE_DIALECT_SUFFIXES: ReadonlyMap<string, CodeRuleDialectLabel> = new Map(
   Object.values(CODE_RULE_DIALECTS).flatMap(dialect => dialect.suffixes.map(suffix => [suffix, dialect.label] as const)),

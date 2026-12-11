@@ -130,6 +130,7 @@ describe("describeRerailPolicies", () => {
       id: "rr-runner-shout",
       revision: 3,
       description: "Calls of shout().",
+      tags: [],
       mode: "log",
       language: "python",
       fileLocal: true,

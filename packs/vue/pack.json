@@ -3,6 +3,7 @@
   "id": "vue",
   "name": "Vue",
   "category": "framework",
+  "languages": ["vue"],
   "covers": "Linter-equivalent to eslint-plugin-vue 10.11.1, for well-built Vue components and templates.",
   "reason": "matches Vue single-file components",
   "match": {
@@ -22,6 +23,7 @@
       "document": "rules/eslint-plugin-vue-attribute-hyphenation.rerail",
       "title": "eslint-plugin-vue attribute-hyphenation: Enforce attribute naming style on custom components in template",
       "group": "eslint-plugin-vue",
+      "tags": ["naming", "templates"],
       "on": true
     },
     {
@@ -29,6 +31,7 @@
       "document": "rules/eslint-plugin-vue-no-async-in-computed-properties.rerail",
       "title": "eslint-plugin-vue no-async-in-computed-properties: Disallow asynchronous actions in computed properties",
       "group": "eslint-plugin-vue",
+      "tags": ["async", "side-effects"],
       "on": true
     },
     {
@@ -36,6 +39,7 @@
       "document": "rules/eslint-plugin-vue-no-child-content.rerail",
       "title": "eslint-plugin-vue no-child-content: Disallow element's child contents which would be overwritten by a directive like `v-html` or `v-text`",
       "group": "eslint-plugin-vue",
+      "tags": ["templates", "dead-code"],
       "on": true
     },
     {
@@ -43,19 +47,22 @@
       "document": "rules/eslint-plugin-vue-no-deprecated-v-on-native-modifier.rerail",
       "title": "eslint-plugin-vue no-deprecated-v-on-native-modifier: Disallow using deprecated `.native` modifiers (in Vue.js 3.0.0+)",
       "group": "eslint-plugin-vue",
+      "tags": ["deprecation", "templates"],
       "on": true
     },
     {
       "id": "eslint-plugin-vue-no-dupe-keys",
       "document": "rules/eslint-plugin-vue-no-dupe-keys.rerail",
       "title": "eslint-plugin-vue no-dupe-keys: Disallow duplication of field names",
-      "group": "eslint-plugin-vue"
+      "group": "eslint-plugin-vue",
+      "tags": ["naming", "component-state"]
     },
     {
       "id": "eslint-plugin-vue-no-duplicate-attributes",
       "document": "rules/eslint-plugin-vue-no-duplicate-attributes.rerail",
       "title": "eslint-plugin-vue no-duplicate-attributes: Disallow duplication of attributes",
       "group": "eslint-plugin-vue",
+      "tags": ["templates"],
       "on": true
     },
     {
@@ -63,6 +70,7 @@
       "document": "rules/eslint-plugin-vue-no-export-in-script-setup.rerail",
       "title": "eslint-plugin-vue no-export-in-script-setup: Disallow `export` in `<script setup>`",
       "group": "eslint-plugin-vue",
+      "tags": ["imports"],
       "on": true
     },
     {
@@ -70,6 +78,7 @@
       "document": "rules/eslint-plugin-vue-no-mutating-props.rerail",
       "title": "eslint-plugin-vue no-mutating-props: Disallow mutation of component props",
       "group": "eslint-plugin-vue",
+      "tags": ["mutability", "component-state"],
       "on": true
     },
     {
@@ -77,6 +86,7 @@
       "document": "rules/eslint-plugin-vue-no-ref-as-operand.rerail",
       "title": "eslint-plugin-vue no-ref-as-operand: Disallow use of value wrapped by `ref()` (Composition API) as an operand",
       "group": "eslint-plugin-vue",
+      "tags": ["component-state"],
       "on": true
     },
     {
@@ -84,6 +94,7 @@
       "document": "rules/eslint-plugin-vue-no-setup-props-reactivity-loss.rerail",
       "title": "eslint-plugin-vue no-setup-props-reactivity-loss: Disallow usages that lose the reactivity of `props` passed to `setup`",
       "group": "eslint-plugin-vue",
+      "tags": ["component-state"],
       "on": false
     },
     {
@@ -91,6 +102,7 @@
       "document": "rules/eslint-plugin-vue-no-side-effects-in-computed-properties.rerail",
       "title": "eslint-plugin-vue no-side-effects-in-computed-properties: Disallow side effects in computed properties",
       "group": "eslint-plugin-vue",
+      "tags": ["side-effects"],
       "on": true
     },
     {
@@ -98,6 +110,7 @@
       "document": "rules/eslint-plugin-vue-no-template-shadow.rerail",
       "title": "eslint-plugin-vue no-template-shadow: Disallow variable declarations from shadowing variables declared in the outer scope",
       "group": "eslint-plugin-vue",
+      "tags": ["scope", "templates"],
       "on": true
     },
     {
@@ -105,6 +118,7 @@
       "document": "rules/eslint-plugin-vue-no-unused-refs.rerail",
       "title": "eslint-plugin-vue no-unused-refs: Disallow unused refs",
       "group": "eslint-plugin-vue",
+      "tags": ["dead-code", "templates"],
       "on": false
     },
     {
@@ -112,6 +126,7 @@
       "document": "rules/eslint-plugin-vue-no-unused-vars.rerail",
       "title": "eslint-plugin-vue no-unused-vars: Disallow unused variable definitions of v-for directives or scope attributes",
       "group": "eslint-plugin-vue",
+      "tags": ["dead-code", "templates"],
       "on": true
     },
     {
@@ -119,6 +134,7 @@
       "document": "rules/eslint-plugin-vue-no-use-v-if-with-v-for.rerail",
       "title": "eslint-plugin-vue no-use-v-if-with-v-for: Disallow using `v-if` on the same element as `v-for`",
       "group": "eslint-plugin-vue",
+      "tags": ["templates", "rendering"],
       "on": true
     },
     {
@@ -126,6 +142,7 @@
       "document": "rules/eslint-plugin-vue-no-v-html.rerail",
       "title": "eslint-plugin-vue no-v-html: Disallow use of v-html to prevent XSS attack",
       "group": "eslint-plugin-vue",
+      "tags": ["injection", "templates"],
       "on": true
     },
     {
@@ -133,6 +150,7 @@
       "document": "rules/eslint-plugin-vue-no-v-text-v-html-on-component.rerail",
       "title": "eslint-plugin-vue no-v-text-v-html-on-component: Disallow v-text / v-html on component",
       "group": "eslint-plugin-vue",
+      "tags": ["templates"],
       "on": true
     },
     {
@@ -140,6 +158,7 @@
       "document": "rules/eslint-plugin-vue-no-watch-after-await.rerail",
       "title": "eslint-plugin-vue no-watch-after-await: Disallow asynchronously registered `watch`",
       "group": "eslint-plugin-vue",
+      "tags": ["async", "side-effects"],
       "on": true
     },
     {
@@ -147,25 +166,29 @@
       "document": "rules/eslint-plugin-vue-require-v-for-key.rerail",
       "title": "eslint-plugin-vue require-v-for-key: Require `v-bind:key` with `v-for` directives",
       "group": "eslint-plugin-vue",
+      "tags": ["templates", "rendering"],
       "on": true
     },
     {
       "id": "eslint-plugin-vue-require-valid-default-prop",
       "document": "rules/eslint-plugin-vue-require-valid-default-prop.rerail",
       "title": "eslint-plugin-vue require-valid-default-prop: Enforce props default values to be valid",
-      "group": "eslint-plugin-vue"
+      "group": "eslint-plugin-vue",
+      "tags": ["component-state", "types"]
     },
     {
       "id": "eslint-plugin-vue-return-in-computed-property",
       "document": "rules/eslint-plugin-vue-return-in-computed-property.rerail",
       "title": "eslint-plugin-vue return-in-computed-property: Enforce that a return statement is present in computed property",
-      "group": "eslint-plugin-vue"
+      "group": "eslint-plugin-vue",
+      "tags": ["control-flow", "component-state"]
     },
     {
       "id": "eslint-plugin-vue-v-on-event-hyphenation",
       "document": "rules/eslint-plugin-vue-v-on-event-hyphenation.rerail",
       "title": "eslint-plugin-vue v-on-event-hyphenation: Enforce v-on event naming style on custom components in template",
       "group": "eslint-plugin-vue",
+      "tags": ["naming", "templates"],
       "on": true
     },
     {
@@ -173,6 +196,7 @@
       "document": "rules/eslint-plugin-vue-valid-v-for.rerail",
       "title": "eslint-plugin-vue valid-v-for: Enforce valid `v-for` directives",
       "group": "eslint-plugin-vue",
+      "tags": ["templates"],
       "on": true
     }
   ]

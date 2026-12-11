@@ -31,6 +31,7 @@ import { mergeAssistOperations } from "./merge-assist-operations.js";
 import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyScope, repositoryOperations, resolveTarget, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
 import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
+import { ruleLanguages } from "../engine/rr/rr-rule-scope.js";
 
 /** How many of a session's `source-discovery-gap` places `sessions_get` lists: what the dashboard shows of them. */
 const DISCOVERY_GAP_PLACES = 20;
@@ -779,7 +780,7 @@ export const operations: readonly Operation[] = [
     id: "rule_packs_list",
     method: "GET",
     path: "/api/rule-packs",
-    summary: "List every rule pack installed on this machine: what it covers, its version, its npm package and publisher (rerail, or a third party Rerail has not reviewed) and its rules, each with a title, a group, the mode it starts in and, where its pack gives them, its dimensions (risk, layer, severity, hazard), and every installed pack left out with the reason. With a checkout (an MCP call defaults to the calling agent's), that checkout's own rules in .rerail/rules are listed too, as the pack worktree (publisher worktree), and every rule document there left out with the reason. Add a pack to a repository with repository_attachments_set.",
+    summary: "List every rule pack installed on this machine: what it covers, its version, its npm package and publisher (rerail, or a third party Rerail has not reviewed) and its rules, each with a title, a group, the mode it starts in and, where its pack or its document gives them, its dimensions (risk, layer, severity, hazard) and tags, the languages each pack is for, and every installed pack left out with the reason. With a checkout (an MCP call defaults to the calling agent's), that checkout's own rules in .rerail/rules are listed too, as the pack worktree (publisher worktree), each pack its .rerail/packs.json keeps in the repository is marked with its path (repositoryPath), and every rule document there left out with the reason. Add a pack to a repository with repository_attachments_set.",
     query: z.object({ checkout: targetShape.checkout }).strict(),
     output: rulePackListSchema,
     handler: (stores, input, caller) => {
@@ -791,11 +792,17 @@ export const operations: readonly Operation[] = [
       return {
         // Where a pack installed from disk came from is named by its kind; the path stays on this computer's CLI.
         packs: [...catalog.packs.values()].map(pack => {
-          const { match: _match, localSource, rules, ...rest } = pack;
+          const { match: _match, localSource, checkoutFolders: _folders, listedPath, rules, ...rest } = pack;
           return {
             ...rest,
             ...(localSource === undefined ? {} : { installedFrom: localSource.kind }),
-            rules: rules.map(rule => ({ ...rule, ...inactiveOf(rule.kind, catalog.documents.get(rule.id)?.rule, catalog.notRun.get(rule.id)) })),
+            ...(listedPath === undefined ? {} : { repositoryPath: listedPath }),
+            // A pack.json from before the field, or a folder without one, says none: its rules' languages stand in.
+            languages: pack.languages.length > 0 ? [...pack.languages]
+              : [...new Set(rules.flatMap(rule => { const document = catalog.documents.get(rule.id); return document === undefined ? [] : ruleLanguages(document); }))],
+            rules: rules.map(({ tags, ...rule }) => ({
+              ...rule, ...(tags === undefined ? {} : { tags: [...tags] }), ...inactiveOf(rule.kind, catalog.documents.get(rule.id)?.rule, catalog.notRun.get(rule.id)),
+            })),
           };
         }),
         skipped: [...catalog.skipped],

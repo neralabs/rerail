@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { RerailRule } from "../../../src/engine/catalog/rerail-rules/rerail-rule.js";
+import type { RuleDocument } from "../../../src/engine/catalog/rule-store.js";
 import type { RerailRuleEntry, RerailRunDocument } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
-import { takes } from "../../../src/engine/rr/rr-rule-scope.js";
+import { languagesInScope, ruleLanguages, takes } from "../../../src/engine/rr/rr-rule-scope.js";
 
 /** A Python rule on everywhere, with the scope the engine's describe reports for it, and `parts`: its other documents. */
 function rule(scope: Partial<RerailRunDocument["scope"]>, parts: readonly RerailRunDocument[] = []): RerailRuleEntry {
@@ -48,5 +50,52 @@ describe("which writes a .rerail rule takes, by its .scope", () => {
     expect(takes(several, "bin/regen.sh")).toBe(true);
     expect(takes(several, "bin/views.py")).toBe(false);
     expect(takes(several, "lib/views.php")).toBe(false);
+  });
+});
+
+/** A document of `language` with `include` (and `exclude`, `text`) as its scope. */
+const scoped = (language: string | null, include: string[], more: Partial<RerailRunDocument["scope"]> = {}) =>
+  ({ language, scope: { include, exclude: [], text: [], ...more } });
+
+describe("the languages whose files a rule reads, as its .language and .scope select them", () => {
+  it.each([
+    ["a TypeScript rule over every file reads TypeScript and JavaScript files (runsOn)", scoped("typescript", []), ["typescript", "javascript"]],
+    ["a TypeScript rule over .ts files", scoped("typescript", ["src/**/*.ts"]), ["typescript"]],
+    ["a TypeScript rule over .js files", scoped("typescript", ["**/*.js", "**/*.mjs"]), ["javascript"]],
+    ["braces alternate", scoped("typescript", ["**/*.{tsx,jsx}"]), ["typescript", "javascript"]],
+    ["a name pattern before the suffix", scoped("typescript", ["**/*.test.*"]), ["typescript", "javascript"]],
+    ["a folder glob with no suffix", scoped("python", ["app/**"]), ["python"]],
+    ["the longest suffix routes a file: .blade.php is Blade's, not PHP's", scoped("php", []), ["php"]],
+    ["a glob ending in .php takes Blade's .blade.php files for a Blade rule", scoped("blade", ["**/*.php"]), ["blade"]],
+    ["an exclude glob that takes every file it would read leaves none", scoped("typescript", ["**/*.ts"], { exclude: ["**/*.ts"] }), []],
+    ["an exclude of the top folder's files leaves the files in folders below", scoped("typescript", ["**/*.ts"], { exclude: ["*.ts"] }), ["typescript"]],
+    ["an exclude of a folder's own files leaves the files in its subfolders", scoped("typescript", ["src/**/*.ts"], { exclude: ["src/*.ts"] }), ["typescript"]],
+    ["a suffix another language owns is none of the rule's", scoped("python", ["**/*.ts"]), []],
+    ["files read only as text make no language", scoped("python", [".github/workflows/**/*.yml"], { text: [".github/workflows/**/*.yml"] }), []],
+    ["a rule of no language counts for the languages its globs take", scoped(null, ["**/*.py", "**/*.sql"]), ["python", "sql"]],
+    ["a rule of no language over every file counts for none", scoped(null, []), []],
+    ["a rule of no language over a folder counts for no guest language", scoped(null, ["src/**"]), expect.not.arrayContaining(["eslint-directive", "python-format"])],
+    ["a guest language's rule reads the files it is read inside", scoped("eslint-directive", ["**/*.ts"]), ["typescript"]],
+    ["a Python format string rule reads Python files", scoped("python-format", []), ["python"]],
+  ])("%s", (_name, document, languages) => {
+    expect(languagesInScope(document)).toEqual(languages);
+  });
+
+  it("joins a .rerail rule's documents, its parts too, each language once", () => {
+    const rule = { ...scoped("python", ["**/*.py"]), toolCalls: false, parts: [scoped("php", ["app/**/*.php"]), scoped("python", [])] } as unknown as RerailRule;
+    expect(ruleLanguages({ kind: "rerail", rule })).toEqual(["python", "php"]);
+  });
+
+  it("gives a rule that reads tool calls, and a conversation rule, no language", () => {
+    const toolCalls = { ...scoped("python", []), toolCalls: true, parts: [] } as unknown as RerailRule;
+    expect(ruleLanguages({ kind: "rerail", rule: toolCalls })).toEqual([]);
+    expect(ruleLanguages({ kind: "conversation", rule: {} } as RuleDocument)).toEqual([]);
+  });
+
+  it("reads a JSON code rule's languages from its queries, with the rule's scope", () => {
+    const code = (clauses: unknown[], include: string[]) =>
+      ({ kind: "code", rule: { format: "rerail.policy/v1", id: "json-rule", revision: 1, mode: "steer", scope: { include, exclude: [] }, clauses } }) as unknown as RuleDocument;
+    expect(ruleLanguages(code([{ ast: { language: "typescript", rule: { kind: "call_expression" } } }], ["web/**/*.tsx"]))).toEqual(["typescript"]);
+    expect(ruleLanguages(code([{ regex: { pattern: "TODO" } }], ["**/*.rs"]))).toEqual(["rust"]);
   });
 });

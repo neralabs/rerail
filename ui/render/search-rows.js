@@ -8,7 +8,7 @@
  */
 import { h, icon, setAttr, setContent } from "../dom.js";
 import { fmt, plural } from "../format.js";
-import { isCustomPack, riskLabel, RISK_LABELS } from "../derive.js";
+import { isCustomPack, riskLabel, RISK_LABELS, tagLabel } from "../derive.js";
 import { dimensionsOf, packById } from "../state.js";
 import { alsoRules, byHomeCount, foundByTags, homePack, packLanguage, someNames } from "../models/rule-search.js";
 import { languageName } from "../models/languages.js";
@@ -46,18 +46,18 @@ export function riskChip(dimensions) {
 export function rowLabels(span, stored) {
   const dimensions = dimensionsOf(stored);
   // A tag with the same name as the rule's risk is not said twice.
-  const found = foundByTags(stored).filter(tag => tag !== (dimensions ? riskLabel(dimensions.risk) : null));
+  const found = foundByTags(stored).map(tagLabel).filter(label => label !== (dimensions ? riskLabel(dimensions.risk) : null));
   setAttr(span, "hidden", dimensions === undefined && found.length === 0);
   setContent(span, JSON.stringify([dimensions, found]), () => [
     dimensions === undefined ? null : riskChip(dimensions),
-    ...found.map(tag => h("span.foundby", { title: `Found by its tag, ${tag}. The Tag filter lists every tag.` }, `Tag: ${tag}`)),
+    ...found.map(label => h("span.foundby", { title: `Found by its tag, ${label}. The Tag filter lists every tag.` }, `Tag: ${label}`)),
   ]);
 }
 
 /**
  * Under a pack on Add rule packs: the risks its rules protect against and how many rules have each, counted from the
- * rules' own dimensions. A pack whose rules have no risk shows nothing; nor does a pack that is only published, whose
- * rules the page does not hold, until the published list carries the counts (`pack.risks`).
+ * rules' own dimensions, or for a pack that is only published, whose rules the page does not hold, from the counts the
+ * published list carries (`pack.risks`). A pack whose rules have no risk shows nothing.
  */
 export function packRisks(pack) {
   const counts = new Map(Object.entries(pack.risks ?? {}));

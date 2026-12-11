@@ -3,6 +3,7 @@
   "id": "php",
   "name": "PHP",
   "category": "language",
+  "languages": ["php"],
   "covers": "Linter-equivalent to PHP_CodeSniffer 4.0.4, PHPStan 2.2.16 and Psalm 6.19.1, for correct, consistent PHP.",
   "reason": "matches PHP",
   "match": {
@@ -44,6 +45,7 @@
       "document": "rules/phpcs-generic-code-analysis-empty-statement.rerail",
       "title": "PHP_CodeSniffer Generic.CodeAnalysis.EmptyStatement: Empty statement",
       "group": "PHP_CodeSniffer",
+      "tags": ["dead-code"],
       "on": false
     },
     {
@@ -51,6 +53,7 @@
       "document": "rules/phpcs-generic-php-backtick-operator.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.BacktickOperator: Backtick operator",
       "group": "PHP_CodeSniffer",
+      "tags": ["processes", "injection"],
       "on": false
     },
     {
@@ -58,6 +61,7 @@
       "document": "rules/phpcs-generic-php-deprecated-functions.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.DeprecatedFunctions: Deprecated functions",
       "group": "PHP_CodeSniffer",
+      "tags": ["deprecation"],
       "on": false
     },
     {
@@ -65,19 +69,22 @@
       "document": "rules/phpcs-generic-php-forbidden-functions.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.ForbiddenFunctions: Forbidden functions",
       "group": "PHP_CodeSniffer",
+      "tags": ["idioms"],
       "on": false
     },
     {
       "id": "phpcs-generic-php-lower-case-constant",
       "document": "rules/phpcs-generic-php-lower-case-constant.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.LowerCaseConstant: Lower-case constant",
-      "group": "PHP_CodeSniffer"
+      "group": "PHP_CodeSniffer",
+      "tags": ["formatting"]
     },
     {
       "id": "phpcs-generic-php-no-silenced-errors",
       "document": "rules/phpcs-generic-php-no-silenced-errors.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.NoSilencedErrors: No silenced errors",
       "group": "PHP_CodeSniffer",
+      "tags": ["error-handling"],
       "on": false
     },
     {
@@ -85,6 +92,7 @@
       "document": "rules/phpcs-squiz-php-disallow-size-functions-in-loops.rerail",
       "title": "PHP_CodeSniffer Squiz.PHP.DisallowSizeFunctionsInLoops: Size functions in loops",
       "group": "PHP_CodeSniffer",
+      "tags": ["control-flow", "collections"],
       "on": false,
       "examples": {
         "caught": {
@@ -102,6 +110,7 @@
       "document": "rules/phpcs-squiz-php-eval.rerail",
       "title": "PHP_CodeSniffer Squiz.PHP.Eval: Eval",
       "group": "PHP_CodeSniffer",
+      "tags": ["injection"],
       "on": false,
       "examples": {
         "caught": {
@@ -119,6 +128,7 @@
       "document": "rules/phpstan-argument-sprintf.rerail",
       "title": "PHPStan argument.sprintf: sprintf() argument count",
       "group": "PHPStan",
+      "tags": ["strings"],
       "examples": {
         "caught": {
           "path": "app/greet.php",
@@ -134,19 +144,22 @@
       "id": "phpstan-argument-sscanf",
       "document": "rules/phpstan-argument-sscanf.rerail",
       "title": "PHPStan argument.sscanf: sscanf() argument count",
-      "group": "PHPStan"
+      "group": "PHPStan",
+      "tags": ["strings"]
     },
     {
       "id": "phpstan-array-duplicate-key",
       "document": "rules/phpstan-array-duplicate-key.rerail",
       "title": "PHPStan array.duplicateKey: Duplicate array key",
-      "group": "PHPStan"
+      "group": "PHPStan",
+      "tags": ["collections"]
     },
     {
       "id": "phpstan-if-always-false",
       "document": "rules/phpstan-if-always-false.rerail",
       "title": "PHPStan if.alwaysFalse: If condition always false",
       "group": "PHPStan",
+      "tags": ["dead-code", "comparisons"],
       "on": false
     },
     {
@@ -154,6 +167,7 @@
       "document": "rules/phpstan-missing-function-return-type.rerail",
       "title": "PHPStan missingType.return: Missing function return type",
       "group": "PHPStan",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -161,13 +175,15 @@
       "document": "rules/phpstan-random-int-parameters.rerail",
       "title": "PHPStan argument.type: random_int() parameters",
       "group": "PHPStan",
+      "tags": ["numbers", "cryptography"],
       "on": false
     },
     {
       "id": "psalm-forbidden-code",
       "document": "rules/psalm-forbidden-code.rerail",
       "title": "Psalm ForbiddenCode: Forbidden code",
-      "group": "Psalm"
+      "group": "Psalm",
+      "tags": ["debug-code", "processes"]
     }
   ]
 }

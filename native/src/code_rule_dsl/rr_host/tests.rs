@@ -12,6 +12,8 @@ const CALLS: &str = ".decl shout_call(c: node)\nshout_call(c) :- kind(c, \"call\
 /// Each call of `shout()`, through the library file beside the rule.
 const SHOUT: &str = ".policy \"rr-host-shout\" revision 2
 .description \"Calls of shout().\"
+.tags \"logging\"
+.tags \"error-handling\", \"http\"
 .language python
 .mode log
 .scope include \"**/*.py\"
@@ -78,6 +80,7 @@ fn describe_reads_what_a_rule_states_and_names_why_a_file_is_refused() {
     let row = &rows[0];
     assert_eq!(row["ok"], true, "{row:#}");
     assert_eq!([&row["id"], &row["revision"], &row["description"], &row["mode"], &row["language"]], [&json!("rr-host-shout"), &json!(2), &json!("Calls of shout()."), &json!("log"), &json!("python")]);
+    assert_eq!(row["tags"], json!(["logging", "error-handling", "http"]), "every .tags line's words, in order");
     assert_eq!(row["scope"], json!({"include": ["**/*.py"], "exclude": ["vendor/**"], "text": [], "toolCalls": false, "calls": null}));
     let violations = json!([{"name": "Shout", "suppress": [{"tool": "ruff", "rules": ["T201"]}], "fixes": []}]);
     assert_eq!([&row["codes"], &row["tests"], &row["violations"], &row["options"]], [&json!(["Shout"]), &json!(1), &violations, &json!([])]);

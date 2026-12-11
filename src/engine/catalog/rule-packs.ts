@@ -42,6 +42,8 @@ import {
   type RerailDescription,
 } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
+import { isRuleTag, type RuleTag, ruleTagsSchema } from "./rule-schema.js";
+import { CODE_RULE_LANGUAGE_IDS, type CodeRuleLanguageId } from "../code-rule/code-rule-languages.js";
 import type { RuleKind } from "../storage/schema.js";
 import type { RrDescription } from "../rr/rr-runner.js";
 import { isBeingRead } from "../rr/rr-rule-reads.js";
@@ -71,6 +73,7 @@ const nonEmpty = z.string().refine(value => value.trim().length > 0, "must be a 
  * in the same order (`RISK_LABELS` in ui/derive.js).
  */
 export const RULE_RISKS = ["security", "data-safety", "availability", "correctness", "performance", "maintainability", "test-quality"] as const;
+export type RuleRisk = (typeof RULE_RISKS)[number];
 const RULE_LAYERS = ["ui", "server", "data-access", "jobs", "migrations", "tests", "config", "code"] as const;
 const RULE_SEVERITIES = ["critical", "high", "medium", "low"] as const;
 
@@ -172,6 +175,8 @@ const packRuleFields = {
   examples: z.object({ caught: exampleSchema, passes: exampleSchema }).strict().optional(),
   /** What goes wrong when the rule is broken, where its code lives and how badly: slices rules across packs. */
   dimensions: ruleDimensionsSchema.optional(),
+  /** The topics a person looks for the rule by (`RULE_TAGS`); default: the tags its document gives, if any. */
+  tags: ruleTagsSchema.optional(),
 };
 
 const signalSchema: z.ZodType<RulePackSignal> = z.union([
@@ -193,6 +198,12 @@ export const rulePackFileSchema = z
     category: z.enum(RULE_PACK_CATEGORIES),
     covers: nonEmpty,
     reason: nonEmpty,
+    /**
+     * The languages the pack is for, by their ids in the language registry, the one it is filed under first: the
+     * languages whose code its rules read, and any its users would look for it under (Blade's pack is PHP's too).
+     */
+    languages: z.array(z.enum(CODE_RULE_LANGUAGE_IDS)).min(1)
+      .refine(languages => new Set(languages).size === languages.length, "names a language twice").optional(),
     /** Which repositories the pack fits: set-up runs it against a repository to recommend the pack. */
     match: matchSchema,
     /** Whether the pack's rules honour their linters' suppression comments (`# noqa`, `eslint-disable`); default yes. */
@@ -344,6 +355,8 @@ export interface RulePackRule {
   readonly examples?: { readonly caught: RuleExample; readonly passes: RuleExample };
   /** The rule's risk, layer, severity and hazard, where the pack gives them (`docs/rule-dimensions.md`). */
   readonly dimensions?: RuleDimensions;
+  /** The topics a person looks for the rule by, where its pack or its document gives them (`RULE_TAGS`). */
+  readonly tags?: readonly RuleTag[];
 }
 
 /** Where a pack installed from disk came from: a folder, or a tarball, by its absolute path. */
@@ -372,7 +385,11 @@ export interface RulePack {
    * at there without an attachment row, as a checkout's own rules are, `""` for the whole checkout.
    */
   readonly checkoutFolders?: readonly string[];
+  /** For a pack a checkout's `.rerail/packs.json` keeps in the repository: the `path` its entry gives (`api/.rerail`). */
+  readonly listedPath?: string;
   readonly category: RulePackCategory;
+  /** The languages the pack is for, by registry id, the one it is filed under first; empty when its `pack.json` does not say. */
+  readonly languages: readonly CodeRuleLanguageId[];
   /** What the pack covers, in one sentence. */
   readonly covers: string;
   /** What makes the pack fit, in general terms; the reason shown for a repository is built from what matched. */
@@ -458,6 +475,7 @@ function packRuleOf(rule: RulePackFile["rules"][number], document: RuleDocument)
     ...(rule.heldOff === undefined ? {} : { heldOff: rule.heldOff }),
     ...(rule.examples === undefined ? {} : { examples: rule.examples }),
     ...(rule.dimensions === undefined ? {} : { dimensions: rule.dimensions }),
+    ...withTags(rule.tags ?? documentTags(document)),
   };
 }
 
@@ -696,6 +714,7 @@ export function readRulePack(directory: string, describe: RerailDescriber = desc
     packageName: packageJson?.name ?? null,
     publisher: rulePackPublisher(packageJson?.name ?? null),
     category: file.category,
+    languages: file.languages ?? [],
     covers: file.covers,
     reason: file.reason,
     match,
@@ -737,9 +756,36 @@ export function rulePackIdOf(ruleId: string, packs: readonly RulePack[] = loadRu
   return packs.find(pack => pack.rules.some(rule => rule.id === ruleId))?.id ?? null;
 }
 
+/** The tags `document` gives its rule (`"tags"` in JSON, `.tags` in `.rerail`); none when it gives none. */
+export function documentTags(document: RuleDocument): readonly RuleTag[] {
+  const tags: readonly string[] = document.rule.tags ?? [];
+  return tags.filter(isRuleTag);
+}
+
+/** `{ tags }` for a rule entry that has some, else nothing: an entry without tags carries no empty list. */
+export const withTags = (tags: readonly RuleTag[]): { tags?: readonly RuleTag[] } => (tags.length === 0 ? {} : { tags });
+
 /** How many of `pack`'s rules start on and run: those this Rerail does not run (`RuleCatalog.notRun`) are left out. */
 export function rulesStartingOn(pack: RulePack, notRun: ReadonlyMap<string, unknown>): number {
-  return pack.rules.filter(rule => rule.on && !notRun.has(rule.id)).length;
+  return startingOn(pack, notRun).length;
+}
+
+/** The rules of `pack` that start on when it is added and that this Rerail runs (`notRun` leaves the rest out). */
+const startingOn = (pack: RulePack, notRun: ReadonlyMap<string, unknown>): readonly RulePackRule[] =>
+  pack.rules.filter(rule => rule.on && !notRun.has(rule.id));
+
+/**
+ * How many of the rules `rulesStartingOn` counts guard against each risk (their `dimensions`), by risk in
+ * `RULE_RISKS`' order; a risk none of them has is left out.
+ */
+export function startingRisks(pack: RulePack, notRun: ReadonlyMap<string, unknown>): Partial<Record<RuleRisk, number>> {
+  const rules = startingOn(pack, notRun);
+  const counts: Partial<Record<RuleRisk, number>> = {};
+  for (const risk of RULE_RISKS) {
+    const count = rules.filter(rule => rule.dimensions?.risk === risk).length;
+    if (count > 0) counts[risk] = count;
+  }
+  return counts;
 }
 
 /**
@@ -804,6 +850,8 @@ export interface PublishedRulePack {
   readonly version: string;
   /** The rules on once the pack is added. */
   readonly ruleCount: number;
+  /** How many of those guard against each risk (`startingRisks`). */
+  readonly risks: Partial<Record<RuleRisk, number>>;
 }
 
 /** The published packs and when npm gave them (epoch ms), or why there are none. */

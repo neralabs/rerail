@@ -23,7 +23,7 @@ import type {
   CodeRuleDslValue,
 } from "./code-rule.js";
 import { RULE_MODES } from "../catalog/rule-mode.js";
-import { ruleTitleSchema } from "../catalog/rule-schema.js";
+import { ruleTagsSchema, ruleTitleSchema } from "../catalog/rule-schema.js";
 import type {
   CodeRuleDslArguments,
   CodeRuleDslAstWhen,
@@ -1782,6 +1782,7 @@ export const codeRuleResolvedRuleSchema = z
     mode: z.enum(RULE_MODES),
     title: ruleTitleSchema.optional(),
     description: z.string().optional(),
+    tags: ruleTagsSchema.optional(),
     scope: codeRuleScopeSchema.optional(),
     clauses: z.array(codeRuleClauseSchema).min(1),
   })

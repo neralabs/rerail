@@ -13,11 +13,11 @@ import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { dimensionsRangeFailure, heldOffRangeFailure, languageRangeFailure, packedFileFailures, rerailRangeFailure, ruleKeyRangeFailure, scorePortFixtures, statedCoreRangeFailure, textFailures, validatePack, type PackCheckName, type PackValidation } from "../../../conformance/pack-validation.js";
+import { dimensionsRangeFailure, heldOffRangeFailure, languageRangeFailure, packedFileFailures, packFieldRangeFailure, rerailRangeFailure, ruleKeyRangeFailure, scorePortFixtures, statedCoreRangeFailure, tagRangeFailure, textFailures, validatePack, type PackCheckName, type PackValidation } from "../../../conformance/pack-validation.js";
 import { gatedToolPacks, readGatesManifest } from "../../../conformance/languages/manifest.js";
 import { runPack } from "../../../conformance/languages/runner.js";
 import type { PlanOptions } from "../../../conformance/languages/shards.js";
-import { coreFloor, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, raisedCoreRange, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys } from "../../../scripts/release/core.mjs";
+import { coreFloor, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, packFieldsUsed, raisedCoreRange, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys, shippedTags } from "../../../scripts/release/core.mjs";
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
@@ -86,6 +86,17 @@ describe("rule ids across packs", () => {
       return listedRules(id).map(rule => rule.id).filter(ruleId => !read.has(ruleId)).map(ruleId => `packs/${id}: ${ruleId}`);
     });
     expect(unread).toEqual([]);
+  });
+});
+
+describe("the tags of the packs' rules", () => {
+  // Search and the Tag filter find a pack's rules by their tags, so a rule a pack ships with none is one they miss.
+  it("gives every rule a pack ships at least one tag", () => {
+    const untagged = packs.flatMap(id => {
+      const { rules } = JSON.parse(readFileSync(join(PACKS, id, "pack.json"), "utf8")) as { rules: { id: string; tags?: string[] }[] };
+      return rules.filter(rule => (rule.tags ?? []).length === 0).map(rule => `packs/${id}: ${rule.id}`);
+    });
+    expect(untagged).toEqual([]);
   });
 });
 
@@ -199,6 +210,16 @@ describe("validatePack", () => {
       { id: "assert-used", document: "rules/assert-used.json", status: "ok" },
       { id: "pass-statement", document: "rules/pass-statement.json", status: "ok" },
     ]);
+  });
+
+  it("fails check 1 for each rule reading a language's files that the languages pack.json states leave out", async () => {
+    const stating = (languages: string[]) => (directory: string): void => editJson(join(directory, "pack.json"), pack => ({ ...pack, languages }));
+    const leftOut = await validatePack(changed("valid", stating(["rust"])));
+    expect(leftOut.checks.rules).toEqual([
+      "assert-used: reads python files, which pack.json's languages leave out; add it",
+      "pass-statement: reads python files, which pack.json's languages leave out; add it",
+    ]);
+    expect((await validatePack(changed("valid", stating(["python", "rust"])))).checks.rules).toEqual([]);
   });
 
   // Check 5 reads the languages of the shipped documents only: a candidate is not published, so it holds no core back.
@@ -1022,8 +1043,65 @@ describe("ruleKeyRangeFailure", () => {
   });
 });
 
+// A tag added to RULE_TAGS after 0.3.0 is the same hazard again: a core before it refuses a rule naming the tag, and
+// pack.json's whole. TAG_SINCE names none yet, so these tests give their own.
+describe("tagRangeFailure", () => {
+  // `caching` stands for a tag only a comment names, which no core reads as a tag.
+  const since = new Map([["observability", "0.4.0"], ["caching", "0.4.0"]]);
+
+  it("finds a new tag wherever a pack's rules name it: pack.json, a JSON rule and a .rerail rule's .tags line", ({ onTestFinished }) => {
+    const pack = (where: "pack.json" | "json" | "rerail" | "rerail, unquoted" | "rerail, on the next line") => {
+      const directory = mkdtempSync(join(tmpdir(), "rerail-pack-tags-"));
+      onTestFinished(() => removeFolderSync(directory));
+      mkdirSync(join(directory, "rules"));
+      writeFileSync(join(directory, "pack.json"), JSON.stringify({ rules: [{ id: "a", tags: where === "pack.json" ? ["logging", "observability"] : ["logging"] }] }));
+      if (where === "json") writeFileSync(join(directory, "rules", "a.json"), JSON.stringify({ id: "a", tags: ["observability"] }));
+      if (where === "rerail") writeFileSync(join(directory, "rules", "a.rerail"), '.id a\n.tags "logging", "observability"\n');
+      if (where === "rerail, unquoted") writeFileSync(join(directory, "rules", "a.rerail"), ".id a\n.tags logging, observability // not caching\n");
+      if (where === "rerail, on the next line") writeFileSync(join(directory, "rules", "a.rerail"), '.id a\n.tags "logging", /* not caching */\n  observability\n.language python\n');
+      return directory;
+    };
+    for (const where of ["pack.json", "json", "rerail", "rerail, unquoted", "rerail, on the next line"] as const) expect(shippedTags(pack(where), since), where).toEqual(["observability"]);
+  });
+
+  it.each([
+    ["a core before the release that reads the tag passes the old range", ">=0.3.0-0", ["observability"], "0.3.2", false],
+    ["the release that reads it fails a range admitting older cores", ">=0.3.0-0", ["observability"], "0.4.0", true],
+    ["a range starting at its prereleases passes", ">=0.4.0-0", ["observability"], "0.4.0", false],
+    ["a pack naming no tag added since passes", ">=0.3.0-0", [], "0.4.0", false],
+  ])("%s", (_, range, tags, core, fails) => {
+    expect(tagRangeFailure(range, tags, core, since) !== undefined).toBe(fails);
+  });
+
+  it("names the tag and the range to raise to", () => {
+    expect(tagRangeFailure(">=0.3.0-0", ["observability"], "0.4.0", since)).toBe(
+      "package.json: the core range >=0.3.0-0 admits Rerail older than 0.4.0, which refuses a rule tagged `observability`; raise it to >=0.4.0-0",
+    );
+  });
+});
+
 // A pack whose .rerail rules need engine work newer than the release that first reads one states that core, rerail.core
 // (decision 0720): the same hazard once core is at it.
+// A pack.json field core first reads in a later release is the same hazard again: an older core refuses pack.json whole.
+describe("packFieldRangeFailure", () => {
+  const since = "0.3.0";
+
+  it.each([
+    ["a core before the release that reads the field passes the old range", ">=0.2.3-0", ["languages"], "0.2.6", false],
+    ["the release that reads it fails a range admitting older cores", ">=0.2.3-0", ["languages"], since, true],
+    ["a range starting at its prereleases passes", `>=${since}-0`, ["languages", "tags"], since, false],
+    ["a pack.json naming no new field passes", ">=0.2.3-0", [], since, false],
+  ])("%s", (_, range, fields, core, fails) => {
+    expect(packFieldRangeFailure(range, fields, core) !== undefined).toBe(fails);
+  });
+
+  it("names the fields and the range to raise to", () => {
+    expect(packFieldRangeFailure(">=0.2.3-0", ["languages", "tags"], since)).toBe(
+      `package.json: the core range >=0.2.3-0 admits Rerail older than ${since}, which refuses \`languages\` and \`tags\` in pack.json; raise it to >=${since}-0`,
+    );
+  });
+});
+
 describe("statedCoreRangeFailure", () => {
   it.each([
     ["a core before the stated one passes the old range", ">=0.2.1-0", "0.2.3", "0.2.2", false],
@@ -1052,31 +1130,35 @@ describe("the core range the release writes", () => {
     const ruleKeys = shippedRuleKeys(directory);
     const rerail = rerailRules(packJson);
     const dimensioned = dimensionedRules(packJson);
-    const floor = coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned);
-    return floor === undefined ? [] : [{ id, heldOff, languages, ruleKeys, rerail, dimensioned, floor }];
+    const fields = packFieldsUsed(packJson);
+    const floor = coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned, fields, shippedTags(directory));
+    return floor === undefined ? [] : [{ id, heldOff, languages, ruleKeys, rerail, dimensioned, fields, floor }];
   });
 
-  // Every pack that ships code rules ships them in .rerail, so each is due; none ships a JSON rule, so no ast rule key holds one back.
-  it("is due for the packs holding a rule off, shipping a rule in a language or with an ast rule key added since, shipping a .rerail rule, or giving rules dimensions", () => {
+  // Every pack states its languages, so each is due; every pack that ships code rules ships them in .rerail; none ships a
+  // JSON rule, so no ast rule key holds one back.
+  it("is due for the packs holding a rule off, shipping a rule in a language or with an ast rule key added since, shipping a .rerail rule, giving rules dimensions or naming a pack.json field added since", () => {
     const shipping = [
       "alembic", "blade", "celery", "complexity", "django", "fastapi", "javascript", "next", "node", "php", "postgres-migrations", "prisma",
       "pydantic", "pytest", "python", "react", "rerail", "rust", "sql", "sqlalchemy", "tanstack-query", "typescript", "vue",
     ];
-    expect(floors.map(({ id }) => id)).toEqual(shipping);
+    expect(floors.map(({ id }) => id)).toEqual(packs);
+    expect(floors.filter(({ fields }) => fields.includes("languages")).map(({ id }) => id)).toEqual(packs);
     expect(floors.filter(({ rerail }) => rerail.length > 0).map(({ id }) => id)).toEqual(shipping);
     expect(floors.filter(({ ruleKeys }) => ruleKeys.length > 0).map(({ id, ruleKeys }) => [id, ruleKeys])).toEqual([]);
   });
 
-  it.each(floors)("passes check 5's range checks for pack $id at the release that first loads it", ({ heldOff, languages, ruleKeys, rerail, dimensioned, floor }) => {
+  it.each(floors)("passes check 5's range checks for pack $id at the release that first loads it", ({ heldOff, languages, ruleKeys, rerail, dimensioned, fields, floor }) => {
     const failures = (range: string): (string | undefined)[] => [
       heldOffRangeFailure(range, heldOff, floor),
       languageRangeFailure(range, languages, floor),
       ruleKeyRangeFailure(range, ruleKeys, floor),
       rerailRangeFailure(range, rerail, floor),
       dimensionsRangeFailure(range, dimensioned, floor),
+      packFieldRangeFailure(range, fields, floor),
     ];
     expect(failures(">=0.1.0-0").some(failure => failure !== undefined)).toBe(true);
-    expect(failures(raisedCoreRange(floor))).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    expect(failures(raisedCoreRange(floor))).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
   });
 });
 

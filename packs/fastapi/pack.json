@@ -3,6 +3,7 @@
   "id": "fastapi",
   "name": "FastAPI",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own FastAPI rules, from the FastAPI docs and maintainers' review advice, for safe dependencies, routes, lifespans and async endpoints.",
   "reason": "matches FastAPI",
   "match": {
@@ -23,6 +24,7 @@
       "document": "rules/fastapi-practice-sync-session-in-async-route.rerail",
       "title": "FastAPI practice: blocking sync SQLAlchemy session work in an `async def` route, dependency or middleware, written there or reached through sync helpers",
       "group": "FastAPI practice",
+      "tags": ["async", "database-queries"],
       "dimensions": {
         "risk": "availability",
         "layer": "server",
@@ -83,6 +85,7 @@
       "document": "rules/fastapi-practice-request-session-in-background-task.rerail",
       "title": "FastAPI practice: a background task gets a database session its middleware, a function-scoped dependency or a with block closes before the task runs",
       "group": "FastAPI practice",
+      "tags": ["resource-management", "async"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "server",
@@ -135,6 +138,7 @@
       "document": "rules/fastapi-practice-yield-dependency-cleanup.rerail",
       "title": "FastAPI practice: a yield dependency releases its connection outside finally, or swallows the route's error",
       "group": "FastAPI practice",
+      "tags": ["resource-management", "error-handling"],
       "dimensions": {
         "risk": "availability",
         "layer": "server",
@@ -171,6 +175,7 @@
       "document": "rules/fastapi-practice-cors-wildcard-with-credentials.rerail",
       "title": "FastAPI practice: CORS middleware allows every origin while it allows credentials",
       "group": "FastAPI practice",
+      "tags": ["http"],
       "dimensions": {
         "risk": "security",
         "layer": "server",
@@ -195,6 +200,7 @@
       "document": "rules/fastapi-practice-route-shadowed.rerail",
       "title": "FastAPI practice: an earlier route of the same router answers this route's paths first",
       "group": "FastAPI practice",
+      "tags": ["http", "dead-code"],
       "dimensions": {
         "risk": "correctness",
         "layer": "server",
@@ -219,6 +225,7 @@
       "document": "rules/fastapi-practice-on-event-handler.rerail",
       "title": "FastAPI practice: a startup/shutdown handler registered on an app built with lifespan=, which never runs it",
       "group": "FastAPI practice",
+      "tags": ["dead-code", "deprecation"],
       "dimensions": {
         "risk": "correctness",
         "layer": "server",
@@ -253,6 +260,7 @@
       "document": "rules/fastapi-practice-lifecycle-event-handler.rerail",
       "title": "FastAPI practice: startup/shutdown code registered as event handlers instead of the app's lifespan",
       "group": "FastAPI practice",
+      "tags": ["deprecation"],
       "dimensions": {
         "risk": "correctness",
         "layer": "server",
@@ -277,6 +285,7 @@
       "document": "rules/fastapi-practice-http-client-per-request.rerail",
       "title": "FastAPI practice: an httpx or aiohttp client, or a one-shot httpx.get/aiohttp.request call, per request in a route, dependency, middleware or a helper they call",
       "group": "FastAPI practice",
+      "tags": ["http", "resource-management"],
       "dimensions": {
         "risk": "performance",
         "layer": "server",

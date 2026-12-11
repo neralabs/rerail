@@ -125,6 +125,10 @@ describe("rule settings: suppressions and config", () => {
     expect(await setting({ mode: "log" }, { kind: "rule", id: "mine-no-print" })).toMatchObject({ status: 200 });
   });
 
+  it("lists each rule with the languages whose files it reads", async () => {
+    expect(await ruleView()).toMatchObject({ languages: ["typescript"] });
+  });
+
   it("stores a rule's option values and lists the resolved rule with them", async () => {
     expect(await setting({ config: { option: "type" } })).toMatchObject({ status: 200, body: { settings: [{ config: { option: "type" } }] } });
     const view = await ruleView();

@@ -155,10 +155,10 @@
         }
     }
 
-    /// A title is for people: a document with one reports what the same document without it reports,
+    /// A title and tags are for people: a document with them reports what the same document without them reports,
     /// and an unknown top-level key is still refused.
     #[test]
-    fn a_title_changes_nothing_the_rule_reports() {
+    fn a_title_or_tags_change_nothing_the_rule_reports() {
         let capabilities = serde_json::from_str::<Value>(CAPABILITIES).expect("capabilities");
         let report = |document: Value| {
             let compiled = compile_document_with(document, &capabilities)
@@ -170,7 +170,11 @@
         titled["title"] = json!("No x");
         let titled = report(titled);
         assert_violations(&titled, 1);
-        assert_eq!(titled["violations"], report(plain)["violations"]);
+        assert_eq!(titled["violations"], report(plain.clone())["violations"]);
+        // Tags are for people too: core checks them against its list, and the engine reads past them.
+        let mut tagged = plain.clone();
+        tagged["tags"] = json!(["logging"]);
+        assert_eq!(report(tagged)["violations"], report(plain)["violations"]);
         let mut heading = regex_document(violation());
         heading["heading"] = json!("No x");
         assert_eq!(

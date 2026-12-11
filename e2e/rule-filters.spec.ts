@@ -66,3 +66,12 @@ test("“See them” on a language's pack page opens the language's page, with a
     }, 0));
   expect(elsewhere).toBe(counted);
 });
+
+// The Tag filter and the applied line name tags the same way: test/ui/models/ui-rule-search.test.ts proves those.
+test("a rule's details list its tags by name", async ({ page, rerail }) => {
+  await page.goto(await rerail.dashboard("mature", { hash: "pack/typescript" }));
+  await page.locator('#content [data-act="detail"]').first().click();
+  // Every rule a pack ships has a tag; each shows capitalised, as words, never as its id ("error-handling").
+  const tags = sheet(page).locator("dt", { hasText: /^Tags$/u }).locator("xpath=following-sibling::dd[1]");
+  await expect(tags).toHaveText(/^[A-Z][^-]*$/u);
+});

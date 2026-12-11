@@ -12,7 +12,9 @@ import { z } from "zod";
 import {
   languageFor,
   languageNotSupportedOf,
+  codeRuleLanguages,
   codeRuleSchema,
+  documentsLanguages,
   parseJsonWithoutDuplicateKeys,
   loadNativeBinding,
   type NativeCompiledCodeRuleDsl,
@@ -44,7 +46,7 @@ import { reportFailures, runPack } from "./languages/runner.js";
 import type { PlanOptions } from "./languages/shards.js";
 import { decidingPattern, inToolSubdirectory, licenceAllowed, licenceAlternatives, packFixtureAbsence, pathGlob, PUBLISH_DIRECTORY, readUpstreamSources } from "../scripts/s3/pack-fixtures.mjs";
 import { isPrivatePack } from "../scripts/release/packs.mjs";
-import { admitsRefusingCore, DIMENSIONS_SINCE, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, raisedCoreRange, RERAIL_DOCUMENTS_SINCE, RERAIL_RULE_FEATURES_SINCE, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys, statedCore } from "../scripts/release/core.mjs";
+import { admitsRefusingCore, DIMENSIONS_SINCE, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, PACK_FIELD_SINCE, packFieldsUsed, raisedCoreRange, RERAIL_DOCUMENTS_SINCE, RERAIL_RULE_FEATURES_SINCE, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys, shippedTags, statedCore, TAG_SINCE } from "../scripts/release/core.mjs";
 import { describeListed, includedPackFiles, rerailExamplePairFailures, rerailListed, rerailProofFailures, rerailTestFailures, type RerailPort } from "./rerail-pack-rules.js";
 import { capabilitiesJson } from "./engine.js";
 import { BIOME_SAME_SOURCES } from "./biome-same-sources.generated.js";
@@ -137,7 +139,8 @@ const documentSchema = z.object({
 });
 
 type Compiled =
-  | { kind: "compiled"; compiled: NativeCompiledCodeRuleDsl; codes: ReadonlySet<string> }
+  /** `languages`: those whose files the rule reads (`codeRuleLanguages`). */
+  | { kind: "compiled"; compiled: NativeCompiledCodeRuleDsl; codes: ReadonlySet<string>; languages: readonly string[] }
   | { kind: "conversation"; rule: ConversationRule }
   /** A rule written in `.rerail`: the engine's reading of its document, and of each of its parts. */
   | { kind: "rerail"; described: RerailDescription; parts: readonly RerailDescription[] }
@@ -302,7 +305,7 @@ function compileCodeRule(text: string): Compiled {
   try {
     const compiled = loadNativeBinding().CodeRuleDslRuntime.compile(text, "json", capabilitiesJson());
     const codes = new Set(documentSchema.parse(document).clauses.flatMap(clause => (clause.violation === undefined ? [] : [clause.violation.code])));
-    return { kind: "compiled", compiled, codes };
+    return { kind: "compiled", compiled, codes, languages: codeRuleLanguages(valid.data) };
   } catch (error) {
     const notSupported = languageNotSupportedOf(message(error));
     return notSupported === undefined ? { kind: "failed", message: `does not compile: ${message(error)}` } : { kind: "not-supported-yet", reason: notSupported.reason };
@@ -580,8 +583,9 @@ export function ruleKeyRangeFailure(range: string, ruleKeys: readonly string[], 
 }
 
 /**
- * Of `names` (languages or rule keys), each that core at `coreVersion` reads while `range` admits an older core that
- * does not (`releases`: the release that first reads each), and the newest of those releases; undefined for none.
+ * Of `names` (languages, rule keys or pack.json fields), each that core at `coreVersion` reads while `range` admits
+ * an older core that does not (`releases`: the release that first reads each), and the newest of those releases;
+ * undefined for none.
  */
 function refusedSince(range: string, names: readonly string[], releases: ReadonlyMap<string, string>, coreVersion: string): { names: string[]; since: string } | undefined {
   const refused = names.flatMap(name => {
@@ -608,6 +612,23 @@ export function rerailRangeFailure(range: string, rerail: readonly string[], cor
 export function dimensionsRangeFailure(range: string, dimensioned: readonly string[], coreVersion: string): string | undefined {
   if (dimensioned.length === 0 || !admitsRefusingCore(range, DIMENSIONS_SINCE, coreVersion)) return undefined;
   return `package.json: the core range ${range} admits Rerail older than ${DIMENSIONS_SINCE}, which refuses dimensions (${dimensioned.join(", ")}); raise it to ${raisedCoreRange(DIMENSIONS_SINCE)}`;
+}
+
+/**
+ * Why a pack's core range `range` admits a core that refuses a field its pack.json names (`fields`, `packFieldsUsed`),
+ * or undefined: as for languages, once core is at the release that first reads one of them (`PACK_FIELD_SINCE`).
+ */
+export function packFieldRangeFailure(range: string, fields: readonly string[], coreVersion: string): string | undefined {
+  const refused = refusedSince(range, fields, PACK_FIELD_SINCE, coreVersion);
+  if (refused === undefined) return undefined;
+  return `package.json: the core range ${range} admits Rerail older than ${refused.since}, which refuses ${refused.names.map(name => `\`${name}\``).join(" and ")} in pack.json; raise it to ${raisedCoreRange(refused.since)}`;
+}
+
+/** Why `range` admits a core that refuses a tag of `tags` (`shippedTags`) the pack's rules name, or undefined. */
+export function tagRangeFailure(range: string, tags: readonly string[], coreVersion: string, since: ReadonlyMap<string, string> = TAG_SINCE): string | undefined {
+  const refused = refusedSince(range, tags, since, coreVersion);
+  if (refused === undefined) return undefined;
+  return `package.json: the core range ${range} admits Rerail older than ${refused.since}, which refuses a rule tagged ${refused.names.map(name => `\`${name}\``).join(" or ")}; raise it to ${raisedCoreRange(refused.since)}`;
 }
 
 /** The SPDX ids an SPDX expression names. */
@@ -1032,9 +1053,31 @@ function checkRules(validation: Validation): ReadPack {
       const result = compileListed(validation, rule, described);
       if (result !== undefined) compiled.set(rule.id, result);
     }
+    for (const [ruleId, failure] of unstatedLanguages(pack, compiled)) fail("rules", failure, ruleId);
   }
   for (const failure of idFailures(directory)) fail("rules", failure);
   return { pack, packJson, compiled };
+}
+
+/** The languages whose files a compiled rule reads, as the engine works them out; none for one that reads tool calls or talk. */
+function compiledLanguages(result: Compiled): readonly string[] {
+  if (result.kind === "compiled") return result.languages;
+  if (result.kind !== "rerail") return [];
+  return documentsLanguages(rerailDocumentsOf(result).filter(document => !document.scope.toolCalls));
+}
+
+/**
+ * Where pack.json states its `languages`: each rule that reads a language's files it leaves out, with why. The
+ * dashboard files a pack and offers its rules by these, so a rule in a language the pack does not name would be
+ * missing from that language's list. A pack that states none is filed by its rules alone.
+ */
+function unstatedLanguages(pack: Pick<RulePackFile, "languages">, compiled: ReadonlyMap<string, Compiled>): [string, string][] {
+  if (pack.languages === undefined) return [];
+  const stated = new Set<string>(pack.languages);
+  return [...compiled].flatMap(([ruleId, result]): [string, string][] => {
+    const missing = compiledLanguages(result).filter(language => !stated.has(language));
+    return missing.length === 0 ? [] : [[ruleId, `${ruleId}: reads ${missing.join(" and ")} files, which pack.json's languages leave out; add ${missing.length === 1 ? "it" : "them"}`]];
+  });
 }
 
 /**
@@ -1428,6 +1471,8 @@ function checkCoreRange({ directory, options, fail }: Validation, manifest: Pack
     ruleKeyRangeFailure(range, shippedRuleKeys(directory), coreVersion),
     rerailRangeFailure(range, rerailRules(pack), coreVersion),
     dimensionsRangeFailure(range, dimensionedRules(pack), coreVersion),
+    packFieldRangeFailure(range, packFieldsUsed(pack), coreVersion),
+    tagRangeFailure(range, shippedTags(directory), coreVersion),
     statedCoreRangeFailure(range, stated, coreVersion),
     rerailFeaturesCoreFailure(stated, rerailDescriptions(compiled)),
     rerailFieldFailure(manifest),

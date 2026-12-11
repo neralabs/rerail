@@ -3,6 +3,7 @@
   "id": "sqlalchemy",
   "name": "SQLAlchemy",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own SQLAlchemy rules, from the SQLAlchemy 2.0 docs and migration guide, for safe sessions, transactions, queries and relationship loading.",
   "reason": "matches SQLAlchemy",
   "match": {
@@ -25,6 +26,7 @@
       "document": "rules/sqlalchemy-practice-session-reused-after-failed-commit.rerail",
       "title": "SQLAlchemy practice: an except handler swallows a failed commit() or flush() and the session is used again without rollback()",
       "group": "SQLAlchemy practice",
+      "tags": ["transactions", "error-handling"],
       "dimensions": {
         "risk": "availability",
         "layer": "data-access",
@@ -49,6 +51,7 @@
       "document": "rules/sqlalchemy-practice-lazy-load-in-loop.rerail",
       "title": "SQLAlchemy practice: a loop over ORM rows that reads a lazily loaded collection of every row",
       "group": "SQLAlchemy practice",
+      "tags": ["database-queries"],
       "dimensions": {
         "risk": "performance",
         "layer": "data-access",
@@ -85,6 +88,7 @@
       "document": "rules/sqlalchemy-practice-connect-without-commit.rerail",
       "title": "SQLAlchemy practice: writes on a connection from engine.connect() are committed, or the connection comes from engine.begin()",
       "group": "SQLAlchemy practice",
+      "tags": ["transactions"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "data-access",

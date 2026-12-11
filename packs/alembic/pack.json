@@ -3,6 +3,7 @@
   "id": "alembic",
   "name": "Alembic",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own Alembic rules, from the PostgreSQL, Alembic and SQLAlchemy docs, for migrations that deploy and roll back cleanly: concurrent index builds left in the migration's transaction, forked revision histories, ORM models imported into migrations and empty downgrades.",
   "reason": "matches Alembic",
   "match": {
@@ -29,6 +30,7 @@
       "document": "rules/alembic-practice-concurrent-index-outside-autocommit.rerail",
       "title": "Alembic practice: a concurrent index build or drop left in the migration's transaction",
       "group": "Alembic practice",
+      "tags": ["transactions", "database-queries"],
       "dimensions": {
         "risk": "availability",
         "layer": "migrations",
@@ -53,6 +55,7 @@
       "document": "rules/alembic-practice-multiple-heads.rerail",
       "title": "Alembic practice: revisions that leave one migration directory with two heads",
       "group": "Alembic practice",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "availability",
         "layer": "migrations",
@@ -97,6 +100,7 @@
       "document": "rules/alembic-practice-model-import-in-migration.rerail",
       "title": "Alembic practice: a migration imports the application's ORM models",
       "group": "Alembic practice",
+      "tags": ["imports", "architecture"],
       "dimensions": {
         "risk": "availability",
         "layer": "migrations",
@@ -133,6 +137,7 @@
       "document": "rules/alembic-practice-empty-downgrade.rerail",
       "title": "Alembic practice: a revision's downgrade() does nothing while its upgrade() changes the schema",
       "group": "Alembic practice",
+      "tags": ["dead-code"],
       "dimensions": {
         "risk": "correctness",
         "layer": "migrations",

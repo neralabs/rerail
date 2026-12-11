@@ -2,25 +2,25 @@
 
 /**
  * The languages a rule can affect, for the Language or framework filter: each one's id (what a rule's `language`
- * names), its name, the file suffixes of its dialects, and the languages its rules run on.
+ * names), its name and the languages its rules run on.
  */
 export const LANGUAGES = [
-  {"id":"python","name":"Python","suffixes":[".py",".pyi"],"runsOn":["python"]},
-  {"id":"typescript","name":"TypeScript","suffixes":[".ts",".mts",".cts",".tsx"],"runsOn":["typescript","javascript"]},
-  {"id":"javascript","name":"JavaScript","suffixes":[".js",".jsx",".mjs",".cjs"],"runsOn":["javascript"]},
-  {"id":"php","name":"PHP","suffixes":[".php"],"runsOn":["php"]},
-  {"id":"blade","name":"Blade","suffixes":[".blade.php"],"runsOn":["blade"]},
-  {"id":"rust","name":"Rust","suffixes":[".rs"],"runsOn":["rust"]},
-  {"id":"sql","name":"SQL","suffixes":[".sql"],"runsOn":["sql"]},
-  {"id":"vue","name":"Vue","suffixes":[".vue"],"runsOn":["vue"]},
-  {"id":"rr","name":"Rerail rule files","suffixes":[".rerail"],"runsOn":["rr"]},
-  {"id":"json","name":"JSON","suffixes":[".json"],"runsOn":["json"]},
-  {"id":"java","name":"Java","suffixes":[".java"],"runsOn":["java"]},
-  {"id":"csharp","name":"C#","suffixes":[".cs"],"runsOn":["csharp"]},
-  {"id":"html","name":"HTML","suffixes":[".html",".htm"],"runsOn":["html"]},
-  {"id":"css","name":"CSS","suffixes":[".css"],"runsOn":["css"]},
-  {"id":"markdown","name":"Markdown","suffixes":[".md",".markdown"],"runsOn":["markdown"]},
-  {"id":"go","name":"Go","suffixes":[".go"],"runsOn":["go"]},
-  {"id":"c","name":"C","suffixes":[".c"],"runsOn":["c"]},
-  {"id":"cpp","name":"C++","suffixes":[".cc",".cpp",".cxx",".c++",".hpp",".hxx",".hh",".h++",".h"],"runsOn":["cpp"]},
+  {"id":"python","name":"Python","runsOn":["python"]},
+  {"id":"typescript","name":"TypeScript","runsOn":["typescript","javascript"]},
+  {"id":"javascript","name":"JavaScript","runsOn":["javascript"]},
+  {"id":"php","name":"PHP","runsOn":["php"]},
+  {"id":"blade","name":"Blade","runsOn":["blade"]},
+  {"id":"rust","name":"Rust","runsOn":["rust"]},
+  {"id":"sql","name":"SQL","runsOn":["sql"]},
+  {"id":"vue","name":"Vue","runsOn":["vue"]},
+  {"id":"rr","name":"Rerail rule files","runsOn":["rr"]},
+  {"id":"json","name":"JSON","runsOn":["json"]},
+  {"id":"java","name":"Java","runsOn":["java"]},
+  {"id":"csharp","name":"C#","runsOn":["csharp"]},
+  {"id":"html","name":"HTML","runsOn":["html"]},
+  {"id":"css","name":"CSS","runsOn":["css"]},
+  {"id":"markdown","name":"Markdown","runsOn":["markdown"]},
+  {"id":"go","name":"Go","runsOn":["go"]},
+  {"id":"c","name":"C","runsOn":["c"]},
+  {"id":"cpp","name":"C++","runsOn":["cpp"]},
 ];

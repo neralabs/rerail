@@ -16,12 +16,12 @@ export const isRerailPack = pack => pack.publisher === "rerail" && pack.installe
 /** Whether a pack is the checkout's own rules (`.rerail/rules`): never installed or added, it runs in that worktree alone. */
 export const isWorktreePack = pack => pack.publisher === "worktree";
 /**
- * Whether a pack is a custom pack: a folder of rules kept in the repo, which the repo's `.rerail/packs.json` lists.
- * The daemon loads such a folder as a pack whose publisher is "folder". People get it with the repo, so it is not
- * added or removed from the dashboard, and the menu lists it with Custom rules. A listed folder that has its own
- * pack.json keeps that file's publisher, so it reads as any installed pack until the daemon marks it.
+ * Whether a pack is a custom pack: a folder of rules kept in the repo, which the repo's `.rerail/packs.json` lists by
+ * `path`. The daemon marks such a pack with that path (`repositoryPath`), whatever its publisher: a listed folder with
+ * its own pack.json keeps that file's. People get it with the repo, so it is not added or removed from the dashboard,
+ * and the menu lists it with Custom rules.
  */
-export const isCustomPack = pack => pack?.publisher === "folder";
+export const isCustomPack = pack => pack?.repositoryPath !== undefined;
 export const CUSTOM_PACK = "Custom pack";
 /**
  * The list of the rules that come from no installed pack: the checkout's own (`.rerail/rules`) and the ones kept on
@@ -85,6 +85,11 @@ export const RISK_LABELS = [
 ];
 const RISK_LABEL = Object.fromEntries(RISK_LABELS);
 export const riskLabel = risk => RISK_LABEL[risk] ?? risk;
+
+/** The tags whose name is not their id written as words (`RULE_TAGS` in src/engine/catalog/rule-schema.ts). */
+const TAG_LABEL = { http: "HTTP", datetime: "Dates and times" };
+/** A rule's tag as the dashboard names it: its id as words, capitalised (`error-handling` is "Error handling"). */
+export const tagLabel = tag => TAG_LABEL[tag] ?? `${tag.charAt(0).toUpperCase()}${tag.slice(1).replaceAll("-", " ")}`;
 
 /**
  * Whether the rule runs: switched on, its options apply to its document, and Rerail runs that document. A rule whose
@@ -247,6 +252,8 @@ function storedRule(entry) {
     enabled: entry.on,
     origin: entry.source.kind === "library_rule" ? "user" : "pack",
     source: entry.source,
+    // The languages whose files the rule reads, as the daemon works them out (`languagesOf` in models/rule-search.js).
+    languages: entry.languages,
     folders: [entry.folder],
     folderStates: [folderState(entry)],
     mixed: false,

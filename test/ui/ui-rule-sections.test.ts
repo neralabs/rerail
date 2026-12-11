@@ -13,6 +13,7 @@ interface StoredRule {
   source: { kind: SourceKind; id: string; packId: string | null };
   folders: string[];
   enabled: boolean;
+  languages: string[];
   rule: { id: string; mode: string; clauses: unknown[] };
 }
 
@@ -23,6 +24,7 @@ const fileRule = (id: string, kind: SourceKind, sourceId: string = id): StoredRu
   source: { kind, id: sourceId, packId: kind === "pack" ? sourceId : null },
   folders: [""],
   enabled: true,
+  languages: [],
   rule: { id, mode: "steer", clauses: [{ id: "c", violation: { message: id } }] },
 });
 

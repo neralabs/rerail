@@ -22,6 +22,7 @@ const entry = (id: string, folder: string, fields: Record<string, unknown> = {})
   on: true,
   mode: "steer",
   source: { kind: "pack", id: "typescript" },
+  languages: ["typescript", "javascript"],
   onSource: packStart,
   modeSource: packStart,
   suppressions: "honour",

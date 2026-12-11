@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { conversationRuleSchema, parseConversationRule, parseConversationRuleDocument } from "../../../src/engine/catalog/rule-schema.js";
+import { conversationRuleSchema, parseConversationRule, parseConversationRuleDocument, RULE_TAGS } from "../../../src/engine/catalog/rule-schema.js";
+import { TAG_SINCE } from "../../../scripts/release/core.mjs";
 
 describe("parseConversationRuleDocument", () => {
   it("accepts a versioned dissimilarity rule", () => {
@@ -140,5 +141,24 @@ describe("rule-schema module", () => {
     const imports = (path: string) => [...readFileSync(resolve(path), "utf8").matchAll(/^import\b.*?from\s+"([^"]+)"/gmu)].map(match => match[1]);
     expect(imports("src/engine/catalog/rule-schema.ts")).toEqual(["zod", "./rule-mode.js"]);
     expect(imports("src/engine/catalog/rule-mode.ts")).toEqual([]);
+  });
+});
+
+describe("rule tags core first reads in a later release", () => {
+  // A core refuses a rule naming a tag it does not know, and check 5 of the pack validation holds a pack's core range to
+  // the release that first reads each tag it ships: a tag added after the ones 0.3.0 first reads fails here until
+  // TAG_SINCE (scripts/release/core.mjs) names that release. Until 0.3.0 is released, change this list with RULE_TAGS.
+  it("names the release that first reads each tag added after 0.3.0", () => {
+    const readSince030 = [
+      "accessibility", "architecture", "async", "authentication", "authorization", "caching", "collections", "comparisons",
+      "compatibility", "complexity", "component-state", "concurrency", "control-flow", "cryptography", "database-queries",
+      "datetime", "dead-code", "debug-code", "dependencies", "deprecation", "documentation", "encapsulation",
+      "error-handling", "filesystem", "formatting", "http", "idioms", "imports", "injection", "logging", "mutability",
+      "naming", "null-handling", "numbers", "processes", "rendering", "resource-management", "scope", "secrets",
+      "serialization", "side-effects", "strings", "suppressions", "templates", "testing", "transactions", "types",
+      "validation",
+    ];
+    const added = RULE_TAGS.filter(tag => !readSince030.includes(tag));
+    expect([...TAG_SINCE.keys()].toSorted()).toEqual(added.toSorted());
   });
 });

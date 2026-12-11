@@ -17,6 +17,8 @@ export const keptDescriptionSchema = z.object({
   id: z.string(),
   revision: z.number(),
   description: z.string().nullable(),
+  // Kept as read, an unknown tag too: core refuses the rule for it (`ruleTagsRefusal`) whether or not the engine was asked.
+  tags: z.array(z.string()).exactOptional(),
   mode: z.enum(RULE_MODES),
   language: z.string().nullable(),
   fileLocal: z.boolean().optional(),

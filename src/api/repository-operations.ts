@@ -59,6 +59,7 @@ import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
+import { ruleLanguages } from "../engine/rr/rr-rule-scope.js";
 import {
   checkoutBranchName,
   cleanMigratedLibraryRules,
@@ -381,6 +382,7 @@ function effectiveRuleRecord(rule: EffectiveRule, dates: RuleDates): z.infer<typ
     copiedFromRuleId: rule.source.kind === "library_rule" ? dates.copiedFrom.get(rule.source.id) ?? null : null,
     ...(hasLocalFallback ? { hasLocalFallback: true } : {}),
     source: { ...rule.source },
+    languages: [...ruleLanguages(rule.document)],
     folder: rule.attachmentFolder,
     on: rule.on,
     mode: rule.mode,
@@ -956,11 +958,12 @@ export const repositoryOperations: readonly Operation[] = [
       return {
         ...head,
         readAt: published.readAt,
-        packs: published.packs.map(({ pack, packageName, version, ruleCount }) => {
+        packs: published.packs.map(({ pack, packageName, version, ruleCount, risks }) => {
           const fit = fits.get(pack.id);
           const installed = loaded.get(pack.id);
           return {
-            id: pack.id, name: pack.name, category: pack.category, covers: pack.covers, publisher: pack.publisher, packageName, version, ruleCount,
+            id: pack.id, name: pack.name, category: pack.category, languages: [...pack.languages], covers: pack.covers, publisher: pack.publisher,
+            packageName, version, ruleCount, risks: { ...risks },
             installedVersion: installed?.packageName === packageName ? installed.version : null,
             ...(fit === undefined ? {} : { reason: fit.reason, folder: fit.folder }),
           };
