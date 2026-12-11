@@ -494,12 +494,14 @@ lenses:
               (npm run test:coverage:lint-config).
             judge_instruction: >-
               n/a when the diff touches neither src/engine/catalog/lint-config/ nor
-              src/cli/packs-calibrate.ts. Otherwise decided by the conclusion of the "Lint config
-              coverage gate" step inside the GitHub check run "Unit tests (1/<N>)" (which runs
-              npm run test:coverage:lint-config), or by running that command locally. Pass when
-              that step (or local run) succeeded at 100% across statements, branches, functions,
-              and lines — even if an unrelated shard-1 unit test failed; fail when that step
-              failed or did not run on a non-fork pull request.
+              src/cli/packs-calibrate.ts. Otherwise decided by the "Lint config coverage gate" step
+              inside the GitHub check run "Unit tests (1/<N>)" (which runs
+              npm run test:coverage:lint-config), or by running npm run test:coverage:lint-config
+              locally. Pass when that step succeeded at 100% across statements, branches,
+              functions, and lines (or when the local command passes). In ci.yml, an earlier
+              failure in the "Unit tests" step skips "Lint config coverage gate"; when the step
+              was skipped or did not run on a non-fork pull request, decide by a local run if
+              available, otherwise fail.
             tier: mechanical
             na_allowed: true
             bounded_failures: 0
@@ -535,11 +537,11 @@ lenses:
               Decided by npm run check:folder-removal and npm run check:boundaries, executed
               inside the "Type-check, structure gate, and generated references" step of the
               GitHub check run "Lint and type-check", or by running both commands locally. Pass
-              when "Lint and type-check" succeeded on the evaluated head commit (or, if that job
-              failed on an unrelated check such as Justfile formatting or release notes, when the
-              step log or local runs show both check:folder-removal and check:boundaries passed
-              with zero failures); fail when either check failed or did not run on a non-fork
-              pull request.
+              when "Lint and type-check" succeeded on the evaluated head commit (or when both
+              local commands pass with zero failures). In ci.yml, an earlier failed step (or an
+              earlier command in the npm run check && chain) skips these checks; when the step or
+              commands were skipped or did not run on a non-fork pull request, decide by local
+              runs if available, otherwise fail.
             tier: mechanical
             na_allowed: false
             bounded_failures: 0
