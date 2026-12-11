@@ -193,8 +193,7 @@ describe("a timeline card's outcome badge", () => {
 
   it("says found and sent only for a steer that reached the coding agent", () => {
     expect(badgeOf({ logged: false, delivered: true })).toEqual(["Steered", "Found and sent to the coding agent."]);
-    // As History's row reads it: this violation was found but not sent to an agent.
-    expect(badgeOf({ logged: true, delivered: false })).toEqual(["Log only", "Found on Log, so the coding agent wasn't told."]);
+    expect(badgeOf({ logged: true, delivered: false })[0]).toBe("Log only");
   });
 
   it("reads Not sent, never Steered, for a Steer-mode finding whose steer Rerail dropped or has yet to send", () => {

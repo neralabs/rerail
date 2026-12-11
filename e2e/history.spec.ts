@@ -146,16 +146,20 @@ test.describe("History by rule over a mature repository", () => {
     await expect(page).toHaveURL(/#history\?rule=eslint-eqeqeq$/);
   });
 
-  test("a violation's session link opens that session", async ({ page, rerail }) => {
-    await page.goto(await rerail.dashboard("mature", { hash: "history" }));
-    const open = violationRows(page).first().locator(".open");
+  test("a Log only violation has the same hover tip in History by rule and by session", async ({ page, rerail }) => {
+    await page.goto(await rerail.dashboard("mature", { hash: "history?outcome=logged&rule=eslint-no-console" }));
+    const row = violationRows(page).first();
+    const tip = "Found on Log only, so the coding agent wasn't told.";
+    await expect.soft(row.locator(".hoc")).toHaveAttribute("title", tip);
+    const open = row.locator(".open");
     const sessionId = await open.getAttribute("data-i");
     expect(sessionId).toBeTruthy();
-
     await open.click();
 
     await expect(page).toHaveURL(/#sessions$/);
     expect(new URL(page.url()).searchParams.get("sessionId")).toBe(sessionId);
+    const card = content(page).locator('.corr[data-outcome="logged"]').filter({ hasText: "eslint-no-console" }).first();
+    await expect.soft(card.locator(".badge.outcome")).toHaveAttribute("title", tip);
   });
 
   test("the search box narrows the rule list by title, id or pack", async ({ page, rerail }) => {
