@@ -65,11 +65,11 @@ todo_comment(c, M, 6) :- kind(c, "comment"),
     match("(?s)(?:.*\\n)?[^\\n]*(?:(?:[.;:!?]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]*[)\\]]?[ \\t]*[.!]?[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$).*", c).
 // 7. Any-case marker with an explicit tag shape (`todo:`, `todo(#1568)`, `TODO[jeff]`, `[todo]`, `@todo`,
 //    `TODO-1234`, `TODO#12`, `FIXME-jeff:`, `to-do:`, `To Do(#1):`) at a line start or after a clause boundary
-//    or directive. Hyphenated author tags (`-name:`) apply to todo/fixme only, so CSS `xxx-large:` stays quiet.
+//    or directive. Hyphenated author tags (`-name:`) require ALL-CAPS TODO/FIXME so `todo-list:` and `xxx-large:` stay quiet.
 todo_comment(c, M, 7) :- kind(c, "comment"),
     match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*[(\\[\\]]|[ \\t]*:|-[0-9]|#[0-9]).*", c).
 todo_comment(c, M, 7) :- kind(c, "comment"),
-    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:todo|fixme))-[A-Za-z][A-Za-z0-9_]*[ \\t]*:.*", c).
+    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>TODO|FIXME)-[A-Za-z][A-Za-z0-9_]*[ \\t]*:.*", c).
 todo_comment(c, M, 8) :- kind(c, "comment"),
     match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:to[- ]do))(?:\\([^)\\n]*\\))?[ \\t]*:.*", c).
 
@@ -185,6 +185,7 @@ TODO_COMMENT(M) :- todo_comment(c, M, k), line(M, l),
         // Todo lists the agent keeps through TodoWrite are its own notes.
         // To Do (Jira's default first column) and Backlog are both open.
         // todo.json and todo-helper.ts and xxx-large and XXX-XXX are names.
+        // todo-list: items rendered by the panel.
         export function countTodos(todos: readonly string[]): number {
           const todoList = todos.filter(item => item.length > 0);
           const pattern = /^\/\/\s*TODO(?:\([^)]*\))?:/iu;

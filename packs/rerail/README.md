@@ -693,10 +693,11 @@ Flags deferred-work comment markers (`TODO`, `FIXME`, `XXX`, `TO-DO`, `TO DO`) a
 JavaScript (`src/`, `journeys/`, `test/`, `integration/`, `scripts/`, `conformance/`, `ui/`, `e2e/`, `benchmark/`) and
 Rust (`native/src/`, `tray/src/`), excluding declaration files, generated files, fixtures, top-level `packs/` and
 `node_modules/`. Catches evasion shapes that slip past naive `// TODO:` matching, including bare `//todo`,
-parenthesized issue or author tags (`// TODO(#1568): …`, `// TODO(alice) …`), bracketed tags (`// [TODO] …`,
-`// FIXME [jeff] …`), extra slashes or stars (`/// TODO …`, `//! XXX: …`), `@todo`, hyphenated/spaced forms
-(`// to-do: …`, `// TO DO: …`), mid-line clause markers (`// Works for now, TODO follow …`, `// … (TODO)`),
-directive-followed markers (`// @ts-expect-error TODO: …`), and marker lines inside multi-line block/JSDoc comments.
+punctuated `// TODO.`, parenthesized issue or author tags (`// TODO(#1568): …`, `// TODO(alice) …`), bracketed tags
+(`// [TODO] …`, `// FIXME [jeff] …`), hyphen/hash tags (`// TODO-1234: …`, `// FIXME-jeff: …`, `// TODO#12 …`), extra
+slashes, stars or bangs (`/// TODO …`, `//! XXX: …`, `/*!todo … */`), `@todo`, hyphenated/spaced forms (`// to-do: …`,
+`// TO DO: …`), mid-line clause markers (`// Works for now, TODO follow …`, `// … (TODO)`), directive-followed markers
+(`// @ts-expect-error TODO: …`), and marker lines inside multi-line block/JSDoc comments.
 Inspects comment AST nodes only, so string literals, template literals, regex literals, identifiers (`todo`, `todos`,
 `todoList`, `it.todo`), marker-word lists (`TODO, FIXME and XXX`), wrapped prose continuations and prose discussing
 marker words (`TODO comments`, `FIXME tags`, `Todo lists …`, `what the model is asked to do:`) pass.

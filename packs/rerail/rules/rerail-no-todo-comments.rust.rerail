@@ -44,7 +44,7 @@ todo_comment(c, M, 6) :- rust_comment(c),
 todo_comment(c, M, 7) :- rust_comment(c),
     match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*[(\\[\\]]|[ \\t]*:|-[0-9]|#[0-9]).*", c).
 todo_comment(c, M, 7) :- rust_comment(c),
-    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:todo|fixme))-[A-Za-z][A-Za-z0-9_]*[ \\t]*:.*", c).
+    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>TODO|FIXME)-[A-Za-z][A-Za-z0-9_]*[ \\t]*:.*", c).
 todo_comment(c, M, 8) :- rust_comment(c),
     match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:to[- ]do))(?:\\([^)\\n]*\\))?[ \\t]*:.*", c).
 
@@ -84,6 +84,7 @@ TODO_COMMENT(M) :- todo_comment(c, M, k), line(M, l),
         /// Parses `# nosec` comments; an empty list is a blanket `# nosec` (`# nosec TODO`).
         // `docs/d.md` is read as text (its TODO line); `tools/` is read without errors.
         // TODO, FIXME and XXX are the rule's default terms.
+        // todo-list: items kept in the queue.
         pub fn walk(roots: Vec<String>) -> usize {
             let mut todo = roots;
             let sample = "// TODO(#1568): string literal";
