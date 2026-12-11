@@ -71,6 +71,15 @@ export async function hookOffHereNote(host: RerailHost, workspace: string, datab
   return (await loadHookFallback()).offHereNote(host, workspace, databasePath);
 }
 
+/** A plain stop note for hosts that show it as a system message. Later hooks need not load the note reader. */
+export async function hookOffHereOutput(
+  host: RerailHost, workspace: string, databasePath: string | undefined, shouldAnnounce: () => boolean,
+): Promise<HookOutput> {
+  if (!shouldAnnounce()) return {};
+  const note = await hookOffHereNote(host, workspace, databasePath);
+  return note === undefined ? {} : { systemMessage: note };
+}
+
 /**
  * The check one-shot hooks make. A running daemon answers first, from its own environment and open
  * database; without one, the hook reads the database itself, which never starts a daemon. An
