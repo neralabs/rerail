@@ -1,13 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withSessionLock } from "../../src/harness/hook-adapter.js";
+import { pendingPath, routeDeliveries, withSessionLock } from "../../src/harness/hook-adapter.js";
+import { runClaudeHook } from "../../src/hosts/claude/index.js";
+import { runCodexHook } from "../../src/hosts/codex/index.js";
+import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, engineProof } from "../../src/runtime/index.js";
+import { recordAsDaemon, testEngineEndpoint } from "../support/platform/engine-endpoint.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { startTestRepository } from "../support/started-repository.js";
 
 vi.mock("node:fs/promises", { spy: true });
 
@@ -169,5 +175,69 @@ describe("a hook letting go of its session's lock", () => {
     const ingested = withSessionLock(root, "claude-code", "session-1", async lock => await lock.released(async () => "ingested"), { platform: "win32" });
 
     await expect(ingested).resolves.toBe("ingested");
+  });
+});
+
+describe("session file operations on idle hooks", () => {
+  it("does not create a lock for a daemon round trip that never keeps it", async () => {
+    const root = await lockRoot();
+    const timing = { lazy: true, waitMs: 0 };
+    vi.mocked(writeFile).mockClear();
+
+    await expect(withSessionLock(root, "claude-code", "session-1", lock =>
+      lock.released(async () => "answered"), timing)).resolves.toBe("answered");
+    expect(vi.mocked(writeFile)).toHaveBeenCalledTimes(0);
+  });
+
+  it("does not remove a missing pending file when there is no steer", async () => {
+    const root = await lockRoot();
+    const pending = pendingPath(root, "claude-code", "session-1");
+    vi.mocked(rm).mockClear();
+
+    await expect(routeDeliveries(pending, "PostToolUse", [], { PostToolUse: true })).resolves.toEqual([]);
+    expect(vi.mocked(rm)).not.toHaveBeenCalledWith(pending, { force: true });
+  });
+
+  it.each([
+    ["Claude Code", runClaudeHook],
+    ["Codex", runCodexHook],
+  ] as const)("writes no session files for an idle %s tool hook", async (_host, runHook) => {
+    const root = await lockRoot();
+    const databasePath = join(root, "rerail.sqlite");
+    const kernelSocketPath = testEngineEndpoint(root);
+    const home = join(root, "home");
+    const accessToken = "test-engine-capability";
+    vi.stubEnv("RERAIL_HOME", home);
+    startTestRepository(root, databasePath);
+    await recordAsDaemon(home, { socketPath: kernelSocketPath, databasePath, accessToken });
+    const events: string[] = [];
+    const server = createServer((request, response) => {
+      request.resume();
+      if (request.url === ENGINE_PROOF_PATH) {
+        response.end(JSON.stringify({ proof: engineProof(accessToken, String(request.headers[ENGINE_CHALLENGE_HEADER])) }));
+        return;
+      }
+      const eventId = "session-1:tool-call:read-1";
+      events.push(eventId);
+      response.end(encodeRerailEventResult({ eventId, deliveries: [] }));
+    });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(kernelSocketPath, resolve));
+    try {
+      vi.mocked(writeFile).mockClear();
+      vi.mocked(rm).mockClear();
+      const output = await runHook({
+        hook_event_name: "PreToolUse", session_id: "session-1", cwd: root,
+        tool_name: "Read", tool_use_id: "read-1", tool_input: { file_path: join(root, "file.ts") },
+      }, { storageRoot: join(root, "sessions"), kernelSocketPath, databasePath });
+
+      expect(JSON.stringify(output)).toBe("{}");
+      expect(events).toHaveLength(1);
+      expect({ writes: vi.mocked(writeFile).mock.calls.length, removals: vi.mocked(rm).mock.calls.length })
+        .toEqual({ writes: 0, removals: 0 });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      vi.unstubAllEnvs();
+    }
   });
 });
