@@ -40,14 +40,10 @@ pub(super) fn git(root: &std::path::Path, arguments: &[&str]) {
 
 #[test]
 fn content_store_registry_shares_one_process_store() {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "rerail-shared-content-store-{}-{nonce}.sqlite",
-        std::process::id()
-    ));
+    let database = crate::content_store::test_support::TemporaryDatabase::new(
+        "rerail-shared-content-store",
+    );
+    let path = database.to_path_buf();
     let first = shared_content_store(path.clone()).unwrap();
     let second = shared_content_store(path.clone()).unwrap();
     assert!(StdArc::ptr_eq(&first.0, &second.0));
@@ -55,9 +51,6 @@ fn content_store_registry_shares_one_process_store() {
     drop(first);
     drop(second);
     CONTENT_STORES.lock().unwrap().remove(&path);
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-    }
 }
 
 #[test]
@@ -861,21 +854,19 @@ fn binary_workspace_request_matches_json_and_rejects_malformed_lengths() {
     assert_eq!(error.reason, "workspace buffer source length is invalid");
 }
 
-/// A content store in the temp folder, named for `name` and this process, attached to `workspace`
-/// as the host's storage attach attaches one; the store, the workspace's id in it, and its file.
+/// A content store in its own temporary folder, attached to `workspace` as the host's storage attach
+/// attaches one; the folder guard, store, and workspace's id in it.
 fn attach_test_store(
     workspace: &CodeRuleDslWorkspace,
     name: &str,
 ) -> (
+    crate::content_store::test_support::TemporaryDatabase,
     StdArc<ContentStore>,
     crate::content_store::WorkspaceId,
-    std::path::PathBuf,
 ) {
-    let database =
-        std::env::temp_dir().join(format!("rerail-{name}-{}.sqlite", std::process::id()));
-    for suffix in ["", "-shm", "-wal"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
-    }
+    let database = crate::content_store::test_support::TemporaryDatabase::new(&format!(
+        "rerail-{name}"
+    ));
     let store = StdArc::new(ContentStore::open(&database).unwrap());
     let root = HashKey::git_sha1([9; 20]);
     store
@@ -914,7 +905,7 @@ fn attach_test_store(
         secret_names: Default::default(),
         _maintenance: None,
     });
-    (store, workspace_id, database)
+    (database, store, workspace_id)
 }
 
 /// With a store, a deferred request answers for its paths without the global clauses it defers,
@@ -937,7 +928,7 @@ fn a_carried_deferred_request_has_the_next_request_report_its_paths_whole() {
     for carry in [true, false] {
         let mut workspace = CodeRuleDslWorkspace::new();
         workspace.add_code_rule(&gate, None).unwrap();
-        let (store, _, database) =
+        let (database, store, _) =
             attach_test_store(&workspace, &format!("carried-deferred-{carry}"));
         let run = |request: Value| -> Value {
             let mut task = WorkspaceApplyTask {
@@ -981,10 +972,9 @@ fn a_carried_deferred_request_has_the_next_request_report_its_paths_whole() {
             assert_eq!(last["replacedPaths"], json!(["own.py"]));
         }
         workspace.close();
+        drop(workspace);
         drop(store);
-        for suffix in ["", "-shm", "-wal"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
-        }
+        drop(database);
     }
 }
 
@@ -995,7 +985,7 @@ fn stored_workspace_releases_source_and_returns_changed_file_deltas() {
     workspace
         .add_code_rule(&tape_test_code_rule(), None)
         .unwrap();
-    let (store, workspace_id, database) = attach_test_store(&workspace, "policy-storage");
+    let (database, store, workspace_id) = attach_test_store(&workspace, "policy-storage");
 
     let first = tape_test_apply(
         &workspace,
@@ -1212,10 +1202,9 @@ fn stored_workspace_releases_source_and_returns_changed_file_deltas() {
         1
     );
     workspace.close();
+    drop(workspace);
     drop(store);
-    for suffix in ["", "-shm", "-wal"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
-    }
+    drop(database);
 }
 
 /// Issues a result page request the way the JS thread does (`resultPageAsync` returns its task);
