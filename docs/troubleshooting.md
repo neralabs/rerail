@@ -996,6 +996,43 @@ rerail: Rerail daemon exited with code 1 before it was ready:
 The following lines are what this start wrote to `~/.rerail/daemon.log`, and say why. A taken `--port` reads
 `listen EADDRINUSE: address already in use 127.0.0.1:<n>`: pick another port, or leave `--port` out.
 
+### A hook says `Kernel request timed out`
+
+A Claude Code or Codex hook sent its event to the daemon and timed out waiting for the answer. When the hook
+disconnects, the daemon writes a line for that event to `~/.rerail/daemon.log`. It writes one too for any hook event
+that takes over 10 seconds there, even one it answered.
+
+```text
+rerail: hook event turn-end of session <id> took 203 ms in the daemon, the hook disconnected before the answer: 195 ms waiting for edit checks (in progress)
+```
+
+The line names the event and its session. It says how the event ended: `answered`, `failed`, or `the hook disconnected
+before the answer`. Then it lists what the event waited for, longest first:
+- reading the request;
+- queued behind hook events left while the daemon was unresponsive;
+- queued behind the session's earlier events;
+- opening the session;
+- waiting for the session's rules;
+- waiting for code rules to load;
+- waiting for edit checks, the checks of the files the coding agent changed.
+
+`(in progress)` marks the wait the hook disconnected during, and `unattributed` is the rest. If synchronous Git calls
+blocked the daemon's event loop during the event, the line ends with how long they took, whichever session made them.
+Attach a [support bundle](#support-bundle) to your issue: it includes the end of `daemon.log`.
+
+### A hook says the daemon `is alive but not answering`
+
+The daemon's event loop was blocked, so it answered no hook, status line or dashboard request. The hook timed out
+before its event reached the daemon. The hook records the failure in `~/.rerail/hook-failures.jsonl`, and once the
+event loop is free the daemon writes a line to `daemon.log`:
+
+```text
+rerail daemon: the event loop was blocked for 20016 ms, so no hook, status line or dashboard request was answered meanwhile; synchronous Git calls took 20006 ms of it
+```
+
+When Git took most of that time, a line just before it often names the folder, such as `Git could not say where the
+repository of … is`. Attach a [support bundle](#support-bundle) to your issue.
+
 ### `The database is being upgraded by another process`
 
 ```text

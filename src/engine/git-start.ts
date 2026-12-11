@@ -186,10 +186,27 @@ const SPAWN_SYNC_MAX_BUFFER = 1024 * 1024;
  * wait is Git's run and no copy of this process; else, and for any run the engine cannot start, through `spawnSync`.
  */
 export function runGitSync(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, limits: GitRunLimits = {}): GitRunResult {
-  const ran = engine === undefined ? undefined : ranByEngine(engine, executable, args, env, limits);
-  if (ran !== undefined) return ran;
-  const result = spawnSync(executable, [...args], { encoding: "utf8", ...limits, env });
-  return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr, ...(result.error === undefined ? {} : { error: result.error }) };
+  const startedAt = performance.now();
+  try {
+    const ran = engine === undefined ? undefined : ranByEngine(engine, executable, args, env, limits);
+    if (ran !== undefined) return ran;
+    const result = spawnSync(executable, [...args], { encoding: "utf8", ...limits, env });
+    return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr, ...(result.error === undefined ? {} : { error: result.error }) };
+  } finally {
+    synchronousGitMilliseconds += performance.now() - startedAt;
+  }
+}
+
+/** The time this thread has spent in blocking Git runs ({@link runGitSync}) since the process started. */
+let synchronousGitMilliseconds = 0;
+
+/**
+ * The milliseconds this thread has spent waiting for blocking Git runs ({@link runGitSync}) since the process started,
+ * whichever session's work ran them: nothing else runs on the thread meanwhile, so a hook event's time includes every
+ * one that ran while it was in the daemon (`hook-event-timing.ts`).
+ */
+export function synchronousGitTime(): number {
+  return synchronousGitMilliseconds;
 }
 
 /**

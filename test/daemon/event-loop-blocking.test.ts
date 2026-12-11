@@ -1,0 +1,30 @@
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { watchEventLoopBlocking } from "../../src/daemon/event-loop-blocking.js";
+
+/** Blocks the event loop for `ms`, as a synchronous Git call or a database write waiting for a lock would. */
+function blockEventLoop(ms: number): void {
+  const until = performance.now() + ms;
+  while (performance.now() < until);
+}
+
+describe("the daemon's watch for a blocked event loop", () => {
+  // A hook that waits out a blocked event loop gives up before its event reaches the daemon, and the daemon log said nothing
+  // of why (#1042).
+  it("writes a line saying how long the event loop was blocked", async () => {
+    const lines: string[] = [];
+    onTestFinished(watchEventLoopBlocking(line => lines.push(line)));
+    blockEventLoop(1_500);
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    const [, blocked, git] = /^rerail daemon: the event loop was blocked for (\d+) ms, so no hook, status line or dashboard request was answered meanwhile; synchronous Git calls took (\d+) ms of it\n$/u.exec(lines[0]!) ?? [];
+    expect(Number(blocked)).toBeGreaterThan(1_000);
+    // No Git ran: the block was this test's own.
+    expect(Number(git)).toBeLessThan(100);
+  });
+
+  it("writes nothing while the event loop is free", async () => {
+    const lines: string[] = [];
+    onTestFinished(watchEventLoopBlocking(line => lines.push(line)));
+    await new Promise<void>(done => setTimeout(done, 600));
+    expect(lines).toEqual([]);
+  });
+});
