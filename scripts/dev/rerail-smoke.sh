@@ -10,7 +10,7 @@
 # with a request to npm login) and then logged in, exercises the installed rerail launcher
 # (status, daemon stop/start, update check, update to a newer published version, a
 # just nuke-rerail -> just rerail --restore round trip, install --remove deleting the
-# installation and backing up the database, a --restore of that backup, and install --remove
+# installation and keeping the database in the Rerail home, set-up again bringing it back, and install --remove
 # --delete-data leaving nothing Rerail wrote in its home), and tears everything down. The real ~/.rerail, ~/.npmrc, and coding-agent
 # configs are never read or written; the package's own dependencies still come from
 # npmjs. KEEP=1 leaves the sandbox for inspection.
@@ -388,33 +388,35 @@ read -r RULES_AFTER MOCK_AFTER <<<"$(rule_count)"
 status_output="$(sandbox "$LAUNCHER" status)"
 case "$status_output" in *"running at http://127.0.0.1:$DAEMON_PORT"*) ;; *) fail "rerail status does not show the restored daemon running" ;; esac
 
+# No terminal to ask at and no flag: the uninstall keeps the data where it is, and says so first.
 info "rerail install --remove"
 backups_before=$(compgen -G "$SANDBOX_HOME/.rerail-clean-*" | wc -l)
-sandbox "$LAUNCHER" install --remove | tee "$SMOKE/remove.log"
+sandbox "$LAUNCHER" install --remove </dev/null | tee "$SMOKE/remove.log"
 if [ -f "$CLAUDE_COMMAND" ]; then fail "install --remove left $CLAUDE_COMMAND behind"; fi
 sandbox "$NODE" -e 'const fs=require("node:fs"), assert=require("node:assert/strict"); assert.deepEqual(JSON.parse(fs.readFileSync(process.env.HOME+"/.claude/settings.json","utf8")).statusLine,{type:"command",command:"printf user-status",padding:3});'
-[ ! -e "$DATABASE" ] || fail "install --remove left $DATABASE in place"
+[ -e "$DATABASE" ] || fail "install --remove did not keep $DATABASE in place"
 backups_after=$(compgen -G "$SANDBOX_HOME/.rerail-clean-*" | wc -l)
-[ "$backups_after" -gt "$backups_before" ] || fail "install --remove did not back up the database into a new .rerail-clean-* directory"
-compgen -G "$SANDBOX_HOME/.rerail-clean-*/rerail-home/rerail.sqlite" >/dev/null || fail "install --remove backed up no rerail.sqlite"
-# The uninstall deletes the installation itself and says so; only the backup keeps rules and history.
+[ "$backups_after" -eq "$backups_before" ] || fail "install --remove moved the database into a .rerail-clean-* directory"
+head -n 1 "$SMOKE/remove.log" | grep -qF "the uninstall keeps your data" || fail "install --remove did not say first that it keeps the data"
+# The uninstall deletes the installation itself and says so; the Rerail home keeps rules and history.
 for removed in .rerail/current .rerail/bin .rerail/versions .rerail/update-state.json .cache/rerail; do
   [ ! -e "$SANDBOX_HOME/$removed" ] && [ ! -L "$SANDBOX_HOME/$removed" ] || fail "install --remove left ~/$removed behind"
   # By the path below HOME: the CLI prints the resolved path, without the `//` a TMPDIR ending in `/` puts in $SMOKE.
   grep -q "^Removed .*/home/$removed (" "$SMOKE/remove.log" || fail "install --remove did not say it removed ~/$removed"
 done
-grep -qF "Backup: " "$SMOKE/remove.log" || fail "install --remove did not name the backup"
+grep -q "^Kept your data in .*/home/\.rerail:$" "$SMOKE/remove.log" || fail "install --remove did not name where it kept the data"
+grep -qF "To get your data back, set Rerail up again: npx @neralabs/rerail setup" "$SMOKE/remove.log" || fail "install --remove did not say what brings the data back"
 
 # install --remove keeps the approval in the Rerail home; written again all the same, so set-up never stops at the
-# question and leaves --restore to start a daemon on the default port.
+# question and starts a daemon on the default port.
 approve_sessions
-info "just rerail --restore after install --remove (reinstalls, and restores the backup it took)"
+info "just rerail after install --remove (reinstalls, and opens the data the uninstall kept)"
 sandbox env RERAIL_REGISTRY="$REGISTRY/" \
-  "$NODE" "$REPO_ROOT/scripts/dev/rerail-setup.mjs" --restore --repo "$PROJECT" --answer start --port "$DAEMON_PORT" </dev/null \
-  | tee "$SMOKE/restore-after-remove.log"
-grep -qF "Daemon healthy at http://127.0.0.1:$DAEMON_PORT" "$SMOKE/restore-after-remove.log" || fail "the daemon restored after install --remove is not healthy"
-read -r _ MOCK_RESTORED <<<"$(rule_count)"
-[ "$MOCK_RESTORED" -gt 0 ] || fail "$MOCK_RULE did not survive install --remove -> rerail --restore"
+  "$NODE" "$REPO_ROOT/scripts/dev/rerail-setup.mjs" --repo "$PROJECT" --answer start --port "$DAEMON_PORT" </dev/null \
+  | tee "$SMOKE/setup-after-remove.log"
+grep -qF "Daemon healthy at http://127.0.0.1:$DAEMON_PORT" "$SMOKE/setup-after-remove.log" || fail "the daemon set up again after install --remove is not healthy"
+read -r _ MOCK_KEPT <<<"$(rule_count)"
+[ "$MOCK_KEPT" -gt 0 ] || fail "$MOCK_RULE did not survive install --remove -> just rerail"
 
 # The full deletion: rules and history, every backup, the project's session ledgers, the cache and the Rerail home go.
 info "rerail install --remove --delete-data --dry-run changes nothing"

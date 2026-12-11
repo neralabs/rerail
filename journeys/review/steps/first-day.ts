@@ -4,6 +4,7 @@ import type { JourneySpec } from "../types.js";
 
 export const firstDay: JourneySpec = {
   id: "first-day",
+  name: "Installation and Setup",
   title: "The first day: set-up in a React and TypeScript repository, with Claude Code",
   who: "A developer trying Rerail for the first time, accepting set-up's defaults.",
   goal: "Turn Rerail on, see it steer the coding agent's first broken rule, and find their way around it.",

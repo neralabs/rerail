@@ -24,7 +24,6 @@ import { candidateCoreVersion, FIRST_CORE_BOUNDING_PACK_DISCOVERY, predatesRelea
 import { CORE_PACKAGE, resolveLatestSet, type CandidateSet } from "../support/candidate-set.js";
 import { changedFiles, fileHashes } from "../support/file-hashes.js";
 import { answerArgs, assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail, type SetupStep } from "../support/install.js";
-import { knownBug } from "../support/known-bugs.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { buildRepository, createSandbox, type Sandbox } from "../support/sandbox.js";
 import { npmStepsPrintedLate } from "../support/step-lines.js";
@@ -66,7 +65,7 @@ const LOG = /\.log$/u;
  *   packs (`src/engine/catalog/pack-compile-checks.ts`);
  * - `launcher-path.json`, which records the launcher's place on PATH (each set-up that handles PATH writes it again,
  *   with the time, `src/setup/shell-path.ts`), not set-up's work on the repository, the coding agents or Rerail's
- *   state: a set-up offline that stops as #633 asks still writes it, so comparing it would keep the known bug known;
+ *   state: a set-up offline that stops as #633 asks still writes it, so comparing it would fail that check for it;
  * - `lastCheckAt` of `update-state.json`, the time `rerail update` last asked npm, which it records answered or not (the
  *   updater's `update`, `src/setup/updater.ts`); the rest of that file, the channel and the versions, is compared.
  */
@@ -261,7 +260,8 @@ describe("update when npm is slow, then failing", () => {
     expect(assertNpmStepsPrintedFirst(sandbox, checked.stderrLines, checked.endedAt)).toContain("Checking npm for the newest Rerail on latest…");
   }, SLOW_UPDATE_TIMEOUT_MS);
 
-  knownBug(557, "a registry that drops the connection: rerail update names the registry and what to do, and changes nothing", async (bug) => {
+  // Fails while #557 is open.
+  it("a registry that drops the connection: rerail update names the registry and what to do, and changes nothing (#557)", async () => {
     const sandbox = holder.get();
     // The update above made the candidate current; the daemon of today's latest runs until a hook replaces it.
     expect(await candidateCoreVersion(sandbox)).toBe(candidate.core);
@@ -277,10 +277,8 @@ describe("update when npm is slow, then failing", () => {
     expect(output).toMatch(/ECONNRESET|socket hang up/u);
     expect(changedFiles(before, personsFiles(sandbox, sandbox.repo)), "files the failed update changed").toEqual([]);
     expect(await candidateCoreVersion(sandbox)).toBe(candidate.core);
-    bug.expectFixed(() => {
-      expect(output, "the message names the registry").toContain(registryHost(sandbox));
-      expect(output, "the message says nothing was changed").toMatch(/nothing (?:was|has been) changed/iu);
-      expect(output, "the message names a command that checks the registry").toContain("npm ping");
-    });
+    expect(output, "the message names the registry").toContain(registryHost(sandbox));
+    expect(output, "the message says nothing was changed").toMatch(/nothing (?:was|has been) changed/iu);
+    expect(output, "the message names a command that checks the registry").toContain("npm ping");
   }, FAILED_UPDATE_CAP_MS + 60_000);
 });

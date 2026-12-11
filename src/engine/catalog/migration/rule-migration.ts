@@ -14,6 +14,8 @@ import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { compiledCodeRuleLanguageNotSupported } from "../../code-rule/code-rule-compile.js";
+import type { CodeRuleLanguageNotSupported } from "../../code-rule/code-rule-language-support.js";
 import { codeRuleSchema, type CodeRule } from "../../code-rule/code-rule-schema.js";
 import { removeScratch, replaceFileSync } from "../../file-replace.js";
 import { GitUnavailableError, runGitAsync } from "../../git.js";
@@ -149,6 +151,8 @@ export interface WrittenMigratedRule {
   readonly helperPaths: readonly string[];
   readonly mode: RuleMode;
   readonly warnings: readonly string[];
+  /** Why the written JSON code rule does not run yet (unsupported language or capability), if any. */
+  readonly inactive?: CodeRuleLanguageNotSupported;
 }
 
 /** A requested rule that is already loaded from the checkout's `.rerail/rules/` directory. */
@@ -706,11 +710,6 @@ function migratedJsonCodeRule(rule: CodeRule, effectiveMode: RuleMode, folders: 
   };
 }
 
-/** Serialize a JSON code rule with baked `effectiveMode` and subfolder `scope.include` scoping when attached to subfolders. */
-function serializeJsonCodeRule(rule: CodeRule, effectiveMode: RuleMode, folders: readonly string[]): string {
-  return `${JSON.stringify(migratedJsonCodeRule(rule, effectiveMode, folders), null, 2)}\n`;
-}
-
 /** Insert `line` right after the `.mode` line (or `.policy` line, else at the start of `source`). */
 function insertDirectiveAfterHeader(source: string, line: string, preferAfterMode: boolean): string {
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
@@ -1011,6 +1010,7 @@ export async function migrateLibraryRulesToCheckout(
     }
 
     let content: string;
+    let migratedCodeRule: CodeRule | undefined;
     let writtenMode: RuleMode = effectiveMode;
     const warnings: string[] = [];
     let helpers: PreparedHelperFile[] = [];
@@ -1034,7 +1034,8 @@ export async function migrateLibraryRulesToCheckout(
       writtenMode = effectiveMode === "block" ? rule.document.rule.mode : effectiveMode;
       warnings.push(...serialized.warnings);
     } else if (rule.document.kind === "code") {
-      content = serializeJsonCodeRule(rule.document.rule, effectiveMode, folders);
+      migratedCodeRule = migratedJsonCodeRule(rule.document.rule, effectiveMode, folders);
+      content = `${JSON.stringify(migratedCodeRule, null, 2)}\n`;
     } else {
       const subfolderOnly = folders.length > 0 && !folders.includes("");
       if (subfolderOnly) {
@@ -1077,6 +1078,8 @@ export async function migrateLibraryRulesToCheckout(
       continue;
     }
 
+    const inactive = migratedCodeRule === undefined ? undefined : compiledCodeRuleLanguageNotSupported(migratedCodeRule);
+
     written.push({
       ruleId,
       kind,
@@ -1086,6 +1089,7 @@ export async function migrateLibraryRulesToCheckout(
       helperPaths: helpers.map(helper => helper.gitRelPath),
       mode: writtenMode,
       warnings,
+      ...(inactive === undefined ? {} : { inactive }),
     });
   }
 
