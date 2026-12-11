@@ -1,0 +1,1 @@
+`/rerail-create` no longer argues against a rule for a convention your code does not follow yet. When most of the repository does the opposite, it asks once whether you are adopting the convention, then offers Log or a scope that leaves existing code alone, and names what following the rule needs, such as a missing dependency.

@@ -237,7 +237,8 @@ The repo pass skips, and counts without naming:
 
 - **Cases.** All pass, including a near miss: code that looks like a violation but is not.
 - **Repo matches.** Each is a real violation, and there are a handful, not hundreds. Hundreds mean the repo's
-  convention says otherwise.
+  convention says otherwise, unless you are adopting a new one: then they are the code that has not changed yet, and
+  Log or a scope that leaves that code alone lets the rule start without steering every edit near it.
 - **Message.** Following it cannot break working code.
 
 [Rule quality](../skills/rerail-create/references/rule-quality.md) has the gates, the five kinds of harmful steering, and
@@ -248,7 +249,8 @@ the fix ladder for a misfiring rule.
 A rule's mode decides whether the agent hears about a violation.
 
 - **Steer (`steer`)** tells the agent in the session. Use it when you are sure of the rule.
-- **Log (`log`)** records it and tells no one. Use it on trial, or when existing code breaks it too often.
+- **Log (`log`)** records it and tells no one. Use it on trial, for a convention you are adopting, or when existing code
+  breaks it too often.
 
 A rule from `/rerail-create` is never `block`. New rules go in the repository's own `.rerail/rules/` folder.
 
