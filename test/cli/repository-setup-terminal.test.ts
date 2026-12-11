@@ -13,7 +13,7 @@ vi.mock("../../src/engine/catalog/rule-pack-matcher.js", async (importOriginal) 
   return { ...actual, scanRepository: (root: string) => (readsRepository(root), actual.scanRepository(root)) };
 });
 import { createRerailApi, DatabaseApiStores, operations } from "../../src/api/index.js";
-import { runSetup, startRerail, watchRepositoryStart } from "../../src/cli/repository-setup.js";
+import { runSetup, startRerail } from "../../src/cli/repository-setup.js";
 import { TerminalInput, type TerminalInputStream } from "../../src/cli/setup-menu.js";
 import { openRerailDatabase, recordCheckout, setUpRepository } from "../../src/engine/index.js";
 import { setRepositoryStarted, stopRerail, workspaceStartState } from "../../src/runtime/index.js";
@@ -357,9 +357,14 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
       choose: (menu, signal) => input.choose(menu, signal),
       text: () => said.join("\n"),
     };
+    const dbWatch = fakeDatabaseWatch(setup.databasePath);
     const environment = fakeSetupEnvironment();
     try {
-      const pending = startRerail(setup.repo, io, { databasePath: setup.databasePath, environment });
+      const pending = startRerail(setup.repo, io, {
+        databasePath: setup.databasePath,
+        environment,
+        externalStartWatch: dbWatch.externalStartWatch,
+      });
       await menuDrawn.promise;
 
       const response = await app.request("/api/repository/start", {
@@ -369,6 +374,7 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ repository: { state: "not-set-up", started: true, setUp: false } });
+      await dbWatch.notify();
 
       const report = await pending;
       expect(report).toMatchObject({ previous: "stopped", setUpRan: true, cancelled: false, status: "started" });
@@ -391,6 +397,7 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     const { repositoryKey } = recordCheckout(database, setup.repo, "person");
     database.$client.close();
 
+    const dbWatch = fakeDatabaseWatch(setup.databasePath);
     const promptWaiting = Promise.withResolvers<void>();
     const said: string[] = [];
     const io: Recorded = {
@@ -405,7 +412,11 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
       text: () => said.join("\n"),
     };
     const environment = fakeSetupEnvironment();
-    const pending = startRerail(setup.repo, io, { databasePath: setup.databasePath, environment });
+    const pending = startRerail(setup.repo, io, {
+      databasePath: setup.databasePath,
+      environment,
+      externalStartWatch: dbWatch.externalStartWatch,
+    });
     await promptWaiting.promise;
 
     // Dashboard (or another terminal) sets up the repo with no packs and starts it.
@@ -416,6 +427,7 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     } finally {
       writer.$client.close();
     }
+    await dbWatch.notify();
 
     const report = await pending;
     expect(report).toMatchObject({ setUpRan: true, cancelled: false, status: "started" });
@@ -486,7 +498,7 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "link" }]);
   });
 
-  it("does not auto-resolve a repository that was already not-set-up before start ran, until it is set up externally", async () => {
+  it("does not auto-resolve at the confirm question when the repository was already not-set-up before start ran, until set up externally", async () => {
     const setup = await fixture();
     const database = openRerailDatabase(setup.databasePath);
     const { repositoryKey } = recordCheckout(database, setup.repo, "person");
@@ -496,17 +508,24 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
 
     const other = gitRepository(join(setup.root, "other-repo"));
     const dbWatch = fakeDatabaseWatch(setup.databasePath);
-    const promptWaiting = Promise.withResolvers<AbortSignal | undefined>();
+    const confirmWaiting = Promise.withResolvers<AbortSignal | undefined>();
     const said: string[] = [];
+    let promptCount = 0;
     const io: Recorded = {
       lane: "terminal",
       said,
       say: text => { said.push(text); },
-      choose: (_menu, signal) => new Promise(resolve => {
-        promptWaiting.resolve(signal);
-        if (signal?.aborted) { resolve(undefined); return; }
-        signal?.addEventListener("abort", () => resolve(undefined), { once: true });
-      }),
+      choose: (menu, signal) => {
+        promptCount += 1;
+        // Advance past read-repo so the test exercises confirmLoop (`resolveOnNotSetUp: true`).
+        if (promptCount === 1) return Promise.resolve(0);
+        expect(stripAnsi(menu.frame(0))).toContain("Yes, start Rerail");
+        return new Promise(resolve => {
+          confirmWaiting.resolve(signal);
+          if (signal?.aborted) { resolve(undefined); return; }
+          signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+        });
+      },
       text: () => said.join("\n"),
     };
     const environment = fakeSetupEnvironment();
@@ -515,9 +534,10 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
       environment,
       externalStartWatch: dbWatch.externalStartWatch,
     });
-    const signal = await promptWaiting.promise;
+    const signal = await confirmWaiting.promise;
+    expect(signal?.aborted).toBe(false);
 
-    // Starting a different repository does not resolve acme-api's prompt, even after the watcher handles the commit.
+    // Starting a different repository does not resolve acme-api's confirm prompt, even after the watcher handles the commit.
     const writer = openRerailDatabase(setup.databasePath);
     try {
       const otherCheckout = recordCheckout(writer, other, "person");
@@ -540,34 +560,64 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
 
     const report = await pending;
     expect(report).toMatchObject({ previous: "not-set-up", setUpRan: true, cancelled: false, status: "started" });
+    expect(selected(setup)).toEqual([]);
     expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
   });
 
-  it("does not fire on not-set-up when the baseline state could not be read, firing only once started", async () => {
+  it("leaves the Change rule packs prompt open on an outside not-set-up start, resolving only once set up", async () => {
     const setup = await fixture();
-    const database = openRerailDatabase(setup.databasePath);
-    const { repositoryKey } = recordCheckout(database, setup.repo, "person");
-    setRepositoryStarted(database, repositoryKey, true);
-    database.$client.close();
+    const { repositoryKey } = offerReview(setup);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("stopped");
 
     const dbWatch = fakeDatabaseWatch(setup.databasePath);
-    const seen: string[] = [];
-    const stop = watchRepositoryStart(setup.repo, setup.databasePath, undefined, state => { seen.push(state); }, {
-      ...dbWatch.externalStartWatch,
-      resolveOnNotSetUp: true,
+    const askWaiting = Promise.withResolvers<AbortSignal | undefined>();
+    const said: string[] = [];
+    const io: Recorded = {
+      lane: "terminal",
+      said,
+      say: text => { said.push(text); },
+      // Pick "2. Change rule packs…" so the person is typing custom packs rather than confirming the offered set.
+      choose: async () => 1,
+      ask: (_prompt, signal) => new Promise(resolve => {
+        askWaiting.resolve(signal);
+        if (signal?.aborted) { resolve(undefined); return; }
+        signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+      }),
+      text: () => said.join("\n"),
+    };
+    const environment = fakeSetupEnvironment();
+    const pending = startRerail(setup.repo, io, {
+      databasePath: setup.databasePath,
+      environment,
+      externalStartWatch: dbWatch.externalStartWatch,
     });
+    const signal = await askWaiting.promise;
+
+    // Outside start without set-up must not install the declined recommended packs.
+    const startWriter = openRerailDatabase(setup.databasePath);
     try {
-      expect(seen).toEqual([]);
-      const writer = openRerailDatabase(setup.databasePath);
-      try {
-        setUpRepository(writer, repositoryKey, { packs: [] });
-      } finally {
-        writer.$client.close();
-      }
-      await dbWatch.notify();
-      expect(seen).toEqual(["started"]);
+      setRepositoryStarted(startWriter, repositoryKey, true);
     } finally {
-      stop();
+      startWriter.$client.close();
     }
+    await dbWatch.notify();
+    expect(signal?.aborted).toBe(false);
+    expect(selected(setup)).toEqual([]);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("not-set-up");
+
+    // Once set up externally, state becomes `started` and the prompt resolves keeping the external set-up.
+    const setUpWriter = openRerailDatabase(setup.databasePath);
+    try {
+      setUpRepository(setUpWriter, repositoryKey, { packs: [] });
+    } finally {
+      setUpWriter.$client.close();
+    }
+    await dbWatch.notify();
+
+    const report = await pending;
+    expect(report).toMatchObject({ setUpRan: true, cancelled: false, status: "started", ruleCount: 0 });
+    expect(selected(setup)).toEqual([]);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    expect(environment.connections).toEqual([{ agents: ["claude-code", "cursor"], repoRoot: setup.repo }]);
   });
 });

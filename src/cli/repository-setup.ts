@@ -291,37 +291,24 @@ type PacksResult =
 const isInteractiveTerminal = (io: RepositorySetupIo): boolean =>
   io.lane === "terminal" && (io.choose !== undefined || io.ask !== undefined);
 
-/** Read `root`'s start state without creating the database or failing on a transient read error. */
-function safeWorkspaceStartState(root: string, databasePath: string): RepositoryStartState | undefined {
-  const probe = createWorkspaceStartProbe(databasePath, root);
-  try {
-    return probe.state();
-  } finally {
-    probe.close();
-  }
-}
-
 /**
  * Watches `databasePath` for another process (the dashboard, another CLI, a coding agent) starting or setting up
  * `root` while a terminal prompt waits. Always fires `onExternal("started")` when `root` becomes `started` (set up
  * and started). When `resolveOnNotSetUp` is true (the final start confirmation prompt), also fires
- * `onExternal("not-set-up")` when `root` transitions from `stopped` (initially, or seen while watching) to
- * `not-set-up` (as `POST /api/repository/start` leaves a recorded-but-not-set-up repository). When `initialState` is
- * undefined (unreadable baseline), starts with `sawStopped` false so only `started` (or a later observed
- * `stopped` → `not-set-up`) resolves the prompt. Returns the stop function that closes the feed and any read-only DB
- * handle.
+ * `onExternal("not-set-up")` once `root` has been observed `stopped` and then transitions to `not-set-up` (as
+ * `POST /api/repository/start` leaves a recorded-but-not-set-up repository). Returns the stop function that closes the
+ * feed and any read-only DB handle.
  */
-export function watchRepositoryStart(
+function watchRepositoryStart(
   root: string,
   databasePath: string,
-  initialState: RepositoryStartState | undefined,
   onExternal: (state: ExternalStartState) => void,
   options: ExternalStartWatchOptions & { readonly resolveOnNotSetUp?: boolean } = {},
 ): () => void {
   const probe = createWorkspaceStartProbe(databasePath, root);
   const resolveOnNotSetUp = options.resolveOnNotSetUp === true;
   let closed = false;
-  let sawStopped = initialState === "stopped";
+  let sawStopped = false;
   let stopListening: (() => void) | undefined;
 
   const stop = (): void => {
@@ -354,7 +341,7 @@ export function watchRepositoryStart(
   stopListening = feed.listen(notice => {
     if (notice === "data" || notice === "beat") check();
   });
-  // Read once immediately to catch a start that landed before the prompt started and establish SQLite's snapshot.
+  // Read once immediately: catches an already-started repo, records `stopped` as the baseline, and establishes SQLite's snapshot.
   check();
   return stop;
 }
@@ -370,10 +357,9 @@ async function promptWhileWatching<T>(
   prompt: (signal?: AbortSignal) => Promise<T>,
 ): Promise<{ readonly kind: "answered"; readonly value: T } | { readonly kind: "external"; readonly state: ExternalStartState }> {
   if (!isInteractiveTerminal(run.io) || repository === undefined) return { kind: "answered", value: await prompt(undefined) };
-  const initialState = resolveOnNotSetUp ? safeWorkspaceStartState(repository.root, run.databasePath) : undefined;
   const controller = new AbortController();
   let external: ExternalStartState | undefined;
-  const stop = watchRepositoryStart(repository.root, run.databasePath, initialState, state => {
+  const stop = watchRepositoryStart(repository.root, run.databasePath, state => {
     external = state;
     controller.abort();
   }, { ...run.request.externalStartWatch, resolveOnNotSetUp });
@@ -582,16 +568,11 @@ export function pickPacks(line: string, available: readonly AvailablePack[]): Pa
   return picked;
 }
 
-async function askPacks(
-  run: Run,
-  repository: Repository,
-  available: readonly AvailablePack[],
-  resolveOnNotSetUp = false,
-): Promise<PacksResult> {
+async function askPacks(run: Run, repository: Repository, available: readonly AvailablePack[]): Promise<PacksResult> {
   const { io } = run;
   const askLine = io.ask;
   if (askLine === undefined) return { kind: "halted" };
-  const result = await promptWhileWatching(run, repository, resolveOnNotSetUp, async signal => {
+  const result = await promptWhileWatching(run, repository, false, async signal => {
     for (;;) {
       const line = await askLine(renderPacksPrompt({ available }), signal);
       if (line === undefined) return undefined;
@@ -1102,12 +1083,8 @@ async function confirmLoop(run: Run, repository: Repository, offering: Offering,
     if (picked.kind === "halted") return halted(run.io);
     if (picked.key === "not-now") return notNow(run);
     if (picked.key === "choose") {
-      const chosen = await askPacks(run, repository, offering.available, true);
-      if (chosen.kind === "external") {
-        const done = await finishExternalConfirm(chosen.state);
-        if (done !== undefined) return done;
-        continue;
-      }
+      const chosen = await askPacks(run, repository, offering.available);
+      if (chosen.kind === "external") return externalAlreadySetUp(run, repository);
       if (chosen.kind === "halted") return halted(run.io);
       const problem = await installAnswered(run, chosen.packs);
       if (problem === undefined) return start(run, repository, chosenPacks(chosenRecommendations(run, repository, chosen.packs, true), true));
