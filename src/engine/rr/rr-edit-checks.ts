@@ -28,7 +28,8 @@ import { editViolations, type ReportBase } from "../code-rule/edit-findings/gene
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import type { CheckoutRrSession, RrSessionCheck, RrSessionFindings } from "./rr-checkout-session.js";
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
-import { rrRunOptions, rrRunPolicies, rrRunPolicyIds } from "./rr-runner.js";
+import { ruleSetFingerprints } from "./rr-over-budget.js";
+import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny } from "./rr-rule-scope.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
@@ -115,7 +116,7 @@ export class RerailEditChecks {
     if (written.length === 0) return;
     const check = this.#begin(written, owner);
     if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
-    const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), ids: rrRunPolicyIds(check.rules) });
+    const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), fingerprints: ruleSetFingerprints(check.rules) });
     await this.#settle(check, ran);
   }
 
@@ -133,7 +134,7 @@ export class RerailEditChecks {
    */
   warm(): Promise<void> {
     const { rules } = unchangedRules(this.#host.rules().filter(isOn));
-    return this.#host.session.warm({ policies: rrRunPolicies(rules), options: rrRunOptions(rules), ids: rrRunPolicyIds(rules) });
+    return this.#host.session.warm({ policies: rrRunPolicies(rules), options: rrRunOptions(rules), fingerprints: ruleSetFingerprints(rules) });
   }
 
   /**

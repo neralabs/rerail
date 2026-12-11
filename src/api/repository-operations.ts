@@ -68,7 +68,8 @@ import {
   retireMergedLibraryRules,
 } from "../engine/catalog/migration/rule-migration.js";
 import { recordedRuleCatalog, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleOrigin, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
-import { type BudgetStop, budgetStops, clearBudgetStops, repositoryOf } from "../engine/rr/rr-over-budget.js";
+import { rerailRuleFiles } from "../engine/catalog/rerail-rules/rerail-rule.js";
+import { type BudgetStop, budgetStops, clearBudgetStops, repositoryOf, ruleFingerprint } from "../engine/rr/rr-over-budget.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
 import { ApiError, defineOperation, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
@@ -436,13 +437,16 @@ function ruleDatesOf(db: RerailDatabase, repositoryKey: string): RuleDates {
  * The `.rerail` rules of repository `repositoryKey` that Rerail turned off, by rule id: a run of their set over one of
  * its checkouts passed a budget, and the person has not acted since (decision 0796, `rr-over-budget.ts`).
  * A stop is the repository's where it was made in the common Git folder of one of its recorded checkouts, or one of
- * them ran or skipped the set (a checkout outside Git is its own repository). The latest stop of a rule wins.
+ * them ran or skipped the set (a checkout outside Git is its own repository). Each rule id gives the stops holding it,
+ * oldest first; a rule reads as turned off only by one that holds it as it is now (`stoppedInactive`).
  */
-export function stoppedRules(stores: RerailApiStores, repositoryKey: string): ReadonlyMap<string, BudgetStop> {
+export function stoppedRules(stores: RerailApiStores, repositoryKey: string): ReadonlyMap<string, readonly BudgetStop[]> {
   const stops = budgetStops();
   if (stops.length === 0) return new Map();
   const mine = repositoryStops(stores, repositoryKey);
-  return new Map(stops.filter(mine).flatMap(stop => stop.ruleIds.map(id => [id, stop] as const)));
+  const byRule = new Map<string, BudgetStop[]>();
+  for (const stop of stops.filter(mine)) for (const id of stop.ruleIds) byRule.set(id, [...(byRule.get(id) ?? []), stop]);
+  return byRule;
 }
 
 /** Whether a stop is repository `repositoryKey`'s, as {@link stoppedRules} reads it: what Try again ends too. */
@@ -469,18 +473,30 @@ function repositoryCheckoutPaths(stores: RerailApiStores, repositoryKey: string)
     .where(eq(checkouts.repositoryKey, repositoryKey)).all().map(row => row.path));
 }
 
-/** Why `rule` does not run, where it is a `.rerail` rule Rerail turned off (`stopped`); undefined otherwise. */
-function stoppedInactive(rule: EffectiveRule, stopped: ReadonlyMap<string, BudgetStop>): InactiveRule | undefined {
+/**
+ * Why `rule` does not run, where it is a `.rerail` rule Rerail turned off (`stopped`) as it is now: its files and
+ * values as the stop holds them. An edited rule, or one with other values, runs, so it reads as running at once.
+ */
+function stoppedInactive(rule: EffectiveRule, stopped: ReadonlyMap<string, readonly BudgetStop[]>): InactiveRule | undefined {
   if (rule.document.kind !== "rerail") return undefined;
-  const stop = stopped.get(rule.document.rule.id);
+  const stops = stopped.get(rule.document.rule.id);
+  if (stops === undefined) return undefined;
+  const now = ruleFingerprint(rerailRuleFiles(rule.document.rule), rule.config);
+  const stop = stops.findLast(each => each.rules[rule.document.rule.id] === now);
   return stop === undefined ? undefined : budgetStopInactive(stop);
+}
+
+/** `record`, given why Rerail turned its rule off (`inactive`) where nothing else keeps it from running first. */
+function withStopped<T extends object>(record: T, inactive: InactiveRule | undefined): T | (T & { inactive: InactiveRule }) {
+  if (inactive === undefined || "inactive" in record && record.inactive !== undefined) return record;
+  return { ...record, inactive };
 }
 
 function effectiveRuleRecord(
   rule: EffectiveRule,
   dates: RuleDates,
   catalog: RuleCatalog,
-  stopped: ReadonlyMap<string, BudgetStop> = new Map(),
+  stopped: ReadonlyMap<string, readonly BudgetStop[]>,
 ): z.infer<typeof repositoryRulesSchema>["rules"][number] {
   const isWorktreeRule = rule.source.kind === "pack" && rule.source.packId === WORKTREE_PACK_ID;
   const hasLocalFallback = isWorktreeRule && dates.localFallbacks.has(rule.document.rule.id);
@@ -505,9 +521,7 @@ function effectiveRuleRecord(
     revision: rule.revision,
     payloadHash: rule.payloadHash,
   };
-  const record = ruleDocumentRecord(rule.document, rule.notRun);
-  const inactive = stoppedInactive(rule, stopped);
-  return { ...record, ...(inactive === undefined || "inactive" in record && record.inactive !== undefined ? {} : { inactive }), ...shared };
+  return { ...withStopped(ruleDocumentRecord(rule.document, rule.notRun), stoppedInactive(rule, stopped)), ...shared };
 }
 
 /** How many rules a repository has, one per rule id however many folders add it, and how many of them run. */

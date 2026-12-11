@@ -166,7 +166,7 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     const root = installDom();
     twoStopped();
     renderBudgetStops(root);
-    expect(root.textContent).toContain("Rerail turned 2 rules off in every checkout of this repo: a run of them took longer than their budget.");
+    expect(root.textContent).toContain("Rerail turned 2 rules off in every checkout of this repo: a run of them passed their budget.");
     expect(root.findButtons("detail").map(button => button.getAttribute("data-i"))).toEqual(["complexity-cyclomatic-typescript", "complexity-cyclomatic-javascript"]);
     expect(root.findButtons("tryagainall").map(button => button.textContent)).toEqual(["Try them all again"]);
   });

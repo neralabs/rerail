@@ -26,11 +26,12 @@ it off, and says so on every surface the person and the agent read, with what br
    (`rr-budget-stops.json`), so a restarted daemon does not make the same run again. It ends only where:
    - the budget the run passed is set higher (`RERAIL_RR_DEADLINE_MS`, `RERAIL_RR_MEMORY_MB`) than when the stop was
      made, or an override that set it lower is taken away, read once the daemon restarts with the new value;
-   - a rule file of the set changes (a pack update or an edit), or its options, or a rule is turned off or on: the
-     set's key holds each file's bytes, so that is another set, which runs; a worktree whose own copy of a rule
-     differs runs it too, and leaves the other checkouts' stop alone;
-   - the person chooses Try again in the dashboard (`repository_rules_try_again`, people only), for the rule or for
-     every rule of the repository Rerail turned off.
+   - a rule file of the set changes (a pack update or an edit), or its options, or a rule is turned off or on: that is
+     another set, which runs. A set is its rules, each as it is (`ruleFingerprint`): the SHA-256 of each file it was
+     read from as the catalog read it, which a run checks before reading them, and its option values. A worktree whose
+     own copy of a rule differs runs it too, and leaves the other checkouts' stop alone;
+   - the person chooses Try again in the dashboard (`repository_rules_try_again`, people only), for the set holding a
+     rule, all its rules, or for every set of the repository Rerail turned off.
    No time ends it. A rule a cold run of any set completed with, or that a later stop names, is taken out of a stop,
    on disk, where the run held it as the stop does (each of its files' bytes and values), and a stop none of whose
    rules is left ends (`clearStop`, `rememberStop`).
@@ -43,8 +44,9 @@ it off, and says so on every surface the person and the agent read, with what br
    were skipped since and what brings it back, and the same facts as fields (`since`, `checkouts`). It is not counted
    among the rules that are on, in the rules list or the repository list (`repositoryRuleCounts`). The answer's entity
    tag carries `budgetStopsVersion`, since the stops are not in the database. The rule's own setting is untouched.
-   The answer reads stops by rule id for the whole repository: in a worktree whose own copy of a rule differs from
-   the stopped one, that rule runs, yet reads as turned off there too, until the stop ends.
+   A rule reads as turned off only where a stop holds it as it is now: an edited rule, or one with other values,
+   runs at its next check, so it reads as running at once, though the stop of its old version stays for any checkout
+   that still holds that version.
 4. **The dashboard says so where the person looks.** The Overview opens with a banner naming the rules Rerail turned
    off, each opening its panel, with Try again for all of them; the rules list badges each `Turned off by Rerail`; its
    panel heads `Turned off by Rerail: over budget.` with the reason and a Try again button.
@@ -71,7 +73,8 @@ for a check (another checkout's cold run of the same set reads more, under a lon
 
 - `rr-over-budget.test.ts`: a stop holds until a run completes, keeping when it began; it is kept across a restart in
   the Rerail home; it ends where a low override is taken away, for a first run and a check, and where its budget is
-  set higher, not where it is lowered or the other budget raised; a changed rule file is another set; Try again ends
+  set higher, not where it is lowered or the other budget raised; a changed rule file or other values is another set,
+  while the stop keeps the rule as it was; Try again ends
   the stops of the rule named or all of the repository's; in a Git repository a stop holds in a worktree, a run
   completing in either ends it for both, and a worktree whose own copy of a rule differs runs it and leaves the stop;
   a completed run takes its rules out of other stops, which stays so after a restart; a later stop takes over its
@@ -87,7 +90,8 @@ for a check (another checkout's cold run of the same set reads more, under a lon
 - `api-rule-settings.test.ts`: a `.rerail` rule of a stopped set reads as on, `inactive` `budget-stop` with its
   reason, since and checkouts, under a new entity tag; the repository's count of rules that are on drops by one; a
   session's status line answer counts it apart, and no longer once the person turns it off; Try again is refused to a coding agent and, from a person, runs it
-  again; a stop made through a link to the checkout is still the repository's.
+  again; a stop made through a link to the checkout is still the repository's; once the rule is edited, it reads as
+  running and counts as on, and the status line counts it no longer.
 - `ui-rule-not-running.test.ts`: the dashboard reads such a rule as not running, turned off by Rerail, with the API's
   reason, and does not count it as on.
 - `ui-rule-not-running.test.ts`, rendered: the rule's panel heads `Turned off by Rerail: over budget.` with the reason and Try again

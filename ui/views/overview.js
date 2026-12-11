@@ -159,14 +159,31 @@ function renderLeftOut(root) {
  */
 export function renderBudgetStops(root) {
   const stopped = rulesArray().filter(stored => stored.enabled && isBudgetStopped(stored));
+  setContent(root, JSON.stringify(stopped.map(stored => stored.rule.id)), () => (stopped.length === 0 ? null : budgetStopsBanner(stopped)));
+}
+
+/** The words of the budget-stops banner for one rule or several. */
+const STOP_WORDS = {
+  one: { them: "it", their: "its", stay: "It stays", do: "does", open: "it", again: "Try again" },
+  many: { them: "them", their: "their", stay: "They stay", do: "do", open: "one", again: "Try them all again" },
+};
+
+/** The budget-stops banner naming `stopped`, each a button that opens its panel. */
+function budgetStopsBanner(stopped) {
   const n = stopped.length;
-  const ids = stopped.map(stored => stored.rule.id);
-  setContent(root, JSON.stringify(ids), () => (n === 0 ? null : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-    h("b", null, `Rerail turned ${fmt(n)} ${plural(n, "rule")} off in every checkout of this repo: a run of ${n === 1 ? "it" : "them"} took longer than ${n === 1 ? "its" : "their"} budget.`),
-    h("p", null, `${n === 1 ? "It stays" : "They stay"} on in your settings, but ${n === 1 ? "does" : "do"} not check any edit until you act. Open ${n === 1 ? "it" : "one"} for why and what to do: `,
-      ...stopped.flatMap((stored, i) => [i === 0 ? "" : i === n - 1 ? " and " : ", ",
+  const w = n === 1 ? STOP_WORDS.one : STOP_WORDS.many;
+  return h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
+    h("b", null, `Rerail turned ${fmt(n)} ${plural(n, "rule")} off in every checkout of this repo: a run of ${w.them} passed ${w.their} budget.`),
+    h("p", null, `${w.stay} on in your settings, but ${w.do} not check any edit until you act. Open ${w.open} for why and what to do: `,
+      ...stopped.flatMap((stored, i) => [listSeparator(i, n),
         h("button.btn.sm.ghost.link", { "data-act": "detail", "data-i": stored.rule.id }, titleOf(stored))]), "."),
-    h("p.acts", null, h("button.btn.sm.solid", { "data-act": "tryagainall" }, n === 1 ? "Try again" : "Try them all again"))))));
+    h("p.acts", null, h("button.btn.sm.solid", { "data-act": "tryagainall" }, w.again))));
+}
+
+/** What goes before item `i` of `n` in a list read as a sentence: "a", "a and b", "a, b and c". */
+function listSeparator(i, n) {
+  if (i === 0) return "";
+  return i === n - 1 ? " and " : ", ";
 }
 
 /**

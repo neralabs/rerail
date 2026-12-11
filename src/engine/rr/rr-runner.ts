@@ -42,11 +42,6 @@ export function rrRunPolicies(rules: readonly RunRule[]): string[] {
   return rules.flatMap(rule => rule.documents.map(document => document.path));
 }
 
-/** The id of the rule each of `rrRunPolicies(rules)` is of, in the same order: a run's `ids`. */
-export function rrRunPolicyIds(rules: readonly (RunRule & { readonly id: string })[]): string[] {
-  return rules.flatMap(rule => rule.documents.map(() => rule.id));
-}
-
 /** The option values of the `rules` a repository sets any for, by rule file, each document of a rule given its values: a run's `options`. */
 export function rrRunOptions(rules: readonly RunRule[]): Record<string, Readonly<Record<string, unknown>>> {
   return Object.fromEntries(rules.flatMap(({ documents, config }) => (config === null ? [] : documents.map(document => [document.path, config] as const))));

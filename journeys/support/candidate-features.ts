@@ -160,7 +160,7 @@ export function uninstallDryRuns(version: string): string[][] {
   return [["install", "--remove", "--keep-data", "--dry-run"], ["install", "--remove", "--delete-data", "--dry-run"]];
 }
 
-// TODO(PR 1629): set to the first core release that turns an over-budget `.rerail` rule off openly once one is tagged.
+// Assumes PR 1629 ships in 0.2.7; update if it ships in a later core release.
 /**
  * The first core release that turns a `.rerail` rule whose run passed its budget off until the person acts, and says so:
  * the rules answer gives it `inactive` with code `budget-stop`, and `POST /api/repository/rules/try-again` runs it

@@ -7,7 +7,7 @@ import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
-import type { BudgetStop } from "../../../src/engine/rr/rr-over-budget.js";
+import { type BudgetStop, ruleSetFingerprints } from "../../../src/engine/rr/rr-over-budget.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
@@ -119,7 +119,7 @@ describe("a session's .rerail runs of one checkout", () => {
     vi.spyOn(CheckoutRrSession.prototype, "takesChecks", "get").mockReturnValue(true);
     vi.spyOn(CheckoutRrSession.prototype, "quickWithin").mockReturnValue(true);
     const stop: BudgetStop = {
-      repository: "/repo/.git", ruleIds: ["cross-ts"], reason: "deadline", budgets: { deadlineMs: 600_000, threads: 2, memoryBytes: 1024 ** 3, store: false },
+      repository: "/repo/.git", ruleIds: ["cross-ts"], rules: { "cross-ts": "cross-ts@1" }, reason: "deadline", budgets: { deadlineMs: 600_000, threads: 2, memoryBytes: 1024 ** 3, store: false },
       passedIn: "/rr-checkout-runs", since: Date.UTC(2026, 11, 11, 12), checkouts: ["/rr-checkout-runs"],
     };
     const budgetStop = vi.spyOn(CheckoutRrSession.prototype, "budgetStop", "get").mockReturnValue(undefined);
@@ -177,7 +177,7 @@ describe("a session's .rerail runs of one checkout", () => {
     try {
       await runs.open();
       // Warm only received the cross-file rule, never the file-local rule.
-      expect(warm).toHaveBeenCalledWith({ policies: ["/rules/cross-ts.rerail"], options: {}, ids: ["cross-ts"] });
+      expect(warm).toHaveBeenCalledWith({ policies: ["/rules/cross-ts.rerail"], options: {}, fingerprints: ruleSetFingerprints([crossRule]) });
       expect(runs.takes("a.ts")).toBe(true);
       // File-local check is awaited inside the hook even though PROCESS_SLOTS is held and cross-file is not ready.
       const waited = runs.gather([edit], 1, "touched-files", "steer", "session");

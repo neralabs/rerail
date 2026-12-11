@@ -1081,8 +1081,9 @@ What brings them back is your choice:
 
 A change to the rules' files, such as a pack update, also runs them again.
 
-Rerail 0.2.6 and earlier instead kept such rules from running in every checkout of the repository until they changed
-or the daemon started again, while the dashboard still showed them on and nothing told you or the agent. Update Rerail (`rerail update`).
+Rerail 0.2.6 and earlier instead kept rules whose first run passed its budget from running in every checkout of the
+repository until they changed or the daemon started again, while the dashboard still showed them on; only each
+check's `Not checked:` and the status line's `over budget in this checkout` said so. Update Rerail (`rerail update`).
 
 Rerail 0.2.4 instead left such checks `running` for half an hour or more, then failed every rule with `ran past its
 deadline of 600000 ms` (even checks that never ran) or `the .rerail session was ended: the .rerail children of this

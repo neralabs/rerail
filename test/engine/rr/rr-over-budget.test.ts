@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
   BUDGET_STOPS_FILE, blockingStop, budgetStops, budgetStopsVersion, clearBudgetStops, clearStop, forgetBudgetStops,
-  rememberStop, repositoryOf, skippedFor,
+  rememberStop, repositoryOf, ruleFingerprint, skippedFor,
 } from "../../../src/engine/rr/rr-over-budget.js";
 import type { RrBudgets } from "../../../src/engine/rr/rr-runner.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -22,7 +23,17 @@ const ruleFile = (name: string, text = "rule"): string => {
   writeFileSync(path, text);
   return path;
 };
-const RULES = { policies: [ruleFile("a")], options: {}, ids: ["a"] };
+/** A set of the rules `files` names, each by its files as they are now, as the catalog reads them, with `config`. */
+const setOf = (files: Record<string, string[]>, config: unknown = null) => ({
+  policies: Object.values(files).flat(),
+  options: {},
+  fingerprints: Object.fromEntries(Object.entries(files).map(([id, paths]) => [
+    id, ruleFingerprint(paths.map(path => ({ sha256: createHash("sha256").update(readFileSync(path)).digest("hex") })), config),
+  ])),
+});
+/** A set of the pack rules `ids`, each one file. */
+const set = (...ids: string[]) => setOf(Object.fromEntries(ids.map(id => [id, [join(packs, `${id}.rerail`)]])));
+ruleFile("a");
 const priorDeadline = process.env.RERAIL_RR_DEADLINE_MS;
 const priorMemory = process.env.RERAIL_RR_MEMORY_MB;
 const priorHome = process.env.RERAIL_HOME;
@@ -42,71 +53,78 @@ afterAll(async () => {
 
 describe("budget stops of .rerail rule sets", () => {
   it("turns a set off until a run of it completes, keeping when it began", () => {
-    const { stop, first } = rememberStop(main, RULES, "deadline", BUDGETS, undefined, 1_000);
+    const { stop, first } = rememberStop(main, set("a"), "deadline", BUDGETS, undefined, 1_000);
     expect(first).toBe(true);
-    expect(stop).toEqual({ repository: main, ruleIds: ["a"], reason: "deadline", budgets: BUDGETS, passedIn: main, since: 1_000, checkouts: [main] });
+    expect(stop).toEqual({ repository: main, ruleIds: ["a"], rules: set("a").fingerprints, reason: "deadline", budgets: BUDGETS, passedIn: main, since: 1_000, checkouts: [main] });
     // No time ends it: only the person does.
-    expect(blockingStop(main, RULES)).toEqual(stop);
-    const again = rememberStop(main, RULES, "memory", BUDGETS, undefined, 5_000);
+    expect(blockingStop(main, set("a"))).toEqual(stop);
+    const again = rememberStop(main, set("a"), "memory", BUDGETS, undefined, 5_000);
     expect([again.first, again.stop.since, again.stop.reason]).toEqual([false, 1_000, "memory"]);
-    expect(clearStop(main, RULES)).toBe(true);
-    expect([blockingStop(main, RULES), budgetStops()]).toEqual([undefined, []]);
-    expect(clearStop(main, RULES)).toBe(false);
+    expect(clearStop(main, set("a"))).toBe(true);
+    expect([blockingStop(main, set("a")), budgetStops()]).toEqual([undefined, []]);
+    expect(clearStop(main, set("a"))).toBe(false);
   });
 
   it("keeps a stop across a restart, in the Rerail home", () => {
     const home = process.env.RERAIL_HOME!;
-    rememberStop(main, RULES, "deadline", BUDGETS, undefined, 1_000);
+    rememberStop(main, set("a"), "deadline", BUDGETS, undefined, 1_000);
     expect(existsSync(join(home, BUDGET_STOPS_FILE))).toBe(true);
     // Another Rerail home holds no stop; coming back reads the kept file again, as a restarted daemon does.
     process.env.RERAIL_HOME = join(folders, "other-home");
-    expect(blockingStop(main, RULES)).toBeUndefined();
+    expect(blockingStop(main, set("a"))).toBeUndefined();
     process.env.RERAIL_HOME = home;
-    expect(blockingStop(main, RULES)).toMatchObject({ since: 1_000, passedIn: main });
+    expect(blockingStop(main, set("a"))).toMatchObject({ since: 1_000, passedIn: main });
   });
 
   it("ends where an override that set a low deadline is taken away, for a first run and for a check", () => {
     process.env.RERAIL_RR_DEADLINE_MS = "1000";
-    rememberStop(main, RULES, "deadline", { ...BUDGETS, deadlineMs: 1_000 }, undefined, 0);
-    expect(blockingStop(main, RULES)).toBeDefined();
+    rememberStop(main, set("a"), "deadline", { ...BUDGETS, deadlineMs: 1_000 }, undefined, 0);
+    expect(blockingStop(main, set("a"))).toBeDefined();
     delete process.env.RERAIL_RR_DEADLINE_MS;
-    expect(blockingStop(main, RULES)).toBeUndefined();
+    expect(blockingStop(main, set("a"))).toBeUndefined();
     process.env.RERAIL_RR_DEADLINE_MS = "1000";
-    rememberStop(main, RULES, "deadline", { ...BUDGETS, deadlineMs: 1_000 }, 300_000, 0);
+    rememberStop(main, set("a"), "deadline", { ...BUDGETS, deadlineMs: 1_000 }, 300_000, 0);
     delete process.env.RERAIL_RR_DEADLINE_MS;
-    expect(blockingStop(main, RULES)).toBeUndefined();
+    expect(blockingStop(main, set("a"))).toBeUndefined();
   });
 
   it("ends where the budget the run passed was set higher since, and not where it was lowered or the other budget raised", () => {
     process.env.RERAIL_RR_DEADLINE_MS = "600000";
-    rememberStop(main, RULES, "deadline", BUDGETS, undefined, 0);
+    rememberStop(main, set("a"), "deadline", BUDGETS, undefined, 0);
     process.env.RERAIL_RR_DEADLINE_MS = "300000";
     process.env.RERAIL_RR_MEMORY_MB = "65536";
-    expect(blockingStop(main, RULES)).toBeDefined();
+    expect(blockingStop(main, set("a"))).toBeDefined();
     process.env.RERAIL_RR_DEADLINE_MS = "900000";
-    expect(blockingStop(main, RULES)).toBeUndefined();
-    rememberStop(main, RULES, "memory", BUDGETS, undefined, 0);
-    expect(blockingStop(main, RULES)).toBeDefined();
+    expect(blockingStop(main, set("a"))).toBeUndefined();
+    rememberStop(main, set("a"), "memory", BUDGETS, undefined, 0);
+    expect(blockingStop(main, set("a"))).toBeDefined();
     // The dashboard's list drops it as soon as it is read, before the set's next check.
     process.env.RERAIL_RR_MEMORY_MB = "131072";
     expect(budgetStops()).toEqual([]);
-    expect(blockingStop(main, RULES)).toBeUndefined();
+    expect(blockingStop(main, set("a"))).toBeUndefined();
   });
 
-  it("is another set, which runs, once a rule file of the set changes", () => {
-    rememberStop(main, RULES, "deadline", BUDGETS, undefined, 0);
-    expect(blockingStop(main, RULES)).toBeDefined();
+  it("is another set, which runs, once a rule file of the set changes or its values do", () => {
+    const before = set("a");
+    rememberStop(main, before, "deadline", BUDGETS, undefined, 0);
+    expect(blockingStop(main, set("a"))).toBeDefined();
+    expect(blockingStop(main, setOf({ a: [join(packs, "a.rerail")] }, { max: 3 }))).toBeUndefined();
     ruleFile("a", "rule, edited");
-    expect(blockingStop(main, RULES)).toBeUndefined();
+    const edited = set("a");
+    expect(blockingStop(main, edited)).toBeUndefined();
+    // The stop holds the rule as it was: the rule as it is now is not the one it shows as turned off.
+    expect(budgetStops().map(stop => stop.rules)).toEqual([before.fingerprints]);
+    expect(edited.fingerprints.a).not.toBe(before.fingerprints.a);
   });
 
   it("ends at Try again for the repository's stops of the rule named, or all of them", () => {
-    const other = { policies: [ruleFile("b")], options: {}, ids: ["b"] };
-    rememberStop(main, RULES, "deadline", BUDGETS, undefined, 0);
+    ruleFile("b");
+    const other = set("b");
+    rememberStop(main, set("a"), "deadline", BUDGETS, undefined, 0);
     rememberStop(main, other, "deadline", BUDGETS, undefined, 0);
     expect(clearBudgetStops(stop => stop.repository === join(folders, "elsewhere"))).toBe(0);
     expect(clearBudgetStops(stop => stop.repository === repositoryOf(main), "b")).toBe(1);
-    expect([blockingStop(main, RULES), blockingStop(main, other)]).toEqual([expect.anything(), undefined]);
+    expect([blockingStop(main, set("a")), blockingStop(main, other)]).toEqual([expect.anything(), undefined]);
     rememberStop(main, other, "deadline", BUDGETS, undefined, 0);
     expect(clearBudgetStops(stop => stop.repository === repositoryOf(main))).toBe(2);
     expect(budgetStops()).toEqual([]);
@@ -120,18 +138,18 @@ describe("budget stops of .rerail rule sets", () => {
     git("commit", "-q", "--allow-empty", "-m", "first");
     const worktree = join(folders, "worktree");
     git("worktree", "add", "-q", worktree);
-    rememberStop(repository, RULES, "deadline", BUDGETS, undefined, 0);
-    expect(blockingStop(worktree, RULES)).toMatchObject({ passedIn: repository });
-    skippedFor(worktree, RULES);
-    expect(blockingStop(repository, RULES)?.checkouts).toEqual([repository, worktree]);
-    clearStop(worktree, RULES);
-    expect(blockingStop(repository, RULES)).toBeUndefined();
+    rememberStop(repository, set("a"), "deadline", BUDGETS, undefined, 0);
+    expect(blockingStop(worktree, set("a"))).toMatchObject({ passedIn: repository });
+    skippedFor(worktree, set("a"));
+    expect(blockingStop(repository, set("a"))?.checkouts).toEqual([repository, worktree]);
+    clearStop(worktree, set("a"));
+    expect(blockingStop(repository, set("a"))).toBeUndefined();
     // A rule of the checkout's own is the same rule in a worktree only where its bytes are: one that differs is another
     // set, which runs there and leaves the stop alone.
     const own = (root: string, text: string) => {
       mkdirSync(join(root, ".rerail", "rules"), { recursive: true });
       writeFileSync(join(root, ".rerail", "rules", "mine.rerail"), text);
-      return { policies: [join(root, ".rerail", "rules", "mine.rerail")], options: {}, ids: ["mine"] };
+      return setOf({ mine: [join(root, ".rerail", "rules", "mine.rerail")] });
     };
     rememberStop(repository, own(repository, "rule"), "deadline", BUDGETS, undefined, 0);
     expect(blockingStop(worktree, own(worktree, "rule"))).toBeDefined();
@@ -146,20 +164,22 @@ describe("budget stops of .rerail rule sets", () => {
   });
 
   it("names a rule of several files once, and a run of it ends the stop only with each of its files as it was", () => {
-    const twoFiles = { policies: [ruleFile("a"), ruleFile("a2", "second file")], options: {}, ids: ["a", "a"] };
+    const twoFiles = setOf({ a: [ruleFile("a"), ruleFile("a2", "second file")] });
     rememberStop(main, twoFiles, "deadline", BUDGETS, undefined, 0);
     expect(budgetStops().map(stop => stop.ruleIds)).toEqual([["a"]]);
-    clearStop(main, RULES);
+    clearStop(main, set("a"));
     expect(blockingStop(main, twoFiles)).toBeDefined();
-    // The same files in another order are another set, which runs: still the same rule.
+    // The same files in another order are the same rule, and the same set.
     clearStop(main, { ...twoFiles, policies: [...twoFiles.policies].reverse() });
     expect(blockingStop(main, twoFiles)).toBeUndefined();
   });
 
   it("is another set's once the rules change, and a set's completed run ends the stops whose rules it all ran", () => {
-    rememberStop(main, RULES, "deadline", BUDGETS, undefined, 0);
-    const bigger = { policies: [...RULES.policies, ruleFile("b")], options: {}, ids: ["a", "b"] };
-    const other = { policies: [ruleFile("c"), ruleFile("b")], options: {}, ids: ["c", "b"] };
+    rememberStop(main, set("a"), "deadline", BUDGETS, undefined, 0);
+    ruleFile("b");
+    const bigger = set("a", "b");
+    ruleFile("c");
+    const other = set("c", "b");
     expect(blockingStop(main, bigger)).toBeUndefined();
     rememberStop(main, other, "deadline", BUDGETS, undefined, 5);
     expect(budgetStops().map(stop => stop.ruleIds)).toEqual([["a"], ["c", "b"]]);
@@ -167,7 +187,7 @@ describe("budget stops of .rerail rule sets", () => {
     clearStop(main, bigger);
     expect(budgetStopsVersion()).toBeGreaterThan(version);
     // Rule a ran, so its set's stop ends; of the other set only c is left to show as turned off.
-    expect([blockingStop(main, RULES), budgetStops().map(stop => stop.ruleIds)]).toEqual([undefined, [["c"]]]);
+    expect([blockingStop(main, set("a")), budgetStops().map(stop => stop.ruleIds)]).toEqual([undefined, [["c"]]]);
     expect(blockingStop(main, other)).toBeDefined();
     // What a completed run took out stays out after a restart.
     const home = process.env.RERAIL_HOME!;
@@ -178,21 +198,22 @@ describe("budget stops of .rerail rule sets", () => {
   });
 
   it("shows a rule as turned off by its latest stop alone, ending an older stop none of whose rules is left", () => {
-    rememberStop(main, RULES, "deadline", BUDGETS, undefined, 0);
-    const bigger = { policies: [...RULES.policies, ruleFile("b")], options: {}, ids: ["a", "b"] };
+    rememberStop(main, set("a"), "deadline", BUDGETS, undefined, 0);
+    ruleFile("b");
+    const bigger = set("a", "b");
     rememberStop(main, bigger, "memory", BUDGETS, undefined, 5);
     expect(budgetStops().map(stop => [stop.ruleIds, stop.reason])).toEqual([[["a", "b"], "memory"]]);
-    expect(blockingStop(main, RULES)).toBeUndefined();
+    expect(blockingStop(main, set("a"))).toBeUndefined();
   });
 
   it("records each checkout that skipped the set, and changes its version at each change a reader shows", () => {
     const start = budgetStopsVersion();
-    rememberStop(main, RULES, "deadline", BUDGETS, undefined, 0);
+    rememberStop(main, set("a"), "deadline", BUDGETS, undefined, 0);
     const remembered = budgetStopsVersion();
     expect(remembered).toBeGreaterThan(start);
-    skippedFor(main, RULES);
+    skippedFor(main, set("a"));
     expect(budgetStopsVersion()).toBe(remembered);
-    clearStop(main, RULES);
+    clearStop(main, set("a"));
     expect(budgetStopsVersion()).toBeGreaterThan(remembered);
   });
 });

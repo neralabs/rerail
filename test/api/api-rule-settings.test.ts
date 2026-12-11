@@ -28,7 +28,7 @@ import { withJsonRules } from "../support/installed-packs.js";
 import { fixturesPath } from "../support/oracles.js";
 import { BLOCK_STEERS_NOTE, createdRulesDirectory, readCreatedRerailRule, storeLibraryRule } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
-import { forgetBudgetStops, rememberStop, skippedFor } from "../../src/engine/index.js";
+import { forgetBudgetStops, rememberStop, rerailRuleFiles, ruleFingerprint, skippedFor } from "../../src/engine/index.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
 withExperiments("BLOCK_MODE");
@@ -150,7 +150,7 @@ describe("rule settings: suppressions and config", () => {
     expect(running.rule).not.toHaveProperty("inactive");
     const runningCounts = repositoryRuleCounts(stores, repositoryKey);
 
-    const rules = { policies: [read.rule.path], options: {}, ids: ["mine-no-print"] };
+    const rules = { policies: [read.rule.path], options: {}, fingerprints: { "mine-no-print": ruleFingerprint(rerailRuleFiles(read.rule), null) } };
     const budgets = { deadlineMs: 600_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
     rememberStop(checkout, rules, "deadline", budgets, undefined, Date.UTC(2026, 11, 11, 12));
     skippedFor(checkout, rules);
@@ -192,6 +192,21 @@ describe("rule settings: suppressions and config", () => {
     symlinkSync(checkout, linked);
     rememberStop(linked, rules, "memory", budgets);
     expect((await mine()).rule).toMatchObject({ inactive: { code: "budget-stop", checkouts: [linked] } });
+
+    // An edited rule is another rule: it runs at its next check, so it reads as running at once, and counts as on.
+    const edited = readCreatedRerailRule(createdRulesDirectory(stores.database().$client.name), {
+      id: "mine-no-print",
+      source: [
+        '.policy "mine-no-print" revision 2', '.description "Use logging, not print."', ".language python", ".mode steer",
+        '.scope include "src/**/*.py"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+      ].join("\n"),
+      files: {},
+    });
+    if (!edited.ok) throw new Error(edited.reason);
+    storeLibraryRule(stores.database(), typescriptPack, { kind: "rerail", rule: edited.rule });
+    expect((await mine()).rule).not.toHaveProperty("inactive");
+    expect(repositoryRuleCounts(stores, repositoryKey)).toEqual(runningCounts);
+    expect(await hud()).not.toHaveProperty("turnedOffRuleCount");
   });
 
   it("stores a rule's option values and lists the resolved rule with them", async () => {

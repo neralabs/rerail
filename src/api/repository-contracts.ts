@@ -432,7 +432,7 @@ export const resetBodySchema = z.object({ ...targetShape }).strict();
 
 export const tryAgainBodySchema = z.object({
   ...targetShape,
-  ruleId: z.string().optional().describe("The rule to run again; every rule Rerail turned off in the repository where omitted."),
+  ruleId: z.string().optional().describe("A rule Rerail turned off: its whole set, every rule of it, runs again; every turned-off set of the repository where omitted."),
 }).strict();
 
 export const tryAgainResultSchema = z.object({

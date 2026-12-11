@@ -32,8 +32,8 @@ function daemonLog(): () => string[] {
 }
 
 const BUDGETS: RrBudgets = { deadlineMs: 30_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
-const RULES = { policies: ["/packs/a.rerail"], options: {}, ids: ["a"] };
-const OTHER_RULES = { policies: ["/packs/a.rerail", "/packs/b.rerail"], options: {}, ids: ["a", "b"] };
+const RULES = { policies: ["/packs/a.rerail"], options: {}, fingerprints: { a: "a@1" } };
+const OTHER_RULES = { policies: ["/packs/a.rerail", "/packs/b.rerail"], options: {}, fingerprints: { a: "a@1", b: "b@1" } };
 
 /** Where the tests' checkouts are: a session's run in a checkout whose folder is gone starts no child. */
 const folders = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-session-")));
@@ -274,7 +274,7 @@ describe("a checkout's resident .rerail session", () => {
   it("starts nothing for a checkout with no .rerail rule", async () => {
     const fake = fakeSession();
     const { shared, starts } = checkout(fake);
-    shared.warm({ policies: [], options: {}, ids: [] });
+    shared.warm({ policies: [], options: {}, fingerprints: {} });
     await settle();
     expect(starts()).toBe(0);
   });
