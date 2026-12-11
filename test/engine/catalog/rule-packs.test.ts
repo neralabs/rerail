@@ -772,7 +772,8 @@ describe("rule pack API", () => {
         headers: { host: "localhost:4737", "content-type": "application/json", accept: "application/json, text/event-stream", [CALLER_CWD_HEADER]: encodeURIComponent(root) },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "rule_packs_list", arguments: {} } }),
       }));
-      rulePackListSchema.parse(((await response.json()) as { result: { structuredContent: unknown } }).result.structuredContent);
+      const answered = rulePackListSchema.parse(((await response.json()) as { result: { structuredContent: unknown } }).result.structuredContent);
+      expect(answered.skipped.map(skipped => skipped.packageName)).toEqual(["rerail-pack-acme"]);
     } finally {
       removeInstalledPacks();
       stores.close();
