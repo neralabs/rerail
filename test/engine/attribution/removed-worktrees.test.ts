@@ -1,0 +1,94 @@
+import { statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { CheckoutCodeRuleRouter } from "../../../src/engine/code-rule/checkout-code-rule-router.js";
+import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
+import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { GitIgnoreMatchers } from "../../../src/engine/native/git-ignore-matchers.js";
+import { removeFolder } from "../../support/platform/remove-folder.js";
+import { BREAKS, CLEAN, git, scene, type Scene } from "./support/attribution-scene.js";
+
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, statSync: vi.fn(fs.statSync) };
+});
+
+let open: Scene | undefined;
+afterEach(async () => {
+  await open?.close();
+  open = undefined;
+  vi.restoreAllMocks();
+});
+
+it("refreshes only the remaining roots without statting worktree roots", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const a = await s.session("a", s.main);
+  const [gone, live] = s.worktrees;
+  for (const root of [gone, live]) await a.write(join(root, "src", "named.py"), CLEAN);
+  const refreshAll = vi.spyOn(CheckoutCatalogs.prototype, "refreshAll");
+  const refresh = CheckoutCodeRuleRouter.prototype.refreshCodeRules;
+  const stats: number[] = [];
+  vi.spyOn(CheckoutCodeRuleRouter.prototype, "refreshCodeRules").mockImplementation(function (this: CheckoutCodeRuleRouter) {
+    const calls = vi.mocked(statSync).mock.calls;
+    const start = calls.length;
+    refresh.call(this);
+    stats.push(calls.slice(start).filter(([path]) => path === gone || path === live).length);
+  });
+  const expectRefresh = (expected: string[]): void => {
+    expect(stats.length).toBeGreaterThan(0);
+    expect(stats).toEqual(stats.map(() => 0));
+    expect(refreshAll.mock.calls.map(([roots]) => [...roots].sort())).toEqual(stats.map(() => [...expected].sort()));
+    stats.length = 0;
+    refreshAll.mockClear();
+  };
+  await a.next();
+  expectRefresh([s.main, gone, live]);
+  await removeFolder(gone);
+  await a.turnEnd();
+  await s.settle();
+  stats.length = 0;
+  refreshAll.mockClear();
+  await a.next();
+  expectRefresh([s.main, live]);
+});
+
+it("checks edits in a re-added worktree without carrying over the old file's writer", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const opening = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
+  const a = await s.session("a", s.main);
+  const [root] = s.worktrees;
+  const file = join(root, "src", "app.py");
+  const path = relative(s.main, file).split(sep).join("/");
+  await a.write(file, `${CLEAN}\nvalue = 3\n`);
+  const bridge = opening.mock.contexts.find(context => context instanceof CodeRuleBridge);
+  expect(bridge?.agentsOf([path])).toEqual([undefined]);
+
+  git(s.main, "worktree", "remove", "--force", root);
+  await a.turnEnd();
+  await s.settle();
+  git(s.main, "worktree", "add", "--quiet", "--detach", root);
+  expect(bridge?.agentsOf([path])).toEqual([]);
+  expect((await a.write(file, BREAKS)).steers).toHaveLength(1);
+});
+
+it("releases the removed worktree's catalog and Git ignore index through the session walk", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const catalogs = vi.spyOn(CheckoutCatalogs.prototype, "catalog");
+  const matchers = vi.spyOn(GitIgnoreMatchers.prototype, "matcher");
+  const a = await s.session("a", s.main);
+  const matcherCount = (): number => [...new Set(matchers.mock.contexts)]
+    .filter(cache => cache instanceof GitIgnoreMatchers).reduce((count, cache) => count + cache.size, 0);
+  const before = matcherCount();
+  const [root] = s.worktrees;
+  await a.write(join(root, "src", "app.py"), BREAKS);
+  await s.settle();
+  const cache = catalogs.mock.contexts.find(context => context instanceof CheckoutCatalogs && context.holdsCatalog(root));
+  if (!(cache instanceof CheckoutCatalogs)) throw new Error("The edit did not open the worktree catalog");
+  expect(cache?.holdsCatalog(root)).toBe(true);
+  expect(matcherCount()).toBe(before + 1);
+
+  await removeFolder(root);
+  await a.turnEnd();
+  await s.settle();
+  expect([cache?.holdsCatalog(root), matcherCount()]).toEqual([false, before]);
+});

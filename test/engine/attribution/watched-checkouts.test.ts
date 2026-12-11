@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BREAKS, CLEAN, type Scene, type SceneOptions, scene } from "./support/attribution-scene.js";
 import { after } from "./support/slices.js";
 import { sessionDirectory } from "../../../src/runtime/index.js";
+import { removeFolder } from "../../support/platform/remove-folder.js";
 
 vi.mock("node:fs/promises", async importOriginal => {
   const actual = await importOriginal<typeof FsPromises>();
@@ -198,5 +199,18 @@ describe("the checkouts the engine watches", () => {
     await a.next();
     expect(listedUnder(records)).toEqual([]);
     expect(s.auditsOf(stray)).toEqual([]);
+  });
+
+  after("registered")("stops watching a worktree removed while the session is open", { timeout: 60_000 }, async () => {
+    const s = await opened();
+    const a = await s.session("a", s.main);
+    const [worktree] = s.worktrees;
+    await a.write(join(worktree, "src", "named.py"), CLEAN);
+    expect(s.watched()).toEqual([s.main, worktree]);
+
+    await removeFolder(worktree);
+    await a.turnEnd();
+    await s.settle();
+    expect(s.watched()).toEqual([s.main]);
   });
 });
