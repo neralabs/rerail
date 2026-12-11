@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { type BigIntStats, constants, type Dirent, existsSync } from "node:fs";
+import { accessSync, type BigIntStats, constants, type Dirent } from "node:fs";
 import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -48,6 +48,7 @@ import { sourceLanguageOfPath, UNLISTED_TEXT_LANGUAGE } from "./code-rule-langua
 import { IGNORED_DIRECTORIES } from "./ignored-directories.js";
 import { binaryPrefix } from "./binary-prefix.js";
 import { sensitiveByName } from "../path-boundary.js";
+import { pathMissing as vanished } from "../catalog/checkout-control.js";
 import { containsSecret, scrubSecrets } from "../secret-scrub.js";
 import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./ignore-rule-files.js";
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
@@ -1812,14 +1813,14 @@ function untoldGaps(boundary: DiscoveryGap["boundary"]): DiscoveryGap {
 function hasErrorCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
-/**
- * A path removed while the walk examined it: ENOENT from its lstat, opendir, open or read, ENOTDIR from those where a
- * folder on its path, or the folder itself, was replaced by a file. The owner lookups the walk asks (`physicalPath`)
- * answer for a path gone as they resolve it, whatever code its real path failed with, so any other failure of theirs,
- * such as EBADF from a path still there, is the walk's to record.
- */
-function vanished(error: unknown): boolean {
-  return hasErrorCode(error, "ENOENT") || hasErrorCode(error, "ENOTDIR");
+/** One lookup at walk admission. A refusal to look at the folder does not prove it is gone. */
+function worktreeFolder(checkout: string): "present" | "gone" | "unavailable" {
+  try {
+    accessSync(checkout);
+    return "present";
+  } catch (error) {
+    return vanished(error) ? "gone" : "unavailable";
+  }
 }
 /**
  * A path a folder's listing named that was gone when the walk examined it: nothing is left there to check, so it is no
@@ -4332,17 +4333,8 @@ export class CodeRuleBridge {
    * with it, and none of them is an edit.
    */
   #syncWorktrees(discovery: SourceDiscovery): readonly string[] {
-    const { root } = discovery;
-    const registered = new Set((this.#readers.at(root)?.members ?? [this]).flatMap(member => [...member.#checkouts.registered()]));
-    // Asked only once some checkout is registered: a walk of a session that works nowhere else asks nothing.
-    let own: { readonly root: string | undefined } | undefined;
-    const worktrees: string[] = [];
-    for (const checkout of registered) {
-      own ??= { root: this.#owningCheckout(root, "") };
-      if (checkout === root || checkout === own.root || this.#readers.reads(checkout) || !existsSync(checkout)) continue;
-      if (this.#auditor.workingCheckout?.(sessionPath(root, join(checkout, CALL_FOLDER_PROBE))) === checkout) worktrees.push(checkout);
-    }
-    const current = new Set(worktrees.map(worktree => sessionPath(root, worktree)));
+    const worktrees = this.#worktreesForWalk(discovery);
+    const current = new Set(worktrees.map(worktree => sessionPath(discovery.root, worktree)));
     const { roots, fresh, listed } = discovery.worktrees;
     for (const worktree of current) {
       if (roots.has(worktree)) continue;
@@ -4353,6 +4345,61 @@ export class CodeRuleBridge {
     if (removed.size > 0) this.#forgetWorktrees(discovery, removed);
     discovery.worktrees.roots = current;
     return worktrees;
+  }
+
+  #worktreeCandidates(discovery: SourceDiscovery): string[] {
+    const { root } = discovery;
+    const registered = new Set(this.#membersOf(discovery).flatMap(member => [...member.#checkouts.registered()]));
+    if (registered.size === 0) return [];
+    const own = this.#owningCheckout(root, "");
+    return [...registered].filter(checkout => checkout !== root && checkout !== own && !this.#readers.reads(checkout));
+  }
+
+  #worktreesForWalk(discovery: SourceDiscovery): string[] {
+    const { root } = discovery;
+    const worktrees: string[] = [];
+    const gone = new Set<string>();
+    for (const checkout of this.#worktreeCandidates(discovery)) {
+      const state = worktreeFolder(checkout);
+      if (state === "gone") gone.add(checkout);
+      if (state === "present" && this.#auditor.workingCheckout?.(sessionPath(root, join(checkout, CALL_FOLDER_PROBE))) === checkout) {
+        worktrees.push(checkout);
+      }
+    }
+    if (gone.size > 0) this.#releaseRemovedWorktrees(discovery, gone);
+    return worktrees;
+  }
+
+  /** A missing folder, unlike a worktree one reader stopped walking, releases all state its sessions hold for it. */
+  #releaseRemovedWorktrees(discovery: SourceDiscovery, gone: ReadonlySet<string>): void {
+    const keyOf = (path: string): string => {
+      const absolute = resolve(discovery.root, path);
+      return sep === "/" ? absolute : absolute.replaceAll(sep, "/").toLowerCase();
+    };
+    const roots = new Set([...gone].map(keyOf));
+    const contains = (path: string): boolean => withinRoots(roots, keyOf(path));
+    for (const member of this.#membersOf(discovery)) member.#releaseCheckouts(gone, contains);
+    for (const paths of [discovery.observed, discovery.versions, discovery.heads, discovery.unmerged]) {
+      for (const path of paths.keys()) if (contains(path)) paths.delete(path);
+    }
+    discovery.passedCheckouts = new Set([...discovery.passedCheckouts].filter(path => !contains(path)));
+    discovery.readUnmerged.forget(gone);
+  }
+
+  #releaseCheckouts(gone: ReadonlySet<string>, contains: (path: string) => boolean): void {
+    for (const checkout of gone) {
+      this.#checkouts.unregister?.(checkout);
+      this.#ownAuditor.forgetCheckout?.(checkout);
+    }
+    for (const paths of [this.#agentsOfPath, this.#adopted]) {
+      for (const path of paths.keys()) if (contains(path)) paths.delete(path);
+    }
+    this.#forgetRemovedTexts(contains);
+  }
+
+  #forgetRemovedTexts(contains: (path: string) => boolean): void {
+    for (const path of this.#texts.keys()) if (contains(path)) this.#forgetText(path);
+    for (const path of this.#resumedHeld) if (contains(path)) this.#resumedHeld.delete(path);
   }
 
   /**

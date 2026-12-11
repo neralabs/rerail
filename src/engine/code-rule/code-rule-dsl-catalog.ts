@@ -10,9 +10,11 @@ import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { loadRuleCatalog } from "../catalog/rule-catalog.js";
 import { ruleFilesGeneration, withRuleFilesRead } from "../rr/rr-rule-reads.js";
 import { conversationRulesEnabled } from "../experimental-features.js";
-import { worktreeRuleCatalog } from "../catalog/worktree-pack.js";
-import { sessionRuleCatalog } from "../catalog/packs-file/checkout-packs.js";
-import { physicalPath } from "../catalog/checkout-control.js";
+import { forgetWorktreeCatalog, worktreeRuleCatalog } from "../catalog/worktree-pack.js";
+import { forgetListedPackCatalog, sessionRuleCatalog } from "../catalog/packs-file/checkout-packs.js";
+import { forgetWorktreeRuleReadings } from "../catalog/rerail-rules/created-rerail-rule.js";
+import { forgetRecordsFoldersUnder } from "../storage/ledger-paths.js";
+import { forgetPathsUnder, physicalPath } from "../catalog/checkout-control.js";
 import { CheckoutOwners, type CheckoutOwner } from "../catalog/checkout-owner.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
 import { reportQuarantinedRule, type QuarantinedRule } from "../catalog/rule-quarantine.js";
@@ -931,6 +933,15 @@ export class CheckoutCatalogs {
     entry.catalog ??= new CheckoutCodeRuleCatalog(this.#sourceOf(entry), this.#capabilities);
     heldFor(entry, undefined);
     return entry.catalog;
+  }
+
+  /** Releases cached catalogs and their inputs after a checkout's folder disappears. The recorded checkout stays. */
+  forget(root: string): void {
+    forgetPathsUnder(this.#entries, root);
+    forgetListedPackCatalog(root);
+    forgetWorktreeCatalog(root);
+    forgetWorktreeRuleReadings(root);
+    forgetRecordsFoldersUnder(root);
   }
 
   /** Whether `root`'s catalog is built and held here, the one `catalog` gives without compiling. */

@@ -800,6 +800,8 @@ export class WorktreeWalks {
     for (const held of [this.#kept, this.#owed, this.#withdrawn]) for (const root of held.keys()) if (!roots.has(root)) held.delete(root);
     this.#notices.retain(roots);
     this.#looks.retain(roots);
+    this.#readUnmerged.retain(roots);
+    this.#readTrackedIgnored.retain(roots);
   }
 
   /** One walk, for every session asking and every session sharing a worktree with one; returns the sessions that asked. */

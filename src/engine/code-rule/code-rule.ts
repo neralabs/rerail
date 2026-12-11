@@ -1619,6 +1619,8 @@ export interface CodeRuleAuditor {
    * Absent: a file's checkout does not change while a session runs.
    */
   refreshOwners?(paths: readonly string[]): void;
+  /** A walk found that the reached checkout at `root` (absolute) is gone. Drop its rules and ownership answers. */
+  forgetCheckout?(root: string): void;
   /**
    * Before a tool call's files are filtered at its start: builds the rules of the checkouts that own `paths` (as for
    * `acceptsPath`), compiling them off the daemon's thread, and settles once they are built, so `acceptsPath`

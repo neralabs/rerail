@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { pathMissing } from "../../engine/catalog/checkout-control.js";
 
 /**
  * How long a runtime no session uses stays open before anything but the heap watch's relief or the daemon's stop may
@@ -160,7 +161,6 @@ export async function folderRemoved(folder: string): Promise<boolean> {
     await stat(folder);
     return false;
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR";
+    return pathMissing(error);
   }
 }

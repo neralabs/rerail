@@ -16,7 +16,7 @@ import { z } from "zod";
 import type { RrDescription } from "../../rr/rr-runner.js";
 import { isBeingRead, READING_IN_BACKGROUND } from "../../rr/rr-rule-reads.js";
 import { replaceFileSync } from "../../file-replace.js";
-import { physicalPath } from "../checkout-control.js";
+import { forgetPathsUnder, physicalPath } from "../checkout-control.js";
 import { PACKAGE_ROOT } from "../../package-root.js";
 import { stableJsonText } from "../../stable-json.js";
 import { keepPrivate } from "../../storage/private-files.js";
@@ -219,6 +219,10 @@ export function createdRerailRuleOf(described: RrDescription, source: string): C
  * none of the files it came from changed, core's library after an update among them.
  */
 const readings = new Map<string, RerailDescription>();
+
+export function forgetWorktreeRuleReadings(root: string): void {
+  forgetPathsUnder(readings, root);
+}
 
 /**
  * Reads `.rerail` rules as `describeRerailRules` does, from this process's earlier reading of a path where none of the

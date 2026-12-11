@@ -3265,11 +3265,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       // Rerail's own records and database, wherever they are kept: no reader takes a change of them in.
       rerailState: [this.#storageRoot, ...databaseFiles(this.#sessionStore.path)],
       // The checkouts the session works in: its calls register each one they reach while it is open, and its walks
-      // read them. Its close lets go of them all (`closeSession`).
+      // read them. The walk lets go of one it finds gone, and `closeSession` lets go of them all.
       checkouts: {
         register: root => {
           if (!opened.closed) this.#worktreeWalks.registrations.register(session.sessionId, root);
         },
+        unregister: root => this.#worktreeWalks.registrations.unregister(session.sessionId, root),
         registered: () => this.#worktreeWalks.registrations.of(session.sessionId),
       },
       // A folder a call reaches outside them is placed before its checkout is looked up, with no Git the daemon waits on;

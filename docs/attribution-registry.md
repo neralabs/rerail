@@ -38,7 +38,7 @@ The open pull requests:
 | --- | --- | --- |
 | C1 | The engine watches and reads every checkout a live session works in, and no other. | watched-checkouts: "are the one a session starts in…" |
 | C2 | A session works in its start folder's checkout, in each checkout a call ran in (by the folder the hook names, or a leading `cd`), and in each checkout an edit tool named a file in. | "take in a checkout at the first call…", "…first file an edit tool names…" |
-| C3 | A checkout stays registered while the session lives. Suspension and the session's end release it. The last release stops the watch. | "let a checkout go…", "let go at suspension…" |
+| C3 | A walk that finds a reached checkout's folder gone releases it. Suspension and session end release every checkout the session holds. The last release stops the watch. A later call into a re-added checkout registers it again. | "stops watching a worktree removed…", "let a checkout go…", "let go at suspension…" |
 | C4 | After a restart, a session's next event registers its checkouts again, and its writes stay its own. | "after a restart…" (two cases) |
 | C5 | One reader per checkout. Sessions that join take it as last read. Boundaries that come together ask for one read. | "are read by one reader…" |
 | C6 | Claims belong to agents: a session's own agent, or a subagent (`agent_id`). A steer goes to the agent the change is attributed to, at that agent's next call or its `SubagentStop`. It never goes to the agent that dispatched it. | provenance: "a subagent's change…" (4 cases) |

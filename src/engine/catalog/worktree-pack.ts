@@ -10,6 +10,7 @@ import { lstatSync, readdirSync, type Dirent, type Stats } from "node:fs";
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { ZodError } from "zod";
+import { forgetPathsUnder } from "./checkout-control.js";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import { compareDeterministicStrings } from "../stable-json.js";
 import type { RrDescription } from "../rr/rr-runner.js";
@@ -375,6 +376,10 @@ export function folderPackCatalog(installed: RuleCatalog, directory: string, ide
 
 /** Each checkout's catalog as last built, with the installed catalog and the folder stamp it was built from. */
 const worktreeCatalogs = new Map<string, { readonly installed: RuleCatalog; readonly stamp: string; readonly catalog: RuleCatalog }>();
+
+export function forgetWorktreeCatalog(root: string): void {
+  forgetPathsUnder(worktreeCatalogs, root);
+}
 
 /**
  * A stamp of the files the checkout's loaded `.rerail` rules include (its own `lib/` beside them, and core's library):

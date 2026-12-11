@@ -11,6 +11,7 @@
  */
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { CheckoutOwner, CheckoutOwners } from "../catalog/checkout-owner.js";
+import { forgetPathsUnder, withinCheckout } from "../catalog/checkout-control.js";
 import { FolderPlaces } from "../catalog/checkouts/folder-places.js";
 import { WalkFolderOwners } from "../catalog/checkouts/walk-folder-owners.js";
 import { GIT_OPEN_AGAIN_MS, gitReadTimedOut, nativeGitAccess } from "../native/git-access.js";
@@ -303,13 +304,29 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
     this.#gitIgnoreMatchers.releaseRoot(this, root);
   }
 
+  /** Forgets a removed checkout without refreshing its eligibility or reading its rules. */
+  forgetCheckout(root: string): void {
+    for (const [path, lane] of this.#lanes) if (withinCheckout(root, path)) this.#closeLane(lane);
+    for (const path of this.#gitIgnore.keys()) if (withinCheckout(root, path)) this.#forgetGitIgnore(path);
+    for (const kept of [this.#eligibility, this.#answeredByOthers, this.#gitIgnoreOpenAgainAt]) forgetPathsUnder(kept, root);
+    for (const key of this.#gitIgnoreReported) {
+      if (withinCheckout(root, key.slice(0, key.indexOf("\0")))) this.#gitIgnoreReported.delete(key);
+    }
+    this.#options.catalogs.forget(root);
+    this.#options.owners.forgetCheckout(root);
+  }
+
+  #closeLane(lane: Lane): void {
+    this.#lanes.delete(lane.root);
+    lane.enforcer.interrupt();
+    void lane.opening.catch(() => undefined).then(() => lane.enforcer.close()).catch(() => undefined);
+  }
+
   /** Closes each lane whose checkout may no longer run rules, so its last result stops reaching later responses. */
   #closeLanesThatMayNotRun(): void {
     for (const lane of [...this.#lanes.values()]) {
       if (this.#mayRun(lane.root)) continue;
-      this.#lanes.delete(lane.root);
-      lane.enforcer.interrupt();
-      void lane.opening.catch(() => undefined).then(() => lane.enforcer.close()).catch(() => undefined);
+      this.#closeLane(lane);
     }
   }
 

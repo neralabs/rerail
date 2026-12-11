@@ -9,6 +9,16 @@ export function withinCheckout(root: string, candidate: string): boolean {
   return !isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`);
 }
 
+/** Removes keys in or below `root` without looking on disk. Windows path spellings need not match. */
+export function forgetPathsUnder(paths: Pick<Map<string, unknown>, "keys" | "delete">, root: string): void {
+  for (const path of paths.keys()) if (withinCheckout(root, path)) paths.delete(path);
+}
+
+/** Whether a lookup found nothing at the path. A refusal to read attributes does not prove removal. */
+export function pathMissing(error: unknown): boolean {
+  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
+}
+
 /** The realpath checkout keys go through on `platform` (see {@link checkoutRealpath}). */
 function realpathOn(platform: NodeJS.Platform): (path: string) => string {
   return platform === "win32" ? realpathSync.native : realpathSync;

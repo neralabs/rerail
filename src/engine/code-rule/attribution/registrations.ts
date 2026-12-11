@@ -1,9 +1,9 @@
 /**
  * The checkouts each live session works in (docs/attribution-registry.md, C1–C3), and so the ones the engine watches and
  * reads: the checkout a session starts in, each checkout one of its calls ran in (by the folder its hook names, or a
- * leading `cd`, `pushd` or `git -C`), and each checkout an edit tool named a file in. A checkout stays registered while
- * the session lives; the session's end or suspension lets go of all of them at once, and the last session to let go of
- * a checkout stops its watch. Checkouts are physical top folders.
+ * leading `cd`, `pushd` or `git -C`), and each checkout an edit tool named a file in. When a walk finds a reached
+ * checkout gone, the session lets go of it. The session's end or suspension lets go of all its checkouts at once.
+ * The last release stops the watch. Checkouts are physical top folders.
  */
 
 /** Where the registrations watch a checkout from its first registration to its last release (`FolderPlaces`). */
@@ -16,6 +16,8 @@ export interface CheckoutHold {
 export interface SessionCheckouts {
   /** The session works in `checkout`. */
   register(checkout: string): void;
+  /** A walk found `checkout` gone. */
+  unregister?(checkout: string): void;
   /** Every checkout the session works in, the one it started in among them. */
   registered(): ReadonlySet<string>;
 }
@@ -45,18 +47,28 @@ export class CheckoutRegistrations {
     this.#hold?.hold(checkout);
   }
 
+  /** Releases `session`'s hold on a reached checkout a walk found gone. */
+  unregister(session: string, checkout: string): void {
+    const checkouts = this.#bySession.get(session);
+    if (checkouts === undefined || !checkouts.delete(checkout)) return;
+    if (checkouts.size === 0) this.#bySession.delete(session);
+    this.#releaseHold(session, checkout);
+  }
+
   /** `session` ended or was suspended: it lets go of every checkout it works in. */
   release(session: string): void {
     const checkouts = this.#bySession.get(session);
     if (checkouts === undefined) return;
     this.#bySession.delete(session);
-    for (const checkout of checkouts) {
-      const sessions = this.#byCheckout.get(checkout);
-      sessions?.delete(session);
-      if (sessions !== undefined && sessions.size > 0) continue;
-      this.#byCheckout.delete(checkout);
-      this.#hold?.release(checkout);
-    }
+    for (const checkout of checkouts) this.#releaseHold(session, checkout);
+  }
+
+  #releaseHold(session: string, checkout: string): void {
+    const sessions = this.#byCheckout.get(checkout);
+    sessions?.delete(session);
+    if (sessions !== undefined && sessions.size > 0) return;
+    this.#byCheckout.delete(checkout);
+    this.#hold?.release(checkout);
   }
 
   /** The checkouts `session` works in. */
@@ -73,5 +85,9 @@ export class CheckoutRegistrations {
 /** A session's registrations kept by its bridge alone, where no runtime shares them. */
 export function ownCheckouts(): SessionCheckouts {
   const checkouts = new Set<string>();
-  return { register: checkout => void checkouts.add(checkout), registered: () => checkouts };
+  return {
+    register: checkout => void checkouts.add(checkout),
+    unregister: checkout => void checkouts.delete(checkout),
+    registered: () => checkouts,
+  };
 }
