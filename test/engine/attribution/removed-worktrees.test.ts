@@ -118,8 +118,12 @@ it("watches a reached worktree again when its folder returns without a new call 
   await s.settle();
   expect(s.watched()).toEqual([s.main, root]);
 
-  // The reader is shared. Only a held this worktree before it went, so b must not keep its watch.
+  // The shared reader still watches its last walk's roots when a's registration ends.
   await a.end();
+  expect(s.watched()).toEqual([s.main, root]);
+  // The next walk has no session registered in root, so the reader drops it too.
+  await b.turnEnd();
+  await s.settle();
   expect(s.watched()).toEqual([s.main]);
   await b.end();
 });
