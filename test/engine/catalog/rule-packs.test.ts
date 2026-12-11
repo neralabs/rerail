@@ -271,6 +271,42 @@ describe("globPattern", () => {
   ])("%s on %s is %s", (glob, path, expected) => {
     expect(globPattern([glob]).test(path)).toBe(expected);
   });
+
+  it("reuses the compiled RegExp for identical glob lists without colliding or breaking on array mutation", () => {
+    const singleA = globPattern(["**/*.ts"]);
+    const singleB = globPattern(["**/*.ts"]);
+    expect(singleB).toBe(singleA);
+
+    const multiA = globPattern(["**/*.ts", "**/*.tsx"]);
+    const multiB = globPattern(["**/*.ts", "**/*.tsx"]);
+    expect(multiB).toBe(multiA);
+
+    // Length-prefixed keys must not collide across delimiters or NUL characters.
+    expect(globPattern(["a,b"])).not.toBe(globPattern(["a", "b"]));
+    expect(globPattern(["a\0b"])).not.toBe(globPattern(["a", "b"]));
+    expect(globPattern(["a\0b"]).test("a")).toBe(false);
+    expect(globPattern(["a", "b"]).test("a")).toBe(true);
+
+    // Mutating the input array in place must not return a stale RegExp.
+    const mutable = ["*.ts"];
+    const before = globPattern(mutable);
+    mutable.push("*.js");
+    const after = globPattern(mutable);
+    expect(after).not.toBe(before);
+    expect(after.test("a.js")).toBe(true);
+  });
+
+  it("still throws on repeated malformed globs and bounds the compiled pattern cache", () => {
+    expect(() => globPattern(["{unclosed"])).toThrow(/Unclosed \{/u);
+    expect(() => globPattern(["{unclosed"])).toThrow(/Unclosed \{/u);
+    expect(() => globPattern(["{a,{b,c}}"])).toThrow(/Nested \{/u);
+
+    const first = globPattern(["evict-check-0/**/*.ts"]);
+    for (let i = 1; i <= 520; i += 1) {
+      globPattern([`evict-check-${i}/**/*.ts`]);
+    }
+    expect(globPattern(["evict-check-0/**/*.ts"])).not.toBe(first);
+  });
 });
 
 /** A scan of `files` alone, as Git would list them. */

@@ -332,13 +332,37 @@ function translateGlob(glob: string): string {
   return pattern;
 }
 
+const MAX_GLOB_PATTERN_CACHE = 512;
+const globPatternCache = new Map<string, RegExp>();
+
+/** Length-prefixed cache key so single- and multi-glob lists containing commas or NUL bytes never collide. */
+function globCacheKey(globs: readonly string[]): string {
+  if (globs.length === 0) return "0:";
+  if (globs.length === 1) return `1:${globs[0]!}`;
+  let key = `${globs.length}:`;
+  for (const glob of globs) key += `${glob.length}:${glob},`;
+  return key;
+}
+
 /**
  * One expression matching any of `globs`: `**` spans directories when it is a whole segment (`**\/x` also matches
  * `x`) and acts as `*` otherwise (`**.ts` matches `a.ts`, not `src/a.ts`), as in minimatch; `*` and `?` stay inside
  * one segment; `{a,b}` alternates, without nesting. A malformed glob throws.
+ *
+ * The returned RegExp carries only the `u` flag (stateless across `.test()` calls), so compiled patterns are reused
+ * through a bounded cache keyed by glob content.
  */
 export function globPattern(globs: readonly string[]): RegExp {
-  return new RegExp(`^(?:${globs.map(translateGlob).join("|")})$`, "u");
+  const key = globCacheKey(globs);
+  const cached = globPatternCache.get(key);
+  if (cached !== undefined) return cached;
+  const compiled = new RegExp(`^(?:${globs.map(translateGlob).join("|")})$`, "u");
+  if (globPatternCache.size >= MAX_GLOB_PATTERN_CACHE) {
+    const oldest = globPatternCache.keys().next().value;
+    if (oldest !== undefined) globPatternCache.delete(oldest);
+  }
+  globPatternCache.set(key, compiled);
+  return compiled;
 }
 
 function commonDirectory(paths: readonly string[]): string {
