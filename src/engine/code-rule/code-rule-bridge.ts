@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { type BigIntStats, constants, type Dirent, existsSync } from "node:fs";
-import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, unlink } from "node:fs/promises";
+import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -2074,7 +2074,8 @@ async function gitCommonFolder(top: string, listed?: Dirent): Promise<string | u
     const entry = join(top, ".git");
     // A case variant in the listing may be a different entry on a case-sensitive volume.
     const exact = listed?.name === ".git" ? listed : undefined;
-    if ((exact ?? await lstat(entry)).isDirectory()) return await realpath(entry);
+    const type = exact ?? await lstat(entry);
+    if ((type.isSymbolicLink() ? await stat(entry) : type).isDirectory()) return await realpath(entry);
     const named = /^gitdir: (.+)/u.exec(await readFile(entry, "utf8"))?.[1]?.trim();
     if (named === undefined) return undefined;
     const gitFolder = resolve(top, named);
