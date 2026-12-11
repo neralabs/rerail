@@ -157,6 +157,37 @@ describe("a folder outside Git", () => {
   });
 });
 
+describe("a removed worktree", () => {
+  it("starts Git at most once however often the daemon's checkout resolver asks about it", async () => {
+    const root = await plainRoot();
+    const worktree = linkedWorktree(root);
+    const db = database(root);
+    const recorded = recordCheckout(db, worktree, "person");
+    const resolveCheckout = createCheckoutResolver(db);
+    expect(resolveCheckout(worktree)?.cloneId).toBe(recorded.cloneId);
+    await removeFolder(worktree);
+
+    vi.mocked(runGit).mockClear();
+    for (let event = 0; event < 4; event += 1) expect(resolveCheckout(worktree)).toBeUndefined();
+    expect(locateCalls(worktree)).toBeLessThanOrEqual(1);
+  });
+
+  it("finds a worktree recreated at the same path on the next lookup", async () => {
+    const root = await plainRoot();
+    const worktree = linkedWorktree(root);
+    const main = join(root, "main");
+    const db = database(root);
+    const recorded = recordCheckout(db, worktree, "person");
+    const resolveCheckout = createCheckoutResolver(db);
+    expect(resolveCheckout(worktree)?.cloneId).toBe(recorded.cloneId);
+    git(main, "worktree", "remove", worktree);
+    expect(resolveCheckout(worktree)).toBeUndefined();
+
+    git(main, "worktree", "add", "-q", worktree, "linked");
+    expect(resolveCheckout(worktree)?.cloneId).toBe(recorded.cloneId);
+  });
+});
+
 describe("a linked worktree whose main checkout was deleted", () => {
   it("starts no Git process however often the daemon's readers ask about it, since Git refuses it", async () => {
     const root = await plainRoot();
