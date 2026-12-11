@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { type BigIntStats, constants, type Dirent, existsSync } from "node:fs";
-import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, unlink } from "node:fs/promises";
+import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -54,6 +54,7 @@ import { containsSecret, scrubSecrets } from "../secret-scrub.js";
 import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./ignore-rule-files.js";
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
 import { WorktreeLooks } from "./worktree-look.js";
+import { type ObservedFiles, shareObservation } from "./attribution/observation-strings.js";
 import { CheckoutReaders, type CheckoutReader } from "./attribution/checkout-reader.js";
 import { FolderPaths, folderAuditor } from "./attribution/folder-auditor.js";
 import { type CallOutcome, type ClaimingCall, RepositoryClaims } from "./attribution/claims.js";
@@ -172,9 +173,8 @@ function sourceLocation(absolute: string, path: string): SourceLocation {
   return { absolute, path, language: language ?? UNLISTED_TEXT_LANGUAGE, unlisted: language === undefined };
 }
 /**
- * `source` as a baseline keeps it: without its text or deletion mark. A source that carries neither is kept as it is, so
- * every session whose walk found it unchanged holds the one object the runtime's shared observations hold, not a copy
- * of every file of the checkout each.
+ * `source` without its text or deletion mark. A source that carries neither is already an observation and needs no copy.
+ * A walk can keep the same observation from this checkout's earlier walk or the runtime's shared baseline.
  */
 function observation(source: Source): ObservedSource {
   if (!("text" in source) && !("deleted" in source)) return source;
@@ -1102,6 +1102,8 @@ interface SourceDiscovery {
   /** Filesystem-clock reading taken as the session folder's last finished walk began; `startedAt` until one finishes. */
   walkedFrom: number;
   readonly root: string;
+  /** The physical Git directory shared by this checkout and its linked worktrees. */
+  readonly commonGit: string | undefined;
   /** Set once the last session reading the folder left it. */
   cancelled: boolean;
   /** Resolves once every requested pass has run; undefined while no walk is in flight. */
@@ -1345,6 +1347,8 @@ interface SourceWalk {
    * same repository below the start is a checkout of its own, which the walk leaves out (`linkedWorktreeOf`).
    */
   readonly gitCommon: () => Promise<string | undefined>;
+  /** The root's `.git` entry, from the listing the walk already reads. */
+  readonly rootGitEntry?: (entry: Dirent | undefined) => void;
   /** What the walk asks of each file and folder it finds: the auditor's `walkView` for this walk, or the auditor. */
   readonly view: WalkView;
   /**
@@ -2009,7 +2013,9 @@ async function wholeListing(walk: SourceWalk, folder: string, listing: AsyncIter
     if (walk.discovery.cancelled) return [];
     entries.push(entry);
   }
-  walk.view.folderListed?.(folder, entries.some(entry => mayBeGitEntry(entry.name)));
+  const git = entries.find(entry => mayBeGitEntry(entry.name));
+  walk.view.folderListed?.(folder, git !== undefined);
+  if (folder === "") walk.rootGitEntry?.(git);
   return entries;
 }
 
@@ -2033,11 +2039,14 @@ function once<T>(read: () => Promise<T>): () => Promise<T> {
   return () => (kept ??= read());
 }
 
-/** The common Git folder (physical) of the checkout whose top folder is `top`; undefined where it cannot be read. */
-async function gitCommonFolder(top: string): Promise<string | undefined> {
+/** The physical common Git folder, using the root listing's entry type when the walk has already read it. */
+async function gitCommonFolder(top: string, listed?: Dirent): Promise<string | undefined> {
   try {
     const entry = join(top, ".git");
-    if ((await lstat(entry)).isDirectory()) return await realpath(entry);
+    // A case variant in the listing may be a different entry on a case-sensitive volume.
+    const exact = listed?.name === ".git" ? listed : undefined;
+    const type = exact ?? await lstat(entry);
+    if ((type.isSymbolicLink() ? await stat(entry) : type).isDirectory()) return await realpath(entry);
     const named = /^gitdir: (.+)/u.exec(await readFile(entry, "utf8"))?.[1]?.trim();
     if (named === undefined) return undefined;
     const gitFolder = resolve(top, named);
@@ -2878,10 +2887,10 @@ export class CodeRuleBridge {
    * What a reader of the folder at `root` holds as the first session there opens it: nothing read yet, from where `from`
    * says the session's walks stood, with what it observed of the sources it held before a suspension.
    */
-  #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen">): SourceDiscovery {
+  #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen"> & { readonly commonGit: string | undefined }): SourceDiscovery {
     return {
-      startedAt: from.since, walkedFrom: from.since, root, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
-      wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#detached.observed, view: this.#detached.view,
+      startedAt: from.since, walkedFrom: from.since, root, commonGit: from.commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
+      wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#resumedObservations(root, from.commonGit), view: this.#detached.view,
       versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
       heads: new Map(from.gitSeen.heads), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
       readUnmerged: gitUnmergedReader(), toolCalls: this.#unwatched,
@@ -2894,6 +2903,20 @@ export class CodeRuleBridge {
       quiet: new Map(),
       passes: 0,
     };
+  }
+
+  /** Share the saved strings when the reader joins, after any peer that opened during the evaluator's wait. */
+  #resumedObservations(root: string, commonGit: string | undefined): Map<string, ObservedSource> {
+    const saved = this.#detached.observed;
+    if (saved.size === 0 || commonGit === undefined) return saved;
+    const peers = [...this.#peerSources(root, commonGit)];
+    if (peers.length === 0) return saved;
+    const observed = new Map<string, ObservedSource>();
+    for (const source of saved.values()) {
+      const shared = shareObservation(source, undefined, peers);
+      observed.set(shared.path, shared);
+    }
+    return observed;
   }
 
   /**
@@ -2967,8 +2990,9 @@ export class CodeRuleBridge {
       this.#folder = folder;
       this.#rerailState = await Promise.all(this.#rerailStateGiven.map(physicalPath));
       const held = this.#resume?.held;
+      const commonGit = await gitCommonFolder(root);
       // Before the evaluator opens, which takes seconds: a shell write the agent makes meanwhile finds the text it left.
-      const from = await this.#takeResume(root, startedAt);
+      const from = { ...await this.#takeResume(root, startedAt), commonGit };
       await this.#auditor.openWorkspace(sessionId);
       return { root, folder, held, from };
     } catch (error) {
@@ -4640,16 +4664,25 @@ export class CodeRuleBridge {
     const abandoned = (): boolean => this.#abandoned(discovery);
     const scope: WalkScope = { root: request.root, startedAt: request.startedAt, get cancelled() { return abandoned(); } };
     const seen = { folders: new Set<string>(), leftOut: new Set<string>() };
+    let gitEntry: Dirent | undefined;
     const scan = await this.#observeSources({
       discovery: scope, checkoutOf: path => this.#owningCheckout(discovery.root, named(path)), view,
       observedAt: request.observedAt, previousSources: request.previous, captureChanges: request.captureChanges,
       baselineRoots: request.baselineRoots, buffers: new WalkReadBuffers(MAX_SOURCE_BYTES + 1),
-      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip, gitCommon: once(() => gitCommonFolder(request.root)),
+      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip,
+      gitCommon: once(() => gitCommonFolder(request.root)),
+      rootGitEntry: entry => { gitEntry = entry; },
       // Its findings serve every session watching the worktree, so only the records of them all spare a refusal its look.
       held: request.held,
       withdrawn: request.withdrawn,
     });
-    return abandoned() ? undefined : { ...scan, seen };
+    // Reuse the listing for identity. The late `.git` existence check still follows Git's verdicts.
+    const commonGit = gitEntry === undefined ? undefined : await gitCommonFolder(request.root, gitEntry);
+    return abandoned() ? undefined : { ...scan, seen, strings: this.#worktreeStringPeers(request.root, commonGit) };
+  }
+
+  #worktreeStringPeers(root: string, commonGit: string | undefined) {
+    return commonGit === undefined ? undefined : { commonGit, peers: () => this.#peerSources(root, commonGit) };
   }
 
   /**
@@ -5047,7 +5080,7 @@ export class CodeRuleBridge {
   #keepToolView(path: string, before: ObservedSource | undefined): void {
     if (this.#observed.has(path) || this.#worktreeView.isHidden(path)) return;
     if (before === undefined) this.#unobserve(path);
-    else this.#observe(before);
+    else this.#keepObservation(before);
   }
 
   /**
@@ -5874,17 +5907,43 @@ export class CodeRuleBridge {
     else if (!baselinePath) this.#unobserve(path);
   }
 
-  /**
-   * Keeps `source` as what the session last observed of its path, keyed by the path string the observation holds: an
-   * unchanged source's observation is the one every session sharing baseline observations holds, and so is its path. In
-   * another worktree it is kept only where it differs from the snapshot the session took, so the session holds nothing
-   * of its own for the files no tool call of it saw.
-   */
+  /** Keep a source the reader observed, sharing its strings if it is new to the reader. */
   #observe(source: Source): void {
-    const observed = observation(source);
+    this.#keepObservation(this.#readerObservation(source));
+  }
+
+  /** Key an observation by its own path. In another worktree, keep it only where it differs from the held snapshot. */
+  #keepObservation(observed: ObservedSource): void {
     this.#worktreeView.unhide(observed.path);
     if (this.#worktreeView.holds(observed.path, observed)) this.#observed.delete(observed.path);
     else this.#observed.set(observed.path, observed);
+  }
+
+  #readerObservation(source: Source): ObservedSource {
+    const discovery = this.#discovery;
+    if (discovery?.commonGit === undefined) return observation(source);
+    const earlier = discovery.observed.get(source.path);
+    const cached = earlier === undefined ? this.#observations?.get(discovery.root)?.get(source.path) : undefined;
+    return shareObservation(source, earlier, this.#peerSources(discovery.root, discovery.commonGit), cached);
+  }
+
+  /** Read through the existing holders. The lookup takes no ownership of any observation map. */
+  *#peerSources(root: string, commonGit: string | undefined): Iterable<ObservedFiles> {
+    if (commonGit === undefined) return;
+    for (const reader of this.#readers.active()) {
+      if (reader.root !== root && reader.state.commonGit === commonGit) yield reader.state.observed;
+    }
+    for (const peers of this.#walkPeers()) yield* peers(root, commonGit);
+  }
+
+  *#walkPeers(): Iterable<WorktreeWatch["peerSources"]> {
+    const seen = new Set<WorktreeWatch["peerSources"]>();
+    for (const { state } of this.#readers.active()) {
+      const peers = state.worktrees.watch?.peerSources;
+      if (peers === undefined || seen.has(peers)) continue;
+      seen.add(peers);
+      yield peers;
+    }
   }
 
   /**

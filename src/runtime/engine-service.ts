@@ -48,6 +48,7 @@ import { askGitWithoutBlocking, gitAsksEnded } from "../engine/native/git-access
 import {
   endSuspendedSessions, failQueuedScans, type IngestOptions, RerailRuntime, type RerailRuntimeOptions, type SessionSuspension, type SuspendedSessions,
 } from "./runtime.js";
+import { type EventWaits, HookEventTiming, waitingFor } from "./daemon/hook-event-timing.js";
 import { SessionLanes } from "./session-lanes.js";
 import { keepReceipt, keptReceipts, steerReceiptWrite } from "./session-store.js";
 
@@ -320,6 +321,8 @@ interface EventCaller {
   /** When the event's hook met it (epoch ms), for an event a hook left while the daemon did not read (`untakenTaker`). */
   readonly observedAt?: number | undefined;
   readonly answer?: HookAnswer | undefined;
+  /** Where the event's work notes what it waits for: a hook's event, in a service that writes timing lines (`answerEvent`). */
+  readonly waits?: EventWaits | undefined;
 }
 
 /** An event's deliveries, and the facts of its answer where its caller reads them. */
@@ -378,6 +381,11 @@ interface EngineRoutingState {
   worktreeWalks: RepositoryWorktreeWalks;
   /** Git's ignore rules of each checkout, one matcher shared by the sessions of every runtime (`GitIgnoreMatchers`). */
   gitIgnoreMatchers: GitIgnoreMatchers;
+  /**
+   * Where every runtime writes its timing lines (`RerailRuntimeOptions.timingLog`), whatever configuration its hook's
+   * request carries: the daemon's log; none without one.
+   */
+  timingLog: ((line: string) => void) | undefined;
 }
 
 /**
@@ -535,7 +543,7 @@ async function routeEngineEvent(
   { event, configuration }: EngineRequest,
   options: EngineServiceOptions,
   state: EngineRoutingState,
-  { signal, readFacts, observedAt, answer }: EventCaller = {},
+  { signal, readFacts, observedAt, answer, waits }: EventCaller = {},
 ): Promise<RoutedEvent> {
   const session = eventSession(event);
   const { sessionId } = session;
@@ -550,10 +558,12 @@ async function routeEngineEvent(
     // The event's work holds its runtime until it has ended: nothing closes it for want of use meanwhile, under an end
     // too, which notes no use.
     const release = state.kept.claim(runtimeKey);
+    const queued = waits?.begin("earlier-events");
     const execution = state.lanes.run(lane, async () => {
+      queued?.();
       // Every event, not only a start: a session whose start was lost still uses this runtime until it ends.
       if (event.kind !== "session-end") noteSessionUse(state, sessionId, runtimeKey, (options.now ?? Date.now)());
-      const deliveries = await runtime.ingest(event, { signal, observedAt });
+      const deliveries = await runtime.ingest(event, { signal, observedAt, waits });
       // Read in the session's lane, so the facts are this event's and not those of the session's next one.
       const routed = { deliveries, facts: readFacts === undefined ? undefined : guardedFacts(() => readFacts(runtime, deliveries)) };
       // A hook past its own limit has closed its connection: the steers its answer took go to the session's next
@@ -660,6 +670,7 @@ function runtimeFor(
   const runtime = new RerailRuntime({
     ...runtimeOptions, autostart: false, startGate: true, worktreeWalks: state.worktreeWalks, gitIgnoreMatchers: state.gitIgnoreMatchers,
     suspendedSessions: suspendedSessions(state, runtimeKey), ownerLockId: ownerLockFor(state, runtimeOptions.databasePath),
+    ...(state.timingLog === undefined ? {} : { timingLog: state.timingLog }),
   });
   state.runtimes.set(runtimeKey, runtime);
   state.runtimeOptions.set(runtimeKey, runtimeOptions);
@@ -1226,8 +1237,14 @@ interface EngineAnswers {
    * (`answerEngineEvent`): `signal` aborts once the hook stops waiting, and the answer carries its facts when the hook
    * reads them (`answerFactsReader`).
    */
-  ingest(incoming: IncomingMessage, request: EngineRequest, hook: { readonly signal: AbortSignal; readonly answer: HookAnswer }): Promise<void>;
+  ingest(
+    incoming: IncomingMessage,
+    request: EngineRequest,
+    hook: { readonly signal: AbortSignal; readonly answer: HookAnswer; readonly waits: EventWaits | undefined },
+  ): Promise<void>;
   recordReceipt(receipt: SteerReceipt, configuration: EngineRuntimeConfiguration | undefined): Promise<void>;
+  /** The timing of a hook's event (`HookEventTiming`), which writes its line when it was slow or its hook gave up; none without a timing log. */
+  readonly timeHookEvent: (() => HookEventTiming) | undefined;
 }
 
 const POSTED_ROUTES: ReadonlyMap<string | undefined, EngineRoute> = new Map([[EVENTS_PATH, "event"], [RECEIPTS_PATH, "receipt"]]);
@@ -1289,13 +1306,24 @@ function untakenTaker(options: EngineServiceOptions, route: (request: EngineRequ
  * The hook's request is watched from before its body is read, so the hook giving up at any point before its answer is
  * written counts; the runtime takes it with the event (`IngestOptions.signal`). Its answer is written as the service
  * routes it (`answerEngineEvent`), so what the answer took comes back to the session when the write shows no hook heard it.
+ * The event is timed from then too (`HookEventTiming`): one that takes long, or whose hook gives up, leaves a line in
+ * the service's timing log saying what it waited for.
  */
 async function answerEvent(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers): Promise<void> {
   const signal = hookRequestSignal(response);
-  const request = parseEngineRequest(await requestBody(incoming));
-  const answer: HookAnswer = ({ deliveries, facts }) =>
-    answered(response, encodeRerailEventResult({ eventId: request.event.eventId, deliveries: [...deliveries], ...facts }));
-  await service.ingest(incoming, request, { signal, answer });
+  const timing = service.timeHookEvent?.();
+  if (timing !== undefined) signal.addEventListener("abort", () => timing.gaveUp(), { once: true });
+  let ran = false;
+  try {
+    const request = parseEngineRequest(await waitingFor(timing, "request", () => requestBody(incoming)));
+    timing?.read(request.event.kind, eventSession(request.event).sessionId);
+    const answer: HookAnswer = ({ deliveries, facts }) =>
+      answered(response, encodeRerailEventResult({ eventId: request.event.eventId, deliveries: [...deliveries], ...facts }));
+    await service.ingest(incoming, request, { signal, answer, waits: timing });
+    ran = true;
+  } finally {
+    timing?.ended(ran ? "answered" : "failed");
+  }
 }
 
 /**
@@ -1445,6 +1473,11 @@ export function engineWorktreeWalks(): RepositoryWorktreeWalks {
   return new RepositoryWorktreeWalks({ treeWatch });
 }
 
+/** A timing for each hook event, writing to `log` (`HookEventTiming`). */
+function timeHookEvent(log: (line: string) => void): () => HookEventTiming {
+  return () => new HookEventTiming(log);
+}
+
 /**
  * Routes a hook's event through `route` and writes its answer (`answer`). Any event but a session's end is answered in
  * its session's lane, so the steers an answer its hook no longer waited for took are the session's again before its next
@@ -1493,6 +1526,7 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     databasePath,
     worktreeWalks: options.worktreeWalks ?? engineWorktreeWalks(),
     gitIgnoreMatchers: new GitIgnoreMatchers(),
+    timingLog: options.timingLog,
   };
   // Walks a caller gave are the caller's to close.
   const closeWalks = options.worktreeWalks === undefined ? () => routing.worktreeWalks.close() : () => undefined;
@@ -1503,13 +1537,14 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     await Promise.all([untaken.taken(), sweepIdle(routing, options, databasePath)]);
   };
   const answers: EngineAnswers = {
-    ingest: async (incoming, request, { signal, answer }) => {
+    ingest: async (incoming, request, { signal, answer, waits }) => {
       // Every event hooks left before this one was sent begins its check first, in its session's queue.
-      await untaken.taken();
-      const caller = { signal, answer, readFacts: answerFactsReader(incoming, request.event, options) };
+      await waitingFor(waits, "left-events", () => untaken.taken());
+      const caller = { signal, answer, waits, readFacts: answerFactsReader(incoming, request.event, options) };
       await answerEngineEvent(request.event, caller, eventCaller => routeEngineEvent(request, options, routing, eventCaller));
     },
     recordReceipt: (receipt, configuration) => recordHandedReceipt(routing, options, receipt, configuration),
+    timeHookEvent: options.timingLog === undefined ? undefined : timeHookEvent(options.timingLog),
   };
   const server = new EngineServer((incoming, response) => void answerEngineRequest(incoming, response, answers, options.accessToken));
   let socketPath = options.socketPath;

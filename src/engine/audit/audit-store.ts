@@ -341,6 +341,8 @@ export interface ViolationHistoryQuery {
   ruleId?: string;
   /** The session's own audits, and the ties it is a claimant of. */
   sessionId?: string;
+  /** Restrict to violations recorded in this checkout (`workspace_root`). */
+  checkout?: string;
   /**
    * Only the violations whose finding shown (`ViolationHistoryEntry`) has this attribution, so a violation an agent's
    * audit found is not unattributed; audits recorded before attribution have none.
@@ -402,7 +404,7 @@ export interface AuditReader {
   latestSummary(sessionId: string): AuditSummary | undefined;
   listRepositoryAudits(query?: RepositoryAuditQuery, repositoryIds?: readonly string[]): RepositoryAuditPage;
   listRepositoryAuditEntries(query: RepositoryAuditEntryQuery): RepositoryAuditEntryPage | undefined;
-  ruleActivity(since: number, repositoryIds?: readonly string[]): Map<string, RuleActivityTotals>;
+  ruleActivity(since: number, repositoryIds?: readonly string[], checkout?: string): Map<string, RuleActivityTotals>;
   listViolationHistory(query: ViolationHistoryQuery, repositoryIds?: readonly string[]): ViolationHistoryPage;
   /** The folder each audit of `auditIds` ran in, which its violations' paths are relative to; an unknown id has none. */
   workspaceRoots(auditIds: readonly string[]): Map<string, string>;
@@ -411,7 +413,7 @@ export interface AuditReader {
   /** The agents each audit of `auditIds` steered, in the order recorded; an id with none is absent. */
   claimants(auditIds: readonly string[]): Map<string, AgentRef[]>;
   /** Distinct sessions with a violation from an audit started at or after `since`. */
-  sessionsWithViolations(since: number, repositoryIds?: readonly string[]): number;
+  sessionsWithViolations(since: number, repositoryIds?: readonly string[], checkout?: string): number;
 }
 
 /**
@@ -883,7 +885,14 @@ function listRepositoryAuditEntries(
  * agent's audit found in range is that violation, counted with the rule's others, so a place counts here only when
  * every finding of it in range is unattributed.
  */
-function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Repository): Map<string, RuleActivityTotals> {
+function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Repository, checkout?: string): Map<string, RuleActivityTotals> {
+  const inCheckout = (alias: string) => (checkout === undefined ? sql`` : sql` AND ${sql.raw(`${alias}.workspace_root`)} = ${checkout}`);
+  const reachSource = checkout === undefined
+    ? sql`SELECT ruleId, sessionId, lastSeenAt FROM seen UNION ALL SELECT ruleId, sessionId, NULL FROM claimed`
+    : sql`SELECT ruleId, sessionId, startedAt AS lastSeenAt FROM recorded UNION ALL SELECT ruleId, sessionId, startedAt AS lastSeenAt FROM claimed`;
+  const usesJoin = checkout === undefined
+    ? sql``
+    : sql` JOIN ${audits} ON ${audits.auditId} = ${auditRuleSetUses.auditId} AND ${audits.workspaceRoot} = ${checkout}`;
   const rows = database.all<{
     ruleId: string;
     violations: number;
@@ -904,17 +913,18 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
       WHERE ${ruleViolationRollup.lastSeenAt} >= ${since} AND ${scopedOwner(ruleViolationRollup.sessionId, ruleViolationRollup.repositoryId, repositoryId)}
     ),
     recorded AS MATERIALIZED (
-      SELECT seen.ruleId AS ruleId, ${violationIdentity("violation")} AS violation, violation.logged AS logged
+      SELECT seen.ruleId AS ruleId, ${violationIdentity("violation")} AS violation, violation.logged AS logged,
+        violation.session_id AS sessionId, violation.started_at AS startedAt
       FROM seen CROSS JOIN ${auditViolations} violation
         ON violation.session_id = seen.sessionId AND violation.rule_id = seen.ruleId
           AND violation.violation_key = seen.violationKey AND violation.started_at >= ${since}
-      WHERE seen.sessionId IS NOT NULL
+      WHERE seen.sessionId IS NOT NULL${inCheckout("violation")}
       UNION ALL
-      SELECT seen.ruleId, ${violationIdentity("violation")}, violation.logged
+      SELECT seen.ruleId, ${violationIdentity("violation")}, violation.logged, NULL, violation.started_at
       FROM seen CROSS JOIN ${auditViolations} violation
         ON violation.session_id IS NULL AND violation.rule_id = seen.ruleId
           AND violation.violation_key = seen.violationKey AND violation.started_at >= ${since}
-      WHERE seen.sessionId IS NULL AND violation.repository_id = seen.repositoryId AND violation.attribution IS NOT 'unattributed'
+      WHERE seen.sessionId IS NULL AND violation.repository_id = seen.repositoryId AND violation.attribution IS NOT 'unattributed'${inCheckout("violation")}
     ),
     -- One row for each violation: Log only when every finding of it in range was logged.
     decided AS (
@@ -924,16 +934,16 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
       SELECT ruleId, count(*) AS violations, sum(logged) AS loggedViolations FROM decided GROUP BY ruleId
     ),
     claimed AS (
-      SELECT DISTINCT seen.ruleId AS ruleId, claim.session_id AS sessionId
+      SELECT DISTINCT seen.ruleId AS ruleId, claim.session_id AS sessionId, violation.started_at AS startedAt
       FROM seen CROSS JOIN ${auditViolations} violation
         ON violation.session_id IS NULL AND violation.rule_id = seen.ruleId
           AND violation.violation_key = seen.violationKey AND violation.started_at >= ${since}
       JOIN ${auditClaimants} claim ON claim.audit_id = violation.audit_id
-      WHERE seen.sessionId IS NULL AND violation.repository_id = seen.repositoryId AND ${scopedSessions(sql`claim.session_id`, repositoryId)}
+      WHERE seen.sessionId IS NULL AND violation.repository_id = seen.repositoryId AND ${scopedSessions(sql`claim.session_id`, repositoryId)}${inCheckout("violation")}
     ),
     reach AS (
       SELECT ruleId, count(DISTINCT sessionId) AS sessions, max(lastSeenAt) AS lastSeenAt
-      FROM (SELECT ruleId, sessionId, lastSeenAt FROM seen UNION ALL SELECT ruleId, sessionId, NULL FROM claimed)
+      FROM (${reachSource})
       GROUP BY ruleId
     ),
     -- Each violation in range no agent's audit found: its findings, read in place order from the place index alone.
@@ -942,7 +952,7 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
         SELECT found.rule_id AS ruleId
         FROM ${auditViolations} found INDEXED BY audit_violations_place
         WHERE found.rule_id IS NOT NULL AND found.started_at >= ${since}
-          AND ${scopedOwner(sql`found.session_id`, sql`found.repository_id`, repositoryId)}
+          AND ${scopedOwner(sql`found.session_id`, sql`found.repository_id`, repositoryId)}${inCheckout("found")}
         GROUP BY found.rule_id, found.workspace_root, found.violation_key
         HAVING max(found.attribution IS NOT 'unattributed') = 0
       )
@@ -950,7 +960,7 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
     ),
     uses AS (
       SELECT ${auditRuleSetUses.ruleSetId} AS ruleSetId, count(*) AS audits
-      FROM ${auditRuleSetUses}
+      FROM ${auditRuleSetUses}${usesJoin}
       WHERE ${auditRuleSetUses.startedAt} >= ${since} AND ${scopedOwner(auditRuleSetUses.sessionId, auditRuleSetUses.repositoryId, repositoryId)}
       GROUP BY ${auditRuleSetUses.ruleSetId}
     ),
@@ -998,7 +1008,23 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
  * repository's count, both the tie and the session are that repository's. Unattributed violations have no claimant, so
  * they count for no session.
  */
-function sessionsWithViolations(database: RerailDatabase, since: number, repositoryId?: Repository): number {
+function sessionsWithViolations(database: RerailDatabase, since: number, repositoryId?: Repository, checkout?: string): number {
+  if (checkout !== undefined) {
+    return database.all<{ sessions: number }>(sql`
+      SELECT count(*) AS sessions FROM (
+        SELECT violation.session_id AS session_id FROM ${auditViolations} violation
+        WHERE violation.started_at >= ${since} AND violation.workspace_root = ${checkout}
+          AND violation.session_id IS NOT NULL AND ${scopedSessions(sql`violation.session_id`, repositoryId)}
+        UNION
+        SELECT claim.session_id FROM ${auditViolations} violation
+        JOIN ${auditClaimants} claim ON claim.audit_id = violation.audit_id
+        WHERE violation.started_at >= ${since} AND violation.workspace_root = ${checkout}
+          AND violation.session_id IS NULL AND violation.attribution IS NOT 'unattributed'
+          AND ${scopedOwner(sql`violation.session_id`, sql`violation.repository_id`, repositoryId)}
+          AND ${scopedSessions(sql`claim.session_id`, repositoryId)}
+      )
+    `)[0]?.sessions ?? 0;
+  }
   return database.all<{ sessions: number }>(sql`
     SELECT count(*) AS sessions FROM (
       SELECT ${ruleViolationRollup.sessionId} AS session_id FROM ${ruleViolationRollup}
@@ -1098,12 +1124,14 @@ function historyMatching(query: ViolationHistoryQuery, repositoryId: Repository,
   const column = (name: string) => sql.raw(`${row}.${name}`);
   const ruleId = query.ruleId?.trim() || null;
   const sessionId = query.sessionId?.trim() || null;
+  const checkout = query.checkout?.trim() || null;
   const claimed = sql`(${column("session_id")} IS NULL AND ${column("audit_id")} IN (
     SELECT ${auditClaimants.auditId} FROM ${auditClaimants} WHERE ${auditClaimants.sessionId} = ${sessionId}))`;
   return and(
     since ? sql`${column("started_at")} >= ${query.since}` : undefined,
     scopedOwner(column("session_id"), column("repository_id"), repositoryId),
     ruleId === null ? undefined : sql`${column("rule_id")} = ${ruleId}`,
+    checkout === null ? undefined : sql`${column("workspace_root")} = ${checkout}`,
     sessionId === null ? undefined : sql`(${column("session_id")} = ${sessionId} OR ${claimed})`,
   ) ?? sql`1 = 1`;
 }
@@ -1411,8 +1439,8 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
   repositoryAuditViolationPaths(auditId: string): string[] {
     return repositoryAuditViolationPaths(this.#recorded(), auditId);
   }
-  ruleActivity(since: number, repositoryIds?: readonly string[]): Map<string, RuleActivityTotals> {
-    return ruleActivity(this.#recorded(), since, repositoryIds);
+  ruleActivity(since: number, repositoryIds?: readonly string[], checkout?: string): Map<string, RuleActivityTotals> {
+    return ruleActivity(this.#recorded(), since, repositoryIds, checkout);
   }
   listViolationHistory(query: ViolationHistoryQuery, repositoryIds?: readonly string[]): ViolationHistoryPage {
     return listViolationHistory({ database: this.#recorded(), log: process.stderr }, query, repositoryIds);
@@ -1423,8 +1451,8 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
   claimants(auditIds: readonly string[]): Map<string, AgentRef[]> {
     return readClaimants(this.#recorded(), auditIds);
   }
-  sessionsWithViolations(since: number, repositoryIds?: readonly string[]): number {
-    return sessionsWithViolations(this.#recorded(), since, repositoryIds);
+  sessionsWithViolations(since: number, repositoryIds?: readonly string[], checkout?: string): number {
+    return sessionsWithViolations(this.#recorded(), since, repositoryIds, checkout);
   }
 
   latestSummary(sessionId: string): AuditSummary | undefined {
@@ -1495,9 +1523,9 @@ export class SqliteAuditReader implements AuditReader {
     const database = this.#database.open();
     return database === undefined ? [] : repositoryAuditViolationPaths(database, auditId);
   }
-  ruleActivity(since: number, repositoryIds?: readonly string[]): Map<string, RuleActivityTotals> {
+  ruleActivity(since: number, repositoryIds?: readonly string[], checkout?: string): Map<string, RuleActivityTotals> {
     const database = this.#database.open();
-    return database === undefined ? new Map() : ruleActivity(database, since, repositoryIds ?? this.#repositoryId);
+    return database === undefined ? new Map() : ruleActivity(database, since, repositoryIds ?? this.#repositoryId, checkout);
   }
   listViolationHistory(query: ViolationHistoryQuery, repositoryIds?: readonly string[]): ViolationHistoryPage {
     // A malformed cursor is refused whether or not any history exists yet.
@@ -1515,9 +1543,9 @@ export class SqliteAuditReader implements AuditReader {
     const database = this.#database.open();
     return database === undefined ? new Map() : readClaimants(database, auditIds);
   }
-  sessionsWithViolations(since: number, repositoryIds?: readonly string[]): number {
+  sessionsWithViolations(since: number, repositoryIds?: readonly string[], checkout?: string): number {
     const database = this.#database.open();
-    return database === undefined ? 0 : sessionsWithViolations(database, since, repositoryIds ?? this.#repositoryId);
+    return database === undefined ? 0 : sessionsWithViolations(database, since, repositoryIds ?? this.#repositoryId, checkout);
   }
 
   latestSummary(sessionId: string): AuditSummary | undefined {

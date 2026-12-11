@@ -69,6 +69,7 @@ import type { RuleMode } from "../engine/catalog/rule-mode.js";
 import { rerailToolCallFindings } from "../engine/rr/rr-tool-calls.js";
 import type { RrToolCall } from "../engine/rr/rr-runner.js";
 import { withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
+import { type EventWaits, waitingFor } from "./daemon/hook-event-timing.js";
 import { parseSampleSource, SAMPLE_BOUNDARIES } from "../engine/catalog/rule-schema.js";
 import { restorableRule, type DroppedEvents, type LostEvent, type RuleMutation } from "./session-state.js";
 import { SessionLanes } from "./session-lanes.js";
@@ -1615,6 +1616,11 @@ export interface IngestOptions extends EventHandover {
    * (`untaken-events.ts`). Its record keeps that time. Without one, the event happens as it is ingested.
    */
   observedAt?: number | undefined;
+  /**
+   * Where the event notes what it waits for (`HookEventTiming`): the engine service's hook events, which leave a line
+   * in the daemon log when they are slow or their hook gives up. Without one nothing is timed.
+   */
+  waits?: EventWaits | undefined;
 }
 
 export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
@@ -1871,7 +1877,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   ingest(event: AdapterEvent, options: IngestOptions = {}): Promise<readonly AdapterDelivery[]> {
     const sessionId = event.kind === "session-start" ? event.session.sessionId : event.sessionId;
     if (this.#stopped() && event.kind !== "session-end") return Promise.resolve([]);
+    const { waits } = options;
+    const queued = waits?.begin("earlier-events");
     return this.#ingestLanes.run(sessionId, async () => {
+      queued?.();
       // Checked again in the lane: an event accepted while started can run after a stop committed elsewhere.
       if (this.#stopped()) {
         if (event.kind === "session-end") await this.#endWhileStopped(sessionId);
@@ -1881,7 +1890,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       const deliveries = await this.#ingestOrDropOwed(event, options);
       if (event.kind !== "assistant-delta" || event.final
           || sourceSignature !== this.#sessions.get(sessionId)?.ruleSync?.sourceSignature) {
-        await this.#sessionRulesBuilt(sessionId);
+        await waitingFor(waits, "rules", () => this.#sessionRulesBuilt(sessionId));
         this.recordRuleCoverage(sessionId);
       }
       return deliveries;
@@ -1966,11 +1975,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /** One event in its session's lane, waited for and timed as `IngestOptions` says. */
-  async #ingest(event: AdapterEvent, { signal, observedAt }: IngestOptions): Promise<readonly AdapterDelivery[]> {
-    if (event.kind === "session-start") return await this.#ingestSessionStart(event, observedAt);
+  async #ingest(event: AdapterEvent, { signal, observedAt, waits }: IngestOptions): Promise<readonly AdapterDelivery[]> {
+    if (event.kind === "session-start") return await this.#ingestSessionStart(event, observedAt, waits);
 
     const { active, descriptor } = this.#resolveEventSession(event);
-    if (active === undefined) await this.#asOf(descriptor.sessionId, observedAt, () => this.#router(descriptor.host).start(descriptor));
+    if (active === undefined) {
+      await waitingFor(waits, "session-open", () => this.#asOf(descriptor.sessionId, observedAt, () => this.#router(descriptor.host).start(descriptor)));
+    }
     const state = this.#session(event.sessionId);
     const agentId = answeringAgent(state.pendingCodeRuleCalls, event);
     // A hook host's stop hook is the end of the agent's run; OMP and Pi end a turn at every model call, and yield later.
@@ -1979,7 +1990,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // time it happened.
     state.observedAt = observedAt;
     try {
-      await this.#ingestInSession(state, event, yields, signal);
+      await this.#ingestInSession(state, event, yields, signal, waits);
     } finally {
       state.observedAt = undefined;
     }
@@ -1992,21 +2003,25 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /** The work of `event` in its open session, before what its answer delivers. */
-  async #ingestInSession(state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined): Promise<void> {
+  async #ingestInSession(
+    state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined, waits: EventWaits | undefined,
+  ): Promise<void> {
     this.#writeOwedClaim(state);
     this.#scheduleAuditRequests(state.descriptor.sessionId);
     // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
-    await withRuleFilesRead(() => state.ruleSync?.refresh());
+    await waitingFor(waits, "rules", () => withRuleFilesRead(() => state.ruleSync?.refresh()));
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
     const { bridge, since } = CODE_RULE_BOUNDARIES[event.kind] === true
-      ? await this.#codeRuleWorkspaceNow(state, event, signal)
+      ? await waitingFor(waits, "code-rules", () => this.#codeRuleWorkspaceNow(state, event, signal))
       : { bridge: state.codeRuleBridge, since: undefined };
     // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
     // checkout's rules asked for, and no other session waits with it.
-    await withRuleFilesRead(() => bridge?.refreshCodeRules());
-    if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
+    await waitingFor(waits, "rules", async () => {
+      await withRuleFilesRead(() => bridge?.refreshCodeRules());
+      if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
+    });
     await this.#noteTurnWindow(state, event);
-    await this.#ingestEventWork(state, bridge, event, yields, signal, since);
+    await this.#ingestEventWork(state, bridge, event, yields, signal, since, waits);
   }
 
   /**
@@ -2050,6 +2065,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   async #ingestEventWork(
     state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: AdapterEvent, yields: boolean, signal: AbortSignal | undefined, since: number | undefined,
+    waits: EventWaits | undefined,
   ): Promise<void> {
     if (event.kind === "call") await this.#recordCall(state, bridge, event, signal, since);
     if (event.kind === "agent-start" && state.codeRuleReady) await state.codeRuleBridge?.agentStarted(event.agentId, event.cwd);
@@ -2057,9 +2073,9 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     if (event.kind === "session-end") await this.#settleUnresolvedCalls(state, true);
     await this.#router(state.descriptor.host).ingest(event);
     noteCallsAwaitingResult(state.callsAwaitingResult, event);
-    if (event.kind === "result") await this.#ingestResult(state, bridge, event);
-    if (event.kind === "turn-end") await this.#ingestTurnEnd(state, bridge, yields, signal);
-    if (event.kind === "agent-stop") await this.#ingestAgentStop(state, signal);
+    if (event.kind === "result") await waitingFor(waits, "edit-checks", () => this.#ingestResult(state, bridge, event));
+    if (event.kind === "turn-end") await waitingFor(waits, "edit-checks", () => this.#ingestTurnEnd(state, bridge, yields, signal));
+    if (event.kind === "agent-stop") await waitingFor(waits, "edit-checks", () => this.#ingestAgentStop(state, signal));
   }
 
   /**
@@ -4404,12 +4420,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /** A session's start, which happened at `observedAt` when it reaches the runtime later (`IngestOptions.observedAt`). */
-  async #ingestSessionStart(event: Extract<AdapterEvent, { kind: "session-start" }>, observedAt: number | undefined): Promise<readonly AdapterDelivery[]> {
+  async #ingestSessionStart(
+    event: Extract<AdapterEvent, { kind: "session-start" }>, observedAt: number | undefined, waits: EventWaits | undefined,
+  ): Promise<readonly AdapterDelivery[]> {
     const { session } = event;
-    await withRuleFilesRead(() => this.#sessions.get(session.sessionId)?.ruleSync?.refresh());
+    await waitingFor(waits, "rules", () => withRuleFilesRead(() => this.#sessions.get(session.sessionId)?.ruleSync?.refresh()));
     assertEventHost(session.host);
     if (this.#autostart) autostartDaemon();
-    await this.#asOf(session.sessionId, observedAt, () => this.#router(session.host).ingest(event));
+    await waitingFor(waits, "session-open", () => this.#asOf(session.sessionId, observedAt, () => this.#router(session.host).ingest(event)));
     return [];
   }
 

@@ -205,7 +205,7 @@ npm error network 'proxy' config is set properly.  See: 'npm help config'
 With Rerail cached, set-up asks the registry once and stops within seconds:
 
 ```text
-rerail: could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): check your network, proxy, or registry in ~/.npmrc
+rerail: could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): nothing accepted the connection: a local proxy or registry may be down, or the registry address (`npm config get registry`) is wrong. `npm ping` checks that npm can reach the registry.
 ```
 
 Check the network, and npm's `registry`, `proxy`, `https-proxy` and `cafile` settings (`npm config list`). Rerail
@@ -264,7 +264,7 @@ version already active stays active.
 
 ```text
 Couldn’t download Rerail’s rule packs, so set-up can’t suggest rule packs for app.
-  could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): check your network, proxy, or registry in ~/.npmrc
+  could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): nothing accepted the connection: a local proxy or registry may be down, or the registry address (`npm config get registry`) is wrong. `npm ping` checks that npm can reach the registry.
 Try downloading them again?
 ```
 
@@ -316,8 +316,9 @@ Scanned acme-api. No rule pack matches what it’s built with.
 ```
 
 A pack fits when the repository has a file or dependency it looks for. **Found** counts the files scanned by ending
-and says how they were listed. **Not scanned** names the folders set-up never reads, such as `fixtures/` and
-`node_modules/`, with the files in each. **Closest** is a pack that looks for files the repository has but excludes
+and says how they were listed. **Not scanned** names the folders set-up never reads (such as `fixtures/`,
+`node_modules/`, `build/` and `vendor/`), with the files in each ([Matching](rule-packs.md#matching)). **Closest** is
+a pack that looks for files the repository has but excludes
 every one of them, by the places it names; a leading `/` means only at the repository's top. **Packs look for** says
 what each pack would match. To add a pack anyway, answer "Change rule packs…", or run `rerail packs add <id>`.
 `rerail packs recommend` prints the same explanation, with what each pack looks for on that pack's line.
@@ -996,6 +997,44 @@ rerail: Rerail daemon exited with code 1 before it was ready:
 The following lines are what this start wrote to `~/.rerail/daemon.log`, and say why. A taken `--port` reads
 `listen EADDRINUSE: address already in use 127.0.0.1:<n>`: pick another port, or leave `--port` out.
 
+### A hook says `Kernel request timed out`
+
+A Claude Code or Codex hook sent its event to the daemon and timed out waiting for the answer. When the hook
+disconnects, the daemon writes a line for that event to `~/.rerail/daemon.log`. It writes one too for any hook event
+that takes over 10 seconds there, even one it answered. A stop can take that long by design: its file-system scan
+and its edit checks together may take up to 25 seconds, so a stop that uses most of that time gets a line too.
+
+```text
+rerail: hook event turn-end of session <id> took 203 ms in the daemon, the hook disconnected before the answer: 195 ms waiting for edit checks (in progress)
+```
+
+The line names the event and its session. It says how the event ended: `answered`, `failed`, or `the hook disconnected
+before the answer`. Then it lists what the event waited for, longest first:
+- reading the request;
+- queued behind hook events left while the daemon was unresponsive;
+- queued behind the session's earlier events;
+- opening the session;
+- waiting for the session's rules;
+- waiting for code rules to load;
+- waiting for edit checks, the checks of the files the coding agent changed.
+
+`(in progress)` marks the wait the hook disconnected during, and `unattributed` is the rest. If synchronous Git calls
+blocked the daemon's event loop during the event, the line ends with how long they took, whichever session made them.
+Attach a [support bundle](#support-bundle) to your issue: it includes the end of `daemon.log`.
+
+### A hook says the daemon `is alive but not answering`
+
+The daemon's event loop was blocked, so it answered no hook, status line or dashboard request. The hook timed out
+before its event reached the daemon. The hook records the failure in `~/.rerail/hook-failures.jsonl`, and once the
+event loop is free the daemon writes a line to `daemon.log`:
+
+```text
+rerail daemon: the event loop was blocked for 20016 ms, so no hook, status line or dashboard request was answered meanwhile; synchronous Git calls took 20006 ms of it
+```
+
+When Git took most of that time, a line just before it often names the folder, such as `Git could not say where the
+repository of … is`. Attach a [support bundle](#support-bundle) to your issue.
+
 ### `The database is being upgraded by another process`
 
 ```text
@@ -1275,16 +1314,18 @@ Report a vulnerability through [SECURITY.md](../SECURITY.md) instead.
 
 ## Removing Rerail completely
 
-`rerail install --remove` deletes the installation and keeps your settings, data and backups for you to delete.
-`rerail install --remove --delete-data` deletes those too, and `~/.rerail` itself; it cannot be undone.
+`rerail install --remove` asks whether to uninstall and keep your data or remove everything; `--keep-data` and
+`--delete-data` answer without asking. Either way it deletes the installation. Removing everything deletes your data
+too, and `~/.rerail` itself; it cannot be undone.
 
-What `--remove` keeps, and names:
+What keeping your data keeps, and names:
 
-- **`~/.rerail`**: Rerail's settings, logs and records, such as `consent.json` and `daemon.log`.
-- **`~/.rerail-clean-YYYYMMDD/`**: your rules and history.
+- **`~/.rerail`**: `rerail.sqlite`, with the rules kept on this computer and every repository's history, and Rerail's
+  settings, logs and records, such as `consent.json` and `daemon.log`. `npx @neralabs/rerail setup` brings them back.
+- **`~/.rerail-clean-YYYYMMDD/`** backups an uninstall by Rerail 0.2.6 or earlier made.
 - **`<file>.<timestamp>.bak`** copies beside every agent config file it changed.
 
-`--delete-data` keeps only what it cannot reach, such as those `.bak` copies, which hold your own settings, and
+Removing everything keeps only what it cannot reach, such as those `.bak` copies, which hold your own settings, and
 names each with the command that deletes it. Both lists in full:
 [What each removal leaves behind](how-setup-works.md#what-each-removal-leaves-behind).
 
@@ -1296,15 +1337,17 @@ is kept too; only Rerail's files go.
 
 1. Disconnects every coding agent.
 2. Stops the daemon.
-3. Moves your database into a backup, `~/.rerail-clean-YYYYMMDD/`.
+3. Keeping your data, leaves the database where it is; removing everything, deletes it.
 4. Takes `~/.rerail/bin` off `PATH`, and deletes the `<file>.rerail.bak` it kept.
 5. Deletes `~/.rerail/current`, `~/.rerail/bin`, `~/.rerail/versions`, the rule packs and `~/.cache/rerail` (on Windows
    `%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there).
 
 It prints each removed path (`Removed <path> (<what>).`) and each kept one:
 
-- `Kept ~/.rerail: … (Rerail's settings, logs and records; delete it if you will not install Rerail again).`
 - `Kept <path> (<what>): it holds files that are not Rerail's: <names>.`
+- Keeping your data, last: `Kept your data in ~/.rerail:`, a line for `rerail.sqlite` and one for Rerail's settings,
+  logs and records, then `To get your data back, set Rerail up again: npx @neralabs/rerail setup` and
+  `To delete it instead: npx @neralabs/rerail install --remove --delete-data`.
 
 A file it cannot remove, such as one Windows locks while a session still runs Rerail, is named with the command that
 finishes the job:

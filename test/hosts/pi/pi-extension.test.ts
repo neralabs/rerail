@@ -33,6 +33,7 @@ vi.mock("../../../src/harness/host-commands.js", async () => {
 });
 import Database from "better-sqlite3";
 import {
+  CodeRuleBridge,
   RULE_MESSAGE_TYPE,
   conflictNote,
   defaultRerailDatabasePath,
@@ -1107,5 +1108,96 @@ describe("Pi conversation-rules extension", () => {
     expect(markers.get("pi-test-session")?.at(-1)).toEqual(expect.objectContaining({ count: 2, recovered: false }));
     expect(markers.get("pi-next-session") ?? []).toEqual([]);
     await vi.waitFor(() => expect(requests).toContainEqual({ operation: "record-gap", sessionId: "pi-test-session" }));
+  });
+
+  describe("while code rules are opening (#308)", () => {
+    it("shows indexing in the footer for the daemon client path without holding up prompts or tool calls, and watches again on rebuild", async () => {
+      const harness = createHarness();
+      routeThroughDaemon();
+      daemonRoute.startDaemonForPackage.mockResolvedValue({
+        started: false,
+        daemon: { state: { url: "http://127.0.0.1:4737/", nativeToken: "native-token" }, health: { workspaceRoot: harness.context.cwd } },
+      });
+      const opening = Promise.withResolvers<void>();
+      const reopening = Promise.withResolvers<void>();
+      let codeRulesWaits = 0;
+      vi.stubGlobal("fetch", async (_url: URL, init: { body?: string }) => {
+        const request = init.body === undefined ? undefined : JSON.parse(init.body) as { operation: string };
+        if (request?.operation === "await-code-rules") {
+          codeRulesWaits += 1;
+          await (codeRulesWaits === 1 ? opening : reopening).promise;
+        }
+        return Response.json({ result: null, deliveries: [], entries: [] });
+      });
+      const footer: Array<string[] | undefined> = [];
+      Object.assign(harness.context, { hasUI: true, ui: { setWidget: (_key: string, lines?: string[]) => { footer.push(lines); } } });
+      const indexingShown = () => footer.at(-1)?.some(line => line.endsWith("indexing")) === true;
+      vi.useFakeTimers();
+      try {
+        await install(harness, [messageRule], true);
+        expect(codeRulesWaits).toBe(1);
+        await vi.advanceTimersByTimeAsync(499);
+        expect(indexingShown()).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(indexingShown()).toBe(true);
+
+        // Neither waits for indexing: both answer while `await-code-rules` is still held open.
+        await harness.handlers.get("input")!({ type: "input", text: "hello" }, harness.context);
+        await harness.handlers.get("tool_call")!({ type: "tool_call", toolCallId: "write-1", toolName: "write", input: { path: "a.ts", content: "x" } }, harness.context);
+        // Navigating within the same session keeps the active watch without re-asking the daemon.
+        await harness.handlers.get("session_tree")!({ type: "session_tree" }, harness.context);
+        expect(codeRulesWaits).toBe(1);
+        expect(indexingShown()).toBe(true);
+
+        opening.resolve();
+        await vi.waitFor(() => expect(indexingShown()).toBe(false));
+
+        // A rebuilt session indexes again behind its new evaluator.
+        await hostCommands.reattach!();
+        expect(codeRulesWaits).toBe(2);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(indexingShown()).toBe(true);
+
+        reopening.resolve();
+        await vi.waitFor(() => expect(indexingShown()).toBe(false));
+      } finally {
+        opening.resolve();
+        reopening.resolve();
+        vi.useRealTimers();
+      }
+    });
+
+    it("shows indexing in the footer for the in-process runtime path without holding up prompts or tool calls", async () => {
+      const opening = Promise.withResolvers<void>();
+      const open = CodeRuleBridge.prototype.openWorkspace;
+      const spy = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace").mockImplementationOnce(async function (this: CodeRuleBridge, sessionId: string) {
+        await opening.promise;
+        await open.call(this, sessionId);
+      });
+      const harness = createHarness();
+      const footer: Array<string[] | undefined> = [];
+      Object.assign(harness.context, { hasUI: true, ui: { setWidget: (_key: string, lines?: string[]) => { footer.push(lines); } } });
+      const indexingShown = () => footer.at(-1)?.some(line => line.endsWith("indexing")) === true;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await install(harness);
+        await vi.advanceTimersByTimeAsync(499);
+        expect(indexingShown()).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(indexingShown()).toBe(true);
+
+        // Neither waits for indexing: both answer while the evaluator is still held in its open.
+        await harness.handlers.get("input")!({ type: "input", text: "hello" }, harness.context);
+        await harness.handlers.get("tool_call")!({ type: "tool_call", toolCallId: "write-1", toolName: "write", input: { path: "a.ts", content: "x" } }, harness.context);
+        expect(indexingShown()).toBe(true);
+
+        opening.resolve();
+        await vi.waitFor(() => expect(indexingShown()).toBe(false));
+      } finally {
+        opening.resolve();
+        vi.useRealTimers();
+        spy.mockRestore();
+      }
+    });
   });
 });

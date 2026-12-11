@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readlink, readdir, realpath, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import {
   ManagedUpdater,
   NpmPackageRegistry,
@@ -13,6 +13,8 @@ import {
   gitBashShim,
   launcherShim,
   machinePackageSpecs,
+  stoppedUpdateLine,
+  EngineRefusedError,
   validateManagedInstallation,
   type Installation,
   type PackageRegistry,
@@ -20,6 +22,7 @@ import {
 import { ENTRY_POINTS, nativePlatformSuffix, pinnedNodePath, resolveNativeBindingPath } from "../../src/engine/index.js";
 import type { NpmRunner, Progress } from "../../src/runtime/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { linkFolder } from "../support/platform/links.js";
 import { raceForLock, raceSize, sourceModule } from "../support/processes/lock-race.js";
 
 const temporaryDirectories: string[] = [];
@@ -401,7 +404,10 @@ describe("ManagedUpdater", () => {
     await updater.install();
     installed = true;
 
-    await expect(updater.update()).rejects.toThrow("npm rebuild did not fix it");
+    const failed = updater.update();
+    await expect(failed).rejects.toThrow("npm rebuild did not fix it");
+    // The repair ran on the installed version itself, so the update does not say it changed nothing.
+    await expect(failed).rejects.not.toThrow("Nothing was changed");
     expect((await updater.status()).lastCheckAt).toBeDefined();
   });
 
@@ -562,7 +568,7 @@ const take = async (inside, role) => {
     validateInstallation: async () => {},
     ${engine}
   });
-  await updater.update().catch(error => { if (error !== checked) throw error; });
+  await updater.update().catch(error => { if (error.cause !== checked) throw error; });
 };`,
       busy: /^Another Rerail update is already running/u,
       ...size,
@@ -771,8 +777,10 @@ const releasedSha1 = (name: string): { integrity: string; shasum: string } => {
 /**
  * An npm whose registry has `@neralabs/rerail@1.1.0` at https://mirror.example/npm and whose `audit signatures`
  * does what `audit` does. Its install puts every package the command names into the prefix, and the core it installs
- * pins each of the others in its `npm-shrinkwrap.json`, as a released core pins its engine packages. It notes, per
- * call, whether the folder it ran in had a project `.npmrc` or `package.json`.
+ * pins each of the others in its `npm-shrinkwrap.json`, as a released core pins its engine packages. As npm does, its
+ * lockfile keys each package by the prefix's real path, relative to the prefix it was given: `node_modules/<name>`
+ * only when no link leads to the prefix. It notes, per call, whether the folder it ran in had a project `.npmrc` or
+ * `package.json`.
  */
 function fakeNpm(audit: () => Promise<void>, install: FakeInstall = {}): { npm: NpmRunner; calls: NpmCall[] } {
   const { installed = releasedIntegrity, pinned = releasedIntegrity, failure, packed = name => ({ integrity: releasedIntegrity(name), shasum: releasedSha1(name).shasum }) } = install;
@@ -796,11 +804,13 @@ function fakeNpm(audit: () => Promise<void>, install: FakeInstall = {}): { npm: 
     const packageRoot = join(prefix, "node_modules", "@neralabs", "rerail");
     await mkdir(packageRoot, { recursive: true });
     await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "1.1.0" }));
-    const lockfile: Record<string, object> = { "node_modules/@neralabs/rerail": { resolved: "https://mirror.example/npm/@neralabs/rerail/-/rerail-1.1.0.tgz" } };
+    const located = relative(prefix, await realpath(prefix)).split(sep).filter(Boolean);
+    const location = (name: string): string => [...located, "node_modules", name].join("/");
+    const lockfile: Record<string, object> = { [location("@neralabs/rerail")]: { resolved: "https://mirror.example/npm/@neralabs/rerail/-/rerail-1.1.0.tgz" } };
     const shrinkwrap: Record<string, object> = {};
     for (const name of specs.map(spec => spec.slice(0, spec.lastIndexOf("@"))).filter(name => name !== "@neralabs/rerail")) {
       const [recorded, pin] = [installed(name), pinned(name)];
-      if (recorded !== undefined) lockfile[`node_modules/${name}`] = { version: "1.1.0", integrity: recorded };
+      if (recorded !== undefined) lockfile[location(name)] = { version: "1.1.0", integrity: recorded };
       if (pin !== undefined) shrinkwrap[`node_modules/${name}`] = { version: "1.1.0", integrity: pin, optional: true };
     }
     await writeFile(join(prefix, "node_modules", ".package-lock.json"), JSON.stringify({ packages: lockfile }));
@@ -896,6 +906,39 @@ describe("NpmPackageRegistry", () => {
     }
   });
 
+  it("says nothing was changed, and which version is still active, when npm cannot reach the registry (#557)", async () => {
+    const { home, packageRoot } = await fixture();
+    const unreachable = new Error("could not reach the npm registry (https://registry.npmjs.org, ECONNRESET): the connection was reset.");
+    const registry = new FakeRegistry("1.0.0");
+    const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0", registry, validateInstallation: assertPackageIdentity });
+    await updater.install();
+    registry.resolveVersion = async () => { throw unreachable; };
+
+    const failed = updater.update();
+    await expect(failed).rejects.toThrow(`${unreachable.message}\nNothing was changed; Rerail 1.0.0 is still active.`);
+    await expect(failed).rejects.toHaveProperty("cause", unreachable);
+    expect((await updater.status()).current.version).toBe("1.0.0");
+
+    // A channel the person named is recorded though the update stopped: the line says so, not that nothing changed.
+    const onNext = updater.update("next");
+    await expect(onNext).rejects.toThrow(`${unreachable.message}\nRerail 1.0.0 is still active; updates now follow next.`);
+    await expect(onNext).rejects.not.toThrow("Nothing was changed");
+    expect((await updater.status()).channel).toBe("next");
+
+    // Where the channel could not be recorded (a full disk, a read-only home), the line does not claim it was.
+    vi.spyOn(updater as unknown as { writeState: () => Promise<void> }, "writeState").mockRejectedValueOnce(new Error("ENOSPC"));
+    const unsaved = updater.update("latest");
+    await expect(unsaved).rejects.toThrow(`${unreachable.message}\nNothing was changed; Rerail 1.0.0 is still active.`);
+    expect((await updater.status()).channel).toBe("next");
+  });
+
+  it("says once that nothing changed, where the error already says nothing was installed", () => {
+    expect(stoppedUpdateLine(new EngineRefusedError("npm could not install the engine. Nothing was installed."), "1.0.0")).toBe("Rerail 1.0.0 is still active.");
+    // Only the error's type decides it, never its wording.
+    expect(stoppedUpdateLine(new Error("npm failed. Nothing was installed."), "1.0.0")).toBe("Nothing was changed; Rerail 1.0.0 is still active.");
+    expect(stoppedUpdateLine(new EngineRefusedError("npm could not install the engine. Nothing was installed."), "1.0.0", "next")).toBe("Rerail 1.0.0 is still active; updates now follow next.");
+  });
+
   it("refuses the update before running any staged code when a signature does not verify", async () => {
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const { npm, calls } = fakeNpm(async () => {
@@ -904,7 +947,9 @@ describe("NpmPackageRegistry", () => {
     const validate = vi.fn(async (_installation: Installation) => {});
     const updater = await updaterWith(npm, validate);
 
-    await expect(updater.update()).rejects.toThrow("invalid registry signature");
+    const failed = updater.update();
+    await expect(failed).rejects.toThrow("invalid registry signature");
+    await expect(failed).rejects.toThrow("\nNothing was changed; Rerail 1.0.0 is still active.");
     expect(calls.map(call => call.args[0])).toContain("audit");
     expect(validate).not.toHaveBeenCalled();
     expect((await updater.status()).current.version).toBe("1.0.0");
@@ -1049,6 +1094,18 @@ describe("NpmPackageRegistry: one engine per machine", () => {
     await expectNothingStaged(run);
   });
 
+  it("installs into a Rerail home reached through a link, where npm's lockfile keys each package by the real path", async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const { home, packageRoot } = await fixture();
+    const realHome = `${home}-real`;
+    await mkdir(realHome);
+    linkFolder(realHome, home);
+    const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0", registry: new NpmPackageRegistry(fakeNpm(async () => {}).npm), validateInstallation: async () => {} });
+
+    await expect(updater.update()).resolves.toMatchObject({ changed: true, current: { version: "1.1.0" } });
+    expect(existsSync(join(realHome, "versions", "1.1.0", "node_modules", "@neralabs", "rerail", "package.json"))).toBe(true);
+  });
+
   it("refuses the install when core pins no integrity for the engine package", async () => {
     const run = await updateWith({ pinned: () => undefined });
     await expect(run.update).rejects.toThrow(`@neralabs/rerail@1.1.0 pins no ${engine} in its npm-shrinkwrap.json`);
@@ -1062,7 +1119,8 @@ describe("NpmPackageRegistry: one engine per machine", () => {
     const run = await updateWith({ failure: ([spec]) => output(spec!) });
     await expect(run.update).rejects.toThrow(new Error(
       `npm could not install ${engineSpec}, the engine @neralabs/rerail@1.1.0 runs on here (${code}): the registry npm installs from${registry} does not have it. ` +
-      `A mirror, proxy or allowlist must carry ${engine} as well as @neralabs/rerail: check the registry in your npm configuration. Nothing was installed.`,
+      `A mirror, proxy or allowlist must carry ${engine} as well as @neralabs/rerail: check the registry in your npm configuration. Nothing was installed.\n` +
+      "Rerail 1.0.0 is still active.",
     ));
     await expectNothingStaged(run);
   });

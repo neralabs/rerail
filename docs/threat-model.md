@@ -595,7 +595,10 @@ that checks less (T4), with no person in the loop.
 - **Review in GitHub.** The repository's own `.rerail/rules/`, the packs a repository keeps and a pull request's rules are
   files in the repository. Once committed, they show in a pull request's diff, and code review is the check on them.
   The custom rules kept on this computer are not: those made before new rules went to `.rerail/rules/` stay in `rerail.sqlite`
-  on this machine, and no diff shows them. Nor does a diff show a `.rerail/rules/` that `.git/info/exclude` ignores.
+  on this machine, and no diff shows them. Nor does a diff show a `.rerail/rules/` that `.git/info/exclude` ignores, or one
+  not committed yet: a rule file in a main checkout runs, as Rerail recorded it, in every checkout of the repository on
+  this machine (its worktrees and other clones), and the limits on secret-like files hold for it there too. A linked
+  worktree's, such as one a coding agent works in, runs in that worktree alone.
 - **Agent-session refusals.** In a coding agent's session `rerail rules import` is refused, since it replaces the
   person's rule library; `rerail rules add` is refused for another repository than the one the agent works in (a
   checkout inside its own is allowed), as the API refuses it; and `rerail packs add` adds only to the repository it
@@ -955,7 +958,7 @@ Rule matching and steers use the original text in memory. It redacts:
   rest still run, and the command exits 1.
   `rerail update` suggests it once.
 - **Removing everything.** `rerail install --remove --delete-data` deletes the databases, every `~/.rerail-clean-*`
-  backup, the content cache and every recorded checkout's `.rerail/sessions`, rather than backing them up, then
+  backup, the content cache and every recorded checkout's `.rerail/sessions`, rather than keeping them, then
   everything else Rerail wrote in its home (device secrets included) and the home itself.
 
 </details>
@@ -984,8 +987,9 @@ Rule matching and steers use the original text in memory. It redacts:
   one; OMP and Pi keep theirs in their own session files.
 - Assigned values made of words joined by `_`, `-`, `.` or camel case are kept, so `correct-horse-battery-staple`
   assigned to `password` is stored.
-- Plain `rerail install --remove` still moves the database to `~/.rerail-clean-YYYYMMDD`, and `rerail scrub` does not
-  touch those backups.
+- The uninstall that keeps your data leaves the database in the Rerail home, which `rerail scrub` scrubs once Rerail is
+  set up again. `rerail scrub` does not touch the `~/.rerail-clean-*` backups an uninstall by Rerail 0.2.6 or earlier
+  made.
 
 </details>
 
@@ -1417,7 +1421,8 @@ Minor ways another OS user on the same machine could see Rerail's secrets or sta
   That is not a barrier to an agent, which can run `git worktree add` itself, as it can declare a submodule
   (`declaredSubmodules`).
   What it gains is another checkout of the same repository, judged by the repository's rules at the same paths within
-  it, and its own `.rerail/rules`, which run as they are set, as in any worktree (T3). A `.git` file it writes without
+  it, and its own `.rerail/rules`, which run as they are set, in that worktree alone: Rerail records the rule files of
+  main checkouts only, so they reach no other checkout until merged (T3). A `.git` file it writes without
   registering a worktree takes no files from the checkout around it. One walk, shared by the repository's sessions,
   reads the files of every such worktree. A change there steers only a session whose tool call ran in that worktree as
   it was written, by the folder the host's hook names; a change no session made is recorded once, in Log, as the

@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import { serveHookEntry, type HookStreams } from "../../src/harness/hook-adapter.js";
+import { readStdin, serveHookEntry, type HookStreams } from "../../src/harness/hook-adapter.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -29,6 +29,16 @@ function capture(stdin: string): { streams: HookStreams; written: { stdout: stri
     },
   };
 }
+
+describe("readStdin", () => {
+  it("drops the byte order mark PowerShell writes before the event it pipes on, as Cursor's hook on Windows gets it", async () => {
+    const event = JSON.stringify({ conversation_id: "c1", hook_event_name: "sessionStart" });
+    const withMark = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(event)]);
+    expect(JSON.parse(await readStdin(Readable.from([withMark.subarray(0, 2), withMark.subarray(2)])))).toEqual(JSON.parse(event));
+    // Only a leading mark goes: one inside the event is the event's own.
+    expect(await readStdin(Readable.from([`{"text":"\uFEFF"}`]))).toBe(`{"text":"\uFEFF"}`);
+  });
+});
 
 describe("serveHookEntry", () => {
   it("ends a Windows hook whose parent is gone while the hook still runs, and serves the hook", async () => {

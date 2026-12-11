@@ -6,7 +6,7 @@
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME, SHARED_COUNT_TITLE } from "../format.js";
 import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
-import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
+import { data, ui, ALL_TIME, activityAllOf, fires, hasPendingPackDefinitions, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
 import { invalidate } from "../shell.js";
@@ -220,7 +220,8 @@ function renderTiles(tiles, sources, ruleCount, sessionsEver) {
   const fired = rules.filter(r => fires(r.rule.id) > 0).length;
   setTile(tiles[2], "history", fired, on, fired > 0 ? label : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`);
 
-  setTile(tiles[3], rulesOnHash(sources), on, rules.length, rulesOnSource(sources.packs.length, sources.mine));
+  const sourceLine = hasPendingPackDefinitions() ? "" : rulesOnSource(sources.packs.length, sources.mine);
+  setTile(tiles[3], rulesOnHash(sources), on, rules.length, sourceLine);
 }
 
 /* ---------- Most violations logged ---------- */
@@ -374,7 +375,12 @@ function renderRecent(repo) {
   page.recent.hidden = rows.length === 0;
   // A shared violation is in more than one row, so the rows can add up to more than the tiles: say so where one shows.
   const shared = rows.some(s => (s.sharedViolations ?? 0) > 0) ? " A shared violation counts in each session it was shared by." : "";
-  setText(page.recentNote, `Sessions in ${repo}, most recently active first, ${rangeLabel()}.${shared}`);
+  const shown = data.repositories.find(entry => entry.repositoryKey === data.repository?.repositoryKey);
+  const multi = shown !== undefined && (shown.activeCheckoutCount ?? shown.checkoutCount) > 1;
+  const place = multi && ui.scope?.checkout !== undefined
+    ? `${repo} / ${ui.scope.checkout.split(/[\\/]/u).filter(Boolean).pop() ?? ui.scope.checkout}`
+    : repo;
+  setText(page.recentNote, `Sessions in ${place}, most recently active first, ${rangeLabel()}.${shared}`);
   setText(page.recentAll, `View all ${fmt(recent?.total ?? 0)}`);
   syncChildren(page.recentList, rows, s => s.sessionId, sessionRow, updateSessionRow);
   return rows.length;
