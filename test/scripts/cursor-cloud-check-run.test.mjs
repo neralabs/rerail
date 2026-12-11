@@ -158,10 +158,10 @@ const RUN_AGENT = join(dirname(CHECK_RUN), "run-agent.mjs");
 
 /**
  * A stand-in for Cursor's API in which the agent's first run never finishes. Answers what run-agent.mjs asks on its way
- * to that run, and records every request. With `stalledArtifact`, the agent has one artifact whose download never
- * answers.
+ * to that run, and records every request. `artifacts` are the agent's, each by its path and how its download answers:
+ * `ok`, `404`, or `stall` (never). `listing: "stall"` never answers the artifacts' listing.
  */
-async function stuckCursor({ stalledArtifact = false } = {}) {
+async function stuckCursor({ artifacts = [], listing = "ok" } = {}) {
   const requests = [];
   const routes = {
     "GET /v1/agents?limit=100": { items: [] },
@@ -172,16 +172,23 @@ async function stuckCursor({ stalledArtifact = false } = {}) {
     "GET /v1/environments/env-1": { id: "env-1" },
     "POST /v1/agents": { agent: { id: "agent-1", url: "https://cursor.test/agent-1" }, run: { id: "run-1" } },
     "GET /v1/agents/agent-1/runs/run-1": { id: "run-1", status: "RUNNING" },
-    "GET /v1/agents/agent-1/artifacts": { items: stalledArtifact ? [{ path: "hooks.log" }] : [] },
+    "GET /v1/agents/agent-1/artifacts": { items: artifacts.map(({ path }) => ({ path })) },
     "DELETE /v1/agents/agent-1": {},
   };
   const server = createServer((request, response) => {
     const route = `${request.method} ${request.url}`;
     requests.push(route);
-    if (route === "GET /stalled") return; // never answers
-    if (route === "GET /v1/agents/agent-1/artifacts/download?path=hooks.log") {
+    if (route === "GET /v1/agents/agent-1/artifacts" && listing === "stall") return; // never answers
+    const download = /^GET \/v1\/agents\/agent-1\/artifacts\/download\?path=(.+)$/u.exec(route);
+    if (download !== null) {
       response.writeHead(200, { "content-type": "application/json" });
-      return response.end(JSON.stringify({ url: `http://127.0.0.1:${server.address().port}/stalled` }));
+      return response.end(JSON.stringify({ url: `http://127.0.0.1:${server.address().port}/files/${download[1]}` }));
+    }
+    const file = artifacts.find(({ path }) => route === `GET /files/${path}`);
+    if (file?.answer === "stall") return; // never answers
+    if (file !== undefined) {
+      response.writeHead(file.answer === "404" ? 404 : 200);
+      return response.end(file.answer === "404" ? "" : `${file.path} as the VM wrote it`);
     }
     const body = routes[route];
     response.writeHead(body === undefined ? 404 : 200, { "content-type": "application/json" });
@@ -232,15 +239,41 @@ describe("run-agent.mjs at its deadline", () => {
   });
 
   it("stops a download that stalls at --cleanup-ms, and still writes its summary and deletes the agent", { timeout: 2 * RUN_AGENT_BOUND_MS }, async () => {
-    const cursor = await stuckCursor({ stalledArtifact: true });
+    const cursor = await stuckCursor({ artifacts: [{ path: "hooks.log", answer: "stall" }] });
+    const out = mkdtempSync(join(scratch, "run-agent-"));
+    try {
+      const { code, output } = await runAgent(cursor.url, [...STUCK_RUN, "--out", out, "--deadline-ms", "500", "--cleanup-ms", "1000"]);
+      assert.equal(code, 1, output);
+      assert.match(output, /artifact hooks\.log: /u);
+      assert.ok(cursor.requests.includes("GET /files/hooks.log"), cursor.requests.join("\n"));
+      assert.equal(JSON.parse(readFileSync(join(out, "summary.json"), "utf8")).agentId, "agent-1");
+      assert.ok(cursor.requests.includes("DELETE /v1/agents/agent-1"), cursor.requests.join("\n"));
+    } finally {
+      await cursor.close();
+    }
+  });
+
+  it("deletes the agent when the artifacts' listing never answers, at --cleanup-ms", { timeout: 2 * RUN_AGENT_BOUND_MS }, async () => {
+    const cursor = await stuckCursor({ listing: "stall" });
     const out = mkdtempSync(join(scratch, "run-agent-"));
     try {
       const { code, output } = await runAgent(cursor.url, [...STUCK_RUN, "--out", out, "--deadline-ms", "500", "--cleanup-ms", "1000"]);
       assert.equal(code, 1, output);
       assert.match(output, /artifacts: /u);
-      assert.ok(cursor.requests.includes("GET /stalled"), cursor.requests.join("\n"));
-      assert.equal(JSON.parse(readFileSync(join(out, "summary.json"), "utf8")).agentId, "agent-1");
       assert.ok(cursor.requests.includes("DELETE /v1/agents/agent-1"), cursor.requests.join("\n"));
+    } finally {
+      await cursor.close();
+    }
+  });
+
+  it("names an artifact it could not download, and still downloads the next", { timeout: 2 * RUN_AGENT_BOUND_MS }, async () => {
+    const cursor = await stuckCursor({ artifacts: [{ path: "missing.log", answer: "404" }, { path: "hooks.log", answer: "ok" }] });
+    const out = mkdtempSync(join(scratch, "run-agent-"));
+    try {
+      const { code, output } = await runAgent(cursor.url, [...STUCK_RUN, "--out", out, "--deadline-ms", "500"]);
+      assert.equal(code, 1, output);
+      assert.match(output, /artifact missing\.log: HTTP 404/u);
+      assert.equal(readFileSync(join(out, "artifacts", "hooks.log"), "utf8"), "hooks.log as the VM wrote it");
     } finally {
       await cursor.close();
     }

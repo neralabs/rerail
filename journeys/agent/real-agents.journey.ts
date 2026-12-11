@@ -236,15 +236,16 @@ const NAME_PREFIX = `Rerail cloud journey ${process.env.GITHUB_RUN_ID ?? `local-
 
 /**
  * An attempt's bound: a Build when the active one is stale, the set-up, and the agent's turns. run-agent.mjs ends the
- * attempt itself at `AGENT_DEADLINE_MS` (`--deadline-ms`): it writes summary.json, downloads what the VM recorded for at
- * most `AGENT_CLEANUP_MS` (`--cleanup-ms`), and deletes its agent. That fits in the 5 minutes left with a request already
- * under way at the deadline (90 s at most); the process is killed at `ATTEMPT_MS` only if Cursor's API stalls longer.
+ * attempt itself at `AGENT_DEADLINE_MS` (`--deadline-ms`), every request it has under way included. Its clean-up then
+ * writes summary.json, downloads what the VM recorded for at most `AGENT_CLEANUP_MS` (`--cleanup-ms`), deletes the agent
+ * within 90 s and reads Cursor's environments within 30 s: 2 + 1.5 + 0.5 = 4 of the 5 minutes left before `ATTEMPT_MS`,
+ * when the process is killed.
  */
 const ATTEMPT_MS = 50 * 60_000;
 /** When run-agent.mjs stops waiting on Cursor. */
 const AGENT_DEADLINE_MS = ATTEMPT_MS - 5 * 60_000;
 /** How long run-agent.mjs's clean-up may spend downloading before it deletes the agent. */
-const AGENT_CLEANUP_MS = 3 * 60_000;
+const AGENT_CLEANUP_MS = 2 * 60_000;
 /** check-run.mjs reads files only. */
 const CHECK_MS = 60_000;
 
