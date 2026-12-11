@@ -41,15 +41,15 @@ win(d, i, k) :- window(n), clone_line(d, i, _, b, _), j = i + n - 1, clone_line(
 .decl win_n(d: doc, k: number, c: number)
 win_n(d, k, c) :- win(d, _, k), c = count : { win(d, _, k) }.
 
-// ---- 2. across files: the keys two places share ------------------------------------------------------------
-// A key and nothing else: the repository's duplicated windows, as a set.
-.decl dup_key(k: number) cross_file
-dup_key(k) :- win_n(_, k, c), c > 1.
-dup_key(k) :- win_n(d, k, _), win_n(e, k, _), d != e.
+// ---- 2. across files: the keys two files share --------------------------------------------------------------
+// A key and nothing else: keys shared across files, staged so each file's own rules read it (decision 0729).
+.decl dup_key_cross(k: number) cross_file staged
+dup_key_cross(k) :- win_n(d, k, _), win_n(e, k, _), d != e.
 
 // ---- 3. per file again: runs of duplicated windows ----------------------------------------------------------
 .decl dup_at(d: doc, i: number, k: number)
-dup_at(d, i, k) :- win(d, i, k), dup_key(k).
+dup_at(d, i, k) :- win(d, i, k), win_n(d, k, c), c > 1.
+dup_at(d, i, k) :- win(d, i, k), dup_key_cross(k).
 // A run starts at a duplicated window whose window before is not one, and ends at one whose window after is not.
 .decl dup_start(d: doc, s: number, k: number)
 dup_start(d, s, k) :- dup_at(d, s, k), p = s - 1, !dup_at(d, p, _).
@@ -68,13 +68,14 @@ run_last(d, s, z, c) :- dup_start(d, s, _), e = min x : { dup_end(d, x), x >= s 
 block(d, s, a, z, c) :- run_first(d, s, a), run_last(d, s, z, c).
 
 // ---- 4. the other copies, named by their places -----------------------------------------------------------------
-// dup_place(k, w): a window of key k starts at w ("path:line"), for the keys a run starts with.
-.decl dup_place(k: number, w: symbol) cross_file
-dup_place(k, w) :- dup_start(_, _, k), win(e, i, k), clone_line(e, i, l, _, _), doc(e, p, _), w = cat(p, ":", to_string(l)).
+// dup_place(d, k, w): a duplicated window of key k in document d starts at w ("path:line"), staged per document
+// (decision 0729 RR326) so every file's `copy_of` reads all files' places at `_`.
+.decl dup_place(d: doc, k: number, w: symbol) staged
+dup_place(d, k, w) :- dup_at(d, i, k), clone_line(d, i, l, _, _), doc(d, p, _), w = cat(p, ":", to_string(l)).
 // copy_of(d, s, ws): the block from window s of document d is also at each place of ws, in text order.
 .decl copy_of(d: doc, s: number, ws: symbol)
 copy_of(d, s, ws) :- dup_start(d, s, k), block(d, s, a, _, _), doc(d, p, _), own = cat(p, ":", to_string(a)),
-    ws = join w by w sep ", " : { dup_place(k, w), w != own }.
+    ws = join w by w sep ", " : { dup_place(_, k, w), w != own }.
 
 // One finding at each copy's first line.
 .violation DUPLICATE_BLOCK(at: loc, a: number, z: number, n: number, others: symbol)

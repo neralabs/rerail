@@ -2884,10 +2884,10 @@ fn clone_line_and_window_key_run_through_the_engine() {
     let a_py = "x: \"int\" = 0\nfirst = 1\nsecond = 2\nthird = 3\n";
     let b_py = "prefix = 9\n\n    first   = 1\n# skipped in python\nsecond = 2\nthird = 3\n";
     let rule = r#"
-.decl win(p: symbol, l: number, k: number)
-win(p, l, k) :- clone_line(d, i, l, b, _), j = i + 2, clone_line(d, j, _, _, a), k = @window_key(b, a, 3), doc(d, p, _).
-.decl shared(p1: symbol, l1: number, p2: symbol, l2: number)
-shared(p1, l1, p2, l2) :- win(p1, l1, k), win(p2, l2, k), p1 < p2.
+.decl win(d: doc, p: symbol, l: number, k: number)
+win(d, p, l, k) :- clone_line(d, i, l, b, _), j = i + 2, clone_line(d, j, _, _, a), k = @window_key(b, a, 3), doc(d, p, _).
+.decl shared(p1: symbol, l1: number, p2: symbol, l2: number) cross_file
+shared(p1, l1, p2, l2) :- win(_, p1, l1, k), win(_, p2, l2, k), p1 < p2.
 .decl guest_doc(g: doc)
 guest_doc(g) :- kind(s, "string"), parsed(s, "annotation", r), docof(r, g).
 .decl guest_clone(g: doc)
@@ -5205,16 +5205,28 @@ fn library_modules_link_to_the_lowering_of_them_together() {
     let mut dirs: Vec<PathBuf> = workbench.chain(crate::code_rule_dsl::test_support::translated_packs()).collect();
     dirs.sort();
     let mut checked = 0;
-    // Every pack's programs' include graphs in one run of phase 0 (`modules_of`), not one a program or a pack (Q361).
-    let srcs: Vec<(PathBuf, String)> = dirs.iter().flat_map(|dir| {
+    // Every pack's programs' include graphs in one run of phase 0 (`modules_of`), not one a program or a pack (Q361),
+    // grouped by `(pack_dir, language)` so multi-language packs (such as `packs/rerail/rules`, which includes both
+    // `rust/` and `tsx/` libraries with language-specific `call_arg` signatures) link each language's library graph.
+    let lang_of = |src: &str| -> String {
+        src.lines()
+            .find_map(|l| l.trim().strip_prefix(".language ").map(|r| r.split_whitespace().next().unwrap_or("").to_owned()))
+            .unwrap_or_default()
+    };
+    let srcs: Vec<((PathBuf, String), String)> = dirs.iter().flat_map(|dir| {
         let mut programs = walk_rr(dir);
         programs.sort_by_key(|p| crate::code_rule_dsl::test_support::pack_order(p));
-        programs.into_iter().filter_map(|p| Some((dir.clone(), std::fs::read_to_string(&p).ok()?))).collect::<Vec<_>>()
+        programs.into_iter().filter_map(|p| {
+            let src = std::fs::read_to_string(&p).ok()?;
+            let lang = lang_of(&src);
+            Some(((dir.clone(), lang), src))
+        }).collect::<Vec<_>>()
     }).collect();
-    let mut found: Vec<(PathBuf, Result<Option<Modules>, Error>)> = srcs.iter().map(|(d, _)| d.clone()).zip(super::modules_of(&srcs.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>())).collect();
-    for dir in dirs {
+    let groups: BTreeSet<(PathBuf, String)> = srcs.iter().map(|(k, _)| k.clone()).collect();
+    let mut found: Vec<((PathBuf, String), Result<Option<Modules>, Error>)> = srcs.iter().map(|(k, _)| k.clone()).zip(super::modules_of(&srcs.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>())).collect();
+    for (dir, lang) in groups {
         let mut paths: Vec<PathBuf> = Vec::new();
-        for (_, m) in found.extract_if(.., |(d, _)| *d == dir) {
+        for (_, m) in found.extract_if(.., |((d, l), _)| *d == dir && *l == lang) {
             let Ok(Some(m)) = m else { continue };
             for (path, _, _) in m.files {
                 if !paths.contains(&path) {

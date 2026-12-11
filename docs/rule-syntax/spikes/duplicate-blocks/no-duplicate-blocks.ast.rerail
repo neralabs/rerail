@@ -29,7 +29,7 @@
 // and depth below 256): visit_index has no rows for TypeScript, and the depth tells a node from its first child, which
 // starts where it does.
 .decl at(n: node, v: number)
-at(n, v) :- line(n, a), col(n, c), ast_depth(n, k), v = (a * 65536 + c) * 256 + k.
+at(n, v) :- line(n, a), node_start_column(n, c), ast_depth(n, k), v = (a * 65536 + c) * 256 + k.
 .decl sib(d: doc, pv: number, i: number, v: number, h: symbol, a: number, b: number)
 sib(d, pv, i, v, h, a, b) :- child(p, n, i), !kind(n, "comment"), docof(n, d), at(p, pv), at(n, v),
     h = @tree_digest_hex(n), line(n, a), end_line(n, b).
@@ -60,14 +60,14 @@ key_n(d, k, n) :- win(d, _, k, _, _), n = count : { win(d, _, k, _, _) }.
 key_n(d, h, n) :- big(d, _, h, _, _), n = count : { big(d, _, h, _, _) }.
 
 // ---- across files -------------------------------------------------------------------------------------------
-.decl dup_key(k: symbol) cross_file
-dup_key(k) :- key_n(_, k, n), n > 1.
-dup_key(k) :- key_n(d, k, _), key_n(e, k, _), d != e.
+.decl dup_key_cross(k: symbol) cross_file staged
+dup_key_cross(k) :- key_n(d, k, _), key_n(e, k, _), d != e.
 
 // ---- the copies ----------------------------------------------------------------------------------------------
 // 1. Runs of duplicated windows, from s; the run's lines are its first sibling's first to its last window's last.
 .decl dup_win(d: doc, v: number, k: symbol, a: number, b: number)
-dup_win(d, v, k, a, b) :- win(d, v, k, a, b), dup_key(k).
+dup_win(d, v, k, a, b) :- win(d, v, k, a, b), key_n(d, k, n), n > 1.
+dup_win(d, v, k, a, b) :- win(d, v, k, a, b), dup_key_cross(k).
 .decl win_after_win(d: doc, v: number)
 win_after_win(d, v) :- dup_win(d, v, _, _, _), j1(d, u, v), dup_win(d, u, _, _, _).
 .decl run(d: doc, s: number, v: number)
@@ -81,7 +81,8 @@ run_copy(d, s, a, b) :- dup_win(d, s, _, a, _), !win_after_win(d, s), e = max v 
 .decl copy(d: doc, v: number, a: number, b: number)
 copy(d, s, a, b) :- run_copy(d, s, a, b).
 // 2. One node.
-copy(d, v, a, b) :- big(d, v, h, a, b), dup_key(h).
+copy(d, v, a, b) :- big(d, v, h, a, b), key_n(d, h, n), n > 1.
+copy(d, v, a, b) :- big(d, v, h, a, b), dup_key_cross(h).
 // A copy inside another copy of its file is part of it (keyed by start node and end line, so a big node starting a
 // longer duplicated run is suppressed by the run rather than reported twice).
 .decl inner(d: doc, v: number, b: number)
@@ -93,14 +94,15 @@ shown(d, v, a, b) :- copy(d, v, a, b), !inner(d, v, b).
 // own keys).
 .decl copy_key(d: doc, v: number, a: number, b: number, k: symbol)
 copy_key(d, s, a, b, k) :- run_copy(d, s, a, b), run(d, s, w), dup_win(d, w, k, _, _).
-copy_key(d, v, a, b, h) :- big(d, v, h, a, b), dup_key(h).
+copy_key(d, v, a, b, h) :- big(d, v, h, a, b), key_n(d, h, n), n > 1.
+copy_key(d, v, a, b, h) :- big(d, v, h, a, b), dup_key_cross(h).
 
 // ---- the other places ----------------------------------------------------------------------------------------
-.decl place_of(k: symbol, w: symbol) cross_file
-place_of(k, w) :- copy_key(e, _, a, _, k), doc(e, p, _), w = cat(p, ":", to_string(a)).
+.decl place_of(d: doc, k: symbol, w: symbol) staged
+place_of(d, k, w) :- copy_key(d, _, a, _, k), doc(d, p, _), w = cat(p, ":", to_string(a)).
 .decl other_place(d: doc, v: number, b: number, w: symbol)
 other_place(d, v, b, w) :- shown(d, v, a, b), doc(d, p, _), own = cat(p, ":", to_string(a)),
-    copy_key(d, v, a, b, k), place_of(k, w), w != own.
+    copy_key(d, v, a, b, k), place_of(_, k, w), w != own.
 
 .violation DUPLICATE_CODE(at: loc, a: number, b: number, others: symbol)
     "Lines {a}-{b} are the same code as {others}: extract the shared code"
