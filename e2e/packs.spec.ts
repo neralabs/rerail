@@ -238,36 +238,31 @@ test.describe("rule pack pages and the catalog over mature", () => {
     const rulesGate = Promise.withResolvers<void>();
     const rulesHeld = Promise.withResolvers<void>();
     const packsDone = Promise.withResolvers<void>();
-    try {
-      await page.route(url => url.pathname === "/api/repository/rules", async route => {
-        rulesHeld.resolve();
-        await rulesGate.promise;
-        await route.continue().catch(() => undefined);
-      });
-      await page.route(url => url.pathname === "/api/rule-packs", async route => {
-        const response = await route.fetch();
-        await route.fulfill({ response });
-        packsDone.resolve();
-      });
-      await page.goto(packsUrl);
-      await Promise.all([packsDone.promise, rulesHeld.promise]);
-      await page.locator("#navToggle").click();
-      const tsCard = page.locator("#content [data-act=viewpack]").filter({ has: page.locator("b", { hasText: /^TypeScript$/u }) });
-      await expect(tsCard).toBeVisible();
-      await expect(page.locator("#content").getByRole("button", { name: "Add pack" })).toHaveCount(0);
-      await tsCard.click();
-      const sheet = page.locator("#panel");
-      await expect(sheet.getByRole("heading", { name: "TypeScript" })).toBeVisible();
-      await expect(sheet.getByRole("button", { name: "Add pack" })).toHaveCount(0);
-      await expect(sheet).not.toContainText("On as soon as the pack is added.");
+    await page.route(url => url.pathname === "/api/repository/rules", async route => {
+      rulesHeld.resolve();
+      await rulesGate.promise;
+      await route.continue().catch(() => undefined);
+    });
+    await page.route(url => url.pathname === "/api/rule-packs", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response });
+      packsDone.resolve();
+    });
+    await page.goto(packsUrl);
+    await Promise.all([packsDone.promise, rulesHeld.promise]);
+    await page.locator("#navToggle").click();
+    const tsCard = page.locator("#content [data-act=viewpack]").filter({ has: page.locator("b", { hasText: /^TypeScript$/u }) });
+    await expect(tsCard).toBeVisible();
+    await expect(page.locator("#content").getByRole("button", { name: "Add pack" })).toHaveCount(0);
+    await tsCard.click();
+    const sheet = page.locator("#panel");
+    await expect(sheet.getByRole("heading", { name: "TypeScript" })).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Add pack" })).toHaveCount(0);
+    await expect(sheet).not.toContainText("On as soon as the pack is added.");
 
-      rulesGate.resolve();
-      await expect(sheet.getByRole("button", { name: "Remove pack" })).toBeVisible();
-      await page.locator("#navToggle").click();
-    } finally {
-      rulesGate.resolve();
-      await page.unrouteAll({ behavior: "ignoreErrors" });
-    }
+    rulesGate.resolve();
+    await expect(sheet.getByRole("button", { name: "Remove pack" })).toBeVisible();
+    await page.locator("#navToggle").click();
   });
 });
 
