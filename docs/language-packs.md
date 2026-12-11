@@ -23,6 +23,9 @@ Core, the host and packs ask the registry or the adapter. Both sides are generat
 - **Engine:** language tables generated at build time (`native/build.rs`, `native/src/build_languages.rs`).
 - **Host:** `src/engine/code-rule/code-rule-language-registry.generated.ts`, written by `npm run generate:languages`.
   A test fails if it is stale, and a native test checks it agrees with the engine's tables.
+- **Dashboard:** `ui/models/languages.generated.js`, written by the same command: each language's name, file suffixes
+  and the languages its rules run on, for the Language or framework filter. A language needs a name in the generator's
+  `LANGUAGE_NAMES`, or the command fails. A test fails if it is stale.
 
 Only the engine decides whether a rule uses something its language lacks.
 
@@ -392,8 +395,8 @@ Register the language as planned, add its grammar and adapter, then flip capabil
 
 1. **Register it.** Add `languages/<id>.json` with `status: "planned"`: family, dialect labels and suffixes, every
    capability `not-supported-yet`, suppressions and embeds. Give each dialect the `tapeTag` it reserves (Rust 9, SQL
-   10, Vue 12, rr 13, JSON 14, Python's format strings 15 and 16, ESLint directives 17, Java 18, C# 19, HTML 20, CSS 21, Markdown 22 and its inline texts 23, Go 27, C 28 and C++ 29 are taken; 11 is free for a second SQL dialect). Run `npm run generate:languages` and commit the
-   regenerated `src/engine/code-rule/code-rule-language-registry.generated.ts`. Rules and packs can land now.
+   10, Vue 12, rr 13, JSON 14, Python's format strings 15 and 16, ESLint directives 17, Java 18, C# 19, HTML 20, CSS 21, Markdown 22 and its inline texts 23, Go 27, C 28 and C++ 29 are taken; 11 is free for a second SQL dialect). Give it a name in `LANGUAGE_NAMES` (`scripts/generate/languages/registry.ts`), run `npm run generate:languages` and commit the
+   regenerated `src/engine/code-rule/code-rule-language-registry.generated.ts` and `ui/models/languages.generated.js`. Rules and packs can land now.
 2. **Add its grammar.** Vendor or pick one (add a vendored one to `GRAMMARS` in `native/build.rs`; an `ast-grep` one
    is a feature of `ast-grep-language` that the language's `lang-<id>` feature turns on, in `native/Cargo.toml` and
    each crate's). Flip the entry to `supported` with each dialect's `variant`, `parser` and `grammar`. The build fails

@@ -333,6 +333,7 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     className = "";
     hidden = false;
     value = "";
+    checked = false;
     dataset: Record<string, string> = {};
     children: PanelStubNode[] = [];
     parentNode: PanelStubNode | null = null;
@@ -384,6 +385,10 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
       this.children = [];
       this.append(...nodes);
     }
+    contains(node: PanelStubNode | null | undefined): boolean {
+      for (let at = node ?? null; at !== null; at = at.parentNode) if (at === this) return true;
+      return false;
+    }
     getAttribute(k: string): string | null { return this.#attrs.get(k) ?? null; }
     hasAttribute(k: string): boolean { return this.#attrs.has(k); }
     setAttribute(k: string, v: string): void {
@@ -393,6 +398,10 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     removeAttribute(k: string): void {
       this.#attrs.delete(k);
       if (k.startsWith("data-")) delete this.dataset[k.slice(5)];
+    }
+    /** Every element under this one with tag `tag`: all the page's filter menus ask for. */
+    querySelectorAll(tag: string): PanelStubNode[] {
+      return this.children.flatMap(child => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]);
     }
     findButtons(act?: string): PanelStubNode[] {
       const out: PanelStubNode[] = [];
@@ -414,6 +423,8 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
       createElement: (tag: string) => new PanelStubNode(tag),
       createElementNS: (_ns: string, tag: string) => new PanelStubNode(tag),
       createTextNode: (text: string) => new PanelStubNode("#text", text),
+      // The page's filter menus close on a click or Esc anywhere, so the page listens on the document.
+      addEventListener: () => {},
     });
     return new PanelStubNode("div");
   }
@@ -448,7 +459,6 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     data.loaded = false;
     data.accessRequired = false;
     ui.view = "overview";
-    ui.filter = "all";
     ui.query = "";
     ui.panel = null;
     sheetState.ruleId = null;

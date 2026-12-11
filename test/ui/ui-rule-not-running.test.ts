@@ -8,7 +8,8 @@ import { createRerailApi, DatabaseApiStores, operations } from "../../src/api/in
 import { type RuleCatalog, PACKAGE_ROOT, readRuleCatalog, recordCheckout, ruleSettings, setUpRepository } from "../../src/engine/index.js";
 import { toStoredRules } from "../../ui/poll.js";
 import { isRunning } from "../../ui/derive.js";
-import { data, matches, runningCount, ui } from "../../ui/state.js";
+import { data, runningCount } from "../../ui/state.js";
+import { clearCriteria, matches, tick } from "../../ui/models/rule-search.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 const RULE = "typescript-eslint-consistent-type-definitions";
@@ -48,11 +49,11 @@ describe("a rule whose stored options no longer apply, on the page", () => {
     const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
     body = await (await app.request(`/api/repository/rules?${new URLSearchParams({ repository: repositoryKey })}`)).json() as RulesBody;
     data.rules = toStoredRules(body.rules);
-    ui.filter = "all";
+    clearCriteria();
   });
 
   afterEach(async () => {
-    ui.filter = "all";
+    clearCriteria();
     data.rules = new Map();
     stores.close();
     await removeFolder(root);
@@ -69,9 +70,12 @@ describe("a rule whose stored options no longer apply, on the page", () => {
     const running = body.rules.filter(candidate => candidate.on && candidate.configError === null).length;
     expect(running).toBeGreaterThan(0);
     expect(runningCount()).toBe(running);
-    ui.filter = "on";
+    // The State filter counts it as Off, not as Steer or Log only.
+    tick("state:steer");
+    tick("state:log");
     expect(matches(stored)).toBe(false);
-    ui.filter = "off";
+    clearCriteria();
+    tick("state:off");
     expect(matches(stored)).toBe(true);
   });
 

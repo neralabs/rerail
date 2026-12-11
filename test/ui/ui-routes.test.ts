@@ -33,6 +33,11 @@ describe("a hash", () => {
     ["#merge?conflict=conflict:native%2Fsrc%2Fmodel.rs%23matchers:ab12", { view: "merge", conflict: "conflict:native/src/model.rs#matchers:ab12" }],
     ["#merge?conflict=", { view: "merge" }],
     ["#pack/typescript", { view: "pack", pack: "typescript" }],
+    ["#language/python", { view: "language", language: "python" }],
+    // TypeScript is shown with JavaScript: its link opens their one page.
+    ["#language/typescript", { view: "language", language: "javascript" }],
+    ["#language/nonsense", { view: "language", language: "nonsense" }],
+    ["#language/", { view: "overview" }],
     ["#somewhere-else", { view: "overview" }],
   ])("%s names its view", (hash, route) => {
     expect(parseRoute(hash)).toEqual(route);
@@ -66,6 +71,7 @@ describe("a hash", () => {
     { view: "pack", pack: "typescript" },
     { view: "pack", pack: "a pack/with?odd#chars" },
     { view: "created" },
+    { view: "language", language: "python" },
     { view: "packs" },
     { view: "review" },
     { view: "create" },

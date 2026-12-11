@@ -1,0 +1,1 @@
+The dashboard's rule rows no longer carry the On this computer tag; a rule's details still say where it lives. The rule lists' Filter no longer offers On or Has violations: tick Steer and Log only under State, or sort by Most violations logged.

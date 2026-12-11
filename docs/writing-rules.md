@@ -312,7 +312,7 @@ This repository's own rules, in /src/acme-web/.rerail/rules (pack worktree): 2
 The `Not running` line shows only while Rerail is off here or the repo is not set up.
 
 In the dashboard (`rerail manage`), these rules are in **Custom rules**, and a rule's details say where it lives: In the
-repo, in `.rerail/rules`. The rules kept on this computer are listed beside them, tagged On this computer. Turning one
+repo, in `.rerail/rules`. The rules kept on this computer are listed beside them. Turning one
 of the repository's own rules on or off there changes it only here, not for anyone else. Its Overview lists each
 left-out file and why, until it is fixed or removed.
 

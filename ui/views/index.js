@@ -26,12 +26,12 @@ import * as noRepo from "./no-repo.js";
 import * as missing from "./missing.js";
 import * as notSetUp from "./not-set-up.js";
 
-export const VIEWS = { overview, pack, created: pack, packs, review: packs, create, history, sessions, settings, merge };
+export const VIEWS = { overview, pack, language: pack, created: pack, search: pack, packs, review: packs, create, history, sessions, settings, merge };
 
 const PAGES = { access, "no-repo": noRepo, missing, "not-set-up": notSetUp };
 
 /** Views a repository that is not set up shows its Not set up page in place of: they list rules, and it has none. */
-const NEED_SET_UP = new Set(["overview", "pack", "created"]);
+const NEED_SET_UP = new Set(["overview", "pack", "language", "created", "search"]);
 
 /**
  * What `#content` shows: the view, or the page in its place. A browser the daemon refuses (no access capability) has
@@ -51,8 +51,10 @@ export function pageKey() {
 export const pageModule = (key = pageKey()) => PAGES[key] ?? VIEWS[key];
 
 /**
- * The sidebar lists the repository's packs with how many of their rules are on, and Merge Assist with how many of
- * its conflicts are open, on every view.
+ * The sidebar lists the repository's languages and packs with how many of their rules are on, and Merge Assist with
+ * how many of its conflicts are open, on every view. A language's packs are listed with the most violations logged
+ * first, from the counts the page already holds: the rule lists and Overview load them (`activity`), and they are
+ * kept while another view shows. Until one of those views has shown, the order is by rule count.
  */
 const SIDEBAR_NEEDS = ["rules", "packs", "mergeAssistCount"];
 

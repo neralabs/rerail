@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test, type RerailScenarios } from "./dashboard-test.js";
+import { packsByLanguage } from "../ui/models/languages.js";
 
 /** One rule as `GET /api/repository/rules` reports it. */
 interface EffectiveRule { rule: { id: string }; folder: string; on: boolean; source: { kind: string; id: string } }
@@ -33,6 +34,17 @@ const onCount = (rules: readonly EffectiveRule[]): number => rules.filter(entry 
 const packSwitch = (page: Page, name: string) => page.locator("#content .packall .sw")
   .and(page.getByLabel(new RegExp(`^Turn all \\d+ ${name.replace(/[.()]/gu, "\\$&")} rules`, "u")));
 const ruleSwitches = (page: Page) => page.locator("#content [role=switch][data-act=toggle]");
+/**
+ * A long pack page lists each section's first rules, with a line under them that lists the rest ("Show all 62 rules
+ * in …"). Open every such line, so the page lists every rule of the pack.
+ */
+const listEveryRule = async (page: Page) => {
+  const rest = page.locator("#content .restrow [data-act=fopen]");
+  for (let left = await rest.count(); left > 0; left -= 1) {
+    await rest.first().click();
+    await expect(rest).toHaveCount(left - 1);
+  }
+};
 
 test.describe("rule pack pages and the catalog over mature", () => {
   // One seeded daemon per worker: the writes of one test are the next one's starting point.
@@ -49,16 +61,24 @@ test.describe("rule pack pages and the catalog over mature", () => {
 
     await expect(page.getByRole("heading", { name: "TypeScript", exact: true })).toBeVisible();
     await expect(page.locator("#content .ppage .n2")).toContainText(`${rules.length - on} off`);
+    // The sections stay listed in full once opened, under a filter too, until the page is left.
+    await listEveryRule(page);
     await expect(ruleSwitches(page)).toHaveCount(rules.length);
     await expect(page.locator("#content .rtable .enftag")).toHaveCount(rules.length);
     await expect(packSwitch(page, "TypeScript")).toHaveAttribute("aria-checked", "mixed");
     await expect(packSwitch(page, "TypeScript")).toHaveAttribute("role", "checkbox");
     await expect(page.locator("#content .packall")).toHaveText(`All · ${on} of ${rules.length} on`);
 
-    await page.getByLabel("Filter rules").selectOption("off");
+    // The State filter: a tick in its menu narrows the list, one line says how many it shows, and Clear all brings the rest back.
+    await page.locator("#content details.fmenu", { hasText: "State" }).locator("summary").click();
+    await page.locator('#content [data-f="state:off"]').check();
     await expect(ruleSwitches(page)).toHaveCount(rules.length - on);
-    await expect(page.locator("#content")).toContainText(`${rules.length - on} of ${rules.length} shown`);
-    await page.getByLabel("Filter rules").selectOption("all");
+    await expect(page.locator("#content .fresult")).toHaveText(`Showing ${rules.length - on} of ${rules.length} rules`);
+    // The open menu lies over the line below it: Esc closes it.
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#content details.fmenu[open]")).toHaveCount(0);
+    await page.locator('#content [data-act="fclear"]').click();
+    await expect(ruleSwitches(page)).toHaveCount(rules.length);
   });
 
   test("the whole-pack switch turns the rest of a partly-on pack on, then all off, and both survive a reload", async ({ page, rerail }) => {
@@ -117,7 +137,7 @@ test.describe("rule pack pages and the catalog over mature", () => {
     await expect(page.locator("#content").getByRole("button", { name: "Add pack" })).toBeVisible();
   });
 
-  test("the catalog filters by kind, suggested packs first, each group alphabetical; adds Python whole with its opt-in rules off; its sheet removes it", async ({ page, rerail }) => {
+  test("the catalog filters by kind, suggested packs first, each group by language and alphabetical; adds Python whole with its opt-in rules off; its sheet removes it", async ({ page, rerail }) => {
     const url = await rerail.dashboard("mature", { hash: "packs" });
     const packs = (await installedPacks(rerail, url)).filter(pack => pack.rules.length > 0);
     const python = packs.find(pack => pack.id === "python")!;
@@ -125,7 +145,11 @@ test.describe("rule pack pages and the catalog over mature", () => {
     expect(await packRulesAt(rerail, url, "python")).toHaveLength(0);
     await page.goto(url);
     const rowNames = () => page.locator("#content [data-act=viewpack]").evaluateAll(rows => rows.map(row => row.querySelector("b")?.textContent ?? ""));
-    const alphabetical = (some: Pack[]) => some.map(pack => pack.name).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+    // Each group lists its packs by language (Python first, then the catalog's order, the rest under More), A to Z under each.
+    const alphabetical = (some: Pack[]) => {
+      const sorted = [...some].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+      return (packsByLanguage(sorted)?.flatMap(([, list]) => list) ?? sorted).map(pack => pack.name);
+    };
     const inOrder = (some: Pack[]) => [...alphabetical(some.filter(pack => suggested.has(pack.id))), ...alphabetical(some.filter(pack => !suggested.has(pack.id)))];
 
     await expect.poll(rowNames).toEqual(inOrder(packs));
