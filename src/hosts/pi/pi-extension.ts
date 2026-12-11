@@ -176,6 +176,7 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
     };
     /** Releases the daemon client or the local runtime immediately; callers already inside `attaching` use this. */
     const closeRuntimeNow = async (): Promise<void> => {
+      presentation.clearIndexing();
       if (native.current() !== undefined) {
         await native.close();
         return;
@@ -224,7 +225,10 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
       // Serialized through `attaching` and dropped once its context stopped being current, so a
       // probe that lost the race to a session switch cannot resurrect the old session.
       reattach: context => initialize(context, { onlyIfCurrent: true }),
-      closeFallback: () => retire(detach()),
+      closeFallback: async () => {
+        presentation.clearIndexing();
+        await retire(detach());
+      },
     });
     const ingest = async (event: Parameters<RerailRuntime["ingest"]>[0]): Promise<void> => {
       if (native.current() !== undefined) {
@@ -292,6 +296,9 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
       if (activation === "attached") {
         passLineage(process.env, session.sessionId);
         presentation.start(ctx);
+        const client = native.current();
+        // A rebuilt session indexes again behind its new evaluator.
+        if (client !== undefined) presentation.watchIndexing(client, () => client.awaitCodeRules(), { rebuild: options_.rebuild === true });
         return;
       }
       semantic ??= new NativeSemanticRuntime({
@@ -333,10 +340,12 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
         throw error;
       }
       const previous = detach();
+      if (previous !== undefined) presentation.clearIndexing();
       attach(built);
       passLineage(process.env, session.sessionId);
       await retire(previous);
       presentation.start(ctx);
+      presentation.watchIndexing(built.runtime, () => built.runtime.codeRulesOpened(session.sessionId));
     };
 
     const build = async (ctx: ExtensionContext, session: AdapterSession, paths: SessionPaths): Promise<Attached> => {
