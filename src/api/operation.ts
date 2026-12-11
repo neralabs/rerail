@@ -6,7 +6,7 @@
  */
 import type { z } from "zod";
 import type { RerailDatabase } from "../engine/storage/database.js";
-import type { AuditReader } from "../engine/audit/audit-store.js";
+import type { AuditReader, SqliteAuditReader } from "../engine/audit/audit-store.js";
 import type { SqlitePresentationPreferenceStore } from "../runtime/presentation-preference-store.js";
 import type { ApiCaller, RuleCatalog, CheckoutContext, RepositoryStartState } from "../engine/catalog/repository-model.js";
 import type { CodingAgentState } from "../engine/adapter-contract.js";
@@ -27,7 +27,7 @@ export interface RerailApiStores {
   /** Durable per-session audit defaults and explicit audit requests. */
   auditControls(): SqliteAuditControlStore;
   /** Read-only audit history; remains empty before any writer creates the database. */
-  readonly audits: AuditReader;
+  readonly audits: AuditReader & Pick<SqliteAuditReader, "withViolationHistory">;
   /** Daemon-owned presentation settings. */
   preferences(): SqlitePresentationPreferenceStore;
   /** Writable handle on the one database: repositories, checkouts, rule configuration and the library. */

@@ -570,6 +570,22 @@ function steersOf(findings: readonly ViolationFinding[], ruleId: string, steers:
   }));
 }
 
+function violationEvidence(stores: RerailApiStores, violations: readonly ViolationHistoryEntry[], scope: readonly string[] | undefined, sessionId: string | undefined) {
+  const findings = violations.flatMap(entry => entry.findings);
+  const shown = [...new Set(violations.map(entry => entry.auditId))];
+  const { hostOf, inScope } = scopedSessions(stores, scope);
+  const { claimants, elsewhere } = scopedClaimants(stores, [...new Set(findings.map(finding => finding.auditId))], inScope);
+  // A session of another repository marks nothing here either, when the read names it.
+  const sessionIds = sessionId !== undefined && !inScope(sessionId) ? [] : steeredSessions(findings, claimants, sessionId);
+  const hosts = new Map(shown.map(auditId => [auditId, (claimants.get(auditId) ?? []).map(claimant => ({ ...claimant, host: hostOf(claimant.sessionId) }))]));
+  return {
+    roots: stores.audits.workspaceRoots(shown),
+    steers: steerMarks(stores, sessionIds),
+    claimantsOf: (auditId: string) => hosts.get(auditId) ?? [],
+    elsewhere,
+  };
+}
+
 /** A `violations_list` record of one violation (`ViolationHistoryEntry`), with what its steers and claimants say. */
 function violationRecord(context: {
   view: ReturnType<typeof violationView>;
@@ -967,23 +983,14 @@ export const operations: readonly Operation[] = [
     handler: (stores, input, caller) => {
       const scope = historyScope(stores, caller, input.repository);
       const sessionId = input.sessionId?.trim() || undefined;
-      const page = stores.audits.listViolationHistory({ ...violationHistoryQuery({ ...input, sessionId }), ...violationOutcomeQuery(input) }, scope);
-      const findings = page.violations.flatMap(entry => entry.findings);
-      const shown = [...new Set(page.violations.map(entry => entry.auditId))];
-      const { hostOf, inScope } = scopedSessions(stores, scope);
-      const { claimants, elsewhere } = scopedClaimants(stores, [...new Set(findings.map(finding => finding.auditId))], inScope);
-      // A session of another repository marks nothing here either, when the read names it.
-      const sessionIds = sessionId !== undefined && !inScope(sessionId) ? [] : steeredSessions(findings, claimants, sessionId);
-      const record = violationRecord({
-        view: violationView(caller),
-        roots: stores.audits.workspaceRoots(shown),
-        steers: steerMarks(stores, sessionIds),
-        claimantsOf: auditId => (claimants.get(auditId) ?? []).map(claimant => ({ ...claimant, host: hostOf(claimant.sessionId) })),
-        elsewhere,
-      });
+      const query = { ...violationHistoryQuery({ ...input, sessionId }), ...violationOutcomeQuery(input) };
+      const { page, evidence } = stores.audits.withViolationHistory(query, scope, page => ({
+        page,
+        evidence: page.violations.length === 0 ? undefined : violationEvidence(stores, page.violations, scope, sessionId),
+      }));
       return {
         total: page.total,
-        violations: page.violations.map(record),
+        violations: evidence === undefined ? [] : page.violations.map(violationRecord({ ...evidence, view: violationView(caller) })),
         nextCursor: page.nextCursor,
       };
     },
