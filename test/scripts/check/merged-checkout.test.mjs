@@ -173,6 +173,7 @@ function hookRepository() {
   for (const script of ["pre-commit.sh", "merged-checkout.mjs"]) {
     copyFileSync(fileURLToPath(new URL(`../../../scripts/check/${script}`, import.meta.url)), join(root, "scripts", "check", script));
   }
+  writeFileSync(join(root, "scripts", "check", "check-windows-rust.mjs"), "");
   writeFileSync(join(root, "scripts", "release", "core-changelog-check.mjs"), "");
   writeFileSync(join(root, "branch.txt"), "branch\n");
   git(root, "add", "-A");
