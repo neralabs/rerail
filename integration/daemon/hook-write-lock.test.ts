@@ -443,18 +443,31 @@ describe("the Claude Code hook while another process holds the database's write 
   }, 60_000);
 });
 
+async function checkoutToStop(): Promise<string> {
+  const checkout = join(root, "stop-only");
+  await mkdir(checkout);
+  await git(["init", "-q", "-b", "main"], checkout);
+  await git(["commit", "-q", "--allow-empty", "-m", "stop fixture"], checkout);
+  setUpTestRepository(checkout);
+  return checkout;
+}
+
 it("answers a confirmed stop without loading the database or local runtime", async () => {
-  await rerail(["stop", "--repository"]);
-  const query = new URLSearchParams({ repository: repo, host: "claude-code" });
+  const checkout = await checkoutToStop();
+  await rerail(["stop", "--repository"], checkout);
+  const query = new URLSearchParams({ repository: checkout, host: "claude-code" });
   const status = await daemonRequest("GET", `/api/presentation?${query}`);
   expect(status.status).toBe(200);
   expect(JSON.parse(status.body)).toMatchObject({ repositoryState: "stopped" });
   const observer = new URL("../support/watch-hook-load.mjs", import.meta.url);
-  const answer = await hook({ session_id: "stopped", cwd: repo, hook_event_name: "PreToolUse", tool_name: "Bash",
-    tool_use_id: "toolu_stopped", tool_input: { command: "pwd" } }, repo, ["--import", observer.href]);
+  const answer = await hook({ session_id: "stopped", cwd: checkout, hook_event_name: "PreToolUse", tool_name: "Bash",
+    tool_use_id: "toolu_stopped", tool_input: { command: "pwd" } }, checkout, ["--import", observer.href]);
   expect(answer.code).toBe(0);
   expect(answer.stdout).toBe("{}\n");
   expect(answer.stderr).toBe("");
+
+  const start = await hook({ session_id: "after-stop", cwd: repo, hook_event_name: "SessionStart", source: "startup" }, repo);
+  expect(contextOf(start)).toMatch(/Rerail is on in this repo/u);
 }, 60_000);
 
 /** Scan settings as a newer build can save them: a mode this version does not take, and a key it does not know. */

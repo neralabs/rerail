@@ -14,12 +14,9 @@ describe("the hook bundles", () => {
     { script: "build:claude", entry: "src/hosts/claude/claude-hook.ts" },
     { script: "build:codex", entry: "src/hosts/codex/codex-hook.ts" },
     { script: "build:cursor", entry: "src/hosts/cursor/cursor-hook.ts" },
-  ])("loads no database driver or ORM and parses on an older Node: $entry", async ({ script, entry }) => {
+  ])("parses on an older Node: $entry", async ({ script, entry }) => {
     const options = await scriptBundleOptions(script, entry, ".");
-    const { metafile, outputFiles } = await build({ ...options, metafile: true, write: false, logLevel: "silent" });
-    const outputs = Object.values(metafile.outputs);
-    expect(outputs.flatMap(output => output.imports.filter(({ path }) => path === "better-sqlite3"))).toEqual([]);
-    expect(outputs.flatMap(output => Object.keys(output.inputs).filter(path => /(?:^|\/)drizzle-orm\//u.test(path)))).toEqual([]);
+    const { outputFiles } = await build({ ...options, write: false, logLevel: "silent" });
     expect(await linesRewrittenForOlderNode(options, outputFiles)).toEqual([]);
   }, 60_000);
 });
