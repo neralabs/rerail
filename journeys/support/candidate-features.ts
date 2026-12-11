@@ -160,6 +160,14 @@ export function uninstallDryRuns(version: string): string[][] {
   return [["install", "--remove", "--keep-data", "--dry-run"], ["install", "--remove", "--delete-data", "--dry-run"]];
 }
 
+// TODO(PR 1629): set to the first core release that turns an over-budget `.rerail` rule off openly once one is tagged.
+/**
+ * The first core release that turns a `.rerail` rule whose run passed its budget off until the person acts, and says so:
+ * the rules answer gives it `inactive` with code `budget-stop`, and `POST /api/repository/rules/try-again` runs it
+ * again (#1616, decision 0796); an older core answers that route 404.
+ */
+export const FIRST_CORE_TURNING_OVER_BUDGET_RULES_OFF = "0.2.7";
+
 // Assumes the #633 fix ships in 0.2.7; update if it ships in a later core release.
 /**
  * The first core release whose pack discovery bounds its npm wait so an offline or blackholed registry fails cleanly
