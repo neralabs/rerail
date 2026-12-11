@@ -25,7 +25,8 @@ There are two suites:
      are steered; two sessions at once are each steered for their own writes; code that already breaks a rule steers
      no one.
   6. `update-and-leave`: an update from today's `latest` and from the oldest release tested keeps the rules, history
-     and steering; an uninstall keeping a backup, then a set-up again; an uninstall that deletes everything.
+     and steering; an uninstall that keeps the data, then a set-up again that brings it back; then an uninstall that
+     removes everything.
 
   The agent tier's `agent/skills.journey.ts` plays the first two with a real Claude Code, and is reviewed as a flow.
 - **Checks** are generated or exhaustive coverage that catches drift, and are not reviewed: in `checks/`, every command

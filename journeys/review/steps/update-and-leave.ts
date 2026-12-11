@@ -5,9 +5,9 @@ import type { JourneySpec } from "../types.js";
 export const updateAndLeave: JourneySpec = {
   id: "update-and-leave",
   name: "Update and Uninstall",
-  title: "Updating from today's release with rerail update, then uninstalling with a backup and installing again",
-  who: "A developer on today's release of Rerail, with a rule of their own and history, when a new release comes out, and later when they remove Rerail for now.",
-  goal: "Update to the new release and keep their rule, history and steering; uninstall keeping a backup, set Rerail up again, and have the rules and history back.",
+  title: "Updating from today's release with rerail update, uninstalling and keeping the data, setting Rerail up again, then removing everything",
+  who: "A developer on today's release of Rerail, with a rule of their own and history, when a new release comes out, later when they remove Rerail for now, and last when they remove it for good.",
+  goal: "Update to the new release and keep their rule, history and steering; uninstall keeping the data, set Rerail up again and have the rules and history back as the uninstall said; then remove everything and have nothing of Rerail left.",
   mistake: "After the update, and again after the reinstall, the agent writes a call the person's rule forbids.",
   steps: [
     {
@@ -48,11 +48,11 @@ export const updateAndLeave: JourneySpec = {
     },
     {
       id: "remove",
-      title: "Agent uninstalls, keeping a backup",
+      title: "Agent uninstalls, keeping the data",
       where: "Coding agent",
-      input: { kind: "command", text: "rerail install --remove" },
-      did: "The agent ran the removal /rerail-uninstall names, keeping a backup.",
-      expected: "Rerail removed from every coding agent and the computer, and the backup of the rules and history named.",
+      input: { kind: "command", text: "rerail install --remove --keep-data" },
+      did: "Asked by the agent's /rerail-uninstall, the person chose \"Uninstall and keep my data\", and the agent ran the command for that answer.",
+      expected: "Rerail removed from every coding agent and the computer; the output names where the rules, history and settings are kept, and the commands that give them back or delete them.",
       budget: typed,
     },
     {
@@ -69,7 +69,7 @@ export const updateAndLeave: JourneySpec = {
       title: "The rules and history are back",
       where: "Dashboard",
       did: "Once Rerail was set up again, looked for the rule and the session from before the uninstall, as the dashboard's Rules and Sessions pages list them.",
-      expected: "Both back, as the uninstall's message says they will be once Rerail is installed again and the backup restored.",
+      expected: "Both back, with nothing restored by hand, as the uninstall's output said they would be.",
       budget: { interactions: exactly(0) },
     },
     {
@@ -77,7 +77,7 @@ export const updateAndLeave: JourneySpec = {
       title: "A new session starts",
       where: "Coding agent",
       input: { kind: "call", text: "Claude Code SessionStart in <repo>" },
-      did: "Opened a Claude Code session, after the backup's database was put back by hand, since no command restores it.",
+      did: "Opened a Claude Code session in the repository.",
       expected: "The session starts without waiting, and Rerail says it is on.",
       budget: sessionStart,
     },
@@ -86,9 +86,18 @@ export const updateAndLeave: JourneySpec = {
       title: "Agent is steered by the rule from before",
       where: "Coding agent",
       input: { kind: "call", text: "Claude Code Write src/uninstallCallAgain.ts: uninstallCall();" },
-      did: "The agent wrote a call the rule from the backup forbids.",
+      did: "The agent wrote a call the rule from before the uninstall forbids.",
       expected: "A steer naming the rule, in the answer to the edit's own result.",
       budget: { ...agentCall, steer: true },
+    },
+    {
+      id: "remove-everything",
+      title: "Agent removes everything",
+      where: "Coding agent",
+      input: { kind: "command", text: "rerail install --remove --delete-data" },
+      did: "Asked by the agent's /rerail-uninstall again, the person chose \"Remove everything\", and the agent ran the command for that answer.",
+      expected: "Rerail removed from every coding agent and the computer, its rules, history and settings deleted, and nothing of Rerail left but what the output names.",
+      budget: typed,
     },
   ],
 };
