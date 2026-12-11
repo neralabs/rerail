@@ -1199,13 +1199,15 @@ describe("rerail rules add", () => {
     const draft = unsupportedJavaDraft(id, capability);
     const expectedRule = { ...draft.rule, id: storedId };
     const reason = unsupportedCompilerReason(expectedRule);
+    const placement = copy
+      ? `● Saved your copy of ${id} as ${storedId}, added to ${basename(repo)} where ${id} is, and turned ${id} off there.\n`
+      : `● Added ${id} to ${basename(repo)}.\n  ${LEGACY_MOVE_NOTE}\n`;
 
     const added = await run("add", [writeDraft(repo, draft), "--repo", repo]);
 
     expect(added.exit).toBe(0);
-    expect(added.stdout).toContain(storedId);
-    expect(added.stdout).not.toContain(reason);
-    expect(added.stderr).toContain(reason);
+    expect(added.stdout).toBe(placement);
+    expect(added.stderr.split("\n")[0]).toBe(`● ${storedId} is stored but does not run: ${reason}`);
     const stored = getLibraryRuleDocument(storedId);
     expect(stored).toEqual(expectedRule);
     expect(stored && unsupportedCompilerReason(stored)).toBe(reason);
@@ -1276,6 +1278,7 @@ describe("rerail rules add", () => {
     expect(rulesOf(repo).repository.map(added => added.folder)).toEqual(["", "web"]);
   });
 
+  // Relational rules require an experiment; these cases cover the rules Show reads without it.
   it.skipIf(javaCapabilities?.scope !== "not-supported-yet").each([
     { owner: "library", id: "local:sem-library" },
     { owner: "repository", id: "local:sem" },
@@ -1289,10 +1292,11 @@ describe("rerail rules add", () => {
 
     expect(shown.exit).toBe(0);
     expect(JSON.parse(shown.stdout)).toEqual(draft);
-    const [notice, ...ownership] = shown.stderr.trimEnd().split("\n");
-    expect(notice).toContain(id);
-    expect(notice?.endsWith(reason)).toBe(true);
-    expect(ownership.join("\n")).not.toBe("");
+    const [notice, ownership] = shown.stderr.split("\n");
+    expect(notice).toBe(`● ${id} is stored but does not run: ${reason}`);
+    expect(ownership).toBe(owner === "library"
+      ? `● ${id} is yours and not added to ${basename(repo)}: rules add adds it to the whole repository, or to the draft's folder.`
+      : `● ${id} is this repository's own rule, in .rerail/rules (pack worktree): change it by editing its file there.`);
   });
 
   it("shows your rule with where saving changes it: this repository, and the others that add it", async () => {
