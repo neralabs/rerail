@@ -1,7 +1,9 @@
-import { mkdir, mkdtemp, open, readFile, readdir, writeFile } from "node:fs/promises";
+import * as fs from "node:fs";
+import * as fsPromises from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { leaveUntaken, UNTAKEN_EVENTS_DIR, UNTAKEN_WATCH_MARK } from "../../src/engine/index.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
@@ -9,7 +11,24 @@ import { daemonLeftEventUntaken, engineRequestBody, parseEngineRequest, readDaem
 import { listenAsEngine, recordAsDaemon, testEngineEndpoint } from "../support/platform/engine-endpoint.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
-vi.mock("node:fs/promises", { spy: true });
+// Share the spies across named and default imports and fs.promises. Each spy still runs the real operation.
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof fsPromises>();
+  const readers = { open: vi.fn(actual.open), readFile: vi.fn(actual.readFile) };
+  const observed = { ...actual, ...readers };
+  return { ...observed, default: observed };
+});
+vi.mock("node:fs", async importOriginal => {
+  const actual = await importOriginal<typeof fs>();
+  const readers = {
+    open: vi.fn(actual.open), openSync: vi.fn(actual.openSync),
+    readFile: vi.fn(actual.readFile), readFileSync: vi.fn(actual.readFileSync),
+    createReadStream: vi.fn(actual.createReadStream), openAsBlob: vi.fn(actual.openAsBlob),
+    promises: (await import("node:fs/promises")).default,
+  };
+  const observed = { ...actual, ...readers };
+  return { ...observed, default: observed };
+});
 const readRepositoryState = vi.hoisted(() => vi.fn());
 vi.mock("../../src/presentation/session-presentation.js", async () => ({
   ...await vi.importActual<typeof import("../../src/presentation/session-presentation.js")>("../../src/presentation/session-presentation.js"),
@@ -48,15 +67,16 @@ async function recordWatchingDaemon(socketPath: string): Promise<string> {
   return stateFile;
 }
 
-it("does not open the daemon record when checking for an untaken event that is not there", async () => {
+it("does not open the daemon record when only the watch and taken markers remain", async () => {
   const stateFile = await recordWatchingDaemon(testEngineEndpoint(home));
-  const stateUrl = pathToFileURL(stateFile).href;
-  vi.mocked(readFile).mockClear();
-  vi.mocked(open).mockClear();
+  await writeFile(join(folder, "taken"), "0000000001000-1-1-1-2.json");
+  const readers = [fsPromises.readFile, fsPromises.open, fs.readFile, fs.readFileSync,
+    fs.open, fs.openSync, fs.createReadStream, fs.openAsBlob].map(reader => vi.mocked(reader));
+  for (const reader of readers) reader.mockClear();
 
   expect(await daemonLeftEventUntaken()).toBeUndefined();
-  const opens = [...vi.mocked(readFile).mock.calls, ...vi.mocked(open).mock.calls]
-    .filter(([path]) => path instanceof URL ? path.href === stateUrl : String(path) === stateFile);
+  const opens = readers.flatMap(reader => reader.mock.calls.map(([path]) => path))
+    .filter(path => resolve(path instanceof URL ? fileURLToPath(path) : String(path)) === stateFile);
   expect(opens).toHaveLength(0);
 });
 
