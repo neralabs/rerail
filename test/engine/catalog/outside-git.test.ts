@@ -7,6 +7,7 @@ import { join, resolve, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { repositoryIdentityLocation, repositoryIdentityLocationAsync } from "../../../src/engine/catalog/repository-identity.js";
 import { createCheckoutResolver, recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
+import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { gitText, runGit, runGitAsync } from "../../../src/engine/git.js";
 import { openRerailDatabase, type RerailDatabase } from "../../../src/engine/storage/database.js";
 import { startStateReader } from "../../../src/runtime/index.js";
@@ -58,6 +59,12 @@ function gitTop(folder: string): string | undefined {
 /** How many times Rerail asked Git where `folder`'s repository is. */
 function locateCalls(folder: string): number {
   return vi.mocked(runGit).mock.calls.filter(([cwd, args]) => cwd === resolve(folder) && args.includes("--show-toplevel")).length;
+}
+
+/** How many times Rerail resolved the folder itself, through either platform's realpath. */
+function realpathCalls(folder: string): number {
+  const calls = [...vi.mocked(realpathSync).mock.calls, ...vi.mocked(realpathSync.native).mock.calls];
+  return calls.filter(([path]) => path === folder).length;
 }
 
 /** Rerail's answer for `folder` against Git's: whether it is in Git, and its top level when it is. */
@@ -168,8 +175,26 @@ describe("a removed worktree", () => {
     await removeFolder(worktree);
 
     vi.mocked(runGit).mockClear();
-    for (let event = 0; event < 4; event += 1) expect(resolveCheckout(worktree)).toBeUndefined();
+    expect(resolveCheckout(worktree)).toBeUndefined();
+    const firstRead = realpathCalls(worktree);
+    for (let event = 0; event < 3; event += 1) expect(resolveCheckout(worktree)).toBeUndefined();
     expect(locateCalls(worktree)).toBeLessThanOrEqual(1);
+    expect(realpathCalls(worktree)).toBe(firstRead);
+  });
+
+  it("does not resolve the missing path again while refreshing its catalog", async () => {
+    const root = await plainRoot();
+    const worktree = linkedWorktree(root);
+    await removeFolder(worktree);
+    const catalogs = new CheckoutCatalogs(join(root, "rerail.sqlite"));
+    try {
+      expect(catalogs.refresh(worktree)).toBe("unrecorded");
+      const firstRead = realpathCalls(worktree);
+      expect(catalogs.refresh(worktree)).toBe("unrecorded");
+      expect(realpathCalls(worktree)).toBe(firstRead);
+    } finally {
+      catalogs.close();
+    }
   });
 
   it("finds a worktree recreated at the same path on the next lookup", async () => {
@@ -412,6 +437,7 @@ const outsideShapes: readonly Shape[] = [
   { name: "while GIT_OBJECT_DIRECTORY names a repository's objects", asks: false, make: root => notesWhile(root, "GIT_OBJECT_DIRECTORY", join(checkout(root, "main"), ".git", "objects")) },
   { name: "while GIT_DISCOVERY_ACROSS_FILESYSTEM is set", asks: false, make: root => notesWhile(root, "GIT_DISCOVERY_ACROSS_FILESYSTEM", "1") },
   { name: "while GIT_INDEX_FILE is set", asks: false, make: root => notesWhile(root, "GIT_INDEX_FILE", join(root, "index")) },
+  { name: "a folder that is gone", asks: false, make: root => join(root, "gone") },
   { name: "a linked worktree whose main checkout was deleted", asks: false, make: root => goneMainWorktree(root) },
   { name: "a relative gitdir by a link, main gone", asks: false, make: root => afterDeleting(relativeWorktreeByLink(root), join(root, "main")) },
   { name: "by its \\\\localhost\\C$ path", asks: false, windowsOnly: true, make: root => byShare(folderAt(root, "notes")) },
@@ -450,7 +476,6 @@ const askedShapes: readonly Shape[] = [
   { name: "a main-gone worktree under GIT_DIR", asks: true, make: root => ({ folder: goneMainWorktree(root), env: { GIT_DIR: join(checkout(root, "other"), ".git") } }) },
   { name: "a folder in a checkout past GIT_CEILING_DIRECTORIES", asks: true, make: root => ({ folder: folderAt(checkout(root, "main"), "src"), env: { GIT_CEILING_DIRECTORIES: join(root, "main") } }) },
   { name: "a checkout Git takes as another owner's", asks: true, make: root => ({ folder: checkout(root, "main"), env: { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" } }) },
-  { name: "a folder that is gone", asks: true, make: root => join(root, "gone") },
   { name: "a link that leads nowhere", asks: true, make: root => linkAt(join(root, "missing"), join(root, "link")) },
   { name: "a folder in a checkout by its \\\\localhost\\C$ path", asks: true, windowsOnly: true, make: root => byShare(folderAt(checkout(root, "main"), "src")) },
   { name: "a folder in a checkout written in other letter case", asks: true, windowsOnly: true, make: root => folderAt(checkout(root, "main"), "src").toUpperCase() },
