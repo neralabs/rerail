@@ -37,6 +37,7 @@ import {
 import { CheckoutCodeRuleRouter } from "../../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CheckoutCatalogs, startingCheckout } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
+import { runGitSync, startGit } from "../../../../src/engine/git-start.js";
 import { gitText, isRepositoryVariable, runGit, runGitAsync, runGitBytes } from "../../../../src/engine/git.js";
 import { pathsOwnedByCurrentUser } from "../../../../src/engine/native/native.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
@@ -45,6 +46,8 @@ import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 /** Every Git process Rerail starts, in order, by either runner (`runGit`, or `runGitBytes` for byte output). */
 const gitStarted = vi.hoisted(() => [] as Array<[string, readonly string[]]>);
+
+vi.mock("../../../../src/engine/git-start.js", { spy: true });
 
 vi.mock("../../../../src/engine/git.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../../../src/engine/git.js")>();
@@ -142,10 +145,10 @@ function expectGoneWorktreesAnswers(...folders: string[]): number {
 }
 
 function expectAnswers(folders: readonly string[], answer: (folder: string) => RepositoryIdentityLocation): number {
-  const asked = [...new Set(folders.map(folder => resolve(folder)))];
-  const before = asked.reduce((sum, folder) => sum + locateCalls(folder), 0);
+  const starts = (): number => vi.mocked(runGitSync).mock.calls.length + vi.mocked(startGit).mock.calls.length;
+  const before = starts();
   for (const folder of folders) expect(repositoryIdentityLocation(folder), folder).toEqual(answer(folder));
-  return asked.reduce((sum, folder) => sum + locateCalls(folder), 0) - before;
+  return starts() - before;
 }
 
 describe("a linked worktree is placed from the files Git reads, as Git places it", () => {
@@ -226,10 +229,8 @@ describe("every other folder, and every worktree whose files Git might read othe
     linkFolder(join(main, "src"), join(root, "into-checkout"));
     linkFolder(join(root, "outside"), join(main, "out-of-checkout"));
 
-    const folders = [join(root, "into-checkout"), join(main, "out-of-checkout"), join(root, "gone")];
-    expect(expectGitsAnswers(...folders)).toBe(folders.length);
-    // A plain folder with no Git folder in it or above it is answered as Git would, with no Git process (outsideGit).
-    expect(expectGitsAnswers(join(root, "outside"))).toBe(0);
+    expect(expectGitsAnswers(join(root, "into-checkout"), join(main, "out-of-checkout"))).toBe(2);
+    expect(expectGitsAnswers(join(root, "outside"), join(root, "gone"))).toBe(0);
   });
 
   it("a worktree moved by hand, one whose HEAD Git has not written yet, and one whose repository sets an extension", async () => {
@@ -288,7 +289,7 @@ describe("every other folder, and every worktree whose files Git might read othe
     expect(expectGitsAnswers(main, join(root, "linked"))).toBe(1);
 
     git(main, "worktree", "move", join(root, "mover"), join(root, "moved"));
-    expect(expectGitsAnswers(join(root, "moved"), join(root, "mover"))).toBe(1);
+    expect(expectGitsAnswers(join(root, "moved"), join(root, "mover"))).toBe(0);
 
     await rename(main, join(root, "relocated"));
     // The worktree's Git folder moved with the repository, so Git refuses it: answered so with no Git process.
@@ -495,11 +496,11 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     expect(expectGitsAnswers(web)).toBe(1);
   });
 
-  it("asks Git again once the checkout is removed", async () => {
+  it("answers without asking Git once the checkout is removed", async () => {
     const { top, web } = await placedTop();
     expect(expectGitsAnswers(web, web)).toBe(1);
     await removeFolder(top);
-    expect(expectGitsAnswers(web)).toBe(1);
+    expect(expectGitsAnswers(web)).toBe(0);
   });
 
   it("asks Git again once the top level's config names another folder as its work tree", async () => {
