@@ -71,22 +71,14 @@ function failureItem({ job, file, test, error }) {
   return where === "" ? `- ${job}: ${code(shortened(error))}` : `- ${job}: ${code(where)}\n  ${code(shortened(error))}`;
 }
 
-/**
- * A known bug's check that found the bug fixed, which fails the run until the check is made a plain test. The bug's
- * number is in a code span too: as a link, every night's comment would add a reference to the bug's own issue.
- */
-function fixedItem({ job, file, test, bug }) {
-  return `- ${job}: ${code(`${file} › ${test}`)}\n  ${code(bug)} no longer reproduces: make its check a plain test`;
-}
-
 /** The run's failures as a list, the first LISTED of them. */
 function failureList(run) {
-  const items = [...[...run.failures, ...run.unreported].map(failureItem), ...run.fixed.map(fixedItem)];
+  const items = [...run.failures, ...run.unreported].map(failureItem);
   const more = items.length - LISTED;
   return [...items.slice(0, LISTED), ...(more > 0 ? [`- and ${more} more, in the run's summary`] : [])];
 }
 
-const counts = (run) => countsLine(run.passed, run.failures.length + run.fixed.length, run.unreported.length);
+const counts = (run) => countsLine(run.passed, run.failures.length, run.unreported.length);
 
 function buildFailed(night) {
   return [`The nightly build of main at ${night.commit} failed, so no journey ran. [Run](${night.runUrl})`];

@@ -446,14 +446,16 @@ function locateInGit(requested: string): ReturnType<typeof runGit> | undefined {
 /**
  * Why Git, asked where `requested`'s repository is, would answer none, read from the disk without starting Git, so a
  * folder asked about on every hook event of a session working in it starts no Git process: `outside`, the folder is
- * outside Git ({@link outsideGit}); `gone`, it is a linked worktree whose Git folder is gone, which Git refuses (exit
- * 128) as it reads the worktree's `.git` file ({@link worktreeGitFolderGone}). Undefined where Git is to be asked. With
- * `gitFolderThere` the placement inputs were just read, so the Git folder was there where Git reaches it, and that
- * check, which reads the same path, is not made again.
+ * outside Git ({@link outsideGit}) or has no entry for Git to enter; `gone`, it is a linked worktree whose Git folder
+ * is gone, which Git refuses (exit 128) as it reads the worktree's `.git` file ({@link worktreeGitFolderGone}).
+ * Returns undefined when Git must answer. With `gitFolderThere`, the placement inputs just found the Git folder,
+ * so skip both the entry check and the check for a missing Git folder.
  */
 function gitFindsNone(requested: string, gitFolderThere = false): "outside" | "gone" | undefined {
   if (outsideGit(requested)) return "outside";
-  return !gitFolderThere && worktreeGitFolderGone(requested) ? "gone" : undefined;
+  if (gitFolderThere) return undefined;
+  if (!entryMayBeThere(requested)) return "outside";
+  return worktreeGitFolderGone(requested) ? "gone" : undefined;
 }
 
 /**

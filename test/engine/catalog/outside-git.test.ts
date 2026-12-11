@@ -1,23 +1,21 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, type PathLike } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, type PathLike } from "node:fs";
+import { lstat, mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { repositoryIdentityLocation, repositoryIdentityLocationAsync } from "../../../src/engine/catalog/repository-identity.js";
 import { createCheckoutResolver, recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
-import { gitText, runGit, runGitAsync } from "../../../src/engine/git.js";
+import { runGitSync, startGit } from "../../../src/engine/git-start.js";
 import { openRerailDatabase, type RerailDatabase } from "../../../src/engine/storage/database.js";
 import { startStateReader } from "../../../src/runtime/index.js";
+import { POSIX_MODES } from "../../support/platform/file-mode.js";
 import { linkFolder } from "../../support/platform/links.js";
 import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
 import { runProgram } from "../../support/processes/run-program.js";
 
-vi.mock("../../../src/engine/git.js", async importOriginal => {
-  const actual = await importOriginal<typeof import("../../../src/engine/git.js")>();
-  return { ...actual, runGit: vi.fn(actual.runGit), runGitAsync: vi.fn(actual.runGitAsync), gitText: vi.fn(actual.gitText) };
-});
+vi.mock("../../../src/engine/git-start.js", { spy: true });
 
 vi.mock("node:fs", async importOriginal => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -25,14 +23,26 @@ vi.mock("node:fs", async importOriginal => {
   return { ...actual, lstatSync: vi.fn(actual.lstatSync), mkdirSync: vi.fn(actual.mkdirSync), realpathSync };
 });
 
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, lstat: vi.fn(actual.lstat), realpath: vi.fn(actual.realpath) };
+});
+
 const temporaryDirectories: string[] = [];
 const openDatabases: RerailDatabase[] = [];
+beforeEach(() => {
+  vi.mocked(runGitSync).mockClear();
+  vi.mocked(startGit).mockClear();
+});
+
 afterEach(async () => {
   vi.unstubAllEnvs();
   vi.mocked(lstatSync).mockReset();
   vi.mocked(mkdirSync).mockReset();
   vi.mocked(realpathSync).mockReset();
   vi.mocked(realpathSync.native).mockReset();
+  vi.mocked(lstat).mockReset();
+  vi.mocked(realpath).mockReset();
   for (const database of openDatabases.splice(0)) database.$client.close();
   await Promise.all(temporaryDirectories.splice(0).map(path => removeFolder(path)));
 });
@@ -55,9 +65,9 @@ function gitTop(folder: string): string | undefined {
   return result.status === 0 ? resolve(result.stdout.trim()) : undefined;
 }
 
-/** How many times Rerail asked Git where `folder`'s repository is. */
-function locateCalls(folder: string): number {
-  return vi.mocked(runGit).mock.calls.filter(([cwd, args]) => cwd === resolve(folder) && args.includes("--show-toplevel")).length;
+/** Count both kinds of Git starts without filtering by command. Fixture Git runs bypass this runner. */
+function gitStarts(): number {
+  return vi.mocked(runGitSync).mock.calls.length + vi.mocked(startGit).mock.calls.length;
 }
 
 /** Rerail's answer for `folder` against Git's: whether it is in Git, and its top level when it is. */
@@ -69,9 +79,9 @@ function expectGitsAnswer(folder: string): void {
 
 /** Whether Rerail asked Git about `folder` while it gave Git's answer for it. */
 function askedWhileAnswering(folder: string): boolean {
-  const before = locateCalls(folder);
+  const before = gitStarts();
   expectGitsAnswer(folder);
-  return locateCalls(folder) > before;
+  return gitStarts() > before;
 }
 
 function database(root: string): RerailDatabase {
@@ -121,7 +131,7 @@ describe("a folder outside Git", () => {
       expect(startState(folder)).toBe("stopped");
     }
 
-    expect(locateCalls(folder)).toBe(0);
+    expect(gitStarts()).toBe(0);
   });
 
   it("Rerail runs in starts no Git process to look for a remote each time a session starts there", async () => {
@@ -132,7 +142,7 @@ describe("a folder outside Git", () => {
 
     for (let session = 0; session < 3; session += 1) expect(recordCheckout(db, folder, "person").git).toBe(false);
 
-    expect(locateCalls(folder) + vi.mocked(gitText).mock.calls.filter(([cwd]) => cwd === folder).length).toBe(0);
+    expect(gitStarts()).toBe(0);
   });
 
   it("is placed in a repository made in it or above it after it was asked about", async () => {
@@ -157,6 +167,22 @@ describe("a folder outside Git", () => {
   });
 });
 
+describe("a removed worktree", () => {
+  it("starts no Git during repeated lookup of the removed worktree", async () => {
+    const root = await plainRoot();
+    const worktree = linkedWorktree(root);
+    const db = database(root);
+    const recorded = recordCheckout(db, worktree, "person");
+    const resolveCheckout = createCheckoutResolver(db);
+    expect(resolveCheckout(worktree)?.cloneId).toBe(recorded.cloneId);
+    git(join(root, "main"), "worktree", "remove", worktree);
+
+    const before = gitStarts();
+    for (let event = 0; event < 3; event += 1) expect(resolveCheckout(worktree)).toBeUndefined();
+    expect(gitStarts() - before).toBe(0);
+  });
+});
+
 describe("a linked worktree whose main checkout was deleted", () => {
   it("starts no Git process however often the daemon's readers ask about it, since Git refuses it", async () => {
     const root = await plainRoot();
@@ -167,7 +193,8 @@ describe("a linked worktree whose main checkout was deleted", () => {
     const recorded = recordCheckout(db, worktree, "person");
     await removeFolder(main);
     expect(gitTop(worktree), "Git refuses the worktree: its .git file names a Git folder that went with the main checkout").toBeUndefined();
-    vi.mocked(runGit).mockClear();
+    vi.mocked(runGitSync).mockClear();
+    vi.mocked(startGit).mockClear();
     const resolveCheckout = createCheckoutResolver(db);
     const startState = startStateReader(db);
 
@@ -177,7 +204,7 @@ describe("a linked worktree whose main checkout was deleted", () => {
       expect(startState(worktree)).toBe("stopped");
     }
 
-    expect(locateCalls(worktree)).toBe(0);
+    expect(gitStarts()).toBe(0);
   });
 
   it("keeps its recorded clone id when its main checkout, moved away, comes back after the location was read", async () => {
@@ -224,7 +251,7 @@ describe("a linked worktree whose main checkout was deleted", () => {
 
     const location = repositoryIdentityLocation(worktree);
     expect({ git: location.git, gitFolderGone: location.gitFolderGone }).toEqual({ git: false, gitFolderGone });
-    expect(locateCalls(worktree)).toBe(asks);
+    expect(gitStarts()).toBe(asks);
   });
 });
 
@@ -244,10 +271,10 @@ describe("a linked worktree whose .git file names its Git folder by a relative p
   it("starts Git once however often it is placed through that link, as when it is placed by its own path", async () => {
     const root = await plainRoot();
     const link = relativeWorktreeByLink(root);
-    vi.mocked(runGit).mockClear();
+    const before = gitStarts();
 
     for (let ask = 0; ask < 4; ask += 1) expect(repositoryIdentityLocation(link).git).toBe(true);
-    expect(locateCalls(link)).toBe(1);
+    expect(gitStarts() - before).toBe(1);
   });
 });
 
@@ -419,7 +446,7 @@ const askedShapes: readonly Shape[] = [
   { name: "a main-gone worktree under GIT_DIR", asks: true, make: root => ({ folder: goneMainWorktree(root), env: { GIT_DIR: join(checkout(root, "other"), ".git") } }) },
   { name: "a folder in a checkout past GIT_CEILING_DIRECTORIES", asks: true, make: root => ({ folder: folderAt(checkout(root, "main"), "src"), env: { GIT_CEILING_DIRECTORIES: join(root, "main") } }) },
   { name: "a checkout Git takes as another owner's", asks: true, make: root => ({ folder: checkout(root, "main"), env: { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" } }) },
-  { name: "a folder that is gone", asks: true, make: root => join(root, "gone") },
+  { name: "a folder that is gone", asks: false, make: root => join(root, "gone") },
   { name: "a link that leads nowhere", asks: true, make: root => linkAt(join(root, "missing"), join(root, "link")) },
   { name: "a folder in a checkout by its \\\\localhost\\C$ path", asks: true, windowsOnly: true, make: root => byShare(folderAt(checkout(root, "main"), "src")) },
   { name: "a folder in a checkout written in other letter case", asks: true, windowsOnly: true, make: root => folderAt(checkout(root, "main"), "src").toUpperCase() },
@@ -474,16 +501,67 @@ describe("each folder shape gets Git's answer, and Git is asked only where a .gi
   });
 });
 
+async function refusePathReads(folder: string, code: string): Promise<void> {
+  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const promises = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const error = Object.assign(new Error(`${code}: ${folder}`), { code });
+  const fail = (path: PathLike): void => {
+    if (typeof path === "string" && (path === folder || path.startsWith(folder + sep))) throw error;
+  };
+  vi.mocked(realpathSync).mockImplementation((...args) => { fail(args[0]); return fs.realpathSync(...args); });
+  vi.mocked(realpathSync.native).mockImplementation((...args) => { fail(args[0]); return fs.realpathSync.native(...args); });
+  vi.mocked(lstatSync).mockImplementation((...args) => { fail(args[0]); return fs.lstatSync(...args); });
+  vi.mocked(realpath).mockImplementation(async (...args) => { fail(args[0]); return promises.realpath(...args); });
+  vi.mocked(lstat).mockImplementation(async (...args) => { fail(args[0]); return promises.lstat(...args); });
+}
+
+async function expectGitAfterPathError(folder: string): Promise<void> {
+  const before = gitStarts();
+  expect((await repositoryIdentityLocationAsync(folder)).git).toBe(false);
+  expect(gitStarts() - before).toBe(1);
+}
+
 describe("the location read off the thread", () => {
   it("is the blocking read's for a checkout, a folder in it, a linked worktree, a folder outside Git and one that is gone, with no Git outside Git", async () => {
     const root = await plainRoot();
     const main = checkout(root, "main");
     git(main, "worktree", "add", "-q", join(root, "linked"));
-    const outside = folderAt(root, "notes");
-    const folders = [main, folderAt(main, "src"), join(root, "linked"), outside, join(root, "gone")];
+    const inGit = [main, folderAt(main, "src"), join(root, "linked")];
+    const outsideGit = [folderAt(root, "notes"), join(root, "gone")];
 
-    for (const folder of folders) expect(await repositoryIdentityLocationAsync(folder), folder).toEqual(repositoryIdentityLocation(folder));
-    expect(vi.mocked(runGitAsync).mock.calls.filter(([cwd]) => cwd === outside)).toEqual([]);
+    for (const folder of [...inGit, ...outsideGit]) {
+      const before = gitStarts();
+      expect(await repositoryIdentityLocationAsync(folder), folder).toEqual(repositoryIdentityLocation(folder));
+      if (outsideGit.includes(folder)) expect(gitStarts() - before, folder).toBe(0);
+    }
+  });
+
+  const realPermissions = POSIX_MODES && (process.geteuid?.() ?? 0) !== 0;
+  it(realPermissions ? "asks Git when path reads hit real EACCES" : "asks Git when path reads get injected EACCES", async () => {
+    const denied = folderAt(await plainRoot(), "denied");
+    const folder = folderAt(denied, "checkout");
+    if (!realPermissions) {
+      await refusePathReads(folder, "EACCES");
+      await expectGitAfterPathError(folder);
+      return;
+    }
+
+    // Deny traversal of the parent so even lstat of the checkout fails.
+    chmodSync(denied, 0o000);
+    try {
+      await expect(lstat(folder)).rejects.toMatchObject({ code: "EACCES" });
+      await expectGitAfterPathError(folder);
+    } finally {
+      chmodSync(denied, 0o700);
+    }
+  });
+
+  it("asks Git when both path reads report ENOTDIR", async () => {
+    const root = withFile(await plainRoot(), "file", "");
+    const folder = join(root, "file", "child");
+    await refusePathReads(folder, "ENOTDIR");
+
+    await expectGitAfterPathError(folder);
   });
 
   it("is the blocking read's for a linked worktree whose main checkout was deleted, with no Git, since Git refuses it", async () => {
@@ -491,7 +569,7 @@ describe("the location read off the thread", () => {
     const worktree = goneMainWorktree(root);
 
     expect(await repositoryIdentityLocationAsync(worktree)).toEqual(repositoryIdentityLocation(worktree));
-    expect(vi.mocked(runGitAsync).mock.calls.filter(([cwd]) => cwd === resolve(worktree))).toEqual([]);
+    expect(gitStarts()).toBe(0);
   });
 
   it("starts no Git once its signal is aborted, so even a checkout reads as outside Git", async () => {

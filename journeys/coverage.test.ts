@@ -12,7 +12,6 @@ import { COMMAND_CASES } from "./checks/commands.js";
 import { JOURNEYS, type Covers } from "./manifest.js";
 import { REVIEWED_JOURNEYS } from "./review/steps.js";
 import { cliCommands, hosts, routes, skills, slashCommands } from "./support/inventories.js";
-import { KNOWN_BUGS } from "./support/known-bugs.js";
 import { situations } from "./support/situations.js";
 
 const JOURNEYS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -116,13 +115,5 @@ describe("what the journeys cover", () => {
     const ids = new Set(JOURNEYS.map((journey) => journey.id));
     const unknown = Object.entries(COMMAND_CASES).flatMap(([key, each]) => ("coveredBy" in each && !ids.has(each.coveredBy) ? [`${key}: ${each.coveredBy}`] : []));
     expect(unknown).toEqual([]);
-  });
-});
-
-describe("the known bugs", () => {
-  it("lists in KNOWN_BUGS every issue a journey's knownBug call names", () => {
-    const called = journeyFiles().flatMap((file) => [...readFileSync(join(JOURNEYS_DIR, file), "utf8").matchAll(/\bknownBug\(\s*(\d+)\s*,/gu)].map((match) => Number(match[1])));
-    expect(called.length, "the scan found no knownBug calls").toBeGreaterThan(0);
-    expect([...new Set(called)].filter((issue) => !KNOWN_BUGS.includes(issue)), "issues a journey's knownBug names that KNOWN_BUGS lacks").toEqual([]);
   });
 });

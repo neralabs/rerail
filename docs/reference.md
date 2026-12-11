@@ -31,7 +31,7 @@ The package ships no rules. Each rule is one of:
 - **By its publisher** (`By @acme`): from a third party's pack (`rerail-pack-<id>` or `@<scope>/rerail-pack-<id>`), not reviewed by Rerail.
 - **Custom rules**: on this computer, stored once per machine in the library; or in the repo, in the repository's own `.rerail/rules` folder ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
 
-`rerail rules move [--repo <dir>] [--rule <id>] [--remove-local [--force]] [--all] [--no-prompt]` writes custom rules kept on this computer into a checkout's `.rerail/rules/` folder (keeping the local copy as a fallback for other branches; matching local copies auto-retire once on the default branch, or `--remove-local` removes them); edited copies of By Rerail rules stay on this computer until `.rerail` holds rule settings. `rerail rules export` writes the library and all repository configuration to `$RERAIL_HOME/rules.json` (or `--output <file>`); `rerail rules import <file>` loads it back; it is a person's command, refused in a coding agent's session.
+`rerail rules move [--repo <dir>] [--rule <id>] [--remove-local [--force]] [--all] [--no-prompt]` writes custom rules kept on this computer into a checkout's `.rerail/rules/` folder (keeping the local copy as a fallback for other branches; matching local copies auto-retire once on the default branch, or `--remove-local` removes them); edited copies of By Rerail rules stay on this computer until `.rerail` holds rule settings. When a moved JSON code rule uses an unsupported language feature, `rules move` gives the compiler's reason on stderr and keeps stdout and the exit status unchanged. `rerail rules export` writes the library and all repository configuration to `$RERAIL_HOME/rules.json` (or `--output <file>`); `rerail rules import <file>` loads it back; it is a person's command, refused in a coding agent's session.
 
 <details>
 <summary>Pack rules, edited copies and backups</summary>
@@ -292,17 +292,18 @@ Prerequisites (set-up checks them before changing anything, and says what to do,
 - `rerail setup [--answer <answer>] [--allow-sessions] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--packs <id@version,…>] [--port <n>] [--json] [--relay] [--powershell]` takes the answers as arguments. With `--powershell` each answer command is written for PowerShell (`& '<node>' '<rerail home>\current\dist\cli\cli.js' setup ...`), every value PowerShell would read in single quotes (`--packs 'typescript@0.1.1,complexity@0.1.1'`, which it would otherwise split at the comma), and carries `--powershell` on; Codex's and Cursor's `/rerail-start` pass it on Windows, where they run PowerShell. Without it the answers are written for a POSIX shell, Git Bash on Windows, where Claude Code runs them, starting with the sh launcher `rerail`. No answer runs `rerail.cmd`, since cmd.exe would read its arguments again: a `&` in a folder name would end the command there.
 - `rerail setup --allow-sessions` agrees to session reading without using up `--answer`, so a script sets a repository up in one run: `npx -y @neralabs/rerail@latest setup --agents cursor --repo "$PWD" --allow-sessions --answer pick-myself --packs react@0.1.12,rerail-pack-team@0.1.0`. A run with it that stops at a question exits 1 and says which flags answer it; it can't go with `--answer allow` or `--answer decline` ([Set-up in one command](how-setup-works.md#set-up-in-one-command)).
 - `rerail install --agents <list> [--dry-run]` only connects coding agents.
-- `rerail install --remove` removes Rerail, keeping `rerail.sqlite` in a dated backup.
-- `rerail install --remove --delete-data` removes Rerail and deletes its data, backups and home.
+- `rerail install --remove` removes Rerail, asking first whether to keep your data or remove everything.
+- `rerail install --remove --keep-data` removes Rerail and keeps `rerail.sqlite` and its settings in the Rerail home, without asking.
+- `rerail install --remove --delete-data` removes Rerail and deletes its data, backups and home, without asking.
 
 <details>
 <summary>Launcher, PATH and removal details</summary>
 
 On Windows the launcher is `rerail.cmd`, plus `rerail` for Git Bash. The `PATH` entry is a marked block in your shell startup file, or the Windows user `Path`; `RERAIL_MODIFY_PATH=0` leaves `PATH` to you. `rerail update` adds it where an older set-up didn't. `rerail update` shells out to `npm` with your `~/.npmrc`.
 
-`rerail install --remove` disconnects every coding agent, takes Rerail off `PATH` and stops the daemon. It moves `rerail.sqlite` to a dated backup, so rules and history are kept. Then it deletes `current`, the launcher, every version, the rule packs and the content cache (`~/.cache/rerail`; on Windows `%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there), naming each.
+`rerail install --remove` asks at a terminal whether to keep your data (`--keep-data`) or remove everything (`--delete-data`); where nobody can be asked and neither flag is given, it keeps the data. It disconnects every coding agent, takes Rerail off `PATH` and stops the daemon. Keeping your data, it leaves `rerail.sqlite` and Rerail's settings in the Rerail home, where set-up run again opens them. Then it deletes `current`, the launcher, every version, the rule packs and the content cache (`~/.cache/rerail`; on Windows `%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there), naming each.
 
-`rerail install --remove --delete-data` deletes instead of backing up, then deletes the rest of the Rerail home. [What each removal leaves behind](how-setup-works.md#what-each-removal-leaves-behind) lists what stays after each.
+`rerail install --remove --delete-data` deletes the data instead of keeping it, then deletes the rest of the Rerail home. [What each removal leaves behind](how-setup-works.md#what-each-removal-leaves-behind) lists what stays after each.
 
 </details>
 
@@ -993,7 +994,7 @@ OMP and Pi expose these natively, with slash-completion descriptions; Claude Cod
 | `/rerail-start` | Start in this checkout and its worktrees, attached to the session; runs set-up's questions first if needed. |
 | `/rerail-stop` | Stop recording, evaluation, steering and daemon autostart here and in its worktrees. |
 | `/rerail-update` | Install the newest version. |
-| `/rerail-uninstall` | `rerail install --remove`, keeping a backup of rules and history, or `--remove --delete-data`, deleting everything. Asks first. |
+| `/rerail-uninstall` | Asks whether to uninstall and keep your data (`rerail install --remove --keep-data`) or remove everything (`--remove --delete-data`). |
 | `/rerail-help` | Same as `/rerail`. |
 | `/rerail-show-me` | One-minute demo: the agent breaks a demo rule, is steered and fixes it. |
 | `/rerail-bug-report` | The agent reads a support bundle to tell an engine bug, a shipped-rule bug or your rule's bug. |
@@ -1006,7 +1007,7 @@ OMP and Pi expose these natively, with slash-completion descriptions; Claude Cod
 - **`/rerail-create`**: suggestions come from sessions (`rerail rules evidence`) and written standards. Following `skills/rerail-create`, the agent drafts each rule in `.rerail` and tests it (`rerail rules test <rule.rerail>`). Suggested rules that pass and rules you ask for are read back and, on your yes, written as files in the repository's `.rerail/rules/`. Each runs as it is set at once. It also tunes misfiring rules (updating an existing rule kept on this computer or creating an edited copy of a By Rerail rule via `rerail rules add`), and changes where a rule applies (its scope only, a shipped rule's as your copy, without the full review).
 - **`/rerail-start`**: OMP and Pi ask set-up's questions via their picker; Claude Code and Cursor as text.
 - **`/rerail-stop`**: the shared daemon keeps running; the reply names `rerail daemon stop`, run in a terminal.
-- **`/rerail-uninstall`**: offers both removals, keeping a backup or deleting everything, the second with its `--dry-run` output. OMP and Pi ask via a native selector, then confirm a full deletion after showing that output; Claude Code doesn't pre-approve either removal.
+- **`/rerail-uninstall`**: asks the uninstall's one question through the agent: uninstall and keep my data, saying where it stays, or remove everything, with the `--dry-run` output of what that deletes. The agent runs the flag of the answer given, never a default. OMP and Pi ask via a native selector, then confirm removing everything after showing that output; Claude Code doesn't pre-approve either removal.
 - **`/rerail-show-me`**: `rerail show-me` adds rule `local:rerail-show-me`, scoped to `rerail-show-me.js`. The agent writes that file breaking the rule, is steered, and fixes it. `rerail show-me --cleanup` removes both (a concurrent demo elsewhere keeps the rule). It needs Rerail on and set up, never starts or sets up Rerail, and touches only what it wrote. The steer stays in History.
 - **`/rerail-bug-report`**: following `skills/rerail-bug-report`, the agent first searches the issues on neralabs/rerail, open and closed, and when one matches says what it holds and offers to add to it. If none does, it reads `rerail support-bundle` output (allowlisted, scrubbed diagnostics). It fixes your rule via `/rerail-create`'s Tune. Otherwise it checks the bundle with you and offers a filled-in issue, or files it if asked. Nothing is sent without you ([what the bundle holds](troubleshooting.md#reporting-a-problem)). Claude Code pre-approves the bundle's fixed invocations, `rerail version`, `rerail update check` and `rerail rules test`; `--output`, `rerail rules add`, filing and commenting ask first.
 
@@ -1024,6 +1025,8 @@ A draft is `{ kind, rule, folder?, cases: { caught: [...], passed: [...] } }`. `
 <details>
 <summary>Test output and add details</summary>
 
+- When the engine is unavailable or an experimental feature is off, `rules test` says why no tests ran and exits 1. With `--json`, `ok` is `false`, `valid` is `null`, and `error` gives the reason.
+- When an installed pack's JSON code rule uses an unsupported language feature, `rules show` gives the compiler's reason on stderr and keeps the draft on stdout.
 - A case some clause couldn't check (say, unparseable) shows `not checked (<reason>)`, never passed.
 - The pass lists files the rule couldn't check and counts in-scope binary files, which no rule reads.
 - Text output shows the first five matches and files; `--json` shows all. Path and `file`-query matches have no line.

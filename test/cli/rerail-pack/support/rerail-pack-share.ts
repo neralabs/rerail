@@ -2,9 +2,10 @@
  * Splits `packs/rerail/`'s rule-case suite across `RERAIL_PACK_CASE_SHARES` test files (`share-<n>.test.ts`), balanced
  * by each rule's number of drafted cases (LPT, deterministic tie-break by id), so CI's shards place them apart.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { requirePackFixture } from "../../../../scripts/s3/pack-fixtures.mjs";
 import { compareDeterministicStrings } from "../../../../src/engine/index.js";
 import { packRuleCaseResults } from "../../../support/engine/pack-rerail-rule.js";
 import { fixturesPath, repositoryPath } from "../../../support/oracles.js";
@@ -23,8 +24,20 @@ const caseCountSchema = z.looseObject({ caught: z.array(z.unknown()).default([])
 /** Every rule `packs/rerail/pack.json` lists, in manifest order. */
 export const rerailPackRules: readonly { readonly id: string }[] = packSchema.parse(readJson(repositoryPath("packs", "rerail", "pack.json"))).rules;
 
+/**
+ * Path to a rule's drafted-case JSON: legacy cases sit in `fixtures/rerail/<id>.cases.json`, while newer rules keep
+ * theirs in S3 pack test data (`packs/rerail/upstream/<id>/<id>.cases.json`, pulled by `npm run fixtures:pull`).
+ */
+function ruleCasesLocation(id: string): { readonly path: string; readonly inPackData: boolean } {
+  const legacy = fixturesPath("rerail", `${id}.cases.json`);
+  if (existsSync(legacy)) return { path: legacy, inPackData: false };
+  return { path: repositoryPath("packs", "rerail", "upstream", id, `${id}.cases.json`), inPackData: true };
+}
+
 function ruleCaseCount(id: string): number {
-  const { caught, passed } = caseCountSchema.parse(readJson(fixturesPath("rerail", `${id}.cases.json`)));
+  const { path } = ruleCasesLocation(id);
+  if (!existsSync(path)) return 1;
+  const { caught, passed } = caseCountSchema.parse(readJson(path));
   return Math.max(1, caught.length + passed.length);
 }
 
@@ -50,7 +63,8 @@ export function describeRerailPackShare(share: number): void {
   const rules = rerailPackCaseShare(share);
   describe(`rerail pack rules on their cases (share ${share}/${RERAIL_PACK_CASE_SHARES})`, () => {
     it.each(rules)("$id", { timeout: TIMEOUT }, async ({ id }) => {
-      const results = await packRuleCaseResults("rerail", id, readJson(fixturesPath("rerail", `${id}.cases.json`)));
+      const { path, inPackData } = ruleCasesLocation(id);
+      const results = await packRuleCaseResults("rerail", id, readJson(inPackData ? requirePackFixture(path) : path));
 
       expect(results.some(result => result.expected === "caught")).toBe(true);
       expect(results.some(result => result.expected === "passed")).toBe(true);

@@ -35,7 +35,7 @@ export const RERAIL_COMMANDS: readonly RerailCommand[] = [
   { name: "rerail-stop", description: "Stop Rerail in this checkout and the worktrees inside it; rules and history are kept", summary: "stop Rerail in this repo" },
   { name: "rerail-start", description: "Start Rerail in this checkout and the worktrees inside it, setting the repo up the first time", summary: "start Rerail in this repo" },
   { name: "rerail-update", description: "Update Rerail to the newest version", summary: "get the newest version" },
-  { name: "rerail-uninstall", description: "Remove Rerail from this computer, keeping your rules and history in a backup or deleting everything", summary: "remove Rerail from this computer" },
+  { name: "rerail-uninstall", description: "Uninstall Rerail from this computer, keeping your data or removing everything", summary: "uninstall Rerail from this computer" },
   // An alias of `/rerail`: the same summary and command list.
   { name: "rerail-help", description: "Show a list of Rerail commands", summary: "show a list of commands" },
   { name: "rerail-show-me", description: "See Rerail catch a broken rule in this repo and steer the fix, then clean up", summary: "see Rerail catch and fix a broken rule" },
@@ -123,65 +123,101 @@ export function createRuleInstructions({ cli, packageRoot, request, shell }: Cre
 }
 
 /**
- * `/rerail-uninstall`: say what goes and what stays, offer both removals (keeping a backup, or deleting everything with
- * `--delete-data`), ask once, and remove only on an explicit yes (design A9, A10).
+ * The uninstall's one question, asked the same way wherever Rerail is uninstalled: at a terminal by
+ * `rerail install --remove`, and through the coding agent by `/rerail-uninstall`. Its two answers are the flags that
+ * give them where nobody can be asked; the safe one comes first, so Enter at the terminal's menu takes it.
+ */
+export const UNINSTALL_QUESTION = "Uninstall Rerail from this computer?";
+
+/** What the person's data is and where it is: the line under {@link UNINSTALL_QUESTION}. */
+export function uninstallDataLine(home: string): string {
+  return `Your data is the rules kept on this computer, the history and the settings, in ${home}.`;
+}
+
+export interface UninstallAnswer {
+  readonly label: string;
+  /** The flag of `rerail install --remove` that gives this answer. */
+  readonly flag: "--keep-data" | "--delete-data";
+  hint(home: string): string;
+}
+
+export const KEEP_DATA: UninstallAnswer = {
+  label: "Uninstall and keep my data",
+  flag: "--keep-data",
+  hint: home => `it stays in ${home}; set Rerail up again to get it back`,
+};
+
+export const REMOVE_EVERYTHING: UninstallAnswer = {
+  label: "Remove everything",
+  flag: "--delete-data",
+  hint: () => "deletes it too; this cannot be undone",
+};
+
+/** The answers in the order every place shows them. */
+export const UNINSTALL_ANSWERS: readonly UninstallAnswer[] = [KEEP_DATA, REMOVE_EVERYTHING];
+
+/**
+ * `/rerail-uninstall`: say what goes, ask {@link UNINSTALL_QUESTION} with its two answers, and remove only with the
+ * flag of the answer the person gave (design A9, A10).
  */
 export function uninstallInstructions(cli: string, sigil: CommandSigil, shell: Shell = "posix"): string {
+  const keep = `${cli} install --remove ${KEEP_DATA.flag}`;
+  const everything = `${cli} install --remove ${REMOVE_EVERYTHING.flag}`;
   return [
-    "Remove Rerail from this computer, if the person confirms.",
+    "Uninstall Rerail from this computer, with the person's answer to one question.",
     "",
-    "First, see what each kind of removal would do, without changing anything:",
+    "First, see what each answer would do, without changing anything:",
     "",
     commandFence(shell),
-    `${cli} install --remove --dry-run`,
-    `${cli} install --remove --delete-data --dry-run`,
+    `${keep} --dry-run`,
+    `${everything} --dry-run`,
     "```",
     "",
-    "From the first output, take the coding agents and the backup folder. From the second, take every path on a",
-    "`Would delete` line. Show this, as written, and ask once:",
+    "From the first output, take the coding agents and the folder on its `Would keep your data in` line (the Rerail",
+    "home). From the second, take every path on a `Would delete` line. Show this, as written, and ask once:",
     "",
     "```text",
-    "Remove Rerail from this computer?",
+    UNINSTALL_QUESTION,
     "",
     `  Removes   ${sigil}rerail commands, hooks and the status line`,
     "            from <coding agents>",
     "            Rerail itself: its installed versions, the rerail",
     "            command, rule packs and cache",
-    "            Rerail stops in every repo",
     "",
-    "  1. Remove, keep a backup        your rules and history move to",
-    "                                  <backup folder>; reinstall and",
-    "                                  restore them anytime",
-    "  2. Remove and delete everything cannot be undone; also deletes:",
-    "                                  <each Would delete path>",
-    "  3. Only stop it in this repo    Rerail stays everywhere else",
-    "  4. Cancel                       nothing changes",
+    uninstallDataLine("<Rerail home>"),
+    "",
+    `  1. ${KEEP_DATA.label}`,
+    `     ${KEEP_DATA.hint("<Rerail home>")}`,
+    `  2. ${REMOVE_EVERYTHING.label}`,
+    `     ${REMOVE_EVERYTHING.hint("<Rerail home>")}; it deletes:`,
+    "     <each Would delete path>",
     "```",
     "",
     "Under it, show each `Would keep` line of the second output and its line about checkouts Rerail never recorded, as",
-    "written: those are what option 2 cannot reach, each with the command that deletes it.",
+    "written: those are what answer 2 cannot reach, each with the command that deletes it.",
     "",
-    "If they pick 1, run:",
+    "Do not choose for them. If they answer 1, run:",
     "",
     commandFence(shell),
-    `${cli} install --remove`,
+    keep,
     "```",
     "",
-    "Then reply with this, using the backup folder from the output:",
+    "Then reply with this, using the lines from its output:",
     "",
     "```text",
-    "○ Rerail is removed from this computer.",
+    "○ Rerail is uninstalled. Your data is kept.",
     "  Removed from   <coding agents>",
-    "  Backup         <backup folder>",
+    "  Kept in        <the folder on its Kept your data in line>",
     "",
     "  Restart your coding agents to finish.",
-    "  To come back, install Rerail again and ask it to restore the backup.",
+    "  <its To get your data back line>",
+    "  <its To delete it instead line>",
     "```",
     "",
-    "If they pick 2, run:",
+    "If they answer 2, run:",
     "",
     commandFence(shell),
-    `${cli} install --remove --delete-data`,
+    everything,
     "```",
     "",
     "Then reply with this:",
@@ -195,11 +231,10 @@ export function uninstallInstructions(cli: string, sigil: CommandSigil, shell: S
     "",
     "Under it, show each `Kept` line of the output and its line about checkouts Rerail never recorded, as written.",
     "",
-    "If the removal's output has `Could not remove` or `Could not delete` lines, show each as written: it names what is left and the command that removes it.",
+    "If the output has `Could not remove` or `Could not delete` lines, show each as written: it names what is left and the command that removes it.",
     "",
-    `If they pick 3, run \`${cli} stop\` and show its output.`,
-    "If they pick 4, or anything else, change nothing.",
-    "Never run either removal without the person's explicit yes in this session.",
+    "If they answer anything else, or nothing, change nothing.",
+    "Never run either command without the person's answer in this session.",
   ].join("\n");
 }
 

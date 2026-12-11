@@ -30,6 +30,13 @@ export function setScope(scope) {
 export const pagedList = (key = null, owner = null) => ({ key, owner, rows: [], total: 0, next: null, pages: 0 });
 
 export const data = {
+  /** Whether `/api/repository/rules` and `/api/rule-packs` have answered for the current scope. */
+  rulesAnswered: false,
+  packsAnswered: false,
+  /** Whether a `/api/rule-packs` read is in flight (a refresh may still bring a newly added pack or `.rerail/rules`). */
+  packsPending: false,
+  /** Pack ids referenced by rules or attachments that were already absent when `/api/rule-packs` last settled. */
+  missingPacks: new Set(),
   /** The scoped repository (`repository_context_get`): name, key, set up, started; `null` until loaded. */
   repository: null,
   /** The scoped checkout as the daemon resolved it (`{checkoutPath, folder, state}`), or `null`. */
@@ -205,6 +212,11 @@ export const rerails = id => activityOf(id).rerails;
 
 export const rulesArray = () => [...data.rules.values()];
 
+/** Read results use `null` for pending: an empty collection is an answer only after its own read. */
+const answer = (ready, value) => (ready ? value : null);
+export const rulesAnswer = () => answer(data.rulesAnswered, data.rules);
+export const packsAnswer = () => answer(data.packsAnswered, data.packs);
+
 /* ---------- the scoped repository ---------- */
 
 /** The scoped repository's name, once its context has loaded. */
@@ -246,6 +258,17 @@ export const packRuleOf = id => packs().rules.get(id);
 export const packOfRule = stored => packRuleOf(stored.rule.id)?.pack;
 /** The added pack a rule is present through; `undefined` for a rule added on its own. */
 export const attachedPackOf = stored => (stored.source?.kind === "pack" ? packById(stored.source.id) : undefined);
+/**
+ * Whether a rule present through a pack is still waiting for its pack definition (`/api/rule-packs`),
+ * which says whether it is the checkout's own (`.rerail/rules`) or an installed pack's. Once `/api/rule-packs`
+ * has answered, a pack id already known missing at the last settled read does not re-enter pending on refreshes.
+ */
+export function packDefinitionPending(stored) {
+  if (stored.source?.kind !== "pack" || attachedPackOf(stored) !== undefined) return false;
+  return !data.packsAnswered || (data.packsPending && !data.missingPacks.has(stored.source.id));
+}
+/** Whether any rule in the repository is still waiting for its pack definition (`/api/rule-packs`). */
+export const hasPendingPackDefinitions = () => [...data.rules.values()].some(packDefinitionPending);
 /** Whether a rule is one of the checkout's own (`.rerail/rules`): in the repo, where everyone who has the file gets it. */
 export const isRepoRule = stored => {
   const pack = attachedPackOf(stored);
@@ -254,8 +277,8 @@ export const isRepoRule = stored => {
 /** Whether Custom rules lists a rule: it comes from no installed pack, so it is the checkout's own or kept on this computer. */
 export const isCustomRule = stored => !isFromPack(stored) || isRepoRule(stored);
 /** Whether the coding agent saves an edit of a rule as the person's edited copy, turning this one off: a pack's rule.
- * A custom rule is changed in place, the repo's own by writing over its file. */
-export const editIsCopy = stored => !isCustomRule(stored);
+ * A custom rule is changed in place, the repo's own by writing over its file. `null` while the rule's pack definition is pending. */
+export const editIsCopy = stored => (packDefinitionPending(stored) ? null : !isCustomRule(stored));
 /** Whether the page shown is Custom rules: `#created`, and the address the checkout's own rules had as a pack's page. */
 export const onCustomRules = () => ui.view === "created" || (ui.view === "pack" && isWorktreePack(packById(ui.pack) ?? {}));
 /** A pack is added here when the repository has an attachment for it, at any folder. */

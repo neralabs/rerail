@@ -119,11 +119,11 @@
       "examples": {
         "caught": {
           "path": "src/harness/setup-screens.ts",
-          "text": "export function renderNotNow(lane: SetupLane): string {\n  const start = lane === \"terminal\" ? \"rerail start\" : \"/rerail-start\";\n  return `Start Rerail in this repo whenever you’re ready with ${start}.`;\n}\n"
+          "text": "export function renderNotNow(lane: SetupLane): string {\n  const start = lane === \"terminal\" ? \"rerail start\" : \"/rerail-start\";\n  return `Start Rerail in this repo whenever you\u2019re ready with ${start}.`;\n}\n"
         },
         "passes": {
           "path": "src/harness/rerail-summary.ts",
-          "text": "const notOnLines = ({ repositoryName, sigil }: RerailSummaryInput): string[] =>\n  [`○ Rerail is not on in ${repositoryName}.`, `  Start it with ${sigil}rerail-start.`];\n"
+          "text": "const notOnLines = ({ repositoryName, sigil }: RerailSummaryInput): string[] =>\n  [`\u25cb Rerail is not on in ${repositoryName}.`, `  Start it with ${sigil}rerail-start.`];\n"
         }
       }
     },
@@ -749,6 +749,93 @@
         "passes": {
           "path": "native/src/code_rule_dsl/module_graph.rs",
           "text": "fn skipped_folder(name: &str, options: &RepositoryIndexOptions) -> bool {\n    name.starts_with('.') || options.ignored_directories.iter().any(|skip| skip == name)\n}\n"
+        }
+      }
+    },
+    {
+      "id": "rerail-test-deterministic-waits",
+      "document": "rules/rerail-test-deterministic-waits.rerail",
+      "title": "Use fake timers or explicit events instead of fixed sleeps or real-tick polling in unit tests",
+      "group": "Testing",
+      "dimensions": {
+        "risk": "test-quality",
+        "layer": "tests",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "test/daemon/remote-sink.test.ts",
+          "text": "import { expect, it } from \"vitest\";\n\nit(\"sends nothing while disabled\", async () => {\n  await new Promise(resolve => setTimeout(resolve, 300));\n  expect(requests).toHaveLength(0);\n});\n"
+        },
+        "passes": {
+          "path": "test/daemon/heap-ceiling.test.ts",
+          "text": "import { expect, it, vi } from \"vitest\";\n\nit(\"checks once per interval\", async () => {\n  vi.useFakeTimers();\n  await vi.advanceTimersByTimeAsync(1_000);\n  expect(checks).toBe(1);\n});\n"
+        }
+      }
+    },
+    {
+      "id": "rerail-test-no-wall-clock-ratio",
+      "document": "rules/rerail-test-no-wall-clock-ratio.rerail",
+      "title": "Assert deterministic work counts instead of wall-clock durations or timing ratios in tests",
+      "group": "Testing",
+      "dimensions": {
+        "risk": "test-quality",
+        "layer": "tests",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "test/engine/secret-scrub.test.ts",
+          "text": "import { expect, it } from \"vitest\";\n\nit(\"scans quickly\", () => {\n  const started = performance.now();\n  scrubSecrets(input);\n  expect(performance.now() - started).toBeLessThan(500);\n});\n"
+        },
+        "passes": {
+          "path": "test/api/api-repository-context-cost.test.ts",
+          "text": "import { expect, it } from \"vitest\";\n\nit(\"uses bounded SQL queries\", () => {\n  const queries = countQueries(() => loadContext());\n  expect(queries).toBeLessThanOrEqual(4);\n});\n"
+        }
+      }
+    },
+    {
+      "id": "rerail-test-use-stub-user-home",
+      "document": "rules/rerail-test-use-stub-user-home.rerail",
+      "title": "Use stubUserHome instead of stubbing HOME or USERPROFILE directly in tests",
+      "group": "Testing",
+      "dimensions": {
+        "risk": "test-quality",
+        "layer": "tests",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "test/engine/git.test.ts",
+          "text": "import { it, vi } from \"vitest\";\n\nit(\"uses isolated home\", () => {\n  vi.stubEnv(\"HOME\", tempHome);\n});\n"
+        },
+        "passes": {
+          "path": "test/api/api-http.test.ts",
+          "text": "import { it } from \"vitest\";\nimport { stubUserHome } from \"../support/user-home.js\";\n\nit(\"uses isolated home\", () => {\n  stubUserHome(tempHome);\n});\n"
+        }
+      }
+    },
+    {
+      "id": "rerail-no-todo-comments",
+      "document": "rules/rerail-no-todo-comments.rerail",
+      "parts": [
+        "rules/rerail-no-todo-comments.rust.rerail"
+      ],
+      "title": "Implement deferred work instead of leaving TODO, FIXME, XXX or to-do comments",
+      "group": "Code hygiene",
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "journeys/support/candidate-features.ts",
+          "text": "// TODO(PR 1045): set to the first core release that contains 31b8c5d4e5 (PR #1045) once one is tagged.\nexport const FIRST_CORE_WITH_PUBLISHED_PACKS = \"0.2.3\";\n"
+        },
+        "passes": {
+          "path": "journeys/support/candidate-features.ts",
+          "text": "/** The first core release with `GET /api/rule-packs/published` (PR #1045, 31b8c5d4e5, first tagged in v0.2.3). */\nexport const FIRST_CORE_WITH_PUBLISHED_PACKS = \"0.2.3\";\n"
         }
       }
     }
