@@ -1,0 +1,1 @@
+A `.rerail` rule whose run passes its deadline or memory budget was silently skipped in every checkout until the daemon restarted. Rerail now turns it off openly: the dashboard, status line and agent say so, with why and how to bring it back. It stays off across restarts until you raise the budget, change the rule or choose Try again.

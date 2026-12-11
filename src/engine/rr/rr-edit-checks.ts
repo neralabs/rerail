@@ -115,7 +115,7 @@ export class RerailEditChecks {
     if (written.length === 0) return;
     const check = this.#begin(written, owner);
     if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
-    const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules) });
+    const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), ids: check.rules.map(rule => rule.id) });
     await this.#settle(check, ran);
   }
 
@@ -133,7 +133,7 @@ export class RerailEditChecks {
    */
   warm(): Promise<void> {
     const { rules } = unchangedRules(this.#host.rules().filter(isOn));
-    return this.#host.session.warm({ policies: rrRunPolicies(rules), options: rrRunOptions(rules) });
+    return this.#host.session.warm({ policies: rrRunPolicies(rules), options: rrRunOptions(rules), ids: rules.map(rule => rule.id) });
   }
 
   /**

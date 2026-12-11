@@ -143,6 +143,7 @@ declare module "*/ui/derive.js" {
   export function violationOutcomes(a: { violations?: number; distinctViolations?: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number }): { all: number; logged: number; steered: number; unsent: number; declined: number };
   export function isRunning(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): boolean;
   export function notRunningReason(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): string | null;
+  export function isBudgetStopped(stored: { inactive?: { code?: string } | null }): boolean;
   export const RISK_LABELS: ReadonlyArray<readonly [string, string]>;
   export function packSuppressions(rules: readonly object[]): string;
   export function inPack(rule: object, packId: string): boolean;

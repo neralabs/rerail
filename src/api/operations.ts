@@ -24,11 +24,11 @@ import {
 } from "../engine/audit/audit-control-schema.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import { rulePackListSchema } from "./rule-pack-contracts.js";
-import { SESSION_EVENT_PAGE_LIMIT, type DeclineNote, type DeliveredViolations, type StoredSessionSummary } from "../runtime/session-store.js";
+import { SESSION_EVENT_PAGE_LIMIT, type DeclineNote, type DeliveredViolations, type SessionHud, type StoredSessionSummary } from "../runtime/session-store.js";
 import type { ApiCaller } from "../engine/catalog/repository-model.js";
 import { ApiError, defineOperation, experimentalSummary, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
 import { mergeAssistOperations } from "./merge-assist-operations.js";
-import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyScope, repositoryOperations, resolveTarget, within } from "./repository-operations.js";
+import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyScope, repositoryOperations, resolveTarget, stoppedRules, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
 import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
@@ -388,7 +388,18 @@ function guardClaimedPaths(stores: RerailApiStores, caller: ApiCaller, paths: re
 function sessionResponse(stores: RerailApiStores, caller: ApiCaller, sessionId: string): z.infer<typeof sessionResponseSchema> | null {
   const session = readableSession(stores, caller, sessionId);
   return session === undefined ? null
-    : { session, hud: stores.reader.hud(sessionId), audit: stores.audits.latestSummary(sessionId) ?? null };
+    : { session, hud: withTurnedOff(stores, session.repositoryId, stores.reader.hud(sessionId)), audit: stores.audits.latestSummary(sessionId) ?? null };
+}
+
+/**
+ * `hud` with the rules Rerail turned off in repository `repositoryId` for their budget (decision 0796): counted apart,
+ * and out of the rules on, since on means running.
+ */
+function withTurnedOff(stores: RerailApiStores, repositoryId: string | null, hud: SessionHud): SessionHud {
+  const turnedOff = repositoryId === null ? 0 : stoppedRules(stores, repositoryId).size;
+  if (turnedOff === 0) return hud;
+  const activeRuleCount = hud.activeRuleCount === null ? null : Math.max(0, hud.activeRuleCount - turnedOff);
+  return { ...hud, activeRuleCount, turnedOffRuleCount: turnedOff };
 }
 
 /**

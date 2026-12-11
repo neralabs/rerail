@@ -34,6 +34,7 @@ import { ApiError, invokeOperation, type Operation, type RerailApiStores } from 
 import { eventRecordSchema, auditRecordSchema, presentationPreferenceSchema } from "./operations.js";
 import { deciderSchema, effectiveRuleSchema, libraryRuleRecordSchema, repositorySummarySchema } from "./repository-contracts.js";
 import { checkoutAt, checkoutRuleCatalog } from "./repository-operations.js";
+import { budgetStopsVersion } from "../engine/rr/rr-over-budget.js";
 import { mountChangeStream } from "./change-stream.js";
 import { sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
@@ -439,7 +440,8 @@ export function createRerailApi(
           // catches commits from other processes as well as this daemon's own, at constant cost. A read for one
           // checkout also depends on that checkout's own rules (`.rerail/rules`).
           const checkout = typeof input.checkout === "string" ? checkoutAt(stores, input.checkout, false).checkout : undefined;
-          const digest = checkoutRuleCatalog(stores, checkout).digest;
+          // `.rerail` rules on but not running now (decision 0796) live in the daemon's memory, not the database.
+          const digest = `${checkoutRuleCatalog(stores, checkout).digest}:${budgetStopsVersion()}`;
           const unchanged = conditional(entityTag(operation.id, instanceSalt, normalizedInput(input), stores.dataVersion(), digest));
           if (unchanged !== undefined) return unchanged;
         }

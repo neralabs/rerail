@@ -104,6 +104,7 @@ export { runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcom
 export { describeRuleFiles, READING_IN_BACKGROUND, readRuleFilesInBackground, withRuleFilesRead } from "./rr/rr-rule-reads.js";
 export { RR_CHILDREN_FOLDER, TEMP_CHILD_FOLDER_PREFIX } from "./rr/rr-child-process.js";
 export { rerailToolCallFindings, type RerailToolCallRule } from "./rr/rr-tool-calls.js";
+export { budgetStops, forgetBudgetStops, rememberStop, skippedFor, type BudgetStop } from "./rr/rr-over-budget.js";
 export { CodeRuleBridge } from "./code-rule/code-rule-bridge.js";
 export { RepositoryWorktreeWalks } from "./code-rule/worktree-walks.js";
 export {

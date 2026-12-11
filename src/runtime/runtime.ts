@@ -833,9 +833,11 @@ interface PendingSteer {
   /**
    * A note, naming no rule. `merge-assist`: the conflict store keeps it until a delivery takes it, so closing the session
    * loses nothing. `changed-file`: a file the agent wrote was changed by no agent's call (`#queueChangedFileNote`); it
-   * rides only an answer of `NOTE_POINTS`, never a background send.
+   * rides only an answer of `NOTE_POINTS`, never a background send. `budget-stop`: `.rerail` rules on but not running
+   * because a run of them passed its budget (decision 0796, `RuleSteerDelivery.requestNote`); it rides any answer, so
+   * the agent can tell the person, who decides what fixes it.
    */
-  note?: "merge-assist" | "changed-file";
+  note?: "merge-assist" | "changed-file" | "budget-stop";
   /** Its delivery is in the ledger already: an answer no client heard took it (`returnUndelivered`). */
   recorded?: true;
 }
@@ -3055,6 +3057,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
           }
         }
         return queued ? "queued" : "discarded";
+      },
+      requestNote: (sessionId, content) => {
+        const activeState = this.#sessions.get(sessionId);
+        if (activeState !== opened || activeState.closed || retired || this.#stopped()) return;
+        activeState.pendingSteers.push({ delivery: noteDelivery(activeState.descriptor, content), revision: Number.POSITIVE_INFINITY, scope: [], note: "budget-stop" });
       },
       revised: (sessionId, revision, paths) => {
         const current = this.#sessions.get(sessionId);

@@ -7,6 +7,7 @@ import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
+import type { BudgetStop } from "../../../src/engine/rr/rr-over-budget.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
@@ -23,10 +24,12 @@ afterEach(async () => {
 });
 
 /** A session's `.rerail` runs of a checkout whose catalog's version stays `v1`, its edits waited for 1 s. */
-function checkoutRuns(rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs"): CheckoutRerailRuns {
+function checkoutRuns(
+  rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs", notes: string[] = [],
+): CheckoutRerailRuns {
   const catalog = { status: { version: "v1" }, snapshot: () => ({ rerailRules }) } as unknown as CodeRuleDslCatalog;
   const audits: AuditRecorder = { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined };
-  const delivery: RuleSteerDelivery = { requestSteer: async () => undefined };
+  const delivery: RuleSteerDelivery = { requestSteer: async () => undefined, requestNote: (_sessionId, content) => void notes.push(content) };
   return new CheckoutRerailRuns({
     sessionId: "session", workspaceRoot: root, catalog, audits, nestedCheckouts: () => [], editCheckWaitMs: 1_000,
     steerTarget: { sessionId: "session", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
@@ -110,6 +113,39 @@ describe("a session's .rerail runs of one checkout", () => {
     }
   });
 
+  it("tells the session's agent once per budget stop of its rules, after the check that did not run them, and again at a new stop", async () => {
+    vi.spyOn(RerailEditRuns.prototype, "takes").mockReturnValue(true);
+    vi.spyOn(RerailEditChecks.prototype, "check").mockResolvedValue(undefined);
+    vi.spyOn(CheckoutRrSession.prototype, "takesChecks", "get").mockReturnValue(true);
+    vi.spyOn(CheckoutRrSession.prototype, "quickWithin").mockReturnValue(true);
+    const stop: BudgetStop = {
+      repository: "/repo/.git", ruleIds: ["cross-ts"], reason: "deadline", budgets: { deadlineMs: 600_000, threads: 2, memoryBytes: 1024 ** 3, store: false },
+      passedIn: "/rr-checkout-runs", since: Date.UTC(2026, 11, 11, 12), checkouts: ["/rr-checkout-runs"],
+    };
+    const budgetStop = vi.spyOn(CheckoutRrSession.prototype, "budgetStop", "get").mockReturnValue(undefined);
+    const notes: string[] = [];
+    const runs = checkoutRuns([], undefined, "/rr-checkout-runs", notes);
+    const edit = { path: "a.ts", language: "typescript", generatedText: "x" } as const;
+    try {
+      await runs.gather([edit], 1, "touched-files", "steer", "session");
+      expect(notes).toEqual([]);
+      budgetStop.mockReturnValue(stop);
+      await runs.gather([edit], 2, "touched-files", "steer", "session");
+      await runs.gather([edit], 3, "touched-files", "steer", "session");
+      expect(notes).toEqual([
+        "Rerail: Rerail turned the .rerail rule cross-ts off in every checkout of this repository at 2026-12-11 12:00 UTC, because a run of it over /rr-checkout-runs passed its deadline of 600000 ms. Your edits are not checked by it. Tell the user, who decides what to do. To run it again, raise RERAIL_RR_DEADLINE_MS (milliseconds) in the Rerail daemon's environment and restart the daemon, or narrow it to fewer folders and choose Try again on the rule in the dashboard. Or turn it off there.",
+      ]);
+      // A check of a change no session made tells no agent.
+      budgetStop.mockReturnValue({ ...stop, since: stop.since + 1 });
+      await runs.gather([edit], 4, "touched-files", "steer", "repository");
+      expect(notes).toHaveLength(1);
+      await runs.gather([edit], 5, "touched-files", "steer", "session");
+      expect(notes).toHaveLength(2);
+    } finally {
+      await runs.close();
+    }
+  });
+
   it("routes file-local rules to the fast lane even while PROCESS_SLOTS is busy and cross-file is over budget", async () => {
     const localRule: RerailRuleEntry = {
       id: "local-ts",
@@ -141,7 +177,7 @@ describe("a session's .rerail runs of one checkout", () => {
     try {
       await runs.open();
       // Warm only received the cross-file rule, never the file-local rule.
-      expect(warm).toHaveBeenCalledWith({ policies: ["/rules/cross-ts.rerail"], options: {} });
+      expect(warm).toHaveBeenCalledWith({ policies: ["/rules/cross-ts.rerail"], options: {}, ids: ["cross-ts"] });
       expect(runs.takes("a.ts")).toBe(true);
       // File-local check is awaited inside the hook even though PROCESS_SLOTS is held and cross-file is not ready.
       const waited = runs.gather([edit], 1, "touched-files", "steer", "session");

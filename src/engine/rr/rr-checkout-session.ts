@@ -23,20 +23,22 @@
  *
  * Every check ends within a bound (decision 0781): one whose run has not started within its wait (that run's own
  * deadline) ends `waited`, and one asked of a session that cannot run ends at once, saying why. A run killed at its
- * deadline or its memory cap loses the session for its rules, which then run here no more until they change, and a
- * first run that did so tells every other checkout of the repository to skip that run (`rr-over-budget.ts`).
+ * deadline or its memory cap turns its rule set off for the repository (decision 0796, `rr-over-budget.ts`): no
+ * checkout of the repository runs the set until the person acts (raises the budget, changes the rules, or chooses Try
+ * again in the dashboard), each check of it recorded as not checked, saying why and what to do. The person's setting
+ * keeps the rules on throughout.
  */
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { RrFinding } from "../native/native.js";
 import { rrBudgets, turnWaitMs } from "./rr-budgets.js";
-import { knownOverBudget, rememberOverBudget, repositoryOf } from "./rr-over-budget.js";
+import { type BudgetStop, blockingStop, clearStop, rememberStop, repositoryOf, skippedFor } from "./rr-over-budget.js";
 import { mib, type RepositoryRrSession, type RepositoryRrUser, repositoryRrSession, told } from "./rr-repository-session.js";
 import { type LeftRunEnd, type PoolMemory, PROCESS_SLOTS, type RrRunSlots, type RrWaited } from "./rr-run-slots.js";
 import { checkoutRemoved } from "./rr-removed-checkout.js";
 import { RrSession, type RrSessionRun } from "./rr-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
-import { overBudgetMessage } from "./rr-violations.js";
+import { budgetStopMessage } from "./rr-violations.js";
 
 /** What the checkouts' runs need of their repository's resident session (`RrSession`): a test gives a fake. */
 export interface ResidentRrSession {
@@ -59,6 +61,8 @@ const startSession: StartResidentSession = reported => new RrSession(rrBudgets()
 export interface RrRuleSet {
   readonly policies: readonly string[];
   readonly options: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** The ids of the rules the policies are of, named in a budget stop (`BudgetStop.ruleIds`); no part of the set's identity. */
+  readonly ids?: readonly string[];
 }
 
 /**
@@ -73,8 +77,8 @@ export interface RrSessionFindings {
 }
 
 /**
- * A check the session ran nothing for, and why (`message`): its rules passed a budget before (`overBudget`: a run of
- * them here did, or their first run over another checkout of the repository did), or the session was lost or let go.
+ * A check the session ran nothing for, and why (`message`): its rule set is turned off for the repository
+ * (`overBudget`: a run of it over this checkout or another passed a budget), or the session was lost or let go.
  */
 export interface RrUnrun {
   readonly status: "unrun";
@@ -135,22 +139,23 @@ interface Waiting {
   cold: boolean | undefined;
 }
 
-/** Why no session runs here, and, where its rules passed a budget, what a check of them records (`overBudgetMessage`). */
+/** Why no session runs here, and, where a run of its rules passed a budget, that rule set. */
 interface Lost {
   readonly why: string;
-  readonly overBudget: string | undefined;
+  readonly overBudget: RrRuleSet | undefined;
 }
 
 /**
  * Where no session runs here for a reason a later start may lift (`warm`, or a check's turn): a run that failed lost
  * it, a run passed a budget, or the pool's memory budget ended it (`evicted`). A session is not started again for the
- * rule set `except`: the rules whose run passed a budget here, the rules a session started again for failed with
- * again (an error the engine meets at every run would make each rules load a cold run), and the rules a session
- * started again for after an eviction was ended for again.
+ * rule set `except`: the rules whose run passed a budget here, until their stop ends (`stopped`, that set);
+ * the rules a session started again for failed with again (an error the engine meets at every run would make each
+ * rules load a cold run); and the rules a session started again for after an eviction was ended for again.
  */
 interface Retry {
   readonly except: string | undefined;
   readonly evicted: boolean;
+  readonly stopped?: RrRuleSet | undefined;
 }
 
 /** What identifies a rule set: a run of another set is a run of another program. */
@@ -207,7 +212,7 @@ export class CheckoutRrSession implements RepositoryRrUser {
   #waiting: Waiting | undefined;
   /** Aborts the run waiting for the pool's turn, which is asked for and has not begun. */
   #queued: AbortController | undefined;
-  /** The rule set whose first run this checkout skipped as one known over budget (`knownOverBudget`), told once. */
+  /** The rule set whose run this checkout skipped as one stopped for the repository (`blockingStop`), told once per stop. */
   #toldSkipped: string | undefined;
   /** The last run asked for, settled once it has ended. */
   #tail: Promise<unknown> = Promise.resolve();
@@ -266,13 +271,19 @@ export class CheckoutRrSession implements RepositoryRrUser {
   }
 
   /**
-   * Whether the rules asked for now passed a budget over a whole checkout: a run of them here did, or their first run
-   * over another checkout of the repository did while none here completed. No run after edits carries them either: it
-   * reads the whole checkout cold too.
+   * Whether the rules asked for now are turned off for the repository (decision 0796): a run of them over this
+   * checkout or another passed a budget, and the person has not acted since. No run after edits carries them: it reads
+   * the whole checkout cold too, under a shorter deadline.
    */
   get overBudget(): boolean {
-    if (this.#lost?.overBudget !== undefined) return true;
-    return this.#askedRules !== undefined && this.#last?.rules !== this.#asked && knownOverBudget(this.#root, this.#askedRules) !== undefined;
+    return this.budgetStop !== undefined;
+  }
+
+  /** The stop of the rules asked for now (`overBudget`): why, since when and in which checkouts. */
+  get budgetStop(): BudgetStop | undefined {
+    const rules = this.#askedRules;
+    if (rules === undefined || this.#last?.rules === this.#asked && this.lost === undefined) return undefined;
+    return blockingStop(this.#root, rules);
   }
 
   /**
@@ -454,30 +465,35 @@ export class CheckoutRrSession implements RepositoryRrUser {
 
   /**
    * Why a check of the rule set `rules` (`ruleSet`) runs nothing, ending at once without a turn; undefined where it
-   * takes one. Its rules passed a budget here; the session was lost for a reason no start lifts for them; or it would
-   * be the first run of its rules here, which another checkout of the repository passed a budget with
-   * (`#skippedFirstRun`).
+   * takes one. Its rules are turned off for the repository (`#skippedStopped`): a run of them here passed a budget,
+   * or it would be the first run of them here while another checkout's stop holds. Or the session was lost for a
+   * reason no start lifts for them.
    */
   #unrun(ruleSet: RrRuleSet, rules: string, before: LastRun | undefined): RrUnrun | undefined {
     const lost = this.lost;
-    if (lost !== undefined && (this.#retry === undefined || this.#retry.except === rules))
-      return { status: "unrun", overBudget: this.#lost?.overBudget !== undefined, message: this.#lost?.overBudget ?? lost };
-    return before === undefined ? this.#skippedFirstRun(ruleSet, rules) : undefined;
+    const stopped = this.#retry?.stopped !== undefined && this.#retry.except === rules;
+    if (lost !== undefined && !stopped && (this.#retry === undefined || this.#retry.except === rules))
+      return { status: "unrun", overBudget: false, message: lost };
+    return before === undefined || stopped ? this.#skippedStopped(ruleSet, rules) : undefined;
   }
 
   /**
-   * Where the first run of the rule set `rules` (`ruleSet`) over another checkout of the repository passed a budget
-   * (`knownOverBudget`), the first run here is not made either: asked for, and again at its turn, since a run ahead of
-   * it may have learned that meanwhile. The daemon's log is told once for the rule set.
+   * Where the rule set `rules` (`ruleSet`) is turned off for the repository (`blockingStop`: a run of it over this
+   * checkout or another passed a budget), its run here is not made: asked for, and again at its turn, since a run
+   * ahead of it may have stopped the set meanwhile. The check is recorded as not checked, saying why and what to do.
+   * The daemon's log is told once per stop.
    */
-  #skippedFirstRun(ruleSet: RrRuleSet, rules: string): RrUnrun | undefined {
-    const known = knownOverBudget(this.#root, ruleSet);
-    if (known === undefined) return undefined;
-    if (this.#toldSkipped !== rules) {
-      this.#toldSkipped = rules;
-      told(`${this.#root}: the first run of ${ruleSet.policies.length} rule files is not made here, and their checks are recorded as not checked: ${known}`);
+  #skippedStopped(ruleSet: RrRuleSet, rules: string): RrUnrun | undefined {
+    const stop = blockingStop(this.#root, ruleSet);
+    if (stop === undefined) return undefined;
+    skippedFor(this.#root, ruleSet);
+    const message = budgetStopMessage(stop, this.#root);
+    const toldKey = `${rules}\0${stop.since}`;
+    if (this.#toldSkipped !== toldKey) {
+      this.#toldSkipped = toldKey;
+      told(`${this.#root}: the run of ${ruleSet.policies.length} rule files is not made here, and their checks are recorded as not checked: ${message}`);
     }
-    return { status: "unrun", overBudget: true, message: known };
+    return { status: "unrun", overBudget: true, message };
   }
 
   /**
@@ -522,12 +538,12 @@ export class CheckoutRrSession implements RepositoryRrUser {
     }
     const rules = ruleSetKey(waiting.rules);
     if (this.lost !== undefined) {
-      if (!this.#startsAgainFor(rules)) return { status: "unrun", overBudget: false, message: this.lost };
+      if (!this.#startsAgainFor(rules)) return this.#skippedStopped(waiting.rules, rules) ?? { status: "unrun", overBudget: false, message: this.lost };
       this.#startAgain(rules);
     }
     const cold = before === undefined || this.#last !== before;
     waiting.cold = cold;
-    const skipped = cold ? this.#skippedFirstRun(waiting.rules, rules) : undefined;
+    const skipped = cold ? this.#skippedStopped(waiting.rules, rules) : undefined;
     if (skipped !== undefined) return skipped;
     const session = this.#opened();
     const repository = this.#repository;
@@ -544,6 +560,8 @@ export class CheckoutRrSession implements RepositoryRrUser {
     // Within the turn, so the run the pool starts next, another checkout's on the same child included, already knows
     // the child was ended and these rules passed a budget.
     if (outcome.status === "killed" && outcome.reason !== "aborted") this.#overBudget(session, repository, waiting.rules, rules, outcome.reason, outcome, cold);
+    // Only a cold run that completes shows the set fits: a check after a completed run here reads what changed.
+    else if (outcome.status === "completed" && cold) this.#stopCleared(waiting.rules);
     if (outcome.status === "failed") this.#runFailed(session, repository, outcome.message, rules);
     return outcome;
   }
@@ -569,23 +587,29 @@ export class CheckoutRrSession implements RepositoryRrUser {
 
   /**
    * A run of the rule set `rules` (`ruleSet`) on `session`, the repository's child, was killed at its deadline or its
-   * memory cap, as `outcome` says: those rules do not fit this checkout, so the session is lost here for them until
-   * they change, and each later check of them is recorded as not checked, saying why, with no run after edits. Every
-   * other checkout that ran on the child starts another. A first run (`cold`) tells the other checkouts of the
-   * repository to skip theirs (`rememberOverBudget`). The daemon's log is told once.
+   * memory cap, as `outcome` says: the set is turned off for the repository (`rememberStop`, decision 0796) until the
+   * person acts, so every check of it here and in the repository's other checkouts is recorded as not checked, saying
+   * why and what to do, with no run after edits. The session is lost here for those rules until then; every other
+   * checkout that ran on the child starts another. The person's setting keeps the rules on. The daemon's log is told
+   * once.
    */
   #overBudget(session: ResidentRrSession, repository: RepositoryRrSession, ruleSet: RrRuleSet, rules: string, reason: "deadline" | "memory", outcome: Extract<RrRunOutcome, { status: "killed" }>, cold: boolean): void {
     const passed = reason === "deadline" ? `passed its deadline of ${outcome.budgets.deadlineMs} ms` : `passed its memory cap of ${mib(outcome.budgets.memoryBytes)} MiB`;
     const run = cold ? "first run" : "check";
+    const { stop } = rememberStop(this.#root, ruleSet, reason, outcome.budgets);
     if (this.#session === session) {
       this.#session = undefined;
       this.#last = undefined;
-      this.#lost = { why: `the .rerail session's ${run} ${passed}`, overBudget: overBudgetMessage(reason, outcome.budgets, undefined) };
-      this.#retry = { except: rules, evicted: false };
+      this.#lost = { why: `the .rerail session's ${run} ${passed}`, overBudget: ruleSet };
+      this.#retry = { except: rules, evicted: false, stopped: ruleSet };
     }
-    const shared = cold && rememberOverBudget(this.#root, ruleSet, overBudgetMessage(reason, outcome.budgets, this.#root));
     repository.ended(session, this, `its ${run} over ${this.#root} ${passed}`);
-    told(`${this.#root}: the session's ${run} of ${ruleSet.policies.length} rule files was stopped after ${Math.round(outcome.wallMs / 1000)} s: it ${passed}, holding ${mib(outcome.peakRssBytes)} MiB at most; its checks of these rules here are recorded as not checked until the rules change${shared ? `, and the other checkouts of the repository at ${repositoryOf(this.#root)} skip their first run of them until then or until the daemon starts again` : ""}`);
+    told(`${this.#root}: the session's ${run} of ${ruleSet.policies.length} rule files was stopped after ${Math.round(outcome.wallMs / 1000)} s: it ${passed}, holding ${mib(outcome.peakRssBytes)} MiB at most; Rerail turned these rules off in every checkout of the repository at ${stop.repository}, their checks recorded as not checked, until the budget is raised, the rules change or Try again is chosen in the dashboard`);
+  }
+
+  /** A cold run of `ruleSet` completed here: the set fits, so where it was stopped for the repository the stop ends, and the daemon's log is told. */
+  #stopCleared(ruleSet: RrRuleSet): void {
+    if (clearStop(this.#root, ruleSet)) told(`${this.#root}: a run of ${ruleSet.policies.length} rule files that had passed a budget completed: they are checked again in every checkout of the repository`);
   }
 
   /**
@@ -593,7 +617,10 @@ export class CheckoutRrSession implements RepositoryRrUser {
    * the repository's child lives or what it held fits.
    */
   #startsAgainFor(rules: string | undefined): boolean {
-    if (this.#retry === undefined || this.#retry.except === rules) return false;
+    if (this.#retry === undefined) return false;
+    // A set stopped for its budget starts again once the person ended its stop.
+    const stopped = this.#retry.stopped;
+    if (this.#retry.except === rules && (stopped === undefined || blockingStop(this.#root, stopped) !== undefined)) return false;
     const repository = this.#repository;
     return repository === undefined || repository.live || this.#memory.fits(repository.size);
   }
