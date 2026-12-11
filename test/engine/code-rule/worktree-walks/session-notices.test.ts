@@ -18,7 +18,7 @@ import { effectOf } from "../../../support/engine/tool-effects.js";
  * Every folder a walk listed, by its absolute path: a whole walk lists each folder of the session folder. `after` holds,
  * by a folder's absolute path, what runs once the next listing of it was read to its end.
  */
-const listed = vi.hoisted(() => ({ folders: [] as string[], after: new Map<string, () => Promise<void>>() }));
+const listed = vi.hoisted(() => ({ folders: [] as string[], after: new Map<string, () => Promise<void>>(), denied: new Set<string>() }));
 /**
  * While `on`: each path looked at (lstat), by its absolute path, the most looks in flight at once, and each path whose
  * spelling was looked at (realpath).
@@ -42,6 +42,7 @@ vi.mock("node:fs/promises", async importOriginal => {
     opendir: async (...args: Parameters<typeof actual.opendir>) => {
       const folder = String(args[0]);
       listed.folders.push(folder);
+      if (listed.denied.has(folder)) throw Object.assign(new Error("EACCES: permission denied, opendir"), { code: "EACCES" });
       const listing = await actual.opendir(...args);
       const after = listed.after.get(folder);
       if (after === undefined) return listing;
@@ -75,6 +76,7 @@ afterEach(async () => {
   await Promise.all(folders.splice(0).map(async folder => await removeFolder(folder)));
   listed.folders.length = 0;
   listed.after.clear();
+  listed.denied.clear();
   held.clear();
   Object.assign(looked, { on: false, paths: [], inFlight: 0, most: 0, spelled: [] });
 });
@@ -104,11 +106,8 @@ async function linkedOutside(root: string, files: readonly string[]): Promise<st
   return outside;
 }
 
-/**
- * A bridge over `root` whose walk of the other worktrees (none here) takes its notices from `watch`, as the engine
- * service's walks share the engine's, opened, with its first walks done. Skip the turn checkpoints to test the first turn.
- */
-async function opened(root: string, watch: StampTreeWatch, warm = true): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
+/** Opens the session, leaving its baseline in flight. The session and worktree walks share `watch` as in the daemon. */
+async function startSession(root: string, watch: StampTreeWatch): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
   const audits: CodeRuleEditBatch[] = [];
   const auditor: CodeRuleAuditor = {
     openWorkspace: async () => undefined,
@@ -127,6 +126,12 @@ async function opened(root: string, watch: StampTreeWatch, warm = true): Promise
   const bridge = new CodeRuleBridge(root, auditor, { worktreeWalks });
   bridges.push(bridge);
   await bridge.openWorkspace("session-1");
+  return { bridge, audits };
+}
+
+/** Waits for the startup walks. Skip the turn checkpoints to test the first turn. */
+async function opened(root: string, watch: StampTreeWatch, warm = true): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
+  const { bridge, audits } = await startSession(root, watch);
   if (warm) {
     for (let pass = 0; pass < 3; pass += 1) await bridge.checkpoint("turn");
   } else {
@@ -209,10 +214,44 @@ describe("a shell command's result reads the session folder by its change notice
   it("reads by notices at the first command result after the baseline", async () => {
     const root = await workspace();
     const { bridge, audits } = await opened(root, platformWatch(), false);
+    const edited = join(root, "src", "pkg_0", "m.py");
+    looked.on = true;
 
-    await command(bridge, "shell-1", async () => await writeFile(join(root, "src", "pkg_0", "m.py"), "eval(x)\n"));
+    await command(bridge, "shell-1", async () => await writeFile(edited, "eval(x)\n"));
     expect(listed.folders).toEqual([]);
+    expect(new Set(looked.paths.filter(path => path.endsWith("m.py")))).toEqual(new Set([edited]));
     expect(checked(audits)).toEqual([["src/pkg_0/m.py"]]);
+  });
+
+  it("reports at a tool-free Stop a folder that became unreadable after the startup walk listed it", async () => {
+    const root = await workspace();
+    const locked = join(root, "src", "pkg_0");
+    await unlink(join(locked, "m.py"));
+    const drained = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const pause = async (): Promise<void> => {
+      drained.resolve();
+      await release.promise;
+    };
+    // Linux already rereads new watched folders after the baseline. Overlap that confirmation pass there.
+    listed.after.set(locked, process.platform === "linux" ? async () => { listed.after.set(locked, pause); } : pause);
+    const { bridge } = await startSession(root, platformWatch());
+    expect(await Promise.race([drained.promise.then(() => "listed"), bridge.settleWalk().then(() => "idle")])).toBe("listed");
+    listed.denied.add(locked);
+    const schedule = globalThis.setTimeout;
+    const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) => {
+      // The Stop queues its read in the same stack that starts its wait. Only then can the old read finish.
+      if (ms === BOUNDARY_DISCOVERY_WAIT_MS) release.resolve();
+      return schedule(callback, ms, ...args);
+    });
+    try {
+      expect((await bridge.checkpoint("turn")).failures).toEqual([{
+        clauseId: "source-discovery", code: "source-incomplete", message: "src/pkg_0: EACCES: permission denied, opendir", stage: "scan",
+      }]);
+    } finally {
+      timer.mockRestore();
+      release.resolve();
+    }
   });
 
   it("checks at a command's own result a file it was still writing when another command's result read the folder", async () => {
