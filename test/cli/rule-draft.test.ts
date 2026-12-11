@@ -1198,7 +1198,7 @@ describe("rerail rules add", () => {
     { source: "pack copy", id: "complexity-cyclomatic-java", capability: "calls" },
   ] as const)("gives the compiler's reason when Add stores an inactive $source", async ({ source, id, capability }, { skip }) => {
     if (capability === "scope") skip(languageWithoutScope === undefined, NO_LANGUAGE_WITHOUT_SCOPE);
-    else skip(javaWithoutCalls === undefined, `Java now supports ${capability}`);
+    else skip(javaWithoutCalls === undefined, "No supported Java entry lacks calls");
     const repo = await repository();
     const copy = source === "pack copy";
     if (copy) {
