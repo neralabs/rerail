@@ -571,6 +571,9 @@ as before with no working-tree changes.
   IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git
   review; teammates and other checkouts pick up the change via `git pull`, never through an automatic rewrite across
   checkouts.
+- **Personal rules on this computer (`$RERAIL_HOME`):** Unlike team repositories (which `rerail update` never writes),
+  machine-local personal rules live under `$RERAIL_HOME` using the same `.rerail` folder layout and loader, and
+  upgrades/migrations run automatically on them once on first run if they have not already been migrated.
 - **Repository version floor (planned):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=X" }`,
   beside `.rerail/packs.json`) lets a repository declare the oldest Rerail its `.rerail/` folder needs. When absent, no
   floor applies; when present and the running Rerail is older than `core`, sessions skip `.rerail/` and `rerail scan`
