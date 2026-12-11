@@ -12,10 +12,11 @@ vi.mock("../../src/engine/child-process.js", { spy: true });
 
 import { endProcessTree } from "../../src/engine/child-process.js";
 import {
-  askedInThread, findGit, gitBehindLauncher, gitBranchTips, gitCandidates, gitCommitsBetween, gitConfigFiles, gitCrlfPaths, gitExcludeFiles, gitExecutable, gitHead, gitHome, gitIgnoreAndConfigFiles, gitStartCounts, resetGitStartCounts,
+  askedInThread, findGit, gitBehindLauncher, gitBranchTips, gitCandidates, gitCommitsBetween, gitCrlfPaths, gitExcludeFiles, gitExecutable, gitHead, gitHome, gitIgnoreAndConfigFiles, gitStartCounts,
   gitInstalled, gitLook, gitModifiedOrUntrackedListing, gitModifiedOrUntrackedPaths, GitReads, GitUnavailableError, gitUnmergedReader,
   gitStartEnvironment, headMovedOnlyByCommits, ProcessGit, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
 } from "../../src/engine/git.js";
+import { resetGitStartCounts } from "../../src/engine/git-start.js";
 import type { GitPathProbe, GitProbe } from "../../src/engine/git.js";
 import { processState } from "../../src/engine/process-liveness.js";
 import { honoursNoLazyFetch, partialCloneLacks } from "../support/partial-clone.js";
@@ -743,7 +744,10 @@ describe("runGitAsync", () => {
 });
 
 describe("gitExcludeFiles", () => {
-  afterEach(() => { vi.unstubAllEnvs(); });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
 
   /** A repository in a fresh home whose Git reads no global or system configuration. */
   async function isolatedRepository(): Promise<{ root: string; home: string }> {
@@ -777,21 +781,21 @@ describe("gitExcludeFiles", () => {
   it("answers undefined outside a Git checkout, and when Git does not answer: no files is not its answer", async () => {
     const { root, home } = await isolatedRepository();
     expect(await gitExcludeFiles(home)).toBeUndefined();
-    expect(await gitConfigFiles(home)).toBeUndefined();
+    expect(await gitIgnoreAndConfigFiles(home)).toBeUndefined();
     const stopped = new AbortController();
     stopped.abort();
     expect(await gitExcludeFiles(root, { signal: stopped.signal })).toBeUndefined();
-    expect(await gitConfigFiles(root, { signal: stopped.signal })).toBeUndefined();
+    expect(await gitIgnoreAndConfigFiles(root, { signal: stopped.signal })).toBeUndefined();
   });
 
   it("names the configuration files that can set core.excludesFile: the repository's, the worktree's and the global ones", async () => {
     const { root, home } = await isolatedRepository();
     vi.stubEnv("GIT_CONFIG_GLOBAL", "");
-    expect(await gitConfigFiles(root)).toEqual([
+    expect((await gitIgnoreAndConfigFiles(root))?.configFiles).toEqual([
       join(root, ".git", "config"), join(root, ".git", "config.worktree"), join(home, ".gitconfig"), join(home, ".config", "git", "config"),
     ]);
     vi.stubEnv("GIT_CONFIG_GLOBAL", join(home, "global"));
-    expect((await gitConfigFiles(root))?.slice(2)).toEqual([join(home, "global")]);
+    expect((await gitIgnoreAndConfigFiles(root))?.configFiles.slice(2)).toEqual([join(home, "global")]);
   });
 
   it("finds the global files in Git's own home, which on Windows without HOME is HOMEDRIVE and HOMEPATH", async () => {
@@ -801,15 +805,15 @@ describe("gitExcludeFiles", () => {
     await mkdir(share);
     const globals = [join(share, ".gitconfig"), join(share, ".config", "git", "config")];
     // Git's home, not the account's: HOME here names another folder than the one homedir() answers.
-    expect((await gitConfigFiles(root, { env: { ...process.env, HOME: share } }))?.slice(2)).toEqual(globals);
+    expect((await gitIgnoreAndConfigFiles(root, { env: { ...process.env, HOME: share } }))?.configFiles.slice(2)).toEqual(globals);
     if (process.platform === "win32") {
       const { HOME: _home, ...withoutHome } = process.env;
       const drive = share.slice(0, 2);
-      expect((await gitConfigFiles(root, { env: { ...withoutHome, HOMEDRIVE: drive, HOMEPATH: share.slice(2) }, platform: "win32" }))?.slice(2)).toEqual(globals);
+      expect((await gitIgnoreAndConfigFiles(root, { env: { ...withoutHome, HOMEDRIVE: drive, HOMEPATH: share.slice(2) }, platform: "win32" }))?.configFiles.slice(2)).toEqual(globals);
     }
   });
 
-  it("reads exclude and configuration files together in two Git processes instead of three", async () => {
+  it("reads exclude and configuration files together in two Git processes instead of three, and keeps configFiles when core.excludesFile is stopped", async () => {
     const { root, home } = await isolatedRepository();
     git(root, "config", "core.excludesFile", "~/ignores");
     git(root, "worktree", "add", "--quiet", join(home, "linked"));
@@ -821,7 +825,11 @@ describe("gitExcludeFiles", () => {
 
     expect(combined).toEqual({
       excludeFiles: await gitExcludeFiles(linked),
-      configFiles: await gitConfigFiles(linked),
+      configFiles: [
+        join(root, ".git", "config"),
+        join(root, ".git", "worktrees", "linked", "config.worktree"),
+        join(home, "no-gitconfig"),
+      ],
     });
     expect(counts).toEqual({
       total: 2,
@@ -829,8 +837,18 @@ describe("gitExcludeFiles", () => {
       nonBlocking: 2,
       byQuestion: { "read-ignore-files": { total: 2, blocking: 0 } },
     });
-    expect(await gitIgnoreAndConfigFiles(home)).toBeUndefined();
-    expect(await gitIgnoreAndConfigFiles(root, { signal: AbortSignal.abort() })).toBeUndefined();
+
+    // When `rev-parse` succeeds and the follow-up `config core.excludesFile` read is stopped, configFiles are still returned.
+    const stop = new AbortController();
+    realGitNext();
+    const configStarted = gitInPlace("process.stdin.resume()");
+    const partial = gitIgnoreAndConfigFiles(linked, { signal: stop.signal });
+    await configStarted;
+    stop.abort();
+    expect(await partial).toEqual({
+      excludeFiles: undefined,
+      configFiles: combined?.configFiles,
+    });
   });
 });
 

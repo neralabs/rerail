@@ -422,10 +422,6 @@ function rememberGitPlaced(common: string): void {
  * Git.
  */
 export async function repositoryIdentityLocationAsync(workspace: string, signal?: AbortSignal): Promise<RepositoryIdentityLocation> {
-  if (signal?.aborted !== true) {
-    const placed = await placeWithoutBlocking(workspace, { signal });
-    if (placed !== undefined) return placed;
-  }
   const requested = resolve(workspace);
   const none = gitFindsNone(requested);
   const result = none === undefined ? await runGitAsync(requested, LOCATE_ARGS, { signal, question: "locate-checkout" }).catch(noGitInstalled) : undefined;

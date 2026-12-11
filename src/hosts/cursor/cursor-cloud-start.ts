@@ -113,7 +113,7 @@ function checkoutTop(workspace: string): string {
 
 /** Marks a tracked file skip-worktree in `checkout`'s index; returns true when tracked, false when untracked. */
 function skipIfTracked(checkout: string, relativePath: string): boolean {
-  if (runGit(checkout, ["ls-files", "--error-unmatch", "--", relativePath], { question: "list-changed-files" }).status !== 0) return false;
+  if (runGit(checkout, ["ls-files", "--error-unmatch", "--", relativePath], { question: "list-files" }).status !== 0) return false;
   const marked = runGit(checkout, ["update-index", "--skip-worktree", "--", relativePath], { question: "update-index" });
   if (marked.status !== 0) throw new Error(`Git could not skip ${relativePath} in ${checkout}: ${marked.stderr.trim() || marked.error?.message}`);
   return true;

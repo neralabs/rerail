@@ -580,22 +580,4 @@ describe("the location read off the thread", () => {
 
     expect({ git: location.git, workspaceRoot: location.workspaceRoot }).toEqual({ git: false, workspaceRoot: resolve(main) });
   });
-
-  it("reuses the kept placement on repeated asks and places sibling linked worktrees without starting Git again", async () => {
-    const root = await plainRoot();
-    const main = checkout(root, "main");
-    const linked = join(root, "linked");
-    runProgram("git", ["-C", main, "worktree", "add", "-q", "-b", "wt", linked]);
-    const before = gitStarts();
-
-    const first = await repositoryIdentityLocationAsync(main);
-    expect(first.git).toBe(true);
-    const afterFirst = gitStarts();
-    expect(afterFirst - before).toBe(1);
-
-    expect(await repositoryIdentityLocationAsync(main)).toEqual(first);
-    const linkedLocation = await repositoryIdentityLocationAsync(linked);
-    expect(linkedLocation).toMatchObject({ git: true, main: false, workspaceRoot: linked });
-    expect(gitStarts()).toBe(afterFirst);
-  });
 });

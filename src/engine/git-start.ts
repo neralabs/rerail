@@ -35,6 +35,7 @@ export type GitQuestion =
   | "read-head"
   | "read-history"
   | "list-changed-files"
+  | "list-files"
   | "read-submodules"
   | "read-attributes"
   | "read-objects"

@@ -162,7 +162,7 @@ export class WorktreeLooks {
 /** The ignore and config files Git names for `root` ({@link gitIgnoreAndConfigFiles}); undefined when Git does not name them. */
 async function ignoreFilesNamed(git: GitReads, root: string): Promise<string[] | undefined> {
   const named = await git.run(signal => gitIgnoreAndConfigFiles(root, { signal }));
-  return named === undefined ? undefined : [...named.excludeFiles, ...named.configFiles];
+  return named?.excludeFiles === undefined ? undefined : [...named.excludeFiles, ...named.configFiles];
 }
 
 /** The text of each of `paths`, after its path, read once per walk. */

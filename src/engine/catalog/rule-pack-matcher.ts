@@ -100,7 +100,7 @@ function walk(root: string): Walked {
 function gitListing(root: string, flags: readonly string[]): string[] | undefined {
   let listed;
   try {
-    listed = runGit(root, ["ls-files", "-z", ...flags], { maxBuffer: GIT_LIST_BUFFER_BYTES, question: "list-changed-files" });
+    listed = runGit(root, ["ls-files", "-z", ...flags], { maxBuffer: GIT_LIST_BUFFER_BYTES, question: "list-files" });
   } catch (error) {
     if (error instanceof GitUnavailableError) return undefined;
     throw error;

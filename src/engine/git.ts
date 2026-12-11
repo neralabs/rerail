@@ -8,7 +8,6 @@ import { execFile, spawnSync } from "./child-process.js";
 import {
   endGitTree,
   gitStartCounts,
-  resetGitStartCounts,
   runGitSync,
   startGit,
   type GitProcess,
@@ -16,7 +15,7 @@ import {
   type GitQuestionCount,
   type GitStartCounts,
 } from "./git-start.js";
-export { gitStartCounts, resetGitStartCounts, type GitQuestion, type GitQuestionCount, type GitStartCounts };
+export { gitStartCounts, type GitQuestion, type GitQuestionCount, type GitStartCounts };
 import { fileStamp } from "./file-stamp.js";
 import { CallGuard, OLDER_GIT, READS_NO_WORKTREE, stdoutOrFailure, unanswered, type AskLater, type GitVariables } from "./git-guard/call-guard.js";
 import { guardedCall, inTurn, type StartLater } from "./git-guard/guarded-diff.js";
@@ -1603,11 +1602,23 @@ export async function gitExcludeFiles(cwd: string, options: GitReadOptions = {})
   const exclude = await gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude"], options.signal, "read-ignore-files");
   if (exclude === undefined) return undefined;
   if (exclude === "") return [];
+  return await readConfiguredExcludeFiles(cwd, exclude, options);
+}
+
+/**
+ * `exclude` (`info/exclude`) and the file `core.excludesFile` names in `cwd` (else Git's default), absolute.
+ * Undefined when reading `core.excludesFile` timed out or was stopped.
+ */
+async function readConfiguredExcludeFiles(
+  cwd: string,
+  exclude: string,
+  options: GitReadOptions & { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+): Promise<string[] | undefined> {
   // Git fails when `core.excludesFile` is unset: Git's default then holds.
   const configured = await readGit(cwd, ["config", "--path", "--get", "core.excludesFile"], options.signal, GIT_OUTPUT_MAX_BYTES, "read-ignore-files");
   if (configured.ended === "timed-out") return undefined;
   const named = configured.ended === "printed" ? configured.stdout.trim() : "";
-  return [resolve(cwd, exclude), resolve(cwd, named || defaultExcludesFile())];
+  return [resolve(cwd, exclude), resolve(cwd, named || defaultExcludesFile(options.env, options.platform))];
 }
 
 /**
@@ -1657,44 +1668,27 @@ export function gitGlobalConfigFiles(env: NodeJS.ProcessEnv = process.env, platf
 }
 
 /**
- * The configuration files that can name the excludes file of the Git checkout at `cwd`, absolute: its repository's
- * `config` and its worktree's `config.worktree`, and the global files ({@link gitGlobalConfigFiles}, from `env` on
- * `platform`). The system file, which only an administrator writes, and files `include.path` pulls in are left out.
- * Undefined when Git does not name them, as for {@link gitExcludeFiles}.
- */
-export async function gitConfigFiles(
-  cwd: string,
-  options: GitReadOptions & { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
-): Promise<string[] | undefined> {
-  const { env = process.env, platform = process.platform } = options;
-  const local = await gitOutput(cwd, ["rev-parse", "--git-path", "config", "--git-path", "config.worktree"], options.signal, "read-ignore-files");
-  if (local === undefined) return undefined;
-  if (local === "") return [];
-  return [...local.split("\n"), ...gitGlobalConfigFiles(env, platform)].map(path => resolve(cwd, path));
-}
-
-/**
  * The exclude and configuration files of the Git checkout at `cwd` read together in one `rev-parse` and one `config`
- * call ({@link gitExcludeFiles} + {@link gitConfigFiles}), saving a `rev-parse` process when callers need both.
- * Undefined when Git does not name them or ran past its time limit.
+ * call, saving a `rev-parse` process when callers need both: `excludeFiles` holds `info/exclude` and `core.excludesFile`
+ * (or Git's default), undefined when reading `core.excludesFile` timed out or was stopped; `configFiles` holds the
+ * repository's `config`, the worktree's `config.worktree`, and the global files ({@link gitGlobalConfigFiles}, from
+ * `env` on `platform`). The system file, which only an administrator writes, and files `include.path` pulls in are left
+ * out. Returns undefined when Git does not name the checkout's paths (outside a Git checkout, without Git, or timed
+ * out/stopped).
  */
 export async function gitIgnoreAndConfigFiles(
   cwd: string,
   options: GitReadOptions & { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
-): Promise<{ readonly excludeFiles: string[]; readonly configFiles: string[] } | undefined> {
+): Promise<{ readonly excludeFiles: string[] | undefined; readonly configFiles: string[] } | undefined> {
   const { env = process.env, platform = process.platform } = options;
   const local = await gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude", "--git-path", "config", "--git-path", "config.worktree"], options.signal, "read-ignore-files");
   if (local === undefined) return undefined;
   if (local === "") return { excludeFiles: [], configFiles: [] };
   const [exclude, config, worktreeConfig] = local.split("\n");
   if (exclude === undefined || config === undefined || worktreeConfig === undefined) return undefined;
-  const configured = await readGit(cwd, ["config", "--path", "--get", "core.excludesFile"], options.signal, GIT_OUTPUT_MAX_BYTES, "read-ignore-files");
-  if (configured.ended === "timed-out") return undefined;
-  const named = configured.ended === "printed" ? configured.stdout.trim() : "";
-  return {
-    excludeFiles: [resolve(cwd, exclude), resolve(cwd, named || defaultExcludesFile(env, platform))],
-    configFiles: [config, worktreeConfig, ...gitGlobalConfigFiles(env, platform)].map(path => resolve(cwd, path)),
-  };
+  const configFiles = [config, worktreeConfig, ...gitGlobalConfigFiles(env, platform)].map(path => resolve(cwd, path));
+  const excludeFiles = await readConfiguredExcludeFiles(cwd, exclude, { signal: options.signal, env, platform });
+  return { excludeFiles, configFiles };
 }
 
 /** How far back {@link headMovedOnlyByCommits} looks: a window longer than this is no agent's one command. */

@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
-import { gitExcludeFiles, gitIgnoreAndConfigFiles, GitReads, type GitReadOptions } from "../git.js";
+import { gitExcludeFiles, gitIgnoreAndConfigFiles, GitReads } from "../git.js";
 
 /**
  * A change to Git's ignore rules in a session that can make them ignore more. `ignoresMore` holds each pattern the file
@@ -124,7 +124,7 @@ export class IgnoreRuleFiles {
   async #followConfiguration(): Promise<void> {
     if (!(await this.#configurationChanged())) return;
     for (const checkout of this.#checkouts) {
-      for (const file of await this.#named(gitExcludeFiles, checkout)) this.#excludeFiles.add(file);
+      for (const file of await this.#excludeFilesOf(checkout)) this.#excludeFiles.add(file);
     }
   }
 
@@ -147,7 +147,7 @@ export class IgnoreRuleFiles {
       this.#checkouts.add(checkout);
       const named = await this.#git.run(signal => gitIgnoreAndConfigFiles(checkout, { signal }));
       if (named === undefined) continue;
-      for (const file of named.excludeFiles) await this.#watchExcludeFile(file);
+      for (const file of named.excludeFiles ?? []) await this.#watchExcludeFile(file);
       for (const file of named.configFiles) {
         if (!this.#configStamps.has(file)) this.#configStamps.set(file, await stampOf(file));
       }
@@ -161,9 +161,9 @@ export class IgnoreRuleFiles {
     this.#patterns.set(file, await patternsOf(file));
   }
 
-  /** The files `read` (`gitExcludeFiles`, `gitConfigFiles`) has Git name for `checkout`; none when Git does not name them. */
-  async #named(read: (cwd: string, options: GitReadOptions) => Promise<string[] | undefined>, checkout: string): Promise<readonly string[]> {
-    return await this.#git.run(signal => read(checkout, { signal })) ?? [];
+  /** The exclude files `gitExcludeFiles` has Git name for `checkout`; none when Git does not name them. */
+  async #excludeFilesOf(checkout: string): Promise<readonly string[]> {
+    return await this.#git.run(signal => gitExcludeFiles(checkout, { signal })) ?? [];
   }
 }
 

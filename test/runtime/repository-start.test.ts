@@ -11,7 +11,6 @@ import {
   openRerailDatabase,
   loadRuleCatalog,
   repositoryIdentityLocation,
-  resetGitStartCounts,
   lookupCheckout,
   recordCheckout,
   listRepositoryRules,
@@ -626,17 +625,22 @@ describe("repository start state", () => {
     const db = openRerailDatabase(databasePath);
     db.$client.close();
 
-    resetGitStartCounts();
+    const before = gitStartCounts();
     const status = readWorkspaceStatus(repo, databasePath);
+    const after = gitStartCounts();
     expect(status).toMatchObject({ state: "stopped", checkout: undefined, unaccepted: false, location: { git: true, main: true, workspaceRoot: repo } });
-    expect(gitStartCounts()).toEqual({
+    expect({
+      total: after.total - before.total,
+      blocking: after.blocking - before.blocking,
+      nonBlocking: after.nonBlocking - before.nonBlocking,
+      locateCheckout: (after.byQuestion["locate-checkout"]?.total ?? 0) - (before.byQuestion["locate-checkout"]?.total ?? 0),
+      readRemote: (after.byQuestion["read-remote"]?.total ?? 0) - (before.byQuestion["read-remote"]?.total ?? 0),
+    }).toEqual({
       total: 3,
       blocking: 3,
       nonBlocking: 0,
-      byQuestion: {
-        "locate-checkout": { total: 1, blocking: 1 },
-        "read-remote": { total: 2, blocking: 2 },
-      },
+      locateCheckout: 1,
+      readRemote: 2,
     });
   });
 });

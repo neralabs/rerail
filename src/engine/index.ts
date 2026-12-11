@@ -28,7 +28,7 @@ export {
   UNKNOWN_EFFECT,
   writtenFiles,
 } from "./adapter-contract.js";
-export { findGit, gitStartCounts, resetGitStartCounts, trustedPathEntries, trustedProgramOnPath, type GitQuestion, type GitQuestionCount, type GitStartCounts } from "./git.js";
+export { findGit, gitStartCounts, trustedPathEntries, trustedProgramOnPath, type GitQuestion, type GitQuestionCount, type GitStartCounts } from "./git.js";
 export { LOCATE_ARGS } from "./catalog/checkouts/git-locate.js";
 export { auditRequestSchema } from "./audit/audit-control-schema.js";
 export { SqliteAuditControlStore } from "./audit/audit-control.js";
