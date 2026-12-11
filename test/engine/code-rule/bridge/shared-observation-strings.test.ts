@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { type ObservedSource, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
-import { auditor, checkoutsAt, createBridge, git, registerBridgeCleanup, response, workingIn, workspace } from "./support/bridge-harness.js";
+import { auditor, checkoutsAt, createBridge, git, holdDiscovery, registerBridgeCleanup, response, workingIn, workspace } from "./support/bridge-harness.js";
 import { discovery } from "./support/bridge-mocks.js";
 import { CheckedStrings, readHeapStrings } from "./support/heap-strings.js";
 
@@ -167,12 +167,19 @@ it("shares a resumed reader's held observation with a checkout opened during sus
   await peer.openWorkspace("peer");
   await peer.settleWalk();
   const resumed = createBridge(root, codeRules, { ...options, resume: resume! });
-  await resumed.openWorkspace("first");
-  await resumed.settleWalk();
-
+  const listing = holdDiscovery("directories", root);
   const strings = new CheckedStrings();
-  capture(repository.readers.at(linked)?.state.observed, strings);
-  capture(repository.readers.at(root)?.state.observed, strings);
+  try {
+    await resumed.openWorkspace("first");
+    await listing.entered;
+    const restored = repository.readers.at(root)?.state.observed;
+    expect(restored?.get(path)).toEqual(resume?.held.get(path));
+    capture(restored, strings);
+    capture(repository.readers.at(linked)?.state.observed, strings);
+  } finally {
+    listing.release();
+  }
+  await resumed.settleWalk();
   expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
 }, 30_000);
 

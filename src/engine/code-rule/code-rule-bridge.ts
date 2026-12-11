@@ -5932,7 +5932,7 @@ export class CodeRuleBridge {
     else if (!baselinePath) this.#unobserve(path);
   }
 
-  /** An unchanged source keeps its earlier observation, including one from this checkout's shared baseline. */
+  /** Keep a source the reader observed, sharing its strings if it is new to the reader. */
   #observe(source: Source): void {
     this.#keepObservation(this.#readerObservation(source));
   }
@@ -5947,8 +5947,9 @@ export class CodeRuleBridge {
   #readerObservation(source: Source): ObservedSource {
     const discovery = this.#discovery;
     if (discovery?.commonGit === undefined) return observation(source);
-    const earlier = discovery.observed.get(source.path) ?? this.#observations?.get(discovery.root)?.get(source.path);
-    return shareObservation(source, earlier, this.#peerSources(discovery.root, discovery.commonGit));
+    const earlier = discovery.observed.get(source.path);
+    const fallback = earlier ?? this.#observations?.get(discovery.root)?.get(source.path);
+    return shareObservation(source, earlier, this.#peerSources(discovery.root, discovery.commonGit), fallback);
   }
 
   /** Read through the existing holders. The lookup takes no ownership of any observation map. */
