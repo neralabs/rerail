@@ -260,6 +260,8 @@ function storedRule(entry) {
     copiedFromRuleId: entry.copiedFromRuleId ?? null,
     // True when a `.rerail/rules/` rule still has a movable local fallback copy in the library.
     hasLocalFallback: entry.hasLocalFallback === true,
+    // For a `.rerail/rules/` rule, whether it came from the scoped checkout (`own`) or a main checkout (`main`).
+    ruleOrigin: entry.ruleOrigin ?? null,
   };
 }
 

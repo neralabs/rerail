@@ -247,6 +247,10 @@ declare module "*/ui/state.js" {
   export function hasPendingPackDefinitions(): boolean;
   export function matches(stored: object): boolean;
   export function editIsCopy(stored: object): boolean | null;
+  /** Whether Custom rules lists a rule: no installed pack's, so the repository's own or one kept on this computer. */
+  export function isCustomRule(stored: object): boolean;
+  /** The pack the page's pack read (`GET /api/rule-packs` for the scope) lists with id `id`. */
+  export function packById(id: string): { id: string; publisher: string } | undefined;
   /** The row title: the rule's own title, else its pack's title, else `ruleTitle`'s fallback. */
   export function titleOf(stored: { kind: string; rule: object }): string;
   export interface RuleGroup { name: string; all: Array<{ rule: { id: string }; enabled: boolean }> }
@@ -413,6 +417,17 @@ declare module "*/ui/routes.js" {
   export function bootRoute(search: string, hash: string): Route & { view: ViewName };
   export function urlFor(href: string, route: Partial<Route>, session?: string | null): string;
   export function repositoryUrl(href: string, key: string | null): string;
+  export function checkoutUrl(href: string, key: string, checkoutPath: string): string;
+}
+
+declare module "*/ui/render/repos.js" {
+  /** A checkout as `GET /api/repository/checkouts` lists it. */
+  export interface RepositoryCheckout {
+    checkoutPath: string; main: boolean; branch: string | null; state: "stopped" | "not-set-up" | "started";
+    onlyHere: ReadonlyArray<{ ruleId: string; fileName: string }>;
+  }
+  export interface CheckoutRow { checkoutPath: string; label: string; line: string; selected: boolean }
+  export function checkoutRows(checkouts: readonly RepositoryCheckout[], scopedCheckout: string | null): CheckoutRow[];
 }
 
 declare module "*/ui/views/index.js" {

@@ -204,6 +204,7 @@ export {
   presentationPreferences,
   repositories,
   repositoryAudits,
+  checkoutRuleFiles,
   setupReviews,
   ruleAttachments,
   ruleViolationRollup,

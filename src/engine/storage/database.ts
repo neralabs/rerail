@@ -139,6 +139,21 @@ export function openSqliteDatabase(path: string, options: OpenRerailDatabaseOpti
 }
 
 /**
+ * Runs `work` with the busy wait of `database`'s open connection off: a write fails at once (SQLITE_BUSY) while another
+ * connection holds the write lock, where it would wait for the lock up to `busy_timeout` on the thread. The wait is put
+ * back after.
+ */
+export function withoutBusyWait<Result>(database: RerailDatabase, work: () => Result): Result {
+  const busyTimeout = Number(database.$client.pragma("busy_timeout", { simple: true }));
+  database.$client.pragma("busy_timeout = 0");
+  try {
+    return work();
+  } finally {
+    database.$client.pragma(`busy_timeout = ${busyTimeout}`);
+  }
+}
+
+/**
  * Throws SQLite's `SQLITE_BUSY` at once while another connection holds the write lock of the database at `path`, where
  * a write would wait for it up to `busy_timeout` (5 s) on the caller's thread; takes and gives back the lock otherwise.
  * For work that can wait for the lock without holding the thread: the daemon's reopen of a quiet session for a scan.
