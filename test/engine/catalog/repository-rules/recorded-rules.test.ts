@@ -6,7 +6,7 @@ import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js
 import { sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
 import { checkoutRecordedRules, recordedRepositoryRules, recordedRuleFiles, recordEveryRepositoryRules } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
-import { checkouts } from "../../../../src/engine/storage/schema.js";
+import { checkoutRuleFiles, checkouts } from "../../../../src/engine/storage/schema.js";
 import { eq } from "drizzle-orm";
 import { exportRulesDump, importRulesDump, type RulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
 import { loadCheckoutRuleSet, setUpRepository } from "../../../../src/engine/catalog/rule-configuration.js";
@@ -349,5 +349,58 @@ describe("a rules dump's import of a repository's own rules", () => {
     expect(repositoryRules.refused).toEqual([{ repositoryKey: target.repositoryKey, ruleId: "no-input", reason: expect.stringContaining("is a symbolic link") }]);
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(existsSync(join(target.path, ".rerail", "rules", "no-input.rerail"))).toBe(false);
+  });
+});
+
+describe("upgrading and downgrading with recorded repository rules", () => {
+  it("preserves a previously recorded row and leaves working-tree files untouched when a main checkout holds a future-format rule", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("linked");
+    writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
+
+    // A future Rerail format keeps the top-level "id" key so an older Rerail's rowStands preserves the last good row.
+    const futureText = `${JSON.stringify({ format: "rerail.policy/v2", id: "no-print", revision: 2, mode: "steer" })}\n`;
+    writeRule(main, "no-print.json", futureText);
+
+    const installed = testBundle();
+    const mainCheckout = recordCheckout(db, main, "person");
+    const mainCatalog = sessionRuleCatalog(installed, main, recordedRuleFiles(db, installed, mainCheckout));
+    expect(mainCatalog.skipped.map(entry => entry.path)).toContain(join(main, ".rerail", "rules", "no-print.json"));
+    expect(modeIn(db, main, "no-print")).toBeUndefined();
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["no-print"]);
+    expect(readFileSync(join(main, ".rerail", "rules", "no-print.json"), "utf8")).toBe(futureText);
+  });
+
+  it("skips a stored copy from a newer Rerail under the main checkout's path while keeping other recorded rules running and the row intact", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("linked");
+    writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
+    const futureText = `${JSON.stringify({ format: "rerail.policy/v2", id: "future-only", revision: 1, mode: "steer" })}\n`;
+    writeRule(main, "future-only.json", futureText);
+
+    const { repositoryKey } = recordCheckout(db, main, "person");
+    // Simulate a newer Rerail having recorded future-only.json in checkout_rule_files before a downgrade.
+    db.insert(checkoutRuleFiles).values({
+      checkoutPath: main,
+      fileName: "future-only.json",
+      repositoryKey,
+      main: true,
+      ruleId: "future-only",
+      document: { kind: "json", text: futureText },
+      payloadHash: "sha256:future-v2",
+      recordedAt: 1,
+    }).run();
+
+    const installed = testBundle();
+    const linkedCheckout = recordCheckout(db, linked, "person");
+    const linkedCatalog = sessionRuleCatalog(installed, linked, recordedRuleFiles(db, installed, linkedCheckout));
+    expect(linkedCatalog.skipped.map(entry => entry.path)).toContain(join(main, ".rerail", "rules", "future-only.json"));
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
+    expect(modeIn(db, linked, "future-only")).toBeUndefined();
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["future-only", "no-print"]);
   });
 });

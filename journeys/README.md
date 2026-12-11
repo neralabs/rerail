@@ -24,8 +24,10 @@ There are two suites:
   5. `working-day`: the next morning a session restarts the daemon; edits in a linked worktree and by shell command
      are steered; two sessions at once are each steered for their own writes; code that already breaks a rule steers
      no one.
-  6. `update-and-leave`: an update from today's `latest` and from the oldest release tested keeps the rules, history
-     and steering; an uninstall keeping a backup, then a set-up again; an uninstall that deletes everything.
+  6. `update-and-leave`: an update from today's `latest`, a rolling window of the two releases before it, and the oldest
+     release tested keeps the rules, history and steering without touching repository files, and spreads uncommitted
+     main-checkout `.rerail/rules/` to linked worktrees; an uninstall keeping a backup, then a set-up again; an
+     uninstall that deletes everything.
 
   The agent tier's `agent/skills.journey.ts` plays the first two with a real Claude Code, and is reviewed as a flow.
 - **Checks** are generated or exhaustive coverage that catches drift, and are not reviewed: in `checks/`, every command

@@ -4,9 +4,10 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { LazyReadonlyRerailDatabase, openRerailDatabase } from "../../../src/engine/storage/database.js";
+import { LazyReadonlyRerailDatabase, openRerailDatabase, openRerailDatabaseAsIs } from "../../../src/engine/storage/database.js";
 import {
   RERAIL_BASELINE_SCHEMA_VERSION,
   RERAIL_MIGRATIONS,
@@ -14,7 +15,7 @@ import {
   addColumn,
   type Migration,
 } from "../../../src/engine/storage/migrations.js";
-import { ruleSettings } from "../../../src/engine/storage/schema.js";
+import { checkoutRuleFiles, checkouts, repositories, ruleSettings } from "../../../src/engine/storage/schema.js";
 import { listRepositoryRules, loadRuleCatalog } from "../../../src/engine/index.js";
 import { RERAIL_SCHEMA_STATEMENTS } from "../../../src/engine/storage/schema-sql.generated.js";
 import { RERAIL_BASELINE_SCHEMA_STATEMENTS } from "../../../src/engine/storage/baseline-schema.js";
@@ -119,6 +120,69 @@ describe("the baseline schema", () => {
     openRerailDatabase(path).$client.close();
     openRerailDatabase(path, { readonly: true }).$client.close();
     expect(stampOf(path)).toEqual({ tables: [...BASELINE_TABLES, "later_feature"].sort(), version: RERAIL_SCHEMA_VERSION });
+  });
+
+  it("lets an older Rerail open a database holding checkout_rule_files, cascade checkout and repository deletes, and upgrade from a pre-checkout_rule_files file", async () => {
+    const path = await temporaryDatabase();
+    const newer = openRerailDatabase(path);
+    try {
+      expect(newer.$client.pragma("user_version", { simple: true })).toBe(RERAIL_BASELINE_SCHEMA_VERSION);
+      for (const key of ["remote:example/kept", "remote:example/dropped"]) {
+        newer.insert(repositories).values({ repositoryKey: key, displayName: key, createdAt: 1, updatedAt: 1 }).run();
+      }
+      newer.insert(checkouts).values([
+        { checkoutPath: "/kept/main", repositoryKey: "remote:example/kept", cloneId: "c1", accepted: true, createdAt: 1, lastSeenAt: 1 },
+        { checkoutPath: "/kept/wt", repositoryKey: "remote:example/kept", cloneId: "c1", accepted: true, createdAt: 2, lastSeenAt: 2 },
+        { checkoutPath: "/dropped/main", repositoryKey: "remote:example/dropped", cloneId: "c2", accepted: true, createdAt: 3, lastSeenAt: 3 },
+      ]).run();
+      const doc = { kind: "json" as const, text: '{"format":"rerail.policy/v1","id":"r1"}' };
+      newer.insert(checkoutRuleFiles).values([
+        { checkoutPath: "/kept/main", fileName: "r1.json", repositoryKey: "remote:example/kept", main: true, ruleId: "r1", document: doc, payloadHash: "sha256:1", recordedAt: 1 },
+        { checkoutPath: "/kept/wt", fileName: "r2.json", repositoryKey: "remote:example/kept", main: false, ruleId: "r2", document: doc, payloadHash: "sha256:2", recordedAt: 2 },
+        { checkoutPath: "/dropped/main", fileName: "r3.json", repositoryKey: "remote:example/dropped", main: true, ruleId: "r3", document: doc, payloadHash: "sha256:3", recordedAt: 3 },
+      ]).run();
+    } finally {
+      newer.$client.close();
+    }
+
+    // An older Rerail opens the file with PRAGMA foreign_keys = ON and knows nothing about checkout_rule_files:
+    // its schema floor matches, its tables read and write normally, and deleting a checkout or repository cascades cleanly.
+    const olderStatements = RERAIL_SCHEMA_STATEMENTS.filter(statement => !statement.includes("checkout_rule_files"));
+    const older = openRerailDatabase(path);
+    try {
+      for (const statement of olderStatements) older.$client.exec(statement);
+      older.insert(ruleSettings).values({ ownerKind: "repository", ownerId: "remote:example/kept", targetKind: "pack", targetId: "worktree", mode: "log", updatedAt: 10 }).run();
+      older.delete(checkouts).where(eq(checkouts.checkoutPath, "/kept/wt")).run();
+      older.delete(repositories).where(eq(repositories.repositoryKey, "remote:example/dropped")).run();
+      expect(older.select({ path: checkouts.checkoutPath }).from(checkouts).all()).toEqual([{ path: "/kept/main" }]);
+    } finally {
+      older.$client.close();
+    }
+    openRerailDatabaseAsIs(path).$client.close();
+
+    const reopened = openRerailDatabase(path, { readonly: true });
+    try {
+      expect(reopened.select({ path: checkoutRuleFiles.checkoutPath, ruleId: checkoutRuleFiles.ruleId }).from(checkoutRuleFiles).all())
+        .toEqual([{ path: "/kept/main", ruleId: "r1" }]);
+    } finally {
+      reopened.$client.close();
+    }
+
+    // Upgrading an older database that predates checkout_rule_files adds the table cleanly on writable or read-only open
+    // without raising user_version, while openRerailDatabaseAsIs refuses without mutating the file.
+    const prePath = await temporaryDatabase();
+    stampedFile(prePath, "DROP INDEX checkout_rule_files_repository; DROP TABLE checkout_rule_files;");
+    const beforeUpgrade = settledBytes(prePath);
+    expect(() => openRerailDatabaseAsIs(prePath)).toThrow(/checkout_rule_files/u);
+    expect(readFileSync(prePath)).toEqual(beforeUpgrade);
+
+    const upgraded = openRerailDatabase(prePath, { readonly: true });
+    try {
+      expect(upgraded.select().from(checkoutRuleFiles).all()).toEqual([]);
+    } finally {
+      upgraded.$client.close();
+    }
+    expect(stampOf(prePath)).toEqual({ tables: BASELINE_TABLES, version: RERAIL_BASELINE_SCHEMA_VERSION });
   });
 
   it("refuses a file written by a newer Rerail, writable or read-only, and leaves it untouched", async () => {
