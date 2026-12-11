@@ -1,7 +1,7 @@
 import { appendFile, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
-  answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop,
+  answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts,
 } from "../../engine/adapter-contract.js";
 import { shellWord } from "../../engine/command-line.js";
 import { readLedgerFile } from "../../engine/storage/ledger-paths.js";
@@ -13,11 +13,15 @@ import {
   holdStopSteers,
   pendingPath,
   routeDeliveries,
+  sessionFilesMayExist,
   steerHookOutput,
+  withSessionFiles,
   type EventTable,
   type HeldDelivery,
+  type HookEventLoop,
   type HookInput,
   type HookOutput,
+  type SessionLock,
   type SteerLines,
 } from "../../harness/hook-adapter.js";
 import { conflictLine, headlineText, steerHeadlines, type HeadlineLinkStyle } from "../../engine/code-rule/rerail-steer.js";
@@ -108,26 +112,26 @@ async function sessionNote(hook: string, session: AdapterSession, answered: Even
 
 export async function handleClaudeEvent(
   input: HookInput,
-  eventLoop: RerailEventLoop,
+  eventLoop: HookEventLoop,
   storageRoot: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<HookOutput> {
+  const { sessionLock: lock } = eventLoop;
   const hook = requiredText(input, "hook_event_name");
   const sessionId = requiredText(input, "session_id");
-  const events = await withBackgroundKnown(claudeHookEvents(input), backgroundPath(storageRoot, sessionId));
+  const events = await withBackgroundKnown(claudeHookEvents(input), backgroundPath(storageRoot, sessionId), lock);
   const deliveries: AdapterDelivery[] = [];
   for (const event of events) deliveries.push(...await eventLoop.ingest(event));
   if (hook === "SessionStart") await passLineage(env, sessionId);
   // No later hook of the session reads its held steers, whether the daemon took its end or it was left untaken.
   if (hook === "SessionEnd") {
-    await rm(pendingPath(storageRoot, "claude-code", sessionId), { force: true });
-    await rm(backgroundPath(storageRoot, sessionId), { force: true });
+    await clearClaudeSession(storageRoot, sessionId, lock);
     return {};
   }
   // Left for a daemon that is not reading: the session's held steers wait in their file for the next hook it answers.
   if (eventLoop.untaken === true) return {};
   // The daemon's answer carries the note's link and rules and the steers' links; an older daemon's is read after it.
-  return await answerClaudeHook(input, { hook, sessionId, storageRoot, env, answered: answeredFacts(eventLoop) }, deliveries);
+  return await answerClaudeHook(input, { hook, sessionId, storageRoot, env, answered: answeredFacts(eventLoop), lock }, deliveries);
 }
 
 /**
@@ -138,6 +142,16 @@ function backgroundPath(storageRoot: string, sessionId: string): string {
   return `${pendingPath(storageRoot, "claude-code", sessionId)}.background`;
 }
 
+async function clearClaudeSession(storageRoot: string, sessionId: string, lock: SessionLock | undefined): Promise<void> {
+  const pending = pendingPath(storageRoot, "claude-code", sessionId);
+  const background = backgroundPath(storageRoot, sessionId);
+  if (!sessionFilesMayExist(lock, pending, background)) return;
+  await withSessionFiles(lock, async () => {
+    await rm(pending, { force: true });
+    await rm(background, { force: true });
+  });
+}
+
 /**
  * `events` as the daemon is sent them. Claude Code's adapter reads every `Stop` that lists no shell task as the end of
  * the session's background commands (`background-ended`), and the session's record kept one such row per turn. The
@@ -146,14 +160,22 @@ function backgroundPath(storageRoot: string, sessionId: string): string {
  * subagent leaves running meanwhile makes it again. A file that cannot be made leaves the session's later `Stop` without
  * its `background-ended`, nothing else: the call is sent all the same.
  */
-async function withBackgroundKnown(events: readonly AdapterEvent[], path: string): Promise<readonly AdapterEvent[]> {
+async function withBackgroundKnown(events: readonly AdapterEvent[], path: string, lock: SessionLock | undefined): Promise<readonly AdapterEvent[]> {
   if (events.some(event => event.kind === "call" && event.effect?.kind === "command" && event.effect.background)) {
-    await writeFixedRecord(CLAUDE_BACKGROUND_MARK, path).catch(() => undefined);
+    await withSessionFiles(lock, () => writeFixedRecord(CLAUDE_BACKGROUND_MARK, path).catch(() => undefined));
   }
   if (!events.some(event => event.kind === "background-ended")) return events;
-  if (await readLedgerFile(path, dirname(path)) === undefined) return events.filter(event => event.kind !== "background-ended");
-  await rm(path, { force: true });
-  return events;
+  if (await takeBackgroundMark(path, lock)) return events;
+  return events.filter(event => event.kind !== "background-ended");
+}
+
+async function takeBackgroundMark(path: string, lock: SessionLock | undefined): Promise<boolean> {
+  if (!sessionFilesMayExist(lock, path)) return false;
+  return await withSessionFiles(lock, async () => {
+    if (await readLedgerFile(path, dirname(path)) === undefined) return false;
+    await rm(path, { force: true });
+    return true;
+  });
 }
 
 /**
@@ -174,6 +196,7 @@ interface ClaudeAnswerAt {
   storageRoot: string;
   env: NodeJS.ProcessEnv;
   answered: EventAnswerFacts;
+  lock: SessionLock | undefined;
 }
 
 /**
@@ -181,7 +204,7 @@ interface ClaudeAnswerAt {
  * for a subagent's), routed through the session's file, which keeps every other agent's for that agent.
  */
 async function answerClaudeHook(
-  input: HookInput, { hook, sessionId, storageRoot, env, answered }: ClaudeAnswerAt, deliveries: readonly AdapterDelivery[],
+  input: HookInput, { hook, sessionId, storageRoot, env, answered, lock }: ClaudeAnswerAt, deliveries: readonly AdapterDelivery[],
 ): Promise<HookOutput> {
   const path = pendingPath(storageRoot, "claude-code", sessionId);
   // A steer held for a later event keeps this answer's links, so that event's answer need carry none.
@@ -190,7 +213,7 @@ async function answerClaudeHook(
   // continuation (`stop_hook_active`) holds its steers, line and all, for the next context event, so writes the
   // turn-end walk keeps finding cannot loop it.
   if ((hook === "Stop" || hook === "SubagentStop") && input.stop_hook_active === true) {
-    await holdStopSteers(path, found, hook);
+    await holdStopSteers(path, found, hook, lock);
     return {};
   }
   // The runtime records no links; the rules point at this checkout's dashboard only here.
@@ -198,7 +221,7 @@ async function answerClaudeHook(
   const links = terminalDrawsHyperlinks(env) ? "hyperlink" : "plain";
   const mark = rerailMark(colourDepth(env));
   const note = await sessionNote(hook, { host: "claude-code", sessionId, cwd }, answered);
-  const routed = await routeDeliveries(path, hook, found, CONTEXT_EVENTS, optionalText(input, "agent_id"));
+  const routed = await routeDeliveries(path, hook, found, CONTEXT_EVENTS, optionalText(input, "agent_id"), lock);
   // `linkDeliveries` copies each delivery, so a steer the 0.1.2 hook held at `Stop` keeps its `late` mark.
   return claudeHookOutput(hook, await linkDeliveries(routed, cwd, answered), { note, links, mark });
 }

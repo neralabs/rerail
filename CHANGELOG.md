@@ -8,6 +8,8 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 0.3.0 is a breaking update to `.rerail`, requiring declared cross-file placement, typed `doc`/`place`/`line`/`token` columns, and explicit guest relations (`guest_of`, `guest_place`, `doc_grammar`), and pairs with `0.3.0` rule packs. The `rerail` rule pack ships installable rules to help port `0.2.x` `.rerail` rules and packs to `0.3.0`.
 
+0.2.7 makes the rules in `.rerail/rules/` apply to your whole repository, not just the checkout that holds them. After 0.2.6 moved your custom rules there, each ran only in that checkout, and `rerail rules export` skipped them. Now your main checkout's rules, committed or not, run in every checkout of the repository on your computer, and export and import carry them, so export again if you keep a copy. A rule written in a worktree stays there until you merge it.
+
 ## 0.2.6 (2026-12-09)
 
 0.2.6 finishes moving your rules into your repository. `rerail rules move` brings the custom rules kept on your computer into `.rerail/rules/`, where your team reviews and shares them like any other change, and every new rule goes there too. `rerail packs update` folds the retired Python and Django REST framework packs into `python` and `django`, keeping each rule's settings and history. Rerail also shows its status in your menu bar or system tray now, and a new session's first edit is steered like any other.
