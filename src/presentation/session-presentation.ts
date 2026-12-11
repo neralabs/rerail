@@ -250,6 +250,9 @@ function onPresentation(
     packPage.hash = `pack/${encodeURIComponent(label)}`;
     items.push({ text: label, url: packPage.href });
   }
+  // Rules Rerail turned off for their budget (decision 0796): on in the person's settings, run nowhere until they act.
+  const turnedOff = hud.turnedOffRuleCount ?? 0;
+  if (turnedOff > 0) items.push({ text: `${turnedOff} ${turnedOff === 1 ? "rule" : "rules"} turned off by Rerail: over budget`, url: dashboardUrl });
   items.push(...steerItems(hud.steeringCount, dashboardUrl));
   if (hud.mergeAssist !== undefined) {
     const dashboard = new URL(dashboardUrl);

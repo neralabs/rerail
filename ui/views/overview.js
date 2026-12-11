@@ -5,7 +5,7 @@
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME, SHARED_COUNT_TITLE } from "../format.js";
-import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
+import { isBudgetStopped, isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
 import { data, ui, ALL_TIME, activityAllOf, fires, hasPendingPackDefinitions, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
@@ -153,6 +153,38 @@ function renderLeftOut(root) {
     h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the repo says the same.")))));
 }
 
+/**
+ * The rules Rerail turned off because a run of them passed their budget (decision 0796), each opening its panel, which
+ * says why and what to do, and Try again for all of them. Not dismissible: it goes once they run or are turned off.
+ */
+export function renderBudgetStops(root) {
+  const stopped = rulesArray().filter(stored => stored.enabled && isBudgetStopped(stored));
+  setContent(root, JSON.stringify(stopped.map(stored => stored.rule.id)), () => (stopped.length === 0 ? null : budgetStopsBanner(stopped)));
+}
+
+/** The words of the budget-stops banner for one rule or several. */
+const STOP_WORDS = {
+  one: { them: "it", their: "its", stay: "It stays", do: "does", open: "it", again: "Try again" },
+  many: { them: "them", their: "their", stay: "They stay", do: "do", open: "one", again: "Try them all again" },
+};
+
+/** The budget-stops banner naming `stopped`, each a button that opens its panel. */
+function budgetStopsBanner(stopped) {
+  const n = stopped.length;
+  const w = n === 1 ? STOP_WORDS.one : STOP_WORDS.many;
+  return h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
+    h("b", null, `Rerail turned ${fmt(n)} ${plural(n, "rule")} off in every checkout of this repo: a run of ${w.them} passed ${w.their} budget.`),
+    h("p", null, `${w.stay} on in your settings, but ${w.do} not check any edit until you act. Open ${w.open} for why and what to do: `,
+      ...stopped.flatMap((stored, i) => [listSeparator(i, n),
+        h("button.btn.sm.ghost.link", { "data-act": "detail", "data-i": stored.rule.id }, titleOf(stored))]), "."),
+    h("p.acts", null, h("button.btn.sm.solid", { "data-act": "tryagainall" }, w.again))));
+}
+
+/** What goes before item `i` of `n` in a list read as a sentence: "a", "a and b", "a, b and c". */
+function listSeparator(i, n) {
+  if (i === 0) return "";
+  return i === n - 1 ? " and " : ", ";
+}
 
 /**
  * What changed in the rules created by you since this notice was last dismissed. A rule added or edited from a coding
@@ -336,6 +368,7 @@ let page = null;
 function build() {
   const banner = h("div.banners");
   const leftOut = h("div.banners");
+  const budgetStops = h("div.banners");
   const changes = h("div.banners");
   const update = h("div.banners");
   const range = rangeControl();
@@ -355,10 +388,10 @@ function build() {
     h("div.colhead.srhead", { "aria-hidden": "true" }, h("span", null, "Session"), h("span", null, "Violations")),
     recentList);
   const lists = h("div.ovlists", null, top, recent);
-  const root = h("div.ov", null, banner, leftOut, changes, update,
+  const root = h("div.ov", null, banner, budgetStops, leftOut, changes, update,
     h("div.rollup", null, h("div.rollhead", null, h("h2", null, "Overview"), range), h("div.tiles", null, tiles)),
     empty, lists);
-  page = { root, banner, leftOut, changes, update, range, tiles, empty, lists, top, topList, topNote, recent, recentNote, recentAll, recentList };
+  page = { root, banner, budgetStops, leftOut, changes, update, range, tiles, empty, lists, top, topList, topNote, recent, recentNote, recentAll, recentList };
 }
 
 function renderTop(top) {
@@ -393,6 +426,7 @@ export function render(root) {
   const sources = ruleSources();
   const repo = repoName();
   renderBanner(page.banner, state);
+  renderBudgetStops(page.budgetStops);
   renderLeftOut(page.leftOut);
   renderChanges(page.changes);
   renderUpdate(page.update);
