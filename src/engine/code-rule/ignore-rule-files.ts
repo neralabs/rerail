@@ -91,7 +91,7 @@ export class IgnoreRuleFiles {
         const change = await this.#change(file, named.has(file) ? "tool" : "observed");
         if (change !== undefined) changes.push(change);
       }
-      await this.#watch(checkouts);
+      await this.#watch([...this.#pendingExcludes, ...checkouts]);
       return changes;
     });
   }
@@ -126,9 +126,9 @@ export class IgnoreRuleFiles {
   async #followConfiguration(): Promise<void> {
     if (!(await this.#configurationChanged())) return;
     for (const checkout of this.#checkouts) {
+      if (this.#pendingExcludes.has(checkout)) continue;
       const files = await this.#git.run(signal => gitExcludeFiles(checkout, { signal }));
       if (files === undefined) continue;
-      this.#pendingExcludes.delete(checkout);
       for (const file of files) this.#excludeFiles.add(file);
     }
   }

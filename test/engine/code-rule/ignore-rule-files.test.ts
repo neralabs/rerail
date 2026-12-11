@@ -20,7 +20,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
-  vi.restoreAllMocks();
+  vi.mocked(gitIgnoreAndConfigFiles).mockReset();
   await removeFolder(home);
 });
 
@@ -111,8 +111,9 @@ describe("IgnoreRuleFiles", () => {
     expect(await files.changes(look, [root])).toEqual([{ path: join(home, ".config", "git", "ignore"), via: "observed", ignoresMore: ["*.local"] }]);
   });
 
-  it("retries exclude-file discovery on the next look after a partial read left only configFiles stamped", async () => {
+  it("retries exclude-file discovery on the next look after a partial read left only configFiles stamped, without false widening on config writes", async () => {
     const root = await checkout(join(home, "repo"));
+    await appendFile(join(root, ".git", "info", "exclude"), "existing/\n");
     const actual = await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js");
     vi.mocked(gitIgnoreAndConfigFiles).mockImplementationOnce(async (cwd, options) => {
       const resolved = await actual.gitIgnoreAndConfigFiles(cwd, options);
@@ -120,9 +121,11 @@ describe("IgnoreRuleFiles", () => {
     });
 
     const files = await IgnoreRuleFiles.open(root, [root]);
-    // First look retries watching exclude files for `root` once `core.excludesFile` answers.
-    expect(await files.changes(look, [root])).toEqual([]);
+    // An unrelated git config write while `root` is pending must not report existing exclude patterns as new, and
+    // calling `changes` with an empty checkout list still retries the pending session root.
+    execFileSync("git", ["config", "user.name", "Rerail"], { cwd: root });
+    expect(await files.changes(look, [])).toEqual([]);
     await appendFile(join(root, ".git", "info", "exclude"), "retried/\n");
-    expect(await files.changes(look, [root])).toEqual([{ path: ".git/info/exclude", via: "observed", ignoresMore: ["retried/"] }]);
+    expect(await files.changes(look, [])).toEqual([{ path: ".git/info/exclude", via: "observed", ignoresMore: ["retried/"] }]);
   });
 });
