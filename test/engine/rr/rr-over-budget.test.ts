@@ -135,8 +135,25 @@ describe("budget stops of .rerail rule sets", () => {
     };
     rememberStop(repository, own(repository, "rule"), "deadline", BUDGETS, undefined, 0);
     expect(blockingStop(worktree, own(worktree, "rule"))).toBeDefined();
-    expect(blockingStop(worktree, own(worktree, "rule, changed here"))).toBeUndefined();
-    expect(blockingStop(repository, own(repository, "rule"))).toBeDefined();
+    const changedHere = own(worktree, "rule, changed here");
+    expect(blockingStop(worktree, changedHere)).toBeUndefined();
+    // Its run completing, or passing a budget too, is not a run of the rule the stop holds: the stop stays whole.
+    clearStop(worktree, changedHere);
+    expect(blockingStop(repository, own(repository, "rule"))?.ruleIds).toEqual(["mine"]);
+    rememberStop(worktree, changedHere, "deadline", BUDGETS, undefined, 5);
+    expect(blockingStop(repository, own(repository, "rule"))?.ruleIds).toEqual(["mine"]);
+    expect(budgetStops().map(stop => stop.passedIn)).toEqual([repository, worktree]);
+  });
+
+  it("names a rule of several files once, and a run of it ends the stop only with each of its files as it was", () => {
+    const twoFiles = { policies: [ruleFile("a"), ruleFile("a2", "second file")], options: {}, ids: ["a", "a"] };
+    rememberStop(main, twoFiles, "deadline", BUDGETS, undefined, 0);
+    expect(budgetStops().map(stop => stop.ruleIds)).toEqual([["a"]]);
+    clearStop(main, RULES);
+    expect(blockingStop(main, twoFiles)).toBeDefined();
+    // The same files in another order are another set, which runs: still the same rule.
+    clearStop(main, { ...twoFiles, policies: [...twoFiles.policies].reverse() });
+    expect(blockingStop(main, twoFiles)).toBeUndefined();
   });
 
   it("is another set's once the rules change, and a set's completed run ends the stops whose rules it all ran", () => {

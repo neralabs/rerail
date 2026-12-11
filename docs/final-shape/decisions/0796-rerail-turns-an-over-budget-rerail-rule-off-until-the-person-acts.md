@@ -32,7 +32,8 @@ it off, and says so on every surface the person and the agent read, with what br
    - the person chooses Try again in the dashboard (`repository_rules_try_again`, people only), for the rule or for
      every rule of the repository Rerail turned off.
    No time ends it. A rule a cold run of any set completed with, or that a later stop names, is taken out of a stop,
-   on disk, and a stop none of whose rules is left ends (`clearStop`, `rememberStop`).
+   on disk, where the run held it as the stop does (each of its files' bytes and values), and a stop none of whose
+   rules is left ends (`clearStop`, `rememberStop`).
 2. **Each check of the set is recorded as not checked**, a `budget-exceeded` coverage gap of each rule, as 0781 §5
    records it, saying that Rerail turned the rules off in every checkout of the repository, when, which checkout's run
    passed which budget, that they stay on in the person's settings, and what brings them back (`budgetStopMessage`).
@@ -42,6 +43,8 @@ it off, and says so on every surface the person and the agent read, with what br
    were skipped since and what brings it back, and the same facts as fields (`since`, `checkouts`). It is not counted
    among the rules that are on, in the rules list or the repository list (`repositoryRuleCounts`). The answer's entity
    tag carries `budgetStopsVersion`, since the stops are not in the database. The rule's own setting is untouched.
+   The answer reads stops by rule id for the whole repository: in a worktree whose own copy of a rule differs from
+   the stopped one, that rule runs, yet reads as turned off there too, until the stop ends.
 4. **The dashboard says so where the person looks.** The Overview opens with a banner naming the rules Rerail turned
    off, each opening its panel, with Try again for all of them; the rules list badges each `Turned off by Rerail`; its
    panel heads `Turned off by Rerail: over budget.` with the reason and a Try again button.

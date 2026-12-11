@@ -62,8 +62,9 @@ export interface RrRuleSet {
   readonly policies: readonly string[];
   readonly options: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /**
-   * The ids of the rules the policies are of, named in a budget stop (`BudgetStop.ruleIds`), so every rule a stop keeps
-   * from running is shown as turned off; no part of the set's identity.
+   * The id of the rule each policy is of, `ids[i]` that of `policies[i]` (a rule of several files names its id once for
+   * each), named in a budget stop (`BudgetStop.ruleIds`), so every rule a stop keeps from running is shown as turned
+   * off; no part of the set's identity.
    */
   readonly ids: readonly string[];
 }

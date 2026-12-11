@@ -11,8 +11,8 @@
  * - changes the rules' files (a pack update, an edit) or their options, or turns one off or on: that is another set,
  *   which runs;
  * - chooses Try again in the dashboard (`clearBudgetStops`).
- * A rule a cold run of any set ran since its stop, or that a later stop names, is no longer shown as turned off by it;
- * a stop none of whose rules is left ends.
+ * A rule a cold run of any set ran since its stop, or that a later stop names, is no longer shown as turned off by it,
+ * where that run held the same rule: its files' bytes and its values. A stop none of whose rules is left ends.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
@@ -49,7 +49,8 @@ export interface BudgetStop {
 const keptStopSchema = z.object({
   key: z.string(),
   repository: z.string(),
-  ruleIds: z.array(z.string()),
+  /** The set's rules it still shows as turned off, by id, each with what it was then (`ruleFingerprints`). */
+  rules: z.record(z.string(), z.string()),
   reason: z.enum(["deadline", "memory"]),
   budgets: z.object({ deadlineMs: z.number(), threads: z.number(), memoryBytes: z.number(), store: z.boolean() }),
   /** The deadline the run asked for before any override (null: the default), to read the budget as set now. */
@@ -108,6 +109,21 @@ export function repositoryOf(root: string): string {
 }
 
 /**
+ * Each rule of `rules` by id, with the digest of what it is: the bytes and values of each of its files. A run of a
+ * rule releases it from a stop only where the stop held that same rule, so a worktree whose own copy of a rule differs
+ * leaves the other checkouts' stop as it is.
+ */
+function ruleFingerprints(rules: RrRuleSet): Map<string, string> {
+  if (rules.ids.length !== rules.policies.length) throw new Error(`a .rerail rule set names ${rules.ids.length} rules for ${rules.policies.length} rule files`);
+  const parts = new Map<string, string[]>();
+  rules.policies.forEach((path, index) => {
+    const id = rules.ids[index]!;
+    parts.set(id, [...(parts.get(id) ?? []), JSON.stringify([ruleFileSha256(path) ?? null, rules.options[path] ?? null])]);
+  });
+  return new Map([...parts].map(([id, files]) => [id, createHash("sha256").update(JSON.stringify(files.sort())).digest("hex")]));
+}
+
+/**
  * What identifies `rules` over the checkout at `root` in its repository: their files, those inside the checkout (its
  * own `.rerail/rules`) relative to it, so another worktree's copy of the same rule is the same rule, with the bytes of
  * each, so an edit or a pack update, or a worktree whose copy differs, is another set; and their values.
@@ -147,15 +163,18 @@ function endRaised(all: Map<string, KeptStop>): void {
 }
 
 /**
- * Takes the rules `ids` out of the stops of `repository` but the one at `except`, ending each none of whose rules is
- * left: a later stop names them, or a run of them completed. Whether any stop changed.
+ * Takes the rules `held` names out of the stops of `repository` but the one at `except`, where a stop held each as it
+ * is now, ending each stop none of whose rules is left: a later stop names them, or a run of them completed. Whether
+ * any stop changed.
  */
-function release(all: Map<string, KeptStop>, repository: string, ids: readonly string[], except?: string): boolean {
+function release(all: Map<string, KeptStop>, repository: string, held: ReadonlyMap<string, string>, except?: string): boolean {
   let any = false;
   for (const [key, stop] of all) {
-    if (key === except || stop.repository !== repository || !stop.ruleIds.some(id => ids.includes(id))) continue;
-    stop.ruleIds = stop.ruleIds.filter(id => !ids.includes(id));
-    if (stop.ruleIds.length === 0) all.delete(key);
+    if (key === except || stop.repository !== repository) continue;
+    const same = Object.keys(stop.rules).filter(id => stop.rules[id] === held.get(id));
+    if (same.length === 0) continue;
+    for (const id of same) delete stop.rules[id];
+    if (Object.keys(stop.rules).length === 0) all.delete(key);
     any = true;
   }
   return any;
@@ -201,7 +220,7 @@ export function rememberStop(
   const stop: KeptStop = {
     key,
     repository,
-    ruleIds: [...rules.ids],
+    rules: Object.fromEntries(ruleFingerprints(rules)),
     reason,
     budgets: { ...budgets },
     asked: asked ?? null,
@@ -211,7 +230,7 @@ export function rememberStop(
     limit: configuredLimit(reason, asked ?? null, budgets),
   };
   all.set(key, stop);
-  release(all, repository, stop.ruleIds, key);
+  release(all, repository, ruleFingerprints(rules), key);
   changed();
   return { stop: view(stop), first: before === undefined };
 }
@@ -225,7 +244,7 @@ export function clearStop(root: string, rules: RrRuleSet): boolean {
   const all = stops();
   if (all.size === 0) return false;
   const own = all.delete(setKey(root, rules));
-  if (release(all, repositoryOf(root), rules.ids) || own) changed();
+  if (release(all, repositoryOf(root), ruleFingerprints(rules)) || own) changed();
   return own;
 }
 
@@ -237,7 +256,7 @@ export function clearBudgetStops(mine: (stop: BudgetStop) => boolean, ruleId?: s
   const all = stops();
   let cleared = 0;
   for (const [key, stop] of all) {
-    if (!mine(view(stop)) || (ruleId !== undefined && !stop.ruleIds.includes(ruleId))) continue;
+    if (!mine(view(stop)) || (ruleId !== undefined && !(ruleId in stop.rules))) continue;
     all.delete(key);
     cleared += 1;
   }
@@ -262,6 +281,6 @@ export function forgetBudgetStops(): void {
   version += 1;
 }
 
-function view({ key: _key, asked: _asked, limit: _limit, checkouts, ruleIds, ...rest }: KeptStop): BudgetStop {
-  return { ...rest, ruleIds: [...ruleIds], checkouts: [...checkouts] };
+function view({ key: _key, asked: _asked, limit: _limit, checkouts, rules, ...rest }: KeptStop): BudgetStop {
+  return { ...rest, ruleIds: Object.keys(rules), checkouts: [...checkouts] };
 }
