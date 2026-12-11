@@ -51,16 +51,20 @@ function noticingWalks(): Noticing {
 }
 
 /**
- * Writes `text` to `path`, in the watched worktree `root`, as one change. A write opens the file empty (it empties the
- * file, or makes it) before it writes the text, and on a loaded machine the two are far enough apart that a walk a
- * notice asks for can read the file empty and record that too, then the text as a second edit. No walk runs as the
- * write begins, and the notices of `root` wait until it ended.
+ * Writes `text` to `path`, in the watched worktree `root`, as one change made by a command of each of `sessions` running
+ * in `cwd` (`commanded`). A write opens the file empty (it empties the file, or makes it) before it writes the text, and
+ * on a loaded machine the two are far enough apart that a walk a notice asks for can read the file empty and record
+ * that too, then the text as a second edit. No walk runs as the write begins, and the notices of `root` wait until the
+ * command ended: a walk the notice pump asked for between the write and the command's end would find the change while
+ * the command still ran, which a session holds back from that walk and reads from the file at the walk after.
  */
-async function writeAsOneChange({ walks, watch }: Noticing, root: string, path: string, text: string): Promise<void> {
-  await walks.idle();
+async function commandWrites(sessions: readonly Session[], cwd: string, { walks, watch }: Noticing, root: string, path: string, text: string): Promise<void> {
   watch.hold(root);
   try {
-    await writeFile(path, text);
+    await commanded(sessions, cwd, async () => {
+      await walks.idle();
+      await writeFile(path, text);
+    });
   } finally {
     watch.release(root);
   }
@@ -184,7 +188,7 @@ describe("a walk of the other worktrees with change notices", () => {
     tracked = true;
     // Nothing in `w3` changed: only its index tells that the file counts now.
     await turn(noticed, everyWorktree);
-    await commanded([noticed, everyWorktree], w3, () => writeAsOneChange(noticing, w3, generated, "x = 2\n"));
+    await commandWrites([noticed, everyWorktree], w3, noticing, w3, generated, "x = 2\n");
     await turn(noticed, everyWorktree);
     expect(audited(noticed).at(-1)).toEqual([["written ../w3/src/gen.py"], undefined]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
@@ -197,7 +201,7 @@ describe("a walk of the other worktrees with change notices", () => {
     const second = await session(worktrees[1]!, checkouts, noticing.walks);
     await turn(first, second);
     stats.length = 0;
-    await commanded([second], worktrees[2]!, () => writeAsOneChange(noticing, worktrees[2]!, join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
+    await commandWrites([second], worktrees[2]!, noticing, worktrees[2]!, join(worktrees[2]!, "src", "a.py"), "old\nmine\n");
     await turn(first, second);
     // `w3`, its `src` and `src/a.py`, once for both sessions.
     expect(statsUnder(main, worktrees[2]!)).toEqual([0, 3]);
@@ -238,7 +242,7 @@ describe("a walk of the other worktrees with change notices", () => {
   it("records a file created in another worktree as walks of every worktree do", async () => {
     const { worktrees, checkouts } = await repository();
     const { noticed, everyWorktree, noticing } = await bothWays(worktrees[0]!, checkouts);
-    await commanded([noticed, everyWorktree], worktrees[2]!, () => writeAsOneChange(noticing, worktrees[2]!, join(worktrees[2]!, "src", "new.py"), "n = 1\n"));
+    await commandWrites([noticed, everyWorktree], worktrees[2]!, noticing, worktrees[2]!, join(worktrees[2]!, "src", "new.py"), "n = 1\n");
     await turn(noticed, everyWorktree);
     expect(audited(noticed)).toEqual([[["written ../w3/src/new.py"], undefined]]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
@@ -265,7 +269,7 @@ describe("a walk of the other worktrees with change notices", () => {
     git(w3, "checkout", "--quiet", "other");
     await turn(noticed, everyWorktree);
     await awaitClockAfter(join(w3, "src", "a.py"));
-    await commanded([noticed, everyWorktree], w3, () => writeAsOneChange(noticing, w3, join(w3, "src", "a.py"), "other\nmine\n"));
+    await commandWrites([noticed, everyWorktree], w3, noticing, w3, join(w3, "src", "a.py"), "other\nmine\n");
     await turn(noticed, everyWorktree);
     // The write after the switch is measured against the branch's text.
     expect(edits(noticed).at(-1)).toEqual([[{ path: "../w3/src/a.py", language: "python", previousText: "other\n", generatedText: "other\nmine\n" }], undefined]);
@@ -304,7 +308,7 @@ describe("a walk of the other worktrees with change notices", () => {
     await turn(...sessions);
     expect(edits(noticed)).toEqual([]);
     await awaitClockAfter(join(nested, "both.py"));
-    await commanded(sessions, nested, () => writeAsOneChange(noticing, worktrees[2]!, join(nested, "gone.py"), "gone\nours\nmine\n"));
+    await commandWrites(sessions, nested, noticing, worktrees[2]!, join(nested, "gone.py"), "gone\nours\nmine\n");
     await turn(...sessions);
     expect(edits(noticed)).toEqual([
       [[{ path: "../w3/lib/gone.py", language: "python", previousText: "gone\nours\n", generatedText: "gone\nours\nmine\n" }], undefined],
@@ -322,7 +326,7 @@ describe("a walk of the other worktrees with change notices", () => {
     for (const { bridge } of [noticed, everyWorktree]) await shell(bridge, "shell-1", () => undefined, added);
     await turn(noticed, everyWorktree);
     await awaitClockAfter(join(added, "src", "a.py"));
-    await commanded([noticed, everyWorktree], added, () => writeAsOneChange(noticing, added, join(added, "src", "a.py"), "old\nmine\n"));
+    await commandWrites([noticed, everyWorktree], added, noticing, added, join(added, "src", "a.py"), "old\nmine\n");
     await turn(noticed, everyWorktree);
     expect(audited(noticed).at(-1)).toEqual([["written ../w4/src/a.py"], undefined]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
@@ -337,7 +341,7 @@ describe("a walk of the other worktrees with change notices", () => {
     checkouts.splice(checkouts.indexOf(worktrees[2]!), 1);
     await turn(noticed, everyWorktree);
     expect(noticing.watch.unwatched).toEqual([worktrees[2]!]);
-    await commanded([noticed, everyWorktree], worktrees[1]!, () => writeAsOneChange(noticing, worktrees[1]!, join(worktrees[1]!, "src", "a.py"), "old\nmine\n"));
+    await commandWrites([noticed, everyWorktree], worktrees[1]!, noticing, worktrees[1]!, join(worktrees[1]!, "src", "a.py"), "old\nmine\n");
     await turn(noticed, everyWorktree);
     expect(audited(noticed)).toEqual([[["written ../w2/src/a.py"], undefined]]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
