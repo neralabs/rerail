@@ -1939,7 +1939,7 @@ type IndexEntries = { readonly ended: "printed"; readonly plain: string[]; reado
  * alone, so this is the whole index.
  */
 async function indexEntries(cwd: string, options: GitReadOptions): Promise<IndexEntries> {
-  const listing = listedPaths(await readGit(cwd, ["ls-files", "-z", "-v"], options.signal, MAX_LISTED_PATH_BYTES, "list-changed-files"));
+  const listing = listedPaths(await readGit(cwd, ["ls-files", "-z", "-v"], options.signal, MAX_LISTED_PATH_BYTES, "list-files"));
   if (listing.ended !== "printed") return listing;
   const plain: string[] = [];
   const marked: string[] = [];
@@ -2247,7 +2247,7 @@ export function gitUnmergedReader(): (cwd: string, options?: GitReadOptions) => 
  */
 export function gitTrackedIgnoredReader(): (cwd: string, options?: GitReadOptions) => Promise<string | undefined> {
   return gitIndexReader(
-    (cwd, signal) => gitStdout(cwd, ["ls-files", "--cached", "--ignored", "--exclude-standard", "-z"], signal, MAX_LISTED_PATH_BYTES, "list-changed-files"),
+    (cwd, signal) => gitStdout(cwd, ["ls-files", "--cached", "--ignored", "--exclude-standard", "-z"], signal, MAX_LISTED_PATH_BYTES, "list-files"),
     (held, now) => held === now,
   );
 }
