@@ -1,0 +1,89 @@
+.policy "rerail-no-todo-comments" revision 1
+.description "Ban TODO, FIXME, XXX and to-do comments in repository code; implement the deferred work or tell the user why it could not be done."
+.language rust
+.mode steer
+.scope include "native/src/**/*.rs", "tray/src/**/*.rs"
+.scope exclude "**/target/**", "**/fixtures/**", "**/*.generated.rs"
+
+// Rust companion policy to rerail-no-todo-comments.rerail: flags deferred-work markers
+// (TODO, FIXME, XXX, TO-DO, TO DO) in Rust line comments (`//`, `///`, `//!`) and block
+// comments (`/*`, `/**`, `/*!`), at the marker word itself (one finding per comment line).
+// Only comment AST nodes (`line_comment`, `block_comment`) are read, so identifiers
+// (`let mut todo = ...`), macros (`todo!()`), and string/raw-string literals never match.
+
+.decl rust_comment(c: node)
+rust_comment(c) :- kind(c, "line_comment").
+rust_comment(c) :- kind(c, "block_comment").
+
+.decl prose_follower(w: span)
+prose_follower(w) :- bare_candidate(_, _, _, w),
+    match("(?i:and|or|comments?|items?|lines?|lists|markers?|notes?|reports?|tags?|counts?|means?)", w).
+
+.decl bare_candidate(c: node, m: span, k: number, w: span)
+bare_candidate(c, M, 1, W) :- rust_comment(c),
+    match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+bare_candidate(c, M, 2, W) :- rust_comment(c),
+    match("(?s)[ \\t]*/[/*!]+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+bare_candidate(c, M, 2, W) :- rust_comment(c),
+    match("(?s).*(?:(?:/[/*!]+|[.!?:;])[ \\t]*\\n|\\n[ \\t]*\\*+[ \\t]*\\n)[ \\t]*\\*+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+bare_candidate(c, M, 3, W) :- rust_comment(c),
+    match("(?s)(?:.*\\n)?[^\\n]*(?:[.;!?]|--|—|–)[ \\t]+[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+bare_candidate(c, M, 4, W) :- rust_comment(c),
+    match("(?s)(?:.*\\n)?[^\\n]*(?:[:,][ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+
+.decl todo_comment(c: node, m: span, k: number)
+todo_comment(c, M, k) :- bare_candidate(c, M, k, W), !prose_follower(W).
+todo_comment(c, M, 5) :- rust_comment(c),
+    match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)(?:[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
+todo_comment(c, M, 5) :- rust_comment(c),
+    match("(?s)[ \\t]*/[/*!]+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
+todo_comment(c, M, 5) :- rust_comment(c),
+    match("(?s).*(?:(?:/[/*!]+|[.!?:;])[ \\t]*\\n|\\n[ \\t]*\\*+[ \\t]*\\n)[ \\t]*\\*+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
+todo_comment(c, M, 6) :- rust_comment(c),
+    match("(?s)(?:.*\\n)?[^\\n]*(?:(?:[.;:!?]|--|—|–)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]*[)\\]]?[ \\t]*[.!]?[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$).*", c).
+todo_comment(c, M, 7) :- rust_comment(c),
+    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*[(\\[\\]]|[ \\t]*:).*", c).
+todo_comment(c, M, 8) :- rust_comment(c),
+    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:to[- ]do))(?:\\([^)\\n]*\\))?[ \\t]*:.*", c).
+
+.violation TODO_COMMENT(at: span) "Actually implement the thing you've marked as to be done later (or tell the user why you couldn't), then remove this comment. Do not leave deferred-work markers (TODO, FIXME, XXX, to-do) or reword them to slip past the check."
+TODO_COMMENT(M) :- todo_comment(c, M, k), line(M, l),
+    k = min j : { todo_comment(c, M2, j), line(M2, l) }.
+
+.test catches_rust_todo_variants exactly
+    .fixture "native/src/example.rs" ```
+        /// TODO(#1568): wire incremental invalidation
+        pub fn run() {
+            //todo handle empty input
+            // TODO(alice) deduplicate entries
+            /* FIXME: remove fallback */
+            // to-do: emit metric
+            //! XXX: temporary shim
+        }
+        ```
+    .expect TODO_COMMENT at "native/src/example.rs":1
+    .expect TODO_COMMENT at "native/src/example.rs":3
+    .expect TODO_COMMENT at "native/src/example.rs":4
+    .expect TODO_COMMENT at "native/src/example.rs":5
+    .expect TODO_COMMENT at "native/src/example.rs":6
+    .expect TODO_COMMENT at "native/src/example.rs":7
+.end
+
+.test passes_rust_identifiers_strings_and_prose exactly
+    .fixture "native/src/worklist.rs" ```
+        /// Parses `# nosec` comments; an empty list is a blanket `# nosec` (`# nosec TODO`).
+        // `docs/d.md` is read as text (its TODO line); `tools/` is read without errors.
+        // TODO, FIXME and XXX are the rule's default terms.
+        pub fn walk(roots: Vec<String>) -> usize {
+            let mut todo = roots;
+            let sample = "// TODO(#1568): string literal";
+            let mut seen = 0;
+            while let Some(item) = todo.pop() {
+                if item != sample {
+                    seen += 1;
+                }
+            }
+            seen
+        }
+        ```
+.end

@@ -1,0 +1,189 @@
+.policy "rerail-no-todo-comments" revision 1
+.description "Ban TODO, FIXME, XXX and to-do comments in repository code; implement the deferred work or tell the user why it could not be done."
+.language typescript
+.mode steer
+.scope include "src/**/*.ts", "src/**/*.tsx", "src/**/*.mts", "src/**/*.cts", "src/**/*.js", "src/**/*.jsx", "src/**/*.mjs", "src/**/*.cjs", "journeys/**/*.ts", "journeys/**/*.tsx", "journeys/**/*.mts", "journeys/**/*.cts", "journeys/**/*.js", "journeys/**/*.jsx", "journeys/**/*.mjs", "journeys/**/*.cjs", "test/**/*.ts", "test/**/*.tsx", "test/**/*.mts", "test/**/*.cts", "test/**/*.js", "test/**/*.jsx", "test/**/*.mjs", "test/**/*.cjs", "integration/**/*.ts", "integration/**/*.tsx", "integration/**/*.mts", "integration/**/*.cts", "integration/**/*.js", "integration/**/*.jsx", "integration/**/*.mjs", "integration/**/*.cjs", "scripts/**/*.ts", "scripts/**/*.tsx", "scripts/**/*.mts", "scripts/**/*.cts", "scripts/**/*.js", "scripts/**/*.jsx", "scripts/**/*.mjs", "scripts/**/*.cjs", "conformance/**/*.ts", "conformance/**/*.tsx", "conformance/**/*.mts", "conformance/**/*.cts", "conformance/**/*.js", "conformance/**/*.jsx", "conformance/**/*.mjs", "conformance/**/*.cjs", "ui/**/*.ts", "ui/**/*.tsx", "ui/**/*.mts", "ui/**/*.cts", "ui/**/*.js", "ui/**/*.jsx", "ui/**/*.mjs", "ui/**/*.cjs", "e2e/**/*.ts", "e2e/**/*.tsx", "e2e/**/*.mts", "e2e/**/*.cts", "e2e/**/*.js", "e2e/**/*.jsx", "e2e/**/*.mjs", "e2e/**/*.cjs", "benchmark/**/*.ts", "benchmark/**/*.tsx", "benchmark/**/*.mts", "benchmark/**/*.cts", "benchmark/**/*.js", "benchmark/**/*.jsx", "benchmark/**/*.mjs", "benchmark/**/*.cjs"
+.scope exclude "**/*.d.ts", "**/*.d.mts", "**/*.d.cts", "**/fixtures/**", "packs/**", "**/node_modules/**", "**/*.generated.*", "**/generated/**", "**/dist/**"
+
+// Flags deferred-work markers in TypeScript and JavaScript comments: TODO, FIXME, XXX, TO-DO and TO DO
+// (`// todo`, `// TODO(#1568): ...`, `// [TODO] ...`, `/// FIXME`, ` * Todo ...`, `/* to-do: ... */`,
+// `// @todo ...`, `// Capped — TODO: ...`, `// @ts-expect-error TODO: ...`, `// ... (TODO)`), placed on
+// the marker word itself (one finding per comment line). The Rust part is rerail-no-todo-comments.rust.rerail.
+//
+// Only comment AST nodes are inspected, so string literals, template literals, regex literals and code
+// identifiers (`todo`, `todos`, `todoCount`, `it.todo`) never match. Also left alone:
+//   - names and compound tokens (`todo.json`, `todo-helper.ts`, `todo!()`, `xxx-large`, `XXX-XXX`,
+//     Jira's "To Do (...)");
+//   - lists of the marker words ("TODO, FIXME and XXX", "(FIXME, TODO, XXX)", "todo, skip");
+//   - prose where the word is a noun or subject ("TODO comments", "FIXME tags", "TODO lines",
+//     "Todo lists ...", "Todo item statuses", "todo reports ...", "XXX counts too", "; todo means ...");
+//   - wrapped mid-sentence block-comment continuation lines ("... reported as\n * todo in Vitest's ...");
+//   - ordinary "to do" prose ("what the model is asked to do:", "nothing left to do").
+
+// A follower word that turns a bare (untagged) marker word into prose talking about the marker itself
+// rather than an instruction to defer work.
+.decl prose_follower(w: span)
+prose_follower(w) :- bare_candidate(_, _, _, w),
+    match("(?i:and|or|comments?|items?|lines?|lists|markers?|notes?|reports?|tags?|counts?|means?)", w).
+
+// bare_candidate(c, m, k, w): a bare marker word M followed by a word W (filtered through !prose_follower).
+.decl bare_candidate(c: node, m: span, k: number, w: span)
+// 1. ALL-CAPS marker at the start of any comment line, followed by a word.
+bare_candidate(c, M, 1, W) :- kind(c, "comment"),
+    match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+// 2. Any-case marker opening a comment (`//`, `///`, `/*`, `/**`), or opening a new sentence/paragraph line
+//    inside a block comment (after `/*`, a blank `*` line, or a line ending in `.`, `!`, `?`, `:`, `;`),
+//    followed by a word. Wrapped mid-sentence continuation lines (`... reported as\n * todo in ...`) stay quiet.
+bare_candidate(c, M, 2, W) :- kind(c, "comment"),
+    match("(?s)[ \\t]*/[/*]+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+bare_candidate(c, M, 2, W) :- kind(c, "comment"),
+    match("(?s).*(?:(?:/[/*]+|[.!?:;])[ \\t]*\\n|\\n[ \\t]*\\*+[ \\t]*\\n)[ \\t]*\\*+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+// 3. Any-case marker opening a later sentence or clause (after `.`, `;`, `!`, `?`, `--`, `—`, `–`), followed by a word.
+bare_candidate(c, M, 3, W) :- kind(c, "comment"),
+    match("(?s)(?:.*\\n)?[^\\n]*(?:[.;!?]|--|—|–)[ \\t]+[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+// 4. ALL-CAPS marker later on a line (after `:`, `,`, a `@ts-...` directive, or ` (` / ` [`), followed by a word.
+bare_candidate(c, M, 4, W) :- kind(c, "comment"),
+    match("(?s)(?:.*\\n)?[^\\n]*(?:(?:[:,]|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
+
+// todo_comment(c, m, k): confirmed deferred-work marker M inside comment c from clause k.
+.decl todo_comment(c: node, m: span, k: number)
+// Clauses 1-4: bare marker word followed by a non-prose word.
+todo_comment(c, M, k) :- bare_candidate(c, M, k, W), !prose_follower(W).
+// 5. ALL-CAPS at line start, or any-case right after a comment opener / new block paragraph,
+//    followed by end-of-line or non-letter punctuation (e.g. `// TODO`, `// TODO - ...`, `/* fixme */`,
+//    but NOT comma-separated lists like `// TODO, FIXME and XXX` or hyphenated names like `xxx-large`).
+todo_comment(c, M, 5) :- kind(c, "comment"),
+    match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)(?:[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
+todo_comment(c, M, 5) :- kind(c, "comment"),
+    match("(?s)[ \\t]*/[/*]+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
+todo_comment(c, M, 5) :- kind(c, "comment"),
+    match("(?s).*(?:(?:/[/*]+|[.!?:;])[ \\t]*\\n|\\n[ \\t]*\\*+[ \\t]*\\n)[ \\t]*\\*+[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
+// 6. ALL-CAPS marker trailing at the end of a line after a clause boundary or in parens/brackets:
+//    `// Only the first page for now (TODO)`, `// Breaks across DST. FIXME`.
+todo_comment(c, M, 6) :- kind(c, "comment"),
+    match("(?s)(?:.*\\n)?[^\\n]*(?:(?:[.;:!?]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]*[)\\]]?[ \\t]*[.!]?[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$).*", c).
+// 7. Any-case marker with an explicit tag shape (`todo:`, `todo(#1568)`, `TODO[jeff]`, `[todo]`, `@todo`,
+//    `to-do:`, `To Do(#1):`) at a line start or after a clause boundary or directive.
+todo_comment(c, M, 7) :- kind(c, "comment"),
+    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:todo|fixme|xxx))(?:[ \\t]*[(\\[\\]]|[ \\t]*:).*", c).
+todo_comment(c, M, 8) :- kind(c, "comment"),
+    match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:to[- ]do))(?:\\([^)\\n]*\\))?[ \\t]*:.*", c).
+
+// Report at the marker word span itself (so a marker inside a multi-line block comment points to its
+// own line), at most once per line per comment.
+.violation TODO_COMMENT(at: span) "Actually implement the thing you've marked as to be done later (or tell the user why you couldn't), then remove this comment. Do not leave deferred-work markers (TODO, FIXME, XXX, to-do) or reword them to slip past the check."
+TODO_COMMENT(M) :- todo_comment(c, M, k), line(M, l),
+    k = min j : { todo_comment(c, M2, j), line(M2, l) }.
+
+.test catches_issue_tagged_and_basic_todos exactly
+    .fixture "journeys/support/candidate-features.ts" ```
+        export const FIRST_CORE_WITH_ENGINE_PACKAGES = "0.2.1";
+
+        // TODO(#1568): set to the first core release once one is tagged.
+        export const FIRST_CORE_RUNNING_RULES = "0.2.7";
+
+        // TODO(#1569): set to the first core release once one is tagged.
+        export const FIRST_CORE_MOVING_RULES = "0.2.7";
+        ```
+    .expect TODO_COMMENT at "journeys/support/candidate-features.ts":3
+    .expect TODO_COMMENT at "journeys/support/candidate-features.ts":6
+.end
+
+.test catches_evasion_variants_and_block_comments exactly
+    .fixture "src/runtime/cleanup-task.ts" ```
+        /**
+         * Synchronises pending work items.
+         * TODO(#42): add exponential backoff on transient failures
+         */
+        export async function syncWork(items: string[]): Promise<number> {
+          //todo handle empty batch cleanly
+          let done = 0;
+          for (const item of items) {
+            // TODO(alice) deduplicate before dispatch
+            if (!item) continue;
+            /* TODO: flush cache after write */
+            done += 1;
+          }
+          // to-do: emit telemetry counter
+          // FIXME: remove temporary fallback path
+          /// TODO - clean up old records
+          // [TODO] tag the commit
+          // @todo sign artifacts
+          // TO DO: publish notes
+          // Only the first page for now, TODO follow next until it runs out
+          // Works for now (TODO)
+          // Breaks across midnight. FIXME
+          // Reads only the top level; todo walk nested folders too
+          return done;
+        }
+        ```
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":3
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":6
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":9
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":11
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":14
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":15
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":16
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":17
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":18
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":19
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":20
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":21
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":22
+    .expect TODO_COMMENT at "src/runtime/cleanup-task.ts":23
+.end
+
+.test catches_jsdoc_lowercase_and_src_packs exactly
+    .fixture "src/packs/published-pack-client.ts" ```
+        /*
+         * Lists published packs.
+         *
+         * Todo cache the parsed response by content digest
+         */
+        export function listPacks(): string[] {
+          // FIXME [jeff] dedupe packs that appear under two names
+          return [];
+        }
+        /**
+         * Moves the cursor to the next row.
+         * fixme the cursor skips archived rows that are still visible
+         */
+        export function nextRow(i: number): number { return i + 1; }
+        ```
+    .expect TODO_COMMENT at "src/packs/published-pack-client.ts":4
+    .expect TODO_COMMENT at "src/packs/published-pack-client.ts":7
+    .expect TODO_COMMENT at "src/packs/published-pack-client.ts":12
+.end
+
+.test passes_strings_identifiers_prose_and_out_of_scope exactly
+    .fixture "src/engine/todo-helper.ts" ```
+        /**
+         * What the model is asked to do: break the rule, wait for Rerail's diagnostic, then restore the file.
+         * Values are scrubbed unless they are a placeholder (`changeme`, `xxx`, `${VAR}`).
+         * A test written with it.todo() is reported as
+         * todo in Vitest's JSON report, and skipped tests as skip.
+         */
+        // The command adds the pack, and then nothing is left to do.
+        // TODO, FIXME and XXX are the rule's default terms; a config may replace them.
+        // TODO comments and FIXME tags are discussed in prose here.
+        // XXX counts too: ruff reports it under its own code.
+        // A task's state is pass, fail or skip; todo means it was written with it.todo().
+        // Todo lists the agent keeps through TodoWrite are its own notes.
+        // To Do (Jira's default first column) and Backlog are both open.
+        // todo.json and todo-helper.ts and xxx-large and XXX-XXX are names.
+        export function countTodos(todos: readonly string[]): number {
+          const todoList = todos.filter(item => item.length > 0);
+          const pattern = /^\/\/\s*TODO(?:\([^)]*\))?:/iu;
+          const sample = "// TODO(#1568): example inside a string literal";
+          return todoList.filter(item => !pattern.test(item) && item !== sample).length;
+        }
+        ```
+    .fixture "packs/javascript/rules/example.ts" ```
+        // TODO: files under top-level packs/ are out of scope
+        export const x = 1;
+        ```
+    .fixture "src/types/api.d.ts" ```
+        // TODO: declaration files are out of scope
+        export declare const y: number;
+        ```
+.end

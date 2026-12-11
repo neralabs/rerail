@@ -814,6 +814,30 @@
           "text": "import { it } from \"vitest\";\nimport { stubUserHome } from \"../support/user-home.js\";\n\nit(\"uses isolated home\", () => {\n  stubUserHome(tempHome);\n});\n"
         }
       }
+    },
+    {
+      "id": "rerail-no-todo-comments",
+      "document": "rules/rerail-no-todo-comments.rerail",
+      "parts": [
+        "rules/rerail-no-todo-comments.rust.rerail"
+      ],
+      "title": "Implement deferred work instead of leaving TODO, FIXME, XXX or to-do comments",
+      "group": "Code hygiene",
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "journeys/support/candidate-features.ts",
+          "text": "// TODO(#1568): set to the first core release that runs a main checkout's `.rerail/rules/` in every checkout once one is tagged.\nexport const FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT = \"0.2.7\";\n"
+        },
+        "passes": {
+          "path": "journeys/support/candidate-features.ts",
+          "text": "/** The first core release that runs a main checkout's `.rerail/rules/` in every checkout (#1568, first tagged in v0.2.7). */\nexport const FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT = \"0.2.7\";\n"
+        }
+      }
     }
   ]
 }

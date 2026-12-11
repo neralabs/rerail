@@ -5,7 +5,7 @@ written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken be
 repository with a `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
 `docs/rule-packs.md`).
 
-The pack ships 37 rules: 17 in Steer mode, which steer the coding agent in the session, and 20 in Log mode, which only
+The pack ships 38 rules: 18 in Steer mode, which steer the coding agent in the session, and 20 in Log mode, which only
 record. A Steer rule matches nothing on `main` today. A rule is in Log when code the maintainers merged still breaks
 it, when the place the code should use does not exist yet, or when it should run a while before it steers. Each Log
 rule's Gaps say which, and what has to land before it can steer. Every rule is a code rule but
@@ -60,6 +60,7 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Testing | `rerail-test-deterministic-waits` | Fixed wall-clock sleeps or multi-tick real-timer polling in unit tests | Steer |
 | Testing | `rerail-test-no-wall-clock-ratio` | Wall-clock elapsed-time or timing-ratio assertions in tests | Steer |
 | Testing | `rerail-test-use-stub-user-home` | Direct `HOME` or `USERPROFILE` env stubbing in tests instead of `stubUserHome` | Steer |
+| Code hygiene | `rerail-no-todo-comments` | `TODO`, `FIXME`, `XXX`, `TO-DO` and `TO DO` deferred-work comments in TypeScript, JavaScript and Rust | Steer |
 
 ## Rule details
 
@@ -685,3 +686,24 @@ History: Built on #1143 (`git-locate.test.ts`), #1221 (`git.test.ts`), #1472 (`s
 (`tray.test.ts`). Verified against `packs/rerail/upstream/rerail-test/`.
 
 Gaps: 0 matches across the repository. Misses dynamic property keys computed outside a local constant, loop, or helper call.
+
+### `rerail-no-todo-comments`
+
+Flags deferred-work comment markers (`TODO`, `FIXME`, `XXX`, `TO-DO`, `TO DO`) across repository code in TypeScript,
+JavaScript (`src/`, `journeys/`, `test/`, `integration/`, `scripts/`, `conformance/`, `ui/`, `e2e/`, `benchmark/`) and
+Rust (`native/src/`, `tray/src/`), excluding declaration files, generated files, fixtures, top-level `packs/` and
+`node_modules/`. Catches evasion shapes that slip past naive `// TODO:` matching, including bare `//todo`,
+parenthesized issue or author tags (`// TODO(#1568): …`, `// TODO(alice) …`), bracketed tags (`// [TODO] …`,
+`// FIXME [jeff] …`), extra slashes or stars (`/// TODO …`, `//! XXX: …`), `@todo`, hyphenated/spaced forms
+(`// to-do: …`, `// TO DO: …`), mid-line clause markers (`// Works for now, TODO follow …`, `// … (TODO)`),
+directive-followed markers (`// @ts-expect-error TODO: …`), and marker lines inside multi-line block/JSDoc comments.
+Inspects comment AST nodes only, so string literals, template literals, regex literals, identifiers (`todo`, `todos`,
+`todoList`, `it.todo`), marker-word lists (`TODO, FIXME and XXX`), wrapped prose continuations and prose discussing
+marker words (`TODO comments`, `FIXME tags`, `Todo lists …`, `what the model is asked to do:`) pass.
+
+History: Built on #1575 (`journeys/support/candidate-features.ts` `// TODO(#1568): …` and `// TODO(#1569): …`), drafted
+and red-teamed through the `rule-builder` harness (14/14 golden cases and 40/40 red-team attacks), and cleaned up the
+five stale v0.2.3 `// TODO(PR …)` comments remaining in `journeys/support/candidate-features.ts`.
+
+Gaps: 0 matches across the repository. Misses a bare marker followed by one of the prose-about-markers nouns used as a
+verb (such as `// TODO comment out this branch`) and non-code files (`packs/`, `forest/`, Markdown).

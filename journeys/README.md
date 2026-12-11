@@ -66,8 +66,8 @@ test the core on `next`. A journey of a feature that `main` has and no release h
 gated on the candidate's version, never on probing for the feature (a probe would skip the check that catches a
 release losing it):
 
-1. Add `FIRST_CORE_<FEATURE>` to `support/candidate-features.ts`: the first core release that will have it, with a
-   `TODO` naming the pull request, to correct once that release is tagged.
+1. Add `FIRST_CORE_<FEATURE>` to `support/candidate-features.ts`: the first core release that will have it, noting the
+   pull request in its doc comment so the version can be updated once that release is tagged.
 2. In the journey, `if (predatesRelease(candidate.core, FIRST_CORE_<FEATURE>)) context.skip("<why>")`. A prerelease of
    that release counts as the release.
 
