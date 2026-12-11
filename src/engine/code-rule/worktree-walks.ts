@@ -23,6 +23,7 @@ import { CheckoutReaders } from "./attribution/checkout-reader.js";
 import { RepositoryClaims } from "./attribution/claims.js";
 import { CheckoutRegistrations } from "./attribution/registrations.js";
 import type { ObservedSource, ScanError, SessionReaders, Source, SourceScan } from "./code-rule-bridge.js";
+import { type ObservedFiles, shareObservation } from "./attribution/observation-strings.js";
 import type { TreeWatch } from "./tree-watch.js";
 import { lookMoved, type WalkFiles, type WorktreeLook, WorktreeLooks } from "./worktree-look.js";
 import { SharedTreeWatch, WorktreeNotices, type WorktreeRead } from "./worktree-notices.js";
@@ -196,7 +197,11 @@ export interface WorktreeScan {
 }
 
 /** A read of one worktree: what it found, and what it walked into and left out, which notices are weighed against. */
-export type WorktreeScanned = SourceScan & { readonly seen: WorktreeRead };
+export type WorktreeScanned = SourceScan & {
+  readonly seen: WorktreeRead;
+  /** Look up other checkout holders only when keeping the snapshot, after the scan's awaits. */
+  readonly strings?: { readonly commonGit: string; readonly peers: () => Iterable<ObservedFiles> } | undefined;
+};
 
 /** A session's part in one walk, taken as the walk begins. */
 export interface WatcherWalk {
@@ -253,6 +258,8 @@ export interface WorktreeWatcher {
 
 /** A session's watch of the shared walk. */
 export interface WorktreeWatch {
+  /** The owner's existing snapshots, shared by all its watches. */
+  readonly peerSources: (root: string, commonGit: string) => Iterable<ObservedFiles>;
   /**
    * Asks for a walk, which reads the session's worktrees and those of every session sharing one with them. It starts
    * once the last walk that answered this session's asks has been over for the gap (`WORKTREE_WALK_GAP_MS`), whatever
@@ -294,6 +301,7 @@ interface Watching {
 
 /** What the last read of a worktree found, kept to hand to sessions while nothing tells of a change there. */
 interface Kept {
+  readonly commonGit: string | undefined;
   readonly findings: Omit<WorktreeFindings, "texts" | "listed" | "byHead" | "inner">;
   /** Whether the read left something to try again: a folder it could not list, or a file it could not read. */
   readonly retry: boolean;
@@ -366,19 +374,22 @@ function observed({ text: _text, deleted: _deleted, ...kept }: Source): Observed
 }
 
 /** The snapshot a walk's scan of a worktree makes: the last one when nothing changed, else one keeping each unchanged observation. */
-function nextSnapshot(previous: WorktreeSnapshot | undefined, scan: SourceScan): { snapshot: WorktreeSnapshot; texts: Map<string, string> } {
+function nextSnapshot(previous: WorktreeSnapshot | undefined, scan: WorktreeScanned): { snapshot: WorktreeSnapshot; texts: Map<string, string> } {
+  const peers = scan.strings === undefined ? undefined : [...scan.strings.peers()];
   const sources = new Map<string, ObservedSource>();
   const texts = new Map<string, string>();
   for (const [path, source] of scan.sources) {
     if (source.text !== undefined) texts.set(path, source.text);
-    sources.set(path, keptObservation(previous?.sources.get(path), source));
+    const kept = keptObservation(previous?.sources.get(path), source, peers);
+    sources.set(kept.path, kept);
   }
   return { snapshot: previous !== undefined && holdsAll(previous, sources) ? previous : { sources }, texts };
 }
 
 /** The earlier observation of a source when the walk found it the same, else the walk's own, without its text. */
-function keptObservation(before: ObservedSource | undefined, source: Source): ObservedSource {
-  return before !== undefined && sameObservation(before, source) ? before : observed(source);
+function keptObservation(before: ObservedSource | undefined, source: Source, peers: readonly ObservedFiles[] | undefined): ObservedSource {
+  if (before !== undefined && sameObservation(before, source)) return before;
+  return peers === undefined ? observed(source) : shareObservation(source, before, peers);
 }
 
 /** Whether `snapshot` holds exactly these observations. */
@@ -535,6 +546,7 @@ export class WorktreeWalks {
   /** Every session watching, in the order they started: a worktree is read through the first that watches it. */
   readonly #watching: Watching[] = [];
   readonly #kept = new Map<string, Kept>();
+  readonly #readPeers = this.#peerSources.bind(this);
   /** Worktrees a walk began to read and has not kept findings of: the next walk reads them whatever the notices say. */
   readonly #owed = new Set<string>();
   /**
@@ -600,6 +612,7 @@ export class WorktreeWalks {
     this.#watching.push(watching);
     if (this.#watching.length === 1) this.#onWatching?.(true);
     return {
+      peerSources: this.#readPeers,
       request: () => this.#request(watching),
       pending: () => !watching.closed && watching.answered < watching.asked,
       settled: () => this.#settled(watching),
@@ -976,16 +989,31 @@ export class WorktreeWalks {
     this.#owed.add(root);
     this.#notices.reading(root);
     const readAt = Date.now();
+    const previous = this.#kept.get(root)?.findings.snapshot;
     const result = await this.#readWorktree(root, begun, state);
     if (result === undefined) return undefined;
-    const { texts: _texts, listed: _listed, byHead: _byHead, ...findings } = result.findings;
+    const { scan, listings } = result;
+    // No await between taking strings from other holders and publishing this snapshot for them to use.
+    const { snapshot, texts } = nextSnapshot(previous, scan);
+    tellRead(previous, snapshot);
+    const findings = {
+      snapshot, head: state.head, unmerged: state.unmerged, checkouts: scan.checkouts,
+      failedRoots: scan.failedRoots, leftOut: scan.seen.leftOut, errors: scan.errors, unread: scan.unread,
+    };
     if (this.#watched(root)) {
       this.#kept.set(root, {
-        findings, retry: retried(result.scan), skipped: state.skipped, look: state.look, readAt, trackedIgnored: state.trackedIgnored,
+        commonGit: scan.strings?.commonGit, findings, retry: retried(scan), skipped: state.skipped, look: state.look, readAt, trackedIgnored: state.trackedIgnored,
       });
       this.#owed.delete(root);
     }
-    return result.findings;
+    return { ...findings, texts, ...listings };
+  }
+
+  /** Observations still held for other linked checkouts of the same repository. */
+  *#peerSources(root: string, commonGit: string): Iterable<ObservedFiles> {
+    for (const [other, kept] of this.#kept) {
+      if (other !== root && kept.commonGit === commonGit) yield kept.findings.snapshot.sources;
+    }
   }
 
   /** What a walk hands on of a worktree it did not read: what was kept, no text, and Git's listing for a session's first sight. */
@@ -1021,9 +1049,8 @@ export class WorktreeWalks {
     root: string,
     begun: WalkBegun,
     read: Pick<WorktreeFindings, "head" | "unmerged"> & { readonly observedAt: number },
-  ): Promise<{ readonly findings: Omit<WorktreeFindings, "inner">; readonly scan: WorktreeScanned } | undefined> {
+  ): Promise<{ readonly listings: FirstSightListings; readonly scan: WorktreeScanned } | undefined> {
     const watchers = [...begun.walking.values()].filter(walk => walk.worktrees.has(root));
-    const previous = this.#kept.get(root)?.findings.snapshot;
     const request: WorktreeScan = {
       root,
       ...this.#lastRead(root),
@@ -1037,14 +1064,8 @@ export class WorktreeWalks {
       const scan = await walk.scan(request);
       if (scan === undefined) continue;
       this.#notices.read(root, scan.seen);
-      const { snapshot, texts } = nextSnapshot(previous, scan);
-      tellRead(previous, snapshot);
-      const listings = await listedFor(this.#git, { root, head: read.head, sources: snapshot.sources }, begun.firstSeen, scan.checkouts);
-      const findings = {
-        snapshot, texts, head: read.head, unmerged: read.unmerged, checkouts: scan.checkouts, ...listings,
-        failedRoots: scan.failedRoots, leftOut: scan.seen.leftOut, errors: scan.errors, unread: scan.unread,
-      };
-      return { findings, scan };
+      const listings = await listedFor(this.#git, { root, head: read.head, sources: scan.sources }, begun.firstSeen, scan.checkouts);
+      return { listings, scan };
     }
     return undefined;
   }

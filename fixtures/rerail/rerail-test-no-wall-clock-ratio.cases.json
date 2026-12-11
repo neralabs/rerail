@@ -1,0 +1,30 @@
+{
+  "caught": [
+    {
+      "path": "test/engine/secret-scrub.test.ts",
+      "content": "import { expect, it } from \"vitest\";\n\nit(\"scans in linear time\", () => {\n  const s1 = performance.now();\n  scrubSecrets(small);\n  const quarter = performance.now() - s1;\n  const s2 = performance.now();\n  scrubSecrets(large);\n  const whole = performance.now() - s2;\n  expect(whole).toBeLessThan(8 * quarter + 50);\n});\n"
+    },
+    {
+      "path": "test/daemon/daemon-tls.test.ts",
+      "content": "import { expect, it } from \"vitest\";\n\nit(\"refuses promptly\", async () => {\n  const started = performance.now();\n  await expect(loadDaemonTls(files)).rejects.toThrow(\"open to other users\");\n  expect(performance.now() - started).toBeLessThan(1_000);\n});\n"
+    },
+    {
+      "path": "test/engine/audit/audit-rule-provenance.test.ts",
+      "content": "import { expect, it } from \"vitest\";\n\nit(\"reads fast\", () => {\n  const began = Date.now();\n  readAudits();\n  const elapsed = Date.now() - began;\n  expect(elapsed).toBeLessThan(25);\n});\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "test/api/api-repository-context-cost.test.ts",
+      "content": "import { expect, it } from \"vitest\";\n\nit(\"uses bounded SQL queries\", () => {\n  const queries = countQueries(() => loadContext());\n  expect(queries).toBeLessThanOrEqual(4);\n});\n"
+    },
+    {
+      "path": "test/daemon/checkout-pruning.test.ts",
+      "content": "import { expect, it } from \"vitest\";\n\nasync function until(cond: () => boolean, timeoutMs: number): Promise<void> {\n  const deadline = Date.now() + timeoutMs;\n  while (!cond() && Date.now() < deadline) await new Promise(r => setTimeout(r, 20));\n}\n\nit(\"prunes checkout\", async () => {\n  await until(() => pruned(), 5_000);\n  expect(pruned()).toBe(true);\n});\n"
+    },
+    {
+      "path": "test/daemon/fake-clock.test.ts",
+      "content": "import { expect, it, vi } from \"vitest\";\n\nit(\"tracks fake elapsed time\", () => {\n  vi.useFakeTimers();\n  const start = Date.now();\n  vi.advanceTimersByTime(500);\n  expect(Date.now() - start).toBeLessThan(1_000);\n});\n"
+    }
+  ]
+}

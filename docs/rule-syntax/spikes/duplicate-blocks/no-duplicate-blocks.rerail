@@ -1,0 +1,820 @@
+.policy "no-duplicate-blocks" revision 2
+.description "No block of 30 or more consecutive lines appears twice in the repository: across files, or twice in one file."
+.mode steer
+.scope include "src/**", "test/**", "packs/**"
+.scope text "**/*"
+// Left out: what is copied on purpose or not written by hand. Pack rules (JSON, translated from upstream or
+// generated), licence texts, lock files, fixtures and snapshots, generated and minified files, and binaries.
+.scope exclude "**/node_modules/**", "**/*.d.ts", "**/*.min.js", "**/*.map", "packs/*/rules/**", "packs/*/candidates/**", "**/LICENSE*", "**/licenses/**", "**/LICENSES/**", "**/NOTICE*", "**/*.lock", "**/package-lock.json", "**/fixtures/**", "**/__snapshots__/**", "**/*.snap", "**/*.expected.*", "**/*.generated.*", "**/generated/**", "**/*.png", "**/*.jpg", "**/*.gif", "**/*.ico", "**/*.svg", "**/*.wasm", "**/*.gz", "**/*.zip", "**/*.sqlite", "**/*.bin", "**/*.woff", "**/*.woff2", "**/*.ttf", "**/*.pdf"
+// Duplicated code, as jscpd or PMD's CPD find it, by lines: a run of 30 or more consecutive lines that is somewhere
+// else too. Each copy is reported once, at its first line, naming the other copies.
+//
+// The files are read as text (`.scope text`): no tree is needed, so no file is parsed, and every language is read
+// the same way.
+//
+// Which lines count is core's clone_line: each line's whitespace runs become one space, and the line is trimmed; it
+// counts unless it is blank, or a comment's line: it starts with `//`, `/*` or `*` (a JSDoc block's inner and closing
+// lines), or, in a language whose adapter marks `#` as a line comment (such as Python), with `#`. So a copy that was
+// re-indented, or had blank lines or comments added, is still the same block. A line inside a block comment that does
+// not start with `*` counts, as the text alone cannot tell it from code.
+//
+// How it works:
+//   1. Per file. clone_line numbers a file's counted lines and gives each a rolling hash, natively; the window of 30
+//      counted lines from line i is one join, clone_line(d, i, …) with clone_line(d, i + 29, …), and its key is
+//      @window_key of the two hashes: a number made of the lines' text alone, never their positions.
+//   2. Across files: dup_key(k), the only relation declared cross_file for the count, holds a key alone: one that
+//      two places share. A file hands on its keys with how many windows of its own have each (win_n), so a line
+//      edit that moves a block, without changing it, changes nothing dup_key reads.
+//   3. The windows whose key is in dup_key are duplicated; consecutive ones (by index) are one run, and the run is the
+//      block reported, from its first window's first line to its last window's last line.
+//   4. The other copies are named by the places where the run's first key also occurs, as text ("src/a.ts:12"):
+//      dup_place, declared cross_file, holds the places of the keys runs start with, and no other.
+
+// ---- 1. per file: windows ------------------------------------------------------------------------------------
+// window(n): a block is this many counted lines or more.
+.decl window(n: number)
+window(30).
+// win(d, i, k): the window of counted lines from line i of document d has key k.
+.decl win(d: number, i: number, k: number)
+win(d, i, k) :- window(n), clone_line(d, i, _, b, _), j = i + n - 1, clone_line(d, j, _, _, a), k = @window_key(b, a, n).
+// win_n(d, k, c): document d has c windows of key k. What the file hands on: no line.
+.decl win_n(d: number, k: number, c: number)
+win_n(d, k, c) :- win(d, _, k), c = count : { win(d, _, k) }.
+
+// ---- 2. across files: the keys two places share ------------------------------------------------------------
+// A key and nothing else: the repository's duplicated windows, as a set.
+.decl dup_key(k: number) cross_file
+dup_key(k) :- win_n(_, k, c), c > 1.
+dup_key(k) :- win_n(d, k, _), win_n(e, k, _), d != e.
+
+// ---- 3. per file again: runs of duplicated windows ----------------------------------------------------------
+.decl dup_at(d: number, i: number, k: number)
+dup_at(d, i, k) :- win(d, i, k), dup_key(k).
+// A run starts at a duplicated window whose window before is not one, and ends at one whose window after is not.
+.decl dup_start(d: number, s: number, k: number)
+dup_start(d, s, k) :- dup_at(d, s, k), p = s - 1, !dup_at(d, p, _).
+.decl dup_end(d: number, e: number)
+dup_end(d, e) :- dup_at(d, e, _), x = e + 1, !dup_at(d, x, _).
+// run_first(d, s, a): the run from window s starts on line a. run_last(d, s, z, c): it ends on line z, after c
+// counted lines. Each reads clone_line at an index it has bound: in one rule with both reads, the plan joined every
+// counted line of a file with every other one before it knew the indexes.
+.decl run_first(d: number, s: number, a: number)
+run_first(d, s, a) :- dup_start(d, s, _), clone_line(d, s, a, _, _).
+.decl run_last(d: number, s: number, z: number, c: number)
+run_last(d, s, z, c) :- dup_start(d, s, _), e = min x : { dup_end(d, x), x >= s }, window(n), c = e - s + n,
+    last = e + n - 1, clone_line(d, last, z, _, _).
+// block(d, s, a, z, c): the run from window s covers lines a to z, c counted lines.
+.decl block(d: number, s: number, a: number, z: number, c: number)
+block(d, s, a, z, c) :- run_first(d, s, a), run_last(d, s, z, c).
+
+// ---- 4. the other copies, named by their places -----------------------------------------------------------------
+// dup_place(k, w): a window of key k starts at w ("path:line"), for the keys a run starts with.
+.decl dup_place(k: number, w: symbol) cross_file
+dup_place(k, w) :- dup_start(_, _, k), win(e, i, k), clone_line(e, i, l, _, _), doc(e, p, _), w = cat(p, ":", to_string(l)).
+// copy_of(d, s, ws): the block from window s of document d is also at each place of ws, in text order.
+.decl copy_of(d: number, s: number, ws: symbol)
+copy_of(d, s, ws) :- dup_start(d, s, k), block(d, s, a, _, _), doc(d, p, _), own = cat(p, ":", to_string(a)),
+    ws = join w by w sep ", " : { dup_place(k, w), w != own }.
+
+// One finding at each copy's first line.
+.violation DUPLICATE_BLOCK(at: loc, a: number, z: number, n: number, others: symbol)
+    "Lines {a}-{z} ({n} lines of code) are also at {others}: extract the shared code"
+DUPLICATE_BLOCK(@place(p, a), a, z, n, ws) :- copy_of(d, s, ws), block(d, s, a, z, n), doc(d, p, _).
+
+// ---- tests (decision 0130): rerail-engine test-rr <this file> --------------------------------------------------
+.test thirty_shared_lines_are_reported_in_both_files exactly
+    .fixture "src/a.ts" ```
+        import { x } from "./x";
+
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        export const onlyA = 1;
+        ```
+    .fixture "src/b.ts" ```
+        export function b() {
+          return 2;
+        }
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .expect DUPLICATE_BLOCK at "src/a.ts":3
+    .expect DUPLICATE_BLOCK at "src/b.ts":4
+.end
+
+.test twenty_nine_shared_lines_are_not
+    .fixture "src/a.ts" ```
+        import { x } from "./x";
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        export const onlyA = 1;
+        ```
+    .fixture "src/b.ts" ```
+        export const onlyB = 2;
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        export const tailB = 3;
+        ```
+    .expect count DUPLICATE_BLOCK = 0
+.end
+
+.test whitespace_blank_and_comment_lines_do_not_count exactly
+    .fixture "src/a.ts" ```
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .fixture "src/b.ts" ```
+        function wrap() {
+        const a01   =   compute("a",  1,  7);
+            const a02   =   compute("a",  2,  3);
+        const a03   =   compute("a",  3,  10);
+            const a04   =   compute("a",  4,  6);
+        const a05   =   compute("a",  5,  2);
+            const a06   =   compute("a",  6,  9);
+        const a07   =   compute("a",  7,  5);
+            const a08   =   compute("a",  8,  1);
+        const a09   =   compute("a",  9,  8);
+            const a10   =   compute("a",  10,  4);
+
+        const a11   =   compute("a",  11,  0);
+            const a12   =   compute("a",  12,  7);
+        const a13   =   compute("a",  13,  3);
+            const a14   =   compute("a",  14,  10);
+        const a15   =   compute("a",  15,  6);
+            const a16   =   compute("a",  16,  2);
+        const a17   =   compute("a",  17,  9);
+            const a18   =   compute("a",  18,  5);
+        const a19   =   compute("a",  19,  1);
+            const a20   =   compute("a",  20,  8);
+        // a note the copy added
+        /**
+         * and a doc block
+         */
+        const a21   =   compute("a",  21,  4);
+            const a22   =   compute("a",  22,  0);
+        const a23   =   compute("a",  23,  7);
+            const a24   =   compute("a",  24,  3);
+        const a25   =   compute("a",  25,  10);
+            const a26   =   compute("a",  26,  6);
+        const a27   =   compute("a",  27,  2);
+            const a28   =   compute("a",  28,  9);
+        const a29   =   compute("a",  29,  5);
+            const a30   =   compute("a",  30,  1);
+        }
+        ```
+    .expect DUPLICATE_BLOCK at "src/a.ts":1
+    .expect DUPLICATE_BLOCK at "src/b.ts":2
+.end
+
+.test a_forty_five_line_copy_is_one_block exactly
+    .fixture "src/a.ts" ```
+        export const head = 0;
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        const a31 = compute("a", 31, 8);
+        const a32 = compute("a", 32, 4);
+        const a33 = compute("a", 33, 0);
+        const a34 = compute("a", 34, 7);
+        const a35 = compute("a", 35, 3);
+        const a36 = compute("a", 36, 10);
+        const a37 = compute("a", 37, 6);
+        const a38 = compute("a", 38, 2);
+        const a39 = compute("a", 39, 9);
+        const a40 = compute("a", 40, 5);
+        const a41 = compute("a", 41, 1);
+        const a42 = compute("a", 42, 8);
+        const a43 = compute("a", 43, 4);
+        const a44 = compute("a", 44, 0);
+        const a45 = compute("a", 45, 7);
+        ```
+    .fixture "src/b.ts" ```
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        const a31 = compute("a", 31, 8);
+        const a32 = compute("a", 32, 4);
+        const a33 = compute("a", 33, 0);
+        const a34 = compute("a", 34, 7);
+        const a35 = compute("a", 35, 3);
+        const a36 = compute("a", 36, 10);
+        const a37 = compute("a", 37, 6);
+        const a38 = compute("a", 38, 2);
+        const a39 = compute("a", 39, 9);
+        const a40 = compute("a", 40, 5);
+        const a41 = compute("a", 41, 1);
+        const a42 = compute("a", 42, 8);
+        const a43 = compute("a", 43, 4);
+        const a44 = compute("a", 44, 0);
+        const a45 = compute("a", 45, 7);
+        ```
+    .decl reported(p: symbol, a: number, z: number, n: number, other: symbol)
+    reported(p, a, z, n, w) :- block(d, s, a, z, n), doc(d, p, _), copy_of(d, s, w).
+    .expect only reported("src/a.ts", 2, 46, 45, "src/b.ts:1")
+    .expect only reported("src/b.ts", 1, 45, 45, "src/a.ts:2")
+    .expect DUPLICATE_BLOCK at "src/a.ts":2
+    .expect DUPLICATE_BLOCK at "src/b.ts":1
+.end
+
+.test a_block_twice_in_one_file exactly
+    .fixture "src/a.ts" ```
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        export const between = 1;
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .expect DUPLICATE_BLOCK at "src/a.ts":1
+    .expect DUPLICATE_BLOCK at "src/a.ts":32
+.end
+
+.test three_copies_give_one_finding_at_each exactly
+    .fixture "src/a.ts" ```
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .fixture "src/b.ts" ```
+        export const b = 1;
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .fixture "test/c.test.ts" ```
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .decl reported(p: symbol, a: number, ws: symbol)
+    reported(p, a, ws) :- copy_of(d, s, ws), block(d, s, a, _, _), doc(d, p, _).
+    .expect only reported("src/a.ts", 1, "src/b.ts:2, test/c.test.ts:1")
+    .expect only reported("src/b.ts", 2, "src/a.ts:1, test/c.test.ts:1")
+    .expect only reported("test/c.test.ts", 1, "src/a.ts:1, src/b.ts:2")
+    .expect DUPLICATE_BLOCK at "src/a.ts":1
+    .expect DUPLICATE_BLOCK at "src/b.ts":2
+    .expect DUPLICATE_BLOCK at "test/c.test.ts":1
+.end
+
+.test python_hash_comments_do_not_count exactly
+    .fixture "test/a.py" ```
+        value_01 = compute('p', 1, 5)
+        value_02 = compute('p', 2, 10)
+        value_03 = compute('p', 3, 2)
+        value_04 = compute('p', 4, 7)
+        value_05 = compute('p', 5, 12)
+        value_06 = compute('p', 6, 4)
+        value_07 = compute('p', 7, 9)
+        value_08 = compute('p', 8, 1)
+        value_09 = compute('p', 9, 6)
+        value_10 = compute('p', 10, 11)
+        value_11 = compute('p', 11, 3)
+        value_12 = compute('p', 12, 8)
+        value_13 = compute('p', 13, 0)
+        value_14 = compute('p', 14, 5)
+        value_15 = compute('p', 15, 10)
+        value_16 = compute('p', 16, 2)
+        value_17 = compute('p', 17, 7)
+        value_18 = compute('p', 18, 12)
+        value_19 = compute('p', 19, 4)
+        value_20 = compute('p', 20, 9)
+        value_21 = compute('p', 21, 1)
+        value_22 = compute('p', 22, 6)
+        value_23 = compute('p', 23, 11)
+        value_24 = compute('p', 24, 3)
+        value_25 = compute('p', 25, 8)
+        value_26 = compute('p', 26, 0)
+        value_27 = compute('p', 27, 5)
+        value_28 = compute('p', 28, 10)
+        value_29 = compute('p', 29, 2)
+        value_30 = compute('p', 30, 7)
+        ```
+    .fixture "test/b.py" ```
+        import os
+        value_01 = compute('p', 1, 5)
+        value_02 = compute('p', 2, 10)
+        value_03 = compute('p', 3, 2)
+        value_04 = compute('p', 4, 7)
+        value_05 = compute('p', 5, 12)
+        value_06 = compute('p', 6, 4)
+        value_07 = compute('p', 7, 9)
+        value_08 = compute('p', 8, 1)
+        value_09 = compute('p', 9, 6)
+        value_10 = compute('p', 10, 11)
+        value_11 = compute('p', 11, 3)
+        value_12 = compute('p', 12, 8)
+        value_13 = compute('p', 13, 0)
+        value_14 = compute('p', 14, 5)
+        value_15 = compute('p', 15, 10)
+        # a note
+        value_16 = compute('p', 16, 2)
+        value_17 = compute('p', 17, 7)
+        value_18 = compute('p', 18, 12)
+        value_19 = compute('p', 19, 4)
+        value_20 = compute('p', 20, 9)
+        value_21 = compute('p', 21, 1)
+        value_22 = compute('p', 22, 6)
+        value_23 = compute('p', 23, 11)
+        value_24 = compute('p', 24, 3)
+        value_25 = compute('p', 25, 8)
+        value_26 = compute('p', 26, 0)
+        value_27 = compute('p', 27, 5)
+        value_28 = compute('p', 28, 10)
+        value_29 = compute('p', 29, 2)
+        value_30 = compute('p', 30, 7)
+        ```
+    .expect DUPLICATE_BLOCK at "test/a.py":1
+    .expect DUPLICATE_BLOCK at "test/b.py":2
+.end
+
+.test declaration_files_pack_rules_and_licences_are_out_of_scope
+    .fixture "src/a.ts" ```
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .fixture "src/a.d.ts" ```
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .fixture "packs/p/rules/r.json" ```
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .fixture "packs/p/LICENSE" ```
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .fixture "test/fixtures/a.ts" ```
+        const a01 = compute("a", 1, 7);
+        const a02 = compute("a", 2, 3);
+        const a03 = compute("a", 3, 10);
+        const a04 = compute("a", 4, 6);
+        const a05 = compute("a", 5, 2);
+        const a06 = compute("a", 6, 9);
+        const a07 = compute("a", 7, 5);
+        const a08 = compute("a", 8, 1);
+        const a09 = compute("a", 9, 8);
+        const a10 = compute("a", 10, 4);
+        const a11 = compute("a", 11, 0);
+        const a12 = compute("a", 12, 7);
+        const a13 = compute("a", 13, 3);
+        const a14 = compute("a", 14, 10);
+        const a15 = compute("a", 15, 6);
+        const a16 = compute("a", 16, 2);
+        const a17 = compute("a", 17, 9);
+        const a18 = compute("a", 18, 5);
+        const a19 = compute("a", 19, 1);
+        const a20 = compute("a", 20, 8);
+        const a21 = compute("a", 21, 4);
+        const a22 = compute("a", 22, 0);
+        const a23 = compute("a", 23, 7);
+        const a24 = compute("a", 24, 3);
+        const a25 = compute("a", 25, 10);
+        const a26 = compute("a", 26, 6);
+        const a27 = compute("a", 27, 2);
+        const a28 = compute("a", 28, 9);
+        const a29 = compute("a", 29, 5);
+        const a30 = compute("a", 30, 1);
+        ```
+    .expect count DUPLICATE_BLOCK = 0
+.end
+
