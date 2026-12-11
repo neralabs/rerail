@@ -4,40 +4,52 @@ import {
 } from "../engine/adapter-contract.js";
 import type { ReportedPreimage } from "../engine/code-rule/tool-result/reported-preimage.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
+import {
+  decodeEngineRefusal,
+  decodeRerailEventResult,
+  encodeEngineRefusal,
+  encodeEngineRequest,
+  encodeReceiptRequest,
+  EVENT_ANSWER_HEADER,
+  EVENT_ANSWER_WITH_FACTS,
+  EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
+  eventErrorCode,
+  INACTIVE_SESSION,
+  InactiveSessionError,
+  RERAIL_EVENT_ERROR_CODES,
+  RERAIL_EVENT_MAX_FRAME_BYTES,
+  RERAIL_EVENT_PROTOCOL_PREFACE,
+  type EngineRuntimeConfiguration,
+  type RerailEventErrorCode,
+  type RerailEventErrorFrame,
+  type RerailEventResultFrame,
+  type RerailEventSuccessFrame,
+  type SteerReceipt,
+} from "./daemon/event-wire.js";
 
-export const RERAIL_EVENT_PROTOCOL_PREFACE = "RERAIL-EVENTS/1";
-export const INACTIVE_SESSION = "inactive-session";
+export {
+  decodeEngineRefusal,
+  decodeRerailEventResult,
+  encodeEngineRefusal,
+  encodeEngineRequest,
+  encodeReceiptRequest,
+  EVENT_ANSWER_HEADER,
+  EVENT_ANSWER_WITH_FACTS,
+  EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
+  eventErrorCode,
+  INACTIVE_SESSION,
+  InactiveSessionError,
+  RERAIL_EVENT_MAX_FRAME_BYTES,
+  RERAIL_EVENT_PROTOCOL_PREFACE,
+  type EngineRuntimeConfiguration,
+  type RerailEventErrorCode,
+  type RerailEventErrorFrame,
+  type RerailEventResultFrame,
+  type RerailEventSuccessFrame,
+  type SteerReceipt,
+};
 
-/** The codes an error frame of the event stream may carry. */
-const RERAIL_EVENT_ERROR_CODES = ["invalid-event", INACTIVE_SESSION, "unsupported-version", "internal-error", "overloaded"] as const;
-export type RerailEventErrorCode = (typeof RERAIL_EVENT_ERROR_CODES)[number];
 const EventErrorCodeSchema = z.enum(RERAIL_EVENT_ERROR_CODES);
-
-/**
- * An event for a session the runtime has not started or has ended; the event stream answers it as `inactive-session`.
- * The stream reads the `code`, not the class, so an event loop may throw any `Error` whose `code` is `inactive-session`.
- */
-export class InactiveSessionError extends Error {
-  readonly code = INACTIVE_SESSION;
-
-  constructor(sessionId: string) {
-    super(`Inactive session: ${sessionId}`);
-  }
-}
-
-/**
- * The protocol's code `error` carries in its `code`, or undefined for an error with none or with another kind of code
- * (a system call's `ENOENT`). Read by `code`, not by class: `build:events` bundles the stream with its own copy of each
- * class, so an error thrown from the package's other entry points is of another class. The daemon writes this code
- * beside the message of an event it refuses, and the stream's client gives it back to the error it throws
- * (`answerEngineRequest`, `postEngineEvent`), so a frame says the same in a build from a checkout and in an installed one.
- */
-export function eventErrorCode(error: unknown): RerailEventErrorCode | undefined {
-  if (!(error instanceof Error) || !("code" in error)) return undefined;
-  const code = EventErrorCodeSchema.safeParse(error.code);
-  return code.success ? code.data : undefined;
-}
-export const RERAIL_EVENT_MAX_FRAME_BYTES = 1024 * 1024;
 
 const SessionSchema = z.object({
   host: z.enum(RERAIL_HOSTS),
@@ -89,7 +101,6 @@ export const SteerReceiptSchema = z.object({
   receiptId: z.string().min(1),
   ruleIds: z.array(z.string()),
 }).strict();
-export type SteerReceipt = z.infer<typeof SteerReceiptSchema>;
 
 /** A rule a delivery names, for the person's line (`SteerRule`). */
 export const SteerRuleSchema = z.object({
@@ -124,21 +135,6 @@ const DeliverySchema: z.ZodType<AdapterDelivery> = z.object({
 
 const EventFrameSchema = z.object({ event: AdapterEventSchema }).strict();
 
-/**
- * The header a hook sends with an event when it reads the answer's `dashboard` and `sessionNote`, with the answer
- * version it reads. The answer schema is strict, so a daemon adds those fields only for a hook that asks: a hook
- * older than them refuses an answer that carries them. A daemon older than them ignores the header and answers without
- * them, and the hook then reads both from the daemon's HTTP API as before.
- */
-export const EVENT_ANSWER_HEADER = "x-rerail-event-answer";
-/** The answer version that adds `dashboard` and `sessionNote`. */
-export const EVENT_ANSWER_WITH_FACTS = 2;
-/**
- * The answer version whose `sessionNote` may say `accepted: false` (`SessionNoteRules`); a daemon tells a hook that
- * reads an older one the note of a checkout not set up instead, which that hook's strict schema takes.
- */
-export const EVENT_ANSWER_WITH_UNACCEPTED_NOTE = 3;
-
 const SessionNoteRulesSchema: z.ZodType<SessionNoteRules> = z.discriminatedUnion("setUp", [
   z.object({ setUp: z.literal(true), ruleCount: z.number().int().nonnegative().nullable() }).strict(),
   z.object({ setUp: z.literal(false), accepted: z.literal(false).exactOptional() }).strict(),
@@ -159,41 +155,12 @@ const EventErrorFrameSchema = z.object({
 }).strict();
 
 export type RerailEventFrame = z.infer<typeof EventFrameSchema>;
-export type RerailEventSuccessFrame = z.infer<typeof EventSuccessFrameSchema>;
-export type RerailEventErrorFrame = z.infer<typeof EventErrorFrameSchema>;
-export type RerailEventResultFrame = RerailEventSuccessFrame | RerailEventErrorFrame;
-
-export function decodeRerailEventResult(text: string): RerailEventSuccessFrame {
-  return EventSuccessFrameSchema.parse(JSON.parse(text));
-}
 
 export function decodeRerailEventFrame(line: string): RerailEventFrame {
   if (Buffer.byteLength(line, "utf8") > RERAIL_EVENT_MAX_FRAME_BYTES) {
     throw new RangeError(`Rerail event frame exceeds ${RERAIL_EVENT_MAX_FRAME_BYTES} bytes`);
   }
   return EventFrameSchema.parse(JSON.parse(line));
-}
-
-/**
- * The body of the daemon's answer to a request it could not run: the error's message under `error`, as every daemon
- * writes it, and the protocol's code beside it when the error carries one (`eventErrorCode`). A client older than the
- * code reads the body as text.
- */
-const EngineRefusalSchema = z.object({ error: z.string(), code: EventErrorCodeSchema.optional() });
-
-export function encodeEngineRefusal(error: unknown): string {
-  const code = eventErrorCode(error);
-  return JSON.stringify({ error: error instanceof Error ? error.message : String(error), ...(code === undefined ? {} : { code }) });
-}
-
-/** The code and the daemon's own message of a refusal that carries a code; undefined for any other answer. */
-export function decodeEngineRefusal(text: string): { code: RerailEventErrorCode; message: string } | undefined {
-  try {
-    const refusal = EngineRefusalSchema.safeParse(JSON.parse(text));
-    return refusal.success && refusal.data.code !== undefined ? { code: refusal.data.code, message: refusal.data.error } : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export function encodeRerailEventResult(frame: RerailEventResultFrame): string {

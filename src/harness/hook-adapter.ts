@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync, rmSync } from "node:fs";
 import { readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -74,8 +74,14 @@ export function deliveryRuleIds(deliveries: readonly AdapterDelivery[]): string[
   return [...new Set(deliveries.filter(carriesText).flatMap(delivery => [...delivery.ruleIds]))];
 }
 
+const adapterCryptoRequire = createRequire(import.meta.url);
+let adapterCryptoModule: typeof import("node:crypto") | undefined;
+function adapterCrypto(): typeof import("node:crypto") {
+  return (adapterCryptoModule ??= adapterCryptoRequire("node:crypto") as typeof import("node:crypto"));
+}
+
 function sessionFile(storageRoot: string, host: HookHost, kind: "pending" | "locks", sessionId: string, extension: string): string {
-  return join(storageRoot, `${host}-${kind}`, `${createHash("sha256").update(sessionId).digest("hex")}.${extension}`);
+  return join(storageRoot, `${host}-${kind}`, `${adapterCrypto().createHash("sha256").update(sessionId).digest("hex")}.${extension}`);
 }
 
 export function pendingPath(storageRoot: string, host: HookHost, sessionId: string): string {
@@ -415,7 +421,7 @@ async function withLockFile<T>(
   timing: LockTiming,
 ): Promise<T> {
   await makeLedgerFolder(dirname(path));
-  const owner = JSON.stringify({ pid: process.pid, token: randomUUID() } satisfies LockOwner);
+  const owner = JSON.stringify({ pid: process.pid, token: adapterCrypto().randomUUID() } satisfies LockOwner);
   let stopHolding = await acquireLock(path, owner, label, timing);
   let held = true;
   let keeping = 0;
@@ -484,7 +490,7 @@ async function emitSerializedHookOutput(output: HookOutput, serialized: string, 
     stdout.removeListener?.("error", written.reject);
   }
   const prepared = preparedGuidance.get(output);
-  await prepared?.record?.(randomUUID(), prepared.ruleIds);
+  await prepared?.record?.(adapterCrypto().randomUUID(), prepared.ruleIds);
 }
 
 export async function readStdin(stdin: AsyncIterable<Buffer | string> = process.stdin): Promise<string> {

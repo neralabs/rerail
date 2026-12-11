@@ -1,6 +1,12 @@
-import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync, type FSWatcher, type Stats } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
+
+const untakenCryptoRequire = createRequire(import.meta.url);
+let untakenCryptoModule: typeof import("node:crypto") | undefined;
+function untakenCrypto(): typeof import("node:crypto") {
+  return (untakenCryptoModule ??= untakenCryptoRequire("node:crypto") as typeof import("node:crypto"));
+}
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { heldOnWindows, replaceFile, sidecarWriter } from "../../file-replace.js";
 import { openNoFollowSync } from "../../no-follow.js";
@@ -565,7 +571,7 @@ function watchFolder(home: string, changed: () => void, watching: (folderId: str
 function openWatch(home: string, changed: (event: string, name: string | null) => void, failed: () => void): Watched | undefined {
   try {
     if (!folderThere(home)) return undefined;
-    const id = `${process.pid}-${randomUUID()}`;
+    const id = `${process.pid}-${untakenCrypto().randomUUID()}`;
     writeFileSync(join(untakenFolder(home), UNTAKEN_WATCH_MARK), id, { mode: 0o600 });
     const { ino } = statSync(untakenFolder(home), { bigint: true });
     const watcher = watch(untakenFolder(home), { persistent: false }, changed);

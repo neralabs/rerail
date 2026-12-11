@@ -2,11 +2,11 @@ import { rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailEventLoop, RerailHost } from "../engine/adapter-contract.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import { readRepositoryState } from "../presentation/session-presentation.js";
+import { readHookRepositoryState } from "../runtime/daemon/hook-presentation.js";
 import { isRerailStarted } from "../runtime/repository-start.js";
 import { RerailRuntime } from "../runtime/runtime.js";
 import { engineLink, engineRequestBody, type EngineLink, type EngineRuntimeConfiguration } from "../runtime/engine-service.js";
-import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
+import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/daemon/event-wire.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
@@ -36,7 +36,7 @@ import {
 } from "./hook-adapter.js";
 import type { SemanticEmbedder } from "../engine/native/semantic-types.js";
 import { steerReceiptWrite } from "../runtime/session-store.js";
-import type { SteerReceipt } from "../runtime/event-protocol.js";
+import type { SteerReceipt } from "../runtime/daemon/event-wire.js";
 import { openRecordWriter } from "../engine/storage/record-writes.js";
 import { defaultRerailDatabasePath } from "../engine/storage/database.js";
 import { rerailRunsIn } from "../engine/catalog/repository-model.js";
@@ -97,7 +97,7 @@ function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): void {
  */
 export async function hookRerailStarted(host: RerailHost, workspace: string, databasePath?: string): Promise<boolean> {
   if (databasePath === undefined && await daemonLeftEventUntaken() === undefined) {
-    const answered = await readRepositoryState(workspace, host);
+    const answered = await readHookRepositoryState(workspace, host);
     if (answered !== null) return rerailRunsIn(answered);
   }
   return isRerailStarted(workspace, databasePath);
