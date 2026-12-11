@@ -262,7 +262,7 @@ function updateTitle(title, rule, ruleId) {
 
 /** A card's outcome badge (`violationOutcome`): its text, and what it means on hover. */
 const OUTCOME_BADGES = {
-  logged: ["Log only", "Found on Log, so the coding agent wasn't told."],
+  logged: ["Log only", "Found on Log only, so the coding agent wasn't told."],
   steered: ["Steered", "Found and sent to the coding agent."],
   unsent: ["Not sent", "No steer of it reached the coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it."],
 };
