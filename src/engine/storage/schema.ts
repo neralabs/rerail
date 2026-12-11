@@ -8,6 +8,8 @@ import {
   AUDIT_ORIGINS,
   AUDIT_STATUSES,
   AUDIT_SCOPES,
+  CHANGE_SOURCES,
+  CLAIM_BASES,
   LOG_REASONS,
   type AuditAttribution,
   type AuditFailure,
@@ -16,6 +18,7 @@ import {
   type AuditStatus,
   type AuditScope,
   type AuditRuleProvenance,
+  type ChangeSource,
   type LogReason,
 } from "../audit/audit.js";
 import { CODE_RULE_FORMAT, type CodeRuleClause, type CodeRuleScope } from "../code-rule/code-rule-schema.js";
@@ -468,6 +471,10 @@ export const audits = sqliteTable(
     attribution: text("attribution", { enum: AUDIT_ATTRIBUTIONS }).$type<AuditAttribution>(),
     /** Why the audit ran in Log mode (`LogReason`); null for a Steer audit or one recorded before it. */
     logReason: text("log_reason", { enum: LOG_REASONS }).$type<LogReason>(),
+    /** What made the change the audit checks (`ChangeSource`); null for an audit recorded before Rerail kept sources. */
+    changeSource: text("change_source", { enum: CHANGE_SOURCES }).$type<ChangeSource>(),
+    /** Of a change Git made, the operation its reflog names; null for any other source, or where it names none. */
+    gitOperation: text("git_operation"),
   },
   table => [
     index("audits_session_started").on(table.sessionId, table.startedAt, table.auditId),
@@ -482,6 +489,7 @@ export const audits = sqliteTable(
     check("audits_origin", sql`${table.origin} IN (${sql.raw(inList(AUDIT_ORIGINS))})`),
     check("audits_attribution", sql`${table.attribution} IN (${sql.raw(inList(AUDIT_ATTRIBUTIONS))})`),
     check("audits_log_reason", sql`${table.logReason} IN (${sql.raw(inList(LOG_REASONS))})`),
+    check("audits_change_source", sql`${table.changeSource} IN (${sql.raw(inList(CHANGE_SOURCES))})`),
     check("audits_status", sql`${table.status} IN (${sql.raw(inList(AUDIT_STATUSES))})`),
     check("audits_revision", sql`${table.revision} >= 0`),
     check("audits_rule_provenance_json", sql`json_type(${table.ruleProvenance}) = 'array'`),
@@ -494,7 +502,8 @@ export const audits = sqliteTable(
 /**
  * The agents an audit steered (`AuditInput.claimants`): a writer audit's one, which its session owns, and each agent of
  * a tie, which no session owns. `agent_id` is `''` for the session's own agent. A session's views read a tie through
- * these rows. They go with their audit.
+ * these rows. They go with their audit. Each keeps the evidence its agent had (`Claimant`), so a wrong tie can be
+ * traced.
  */
 export const auditClaimants = sqliteTable(
   "audit_claimants",
@@ -504,10 +513,15 @@ export const auditClaimants = sqliteTable(
       .references(() => audits.auditId, { onDelete: "cascade" }),
     sessionId: text("session_id").notNull(),
     agentId: text("agent_id").notNull().default(""),
+    /** Why the agent claims the change (`ClaimBasis`); null for a claimant recorded before Rerail kept it. */
+    basis: text("basis", { enum: CLAIM_BASES }),
+    /** The agent's tool call that claims it; null for a declaration, or a claimant recorded before. */
+    toolCallId: text("tool_call_id"),
   },
   table => [
     primaryKey({ columns: [table.auditId, table.sessionId, table.agentId] }),
     index("audit_claimants_session").on(table.sessionId, table.auditId),
+    check("audit_claimants_basis", sql`${table.basis} IN (${sql.raw(inList(CLAIM_BASES))})`),
   ],
 );
 

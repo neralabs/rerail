@@ -14,6 +14,7 @@ import {
   ledgerPreimage,
   type Preimage,
 } from "../../../../../src/engine/code-rule/code-rule-bridge.js";
+import type { ClaimBasis } from "../../../../../src/engine/audit/audit.js";
 import type { CodeRuleAuditor, CodeRuleEditBatch, CodeRuleResponse } from "../../../../../src/engine/code-rule/code-rule.js";
 import type { ReportedPreimage } from "../../../../../src/engine/code-rule/tool-result/reported-preimage.js";
 import { effectOf } from "../../../../support/engine/tool-effects.js";
@@ -207,9 +208,13 @@ export function response(batch: CodeRuleEditBatch) {
   return { revision: batch.revision, disposition: "continue" as const, violations: [], failures: [] };
 }
 
-/** How an audit of `sessionId`'s own change is attributed: to it alone, as the writer (`CodeRuleEditBatch.attributed`). */
-export function writtenBy(sessionId: string): CodeRuleEditBatch["attributed"] {
-  return { attribution: "writer", claimants: [{ sessionId }] };
+/**
+ * How an audit of `sessionId`'s own change is attributed: to it alone, as the writer (`CodeRuleEditBatch.attributed`),
+ * with the evidence it had: its call `toolCallId`, which captured the change itself (`tool-call`) or, for a command's
+ * write a walk found, ran in the checkout the session works in (`in-checkout`).
+ */
+export function writtenBy(sessionId: string, toolCallId: string, basis: ClaimBasis = "tool-call"): CodeRuleEditBatch["attributed"] {
+  return { attribution: "writer", claimants: [{ sessionId, basis, toolCallId }], source: "agent" };
 }
 
 /**

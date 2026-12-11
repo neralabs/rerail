@@ -115,13 +115,13 @@ describe("attribution over the API", () => {
 
   it("gives each violation its audit's attribution, lists the unattributed apart, and a session's ties with it", async () => {
     const ids = seedThree();
-    type Row = { auditId: string; sessionId: string | null; attribution: string | null; logReason: string | null; claimants: AgentRef[]; logged: boolean };
+    type Row = { auditId: string; sessionId: string | null; attribution: string | null; logReason: string | null; source: string | null; claimants: AgentRef[]; logged: boolean };
 
     const all = await getJson<{ violations: Row[]; total: number }>("/api/violations?since=0");
-    expect(all.violations.map(({ auditId, sessionId, attribution, logReason, logged }) => ({ auditId, sessionId, attribution, logReason, logged }))).toEqual([
-      { auditId: ids.unattributed, sessionId: null, attribution: "unattributed", logReason: "unattributed", logged: true },
-      { auditId: ids.tie, sessionId: null, attribution: "tie", logReason: null, logged: false },
-      { auditId: ids.writer, sessionId: WRITER.sessionId, attribution: "writer", logReason: null, logged: false },
+    expect(all.violations.map(({ auditId, sessionId, attribution, logReason, source, logged }) => ({ auditId, sessionId, attribution, logReason, source, logged }))).toEqual([
+      { auditId: ids.unattributed, sessionId: null, attribution: "unattributed", logReason: "unattributed", source: "unknown", logged: true },
+      { auditId: ids.tie, sessionId: null, attribution: "tie", logReason: null, source: "agent", logged: false },
+      { auditId: ids.writer, sessionId: WRITER.sessionId, attribution: "writer", logReason: null, source: "agent", logged: false },
     ]);
     // Each agent of the tie with its session's coding agent, which names it in the dashboard.
     expect(all.violations[1]!.claimants).toEqual([
@@ -138,13 +138,13 @@ describe("attribution over the API", () => {
     expect((await app.request("/api/violations?since=0&attribution=nobody")).status).toBe(400);
   });
 
-  it("counts a rule's unattributed violations apart from its figures, a tie among them as steered", async () => {
+  it("counts a rule's unattributed violations in its figures, as Log only, and says how many, a tie among them as steered (#1617)", async () => {
     seedThree();
 
     const { rules } = await getJson<{ rules: Record<string, Record<string, unknown>> }>("/api/rules/activity?since=1000");
 
     // The rule is in no repository's rules here, so it lists as removed while it has violations in range.
-    expect(rules[RULE]).toMatchObject({ violations: 2, loggedViolations: 0, unattributedViolations: 1, audits: 2, removed: true });
+    expect(rules[RULE]).toMatchObject({ violations: 3, loggedViolations: 1, unattributedViolations: 1, audits: 3, removed: true });
   });
 
   it("counts a tie's violations in each session that claimed it, its steer where it reached each, and once in its rule's figures", async () => {
@@ -261,12 +261,12 @@ describe("attribution over the API", () => {
     });
   });
 
-  it("lists a rule whose only violations in range are unattributed, for its history", async () => {
+  it("lists a rule whose only violations in range are unattributed, for its history, and counts them", async () => {
     seedAudit({ at: 2_000, path: "src/c.ts", attribution: "unattributed", logReason: "unattributed" });
 
     const { rules } = await getJson<{ rules: Record<string, Record<string, unknown>> }>("/api/rules/activity?since=1000");
 
-    expect(rules[RULE]).toMatchObject({ violations: 0, unattributedViolations: 1, removed: true });
+    expect(rules[RULE]).toMatchObject({ violations: 1, loggedViolations: 1, unattributedViolations: 1, removed: true });
   });
 
   it("records a program's claims on files for an agent, each path once, from now on", async () => {

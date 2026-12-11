@@ -322,6 +322,43 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       database.run(sql`UPDATE audit_violations SET workspace_root = (SELECT audits.workspace_root FROM audits WHERE audits.audit_id = audit_violations.audit_id)`);
     },
   },
+  {
+    // An audit's `change_source` and `git_operation`: what made the change it checks (#1617). Audits recorded before
+    // keep null, which reads as recorded before Rerail kept sources: no row is rewritten. No floor: an older build never
+    // reads the columns, and its inserts leave them null, as its audits recorded no source.
+    id: "audit-change-source",
+    up(database) {
+      addColumn(database, "audits", "change_source",
+        `text CONSTRAINT "audits_change_source" CHECK("audits"."change_source" IN ('agent', 'git', 'rerail', 'unknown', 'none'))`);
+      addColumn(database, "audits", "git_operation", "text");
+    },
+  },
+  {
+    // Unattributed violations count in a rule's figures (#1617). The history triggers are dropped, and the DDL right
+    // after creates them again counting them; what was derived while they did not is filled in
+    // (`UNATTRIBUTED_COUNTED`). No floor: an older build reads the rollup through its own filter, which leaves the
+    // unattributed sightings out of its counts as before, and creates a trigger only when it is missing, so it keeps
+    // these.
+    id: "audit-unattributed-counted",
+    up(database) {
+      for (const trigger of AUDIT_HISTORY_TRIGGERS) database.run(sql.raw(`DROP TRIGGER IF EXISTS \`${trigger}\``));
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      const derived = ["audits", "audit_violations", "audit_rule_sets", "audit_rule_set_uses", "rule_violation_rollup"];
+      if (!derived.every(table => tables.has(table))) return;
+      for (const statement of UNATTRIBUTED_COUNTED) database.run(sql.raw(statement));
+    },
+  },
+  {
+    // A claimant's evidence (#1617): why its agent claims the audit's change (`basis`), and the tool call that does
+    // (`tool_call_id`). Claimants recorded before keep null: no row is rewritten. No floor: an older build never reads
+    // the columns, and its inserts leave them null.
+    id: "audit-claimant-evidence",
+    up(database) {
+      addColumn(database, "audit_claimants", "basis",
+        `text CONSTRAINT "audit_claimants_basis" CHECK("audit_claimants"."basis" IN ('tool-call', 'edit-tool', 'command-target', 'in-checkout', 'reached-in', 'declared'))`);
+      addColumn(database, "audit_claimants", "tool_call_id", "text");
+    },
+  },
 ];
 
 /**
@@ -522,6 +559,33 @@ const UNATTRIBUTED_REPAIR: readonly string[] = [
         AND steered.rule_id = rule_violation_rollup.rule_id AND steered.violation_key = rule_violation_rollup.violation_key
         AND steered.logged = 0 AND steered.attribution IS NOT 'unattributed')
     WHERE session_id IS NULL`,
+];
+
+/**
+ * `audit-unattributed-counted`'s backfill: each ongoing unattributed audit's use of its rule set, which its insert made
+ * already, and each repository rollup row of a key an unattributed audit found, recomputed from every sighting of it. It
+ * does the rollup's work itself: the triggers are dropped.
+ */
+const UNATTRIBUTED_COUNTED: readonly string[] = [
+  `INSERT INTO audit_rule_set_uses (audit_id, session_id, started_at, rule_set_id, repository_id)
+    SELECT audit.audit_id, audit.session_id, audit.started_at, rule_set.rule_set_id, audit.repository_id
+    FROM audits audit JOIN audit_rule_sets rule_set ON rule_set.rule_revisions_json = audit.rule_revisions_json
+    WHERE audit.attribution = 'unattributed' AND audit.origin = 'ongoing'
+      AND NOT EXISTS (SELECT 1 FROM audit_rule_set_uses used WHERE used.audit_id = audit.audit_id)`,
+  `CREATE TEMP TABLE unattributed_counted_keys AS
+    SELECT DISTINCT repository_id, rule_id, violation_key FROM audit_violations
+    WHERE attribution = 'unattributed' AND session_id IS NULL AND repository_id IS NOT NULL AND rule_id IS NOT NULL`,
+  `DELETE FROM rule_violation_rollup WHERE session_id IS NULL
+    AND (repository_id, rule_id, violation_key) IN (SELECT repository_id, rule_id, violation_key FROM temp.unattributed_counted_keys)`,
+  `INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id, last_steered_at)
+    SELECT NULL, kept.rule_id, kept.violation_key, max(kept.started_at), max(CASE WHEN kept.logged = 1 THEN kept.started_at END),
+      kept.repository_id, max(CASE WHEN kept.logged = 0 THEN kept.started_at END)
+    FROM temp.unattributed_counted_keys counted
+    JOIN audit_violations kept
+      ON kept.session_id IS NULL AND kept.repository_id = counted.repository_id AND kept.rule_id = counted.rule_id
+        AND kept.violation_key = counted.violation_key
+    GROUP BY kept.repository_id, kept.rule_id, kept.violation_key`,
+  "DROP TABLE temp.unattributed_counted_keys",
 ];
 
 /**

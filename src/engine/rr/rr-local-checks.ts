@@ -8,12 +8,12 @@
  * check (`!asWritten`), it keeps the oldest unreported preimage (`#bases`) so the newer edit's check reports the
  * combined lines — never spawning an uncached whole-checkout `rr-edit-runs` fallback.
  */
-import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, type ChangeMadeBy, isCoverageGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
-import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
+import { asWritten, MADE_BY_AGENT, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -108,10 +108,12 @@ export class RerailLocalChecks {
    * oldest preimage in `#bases` and stay deferred for retry on `turnEnded()` or the session's next write; repository
    * edits never read, clear, or supersede session tracking.
    */
-  async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
+  async check(
+    edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session", madeBy: ChangeMadeBy = MADE_BY_AGENT,
+  ): Promise<void> {
     if (this.#closed) return;
-    this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner);
-    const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, revision, scope, mode, owner));
+    this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode, madeBy }, owner);
+    const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, { revision, scope, mode, madeBy }, owner));
     const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
     if (owner === "session") {
       for (const file of files) {
@@ -200,7 +202,7 @@ export class RerailLocalChecks {
     return Infinity;
   }
 
-  #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner): void {
+  #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode" | "madeBy">, owner: AuditOwner): void {
     if (edits.length === 0) return;
     const files = edits.map(edit => ({ edit, base: edit, ...at }));
     const matching = this.#host.rules().filter(rule => isOn(rule) && files.some(file => takes(rule, file.edit.path)));
@@ -209,16 +211,16 @@ export class RerailLocalChecks {
     this.#finish(check, { status: "failed", violations: [], failures });
   }
 
-  #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Gathered {
+  #gathered(edit: CodeRuleEdit, at: Pick<Gathered, "revision" | "scope" | "mode" | "madeBy">, owner: AuditOwner): Gathered {
     if (owner !== "session") {
-      this.#repoNewest.set(edit.path, revision);
-      return { edit, base: edit, revision, scope, mode };
+      this.#repoNewest.set(edit.path, at.revision);
+      return { edit, base: edit, ...at };
     }
     const base = this.#bases.get(edit.path) ?? edit;
     this.#bases.set(edit.path, base);
-    this.#newest.set(edit.path, revision);
+    this.#newest.set(edit.path, at.revision);
     this.#deferred.delete(edit.path);
-    return { edit, base, revision, scope, mode };
+    return { edit, base, ...at };
   }
 
   #begin(files: readonly Gathered[], owner: AuditOwner, matching: readonly RerailRuleEntry[]): LocalCheck {
@@ -304,6 +306,7 @@ export class RerailLocalChecks {
       ruleRevisions: rules.map(rule => ({ ruleId: rule.id, revision: rule.provenance.revision })),
       paths: files.map(file => file.edit.path),
       ruleProvenance: rules.map(rule => rule.provenance),
+      ...files.at(-1)!.madeBy,
     }));
   }
 

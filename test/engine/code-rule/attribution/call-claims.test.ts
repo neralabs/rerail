@@ -81,7 +81,9 @@ describe("the claims a session's calls are recorded in", () => {
     const file = join(a, "pkg", "f.ts");
     const asA = (stamp: number) => claimsOfA.claimsOn({ path: file, checkout: a, stamp });
     await shell(bridge, "shell-1", `cd ${a.replaceAll("\\", "/")}/pkg && sed -i 's/a/b/' f.ts`);
-    expect(asA(100)).toEqual({ agents: [{ sessionId: "s" }], covering: [{ sessionId: "s" }] });
+    expect(asA(100)).toEqual({
+      agents: [{ sessionId: "s" }], evidence: [{ agent: { sessionId: "s" }, basis: "command-target", callId: "shell-1" }], covering: [{ sessionId: "s" }],
+    });
     // Its repository's claims hold it too, for the session's own walk of the checkouts it works in.
     expect(claimsOfB.claimsOn({ path: file, checkout: a, stamp: 100 }).agents).toEqual([{ sessionId: "s" }]);
     clock.now = 200;

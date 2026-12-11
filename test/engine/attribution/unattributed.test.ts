@@ -33,7 +33,8 @@ describe("a change no session made", () => {
     const file = join(s.main, "src", "person.py");
     await s.personWrites(file, BREAKS);
     expect([...(await a.turnEnd()).steers, ...(await a.next()).steers]).toEqual([]);
-    expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: null, attribution: "unattributed", mode: "log", ruleIds: [RULE] })]);
+    // No agent's call, nor Git, explains it: its source is recorded as unknown (#1617), never left out.
+    expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: null, attribution: "unattributed", source: "unknown", mode: "log", ruleIds: [RULE] })]);
   });
 
   after("unattributed")("in a checkout only another session works in is audited once as well", { timeout: 60_000 }, async () => {
@@ -47,17 +48,18 @@ describe("a change no session made", () => {
     expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: null, attribution: "unattributed" })]);
   });
 
-  after("figures", "unattributed")("stays out of the rule's figures, and is listed apart in its history", { timeout: 60_000 }, async () => {
+  // #1617: once, as decision 0793 counts a violation, and Log only, as no agent was told.
+  after("figures", "unattributed")("counts once in the rule's figures, as Log only, and is listed in its history with its source", { timeout: 60_000 }, async () => {
     const s = await opened();
     const a = await s.session("a", s.main);
     expect((await a.write(join(s.main, "src", "own.py"), BREAKS)).steers).toHaveLength(1);
     await s.personWrites(join(s.main, "src", "person.py"), BREAKS);
     await a.turnEnd();
     await a.next();
-    expect(s.activity()).toMatchObject({ violations: 1, loggedViolations: 0, sessions: 1, unattributedViolations: 1 });
-    expect(s.history().map(entry => [entry.violation.path, entry.sessionId, entry.attribution]).sort()).toEqual([
-      ["src/own.py", "a", "writer"],
-      ["src/person.py", null, "unattributed"],
+    expect(s.activity()).toMatchObject({ violations: 2, loggedViolations: 1, sessions: 1, unattributedViolations: 1 });
+    expect(s.history().map(entry => [entry.violation.path, entry.sessionId, entry.attribution, entry.source]).sort()).toEqual([
+      ["src/own.py", "a", "writer", "agent"],
+      ["src/person.py", null, "unattributed", "unknown"],
     ]);
   });
 
@@ -101,10 +103,10 @@ describe("a change no session made", () => {
   });
 
   it.each([
-    ["a checkout", ["checkout", "--quiet", "other"]],
-    ["a fast-forward merge", ["merge", "--quiet", "--ff-only", "other"]],
-    ["a rebase", ["rebase", "--quiet", "other"]],
-  ])("that Git made, %s by a session's command, is audited once, as unattributed, and steers no one (#1617)", { timeout: 60_000 }, async (_what, command) => {
+    ["a checkout", ["checkout", "--quiet", "other"], "checkout"],
+    ["a fast-forward merge", ["merge", "--quiet", "--ff-only", "other"], "merge"],
+    ["a rebase", ["rebase", "--quiet", "other"], "rebase"],
+  ])("that Git made, %s by a session's command, is audited once, as unattributed, with Git's operation, and steers no one (#1617)", { timeout: 60_000 }, async (_what, command, operation) => {
     const s = await opened();
     const file = join(s.main, "src", "app.py");
     git(s.main, "checkout", "--quiet", "-b", "other");
@@ -114,7 +116,9 @@ describe("a change no session made", () => {
     const a = await s.session("a", s.main);
     const told = await a.run(`git ${command.join(" ")}`, async () => git(s.main, ...command), { touches: file });
     expect([...told.steers, ...(await a.next()).steers]).toEqual([]);
-    expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: null, attribution: "unattributed", mode: "log", ruleIds: [RULE] })]);
+    expect(s.auditsOf(file)).toEqual([
+      expect.objectContaining({ sessionId: null, attribution: "unattributed", source: "git", gitOperation: operation, mode: "log", ruleIds: [RULE] }),
+    ]);
   });
 
   it("that Git made at a person's hand is audited once, as unattributed (#1617)", { timeout: 60_000 }, async () => {
@@ -128,7 +132,9 @@ describe("a change no session made", () => {
     await s.personRuns(async () => git(s.main, "checkout", "--quiet", "other"), file);
     await a.turnEnd();
     expect((await a.next()).steers).toEqual([]);
-    expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: null, attribution: "unattributed", mode: "log", ruleIds: [RULE] })]);
+    expect(s.auditsOf(file)).toEqual([
+      expect.objectContaining({ sessionId: null, attribution: "unattributed", source: "git", gitOperation: "checkout", mode: "log", ruleIds: [RULE] }),
+    ]);
   });
 
   // #1617: every session reading the main checkout took its own copy of each Git change in a worktree, in Log, owned by
@@ -152,9 +158,10 @@ describe("a change no session made", () => {
     await s.settle();
     for (const session of sessions) await session.turnEnd();
     for (const session of sessions) expect((await session.next()).steers).toEqual([]);
-    expect(s.auditsOf(file).map(audit => [audit.sessionId, audit.attribution, audit.mode])).toEqual([
-      [null, "unattributed", "log"],
-      [null, "unattributed", "log"],
+    // `git restore` and `git checkout --` move no `HEAD`: the reflog names no operation.
+    expect(s.auditsOf(file).map(audit => [audit.sessionId, audit.attribution, audit.source, audit.gitOperation, audit.mode])).toEqual([
+      [null, "unattributed", "git", undefined, "log"],
+      [null, "unattributed", "git", undefined, "log"],
     ]);
   });
 

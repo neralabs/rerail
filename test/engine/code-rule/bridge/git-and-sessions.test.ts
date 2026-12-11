@@ -127,18 +127,20 @@ describe("CodeRuleBridge and Git's own writes under core.autocrlf", () => {
 
 describe("CodeRuleBridge and Git's own writes", () => {
   it.each([
-    ["checkout", ["checkout", "--quiet", "other"]],
-    ["switch", ["switch", "--quiet", "other"]],
-    ["a fast-forward merge", ["merge", "--quiet", "--ff-only", "other"]],
-    ["a rebase", ["rebase", "--quiet", "other"]],
-    ["a hard reset", ["reset", "--quiet", "--hard", "other"]],
-  ])("audits what %s rewrote once, as no agent's change, in Log, measured from the files it replaced (#1617)", async (_name, command) => {
+    ["checkout", ["checkout", "--quiet", "other"], "checkout"],
+    ["switch", ["switch", "--quiet", "other"], "checkout"],
+    ["a fast-forward merge", ["merge", "--quiet", "--ff-only", "other"], "merge"],
+    ["a rebase", ["rebase", "--quiet", "other"], "rebase"],
+    ["a hard reset", ["reset", "--quiet", "--hard", "other"], "reset"],
+  ])("audits what %s rewrote once, as no agent's change, in Log, with Git's operation, measured from the files it replaced (#1617)", async (_name, command, operation) => {
     const root = await twoBranches();
     const { bridge, auditGeneratedEdits } = await opened(root);
     await shell(bridge, () => git(root, ...command));
     expect(agentEdits(auditGeneratedEdits)).toEqual([]);
     const audits = unattributedBatches(auditGeneratedEdits);
-    expect(audits.map(batch => batch.mode)).toEqual(["log"]);
+    expect(audits.map(batch => [batch.mode, batch.attributed])).toEqual([
+      ["log", { attribution: "unattributed", logReason: "unattributed", source: "git", gitOperation: operation }],
+    ]);
     expect([...audits[0]!.edits].sort((a, b) => a.path.localeCompare(b.path))).toEqual([
       { path: "src/a.py", language: "python", previousText: "old\n", generatedText: "old\nviolation\n" },
       { path: "src/gone.py", language: "python", previousReadError: "Source was deleted without a captured preimage", deleted: true },

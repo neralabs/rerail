@@ -52,6 +52,7 @@ import {
   type AuditAttributed,
   type AuditOrigin,
   type AuditOwner,
+  type ChangeMadeBy,
   type AuditResult,
   type AuditRuleProvenance,
   type AuditScope,
@@ -1105,9 +1106,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     // The `.rerail` check of the edit runs in the checkout's session; its steer rides the edit's answer when it ends
     // within the boundary's wait. A change no agent made (`unattributed`) is recorded as the repository's, as its JSON
     // audit is, and steers no one; one only other sessions' agents claim is theirs to check.
-    if (attributed.attribution === "unattributed") this.#checkRerail(own, batch.revision, mode, "repository");
+    const madeBy: ChangeMadeBy = { source: attributed.source ?? "unknown", ...(attributed.gitOperation === undefined ? {} : { gitOperation: attributed.gitOperation }) };
+    if (attributed.attribution === "unattributed") this.#checkRerail(own, batch.revision, mode, "repository", madeBy);
     else if (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId)) {
-      this.#checkRerail(own, batch.revision, mode, "session");
+      this.#checkRerail(own, batch.revision, mode, "session", madeBy);
     }
     if (this.#scope === "repository") return this.#auditRepositoryEdits(batch, mode, attributed);
     const scope = this.#scope;
@@ -1211,8 +1213,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * The `.rerail` check of a batch's edits (`CheckoutRerailRuns.gather`), waited for as an edit's own check is where
    * it may steer: a boundary's wait for the edit's checks waits for it too.
    */
-  #checkRerail(edits: readonly CodeRuleEdit[], revision: number, mode: AuditMode, owner: AuditOwner): void {
-    const check = this.#rerailRuns()?.gather(edits, revision, this.#scope, mode, owner);
+  #checkRerail(edits: readonly CodeRuleEdit[], revision: number, mode: AuditMode, owner: AuditOwner, madeBy: ChangeMadeBy): void {
+    const check = this.#rerailRuns()?.gather(edits, revision, this.#scope, mode, owner, madeBy);
     if (check !== undefined) this.#trackAudit(check, owner === "session" && mode !== "log");
   }
 

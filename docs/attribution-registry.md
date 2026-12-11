@@ -47,12 +47,12 @@ The open pull requests:
 | C9 | Otherwise, the change goes to the agents with a call running in its checkout: by the hook's folder, or a leading `cd`/`pushd`/`git -C`. Agents that work in the checkout (started there, or a subagent isolated there) outrank agents that reached in. A call running in another checkout never claims it. | "#1030", "is never taken by a long command…", "outranks…", "an orchestrator whose command `cd`s…" |
 | C10 | Provenance a program registers adds claims: a command left running in the background claims its checkout until it ends; `rerail provenance claim` names the agent that wrote given files. A registered claim adds a claimant at C9's rank and never removes one. | "is never steered for what its worker's background process writes…", "provenance a program registers" (2 cases) |
 | C11 | An orchestrator, a session another agent's command started (its lineage), or the main agent of a subagent, is steered only for changes its own calls claim. | "an orchestrator…" (2 cases) |
-| C12 | Two or more claimants left is a tie. One audit steers each of them and records the tie with its claimants. | "…is a tie…" (2 cases) |
-| C13 | Each change is read, attributed, audited and recorded once. | "is audited once…", the tie cases |
-| C14 | A change with no claim, in a registered checkout, is audited once and recorded as unattributed. It steers no one. | unattributed: first two cases |
-| C15 | Unattributed findings stay out of the rule's Steer and Log-only figures. They are listed apart. | "stays out of the rule's figures…" |
+| C12 | Two or more claimants left is a tie. One audit steers each of them and records the tie with its claimants, each with the evidence it had: its basis and its tool call (#1617). | "…is a tie…" (2 cases) |
+| C13 | Each change is read, attributed, audited and recorded once, with its source: the agent and tool call that wrote it, Git (and its operation where the reflog names one), Rerail's own rollback, or `unknown`. Never a silent null (#1617). | "is audited once…", the tie cases, "…three sessions read is audited once…" |
+| C14 | A change with no claim, in a registered checkout, is audited once and recorded as unattributed, owned by the repository. It steers no one. | unattributed: first two cases |
+| C15 | Unattributed findings count in the rule's figures once each, by decision 0793's identity (rule, place, checkout), as Log only, and are labelled with their source (#1617). | "counts once in the rule's figures…" |
 | C16 | A violation steered anywhere counts as steered, though another audit logged the same line (#1031). | "count a violation the agent was steered for…" |
-| C17 | Git's writes (checkout, merge, rebase), whether a session or a person ran Git, are never changes. A checkout's first sight is a baseline (#533). | the Git cases, "is never what a checkout held…" |
+| C17 | Git's writes (checkout, merge, rebase, reset, a restore from a branch), whether a session or a person ran Git, are no agent's: each is audited once, owned by the repository, unattributed, with source `git` and the operation where the reflog names one (#1617). A checkout's first sight is a baseline, and so is a Git write over a file whose earlier text nothing tells (#533). | the Git cases, "is never what a checkout held…" |
 | C18 | An agent that wrote a file hears of another writer's change to it as a note, never a steer. The note waits until the file is quiet, and never comes at a turn's end, where it would start another turn. | "…reaches it as a note…" |
 | C19 | Rerail never stops, rewrites or steers a call for the tool it uses. Shell writes are attributed like any other. | "lets a command that writes source with…" (4 cases) |
 
@@ -71,7 +71,8 @@ flowchart LR
   R -- "registered checkouts" --> C[CheckoutReaders<br/>one per checkout]
   N[TreeWatch notices] --> C
   C -- "change (checkout, path, stamp, digest)" --> G{Git verdict /<br/>first sight}
-  G -- "Git's or baseline" --> X[record nothing]
+  G -- "baseline" --> X[record nothing]
+  G -- "Git's" --> Y[one audit, unattributed,<br/>source git]
   G -- "a change" --> T{attribute once}
   T -- "one agent" --> S1[audit, steer that agent]
   T -- "tie" --> S2[one audit, steer each, record tie]
@@ -163,7 +164,7 @@ cannot take a change away from the agent whose command wrote it by name, or whos
 | What is "quiet"? | The file's digest is unchanged on the reader's next pass after the one that found the change. | Clock-free; a person mid-edit keeps changing it. |
 | Where does the note go? | Merge Assist's transport: no rule ids, no receipt, no count (`runtime.ts:1308-1313, 3508-3540`). On hook hosts at the next `PreToolUse`, `PostToolUse` or `UserPromptSubmit`, never at `Stop`. On OMP and Pi with the next tool result or prompt, never as a background `sendMessage`. | Jeff: no extra turns. |
 | Does a tie count in the rule's figures? | Yes, as steered (or declined). | The agents were steered. |
-| Where do unattributed findings live before #418? | History by rule shows "N unattributed" under the rule's figures, linking to rows labelled "No session · unattributed". | Shown, not counted. |
+| Where do unattributed findings live before #418? | In the rule's figures, once each, as Log only; History by rule says how many of them there are, linking to rows labelled "No session · unattributed", or "No session · git merge" (and so on) for a change Git made. | Counted (#1617): a change no agent made still broke the rule. Steering does not change: no agent is told. |
 | Attribution values | `writer`, `tie`, `unattributed`. NULL for rows from before. | An "other writer" change is a change with no claim. |
 
 ## Harness boundary
@@ -404,13 +405,18 @@ damaged-row conventions:
 - `audits.log_reason TEXT NULL CHECK (log_reason IN ('rule','approval','unattributed','rewind'))`.
 - `audit_claimants(audit_id, session_id, agent_id, PRIMARY KEY (audit_id, session_id, agent_id))`. A writer audit keeps
   `session_id` and has one claimant row. A tie has `session_id` NULL and a row per claimant. Session views read
-  through claimants.
+  through claimants. Since #1617 each row keeps its evidence: `basis` (`tool-call`, `edit-tool`, `command-target`,
+  `in-checkout`, `reached-in`, `declared`) and `tool_call_id`, NULL for rows from before.
+- `audits.change_source TEXT NULL CHECK (change_source IN ('agent','git','rerail','unknown','none'))` and
+  `audits.git_operation TEXT NULL` (#1617). NULL only for audits from before.
 - `provenance_claims(session_id, agent_id, path, from_at, until_at, source)` and `sessions.dispatched_by`.
 - `audit_violations.attribution`, copied by the insert, append and replace triggers (the step drops and recreates
   them).
-- `rule_violation_rollup.last_steered_at`. Rollup rows come only from counted attributions (`writer`, `tie`, NULL).
+- `rule_violation_rollup.last_steered_at`. Rollup rows come from every attribution, and every ongoing audit uses its
+  rule set (`audit-unattributed-counted`, #1617, which fills both in for the unattributed audits a file holds).
 - `ruleActivity` decides each key across all owners: declined, then steered, then Log only, and adds
-  `unattributedViolations`. `ui/derive.js` stops deriving "steered" as the remainder.
+  `unattributedViolations`, the violations only unattributed audits found, which `violations` counts too.
+  `ui/derive.js` stops deriving "steered" as the remainder.
 - Backfill: ongoing audits with `session_id IS NULL` become `unattributed`. Session-owned Log audits of another
   writer's change cannot be told apart and stay NULL; the changelog says so.
 - API and MCP: `audits_list` and `/api/violations` return `attribution`, `logReason`, `claimants`; `rules_activity`

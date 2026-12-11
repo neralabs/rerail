@@ -122,7 +122,16 @@ function listed(names) {
 export const SHARED_COUNT_TITLE = "Found in a change that another session’s edits were in too: they count in that session as well, and once in the repository’s totals.";
 
 /** Why an unattributed violation was told to no one: no coding agent's edit explains its change. */
-export const UNATTRIBUTED_TITLE = "No coding agent’s edit explains this change (a person, a script or git may have made it), so no agent was told. It is counted apart from the rule’s figures.";
+export const UNATTRIBUTED_TITLE = "No coding agent’s edit explains this change (a person, a script or git may have made it), so no agent was told. It counts in the rule’s figures once, as any violation.";
+
+/**
+ * What made an unattributed violation's change, as its row names it (#1617): Git, with its command where Rerail could
+ * tell; else unattributed, for a change nothing explains, or one recorded before Rerail kept sources.
+ */
+export function unattributedSource(x) {
+  if (x.source !== "git") return "unattributed";
+  return x.gitOperation ? `git ${x.gitOperation}` : "git";
+}
 
 /**
  * Who a violation is credited to, for its open-session button: its session; no session for an unattributed violation
@@ -132,7 +141,7 @@ export const UNATTRIBUTED_TITLE = "No coding agent’s edit explains this change
  */
 export function violationOwner(x) {
   if (x.attribution === "unattributed") {
-    return { session: null, label: "No session · unattributed", title: UNATTRIBUTED_TITLE, claimants: [] };
+    return { session: null, label: `No session · ${unattributedSource(x)}`, title: UNATTRIBUTED_TITLE, claimants: [] };
   }
   if (x.attribution === "tie") {
     return { session: null, label: "Shared", title: sharedTitle(x), claimants: (x.claimants ?? []).map(claimantOwner) };

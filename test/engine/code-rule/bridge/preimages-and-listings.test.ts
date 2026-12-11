@@ -210,7 +210,7 @@ describe("CodeRuleBridge", () => {
       revision: 1,
       checkpoints: ["edit", "function"],
       edits: [{ path: "src/a.py", language: "python", previousText: "before\n", generatedText: "tool edit\n" }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "edit-1"),
     }]]);
 
     // A turn checkpoint waits for the walk instead of reporting partial coverage.
@@ -229,7 +229,7 @@ describe("CodeRuleBridge", () => {
         revision: 1,
         checkpoints: ["edit", "function"],
         edits: [{ path: "src/a.py", language: "python", previousText: "before\n", generatedText: "tool edit\n" }],
-        attributed: writtenBy("session-1"),
+        attributed: writtenBy("session-1", "edit-1"),
       }],
       // Made while no call of the session ran, the external edit is no agent's: audited once in Log, as unattributed,
       // from the text the tool edit left.
@@ -238,7 +238,7 @@ describe("CodeRuleBridge", () => {
         checkpoints: ["final"],
         mode: "log",
         edits: [{ path: "src/a.py", language: "python", previousText: "tool edit\n", generatedText: "external edit\n" }],
-        attributed: { attribution: "unattributed", logReason: "unattributed" },
+        attributed: { attribution: "unattributed", logReason: "unattributed", source: "unknown" },
       }],
     ]);
   });
@@ -264,7 +264,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousReadError: "Source changed outside a tool with a captured preimage", generatedText: "cursor.execute('SELECT 1')\n",
       }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "shell-1", "in-checkout"),
     }]]);
 
     // A read-only command and a read tool find nothing new.
@@ -407,6 +407,27 @@ describe("CodeRuleBridge", () => {
         previousReadError: "Source changed outside a tool with a captured preimage", generatedText: "bbbb\nmine\n",
       },
     ]]);
+  });
+
+  // #1617: an audit of Git's change measured from no known text would report every line of the file as new, so Git's
+  // revert of a source whose first-sight text was past the budget is no audit, and the next edit is measured from it.
+  it("audits nothing Git wrote over a source whose text it never kept, and measures the next shell edit from Git's text", async () => {
+    const root = await workspace();
+    const file = join(root, "src", "b.py");
+    await writeFile(file, "old\n");
+    commitAll(root);
+    await writeFile(file, "bbbb\n");
+    await awaitClockAfter(file);
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, auditor(auditGeneratedEdits), { firstSightTextBytes: 0 });
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    await shell(bridge, () => git(root, "checkout", "--quiet", "--", "src/b.py"));
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    await shell(bridge, () => writeFile(file, "old\nmine\n"));
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+      [{ path: "src/b.py", language: "python", previousText: "old\n", generatedText: "old\nmine\n" }],
+    ]);
   });
 
   it("measures a shell edit from the text a later walk first saw in a folder the baseline could not read", async () => {
@@ -962,7 +983,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousText: "replacement baseline\n", generatedText: "replacement edit\n",
       }],
-      attributed: writtenBy("replacement-session"),
+      attributed: writtenBy("replacement-session", "replacement-edit"),
     }]]);
     expect(engine.close).toHaveBeenCalledTimes(1);
   });
@@ -998,7 +1019,7 @@ describe("CodeRuleBridge", () => {
           previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "external creation\n",
         },
       ],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "shell-1", "in-checkout"),
     }]]);
     await bridge.checkpoint("turn");
     expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
@@ -1030,7 +1051,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "cursor.execute('SELECT 1')\n",
       }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "shell-1", "in-checkout"),
     }]]);
   });
 

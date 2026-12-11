@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AuditInput } from "../../../src/engine/audit/audit.js";
 import { SqliteAuditReader, SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import { requireRecordWritesMade } from "../../../src/engine/storage/record-writes.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -131,6 +132,64 @@ describe("SQLite audit persistence", () => {
       expect([store.get(owned)?.status, store.get(other)?.status]).toEqual(["interrupted", "running"]);
       // A checkout Rerail has not recorded names no repository to own the audit.
       expect(() => store.start({ ...input, owner: "repository", workspaceRoot: "/elsewhere" })).toThrow("No repository is recorded for /elsewhere");
+    } finally {
+      client.close();
+      store.close();
+    }
+  });
+
+  // #1617: every audit records what made the change it checks, as its start says or as its origin and attribution prove.
+  it("records the source of each audit's change, and a Git operation only with Git's", async () => {
+    const path = await temporaryDatabase();
+    const store = new SqliteAuditStore(path);
+    const client = new Database(path);
+    try {
+      // A tie or unattributed audit is the repository's: its checkout names it.
+      client.prepare("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 1, 1)").run();
+      client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/workspace', 'repo', 'clone', 1, 1, 1)").run();
+      const sourced = (extra: Partial<AuditInput>) => {
+        const audit = store.get(store.start({ ...input, ...extra }));
+        return [audit?.source, audit?.gitOperation];
+      };
+      expect([
+        sourced({ attribution: "writer" }),
+        sourced({ attribution: "tie", claimants: [{ sessionId: "session-a" }, { sessionId: "session-b" }] }),
+        sourced({ attribution: "unattributed", mode: "log" }),
+        sourced({ attribution: "unattributed", mode: "log", source: "git", gitOperation: "checkout" }),
+        sourced({ source: "rerail", logReason: "rewind", mode: "log" }),
+        sourced({ origin: "scan" }),
+        sourced({ source: "agent", gitOperation: "checkout" }),
+        sourced({}),
+      ]).toEqual([
+        ["agent", null], ["agent", null], ["unknown", null], ["git", "checkout"], ["rerail", null], ["none", null], ["agent", null], ["unknown", null],
+      ]);
+    } finally {
+      client.close();
+      store.close();
+    }
+  });
+
+  // #1617: a tie records what each claimant had, so a wrong one can be traced.
+  it("keeps each claimant's evidence with its audit, and reads none for a claimant recorded without it", async () => {
+    const path = await temporaryDatabase();
+    const store = new SqliteAuditStore(path);
+    const client = new Database(path);
+    try {
+      client.prepare("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 1, 1)").run();
+      client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/workspace', 'repo', 'clone', 1, 1, 1)").run();
+      const tie = store.start({ ...input, attribution: "tie", claimants: [
+        { sessionId: "session-a", basis: "in-checkout", toolCallId: "shell-1" },
+        { sessionId: "session-b", agentId: "worker", basis: "declared" },
+        { sessionId: "session-c" },
+      ] });
+      expect(store.get(tie)?.claimants).toEqual([
+        { sessionId: "session-a", basis: "in-checkout", toolCallId: "shell-1" },
+        { sessionId: "session-b", agentId: "worker", basis: "declared" },
+        { sessionId: "session-c" },
+      ]);
+      // The violations' readers name the agents alone.
+      expect(store.claimants([tie]).get(tie)).toEqual([{ sessionId: "session-a" }, { sessionId: "session-b", agentId: "worker" }, { sessionId: "session-c" }]);
+      expect(() => client.prepare("UPDATE audit_claimants SET basis = 'guessed' WHERE audit_id = ?").run(tie)).toThrow(/CHECK constraint failed/u);
     } finally {
       client.close();
       store.close();

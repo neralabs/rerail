@@ -261,11 +261,14 @@ describe("RerailLocalChecks", () => {
       },
     } as unknown as RrLocalPool;
 
-    const started: { owner: string | undefined }[] = [];
+    const started: { owner: string | undefined; source?: string | undefined; gitOperation?: string | undefined }[] = [];
     const results: AuditResult[] = [];
     const steers: string[] = [];
     const audits: AuditRecorder = {
-      start: record => { started.push({ owner: record.owner }); return `audit-${started.length}`; },
+      start: record => {
+        started.push({ owner: record.owner, ...(record.source === undefined ? {} : { source: record.source }), ...(record.gitOperation === undefined ? {} : { gitOperation: record.gitOperation }) });
+        return `audit-${started.length}`;
+      },
       finish: (_id, result) => { results.push(result); },
       progress: () => undefined,
       interrupt: () => undefined,
@@ -289,15 +292,16 @@ describe("RerailLocalChecks", () => {
     await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1\n", previousText: "" }], 1, "ai-output", "steer", "session");
     expect(ran).toHaveLength(0);
 
-    // Formatter's write arrives as owner "repository": it must NOT consume or delete the session's preimage.
-    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\n", previousText: "const bad = 1\n" }], 2, "ai-output", "steer", "repository");
-    expect(started).toEqual([{ owner: "repository" }]);
+    // Formatter's write arrives as owner "repository": it must NOT consume or delete the session's preimage. Its audit
+    // records what made the change (#1617).
+    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\n", previousText: "const bad = 1\n" }], 2, "ai-output", "steer", "repository", { source: "unknown" });
+    expect(started).toEqual([{ owner: "repository", source: "unknown" }]);
     expect(steers).toEqual([]);
 
     // Session's next write still uses its original preimage (previousText: "") and steers on the earlier bad line.
     writeFileSync(join(root, "a.ts"), "const bad = 1;\nconst ok = 2;\n");
     await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\nconst ok = 2;\n", previousText: "const bad = 1;\n" }], 3, "ai-output", "steer", "session");
-    expect(started).toEqual([{ owner: "repository" }, { owner: "session" }]);
+    expect(started).toEqual([{ owner: "repository", source: "unknown" }, { owner: "session", source: "agent" }]);
     expect(results[1]!.violations).toHaveLength(1);
     expect(steers).toHaveLength(1);
 

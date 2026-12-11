@@ -19,7 +19,7 @@ import type {
 } from "./code-rule.js";
 import { type AgentRef, type CallEffect, UNKNOWN_EFFECT, writtenFiles } from "../adapter-contract.js";
 import { appendToGroup } from "./code-rule.js";
-import type { AuditAttributed, AuditMode } from "../audit/audit.js";
+import type { AuditAttributed, AuditMode, Claimant } from "../audit/audit.js";
 import { fileStamp, stampTime } from "../file-stamp.js";
 import {
   gitBranchTips,
@@ -555,19 +555,31 @@ function movedFromText(view: GitBlobs, path: string, prior: string | undefined):
 }
 /**
  * A verdict of Git's write to `path`: a baseline at a checkout's first read, where no `HEAD` was seen before (`HEAD`
- * reads as moved from nothing), else with the text the file held before, the blob `revision` names where the file held
- * it then (its digest `prior`), none for a file `revision` does not hold that had no text before (Git added it), and
- * the command that moved `HEAD`, where it moved.
+ * reads as moved from nothing), else with the text the file held before (`priorText`), none for a file `revision` does
+ * not hold that had no text before (Git added it), and the command that moved `HEAD`, where it moved.
  */
 function gitWrite(view: GitBlobs, path: string, revision: string | undefined, prior: string | undefined, keptAs?: "git"): GitVerdict {
   const kept = keptAs === undefined ? {} : { keptAs };
   if (view.moved && view.before === undefined) return { ...kept, baseline: true };
   const operation = view.moved && view.operation !== undefined ? { operation: view.operation } : {};
-  const blob = revision === undefined ? undefined : view.blobs.get(revision);
-  const form = blob === undefined || prior === undefined ? undefined : heldAs(blob, prior, view.crlf.get(path));
-  const added = revision !== undefined && blob === undefined && prior === undefined;
-  const madeFrom = form !== undefined ? { madeFrom: { previousText: textAs(blob!, form) } } : added ? { madeFrom: {} } : {};
+  const previousText = priorText(view, path, revision, prior);
+  const added = revision !== undefined && !view.blobs.has(revision) && prior === undefined;
+  const madeFrom = previousText !== undefined ? { madeFrom: { previousText } } : added ? { madeFrom: {} } : {};
   return { ...kept, ...madeFrom, ...operation };
+}
+/**
+ * The text a file at `path` held before Git wrote it, whose bytes had the digest `prior`: the blob `revision` names,
+ * else any other blob read for the file, as each matching that digest proves (`heldAs`). Undefined when none does.
+ */
+function priorText(view: GitBlobs, path: string, revision: string | undefined, prior: string | undefined): string | undefined {
+  if (prior === undefined) return undefined;
+  const crlf = view.crlf.get(path);
+  for (const candidate of new Set([...(revision === undefined ? [] : [revision]), ...gitRevisions(path, view.before)])) {
+    const blob = view.blobs.get(candidate);
+    const form = blob === undefined ? undefined : heldAs(blob, prior, crlf);
+    if (form !== undefined) return textAs(blob!, form);
+  }
+  return undefined;
 }
 /** The read error of a file too large to be a source or holding binary data, found once it was read. */
 const NOT_TEXT_ERROR = "Source exceeds its byte budget or contains binary data";
@@ -1538,7 +1550,8 @@ interface HandedAudit {
 function gitAudit(audits: Map<string, HandedAudit>, operation: string | undefined): HandedAudit {
   const key = `git\u0000${operation ?? ""}`;
   let audit = audits.get(key);
-  if (audit === undefined) audits.set(key, (audit = { edits: [], attributed: { attribution: "unattributed", logReason: "unattributed" }, mode: "log", revision: undefined }));
+  const attributed: AuditAttributed = { attribution: "unattributed", logReason: "unattributed", source: "git", ...(operation === undefined ? {} : { gitOperation: operation }) };
+  if (audit === undefined) audits.set(key, (audit = { edits: [], attributed, mode: "log", revision: undefined }));
   return audit;
 }
 /** A change another evaluator audits, to a file a session reads or holds the text of; `unclaimed` when no agent made it. */
@@ -3632,8 +3645,8 @@ export class CodeRuleBridge {
       const after = new Map([...pending.preimages.keys()].map(path => [path, this.#observedSource(path)?.digest]));
       this.#rewindable.set(toolCallId, { revision: this.#revision + 1, preimages: pending.preimages, after, fromCapture: notFromCapture.size === 0 });
     }
-    const writer = [this.#agent(pending.agentId)];
-    return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer })];
+    const writer: Claimant[] = [{ ...this.#agent(pending.agentId), basis: "tool-call", toolCallId }];
+    return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer, source: "agent" })];
   }
 
   /**
@@ -3817,7 +3830,7 @@ export class CodeRuleBridge {
       // Every rolled-back file has its preimage (the edit's text), so nothing is left to recover. Rerail's own write: no
       // reader hands it as a change.
       this.#markHanded(discovery.root, edits);
-      if (edits.length > 0) await this.#auditEdits(discovery, edits, ["edit", "function"], new Map(), "log");
+      if (edits.length > 0) await this.#auditEdits(discovery, edits, ["edit", "function"], new Map(), "log", { logReason: "rewind", source: "rerail" });
     } catch (error) {
       process.stderr.write(`rerail: could not audit the rollback of tool call ${toolCallId}: ${errorMessage(error)}\n`);
     }
@@ -5245,8 +5258,8 @@ export class CodeRuleBridge {
       const holders = this.#holders(discovery, edit.path, members);
       if (unclaimed) this.#awaitQuiet(discovery, edit.path, holders);
       const attributed: AuditAttributed = unclaimed
-        ? { attribution: "unattributed", logReason: "unattributed" }
-        : { attribution: agents.length > 1 ? "tie" : "writer", claimants: agents };
+        ? { attribution: "unattributed", logReason: "unattributed", source: "unknown" }
+        : { attribution: agents.length > 1 ? "tie" : "writer", claimants: agents, source: "agent" };
       const [first = members[0]!, ...others] = claimants;
       const key = JSON.stringify(agents);
       const audits = share(first).audits;
@@ -5302,26 +5315,35 @@ export class CodeRuleBridge {
 
   /**
    * Git's change `write`, handed once (`#hand`) as no agent's, made from what its verdict proves the file held before
-   * (`GitVerdict.madeFrom`); undefined where it was handed already, and its audit with it.
+   * (`GitVerdict.madeFrom`), else from the text this session last saw of it with the digest the file had
+   * (`#recoverFromTexts`). Undefined where it was handed already, and its audit with it, or where nothing tells what the
+   * file held: measured from no text, the audit would report every line of the file as Git's (`reportsWholeFile`), so
+   * the change is a baseline, as a first sight is. A deletion reports nothing either way.
    */
   async #handGitWrite(discovery: SourceDiscovery, write: ByGit, uncaptured: Map<string, string>, checkouts: Map<string, string>): Promise<CodeRuleEdit | undefined> {
-    const handed = await this.#hand(discovery, write.edit, uncaptured, this.#checkoutsOf(discovery, checkouts));
+    const { edit, verdict } = write;
+    const handed = await this.#hand(discovery, edit, uncaptured, this.#checkoutsOf(discovery, checkouts));
     if (handed === undefined) return undefined;
     this.#readers.attributed(handed.path, []);
-    const { madeFrom } = write.verdict;
-    if (madeFrom === undefined) return write.edit;
-    uncaptured.delete(write.edit.path);
-    return withBase(write.edit, madeFrom);
+    if (verdict.madeFrom === undefined && (edit.previousReadError === undefined || edit.deleted === true)) return edit;
+    const digest = uncaptured.get(edit.path);
+    const recovered = new Map<string, string>();
+    if (verdict.madeFrom === undefined && digest !== undefined) this.#recoverFromTexts(new Map([[edit.path, digest]]), recovered);
+    const madeFrom = verdict.madeFrom ?? (recovered.has(edit.path) ? { previousText: recovered.get(edit.path)! } : undefined);
+    if (madeFrom === undefined) return undefined;
+    uncaptured.delete(edit.path);
+    return withBase(edit, madeFrom);
   }
 
   /**
    * Who the change `edit` is attributed to, decided once (`RepositoryClaims.claimsOn`); undefined where it was handed
    * already (`#hand`). With no stamp to go by, a call that ran at some point since the walk that last saw the file began
-   * claims it. A file a program declared an agent wrote claims it for that agent too (`declaredWriters`).
+   * claims it. A file a program declared an agent wrote claims it for that agent too (`declaredWriters`). Each claimant
+   * comes with its evidence (`ClaimEvidence`), which its audit records.
    */
   async #attribute(
     discovery: SourceDiscovery, walk: WalkStart, edit: CodeRuleEdit, uncaptured: ReadonlyMap<string, string>, checkouts: Map<string, string>,
-  ): Promise<readonly AgentRef[] | undefined> {
+  ): Promise<readonly Claimant[] | undefined> {
     const checkoutOf = this.#checkoutsOf(discovery, checkouts);
     const handed = await this.#hand(discovery, edit, uncaptured, checkoutOf);
     if (handed === undefined) return undefined;
@@ -5329,9 +5351,9 @@ export class CodeRuleBridge {
     const since = walk.previous.get(edit.path)?.observedAt ?? discovery.startedAt;
     const change = stamp === undefined ? { path, checkout, stamp: walk.observedAt, since } : { path, checkout, stamp };
     const declared = stamp === undefined ? [] : this.#declaredWriters?.(path, stamp) ?? [];
-    const { agents } = this.#sharedClaims().claimsOn(change, checkoutOf, declared);
+    const { agents, evidence } = this.#sharedClaims().claimsOn(change, checkoutOf, declared);
     this.#readers.attributed(path, agents);
-    return agents;
+    return evidence.map(({ agent, basis, callId }) => ({ ...agent, basis, ...(callId === undefined ? {} : { toolCallId: callId }) }));
   }
 
   /** The open sessions of `agents`, each once, in the order the claims gave them. */
@@ -5928,13 +5950,13 @@ export class CodeRuleBridge {
     git: GitReads,
     checkout: string,
     view: GitBlobs,
-    named: ReadonlyArray<{ edit: CodeRuleEdit; path: string }>,
+    named: readonly CheckoutEdit[],
     verdicts: Map<string, GitVerdict>,
   ): Promise<void> {
     const unexplained = named.filter(({ edit }) => !verdicts.has(edit.path) && edit.readError === undefined && edit.generatedText !== undefined);
     if (unexplained.length === 0) return;
     const restored = new Set(await this.#restoredFromBranches(git, checkout, view, unexplained));
-    for (const { edit, path } of unexplained) if (restored.has(edit.path)) verdicts.set(edit.path, gitWrite(view, path, undefined, undefined, "git"));
+    for (const { edit, path, prior } of unexplained) if (restored.has(edit.path)) verdicts.set(edit.path, gitWrite(view, path, undefined, prior, "git"));
   }
 
   #gitVerdict(view: GitView, edit: CodeRuleEdit, path: string, prior: string | undefined): GitVerdict | undefined {

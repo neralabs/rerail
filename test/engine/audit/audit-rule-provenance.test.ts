@@ -668,7 +668,10 @@ describe("audit rule provenance", () => {
     expect(withoutProvenance(after.slice(0, olderIds.length))).toEqual(withoutProvenance(before));
     const asOlderReads = (audit: AuditRecord | undefined) => {
       if (audit === undefined) return undefined;
-      const { repositoryId: _repositoryId, recordedBy: _recordedBy, attribution: _attribution, logReason: _logReason, claimants: _claimants, ...read } = audit;
+      const {
+        repositoryId: _repositoryId, recordedBy: _recordedBy, attribution: _attribution, logReason: _logReason, claimants: _claimants,
+        source: _source, gitOperation: _gitOperation, ...read
+      } = audit;
       return read;
     };
     expect(withoutProvenance(after)).toEqual(withoutProvenance(current.map(asOlderReads)));

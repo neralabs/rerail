@@ -284,7 +284,10 @@ declare module "*/ui/format.js" {
   export function violationOwner(violation: {
     sessionId: string | null; host: string | null; attribution?: "writer" | "tie" | "unattributed" | null;
     claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>; claimantsElsewhere?: number;
+    source?: string | null; gitOperation?: string | null;
   }): ViolationOwner & { claimants: ViolationOwner[] };
+  /** What made an unattributed violation's change, as its row names it: Git and its command, else unattributed. */
+  export function unattributedSource(violation: { source?: string | null; gitOperation?: string | null }): string;
   /** What a shared violation is, naming whose edits were in it. */
   export function sharedTitle(violation: { claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>; claimantsElsewhere?: number }): string;
   /** Why an unattributed violation was told to no one. */

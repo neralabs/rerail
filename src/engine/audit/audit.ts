@@ -30,6 +30,32 @@ export type AuditAttribution = (typeof AUDIT_ATTRIBUTIONS)[number];
  */
 export const LOG_REASONS = ["rule", "approval", "unattributed", "rewind"] as const;
 export type LogReason = (typeof LOG_REASONS)[number];
+/**
+ * What made the change an audit checks (#1617, docs/attribution-registry.md). `agent`: an agent's tool call, the
+ * audit's claimants. `git`: Git, the operation its reflog names in `gitOperation` where there is one. `rerail`:
+ * Rerail's own rollback of an edit. `unknown`: no agent's call, nor Git, nor Rerail explains it: a person, an editor,
+ * or another process, which Rerail cannot tell apart. `none`: the audit checks no change (a scan, or a failure to open
+ * the rules). Null only for an audit recorded before Rerail kept sources.
+ */
+export const CHANGE_SOURCES = ["agent", "git", "rerail", "unknown", "none"] as const;
+export type ChangeSource = (typeof CHANGE_SOURCES)[number];
+/**
+ * Why an agent claims the change an audit checks (#1617, docs/attribution-registry.md, "Attribution order"):
+ * `tool-call`, the agent's own tool call captured the change; `edit-tool`, an edit tool's call named the file and its
+ * result checked the write; `command-target`, a command wrote to the file by name; `in-checkout`, a call ran in the
+ * checkout the agent works in; `reached-in`, a call ran in the checkout from another folder; `declared`, a program said
+ * the agent wrote the file (`rerail provenance claim`).
+ */
+export const CLAIM_BASES = ["tool-call", "edit-tool", "command-target", "in-checkout", "reached-in", "declared"] as const;
+export type ClaimBasis = (typeof CLAIM_BASES)[number];
+/**
+ * An agent an audit's change is attributed to, with the evidence it had where Rerail kept it: why it claims the change
+ * (`basis`), and the tool call that did, where one did.
+ */
+export interface Claimant extends AgentRef {
+  readonly basis?: ClaimBasis;
+  readonly toolCallId?: string;
+}
 
 /** Audits recorded before repository-owned rules: the rule's project-catalog applicability. */
 export interface LegacyAuditRuleProvenance {
@@ -230,7 +256,10 @@ export type AuditOwner = "session" | "repository";
  * the audit's start (`AuditInput.attribution`, `AuditInput.claimants`), with why it runs in Log where attribution says
  * (`unattributed`).
  */
-export type AuditAttributed = Pick<AuditInput, "attribution" | "claimants" | "logReason">;
+export type AuditAttributed = Pick<AuditInput, "attribution" | "claimants" | "logReason" | "source" | "gitOperation">;
+
+/** What made the change an audit checks, as recorded with it (`AuditInput.source`, `AuditInput.gitOperation`). */
+export type ChangeMadeBy = Pick<AuditInput, "source" | "gitOperation">;
 
 export interface AuditInput {
   /**
@@ -261,9 +290,17 @@ export interface AuditInput {
   logReason?: LogReason;
   /**
    * The agents the audit steers: the writer for `writer`, which then owns the audit with its session, and each tied
-   * agent for `tie`. Ignored for `unattributed`. A `writer` audit without them claims for `sessionId`'s own agent.
+   * agent for `tie`, each with its evidence. Ignored for `unattributed`. A `writer` audit without them claims for
+   * `sessionId`'s own agent.
    */
-  claimants?: readonly AgentRef[];
+  claimants?: readonly Claimant[];
+  /**
+   * What made the change the audit checks (`ChangeSource`). Absent, it is `none` for a scan, `agent` for a `writer` or
+   * `tie` attribution, and `unknown` otherwise: never left out of the record.
+   */
+  source?: ChangeSource;
+  /** Of a change Git made (`source` `git`), the operation its reflog names (`checkout`, `merge`, `rebase`…); absent when unknown. */
+  gitOperation?: string;
 }
 
 export interface AuditResult {
@@ -274,7 +311,7 @@ export interface AuditResult {
   unlistedFailureCount?: number;
 }
 
-export interface AuditRecord extends Omit<AuditInput, "ruleProvenance" | "origin" | "sessionId" | "owner" | "attribution" | "logReason" | "claimants"> {
+export interface AuditRecord extends Omit<AuditInput, "ruleProvenance" | "origin" | "sessionId" | "owner" | "attribution" | "logReason" | "claimants" | "source" | "gitOperation"> {
   /** The session the audit belongs to; null for one the repository owns. */
   sessionId: string | null;
   /** Of an audit the repository owns, the repository's key (`checkouts.repository_key`); null for a session's. */
@@ -284,8 +321,12 @@ export interface AuditRecord extends Omit<AuditInput, "ruleProvenance" | "origin
   /** Null for an audit recorded before attribution, or one it did not decide. */
   attribution: AuditAttribution | null;
   logReason: LogReason | null;
-  /** The agents the audit steered, in the order recorded; empty for an unattributed or older audit. */
-  claimants: AgentRef[];
+  /** What made the change it checks; null for an audit recorded before Rerail kept sources. */
+  source: ChangeSource | null;
+  /** Of a change Git made, the operation; null for any other source, or where the reflog named none. */
+  gitOperation: string | null;
+  /** The agents the audit steered, in the order recorded, each with the evidence kept; empty for an unattributed or older audit. */
+  claimants: Claimant[];
   origin: AuditOrigin;
   ruleProvenance: AuditRuleProvenance[];
   auditId: string;

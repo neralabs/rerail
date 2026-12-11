@@ -13,7 +13,7 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type AuditFailure, type AuditMode, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditRecorder, type AuditResult, type AuditScope, type ChangeMadeBy, isCoverageGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
@@ -71,7 +71,12 @@ export interface Gathered {
   readonly revision: number;
   readonly scope: AuditScope;
   readonly mode: AuditMode;
+  /** What made the change (`AuditInput.source`): a check's audit records its newest file's, as it does its scope. */
+  readonly madeBy: ChangeMadeBy;
 }
+
+/** An agent's change: the session's own edits, which these runs check unless told otherwise. */
+export const MADE_BY_AGENT: ChangeMadeBy = { source: "agent" };
 
 /** A run that carries this session's gathered files, made when its turn came. */
 interface Flight {
@@ -144,12 +149,12 @@ export class RerailEditRuns implements RrRunOwner {
    * Gathers the files of `edits` some rule takes for the next run and asks the queue for one; returns at once. A file
    * already waiting keeps the preimage of its older edit, so the run reports every line written since its last run.
    */
-  gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode): void {
+  gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, madeBy: ChangeMadeBy = MADE_BY_AGENT): void {
     if (this.#closed) return;
     const taken = edits.filter(edit => this.takes(edit.path));
     for (const edit of taken) {
       const waiting = this.#gathered.get(edit.path);
-      this.#gathered.set(edit.path, { edit, base: waiting?.base ?? edit, revision, scope, mode });
+      this.#gathered.set(edit.path, { edit, base: waiting?.base ?? edit, revision, scope, mode, madeBy });
     }
     if (taken.length > 0) this.#host.queue.want(this);
   }
@@ -325,6 +330,7 @@ export class RerailEditRuns implements RrRunOwner {
       ruleRevisions: rules.map(rule => ({ ruleId: rule.id, revision: rule.provenance.revision })),
       paths: files.map(file => file.edit.path),
       ruleProvenance: rules.map(rule => rule.provenance),
+      ...last.madeBy,
     }));
   }
 

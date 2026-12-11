@@ -28,7 +28,7 @@ export function inRange(id, outcome = "all") {
 }
 
 /**
- * Rule `id`'s violations in the range from changes no agent claimed: in none of its outcomes, shown beside them.
+ * Of rule `id`'s violations in the range, those from changes no agent claimed, which count as Log only (#1617).
  * Zero for a rule not measured, or an answer from before attribution.
  */
 export function unattributedOf(id) {
@@ -68,19 +68,19 @@ export function filterRanked(ranked, query) {
 
 /**
  * The rules History lists: every rule with a violation in the range that `outcome` counts, most first, ties by title.
- * All also lists a rule whose only violations in range are unattributed, below those with counted ones. Each row also
+ * An unattributed violation counts as Log only, as any violation of a Log audit (#1617). Each row also
  * carries how many of its violations the coding agent declined (`declined`) and how many no agent claimed
  * (`unattributed`), shown whatever the chip. Rules no longer here still list (their violations stay in history) under
  * their id.
  */
 export function rankedRules(outcome = ui.histOutcome) {
   return Object.keys(data.activity)
-    .filter(id => inRange(id, outcome) > 0 || (outcome === "all" && unattributedOf(id) > 0))
+    .filter(id => inRange(id, outcome) > 0)
     .map(id => ({
       id, title: historyTitle(id), origin: historyOrigin(id), count: inRange(id, outcome), declined: inRange(id, "declined"),
       unattributed: unattributedOf(id),
     }))
-    .sort((a, b) => b.count - a.count || b.unattributed - a.unattributed || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+    .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
 }
 
 /**
@@ -107,7 +107,7 @@ export function historyEmpty(ranked = rankedRules("all")) {
   if (ranked.length > 0) return null;
   const everLogged = (sessionsSinceInstall()?.withViolations ?? 0) > 0
     || Object.values(sinceFor() === 0 ? data.activity : data.activityAll)
-      .some(a => a.measured !== false && (violationsOf(a) > 0 || (a.unattributedViolations ?? 0) > 0));
+      .some(a => a.measured !== false && violationsOf(a) > 0);
   if (everLogged) return { kind: "nothingInRange" };
   if (![...data.rules.values()].some(stored => stored.enabled)) return { kind: "noRules" };
   const sessions = sessionsSinceInstall()?.started ?? 0;

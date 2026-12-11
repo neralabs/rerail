@@ -962,6 +962,8 @@ function auditRecord(audit: AuditRecord, hash: string): OutboxRecord {
     failureCount: audit.failureCount,
     attribution: audit.attribution,
     logReason: audit.logReason,
+    source: audit.source,
+    gitOperation: audit.gitOperation,
     claimants: audit.claimants,
   }, { hash });
 }

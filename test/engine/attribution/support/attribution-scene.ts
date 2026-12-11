@@ -75,6 +75,10 @@ export interface RecordedAudit {
   readonly workspaceRoot: string;
   /** `writer`, `tie` or `unattributed`. */
   readonly attribution: string | undefined;
+  /** What made the change: `agent`, `git`, `rerail`, `unknown` or `none` (#1617). */
+  readonly source: string | undefined;
+  /** Of Git's change, the operation its reflog names. */
+  readonly gitOperation: string | undefined;
   /** The paths it checked, relative to `workspaceRoot`. */
   readonly paths: readonly string[];
   /** One entry per violation it found. */
@@ -98,6 +102,8 @@ function joined(...answers: Answer[]): Answer {
 
 /** A call begun and not ended: `end` is its result. */
 export interface RunningCall {
+  /** The call's tool call id, as the host named it. */
+  readonly id: string;
   /** What the call's start answered (`PreToolUse`): where Rerail could stop or steer the call itself. */
   readonly started: Answer;
   end(options?: { failed?: boolean }): Promise<Answer>;
@@ -198,6 +204,8 @@ export interface Scene {
   auditsOf(path: string): RecordedAudit[];
   /** The sessions an audit steered (`audit_claimants`). */
   claimants(auditId: string): string[];
+  /** The evidence each of an audit's claimants had (`audit_claimants`), by session. */
+  evidence(auditId: string): Array<{ session: string; basis: string | null; toolCallId: string | null }>;
   /** The rule's figures in History by rule. */
   activity(): (RuleActivityTotals & Record<string, unknown>) | undefined;
   /** The rule's violations in the history, newest first, as the dashboard lists them. */
@@ -340,13 +348,13 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
           const toolCallId = nextId("write");
           const started = await call(toolCallId, "Write", { file_path: path, content: text }, { kind: "edit", files: [path] }, cwd);
           await writeFileIn(path, text);
-          return { started, end: async ({ failed = false } = {}) => await result(toolCallId, "Write", failed) };
+          return { id: toolCallId, started, end: async ({ failed = false } = {}) => await result(toolCallId, "Write", failed) };
         },
         async shell(command, { cwd, background = false } = {}) {
           const toolCallId = nextId("shell");
           const input = { command, ...(background ? { run_in_background: true } : {}) };
           const started = await call(toolCallId, "Bash", input, { kind: "command", command, shell: "posix", background }, cwd);
-          return { started, end: async ({ failed = false } = {}) => await result(toolCallId, "Bash", failed) };
+          return { id: toolCallId, started, end: async ({ failed = false } = {}) => await result(toolCallId, "Bash", failed) };
         },
         async run(command, run, { cwd, touches } = {}) {
           const running = await calls.shell(command, cwd === undefined ? {} : { cwd });
@@ -425,6 +433,8 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
           mode: row.mode as "steer" | "log",
           workspaceRoot: String(row.workspace_root),
           attribution: row.attribution === undefined || row.attribution === null ? undefined : String(row.attribution),
+          source: row.change_source === undefined || row.change_source === null ? undefined : String(row.change_source),
+          gitOperation: row.git_operation === undefined || row.git_operation === null ? undefined : String(row.git_operation),
           paths: JSON.parse(String(row.paths_json ?? "[]")) as string[],
           ruleIds: violations.flatMap(violation => (violation.ruleId === undefined ? [] : [violation.ruleId])),
         };
@@ -484,6 +494,15 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
       try {
         return (database.prepare("SELECT session_id FROM audit_claimants WHERE audit_id = ? ORDER BY session_id").all(auditId) as Array<{ session_id: string }>)
           .map(row => row.session_id);
+      } finally {
+        database.close();
+      }
+    },
+    evidence(auditId) {
+      const database = new Database(databasePath, { readonly: true });
+      try {
+        return database.prepare(`SELECT session_id AS session, basis, tool_call_id AS toolCallId FROM audit_claimants
+          WHERE audit_id = ? ORDER BY session_id`).all(auditId) as Array<{ session: string; basis: string | null; toolCallId: string | null }>;
       } finally {
         database.close();
       }

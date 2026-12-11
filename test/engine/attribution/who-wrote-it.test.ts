@@ -139,6 +139,11 @@ describe("a change made by a command", () => {
     const audits = s.auditsOf(file);
     expect(audits).toEqual([expect.objectContaining({ attribution: "tie", mode: "steer" })]);
     expect(s.claimants(audits[0]!.auditId)).toEqual(["a", "b"]);
+    // Each claimant's evidence, so a wrong tie can be traced to the calls that made it (#1617).
+    expect(s.evidence(audits[0]!.auditId)).toEqual([
+      { session: "a", basis: "in-checkout", toolCallId: first.id },
+      { session: "b", basis: "in-checkout", toolCallId: second.id },
+    ]);
   });
 
   after("claims", "oneReader", "figures")("an edit tool's call that failed names nothing: with another session's command running, it is a tie", { timeout: 60_000 }, async () => {
@@ -161,6 +166,11 @@ describe("a change made by a command", () => {
     const audits = s.auditsOf(file);
     expect(audits).toEqual([expect.objectContaining({ attribution: "tie" })]);
     expect(s.claimants(audits[0]!.auditId)).toEqual(["a", "b"]);
+    // The failed edit claims only by time, as the command does.
+    expect(s.evidence(audits[0]!.auditId)).toEqual([
+      { session: "a", basis: "in-checkout", toolCallId: write.id },
+      { session: "b", basis: "in-checkout", toolCallId: command.id },
+    ]);
   });
 
   // The other claimant's session takes the tied text as its own, in its evaluator too: the steer its subagent was owed,

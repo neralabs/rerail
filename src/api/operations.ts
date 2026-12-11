@@ -4,7 +4,8 @@ import { createInsertSchema, createSelectSchema } from "drizzle-zod";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
-import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
+import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, CHANGE_SOURCES,
+  CLAIM_BASES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
 import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import { checkoutAcceptance, placedCheckout } from "../engine/catalog/repository-registry.js";
@@ -200,18 +201,27 @@ const auditFailureSchema: z.ZodType<AuditFailure> = z.object({
 }).strict();
 
 const attributionField = z.enum(AUDIT_ATTRIBUTIONS).nullable()
-  .describe("Whose change the audit read: writer (one agent's, in claimants), tie (several agents claimed it; each was steered, all in claimants), unattributed (no agent claimed it; it steered no one and stays out of the rules' figures). Null for an audit recorded before Rerail attributed changes.");
+  .describe("Whose change the audit read: writer (one agent's, in claimants), tie (several agents claimed it; each was steered, all in claimants), unattributed (no agent claimed it; it steered no one, and counts in the rules' figures as any other). Null for an audit recorded before Rerail attributed changes.");
 const logReasonField = z.enum(LOG_REASONS).nullable()
   .describe("Why an audit in Log mode told no one: rule (its rules were on Log), approval (its rules await approval, so they only log), unattributed (no agent to steer), rewind (the change was rolled back). Null for a steer, or an audit recorded before Rerail kept the reason.");
-const claimantsField = z.array(agentRefSchema).describe("The agents the audit's change is attributed to: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before.");
+const sourceField = z.enum(CHANGE_SOURCES).nullable()
+  .describe("What made the change the audit checked: agent (an agent's tool call, in claimants), git (Git, its operation in gitOperation), rerail (Rerail's rollback of an edit), unknown (no agent's call, nor Git, nor Rerail explains it: a person, an editor or another process), none (it checked no change, as a scan). Null for an audit recorded before Rerail kept sources.");
+const gitOperationField = z.string().nullable()
+  .describe("Of a change Git made, the operation its reflog names (checkout, merge, rebase, reset…); null for any other source, or where the reflog named none.");
+const claimantsField = z.array(agentRefSchema.extend({
+  basis: z.enum(CLAIM_BASES).optional().describe("Why the agent claims the change: tool-call (its own tool call captured it), edit-tool (an edit tool's call named the file and its result checked the write), command-target (a command wrote to the file by name), in-checkout (a call ran in the checkout the agent works in), reached-in (a call ran in the checkout from another folder), declared (a program said the agent wrote it). Absent for a claimant recorded before Rerail kept it."),
+  toolCallId: z.string().optional().describe("The agent's tool call that claims the change; absent for a declaration or a claimant recorded before."),
+}).strict()).describe("The agents the audit's change is attributed to, each with the evidence it had: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before.");
 
 // `ruleProvenance` is the audit's provenance wherever the database keeps it; the id of its stored copy stays inside.
-export const auditRecordSchema = createSelectSchema(audits).omit({ ruleProvenanceId: true }).extend({
+export const auditRecordSchema = createSelectSchema(audits).omit({ ruleProvenanceId: true, changeSource: true }).extend({
   sessionId: z.string().nullable().describe("The session the audit belongs to; null for an audit no session owns: an unattributed change, a tie (its sessions are in claimants), or a change in another worktree recorded before Rerail attributed changes."),
   repositoryId: z.string().nullable().describe("Of an audit no session owns, the repository's key; null for a session's."),
   recordedBy: z.string().nullable().describe("Of an audit no session owns, the session whose evaluator ran it; null for a session's."),
   attribution: attributionField,
   logReason: logReasonField,
+  source: sourceField,
+  gitOperation: gitOperationField,
   claimants: claimantsField,
   paths: z.array(z.string()),
   violations: z.array(codeRuleViolationSchema),
@@ -444,16 +454,16 @@ const nextCursorSchema = z.string().nullable().describe("Pass as `cursor` for th
  */
 const ruleActivitySchema = z.object({
   measured: z.boolean(),
-  violations: z.number().int().nonnegative().describe("Violations of the rule in range: the rule broken at one place (path, clause, code and span) in one checkout, once however many audits or sessions found it, as `violations_list` lists them, so it is the length of the rule's list less its unattributed rows. Unattributed audits' are left out (unattributedViolations)."),
+  violations: z.number().int().nonnegative().describe("Violations of the rule in range: the rule broken at one place (path, clause, code and span) in one checkout, once however many audits or sessions found it, as `violations_list` lists them, so it is the length of the rule's list. Unattributed audits' count too; unattributedViolations says how many of these only they found."),
   sessions: z.number().int().nonnegative(),
   lastSeenAt: z.number().int().nullable(),
-  audits: z.number().int().nonnegative().describe("Distinct audits in range that compiled this rule, so a zero violation count over a positive number of audits is evidence rather than silence. Unattributed audits are left out."),
+  audits: z.number().int().nonnegative().describe("Distinct audits in range that compiled this rule, so a zero violation count over a positive number of audits is evidence rather than silence. Unattributed audits included."),
   loggedViolations: z.number().int().nonnegative().describe("Of violations, those every audit in range recorded in Log mode at the time (whatever the rule's mode is now): the coding agent was never told."),
   declinedViolations: z.number().int().nonnegative().describe("Of violations, those of a steer the coding agent declined with `rerail feedback`. A steer with no note is not known to be followed: an agent can decline without recording why. A declined violation was recorded on Steer, so it is never in loggedViolations: Log only is loggedViolations, Declined these, and the rest were on Steer."),
   declinedLoggedViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in loggedViolations: none, as a declined violation was recorded on Steer."),
   deliveredViolations: z.number().int().nonnegative().describe("Of violations, those a steer reached the coding agent for (a receipt in its session's ledger names the rule and came at or after their audit finished); such a violation was recorded on Steer, so it is never in loggedViolations. Steered is these less declinedDeliveredViolations; the rest of those not in loggedViolations or declinedViolations were not sent."),
   declinedDeliveredViolations: z.number().int().nonnegative().describe("Of deliveredViolations, those also in declinedViolations. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one."),
-  unattributedViolations: z.number().int().nonnegative().describe("Violations in range from unattributed audits: changes no agent claimed, which steered no one. Each once, as violations counts them, and none an agent's audit in range found too, so it is the length of the rule's list with attribution unattributed. Not part of violations or any figure above."),
+  unattributedViolations: z.number().int().nonnegative().describe("Of violations, those only unattributed audits in range found: changes no agent claimed, which steered no one. None an agent's audit in range found too, so it is the length of the rule's list with attribution unattributed. They are in violations and loggedViolations, as Log audits'."),
   rerails: z.number().int().nonnegative().describe("Steers of the rule delivered in range: events, not violations, so one violation steered at three edits is three."),
   ...inactiveField,
   removed: z.literal(true).optional().describe("Set on a rule no longer among the rules reported (taken out of the repository, or no longer installed or in the library) that has violations in range: listed for its history, with nothing to turn off."),
@@ -576,14 +586,14 @@ function violationRecord(context: {
   claimantsOf: (auditId: string) => Array<AgentRef & { host: string | null }>;
   elsewhere: (auditId: string) => number;
 }) {
-  return ({ violation: found, sessionId, auditId, at, host, logged, findings, attribution, logReason }: ViolationHistoryEntry) => {
+  return ({ violation: found, sessionId, auditId, at, host, logged, findings, attribution, logReason, source, gitOperation }: ViolationHistoryEntry) => {
     const { id, ruleId, clauseId, code, mode, message, path, span, fix } = context.view(found, context.roots.get(auditId));
     const steers = steersOf(findings, ruleId, context.steers);
     return {
       id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId,
       checkout: context.roots.get(auditId) ?? null, at, firstAt: findings[0]?.at ?? at, findings: findings.length, host, logged,
       delivered: steers.some(steer => steer.delivered), declinedReasons: steers.flatMap(steer => steer.declinedReasons), steers,
-      attribution, logReason, claimants: context.claimantsOf(auditId), claimantsElsewhere: context.elsewhere(auditId),
+      attribution, logReason, source, gitOperation, claimants: context.claimantsOf(auditId), claimantsElsewhere: context.elsewhere(auditId),
     };
   };
 }
@@ -616,6 +626,8 @@ const violationRecordSchema = z.object({
   }).strict()).describe("Each finding of the violation recorded on Steer, oldest first: one steer of it, whether it reached the agent, and what the agent declined it with."),
   attribution: attributionField,
   logReason: logReasonField,
+  source: sourceField,
+  gitOperation: gitOperationField,
   claimants: z.array(agentRefSchema.extend({
     host: z.string().nullable().describe("The claimant session's coding agent; null when the session is not recorded."),
   }).strict()).describe("The agents the audit's change is attributed to, each with its session's coding agent: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before. With `repository`, that repository's sessions' agents alone."),
@@ -737,7 +749,7 @@ export const operations: readonly Operation[] = [
     id: "rules_activity",
     method: "GET",
     path: "/api/rules/activity",
-    summary: "Report what each rule actually caught since a given time: violations (the rule broken at one place in one checkout, once however many audits found it), sessions, last sighting, how many audits evaluated it, and how many steering deliveries it drove. Violations of changes no agent claimed are counted apart, in `unattributedViolations`. A rule taken out of the repository is listed, with `removed: true`, while it has violations in range. Use it to find rules worth disabling or rules that never fire.",
+    summary: "Report what each rule actually caught since a given time: violations (the rule broken at one place in one checkout, once however many audits found it), sessions, last sighting, how many audits evaluated it, and how many steering deliveries it drove. Violations of changes no agent claimed count too; `unattributedViolations` says how many. A rule taken out of the repository is listed, with `removed: true`, while it has violations in range. Use it to find rules worth disabling or rules that never fire.",
     query: z.object({ since: sinceParameter, ...repositoryFilter }).strict(),
     output: z.object({
       since: z.number().int().nonnegative(),
