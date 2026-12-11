@@ -1,21 +1,24 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { createServer } from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, open, rm, unlink, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pendingPath, routeDeliveries, withSessionLock } from "../../src/harness/hook-adapter.js";
+import { pendingPath, persistPending, routeDeliveries, withSessionLock } from "../../src/harness/hook-adapter.js";
+import * as hookHost from "../../src/harness/hook-host.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
-import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, engineProof } from "../../src/runtime/index.js";
+import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, engineProof, parseEngineRequest } from "../../src/runtime/index.js";
 import { recordAsDaemon, testEngineEndpoint } from "../support/platform/engine-endpoint.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { startTestRepository } from "../support/started-repository.js";
 
 vi.mock("node:fs/promises", { spy: true });
+vi.mock("node:fs", { spy: true });
 
 /** A pid no live process can hold on the platforms Rerail supports. */
 const DEAD_PID = 2 ** 22 - 1;
@@ -24,6 +27,7 @@ const roots: string[] = [];
 afterEach(async () => {
   vi.mocked(writeFile).mockReset();
   vi.mocked(rm).mockReset();
+  vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map(root => removeFolder(root)));
 });
 
@@ -178,72 +182,186 @@ describe("a hook letting go of its session's lock", () => {
   });
 });
 
+const HOSTS = [
+  ["claude-code", runClaudeHook],
+  ["codex", runCodexHook],
+] as const;
+const STEER = {
+  sessionId: "session-1", requested: "steer", mechanism: "additional-context", content: "Split the function.",
+  ruleIds: [], rules: [],
+} as const;
+
+function clearSessionCalls(): void {
+  for (const operation of [open, openSync, writeFile, writeFileSync, rm, rmSync, unlink, unlinkSync]) vi.mocked(operation).mockClear();
+}
+
+function writePaths(): string[] {
+  return [
+    ...[writeFile, writeFileSync].flatMap(operation => vi.mocked(operation).mock.calls.map(([path]) => String(path))),
+    ...[open, openSync].flatMap(operation => vi.mocked(operation).mock.calls
+      .filter(([, flags]) => flags !== undefined && !["r", "rs", "sr", 0].includes(flags))
+      .map(([path]) => String(path))),
+  ];
+}
+
+function removalPaths(): string[] {
+  return [rm, rmSync, unlink, unlinkSync].flatMap(operation => vi.mocked(operation).mock.calls.map(([path]) => String(path)));
+}
+
+async function answerToolCall(request: IncomingMessage, response: ServerResponse, answer: (eventId: string) => Promise<void>): Promise<void> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk);
+  const { event } = parseEngineRequest(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+  if (event.kind !== "call") throw new Error(`Expected a tool call, got ${event.kind}`);
+  await answer(event.eventId);
+  response.end(encodeRerailEventResult({ eventId: event.eventId, deliveries: [] }));
+}
+
+async function toolHookEngine(root: string, answer: (eventId: string) => Promise<void>) {
+  const options = { databasePath: join(root, "rerail.sqlite"), storageRoot: join(root, "sessions"), kernelSocketPath: testEngineEndpoint(root) };
+  const home = join(root, "home");
+  const accessToken = "test-engine-capability";
+  vi.stubEnv("RERAIL_HOME", home);
+  await recordAsDaemon(home, { socketPath: options.kernelSocketPath, databasePath: options.databasePath, accessToken });
+  const server = createServer((request, response) => {
+    const challenge = request.headers[ENGINE_CHALLENGE_HEADER];
+    if (request.method === "POST" && request.url === ENGINE_PROOF_PATH && typeof challenge === "string") {
+      request.resume();
+      response.end(JSON.stringify({ proof: engineProof(accessToken, challenge) }));
+    } else if (request.method === "POST" && request.url === "/events") {
+      void answerToolCall(request, response, answer).catch(() => response.writeHead(400).end());
+    } else {
+      request.resume();
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(options.kernelSocketPath, resolve));
+  return {
+    options,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
+  };
+}
+
+function toolInput(root: string, id: string) {
+  return {
+    hook_event_name: "PreToolUse", session_id: "session-1", cwd: root,
+    tool_name: "Read", tool_use_id: id, tool_input: { file_path: join(root, "file.ts") },
+  };
+}
+
+async function waitForHook<T>(work: Promise<T>, checkpoint: string): Promise<T> {
+  const stop = new AbortController();
+  try {
+    return await Promise.race([work, delay(3_000, undefined, { signal: stop.signal }).then(() => {
+      throw new Error(`Tool hook did not reach ${checkpoint}`);
+    })]);
+  } finally {
+    stop.abort();
+  }
+}
+
 describe("session file operations on idle hooks", () => {
   it("does not create a lock for a daemon round trip that never keeps it", async () => {
     const root = await lockRoot();
     const timing = { lazy: true, waitMs: 0 };
-    vi.mocked(writeFile).mockClear();
+    clearSessionCalls();
 
     await expect(withSessionLock(root, "claude-code", "session-1", lock =>
       lock.released(async () => "answered"), timing)).resolves.toBe("answered");
-    expect(vi.mocked(writeFile)).toHaveBeenCalledTimes(0);
+    expect(writePaths()).not.toContain(lockPath(root));
   });
 
   it("does not remove a missing pending file when the hook carries its steer directly", async () => {
     const root = await lockRoot();
     const pending = pendingPath(root, "claude-code", "session-1");
-    const delivery = {
-      sessionId: "session-1", requested: "steer", mechanism: "additional-context", content: "Split the function.",
-      ruleIds: [], rules: [],
-    } as const;
-    vi.mocked(rm).mockClear();
+    clearSessionCalls();
 
     await expect(withSessionLock(root, "claude-code", "session-1", lock =>
-      routeDeliveries(pending, "PostToolUse", [delivery], { PostToolUse: true }, undefined, lock)))
-      .resolves.toEqual([delivery]);
-    expect(vi.mocked(rm)).not.toHaveBeenCalledWith(pending, { force: true });
+      routeDeliveries(pending, "PostToolUse", [STEER], { PostToolUse: true }, undefined, lock)))
+      .resolves.toEqual([STEER]);
+    expect(removalPaths()).not.toContain(pending);
   });
 
-  it.each([
-    ["Claude Code", runClaudeHook],
-    ["Codex", runCodexHook],
-  ] as const)("writes no session files for an idle %s tool hook", async (_host, runHook) => {
+  it.each(HOSTS)("writes no session files for an idle %s tool hook", async (host, runHook) => {
     const root = await lockRoot();
-    const databasePath = join(root, "rerail.sqlite");
-    const kernelSocketPath = testEngineEndpoint(root);
-    const home = join(root, "home");
-    const accessToken = "test-engine-capability";
-    vi.stubEnv("RERAIL_HOME", home);
-    startTestRepository(root, databasePath);
-    await recordAsDaemon(home, { socketPath: kernelSocketPath, databasePath, accessToken });
     const events: string[] = [];
-    const server = createServer((request, response) => {
-      request.resume();
-      if (request.url === ENGINE_PROOF_PATH) {
-        response.end(JSON.stringify({ proof: engineProof(accessToken, String(request.headers[ENGINE_CHALLENGE_HEADER])) }));
-        return;
-      }
-      const eventId = "session-1:tool-call:read-1";
-      events.push(eventId);
-      response.end(encodeRerailEventResult({ eventId, deliveries: [] }));
-    });
-    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(kernelSocketPath, resolve));
+    const engine = await toolHookEngine(root, async eventId => { events.push(eventId); });
+    const { options } = engine;
     try {
-      vi.mocked(writeFile).mockClear();
-      vi.mocked(rm).mockClear();
-      const output = await runHook({
-        hook_event_name: "PreToolUse", session_id: "session-1", cwd: root,
-        tool_name: "Read", tool_use_id: "read-1", tool_input: { file_path: join(root, "file.ts") },
-      }, { storageRoot: join(root, "sessions"), kernelSocketPath, databasePath });
+      startTestRepository(root, options.databasePath);
+      clearSessionCalls();
+      const output = await runHook(toolInput(root, "read-1"), options);
 
       expect(JSON.stringify(output)).toBe("{}");
-      expect(events).toHaveLength(1);
-      expect({ writes: vi.mocked(writeFile).mock.calls.length, removals: vi.mocked(rm).mock.calls.length })
-        .toEqual({ writes: 0, removals: 0 });
+      expect(events).toEqual(["session-1:tool-call:read-1"]);
+      const folders = [join(options.storageRoot, `${host}-locks`), dirname(pendingPath(options.storageRoot, host, "session-1"))];
+      expect({ writes: writePaths().filter(path => folders.includes(dirname(path))).length,
+        removals: removalPaths().filter(path => folders.includes(dirname(path))).length }).toEqual({ writes: 0, removals: 0 });
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>(resolve => server.close(() => resolve()));
-      vi.unstubAllEnvs();
+      await engine.close();
     }
   });
+});
+
+const FIRST_CALL = "session-1:tool-call:read-a";
+
+function pauseAfterFirstIngest(ingested: () => void, resume: Promise<void>) {
+  const run = hookHost.runHostHook;
+  return vi.spyOn(hookHost, "runHostHook").mockImplementation((host, workspace, id, starts, options, handle, eventName) =>
+    run(host, workspace, id, starts, options, (runtime, storage, lock) => handle({
+      ...runtime,
+      async ingest(event, handover) {
+        const deliveries = await runtime.ingest(event, handover);
+        if (event.eventId === FIRST_CALL) {
+          ingested();
+          await resume;
+        }
+        return deliveries;
+      },
+    }, storage, lock), eventName));
+}
+
+it.each(HOSTS)("the first ingest to return carries the held %s steer even if another reply arrives before routing", async (host, runHook) => {
+  const root = await lockRoot();
+  const bAtDaemon = Promise.withResolvers<void>();
+  const answerB = Promise.withResolvers<void>();
+  const engine = await toolHookEngine(root, async eventId => {
+    if (eventId === FIRST_CALL) return await bAtDaemon.promise;
+    bAtDaemon.resolve();
+    await answerB.promise;
+  });
+  const { options } = engine;
+  const aIngested = Promise.withResolvers<void>();
+  const routeA = Promise.withResolvers<void>();
+  const bTriedLock = Promise.withResolvers<void>();
+  startTestRepository(root, options.databasePath);
+  await persistPending(pendingPath(options.storageRoot, host, "session-1"), [STEER]);
+  const pause = pauseAfterFirstIngest(aIngested.resolve, routeA.promise);
+  const replies = Promise.all([runHook(toolInput(root, "read-a"), options), runHook(toolInput(root, "read-b"), options)]);
+  try {
+    await waitForHook(Promise.race([aIngested.promise, replies]), "A's ingest");
+    const realFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(writeFile).mockImplementationOnce(async (...args) => {
+      // Let B's actual create attempt settle. At this point A either owns the lock or B just took it.
+      try { await realFs.writeFile(...args); } finally { bTriedLock.resolve(); }
+    });
+    answerB.resolve();
+    await waitForHook(Promise.race([bTriedLock.promise, replies]), "B's lock attempt");
+    routeA.resolve();
+    const [first, second] = await replies;
+    expect([JSON.stringify(first), JSON.stringify(second)]).toEqual([
+      '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"Split the function."}}',
+      "{}",
+    ]);
+  } finally {
+    answerB.resolve();
+    bAtDaemon.resolve();
+    routeA.resolve();
+    await replies.catch(() => undefined);
+    pause.mockRestore();
+    await engine.close();
+  }
 });
