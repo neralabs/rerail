@@ -487,10 +487,14 @@ async function emitSerializedHookOutput(output: HookOutput, serialized: string, 
   await prepared?.record?.(randomUUID(), prepared.ruleIds);
 }
 
+/**
+ * The event on stdin, as text. A leading byte order mark is dropped: PowerShell can write one before the event it pipes
+ * on to the hook (Cursor's on Windows, `cursorPowershellHookCommand`), and `JSON.parse` refuses it.
+ */
 export async function readStdin(stdin: AsyncIterable<Buffer | string> = process.stdin): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks).toString("utf8").replace(/^\uFEFF/u, "");
 }
 
 function launchedDirectly(moduleUrl: string): boolean {
