@@ -941,12 +941,13 @@ describe("OMP conversation-rules extension", () => {
       await runTimersUntil(daemon.firstPoll);
       const failure = new TypeError("initialize reply failed");
       const held = daemon.holdInitialize(failure);
-      const reloading = expect(harness.commands.get("cosine-rules")!("reload", { ui: { notify() {} } })).rejects.toBe(failure);
+      const reload = harness.commands.get("cosine-rules")!("reload", { ui: { notify() {} } });
+      const reloadError = Promise.resolve(reload).then(() => undefined, (error: unknown) => error);
       await held.arrived;
 
       const racing = harness.handlers.get("message_update")!(delta("racing", "while reloading"), harness.context);
       await expectInitializeFailure(racing, held.release, failure);
-      await reloading;
+      expect(await reloadError).toBe(failure);
       expect(droppedMarkers(harness.entries)).toEqual([
         expect.objectContaining({ count: 1, kinds: { "assistant-delta": 1 }, recovered: false }),
       ]);
