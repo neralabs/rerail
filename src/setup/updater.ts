@@ -772,6 +772,11 @@ async function unlinkIfPresent(path: string): Promise<void> {
   }
 }
 
+/** The channel the person named, where it is not the one already recorded. */
+function changedChannel(named: string | undefined, recorded: string): string | undefined {
+  return named !== undefined && named !== recorded ? named : undefined;
+}
+
 /**
  * The line an update that stopped before switching versions ends with: which version is still active, and that nothing
  * was changed. Where its error already says nothing was installed (`EngineRefusedError`), only the first. Where a
@@ -1060,7 +1065,7 @@ export class ManagedUpdater {
   private async stoppedUpdate(error: unknown, state: UpdateState, channel: string | undefined, checkedAt: string, repairing: boolean): Promise<unknown> {
     const saved = await this.writeState({ ...state, channel: channel ?? state.channel, lastCheckAt: checkedAt }).then(() => true, () => false);
     if (repairing || !(error instanceof Error) || error instanceof AggregateError) return error;
-    const recorded = saved && channel !== undefined && channel !== state.channel ? channel : undefined;
+    const recorded = saved ? changedChannel(channel, state.channel) : undefined;
     return new Error(`${error.message}\n${stoppedUpdateLine(error, state.current.version, recorded)}`, { cause: error });
   }
 
