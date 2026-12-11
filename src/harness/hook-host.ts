@@ -10,7 +10,7 @@ import {
   type EngineLink,
   type EngineRuntimeConfiguration,
 } from "../runtime/daemon/engine-link.js";
-import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
+import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/daemon/event-wire.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";

@@ -4,13 +4,14 @@ import {
 } from "../engine/adapter-contract.js";
 import type { ReportedPreimage } from "../engine/code-rule/tool-result/reported-preimage.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
+import { INACTIVE_SESSION, RERAIL_EVENT_ERROR_CODES, RERAIL_EVENT_MAX_FRAME_BYTES, type RerailEventErrorCode } from "./daemon/event-wire.js";
+
+export {
+  EVENT_ANSWER_HEADER, EVENT_ANSWER_WITH_FACTS, EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
+  INACTIVE_SESSION, RERAIL_EVENT_MAX_FRAME_BYTES, type RerailEventErrorCode,
+} from "./daemon/event-wire.js";
 
 export const RERAIL_EVENT_PROTOCOL_PREFACE = "RERAIL-EVENTS/1";
-export const INACTIVE_SESSION = "inactive-session";
-
-/** The codes an error frame of the event stream may carry. */
-const RERAIL_EVENT_ERROR_CODES = ["invalid-event", INACTIVE_SESSION, "unsupported-version", "internal-error", "overloaded"] as const;
-export type RerailEventErrorCode = (typeof RERAIL_EVENT_ERROR_CODES)[number];
 const EventErrorCodeSchema = z.enum(RERAIL_EVENT_ERROR_CODES);
 
 /**
@@ -37,7 +38,6 @@ export function eventErrorCode(error: unknown): RerailEventErrorCode | undefined
   const code = EventErrorCodeSchema.safeParse(error.code);
   return code.success ? code.data : undefined;
 }
-export const RERAIL_EVENT_MAX_FRAME_BYTES = 1024 * 1024;
 
 const SessionSchema = z.object({
   host: z.enum(RERAIL_HOSTS),
@@ -138,21 +138,6 @@ export const EngineRequestSchema = z.object({
   event: AdapterEventSchema,
   configuration: EngineConfigurationSchema.optional(),
 }).strict();
-
-/**
- * The header a hook sends with an event when it reads the answer's `dashboard` and `sessionNote`, with the answer
- * version it reads. The answer schema is strict, so a daemon adds those fields only for a hook that asks: a hook
- * older than them refuses an answer that carries them. A daemon older than them ignores the header and answers without
- * them, and the hook then reads both from the daemon's HTTP API as before.
- */
-export const EVENT_ANSWER_HEADER = "x-rerail-event-answer";
-/** The answer version that adds `dashboard` and `sessionNote`. */
-export const EVENT_ANSWER_WITH_FACTS = 2;
-/**
- * The answer version whose `sessionNote` may say `accepted: false` (`SessionNoteRules`); a daemon tells a hook that
- * reads an older one the note of a checkout not set up instead, which that hook's strict schema takes.
- */
-export const EVENT_ANSWER_WITH_UNACCEPTED_NOTE = 3;
 
 const SessionNoteRulesSchema: z.ZodType<SessionNoteRules> = z.discriminatedUnion("setUp", [
   z.object({ setUp: z.literal(true), ruleCount: z.number().int().nonnegative().nullable() }).strict(),

@@ -1,32 +1,16 @@
 import { Agent, request, type ClientRequest } from "node:http";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
-import {
-  decodeEngineRefusal,
-  decodeRerailEventResult,
-  EngineRequestSchema,
-  EVENT_ANSWER_HEADER,
-  EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
-  RERAIL_EVENT_MAX_FRAME_BYTES,
-  type EngineRuntimeConfiguration,
-  type RerailEventErrorCode,
-  type RerailEventSuccessFrame,
-  type SteerReceipt,
-} from "../event-protocol.js";
+import type { EngineRuntimeConfiguration, RerailEventSuccessFrame, SteerReceipt } from "../event-protocol.js";
+import { EVENT_ANSWER_HEADER, EVENT_ANSWER_WITH_UNACCEPTED_NOTE, type RerailEventErrorCode } from "./event-wire.js";
+import { decodeEventAnswer, decodeRefusal, engineRequestBody } from "./event-wire-reader.js";
 
-export type { EngineRuntimeConfiguration };
+export { engineRequestBody, type EngineRuntimeConfiguration };
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
 /** The path a hook posts the receipt of a steer its answer carried to (`EngineLink.handReceipt`). */
 export const RECEIPTS_PATH = "/receipts";
-
-/** The body that hands `event` to the engine service: over its socket, or left untaken in the home (`untaken-events.ts`). */
-export function engineRequestBody(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): string {
-  const body = JSON.stringify(EngineRequestSchema.parse({ event, configuration }));
-  if (Buffer.byteLength(body) > RERAIL_EVENT_MAX_FRAME_BYTES) throw new RangeError("Kernel event exceeds frame limit");
-  return body;
-}
 
 /**
  * How long the event's request to `endpoint` waits for its answer, from the request: {@link ENGINE_ANSWER_WAIT_MS}, less
@@ -52,7 +36,7 @@ class EngineRefusalError extends Error {
 }
 
 function failedAnswer(status: number, text: string): Error {
-  const refusal = decodeEngineRefusal(text);
+  const refusal = decodeRefusal(text);
   return refusal === undefined ? new Error(`Kernel request failed (${status}): ${text}`) : new EngineRefusalError(refusal.message, refusal.code);
 }
 
@@ -110,7 +94,7 @@ async function postEngineEvent(
   sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
   const { status, text } = await answer;
   if (status !== 200) throw failedAnswer(status, text);
-  const result = decodeRerailEventResult(text);
+  const result = decodeEventAnswer(text);
   if (result.eventId !== event.eventId) throw new Error("Kernel response event identity mismatch");
   return result;
 }
