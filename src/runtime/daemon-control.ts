@@ -1923,7 +1923,7 @@ export async function runningDaemonEngineEndpoint(deadline?: number, machine: Da
  * The daemon the home records, when a hook already waited its whole wait for it and left an event it has not taken
  * since (`untakenFor`): its event loop has not run since then, so a hook asks it nothing and leaves its event behind
  * that one. Only an event in the folder the daemon watches counts (`DaemonState.untakenFolder`), and only while the
- * daemon may still run (`recordedDaemonMayRun`). With no event file, the hook reads no daemon state.
+ * daemon may still run (`recordedDaemonMayRun`). With no matching event file, this check skips the daemon state read.
  */
 export async function daemonLeftEventUntaken(machine: DaemonMachine = THIS_MACHINE): Promise<DaemonState | undefined> {
   const home = defaultRerailHome(machine.env);
