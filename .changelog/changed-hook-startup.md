@@ -1,0 +1,1 @@
+When the daemon answers the start check, Claude Code, Codex and Cursor command hooks can send the event without first loading the database or in-process runtime. Hooks still load the database code for local state checks, stop notes and steer receipts.

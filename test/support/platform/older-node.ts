@@ -26,9 +26,9 @@ async function outputFiles(options: BuildOptions): Promise<OutputFile[]> {
  * rather than run on a Node that parses as Node 22 does: `--no-js-explicit-resource-management` makes Node 24 refuse
  * `using` as Node 22 does, but makes Node 26.4.0 on Windows crash on any ES module.
  */
-export async function linesRewrittenForOlderNode(options: BuildOptions): Promise<string[]> {
+export async function linesRewrittenForOlderNode(options: BuildOptions, builtFiles?: OutputFile[]): Promise<string[]> {
   const target = `node${OLDER_NODE_VERSION.split(".")[0]}`;
-  const [built, older] = await Promise.all([outputFiles(options), outputFiles({ ...options, target })]);
+  const [built, older] = await Promise.all([builtFiles ?? outputFiles(options), outputFiles({ ...options, target })]);
   return built.flatMap((file, index) => {
     const olderText = older[index]?.text ?? "";
     if (file.text === olderText) return [];

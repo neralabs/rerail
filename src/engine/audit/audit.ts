@@ -3,6 +3,15 @@ import { folderContains, type Decider, type RepositoryKey, type RuleSourceKind, 
 import type { RuleMode } from "../catalog/rule-mode.js";
 import type { AgentRef } from "../adapter-contract.js";
 
+/**
+ * The values that identify a violation across audits (`violationKeySql`: clause, path, span, code), and its id, rule
+ * and mode: `storedViolations` keeps them as they are, so history counts it as before, and so does a session ledger in
+ * a finding a closed session owes, which the session reads back.
+ */
+export const VIOLATION_IDENTITY: ReadonlySet<keyof CodeRuleViolation> = new Set(
+  ["id", "ruleId", "clauseId", "code", "mode", "path", "span"] satisfies Array<keyof CodeRuleViolation>,
+);
+
 export const AUDIT_SCOPES = ["repository", "touched-files", "ai-output"] as const;
 export const AUDIT_MODES = ["steer", "log"] as const;
 export const AUDIT_STATUSES = ["running", "completed", "failed", "interrupted", "superseded"] as const;

@@ -16,6 +16,7 @@ import {
   type RerailEventErrorFrame,
 } from "../runtime/event-protocol.js";
 import { RerailRuntime } from "../runtime/runtime.js";
+import { isRerailStarted } from "../runtime/repository-start.js";
 import { defaultRerailDatabasePath } from "../engine/storage/database.js";
 import {
   autostartOff,
@@ -140,7 +141,7 @@ function daemonEventLoop(configuration: EngineRuntimeConfiguration & { workspace
       const deadline = Date.now() + HOOK_DAEMON_WAIT_MS;
       if (event.kind === "session-start") host = event.session.host;
       // As hooks do: where Rerail is off nothing is recorded, and asking for the socket would autostart the daemon.
-      if (!await hookRerailStarted(host, configuration.workspaceRoot, explicitDatabase)) return [];
+      if (!await hookRerailStarted(host, configuration.workspaceRoot, explicitDatabase, isRerailStarted)) return [];
       try {
         const endpoint = await eventEndpoint(event, replaceOtherPackage, deadline);
         replaceOtherPackage = false;

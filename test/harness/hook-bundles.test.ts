@@ -1,3 +1,4 @@
+import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { scriptBundleOptions } from "../support/build/script-bundle.js";
 import { linesRewrittenForOlderNode } from "../support/platform/older-node.js";
@@ -13,7 +14,9 @@ describe("the hook bundles", () => {
     { script: "build:claude", entry: "src/hosts/claude/claude-hook.ts" },
     { script: "build:codex", entry: "src/hosts/codex/codex-hook.ts" },
     { script: "build:cursor", entry: "src/hosts/cursor/cursor-hook.ts" },
-  ])("hold nothing an older Node cannot parse: $entry", async ({ script, entry }) => {
-    expect(await linesRewrittenForOlderNode(await scriptBundleOptions(script, entry, "."))).toEqual([]);
+  ])("parses on an older Node: $entry", async ({ script, entry }) => {
+    const options = await scriptBundleOptions(script, entry, ".");
+    const { outputFiles } = await build({ ...options, write: false, logLevel: "silent" });
+    expect(await linesRewrittenForOlderNode(options, outputFiles)).toEqual([]);
   }, 60_000);
 });

@@ -61,18 +61,19 @@ afterEach(async () => {
  * A coding agent starts a hook process for every event, often several at once, and an out-of-process host starts the
  * event stream for every session. Node 24 parses a package's whole `exports` map again for each module it loads from
  * that package, and drizzle-orm's is 179 KB: resolved at run time it took a hook to 285 MB and half a second before the
- * hook did anything. Bundled, it costs neither; better-sqlite3 alone stays outside, for its native binding.
+ * hook did anything. Bundled, it costs neither. The event stream and OMP may load the native SQLite binding at
+ * startup, but the command hooks only need it on paths that read or write the database.
  */
 describe("hook bundles", () => {
   test.each([
-    "dist/hosts/claude/claude-hook.js",
-    "dist/hosts/codex/codex-hook.js",
-    "dist/hosts/cursor/cursor-hook.js",
-    "dist/harness/event-stream.js",
-    "dist/hosts/omp/default-extension.js",
-  ])("%s resolves no npm package at run time but better-sqlite3, and stays under 150 MB", { timeout: 30_000 }, async bundle => {
+    { bundle: "dist/hosts/claude/claude-hook.js", allowedPackages: [] },
+    { bundle: "dist/hosts/codex/codex-hook.js", allowedPackages: [] },
+    { bundle: "dist/hosts/cursor/cursor-hook.js", allowedPackages: [] },
+    { bundle: "dist/harness/event-stream.js", allowedPackages: ["better-sqlite3"] },
+    { bundle: "dist/hosts/omp/default-extension.js", allowedPackages: ["better-sqlite3"] },
+  ])("$bundle resolves only allowed packages at startup and stays under 150 MB", { timeout: 30_000 }, async ({ bundle, allowedPackages }) => {
     const cost = await probe(IMPORT_PROBE, bundle);
-    expect(cost.packages.filter(name => name !== "better-sqlite3")).toEqual([]);
+    expect(cost.packages.filter(name => !allowedPackages.includes(name))).toEqual([]);
     expect(cost.peakMB).toBeLessThan(150);
   });
 });
