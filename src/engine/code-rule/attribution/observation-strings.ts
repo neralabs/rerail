@@ -18,7 +18,6 @@ export function shareObservation(source: Source, earlier: ObservedSource | undef
   if (source === earlier) return source;
   const { path, digest } = peerStrings(source, peers, earlier?.path);
   const { text: _text, deleted: _deleted, ...observed } = source;
-  // A path cut from an absolute name must not keep that name alive in another checkout.
-  const relative = path ?? [source.path.slice(0, 1), source.path.slice(1)].join("");
-  return { ...observed, path: relative, ...(digest === undefined ? {} : { digest }) };
+  // The walk has already copied its relative path out of the absolute name.
+  return { ...observed, path: path ?? source.path, ...(digest === undefined ? {} : { digest }) };
 }

@@ -1,67 +1,16 @@
 import { Dir, existsSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
-import { getHeapSnapshot } from "node:v8";
 import { expect, it, vi } from "vitest";
 import { type ObservedSource, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { auditor, checkoutsAt, createBridge, git, registerBridgeCleanup, response, workingIn, workspace } from "./support/bridge-harness.js";
+import { CheckedStrings, readHeapStrings } from "./support/heap-strings.js";
 
 registerBridgeCleanup();
 
 const path = "same_file_in_two_active_checkouts.py";
-
-interface HeapSnapshot {
-  readonly snapshot: { readonly meta: {
-    readonly node_fields: string[];
-    readonly node_types: [string[], ...unknown[]];
-    readonly edge_fields: string[];
-    readonly edge_types: [string[], ...unknown[]];
-  } };
-  readonly nodes: number[];
-  readonly edges: number[];
-  readonly strings: string[];
-}
-
-// V8 labels sliced strings alike. The marker finds the retained strings; their parent edges show what they keep alive.
-class CheckedStrings extends Array<string> {}
-
-async function retainedStrings(strings: CheckedStrings): Promise<{ copies: number; absoluteBackings: number }> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of getHeapSnapshot()) chunks.push(chunk);
-  const heap: HeapSnapshot = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const { node_fields: nodes, node_types: [nodeKinds], edge_fields: edges, edge_types: [kinds] } = heap.snapshot.meta;
-  const name = nodes.indexOf("name");
-  const count = nodes.indexOf("edge_count");
-  const type = edges.indexOf("type");
-  const target = edges.indexOf("to_node");
-  const edgeName = edges.indexOf("name_or_index");
-  const element = kinds.indexOf("element");
-  const internal = kinds.indexOf("internal");
-  const parent = heap.strings.indexOf("parent");
-  const marker = heap.strings.indexOf(CheckedStrings.name);
-  const typeOf = nodes.indexOf("type");
-  const sliced = nodeKinds.indexOf("sliced string");
-  const ids: number[] = [];
-  const absolute = new Set<number>();
-  let edge = 0;
-  for (let node = 0; node < heap.nodes.length; node += nodes.length) {
-    const end = edge + heap.nodes[node + count]! * edges.length;
-    if (heap.nodes[node + name] === marker || heap.nodes[node + typeOf] === sliced) {
-      for (; edge < end; edge += edges.length) {
-        const to = heap.edges[edge + target]!;
-        if (heap.nodes[node + name] === marker && heap.edges[edge + type] === element) ids.push(to);
-        if (heap.edges[edge + type] === internal && heap.edges[edge + edgeName] === parent
-          && isAbsolute(heap.strings[heap.nodes[to + name]!]!)) absolute.add(node);
-      }
-    }
-    edge = end;
-  }
-  expect(ids).toHaveLength(strings.length);
-  const copies = new Set(ids);
-  return { copies: copies.size, absoluteBackings: [...copies].filter(id => absolute.has(id)).length };
-}
 
 function capture(observations: ReadonlyMap<string, ObservedSource> | undefined, strings: CheckedStrings): void {
   const found = [...observations ?? []].find(([key]) => key === path);
@@ -116,12 +65,9 @@ it.each(["a second session's baseline", "an unchanged walk"])("keeps the earlier
   expect(observed()).toBe(earlier);
 });
 
-it.each([
-  { donor: "reader", recipient: "walk" },
-  { donor: "reader", recipient: "reader" },
-  { donor: "walk", recipient: "reader" },
-  { donor: "walk", recipient: "walk" },
-])("keeps one relative path and digest from $donor to $recipient", async ({ donor, recipient }) => {
+type Holder = "reader" | "walk";
+
+async function capturePair(donor: Holder, recipient: Holder, strings: CheckedStrings): Promise<void> {
   const root = await workspace();
   const { linked, receiver } = await seedCheckouts(root, donor === "walk");
   const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
@@ -131,7 +77,6 @@ it.each([
   if (donor === "walk") visited.add(linked);
   if (recipient === "walk") visited.add(receiver);
   const first = createBridge(root, codeRules, { ...options, checkouts: workingIn(...visited) });
-  const strings = new CheckedStrings();
   await first.openWorkspace("first");
   await first.settleWalk();
   await first.settleWorktreeWalk();
@@ -146,10 +91,26 @@ it.each([
     await second.settleWalk();
     capture(repository.readers.at(receiver)?.state.observed, strings);
   }
-  expect(strings[2]).toBe(strings[5]);
-  const { copies, absoluteBackings } = await retainedStrings(strings);
-  expect(copies).toBe(2);
-  expect(absoluteBackings).toBe(0);
+}
+
+it("keeps one relative path and digest for each pair of checkout readers and walks", async () => {
+  const pairs = [
+    ["reader", "walk"],
+    ["reader", "reader"],
+    ["walk", "reader"],
+    ["walk", "walk"],
+  ] as const;
+  const strings = new CheckedStrings();
+  for (const [donor, recipient] of pairs) await capturePair(donor, recipient, strings);
+  const kept = await readHeapStrings(strings);
+  const counts = pairs.map(([donor, recipient], i) => {
+    // Each pair marks two sets of three strings: the map key, the observation's path and its digest.
+    const row = kept.slice(i * 6, (i + 1) * 6);
+    const copies = new Set(row.map(({ node }) => node)).size;
+    const absoluteBackings = new Set(row.flatMap(({ node, backing }) => backing !== undefined && isAbsolute(backing) ? [node] : [])).size;
+    return { pair: `${donor} to ${recipient}`, copies, absoluteBackings };
+  });
+  expect(counts).toEqual(pairs.map(([donor, recipient]) => ({ pair: `${donor} to ${recipient}`, copies: 2, absoluteBackings: 0 })));
 }, 30_000);
 
 it("shares a resumed reader's held observation with a checkout opened during suspension", async () => {
@@ -179,7 +140,7 @@ it("shares a resumed reader's held observation with a checkout opened during sus
   const strings = new CheckedStrings();
   capture(repository.readers.at(linked)?.state.observed, strings);
   capture(repository.readers.at(root)?.state.observed, strings);
-  expect((await retainedStrings(strings)).copies).toBe(2);
+  expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
 }, 30_000);
 
 // On a case-sensitive test volume, model only the listing spelling. Lookups and Git still use the real .git file.
@@ -216,5 +177,5 @@ it("shares paths and digests when the linked checkout lists its Git file as .GIT
   const strings = new CheckedStrings();
   capture(state?.observed, strings);
   capture(state?.view.snapshot(basename(linked))?.sources, strings);
-  expect((await retainedStrings(strings)).copies).toBe(2);
+  expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
 }, 30_000);

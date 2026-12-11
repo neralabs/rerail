@@ -202,9 +202,8 @@ function sourceLocation(absolute: string, path: string): SourceLocation {
   return { absolute, path, language: language ?? UNLISTED_TEXT_LANGUAGE, unlisted: language === undefined };
 }
 /**
- * `source` as a baseline keeps it: without its text or deletion mark. A source that carries neither is kept as it is, so
- * every session whose walk found it unchanged holds the one object the runtime's shared observations hold, not a copy
- * of every file of the checkout each.
+ * `source` without its text or deletion mark. A source that carries neither is already an observation and needs no copy.
+ * A walk can keep the same observation from this checkout's earlier walk or the runtime's shared baseline.
  */
 function observation(source: Source): ObservedSource {
   if (!("text" in source) && !("deleted" in source)) return source;
@@ -5106,7 +5105,7 @@ export class CodeRuleBridge {
   #keepToolView(path: string, before: ObservedSource | undefined): void {
     if (this.#observed.has(path) || this.#worktreeView.isHidden(path)) return;
     if (before === undefined) this.#unobserve(path);
-    else this.#observe(before);
+    else this.#keepObservation(before);
   }
 
   /**
@@ -5441,7 +5440,7 @@ export class CodeRuleBridge {
     for (const edit of edits.filter(edit => !underBaselineRoot(gone, edit.path))) {
       const before = walk.previous.get(edit.path);
       if (before === undefined) this.#unobserve(edit.path);
-      else this.#observe(before);
+      else this.#keepObservation(before);
     }
   }
 
@@ -5933,14 +5932,13 @@ export class CodeRuleBridge {
     else if (!baselinePath) this.#unobserve(path);
   }
 
-  /**
-   * Keeps `source` as what the session last observed of its path, keyed by the path string the observation holds: an
-   * unchanged source's observation is the one every session sharing baseline observations holds, and so is its path. In
-   * another worktree it is kept only where it differs from the snapshot the session took, so the session holds nothing
-   * of its own for the files no tool call of it saw.
-   */
+  /** An unchanged source keeps its earlier observation, including one from this checkout's shared baseline. */
   #observe(source: Source): void {
-    const observed = this.#readerObservation(source);
+    this.#keepObservation(this.#readerObservation(source));
+  }
+
+  /** Key an observation by its own path. In another worktree, keep it only where it differs from the held snapshot. */
+  #keepObservation(observed: ObservedSource): void {
     this.#worktreeView.unhide(observed.path);
     if (this.#worktreeView.holds(observed.path, observed)) this.#observed.delete(observed.path);
     else this.#observed.set(observed.path, observed);
@@ -5949,7 +5947,7 @@ export class CodeRuleBridge {
   #readerObservation(source: Source): ObservedSource {
     const discovery = this.#discovery;
     if (discovery?.commonGit === undefined) return observation(source);
-    const earlier = discovery.observed.get(source.path);
+    const earlier = discovery.observed.get(source.path) ?? this.#observations?.get(discovery.root)?.get(source.path);
     return shareObservation(source, earlier, this.#peerSources(discovery.root, discovery.commonGit));
   }
 
