@@ -1,4 +1,5 @@
-import { statSync } from "node:fs";
+import { accessSync, statSync } from "node:fs";
+import { rename } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CheckoutCodeRuleRouter } from "../../../src/engine/code-rule/checkout-code-rule-router.js";
@@ -10,7 +11,7 @@ import { BREAKS, CLEAN, git, scene, type Scene } from "./support/attribution-sce
 
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, statSync: vi.fn(fs.statSync) };
+  return { ...fs, accessSync: vi.fn(fs.accessSync), statSync: vi.fn(fs.statSync) };
 });
 
 let open: Scene | undefined;
@@ -91,4 +92,55 @@ it("releases the removed worktree's catalog and Git ignore index through the ses
   await a.turnEnd();
   await s.settle();
   expect([cache?.holdsCatalog(root), matcherCount()]).toEqual([false, before]);
+});
+
+it("watches a reached worktree again when its folder returns without a new call there", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const a = await s.session("a", s.main);
+  const b = await s.session("b", s.main);
+  const [root] = s.worktrees;
+  const file = join(root, "src", "app.py");
+  // Windows hooks can name a file with the other drive-letter case and forward slashes.
+  const hookPath = sep === "\\" ? file.replace(/^[a-z]:/iu, drive => drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()).replaceAll("\\", "/") : file;
+  if (sep === "\\") expect(hookPath.slice(0, 2)).not.toBe(file.slice(0, 2));
+  expect((await a.write(hookPath, BREAKS)).steers).toHaveLength(1);
+  await s.settle();
+  expect(s.watched()).toEqual([s.main, root]);
+
+  const moved = join(s.root, "moved");
+  await rename(root, moved);
+  await a.turnEnd();
+  await s.settle();
+  expect(s.watched()).toEqual([s.main]);
+
+  await rename(moved, root);
+  await a.turnEnd();
+  await s.settle();
+  expect(s.watched()).toEqual([s.main, root]);
+
+  // The reader is shared. Only a held this worktree before it went, so b must not keep its watch.
+  await a.end();
+  expect(s.watched()).toEqual([s.main]);
+  await b.end();
+});
+
+it("keeps a reached worktree registered when checking its folder returns EPERM", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const a = await s.session("a", s.main);
+  const [root] = s.worktrees;
+  await a.write(join(root, "src", "app.py"), BREAKS);
+  await s.settle();
+
+  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  let refused = false;
+  await vi.mocked(accessSync).withImplementation((path, mode) => {
+    if (path !== root) return fs.accessSync(path, mode);
+    refused = true;
+    throw Object.assign(new Error("access to worktree refused"), { code: "EPERM" });
+  }, async () => {
+    await a.turnEnd();
+    await s.settle();
+    expect(refused).toBe(true);
+    expect(s.watched()).toEqual([s.main, root]);
+  });
 });
