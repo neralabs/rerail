@@ -29,6 +29,8 @@ export const ENTRY_POINTS = {
   index: "dist/index.js",
   cli: "dist/cli/cli.js",
   daemon: "dist/cli/daemon-entry.js",
+  ruleProvenanceMoveWorker: "dist/engine/storage/rule-provenance-move-worker.js",
+  publishedPacksWorker: "dist/setup/published-packs-worker.js",
   eventStream: "dist/harness/event-stream.js",
   hookEmbedded: "dist/harness/hook-embedded.js",
   hookFallback: "dist/harness/hook-fallback.js",
