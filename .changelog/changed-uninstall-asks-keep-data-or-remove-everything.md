@@ -1,0 +1,1 @@
+`rerail install --remove` and `/rerail-uninstall` now ask whether to uninstall and keep your data or remove everything. Kept data stays in `~/.rerail`, and setting Rerail up again brings it back with nothing to restore. Without a terminal, pass `--keep-data` or `--delete-data`; with neither, your data is kept.

@@ -251,14 +251,14 @@ export interface QuestionStep {
 export function renderQuestion(form: QuestionForm, lane: SetupLane, step?: QuestionStep): string {
   // The blank line the other lanes put between the lead and the question stays between the lead and the trail.
   if (lane === "json") return lines([...form.lead, ...(form.lead.length === 0 || form.trail.length === 0 ? [] : [""]), ...form.trail]);
-  if (lane === "terminal") return `${renderQuestionHead(form, step)}${lines(choiceRows(form, TERMINAL_STYLE, 0))}`;
+  if (lane === "terminal") return `${renderQuestionHead(form, step)}${lines(choiceRows(form.choices, TERMINAL_STYLE, 0))}`;
   const style = styleFor(lane);
   return lines([
     AGENT_QUESTION_INTRO,
     "",
     ...questionBody(form, style, form.prompt),
     "",
-    ...form.choices.map((choice, index) => answerText(form, choice, index, style)),
+    ...form.choices.map((choice, index) => answerText(form.choices, choice, index, style)),
     "",
     AGENT_QUESTION_OUTRO,
     ...form.choices.map((choice, index) => `${index + 1}. ${agentCommand(form, choice)}`),
@@ -270,16 +270,19 @@ function questionBody(form: QuestionForm, style: Style, prompt: string): string[
   return [...form.lead, ...(form.lead.length === 0 ? [] : [""]), style.bold(prompt), ...form.trail];
 }
 
+/** What a menu shows of one answer: its label, and a hint after it. */
+export type MenuChoice = Pick<Choice, "label" | "hint">;
+
 /** One answer, numbered; its hint lines up in one column, past the longest answer. */
-function answerText(form: QuestionForm, choice: Choice, index: number, style: Style): string {
-  const width = Math.max(...form.choices.map((other, otherIndex) => `${otherIndex + 1}. ${other.label}`.length)) + 4;
+function answerText(choices: readonly MenuChoice[], choice: MenuChoice, index: number, style: Style): string {
+  const width = Math.max(...choices.map((other, otherIndex) => `${otherIndex + 1}. ${other.label}`.length)) + 4;
   const text = `${index + 1}. ${choice.label}`;
   return choice.hint === undefined ? text : `${text.padEnd(width)}${style.dim(choice.hint)}`;
 }
 
 /** Terminal: the answers, with the cursor on `highlight`. */
-function choiceRows(form: QuestionForm, style: Style, highlight: number): string[] {
-  return form.choices.map((choice, index) => `${index === highlight ? style.brand("❯") : " "} ${answerText(form, choice, index, style)}`);
+function choiceRows(choices: readonly MenuChoice[], style: Style, highlight: number): string[] {
+  return choices.map((choice, index) => `${index === highlight ? style.brand("❯") : " "} ${answerText(choices, choice, index, style)}`);
 }
 
 /**
@@ -296,7 +299,17 @@ export function renderQuestionHead(form: QuestionForm, step?: QuestionStep): str
  * line to answer on, without a line break after it. The menu draws it again in place each time the cursor moves.
  */
 export function renderMenu(form: QuestionForm, highlight: number): string {
-  return [...choiceRows(form, TERMINAL_STYLE, highlight), "", `${TERMINAL_STYLE.dim("↑↓ to move, Enter to choose, or type a number:")} `].join("\n");
+  return renderChoiceMenu(form.choices, highlight);
+}
+
+/** {@link renderMenu} for the answers of a question asked outside set-up, as the uninstall's is. */
+export function renderChoiceMenu(choices: readonly MenuChoice[], highlight: number): string {
+  return [...choiceRows(choices, TERMINAL_STYLE, highlight), "", `${TERMINAL_STYLE.dim("↑↓ to move, Enter to choose, or type a number:")} `].join("\n");
+}
+
+/** {@link renderQuestionHead} for a question asked outside set-up: a blank line, the question, the lines under it, a blank line. */
+export function renderPromptHead(prompt: string, trail: readonly string[]): string {
+  return lines(["", TERMINAL_STYLE.bold(prompt), ...trail, ""]);
 }
 
 /** The question as `--json` reports it. `baseArgs` start every answer's arguments: `setup`, `--port`, `--json`. */

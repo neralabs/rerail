@@ -122,3 +122,18 @@ export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.6";
  * opening (`code-rules-pending` in the session's events, #623), and the steer comes at the session's next call.
  */
 export const FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT = "0.2.6";
+
+// TODO(the PR that adds it): set to the first core release that contains the uninstall's question once one is tagged.
+/**
+ * The first core release whose uninstall asks whether to keep the data or remove everything: `rerail install --remove`
+ * takes `--keep-data` or `--delete-data`, keeps the data in the Rerail home rather than moving it into a
+ * `~/.rerail-clean-*` backup, and the `rerail-uninstall` command file runs a dry run for each answer. An older core
+ * knows no `--keep-data`, and its command file runs a bare `install --remove --dry-run`.
+ */
+export const FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA = "0.2.7";
+
+/** The dry runs the `rerail-uninstall` command file of core `version` runs before the person answers: one for each answer. */
+export function uninstallDryRuns(version: string): string[][] {
+  if (predatesRelease(version, FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA)) return [["install", "--remove", "--dry-run"]];
+  return [["install", "--remove", "--keep-data", "--dry-run"], ["install", "--remove", "--delete-data", "--dry-run"]];
+}

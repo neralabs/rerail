@@ -955,7 +955,7 @@ Rule matching and steers use the original text in memory. It redacts:
   rest still run, and the command exits 1.
   `rerail update` suggests it once.
 - **Removing everything.** `rerail install --remove --delete-data` deletes the databases, every `~/.rerail-clean-*`
-  backup, the content cache and every recorded checkout's `.rerail/sessions`, rather than backing them up, then
+  backup, the content cache and every recorded checkout's `.rerail/sessions`, rather than keeping them, then
   everything else Rerail wrote in its home (device secrets included) and the home itself.
 
 </details>
@@ -984,8 +984,9 @@ Rule matching and steers use the original text in memory. It redacts:
   one; OMP and Pi keep theirs in their own session files.
 - Assigned values made of words joined by `_`, `-`, `.` or camel case are kept, so `correct-horse-battery-staple`
   assigned to `password` is stored.
-- Plain `rerail install --remove` still moves the database to `~/.rerail-clean-YYYYMMDD`, and `rerail scrub` does not
-  touch those backups.
+- The uninstall that keeps your data leaves the database in the Rerail home, which `rerail scrub` scrubs once Rerail is
+  set up again. `rerail scrub` does not touch the `~/.rerail-clean-*` backups an uninstall by Rerail 0.2.6 or earlier
+  made.
 
 </details>
 

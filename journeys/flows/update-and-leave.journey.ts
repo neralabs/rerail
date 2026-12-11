@@ -19,32 +19,35 @@
  *    listens on the port), the candidate is what runs, its packs are at their candidate versions, what the dashboard's
  *    API listed before still reads the same (so the candidate upgraded the database it found), and a new session is
  *    steered by the rule;
- * 2. uninstalls, keeping a backup, then sets Rerail up again: in a sandbox with the candidate set up in Claude Code,
- *    Codex and Cursor, a rule kept on this computer (`keepOnThisComputer`: from the release that keeps a new rule in the
- *    repository's `.rerail/rules/`, one a person brought from an earlier release) and a session it steered, the removal
- *    the installed `rerail-uninstall` command file names takes Rerail out of every coding agent and the Rerail home and
- *    backs the rules and history up. `npx @neralabs/rerail setup` sets it up again; the rules and history are not back
- *    (#732, a known bug), the backup holds them, and the rule read out of it steers a new session;
- * 3. leaves for good: in a sandbox of its own, with the Rerail home where a person has it, the removal that deletes
- *    everything leaves no Rerail file in the home, the Rerail home or any coding agent's configuration, apart from the
- *    `<file>.<timestamp>.bak` copies of the agents' own configuration, which the removal keeps for the person
- *    (`docs/how-setup-works.md`, "What each removal leaves behind") and names, each with the command that deletes it.
+ * 2. leaves, first keeping the data and then for good, in one sandbox with the Rerail home where a person has it
+ *    (`~/.rerail`), the candidate set up in Claude Code, Codex and Cursor, a rule kept on this computer
+ *    (`keepOnThisComputer`: from the release that keeps a new rule in the repository's `.rerail/rules/`, one a person
+ *    brought from an earlier release) and a session it steered. Each removal is the command the installed
+ *    `rerail-uninstall` file runs for the person's answer to its question:
+ *    - "Uninstall and keep my data" (`--keep-data`) takes Rerail out of every coding agent and the Rerail home, prints
+ *      where the rules, history and settings are kept and the commands that give them back or delete them, exactly;
+ *      `npx @neralabs/rerail setup`, the first of those, brings the rules and history back with nothing restored by
+ *      hand, and the rule steers a new session;
+ *    - "Remove everything" (`--delete-data`) prints exactly what it removed, and leaves no Rerail file in the home, the
+ *      Rerail home or any coding agent's configuration, apart from the `<file>.<timestamp>.bak` copies of the agents'
+ *      own configuration, which the removal keeps for the person (`docs/how-setup-works.md`, "What each removal leaves
+ *      behind") and names, each with the command that deletes it.
  *
- * Everything runs in the sandboxes: their homes are not the real one, and their Rerail home is `RERAIL_HOME`.
+ * Everything runs in the sandboxes: their homes are not the real one, and part 1's Rerail home is `RERAIL_HOME`.
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { commandLine } from "../../src/engine/index.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertNothingAsksForApproval, predatesApprovalRemoval } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
-import { FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA, FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE, resolveLatestSet, resolveSetFittingCore, type CandidateSet } from "../support/candidate-set.js";
 import { installedInvocations } from "../support/command-files.js";
 import { addDraft, breakingFile, keepOnThisComputer, type CreatedRule, type RuleDraft } from "../support/created-rule.js";
 import { apiSnapshot, daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail } from "../support/install.js";
-import { slashCommands } from "../support/inventories.js";
-import { knownBug } from "../support/known-bugs.js";
+import { candidateSlashCommands, slashCommands } from "../support/inventories.js";
 import { listenerPids } from "../support/port-listeners.js";
 import type { StepContext } from "../review/recorder.js";
 import { sandboxReview } from "../review/sandbox-review.js";
@@ -380,23 +383,27 @@ describe.each(UPDATES)("1. update $name", (update) => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// 2. and 3. Leaving: the removals
+// 2. Leaving: uninstall keeping the data, set Rerail up again, then remove everything
 // ---------------------------------------------------------------------------------------------------------------------
 
 const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
 const RULE: CreatedRule = { id: "local:journey-uninstall-call", marker: "uninstallCall", mode: "steer" };
 const BEFORE_SESSION = "uninstall-before";
+const AFTER_SESSION = "uninstall-after";
 
-/** The rules and history the removal must keep or delete: the created rule, a session of it and its steered violation. */
+/** The rules and history the uninstall keeps and the full removal deletes: the created rule, a session of it and its steered violation. */
 interface Kept {
   candidate: string;
   repositoryKey: string;
 }
 
-/** A sandbox with the candidate set up in every coding agent, a created rule, and a session that broke it and was steered. */
-async function sandboxWithData(name: string, rerailHome?: "default"): Promise<{ sandbox: Sandbox; kept: Kept }> {
+/**
+ * A sandbox with the candidate set up in every coding agent, the Rerail home where a person has it (`~/.rerail`), a
+ * created rule kept on this computer, and a session that broke it and was steered.
+ */
+async function sandboxWithData(name: string): Promise<{ sandbox: Sandbox; kept: Kept }> {
   const candidate = await journeyCandidate();
-  const sandbox = await createSandbox({ name, ...(rerailHome === undefined ? {} : { rerailHome }) });
+  const sandbox = await createSandbox({ name, rerailHome: "default" });
   try {
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: HOSTS });
@@ -428,19 +435,31 @@ async function sandboxWithData(name: string, rerailHome?: "default"): Promise<{ 
 }
 
 /**
- * Runs the removal the installed `/rerail-uninstall` file tells the agent to run when the person picks it: the file's
- * command line with exactly `args`. Fails when the file has no such line. Recorded as `step`'s command when given: only
- * the removal that keeps a backup is a step of the review.
+ * Runs the removal the installed `/rerail-uninstall` file tells the agent to run for the answer the person gives: the
+ * file's command line with exactly `args`. Fails when the file has no such line. Recorded as `step`'s command, and kept
+ * under the sandbox's artifacts as `<label>.txt`.
  */
-async function removeAsAgentDoes(sandbox: Sandbox, args: string[], step?: StepContext): Promise<{ stdout: string; stderr: string }> {
+async function removeAsAgentDoes(sandbox: Sandbox, args: string[], step: StepContext, label: string): Promise<{ stdout: string; stderr: string }> {
   const forms = installedInvocations(sandbox.home, "claude-code", "rerail-uninstall", BEFORE_SESSION);
   const form = forms.find((each) => each.length === args.length && args.every((word, index) => each[index] === word));
   expect(form, `the installed rerail-uninstall file runs rerail ${args.join(" ")}; its commands: ${forms.map((each) => each.join(" ")).join(" | ")}`).toBeDefined();
-  const remove = () => sandbox.rerail(form!, { actor: { agent: "claude-code", sessionId: BEFORE_SESSION } });
-  const removed = await (step === undefined ? remove() : step.typed(remove));
-  step?.text(removed.stdout);
+  const removed = await step.typed(() => sandbox.rerail(form!, { actor: { agent: "claude-code", sessionId: BEFORE_SESSION } }));
+  step.text(removed.stdout);
+  mkdirSync(join(sandbox.root, "artifacts"), { recursive: true });
+  writeFileSync(join(sandbox.root, "artifacts", `${label}.txt`), `${removed.stdout}\n--- stderr ---\n${removed.stderr}`);
   expect(removed.status, `rerail ${args.join(" ")}\n${removed.stdout}\n${removed.stderr}`).toBe(0);
   return removed;
+}
+
+/**
+ * `printed`, line by line, is `expected`: each a line as printed, or a pattern for one whose words vary, such as the
+ * time in a `.bak` copy's name. A pattern that matches its line reads as that line, so a failure diffs only the lines
+ * that differ.
+ */
+function expectPrinted(printed: string, expected: ReadonlyArray<string | RegExp>, what: string): void {
+  const lines = printed.replace(/\n$/u, "").split("\n");
+  const read = expected.map((each, index) => (typeof each === "string" || !each.test(lines[index] ?? "") ? String(each) : lines[index]!));
+  expect(lines, `${what}, printed:\n${printed}`).toEqual(read);
 }
 
 /** Every file and folder under `folder`, as paths, links not followed. */
@@ -466,145 +485,8 @@ function daemonRuns(sandbox: Sandbox): boolean {
   if (!existsSync(join(sandbox.rerailHome, "daemon.json"))) return false;
   const { pid } = readDaemonFile(sandbox) as { pid?: unknown };
   if (typeof pid !== "number") return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  return running(pid);
 }
-
-describe("2. uninstall keeping a backup, then set Rerail up again", () => {
-  const name = "update-and-leave-backup";
-  let kept: Kept | undefined;
-  let backup = "";
-  let failed = false;
-
-  const installed = (): Sandbox => {
-    const sandbox = machines.get(name);
-    if (sandbox === undefined) throw new Error("the sandbox was not set up");
-    return sandbox;
-  };
-
-  beforeAll(async () => {
-    failed = true;
-    const made = await sandboxWithData(name);
-    machines.set(name, made.sandbox);
-    kept = made.kept;
-    reviewedCore = kept.candidate;
-    failed = false;
-  }, SETUP_TIMEOUT_MS);
-
-  afterEach((context) => {
-    if (context.task.result?.state === "fail") failed = true;
-  });
-
-  afterAll(async () => {
-    const sandbox = machines.get(name);
-    if (sandbox === undefined) return;
-    // The removal took the launcher with it; a daemon the reinstall started is stopped by the installed one.
-    if (existsSync(join(sandbox.rerailHome, "current"))) await sandbox.rerail(["daemon", "stop"]);
-    if (failed) console.error(`${name} failed; its sandbox is kept at ${sandbox.root}`);
-    await sandbox.close({ keepFiles: failed });
-  }, 240_000);
-
-  it("removes Rerail from every coding agent and the computer, and backs up the rules and history", async () => {
-    const rerail = installed();
-    expect(commandFilesOf(rerail).filter(existsSync), "the command files set-up registered").not.toEqual([]);
-    await review.step("remove", async (step) => {
-      const removed = await removeAsAgentDoes(rerail, ["install", "--remove"], step);
-
-      const folder = /^Backup: (.+) holds your rules and history/mu.exec(removed.stdout)?.[1];
-      expect(folder, `the removal names its backup:\n${removed.stdout}`).toBeDefined();
-      backup = folder!;
-      expect(existsSync(join(backup, "rerail.sqlite")), `the database in the backup ${backup}`).toBe(true);
-
-      expect(commandFilesOf(rerail).filter(existsSync), "command files left in the coding agents").toEqual([]);
-      for (const left of ["current", "versions", "bin", "rerail.sqlite"]) expect(existsSync(join(rerail.rerailHome, left)), `${left} in the Rerail home`).toBe(false);
-      expect(daemonRuns(rerail), "the daemon").toBe(false);
-    });
-  }, 300_000);
-
-  it("is set up again with `npx @neralabs/rerail setup`", async () => {
-    const rerail = installed();
-    // Only set-up's run is a step: its questions are first-day's.
-    await reviewedSetUp(review, { install: "set-up-again", answers: {} }, (progress) => setUpRerail(rerail, { version: kept!.candidate, agents: HOSTS, progress }));
-    expect(commandFilesOf(rerail).filter(existsSync).length, "command files after set-up").toBeGreaterThan(0);
-  }, 900_000);
-
-  // No documented way restores the uninstall backup, and set-up does not restore it. The removal says "Install Rerail again
-  // and restore this backup" and the skill says "ask it to restore the backup", but set-up brings nothing back, and no
-  // document says how. This asserts the user path: uninstall keeping a backup, set up again, and the rules and history are
-  // back, with no step of our own.
-  knownBug(732, "the rules and history are not back once Rerail is set up again after an uninstall that kept a backup", async (bug) => {
-    const rerail = installed();
-    // The bug's preconditions: set-up ran again and its daemon answers.
-    expect(commandFilesOf(rerail).filter(existsSync).length, "command files after set-up").toBeGreaterThan(0);
-    const api = daemonClient(rerail);
-    const { rules } = await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
-    const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions", { limit: "200" });
-    await review.step("restored", async (step) => {
-      step.knownBug(732);
-      bug.expectFixed(() => {
-        expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
-        expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
-      });
-    });
-  }, 300_000);
-
-  // This checks what the backup holds, not a step a person can take: nothing documents how to restore it. The database
-  // files are put back by hand, with the daemon stopped, only to read the rules and history out of them.
-  it("the uninstall backup holds the rules and history", async () => {
-    const rerail = installed();
-    const { repositoryKey } = kept!;
-    const stopped = await rerail.rerail(["daemon", "stop"]);
-    expect(stopped.status, `${stopped.stdout}\n${stopped.stderr}`).toBe(0);
-    for (const file of readdirSync(rerail.rerailHome).filter((each) => each.startsWith("rerail.sqlite"))) rmSync(join(rerail.rerailHome, file), { force: true });
-    for (const file of readdirSync(backup)) copyFileSync(join(backup, file), join(rerail.rerailHome, file));
-    const started = await rerail.rerail(["daemon", "start", "--port", String(rerail.ports.first)]);
-    expect(started.status, `${started.stdout}\n${started.stderr}`).toBe(0);
-
-    const api = daemonClient(rerail);
-    const { repositories } = await api.get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
-    expect(repositories.map((each) => each.repositoryKey), "the repository").toEqual([repositoryKey]);
-    const { rules } = await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
-    expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
-    const shown = await rerail.rerail(["rules", "show", RULE.id]);
-    expect(shown.status, `${shown.stdout}\n${shown.stderr}`).toBe(0);
-
-    const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions", { limit: "200" });
-    expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
-    const { violations } = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId: BEFORE_SESSION, ruleId: RULE.id, since: "0", limit: "200" });
-    expect(violations.map((each) => each.logged), "the session's own steered findings of the rule").toEqual([false]);
-  }, 600_000);
-
-  it("steers a new session by the rule read out of the backup", async () => {
-    const rerail = installed();
-    const sessionId = "uninstall-after";
-    const api = daemonClient(rerail);
-    const session = scriptedSession(rerail, "claude-code", sessionId);
-    await review.step("reinstalled-session", (step) => step.sessionEvent(session, () => session.start()));
-    try {
-      // Another file than the first session broke: the same text again in the same file is no edit to check.
-      const file = { path: `src/${RULE.marker}Again.ts`, text: breakingFile(RULE).text };
-      await review.step("reinstalled-steered", async (step) => {
-        const broken = await step.agentCall(session, () => session.write(file.path, file.text));
-        await auditSettled(api, sessionId);
-        const fixed = await session.write(file.path, "current();\n");
-        await auditSettled(api, sessionId);
-        // The steer comes in the edit's turn, or in the next when the first audit of a daemon that just started outlasts the hook's wait.
-        const steer = steerFor(file.path, broken, fixed);
-        if (steerFor(file.path, broken) === undefined && steer !== undefined) step.steer("late");
-        expect(steer, `${RULE.id} steers:\n${broken.output}\n${fixed.output}`).toBeDefined();
-        expect(steer!.text).toContain(RULE.id);
-      });
-      const { violations } = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId, ruleId: RULE.id, since: "0", limit: "200" });
-      expect(violations.map((each) => each.logged), "the session's own findings of the rule, steered").toEqual([false]);
-    } finally {
-      await session.stop();
-    }
-  }, 300_000);
-});
 
 /** Whether the file `path` holds the text "rerail", in any case; a folder or a file over 4 MB holds none. */
 function contentMentionsRerail(path: string): boolean {
@@ -617,10 +499,139 @@ function mentionsRerail(path: string, home: string): boolean {
   return /rerail/iu.test(path.slice(home.length)) || contentMentionsRerail(path);
 }
 
-describe("3. uninstall deleting everything, with the Rerail home where a person has it", () => {
-  const name = "update-and-leave-delete";
-  let removed: { stdout: string } | undefined;
+/** What the removal's output is made of, read from the sandbox just before the removal runs. */
+interface BeforeRemoval {
+  /** The slash commands set-up registered for each coding agent, in the order the removal names them. */
+  commands: Record<Host, string[]>;
+  /** The Rerail home's entries, without those the removal takes out before it deletes the data ({@link GONE_FIRST}). */
+  homeEntries: string[];
+  /** The content store's files: the store and each file named after it. */
+  contentStore: string[];
+}
+
+/**
+ * What the removal takes out of the Rerail home before it deletes the data, naming none of it: the daemon's state file
+ * and the databases' WAL sidecars, which the daemon's stop removes, and the record of the launcher on PATH, which goes
+ * with the launcher's PATH line.
+ */
+const GONE_FIRST = /^(?:daemon\.json|launcher-path\.json|.+\.sqlite-(?:wal|shm))$/u;
+
+/** The content store the sandbox gives the candidate (`RERAIL_CONTENT_STORE_PATH`, `createSandbox`'s default). */
+const contentStorePath = (sandbox: Sandbox): string => join(sandbox.root, "content-store");
+
+function beforeRemoval(sandbox: Sandbox): BeforeRemoval {
+  const commands = Object.fromEntries(HOSTS.map((host) => [host, slashCommands().filter((name) => candidateSlashCommands(sandbox, host).includes(name))])) as Record<Host, string[]>;
+  const store = contentStorePath(sandbox);
+  return {
+    commands,
+    homeEntries: readdirSync(sandbox.rerailHome).filter((entry) => !GONE_FIRST.test(entry)).sort(),
+    contentStore: readdirSync(sandbox.root).filter((entry) => entry.startsWith("content-store")).map((entry) => join(sandbox.root, entry)),
+  };
+}
+
+/** The command the removal prints to delete `path`, in the shell of this platform's terminal. */
+function deleteCommand(path: string): string {
+  return process.platform === "win32" ? `Remove-Item -LiteralPath '${path.replace(/['\u2018-\u201b]/gu, "$&$&")}' -Recurse -Force` : commandLine("posix", ["rm", "-rf", path]);
+}
+
+/** A pattern for one line of text, `text` read as it is. */
+function literal(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+/** How both removals start: Rerail out of each coding agent, row by row as the registration report prints them, and the daemon stopped. */
+function removedFromAgents(sandbox: Sandbox, { commands }: BeforeRemoval): string[] {
+  const row = (host: string, status: string, path: string, detail: string): string => `  ${host.padEnd(11)} ${status.padEnd(12)} ${path}  (${detail})`;
+  const home = sandbox.home;
+  return [
+    `Removing Rerail from coding agents for ${join(sandbox.rerailHome, "current")}`,
+    row("omp", "skipped", join(home, ".omp", "agent"), "config directory not found"),
+    row("pi", "skipped", join(home, ".pi", "agent"), "config directory not found"),
+    row("claude-code", "updated", join(home, ".claude", "settings.json"), "remove rerail hooks and data denies and restore the Claude Code status line"),
+    ...commands["claude-code"].map((name) => row("claude-code", "updated", join(home, ".claude", "commands", `${name}.md`), `remove the /${name} command`)),
+    row("codex", "updated", join(home, ".codex", "hooks.json"), "remove rerail hooks from Codex settings"),
+    ...commands.codex.map((name) => row("codex", "updated", join(home, ".codex", "skills", name, "SKILL.md"), `remove the $${name} skill`)),
+    row("cursor", "updated", join(home, ".cursor", "hooks.json"), "remove rerail hooks from Cursor hooks.json"),
+    ...commands.cursor.map((name) => row("cursor", "updated", join(home, ".cursor", "commands", `${name}.md`), `remove the /${name} command`)),
+    "  note: Harness sessions pick up registration changes when they next start.",
+    "Stopped the Rerail daemon.",
+  ];
+}
+
+/** The installation's entries in the Rerail home, in the order the removal takes them out, each with what it is. */
+const INSTALLATION: ReadonlyArray<readonly [string, string]> = [
+  ["current", "the active version's link"],
+  ["bin", "the rerail command"],
+  ["versions", "the installed versions"],
+  ["update-state.json", "the record of the installed versions"],
+  ["packs", "the installed rule packs"],
+  ["claude-status-lines", "the Claude Code status lines"],
+];
+
+/** The installation removed, as both removals print it: the entries there were, then the cache, wherever this platform keeps it. */
+function removedInstallation(sandbox: Sandbox, { homeEntries }: BeforeRemoval): Array<string | RegExp> {
+  return [
+    ...INSTALLATION.filter(([name]) => homeEntries.includes(name)).map(([name, what]) => `Removed ${join(sandbox.rerailHome, name)} (${what}).`),
+    /^Removed .+ \(the cache\)\.$/u,
+  ];
+}
+
+/**
+ * The output of the uninstall that keeps the data. Its last lines name every entry left in the Rerail home, which is
+ * read once the removal is done, and the two commands that give the data back or delete it.
+ */
+function keptDataOutput(sandbox: Sandbox, before: BeforeRemoval): Array<string | RegExp> {
+  const left = readdirSync(sandbox.rerailHome).sort();
+  const databases = left.filter((entry) => entry.startsWith("rerail.sqlite"));
+  return [
+    ...removedFromAgents(sandbox, before),
+    ...removedInstallation(sandbox, before),
+    `Kept your data in ${sandbox.rerailHome}:`,
+    `  ${databases.join(", ")}: the rules kept on this computer and every repository's history`,
+    `  ${left.filter((entry) => !databases.includes(entry)).join(", ")}: Rerail's settings, logs and records`,
+    "Each repository's session ledgers stay in its .rerail/sessions folder.",
+    "To get your data back, set Rerail up again: npx @neralabs/rerail setup",
+    "To delete it instead: npx @neralabs/rerail install --remove --delete-data",
+  ];
+}
+
+/**
+ * The output of the uninstall that removes everything: what it deleted, each with what it is, then each `.bak` copy of
+ * a coding agent's configuration it kept, with the command that deletes it. The copies are read once the removal is
+ * done, since it may make one of its own.
+ */
+function removedEverythingOutput(sandbox: Sandbox, before: BeforeRemoval): Array<string | RegExp> {
+  const { rerailHome, repo } = sandbox;
+  const [store, ...storeFiles] = [contentStorePath(sandbox), ...before.contentStore.filter((path) => path !== contentStorePath(sandbox))];
+  const databases: ReadonlyArray<readonly [string, string]> = [
+    ["harness.sqlite", "the coding agents' recovery records"],
+    ["rerail.sqlite", "rules and every repository's history"],
+  ];
+  const installation = new Set(INSTALLATION.map(([name]) => name));
+  const settings = before.homeEntries.filter((entry) => !installation.has(entry) && !databases.some(([name]) => entry.startsWith(name)));
+  const copies = [".claude", ".codex", ".cursor"].flatMap((folder) => walk(join(sandbox.home, folder))).filter((path) => path.endsWith(".bak")).sort();
+  return [
+    ...removedFromAgents(sandbox, before),
+    // Rerail records a checkout by its real path: under macOS's /var/folders, its /private/var one.
+    `Deleted ${join(realpathSync(repo), ".rerail", "sessions")} (the session ledgers of ${realpathSync(repo)}).`,
+    `Deleted ${store} (the content cache).`,
+    // The store's WAL, shared memory and lock files, in the order the removal finds them.
+    ...storeFiles.map(() => new RegExp(`^Deleted ${literal(store)}\\S+ \\(the content cache\\)\\.$`, "u")),
+    ...databases.filter(([name]) => before.homeEntries.includes(name)).map(([name, what]) => `Deleted ${join(rerailHome, name)} (${what}).`),
+    ...removedInstallation(sandbox, before),
+    ...settings.map((entry) => `Deleted ${join(rerailHome, entry)} (Rerail's settings, logs and records).`),
+    `Deleted ${rerailHome} (the Rerail home).`,
+    `Session ledgers in a checkout Rerail never recorded are not found. Delete each checkout's with: ${deleteCommand(join("<checkout>", ".rerail", "sessions"))}`,
+    ...copies.map((copy) => `Kept ${copy} (a copy of ${copy.replace(/\.[^.]+\.[^.]+\.bak$/u, "")} from before Rerail changed it). Delete it with: ${deleteCommand(copy)}`),
+  ];
+}
+
+describe("2. uninstall keeping the data, set Rerail up again, then remove everything", () => {
+  const name = "update-and-leave-uninstall";
+  let kept: Kept | undefined;
   let failed = false;
+  /** Why the candidate is not tested here: its uninstall predates the question this part answers. */
+  let predates: string | undefined;
 
   const installed = (): Sandbox => {
     const sandbox = machines.get(name);
@@ -629,12 +640,24 @@ describe("3. uninstall deleting everything, with the Rerail home where a person 
   };
 
   beforeAll(async () => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA)) {
+      predates = `${core} predates ${FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA}, whose uninstall asks whether to keep the data or remove everything`;
+      return;
+    }
     failed = true;
-    const { sandbox } = await sandboxWithData(name, "default");
-    machines.set(name, sandbox);
-    removed = await removeAsAgentDoes(sandbox, ["install", "--remove", "--delete-data"]);
+    const made = await sandboxWithData(name);
+    machines.set(name, made.sandbox);
+    kept = made.kept;
+    reviewedCore = kept.candidate;
     failed = false;
   }, SETUP_TIMEOUT_MS);
+
+  // Each step builds on the one before: once one fails, the rest are skipped rather than failing for it.
+  beforeEach((context) => {
+    if (predates !== undefined) context.skip(predates);
+    if (failed) context.skip();
+  });
 
   afterEach((context) => {
     if (context.task.result?.state === "fail") failed = true;
@@ -643,35 +666,105 @@ describe("3. uninstall deleting everything, with the Rerail home where a person 
   afterAll(async () => {
     const sandbox = machines.get(name);
     if (sandbox === undefined) return;
+    // The full removal took the launcher with it; a daemon left by a step that failed is stopped by the installed one.
     if (existsSync(join(sandbox.rerailHome, "current"))) await sandbox.rerail(["daemon", "stop"]);
     if (failed) console.error(`${name} failed; its sandbox is kept at ${sandbox.root}`);
     await sandbox.close({ keepFiles: failed });
   }, 240_000);
 
-  /**
-   * Nothing of Rerail's is left in the sandbox's home, the Rerail home or any coding agent's configuration: the Rerail
-   * home, `~/.rerail`, is gone, with the coding agents' recovery records it holds, and so is any backup, command file
-   * or checkout ledger, and no name or content under the home mentions Rerail. A `.bak` copy of a coding agent's
-   * configuration is kept for the person (`docs/how-setup-works.md`, "What each removal leaves behind"); the removal
-   * names each with the command that deletes it.
-   */
-  it("leaves no Rerail file in the home, the coding agents' configuration or the checkout, and no backup", () => {
-    const sandbox = installed();
-    const home = sandbox.home;
-    const { stdout } = removed!;
-    expect(existsSync(join(home, ".rerail")), "~/.rerail").toBe(false);
-    expect(daemonRuns(sandbox), "the daemon").toBe(false);
-    expect(existsSync(sandbox.rerailHome) ? readdirSync(sandbox.rerailHome) : [], `the Rerail home ${sandbox.rerailHome}`).toEqual([]);
-    // No backup, and nothing else of Rerail's at the top of the home, such as `~/.rerail-clean-*`.
-    expect(readdirSync(home).filter((entry) => /rerail/iu.test(entry)), `entries in ${home}`).toEqual([]);
-    expect(commandFilesOf(sandbox).filter(existsSync), "command files left in the coding agents").toEqual([]);
-    // The checkout's session ledgers, which the database recorded, go with the rest.
-    expect(existsSync(join(sandbox.repo, ".rerail")), "the checkout's .rerail folder").toBe(false);
+  it("uninstalls keeping the data, as the person answers /rerail-uninstall, and says where it is and what brings it back", async () => {
+    const rerail = installed();
+    expect(commandFilesOf(rerail).filter(existsSync), "the command files set-up registered").not.toEqual([]);
+    await review.step("remove", async (step) => {
+      const before = beforeRemoval(rerail);
+      const removed = await removeAsAgentDoes(rerail, ["install", "--remove", "--keep-data"], step, "uninstall-keep-data");
+      expectPrinted(removed.stdout, keptDataOutput(rerail, before), "the uninstall that keeps the data");
 
-    const mentioning = walk(home).filter((path) => mentionsRerail(path, home));
-    const copies = mentioning.filter((path) => /\.bak$/u.test(path));
-    const unnamed = copies.filter((path) => !stdout.includes(`Kept ${path} `));
-    expect(unnamed, `.bak copies the removal kept without naming them:\n${stdout}`).toEqual([]);
-    expect(mentioning.filter((path) => !copies.includes(path)), `files under ${home} that mention Rerail`).toEqual([]);
-  });
+      expect(commandFilesOf(rerail).filter(existsSync), "command files left in the coding agents").toEqual([]);
+      for (const left of ["current", "versions", "bin"]) expect(existsSync(join(rerail.rerailHome, left)), `${left} in the Rerail home`).toBe(false);
+      expect(daemonRuns(rerail), "the daemon").toBe(false);
+      // The data is where the output says, and nowhere else: no backup folder.
+      expect(existsSync(join(rerail.rerailHome, "rerail.sqlite")), "rerail.sqlite in the Rerail home").toBe(true);
+      expect(readdirSync(rerail.home).filter((entry) => entry.startsWith(".rerail-clean-")), "backups in the home").toEqual([]);
+    });
+  }, 300_000);
+
+  it("is set up again with the command the uninstall named", async () => {
+    const rerail = installed();
+    // Only set-up's run is a step: its questions are first-day's.
+    await reviewedSetUp(review, { install: "set-up-again", answers: {} }, (progress) => setUpRerail(rerail, { version: kept!.candidate, agents: HOSTS, progress }));
+    expect(commandFilesOf(rerail).filter(existsSync).length, "command files after set-up").toBeGreaterThan(0);
+  }, 900_000);
+
+  it("has the rules and history back, as the uninstall said", async () => {
+    const rerail = installed();
+    const api = daemonClient(rerail);
+    await review.step("restored", async () => {
+      const { repositories } = await api.get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
+      expect(repositories.map((each) => each.repositoryKey), "the repository").toEqual([kept!.repositoryKey]);
+      const { rules } = await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
+      expect(rules.map((each) => each.rule?.id ?? each.id), "the rules kept on this computer").toContain(RULE.id);
+      const shown = await rerail.rerail(["rules", "show", RULE.id]);
+      expect(shown.status, `${shown.stdout}\n${shown.stderr}`).toBe(0);
+      const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions", { limit: "200" });
+      expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
+      const { violations } = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId: BEFORE_SESSION, ruleId: RULE.id, since: "0", limit: "200" });
+      expect(violations.map((each) => each.logged), "the session's own steered findings of the rule").toEqual([false]);
+    });
+  }, 300_000);
+
+  it("steers a new session by the rule it kept", async () => {
+    const rerail = installed();
+    const api = daemonClient(rerail);
+    const session = scriptedSession(rerail, "claude-code", AFTER_SESSION);
+    await review.step("reinstalled-session", (step) => step.sessionEvent(session, () => session.start()));
+    try {
+      // Another file than the first session broke: the same text again in the same file is no edit to check.
+      const file = { path: `src/${RULE.marker}Again.ts`, text: breakingFile(RULE).text };
+      await review.step("reinstalled-steered", async (step) => {
+        const broken = await step.agentCall(session, () => session.write(file.path, file.text));
+        await auditSettled(api, AFTER_SESSION);
+        const fixed = await session.write(file.path, "current();\n");
+        await auditSettled(api, AFTER_SESSION);
+        // The steer comes in the edit's turn, or in the next when the first audit of a daemon that just started outlasts the hook's wait.
+        const steer = steerFor(file.path, broken, fixed);
+        if (steerFor(file.path, broken) === undefined && steer !== undefined) step.steer("late");
+        expect(steer, `${RULE.id} steers:\n${broken.output}\n${fixed.output}`).toBeDefined();
+        expect(steer!.text).toContain(RULE.id);
+      });
+      const { violations } = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId: AFTER_SESSION, ruleId: RULE.id, since: "0", limit: "200" });
+      expect(violations.map((each) => each.logged), "the session's own findings of the rule, steered").toEqual([false]);
+    } finally {
+      await session.stop();
+    }
+  }, 300_000);
+
+  /**
+   * Then nothing of Rerail's is left in the sandbox's home, the Rerail home or any coding agent's configuration: the
+   * Rerail home, `~/.rerail`, is gone, with the coding agents' recovery records it holds, and so is every command file
+   * and the checkout's session ledgers, and no name or content under the home mentions Rerail. Only the `.bak` copies
+   * of a coding agent's own configuration stay (`docs/how-setup-works.md`, "What each removal leaves behind"), each
+   * named by the output with the command that deletes it.
+   */
+  it("removes everything, as the person answers /rerail-uninstall, and leaves nothing of Rerail but what it names", async () => {
+    const rerail = installed();
+    const home = rerail.home;
+    await review.step("remove-everything", async (step) => {
+      const before = beforeRemoval(rerail);
+      const removed = await removeAsAgentDoes(rerail, ["install", "--remove", "--delete-data"], step, "uninstall-remove-everything");
+      expectPrinted(removed.stdout, removedEverythingOutput(rerail, before), "the uninstall that removes everything");
+
+      expect(existsSync(rerail.rerailHome), `the Rerail home ${rerail.rerailHome}`).toBe(false);
+      expect(daemonRuns(rerail), "the daemon").toBe(false);
+      expect(readdirSync(home).filter((entry) => /rerail/iu.test(entry)), `entries in ${home}`).toEqual([]);
+      expect(commandFilesOf(rerail).filter(existsSync), "command files left in the coding agents").toEqual([]);
+      expect(existsSync(join(rerail.repo, ".rerail")), "the checkout's .rerail folder").toBe(false);
+
+      const mentioning = walk(home).filter((path) => mentionsRerail(path, home));
+      const copies = mentioning.filter((path) => /\.bak$/u.test(path));
+      const unnamed = copies.filter((path) => !removed.stdout.includes(`Kept ${path} `));
+      expect(unnamed, `.bak copies the removal kept without naming them:\n${removed.stdout}`).toEqual([]);
+      expect(mentioning.filter((path) => !copies.includes(path)), `files under ${home} that mention Rerail`).toEqual([]);
+    });
+  }, 300_000);
 });
