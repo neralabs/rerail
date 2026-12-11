@@ -3,7 +3,7 @@ import { rename, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { getHeapSnapshot } from "node:v8";
 import { expect, it, vi } from "vitest";
-import { type ObservedSource } from "../../../../src/engine/code-rule/code-rule-bridge.js";
+import { type ObservedSource, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { auditor, checkoutsAt, createBridge, git, registerBridgeCleanup, response, workingIn, workspace } from "./support/bridge-harness.js";
@@ -87,6 +87,34 @@ async function seedCheckouts(root: string, hasWalkDonor: boolean) {
   await writeFile(join(root, path), "value = 0\n");
   return { linked, receiver };
 }
+
+it.each(["a second session's baseline", "an unchanged walk"])("keeps the earlier observation on %s", async pass => {
+  const root = await workspace();
+  git(root, "init", "--quiet");
+  await writeFile(join(root, path), "value = 1184\n");
+  const observations: SourceObservationCache = new Map();
+  const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
+  const options = { observations, readers: repository.readers };
+  const codeRules = auditor(async (_id, batch) => response(batch));
+  const first = createBridge(root, codeRules, options);
+  await first.openWorkspace("first");
+  await first.settleWalk();
+  const observed = () => repository.readers.at(root)?.state.observed.get(path);
+  const earlier = observed();
+  expect(earlier?.digest).toBeDefined();
+
+  if (pass === "a second session's baseline") {
+    await first.close();
+    expect(observations.get(root)?.get(path)).toBe(earlier);
+    const second = createBridge(root, codeRules, options);
+    await second.openWorkspace("second");
+    await second.settleWalk();
+  } else {
+    await first.checkpoint("turn");
+    await first.settleWalk();
+  }
+  expect(observed()).toBe(earlier);
+});
 
 it.each([
   { donor: "reader", recipient: "walk" },
