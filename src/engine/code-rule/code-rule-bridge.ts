@@ -4387,16 +4387,10 @@ export class CodeRuleBridge {
     discovery.worktrees.watch.request();
   }
 
-  /**
-   * The session's watch of the shared walk, made at its first walk. From then on the session folder's change notices
-   * come through the engine watch the walk takes its notices from (`SessionNotices`), so a command's result reads the
-   * paths they name.
-   */
+  /** The session's watch of the shared walk of other worktrees. */
   #watchWorktrees(discovery: SourceDiscovery): WorktreeWatch {
-    const walks = this.#sharedWorktreeWalks();
-    discovery.notices.use(walks.sessionWatch());
     // Through the session reading the folder as each walk begins: the one that made the watch may have left.
-    return walks.watch({
+    return this.#sharedWorktreeWalks().watch({
       clock: filesystemClock,
       start: () => {
         const reading = this.#readingOf(discovery);
@@ -4492,6 +4486,8 @@ export class CodeRuleBridge {
   }
 
   async #walkSourcesFrom(discovery: SourceDiscovery, checkpoint: DiscoveryCheckpoint, wholeAsked: boolean, whole: boolean): Promise<void> {
+    // Start the watch with the baseline so its follow-up pass can confirm the Linux folder watches before a command result needs them.
+    if (this.#auditor.workingCheckout !== undefined) discovery.notices.use(this.#sharedWorktreeWalks().sessionWatch());
     // Read beside the walk, as the pass begins: Git names the files once a session, so a whole pass, the session's
     // first among them, never waits for it; one that may read by notices waits, for files Git has named.
     const ignores = discovery.ignoreFiles.ignoresOf(discovery.git, discovery.root);
