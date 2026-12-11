@@ -507,6 +507,8 @@ interface BeforeRemoval {
   homeEntries: string[];
   /** The content store's files: the store and each file named after it. */
   contentStore: string[];
+  /** The cache folder an earlier release kept on Windows (`~\.cache\rerail`), when there is one: the removal takes it too. */
+  legacyCache: string | undefined;
 }
 
 /**
@@ -522,10 +524,12 @@ const contentStorePath = (sandbox: Sandbox): string => join(sandbox.root, "conte
 function beforeRemoval(sandbox: Sandbox): BeforeRemoval {
   const commands = Object.fromEntries(HOSTS.map((host) => [host, slashCommands().filter((name) => candidateSlashCommands(sandbox, host).includes(name))])) as Record<Host, string[]>;
   const store = contentStorePath(sandbox);
+  const legacyCache = join(sandbox.home, ".cache", "rerail");
   return {
     commands,
     homeEntries: readdirSync(sandbox.rerailHome).filter((entry) => !GONE_FIRST.test(entry)).sort(),
     contentStore: readdirSync(sandbox.root).filter((entry) => entry.startsWith("content-store")).map((entry) => join(sandbox.root, entry)),
+    legacyCache: process.platform === "win32" && existsSync(legacyCache) ? legacyCache : undefined,
   };
 }
 
@@ -568,11 +572,15 @@ const INSTALLATION: ReadonlyArray<readonly [string, string]> = [
   ["claude-status-lines", "the Claude Code status lines"],
 ];
 
-/** The installation removed, as both removals print it: the entries there were, then the cache, wherever this platform keeps it. */
-function removedInstallation(sandbox: Sandbox, { homeEntries }: BeforeRemoval): Array<string | RegExp> {
+/**
+ * The installation removed, as both removals print it: the entries there were, then the cache, wherever this platform
+ * keeps it, and on Windows the cache folder an earlier release kept, when there is one.
+ */
+function removedInstallation(sandbox: Sandbox, { homeEntries, legacyCache }: BeforeRemoval): Array<string | RegExp> {
   return [
     ...INSTALLATION.filter(([name]) => homeEntries.includes(name)).map(([name, what]) => `Removed ${join(sandbox.rerailHome, name)} (${what}).`),
     /^Removed .+ \(the cache\)\.$/u,
+    ...(legacyCache === undefined ? [] : [`Removed ${legacyCache} (the cache an earlier release kept).`]),
   ];
 }
 
