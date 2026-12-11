@@ -106,6 +106,7 @@
     "check:folder-removal": "node scripts/check/check-folder-removal.mjs",
     "check:install-scripts": "node scripts/check/check-install-scripts.mjs",
     "check:native": "node scripts/check/check-rustfmt.mjs && cargo clippy --manifest-path Cargo.toml --workspace --exclude rerail-tray --exclude rerail-rr-aot --all-targets -- -D warnings && cargo clippy --manifest-path Cargo.toml -p rerail-tray --all-targets -- -D warnings && cargo clippy --manifest-path Cargo.toml -p rerail-rr-aot --all-targets -- -D warnings && cargo clippy --manifest-path native/Cargo.toml --features code-rule-profile --all-targets -- -D warnings",
+    "check:native:windows": "node scripts/check/check-windows-rust.mjs",
     "check:all": "npm run check && npm run check:native && npm run check:ui-tokens && npm run check:reference && npm run check:licenses",
     "check:internal-refs": "node scripts/check/check-internal-refs.mjs",
     "check:node-structures": "node scripts/check/check-node-structures.mjs",

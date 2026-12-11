@@ -62,6 +62,23 @@ Never run a full `cargo clean`. Under 200 GB of free disk on this Mac, the farm 
 worktrees' build outputs on its own (`scripts/build/farm/free-local`; the farm's README, "This Mac's disk floor"): a
 build of an idle worktree may then start from incremental state lost, or from nothing.
 
+### Windows cross-check before pushing
+
+Host `cargo check`/`clippy` on macOS and Linux skips every `#[cfg(windows)]` block, so a Windows-only
+compile error otherwise stays hidden until the 20-minute `Rust engine (Windows)` / `Build (Windows)` CI
+jobs fail. Whenever you edit any Rust file in a crate with `#[cfg(windows)]` code, run the fast
+cross-check before committing or pushing (seconds, no linking, no Windows host):
+
+```
+npm run check:native:windows -- --changed            # changed #[cfg(windows)] crates
+npm run check:native:windows -- -p rerail-blocks     # explicit crate(s)
+```
+
+With `cargo-xwin` installed (`cargo install cargo-xwin`), this runs `cargo xwin check --lib --tests
+--target x86_64-pc-windows-msvc` (covering C dependencies and `#[cfg(test)]` inside `#[cfg(windows)]`).
+With only `rustup target add x86_64-pc-windows-msvc`, it checks the pure-Rust Windows crates (`--pure-rust`,
+which CI's fast `Rust engine (fmt, clippy)` job also runs on Linux).
+
 ### Test runs: one test at a time
 
 **Full test runs are almost never required.** 99% of the runs in the edit/test loop are single-test

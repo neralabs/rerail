@@ -292,6 +292,7 @@ jobs:
               - '.cargo/**'
               - 'scripts/check/check-rustfmt.mjs'
               - 'scripts/check/check-rustfmt/files.txt'
+              - 'scripts/check/check-windows-rust.mjs'
               - 'scripts/check/ci/engine-inputs.mjs'
               - 'scripts/check/ci/job-inputs.mjs'
               - 'scripts/check/ci/native-test-legs.mjs'
@@ -788,6 +789,7 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
 
       # sccache, starting from main's newest clippy store (an artifact): the dependencies' check builds are fetched.
       - id: compile-cache
@@ -799,7 +801,9 @@ jobs:
 
       - name: Run fmt, clippy
         if: steps.checked.outputs.found != 'true'
-        run: npm run check:native
+        run: |
+          npm run check:native
+          npm run check:native:windows -- --pure-rust
 
       - name: Upload the passed-check marker
         if: steps.checked.outputs.found != 'true'

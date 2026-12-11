@@ -55,6 +55,7 @@ native/crates/blocks/src/descriptor.rs::FIXED	stays	the binary's own memory (the
 native/crates/blocks/src/descriptor.rs::FREE	machine	the host's table of descriptors (decision 0740): one per address space
 native/crates/blocks/src/descriptor.rs::NEXT	machine	the host's table of descriptors (decision 0740): one per address space
 native/crates/blocks/src/descriptor.rs::TABLE	machine	the host's table of descriptors (decision 0740): one per address space
+native/crates/blocks/src/descriptor.rs::TABLE_COMMITTED	machine	the host's table of descriptors (decision 0740): committed byte length on Windows
 native/crates/blocks/src/kept.rs::DIR	review	
 native/crates/blocks/src/kept.rs::SEQ	review	
 native/crates/blocks/src/ledger.rs::ADMITTED	review	

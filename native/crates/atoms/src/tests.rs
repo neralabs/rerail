@@ -32,10 +32,13 @@ fn pending_atoms_live_in_atoms_blocks() {
 /// another thread the same atoms are due.
 #[test]
 fn no_flush_is_due_on_a_thread_ahead_of_the_run() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = std::env::temp_dir().join(format!("rerail-atoms-ahead-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let atoms = Atoms::for_database(&dir.join("store.sqlite"), None);
     atoms.intern_all(&["ahead-a", "ahead-b"]).unwrap();
     // Pending past `DUE_AFTER`, as a slow phase leaves them.
