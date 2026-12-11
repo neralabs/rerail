@@ -2,8 +2,8 @@
 import { openRecordWriter } from "../engine/storage/record-writes.js";
 import type { EngineLink, EngineRuntimeConfiguration } from "../runtime/daemon/engine-link.js";
 import type { SteerReceipt } from "../runtime/event-protocol.js";
-import { isRerailStarted } from "../runtime/repository-start.js";
-import { steerReceiptWrite } from "../runtime/session-store.js";
+import { isRerailStarted } from "../runtime/daemon/start-state.js";
+import { steerReceiptWrite } from "../runtime/daemon/steer-receipt-write.js";
 
 export { isRerailStarted };
 export { offHereNote } from "./off-here.js";

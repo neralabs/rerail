@@ -22,7 +22,7 @@ import type {
   CodeRuleDslScope,
   CodeRuleDslValue,
 } from "./code-rule.js";
-import { RULE_MODES } from "../catalog/rule-mode.js";
+import { CODE_RULE_FORMAT, RULE_MODES } from "../catalog/rule-mode.js";
 import { ruleTitleSchema } from "../catalog/rule-schema.js";
 import { sentence } from "../diagnostics/sentence.js";
 import type {
@@ -68,7 +68,7 @@ export type { CodeRuleAstLanguage };
  * Anything this schema rejects, the engine rejects too.
  */
 
-export const CODE_RULE_FORMAT = "rerail.policy/v1" as const;
+export { CODE_RULE_FORMAT };
 
 export const CODE_RULE_REGEX_SOURCES = ["file.content", "file.path"] as const;
 export type CodeRuleRegexSource = (typeof CODE_RULE_REGEX_SOURCES)[number];

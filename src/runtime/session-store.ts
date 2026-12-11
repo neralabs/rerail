@@ -29,6 +29,9 @@ import { conflictFooter, type ConflictFooter } from "./merge-assist/notes.js";
 import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
 import { physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import { checkoutAccepted, lookupCheckout } from "../engine/catalog/repository-registry.js";
+import { steerEvent, steerReceiptWrite } from "./daemon/steer-receipt-write.js";
+
+export { steerReceiptWrite };
 
 /** The events that wait for the session's code-rule evaluator: a tool call, its result and a turn's end. */
 export type CodeRulesPendingBoundary = "call" | "result" | "turn-end";
@@ -1187,11 +1190,6 @@ export class SqliteSessionStore {
 
 type EventRow = typeof events.$inferInsert & { eventId: string; payloadJson: string; payloadV8: Buffer };
 
-/** The event a steer's receipt is recorded as: its id is the receipt's, so a receipt recorded twice counts once. */
-function steerEvent(session: AdapterSession, receiptId: string, ruleIds: readonly string[]): SessionEvent {
-  return { sessionId: session.sessionId, eventId: `steering-delivered:${receiptId}`, kind: "steering-delivered", payload: { ruleIds: [...ruleIds] } };
-}
-
 /**
  * The row of `event`, observed at its own `observedAt`, else at `happenedAt` (`SessionAttribution.observedAt`), else now,
  * and its id, where it has none, made now: a write that waits for the lock is made later with both.
@@ -1645,38 +1643,6 @@ export function hostsWithSessions(databasePath: string, hosts: readonly RerailHo
     return undefined;
   } finally {
     database?.$client.close();
-  }
-}
-
-/**
- * The record write of `receipt` in the database at `databasePath`, for a record writer (`openRecordWriter`): its event
- * (`steerEvent`), and, when a reset removed its session's row, that row put back, crediting the repository of the
- * checkout the session's folder is in. The file is opened read-only here to find that repository, which checks it is a
- * database this build can write, as a writable open does, without taking its write lock.
- */
-export function steerReceiptWrite(databasePath: string, { session, receiptId, ruleIds }: SteerReceipt): RecordWrite {
-  const database = openRerailDatabase(databasePath, { readonly: true });
-  let repositoryId: string | null;
-  try {
-    repositoryId = checkoutRepository(database, session.cwd);
-  } finally {
-    database.$client.close();
-  }
-  const row = eventRow(steerEvent(session, receiptId, ruleIds));
-  const restore = { ...session, repositoryId, startedAt: Date.now(), endedAt: null };
-  return target => insertEvent(target, row, restore);
-}
-
-/**
- * The repository key of the checkout `cwd` is in; null when none is known, the lookup fails, or no person accepted the
- * checkout into that repository (`checkoutAccepted`), whose sessions the runtime files under none.
- */
-function checkoutRepository(database: RerailDatabase, cwd: string): string | null {
-  try {
-    const checkout = lookupCheckout(database, cwd);
-    return checkout === undefined || !checkoutAccepted(database, checkout) ? null : checkout.repositoryKey;
-  } catch {
-    return null;
   }
 }
 

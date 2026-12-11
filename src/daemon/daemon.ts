@@ -2,8 +2,7 @@ import { createPrivateKey, randomBytes, X509Certificate } from "node:crypto";
 import { constants, createReadStream, existsSync, realpathSync } from "node:fs";
 import { open, readFile, stat, rm, type FileHandle } from "node:fs/promises";
 import { createServer, type RequestListener, type Server as HttpServer } from "node:http";
-import { createServer as createHttpsServer } from "node:https";
-import { createSecureContext } from "node:tls";
+import { createRequire } from "node:module";
 import type { AddressInfo, Server as NetServer, Socket } from "node:net";
 import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { tmpdir, userInfo } from "node:os";
@@ -632,12 +631,24 @@ function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, bro
   return app;
 }
 
+const daemonRequire = createRequire(import.meta.url);
+
+/** Loads `node:https` only when TLS is configured so loopback HTTP starts skip its facade cost. */
+function loadHttps(): typeof import("node:https") {
+  return daemonRequire("node:https") as typeof import("node:https");
+}
+
+/** Loads `node:tls` only when TLS keys or certificates are parsed so loopback HTTP starts skip its facade cost. */
+function loadTls(): typeof import("node:tls") {
+  return daemonRequire("node:tls") as typeof import("node:tls");
+}
+
 function createDaemonServer(options: RerailDaemonOptions, app: Hono): DaemonServer {
   const listener = getRequestListener(app.fetch);
   const handle: RequestListener = (request, response) => void listener(request, response);
   const server = options.tls === undefined
     ? createServer(HTTP_TIMEOUTS, handle)
-    : createHttpsServer({ ...HTTP_TIMEOUTS, cert: options.tls.cert, key: options.tls.key }, handle);
+    : loadHttps().createServer({ ...HTTP_TIMEOUTS, cert: options.tls.cert, key: options.tls.key }, handle);
   // The TCP connection itself, before any TLS: the system's probes go below it.
   server.on("connection", (socket: Socket) => socket.setKeepAlive(true, PEER_PROBE_AFTER_MS));
   return server;
@@ -1414,7 +1425,7 @@ interface TlsFileKind {
 // The key is parsed as the https server parses it, so every key a server took before is taken still; the certificate
 // as `RerailDaemon.start` parses it for its fingerprint, which refused any other before.
 const PRIVATE_KEY_FILE: TlsFileKind = {
-  name: "TLS private key", holds: "a PEM private key", parse: key => createSecureContext({ key }), refused: message => new TlsKeyUnparsedError(message),
+  name: "TLS private key", holds: "a PEM private key", parse: key => loadTls().createSecureContext({ key }), refused: message => new TlsKeyUnparsedError(message),
 };
 const CERTIFICATE_FILE: TlsFileKind = {
   name: "TLS certificate", holds: "a PEM X.509 certificate", parse: pem => new X509Certificate(pem), refused: message => new Error(message),
@@ -1498,7 +1509,7 @@ async function certificateServes(certFile: string, key: KeyFile): Promise<boolea
   const cert = (await readWithoutWaiting(certFile))?.toString("utf8");
   if (cert === undefined) return false;
   refuseUnparsed(CERTIFICATE_FILE, certFile, cert);
-  if (key.kind === "key") createSecureContext({ cert, key: key.key });
+  if (key.kind === "key") loadTls().createSecureContext({ cert, key: key.key });
   return true;
 }
 

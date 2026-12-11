@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
-import { rerailRunsIn, type CheckoutContext, type EffectiveRule, type RepositoryKey, type RepositoryStartState, type RepositoryStatus } from "../engine/catalog/repository-model.js";
+import type { CheckoutContext, EffectiveRule, RepositoryKey, RepositoryStartState } from "../engine/catalog/repository-model.js";
 import { idRefusedNotice, readCloneIdAt, repositoryFolderName, repositoryIdentityLocation, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import { isHomeFolder } from "../engine/catalog/checkout-control.js";
 import {
@@ -33,8 +33,16 @@ import { conversationRulesEnabled } from "../engine/experimental-features.js";
 import type { SessionNoteRules } from "../engine/code-rule/rerail-steer.js";
 import type { StoredListLog } from "../engine/storage/stored-list.js";
 import { sayLeftOut, storedReceiptRuleIds, type EventSource } from "./session-store.js";
-
-const STOPPED: RepositoryStatus = { started: false, setUp: false, startedBy: "repository" };
+import {
+  STOPPED_STATUS as STOPPED,
+  hasStartTables,
+  isRerailStarted,
+  quietRead,
+  readOnly,
+  stateOf,
+  workspaceNeverStarted,
+  workspaceStartState,
+} from "./daemon/start-state.js";
 
 /**
  * What `rerail stop` and `/rerail-stop` say of the daemon: stopping a checkout leaves it serving the machine's other
@@ -43,37 +51,7 @@ const STOPPED: RepositoryStatus = { started: false, setUp: false, startedBy: "re
 export const DAEMON_KEEPS_RUNNING = "The Rerail daemon keeps running for your other checkouts and coding agents. To shut it down, run rerail daemon stop in a terminal.";
 
 /** Whether Rerail runs in `checkout`; the catalog's resolution, exported here beside {@link stateOf}. */
-export { checkoutStatus };
-
-export function stateOf(status: RepositoryStatus): RepositoryStartState {
-  if (!status.started) return "stopped";
-  return status.setUp ? "started" : "not-set-up";
-}
-
-const START_TABLES = [getTableName(repositories), getTableName(checkouts)];
-
-/**
- * Whether the tables a start state is read from are there. A read-only open of a database whose creator has not
- * committed the schema yet sees no table; only a writable open, which waits for the creator, could read it.
- */
-function hasStartTables(database: Pick<RerailDatabase, "$client">): boolean {
-  return START_TABLES.every(table => holdsTable(database.$client, table));
-}
-
-/**
- * `workspace`'s start state without side effects: no identity file, database, or schema is created and nothing
- * is recorded. A database another process is still creating has recorded nothing yet, so it reads stopped.
- */
-export function workspaceStartState(workspace: string, databasePath = defaultRerailDatabasePath()): RepositoryStartState {
-  if (!existsSync(databasePath)) return stateOf(STOPPED);
-  const database = openRerailDatabase(databasePath, { readonly: true });
-  try {
-    if (!hasStartTables(database)) return stateOf(STOPPED);
-    return stateOf(checkoutStatus(database, lookupCheckout(database, workspace)));
-  } finally {
-    database.$client.close();
-  }
-}
+export { checkoutStatus, isRerailStarted, stateOf, workspaceNeverStarted, workspaceStartState };
 
 /**
  * Whether `workspace`'s repository is set up, read apart from its start state and without side effects: a repository
@@ -87,17 +65,6 @@ export function workspaceSetUp(workspace: string, databasePath = defaultRerailDa
   } finally {
     database.$client.close();
   }
-}
-
-/**
- * Whether nobody ever turned Rerail on or off in the Git checkout at `location`, nor set up its repository
- * ({@link startEverRecorded}), read without side effects: true where there is no database, or no tables in it, yet.
- * False outside Git, and where the database cannot be read, so a doubt leaves the person told nothing.
- */
-export function workspaceNeverStarted(location: RepositoryIdentityLocation, databasePath = defaultRerailDatabasePath()): boolean {
-  if (!location.git) return false;
-  if (!existsSync(databasePath)) return true;
-  return quietRead(databasePath, database => !hasStartTables(database) || !startEverRecorded(database, lookupCheckoutAt(database, location))) ?? false;
 }
 
 /**
@@ -184,37 +151,6 @@ export function readOnlyStartState(workspace: string, databasePath = defaultRera
   if (!existsSync(databasePath)) return stateOf(STOPPED);
   return readOnly(databasePath, database =>
     hasStartTables(database) ? stateOf(shownCheckoutStatus(database, lookupCheckout(database, workspace))) : undefined);
-}
-
-/**
- * `read` over a read-only connection; undefined when the database cannot be opened. An error `read` throws once it is
- * open (a refused clone id file, a query that fails) reaches the caller, which says what it means.
- */
-function readOnly<T>(databasePath: string, read: (database: RerailDatabase) => T): T | undefined {
-  let database: RerailDatabase;
-  try {
-    database = openRerailDatabase(databasePath, { readonly: true });
-  } catch {
-    return undefined;
-  }
-  try {
-    return read(database);
-  } finally {
-    database.$client.close();
-  }
-}
-
-/**
- * {@link readOnly} for a check whose doubt must say nothing (a session-start note, set-up's line on where Rerail is
- * on): undefined also when `read` fails once the database is open (busy past its timeout, a damaged page, an older
- * schema), so the caller falls back to telling the person nothing rather than failing where it used to be silent.
- */
-function quietRead<T>(databasePath: string, read: (database: RerailDatabase) => T): T | undefined {
-  try {
-    return readOnly(databasePath, read);
-  } catch {
-    return undefined;
-  }
 }
 
 const NOT_SET_UP: SessionNoteRules = { setUp: false };
@@ -346,14 +282,6 @@ export class RepositoryStartWatch {
   close(): void {
     this.#database.$client.close();
   }
-}
-
-/**
- * The one check hooks, runtimes and the daemon make before doing anything in a checkout. A started repository
- * that is not set up yet counts: its sessions are recorded, though no rule runs there until it is set up.
- */
-export function isRerailStarted(workspace: string, databasePath = defaultRerailDatabasePath()): boolean {
-  return rerailRunsIn(workspaceStartState(workspace, databasePath));
 }
 
 /** How start and stop name what they changed: the repository, or a worktree of it. */

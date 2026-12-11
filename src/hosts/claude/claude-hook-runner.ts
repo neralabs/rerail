@@ -71,11 +71,15 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
     return await hookOffHereOutput("claude-code", workspace, options.databasePath,
       () => startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source")));
   }
-  const { handleClaudeEvent } = await loadClaudeHookAdapter();
+  // Start loading the adapter concurrently with daemon lookup/startup; suppress unhandled rejection if startup fails.
+  const adapterPromise = loadClaudeHookAdapter();
+  void adapterPromise.catch(() => undefined);
   const handed = { left: false };
   const handsOver = event === "SessionEnd" && options.embedder === undefined;
-  const output = await runHostHook("claude-code", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
-    handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot), event)
+  const output = await runHostHook("claude-code", workspace, requiredText(input, "session_id"), startsSession, waiting, async (runtime, storageRoot) => {
+    const { handleClaudeEvent } = await adapterPromise;
+    return await handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot);
+  }, event)
     .catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
   return handed.left ? endsOnceWritten(output) : output;
 }
