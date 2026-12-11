@@ -77,9 +77,10 @@ const cases: Case[] = [
 
 function compare(input: unknown, kind: Case[1], configuration: unknown) {
   if (kind === "request") {
-    const expected = attempt(() => JSON.stringify(EngineRequestSchema.parse({ event: input, configuration })));
+    const expected = attempt(() => JSON.parse(JSON.stringify(EngineRequestSchema.parse({ event: input, configuration }))));
     // Include invalid boundary inputs a typed adapter cannot construct.
-    return [attempt(() => engineRequestBody(input as AdapterEvent, configuration as EngineRuntimeConfiguration | undefined)), expected];
+    const actual = attempt(() => JSON.parse(engineRequestBody(input as AdapterEvent, configuration as EngineRuntimeConfiguration | undefined)));
+    return [actual, expected];
   }
   const json = JSON.stringify(input);
   if (kind === "answer") return [attempt(() => decodeEventAnswer(json)), attempt(() => decodeRerailEventResult(json))];
