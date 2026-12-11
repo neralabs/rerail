@@ -180,6 +180,20 @@ describe("the Claude Code status files the daemon keeps", () => {
     expect(readdirSync(folder)).toEqual([]);
   });
 
+  it("skips recently ended sessions without status files when reading a status pass", async () => {
+    recordSession("still-open", workspace, 3);
+    const now = Date.now();
+    for (let i = 0; i < 10; i += 1) {
+      const sessionId = `ended-${i}`;
+      recordSilentSession(sessionId, now);
+      store.closeSession(sessionId, now);
+    }
+    await keeper().refresh();
+    expect(shown(drawn("still-open")![2]!)).toBe("R E R A I L ● 3 rules");
+    const sessions = stores.reader.drawnSessions("claude-code", now - 7 * DAY_MS, readdirSync(folder));
+    expect(sessions.map(session => session.sessionId)).toEqual(["still-open"]);
+  });
+
   it("leaves everything in the folder that is not a session's status file, or a write of one cut short", async () => {
     mkdirSync(join(folder, "drafts"), { recursive: true });
     const others = ["notes.txt", "draft.tmp", ".DS_Store", "with.dot", "a.b.c.tmp"];
