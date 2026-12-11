@@ -2,7 +2,10 @@ import type { ObservedSource, Source } from "../code-rule-bridge.js";
 
 export type ObservedFiles = ReadonlyMap<string, ObservedSource>;
 
-/** Look up only this file. A checkout with a different digest can still lend its path. */
+/**
+ * Look up this file in each active peer until a digest matches. If none matches, check every peer.
+ * A checkout with a different digest can still lend its path.
+ */
 function peerStrings(source: Source, peers: Iterable<ObservedFiles>, path: string | undefined) {
   for (const files of peers) {
     const peer = files.get(source.path);
