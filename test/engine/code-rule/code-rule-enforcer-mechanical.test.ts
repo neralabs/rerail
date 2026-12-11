@@ -1592,7 +1592,7 @@ describe("mechanical code rule regressions", () => {
   });
 
   // The dashboard counts the session's own audits, never what someone's `rerail scan` found in the checkout.
-  it.each(["touched-files", "repository"] as const)("records the audits of edits as ongoing and those asked for as scans (%s scope)", async (scope) => {
+  it.each(["touched-files", "repository"] as const)("records the audits of edits as no scan and those asked for as scans (%s scope)", async (scope) => {
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder, scope, mode: "steer" });
     try {
@@ -1608,7 +1608,8 @@ describe("mechanical code rule regressions", () => {
       const [repositoryScan] = await enforcer.audit("audit-origin", { scope: "repository", mode: "log" });
       const [pathScan] = await enforcer.audit("audit-origin", { scope: "touched-files", mode: "log", paths: ["api/a.py"] });
       expect(ongoing.length).toBeGreaterThan(0);
-      expect(ongoing.map(auditId => audits.get(auditId)?.origin)).toEqual(ongoing.map(() => "ongoing"));
+      // An edit handed with no attribution leaves its origin to the store, which records it as `unknown`.
+      expect(ongoing.map(auditId => audits.get(auditId)?.origin)).toEqual(ongoing.map(() => undefined));
       expect([repositoryScan, pathScan].map(auditId => audits.get(auditId!)?.origin)).toEqual(["scan", "scan"]);
       expect(audits.get(pathScan!)?.result?.violations).toEqual([expect.objectContaining({ path: "api/a.py", code: "NEEDLE" })]);
     } finally { await enforcer.close(); }
@@ -1657,7 +1658,7 @@ describe("mechanical code rule regressions", () => {
       });
       await enforcer.settleGeneratedEdits();
       // The write's own `.rerail` check is an audit of the `.rerail` rule alone; no audit carries the JSON rule.
-      const ongoing = [...audits.values()].filter(audit => audit.scope === "repository" && audit.origin === "ongoing");
+      const ongoing = [...audits.values()].filter(audit => audit.scope === "repository" && audit.origin !== "scan");
       expect(ongoing.flatMap(audit => audit.ruleRevisions.map(rule => rule.ruleId))).not.toContain("test:needle");
     } finally { await enforcer.close(); }
   });
@@ -1665,11 +1666,11 @@ describe("mechanical code rule regressions", () => {
   // A change no agent made is checked for the repository, in Log (`rr-edit-checks.ts`): its owner goes with it, and what
   // made it (#1617). One only another session's agent claims is that session's to check.
   it.each([
-    ["writer", { attribution: "writer", source: "agent" }, "session", { source: "agent" }],
-    ["unattributed", { attribution: "unattributed", source: "git", gitOperation: "merge" }, "repository", { source: "git", gitOperation: "merge" }],
-    ["unattributed with no source", { attribution: "unattributed" }, "repository", { source: "unknown" }],
-    ["other", { attribution: "writer", claimants: [{ sessionId: "another" }], source: "agent" }, undefined, undefined],
-  ] as const)("checks a write attributed %s in the checkout's .rerail session, with its owner and source", async (name, attributed, owner, madeBy) => {
+    ["writer", { attribution: "writer", origin: "agent" }, "session", { origin: "agent" }],
+    ["unattributed", { attribution: "unattributed", origin: "git", gitOperation: "merge" }, "repository", { origin: "git", gitOperation: "merge" }],
+    ["unattributed with no origin", { attribution: "unattributed" }, "repository", { origin: "unknown" }],
+    ["other", { attribution: "writer", claimants: [{ sessionId: "another" }], origin: "agent" }, undefined, undefined],
+  ] as const)("checks a write attributed %s in the checkout's .rerail session, with its owner and origin", async (name, attributed, owner, madeBy) => {
     const { recorder } = recordingAudits();
     const enforcer = await rerailOnlyFixture(recorder, "touched-files");
     const gather = vi.spyOn(CheckoutRerailRuns.prototype, "gather").mockImplementation(() => undefined);

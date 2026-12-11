@@ -670,7 +670,7 @@ describe("audit rule provenance", () => {
       if (audit === undefined) return undefined;
       const {
         repositoryId: _repositoryId, recordedBy: _recordedBy, attribution: _attribution, logReason: _logReason, claimants: _claimants,
-        source: _source, gitOperation: _gitOperation, ...read
+        gitOperation: _gitOperation, ...read
       } = audit;
       return read;
     };

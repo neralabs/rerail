@@ -50,7 +50,6 @@ import {
   type AuditRecorder,
   type AuditMode,
   type AuditAttributed,
-  type AuditOrigin,
   type AuditOwner,
   type ChangeMadeBy,
   type AuditResult,
@@ -312,7 +311,8 @@ type ScopeAuditRequest = {
   readonly generatedEdit: boolean;
   /** Receives the nested checkouts the walk reached and skipped. */
   readonly reached: string[];
-  readonly origin: AuditOrigin;
+  /** A scan someone asked for (origin `scan`), which checks what the checkout holds, not a change. */
+  readonly scan: boolean;
   /** Who the change the audit checks is attributed to (`CodeRuleEditBatch.attribution`); none when absent. */
   readonly attributed?: AuditAttributed;
 };
@@ -1106,7 +1106,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     // The `.rerail` check of the edit runs in the checkout's session; its steer rides the edit's answer when it ends
     // within the boundary's wait. A change no agent made (`unattributed`) is recorded as the repository's, as its JSON
     // audit is, and steers no one; one only other sessions' agents claim is theirs to check.
-    const madeBy: ChangeMadeBy = { source: attributed.source ?? "unknown", ...(attributed.gitOperation === undefined ? {} : { gitOperation: attributed.gitOperation }) };
+    const madeBy = madeByOf(attributed);
     if (attributed.attribution === "unattributed") this.#checkRerail(own, batch.revision, mode, "repository", madeBy);
     else if (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId)) {
       this.#checkRerail(own, batch.revision, mode, "session", madeBy);
@@ -1238,7 +1238,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #auditRepositoryEdits(batch: CodeRuleEditBatch, mode: AuditMode, attributed: AuditAttributed): CodeRuleResponse {
     for (const edit of batch.edits) this.#versions.set(edit.path, batch.revision);
     if (batch.edits.some(edit => this.#readsPath(edit.path))) {
-      const task = this.#runScopeAudit({ scope: "repository", mode, paths: [], generatedEdit: true, reached: [], origin: "ongoing", attributed });
+      const task = this.#runScopeAudit({ scope: "repository", mode, paths: [], generatedEdit: true, reached: [], scan: false, attributed });
       this.#trackAudit(task, true);
     }
     return this.#response(batch.revision);
@@ -1313,7 +1313,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (sessionId !== this.#sessionId || this.#closing) throw new Error("Executable policy enforcer session mismatch");
     if (options.scope === "repository") return await this.#scanRepository(sessionId, options);
     const paths = this.#scanPaths(options.paths);
-    const task = this.#runScopeAudit({ scope: "touched-files", mode: options.mode, paths, generatedEdit: false, reached: [], origin: "scan" });
+    const task = this.#runScopeAudit({ scope: "touched-files", mode: options.mode, paths, generatedEdit: false, reached: [], scan: true });
     this.#trackAudit(task);
     return startedAudits(await task);
   }
@@ -1344,7 +1344,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   async auditRepository(sessionId: string, mode: AuditMode): Promise<RepositoryAuditReport> {
     if (sessionId !== this.#sessionId || this.#closing) throw new Error("Executable policy enforcer session mismatch");
     const nestedCheckouts: string[] = [];
-    const task = this.#runScopeAudit({ scope: "repository", mode, paths: [], generatedEdit: false, reached: nestedCheckouts, origin: "scan" });
+    const task = this.#runScopeAudit({ scope: "repository", mode, paths: [], generatedEdit: false, reached: nestedCheckouts, scan: true });
     this.#trackAudit(task);
     const auditId = await task;
     return { auditId, nestedCheckouts: [...new Set(nestedCheckouts)].sort(compareDeterministicStrings) };
@@ -1977,8 +1977,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    */
   #startScopeAudit(run: ScopeAuditRun, prepared: PreparedWorkspace): string | undefined {
     const start = (rerail: readonly AuditRuleProvenance[]) =>
-      this.#startAudit(run.scope, run.mode, run.revision, run.paths, prepared, [...prepared.provenance, ...rerail], run.origin, run.attributed);
-    const rerail = run.origin === "scan" ? this.#rerailRuns() : undefined;
+      this.#startAudit(run.scope, run.mode, run.revision, run.paths, prepared, [...prepared.provenance, ...rerail], run.scan, run.attributed);
+    const rerail = run.scan ? this.#rerailRuns() : undefined;
     return rerail === undefined ? start([]) : rerail.beginAudit(run.scope, run.paths, start);
   }
 
@@ -2841,7 +2841,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     paths: string[],
     prepared: PreparedWorkspace | null | undefined = this.#replacement ?? this.#workspace,
     provenance: readonly AuditRuleProvenance[] = prepared?.provenance ?? this.#catalog.provenance(),
-    origin: AuditOrigin = "ongoing",
+    scan = false,
     attributed: AuditAttributed = {},
   ): string | undefined {
     if (this.#closing && prepared !== null) return undefined;
@@ -2853,7 +2853,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         workspaceRoot: this.#workspaceRoot,
         scope,
         mode,
-        origin,
+        ...(scan ? { origin: "scan" as const } : {}),
         catalogRevision: prepared === null ? null : (prepared?.version ?? this.#catalog.status.version),
         ruleRevisions: prepared === null ? [] : provenance.map(({ ruleId, revision }) => ({ ruleId, revision })),
         revision,
@@ -2897,7 +2897,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     paths: string[],
     failures: AuditFailure[],
     // A failure of the engine itself (its catalog, its spool) checked no change.
-    attributed: AuditAttributed = { source: "none" },
+    attributed: AuditAttributed = { origin: "none" },
   ): void {
     this.#finishAudit(this.#startAudit(scope, mode, revision, paths, undefined, undefined, undefined, attributed), "failed", [], failures);
   }
@@ -2957,4 +2957,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       .finally(() => this.#spoolRemovals.delete(removal));
     this.#spoolRemovals.add(removal);
   }
+}
+
+/** Where the change an audit checks came from, as its `.rerail` runs record it: `unknown` where attribution names none. */
+function madeByOf(attributed: AuditAttributed): ChangeMadeBy {
+  return { origin: attributed.origin ?? "unknown", ...(attributed.gitOperation === undefined ? {} : { gitOperation: attributed.gitOperation }) };
 }

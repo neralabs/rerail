@@ -79,17 +79,17 @@ export function violationCopiesSql(audit: string, from: string, where: string): 
         ORDER BY violation.key ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)`;
 }
 
-/** Whether `audit` is one the derived tables hold: an ongoing audit. Its `origin` never changes after its insert. */
-const ONGOING = (audit: string): string => `${audit}.origin = 'ongoing'`;
+/** Whether `audit` is one the derived tables hold: any but a scan. Its `origin` never changes after its insert. */
+const NOT_SCAN = (audit: string): string => `${audit}.origin <> 'scan'`;
 
 /**
  * The `audit_violations` rows of the audit a trigger holds as `NEW`, from its entries at ordinal `from` on: repeats
- * of a (rule, key) among them collapse onto the first copy (`violationCopiesSql`). None for a scan (`ONGOING`).
+ * of a (rule, key) among them collapse onto the first copy (`violationCopiesSql`). None for a scan (`NOT_SCAN`).
  */
 const violationRows = (from: string): string => `SELECT NEW.audit_id, entry.ordinal, NEW.session_id, NEW.started_at, entry.rule_id, entry.violation_key, entry.logged,
     NEW.repository_id, NEW.attribution, NEW.workspace_root
     FROM (
-      ${violationCopiesSql("NEW", "json_each(NEW.violations_json) violation", `violation.key >= ${from} AND ${ONGOING("NEW")}`)}
+      ${violationCopiesSql("NEW", "json_each(NEW.violations_json) violation", `violation.key >= ${from} AND ${NOT_SCAN("NEW")}`)}
     ) entry
     WHERE entry.copy = 1`;
 
@@ -159,11 +159,11 @@ const REPLACE_VIOLATIONS = `
 
 /**
  * Creates the rule set of `audit`'s `rule_revisions_json` and its members unless it exists, then records the audit's
- * use of it; nothing for a scan (`ONGOING`).
+ * use of it; nothing for a scan (`NOT_SCAN`).
  */
 const USE_RULE_SET = (audit: string): string => `
   INSERT INTO audit_rule_sets (rule_revisions_json)
-    SELECT ${audit}.rule_revisions_json WHERE ${ONGOING(audit)}
+    SELECT ${audit}.rule_revisions_json WHERE ${NOT_SCAN(audit)}
       AND NOT EXISTS (SELECT 1 FROM audit_rule_sets WHERE rule_revisions_json = ${audit}.rule_revisions_json);
   INSERT INTO audit_rule_set_rules (rule_set_id, rule_id)
     SELECT DISTINCT rule_set.rule_set_id, json_extract(revision.value, '$.ruleId')
@@ -173,7 +173,7 @@ const USE_RULE_SET = (audit: string): string => `
       AND NOT EXISTS (SELECT 1 FROM audit_rule_set_rules member WHERE member.rule_set_id = rule_set.rule_set_id);
   INSERT INTO audit_rule_set_uses (audit_id, session_id, started_at, rule_set_id, repository_id)
     SELECT ${audit}.audit_id, ${audit}.session_id, ${audit}.started_at, rule_set_id, ${audit}.repository_id
-    FROM audit_rule_sets WHERE rule_revisions_json = ${audit}.rule_revisions_json AND ${ONGOING(audit)};`;
+    FROM audit_rule_sets WHERE rule_revisions_json = ${audit}.rule_revisions_json AND ${NOT_SCAN(audit)};`;
 
 /**
  * The rows with `row`'s owner, rule and violation key, as two conditions: a session's rows, and the repository's (no

@@ -81,7 +81,7 @@ function damage(client: Database.Database, { table, column, value, where }: { ta
 }
 
 /*
- * The oracle: history read straight from `audits`, the way it was before the derived tables, from ongoing audits
+ * The oracle: history read straight from `audits`, the way it was before the derived tables, from every audit but scans
  * alone (a scan is not the session's history). Every answer the derived tables give must equal it, whoever wrote the
  * audits and however they changed since.
  */
@@ -120,7 +120,7 @@ const sessionsOf = (rows: readonly HistoryRow[], repositories: readonly string[]
 function oracleActivity(client: Database.Database, since: number, repositories?: readonly string[]): Map<string, RuleActivityTotals> {
   const rows = client.prepare(`
     WITH in_range AS (SELECT audit_id, session_id, started_at, mode, violations_json, rule_revisions_json, attribution, workspace_root
-      FROM audits audit WHERE started_at >= ? AND origin = 'ongoing' AND ${scopeSql(repositories)}),
+      FROM audits audit WHERE started_at >= ? AND origin <> 'scan' AND ${scopeSql(repositories)}),
     findings AS (
       SELECT json_extract(violation.value, '$.ruleId') AS ruleId, audit.workspace_root || char(30) || ${KEY("violation.value")} AS place,
         audit.audit_id AS auditId, audit.session_id AS sessionId, audit.started_at AS startedAt, audit.attribution AS attribution,
@@ -178,7 +178,7 @@ function oracleFindings(client: Database.Database, since: number, repositories?:
         row_number() OVER copies AS copy,
         max(${LOGGED}) OVER copies AS logged
       FROM audits audit, json_each(audit.violations_json) violation
-      WHERE audit.started_at >= ? AND audit.origin = 'ongoing' AND ${scopeSql(repositories)}
+      WHERE audit.started_at >= ? AND audit.origin <> 'scan' AND ${scopeSql(repositories)}
       WINDOW copies AS (PARTITION BY audit.audit_id, json_extract(violation.value, '$.ruleId'), ${KEY("violation.value")} ORDER BY violation.key
         ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
     ) WHERE copy = 1
@@ -305,7 +305,7 @@ function writeHistory(path: string, client: Database.Database, seed: number, { s
       const auditId = store.start({
         // A session's audits check its checkout or a worktree of it: the same place in each is two violations.
         sessionId, ...(repository === undefined ? { workspaceRoot: next() < 0.3 ? "/w2" : "/w" } : { owner: "repository", workspaceRoot: repository }),
-        scope: "repository", mode: auditMode(next), origin: next() < 0.2 ? "scan" : "ongoing",
+        scope: "repository", mode: auditMode(next), origin: next() < 0.2 ? "scan" : "agent",
         revision: 1, catalogRevision: null, ruleRevisions: revisions(next), paths: [], ruleProvenance: [],
         ...attributionOf(next, repository !== undefined),
       });
@@ -624,9 +624,9 @@ describe("derived audit history", () => {
       expect(store.ruleActivity(0, [REPOSITORY_B])).toEqual(new Map());
       expect(database.$client.prepare("SELECT count(*) AS n FROM rule_violation_rollup WHERE session_id IS NULL").get()).toEqual({ n: 2 });
 
-      // Listed, labelled with their source, and found by their attribution; in no session's history.
-      expect(store.listViolationHistory({ since: 0 }).violations.map(({ auditId, sessionId, attribution, logReason, source, violation }) =>
-        [auditId === unattributed, sessionId, attribution, logReason, source, violation.path]).sort()).toEqual([
+      // Listed, labelled with their origin, and found by their attribution; in no session's history.
+      expect(store.listViolationHistory({ since: 0 }).violations.map(({ auditId, sessionId, attribution, logReason, origin, violation }) =>
+        [auditId === unattributed, sessionId, attribution, logReason, origin, violation.path]).sort()).toEqual([
         [false, "s1", "writer", null, "agent", "c.ts"],
         [true, null, "unattributed", "unattributed", "unknown", "a.ts"],
         [true, null, "unattributed", "unattributed", "unknown", "b.ts"],
@@ -950,7 +950,7 @@ describe("derived audit history", () => {
       }
       expectMatchesOracle(path, database.$client);
       // `rerail scan` still reads what the scan found.
-      expect(store.get(ongoing)?.origin).toBe("ongoing");
+      expect(store.get(ongoing)?.origin).toBe("unknown");
       expect(store.get(scan)).toMatchObject({ origin: "scan", violations: [{ ruleId: "rule-b" }, { ruleId: "rule-a" }] });
     } finally {
       store.close();
@@ -979,8 +979,8 @@ describe("derived audit history", () => {
       // The file as the build before `audits-origin` left it: its triggers derive history from every audit, and it has
       // not run the step (unrecorded after the writes, whose opens would run it), nor `audit-attribution` after it.
       for (const { name, sql } of current as Array<{ name: string; sql: string }>) {
-        if (!sql.includes(".origin = 'ongoing'")) continue;
-        client.exec(`DROP TRIGGER \`${name}\`; ${sql.replaceAll(/ AND (NEW|OLD)\.origin = 'ongoing'/gu, "").replaceAll(/WHERE (NEW|OLD)\.origin = 'ongoing'\s+AND /gu, "WHERE ")}`);
+        if (!sql.includes(".origin <> 'scan'")) continue;
+        client.exec(`DROP TRIGGER \`${name}\`; ${sql.replaceAll(/ AND (NEW|OLD)\.origin <> 'scan'/gu, "").replaceAll(/WHERE (NEW|OLD)\.origin <> 'scan'\s+AND /gu, "WHERE ")}`);
       }
       expect(triggers()).not.toEqual(current);
       writeHistory(path, client, 8, { sessionsOnly: true });

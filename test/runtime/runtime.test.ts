@@ -448,7 +448,7 @@ describe("A scan of a session's checkout", () => {
       await writeFile(join(root, "new.py"), "NEEDLE\n");
       await runtime.ingest({ kind: "result", eventId: "write-result", sessionId, toolCallId: "write", toolName: "Write", output: "" });
       await vi.waitFor(() => expect(audits.listViolationHistory({ since: 0, sessionId }).violations.map(entry => entry.violation.path)).toEqual(["new.py"]), { timeout: 10_000 });
-      expect(audits.get(audits.listViolationHistory({ since: 0, sessionId }).violations[0]!.auditId)?.origin).toBe("ongoing");
+      expect(audits.get(audits.listViolationHistory({ since: 0, sessionId }).violations[0]!.auditId)?.origin).toBe("agent");
       expect(counts()).toMatchObject({ violationCount: 1 });
     } finally {
       await runtime.dispose();

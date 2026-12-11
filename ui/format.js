@@ -125,11 +125,11 @@ export const SHARED_COUNT_TITLE = "Found in a change that another session’s ed
 export const UNATTRIBUTED_TITLE = "No coding agent’s edit explains this change (a person, a script or git may have made it), so no agent was told. It counts in the rule’s figures once, as any violation.";
 
 /**
- * What made an unattributed violation's change, as its row names it (#1617): Git, with its command where Rerail could
- * tell; else unattributed, for a change nothing explains, or one recorded before Rerail kept sources.
+ * Where an unattributed violation's change came from, as its row's `origin` names it (#1617): Git, with its command
+ * where Rerail could tell; else unattributed, for a change nothing explains, or one recorded before Rerail kept origins.
  */
 export function unattributedSource(x) {
-  if (x.source !== "git") return "unattributed";
+  if (x.origin !== "git") return "unattributed";
   return x.gitOperation ? `git ${x.gitOperation}` : "git";
 }
 

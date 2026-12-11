@@ -13,7 +13,7 @@ import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js"
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
-import { asWritten, MADE_BY_AGENT, reportScope, type Gathered } from "./rr-edit-runs.js";
+import { asWritten, MADE_BY_AGENT, madeAlike, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -135,7 +135,8 @@ export class RerailLocalChecks {
     );
     if (ready.length === 0) return undefined;
     for (const file of ready) this.#deferred.delete(file.edit.path);
-    return this.#runWritten(ready, "session");
+    // One audit records one origin: files deferred from changes made otherwise are checked apart.
+    return Promise.all(madeAlike(ready).map(alike => this.#runWritten(alike, "session"))).then(() => undefined);
   }
 
   /**

@@ -1,0 +1,1 @@
+An audit's `origin` in the API and remote sink now says where its change came from (`agent`, `git`, `rerail`, `unknown`, `none`) instead of `ongoing`, which only audits recorded before keep. The database upgrade runs once when the daemon starts; older Rerail versions then refuse the database, and `rerail.sqlite.pre-update` holds the copy they can open.

@@ -71,12 +71,24 @@ export interface Gathered {
   readonly revision: number;
   readonly scope: AuditScope;
   readonly mode: AuditMode;
-  /** What made the change (`AuditInput.source`): a check's audit records its newest file's, as it does its scope. */
+  /** What made the change (`AuditInput.origin`): every file of one audit was made alike (`madeAlike`). */
   readonly madeBy: ChangeMadeBy;
 }
 
+/** `files` grouped by what made each (`Gathered.madeBy`), in the order each group's first file comes. */
+export function madeAlike<T extends Pick<Gathered, "madeBy">>(files: readonly T[]): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const file of files) {
+    const key = `${file.madeBy.origin ?? ""}:${file.madeBy.gitOperation ?? ""}`;
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, [file]);
+    else group.push(file);
+  }
+  return [...groups.values()];
+}
+
 /** An agent's change: the session's own edits, which these runs check unless told otherwise. */
-export const MADE_BY_AGENT: ChangeMadeBy = { source: "agent" };
+export const MADE_BY_AGENT: ChangeMadeBy = { origin: "agent" };
 
 /** A run that carries this session's gathered files, made when its turn came. */
 interface Flight {
@@ -133,6 +145,8 @@ export function asWritten(root: string, file: Gathered): boolean {
 export class RerailEditRuns implements RrRunOwner {
   readonly #host: RerailEditRunsHost;
   readonly #gathered = new Map<string, Gathered>();
+  /** Set when a run left files made otherwise than its own gathered (`claim`): they run once it settles. */
+  #madeOtherwise = false;
   #flight: Flight | undefined;
   #closed = false;
 
@@ -206,20 +220,36 @@ export class RerailEditRuns implements RrRunOwner {
   missed(waited: RrWaited): void {
     const files = [...this.#gathered.values()];
     this.#gathered.clear();
-    const taken = this.#takenBy(files);
-    if (this.#closed || taken.length === 0) return;
-    this.#finish({ auditId: this.#startAudit(files, taken) }, { status: "completed", violations: [], failures: rrStoppedFailures(waited, taken) });
+    if (this.#closed) return;
+    for (const alike of madeAlike(files)) {
+      const taken = this.#takenBy(alike);
+      if (taken.length > 0) this.#finish({ auditId: this.#startAudit(alike, taken) }, { status: "completed", violations: [], failures: rrStoppedFailures(waited, taken) });
+    }
   }
 
   /**
    * The files gathered by now, handed to a run as its turn comes, with the rules that take them: a rule whose file
    * changed since the catalog read it is left out, with a failure, so the child never reads text the catalog did not read.
-   * None where the checkout was removed by then (`#removed`).
+   * One audit records one origin, so a run takes the files made alike to its first (`madeAlike`), and the others wait
+   * for the next, which starts as this one settles. None where the checkout was removed by then (`#removed`).
    */
   claim(): RrClaim | undefined {
     if (this.#closed) return undefined;
     if (checkoutRemoved(this.#host.workspaceRoot)) return this.#removed();
-    const files = this.#takeAsWritten();
+    const groups = madeAlike(this.#takeAsWritten());
+    for (const [index, files] of groups.entries()) {
+      const claim = this.#claimAlike(files);
+      if (claim === undefined) continue;
+      const others = groups.slice(index + 1).flat();
+      for (const file of others) this.#regather(file);
+      this.#madeOtherwise = others.length > 0;
+      return claim;
+    }
+    return undefined;
+  }
+
+  /** The claim of `files`, all made alike: its audit started, or recorded failed where no rule of it is unchanged. */
+  #claimAlike(files: readonly Gathered[]): RrClaim | undefined {
     const taken = this.#takenBy(files);
     if (taken.length === 0) return undefined;
     const { rules, failures } = unchangedRules(taken);
@@ -255,8 +285,10 @@ export class RerailEditRuns implements RrRunOwner {
   #removed(): undefined {
     const files = [...this.#gathered.values()];
     this.#gathered.clear();
-    const taken = this.#takenBy(files);
-    if (taken.length > 0) this.#finish({ auditId: this.#startAudit(files, taken) }, removedCheckoutResult(this.#host.workspaceRoot));
+    for (const alike of madeAlike(files)) {
+      const taken = this.#takenBy(alike);
+      if (taken.length > 0) this.#finish({ auditId: this.#startAudit(alike, taken) }, removedCheckoutResult(this.#host.workspaceRoot));
+    }
     return undefined;
   }
 
@@ -273,6 +305,12 @@ export class RerailEditRuns implements RrRunOwner {
    */
   #settle(flight: Flight, outcome: RrRunEnd): void {
     if (this.#flight === flight) this.#flight = undefined;
+    // Files made otherwise than this run's had their quiet period: their run starts now, as after a change of rules.
+    if (this.#madeOtherwise && !this.#closed) {
+      this.#madeOtherwise = false;
+      this.#host.queue.want(this);
+      this.#host.queue.flush();
+    }
     if (leftRun(outcome)) {
       this.#finish(flight, { status: flight.requeued ? "superseded" : "interrupted" });
       return;
@@ -320,6 +358,7 @@ export class RerailEditRuns implements RrRunOwner {
   /** The audit of a flight, started as it claims its files: the rules it carries and the files it was run for. */
   #startAudit(files: readonly Gathered[], rules: readonly RerailRuleEntry[]): string | undefined {
     const last = files.at(-1)!;
+    // Every file was made alike (`madeAlike`): the last's origin is each one's.
     return this.#record(() => this.#host.audits.start({
       sessionId: this.#host.sessionId,
       workspaceRoot: this.#host.workspaceRoot,

@@ -8,7 +8,6 @@ import {
   AUDIT_ORIGINS,
   AUDIT_STATUSES,
   AUDIT_SCOPES,
-  CHANGE_SOURCES,
   CLAIM_BASES,
   LOG_REASONS,
   type AuditAttribution,
@@ -18,7 +17,6 @@ import {
   type AuditStatus,
   type AuditScope,
   type AuditRuleProvenance,
-  type ChangeSource,
   type LogReason,
 } from "../audit/audit.js";
 import { CODE_RULE_FORMAT, type CodeRuleClause, type CodeRuleScope } from "../code-rule/code-rule-schema.js";
@@ -471,7 +469,10 @@ export const audits = sqliteTable(
     workspaceRoot: text("workspace_root").notNull(),
     scope: text("scope", { enum: AUDIT_SCOPES }).$type<AuditScope>().notNull(),
     mode: text("mode", { enum: AUDIT_MODES }).$type<AuditMode>().notNull(),
-    /** What started the audit (`AuditOrigin`); an older Rerail's inserts take the default. */
+    /**
+     * Where the change the audit checks came from (`AuditOrigin`), or `scan`. Every insert names it; the default stays
+     * because the step that added the column (`audits-origin`) gave every row before it that value, read from here.
+     */
     origin: text("origin", { enum: AUDIT_ORIGINS }).$type<AuditOrigin>().notNull().default("ongoing"),
     revision: integer("revision").notNull(),
     /** Immutable catalog digest the run evaluated against; null when it never reached evaluation. */
@@ -508,9 +509,7 @@ export const audits = sqliteTable(
     attribution: text("attribution", { enum: AUDIT_ATTRIBUTIONS }).$type<AuditAttribution>(),
     /** Why the audit ran in Log mode (`LogReason`); null for a Steer audit or one recorded before it. */
     logReason: text("log_reason", { enum: LOG_REASONS }).$type<LogReason>(),
-    /** What made the change the audit checks (`ChangeSource`); null for an audit recorded before Rerail kept sources. */
-    changeSource: text("change_source", { enum: CHANGE_SOURCES }).$type<ChangeSource>(),
-    /** Of a change Git made, the operation its reflog names; null for any other source, or where it names none. */
+    /** Of a change Git made (`origin` `git`), the operation its reflog names; null for any other origin, or where it names none. */
     gitOperation: text("git_operation"),
   },
   table => [
@@ -526,7 +525,6 @@ export const audits = sqliteTable(
     check("audits_origin", sql`${table.origin} IN (${sql.raw(inList(AUDIT_ORIGINS))})`),
     check("audits_attribution", sql`${table.attribution} IN (${sql.raw(inList(AUDIT_ATTRIBUTIONS))})`),
     check("audits_log_reason", sql`${table.logReason} IN (${sql.raw(inList(LOG_REASONS))})`),
-    check("audits_change_source", sql`${table.changeSource} IN (${sql.raw(inList(CHANGE_SOURCES))})`),
     check("audits_status", sql`${table.status} IN (${sql.raw(inList(AUDIT_STATUSES))})`),
     check("audits_revision", sql`${table.revision} >= 0`),
     check("audits_rule_provenance_json", sql`json_type(${table.ruleProvenance}) = 'array'`),
@@ -898,7 +896,7 @@ export function sessionInCheckout(checkoutPath: string): SQL {
     OR EXISTS (
       SELECT 1 FROM ${audits}
       WHERE ${audits.sessionId} = ${sessions.sessionId}
-        AND ${audits.origin} = 'ongoing'
+        AND ${audits.origin} <> 'scan'
         AND ${audits.workspaceRoot} = ${checkoutPath}
     )
     OR EXISTS (
@@ -906,7 +904,7 @@ export function sessionInCheckout(checkoutPath: string): SQL {
       JOIN ${audits} claimed_audit ON claimed_audit.audit_id = claim.audit_id
       WHERE claim.session_id = ${sessions.sessionId}
         AND claimed_audit.session_id IS NULL
-        AND claimed_audit.origin = 'ongoing'
+        AND claimed_audit.origin <> 'scan'
         AND claimed_audit.workspace_root = ${checkoutPath}
     ))`;
 }

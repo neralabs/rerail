@@ -1550,7 +1550,7 @@ interface HandedAudit {
 function gitAudit(audits: Map<string, HandedAudit>, operation: string | undefined): HandedAudit {
   const key = `git\u0000${operation ?? ""}`;
   let audit = audits.get(key);
-  const attributed: AuditAttributed = { attribution: "unattributed", logReason: "unattributed", source: "git", ...(operation === undefined ? {} : { gitOperation: operation }) };
+  const attributed: AuditAttributed = { attribution: "unattributed", logReason: "unattributed", origin: "git", ...(operation === undefined ? {} : { gitOperation: operation }) };
   if (audit === undefined) audits.set(key, (audit = { edits: [], attributed, mode: "log", revision: undefined }));
   return audit;
 }
@@ -3646,7 +3646,7 @@ export class CodeRuleBridge {
       this.#rewindable.set(toolCallId, { revision: this.#revision + 1, preimages: pending.preimages, after, fromCapture: notFromCapture.size === 0 });
     }
     const writer: Claimant[] = [{ ...this.#agent(pending.agentId), basis: "tool-call", toolCallId }];
-    return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer, source: "agent" })];
+    return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer, origin: "agent" })];
   }
 
   /**
@@ -3830,7 +3830,7 @@ export class CodeRuleBridge {
       // Every rolled-back file has its preimage (the edit's text), so nothing is left to recover. Rerail's own write: no
       // reader hands it as a change.
       this.#markHanded(discovery.root, edits);
-      if (edits.length > 0) await this.#auditEdits(discovery, edits, ["edit", "function"], new Map(), "log", { logReason: "rewind", source: "rerail" });
+      if (edits.length > 0) await this.#auditEdits(discovery, edits, ["edit", "function"], new Map(), "log", { logReason: "rewind", origin: "rerail" });
     } catch (error) {
       process.stderr.write(`rerail: could not audit the rollback of tool call ${toolCallId}: ${errorMessage(error)}\n`);
     }
@@ -5215,9 +5215,12 @@ export class CodeRuleBridge {
    *   once, as a writer's or a tie, by the evaluator of the first session reading the folder, in that session's mode, and
    *   recorded for its claimants: it steers none of the sessions reading the folder, and its steer is owed to each
    *   claimant's session its runtime can still give it to (`steerTied`);
-   * - one no open session's agent claims at a worktree's first read (its baseline, `#uncheckedFirstRead`), and one Git
-   *   wrote, are another writer's to each session reading the folder, audited in `log` mode only where its evaluator
-   *   holds the session's text (`#sortUnownedWrite`).
+   * - one Git wrote is audited once, in `log` mode, by the evaluator of the first session reading the folder, recorded
+   *   as `unattributed` for the repository with origin `git` (`gitAudit`), measured from what the file held before
+   *   (`#handGitWrite`); every other session reading the folder takes its text without an audit (`#sortUnownedWrite`),
+   *   as every session does where nothing tells what the file held before;
+   * - one no open session's agent claims at a worktree's first read (its baseline, `#uncheckedFirstRead`) is another
+   *   writer's to each session reading the folder, which takes its text without an audit (`#sortUnownedWrite`).
    *
    * The audits go first, so a tie's other claimants take its change at the revision its audit had. Each session's part
    * runs on its own lane. One that fails puts back what the reader saw of its changes, and the next walk hands them again.
@@ -5258,8 +5261,8 @@ export class CodeRuleBridge {
       const holders = this.#holders(discovery, edit.path, members);
       if (unclaimed) this.#awaitQuiet(discovery, edit.path, holders);
       const attributed: AuditAttributed = unclaimed
-        ? { attribution: "unattributed", logReason: "unattributed", source: "unknown" }
-        : { attribution: agents.length > 1 ? "tie" : "writer", claimants: agents, source: "agent" };
+        ? { attribution: "unattributed", logReason: "unattributed", origin: "unknown" }
+        : { attribution: agents.length > 1 ? "tie" : "writer", claimants: agents, origin: "agent" };
       const [first = members[0]!, ...others] = claimants;
       const key = JSON.stringify(agents);
       const audits = share(first).audits;

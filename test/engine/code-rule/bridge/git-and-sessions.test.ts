@@ -139,13 +139,25 @@ describe("CodeRuleBridge and Git's own writes", () => {
     expect(agentEdits(auditGeneratedEdits)).toEqual([]);
     const audits = unattributedBatches(auditGeneratedEdits);
     expect(audits.map(batch => [batch.mode, batch.attributed])).toEqual([
-      ["log", { attribution: "unattributed", logReason: "unattributed", source: "git", gitOperation: operation }],
+      ["log", { attribution: "unattributed", logReason: "unattributed", origin: "git", gitOperation: operation }],
     ]);
     expect([...audits[0]!.edits].sort((a, b) => a.path.localeCompare(b.path))).toEqual([
       { path: "src/a.py", language: "python", previousText: "old\n", generatedText: "old\nviolation\n" },
       { path: "src/gone.py", language: "python", previousReadError: "Source was deleted without a captured preimage", deleted: true },
       { path: "src/new.py", language: "python", generatedText: "violation\n" },
     ]);
+  });
+
+  // Review of #1628 (F1): a file the commit Git moved from does not hold, but which the session saw, is no file Git added:
+  // the walk found it with the digest it had (`uncapturedDigest`), so its audit is measured from the text the session
+  // last saw, not from none, which would report every line as Git's.
+  it("measures Git's write over an untracked file the session wrote from the text the session saw", async () => {
+    const root = await twoBranches();
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    await shell(bridge, () => writeFile(join(root, "src", "new.py"), "mine\n"));
+    await shell(bridge, () => git(root, "reset", "--quiet", "--hard", "other"));
+    const edits = unattributedBatches(auditGeneratedEdits).flatMap(batch => batch.edits).filter(edit => edit.path === "src/new.py");
+    expect(edits).toEqual([{ path: "src/new.py", language: "python", previousText: "mine\n", generatedText: "violation\n" }]);
   });
 
   it.each([

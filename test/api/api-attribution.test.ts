@@ -1,6 +1,7 @@
 /**
  * Attribution over the API (docs/attribution-registry.md, "Storage"): audits and violations say whose change they
- * read, a rule's activity counts unattributed violations apart, and provenance is recorded through it.
+ * read, a rule's activity counts unattributed violations among its own and says how many, and provenance is recorded
+ * through it.
  */
 import { realpathSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
@@ -114,15 +115,15 @@ describe("attribution over the API", () => {
     expect(byId.get(ids.unattributed)).toMatchObject({ sessionId: null, repositoryId: "repo", attribution: "unattributed", logReason: "unattributed", claimants: [] });
   });
 
-  it("gives each violation its audit's attribution, lists the unattributed apart, and a session's ties with it", async () => {
+  it("gives each violation its audit's attribution, lists the unattributed on their own, and a session's ties with it", async () => {
     const ids = seedThree();
-    type Row = { auditId: string; sessionId: string | null; attribution: string | null; logReason: string | null; source: string | null; claimants: AgentRef[]; logged: boolean };
+    type Row = { auditId: string; sessionId: string | null; attribution: string | null; logReason: string | null; origin: string; claimants: AgentRef[]; logged: boolean };
 
     const all = await getJson<{ violations: Row[]; total: number }>("/api/violations?since=0");
-    expect(all.violations.map(({ auditId, sessionId, attribution, logReason, source, logged }) => ({ auditId, sessionId, attribution, logReason, source, logged }))).toEqual([
-      { auditId: ids.unattributed, sessionId: null, attribution: "unattributed", logReason: "unattributed", source: "unknown", logged: true },
-      { auditId: ids.tie, sessionId: null, attribution: "tie", logReason: null, source: "agent", logged: false },
-      { auditId: ids.writer, sessionId: WRITER.sessionId, attribution: "writer", logReason: null, source: "agent", logged: false },
+    expect(all.violations.map(({ auditId, sessionId, attribution, logReason, origin, logged }) => ({ auditId, sessionId, attribution, logReason, origin, logged }))).toEqual([
+      { auditId: ids.unattributed, sessionId: null, attribution: "unattributed", logReason: "unattributed", origin: "unknown", logged: true },
+      { auditId: ids.tie, sessionId: null, attribution: "tie", logReason: null, origin: "agent", logged: false },
+      { auditId: ids.writer, sessionId: WRITER.sessionId, attribution: "writer", logReason: null, origin: "agent", logged: false },
     ]);
     // Each agent of the tie with its session's coding agent, which names it in the dashboard.
     expect(all.violations[1]!.claimants).toEqual([

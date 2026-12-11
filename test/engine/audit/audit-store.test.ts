@@ -138,8 +138,9 @@ describe("SQLite audit persistence", () => {
     }
   });
 
-  // #1617: every audit records what made the change it checks, as its start says or as its origin and attribution prove.
-  it("records the source of each audit's change, and a Git operation only with Git's", async () => {
+  // #1617: every audit records where the change it checks came from, as its start says or as its attribution proves:
+  // never `ongoing`, which only audits recorded before origins were kept hold.
+  it("records the origin of each audit's change, and a Git operation only with Git's", async () => {
     const path = await temporaryDatabase();
     const store = new SqliteAuditStore(path);
     const client = new Database(path);
@@ -149,19 +150,19 @@ describe("SQLite audit persistence", () => {
       client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/workspace', 'repo', 'clone', 1, 1, 1)").run();
       const sourced = (extra: Partial<AuditInput>) => {
         const audit = store.get(store.start({ ...input, ...extra }));
-        return [audit?.source, audit?.gitOperation];
+        return [audit?.origin, audit?.gitOperation];
       };
       expect([
         sourced({ attribution: "writer" }),
         sourced({ attribution: "tie", claimants: [{ sessionId: "session-a" }, { sessionId: "session-b" }] }),
         sourced({ attribution: "unattributed", mode: "log" }),
-        sourced({ attribution: "unattributed", mode: "log", source: "git", gitOperation: "checkout" }),
-        sourced({ source: "rerail", logReason: "rewind", mode: "log" }),
+        sourced({ attribution: "unattributed", mode: "log", origin: "git", gitOperation: "checkout" }),
+        sourced({ origin: "rerail", logReason: "rewind", mode: "log" }),
         sourced({ origin: "scan" }),
-        sourced({ source: "agent", gitOperation: "checkout" }),
+        sourced({ origin: "agent", gitOperation: "checkout" }),
         sourced({}),
       ]).toEqual([
-        ["agent", null], ["agent", null], ["unknown", null], ["git", "checkout"], ["rerail", null], ["none", null], ["agent", null], ["unknown", null],
+        ["agent", null], ["agent", null], ["unknown", null], ["git", "checkout"], ["rerail", null], ["scan", null], ["agent", null], ["unknown", null],
       ]);
     } finally {
       client.close();

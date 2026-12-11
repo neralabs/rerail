@@ -398,22 +398,25 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
     },
   },
   {
-    // An audit's `change_source` and `git_operation`: what made the change it checks (#1617). Audits recorded before
-    // keep null, which reads as recorded before Rerail kept sources: no row is rewritten. No floor: an older build never
-    // reads the columns, and its inserts leave them null, as its audits recorded no source.
-    id: "audit-change-source",
+    // An audit's `origin` says where the change it checks came from (#1617): `agent`, `git` (its operation in
+    // `git_operation`), `rerail`, `unknown`, or `none` for a failure that checked no change, as well as `scan`. Audits
+    // recorded before keep `ongoing`, which reads as a change recorded before Rerail kept where it came from: no row is
+    // rewritten, and the CHECK is widened in place (`widenCheck`), so the step takes no longer on a large history. Raises
+    // the floor: an older build counts and lists only `ongoing` audits as the session's work (its history triggers, the
+    // checkout filter, its remote sink), so it would leave out every audit this one records.
+    id: "audit-origin-sources",
+    floor: RERAIL_BASELINE_SCHEMA_VERSION + 1,
     up(database) {
-      addColumn(database, "audits", "change_source",
-        `text CONSTRAINT "audits_change_source" CHECK("audits"."change_source" IN ('agent', 'git', 'rerail', 'unknown', 'none'))`);
+      widenCheck(database, "audits", `CHECK("audits"."origin" IN ('ongoing', 'scan'))`,
+        `CHECK("audits"."origin" IN ('ongoing', 'scan', 'agent', 'git', 'rerail', 'unknown', 'none'))`);
       addColumn(database, "audits", "git_operation", "text");
     },
   },
   {
     // Unattributed violations count in a rule's figures (#1617). The history triggers are dropped, and the DDL right
     // after creates them again counting them; what was derived while they did not is filled in
-    // (`UNATTRIBUTED_COUNTED`). No floor: an older build reads the rollup through its own filter, which leaves the
-    // unattributed sightings out of its counts as before, and creates a trigger only when it is missing, so it keeps
-    // these.
+    // (`UNATTRIBUTED_COUNTED`). No floor of its own: `audit-origin-sources` before it raises the floor, so no build that
+    // reads the rollup and rule-set uses without unattributed audits opens the file after this step.
     id: "audit-unattributed-counted",
     up(database) {
       for (const trigger of AUDIT_HISTORY_TRIGGERS) database.run(sql.raw(`DROP TRIGGER IF EXISTS \`${trigger}\``));
@@ -637,7 +640,7 @@ const UNATTRIBUTED_REPAIR: readonly string[] = [
 ];
 
 /**
- * `audit-unattributed-counted`'s backfill: each ongoing unattributed audit's use of its rule set, which its insert made
+ * `audit-unattributed-counted`'s backfill: each unattributed audit's use of its rule set, which its insert made
  * already, and each repository rollup row of a key an unattributed audit found, recomputed from every sighting of it. It
  * does the rollup's work itself: the triggers are dropped.
  */
@@ -645,7 +648,7 @@ const UNATTRIBUTED_COUNTED: readonly string[] = [
   `INSERT INTO audit_rule_set_uses (audit_id, session_id, started_at, rule_set_id, repository_id)
     SELECT audit.audit_id, audit.session_id, audit.started_at, rule_set.rule_set_id, audit.repository_id
     FROM audits audit JOIN audit_rule_sets rule_set ON rule_set.rule_revisions_json = audit.rule_revisions_json
-    WHERE audit.attribution = 'unattributed' AND audit.origin = 'ongoing'
+    WHERE audit.attribution = 'unattributed' AND audit.origin <> 'scan'
       AND NOT EXISTS (SELECT 1 FROM audit_rule_set_uses used WHERE used.audit_id = audit.audit_id)`,
   `CREATE TEMP TABLE unattributed_counted_keys AS
     SELECT DISTINCT repository_id, rule_id, violation_key FROM audit_violations
@@ -846,22 +849,49 @@ export function rebuildTable(database: RerailDatabase, table: string, ddl: strin
 
 /**
  * Drops a column's NOT NULL from `table` in place, unless the table does not exist yet or its definition no longer
- * holds `column` (the column as its definition reads, `` `name` type NOT NULL ``): SQLite's documented procedure for a
- * change that leaves every row and index valid (https://www.sqlite.org/lang_altertable.html#otheralter), which rewrites
- * neither. Only the stored definition changes, so the columns stay in the order the file has them, whichever steps
- * added them. Defensive mode refuses an edit of `sqlite_schema`, so it is lifted for the edit alone; the schema
- * version moves on, so every other connection to the file reads the new definition.
+ * holds `column` (the column as its definition reads, `` `name` type NOT NULL ``) (`editDefinition`).
  */
 function dropNotNull(database: RerailDatabase, table: string, column: string): void {
-  const client = database.$client;
-  const stored = client.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").pluck().get(table) as string | undefined;
+  const stored = storedDefinition(database, table);
   if (stored === undefined || !stored.includes(column)) return;
   if (stored.indexOf(column) !== stored.lastIndexOf(column)) throw new Error(`${table} defines ${column} more than once`);
+  editDefinition(database, table, stored.replace(column, column.replace(/ NOT NULL$/u, "")));
+}
+
+/**
+ * Widens a CHECK of `table` in place from `narrow` to `wide`, as its definition reads them, unless the table does not
+ * exist yet or already reads `wide` (`editDefinition`): every row that met the narrow CHECK meets the wide one. Throws
+ * where the definition holds neither, rather than leave a CHECK that refuses what this build writes.
+ */
+function widenCheck(database: RerailDatabase, table: string, narrow: string, wide: string): void {
+  const stored = storedDefinition(database, table);
+  if (stored === undefined || stored.includes(wide)) return;
+  if (!stored.includes(narrow) || stored.indexOf(narrow) !== stored.lastIndexOf(narrow)) {
+    throw new Error(`${table} does not define ${narrow} once, so it cannot be widened to ${wide}`);
+  }
+  editDefinition(database, table, stored.replace(narrow, wide));
+}
+
+/** The `CREATE TABLE` statement the file stores for `table`; undefined for a table it does not have. */
+function storedDefinition(database: RerailDatabase, table: string): string | undefined {
+  return database.$client.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").pluck().get(table) as string | undefined;
+}
+
+/**
+ * Replaces the stored definition of `table` with `definition`: SQLite's documented procedure for a change that leaves
+ * every row and index valid (https://www.sqlite.org/lang_altertable.html#otheralter), which rewrites neither, so it
+ * takes no longer on a large table than on an empty one. Only the stored definition changes, so the columns stay in the
+ * order the file has them, whichever steps added them. Defensive mode refuses an edit of `sqlite_schema`, so it is
+ * lifted for the edit alone; the schema version moves on, so every other connection to the file reads the new
+ * definition.
+ */
+function editDefinition(database: RerailDatabase, table: string, definition: string): void {
+  const client = database.$client;
   const version = client.pragma("schema_version", { simple: true }) as number;
   client.unsafeMode(true);
   try {
     client.pragma("writable_schema = ON");
-    client.prepare("UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = ?").run(stored.replace(column, column.replace(/ NOT NULL$/u, "")), table);
+    client.prepare("UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = ?").run(definition, table);
     client.pragma(`schema_version = ${version + 1}`);
   } finally {
     client.pragma("writable_schema = RESET");

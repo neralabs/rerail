@@ -313,6 +313,26 @@ describe("a session's .rerail runs after its edits", () => {
 });
 
 describe("a session's .rerail runs when the session or its rules change", () => {
+  // Review of #1628 (F2): one audit records one origin, so a rewind gathered beside an agent's edit runs apart.
+  it("runs the files of changes made otherwise apart, each in an audit of its own origin, the next as the first settles", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, started, finished, edits, write } = session([assert]);
+    onDisk("made/agent.py", "x = 1\n");
+    onDisk("made/rewound.py", "x = 2\n");
+    write(1, written("made/agent.py"));
+    edits.gather([written("made/rewound.py", "x = 2\n")], 2, "touched-files", "log", { origin: "rerail" });
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    expect(started.map(({ origin, paths }) => ({ origin, paths }))).toEqual([{ origin: "agent", paths: ["made/agent.py"] }]);
+    runs[0]!.end(completed([]));
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    expect(started.map(({ origin, mode, paths }) => ({ origin, mode, paths }))).toEqual([
+      { origin: "agent", mode: "steer", paths: ["made/agent.py"] },
+      { origin: "rerail", mode: "log", paths: ["made/rewound.py"] },
+    ]);
+    runs[1]!.end(completed([]));
+    await vi.waitFor(() => expect(finished).toHaveLength(2));
+  });
+
   it("kills the run when the session closes and records its audit interrupted", async () => {
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
     const { runs, finished, edits, write } = session([assert]);

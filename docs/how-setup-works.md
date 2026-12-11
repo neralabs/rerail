@@ -811,6 +811,13 @@ the file, and a hook or the status line runs such steps itself. A step an older 
 floor. It waits for the new version's daemon or a command that writes; until then a hook or the status line says to
 run `rerail daemon start`.
 
+Rerail 0.3 is the first to raise it: its audits record where each change came from in `origin` (`agent`, `git`,
+`rerail`, `unknown`), where 0.2 wrote `ongoing` and counts only `ongoing` audits as a session's work. The step widens
+the column's CHECK in place and rewrites no audit, so it takes about as long on a large history as on a small one;
+audits from before keep `ongoing`. Once it has run, 0.2 refuses the file: a 0.2 install that shares the Rerail home, such as
+one run with `npx`, records nothing until it is updated, and running 0.2 again takes `rerail.sqlite.pre-update`, as
+above.
+
 A scan request or an audit whose stored JSON is not a JSON array, which only a damaged file or a hand edit leaves,
 fails no step. A step that reads that JSON (a scan request's audit ids, an audit's violations and rule revisions)
 leaves the row out of what it derives, and the process that ran the step names the row once on its error output, which

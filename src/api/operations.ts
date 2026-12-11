@@ -4,7 +4,7 @@ import { createInsertSchema, createSelectSchema } from "drizzle-zod";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
-import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, CHANGE_SOURCES,
+import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES,
   CLAIM_BASES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
 import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
@@ -204,23 +204,23 @@ const attributionField = z.enum(AUDIT_ATTRIBUTIONS).nullable()
   .describe("Whose change the audit read: writer (one agent's, in claimants), tie (several agents claimed it; each was steered, all in claimants), unattributed (no agent claimed it; it steered no one, and counts in the rules' figures as any other). Null for an audit recorded before Rerail attributed changes.");
 const logReasonField = z.enum(LOG_REASONS).nullable()
   .describe("Why an audit in Log mode told no one: rule (its rules were on Log), approval (its rules await approval, so they only log), unattributed (no agent to steer), rewind (the change was rolled back). Null for a steer, or an audit recorded before Rerail kept the reason.");
-const sourceField = z.enum(CHANGE_SOURCES).nullable()
-  .describe("What made the change the audit checked: agent (an agent's tool call, in claimants), git (Git, its operation in gitOperation), rerail (Rerail's rollback of an edit), unknown (no agent's call, nor Git, nor Rerail explains it: a person, an editor or another process), none (it checked no change: a scan, or a failure of Rerail's own that checked none). Null for an audit recorded before Rerail kept sources.");
+const ORIGIN_VALUES = "agent (an agent's tool call, in claimants), git (Git, its operation in gitOperation), rerail (Rerail's rollback of an edit), unknown (no agent's call, nor Git, nor Rerail explains it: a person, an editor or another process), scan (no change: one someone asked for, which finds what the checkout holds, and which the dashboard leaves out), none (no change, and no scan: a failure of Rerail's own), ongoing (a change recorded before Rerail kept where it came from)";
+const originField = z.enum(AUDIT_ORIGINS).describe(`Where the change the audit checked came from: ${ORIGIN_VALUES}.`);
 const gitOperationField = z.string().nullable()
-  .describe("Of a change Git made, the operation its reflog names (checkout, merge, rebase, reset…); null for any other source, or where the reflog named none.");
+  .describe("Of a change Git made, the operation its reflog names (checkout, merge, rebase, reset…); null for any other origin, or where the reflog named none.");
 const claimantsField = z.array(agentRefSchema.extend({
   basis: z.enum(CLAIM_BASES).optional().describe("Why the agent claims the change: tool-call (its own tool call captured it), edit-tool (an edit tool's call named the file and its result checked the write), command-target (a command wrote to the file by name), in-checkout (a call ran in the checkout the agent works in), reached-in (a call ran in the checkout from another folder), declared (a program said the agent wrote it). Absent for a claimant recorded before Rerail kept it."),
   toolCallId: z.string().optional().describe("The agent's tool call that claims the change; absent for a declaration or a claimant recorded before."),
 }).strict()).describe("The agents the audit's change is attributed to, each with the evidence it had: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before.");
 
 // `ruleProvenance` is the audit's provenance wherever the database keeps it; the id of its stored copy stays inside.
-export const auditRecordSchema = createSelectSchema(audits).omit({ ruleProvenanceId: true, changeSource: true }).extend({
+export const auditRecordSchema = createSelectSchema(audits).omit({ ruleProvenanceId: true }).extend({
   sessionId: z.string().nullable().describe("The session the audit belongs to; null for an audit no session owns: an unattributed change, a tie (its sessions are in claimants), or a change in another worktree recorded before Rerail attributed changes."),
   repositoryId: z.string().nullable().describe("Of an audit no session owns, the repository's key; null for a session's."),
   recordedBy: z.string().nullable().describe("Of an audit no session owns, the session whose evaluator ran it; null for a session's."),
   attribution: attributionField,
   logReason: logReasonField,
-  source: sourceField,
+  origin: originField,
   gitOperation: gitOperationField,
   claimants: claimantsField,
   paths: z.array(z.string()),
@@ -243,7 +243,7 @@ export const auditQuerySchema = z.object({
   status: z.enum(AUDIT_STATUSES).optional(),
   scope: z.enum(AUDIT_SCOPES).optional(),
   mode: z.enum(AUDIT_MODES).optional().describe("Audit mode (steer, log), not the mode of the rules it ran."),
-  origin: z.enum(AUDIT_ORIGINS).optional().describe("ongoing: a session's own edits; scan: one someone asked for, which the dashboard leaves out."),
+  origin: z.enum(AUDIT_ORIGINS).optional().describe(`Only audits of this origin: ${ORIGIN_VALUES}. Every origin but scan counts in the dashboard.`),
   limit: countParameter.min(1).max(200).optional().describe("Maximum records to return; defaults to 50 and is capped at 200."),
   offset: countParameter.optional().describe("Number of matching records to skip; defaults to 0."),
 }).strict();
@@ -591,14 +591,14 @@ function violationRecord(context: {
   claimantsOf: (auditId: string) => Array<AgentRef & { host: string | null }>;
   elsewhere: (auditId: string) => number;
 }) {
-  return ({ violation: found, sessionId, auditId, at, host, logged, findings, attribution, logReason, source, gitOperation }: ViolationHistoryEntry) => {
+  return ({ violation: found, sessionId, auditId, at, host, logged, findings, attribution, logReason, origin, gitOperation }: ViolationHistoryEntry) => {
     const { id, ruleId, clauseId, code, mode, message, path, span, fix } = context.view(found, context.roots.get(auditId));
     const steers = steersOf(findings, ruleId, context.steers);
     return {
       id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId,
       checkout: context.roots.get(auditId) ?? null, at, firstAt: findings[0]?.at ?? at, findings: findings.length, host, logged,
       delivered: steers.some(steer => steer.delivered), declinedReasons: steers.flatMap(steer => steer.declinedReasons), steers,
-      attribution, logReason, source, gitOperation, claimants: context.claimantsOf(auditId), claimantsElsewhere: context.elsewhere(auditId),
+      attribution, logReason, origin, gitOperation, claimants: context.claimantsOf(auditId), claimantsElsewhere: context.elsewhere(auditId),
     };
   };
 }
@@ -631,7 +631,7 @@ const violationRecordSchema = z.object({
   }).strict()).describe("Each finding of the violation recorded on Steer, oldest first: one steer of it, whether it reached the agent, and what the agent declined it with."),
   attribution: attributionField,
   logReason: logReasonField,
-  source: sourceField,
+  origin: originField,
   gitOperation: gitOperationField,
   claimants: z.array(agentRefSchema.extend({
     host: z.string().nullable().describe("The claimant session's coding agent; null when the session is not recorded."),

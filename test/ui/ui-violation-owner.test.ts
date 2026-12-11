@@ -11,15 +11,15 @@ describe("who a violation is credited to", () => {
     expect(violationOwner({ sessionId: null, host: null, attribution: "unattributed" })).toEqual({
       session: null, label: "No session · unattributed", title: UNATTRIBUTED_TITLE, claimants: [],
     });
-    expect(violationOwner({ sessionId: null, host: null, attribution: "unattributed", source: "unknown" }).label).toBe("No session · unattributed");
+    expect(violationOwner({ sessionId: null, host: null, attribution: "unattributed", origin: "unknown" }).label).toBe("No session · unattributed");
     expect(UNATTRIBUTED_TITLE).toBe("No coding agent’s edit explains this change (a person, a script or git may have made it), so no agent was told. It counts in the rule’s figures once, as any violation.");
   });
 
-  // #1617: a change Git made is labelled with its source, and the command where the reflog named one.
+  // #1617: a change Git made is labelled with its origin, and the command where the reflog named one.
   it.each([
-    [{ source: "git", gitOperation: "merge" }, "No session · git merge"],
-    [{ source: "git", gitOperation: null }, "No session · git"],
-  ])("names Git as the source of a change no agent claimed (%o)", (made, label) => {
+    [{ origin: "git", gitOperation: "merge" }, "No session · git merge"],
+    [{ origin: "git", gitOperation: null }, "No session · git"],
+  ])("names Git as the origin of a change no agent claimed (%o)", (made, label) => {
     expect(violationOwner({ sessionId: null, host: null, attribution: "unattributed", ...made })).toMatchObject({ session: null, label, claimants: [] });
   });
 

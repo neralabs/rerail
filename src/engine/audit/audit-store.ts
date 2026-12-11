@@ -25,7 +25,6 @@ import {
   type AuditScope,
   type AuditStatus,
   type AuditRuleProvenance,
-  type ChangeSource,
   type Claimant,
   type LogReason,
 } from "./audit.js";
@@ -393,9 +392,9 @@ export interface ViolationHistoryEntry {
   attribution: AuditAttribution | null;
   /** Why the audit ran in Log mode; null for a Steer audit or one recorded before it. */
   logReason: LogReason | null;
-  /** What made the change the audit checked (`AuditRecord.source`); null for one recorded before sources were. */
-  source: ChangeSource | null;
-  /** The Git command that made it, where `source` is `git` and Rerail could tell (`AuditRecord.gitOperation`). */
+  /** Where the change the audit checked came from (`AuditRecord.origin`); `ongoing` for one recorded before sources were. */
+  origin: AuditOrigin;
+  /** The Git command that made it, where `origin` is `git` and Rerail could tell (`AuditRecord.gitOperation`). */
   gitOperation: string | null;
 }
 
@@ -467,12 +466,13 @@ function paging(query: Pick<AuditQuery, "limit" | "offset">): { limit: number; o
 }
 
 /**
- * What made the change `input` checks, as recorded (`AuditInput.source`): what its start says, else what its origin and
- * attribution prove, else `unknown`. Never left out (#1617). The Git operation only with a Git source.
+ * Where the change `input` checks came from, as recorded (`AuditInput.origin`): what its start says, else what its
+ * attribution proves, else `unknown`. Never `ongoing`, which only audits recorded before sources were kept hold (#1617).
+ * The Git operation only with a Git origin.
  */
-function changeMadeBy(input: AuditInput): { changeSource: ChangeSource; gitOperation: string | null } {
-  const changeSource = input.source ?? (input.origin === "scan" ? "none" : input.attribution === "writer" || input.attribution === "tie" ? "agent" : "unknown");
-  return { changeSource, gitOperation: changeSource === "git" ? input.gitOperation ?? null : null };
+function changeOrigin(input: AuditInput): { origin: AuditOrigin; gitOperation: string | null } {
+  const origin = input.origin ?? (input.attribution === "writer" || input.attribution === "tie" ? "agent" : "unknown");
+  return { origin, gitOperation: origin === "git" ? input.gitOperation ?? null : null };
 }
 
 function record(source: AuditSource, row: AuditReadRow, claimants: AgentRef[]): AuditRecord {
@@ -485,7 +485,6 @@ function record(source: AuditSource, row: AuditReadRow, claimants: AgentRef[]): 
     recordedBy: row.recordedBy,
     attribution: row.attribution,
     logReason: row.logReason,
-    source: row.changeSource,
     gitOperation: row.gitOperation,
     claimants,
     workspaceRoot: row.workspaceRoot,
@@ -1084,7 +1083,7 @@ interface HistoryRow {
   findings: string;
   attribution: AuditAttribution | null;
   logReason: LogReason | null;
-  source: ChangeSource | null;
+  origin: AuditOrigin;
   gitOperation: string | null;
 }
 
@@ -1124,7 +1123,7 @@ function readableHistory(source: AuditSource, rows: readonly HistoryRow[]): Viol
         .map(([auditId, ruleId, sessionId, at, logged]) => ({ auditId, ruleId, sessionId, at, logged: logged === 1 })),
       attribution: row.attribution,
       logReason: row.logReason,
-      source: row.source,
+      origin: row.origin,
       gitOperation: row.gitOperation,
     });
   }
@@ -1293,7 +1292,7 @@ function listViolationHistory(source: AuditSource, query: ViolationHistoryQuery,
       (CASE WHEN held.readable THEN ${audits.violations} -> ('$[' || page.ordinal || ']') END) AS payload,
       page.audit_id AS auditId, page.ordinal AS ordinal, page.session_id AS sessionId, page.started_at AS at,
       ${sessions.host} AS host, page.attribution AS attribution, ${audits.logReason} AS logReason,
-      ${audits.changeSource} AS source, ${audits.gitOperation} AS gitOperation,
+      ${audits.origin} AS origin, ${audits.gitOperation} AS gitOperation,
       (SELECT min(each.logged) FROM members each WHERE each.page_audit = page.audit_id AND each.page_ordinal = page.ordinal) AS logged,
       (SELECT json_group_array(json_array(each.audit_id, each.rule_id, each.session_id, each.started_at, each.logged))
         FROM (SELECT * FROM members each WHERE each.page_audit = page.audit_id AND each.page_ordinal = page.ordinal
@@ -1350,7 +1349,6 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
           workspaceRoot: input.workspaceRoot,
           scope: input.scope,
           mode: input.mode,
-          origin: input.origin ?? "ongoing",
           revision: input.revision,
           catalogRevision: input.catalogRevision,
           ruleRevisions: input.ruleRevisions,
@@ -1367,7 +1365,7 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
           failures: [],
           attribution: input.attribution ?? null,
           logReason: input.logReason ?? null,
-          ...changeMadeBy(input),
+          ...changeOrigin(input),
         })
         .run();
       if (claimants.length > 0) database.insert(auditClaimants).values(claimants).run();

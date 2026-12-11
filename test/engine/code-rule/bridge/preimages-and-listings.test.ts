@@ -238,7 +238,7 @@ describe("CodeRuleBridge", () => {
         checkpoints: ["final"],
         mode: "log",
         edits: [{ path: "src/a.py", language: "python", previousText: "tool edit\n", generatedText: "external edit\n" }],
-        attributed: { attribution: "unattributed", logReason: "unattributed", source: "unknown" },
+        attributed: { attribution: "unattributed", logReason: "unattributed", origin: "unknown" },
       }],
     ]);
   });

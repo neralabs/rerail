@@ -180,7 +180,7 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     const { worktree, extra, checkouts } = await withWorktree(root, join(await workspace(), "w"));
     const { bridge, auditGeneratedEdits } = await opened(root, extra, { checkouts });
     await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n"), root);
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.mode, batch.attributed])).toEqual([["log", { attribution: "unattributed", logReason: "unattributed", source: "unknown" }]]);
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.mode, batch.attributed])).toEqual([["log", { attribution: "unattributed", logReason: "unattributed", origin: "unknown" }]]);
   });
 
   it("measures a shell edit to a file changed before the session, in a worktree inside its folder, from the text first seen", async () => {

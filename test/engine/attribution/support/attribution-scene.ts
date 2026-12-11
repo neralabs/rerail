@@ -75,8 +75,8 @@ export interface RecordedAudit {
   readonly workspaceRoot: string;
   /** `writer`, `tie` or `unattributed`. */
   readonly attribution: string | undefined;
-  /** What made the change: `agent`, `git`, `rerail`, `unknown` or `none` (#1617). */
-  readonly source: string | undefined;
+  /** Where the change came from: `agent`, `git`, `rerail`, `unknown`, `scan` or `none` (#1617). */
+  readonly origin: string;
   /** Of Git's change, the operation its reflog names. */
   readonly gitOperation: string | undefined;
   /** The paths it checked, relative to `workspaceRoot`. */
@@ -437,7 +437,7 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
           mode: row.mode as "steer" | "log",
           workspaceRoot: String(row.workspace_root),
           attribution: row.attribution === undefined || row.attribution === null ? undefined : String(row.attribution),
-          source: row.change_source === undefined || row.change_source === null ? undefined : String(row.change_source),
+          origin: String(row.origin),
           gitOperation: row.git_operation === undefined || row.git_operation === null ? undefined : String(row.git_operation),
           paths: JSON.parse(String(row.paths_json ?? "[]")) as string[],
           ruleIds: violations.flatMap(violation => (violation.ruleId === undefined ? [] : [violation.ruleId])),
@@ -535,10 +535,10 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
       try {
         const count = (query: string) => (database.prepare(query).get() as { n: number }).n;
         expect({
-          withoutSource: count("SELECT count(*) AS n FROM audits WHERE change_source IS NULL"),
-          agentsUnknown: count("SELECT count(*) AS n FROM audits WHERE change_source = 'unknown' AND attribution IS NOT 'unattributed'"),
+          withoutOrigin: count("SELECT count(*) AS n FROM audits WHERE origin = 'ongoing'"),
+          agentsUnknown: count("SELECT count(*) AS n FROM audits WHERE origin = 'unknown' AND attribution IS NOT 'unattributed'"),
           claimantsWithoutEvidence: count("SELECT count(*) AS n FROM audit_claimants WHERE basis IS NULL"),
-        }, "every audit names its change's source (#1617)").toEqual({ withoutSource: 0, agentsUnknown: 0, claimantsWithoutEvidence: 0 });
+        }, "every audit names where its change came from (#1617)").toEqual({ withoutOrigin: 0, agentsUnknown: 0, claimantsWithoutEvidence: 0 });
       } finally {
         database.close();
       }

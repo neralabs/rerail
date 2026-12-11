@@ -3543,7 +3543,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     try {
       const auditId = this.#audits.start({
         sessionId: state.descriptor.sessionId, workspaceRoot: state.checkout.cwd, scope: settings.scope, mode: settings.mode,
-        revision: 0, catalogRevision: null, ruleRevisions: [], paths: [], source: "none",
+        revision: 0, catalogRevision: null, ruleRevisions: [], paths: [], origin: "none",
       });
       this.#audits.finish(auditId, {
         status: "failed",

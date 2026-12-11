@@ -152,8 +152,8 @@ describe("The rewind steer strategy", () => {
       // The rollback's audit, in Log, records Rerail as what made the change (#1617).
       const database = new Database(join(session.root, "rerail.sqlite"), { readonly: true });
       try {
-        expect(database.prepare("SELECT mode, log_reason AS logReason, change_source AS source FROM audits WHERE change_source = 'rerail'").all())
-          .toEqual([{ mode: "log", logReason: "rewind", source: "rerail" }]);
+        expect(database.prepare("SELECT mode, log_reason AS logReason, origin FROM audits WHERE origin = 'rerail'").all())
+          .toEqual([{ mode: "log", logReason: "rewind", origin: "rerail" }]);
       } finally {
         database.close();
       }

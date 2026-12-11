@@ -214,7 +214,7 @@ export function response(batch: CodeRuleEditBatch) {
  * write a walk found, ran in the checkout the session works in (`in-checkout`).
  */
 export function writtenBy(sessionId: string, toolCallId: string, basis: ClaimBasis = "tool-call"): CodeRuleEditBatch["attributed"] {
-  return { attribution: "writer", claimants: [{ sessionId, basis, toolCallId }], source: "agent" };
+  return { attribution: "writer", claimants: [{ sessionId, basis, toolCallId }], origin: "agent" };
 }
 
 /**
