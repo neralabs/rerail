@@ -189,12 +189,18 @@ describe("session file operations on idle hooks", () => {
     expect(vi.mocked(writeFile)).toHaveBeenCalledTimes(0);
   });
 
-  it("does not remove a missing pending file when there is no steer", async () => {
+  it("does not remove a missing pending file when the hook carries its steer directly", async () => {
     const root = await lockRoot();
     const pending = pendingPath(root, "claude-code", "session-1");
+    const delivery = {
+      sessionId: "session-1", requested: "steer", mechanism: "additional-context", content: "Split the function.",
+      ruleIds: [], rules: [],
+    } as const;
     vi.mocked(rm).mockClear();
 
-    await expect(routeDeliveries(pending, "PostToolUse", [], { PostToolUse: true })).resolves.toEqual([]);
+    await expect(withSessionLock(root, "claude-code", "session-1", lock =>
+      routeDeliveries(pending, "PostToolUse", [delivery], { PostToolUse: true }, undefined, lock)))
+      .resolves.toEqual([delivery]);
     expect(vi.mocked(rm)).not.toHaveBeenCalledWith(pending, { force: true });
   });
 

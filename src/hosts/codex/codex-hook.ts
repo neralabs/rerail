@@ -45,8 +45,8 @@ export async function runCodexHook(input: HookInput, options: HookOptions = {}):
     return note === undefined ? {} : { systemMessage: note };
   }
   try {
-    return await runHostHook("codex", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
-      handleCodexEvent(input, runtime, storageRoot), event)
+    return await runHostHook("codex", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot, lock) =>
+      handleCodexEvent(input, runtime, storageRoot, lock), event)
       .catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
   } catch (error) {
     if (!startsSession || !(error instanceof DaemonUnreachableError)) throw error;

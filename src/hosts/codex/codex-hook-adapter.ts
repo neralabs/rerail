@@ -10,12 +10,15 @@ import {
   holdStopSteers,
   pendingPath,
   routeDeliveries,
+  sessionFilesMayExist,
   steerHookOutput,
+  withSessionFiles,
   withSessionLock,
   type EventTable,
   type HeldDelivery,
   type HookInput,
   type HookOutput,
+  type SessionLock,
   type SteerLines,
 } from "../../harness/hook-adapter.js";
 import { conflictLine, headlineText, steerHeadlines } from "../../engine/code-rule/rerail-steer.js";
@@ -89,10 +92,35 @@ async function keepPatches(path: string, ids: readonly string[], hook: string): 
   else await writeRecord(CODEX_PATCH_CALLS, path, waiting);
 }
 
+type Locked = <T>(work: () => Promise<T>) => Promise<T>;
+
+function patchFileLock(root: string, sessionId: string, lock: SessionLock | undefined, untaken: boolean | undefined): Locked {
+  return untaken === true
+    ? work => withSessionLock(root, "codex", sessionId, work)
+    : work => withSessionFiles(lock, work);
+}
+
+async function openHookPatches(
+  path: string, hook: string, locked: Locked, { lock, untaken }: { lock: SessionLock | undefined; untaken: boolean | undefined },
+): Promise<string[]> {
+  if (untaken !== true && !sessionFilesMayExist(lock, path)) return [];
+  return await locked(async () => {
+    const waiting = await openPatches(path, hook);
+    if (waiting.length > 0) await rm(path, { force: true });
+    return waiting;
+  });
+}
+
+async function savePatches(path: string, ids: readonly (string | undefined)[], hook: string, locked: Locked): Promise<void> {
+  const calls = ids.filter(id => id !== undefined);
+  if (calls.length > 0) await locked(() => keepPatches(path, calls, hook));
+}
+
 export async function handleCodexEvent(
   input: HookInput,
   eventLoop: RerailEventLoop,
   storageRoot: string,
+  lock?: SessionLock,
 ): Promise<HookOutput> {
   const hook = requiredText(input, "hook_event_name");
   const sessionId = requiredText(input, "session_id");
@@ -102,23 +130,17 @@ export async function handleCodexEvent(
   // under its lock: a hook the daemon answers holds it but while its events go out; one that leaves its events takes it
   // for these reads and writes alone (`RerailEventLoop.untaken`). They end before this hook's own event: taken first, so
   // no other hook ends them again, and put back when their results could not go out.
-  const locked = <T>(work: () => Promise<T>): Promise<T> =>
-    eventLoop.untaken === true ? withSessionLock(storageRoot, "codex", sessionId, async () => await work()) : work();
+  const locked = patchFileLock(storageRoot, sessionId, lock, eventLoop.untaken);
   const patches = join(dirname(path), `${basename(path, ".json")}.patches`);
-  const open = await locked(async () => {
-    const waiting = await openPatches(patches, hook);
-    if (waiting.length > 0) await rm(patches, { force: true });
-    return waiting;
-  });
+  const open = await openHookPatches(patches, hook, locked, { lock, untaken: eventLoop.untaken });
   try {
     for (const event of [...shellPatchResults(input, open), ...codexHookEvents(input)]) deliveries.push(...await eventLoop.ingest(event));
   } catch (error) {
-    if (open.length > 0) await locked(() => keepPatches(patches, open, hook));
+    await savePatches(patches, open, hook, locked);
     throw error;
   }
   // Read again: a hook of the session may have written the file while this one's events went out without the lock.
-  const patchCall = shellPatchCall(input);
-  if (patchCall !== undefined) await locked(() => keepPatches(patches, [patchCall], hook));
+  await savePatches(patches, [shellPatchCall(input)], hook, locked);
   // Left for a daemon that is not reading: the session's held steers wait in their file for the next hook it answers.
   if (eventLoop.untaken === true) return {};
   // The daemon's answer carries the note's link and rules and the steers' links; an older daemon's is read after it. A
@@ -126,13 +148,13 @@ export async function handleCodexEvent(
   const answered = answeredFacts(eventLoop);
   const found = linkedByAnswer(deliveries, answered);
   if (hook === "Stop") {
-    await holdStopSteers(path, found);
+    await holdStopSteers(path, found, hook, lock);
     return {};
   }
   // The runtime records no links; the rules point at this checkout's dashboard only here.
   const cwd = requiredText(input, "cwd");
   const note = hook === "SessionStart" ? await presentedSessionStartNote({ host: "codex", sessionId, cwd }, answered) : undefined;
-  const routed = await routeDeliveries(path, hook, found, CONTEXT_EVENTS);
+  const routed = await routeDeliveries(path, hook, found, CONTEXT_EVENTS, undefined, lock);
   // `linkDeliveries` copies each delivery, so a held steer keeps its `late` mark.
   return codexHookOutput(hook, await linkDeliveries(routed, cwd, answered), note);
 }

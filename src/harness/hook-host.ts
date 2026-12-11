@@ -338,7 +338,7 @@ function lostEvent(daemon: Exclude<HookDaemon, { status: "running" | "absent" }>
   return {};
 }
 
-/** Runs the hook's handler under its session's lock with the daemon at `link` as its event loop. */
+/** Runs the hook with the daemon at `link` as its event loop. Only Cursor takes its session lock before handling it. */
 async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutput> {
   const { session, storageRoot, databasePath, configuration } = hook;
   return withSessionLock(storageRoot, hook.host, session.sessionId, async lock => {
@@ -357,7 +357,7 @@ async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutpu
       });
     const output = await hook.handle({ ingest, answerFacts: () => facts }, storageRoot, lock);
     return bindSteerReceipt(output, (receiptId, ruleIds) => recordReceipt(link, configuration, databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
-  });
+  }, { lazy: hook.host !== "cursor" });
 }
 
 /**

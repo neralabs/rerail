@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -162,11 +162,17 @@ export async function routeDeliveries(
   deliveries: readonly AdapterDelivery[],
   contextEvents: EventTable,
   agentId?: string,
+  lock?: SessionLock,
 ): Promise<HeldDelivery[]> {
-  const pendingSteers = [...await readPending(path, hook), ...deliveries.filter(delivery => steers(delivery.requested))];
-  const carried = contextEvents[hook] === true ? pendingSteers.filter(delivery => delivery.agentId === agentId) : [];
-  await replacePending(path, pendingSteers.filter(delivery => !carried.includes(delivery)));
-  return carried;
+  const incoming = deliveries.filter(delivery => steers(delivery.requested));
+  if (lock !== undefined && incoming.length === 0 && !sessionFilesMayExist(lock, path)) return [];
+  return await withSessionFiles(lock, async () => {
+    const pending = [...await readPending(path, hook), ...incoming];
+    const carried = contextEvents[hook] === true ? pending.filter(delivery => delivery.agentId === agentId) : [];
+    const remaining = pending.filter(delivery => !carried.includes(delivery));
+    if (lock === undefined || remaining.length > 0 || filePresent(path)) await replacePending(path, remaining);
+    return carried;
+  });
 }
 
 /** A steer held for its agent's next context event; `late` once a `Stop` that did not carry it held it past the end of a turn. */
@@ -182,8 +188,9 @@ export type SteerLines = (deliveries: readonly AdapterDelivery[]) => { systemMes
  * steer counts, when the block reaches the agent. `hook` is the `Stop` or `SubagentStop` that holds them, which
  * `readPending` names.
  */
-export async function holdStopSteers(path: string, deliveries: readonly AdapterDelivery[], hook = "Stop"): Promise<void> {
-  await persistPending(path, deliveries.filter(delivery => steers(delivery.requested)).map(delivery => ({ ...delivery, late: true as const })), hook);
+export async function holdStopSteers(path: string, deliveries: readonly AdapterDelivery[], hook = "Stop", lock?: SessionLock): Promise<void> {
+  const held = deliveries.filter(delivery => steers(delivery.requested)).map(delivery => ({ ...delivery, late: true as const }));
+  if (held.length > 0) await withSessionFiles(lock, () => persistPending(path, held, hook));
 }
 
 /**
@@ -296,6 +303,7 @@ interface LockTiming {
   platform: NodeJS.Platform;
   heartbeatMs: number;
   waitMs: number;
+  lazy?: boolean | undefined;
 }
 
 /**
@@ -362,17 +370,45 @@ async function releaseLock(path: string, owner: string, platform: NodeJS.Platfor
 }
 
 /**
- * The lock a hook holds for its session, which guards the session's files: its held steers, and Cursor's transcript
- * sidecar. `released` lets go of it while `work` runs, for work that touches no session file, such as waiting for the
- * daemon's answer, and takes it again after. `kept` holds it while `work` runs, through every `released` within: for
- * work that reads a session file before such a wait and writes it after, as Cursor's transcript ingest does.
+ * Guards a session's files. `kept` takes the lock and holds it through any `released` calls inside `work`, as Cursor's
+ * transcript ingest needs. Otherwise `released` drops the lock while waiting for the daemon. An eager lock retakes it
+ * after that wait; a lazy lock waits for the next `kept`.
  */
 export interface SessionLock {
   released<T>(work: () => Promise<T>): Promise<T>;
   kept<T>(work: () => Promise<T>): Promise<T>;
+  /** A lock file is present but this hook does not hold it. */
+  contended?(): boolean;
+}
+
+/** Whether an entry exists without following a symlink at its name. */
+function filePresent(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+function lockFilePresent(path: string, platform: NodeJS.Platform): boolean {
+  try {
+    return filePresent(path);
+  } catch (error) {
+    // A Windows scanner can still hold the lock file while its owner is deleting it.
+    if (heldOnWindows(error, platform)) return true;
+    throw error;
+  }
+}
+
+/** Check for a writer before checking its files, in case it is about to publish one. */
+export function sessionFilesMayExist(lock: SessionLock | undefined, ...paths: readonly string[]): boolean {
+  return lock?.contended?.() === true || paths.some(filePresent);
+}
+
+/** Runs a session file operation under the hook's lock, if its caller supplied one. */
+export function withSessionFiles<T>(lock: SessionLock | undefined, work: () => Promise<T>): Promise<T> {
+  return lock === undefined ? work() : lock.kept(work);
 }
 
 export interface SessionLockOptions {
+  /** Takes the lock only for work passed to `kept`. */
+  lazy?: boolean;
   /** The platform whose errors for a lock file being deleted count as the lock being taken; this process's by default. */
   platform?: NodeJS.Platform;
   /** How often the holder touches its lock file (`HEARTBEAT_MS` by default); every hook of a session must use the same. */
@@ -388,7 +424,12 @@ export async function withSessionLock<T>(
   operation: (lock: SessionLock) => Promise<T>,
   options: SessionLockOptions = {},
 ): Promise<T> {
-  const timing = { platform: options.platform ?? process.platform, heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS, waitMs: options.waitMs ?? LOCK_WAIT_MS };
+  const timing = {
+    platform: options.platform ?? process.platform,
+    heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS,
+    waitMs: options.waitMs ?? LOCK_WAIT_MS,
+    lazy: options.lazy,
+  };
   return withLockFile(sessionFile(storageRoot, host, "locks", sessionId, "lock"), sessionId, operation, timing);
 }
 
@@ -414,13 +455,24 @@ async function withLockFile<T>(
   operation: (lock: SessionLock) => Promise<T>,
   timing: LockTiming,
 ): Promise<T> {
-  await makeLedgerFolder(dirname(path));
   const owner = JSON.stringify({ pid: process.pid, token: randomUUID() } satisfies LockOwner);
-  let stopHolding = await acquireLock(path, owner, label, timing);
-  let held = true;
+  let folderReady: Promise<void> | undefined;
+  let stopHolding: (() => void) | undefined;
+  let taking: Promise<void> | undefined;
+  const acquire = async (): Promise<void> => {
+    await (folderReady ??= makeLedgerFolder(dirname(path)));
+    stopHolding = await acquireLock(path, owner, label, timing);
+  };
+  const take = async (): Promise<void> => {
+    if (stopHolding !== undefined) return;
+    await (taking ??= acquire().finally(() => { taking = undefined; }));
+  };
+  if (!timing.lazy) await take();
   let keeping = 0;
   const lock: SessionLock = {
+    contended: () => stopHolding === undefined && lockFilePresent(path, timing.platform),
     async kept(work) {
+      await take();
       keeping += 1;
       try {
         return await work();
@@ -429,7 +481,7 @@ async function withLockFile<T>(
       }
     },
     async released(work) {
-      if (!held || keeping > 0) return await work();
+      if (stopHolding === undefined || keeping > 0) return await work();
       stopHolding();
       try {
         await releaseLock(path, owner, timing.platform);
@@ -438,19 +490,18 @@ async function withLockFile<T>(
         stopHolding = hold(path, owner, timing.heartbeatMs);
         return await work();
       }
-      held = false;
+      stopHolding = undefined;
       try {
         return await work();
       } finally {
-        stopHolding = await acquireLock(path, owner, label, timing);
-        held = true;
+        if (!timing.lazy) await take();
       }
     },
   };
   try {
     return await operation(lock);
   } finally {
-    if (held) {
+    if (stopHolding !== undefined) {
       stopHolding();
       // The hook's answer, or its failure, stands: the steers it carries are already gone from the pending file. A lock
       // file left behind names a holder that is about to end and beats no more, which the next hook takes.
