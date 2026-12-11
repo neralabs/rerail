@@ -85,7 +85,6 @@ function toneOf(record: StepRecord | undefined, statuses: readonly BudgetStatus[
   return statuses.includes("acceptable") ? 0 : 1;
 }
 
-
 /**
  * Judges a step from its record on any platform, each measure against the same budget. Its score is its measures'
  * points summed (`measurePoints`); a step the run never reached scores 0. A person's score in `steps/<journey>.ts`
