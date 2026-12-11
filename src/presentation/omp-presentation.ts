@@ -74,14 +74,14 @@ export function createOmpPresentation(host: "omp" | "pi" = "omp"): OmpPresentati
     paint(ctx);
   }
 
-  function stop(): void {
+  function stop(clearWidget = true): void {
     generation += 1;
     if (current?.hasUI) {
       if (timer !== undefined) {
         if (current.clearTimer === undefined) clearInterval(timer as NodeJS.Timeout);
         else current.clearTimer(timer as never);
       }
-      current.ui.setWidget(STATUS_KEY, undefined);
+      if (clearWidget) current.ui.setWidget(STATUS_KEY, undefined);
     }
     timer = undefined;
     current = undefined;
@@ -115,7 +115,11 @@ export function createOmpPresentation(host: "omp" | "pi" = "omp"): OmpPresentati
   }
 
   function start(ctx: PresentationContext, options: { off?: boolean } = {}): void {
-    stop();
+    const sameSession = options.off !== true && ctx.hasUI === true && current !== undefined
+      && current.sessionManager.getSessionId() === ctx.sessionManager.getSessionId() && current.cwd === ctx.cwd;
+    const previousStatus = sameSession ? status : [];
+    const previousSilent = sameSession ? silent : false;
+    stop(!(sameSession && current === ctx));
     if (!ctx.hasUI) return;
     current = ctx;
     if (options.off === true) {
@@ -125,11 +129,13 @@ export function createOmpPresentation(host: "omp" | "pi" = "omp"): OmpPresentati
       show(ctx, []);
       return;
     }
+    status = previousStatus;
+    silent = previousSilent;
     const tick = (): void => {
       if (!pending) void refresh(ctx);
     };
     timer = ctx.setInterval === undefined ? setInterval(tick, REFRESH_MS).unref() : ctx.setInterval(tick, REFRESH_MS);
-    if (indexingNow || droppedCount > 0) paint(ctx);
+    if (sameSession || indexingNow || droppedCount > 0) paint(ctx);
     // Daemon reads must not hold up session initialization or steer delivery.
     void refresh(ctx);
   }
@@ -146,18 +152,22 @@ export function createOmpPresentation(host: "omp" | "pi" = "omp"): OmpPresentati
     if (current?.hasUI) paint(current);
   }
 
+  function cancelIndexingWatch(): void {
+    if (indexingWatch === undefined) return;
+    indexingWatch.done = true;
+    clearTimeout(indexingWatch.timer);
+    indexingWatch = undefined;
+  }
+
   function clearIndexing(): void {
-    if (indexingWatch !== undefined) {
-      indexingWatch.done = true;
-      clearTimeout(indexingWatch.timer);
-      indexingWatch = undefined;
-    }
+    cancelIndexingWatch();
     indexing(false);
   }
 
   function watchIndexing(owner: object, wait: () => Promise<unknown>, options: { rebuild?: boolean } = {}): void {
     if (options.rebuild !== true && indexingWatch?.owner === owner) return;
-    clearIndexing();
+    // Keep an active indicator steady across a rebuild; the new watch's `finally` clears it once settled.
+    cancelIndexingWatch();
     const watched: IndexingWatch = {
       owner,
       done: false,
@@ -175,5 +185,5 @@ export function createOmpPresentation(host: "omp" | "pi" = "omp"): OmpPresentati
     });
   }
 
-  return { start, stop, dropped, indexing, watchIndexing, clearIndexing };
+  return { start, stop: () => stop(), dropped, indexing, watchIndexing, clearIndexing };
 }
