@@ -5,7 +5,7 @@
  */
 import { h, setContent, icon } from "../dom.js";
 import { CUSTOM_RULES } from "../derive.js";
-import { data, ui, repoName } from "../state.js";
+import { data, ui, packsAnswer, repoName, rulesAnswer } from "../state.js";
 import { failed } from "../format.js";
 import { loadRecommendations } from "../poll.js";
 import { invalidate, toast } from "../shell.js";
@@ -16,6 +16,7 @@ export const needs = [];
 
 /** The recommended packs not added here, with the name and the reason to show: `[{ packId, name, reason }]`. */
 export function createSuggestions(recommendations, attachedPacks, packs) {
+  if (attachedPacks === null || packs === null) return [];
   const seen = new Set();
   return (recommendations ?? []).flatMap(({ packId, reason }) => {
     const pack = packs.find(p => p.id === packId);
@@ -37,7 +38,7 @@ function placesToStart(suggestions) {
 }
 
 export function render(root) {
-  const suggestions = createSuggestions(data.recommendations, data.attachedPacks, data.packs), repo = repoName();
+  const suggestions = createSuggestions(data.recommendations, rulesAnswer() === null ? null : data.attachedPacks, packsAnswer()), repo = repoName();
   setContent(root, JSON.stringify(["create", suggestions, repo]), () => h("div.cpage.pbody", null,
     h("h1", null, "Create a rule"),
     h("p.pintro", null, "Rules are written with your coding agent. Open a session in this repo and type:"),

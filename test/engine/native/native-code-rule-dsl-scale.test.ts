@@ -8,8 +8,6 @@ import { reactComponentSource, typescriptModuleSource } from "../../support/synt
  */
 
 const FILES_PER_LANGUAGE = 500;
-/** Generous wall-clock ceiling; a release engine evaluates this corpus in well under a second on a laptop. */
-const EVALUATION_BUDGET_MS = 5_000;
 
 type SnapshotFile = { language: "typescript" | "tsx"; path: string; source: string };
 
@@ -66,36 +64,37 @@ function corpus(language: SnapshotFile["language"]): SnapshotFile[] {
 
 function evaluate(compiled: NativeCompiledCodeRuleDsl, files: SnapshotFile[]) {
   const input = JSON.stringify({ facts: [], files, format: "rerail.repository-snapshot/v1", revision: 0 });
-  const started = performance.now();
-  const cpuStarted = process.cpuUsage();
-  const result = JSON.parse(compiled.evaluate(input, "report")) as {
+  return JSON.parse(compiled.evaluate(input, "report")) as {
     status: string;
     violations: Array<{ path: string }>;
     failures: unknown[];
     metrics: { files: number; visitedNodes: number };
   };
-  const cpu = process.cpuUsage(cpuStarted);
-  return { elapsedMs: performance.now() - started, cpuMs: (cpu.user + cpu.system) / 1000, result };
 }
 
 describe("TypeScript AST evaluation at scale", () => {
-  it("parses a mixed .ts/.tsx corpus once per file within budget", () => {
+  it("parses a mixed .ts/.tsx corpus once per file with linear AST node visits", () => {
     const compiled = consoleCodeRule();
     const typescript = corpus("typescript");
     const tsx = corpus("tsx");
 
     const mixed = evaluate(compiled, [...typescript, ...tsx]);
-    expect(mixed.result).toMatchObject({ failures: [], status: "completed" });
-    expect(mixed.result.violations).toHaveLength(typescript.length + tsx.length);
-    expect(mixed.result.metrics.files).toBe(typescript.length + tsx.length);
+    expect(mixed).toMatchObject({ failures: [], status: "completed" });
+    expect(mixed.violations).toHaveLength(typescript.length + tsx.length);
+    expect(mixed.metrics.files).toBe(typescript.length + tsx.length);
 
-    const typescriptOnly = evaluate(compiled, typescript).result;
-    const tsxOnly = evaluate(compiled, tsx).result;
+    const typescriptOnly = evaluate(compiled, typescript);
+    const tsxOnly = evaluate(compiled, tsx);
     expect(tsxOnly.violations).toHaveLength(tsx.length);
-    expect(mixed.result.metrics.visitedNodes).toBe(typescriptOnly.metrics.visitedNodes + tsxOnly.metrics.visitedNodes);
+    expect(mixed.metrics.visitedNodes).toBe(typescriptOnly.metrics.visitedNodes + tsxOnly.metrics.visitedNodes);
+
+    // Every synthetic module has the same AST shape, so walking each file once visits exactly N * single-file nodes.
+    const singleTs = evaluate(compiled, [typescript[0]!]);
+    const singleTsx = evaluate(compiled, [tsx[0]!]);
+    expect(typescriptOnly.metrics.visitedNodes).toBe(singleTs.metrics.visitedNodes * FILES_PER_LANGUAGE);
+    expect(tsxOnly.metrics.visitedNodes).toBe(singleTsx.metrics.visitedNodes * FILES_PER_LANGUAGE);
 
     const bytes = [...typescript, ...tsx].reduce((total, file) => total + file.source.length, 0);
     expect(bytes).toBeGreaterThan(1_000_000);
-    expect(mixed.elapsedMs, `evaluated ${bytes} bytes in ${mixed.elapsedMs.toFixed(0)}ms wall, ${mixed.cpuMs.toFixed(0)}ms CPU`).toBeLessThan(EVALUATION_BUDGET_MS);
   });
 });

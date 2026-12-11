@@ -24,6 +24,7 @@ import { recordCheckout } from "../../../../src/engine/catalog/repository-regist
 import { openRerailDatabase } from "../../../../src/engine/storage/database.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 import { runProgram } from "../../../support/processes/run-program.js";
+import { stubUserHome } from "../../../support/user-home.js";
 
 /** The ending the next asks take, how many of them, the argument that names that ask, and the script that plays it. */
 const next = vi.hoisted(() => ({ ending: undefined as string | undefined, asks: 1, ask: "--show-toplevel", script: "" }));
@@ -244,8 +245,7 @@ describe("a read of where a folder's repository is, whose Git gives no answer", 
 
   it("names Git's missing answer, not the refusal of a home folder, for a checkout that is the home folder", () => {
     const top = checkout();
-    vi.stubEnv("HOME", top);
-    vi.stubEnv("USERPROFILE", top);
+    stubUserHome(top);
     const database = openRerailDatabase(join(root, `home-${made}.sqlite`));
     try {
       next.ending = "never-ran";
