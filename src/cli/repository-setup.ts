@@ -5,6 +5,7 @@ import { posix, win32 } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { isHomeFolder } from "../engine/catalog/checkout-control.js";
 import type { RulesDashboardScope } from "../api/session-contracts.js";
+import { databaseChangeFeed, type ChangeFeedOptions } from "../api/change-feed.js";
 import { CODING_AGENT_NAMES, type ConnectResult } from "../setup/coding-agents.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { HARNESSES, type Harness } from "../setup/harness-registration.js";
@@ -14,6 +15,7 @@ import { cliRecordedBy, lookupCheckout, recordCheckout, refuseUnacceptedForAgent
 import {
   checkoutName,
   checkoutStatus,
+  createWorkspaceStartProbe,
   onRuleCount,
   checkoutRulesNotRun,
   setStarted,
@@ -87,6 +89,7 @@ import { configurationProblems, repositoryConfiguration, type ConfiguredPack, ty
 import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
 import { packAttachmentFolders, PACKS_FILE, PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
 import { listedPackCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
+import { sentence } from "../engine/diagnostics/sentence.js";
 import type { SetupQuestion, SetupQuestionId, SetupStep } from "../harness/setup-step.js";
 
 /**
@@ -208,7 +211,16 @@ export interface RepositorySetupOptions {
   nextArgs?: readonly string[];
   /** `--json`: the question a run stopped at. */
   onQuestion?: (question: SetupQuestion) => void;
+  /** Watch overrides for tests observing external dashboard/CLI starts while a terminal prompt waits. */
+  externalStartWatch?: ExternalStartWatchOptions;
   environment: SetupEnvironment;
+}
+
+export interface ExternalStartWatchOptions {
+  /** `node:fs`'s `watch` by default; tests pass one to drive notices without waiting on the OS. */
+  readonly watch?: ChangeFeedOptions["watch"];
+  /** Fallback poll interval while a terminal question waits; {@link EXTERNAL_START_BEAT_MS} by default. */
+  readonly beatMs?: number;
 }
 
 export interface SetupRequest extends RepositorySetupOptions {
@@ -261,6 +273,105 @@ interface Run {
   readonly databasePath: string;
   /** The main flow's questions this run expects to ask, in order, which the terminal numbers "Step 1 of 3". */
   readonly steps: readonly SetupQuestionId[];
+}
+
+const EXTERNAL_START_BEAT_MS = 1_000;
+
+type ExternalStartState = Exclude<RepositoryStartState, "stopped">;
+
+type ChoiceResult<K extends string> =
+  | { readonly kind: "picked"; readonly key: K }
+  | { readonly kind: "halted" }
+  | { readonly kind: "external"; readonly state: ExternalStartState };
+
+type PacksResult =
+  | { readonly kind: "picked"; readonly packs: PackVersion[] }
+  | { readonly kind: "halted" }
+  | { readonly kind: "external"; readonly state: ExternalStartState };
+
+const isInteractiveTerminal = (io: RepositorySetupIo): boolean =>
+  io.lane === "terminal" && (io.choose !== undefined || io.ask !== undefined);
+
+/**
+ * Watches `databasePath` for another process (the dashboard, another CLI, a coding agent) starting or setting up
+ * `root` while a terminal prompt waits. Always fires `onExternal("started")` when `root` becomes `started` (set up
+ * and started). When `resolveOnNotSetUp` is true (the final start confirmation prompt), also fires
+ * `onExternal("not-set-up")` once `root` has been observed `stopped` and then transitions to `not-set-up` (as
+ * `POST /api/repository/start` leaves a recorded-but-not-set-up repository). Returns the stop function that closes the
+ * feed and any read-only DB handle.
+ */
+function watchRepositoryStart(
+  root: string,
+  databasePath: string,
+  onExternal: (state: ExternalStartState) => void,
+  options: ExternalStartWatchOptions & { readonly resolveOnNotSetUp?: boolean } = {},
+): () => void {
+  const probe = createWorkspaceStartProbe(databasePath, root);
+  const resolveOnNotSetUp = options.resolveOnNotSetUp === true;
+  let closed = false;
+  let sawStopped = false;
+  let stopListening: (() => void) | undefined;
+
+  const stop = (): void => {
+    if (closed) return;
+    closed = true;
+    stopListening?.();
+    stopListening = undefined;
+    feed.close();
+    probe.close();
+  };
+
+  const check = (): void => {
+    if (closed) return;
+    const state = probe.state();
+    if (state === undefined) return;
+    if (state === "stopped") {
+      sawStopped = true;
+      return;
+    }
+    if (state === "started" || (resolveOnNotSetUp && sawStopped)) {
+      stop();
+      onExternal(state);
+    }
+  };
+
+  const feed = databaseChangeFeed(databasePath, () => probe.dataVersion(), {
+    beatMs: options.beatMs ?? EXTERNAL_START_BEAT_MS,
+    ...(options.watch === undefined ? {} : { watch: options.watch }),
+  });
+  stopListening = feed.listen(notice => {
+    if (notice === "data" || notice === "beat") check();
+  });
+  // Read once immediately: catches an already-started repo, records `stopped` as the baseline, and establishes SQLite's snapshot.
+  check();
+  return stop;
+}
+
+/**
+ * Runs a terminal prompt for `repository`, aborting it cleanly when another process starts or sets up `repository`
+ * while it waits. Non-terminal lanes and prompts without a repository run with no watcher.
+ */
+async function promptWhileWatching<T>(
+  run: Run,
+  repository: Repository | undefined,
+  resolveOnNotSetUp: boolean,
+  prompt: (signal?: AbortSignal) => Promise<T>,
+): Promise<{ readonly kind: "answered"; readonly value: T } | { readonly kind: "external"; readonly state: ExternalStartState }> {
+  if (!isInteractiveTerminal(run.io) || repository === undefined) return { kind: "answered", value: await prompt(undefined) };
+  const controller = new AbortController();
+  let external: ExternalStartState | undefined;
+  const stop = watchRepositoryStart(repository.root, run.databasePath, state => {
+    external = state;
+    controller.abort();
+  }, { ...run.request.externalStartWatch, resolveOnNotSetUp });
+  try {
+    if (external !== undefined) return { kind: "external", state: external };
+    const value = await prompt(controller.signal);
+    if (external !== undefined) return { kind: "external", state: external };
+    return { kind: "answered", value };
+  } finally {
+    stop();
+  }
 }
 
 /**
@@ -323,8 +434,8 @@ async function approveSessions(run: Run, answer: string | undefined, repo: strin
   }
   if (environment.sessionsApproved()) return { answer };
   const picked = await choose(run, sessionsForm(run, repo), SESSIONS_ANSWERS);
-  if (picked === undefined) return halted(run.io);
-  return approveSessions(run, picked, repo);
+  if (picked.kind !== "picked") return halted(run.io);
+  return approveSessions(run, picked.key, repo);
 }
 
 /** T2b's question; a relayed run asks it of the person reading it in a coding agent session. */
@@ -354,27 +465,45 @@ function pickAnswer<K extends string>(line: string, keys: readonly K[]): K | und
   return keys.find(key => key === text);
 }
 
-/** Say the question; in the terminal, wait for a valid answer (a menu at a real terminal). Undefined: the agent lane stops here, or input ended. */
-async function choose<K extends string>(run: Run, form: QuestionForm, keys: readonly K[]): Promise<K | undefined> {
+/** Say the question; in the terminal, wait for a valid answer (a menu at a real terminal) or an external start of `repository`. */
+async function choose<K extends string>(
+  run: Run,
+  form: QuestionForm,
+  keys: readonly K[],
+  repository?: Repository,
+  resolveOnNotSetUp = false,
+): Promise<ChoiceResult<K>> {
   const { io } = run;
   // The no-repo question stands where the read-repo question would: a folder typed there is read without asking.
   const index = run.steps.indexOf(form.id === "no-repo" ? "read-repo" : form.id);
   const step: QuestionStep | undefined = index < 0 ? undefined : { index: index + 1, total: run.steps.length };
-  if (io.lane === "terminal" && io.choose !== undefined) {
-    say(io, renderQuestionHead(form, step));
-    const index = await io.choose({ count: keys.length, frame: highlight => renderMenu(form, highlight) });
-    return index === undefined ? undefined : keys[index];
+  const chooseMenu = io.choose;
+  if (io.lane === "terminal" && chooseMenu !== undefined) {
+    const result = await promptWhileWatching(run, repository, resolveOnNotSetUp, async signal => {
+      say(io, renderQuestionHead(form, step));
+      return await chooseMenu({ count: keys.length, frame: highlight => renderMenu(form, highlight) }, signal);
+    });
+    if (result.kind === "external") return result;
+    return result.value === undefined ? { kind: "halted" } : { kind: "picked", key: keys[result.value]! };
   }
-  say(io, renderQuestion(form, io.lane, step));
-  if (io.lane === "json") run.request.onQuestion?.(setupQuestion(form, run.request.nextArgs ?? DEFAULT_NEXT_ARGS));
-  if (io.ask === undefined) return undefined;
-  for (;;) {
-    const line = await io.ask(renderAnswerPrompt());
-    if (line === undefined) return undefined;
-    const picked = pickAnswer(line, keys);
-    if (picked !== undefined) return picked;
-    io.say(renderAnswerHint(keys.length));
+  const askLine = io.ask;
+  if (askLine === undefined) {
+    say(io, renderQuestion(form, io.lane, step));
+    if (io.lane === "json") run.request.onQuestion?.(setupQuestion(form, run.request.nextArgs ?? DEFAULT_NEXT_ARGS));
+    return { kind: "halted" };
   }
+  const result = await promptWhileWatching(run, repository, resolveOnNotSetUp, async signal => {
+    say(io, renderQuestion(form, io.lane, step));
+    for (;;) {
+      const line = await askLine(renderAnswerPrompt(), signal);
+      if (line === undefined) return undefined;
+      const picked = pickAnswer(line, keys);
+      if (picked !== undefined) return picked;
+      io.say(renderAnswerHint(keys.length));
+    }
+  });
+  if (result.kind === "external") return result;
+  return result.value === undefined ? { kind: "halted" } : { kind: "picked", key: result.value };
 }
 
 /**
@@ -440,15 +569,21 @@ export function pickPacks(line: string, available: readonly AvailablePack[]): Pa
   return picked;
 }
 
-async function askPacks(io: RepositorySetupIo, available: readonly AvailablePack[]): Promise<PackVersion[] | undefined> {
-  if (io.ask === undefined) return undefined;
-  for (;;) {
-    const line = await io.ask(renderPacksPrompt({ available }));
-    if (line === undefined) return undefined;
-    const picked = pickPacks(line, available);
-    if (typeof picked !== "string") return picked;
-    say(io, picked);
-  }
+async function askPacks(run: Run, repository: Repository, available: readonly AvailablePack[]): Promise<PacksResult> {
+  const { io } = run;
+  const askLine = io.ask;
+  if (askLine === undefined) return { kind: "halted" };
+  const result = await promptWhileWatching(run, repository, false, async signal => {
+    for (;;) {
+      const line = await askLine(renderPacksPrompt({ available }), signal);
+      if (line === undefined) return undefined;
+      const picked = pickPacks(line, available);
+      if (typeof picked !== "string") return picked;
+      say(io, picked);
+    }
+  });
+  if (result.kind === "external") return result;
+  return result.value === undefined ? { kind: "halted" } : { kind: "picked", packs: result.value };
 }
 
 
@@ -655,11 +790,16 @@ function turnOn(run: Run, repository: Repository, startWith: StartWith): number 
   });
 }
 
+async function externalAlreadySetUp(run: Run, repository: Repository): Promise<SetupOutcome> {
+  say(run.io, `Rerail was started in ${repository.name} outside this terminal.`);
+  return alreadySetUp(run, repository, await connect(run, repository));
+}
+
 /** Steps 5 and 6. */
-async function start(run: Run, repository: Repository, startWith: StartWith): Promise<SetupOutcome> {
+async function start(run: Run, repository: Repository, startWith: StartWith, openBrowser = true): Promise<SetupOutcome> {
   const agents = await connect(run, repository);
   if (turnOn(run, repository, startWith) === undefined) return alreadySetUp(run, repository, agents);
-  return summary(run, repository, true, agents);
+  return summary(run, repository, openBrowser, agents);
 }
 
 /** E4 with no pack: on, without reading any code, and every rule pack off. */
@@ -694,13 +834,15 @@ async function pickPacksMyself(run: Run, repository: Repository): Promise<SetupO
   // Only "None for now" when nothing could be fetched; the keys follow the choices the question shows.
   const keys = offered.available.length === 0 ? (["none"] as const) : PICK_PACKS_ANSWERS;
   for (;;) {
-    const picked = await choose(run, question, keys);
-    if (picked === undefined) return halted(run.io);
-    if (picked === "none") return pickMyself(run, repository);
-    const chosen = await askPacks(run.io, offered.available);
-    if (chosen === undefined) return halted(run.io);
-    const problem = await installAnswered(run, chosen);
-    if (problem === undefined) return start(run, repository, chosenPacks(chosenRecommendations(run, repository, chosen, false), false));
+    const picked = await choose(run, question, keys, repository);
+    if (picked.kind === "external") return externalAlreadySetUp(run, repository);
+    if (picked.kind === "halted") return halted(run.io);
+    if (picked.key === "none") return pickMyself(run, repository);
+    const chosen = await askPacks(run, repository, offered.available);
+    if (chosen.kind === "external") return externalAlreadySetUp(run, repository);
+    if (chosen.kind === "halted") return halted(run.io);
+    const problem = await installAnswered(run, chosen.packs);
+    if (problem === undefined) return start(run, repository, chosenPacks(chosenRecommendations(run, repository, chosen.packs, false), false));
     say(run.io, problem);
   }
 }
@@ -910,26 +1052,43 @@ async function packsNotDownloaded(run: Run, repository: Repository, reasons: rea
     reasons,
     ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
   }, run.io.lane);
-  const picked = await choose(run, question, PACKS_NOT_DOWNLOADED_ANSWERS);
-  if (picked === undefined) return halted(run.io);
-  if (picked === "not-now") return notNow(run);
-  return confirm(run, repository, picked);
+  const picked = await choose(run, question, PACKS_NOT_DOWNLOADED_ANSWERS, repository);
+  if (picked.kind === "external") return externalAlreadySetUp(run, repository);
+  if (picked.kind === "halted") return halted(run.io);
+  if (picked.key === "not-now") return notNow(run);
+  return confirm(run, repository, picked.key);
 }
 
 /**
  * The confirm question until the person answers it; each answer that installs installs first, then starts. Packs that
- * cannot be installed change nothing: the person is told why and asked again.
+ * cannot be installed change nothing: the person is told why and asked again. An external start (the dashboard's Start
+ * Rerail or another terminal) resolves the prompt: keeping any external set-up, or completing set-up with the offered
+ * packs without opening a second browser tab.
  */
 async function confirmLoop(run: Run, repository: Repository, offering: Offering, question: QuestionForm): Promise<SetupOutcome> {
+  const finishExternalConfirm = async (state: ExternalStartState): Promise<SetupOutcome | undefined> => {
+    if (state === "started") return externalAlreadySetUp(run, repository);
+    say(run.io, `Rerail was started in ${repository.name} outside this terminal. Finishing set-up…`);
+    const problem = await installAnswered(run, offeredVersions(offering));
+    if (problem === undefined) return start(run, repository, recommended(recommendationsOf(offering)), false);
+    say(run.io, problem);
+    return undefined;
+  };
   for (;;) {
-    const picked = await choose(run, question, confirmPacksAnswers(offering.available));
-    if (picked === undefined) return halted(run.io);
-    if (picked === "not-now") return notNow(run);
-    if (picked === "choose") {
-      const chosen = await askPacks(run.io, offering.available);
-      if (chosen === undefined) return halted(run.io);
-      const problem = await installAnswered(run, chosen);
-      if (problem === undefined) return start(run, repository, chosenPacks(chosenRecommendations(run, repository, chosen, true), true));
+    const picked = await choose(run, question, confirmPacksAnswers(offering.available), repository, true);
+    if (picked.kind === "external") {
+      const done = await finishExternalConfirm(picked.state);
+      if (done !== undefined) return done;
+      continue;
+    }
+    if (picked.kind === "halted") return halted(run.io);
+    if (picked.key === "not-now") return notNow(run);
+    if (picked.key === "choose") {
+      const chosen = await askPacks(run, repository, offering.available);
+      if (chosen.kind === "external") return externalAlreadySetUp(run, repository);
+      if (chosen.kind === "halted") return halted(run.io);
+      const problem = await installAnswered(run, chosen.packs);
+      if (problem === undefined) return start(run, repository, chosenPacks(chosenRecommendations(run, repository, chosen.packs, true), true));
       say(run.io, problem);
       continue;
     }
@@ -1007,9 +1166,10 @@ async function askToUseConfiguration(run: Run, repository: Repository, chosen: b
     packs: configuration.packs.map(configuredPackLine),
     problems,
     ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
-  }), problems.length === 0 ? REPO_CONFIG_ANSWERS : (["scan"] as const));
-  if (picked === undefined) return halted(run.io);
-  if (picked === "use-config") return useConfiguration(run, repository, chosen);
+  }), problems.length === 0 ? REPO_CONFIG_ANSWERS : (["scan"] as const), repository);
+  if (picked.kind === "external") return externalAlreadySetUp(run, repository);
+  if (picked.kind === "halted") return halted(run.io);
+  if (picked.key === "use-config") return useConfiguration(run, repository, chosen);
   return setUpOneRepository(run, repository, chosen, undefined, true);
 }
 
@@ -1035,7 +1195,7 @@ async function useConfiguration(run: Run, repository: Repository, chosen: boolea
   } catch (error) {
     if (!(error instanceof PacksFileError)) throw error;
     return askToUseConfiguration(run, repository, chosen, configuration,
-      `${error.message}. The packs it lists are installed in Rerail, but none was added to ${repository.name}.`);
+      `${sentence(error.message)} The packs it lists are installed in Rerail, but none was added to ${repository.name}.`);
   }
   const attachments = published.flatMap(pack => packAttachmentFolders(pack).map(folder => ({ packId: pack.id, folder })));
   return start(run, repository, { kind: "configured", attachments, configs });
@@ -1047,9 +1207,10 @@ async function askToRead(run: Run, repository: Repository): Promise<SetupOutcome
     repoName: repository.name,
     repoPath: repository.root,
     ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
-  }), READ_REPO_ANSWERS);
-  if (picked === undefined) return halted(run.io);
-  if (picked !== "other-folder") return setUpOneRepository(run, repository, false, picked);
+  }), READ_REPO_ANSWERS, repository);
+  if (picked.kind === "external") return externalAlreadySetUp(run, repository);
+  if (picked.kind === "halted") return halted(run.io);
+  if (picked.key !== "other-folder") return setUpOneRepository(run, repository, false, picked.key);
   const other = await askFolder(run.io);
   return other === undefined ? halted(run.io) : setUpOneRepository(run, other, true, undefined);
 }
@@ -1057,8 +1218,8 @@ async function askToRead(run: Run, repository: Repository): Promise<SetupOutcome
 /** E3: no repository where set-up ran. Choosing a folder is the go-ahead to read it. */
 async function noRepository(run: Run): Promise<SetupOutcome> {
   const picked = await choose(run, noRepoQuestion(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }, run.io.lane), NO_REPO_ANSWERS);
-  if (picked === undefined) return halted(run.io);
-  if (picked === "skip") return skip(run);
+  if (picked.kind !== "picked") return halted(run.io);
+  if (picked.key === "skip") return skip(run);
   const repository = await askFolder(run.io);
   return repository === undefined ? halted(run.io) : setUpOneRepository(run, repository, true, undefined);
 }

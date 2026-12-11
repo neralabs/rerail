@@ -16,6 +16,7 @@ import {
 import { isMainRerailBuild } from "../engine/native/rerail-build.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
+import { sentence } from "../engine/diagnostics/sentence.js";
 import { EVENTS_DROPPED_ENTRY_TYPE, type DroppedEvents } from "../runtime/session-state.js";
 
 /**
@@ -459,7 +460,7 @@ export class NativeSessionClient implements NativeSemanticToolRuntime {
       // rebuilt as often as spawning a daemon is worth, so the breaker stops rather than respawning
       // one every few seconds for the life of the session. The stream stays shut, so events keep
       // being dropped and counted; only an explicit operation reaching the daemon re-opens it.
-      process.stderr.write(`Rerail could not restart its daemon after ${outage.rebuilds} attempts; session events are dropped until it recovers: ${errorText(outage.rebuildError ?? outage.error)}. Run rerail status, or /rerail-start to retry.\n`);
+      process.stderr.write(`${sentence(`Rerail could not restart its daemon after ${outage.rebuilds} attempts; session events are dropped until it recovers: ${errorText(outage.rebuildError ?? outage.error)}`)} Run rerail status, or /rerail-start to retry.\n`);
       return;
     }
     if (!rebuild && unrecoverable(outage.error)) return;
