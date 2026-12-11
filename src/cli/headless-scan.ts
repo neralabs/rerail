@@ -33,6 +33,7 @@ import {
 import type { DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
 import type { RrPolicySource, RuleCatalog, RuleSetting } from "../engine/catalog/repository-model.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { listGitWorktreeFiles } from "../engine/catalog/rule-pack-matcher.js";
 import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
 import { resolveRrModes, setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { storeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
@@ -50,6 +51,7 @@ import { runGit, runGitBytes, runGitWithoutBlockingBytes } from "../engine/git.j
 import { isUtf8 } from "node:buffer";
 import { parseJsonWithoutDuplicateKeys } from "../engine/json-duplicate-keys.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../engine/stable-json.js";
+import { IGNORED_DIRECTORIES, UNNAMED_IGNORED_DIRECTORIES } from "../engine/code-rule/ignored-directories.js";
 import { defaultRerailDatabasePath, openRerailDatabase, openRerailDatabaseAsIs, type RerailDatabase } from "../engine/storage/database.js";
 import { libraryRules, repositories } from "../engine/storage/schema.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
@@ -151,11 +153,28 @@ export interface ScanReport {
    * version runs them again.
    */
   notRun: ScanNotRun[];
+  /**
+   * Non-VCS folders in the checkout whose non-ignored files the scan left out because their name is on Rerail's
+   * built-in ignore list (`IGNORED_DIRECTORIES`), sorted by path. Best-effort: empty when Git does not answer, and a
+   * nested checkout under a skipped folder counts as one entry. Neither violations nor failures, so they do not fail
+   * the scan.
+   */
+  skippedFolders: ScanSkippedFolder[];
   summary: { violations: number; failures: number };
 }
 
 export interface ScanNotRun {
   ruleId: string;
+  reason: string;
+}
+
+/** A folder in the checkout whose files the scan did not enter because its name is on Rerail's built-in ignore list. */
+export interface ScanSkippedFolder {
+  /** Repository-relative path of the folder (`src/main/java/com/example/build`), with `/` separators. */
+  path: string;
+  /** How many non-ignored files in the checkout sit under this folder. */
+  fileCount: number;
+  /** Why the scan did not enter the folder. */
   reason: string;
 }
 
@@ -186,6 +205,8 @@ export interface HeadlessScanOptions {
 }
 
 const SCAN_GIT_BUFFER = 256 * 1024 * 1024;
+/** Maximum skipped folders printed individually in human-readable `rerail scan` output; `--json` lists all. */
+const MAX_DESCRIBED_SKIPPED_FOLDERS = 10;
 
 function gitBytes(cwd: string, args: readonly string[]): Buffer {
   return answered(args, runGitBytes(cwd, args, { maxBuffer: SCAN_GIT_BUFFER }));
@@ -858,6 +879,127 @@ async function scanRrRules(
   return { rules, violations: distinctFingerprints(violations), failures };
 }
 
+/** Normalized POSIX directory path (`.` for root, no leading `./` or trailing `/`), or undefined if empty. */
+function normalizeWalkDir(path: string): string | undefined {
+  const slashed = path.replace(/\\/gu, "/");
+  if (slashed.length === 0) return undefined;
+  const normalized = posix.normalize(slashed).replace(/^\.\//u, "").replace(/\/+$/u, "");
+  return normalized.length === 0 ? "." : normalized;
+}
+
+const walkDirDepth = (dir: string): number => (dir === "." ? 0 : dir.split("/").length);
+
+/** Non-symlink directories in `paths` under `root`, deepest first so an explicit subfolder overrides a parent walk. */
+function walkedSubdirectories(root: string, paths: readonly string[]): string[] {
+  const normalized = paths.flatMap(path => {
+    const dir = normalizeWalkDir(path);
+    if (dir === undefined) return [];
+    try { return lstatSync(join(root, dir)).isDirectory() ? [dir] : []; } catch { return []; }
+  });
+  return [...new Set(normalized)].sort((left, right) => walkDirDepth(right) - walkDirDepth(left));
+}
+
+/**
+ * The first built-in ignored folder in `file` at or below `fromSegment`, or undefined when none is named (version
+ * control and `.rerail` hold no project code, so they are skipped without being named).
+ */
+function skippedFolderOfFile(file: string, fromSegment: number): { path: string; name: string } | undefined {
+  const segments = file.split("/");
+  for (let index = fromSegment; index < segments.length - 1; index += 1) {
+    const name = segments[index]!;
+    if (!IGNORED_DIRECTORIES.has(name)) continue;
+    return UNNAMED_IGNORED_DIRECTORIES.has(name) ? undefined : { path: segments.slice(0, index + 1).join("/"), name };
+  }
+  return undefined;
+}
+
+/**
+ * Segment index where a directory walk checks entries for `file`: `0` for a whole-repository scan (`dirs === null`),
+ * the deepest matching walked directory's depth when `file` sits below one of `dirs` (`.`, depth 0, matched last), or
+ * undefined outside walked directories.
+ */
+function walkStartSegment(file: string, dirs: readonly string[] | null): number | undefined {
+  if (dirs === null) return 0;
+  for (const dir of dirs) {
+    if (dir === ".") return 0;
+    if (file.startsWith(`${dir}/`)) return dir.split("/").length;
+  }
+  return undefined;
+}
+
+/** Increments the skipped-folder file count for `file` when a walk over `dirs` skips one of its parent folders. */
+function recordSkippedFile(file: string, dirs: readonly string[] | null, counts: Map<string, { name: string; fileCount: number }>): void {
+  const start = walkStartSegment(file, dirs);
+  const found = start === undefined ? undefined : skippedFolderOfFile(file, start);
+  if (found === undefined) return;
+  const existing = counts.get(found.path);
+  if (existing === undefined) counts.set(found.path, { name: found.name, fileCount: 1 });
+  else existing.fileCount += 1;
+}
+
+/** Whether `nestedPrefix` (ending in `/`) overlaps the walked area `dirs` (`null`: whole checkout). */
+function nestedRepoOverlapsWalk(nestedPrefix: string, dirs: readonly string[] | null): boolean {
+  if (dirs === null) return true;
+  return dirs.some(dir => dir === "." || `${dir}/`.startsWith(nestedPrefix) || nestedPrefix.startsWith(`${dir}/`));
+}
+
+/** Whether `absolute` is a real (non-symlink) directory holding a `.git` entry of its own. */
+function isNestedGitDirectory(absolute: string): boolean {
+  try {
+    return lstatSync(absolute).isDirectory() && existsSync(join(absolute, ".git"));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether an untracked nested-repo entry (`path/`) inside `root` should be listed for skipped folders under `dirs`. */
+function shouldExpandNestedRepo(root: string, file: string, dirs: readonly string[] | null, visited: ReadonlySet<string>): boolean {
+  if (visited.has(file) || !nestedRepoOverlapsWalk(file, dirs)) return false;
+  const start = walkStartSegment(file, dirs);
+  if (start !== undefined && skippedFolderOfFile(file, start) !== undefined) return false;
+  return isNestedGitDirectory(join(root, file.slice(0, -1)));
+}
+
+/**
+ * Expands untracked nested Git repositories (`path/`) inside the walked area with `listGitWorktreeFiles` and prefixes
+ * their paths, so skipped folders inside walked nested repositories are reported too.
+ */
+function expandNestedWorktreeFiles(root: string, files: readonly string[], dirs: readonly string[] | null): string[] {
+  const expanded: string[] = [];
+  const pending = [...files];
+  const visited = new Set<string>();
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    if (!file.endsWith("/") || !shouldExpandNestedRepo(root, file, dirs, visited)) {
+      expanded.push(file);
+      continue;
+    }
+    visited.add(file);
+    const inner = listGitWorktreeFiles(join(root, file.slice(0, -1)));
+    if (inner === undefined) expanded.push(file);
+    else for (const entry of inner) pending.push(`${file}${entry}`);
+  }
+  return expanded;
+}
+
+/**
+ * Folders in `root` whose non-ignored files a repository walk skips because their name is in `IGNORED_DIRECTORIES`
+ * (excluding VCS and `.rerail`). Best-effort: empty when Git does not answer, and a nested checkout under a skipped
+ * folder counts as one entry. File-only scans (`--scope git-diff` or `--path <file>`) do not walk folders, so they
+ * report none unless a directory was passed via `--path`.
+ */
+function skippedScanFolders(root: string, paths: readonly string[] | null, audited: boolean): ScanSkippedFolder[] {
+  if (!audited) return [];
+  const dirs = paths === null ? null : walkedSubdirectories(root, paths);
+  if (dirs !== null && dirs.length === 0) return [];
+  const counts = new Map<string, { name: string; fileCount: number }>();
+  const files = expandNestedWorktreeFiles(root, listGitWorktreeFiles(root) ?? [], dirs);
+  for (const file of files) recordSkippedFile(file, dirs, counts);
+  return [...counts]
+    .sort(([left], [right]) => compareDeterministicStrings(left, right))
+    .map(([path, { name, fileCount }]) => ({ path, fileCount, reason: `Rerail skips folders named ${name}` }));
+}
+
 /** `run` with the packs `declared` lists installed in a scratch folder of the scan's own, removed after. */
 async function withDeclaredPacks<T>(
   root: string, declared: DeclaredPacks | undefined, packStore: HeadlessScanOptions["packStore"],
@@ -985,6 +1127,8 @@ async function scanReport(
       if (row.path !== null) row.pathIdentity ??= textPath(row.path);
     }
   }
+  // A `--revision` scan reads a Git tree, not the worktree on disk, so the worktree's skipped folders are not its own.
+  const skippedFolders = source === undefined ? skippedScanFolders(root, paths, audited) : [];
   return {
     schema: SCAN_SCHEMA,
     scanId,
@@ -1007,6 +1151,7 @@ async function scanReport(
     violations,
     failures,
     notRun,
+    skippedFolders,
     summary: { violations: violations.length, failures: failures.length },
   };
   } finally {
@@ -1107,7 +1252,18 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
   }
 }
 
-/** One line per violation, failure and rule on that does not run, then a summary: the text `rerail scan` prints without `--json`. */
+/** One line per skipped folder (up to `MAX_DESCRIBED_SKIPPED_FOLDERS`, with a `+N more` line if capped). */
+function describeSkippedFolders(skippedFolders: readonly ScanSkippedFolder[]): string[] {
+  const lines = skippedFolders.slice(0, MAX_DESCRIBED_SKIPPED_FOLDERS).map(({ path, fileCount, reason }) => {
+    const files = `${fileCount} ${fileCount === 1 ? "file" : "files"}`;
+    return `skipped folder ${clean(path)}/ (${files}): ${clean(reason)}`;
+  });
+  const extra = skippedFolders.length - MAX_DESCRIBED_SKIPPED_FOLDERS;
+  if (extra > 0) lines.push(`skipped folders: +${extra} more (pass --json to list all)`);
+  return lines;
+}
+
+/** One line per violation, failure, rule on that does not run and skipped folder, then a summary: the text `rerail scan` prints without `--json`. */
 export function describeScan(report: ScanReport): string {
   const lines = report.violations.map(violation => {
     if (violation.location) {
@@ -1123,6 +1279,7 @@ export function describeScan(report: ScanReport): string {
   for (const warning of report.cacheWarnings ?? []) lines.push(warning);
   // A pack's name, in the reason, is what its pack.json says: no control characters reach the terminal.
   for (const { ruleId, reason } of report.notRun) lines.push(`not run [${clean(ruleId)}]: ${clean(reason)}`);
+  lines.push(...describeSkippedFolders(report.skippedFolders));
   const scope = report.scope === "git-diff" ? `git-diff${report.base === null ? "" : ` against ${report.base.ref}`}` : "repository";
   if (report.source !== undefined) {
     lines.push(`Source ${report.source.commit === null ? "tree " + report.source.tree : "commit " + report.source.commit}`);

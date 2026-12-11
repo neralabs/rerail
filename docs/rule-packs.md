@@ -348,7 +348,7 @@ Each fitting pack comes back with its rule count (rules that start on), reason a
 <summary>Which files and manifests count, and how the folder is chosen</summary>
 
 - **Files.** Under Git: `git ls-files --cached --others --exclude-standard`, less files deleted from the worktree and skip-worktree entries a sparse checkout leaves off disk. Outside Git: a walk of at most 200,000 files.
-- **Left out.** Dependency and build-output folders (`node_modules`, `dist`, `.venv`, `vendor`, …) and test-data folders (`fixtures`, `__fixtures__`, `testdata`, `test-fixtures`).
+- **Left out.** Built-in ignored folders (`node_modules`, `dist`, `build`, `target`, `vendor`, `coverage`, `.venv` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth (including source packages with those names, even when Git does not ignore them), and test-data folders (`fixtures`, `__fixtures__`, `testdata`, `test-fixtures`).
 - **Manifests.** Remaining `package.json`, `requirements*.txt`, `pyproject.toml` and `composer.json` files, if regular files inside the repository of at most 1 MiB. Symlinked (Git lists them like any tracked file) or larger ones are skipped unread.
 
 A language or framework pack goes in the folder holding all its matches (`web` when only `web/` has TypeScript; the whole repository when matches are spread). A repository pack goes in the whole repository.

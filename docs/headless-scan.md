@@ -4,7 +4,8 @@
 reports every finding as logged, whatever the rule is set to: the scan triggered the check, not a coding agent's tool
 call, so nothing it finds is a steer.
 
-- **Output:** `--json` prints one `rerail.scan/1` document (below); otherwise one line per violation and a summary.
+- **Output:** `--json` prints one `rerail.scan/1` document (below); otherwise one line per violation, failure, unrun
+  rule and skipped folder, and a summary.
 - **Remotes:** a completed scan is queued for each [remote](remote-sink.md), unless `--no-send` or the remote sink is
   off (`RERAIL_EXPERIMENTAL_REMOTE_SINK`).
 
@@ -321,6 +322,7 @@ A detached HEAD has a null ref and no `refHex`.
   ],
   "failures": [ { "code": "adapter-error", "message": "…", "path": null, "ruleId": null } ],
   "notRun": [ { "ruleId": "eslint-no-sparse-arrays", "reason": "This Rerail no longer runs the rule as JavaScript 0.1.9 writes it: …" } ],
+  "skippedFolders": [ { "path": "src/main/java/com/example/build", "fileCount": 1, "reason": "Rerail skips folders named build" } ],
   "summary": { "violations": 1, "failures": 0 }
 }
 ```
@@ -340,6 +342,13 @@ A detached HEAD has a null ref and no `refHex`.
   that this Rerail does not run, each named once, with why: an installed pack's version writes them in a form it no
   longer runs, and the pack's next version runs them again. They are neither violations nor failures, so they do not
   fail the scan.
+- **`skippedFolders`**: repository walks skip built-in ignored folder names (such as `node_modules`, `dist`, `build`,
+  `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth,
+  including source packages with those names and even when Git does not ignore them. When a walk skips such a folder
+  containing non-ignored files (other than version control and `.rerail`), `skippedFolders` lists each folder's
+  repository-relative `path`, `fileCount` and `reason`. Text output prints up to 10 skipped folders (with `+N more`
+  when capped); `--json` lists all. Skipped folders are neither violations nor failures, so they do not fail the scan.
+  A `--scope git-diff` scan, or a `--path` naming such a folder or a file in it, reads those files.
 
 ### Locations for commit findings
 

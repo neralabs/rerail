@@ -963,9 +963,10 @@ one and each worktree) share.
   A JSON code rule check whose engine call takes more than 60 s is given up, its workspace closed so other
   repositories' checks go on, and its audit recorded as failed; a `.rerail` run keeps the deadlines above.
 - **Which files.** A `.rerail` run reads the files Git lists in the checkout (tracked, and untracked ones Git does
-  not ignore), leaving out the folders Rerail's own walks never enter (`node_modules`, `dist`, `.git`, `.venv` and the
-  like). It reads no file Git ignores, even where the repository's audits are set not to follow `.gitignore`, and no
-  file named like one holding secrets ([what a coding agent may read](#what-a-coding-agent-may-read)).
+  not ignore), leaving out the built-in folders Rerail's own walks never enter (`node_modules`, `dist`, `build`,
+  `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth,
+  even when Git does not ignore them. It reads no file Git ignores, even where the repository's audits are set not to
+  follow `.gitignore`, and no file named like one holding secrets ([what a coding agent may read](#what-a-coding-agent-may-read)).
   Findings in a checkout nested in this one are left to that checkout's own rules.
 - **Options and fixes.** A rule runs with the values the repository's settings give the options it reads; rules given
   the same values share one run, and each other set of values takes a run of its own in the same process. A finding of a rule that offers a fix carries it, and its steer shows it as a suggested fix, as a JSON
@@ -1072,7 +1073,7 @@ The Claude Code, OMP and Pi footer is not shown in a stopped checkout, or one Re
 
 ##### Cursor cloud agents
 
-A Cursor cloud agent loads only its repository's own `.cursor/hooks.json`, never `~/.cursor/hooks.json`, and fires no `sessionStart` or `sessionEnd`. `rerail start --cursor-cloud [--repo <dir>] [--database <file>]` prepares its VM: it starts Rerail in the checkout as `rerail start` does, writes Rerail's hooks for all 8 Cursor events into `<checkout>/.cursor/hooks.json` with this VM's node and Rerail install (other entries in the file stay), keeps that file out of Git (listed in the clone's `info/exclude`, or marked `--skip-worktree` where the repository tracks its own), marks the VM as a cloud VM (`cursor-cloud.json` beside the database), and waits until the daemon answers. It opens no session: the agent starts its own, and Rerail records it from the agent's hooks. Run again, it changes nothing. In a repository that is not set up it exits 1 and writes nothing for Cursor. It refuses on Windows, and it is not for a local Cursor, whose hooks set-up already writes.
+A Cursor cloud agent loads only its repository's own `.cursor/` files (`.cursor/hooks.json` and `.cursor/commands/`), never `~/.cursor/hooks.json` or `~/.cursor/commands/`, and fires no `sessionStart` or `sessionEnd`. `rerail start --cursor-cloud [--repo <dir>] [--database <file>]` prepares its VM: it starts Rerail in the checkout as `rerail start` does, writes Rerail's hooks for all 8 Cursor events into `<checkout>/.cursor/hooks.json` and Rerail's `/rerail-*` command files into `<checkout>/.cursor/commands/` with this VM's node and Rerail install (other hook entries and non-Rerail command files stay untouched), keeps every managed file out of Git (listed in the clone's `info/exclude`, or marked `--skip-worktree` where the repository tracks its own), marks the VM as a cloud VM (`cursor-cloud.json` beside the database), and waits until the daemon answers. It opens no session: the agent starts its own, and Rerail records it from the agent's hooks. Run again, it changes nothing. In a repository that is not set up it exits 1 and writes nothing for Cursor. It refuses on Windows, and it is not for a local Cursor, whose hooks and commands set-up already writes.
 
 It is meant for `.cursor/environment.json`, whose `install` runs once per Build and `start` on every agent boot:
 
@@ -1147,7 +1148,7 @@ The default ignores what the rest of an edited file already broke. Saved setting
 
 With `RERAIL_EXPERIMENTAL_FIRST_REPOSITORY_AUDIT=1` ([internal testing](internal-testing.md)), each repository gets one automatic full-repository, `log`-only audit at its first session, never repeated; without it, none runs. A later user-requested scan becomes the repository's latest audit without changing saved defaults. History filters never change evaluation settings.
 
-**Scope and outcomes.** Explicit repository scans cover the whole eligible workspace. Git-diff scans take tracked, staged and untracked changed files at request time; an empty diff fails rather than scanning everything. Automatic AI-output evaluation keeps using captured preimages and changed ranges.
+**Scope and outcomes.** Explicit repository scans cover the whole eligible workspace, skipping Rerail's built-in ignored folder names (`node_modules`, `dist`, `build`, `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth even when Git does not ignore them (a headless `rerail scan` lists skipped non-VCS folders with non-ignored files in `skippedFolders`; see [Headless scan](headless-scan.md#the-report-rerailscan1)). Git-diff scans take tracked, staged and untracked changed files at request time; an empty diff fails rather than scanning everything. Automatic AI-output evaluation keeps using captured preimages and changed ranges.
 
 </details>
 
