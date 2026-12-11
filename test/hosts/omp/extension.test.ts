@@ -863,15 +863,17 @@ describe("OMP conversation-rules extension", () => {
       expect(daemon.requests.filter(r => r.operation === "poll")).toHaveLength(3);
       const held = Promise.withResolvers<void>();
       daemon.state.hold = held;
-      await vi.advanceTimersByTimeAsync(400);
-      await settleIo();
-      expect(daemon.initializes("omp-test-session")).toBe(2);
+      let racing: unknown;
+      try {
+        await vi.advanceTimersByTimeAsync(400);
+        await vi.waitFor(() => expect(daemon.initializes("omp-test-session")).toBe(2));
 
-      // An event waits on that rebuild, which fails: it rejects with the failure, and the runtime it left current counts it.
-      const racing = expect((harness.handlers.get("message_update")!(delta("racing", "while rebuilding"), harness.context) as Promise<void>))
-        .rejects.toThrow("fetch failed");
-      held.resolve();
-      await racing;
+        // The event waits for the failed rebuild, then the runtime it left behind counts it.
+        racing = harness.handlers.get("message_update")!(delta("racing", "while rebuilding"), harness.context);
+      } finally {
+        held.resolve();
+      }
+      await expect(racing).rejects.toThrow("fetch failed");
       expect(droppedMarkers(harness.entries)).toEqual([
         expect.objectContaining({ count: 1, kinds: { "assistant-delta": 1 }, recovered: false }),
       ]);
