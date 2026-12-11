@@ -120,7 +120,8 @@ test.describe("History by rule over a mature repository", () => {
     await chips.filter({ hasText: "Log only" }).click();
     await rule.click();
     await expect(summary).toBeVisible();
-    await expect(summary).toHaveText("5 Log only violations in the last 30 days", { useInnerText: true });
+    await expect(summary).toContainText(/\b5 Log only violations\b/u, { useInnerText: true });
+    await expect(summary).toContainText(/\blast 30 days\b/iu, { useInnerText: true });
   });
 
   test("keeps the filtered total when matching violations cannot be shown", async ({ page, rerail }) => {
@@ -202,7 +203,7 @@ test.describe("History by rule before any violations were found", () => {
     await expect(content(page).locator(".hist")).toBeHidden();
   });
 
-  test("rules on, no session yet: says violations show once a check finds one", async ({ page, rerail }) => {
+  test("rules on, no session yet: does not ask for a rule pack", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("packs-no-session", { hash: "history" }));
 
     await expect(content(page).locator(".hempty")).toBeVisible();

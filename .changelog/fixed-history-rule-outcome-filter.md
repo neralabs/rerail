@@ -1,1 +1,1 @@
-In History by rule, Log only, Steered, and Declined now filter the selected rule's list as well as the ranking. Load more keeps that filter. The dashboard calls the mode Log only and uses found for violations detected in any mode.
+In History by rule, Log only, Steered, and Declined filter the selected rule's rows, count, and Load more. Badges agree with the filter even if a decline arrives during the read, and History keeps the matching count if it cannot show the rows. Dashboard counts use found for violations detected in any mode.

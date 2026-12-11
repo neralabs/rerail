@@ -313,20 +313,22 @@ function renderFilteredSummary(line, id, outcome, total) {
   renderUnattributed(line.lastChild, unattributedOf(id));
 }
 
-function renderFilteredNothing(nothing, outcome) {
-  setText(nothing.querySelector("h3"), `No ${OUTCOME_TEXT[outcome][0]} violations ${rangeLabel()}.`);
+function renderFilteredNothing(nothing, outcome, hasMatches) {
+  setText(nothing.querySelector("h3"), hasMatches
+    ? "Matching violations could not be shown."
+    : `No ${OUTCOME_TEXT[outcome][0]} violations ${rangeLabel()}.`);
   for (const part of nothing.querySelectorAll("p")) setAttr(part, "hidden", true);
 }
 
 function renderFindingsSummary(a, id, slot) {
-  const outcome = findingsOutcome(), none = slot?.rows.length === 0;
+  const outcome = findingsOutcome(), none = slot?.rows.length === 0, total = slot?.total ?? 0;
   if (outcome === null) renderSummary(a.summaryLine, id);
-  else renderFilteredSummary(a.summaryLine, id, outcome, slot?.total ?? 0);
+  else renderFilteredSummary(a.summaryLine, id, outcome, total);
   setAttr(a.nothing, "hidden", !none);
-  setAttr(a.summaryLine.firstChild, "hidden", none || (outcome !== null && slot === null));
+  setAttr(a.summaryLine.firstChild, "hidden", outcome === null ? none : total === 0);
   if (!none) return;
   if (outcome === null) renderNothing(a.nothing, id);
-  else renderFilteredNothing(a.nothing, outcome);
+  else renderFilteredNothing(a.nothing, outcome, total > 0);
 }
 
 function renderViolations(a, id, told) {
