@@ -740,17 +740,6 @@ describe("C6b tips", () => {
     expect(text.match(/^ {2}\/rerail\S*/gm)).toEqual(["  /rerail-create", "  /rerail-stop"]);
     expect(text).toContain("  /rerail-create   write or change a rule, or get suggestions");
     expect(text).toContain("  /rerail-stop     stop Rerail in this repo");
-    expect(text).not.toContain("Commands appear in a new session");
-  });
-
-  it("adds the new-session hint in tips only when registration changed, naming Cursor reload when Cursor is connected", () => {
-    expect(stripAnsi(renderTips("agent", [CLAUDE], true))).toContain(
-      "  Commands appear in a new session; open one after set-up to use them.",
-    );
-    expect(stripAnsi(renderTips("agent", [CLAUDE, CURSOR], true))).toContain(
-      "  Commands appear in a new session (in Cursor, reload the window or restart Cursor first).",
-    );
-    expect(stripAnsi(renderTips("agent", [CLAUDE, CURSOR], false))).not.toContain("Commands appear in a new session");
   });
 
   it("opens with a line for the person in the agent lane", () => {

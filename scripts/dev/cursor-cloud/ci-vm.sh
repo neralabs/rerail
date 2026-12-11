@@ -108,6 +108,8 @@ step "engine:pull" npm run engine:pull
 step "pack" pack
 step "rule" rule
 step "set-up and start" env RERAIL_PR_BUNDLE="$STATE/bundle" RERAIL_PACKS=complexity@0.1.9 scripts/dev/cursor-cloud/install.sh
+# Remove the home-dir copies set-up wrote so turn 3's `/rerail` proves the project `.cursor/commands/` files work on their own.
+rm -f "$HOME/.cursor/commands"/rerail*.md
 # Record what `rerail start --cursor-cloud` wrote under .cursor/commands/ and excluded in Git, for check-run.mjs.
 {
   echo "--- commands ---"
