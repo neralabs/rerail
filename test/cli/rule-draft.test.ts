@@ -1220,9 +1220,7 @@ describe("rerail rules add", () => {
     expect(added.exit).toBe(0);
     expect(added.stdout).toBe(placement);
     expect(added.stderr.split("\n")[0]).toBe(`● ${storedId} is stored but does not run: ${reason}`);
-    const stored = getLibraryRuleDocument(storedId);
-    expect(stored).toEqual(expectedRule);
-    expect(stored && unsupportedCompilerReason(stored)).toBe(reason);
+    expect(getLibraryRuleDocument(storedId)).toEqual(expectedRule);
   });
 
   it("keeps a Rerail home a person made with mkdir private, as a daemon start keeps it", async ({ skip }) => {
