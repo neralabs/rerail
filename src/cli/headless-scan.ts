@@ -41,7 +41,7 @@ import { clean } from "../harness/setup-screens.js";
 import type { CodeRuleViolation } from "../engine/code-rule/code-rule.js";
 import { CheckoutCatalogs, type CheckoutEligibility, startingCheckout } from "../engine/code-rule/code-rule-dsl-catalog.js";
 import { IGNORED_DIRECTORIES, UNNAMED_IGNORED_DIRECTORIES } from "../engine/code-rule/ignored-directories.js";
-import { readGitBlobs, runGit, runGitWithoutBlocking, type GitResult } from "../engine/git.js";
+import { readGitBlobs, runGit, runGitWithoutBlocking, type GitQuestion, type GitResult } from "../engine/git.js";
 import { defaultRerailDatabasePath, openRerailDatabase, openRerailDatabaseAsIs, type RerailDatabase } from "../engine/storage/database.js";
 import { libraryRules, repositories } from "../engine/storage/schema.js";
 import { compareDeterministicStrings, ruleDocumentDigest } from "../engine/stable-json.js";
@@ -171,13 +171,13 @@ const SCAN_GIT_BUFFER = 256 * 1024 * 1024;
 /** Maximum skipped folders printed individually in human-readable `rerail scan` output; `--json` lists all. */
 const MAX_DESCRIBED_SKIPPED_FOLDERS = 10;
 
-function git(cwd: string, args: readonly string[]): string {
-  return answered(args, runGit(cwd, args, { maxBuffer: SCAN_GIT_BUFFER }));
+function git(cwd: string, args: readonly string[], question: GitQuestion): string {
+  return answered(args, runGit(cwd, args, { maxBuffer: SCAN_GIT_BUFFER, question }));
 }
 
 /** {@link git} without blocking: a diff asks a checkout's submodules at once, within the call's one time limit. */
-async function gitWithoutBlocking(cwd: string, args: readonly string[]): Promise<string> {
-  return answered(args, await runGitWithoutBlocking(cwd, args, { maxBuffer: SCAN_GIT_BUFFER }));
+async function gitWithoutBlocking(cwd: string, args: readonly string[], question: GitQuestion): Promise<string> {
+  return answered(args, await runGitWithoutBlocking(cwd, args, { maxBuffer: SCAN_GIT_BUFFER, question }));
 }
 
 /** The stdout of Git's `args`, which gave `result`; throws how it failed. */
@@ -187,8 +187,8 @@ function answered(args: readonly string[], result: GitResult): string {
   return result.stdout;
 }
 
-function gitMaybe(cwd: string, args: readonly string[]): string | null {
-  const result = runGit(cwd, args);
+function gitMaybe(cwd: string, args: readonly string[], question: GitQuestion): string | null {
+  const result = runGit(cwd, args, { question });
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
@@ -201,8 +201,8 @@ function nulList(text: string): string[] {
  * `--no-renames` a rename is its new path, and Git needs no blob it would fetch to detect one: lazy fetch is off.
  */
 async function diffPaths(root: string, against: string): Promise<string[]> {
-  const changed = nulList(await gitWithoutBlocking(root, ["diff", "--name-only", "--no-renames", "--relative", "--diff-filter=ACMRTUXB", "-z", against, "--"]));
-  const untracked = nulList(await gitWithoutBlocking(root, ["ls-files", "--others", "--exclude-standard", "-z", "--"]));
+  const changed = nulList(await gitWithoutBlocking(root, ["diff", "--name-only", "--no-renames", "--relative", "--diff-filter=ACMRTUXB", "-z", against, "--"], "list-changed-files"));
+  const untracked = nulList(await gitWithoutBlocking(root, ["ls-files", "--others", "--exclude-standard", "-z", "--"], "list-changed-files"));
   return [...new Set([...changed, ...untracked])].sort((left, right) => left.localeCompare(right));
 }
 
@@ -234,7 +234,7 @@ export function staysInRulesFolder(name: string): boolean {
  * on some platform is left out ({@link staysInRulesFolder}).
  */
 function refRuleEntries(root: string, resolved: string): RefEntry[] {
-  return nulList(git(root, ["ls-tree", "-r", "-z", `${resolved}:${WORKTREE_RULES_FOLDER}`])).flatMap(entry => {
+  return nulList(git(root, ["ls-tree", "-r", "-z", `${resolved}:${WORKTREE_RULES_FOLDER}`], "read-objects")).flatMap(entry => {
     const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/su.exec(entry);
     if (match === null) return [];
     const [, mode, type, object, name] = match as unknown as [string, string, string, string, string];
@@ -277,9 +277,9 @@ function writeRefEntry(target: string, { mode, type }: RefEntry, blob: Buffer | 
  * commit throws: a typo must not pass as a scan with no rules.
  */
 async function rulesAtRef(root: string, ref: string, scratch: string, installed: RuleCatalog): Promise<RefRules> {
-  const resolved = gitMaybe(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  const resolved = gitMaybe(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], "read-history");
   if (resolved === null) throw new Error(`--rules-ref ${ref} is not a commit in ${root}`);
-  if (runGit(root, ["cat-file", "-e", `${resolved}:${WORKTREE_RULES_FOLDER}`]).status !== 0) return { documents: [], skipped: [] };
+  if (runGit(root, ["cat-file", "-e", `${resolved}:${WORKTREE_RULES_FOLDER}`], { question: "read-objects" }).status !== 0) return { documents: [], skipped: [] };
   const copy = join(scratch, "rules-ref");
   const folder = join(copy, WORKTREE_RULES_FOLDER);
   mkdirSync(folder, { recursive: true });
@@ -493,7 +493,7 @@ function position(line: number, column: number): ScanPosition {
 /** The checkout `options.repo` is in, once the options that depend on the scope are checked. */
 function scanRoot(options: HeadlessScanOptions): string {
   const requested = realpathSync(resolve(options.repo));
-  const top = gitMaybe(requested, ["rev-parse", "--show-toplevel"]);
+  const top = gitMaybe(requested, ["rev-parse", "--show-toplevel"], "locate-checkout");
   if (top === null) throw new Error(`${requested} is not inside a Git checkout`);
   const root = realpathSync(top);
   if (options.base !== undefined && options.scope !== "git-diff") throw new Error("--base applies only to --scope git-diff");
@@ -536,9 +536,9 @@ async function scanTarget(options: HeadlessScanOptions, root: string): Promise<{
   }
   if (options.scope !== "git-diff") return { base: null, paths: null };
   if (options.base === undefined) {
-    return { base: null, paths: await diffPaths(root, gitMaybe(root, ["rev-parse", "--verify", "--quiet", "HEAD"]) === null ? git(root, ["hash-object", "-t", "tree", "/dev/null"]).trim() : "HEAD") };
+    return { base: null, paths: await diffPaths(root, gitMaybe(root, ["rev-parse", "--verify", "--quiet", "HEAD"], "read-head") === null ? git(root, ["hash-object", "-t", "tree", "/dev/null"], "read-objects").trim() : "HEAD") };
   }
-  const mergeBase = gitMaybe(root, ["merge-base", options.base, "HEAD"]);
+  const mergeBase = gitMaybe(root, ["merge-base", options.base, "HEAD"], "read-history");
   if (mergeBase === null) throw new Error(`--base ${options.base} has no merge base with HEAD in ${root}`);
   return { base: { ref: options.base, mergeBase }, paths: await diffPaths(root, mergeBase) };
 }
@@ -864,8 +864,8 @@ async function scanReport(
     repository,
     checkout: {
       path: root,
-      head: gitMaybe(root, ["rev-parse", "--verify", "--quiet", "HEAD"]),
-      ref: gitMaybe(root, ["symbolic-ref", "--quiet", "HEAD"]),
+      head: gitMaybe(root, ["rev-parse", "--verify", "--quiet", "HEAD"], "read-head"),
+      ref: gitMaybe(root, ["symbolic-ref", "--quiet", "HEAD"], "read-head"),
     },
     scope: options.scope,
     base,

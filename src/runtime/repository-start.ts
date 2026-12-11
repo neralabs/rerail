@@ -4,6 +4,7 @@ import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { rerailRunsIn, type CheckoutContext, type EffectiveRule, type RepositoryKey, type RepositoryStartState, type RepositoryStatus } from "../engine/catalog/repository-model.js";
 import { idRefusedNotice, readCloneIdAt, repositoryFolderName, repositoryIdentityLocation, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
+import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { isHomeFolder } from "../engine/catalog/checkout-control.js";
 import {
   checkoutAcceptance,
@@ -58,6 +59,53 @@ const START_TABLES = [getTableName(repositories), getTableName(checkouts)];
  */
 function hasStartTables(database: Pick<RerailDatabase, "$client">): boolean {
   return START_TABLES.every(table => holdsTable(database.$client, table));
+}
+
+/** What `rerail status` reads once for a workspace: its Git location, start state, recorded checkout and acceptance. */
+export interface WorkspaceStatusRead {
+  readonly location: RepositoryIdentityLocation;
+  readonly state: RepositoryStartState;
+  readonly checkout: CheckoutContext | undefined;
+  readonly unaccepted: boolean;
+}
+
+/**
+ * {@link workspaceStartState}, the checkout's Git location, recorded checkout context and whether it is unaccepted,
+ * read over a single read-only database open and a single Git lookup.
+ */
+export function readWorkspaceStatus(
+  workspace: string,
+  databasePath = defaultRerailDatabasePath(),
+): WorkspaceStatusRead {
+  const location = repositoryIdentityLocation(workspace);
+  if (!existsSync(databasePath)) {
+    return { location, state: stateOf(STOPPED), checkout: undefined, unaccepted: false };
+  }
+  let gitAvailable = true;
+  try {
+    gitExecutable();
+  } catch (error) {
+    if (error instanceof GitUnavailableError) gitAvailable = false;
+    else throw error;
+  }
+  const database = openRerailDatabase(databasePath, { readonly: true });
+  try {
+    if (!hasStartTables(database) || !gitAvailable) {
+      return { location, state: stateOf(STOPPED), checkout: undefined, unaccepted: false };
+    }
+    const checkout = lookupCheckoutAt(database, location);
+    const state = stateOf(checkoutStatus(database, checkout));
+    const unaccepted = state !== "stopped" && checkout !== undefined && checkoutAcceptance(database, checkout) === "unaccepted";
+    return { location, state, checkout, unaccepted };
+  } finally {
+    database.$client.close();
+  }
+}
+
+/** The status line for a checkout recorded only by its remote that no person has accepted yet. */
+export function unacceptedStatusMessage(name: string): string {
+  return `A coding agent's session recorded ${name} by its remote alone, so Rerail runs none of that repository's rules here `
+    + "until a person runs rerail start here, in a terminal of their own.\n";
 }
 
 /**
@@ -165,8 +213,7 @@ export function unacceptedStatus(workspace: string, name: string, state: Reposit
     return checkout !== undefined && checkoutAcceptance(database, checkout) === "unaccepted";
   });
   if (unaccepted !== true) return undefined;
-  return `A coding agent's session recorded ${name} by its remote alone, so Rerail runs none of that repository's rules here `
-    + "until a person runs rerail start here, in a terminal of their own.\n";
+  return unacceptedStatusMessage(name);
 }
 
 /** The clone id the checkout at `location` was recorded with, as its lookup gives it ({@link CheckoutContext.recordedCloneId}); read-only. */

@@ -155,7 +155,7 @@ const PATHS_PER_DIFF = 200;
 /** `git diff --unified=0` between a commit and the working files, or between two commits limited to `paths`. */
 async function diffText(repo: string, from: string, to: string | null, paths: readonly string[] = []): Promise<Map<string, RawHunk[]>> {
   const args = [...DIFF_ARGS, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", from, ...(to === null ? [] : [to])];
-  const text = await gitReadAsync(repo, paths.length === 0 ? args : [...args, "--", ...paths.map(path => `:(literal)${path}`)], DIFF_OPTIONS);
+  const text = await gitReadAsync(repo, paths.length === 0 ? args : [...args, "--", ...paths.map(path => `:(literal)${path}`)], { ...DIFF_OPTIONS, question: "list-changed-files" });
   if (text === undefined) throw new Error(`git diff ${from} ${to ?? "(working files)"} failed in ${repo}`);
   return parseDiff(text);
 }
@@ -165,7 +165,7 @@ async function diffText(repo: string, from: string, to: string | null, paths: re
  * `paths`, a few at a time, so neither a long list of paths nor a large diff elsewhere reaches a command line or memory.
  */
 async function diffHunks(repo: string, from: string, to: string, paths: ReadonlySet<string>): Promise<Map<string, RawHunk[]>> {
-  const listed = await gitReadAsync(repo, [...DIFF_ARGS, "--name-only", "-z", "--end-of-options", from, to], DIFF_OPTIONS);
+  const listed = await gitReadAsync(repo, [...DIFF_ARGS, "--name-only", "-z", "--end-of-options", from, to], { ...DIFF_OPTIONS, question: "list-changed-files" });
   if (listed === undefined) throw new Error(`git diff ${from} ${to} failed in ${repo}`);
   const changed = listed.split("\0").filter(path => path !== "" && paths.has(path));
   const hunks = new Map<string, RawHunk[]>();
@@ -260,7 +260,7 @@ function anchorOf(path: string, text: FileLines, lines: readonly { readonly lo: 
 
 /** `path` at `revision`, as lines; null when the revision has no such file. A blob is read as it is, never textconv'd. */
 async function fileLines(repo: string, revision: string, path: string): Promise<FileLines> {
-  const text = await gitReadAsync(repo, ["cat-file", "blob", `${revision}:${path}`], { maxBuffer: 64 * 1024 * 1024 });
+  const text = await gitReadAsync(repo, ["cat-file", "blob", `${revision}:${path}`], { maxBuffer: 64 * 1024 * 1024, question: "read-objects" });
   if (text === undefined) return null;
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
@@ -311,7 +311,7 @@ export class OverlapReader {
     const key = `${revision}:${path}`;
     let blob = this.#blobs.get(key);
     if (blob === undefined) {
-      blob = gitReadAsync(this.repo, ["rev-parse", "--verify", "--quiet", `${revision}:${path}`]).then(output => output?.trim() || null);
+      blob = gitReadAsync(this.repo, ["rev-parse", "--verify", "--quiet", `${revision}:${path}`], { question: "read-objects" }).then(output => output?.trim() || null);
       this.#blobs.set(key, blob);
     }
     return blob;
@@ -392,7 +392,7 @@ async function untrackedSig(root: string, path: string, budget: { left: number }
 export async function workspaceRanges(root: string, base: string): Promise<Map<string, RefHunk[]>> {
   const ranges = new Map<string, RefHunk[]>();
   for (const [path, hunks] of await diffText(root, base, null)) ranges.set(path, hunks.map(refHunk));
-  const untracked = await gitReadAsync(root, ["ls-files", "--others", "--exclude-standard", "-z"], DIFF_OPTIONS) ?? "";
+  const untracked = await gitReadAsync(root, ["ls-files", "--others", "--exclude-standard", "-z"], { ...DIFF_OPTIONS, question: "list-changed-files" }) ?? "";
   const budget = { left: UNTRACKED_BYTES };
   for (const path of untracked.split("\0").filter(item => item !== "")) ranges.set(path, [{ lo: 0.5, hi: 0.5, sig: await untrackedSig(root, path, budget), text: "(new file)" }]);
   return ranges;

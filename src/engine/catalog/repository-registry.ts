@@ -1726,7 +1726,7 @@ async function worktreeList(checkout: string, signal: AbortSignal | undefined): 
   let result;
   try {
     // Git looks at each worktree it lists; one on a share that does not answer holds Git until its timeout, not Rerail.
-    result = await runGitAsync(checkout, ["worktree", "list", "--porcelain"], { signal });
+    result = await runGitAsync(checkout, ["worktree", "list", "--porcelain"], { signal, question: "list-worktrees" });
   } catch (error) {
     if (error instanceof GitUnavailableError) return undefined;
     throw error;

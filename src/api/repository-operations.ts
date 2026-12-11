@@ -29,7 +29,7 @@ import {
   type RuleSuppressions,
 } from "../engine/catalog/repository-model.js";
 import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
-import { idRefusedNotice, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
+import { idRefusedNotice, placeWithoutBlocking, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
 import {
   acceptCheckout,
   checkoutStatus,
@@ -697,7 +697,10 @@ export async function checkoutOnDisk(target: Target): Promise<string> {
 
 /** The first of `present` that Git reads as a main checkout, not a linked worktree, asking about one at a time. */
 async function mainCheckout<C extends { readonly checkoutPath: string }>(present: readonly C[]): Promise<C | undefined> {
-  for (const checkout of present) if ((await repositoryIdentityLocationAsync(checkout.checkoutPath)).main) return checkout;
+  for (const checkout of present) {
+    const location = await placeWithoutBlocking(checkout.checkoutPath) ?? await repositoryIdentityLocationAsync(checkout.checkoutPath);
+    if (location.main) return checkout;
+  }
   return undefined;
 }
 

@@ -10,6 +10,9 @@
 //                   told otherwise, and a console program (git, node, npm, PowerShell) started by a process with no
 //                   console, as Rerail 0.1.3's daemon was, opens a console window that Windows Terminal brings to the
 //                   front. One missed option opened a window every few seconds while that daemon ran Git.
+//   git-starts      startGit and runGitSync of src/engine/git-start.ts, anywhere in src/. Every Git process Rerail
+//                   starts goes through src/engine/git.ts so safe config, lazy-fetch protection, the filter-driver
+//                   guard and per-question Git start counting apply to every start.
 //   program-path    With child-process: a call to one of its starters that names the program by a literal that is not
 //                   an absolute path. Windows looks for such a program in the current folder first, and Rerail runs
 //                   inside repositories it does not trust.
@@ -144,6 +147,14 @@ export const RULES = [
     covers: inSrc,
     message: "loads node:child_process; import spawn, spawnSync, execFile or execFileSync from src/engine/child-process.ts instead, which hides the child's window on Windows",
     programPath: true,
+  },
+  {
+    id: "git-starts",
+    owner: "src/engine/git.ts",
+    modules: ["src/engine/git-start"],
+    names: ["startGit", "runGitSync"],
+    covers: inSrc,
+    message: "starts Git through git-start directly; run Git through src/engine/git.ts so safe config, lazy-fetch protection, the filter-driver guard and Git start counting apply",
   },
   {
     id: "file-replace",

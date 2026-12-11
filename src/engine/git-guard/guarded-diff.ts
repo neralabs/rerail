@@ -6,6 +6,7 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { GitQuestion } from "../git-start.js";
 import { listedLater, MAX_LISTING_BYTES, stdoutOrFailure, unanswered, type GitVariables, type Guard } from "./call-guard.js";
 import {
   definesNoDriver, GITLINK_LISTING, nameDiff, outsideSubmodules, recordsNoSubmodule, repositoryConfig, UNASKED, withChangedSubmodules, worktreeIndex,
@@ -22,6 +23,7 @@ export interface StartOptions {
   /** The most bytes Git may print to stderr; `maxBuffer` by default. */
   readonly maxErrorBuffer?: number;
   readonly timeout?: number;
+  readonly question?: GitQuestion | undefined;
 }
 
 /** Starts `git -C <cwd> <args>`, one Git of a call that does not block, within what is left of the call's time limit. */
@@ -75,13 +77,13 @@ export async function guardedCall(start: StartLater, { cwd, args, options }: Dif
 function asker(start: StartLater, cwd: string, env: GitVariables): Ask {
   return async (args, most = MAX_LISTING_BYTES) => {
     // Stderr keeps the default's cap whatever stdout's: what a question prints there does not change its answer.
-    return stdoutOrFailure(await start(cwd, args, { env, maxBuffer: most, maxErrorBuffer: MAX_LISTING_BYTES }));
+    return stdoutOrFailure(await start(cwd, args, { env, maxBuffer: most, maxErrorBuffer: MAX_LISTING_BYTES, question: "guard-check" }));
   };
 }
 
 /** The guard's questions in `folder`, each with what it sets ({@link listedLater}). */
 function guardAsker(start: StartLater, folder: string): (args: readonly string[], options?: StartOptions) => Promise<string | GitRun> {
-  return async (args, options) => stdoutOrFailure(await start(folder, args, options));
+  return async (args, options) => stdoutOrFailure(await start(folder, args, { ...options, question: "guard-check" }));
 }
 
 /** The repository a guarded diff runs in, as `submodule-state.ts` asks it: its index found in process. */
@@ -174,6 +176,6 @@ async function holdsNoEntry(start: StartLater, folder: string, gitFolder: string
   if (config === undefined) return false;
   if (!existsSync(config)) return true;
   // `--file` reads that one file and no other config, whatever the environment names.
-  const listed = await start(folder, ["config", "-z", "--list", "--file", config], { maxBuffer: MAX_LISTING_BYTES });
+  const listed = await start(folder, ["config", "-z", "--list", "--file", config], { maxBuffer: MAX_LISTING_BYTES, question: "guard-check" });
   return listed.status === 0 && listed.stdout === "";
 }

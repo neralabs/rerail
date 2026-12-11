@@ -22,8 +22,9 @@ import {
 } from "./activation-cli.js";
 import { CustomerActivationManager, CustomerProfileStore } from "../activation/customer-profile.js";
 import {
-  idRefusedStatus, onRuleCount, readOnlyStartState, startedRepositories, stopRerail, unacceptedStatus, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
+  idRefusedStatus, onRuleCount, readOnlyStartState, readWorkspaceStatus, startedRepositories, stopRerail, unacceptedStatusMessage, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
 } from "../runtime/repository-start.js";
+import type { CheckoutContext } from "../engine/catalog/repository-model.js";
 import { repositoryFolderName, repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { checkSetupAnswer, setupAgents, setupPacks, startRerail } from "./repository-setup.js";
@@ -324,10 +325,11 @@ async function runStatusCommand(home: string): Promise<number> {
   const agents = await connectedCodingAgents(home, install);
   // First, since every other step a line below names runs through the launcher, which needs the install back.
   if (install === "gone") process.stdout.write(`${goneInstallLine(home, agents)}\n`);
-  process.stdout.write(workspaceStatusBesideUpgrade(process.cwd()));
+  const status = workspaceStatusBesideUpgrade(home, process.cwd());
+  process.stdout.write(status.line);
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
-  for (const line of ruleMigrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
+  for (const line of ruleMigrationStatusLines(home, status.checkout)) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
   printCodingAgentDataAccess(agents);
   return code;
@@ -364,30 +366,31 @@ function neverSetUp(home: string, lookup: DaemonLookup, install: ManagedInstall)
  * {@link workspaceStatus}, or, while another process holds the database's write lock to upgrade it, that it cannot tell
  * yet and why. Only this line reads the database, so the rest of the status still prints.
  */
-function workspaceStatusBesideUpgrade(workspace: string): string {
+function workspaceStatusBesideUpgrade(home: string, workspace: string): { readonly line: string; readonly checkout: CheckoutContext | undefined } {
   try {
-    return workspaceStatus(workspace);
+    return workspaceStatus(home, workspace);
   } catch (error) {
     if (!(error instanceof DatabaseUpgradeWaitError)) throw error;
     const until = error.underway === undefined ? "while another process holds the database" : "until the database upgrade finishes";
-    return `Rerail in ${repositoryFolderName(repositoryIdentityLocation(workspace))}: unknown ${until}. Run rerail status again then.\n`;
+    return {
+      line: `Rerail in ${repositoryFolderName(repositoryIdentityLocation(workspace))}: unknown ${until}. Run rerail status again then.\n`,
+      checkout: undefined,
+    };
   }
 }
 
-/** What `rerail status` says of Rerail in `workspace`. */
-function workspaceStatus(workspace: string): string {
-  const state = workspaceStartState(workspace);
-  const location = repositoryIdentityLocation(workspace);
+/** What `rerail status` says of Rerail in `workspace`, reusing the resolved checkout for migration status lines. */
+function workspaceStatus(home: string, workspace: string): { readonly line: string; readonly checkout: CheckoutContext | undefined } {
+  const { location, state, checkout, unaccepted } = readWorkspaceStatus(workspace, join(home, RERAIL_DATABASE_FILE));
   const name = repositoryFolderName(location);
   const refused = idRefusedStatus(location, name, state);
-  if (refused !== undefined) return refused;
-  const unaccepted = unacceptedStatus(workspace, name, state);
-  if (unaccepted !== undefined) return unaccepted;
+  if (refused !== undefined) return { line: refused, checkout };
+  if (unaccepted) return { line: unacceptedStatusMessage(name), checkout };
   // Without a Git Rerail can run, every folder reads as no repo; say what is actually missing.
-  if (!location.git && state === "stopped") return noRepoStatus(workspace);
-  if (state === "stopped") return `Rerail is stopped in ${name}. Start it with rerail start.\n`;
-  if (state === "not-set-up") return `Rerail is on in ${name}, which is not set up yet. Set it up with rerail start.\n`;
-  return `Rerail is on in ${name}.\n`;
+  if (!location.git && state === "stopped") return { line: noRepoStatus(workspace), checkout };
+  if (state === "stopped") return { line: `Rerail is stopped in ${name}. Start it with rerail start.\n`, checkout };
+  if (state === "not-set-up") return { line: `Rerail is on in ${name}, which is not set up yet. Set it up with rerail start.\n`, checkout };
+  return { line: `Rerail is on in ${name}.\n`, checkout };
 }
 
 /**
@@ -401,15 +404,14 @@ function noRepoStatus(workspace: string): string {
     : `Rerail needs Git to tell whether this is a repo, and found none where it looks: ${git.looked.join(", ")}. Install Git, then run rerail status again.\n`;
 }
 
-/** Concise status lines for machine-local library rules attached to `workspace`'s repository; empty when clean or unreadable. */
-function ruleMigrationStatusLines(home: string, workspace: string): string[] {
+/** Concise status lines for machine-local library rules attached to `checkout`'s repository; empty when clean or unreadable. */
+function ruleMigrationStatusLines(home: string, checkout: CheckoutContext | undefined): string[] {
+  if (checkout === undefined) return [];
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return [];
   let database;
   try {
     database = openRerailDatabase(databasePath, { readonly: true });
-    const checkout = lookupCheckout(database, workspace);
-    if (checkout === undefined) return [];
     return libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey);
   } catch {
     return [];
