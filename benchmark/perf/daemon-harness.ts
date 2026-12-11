@@ -276,6 +276,56 @@ export async function stopDaemon(daemon: Daemon, env = inheritedEnv()): Promise<
 }
 
 /**
+ * Stops a daemon recorded in `rerailHome/daemon.json` that another process (such as a cold-start hook) launched: asks
+ * the CLI to stop it cleanly, then falls back to killing its process tree on Windows (`taskkill /T /F`) or its pid on
+ * Unix (never a negative pid on Windows).
+ */
+export async function stopRecordedDaemon(rerailHome: string, env = inheritedEnv()): Promise<void> {
+  const stateFile = join(rerailHome, "daemon.json");
+  let recordedPid: number | undefined;
+  try {
+    recordedPid = DaemonStatePid.parse(JSON.parse(readFileSync(stateFile, "utf8"))).pid;
+  } catch {
+    // No state file yet, or unreadable.
+  }
+  try {
+    if (existsSync(stateFile)) {
+      await run(process.execPath, [join(ROOT, "dist", "cli", "cli.js"), "daemon", "stop"], {
+        env: { ...env, RERAIL_HOME: rerailHome },
+        timeout: 30_000,
+        windowsHide: true,
+      });
+    }
+  } catch {
+    // Fall through to process-tree cleanup below.
+  }
+  if (recordedPid === undefined || recordedPid <= 0) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill.exe", ["/PID", String(recordedPid), "/T", "/F"], { timeout: 5_000, windowsHide: true });
+    return;
+  }
+  try {
+    process.kill(recordedPid, "SIGTERM");
+  } catch {
+    return;
+  }
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(recordedPid, 0);
+    } catch {
+      return;
+    }
+    await delay(50);
+  }
+  try {
+    process.kill(recordedPid, "SIGKILL");
+  } catch {
+    // Already exited.
+  }
+}
+
+/**
  * The daemon as its own process group, once its state file is written, it answers the authenticated /healthz, and it
  * has read the installed packs' rule files (daemon.log says `rule packs: ...`): a session opened while it still reads
  * them can go on with no rule at all. A start that fails stops what it started.
@@ -293,7 +343,8 @@ export async function startDaemon(
   const child = spawn(process.execPath, [...launch.node, launch.daemonEntry, "--dev", "--port", "0", "--state-file", stateFile], {
     cwd,
     env,
-    detached: true,
+    detached: process.platform !== "win32",
+    windowsHide: true,
     stdio: ["ignore", log, log],
   });
   closeSync(log);

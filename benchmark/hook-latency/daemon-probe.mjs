@@ -6,7 +6,7 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import http from "node:http";
 import { Session } from "node:inspector/promises";
-import { syncBuiltinESMExports } from "node:module";
+import moduleApi, { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
@@ -14,10 +14,12 @@ import { pathToFileURL } from "node:url";
 const traceFile = process.env.RERAIL_BENCH_DAEMON_TRACE_FILE;
 const profileFile = process.env.RERAIL_BENCH_CPU_PROFILE;
 const summaryFile = process.env.RERAIL_BENCH_DAEMON_SUMMARY_FILE;
+const timelineFile = process.env.RERAIL_BENCH_TIMELINE_FILE;
 const repoRoot = process.env.RERAIL_BENCH_ROOT;
 
 if (traceFile && repoRoot) {
   const now = () => performance.timeOrigin + performance.now();
+  const hrUs = () => Number(process.hrtime.bigint() / 1000n);
   const als = new AsyncLocalStorage();
 
   const counters = {
@@ -57,7 +59,25 @@ if (traceFile && repoRoot) {
   const origSpawn = childProcess.spawn;
   childProcess.spawn = function patchedSpawn(...args) {
     if (counting) counters.spawnCalls += 1;
-    return origSpawn.apply(this, args);
+    const child = origSpawn.apply(this, args);
+    if (timelineFile && child?.stderr) {
+      let pending = "";
+      child.stderr.on("data", (chunk) => {
+        pending += String(chunk);
+        const lines = pending.split(/\r?\n/);
+        pending = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line.includes("RERAIL_TIMELINE")) {
+            try {
+              appendFileSync(timelineFile, `${JSON.stringify({ atMs: now(), pid: child.pid ?? null, line })}\n`);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      });
+    }
+    return child;
   };
   const origExecFile = childProcess.execFile;
   childProcess.execFile = function patchedExecFile(...args) {
@@ -78,24 +98,67 @@ if (traceFile && repoRoot) {
     }
   });
 
-  // Wrap SessionLanes.prototype.run on the built dist ESM module so we capture exact queue wait vs run time.
-  const lanesUrl = pathToFileURL(join(repoRoot, "dist", "runtime", "session-lanes.js")).href;
-  const { SessionLanes } = await import(lanesUrl);
-  const origLaneRun = SessionLanes.prototype.run;
-  SessionLanes.prototype.run = function patchedLaneRun(laneKey, operation) {
-    const reqRec = als.getStore();
-    const queuedAt = now();
-    const entry = { laneKey, queuedAt, enterAt: null, doneAt: null };
-    if (reqRec) reqRec.lanes.push(entry);
-    return origLaneRun.call(this, laneKey, async () => {
-      entry.enterAt = now();
-      try {
-        return await operation();
-      } finally {
-        entry.doneAt = now();
-      }
+  function wrapSessionLanesClass(SessionLanesCtor) {
+    if (!SessionLanesCtor?.prototype?.run || SessionLanesCtor.prototype.run.__rerailBenchWrapped) return;
+    const origLaneRun = SessionLanesCtor.prototype.run;
+    const wrapped = function patchedLaneRun(laneKey, operation) {
+      const reqRec = als.getStore();
+      const queuedAt = now();
+      const entry = { laneKey, queuedAt, enterAt: null, doneAt: null };
+      if (reqRec) reqRec.lanes.push(entry);
+      return origLaneRun.call(this, laneKey, async () => {
+        entry.enterAt = now();
+        try {
+          return await operation();
+        } finally {
+          entry.doneAt = now();
+        }
+      });
+    };
+    wrapped.__rerailBenchWrapped = true;
+    SessionLanesCtor.prototype.run = wrapped;
+  }
+
+  // Expose wrapper for bundled dist/cli/daemon-entry.js via synchronous ESM load hook (no product test hooks).
+  const WRAP_SYM = Symbol.for("rerail.bench.wrapSessionLanes");
+  globalThis[WRAP_SYM] = wrapSessionLanesClass;
+  if (typeof moduleApi.registerHooks === "function") {
+    moduleApi.registerHooks({
+      load(url, context, nextLoad) {
+        const result = nextLoad(url, context);
+        if (url.endsWith("/dist/cli/daemon-entry.js") && result.source !== undefined) {
+          const text = typeof result.source === "string" ? result.source : Buffer.from(result.source).toString("utf8");
+          const marker = "var SessionLanes = class {";
+          const idx = text.indexOf(marker);
+          if (idx !== -1) {
+            // Find the end of the class body (matching closing brace) and wrap SessionLanes immediately after.
+            let depth = 0;
+            let pos = idx + marker.length - 1;
+            for (; pos < text.length; pos += 1) {
+              if (text[pos] === "{") depth += 1;
+              else if (text[pos] === "}") {
+                depth -= 1;
+                if (depth === 0) break;
+              }
+            }
+            const end = text[pos + 1] === ";" ? pos + 2 : pos + 1;
+            const patched = `${text.slice(0, end)}\nglobalThis[Symbol.for("rerail.bench.wrapSessionLanes")]?.(SessionLanes);${text.slice(end)}`;
+            return { ...result, source: patched };
+          }
+        }
+        return result;
+      },
     });
-  };
+  }
+
+  // Also wrap unbundled dist/runtime/session-lanes.js for tsx / unbundled runs.
+  try {
+    const lanesUrl = pathToFileURL(join(repoRoot, "dist", "runtime", "session-lanes.js")).href;
+    const { SessionLanes } = await import(lanesUrl);
+    wrapSessionLanesClass(SessionLanes);
+  } catch {
+    // Unbundled module may not exist in minimal layouts; bundled hook above covers dist/cli/daemon-entry.js.
+  }
 
   // Wrap http.Server.prototype.emit to trace every incoming HTTP and engine-socket request.
   const origServerEmit = http.Server.prototype.emit;
@@ -103,18 +166,23 @@ if (traceFile && repoRoot) {
     if (event !== "request") return origServerEmit.call(this, event, ...args);
     const [incoming, response] = args;
     const reqInAt = now();
+    const reqInUs = hrUs();
     const urlPath = (incoming.url ?? "").split("?")[0];
     const rec = {
       method: incoming.method ?? "",
       path: urlPath,
       url: incoming.url ?? "",
       reqInAt,
+      reqInUs,
       bodyEndAt: null,
+      bodyEndUs: null,
       resFinishAt: null,
+      resFinishUs: null,
       status: null,
       eventId: null,
       eventKind: null,
       toolName: null,
+      sessionId: null,
       lanes: [],
     };
     const isEvent = incoming.method === "POST" && urlPath === "/events";
@@ -126,12 +194,14 @@ if (traceFile && repoRoot) {
     }
     incoming.once("end", () => {
       rec.bodyEndAt = now();
+      rec.bodyEndUs = hrUs();
       if (isEvent && chunks.length > 0) {
         try {
           const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
           rec.eventId = body?.event?.eventId ?? null;
           rec.eventKind = body?.event?.kind ?? null;
           rec.toolName = body?.event?.toolName ?? null;
+          rec.sessionId = body?.event?.sessionId ?? body?.event?.session?.sessionId ?? null;
         } catch {
           // ignore
         }
@@ -139,6 +209,7 @@ if (traceFile && repoRoot) {
     });
     response.once("finish", () => {
       rec.resFinishAt = now();
+      rec.resFinishUs = hrUs();
       rec.status = response.statusCode;
       try {
         appendFileSync(traceFile, `${JSON.stringify(rec)}\n`);
