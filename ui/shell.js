@@ -11,7 +11,7 @@ import { attachmentWrites } from "./attachments.js";
 import { data, ui, panelRuleId, readScope, setScope, repoName, packById, packRuleOf, isAttached } from "./state.js";
 import { isWorktreePack } from "./derive.js";
 import { refreshNow, changeScope } from "./poll.js";
-import { bootRoute, parseRoute, repositoryUrl, urlFor } from "./routes.js";
+import { bootRoute, checkoutUrl, parseRoute, repositoryUrl, urlFor } from "./routes.js";
 import { resetPanelScroll } from "./render/panel.js";
 
 /* ---------- the page's render pass ---------- */
@@ -260,9 +260,12 @@ function resetRepositoryView() {
   closePanel();
 }
 
-/** Show repository `key`'s Overview, or with `null` the page that asks for a repository, as a new history entry. */
-export function showRepository(key) {
-  history.pushState(null, "", repositoryUrl(location.href, key));
+/**
+ * Show repository `key`'s Overview, scoped to its checkout at `checkout` when given, or with `null` the page that asks
+ * for a repository, as a new history entry.
+ */
+export function showRepository(key, checkout = null) {
+  history.pushState(null, "", checkout === null ? repositoryUrl(location.href, key) : checkoutUrl(location.href, key, checkout));
   pendingSession = null;
   resetRepositoryView();
   ui.view = "overview";

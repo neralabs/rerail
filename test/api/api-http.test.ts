@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ import {
   addAttachment,
   loadRuleCatalog,
   openRerailDatabase,
+  recordCheckout,
   type RerailDatabase,
   type CodeRuleViolation,
   SqliteAuditStore,
@@ -26,6 +28,7 @@ import {
   PACKAGE_ROOT,
   defaultRerailHome,
 } from "../../src/engine/index.js";
+import { runProgram } from "../support/processes/run-program.js";
 import { MOCK_CODE_RULES, MOCK_CONVERSATION_RULES } from "../../src/cli/index.js";
 import { SqliteSessionStore } from "../../src/runtime/index.js";
 import { codingAgentHome, codingAgentStates, registerHarnesses, registrationRoot } from "../../src/setup/index.js";
@@ -1023,8 +1026,8 @@ describe("Rerail API over HTTP", () => {
     addCheckout("/code/acme-web-feature", WEB, "a", false);
 
     expect((await getJson<{ repositories: unknown[] }>("/api/repositories")).repositories).toEqual([
-      { repositoryKey: WEB, name: "acme-web", aliases: [], setUp: true, configuredAt: 5, started: true, state: "started", followGitignore: true, checkoutCount: 2 },
-      { repositoryKey: "clone:landing", name: "landing-page", aliases: [], setUp: false, configuredAt: null, started: true, state: "not-set-up", followGitignore: true, checkoutCount: 0 },
+      { repositoryKey: WEB, name: "acme-web", aliases: [], setUp: true, configuredAt: 5, started: true, state: "started", followGitignore: true, checkoutCount: 2, activeCheckoutCount: 0 },
+      { repositoryKey: "clone:landing", name: "landing-page", aliases: [], setUp: false, configuredAt: null, started: true, state: "not-set-up", followGitignore: true, checkoutCount: 0, activeCheckoutCount: 0 },
     ]);
 
     // Stopping and starting act on the repository as a whole: a checkout's own value follows it again.
@@ -1074,6 +1077,86 @@ describe("Rerail API over HTTP", () => {
       expect(await readdir(join(home, ".claude"))).toEqual(before);
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("reads an unrecorded worktree's rules via API without FK errors, invalidates rules_activity cache on .rerail/rules edits, and aligns claimed tie audits across checkout history", async () => {
+    const git = (cwd: string, ...args: string[]): string =>
+      runProgram("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", ...args], { cwd }).trim();
+    const repoDir = join(realpathSync.native(root), "repo-main");
+    await mkdir(repoDir, { recursive: true });
+    git(repoDir, "init", "-q", "-b", "main");
+    await writeFile(join(repoDir, "README.md"), "# app\n");
+    git(repoDir, "add", ".");
+    git(repoDir, "commit", "-q", "-m", "init");
+
+    const { repositoryKey } = recordCheckout(database, repoDir, "person");
+    database.update(repositories).set({ configuredAt: 1, started: true }).where(eq(repositories.repositoryKey, repositoryKey)).run();
+
+    // 1. Add a linked worktree WITHOUT recording it in `checkouts`, with its own rule file.
+    const laterWt = join(root, "later-wt");
+    git(repoDir, "worktree", "add", "-q", "-b", "later", laterWt);
+    const laterPhysical = realpathSync.native(laterWt);
+    await mkdir(join(laterPhysical, ".rerail", "rules"), { recursive: true });
+    await writeFile(join(laterPhysical, ".rerail", "rules", "later-rule.json"), JSON.stringify({ ...MOCK_CODE_RULES[0]!, id: "later-rule" }));
+
+    const rulesResp = await app.request(`/api/repository/rules?checkout=${encodeURIComponent(laterPhysical)}`);
+    expect(rulesResp.status).toBe(200);
+    const rulesJson = await rulesResp.json() as { rules: Array<{ rule: { id: string } }> };
+    expect(rulesJson.rules.some(rule => rule.rule.id === "later-rule")).toBe(true);
+
+    const packsResp = await app.request(`/api/rule-packs?checkout=${encodeURIComponent(laterPhysical)}`);
+    expect(packsResp.status).toBe(200);
+
+    // 2. rules_activity cache must invalidate immediately when a rule is written into main's `.rerail/rules/`.
+    const activityPath = `/api/rules/activity?since=0&repository=${encodeURIComponent(repositoryKey)}`;
+    const beforeAct = await app.request(activityPath);
+    expect(beforeAct.status).toBe(200);
+    const beforeTag = beforeAct.headers.get("etag")!;
+    expect(Object.keys((await beforeAct.json() as { rules: Record<string, unknown> }).rules)).not.toContain("fresh-rule");
+
+    await mkdir(join(repoDir, ".rerail", "rules"), { recursive: true });
+    await writeFile(join(repoDir, ".rerail", "rules", "fresh-rule.json"), JSON.stringify({ ...MOCK_CODE_RULES[0]!, id: "fresh-rule" }));
+    const afterAct = await app.request(activityPath, { headers: { "if-none-match": beforeTag } });
+    expect(afterAct.status).toBe(200);
+    expect(Object.keys((await afterAct.json() as { rules: Record<string, unknown> }).rules)).toContain("fresh-rule");
+
+    // 3. A session opened in main that claimed a repository-owned tie audit in a sibling worktree must appear in
+    // that worktree's sessions_list, activity.sessions, and violations_list (and subdir `checkout=<wt>/src` resolves to `<wt>`).
+    const siblingWt = join(root, "sibling-wt");
+    git(repoDir, "worktree", "add", "-q", "-b", "sibling", siblingWt);
+    const siblingPhysical = realpathSync.native(siblingWt);
+    await mkdir(join(siblingPhysical, "src"), { recursive: true });
+    recordCheckout(database, siblingPhysical, "person");
+
+    sessionStore.openSession({ host: "codex", sessionId: "main-claimer", cwd: repoDir }, 1_000, repositoryKey);
+    const tieAuditId = auditStore.start({
+      sessionId: "main-claimer",
+      owner: "repository",
+      workspaceRoot: siblingPhysical,
+      scope: "touched-files",
+      mode: "steer",
+      attribution: "tie",
+      claimants: [{ sessionId: "main-claimer", agentId: "" }],
+      revision: 1,
+      catalogRevision: null,
+      ruleRevisions: [],
+      paths: ["src/a.ts"],
+    });
+    auditStore.finish(tieAuditId, {
+      status: "completed",
+      violations: [{ ...flagged, id: "tie-v1", path: "src/a.ts" }],
+    });
+
+    for (const checkoutParam of [siblingPhysical, join(siblingPhysical, "src")]) {
+      const q = `repository=${encodeURIComponent(repositoryKey)}&checkout=${encodeURIComponent(checkoutParam)}`;
+      const act = await getJson<{ sessions: { started: number; active: number; withViolations: number } }>(`/api/rules/activity?since=0&${q}`);
+      const sess = await getJson<{ sessions: Array<{ sessionId: string }>; total: number }>(`/api/sessions?${q}`);
+      const viols = await getJson<{ total: number }>(`/api/violations?since=0&${q}`);
+      expect(act.sessions).toMatchObject({ started: 1, active: 1, withViolations: 1 });
+      expect(sess.total).toBe(1);
+      expect(sess.sessions.map(s => s.sessionId)).toEqual(["main-claimer"]);
+      expect(viols.total).toBe(1);
     }
   });
 });

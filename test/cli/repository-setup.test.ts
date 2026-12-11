@@ -422,6 +422,15 @@ describe("set-up and rule packs from npm", { timeout: SETUP_TIMEOUT_MS }, () => 
     expect(asked.text()).toContain(`--packs typescript@${TYPESCRIPT[0]!.version}`);
   });
 
+  it("reports pack discovery progress while waiting on npm", async () => {
+    const setup = await fixture();
+    const steps: string[] = [];
+    const progress = { step: async <T>(label: string, run: () => Promise<T>) => { steps.push(label); return await run(); } };
+    await runSetup(agentIo(), request(setup, fakeSetupEnvironment({ packs: countingStore(["typescript"]), progress }), { answer: "yes", repo: setup.repo }));
+    await runSetup(agentIo(), request(setup, fakeSetupEnvironment({ packs: countingStore(["typescript"]), progress }), { answer: "pick-myself", repo: setup.repo }));
+    expect(steps).toEqual(["Looking for rule packs on npm", "Looking for rule packs on npm"]);
+  });
+
   it("offers every fetched pack, reading nothing in the repository, when the person picks packs themselves, and installs none until they pick", async () => {
     const setup = await fixture();
     const packs = countingStore(["typescript", "complexity"]);

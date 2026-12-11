@@ -32,7 +32,7 @@ import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 import { CALLER_CWD_HEADER } from "../../../src/engine/catalog/repository-model.js";
 import { MOCK_CONVERSATION_RULES } from "../../../src/cli/index.js";
-import { installPack, removeInstalledPacks } from "../../support/installed-packs.js";
+import { installPack, installPackDirectory, removeInstalledPacks, thirdPartyPack } from "../../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -774,6 +774,33 @@ describe("rule pack API", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "rule_packs_list", arguments: {} } }),
       }));
       expect(((await response.json()) as { result: { structuredContent: unknown } }).result.structuredContent).toMatchObject({ skipped: [{ reason }] });
+    } finally {
+      removeInstalledPacks();
+      stores.close();
+    }
+  });
+
+  it("names a pack left out for its core range in the shape the dashboard's API and an agent's rule_packs_list promise", async () => {
+    const root = realpathSync(await temporaryDirectory("rerail-rule-pack-api-core-range-"));
+    const databasePath = join(root, "rerail.sqlite");
+    const stores = new DatabaseApiStores(databasePath, {
+      health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
+      origin: () => "http://127.0.0.1:4737",
+    });
+    try {
+      installPackDirectory(thirdPartyPack(join(root, "copies"), "rerail-pack-acme", "acme", "0.3.0", "<0.1.0"), "rerail-pack-acme", undefined, "0.3.0");
+
+      // The schema is strict: what the catalog keeps for itself about a skipped pack stays out of the answer.
+      const listed = rulePackListSchema.parse(await (await createRerailApi(stores, operations, { version: "0.0.0-test" }).request("/api/rule-packs")).json());
+      expect(listed.skipped.map(skipped => [skipped.packageName, skipped.reason.startsWith("it is for Rerail <0.1.0")])).toEqual([["rerail-pack-acme", true]]);
+      const mcp = createRerailMcpHandler(stores, operations, { version: "0.0.0-test" });
+      const response = await mcp(new Request("http://localhost:4737/mcp", {
+        method: "POST",
+        headers: { host: "localhost:4737", "content-type": "application/json", accept: "application/json, text/event-stream", [CALLER_CWD_HEADER]: encodeURIComponent(root) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "rule_packs_list", arguments: {} } }),
+      }));
+      const answered = rulePackListSchema.parse(((await response.json()) as { result: { structuredContent: unknown } }).result.structuredContent);
+      expect(answered.skipped.map(skipped => skipped.packageName)).toEqual(["rerail-pack-acme"]);
     } finally {
       removeInstalledPacks();
       stores.close();
