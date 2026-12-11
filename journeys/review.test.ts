@@ -231,7 +231,7 @@ describe("the review page", () => {
     expect(renderIndex([], [JOURNEY], RUN)).not.toContain("Release candidate");
   });
 
-  it("puts each journey on the index as a row per platform of a square per step, in a column per run: this run's, then earlier runs newest first, then the latest release's", () => {
+  it("puts each journey on the index as a row per platform of a square per step, in a column per run: this run's, then the latest release's, then earlier runs newest first", () => {
     const now = reviewJourney(JOURNEY, [record([ran({ id: "a" }), ran({ id: "b", responseMs: 20_000 })]), record([ran({ id: "a" })], "win32-x64")]);
     const earlier = (builtAt: string, steps: StepRecord[], extra: Partial<HistoryRun> = {}): HistoryRun => ({ builtAt, runUrl: `https://example.test/runs/${builtAt.slice(8, 10)}`, records: [record(steps)], ...extra });
     const history = [
@@ -247,9 +247,9 @@ describe("the review page", () => {
     const html = renderIndex([now], [JOURNEY], { ...RUN, commit: "aaaaaaaaaaaa" }, history, release);
     expect(html.match(/<table>/gu), "one table").toHaveLength(1);
     expect(html, "a row or link for a journey the review no longer has").not.toContain("fresh-install");
-    // The columns: this run's, then Dec 6's, then Dec 5's, whatever order the history came in, each under the version it tested.
+    // The columns: this run's, the latest release's, then Dec 6's, then Dec 5's, whatever order the history came in, each under the version it tested.
     const heads = [...html.matchAll(/<th scope="col" class="run[^"]*"[^>]*>(.*?)<small>(.*?)<\/small>/gu)].map(([, when = "", under = ""]) => `${when.replace(/<[^>]+>/gu, "")} | ${under}`);
-    expect(heads).toEqual(["This run | Dec 7, 00:00<br>0.2.4", "Dec 6, 07:20 | 0.2.4", "Dec 5, 07:20 | 0.2.4-main.g0123456<br>a-branch", "Latest release | Dec 1, 07:20<br>0.2.3"]);
+    expect(heads).toEqual(["This run | Dec 7, 00:00<br>0.2.4", "Latest release | Dec 1, 07:20<br>0.2.3", "Dec 6, 07:20 | 0.2.4", "Dec 5, 07:20 | 0.2.4-main.g0123456<br>a-branch"]);
     // A row per platform with data in any run, Linux x64 first, each with a square per step in each run.
     const rows = [...html.matchAll(/<th scope="row" class="os frozen">(.*?)<\/th>(.*?)<\/tr>/gu)];
     expect(rows.map(([, os]) => os)).toEqual(["Linux x64", "Windows x64"]);

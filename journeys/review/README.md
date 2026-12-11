@@ -53,8 +53,8 @@ did not record. The regression ring compares scores, so a square can be ringed w
 ## Reading a page
 
 The index is one table: a block of rows per journey in the overall flow's order, a row per platform in it (Linux x64,
-macOS arm64, Windows x64), and a column per run: this run's first, then up to ten earlier runs, newest first, then
-the latest release's run, of the version npm's `latest` points at. A cell is
+macOS arm64, Windows x64), and a column per run: this run's first, then the latest release's run, of the version npm's
+`latest` points at, so the two compare side by side, then up to ten earlier runs, newest first. A cell is
 the platform's steps in that run, a square each coloured as above, so the steps line up from platform to platform
 and from run to run. A square links to its step's card in this run's column and to the run's page in the others.
 Earlier runs are judged with this run's budgets, so a column reads alike whenever its run was, and a square that

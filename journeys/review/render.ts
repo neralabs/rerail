@@ -683,7 +683,7 @@ figure{margin:14px 0 0}figcaption{font-size:12px;font-weight:600;color:var(--mut
 .history tbody th.journey{vertical-align:top;min-width:240px;max-width:340px;font-weight:400}.history th.journey .cellnote{display:block;margin-top:2px}
 .history tbody th.os{font-weight:400;font-size:12px;color:var(--muted-foreground);white-space:nowrap;min-width:0;max-width:none;vertical-align:middle}
 .history .strip{display:flex;gap:3px}.history .strip .sq{width:14px;height:14px;border-radius:3px;flex:none}.history .strip .sq .ico{width:10px;height:10px}
-.history td.release,.history th.release{box-shadow:inset 1px 0 0 var(--border)}.history td.then{padding:3px 4px 3px 12px}.history td.then .strip{gap:1px}.history td.then .strip .sq{width:6px;border-radius:1.5px}.history td.then .strip .sq .ico{display:none}.history td.then .sq.worse{box-shadow:0 4px 0 -1px var(--stuck)}
+.history td.release,.history th.release{box-shadow:inset -1px 0 0 var(--border);padding-right:12px}.history td.then{padding:3px 4px 3px 12px}.history td.then .strip{gap:1px}.history td.then .strip .sq{width:6px;border-radius:1.5px}.history td.then .strip .sq .ico{display:none}.history td.then .sq.worse{box-shadow:0 4px 0 -1px var(--stuck)}
 .history .frozen{position:sticky;z-index:1;box-sizing:border-box;background:var(--card)}.history thead .frozen{z-index:3;background:var(--background)}
 .history .frozen.journey{left:0;width:250px;min-width:250px;max-width:250px}.history .frozen.os{left:250px;width:96px;min-width:96px;max-width:96px}
 .history .frozen.now{left:346px;background:color-mix(in srgb,var(--brand) 6%,var(--card));box-shadow:inset -1px 0 0 var(--border)}.history thead .frozen.now{background:color-mix(in srgb,var(--brand) 10%,var(--background))}
@@ -795,7 +795,7 @@ export function reviewsOf(specs: readonly JourneySpec[], records: readonly Revie
 interface Column {
   /** This run's column links each square to its step's card; an earlier run's to that run's page. */
   current: boolean;
-  /** The latest release's run, the last column: what a square is compared with for the regression ring. */
+  /** The latest release's run, the column right after this run's: what a square is compared with for the regression ring. */
   release: boolean;
   run: { runUrl?: string; commit?: string; branch?: string; builtAt: string };
   /** The core version its records are of, such as `0.2.7-main.g4d417f3`; each, should they differ; none without records. */
@@ -898,9 +898,9 @@ function journeyRows(spec: JourneySpec, platforms: readonly string[], columns: r
 
 /**
  * The index: one table, a block of rows per reviewed journey in the overall flow's order, a row per platform in it, and
- * a column per run: this run's first, then up to {@link HISTORY_RUNS} earlier runs, newest first, then `release`, the
- * run of the version npm's `latest` points at, which every other column is compared with for regressions; each judged
- * with this run's budgets. A cell is the platform's steps in that run, a square each, so a journey reads as a tight matrix of
+ * a column per run: this run's first, then `release`, the run of the version npm's `latest` points at, which every other
+ * column is compared with for regressions, beside it, then up to {@link HISTORY_RUNS} earlier runs, newest first; each
+ * judged with this run's budgets. A cell is the platform's steps in that run, a square each, so a journey reads as a tight matrix of
  * platforms by steps, run by run. `specs` is every reviewed journey, in that order; one with no review in this run is
  * listed with no data, as is any step an earlier run did not record.
  */
@@ -912,8 +912,8 @@ export function renderIndex(reviews: readonly JourneyReview[], specs: readonly J
   const platforms = platformsOf([...records, ...earlier.flatMap((each) => each.records), ...(release?.records ?? [])]);
   const columns = [
     columnOf(reviews, platforms, true, run),
-    ...earlier.map((each) => columnOf(reviewsOf(ordered, each.records), platforms, false, each)),
     ...(release === undefined ? [] : [columnOf(reviewsOf(ordered, release.records), platforms, false, release, true)]),
+    ...earlier.map((each) => columnOf(reviewsOf(ordered, each.records), platforms, false, each)),
   ];
   // Named from every record of the release's run, so the key names it even where none is of a journey reviewed now.
   const releaseVersion = release === undefined ? undefined : [...new Set(release.records.map((record) => record.core))].join(", ") || "of no version";
@@ -922,8 +922,8 @@ export function renderIndex(reviews: readonly JourneyReview[], specs: readonly J
   // Every record of a run is of one candidate; were they not, each is named, so no page passes one off as another.
   const cores = [...new Set(records.map((record) => record.core))];
   const tags = [...new Set(cores.map((core) => releaseCandidate(core).tag))];
-  const before = earlier.length === 0 ? "" : `, then the ${earlier.length === 1 ? "run" : `${earlier.length} runs`} before it, newest first`;
-  const rest = `${before}${releaseVersion === undefined ? "" : `, and last the run of the latest release, ${releaseVersion}, which a square is compared with`}`;
+  const compared = releaseVersion === undefined ? "" : `, then the run of the latest release, ${releaseVersion}, which a square is compared with`;
+  const rest = `${compared}${earlier.length === 0 ? "" : `, then the ${earlier.length === 1 ? "run" : `${earlier.length} runs`} before this one, newest first`}`;
   const candidate =
     cores.length === 0
       ? `<h1>The overall flow, journey by journey</h1>`

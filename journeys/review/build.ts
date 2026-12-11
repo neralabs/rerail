@@ -15,7 +15,8 @@
  * without screenshots or the product's output. `--history` names a folder of earlier runs' such folders, one each; the
  * index shows their steps beside this run's (`readHistory`). A folder that holds no `run.json` is left out.
  * `--release` names a folder of such folders of runs of the latest release, the version npm's `latest` points at: the
- * index shows the newest last, and rings each step of the other runs that scored less than there (`readRelease`).
+ * index shows the newest right after this run, and rings each step of the other runs that scored less than there
+ * (`readRelease`).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -174,8 +175,8 @@ export function summaryLines(reviews: readonly JourneyReview[], missing: readonl
 
 /**
  * Writes `index.html` and a page per reviewed journey with records into `out`, and answers the summary's lines and the
- * headline. The index shows `history`'s runs beside this one, and `release`, the latest release's run, last: the run
- * each square is compared with for regressions.
+ * headline. The index shows `release`, the latest release's run, right after this one, as the run each square is
+ * compared with for regressions, then `history`'s runs.
  */
 export function buildReview(records: readonly ReviewRecord[], out: string, run: RunInfo, history: readonly HistoryRun[] = [], release?: HistoryRun): { summary: string[]; headline: string } {
   mkdirSync(out, { recursive: true });
