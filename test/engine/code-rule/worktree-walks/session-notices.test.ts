@@ -106,9 +106,9 @@ async function linkedOutside(root: string, files: readonly string[]): Promise<st
 
 /**
  * A bridge over `root` whose walk of the other worktrees (none here) takes its notices from `watch`, as the engine
- * service's walks share the engine's, opened, with its first walks done.
+ * service's walks share the engine's, opened, with its first walks done. Skip the turn checkpoints to test the first turn.
  */
-async function opened(root: string, watch: StampTreeWatch): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
+async function opened(root: string, watch: StampTreeWatch, warm = true): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
   const audits: CodeRuleEditBatch[] = [];
   const auditor: CodeRuleAuditor = {
     openWorkspace: async () => undefined,
@@ -127,9 +127,11 @@ async function opened(root: string, watch: StampTreeWatch): Promise<{ bridge: Co
   const bridge = new CodeRuleBridge(root, auditor, { worktreeWalks });
   bridges.push(bridge);
   await bridge.openWorkspace("session-1");
-  // The session's first walk of the other worktrees, after its first passes, hands the folder its watch; the next pass
-  // reads the folder whole with the watch up, and on Linux one more, once the watch took up the folders it walked.
-  for (let pass = 0; pass < 3; pass += 1) await bridge.checkpoint("turn");
+  if (warm) {
+    for (let pass = 0; pass < 3; pass += 1) await bridge.checkpoint("turn");
+  } else {
+    await bridge.settleWalk();
+  }
   // The walk of the other worktrees takes the watch's notices too: none runs while a test's command writes.
   await bridge.settleWorktreeWalk();
   listed.folders.length = 0;
@@ -202,6 +204,15 @@ describe("a shell command's result reads the session folder by its change notice
     expect(listed.folders).toEqual([]);
     expect(audits.at(-1)?.edits).toEqual([expect.objectContaining({ path: "src/pkg_0/m.py", deleted: true })]);
     expect(audits).toHaveLength(2);
+  });
+
+  it("reads by notices at the first command result after the baseline", async () => {
+    const root = await workspace();
+    const { bridge, audits } = await opened(root, platformWatch(), false);
+
+    await command(bridge, "shell-1", async () => await writeFile(join(root, "src", "pkg_0", "m.py"), "eval(x)\n"));
+    expect(listed.folders).toEqual([]);
+    expect(checked(audits)).toEqual([["src/pkg_0/m.py"]]);
   });
 
   it("checks at a command's own result a file it was still writing when another command's result read the folder", async () => {
