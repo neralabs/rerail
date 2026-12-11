@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { type ObservedSource, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
+import { linkFolder } from "../../../support/platform/links.js";
 import { auditor, checkoutsAt, createBridge, git, holdDiscovery, registerBridgeCleanup, response, workingIn, workspace } from "./support/bridge-harness.js";
 import { discovery } from "./support/bridge-mocks.js";
 import { CheckedStrings, readHeapStrings } from "./support/heap-strings.js";
@@ -24,13 +25,17 @@ function capture(observations: ReadonlyMap<string, ObservedSource> | undefined, 
   strings.push(key, source.path, source.digest!);
 }
 
-async function seedCheckouts(root: string, hasWalkDonor: boolean) {
+async function seedCheckouts(root: string, hasWalkDonor: boolean, gitFolder?: string) {
   const linked = join(root, "linked");
   await writeFile(join(root, path), "value = 1184\n");
   git(root, "init", "--quiet");
   git(root, "config", "core.autocrlf", "false");
   git(root, "add", path);
   git(root, "commit", "--quiet", "-m", "seed");
+  if (gitFolder !== undefined) {
+    await rename(join(root, ".git"), gitFolder);
+    linkFolder(gitFolder, join(root, ".git"));
+  }
   git(root, "worktree", "add", "--quiet", "--detach", linked);
   if (!hasWalkDonor) return { linked, receiver: linked };
   const receiver = join(root, "receiver");
@@ -115,6 +120,23 @@ it("keeps one relative path and digest for each pair of checkout readers and wal
     return { pair: `${donor} to ${recipient}`, copies, absoluteBackings };
   });
   expect(counts).toEqual(pairs.map(([donor, recipient]) => ({ pair: `${donor} to ${recipient}`, copies: 2, absoluteBackings: 0 })));
+}, 30_000);
+
+it("shares strings with a linked checkout when the main .git is a directory link", async () => {
+  const root = await workspace();
+  const { linked } = await seedCheckouts(root, false, join(await workspace(), "main.git"));
+  const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
+  const codeRules = auditor(async (_id, batch) => response(batch));
+  for (const checkout of [root, linked]) {
+    const bridge = createBridge(checkout, codeRules, { readers: repository.readers });
+    await bridge.openWorkspace(basename(checkout));
+    await bridge.settleWalk();
+  }
+
+  const strings = new CheckedStrings();
+  capture(repository.readers.at(root)?.state.observed, strings);
+  capture(repository.readers.at(linked)?.state.observed, strings);
+  expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
 }, 30_000);
 
 it("shares cached strings when a checkout reopens beside an active peer", async () => {
