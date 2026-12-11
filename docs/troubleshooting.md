@@ -205,7 +205,7 @@ npm error network 'proxy' config is set properly.  See: 'npm help config'
 With Rerail cached, set-up asks the registry once and stops within seconds:
 
 ```text
-rerail: could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): check your network, proxy, or registry in ~/.npmrc
+rerail: could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): nothing accepted the connection: a local proxy or registry may be down, or the registry address (`npm config get registry`) is wrong. `npm ping` checks that npm can reach the registry.
 ```
 
 Check the network, and npm's `registry`, `proxy`, `https-proxy` and `cafile` settings (`npm config list`). Rerail
@@ -264,7 +264,7 @@ version already active stays active.
 
 ```text
 Couldn’t download Rerail’s rule packs, so set-up can’t suggest rule packs for app.
-  could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): check your network, proxy, or registry in ~/.npmrc
+  could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): nothing accepted the connection: a local proxy or registry may be down, or the registry address (`npm config get registry`) is wrong. `npm ping` checks that npm can reach the registry.
 Try downloading them again?
 ```
 

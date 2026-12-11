@@ -169,12 +169,12 @@ describe("npmPackStore", () => {
     {
       name: "connection refused",
       failure: "npm error code ECONNREFUSED\nnpm error syscall connect\nnpm error FetchError: request to https://registry.npmjs.org/ failed",
-      expected: "could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): check your network, proxy, or registry in ~/.npmrc",
+      expected: "could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): nothing accepted the connection: a local proxy or registry may be down, or the registry address (`npm config get registry`) is wrong. `npm ping` checks that npm can reach the registry.",
     },
     {
       name: "network timeout naming the registry",
       failure: "npm error code FETCH_ERROR\nnpm error network timeout at: http://127.0.0.1:43210/@neralabs%2frerail-pack-typescript",
-      expected: "could not reach the npm registry (http://127.0.0.1:43210, timed out): check your network, proxy, or registry in ~/.npmrc",
+      expected: "could not reach the npm registry (http://127.0.0.1:43210, timed out): the registry accepted the connection and never answered. This is usually a passing network problem: try again; if it keeps failing, a VPN, proxy or firewall may be cutting the connection. `npm ping` checks that npm can reach the registry.",
     },
     {
       name: "child-process timeout",

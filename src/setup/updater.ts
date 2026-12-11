@@ -1048,6 +1048,8 @@ export class ManagedUpdater {
       assertChannel(selectedChannel);
       const checkedAt = this.now().toISOString();
       let next: Installation;
+      // Until a version is repaired in place, a failure leaves every installed version as it was.
+      let repairing = false;
       try {
         const availableVersion = await progress.step(
           `Checking npm for the newest Rerail on ${selectedChannel}`,
@@ -1057,17 +1059,23 @@ export class ManagedUpdater {
         const order = compareSemver(availableVersion, state.current.version);
         if (order <= 0) {
           // The installed version stays current while Node's ABI may not have: repair it in place rather than skip it.
+          repairing = true;
           await this.validateOrRepair(state.current, progress);
           // A channel given is recorded; `latest` by default only once it has this version (a newer one installs).
           const recorded = channel ?? (order === 0 ? selectedChannel : state.channel);
           await this.writeState({ ...state, channel: recorded, lastCheckAt: checkedAt });
           return await this.updated(false, state.channel, { channel: selectedChannel, version: availableVersion });
         }
+        // A version already in its folder is checked there, and repaired in place where it does not load.
+        repairing = existsSync(join(this.versionsRoot, availableVersion, "node_modules", "@neralabs", "rerail"));
         next = await this.materializeVersion(availableVersion, progress);
       } catch (error) {
         // A failed bare update leaves the recorded channel as it was.
         await this.writeState({ ...state, channel: channel ?? state.channel, lastCheckAt: checkedAt }).catch(() => undefined);
-        throw error;
+        // A staging folder that could not be removed is named in the error (`removeStaging`): something was left.
+        if (repairing || !(error instanceof Error) || error instanceof AggregateError) throw error;
+        // The new version is staged apart and the switch had not started: say so, and that running it again is safe.
+        throw new Error(`${error.message}\nNothing was changed; Rerail ${state.current.version} is still active.`, { cause: error });
       }
       await progress.step(`Switching to Rerail ${next.version}`, async () => await this.writeState({
         schemaVersion: 1,
