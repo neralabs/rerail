@@ -333,6 +333,24 @@ export async function opened(root: string, extra: Partial<CodeRuleAuditor> = {},
   return { bridge, auditGeneratedEdits };
 }
 
+/** The batches an auditor mock was given (`opened`'s `auditGeneratedEdits`). */
+type AuditCalls = { readonly mock: { readonly calls: ReadonlyArray<readonly [string, CodeRuleEditBatch]> } };
+
+/** Whether `batch` is the audit of a change no agent made: Git's, or another writer's, recorded once, in Log (#1617). */
+function noAgents(batch: CodeRuleEditBatch): boolean {
+  return batch.attributed?.attribution === "unattributed";
+}
+
+/** The edits of each batch an agent's change made, in order: every batch but those no agent made (`noAgents`). */
+export function agentEdits(audits: AuditCalls): CodeRuleEditBatch["edits"][] {
+  return audits.mock.calls.filter(([, batch]) => !noAgents(batch)).map(([, batch]) => batch.edits);
+}
+
+/** The batches of the changes no agent made (Git's among them), each its one audit in Log, in order. */
+export function unattributedBatches(audits: AuditCalls): CodeRuleEditBatch[] {
+  return audits.mock.calls.filter(([, batch]) => noAgents(batch)).map(([, batch]) => batch);
+}
+
 /** Runs `run` as a shell tool call of `bridge`, in `cwd` where its host names one, and what the call's finish answered. */
 export async function shell(bridge: CodeRuleBridge, run: () => void | Promise<void>, cwd?: string): Promise<readonly CodeRuleResponse[]> {
   await bridge.begin("shell-1", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, cwd);

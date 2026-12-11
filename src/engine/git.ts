@@ -1670,11 +1670,45 @@ const COMMIT_SUBJECT = /^commit(?: \([^)]*\))?: /u;
  * so did a move the reflog cannot show (`from` is not in it). With no `from`, `HEAD`'s newest move is all there is to go by.
  */
 export async function headMovedOnlyByCommits(cwd: string, from: string | undefined, options: GitReadOptions = {}): Promise<boolean> {
+  return (await headMovesSince(cwd, from, options)).onlyCommits;
+}
+
+/** What moved `HEAD` since it named a commit, by its reflog ({@link headMovesSince}). */
+export interface HeadMoves {
+  /** Every move was a commit ({@link headMovedOnlyByCommits}). */
+  readonly onlyCommits: boolean;
+  /**
+   * The Git command of the newest move that was not a commit, as its reflog entry names it (`checkout`, `rebase`,
+   * `merge`, `pull`, `reset`, `cherry-pick`…); undefined when there was none, or the reflog does not reach `from`.
+   */
+  readonly operation: string | undefined;
+}
+
+/** The command a reflog subject names: its first word (`rebase (finish): …` is `rebase`, `pull --rebase …` is `pull`). */
+const REFLOG_COMMAND = /^([a-z][a-z-]*)/u;
+
+/**
+ * What moved `HEAD` in `cwd` since it named `from`, by one read of `HEAD`'s reflog. The operation is named only where
+ * the reflog reaches `from`, so the entry it comes from is newer than what the caller last saw.
+ */
+export async function headMovesSince(cwd: string, from: string | undefined, options: GitReadOptions = {}): Promise<HeadMoves> {
   const reflog = await gitOutput(cwd, ["reflog", "show", "-n", String(MAX_REFLOG_ENTRIES), "--format=%H %gs", "HEAD"], options.signal);
-  if (reflog === undefined) return false;
-  const entries = reflog.split("\n");
+  if (reflog === undefined) return { onlyCommits: false, operation: undefined };
+  const subjects = subjectsSince(reflog.split("\n"), from);
+  const onlyCommits = subjects.length > 0 && subjects.every(subject => COMMIT_SUBJECT.test(subject));
+  return { onlyCommits, operation: from === undefined ? undefined : newestCommand(subjects) };
+}
+
+/** The subjects of the reflog `entries` (`%H %gs`, newest first) newer than `from`'s; with no `from`, the newest one's. */
+function subjectsSince(entries: readonly string[], from: string | undefined): string[] {
   const moves = from === undefined ? 1 : entries.findIndex(entry => entry.startsWith(`${from} `));
-  return moves > 0 && entries.slice(0, moves).every(entry => COMMIT_SUBJECT.test(entry.slice(entry.indexOf(" ") + 1)));
+  return moves > 0 ? entries.slice(0, moves).map(entry => entry.slice(entry.indexOf(" ") + 1)) : [];
+}
+
+/** The command of the newest of `subjects` that is not a commit ({@link REFLOG_COMMAND}). */
+function newestCommand(subjects: readonly string[]): string | undefined {
+  const newest = subjects.find(subject => !COMMIT_SUBJECT.test(subject));
+  return newest === undefined ? undefined : REFLOG_COMMAND.exec(newest)?.[1];
 }
 
 /** The distinct commits `cwd`'s branches and remote-tracking branches point at; empty without Git or outside a repository. */

@@ -3,8 +3,9 @@
  * checkout some session works in it is audited once and recorded as unattributed, whoever made it: it matters to the
  * person whoever wrote it. It steers no one and stays out of the rule's Steer and Log-only figures, which count the
  * agents' work (#418, #1034), and the history lists it apart. A session that had written the file hears of it as a
- * note once the file is quiet, at a boundary that starts no turn. Git's own writes and a checkout's first sight are
- * never unattributed changes.
+ * note once the file is quiet, at a boundary that starts no turn. What Git writes is such a change too, audited once
+ * for the repository however many sessions read the folder (#1617); a checkout's first sight is its baseline, never a
+ * change.
  */
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -103,7 +104,7 @@ describe("a change no session made", () => {
     ["a checkout", ["checkout", "--quiet", "other"]],
     ["a fast-forward merge", ["merge", "--quiet", "--ff-only", "other"]],
     ["a rebase", ["rebase", "--quiet", "other"]],
-  ])("that Git made, %s by a session's command, records nothing", { timeout: 60_000 }, async (_what, command) => {
+  ])("that Git made, %s by a session's command, is audited once, as unattributed, and steers no one (#1617)", { timeout: 60_000 }, async (_what, command) => {
     const s = await opened();
     const file = join(s.main, "src", "app.py");
     git(s.main, "checkout", "--quiet", "-b", "other");
@@ -113,10 +114,10 @@ describe("a change no session made", () => {
     const a = await s.session("a", s.main);
     const told = await a.run(`git ${command.join(" ")}`, async () => git(s.main, ...command), { touches: file });
     expect([...told.steers, ...(await a.next()).steers]).toEqual([]);
-    expect(s.auditsOf(file)).toEqual([]);
+    expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: null, attribution: "unattributed", mode: "log", ruleIds: [RULE] })]);
   });
 
-  it("that Git made at a person's hand records nothing", { timeout: 60_000 }, async () => {
+  it("that Git made at a person's hand is audited once, as unattributed (#1617)", { timeout: 60_000 }, async () => {
     const s = await opened();
     const file = join(s.main, "src", "app.py");
     git(s.main, "checkout", "--quiet", "-b", "other");
@@ -126,8 +127,35 @@ describe("a change no session made", () => {
     const a = await s.session("a", s.main);
     await s.personRuns(async () => git(s.main, "checkout", "--quiet", "other"), file);
     await a.turnEnd();
-    await a.next();
-    expect(s.auditsOf(file)).toEqual([]);
+    expect((await a.next()).steers).toEqual([]);
+    expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: null, attribution: "unattributed", mode: "log", ruleIds: [RULE] })]);
+  });
+
+  // #1617: every session reading the main checkout took its own copy of each Git change in a worktree, in Log, owned by
+  // that session and with no attribution: twelve copies of one change, with twelve sessions open.
+  it("that Git made in a worktree three sessions read is audited once for each change, owned by none (#1617)", { timeout: 120_000 }, async () => {
+    const s = await opened();
+    const file = join(s.worktrees[0], "src", "app.py");
+    git(s.main, "checkout", "--quiet", "-b", "other");
+    await writeFile(join(s.main, "src", "app.py"), BREAKS);
+    git(s.main, "commit", "--quiet", "-am", "theirs");
+    git(s.main, "checkout", "--quiet", "main");
+    const sessions = [await s.session("a", s.main), await s.session("b", s.main), await s.session("c", s.main)];
+    // A session works in the worktree, so the reader of the main checkout walks it.
+    await sessions[0]!.write(join(s.worktrees[0], "src", "own.py"), CLEAN);
+    for (const session of sessions) await session.turnEnd();
+    await s.settle();
+    await s.personRuns(async () => git(s.worktrees[0], "restore", "--source=other", "src/app.py"), file);
+    await s.settle();
+    for (const session of sessions) await session.turnEnd();
+    await s.personRuns(async () => git(s.worktrees[0], "checkout", "--quiet", "--", "src/app.py"), file);
+    await s.settle();
+    for (const session of sessions) await session.turnEnd();
+    for (const session of sessions) expect((await session.next()).steers).toEqual([]);
+    expect(s.auditsOf(file).map(audit => [audit.sessionId, audit.attribution, audit.mode])).toEqual([
+      [null, "unattributed", "log"],
+      [null, "unattributed", "log"],
+    ]);
   });
 
   it("is never what a checkout held when Rerail first saw it (#533)", { timeout: 90_000 }, async () => {

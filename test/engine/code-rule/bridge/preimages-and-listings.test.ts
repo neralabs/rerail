@@ -10,7 +10,7 @@ import { linkFolder } from "../../../support/platform/links.js";
 import { removeFolder, runningIn } from "../../../support/platform/remove-folder.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { asyncGitCalls, decodedReads, discovery, listings } from "./support/bridge-mocks.js";
-import { atMost, auditor, awaitClockAfter, changedCheckouts, commitAll, createBridge, directories, firstSightEdits, git, holdDiscovery, holdListingsAgain, holdNextListingAgain, ledgerForms, LISTING_AGAIN_WAIT_MS, LISTINGS_AGAIN_AT_ONCE, mostHoldingSlots, opened, passes, readEnded, registerBridgeCleanup, releases, response, settled, shell, windowsShortName, withoutSlotWaits, workspace, writtenBy } from "./support/bridge-harness.js";
+import { agentEdits, atMost, auditor, awaitClockAfter, changedCheckouts, commitAll, createBridge, directories, firstSightEdits, git, holdDiscovery, holdListingsAgain, holdNextListingAgain, ledgerForms, LISTING_AGAIN_WAIT_MS, LISTINGS_AGAIN_AT_ONCE, mostHoldingSlots, opened, passes, readEnded, registerBridgeCleanup, releases, response, settled, shell, unattributedBatches, windowsShortName, withoutSlotWaits, workspace, writtenBy } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
 vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
@@ -890,7 +890,7 @@ describe("CodeRuleBridge", () => {
     await removeFolder(root, { retry: false });
   });
 
-  it("audits nothing Git wrote over a file changed before the session, and measures the next shell edit from Git's text", async () => {
+  it("audits what Git wrote over a file changed before the session once, as no agent's change, and measures the next shell edit from Git's text (#1617)", async () => {
     const root = await workspace();
     const dirty = join(root, "src", "dirty.py");
     await writeFile(dirty, "committed\n");
@@ -900,15 +900,17 @@ describe("CodeRuleBridge", () => {
     const { bridge, auditGeneratedEdits } = await opened(root);
     // The session's first sight of the file is no change of its own, and no longer the file's text once Git wrote over it.
     await shell(bridge, () => git(root, "stash", "--quiet"));
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    expect(unattributedBatches(auditGeneratedEdits).map(batch => [batch.mode, batch.edits])).toEqual([
+      ["log", [{ path: "src/dirty.py", language: "python", previousText: "uncommitted\n", generatedText: "committed\n" }]],
+    ]);
     await shell(bridge, () => writeFile(dirty, "committed\nmine\n"));
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+    expect(agentEdits(auditGeneratedEdits)).toEqual([
       [{ path: "src/dirty.py", language: "python", previousText: "committed\n", generatedText: "committed\nmine\n" }],
     ]);
   });
 
   // #1326: a stash the session's command pops was stashed before; what it restores is the repository's, not the agent's.
-  it.each(["git stash pop", "git stash apply --index", "cd src && git -C .. stash pop stash@{0}"])("audits nothing `%s` restores, and measures the next shell edit from it", async command => {
+  it.each(["git stash pop", "git stash apply --index", "cd src && git -C .. stash pop stash@{0}"])("audits what `%s` restores once, as no agent's change, and measures the next shell edit from it (#1617)", async command => {
     const root = await workspace();
     const dirty = join(root, "src", "dirty.py");
     await writeFile(dirty, "committed\n");
@@ -919,9 +921,11 @@ describe("CodeRuleBridge", () => {
     await bridge.begin("pop-1", effectOf("Bash", { command }), { command });
     git(root, "stash", command.includes("apply") ? "apply" : "pop", "--quiet");
     await bridge.finish("pop-1");
-    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    expect(unattributedBatches(auditGeneratedEdits).map(batch => [batch.mode, batch.edits])).toEqual([
+      ["log", [{ path: "src/dirty.py", language: "python", previousText: "committed\n", generatedText: "stashed\n" }]],
+    ]);
     await shell(bridge, () => writeFile(dirty, "stashed\nmine\n"));
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+    expect(agentEdits(auditGeneratedEdits)).toEqual([
       [{ path: "src/dirty.py", language: "python", previousText: "stashed\n", generatedText: "stashed\nmine\n" }],
     ]);
   });

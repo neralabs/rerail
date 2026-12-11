@@ -14,7 +14,7 @@ import { endProcessTree } from "../../src/engine/child-process.js";
 import {
   askedInThread, findGit, gitBehindLauncher, gitBranchTips, gitCandidates, gitCommitsBetween, gitConfigFiles, gitCrlfPaths, gitExcludeFiles, gitExecutable, gitHead, gitHome,
   gitInstalled, gitLook, gitModifiedOrUntrackedListing, gitModifiedOrUntrackedPaths, GitReads, GitUnavailableError, gitUnmergedReader,
-  gitStartEnvironment, headMovedOnlyByCommits, ProcessGit, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
+  gitStartEnvironment, headMovedOnlyByCommits, headMovesSince, ProcessGit, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
 } from "../../src/engine/git.js";
 import type { GitPathProbe, GitProbe } from "../../src/engine/git.js";
 import { processState } from "../../src/engine/process-liveness.js";
@@ -173,6 +173,27 @@ describe("gitHead and headMovedOnlyByCommits", () => {
     // A commit after the move does not hide it.
     git(root, "commit", "--quiet", "--allow-empty", "-m", "three");
     expect(await headMovedOnlyByCommits(root, committed)).toBe(false);
+  });
+
+  // #1617: an audit of what Git wrote names the operation, where the reflog reaches the commit the caller last saw.
+  it("names the newest move since a commit that was not a commit, and none it cannot place", async () => {
+    const root = await repository({ "a.py": "1\n" });
+    const seed = (await gitHead(root))!;
+    git(root, "commit", "--quiet", "--allow-empty", "-m", "two");
+    await expect(headMovesSince(root, seed)).resolves.toEqual({ onlyCommits: true, operation: undefined });
+    const two = (await gitHead(root))!;
+    git(root, "switch", "--quiet", "-c", "other");
+    git(root, "reset", "--quiet", "--hard", seed);
+    git(root, "commit", "--quiet", "--allow-empty", "-m", "three");
+    await expect(headMovesSince(root, two)).resolves.toEqual({ onlyCommits: false, operation: "reset" });
+    const three = (await gitHead(root))!;
+    git(root, "switch", "--quiet", "-c", "ahead");
+    git(root, "commit", "--quiet", "--allow-empty", "-m", "four");
+    git(root, "switch", "--quiet", "other");
+    git(root, "merge", "--quiet", "--ff-only", "ahead");
+    await expect(headMovesSince(root, three)).resolves.toEqual({ onlyCommits: false, operation: "merge" });
+    await expect(headMovesSince(root, undefined)).resolves.toEqual({ onlyCommits: false, operation: undefined });
+    await expect(headMovesSince(root, "0".repeat(40))).resolves.toEqual({ onlyCommits: false, operation: undefined });
   });
 
   it("goes by HEAD's newest move for a checkout not seen before, and takes a commit it cannot find as moved", async () => {
