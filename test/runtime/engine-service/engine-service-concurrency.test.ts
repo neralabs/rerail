@@ -24,6 +24,7 @@ describe("engine service session concurrency", () => {
     const engine = { socketPath };
     startTestRepository(root, join(root, "rerail.sqlite"));
     const blockedOpened = Promise.withResolvers<void>();
+    const independentReady = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     const service = await startEngineService({
       socketPath,
@@ -38,6 +39,7 @@ describe("engine service session concurrency", () => {
             await steerDelivery.requestSteer(sessionId, "steer", "blocked-ready", { revision: 0, scope: [], background: true });
           } else {
             await steerDelivery.requestSteer(sessionId, "steer", "independent-ready", { revision: 0, scope: [], background: true });
+            independentReady.resolve();
           }
         },
         acceptsPath: () => true,
@@ -66,6 +68,9 @@ describe("engine service session concurrency", () => {
       });
       requests.push(independentStart);
       await expect(independentStart).resolves.toEqual([]);
+      // The evaluator opens in the background, and a prompt does not wait for it: the prompt carries its steer only once
+      // it is open. It opens while the other session's opening still waits, or this never ends.
+      await independentReady.promise;
       await expect(ingestEngineEvent(engine, {
         kind: "user-prompt",
         eventId: "independent-prompt",
