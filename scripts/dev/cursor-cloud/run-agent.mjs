@@ -8,11 +8,13 @@
 //
 //   CURSOR_API_KEY=… node scripts/dev/cursor-cloud/run-agent.mjs --repo https://github.com/o/r --branch <b> --ref <sha> --out <dir>
 //     [--candidate <version> --packs <pack@version>] [--name-prefix <name>] [--no-slash-command] [--deadline-ms <ms>]
+//     [--cleanup-ms <ms>]
 //
 // With --candidate, the VM sets up that published release candidate from npm instead of building the branch
 // (ci-vm.sh), for the release journeys' Cursor Cloud journey; --name-prefix keeps its agents apart from cursor-cloud.yml's.
 // --deadline-ms ends the whole run that long after it starts, before whoever started it gives up on it, so it still
-// saves what the agent recorded, writes summary.json and deletes the agent. RERAIL_CURSOR_API points it at a stand-in
+// writes summary.json, saves what the agent recorded and deletes the agent. --cleanup-ms (3 minutes unless given) bounds
+// the downloads of that clean-up, which then deletes the agent whatever they left. RERAIL_CURSOR_API points it at a stand-in
 // for Cursor's API on this machine, for its tests.
 //
 // Cursor refuses a commit as the agent's starting point (`400 [invalid_argument]`, though its docs say it takes one),
@@ -39,17 +41,20 @@ const { values } = parseArgs({
     "name-prefix": { type: "string", default: "Rerail cloud CI" },
     "no-slash-command": { type: "boolean", default: false },
     "deadline-ms": { type: "string" },
+    "cleanup-ms": { type: "string", default: "180000" },
   },
 });
 const key = process.env.CURSOR_API_KEY;
 if (!key || !values.repo || !values.branch || !values.ref || !values.out || !values["build-after"]) {
   console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --branch <branch> --ref <sha> --build-after <iso time> --out <dir> [--model <id>]"
-    + " [--candidate <version> --packs <pack@version>] [--name-prefix <name>] [--no-slash-command] [--deadline-ms <ms>]");
+    + " [--candidate <version> --packs <pack@version>] [--name-prefix <name>] [--no-slash-command] [--deadline-ms <ms>] [--cleanup-ms <ms>]");
   process.exit(64);
 }
-if (values["deadline-ms"] !== undefined && !/^[1-9][0-9]*$/u.test(values["deadline-ms"])) {
-  console.error(`run-agent.mjs: --deadline-ms takes a whole number of milliseconds (got ${JSON.stringify(values["deadline-ms"])})`);
-  process.exit(64);
+for (const option of ["deadline-ms", "cleanup-ms"]) {
+  if (values[option] !== undefined && !/^[1-9][0-9]*$/u.test(values[option])) {
+    console.error(`run-agent.mjs: --${option} takes a whole number of milliseconds (got ${JSON.stringify(values[option])})`);
+    process.exit(64);
+  }
 }
 // Both are spliced into the agent's shell command, so only the shapes a version and a pack spec take (ci-vm.sh checks
 // the same). A candidate needs its packs: install.sh sets up none without them.
@@ -152,10 +157,11 @@ async function followUp(agentId, previousRunId, text) {
     return created.run ?? created;
   } catch (error) {
     console.error(`follow-up: ${error.message}`);
-    for (let waited = 0; waited < 180_000; waited += POLL_MS) {
+    const until = Math.min(Date.now() + 180_000, DEADLINE);
+    while (Date.now() < until) {
       const { latestRunId } = await call("GET", `/v1/agents/${agentId}`);
       if (latestRunId !== undefined && latestRunId !== previousRunId) return { id: latestRunId };
-      await new Promise(resolve => setTimeout(resolve, POLL_MS));
+      await pause(until);
     }
     throw error;
   }
@@ -186,13 +192,15 @@ async function finished(agentId, runId, label) {
   }
 }
 
-async function downloadArtifacts(agentId) {
+/** Downloads the agent's artifacts, starting none at or after `until`, and stopping a download that is still running then. */
+async function downloadArtifacts(agentId, until) {
   const listing = await call("GET", `/v1/agents/${agentId}/artifacts`);
   save("api/artifacts.json", listing);
   const items = listing.items ?? listing.artifacts ?? [];
-  for (const { path } of items) {
+  for (const [index, { path }] of items.entries()) {
+    if (Date.now() >= until) throw new Error(`stopped at --cleanup-ms with ${index} of ${items.length} saved`);
     const { url } = await call("GET", `/v1/agents/${agentId}/artifacts/download?path=${encodeURIComponent(path)}`);
-    const file = await fetch(url);
+    const file = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, Math.min(REQUEST_TIMEOUT_MS, until - Date.now()))) });
     if (!file.ok) throw new Error(`artifact ${path}: HTTP ${file.status}`);
     save(join("artifacts", path), Buffer.from(await file.arrayBuffer()));
   }
@@ -304,14 +312,14 @@ console.log(`agent ${agentId}: ${created.agent.url}`);
 const runs = [];
 try {
   runs.push(await finished(agentId, created.run.id, "run-1"));
-  for (let index = 1; index < PROMPTS.length && runs.at(-1)?.status === "FINISHED"; index += 1) {
+  for (let index = 1; index < PROMPTS.length && runs.at(-1)?.status === "FINISHED" && Date.now() < DEADLINE; index += 1) {
     const run = await followUp(agentId, runs.at(-1).id, PROMPTS[index]);
     runs.push(await finished(agentId, run.id, `run-${index + 1}`));
   }
 } finally {
-  // What the VM recorded, also when a turn did not finish: check-run.mjs says what it shows.
-  await downloadArtifacts(agentId).catch(error => console.error(`artifacts: ${error.message}`));
-  await saveEnvironments().catch(error => console.error(`environments: ${error.message}`));
+  // The summary first, then what the VM recorded (also when a turn did not finish: check-run.mjs says what it shows),
+  // within --cleanup-ms, then the agent's deletion, and Cursor's environments last: no download or diagnostic can cost
+  // the deletion.
   save("summary.json", {
     agentId,
     ref: values.ref,
@@ -319,6 +327,8 @@ try {
     runs: runs.map(({ id, status, durationMs, result }) => ({ id, status, durationMs, result })),
   });
   for (const [index, run] of runs.entries()) save(`run-${index + 1}-reply.md`, `${run.result ?? ""}\n`);
+  await downloadArtifacts(agentId, Date.now() + Number(values["cleanup-ms"])).catch(error => console.error(`artifacts: ${error.message}`));
   if (process.env.KEEP_AGENT !== "1") await call("DELETE", `/v1/agents/${agentId}`).catch(error => console.error(`delete: ${error.message}`));
+  await saveEnvironments().catch(error => console.error(`environments: ${error.message}`));
 }
 process.exit(runs.length === PROMPTS.length && runs.every(run => run.status === "FINISHED") ? 0 : 1);

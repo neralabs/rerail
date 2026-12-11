@@ -158,9 +158,10 @@ const RUN_AGENT = join(dirname(CHECK_RUN), "run-agent.mjs");
 
 /**
  * A stand-in for Cursor's API in which the agent's first run never finishes. Answers what run-agent.mjs asks on its way
- * to that run, and records every request.
+ * to that run, and records every request. With `stalledArtifact`, the agent has one artifact whose download never
+ * answers.
  */
-async function stuckCursor() {
+async function stuckCursor({ stalledArtifact = false } = {}) {
   const requests = [];
   const routes = {
     "GET /v1/agents?limit=100": { items: [] },
@@ -171,46 +172,74 @@ async function stuckCursor() {
     "GET /v1/environments/env-1": { id: "env-1" },
     "POST /v1/agents": { agent: { id: "agent-1", url: "https://cursor.test/agent-1" }, run: { id: "run-1" } },
     "GET /v1/agents/agent-1/runs/run-1": { id: "run-1", status: "RUNNING" },
-    "GET /v1/agents/agent-1/artifacts": { items: [] },
+    "GET /v1/agents/agent-1/artifacts": { items: stalledArtifact ? [{ path: "hooks.log" }] : [] },
     "DELETE /v1/agents/agent-1": {},
   };
   const server = createServer((request, response) => {
     const route = `${request.method} ${request.url}`;
     requests.push(route);
+    if (route === "GET /stalled") return; // never answers
+    if (route === "GET /v1/agents/agent-1/artifacts/download?path=hooks.log") {
+      response.writeHead(200, { "content-type": "application/json" });
+      return response.end(JSON.stringify({ url: `http://127.0.0.1:${server.address().port}/stalled` }));
+    }
     const body = routes[route];
     response.writeHead(body === undefined ? 404 : 200, { "content-type": "application/json" });
     response.end(JSON.stringify(body ?? { error: "not found" }));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${server.address().port}`, requests, close: () => new Promise((resolve) => server.close(resolve)) };
+  const close = () => new Promise((resolve) => {
+    server.closeAllConnections();
+    server.close(resolve);
+  });
+  return { url: `http://127.0.0.1:${server.address().port}`, requests, close };
 }
 
-/** run-agent.mjs against `api`, asynchronously so the stand-in can answer: its exit code and output. */
+/** How long a run of run-agent.mjs may take before the test kills it: one whose deadline does not hold fails, not hangs. */
+const RUN_AGENT_BOUND_MS = 20_000;
+
+/** run-agent.mjs against `api`, asynchronously so the stand-in can answer: its exit code (null once killed) and output. */
 function runAgent(api, args) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [RUN_AGENT, ...args], { env: { ...process.env, CURSOR_API_KEY: "test-key", RERAIL_CURSOR_API: api }, stdio: ["ignore", "pipe", "pipe"] });
+    const bound = setTimeout(() => child.kill("SIGKILL"), RUN_AGENT_BOUND_MS);
     let output = "";
     child.stdout.on("data", (chunk) => { output += chunk; });
     child.stderr.on("data", (chunk) => { output += chunk; });
-    child.on("close", (code) => resolve({ code, output }));
+    child.on("close", (code) => {
+      clearTimeout(bound);
+      resolve({ code, output });
+    });
   });
 }
 
+const STUCK_RUN = ["--repo", "https://github.com/example-org/repo", "--branch", "main", "--ref", "0123456789abcdef", "--build-after", "2026-12-01T00:00:00Z"];
+
 describe("run-agent.mjs at its deadline", () => {
-  it("stops waiting at --deadline-ms, then still saves what the agent recorded, writes its summary and deletes the agent", async () => {
+  it("stops waiting at --deadline-ms, then still saves what the agent recorded, writes its summary and deletes the agent", { timeout: 2 * RUN_AGENT_BOUND_MS }, async () => {
     const cursor = await stuckCursor();
     const out = mkdtempSync(join(scratch, "run-agent-"));
     try {
-      const started = Date.now();
-      const { code, output } = await runAgent(cursor.url, [
-        "--repo", "https://github.com/example-org/repo", "--branch", "main", "--ref", "0123456789abcdef",
-        "--build-after", "2026-12-01T00:00:00Z", "--out", out, "--deadline-ms", "1500",
-      ]);
+      const { code, output } = await runAgent(cursor.url, [...STUCK_RUN, "--out", out, "--deadline-ms", "1500"]);
       assert.equal(code, 1, output);
-      assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`);
-      assert.match(output, /run-1: still RUNNING at the deadline/u);
+      assert.match(output, /run-1: still RUNNING at the deadline \(--deadline-ms 1500\)/u);
       assert.equal(JSON.parse(readFileSync(join(out, "summary.json"), "utf8")).agentId, "agent-1");
       assert.ok(cursor.requests.includes("GET /v1/agents/agent-1/artifacts"), cursor.requests.join("\n"));
+      assert.ok(cursor.requests.includes("DELETE /v1/agents/agent-1"), cursor.requests.join("\n"));
+    } finally {
+      await cursor.close();
+    }
+  });
+
+  it("stops a download that stalls at --cleanup-ms, and still writes its summary and deletes the agent", { timeout: 2 * RUN_AGENT_BOUND_MS }, async () => {
+    const cursor = await stuckCursor({ stalledArtifact: true });
+    const out = mkdtempSync(join(scratch, "run-agent-"));
+    try {
+      const { code, output } = await runAgent(cursor.url, [...STUCK_RUN, "--out", out, "--deadline-ms", "500", "--cleanup-ms", "1000"]);
+      assert.equal(code, 1, output);
+      assert.match(output, /artifacts: /u);
+      assert.ok(cursor.requests.includes("GET /stalled"), cursor.requests.join("\n"));
+      assert.equal(JSON.parse(readFileSync(join(out, "summary.json"), "utf8")).agentId, "agent-1");
       assert.ok(cursor.requests.includes("DELETE /v1/agents/agent-1"), cursor.requests.join("\n"));
     } finally {
       await cursor.close();
