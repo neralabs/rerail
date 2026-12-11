@@ -831,10 +831,16 @@ describe("the engine service's idle close", () => {
     try {
       const request = (await controls.requestAudit("a", { scope: "repository" }));
       const waitsBefore = lockWaits.length;
+      const pragma = vi.spyOn(Database.prototype, "pragma");
       writer.exec("BEGIN IMMEDIATE");
-      await service.resumeSession("a");
-      // Returned while this thread still holds `BEGIN IMMEDIATE`: the resume hit the lock without waiting and queued
-      // one background wait for the lock instead of blocking or failing the scan.
+      try {
+        await service.resumeSession("a");
+        // `failWhileWriteLocked` ran with `busy_timeout = 0` while this thread held `BEGIN IMMEDIATE`, so the resume hit
+        // the lock without waiting out SQLite's 5 s busy handler and queued one background wait instead.
+        expect(pragma.mock.calls.some(([source]) => source === "busy_timeout = 0")).toBe(true);
+      } finally {
+        pragma.mockRestore();
+      }
       expect(lockWaits.slice(waitsBefore).filter(wait => wait.resume)).toHaveLength(1);
       expect(controls.listAuditRequests("a").find(item => item.id === request.id)).toMatchObject({ status: "queued" });
       expect(ended("a")).toBeNull();
@@ -872,10 +878,16 @@ describe("the engine service's idle close", () => {
       writer.exec("BEGIN IMMEDIATE");
       // Another session's record waits for the lock in this process.
       sessions.openSession({ sessionId: "other", host: "claude-code", cwd: databasePath }, 1_000);
+      const pragma = vi.spyOn(Database.prototype, "pragma");
       vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
-      await service.resumeSession("a");
-      expect(vi.getTimerCount()).toBe(0);
-      vi.useRealTimers();
+      try {
+        await service.resumeSession("a");
+        expect(vi.getTimerCount()).toBe(0);
+        expect(pragma.mock.calls.some(([source]) => source === "busy_timeout = 0")).toBe(true);
+      } finally {
+        vi.useRealTimers();
+        pragma.mockRestore();
+      }
       expect(lockWaits.slice(waitsBefore).filter(wait => wait.resume)).toHaveLength(1);
       expect(controls.listAuditRequests("a").find(item => item.id === request.id)).toMatchObject({ status: "queued" });
       writer.exec("ROLLBACK");

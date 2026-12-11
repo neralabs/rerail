@@ -178,18 +178,17 @@ describe("gh invocation", () => {
     const orphanPidFile = join(home, "orphan.pid");
     // A gh wrapper that does not exec: the shell is stopped, the process it started keeps stdout open until cleaned up.
     writeFileSync(join(home, "gh"), `#!/bin/sh\n/bin/sleep 60 &\necho $! > '${orphanPidFile}'\nwait\n`);
-    let orphanPid: number | undefined;
     try {
       const error = await createGithubClient({ env, timeoutMs: 300 }).openPullRequests(REPOSITORY).catch((caught: unknown) => caught);
       expect(error).toMatchObject({ reason: "timeout" });
       const pid = Number(readFileSync(orphanPidFile, "utf8").trim());
-      orphanPid = pid;
       // The process gh started is still alive and holding stdout open: the client answered without waiting for it.
       expect(() => process.kill(pid, 0)).not.toThrow();
     } finally {
-      if (orphanPid !== undefined && Number.isInteger(orphanPid) && orphanPid > 0) {
-        try { process.kill(orphanPid, "SIGKILL"); } catch { /* already exited */ }
-      }
+      try {
+        const pid = Number(readFileSync(orphanPidFile, "utf8").trim());
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+      } catch { /* never written or already exited */ }
     }
   });
 

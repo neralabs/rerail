@@ -124,18 +124,18 @@ describe("running the registered Claude hook as Claude Code will", () => {
       "writeFileSync(join(__dirname, 'orphan.pid'), String(child.pid));",
       "child.unref();",
     ].join("\n"));
-    let orphanPid: number | undefined;
+    const orphanPidFile = join(home, "install", "dist", "hosts", "claude", "orphan.pid");
     try {
       // Allow enough time (3 s) for a cold Node start on Windows to spawn the 30 s orphan and write its pid file.
       expect(await runRegisteredClaudeHook(home, process.env, 3_000)).toBe("Claude Code's Rerail hook did not answer within 3 s");
-      const pid = Number(readFileSync(join(home, "install", "dist", "hosts", "claude", "orphan.pid"), "utf8").trim());
-      orphanPid = pid;
+      const pid = Number(readFileSync(orphanPidFile, "utf8").trim());
       // The detached process is still alive and holding stdout open: the check gave up without waiting for it.
       expect(() => process.kill(pid, 0)).not.toThrow();
     } finally {
-      if (orphanPid !== undefined && Number.isInteger(orphanPid) && orphanPid > 0) {
-        try { process.kill(orphanPid, "SIGKILL"); } catch { /* already exited */ }
-      }
+      try {
+        const pid = Number(readFileSync(orphanPidFile, "utf8").trim());
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+      } catch { /* never written or already exited */ }
     }
   }, 15_000);
 

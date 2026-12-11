@@ -385,7 +385,7 @@ describe.runIf(process.platform === "win32")("the engine proof, against an engin
 
   // The daemon here is this process, which holds the home's lock and records itself beside it, as a daemon does, while
   // the stuck listener holds the recorded pipe.
-  it("leaves a lookup the state of a daemon whose engine pipe has no free instance while it holds the home, within its limit", async () => {
+  it("leaves a lookup the state of a daemon whose engine pipe has no free instance while it holds the home", async () => {
     const path = pipePath("lookup");
     await stuckListener(path);
     expect(await takeEveryInstance(path)).toBeGreaterThan(0);

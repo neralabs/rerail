@@ -146,13 +146,18 @@ describe("the daemon's move of audit rule provenance", () => {
     // On a loaded Windows machine one batch or checkpoint held the thread running it for seconds, past the 2 s a hook's
     // health probe waits. Running the move on a worker thread keeps every checkpoint and batch write off this thread.
     const pragma = vi.spyOn(Database.prototype, "pragma");
-    cleanups.push(() => pragma.mockRestore());
+    const prepare = vi.spyOn(Database.prototype, "prepare");
+    cleanups.push(() => {
+      pragma.mockRestore();
+      prepare.mockRestore();
+    });
 
     const daemon = await RerailDaemon.start({ version: "test", databasePath, workspaceRoot: home, port: 0, remoteSink: false });
     cleanups.push(() => daemon.close());
     await expect(lastMove()).resolves.toBe(20);
     await until(() => moved(databasePath));
     expect(pragma.mock.calls.map(([source]) => source).filter(source => source.startsWith("wal_checkpoint("))).toEqual([]);
+    expect(prepare.mock.calls.map(([source]) => source).filter(source => /^\s*UPDATE\s+audits\b/iu.test(source))).toEqual([]);
   }, TEST_MS);
 
   it("stops quietly while another process holds the write lock between batches, and the next start moves the rest", async () => {
