@@ -767,6 +767,51 @@ function recordSkippedFile(file: string, dirs: readonly string[] | null, counts:
   else existing.fileCount += 1;
 }
 
+/** Whether `nestedPrefix` (ending in `/`) overlaps the walked area `dirs` (`null`: whole checkout). */
+function nestedRepoOverlapsWalk(nestedPrefix: string, dirs: readonly string[] | null): boolean {
+  if (dirs === null) return true;
+  return dirs.some(dir => dir === "." || `${dir}/`.startsWith(nestedPrefix) || nestedPrefix.startsWith(`${dir}/`));
+}
+
+/** Whether `absolute` is a real (non-symlink) directory holding a `.git` entry of its own. */
+function isNestedGitDirectory(absolute: string): boolean {
+  try {
+    return lstatSync(absolute).isDirectory() && existsSync(join(absolute, ".git"));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether an untracked nested-repo entry (`path/`) inside `root` should be listed for skipped folders under `dirs`. */
+function shouldExpandNestedRepo(root: string, file: string, dirs: readonly string[] | null, visited: ReadonlySet<string>): boolean {
+  if (visited.has(file) || !nestedRepoOverlapsWalk(file, dirs)) return false;
+  const start = walkStartSegment(file, dirs);
+  if (start !== undefined && skippedFolderOfFile(file, start) !== undefined) return false;
+  return isNestedGitDirectory(join(root, file.slice(0, -1)));
+}
+
+/**
+ * Expands untracked nested Git repositories (`path/`) inside the walked area with `listGitWorktreeFiles` and prefixes
+ * their paths, so skipped folders inside walked nested repositories are reported too.
+ */
+function expandNestedWorktreeFiles(root: string, files: readonly string[], dirs: readonly string[] | null): string[] {
+  const expanded: string[] = [];
+  const pending = [...files];
+  const visited = new Set<string>();
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    if (!file.endsWith("/") || !shouldExpandNestedRepo(root, file, dirs, visited)) {
+      expanded.push(file);
+      continue;
+    }
+    visited.add(file);
+    const inner = listGitWorktreeFiles(join(root, file.slice(0, -1)));
+    if (inner === undefined) expanded.push(file);
+    else for (const entry of inner) pending.push(`${file}${entry}`);
+  }
+  return expanded;
+}
+
 /**
  * Folders in `root` whose non-ignored files a repository walk skips because their name is in `IGNORED_DIRECTORIES`
  * (excluding VCS and `.rerail`). Best-effort: empty when Git does not answer, and a nested checkout under a skipped
@@ -778,7 +823,8 @@ function skippedScanFolders(root: string, paths: readonly string[] | null, audit
   const dirs = paths === null ? null : walkedSubdirectories(root, paths);
   if (dirs !== null && dirs.length === 0) return [];
   const counts = new Map<string, { name: string; fileCount: number }>();
-  for (const file of listGitWorktreeFiles(root) ?? []) recordSkippedFile(file, dirs, counts);
+  const files = expandNestedWorktreeFiles(root, listGitWorktreeFiles(root) ?? [], dirs);
+  for (const file of files) recordSkippedFile(file, dirs, counts);
   return [...counts]
     .sort(([left], [right]) => compareDeterministicStrings(left, right))
     .map(([path, { name, fileCount }]) => ({ path, fileCount, reason: `Rerail skips folders named ${name}` }));

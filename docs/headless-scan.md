@@ -229,6 +229,7 @@ rerail scan --repo ./head --scope git-diff --base origin/main --rules-ref origin
   containing non-ignored files (other than version control and `.rerail`), `skippedFolders` lists each folder's
   repository-relative `path`, `fileCount` and `reason`. Text output prints up to 10 skipped folders (with `+N more`
   when capped); `--json` lists all. Skipped folders are neither violations nor failures, so they do not fail the scan.
+  A `--scope git-diff` scan, or a `--path` naming such a folder or a file in it, reads those files.
 
 <details>
 <summary>Exact field semantics</summary>

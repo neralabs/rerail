@@ -549,4 +549,30 @@ describe("headless rerail scan", () => {
     expect(cappedLines.filter(line => line.startsWith("skipped folder "))).toHaveLength(10);
     expect(cappedLines).toContain("skipped folders: +2 more (pass --json to list all)");
   });
+
+  it("reports skipped folders inside untracked nested Git repositories that the scan walks", async () => {
+    const root = checkout();
+    for (const folder of ["tools/lib", "vendor/lib"]) {
+      const nested = join(root, ...folder.split("/"));
+      mkdirSync(join(nested, "build"), { recursive: true });
+      git(nested, "init", "--quiet", "--initial-branch=main");
+      writeFileSync(join(nested, "t.py"), "NEEDLE\n");
+      writeFileSync(join(nested, "build", "z.py"), "NEEDLE\n");
+      git(nested, "add", ".");
+      git(nested, "commit", "--quiet", "-m", "seed nested");
+    }
+
+    const full = await scan(root);
+    expect(full.violations.map(violation => violation.path).sort()).toEqual(["a.py", "tools/lib/t.py"]);
+    expect(full.skippedFolders).toEqual([
+      { path: "tools/lib/build", fileCount: 1, reason: "Rerail skips folders named build" },
+      { path: "vendor", fileCount: 1, reason: "Rerail skips folders named vendor" },
+    ]);
+
+    const explicitNested = await scan(root, { paths: ["vendor/lib"] });
+    expect(explicitNested.violations.map(violation => violation.path)).toEqual(["vendor/lib/t.py"]);
+    expect(explicitNested.skippedFolders).toEqual([
+      { path: "vendor/lib/build", fileCount: 1, reason: "Rerail skips folders named build" },
+    ]);
+  });
 });
