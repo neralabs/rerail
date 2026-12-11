@@ -2,7 +2,9 @@
  * Compares what a run measured for a step with the step's performance budget (`steps/<journey>.ts`), and scores the step
  * a measure at a time. Informational only: nothing here fails a job or bears on the pass that gates promotion.
  */
-import type { JourneySpec, Score, StepRecord, StepSpec, Threshold } from "./types.js";
+import type { JourneySpec, Score, StepRecord, StepSpec, Threshold, Tone } from "./types.js";
+
+export type { Tone } from "./types.js";
 
 /**
  * Where one measure falls: within the budget's optimal threshold, within its acceptable one, over it, not measured in
@@ -20,12 +22,6 @@ export interface MeasurePoints {
   /** Why it got those points, in a few words: `Optimal response time`, `Over the interaction budget`. */
   why: string;
 }
-
-/**
- * How a step went at a glance, for its colour and icon: −2 failed, −1 a measure over budget, 0 passed with a measure
- * only within acceptable, +1 passed with every measure within optimal; +2 only from a person's score.
- */
-export type Tone = -2 | -1 | 0 | 1 | 2;
 
 /** A step's measures against its budget, and its score: its measures' points summed, or a person's score. */
 export interface StepVerdict {
@@ -89,8 +85,6 @@ function toneOf(record: StepRecord | undefined, statuses: readonly BudgetStatus[
   return statuses.includes("acceptable") ? 0 : 1;
 }
 
-/** A person's score's tone: its value, within −2 to +2. */
-const personTone = (score: Score): Tone => Math.max(-2, Math.min(2, Math.round(score))) as Tone;
 
 /**
  * Judges a step from its record on any platform, each measure against the same budget. Its score is its measures'
@@ -103,7 +97,7 @@ export function judgeStep(spec: StepSpec, record: StepRecord | undefined): StepV
   const steer: BudgetStatus = spec.budget.steer === undefined ? "not-compared" : record?.steer === undefined ? "not-measured" : { "at-result": "optimal" as const, late: "acceptable" as const, none: "over" as const }[record.steer];
   const points = record === undefined ? [] : measurePoints(record, { response, interactions, steer });
   const verdict = { spec, record, response, interactions, steer, points };
-  if (spec.score !== undefined) return { ...verdict, score: spec.score.value, tone: personTone(spec.score.value), scoredBy: "person" };
+  if (spec.score !== undefined) return { ...verdict, score: spec.score.value, tone: spec.score.value, scoredBy: "person" };
   const score = points.reduce((sum, each) => sum + each.points, 0);
   return { ...verdict, score, tone: toneOf(record, [response, interactions, steer]), scoredBy: "measures" };
 }

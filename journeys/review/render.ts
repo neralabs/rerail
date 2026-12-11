@@ -7,7 +7,7 @@
  * no external asset. The platform switch is CSS alone, so a page read from a downloaded artifact needs no script.
  */
 import { attentionLine, formatMs, isBlank, judgeJourney, maxPoints, needsAttention, overage, type BudgetStatus, type MeasurePoints, type StepVerdict, type Tone } from "./compare.js";
-import { REFERENCE_PLATFORM, REVIEW_PLATFORMS, type JourneySpec, type ReviewRecord, type Score, type Screenshot, type SteerArrival, type StepInput, type StepRecord, type StepSpec, type Where } from "./types.js";
+import { REFERENCE_PLATFORM, REVIEW_PLATFORMS, type JourneySpec, type ReviewRecord, type Screenshot, type SteerArrival, type StepInput, type StepRecord, type StepSpec, type Where } from "./types.js";
 
 /** Where the pages came from, for each page's footer. */
 export interface RunInfo {
@@ -750,7 +750,7 @@ export function renderJourney(review: JourneyReview, run: RunInfo): string {
 <p class="lede">${escapeHtml(spec.title)}. ${escapeHtml(candidateName(primary.core))}. ${verdicts.length} steps, each with its input, Rerail's output and its measures on every platform.</p>
 <dl class="persona"><div><dt>Who</dt><dd>${escapeHtml(spec.who)}</dd></div><div><dt>Goal</dt><dd>${escapeHtml(spec.goal)}</dd></div>${mistake}</dl>
 ${platformSwitch(views, primary.platform, "Show the run on")}
-<section class="panel"><h2>User experience score, step by step</h2><p class="scoring">A step scores a point for each measure: <b>+1</b> for the expected output (a failed step scores <b>−2</b> on its own); a response time <b>+1</b> within optimal, <b>0</b> within acceptable, <b>−1</b> over; interactions <b>+1</b> within budget, <b>−1</b> over; a steer <b>+1</b> at the edit's result, <b>0</b> late, <b>−1</b> none. Every platform is held to the same budgets.</p>${arcs}<div class="legend"><span>Above the line: above zero</span><span>Below: below zero</span><span>Hollow dot: not reached, or a measure not recorded</span></div></section>
+<section class="panel"><h2>User experience score, step by step</h2><p class="scoring">A step scores a point for each measure: <b>+1</b> for the expected output (a failed step scores <b>−2</b> on its own); a response time <b>+1</b> within optimal, <b>0</b> within acceptable, <b>−1</b> over; interactions <b>+1</b> within optimal, <b>0</b> within acceptable, <b>−1</b> over; a steer <b>+1</b> at the edit's result, <b>0</b> late, <b>−1</b> none. Every platform is held to the same budgets.</p>${arcs}<div class="legend"><span>Above the line: above zero</span><span>Below: below zero</span><span>Hollow dot: not reached, or a measure not recorded</span></div></section>
 ${verdicts.map((verdict, index) => stepCard(views, verdict, index)).join("\n")}
 ${unknown.length === 0 ? "" : `<p class="unknown">The run recorded steps journeys/review/steps/${escapeHtml(spec.id)}.ts has no entry for: ${unknown.map(escapeHtml).join(", ")}.</p>`}
 <div class="tops"><section><h2>What hurts most</h2>${hurts.length === 0 ? "<p>Nothing: no step failed or went over budget.</p>" : `<ol>${hurts.map((verdict) => `<li><a href="#step-${stepNumber(review, verdict)}">${stepNumber(review, verdict)}. ${escapeHtml(verdict.spec.title)}</a>: ${escapeHtml(attentionLine(verdict) || `scored ${sign(verdict.score)}`)}</li>`).join("")}</ol>`}</section>

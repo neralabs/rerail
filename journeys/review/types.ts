@@ -40,6 +40,12 @@ export interface Budget {
 export type Score = number;
 
 /**
+ * How a step went at a glance, for its colour and icon: −2 failed, −1 a measure over budget, 0 passed with a measure
+ * only within acceptable, +1 passed with every measure within optimal; +2 only from a person's score.
+ */
+export type Tone = -2 | -1 | 0 | 1 | 2;
+
+/**
  * What the person or coding agent gave the product at a step, as it is typed: a command, a set-up question's answer, a
  * prompt typed to the coding agent, the agent's tool call (scripted), or the dashboard view or control.
  */
@@ -64,8 +70,8 @@ export interface StepSpec {
   budget: Budget;
   /** The change design and product propose for the step, once it is over budget or failing. */
   fix?: string;
-  /** A person's score, which replaces the derived one; the page says a person set it. */
-  score?: { value: Score; reason: string };
+  /** A person's score, from −2 to +2, which replaces the measures' sum and sets the colour; the page says a person set it. */
+  score?: { value: Tone; reason: string };
 }
 
 /** A reviewed journey: the page's header and its steps, in the order they happen. */
