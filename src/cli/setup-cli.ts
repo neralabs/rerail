@@ -1448,7 +1448,7 @@ function carriedArgs(carry: SetupCarry): string[] {
     ...(carry.port === undefined ? [] : ["--port", String(carry.port)]),
     ...(carry.databasePath === undefined ? [] : ["--database", carry.databasePath]),
     ...carriedFlagArgs(carry),
-    // Ids, as `parseCodingAgents` reads them; an answer's own `--agents` comes later and wins.
+    // Ids, or `none`, as `setupAgents` reads them; an answer's own `--agents` comes later and wins.
     ...(carry.agents === undefined ? [] : ["--agents", carry.agents.length === 0 ? NO_AGENTS : carry.agents.join(",")]),
   ];
 }
