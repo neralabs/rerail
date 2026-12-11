@@ -28,7 +28,7 @@ import {
   type RuleSettingTargetKind,
   type RuleSuppressions,
 } from "../engine/catalog/repository-model.js";
-import { checkoutRealpath } from "../engine/catalog/checkout-control.js";
+import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
 import { idRefusedNotice, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
 import {
   acceptCheckout,
@@ -354,6 +354,32 @@ export function historyScope(stores: RerailApiStores, caller: ApiCaller, reposit
       `a coding agent reads only the history of the repository it works in, ${repositoryKey}; a person can read ${repository}'s in the dashboard`);
   }
   return historyRepositoryIds(stores, repositoryKey);
+}
+
+/**
+ * The canonical checkout path `checkout` filters history to, or undefined when omitted. A coding agent may only filter
+ * to a checkout recorded in its own repository; naming another repository's checkout (or one outside its repository) is
+ * refused with `403 agent-not-permitted`.
+ */
+export function historyCheckout(
+  stores: RerailApiStores,
+  caller: ApiCaller,
+  checkout: string | undefined,
+): string | undefined {
+  if (checkout === undefined) return undefined;
+  const resolved = physicalPath(checkout);
+  if (caller.kind === "person") return resolved;
+  if (caller.checkout === undefined) {
+    throw new ApiError(403, "agent-not-permitted",
+      `a coding agent reads only the history of the repository it works in; connect through Rerail's MCP bridge from a session in that repository, which names it in ${CALLER_CWD_HEADER}`);
+  }
+  const own = checkoutAt(stores, caller.checkout, false);
+  const requested = checkoutAt(stores, resolved, false);
+  if (!own.recorded || !requested.recorded || requested.checkout.repositoryKey !== own.checkout.repositoryKey) {
+    throw new ApiError(403, "agent-not-permitted",
+      `a coding agent reads only the history of the repository it works in${own.recorded ? `, ${own.checkout.repositoryKey}` : ""}`);
+  }
+  return requested.checkout.checkoutPath;
 }
 
 /**

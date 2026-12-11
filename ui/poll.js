@@ -195,10 +195,17 @@ export function queueInScope(scope, method, path, body) {
 
 const scopeQuery = () => new URLSearchParams(scopeTarget()).toString();
 
-/** `&repository=<key>` for the machine-wide reads (activity, violations, sessions), once the key is known. */
+/** `&repository=<key>` for single-session reads, once the key is known. */
 function repositoryFilter() {
   const key = data.repository?.repositoryKey ?? ui.scope?.repository;
   return key === undefined ? "" : `&repository=${encodeURIComponent(key)}`;
+}
+
+/** `&repository=<key>` plus `&checkout=<path>` when a checkout is in scope, for activity, violations and sessions. */
+function historyFilter() {
+  let filter = repositoryFilter();
+  if (ui.scope?.checkout !== undefined) filter += `&checkout=${encodeURIComponent(ui.scope.checkout)}`;
+  return filter;
 }
 
 async function loadRepositories() {
@@ -344,7 +351,7 @@ export async function publishedPacksFor(scope) {
 }
 
 async function loadActivity(since, target) {
-  const body = await fetchFresh(`/api/rules/activity?since=${since}${repositoryFilter()}`, target);
+  const body = await fetchFresh(`/api/rules/activity?since=${since}${historyFilter()}`, target);
   if (body === undefined) return false;
   data[target] = body.rules;
   data[`${target}Sessions`] = body.sessions;
@@ -353,7 +360,7 @@ async function loadActivity(since, target) {
 
 /** Overview's Recent sessions: the range's most recently active few, and how many were active in it. */
 async function loadRecentSessions(since) {
-  const body = await fetchFresh(`/api/sessions?since=${since}&limit=${RECENT_SESSIONS}${repositoryFilter()}`, "recentSessions");
+  const body = await fetchFresh(`/api/sessions?since=${since}&limit=${RECENT_SESSIONS}${historyFilter()}`, "recentSessions");
   if (body === undefined) return false;
   data.recentSessions = { rows: body.sessions, total: body.total };
   return true;
@@ -600,7 +607,7 @@ export const loadMoreSessions = () => loadNextPage("sessions", "sessions");
  */
 export async function loadSessionFindings(id) {
   const changed = await loadFirstPage("sessionFindings", "violations",
-    `/api/violations?since=0&sessionId=${encodeURIComponent(id)}&limit=${SESSION_FINDINGS_PAGE}${repositoryFilter()}`, id);
+    `/api/violations?since=0&sessionId=${encodeURIComponent(id)}&limit=${SESSION_FINDINGS_PAGE}${historyFilter()}`, id);
   const slot = data.sessionFindings;
   if (slot.owner === id && slot.pages > 0) patchSessionRow({ sessionId: id, violationCount: slot.total });
   return changed;
@@ -804,14 +811,14 @@ const NEEDS = {
     const ruleId = historyRuleId();
     const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
     return ruleId === null ? [] : loadFirstPage("findings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
+      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${historyFilter()}`, findingsOwner(ruleId));
   },
   ruleFindings: since => {
     const ruleId = panelRuleId();
     return ruleId === null ? [] : loadFirstPage("ruleFindings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}&limit=${RULE_FINDINGS_PAGE}${repositoryFilter()}`, ruleId);
+      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}&limit=${RULE_FINDINGS_PAGE}${historyFilter()}`, ruleId);
   },
-  sessions: () => loadFirstPage("sessions", "sessions", `/api/sessions?limit=${SESSIONS_PAGE}${repositoryFilter()}`),
+  sessions: () => loadFirstPage("sessions", "sessions", `/api/sessions?limit=${SESSIONS_PAGE}${historyFilter()}`),
   selectedSession: () => (ui.selectedSession ? [loadSession(ui.selectedSession), loadSessionFindings(ui.selectedSession)] : []),
   mergeAssist: () => loadMergeAssist(),
   mergeAssistCount: () => (data.loaded ? loadMergeAssistCount() : false),

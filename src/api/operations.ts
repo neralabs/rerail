@@ -28,7 +28,7 @@ import { SESSION_EVENT_PAGE_LIMIT, type DeclineNote, type DeliveredViolations, t
 import type { ApiCaller } from "../engine/catalog/repository-model.js";
 import { ApiError, defineOperation, experimentalSummary, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
 import { mergeAssistOperations } from "./merge-assist-operations.js";
-import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyScope, repositoryOperations, resolveTarget, within } from "./repository-operations.js";
+import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyCheckout, historyScope, repositoryOperations, resolveTarget, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
 import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
@@ -427,6 +427,10 @@ function boundTo(target: object, value: unknown): unknown {
 const repositoryFilter = {
   repository: z.string().min(1).optional().describe("Only this repository's history (its key or an alias); machine-wide without it. A coding agent reads only its own repository's."),
 };
+const checkoutHistoryFilter = {
+  ...repositoryFilter,
+  checkout: z.string().min(1).optional().describe("Only this checkout's history (its path); repository-wide without it. A coding agent reads only checkouts of its own repository."),
+};
 
 const sinceParameter = countParameter.describe("Epoch milliseconds; only activity at or after this instant is counted. 0 means since install.");
 const PAGE_LIMIT = 50;
@@ -504,13 +508,14 @@ function addRemovedRuleActivity(rules: Record<string, RuleActivity>, counts: Rul
 }
 
 /** `violations_list`'s query, with the filters its input leaves out left out. */
-function violationHistoryQuery({ since, limit, cursor, ruleId, sessionId, attribution }: { [K in keyof ViolationHistoryQuery]: ViolationHistoryQuery[K] | undefined } & { since: number }): ViolationHistoryQuery {
+function violationHistoryQuery({ since, limit, cursor, ruleId, sessionId, checkout, attribution }: { [K in keyof ViolationHistoryQuery]: ViolationHistoryQuery[K] | undefined } & { since: number }): ViolationHistoryQuery {
   return {
     since,
     ...(limit === undefined ? {} : { limit }),
     ...(cursor === undefined ? {} : { cursor }),
     ...(ruleId === undefined ? {} : { ruleId }),
     ...(sessionId === undefined ? {} : { sessionId }),
+    ...(checkout === undefined ? {} : { checkout }),
     ...(attribution === undefined ? {} : { attribution }),
   };
 }
@@ -738,7 +743,7 @@ export const operations: readonly Operation[] = [
     method: "GET",
     path: "/api/rules/activity",
     summary: "Report what each rule actually caught since a given time: violations (the rule broken at one place in one checkout, once however many audits found it), sessions, last sighting, how many audits evaluated it, and how many steering deliveries it drove. Violations of changes no agent claimed are counted apart, in `unattributedViolations`. A rule taken out of the repository is listed, with `removed: true`, while it has violations in range. Use it to find rules worth disabling or rules that never fire.",
-    query: z.object({ since: sinceParameter, ...repositoryFilter }).strict(),
+    query: z.object({ since: sinceParameter, ...checkoutHistoryFilter }).strict(),
     output: z.object({
       since: z.number().int().nonnegative(),
       rules: z.record(z.string(), ruleActivitySchema),
@@ -751,11 +756,12 @@ export const operations: readonly Operation[] = [
     }),
     handler: (stores, input, caller) => {
       const ids = historyScope(stores, caller, input.repository);
+      const checkout = historyCheckout(stores, caller, input.checkout);
       const counts: RuleActivityCounts = {
-        activity: stores.audits.ruleActivity(input.since, ids),
-        rerails: stores.reader.steersByRule(input.since, ids),
-        delivered: stores.reader.deliveredByRule(input.since, ids),
-        declined: stores.reader.declinedByRule(input.since, ids),
+        activity: stores.audits.ruleActivity(input.since, ids, checkout),
+        rerails: stores.reader.steersByRule(input.since, ids, checkout),
+        delivered: stores.reader.deliveredByRule(input.since, ids, checkout),
+        declined: stores.reader.declinedByRule(input.since, ids, checkout),
       };
       const rules: Record<string, RuleActivity> = {};
       // A coding agent's rules are its own repository's, as its counts are: never the machine's whole library.
@@ -767,10 +773,10 @@ export const operations: readonly Operation[] = [
         since: input.since,
         rules,
         sessions: {
-          started: stores.reader.sessionCount(input.since, ids),
-          active: stores.reader.activeSessionCount(input.since, ids),
-          withViolations: stores.audits.sessionsWithViolations(input.since, ids),
-          steers: stores.reader.steerCount(input.since, ids),
+          started: stores.reader.sessionCount(input.since, ids, checkout),
+          active: stores.reader.activeSessionCount(input.since, ids, checkout),
+          withViolations: stores.audits.sessionsWithViolations(input.since, ids, checkout),
+          steers: stores.reader.steerCount(input.since, ids, checkout),
         },
       };
     },
@@ -953,7 +959,7 @@ export const operations: readonly Operation[] = [
     id: "violations_list",
     method: "GET",
     path: "/api/violations",
-    summary: "List individual violations newest first, optionally for one rule, one session or one attribution, with the session and audit that reported each and whose change the audit read. Use it to read what a rule actually flagged rather than how often.",
+    summary: "List individual violations newest first, optionally for one rule, one session, one checkout or one attribution, with the session and audit that reported each and whose change the audit read. Use it to read what a rule actually flagged rather than how often.",
     query: z.object({
       since: sinceParameter,
       limit: pageLimitParameter,
@@ -961,12 +967,13 @@ export const operations: readonly Operation[] = [
       ruleId: z.string().min(1).optional().describe("Restrict to one rule id."),
       sessionId: z.string().min(1).optional().describe("Restrict to one session: its own audits, and the ties it is a claimant of."),
       attribution: z.enum(AUDIT_ATTRIBUTIONS).optional().describe("Restrict to audits of this attribution; unattributed lists what the rules' figures leave out."),
-      ...repositoryFilter,
+      ...checkoutHistoryFilter,
     }).strict(),
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
     handler: (stores, input, caller) => {
       const scope = historyScope(stores, caller, input.repository);
-      const page = stores.audits.listViolationHistory(violationHistoryQuery(input), scope);
+      const checkout = historyCheckout(stores, caller, input.checkout);
+      const page = stores.audits.listViolationHistory(violationHistoryQuery({ ...input, checkout }), scope);
       const findings = page.violations.flatMap(entry => entry.findings);
       const shown = [...new Set(page.violations.map(entry => entry.auditId))];
       const { hostOf, inScope } = scopedSessions(stores, scope);
@@ -991,12 +998,12 @@ export const operations: readonly Operation[] = [
     id: "sessions_list",
     method: "GET",
     path: "/api/sessions",
-    summary: "List recorded harness sessions most recently active first (by their newest event, else their end, else their start), a page at a time, with their event and violation counts, optionally only those active since a given time.",
+    summary: "List recorded harness sessions most recently active first (by their newest event, else their end, else their start), a page at a time, with their event and violation counts, optionally only those active since a given time or in one checkout.",
     query: z.object({
       since: sinceParameter.optional().describe("Epoch milliseconds; only sessions active at or after this instant: their newest event, else their end, else their start. A session started earlier and still running is included."),
       limit: pageLimitParameter,
       cursor: cursorParameter,
-      ...repositoryFilter,
+      ...checkoutHistoryFilter,
     }).strict(),
     output: z.object({
       sessions: z.array(sessionSummarySchema.extend({
@@ -1012,11 +1019,16 @@ export const operations: readonly Operation[] = [
       total: z.number().int().nonnegative(),
       nextCursor: nextCursorSchema,
     }),
-    handler: (stores, input, caller) => stores.reader.sessionPage({
-      limit: input.limit ?? PAGE_LIMIT,
-      ...(input.since === undefined ? {} : { since: input.since }),
-      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-    }, historyScope(stores, caller, input.repository)),
+    handler: (stores, input, caller) => {
+      const scope = historyScope(stores, caller, input.repository);
+      const checkout = historyCheckout(stores, caller, input.checkout);
+      return stores.reader.sessionPage({
+        limit: input.limit ?? PAGE_LIMIT,
+        ...(input.since === undefined ? {} : { since: input.since }),
+        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+        ...(checkout === undefined ? {} : { checkout }),
+      }, scope);
+    },
   }),
   defineOperation({
     id: "sessions_get",

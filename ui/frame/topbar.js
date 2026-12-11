@@ -282,13 +282,23 @@ function repoLabel() {
   return repoName() || ui.scope.repository || ui.scope.checkout;
 }
 
+/** The last folder name of `path`, for the checkout chip beside the repository name in the top-bar pill. */
+const checkoutFolderName = path => path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
+
+/** The checkout name shown beside the repo name in the pill: only when scoped to a checkout of a multi-checkout repo. */
+function checkoutLabel() {
+  if (ui.scope?.checkout === undefined || !hasCheckouts(shownRepo())) return null;
+  return checkoutFolderName(ui.scope.checkout);
+}
+
 function renderRepoPick() {
-  const el = $("repopick"), label = repoLabel(), can = switchable();
+  const el = $("repopick"), label = repoLabel(), checkout = checkoutLabel(), can = switchable();
   if (!can && menuOpen) setMenuOpen(false);
-  setContent(el, JSON.stringify([label, ui.scope === null, can, menuOpen, data.repository?.repositoryKey]), () => (can
-    ? h(`button.repopill${ui.scope === null ? ".none" : ""}`, { "data-act": "repomenu", "aria-haspopup": "listbox", "aria-expanded": String(menuOpen), title: "Switch repo or checkout" },
-      h("b", null, label), icon("caret", 11))
-    : h(`span.repopill.static${ui.scope === null ? ".none" : ""}`, { title: data.repository?.repositoryKey ?? null }, h("b", null, label))));
+  const parts = [h("b", null, label), ...(checkout === null ? [] : [h("span.rchk", null, `/ ${checkout}`)])];
+  setContent(el, JSON.stringify([label, checkout, ui.scope === null, can, menuOpen, data.repository?.repositoryKey]), () => (can
+    ? h(`button.repopill${ui.scope === null ? ".none" : ""}`, { "data-act": "repomenu", "aria-haspopup": "listbox", "aria-expanded": String(menuOpen), title: checkout === null ? "Switch repo or checkout" : `${label} · ${ui.scope.checkout}` },
+      ...parts, icon("caret", 11))
+    : h(`span.repopill.static${ui.scope === null ? ".none" : ""}`, { title: data.repository?.repositoryKey ?? null }, ...parts)));
   renderRepoMenu(el.firstChild);
 }
 

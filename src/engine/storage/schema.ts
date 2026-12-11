@@ -846,17 +846,54 @@ export function inRepositories(repository: SQL | SQLiteColumn, repositoryIds: st
   return ids.length === 0 ? sql`0` : sql`${repository} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`;
 }
 
+/** Whether `column` equals `root` or sits inside it (POSIX `/` or Windows `\`). */
+function pathWithinCheckout(column: SQL | SQLiteColumn, root: string): SQL {
+  const prefixLen = root.length + 1;
+  return sql`(${column} = ${root} OR substr(${column}, 1, ${prefixLen}) IN (${`${root}/`}, ${`${root}\\`}))`;
+}
+
+/**
+ * Whether a session's `cwd` belongs to the checkout at `checkoutPath`: equal to it or inside it, and not inside a
+ * deeper recorded checkout nested under `checkoutPath` (such as `.claude/worktrees/<name>`).
+ */
+export function sessionInCheckout(cwdColumn: SQL | SQLiteColumn, checkoutPath: string): SQL {
+  return sql`(${pathWithinCheckout(cwdColumn, checkoutPath)} AND NOT EXISTS (
+    SELECT 1 FROM ${checkouts} nested
+    WHERE nested.checkout_path <> ${checkoutPath}
+      AND length(nested.checkout_path) > ${checkoutPath.length}
+      AND ${pathWithinCheckout(sql`nested.checkout_path`, checkoutPath)}
+      AND (${cwdColumn} = nested.checkout_path
+        OR substr(${cwdColumn}, 1, length(nested.checkout_path) + 1) IN (nested.checkout_path || '/', nested.checkout_path || '\\'))
+  ))`;
+}
+
 /**
  * The ids of the sessions recorded under any of `repositoryIds` (a repository key, its aliases and the
  * clone ids of its checkouts), as a subquery for `session_id IN (...)`; `ended` narrows it to sessions
- * that have finished. An empty list matches nothing.
+ * that have finished, and `checkout` narrows it to sessions whose `cwd` belongs to that checkout.
+ * An empty list matches nothing.
  */
-export function sessionsOfRepository(repositoryIds: string | readonly string[], { ended = false }: { ended?: boolean } = {}): SQL {
+export function sessionsOfRepository(
+  repositoryIds: string | readonly string[],
+  { ended = false, checkout }: { ended?: boolean; checkout?: string } = {},
+): SQL {
   const ids = typeof repositoryIds === "string" ? [repositoryIds] : [...repositoryIds];
   const matches = ids.length === 0 ? sql`0` : inArray(sessions.repositoryId, ids);
   return sql`SELECT ${sessions.sessionId} FROM ${sessions} WHERE ${matches}${
     ended ? sql` AND ${sessions.endedAt} IS NOT NULL` : sql``
-  }`;
+  }${checkout === undefined ? sql`` : sql` AND ${sessionInCheckout(sessions.cwd, checkout)}`}`;
+}
+
+/**
+ * Subquery selecting `session_id`s matching `repositoryIds` and/or `checkout`; undefined when neither filters.
+ */
+export function sessionsMatchingScope(
+  repositoryIds: string | readonly string[] | undefined,
+  checkout?: string,
+): SQL | undefined {
+  if (repositoryIds !== undefined) return sessionsOfRepository(repositoryIds, checkout === undefined ? {} : { checkout });
+  if (checkout === undefined) return undefined;
+  return sql`SELECT ${sessions.sessionId} FROM ${sessions} WHERE ${sessionInCheckout(sessions.cwd, checkout)}`;
 }
 
 /**
