@@ -816,8 +816,9 @@ rerail install --remove --delete-data --dry-run    # print what removing everyth
 rerail install --remove --delete-data              # remove everything
 ```
 
-At a terminal it asks before it changes anything, with keeping your data under the cursor; Ctrl-D leaves Rerail as it
-was and exits 1. Where nobody can be asked (stdin or stdout is not a terminal, as in a coding agent's shell, CI or a
+At a terminal it asks before it changes anything, with keeping your data under the cursor. "Remove everything" lists
+what it deletes and asks once more, with changing nothing under the cursor. Ctrl-C or Ctrl-D at either question, or
+"No, change nothing", leaves Rerail as it was. Where nobody can be asked (stdin or stdout is not a terminal, as in a coding agent's shell, CI or a
 script) and neither flag is given, it keeps your data, which can be taken back, and says so on its first line. A dry
 run asks nothing and shows the uninstall that keeps your data unless `--delete-data` is given.
 
@@ -830,9 +831,15 @@ home, so your rules and history are back with no restore step. The uninstall's l
 and the one that deletes the data instead (`npx @neralabs/rerail install --remove --delete-data`, since the `rerail`
 command is gone by then).
 
-An uninstall by Rerail 0.2.6 or earlier moved the database into `~/.rerail-clean-YYYYMMDD/rerail-home/` instead. To get
-that one back, move its `rerail.sqlite` into the Rerail home before you set Rerail up again. If the home already holds a
-`rerail.sqlite`, that one is newer: keep it, or move it aside first.
+An uninstall by Rerail 0.2.6 or earlier moved the database into `~/.rerail-clean-YYYYMMDD/rerail-home/` instead: its
+`rerail.sqlite`, with the `rerail.sqlite-wal` and `rerail.sqlite-shm` files beside it when there were any. To get it
+back:
+
+1. If you have set Rerail up again since, close your coding agents' sessions and run `rerail daemon stop`, so nothing
+   has the database open. Then move every `rerail.sqlite*` file in the Rerail home aside: they hold what Rerail
+   recorded since, and the backup replaces them.
+2. Move every `rerail.sqlite*` file in the backup's `rerail-home` folder into the Rerail home, together.
+3. Set Rerail up again with `npx @neralabs/rerail setup`.
 
 A release refuses a database a newer release wrote. To go back to an older release, remove everything, or move
 `rerail.sqlite` out of the Rerail home before you install it.

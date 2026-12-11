@@ -302,9 +302,15 @@ export function renderMenu(form: QuestionForm, highlight: number): string {
   return renderChoiceMenu(form.choices, highlight);
 }
 
-/** {@link renderMenu} for the answers of a question asked outside set-up, as the uninstall's is. */
-export function renderChoiceMenu(choices: readonly MenuChoice[], highlight: number): string {
-  return [...choiceRows(choices, TERMINAL_STYLE, highlight), "", `${TERMINAL_STYLE.dim("↑↓ to move, Enter to choose, or type a number:")} `].join("\n");
+/** The keys under a menu. */
+const MENU_KEYS = "↑↓ to move, Enter to choose, or type a number:";
+
+/** {@link MENU_KEYS} for a question that may be left unanswered: Ctrl-C there changes nothing. */
+export const MENU_KEYS_WITH_CANCEL = "↑↓ to move, Enter to choose, Ctrl-C to cancel, or type a number:";
+
+/** {@link renderMenu} for the answers of a question asked outside set-up, as the uninstall's is, over `keys`. */
+export function renderChoiceMenu(choices: readonly MenuChoice[], highlight: number, keys: string = MENU_KEYS): string {
+  return [...choiceRows(choices, TERMINAL_STYLE, highlight), "", `${TERMINAL_STYLE.dim(keys)} `].join("\n");
 }
 
 /** {@link renderQuestionHead} for a question asked outside set-up: a blank line, the question, the lines under it, a blank line. */

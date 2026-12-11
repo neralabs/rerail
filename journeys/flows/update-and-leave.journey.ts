@@ -33,6 +33,9 @@
  *      own configuration, which the removal keeps for the person (`docs/how-setup-works.md`, "What each removal leaves
  *      behind") and names, each with the command that deletes it.
  *
+ *    A candidate older than the question (`FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA`) only removes everything, and its
+ *    output is not checked line by line.
+ *
  * Everything runs in the sandboxes: their homes are not the real one, and part 1's Rerail home is `RERAIL_HOME`.
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -638,8 +641,15 @@ describe("2. uninstall keeping the data, set Rerail up again, then remove everyt
   const name = "update-and-leave-uninstall";
   let kept: Kept | undefined;
   let failed = false;
-  /** Why the candidate is not tested here: its uninstall predates the question this part answers. */
+  /**
+   * Why the candidate's uninstall is not tested keeping the data, nor its output line by line: it predates the question
+   * this part answers. Its full removal is still checked to leave nothing of Rerail.
+   */
   let predates: string | undefined;
+  /** Skips a step of the uninstall that keeps the data, for a candidate older than it. */
+  const keepingTheData = (context: { skip: (note?: string) => void }): void => {
+    if (predates !== undefined) context.skip(predates);
+  };
 
   const installed = (): Sandbox => {
     const sandbox = machines.get(name);
@@ -651,7 +661,6 @@ describe("2. uninstall keeping the data, set Rerail up again, then remove everyt
     const { core } = await journeyCandidate();
     if (predatesRelease(core, FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA)) {
       predates = `${core} predates ${FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA}, whose uninstall asks whether to keep the data or remove everything`;
-      return;
     }
     failed = true;
     const made = await sandboxWithData(name);
@@ -663,7 +672,6 @@ describe("2. uninstall keeping the data, set Rerail up again, then remove everyt
 
   // Each step builds on the one before: once one fails, the rest are skipped rather than failing for it.
   beforeEach((context) => {
-    if (predates !== undefined) context.skip(predates);
     if (failed) context.skip();
   });
 
@@ -680,7 +688,8 @@ describe("2. uninstall keeping the data, set Rerail up again, then remove everyt
     await sandbox.close({ keepFiles: failed });
   }, 240_000);
 
-  it("uninstalls keeping the data, as the person answers /rerail-uninstall, and says where it is and what brings it back", async () => {
+  it("uninstalls keeping the data, as the person answers /rerail-uninstall, and says where it is and what brings it back", async (context) => {
+    keepingTheData(context);
     const rerail = installed();
     expect(commandFilesOf(rerail).filter(existsSync), "the command files set-up registered").not.toEqual([]);
     await review.step("remove", async (step) => {
@@ -697,14 +706,16 @@ describe("2. uninstall keeping the data, set Rerail up again, then remove everyt
     });
   }, 300_000);
 
-  it("is set up again with the command the uninstall named", async () => {
+  it("is set up again with the command the uninstall named", async (context) => {
+    keepingTheData(context);
     const rerail = installed();
     // Only set-up's run is a step: its questions are first-day's.
     await reviewedSetUp(review, { install: "set-up-again", answers: {} }, (progress) => setUpRerail(rerail, { version: kept!.candidate, agents: HOSTS, progress }));
     expect(commandFilesOf(rerail).filter(existsSync).length, "command files after set-up").toBeGreaterThan(0);
   }, 900_000);
 
-  it("has the rules and history back, as the uninstall said", async () => {
+  it("has the rules and history back, as the uninstall said", async (context) => {
+    keepingTheData(context);
     const rerail = installed();
     const api = daemonClient(rerail);
     await review.step("restored", async () => {
@@ -721,7 +732,8 @@ describe("2. uninstall keeping the data, set Rerail up again, then remove everyt
     });
   }, 300_000);
 
-  it("steers a new session by the rule it kept", async () => {
+  it("steers a new session by the rule it kept", async (context) => {
+    keepingTheData(context);
     const rerail = installed();
     const api = daemonClient(rerail);
     const session = scriptedSession(rerail, "claude-code", AFTER_SESSION);
@@ -752,7 +764,8 @@ describe("2. uninstall keeping the data, set Rerail up again, then remove everyt
    * Rerail home, `~/.rerail`, is gone, with the coding agents' recovery records it holds, and so is every command file
    * and the checkout's session ledgers, and no name or content under the home mentions Rerail. Only the `.bak` copies
    * of a coding agent's own configuration stay (`docs/how-setup-works.md`, "What each removal leaves behind"), each
-   * named by the output with the command that deletes it.
+   * named by the output with the command that deletes it. A candidate older than the question removes everything from
+   * the Rerail home set-up made, and its output, worded otherwise, is not checked line by line.
    */
   it("removes everything, as the person answers /rerail-uninstall, and leaves nothing of Rerail but what it names", async () => {
     const rerail = installed();
@@ -760,7 +773,7 @@ describe("2. uninstall keeping the data, set Rerail up again, then remove everyt
     await review.step("remove-everything", async (step) => {
       const before = beforeRemoval(rerail);
       const removed = await removeAsAgentDoes(rerail, ["install", "--remove", "--delete-data"], step, "uninstall-remove-everything");
-      expectPrinted(removed.stdout, removedEverythingOutput(rerail, before), "the uninstall that removes everything");
+      if (predates === undefined) expectPrinted(removed.stdout, removedEverythingOutput(rerail, before), "the uninstall that removes everything");
 
       expect(existsSync(rerail.rerailHome), `the Rerail home ${rerail.rerailHome}`).toBe(false);
       expect(daemonRuns(rerail), "the daemon").toBe(false);

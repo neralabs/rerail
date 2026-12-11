@@ -262,12 +262,14 @@ describe("rerail install --root", () => {
     const settingsPath = join(hostConfigHome, ".claude", "settings.json");
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const asked: string[] = [];
+    const listed: Array<readonly string[]> = [];
     const answering = (answer: "keep" | "delete" | undefined): SetupContext => ({
       ...context,
-      askUninstall: async home => {
+      askUninstall: async (home, deletes) => {
         asked.push(home);
-        // Asked before the coding agents are disconnected.
+        // Asked before the coding agents are disconnected, with what removing everything would delete.
         expect(await readFile(settingsPath, "utf8")).toContain("rerail");
+        listed.push(deletes());
         return answer;
       },
     });
@@ -282,6 +284,10 @@ describe("rerail install --root", () => {
     expect(await runInstallCommand(["--root", packageRoot, "--remove"], answering("delete"))).toBe(0);
     expect(existsSync(context.home)).toBe(false);
     expect(asked).toEqual([context.home, context.home]);
+    for (const deletes of listed) {
+      expect(deletes).toContain(`${join(context.home, "rerail.sqlite")} (rules and every repository's history)`);
+      expect(deletes.at(-1)).toBe(`${context.home} (the Rerail home, with Rerail's settings, logs and records)`);
+    }
   });
 
   it("changes nothing when the person cancels the question", async () => {
@@ -719,15 +725,15 @@ describe("rerail install --root", () => {
     expect(output.mock.calls.join("")).toContain(`Also kept ${earlier}: rules and history an uninstall before this release moved there.\n`);
   });
 
-  it("refuses --delete-data short of the whole uninstall, before changing anything", async () => {
+  it.each(["--delete-data", "--keep-data"])("refuses %s short of the whole uninstall, before changing anything", async (flag) => {
     const { context, hostConfigHome, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
     await writeFile(join(context.home, "rerail.sqlite"), "rules and history");
     const settingsPath = join(hostConfigHome, ".claude", "settings.json");
     const settings = await readFile(settingsPath, "utf8");
 
-    await expect(runInstallCommand(["--root", packageRoot, "--delete-data"], context)).rejects.toThrow("--delete-data");
-    await expect(runInstallCommand(["--root", packageRoot, "--remove", "--agents", "claude-code", "--delete-data"], context)).rejects.toThrow("--delete-data");
+    await expect(runInstallCommand(["--root", packageRoot, flag], context)).rejects.toThrow(`install ${flag} goes with --remove`);
+    await expect(runInstallCommand(["--root", packageRoot, "--remove", "--agents", "claude-code", flag], context)).rejects.toThrow(`install ${flag} `);
 
     expect(await readFile(settingsPath, "utf8")).toBe(settings);
     expect(await readFile(join(context.home, "rerail.sqlite"), "utf8")).toBe("rules and history");

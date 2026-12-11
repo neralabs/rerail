@@ -287,7 +287,7 @@ function sessionLedger(checkout: string): string | undefined {
 }
 
 /**
- * What `--delete-data` deletes for good where the uninstall would back up, decided before anything goes so `--dry-run`
+ * What `--delete-data` deletes for good where the uninstall that keeps the data would leave it, decided before anything goes so `--dry-run`
  * says the same as the real run: the session ledgers of every checkout the database records, the Rerail home's
  * databases, the coding agents' recovery records in `~/.rerail` when the home is elsewhere (unless that is another
  * Rerail home), every `~/.rerail-clean-*`
@@ -392,7 +392,7 @@ function heldCacheCleanup(path: string): string {
 }
 
 /**
- * `install --remove --delete-data`: stop the daemon, then delete for good what the uninstall otherwise backs up, with
+ * `install --remove --delete-data`: stop the daemon, then delete for good what the uninstall otherwise keeps, with
  * the session ledgers in recorded checkouts and every earlier backup (`planDataDeletion`). The checkouts are read
  * after the stop and before the database goes. A checkout's `.rerail` goes too once the ledgers were all it held.
  * Links are removed, never followed (`fs.rm` does not follow them inside a folder either). Returns every path it set
@@ -632,8 +632,8 @@ function planRemoval(context: SetupContext): InstallationRemoval {
 }
 
 /**
- * The uninstall's last step, once the coding agents are disconnected, the daemon has stopped and the database is in
- * the backup: delete the installation itself (the versions, the launcher, `current`, the rule packs and the cache), so
+ * The uninstall's last step, once the coding agents are disconnected, the daemon has stopped and the data is kept in
+ * the Rerail home or deleted: delete the installation itself (the versions, the launcher, `current`, the rule packs and the cache), so
  * "removed from this computer" holds. `current` is unlinked, never followed: `install --root` points it at a checkout.
  * A file Windows keeps locked (a session still running Rerail, an antivirus scan) is named with the command that
  * finishes the job; the uninstall itself has happened, so it still exits 0. Returns what it set out to remove and keep.
@@ -974,8 +974,9 @@ async function planInstall(flags: ReadonlySet<string>, options: ReadonlyMap<stri
   const data = dataFlag(flags, remove);
   const located = await installRoot(options, context, remove, parsed.dryRun);
   const uninstall = isUninstall(remove, parsed.hosts, located.managed);
-  // Checked before anything changes: the data is everyone's, so only the whole uninstall deletes it.
+  // Checked before anything changes: the data is everyone's, so only the whole uninstall deletes it, or keeps it.
   if (data === "delete" && !uninstall) throw new Error("install --delete-data deletes every repository's history, so it only goes with removing Rerail from every coding agent: drop --agents, and --root unless it names the active install");
+  if (data === "keep" && !uninstall) throw new Error("install --keep-data answers the uninstall's question, and removing Rerail from only some coding agents touches no data: drop --keep-data, or --agents and --root unless it names the active install");
   return { parsed, remove, data, uninstall, ...located };
 }
 
@@ -1012,11 +1013,17 @@ async function applyInstallPlan({ parsed, root, remove, managed }: InstallPlan, 
 async function uninstallData({ data, parsed }: InstallPlan, context: SetupContext): Promise<UninstallData | undefined> {
   if (data !== undefined) return data;
   const ask = parsed.dryRun || context.askUninstall === null ? undefined : context.askUninstall ?? terminalUninstallQuestion();
-  if (ask !== undefined) return await ask(context.home);
+  if (ask !== undefined) return await ask(context.home, () => removedEverything(context));
   process.stdout.write(parsed.dryRun
     ? `A dry run asks nothing, so this one shows the uninstall that keeps your data; add ${REMOVE_EVERYTHING.flag} to see what removing everything deletes.\n`
     : `Nobody to ask at a terminal, and neither ${KEEP_DATA.flag} nor ${REMOVE_EVERYTHING.flag} given: the uninstall keeps your data. Run it with ${REMOVE_EVERYTHING.flag} to remove everything.\n`);
   return "keep";
+}
+
+/** What removing everything deletes, as its confirmation at a terminal lists it: the data, then the Rerail home. */
+function removedEverything(context: SetupContext): string[] {
+  const data = planDataDeletion(context.home, context.machine).remove.map(({ path, what }) => `${path} (${what})`);
+  return [...data, `${context.home} (the Rerail home, with Rerail's settings, logs and records)`];
 }
 
 /** What only the uninstall takes out: the data, unless it is kept, the launcher on PATH and the installation. */
