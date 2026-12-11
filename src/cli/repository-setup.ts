@@ -1,4 +1,5 @@
 import { existsSync, statSync } from "node:fs";
+import type { Progress } from "../runtime/progress.js";
 import { readRemoteConfig } from "../runtime/remote-config.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -186,6 +187,8 @@ export interface SetupEnvironment {
   dashboard(scope: RulesDashboardScope, page: DashboardPage, open: DashboardOpen, daemon: DashboardDaemon): Promise<DashboardLink>;
   /** Where rule packs are fetched from and installed to: npm, into the Rerail home. */
   readonly packs: PackStore;
+  /** Progress for steps that wait on npm (pack discovery); silent when absent. */
+  readonly progress?: Progress;
 }
 
 export interface RepositorySetupOptions {
@@ -817,7 +820,7 @@ async function pickMyself(run: Run, repository: Repository): Promise<SetupOutcom
 async function pickPacksMyself(run: Run, repository: Repository): Promise<SetupOutcome> {
   const { packs, packsError } = run.request;
   if (packsError === undefined && packs !== undefined) return startPicked(run, repository, packs);
-  const discovery = await discoverPacks(undefined, run.request.environment.packs);
+  const discovery = await discoverPacks(undefined, run.request.environment.packs, run.request.environment.progress);
   const offered = discoveryOffering(discovery);
   // Nothing to pick, and nothing went wrong: on with none. When packs could not be fetched or installed, the person
   // is told why and asked, rather than started without the packs they wanted.
@@ -1035,7 +1038,7 @@ async function confirm(run: Run, repository: Repository, answer: string | undefi
   if (errors.length === 0 && answer === "start") return start(run, repository, recommended([]));
   // A bad answer's coding agents or rule packs: the same question again, as the terminal asks again after one.
   for (const error of errors) say(run.io, error);
-  const discovery = await discoverPacks(repository.root, run.request.environment.packs);
+  const discovery = await discoverPacks(repository.root, run.request.environment.packs, run.request.environment.progress);
   if (discovery.downloadFailures !== undefined && discovery.available.length === 0) return packsNotDownloaded(run, repository, discovery.downloadFailures);
   const offering = discoveryOffering(discovery);
   return confirmLoop(run, repository, offering, recommendedPacksQuestion(packsInput(run, repository, offering), run.io.lane));
