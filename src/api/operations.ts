@@ -388,15 +388,18 @@ function guardClaimedPaths(stores: RerailApiStores, caller: ApiCaller, paths: re
 function sessionResponse(stores: RerailApiStores, caller: ApiCaller, sessionId: string): z.infer<typeof sessionResponseSchema> | null {
   const session = readableSession(stores, caller, sessionId);
   return session === undefined ? null
-    : { session, hud: withTurnedOff(stores, session.repositoryId, stores.reader.hud(sessionId)), audit: stores.audits.latestSummary(sessionId) ?? null };
+    : { session, hud: withTurnedOff(stores, session, stores.reader.hud(sessionId)), audit: stores.audits.latestSummary(sessionId) ?? null };
 }
 
 /**
- * `hud` with the rules Rerail turned off in repository `repositoryId` for their budget (decision 0796): counted apart,
- * and out of the rules on, since on means running.
+ * `hud` with the rules Rerail turned off for their budget (decision 0796) in `session`'s repository, as its checkout
+ * holds them: counted apart, and out of the rules on, since on means running.
  */
-function withTurnedOff(stores: RerailApiStores, repositoryId: string | null, hud: SessionHud): SessionHud {
-  const turnedOff = repositoryId === null ? 0 : turnedOffRuleCount(stores, repositoryId);
+function withTurnedOff(stores: RerailApiStores, session: StoredSessionSummary, hud: SessionHud): SessionHud {
+  const repositoryId = session.repositoryId;
+  if (repositoryId === null) return hud;
+  const checkout = stores.checkouts()(session.cwd);
+  const turnedOff = turnedOffRuleCount(stores, repositoryId, checkout?.repositoryKey === repositoryId ? checkout : undefined);
   if (turnedOff === 0) return hud;
   const activeRuleCount = hud.activeRuleCount === null ? null : Math.max(0, hud.activeRuleCount - turnedOff);
   return { ...hud, activeRuleCount, turnedOffRuleCount: turnedOff };

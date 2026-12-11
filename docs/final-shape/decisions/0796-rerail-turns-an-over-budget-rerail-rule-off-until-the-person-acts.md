@@ -46,7 +46,11 @@ it off, and says so on every surface the person and the agent read, with what br
    tag carries `budgetStopsVersion`, since the stops are not in the database. The rule's own setting is untouched.
    A rule reads as turned off only where a stop holds it as it is now: an edited rule, or one with other values,
    runs at its next check, so it reads as running at once, though the stop of its old version stays for any checkout
-   that still holds that version.
+   that still holds that version. A checkout's answer, and a session's status line, read the rule as that checkout
+   holds it: its own `.rerail/rules` copy and its own values. The repository's answer, and its count of rules that
+   are on, read it as the repository's rules hold it or as a checkout the stop names still does, so a worktree's own
+   copy turned off there reads as turned off for the repository too; that answer's entity tag reads those checkouts'
+   rules as well (`stoppedCheckoutsDigest`).
 4. **The dashboard says so where the person looks.** The Overview opens with a banner naming the rules Rerail turned
    off, each opening its panel, with Try again for all of them; the rules list badges each `Turned off by Rerail`; its
    panel heads `Turned off by Rerail: over budget.` with the reason and a Try again button.
@@ -78,7 +82,8 @@ for a check (another checkout's cold run of the same set reads more, under a lon
   the stops of the rule named or all of the repository's; in a Git repository a stop holds in a worktree, a run
   completing in either ends it for both, and a worktree whose own copy of a rule differs runs it and leaves the stop;
   a completed run takes its rules out of other stops, which stays so after a restart; a later stop takes over its
-  rules; the version changes with each change a reader shows.
+  rules; the version changes with each change a reader shows; the stops file that cannot be read or written says so
+  in the daemon's log; a checkout path reused by a worktree of another repository is read as that repository's.
 - `rr-checkout-session.test.ts`: a first run past its memory stops the set, its checks unrun with the new message; a
   day later a check still runs nothing, and after Try again the next check reads the checkout cold and runs as before;
   a worktree skips the set, the log told once; a check past its memory in one checkout stops the set in the other too.
@@ -91,7 +96,10 @@ for a check (another checkout's cold run of the same set reads more, under a lon
   reason, since and checkouts, under a new entity tag; the repository's count of rules that are on drops by one; a
   session's status line answer counts it apart, and no longer once the person turns it off; Try again is refused to a coding agent and, from a person, runs it
   again; a stop made through a link to the checkout is still the repository's; once the rule is edited, it reads as
-  running and counts as on, and the status line counts it no longer.
+  running and counts as on, and the status line counts it no longer; a worktree's own differing copy turned off
+  there reads as turned off in that worktree, its session's status line and the repository, not in the main
+  checkout or its session, and reads as running everywhere once that copy is edited, the repository view's tag
+  reading that worktree's rules.
 - `ui-rule-not-running.test.ts`: the dashboard reads such a rule as not running, turned off by Rerail, with the API's
   reason, and does not count it as on; its row's badge and its Enforcement tag, in every rule table, say "Turned off
   by Rerail" with the reason on hover.

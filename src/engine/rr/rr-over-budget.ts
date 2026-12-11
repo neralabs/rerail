@@ -17,11 +17,12 @@
  * same rule. A stop none of whose rules is left ends.
  */
 import { createHash } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { filePlacementInputs } from "../catalog/checkouts/git-placement.js";
 import { replaceFileSync } from "../file-replace.js";
+import { stableJsonText } from "../stable-json.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
 import { rrBudgets, rrMemoryBytes, type RrBudgets } from "./rr-budgets.js";
 import type { RrRuleSet } from "./rr-checkout-session.js";
@@ -113,17 +114,25 @@ function changed(): void {
   }
 }
 
-/** The repositories of checkouts read so far, by checkout: a checkout's common Git folder does not move. */
-const repositories = new Map<string, string>();
+/**
+ * The repositories of checkouts read so far, by checkout, with the identity of the `.git` entry each was read from: a
+ * checkout removed and its path reused, by a clone or a worktree of another repository, has another entry, read again.
+ */
+const repositories = new Map<string, { readonly entry: string; readonly common: string }>();
 
 /** The repository of the checkout at `root`: its common Git folder, read from its `.git` entry; the checkout itself outside Git. */
 export function repositoryOf(root: string): string {
-  const known = repositories.get(root);
-  if (known !== undefined) return known;
-  const common = filePlacementInputs(root)?.realCommon;
+  const found = statSync(join(root, ".git"), { throwIfNoEntry: false });
   // A folder outside Git is read again: it may become a checkout.
-  if (common !== undefined) repositories.set(root, common);
-  return common ?? root;
+  if (found === undefined) return filePlacementInputs(root)?.realCommon ?? root;
+  // A new entry can reuse the inode of one removed, so its creation time tells them apart too.
+  const entry = `${found.dev}:${found.ino}:${found.birthtimeMs}`;
+  const known = repositories.get(root);
+  if (known?.entry === entry) return known.common;
+  const common = filePlacementInputs(root)?.realCommon;
+  if (common === undefined) return root;
+  repositories.set(root, { entry, common });
+  return common;
 }
 
 /**
@@ -132,14 +141,8 @@ export function repositoryOf(root: string): string {
  * copy with the same bytes is the same rule; an edit, a pack update or other values is another.
  */
 export function ruleFingerprint(files: readonly { readonly sha256: string }[], config: unknown): string {
-  return createHash("sha256").update(JSON.stringify([files.map(file => file.sha256).sort(), canonical(config ?? null)])).digest("hex");
-}
-
-/** `value` with each object's keys sorted, so equal values give equal JSON. */
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical((value as Record<string, unknown>)[key])]));
+  // The catalog's own key ordering (`stableJsonText`), so equal values give one fingerprint.
+  return createHash("sha256").update(JSON.stringify([files.map(file => file.sha256).sort(), stableJsonText(config ?? null) ?? null])).digest("hex");
 }
 
 /** Each rule of `rules` by id, with its fingerprint: a rule set's `fingerprints`. */
@@ -304,6 +307,7 @@ export function budgetStops(): BudgetStop[] {
 export function forgetBudgetStops(): void {
   if (kept !== undefined) rmSync(kept.path, { force: true });
   kept = undefined;
+  repositories.clear();
   version += 1;
 }
 

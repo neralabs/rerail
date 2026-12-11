@@ -1,15 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
   BUDGET_STOPS_FILE, blockingStop, budgetStops, budgetStopsVersion, clearBudgetStops, clearStop, forgetBudgetStops,
   rememberStop, repositoryOf, ruleFingerprint, skippedFor,
 } from "../../../src/engine/rr/rr-over-budget.js";
 import type { RrBudgets } from "../../../src/engine/rr/rr-runner.js";
-import { removeFolder } from "../../support/platform/remove-folder.js";
+import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const BUDGETS: RrBudgets = { deadlineMs: 600_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
 // Outside Git, a checkout is its own repository: two folders under one stand for two worktrees only with Git, so these
@@ -74,6 +74,44 @@ describe("budget stops of .rerail rule sets", () => {
     expect(blockingStop(main, set("a"))).toBeUndefined();
     process.env.RERAIL_HOME = home;
     expect(blockingStop(main, set("a"))).toMatchObject({ since: 1_000, passedIn: main });
+  });
+
+  it("says in the daemon's log where its kept stops cannot be read or written, and goes on without them", () => {
+    const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const told = () => write.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith("rerail: .rerail: "));
+    try {
+      const unreadable = join(folders, "unreadable-home");
+      mkdirSync(unreadable, { recursive: true });
+      writeFileSync(join(unreadable, BUDGET_STOPS_FILE), "not JSON");
+      process.env.RERAIL_HOME = unreadable;
+      expect(budgetStops()).toEqual([]);
+      expect(told()).toEqual([expect.stringContaining(`turned off for their budget in ${join(unreadable, BUDGET_STOPS_FILE)} could not be read, so none is`)]);
+      // A Rerail home that is a file holds no folder to write to: the stop still holds while the daemon runs.
+      const unwritable = join(folders, "unwritable-home");
+      writeFileSync(unwritable, "");
+      process.env.RERAIL_HOME = unwritable;
+      rememberStop(main, set("a"), "deadline", BUDGETS, undefined, 0);
+      expect(blockingStop(main, set("a"))).toBeDefined();
+      expect(told().at(-1)).toContain(`could not be kept in ${join(unwritable, BUDGET_STOPS_FILE)}`);
+    } finally {
+      write.mockRestore();
+      rmSync(join(folders, "unwritable-home"), { force: true });
+    }
+  });
+
+  it("reads a checkout's repository again where its path is reused, by a worktree of another repository", () => {
+    const reused = join(folders, "reused");
+    mkdirSync(reused);
+    execFileSync("git", ["-C", reused, "init", "-q"]);
+    expect(repositoryOf(reused)).toBe(realpathSync(join(reused, ".git")));
+    removeFolderSync(reused);
+    const other = join(folders, "other-repository");
+    mkdirSync(other);
+    const git = (...args: string[]) => execFileSync("git", ["-C", other, "-c", "user.name=rerail", "-c", "user.email=rerail@example.com", ...args]);
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "first");
+    git("worktree", "add", "-q", reused);
+    expect(repositoryOf(reused)).toBe(realpathSync(join(other, ".git")));
   });
 
   it("ends where an override that set a low deadline is taken away, for a first run and for a check", () => {
