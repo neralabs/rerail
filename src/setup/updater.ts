@@ -16,7 +16,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep, win32 as windowsPath } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 as windowsPath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { endProcessTree, execFile, spawn } from "../engine/child-process.js";
@@ -213,6 +213,17 @@ async function lockedPackages(lockfilePath: string): Promise<Record<string, { re
 const installedLockfile = (prefix: string): string => join(prefix, "node_modules", ".package-lock.json");
 
 /**
+ * `prefix`, a folder npm is to install into, by its real path: its parent folder, which exists, with every link in it
+ * resolved. npm keys what its lockfile records by the prefix's real path, relative to the prefix it was given, so a
+ * prefix reached through a link (a Rerail home under macOS's `/var` or `/tmp`, or a home folder that is a link) has
+ * `../../…/node_modules/<name>` where the checks of the install look for `node_modules/<name>`, and they would find
+ * none of the packages npm installed.
+ */
+async function realPrefix(prefix: string): Promise<string> {
+  return join(await realpath(dirname(prefix)), basename(prefix));
+}
+
+/**
  * The registry npm fetched `@neralabs/rerail` from into `prefix`, as its lockfile records the tarball: the address
  * up to the package's path. Undefined when npm recorded none.
  */
@@ -398,18 +409,19 @@ export class NpmPackageRegistry implements PackageRegistry {
    */
   async installVersion(version: string, prefix: string, progress: Progress = NO_PROGRESS): Promise<void> {
     const spec = `${RERAIL_PACKAGE_NAME}@${version}`;
+    const installPrefix = await realPrefix(prefix);
     // npm installs without a word, and a large package on a slow line takes a while: the step says it is still going.
     await progress.step(`Downloading ${spec} from npm`, async () => {
       await checkRegistry(spec, this.npm);
-      await installForThisMachine(this.npm, spec, version, prefix);
+      await installForThisMachine(this.npm, spec, version, installPrefix);
     }, npmStall(NPM_INSTALL_STALL_MS, NPM_INSTALL_TIMEOUT_MS));
     const audited = await progress.step(
       `Checking the registry signatures of ${spec}`,
-      async () => await auditSignatures(prefix, this.npm),
+      async () => await auditSignatures(installPrefix, this.npm),
       npmStall(NPM_QUERY_STALL_MS, NPM_QUERY_TIMEOUT_MS),
     );
     if (audited === "no-signing-keys") {
-      const registry = (await installedFromRegistry(prefix)) ?? "the registry in your npm configuration";
+      const registry = (await installedFromRegistry(installPrefix)) ?? "the registry in your npm configuration";
       process.stderr.write(
         `warning: ${registry} publishes no signing keys, so npm could not check the registry signatures of ${spec} and its dependencies.\n`,
       );

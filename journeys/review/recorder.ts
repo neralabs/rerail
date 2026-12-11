@@ -58,8 +58,6 @@ export interface StepContext {
   acted(ms?: number): void;
   /** The exact text the product showed. Redacted. */
   text(text: string): void;
-  /** An open known bug the step runs into, by its issue number. */
-  knownBug(issue: number): void;
   /**
    * A viewport screenshot of `page`, a pin beside each of `pins`' elements, and `mask` hidden (an element that shows a
    * checkout path).
@@ -223,9 +221,6 @@ export function journeyReview(journeyId: string, options: ReviewOptions): Journe
           if (ms !== undefined) addTime(ms);
         },
         text: showed,
-        knownBug: (issue) => {
-          step.knownBug = `#${issue}`;
-        },
         screenshot: async (page, pins, mask = []) => {
           if (!recording) return;
           try {

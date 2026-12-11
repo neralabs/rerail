@@ -13,6 +13,7 @@ import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createNativeSession, type NativeSessionClient } from "../../src/harness/index.js";
 import { answerOf, makePlace, otherPackage, PACKAGE_ROOT, recorded, removePlaces, rerail, type Place } from "../support/rerail-place.js";
+import { stubUserHome } from "../../test/support/user-home.js";
 
 const ALREADY_ON = "● Rerail is already on in app. 0 rules are on.";
 /** Six commands and up to three daemon starts, a few seconds each on a loaded Windows machine. */
@@ -70,7 +71,8 @@ function rememberedPort(place: Place): string {
  * the place's Rerail home and user home; the session it opens is closed again.
  */
 async function attachAsTheExtension(place: Place): Promise<void> {
-  for (const name of ["RERAIL_HOME", "HOME", "USERPROFILE"] as const) vi.stubEnv(name, place.env[name]);
+  stubUserHome(place.user);
+  vi.stubEnv("RERAIL_HOME", place.home);
   vi.stubEnv("RERAIL_AUTOSTART", "1");
   const opened: NativeSessionClient[] = [];
   try {

@@ -19,7 +19,7 @@ import {
   lastScanSchema,
 } from "../../engine/merge-assist/model.js";
 import { GitReads } from "../../engine/git.js";
-import type { RerailDatabase } from "../../engine/storage/database.js";
+import { withoutBusyWait, type RerailDatabase } from "../../engine/storage/database.js";
 import { checkouts, repositories } from "../../engine/storage/schema.js";
 import { processAlive } from "../daemon-control.js";
 import { detectConflicts, STALE_BRANCH_DAYS } from "./conflict-detect.js";
@@ -181,21 +181,6 @@ const UNREAD_PULLS: Partial<Record<GithubReadiness["state"], string>> = {
 
 /** A checkout conflict events are fired in. */
 type FiredCheckout = Pick<CheckoutContext, "checkoutPath" | "repositoryKey">;
-
-/**
- * Runs `work` with the busy wait of `database`'s open connection off: a write fails at once (SQLITE_BUSY) while another
- * connection holds the write lock, where it would wait for the lock up to `busy_timeout` on the thread. The wait is put
- * back after.
- */
-function withoutBusyWait(database: RerailDatabase, work: () => void): void {
-  const busyTimeout = Number(database.$client.pragma("busy_timeout", { simple: true }));
-  database.$client.pragma("busy_timeout = 0");
-  try {
-    work();
-  } finally {
-    database.$client.pragma(`busy_timeout = ${busyTimeout}`);
-  }
-}
 
 class DatabaseMergeAssist implements MergeAssistRuntime {
   readonly #options: MergeAssistServiceOptions;

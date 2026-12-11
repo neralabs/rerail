@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
@@ -55,6 +55,51 @@ describe("rerail rules export", () => {
 
     expect(runRulesCommand(["export", "--output", output], () => "usage")).toBe(0);
     expect(existsSync(output)).toBe(true);
+  });
+
+  it.each([
+    { label: "keeps existing conflicting file without --replace and exits 0", flags: [] as string[], setup: "same-file", expectedExit: 0, expectedMode: "log", expectedOutput: "kept existing" },
+    { label: "overwrites conflicting file with --replace and exits 0", flags: ["--replace"], setup: "same-file", expectedExit: 0, expectedMode: "steer", expectedOutput: "wrote" },
+    { label: "exits 1 when another file already holds the imported rule id", flags: [] as string[], setup: "other-file", expectedExit: 1, expectedMode: "log", expectedOutput: "not written" },
+  ])("rerail rules import $label", async ({ flags, setup, expectedExit, expectedMode, expectedOutput }) => {
+    const root = realpathSync(await mkdtemp(join(tmpdir(), "rerail-rules-import-cli-")));
+    directories.push(root);
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    for (const variable of AGENT_SESSION_VARIABLES) vi.stubEnv(variable, "");
+    const repo = join(root, "repo");
+    mkdirSync(join(repo, ".rerail", "rules"), { recursive: true });
+    const rule = (mode: "log" | "steer") => JSON.stringify({ ...MOCK_CODE_RULES[0]!, id: "cli-shared", mode }, null, 2);
+    writeFileSync(join(repo, ".rerail", "rules", "cli-shared.json"), rule("steer"));
+
+    const db = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      recordCheckout(db, repo, "person");
+    } finally {
+      db.$client.close();
+    }
+
+    const dumpPath = join(root, "dump.json");
+    let stdout = "";
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(chunk => {
+      stdout += String(chunk);
+      return true;
+    });
+    expect(runRulesCommand(["export", "--output", dumpPath], () => "usage")).toBe(0);
+
+    // Prepare conflict before re-importing into the same checkout.
+    stdout = "";
+    if (setup === "same-file") {
+      writeFileSync(join(repo, ".rerail", "rules", "cli-shared.json"), rule("log"));
+    } else {
+      rmSync(join(repo, ".rerail", "rules", "cli-shared.json"), { force: true });
+      writeFileSync(join(repo, ".rerail", "rules", "other-name.json"), rule("log"));
+    }
+
+    expect(runRulesCommand(["import", dumpPath, ...flags], () => "usage")).toBe(expectedExit);
+    expect(stdout).toContain(expectedOutput);
+    const inspected = setup === "same-file" ? "cli-shared.json" : "other-name.json";
+    expect(JSON.parse(readFileSync(join(repo, ".rerail", "rules", inspected), "utf8")).mode).toBe(expectedMode);
+    write.mockRestore();
   });
 });
 

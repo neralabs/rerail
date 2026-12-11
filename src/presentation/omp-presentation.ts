@@ -2,6 +2,15 @@ import { fallbackPresentation, formatTerminalStatus, readPresentation } from "./
 
 const STATUS_KEY = "rerail";
 const REFRESH_MS = 5_000;
+/** A repository indexed within this never shows `indexing` in the footer, so a quick open does not flicker it. */
+const INDEXING_SHOWN_AFTER_MS = 500;
+
+/** The live runtime's repository indexing, which the footer shows while it lasts. */
+interface IndexingWatch {
+  owner: object;
+  done: boolean;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 /**
  * What the footer needs from an OMP or Pi extension context. OMP schedules through its own timers so
@@ -25,8 +34,16 @@ export interface OmpPresentation {
    * failing to attach); 0 once it stops. The daemon's health cannot say so: `/healthz` may well answer.
    */
   dropped(count: number): void;
-  /** Whether the daemon is still indexing the repository: code rules check nothing until it is done. */
+  /** Whether the repository is still being indexed: code rules check nothing until it is done. */
   indexing(on: boolean): void;
+  /**
+   * Shows `indexing` in the footer while `owner` opens its code rules (`wait`), after a short grace period so a
+   * quick open does not flicker it. Nothing waits for it: until it ends, the session's tool calls, results and turn
+   * ends go on without code rules. Re-watching the same `owner` is a no-op unless `rebuild` is true.
+   */
+  watchIndexing(owner: object, wait: () => Promise<unknown>, options?: { rebuild?: boolean }): void;
+  /** Stops watching any active indexing owner and clears the footer's `indexing` indicator. */
+  clearIndexing(): void;
 }
 
 /** Presentation follows the runtime's session lifecycle, never its enforcement path. */
@@ -39,6 +56,7 @@ export function createOmpPresentation(host: "omp" | "pi" = "omp"): OmpPresentati
   let status: string[] = [];
   let droppedCount = 0;
   let indexingNow = false;
+  let indexingWatch: IndexingWatch | undefined;
   /** The person chose `silent`: no ambient line at all, the dropped-events one included. Its gap is still recorded. */
   let silent = false;
 
@@ -56,14 +74,14 @@ export function createOmpPresentation(host: "omp" | "pi" = "omp"): OmpPresentati
     paint(ctx);
   }
 
-  function stop(): void {
+  function stop(clearWidget = true): void {
     generation += 1;
     if (current?.hasUI) {
       if (timer !== undefined) {
         if (current.clearTimer === undefined) clearInterval(timer as NodeJS.Timeout);
         else current.clearTimer(timer as never);
       }
-      current.ui.setWidget(STATUS_KEY, undefined);
+      if (clearWidget) current.ui.setWidget(STATUS_KEY, undefined);
     }
     timer = undefined;
     current = undefined;
@@ -97,19 +115,27 @@ export function createOmpPresentation(host: "omp" | "pi" = "omp"): OmpPresentati
   }
 
   function start(ctx: PresentationContext, options: { off?: boolean } = {}): void {
-    stop();
+    const sameSession = options.off !== true && ctx.hasUI === true && current !== undefined
+      && current.sessionManager.getSessionId() === ctx.sessionManager.getSessionId() && current.cwd === ctx.cwd;
+    const previousStatus = sameSession ? status : [];
+    const previousSilent = sameSession ? silent : false;
+    stop(!(sameSession && current === ctx));
     if (!ctx.hasUI) return;
     current = ctx;
     if (options.off === true) {
+      clearIndexing();
       // Nothing autostarts where Rerail is off, so asking a daemon would only report it missing; and a footer in a
       // repository Rerail does not run in only takes space (#298), so none is drawn.
       show(ctx, []);
       return;
     }
+    status = previousStatus;
+    silent = previousSilent;
     const tick = (): void => {
       if (!pending) void refresh(ctx);
     };
     timer = ctx.setInterval === undefined ? setInterval(tick, REFRESH_MS).unref() : ctx.setInterval(tick, REFRESH_MS);
+    if (sameSession || indexingNow || droppedCount > 0) paint(ctx);
     // Daemon reads must not hold up session initialization or steer delivery.
     void refresh(ctx);
   }
@@ -126,5 +152,38 @@ export function createOmpPresentation(host: "omp" | "pi" = "omp"): OmpPresentati
     if (current?.hasUI) paint(current);
   }
 
-  return { start, stop, dropped, indexing };
+  function cancelIndexingWatch(): void {
+    if (indexingWatch === undefined) return;
+    indexingWatch.done = true;
+    clearTimeout(indexingWatch.timer);
+    indexingWatch = undefined;
+  }
+
+  function clearIndexing(): void {
+    cancelIndexingWatch();
+    indexing(false);
+  }
+
+  function watchIndexing(owner: object, wait: () => Promise<unknown>, options: { rebuild?: boolean } = {}): void {
+    if (options.rebuild !== true && indexingWatch?.owner === owner) return;
+    // Keep an active indicator steady across a rebuild; the new watch's `finally` clears it once settled.
+    cancelIndexingWatch();
+    const watched: IndexingWatch = {
+      owner,
+      done: false,
+      timer: setTimeout(() => {
+        if (indexingWatch === watched && !watched.done) indexing(true);
+      }, INDEXING_SHOWN_AFTER_MS),
+    };
+    watched.timer.unref();
+    indexingWatch = watched;
+    // A daemon or runtime that cannot say clears the footer: it reports its own faults.
+    void wait().catch(() => undefined).finally(() => {
+      watched.done = true;
+      clearTimeout(watched.timer);
+      if (indexingWatch === watched) indexing(false);
+    });
+  }
+
+  return { start, stop: () => stop(), dropped, indexing, watchIndexing, clearIndexing };
 }

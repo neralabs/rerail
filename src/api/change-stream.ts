@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import type { OpenAPIHono } from "@hono/zod-openapi";
-import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
+import { mainCheckoutsOnDisk } from "../engine/catalog/repository-rules/recorded-rules.js";
+import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../engine/catalog/repository-model.js";
 import { worktreeRulesStamp } from "../engine/catalog/worktree-pack.js";
 import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
 import { branchFilesStamp } from "../engine/merge-assist/branch-git.js";
 import type { ChangeFeed, ChangeNotice } from "./change-feed.js";
 import type { RerailApiStores } from "./operation.js";
-import { checkoutAt } from "./repository-operations.js";
+import { checkoutAt, repositoryKeyOf } from "./repository-operations.js";
 
 /** `x-accel-buffering` asks nginx, which holds a proxied response until it ends by default, to hand each message on. */
 const STREAM_HEADERS = { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } as const;
@@ -22,6 +23,30 @@ function recordedCheckout(stores: RerailApiStores, path: string | undefined): Ch
   }
 }
 
+/** The repository key a stream's `checkout` or `repository` parameter names, or undefined. */
+function streamRepositoryKey(stores: RerailApiStores, checkout: CheckoutContext | undefined, repository: string | undefined): RepositoryKey | undefined {
+  if (checkout !== undefined) return checkout.repositoryKey;
+  return repository === undefined ? undefined : repositoryKeyOf(stores, repository);
+}
+
+/** Stamps of every contributing main checkout's `.rerail/rules/` for the stream's repository, read off the main thread. */
+async function repositoryMainRulesStamp(
+  stores: RerailApiStores, checkout: CheckoutContext | undefined, repository: string | undefined,
+): Promise<string> {
+  try {
+    const repositoryKey = streamRepositoryKey(stores, checkout, repository);
+    if (repositoryKey === undefined) return "";
+    const paths = mainCheckoutsOnDisk(stores.database(), repositoryKey);
+    if (paths.length === 0) return "";
+    const stamps = await Promise.all(paths.map(async path => {
+      const stamp = await worktreeRulesStamp(path);
+      return stamp === "" ? "" : `${path}\u0000${stamp}`;
+    }));
+    return stamps.filter(Boolean).join("\u0001");
+  } catch {
+    return "";
+  }
+}
 /**
  * What the checkout's own files say that no commit tells: its rules in `.rerail/rules`, as the catalog reads them, and
  * what its branches depend on, as Merge Assist reads them (`branchFilesStamp`). Read without holding the daemon's thread.
@@ -108,10 +133,13 @@ interface StreamToken {
  * `refresh`, one read at a time, at the stream's start and at each beat). `salt` is the daemon's, so a restarted daemon
  * never repeats a token.
  */
-function streamToken(stores: RerailApiStores, salt: string, checkout: string | undefined): StreamToken {
+function streamToken(stores: RerailApiStores, salt: string, checkout: string | undefined, repository: string | undefined): StreamToken {
   let installed: RuleCatalog | undefined;
-  const recorded = recordedCheckout(stores, checkout)?.checkoutPath;
+  const foundInitial = recordedCheckout(stores, checkout);
+  const recorded = foundInitial?.checkoutPath;
+  const repoKeyInitial = streamRepositoryKey(stores, foundInitial, repository);
   const parts = Object.entries(FILE_READS).map(([name, read]) => ({ read, part: readPart(recorded === undefined ? undefined : `${name}\u0000${recorded}`) }));
+  const repoRulesPart = readPart(repoKeyInitial === undefined ? undefined : `repo-rules\u0000${repoKeyInitial}`);
   /** The digest of the catalog and the parts, and what it was taken of: hashed again only when that moved. */
   let hashed = { of: "", digest: "" };
   const digestOf = (input: string): string => {
@@ -121,12 +149,15 @@ function streamToken(stores: RerailApiStores, salt: string, checkout: string | u
   return {
     now(notice) {
       if (installed === undefined || notice === "files" || notice === "beat") installed = stores.ruleCatalog();
-      const input = [installed.digest, ...parts.map(({ part }) => part.value())].join("\u0000");
+      const input = [installed.digest, ...parts.map(({ part }) => part.value()), repoRulesPart.value()].join("\u0000");
       return `${salt}.${stores.historyVersion() ?? "none"}.${digestOf(input)}`;
     },
     refresh() {
       const found = recordedCheckout(stores, checkout);
-      return parts.map(({ read, part }) => part.refresh(() => (found === undefined ? Promise.resolve("") : read(stores, found))));
+      return [
+        ...parts.map(({ read, part }) => part.refresh(() => (found === undefined ? Promise.resolve("") : read(stores, found)))),
+        repoRulesPart.refresh(() => repositoryMainRulesStamp(stores, found, repository)),
+      ];
     },
   };
 }
@@ -155,18 +186,24 @@ function closeQuietly(controller: ReadableStreamDefaultController<Uint8Array>): 
  */
 function changeStream(feed: ChangeFeed, token: StreamToken): Response {
   let stop = (): void => {};
+  let closed = false;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       const send = (text: () => string): void => {
+        if (closed) return;
         try {
           controller.enqueue(encoder.encode(text()));
         } catch {
+          closed = true;
           stop();
           closeQuietly(controller);
         }
       };
       const readFiles = (): void => {
-        for (const read of token.refresh()) void read.then(moved => { if (moved) send(() => `data: ${token.now("beat")}\n\n`); });
+        if (closed) return;
+        for (const read of token.refresh()) {
+          void read.then(moved => { if (!closed && moved) send(() => `data: ${token.now("beat")}\n\n`); }, () => {});
+        }
       };
       send(() => `data: ${token.now("start")}\n\n`);
       stop = feed.listen(notice => {
@@ -176,6 +213,7 @@ function changeStream(feed: ChangeFeed, token: StreamToken): Response {
       readFiles();
     },
     cancel() {
+      closed = true;
       stop();
     },
   });
@@ -191,6 +229,6 @@ export function mountChangeStream(app: OpenAPIHono, stores: RerailApiStores, sal
   app.get("/api/changes", context => {
     const feed = stores.changes?.();
     if (feed === undefined) return context.json({ error: "not-found", message: "These stores have no change stream." }, 404);
-    return changeStream(feed, streamToken(stores, salt, context.req.query("checkout")));
+    return changeStream(feed, streamToken(stores, salt, context.req.query("checkout"), context.req.query("repository")));
   });
 }

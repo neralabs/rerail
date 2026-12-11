@@ -4,7 +4,6 @@ import { appendFile, mkdir, readdir, readFile, rename, rm, symlink, writeFile } 
 import { createServer } from "node:http";
 import { basename, dirname, join, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AdapterDelivery, sessionStartNote } from "../../src/engine/index.js";
@@ -33,6 +32,23 @@ import { markCursorCloud, runCursorHook } from "../../src/hosts/cursor/index.js"
 import { hookOptions, serveText, temporaryDirectories, sessionDatabaseQuery } from "../support/hook-events.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
 import { DEAD_PID } from "../support/processes/daemon-home.js";
+
+/** Resolves once `acquireLock` sees `EEXIST` on `path`, proving a contender reached the held session lock file. */
+const lockContended = vi.hoisted(() => ({ path: undefined as string | undefined, onContended: undefined as (() => void) | undefined }));
+vi.mock("node:fs/promises", async () => {
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  return {
+    ...actual,
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      try {
+        return await actual.writeFile(...args);
+      } catch (error) {
+        if (args[0] === lockContended.path && (error as NodeJS.ErrnoException).code === "EEXIST") lockContended.onContended?.();
+        throw error;
+      }
+    },
+  };
+});
 
 // The lookup of a named engine socket, a session start's lookup of the daemon, and a later hook's lookup of the running
 // daemon work as they do; a test stands in for one call of any of them at a time. So does the background start a hook
@@ -593,15 +609,21 @@ describe("hook host durable state", () => {
       hooks.push(toolResult("read-1"));
       await engine.firstArrived;
       // The person's next prompt reaches Rerail through Cursor's own prompt hook, so the transcript is read no more.
+      const contended = Promise.withResolvers<void>();
+      lockContended.path = join(options.storageRoot!, "cursor-locks", `${createHash("sha256").update("session-1").digest("hex")}.lock`);
+      lockContended.onContended = contended.resolve;
       hooks.push(run({ hook_event_name: "beforeSubmitPrompt", prompt: "Next." }));
-      // Time for the prompt's hook to run, were the session's lock free.
-      await delay(500);
+      // Wait until the prompt's hook tries the session's lock and finds it held.
+      await contended.promise;
+      expect(engine.received).toHaveLength(1);
       engine.answerFirst();
       await Promise.all(hooks);
       await appendFile(transcript, reply("Done."));
       await toolResult("read-2");
       expect(engine.received.filter(id => id.includes(":transcript:"))).toHaveLength(1);
     } finally {
+      lockContended.path = undefined;
+      lockContended.onContended = undefined;
       engine.answerFirst();
       await Promise.allSettled(hooks);
       await engine.close();

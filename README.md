@@ -83,7 +83,7 @@ In short:
 - **Rules in your own words.** `/rerail-create` has your coding agent draft a rule, test it with `rerail rules test`, and after you confirm write it in the repo's `.rerail/rules/`, or keep it on this computer only with `rerail rules add`. `rerail rules evidence` shows what recent sessions suggest a rule for.
 - **Every rule runs as it is set.** A rule you or a coding agent adds, a repository's own rules and a third party's pack run as they are set at once, and their messages reach the coding agent. The dashboard lists every rule and sets any one to Log or off. Rules kept in the repository show in pull requests, where review is the check on them. See [Coding agents](docs/rule-scoping.md#coding-agents).
 - **Local and multi-agent.** One daemon serves Claude Code, Codex, Cursor, OMP and Pi, with a dashboard on your own machine.
-- **Explicit updates.** Nothing updates on its own. `rerail update` backs up the database and validates the new version before switching to it, then moves each installed rule pack to the newest version that fits it. Once a day the daemon asks npm whether a newer Rerail is out, and the dashboard says so; `RERAIL_UPDATE_CHECK=0` turns that off.
+- **Explicit updates.** Nothing updates on its own. `rerail update` backs up the database and validates the new version before switching to it, then moves each installed rule pack to the newest version that fits it. An update from 0.1.x leaves the packs as they are: run `rerail packs update` after it. Once a day the daemon asks npm whether a newer Rerail is out, and the dashboard says so; `RERAIL_UPDATE_CHECK=0` turns that off.
 
 ## Rule packs
 
@@ -140,7 +140,7 @@ Rules can target Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Jav
 
 ## Supported coding agents
 
-Rerail works with five coding agents: Claude Code, Codex, Cursor, OMP (Oh My Pi) and Pi. Set-up connects the ones it finds, or the ones you name (`--agents claude-code,codex,cursor,omp,pi`). It backs up each config before changing it, and `rerail install --remove` takes everything out again.
+Rerail works with five coding agents: Claude Code, Codex, Cursor, OMP (Oh My Pi) and Pi. Set-up connects the ones it finds, or the ones you name (`--agents claude-code,codex,cursor,omp,pi`). It backs up each config before changing it, and `rerail install --remove` takes everything out again, asking first whether to keep your data.
 
 Pi's [package gallery](https://pi.dev/packages) installs Rerail too, with `pi install npm:@neralabs/rerail`; `/rerail-start` in a Pi session then finishes set-up and swaps that entry for the managed install, so `rerail update` governs the version. See [Installing Rerail](docs/installation.md#from-pis-package-gallery).
 
@@ -162,7 +162,7 @@ Every agent gets the same commands; Codex has them as `$rerail-*` skills:
 | `/rerail-bug-report` | Work out what went wrong: fix your own rule, or report a Rerail bug in an issue |
 | `/rerail-manage` | Open the dashboard |
 | `/rerail-update` | Update Rerail to the newest version |
-| `/rerail-uninstall` | Remove Rerail from this computer, keeping your rules and history in a backup or deleting everything |
+| `/rerail-uninstall` | Uninstall Rerail from this computer, keeping your data or removing everything |
 
 Everything else is a `rerail` terminal command: `rerail status`, `rerail version`, `rerail update check`, `rerail reset`. Run `rerail --help` for the full list; `rerail` on its own only points you to `rerail setup` and `rerail help`. In Claude Code, OMP and Pi the status line shows `R E R A I L ● <n> rules`, and how many times Rerail steered, while Rerail is on; see [In-session surfaces](docs/in-session-surfaces.md).
 

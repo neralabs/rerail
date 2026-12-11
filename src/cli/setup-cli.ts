@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readdir, realpath, rm, rmdir, unlink, writeFile } from "node:fs/promises";
-import { removeWithRetry, renameWithRetry } from "../engine/file-replace.js";
+import { removeWithRetry } from "../engine/file-replace.js";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
@@ -86,14 +86,16 @@ import { pinnedNodePath } from "../engine/node/node-path.js";
 import { setupPreflight, wslNote } from "../setup/preflight.js";
 import { addLauncherToPath, describeLauncherPath, LAUNCHER_PATH_FILE, launcherPathMarker, recordLauncherPath, removeLauncherFromPath, type LauncherPathChange } from "../setup/shell-path.js";
 import { TerminalInput } from "./setup-menu.js";
+import { terminalUninstallQuestion, type UninstallData, type UninstallQuestion } from "./uninstall-question.js";
+import { KEEP_DATA, REMOVE_EVERYTHING, UNINSTALL_ANSWERS } from "../harness/rerail-commands.js";
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
-import { npmPackStore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
+import { npmPackStore, packsLeftOutByCore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
 import { startedRepositories, workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
 import { notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
 import { colourDepth } from "../presentation/rerail-mark.js";
 import { isStatusFileEntry } from "../presentation/claude-status-files.js";
 import type { SetupStep } from "../harness/setup-step.js";
-import { CURRENT_LINK, LAUNCHER_DIR, LAUNCHER_HEADER, UPDATE_LOCK_DIR, UPDATE_STATE_FILE, VERSIONS_DIR, type ManagedUpdater } from "../setup/updater.js";
+import { compareSemver, CURRENT_LINK, LAUNCHER_DIR, LAUNCHER_HEADER, UPDATE_LOCK_DIR, UPDATE_STATE_FILE, VERSIONS_DIR, type ManagedUpdater } from "../setup/updater.js";
 import { UPDATE_CHECK_FILE } from "../setup/update-check.js";
 import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
@@ -117,6 +119,11 @@ export interface SetupContext {
    * cache the uninstall would remove (`cacheHolder`); this one unless a test names another.
    */
   machine?: DaemonMachine;
+  /**
+   * The question `rerail install --remove` asks when no flag answers it: the terminal's unless a test names another;
+   * null where nobody can be asked.
+   */
+  askUninstall?: UninstallQuestion | null;
 }
 
 interface RegistrationArguments {
@@ -207,21 +214,8 @@ async function activateExplicitRoot(context: SetupContext, root: string, remove:
   return updater.currentLink;
 }
 
-/** The backup folder: `~/.rerail-clean-YYYYMMDD`, or `-YYYYMMDD-HHMMSS` when today's exists. */
-function backupRoot(now = new Date()): string {
-  const pad = (value: number): string => String(value).padStart(2, "0");
-  const day = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
-  const daily = join(codingAgentHome(), `.rerail-clean-${day}`);
-  return existsSync(daily) ? `${daily}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}` : daily;
-}
-
-/** Rules and every repository's history, with their SQLite sidecars. */
-const BACKED_UP_DATABASES = ["", "-wal", "-shm"].map(suffix => `${RERAIL_DATABASE_FILE}${suffix}`);
-/** How long a database move waits for Windows to release a lock. */
-const LOCKED_MOVE_MS = 10_000;
-
 /**
- * What the uninstall says of its stop of the daemon before it backs up or deletes the data: whether it stopped one, else
+ * What the uninstall says of its stop of the daemon before it keeps or deletes the data: whether it stopped one, else
  * that none was running, unless daemon.json changed under the stop, which then ended nothing and may name a daemon that
  * runs: that gets the stop's own answer ({@link STOP_ANSWERS}).
  */
@@ -231,47 +225,17 @@ function stopLine(result: StopDaemonResult): string {
 }
 
 /**
- * After the coding agents are disconnected, nothing reopens the database: stop the daemon, then
- * move rules and history aside so a later install starts clean and can restore them. The files are
- * listed only after the stop: closing the daemon's last connection checkpoints the WAL and deletes
- * the `-wal` and `-shm` sidecars.
+ * The uninstall that keeps the data: once the coding agents are disconnected, nothing reopens the database, so the
+ * daemon is stopped and the data stays where it is, in the Rerail home. Set-up run again opens it there, so the rules
+ * and history are back with no restore step (#732). Closing the daemon's last connection checkpoints the WAL.
  */
-async function backUpRulesAndHistory(home: string, dryRun: boolean): Promise<void> {
-  const target = join(backupRoot(), "rerail-home");
-  const present = () => BACKED_UP_DATABASES.filter(name => existsSync(join(home, name)));
+async function stopKeepingData(home: string, dryRun: boolean): Promise<void> {
   if (dryRun) {
-    process.stdout.write(`Would stop the Rerail daemon${plannedMoves(present(), target)}.\n`);
+    process.stdout.write("Would stop the Rerail daemon.\n");
     return;
   }
   // The stop loads no engine: the uninstall deletes the engine's folder after it.
   process.stdout.write(stopLine(await stopDaemon(home, MACHINE_WITHOUT_ENGINE)));
-  const listed = present();
-  if (listed.length === 0) {
-    process.stdout.write("No rules or history to back up.\n");
-    return;
-  }
-  await mkdir(target, { recursive: true, mode: 0o700 });
-  for (const name of listed) await moveIntoBackup(join(home, name), join(target, name));
-  process.stdout.write(`Backup: ${target} holds your rules and history. Install Rerail again and restore this backup to get them back.\n`);
-}
-
-/** What a dry run of the backup says it would move to `target`: the files `listed`, or nothing when there are none. */
-function plannedMoves(listed: readonly string[], target: string): string {
-  return listed.length === 0 ? "" : " and move " + listed.join(", ") + " to " + target;
-}
-
-/**
- * Moves one file of Rerail's databases from `from` into the backup at `to`. Windows keeps a file locked for a moment
- * after the process holding it has exited (and an antivirus scan can hold it too), so a locked move is retried briefly
- * before giving up. A sidecar SQLite removed between the listing and the move holds nothing the main file lacks.
- */
-async function moveIntoBackup(from: string, to: string): Promise<void> {
-  try {
-    await renameWithRetry(from, to, { retryMs: LOCKED_MOVE_MS });
-  } catch (error) {
-    const code = error instanceof Error && "code" in error ? error.code : undefined;
-    if (code !== "ENOENT" || !/-(wal|shm)$/u.test(from)) throw error;
-  }
 }
 
 /** Rerail's databases in its home, with every file named after them: WAL, shared memory, journal, `.restoring`, copies. */
@@ -323,7 +287,7 @@ function sessionLedger(checkout: string): string | undefined {
 }
 
 /**
- * What `--delete-data` deletes for good where the uninstall would back up, decided before anything goes so `--dry-run`
+ * What `--delete-data` deletes for good where the uninstall that keeps the data would leave it, decided before anything goes so `--dry-run`
  * says the same as the real run: the session ledgers of every checkout the database records, the Rerail home's
  * databases, the coding agents' recovery records in `~/.rerail` when the home is elsewhere (unless that is another
  * Rerail home), every `~/.rerail-clean-*`
@@ -428,7 +392,7 @@ function heldCacheCleanup(path: string): string {
 }
 
 /**
- * `install --remove --delete-data`: stop the daemon, then delete for good what the uninstall otherwise backs up, with
+ * `install --remove --delete-data`: stop the daemon, then delete for good what the uninstall otherwise keeps, with
  * the session ledgers in recorded checkouts and every earlier backup (`planDataDeletion`). The checkouts are read
  * after the stop and before the database goes. A checkout's `.rerail` goes too once the ledgers were all it held.
  * Links are removed, never followed (`fs.rm` does not follow them inside a folder either). Returns every path it set
@@ -528,6 +492,9 @@ const RULE_PACK_PREFIX_ENTRIES: ReadonlySet<string> = new Set(["node_modules", "
 /** In the Rerail home: the person's one approval that Rerail may read their coding agent sessions (T2b). */
 export const CONSENT_FILE = "consent.json";
 
+/** Which update `packsLeftOutAfterOldUpdater` last spoke of, so it speaks of each one once. */
+const OLD_UPDATER_PACKS_HINT_FILE = "old-updater-packs-hint.json";
+
 /**
  * What Rerail itself writes in its home, by the name its writer gives it: settings, records, locks, `rerail activate`'s
  * profiles and device secrets, `rules export`'s dump, the pack verdicts a catalog read keeps, the remote sink's
@@ -564,6 +531,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   CURRENT_LINK,
   LAUNCHER_DIR,
   SCRUB_HINT_FILE,
+  OLD_UPDATER_PACKS_HINT_FILE,
   CURSOR_CLOUD_MARKER,
   WAITED_START_FAILED_FILE,
   RR_CHILDREN_FOLDER,
@@ -668,8 +636,8 @@ function planRemoval(context: SetupContext): InstallationRemoval {
 }
 
 /**
- * The uninstall's last step, once the coding agents are disconnected, the daemon has stopped and the database is in
- * the backup: delete the installation itself (the versions, the launcher, `current`, the rule packs and the cache), so
+ * The uninstall's last step, once the coding agents are disconnected, the daemon has stopped and the data is kept in
+ * the Rerail home or deleted: delete the installation itself (the versions, the launcher, `current`, the rule packs and the cache), so
  * "removed from this computer" holds. `current` is unlinked, never followed: `install --root` points it at a checkout.
  * A file Windows keeps locked (a session still running Rerail, an antivirus scan) is named with the command that
  * finishes the job; the uninstall itself has happened, so it still exits 0. Returns what it set out to remove and keep.
@@ -707,18 +675,35 @@ async function removeEach(context: SetupContext, remove: InstallationRemoval["re
   return failed;
 }
 
-/** After a plain uninstall: what stays in the Rerail home, and whether the person may delete it whole. */
-async function describeKeptHome(context: SetupContext, { keep }: InstallationRemoval): Promise<void> {
-  const kept = (await readdir(context.home).catch(() => [])).sort();
-  // A folder kept for the files in it that are not Rerail's (`bin`, `versions`, `packs`) is not Rerail's to delete.
-  const keptForOthers = new Set(keep.map(({ path }) => path));
-  const ours = kept.filter(name => isRerailHomeEntry(name) && !keptForOthers.has(join(context.home, name)));
-  // A Rerail home shared with other files (`RERAIL_HOME=$HOME`) is never offered for deletion as a whole.
-  if (ours.length < kept.length) {
-    process.stdout.write(`Kept ${context.home}, which also holds files that are not Rerail's.${ours.length === 0 ? "" : ` Rerail's settings, logs and records in it: ${ours.join(", ")}; delete those if you will not install Rerail again.`}\n`);
-  } else if (kept.length > 0) {
-    process.stdout.write(`Kept ${context.home}: ${kept.join(", ")} (Rerail's settings, logs and records; delete it if you will not install Rerail again).\n`);
+/** What gives the kept data back once the `rerail` command is gone: set-up, which opens the data where it is. */
+export const SET_UP_AGAIN = "npx @neralabs/rerail setup";
+/** What deletes the kept data once the `rerail` command is gone: the uninstall that removes everything. */
+export const DELETE_KEPT_DATA = "npx @neralabs/rerail install --remove --delete-data";
+
+/**
+ * After the uninstall that keeps the data: where it is, what brings it back and what deletes it. In a Rerail home
+ * shared with other files (`RERAIL_HOME=$HOME`) it names Rerail's files alone, and never a folder kept for the files in
+ * it that are not Rerail's (`bin`, `versions`, `packs`). A dry run, before the daemon's stop, names no files.
+ */
+async function describeKeptData(context: SetupContext, { keep }: InstallationRemoval, dryRun: boolean): Promise<void> {
+  const { home } = context;
+  const said: string[] = [];
+  if (dryRun) {
+    said.push(`Would keep your data in ${home}: the rules kept on this computer, every repository's history and Rerail's settings.`);
+  } else {
+    const entries = (await readdir(home).catch(() => [])).sort();
+    const keptForOthers = new Set(keep.map(({ path }) => path));
+    const ours = entries.filter(name => isRerailHomeEntry(name) && !keptForOthers.has(join(home, name)));
+    const databases = ours.filter(name => name.startsWith(RERAIL_DATABASE_FILE));
+    const settings = ours.filter(name => !databases.includes(name));
+    said.push(`Kept your data in ${home}${ours.length < entries.length ? ", which also holds files that are not Rerail's" : ""}:`);
+    if (databases.length > 0) said.push(`  ${databases.join(", ")}: the rules kept on this computer and every repository's history`);
+    if (settings.length > 0) said.push(`  ${settings.join(", ")}: Rerail's settings, logs and records`);
   }
+  said.push("Each repository's session ledgers stay in its .rerail/sessions folder.");
+  for (const backup of earlierBackups()) said.push(`${dryRun ? "Would also keep" : "Also kept"} ${backup}: rules and history an uninstall before this release moved there.`);
+  said.push(`To get your data back, set Rerail up again: ${SET_UP_AGAIN}`, `To delete it instead: ${DELETE_KEPT_DATA}`);
+  process.stdout.write(`${said.join("\n")}\n`);
 }
 
 /** What the steps of `--delete-data` before its last one dealt with, and the agent configs the removal went through. */
@@ -933,18 +918,63 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // on: the refresh every update ends with is that something, once. A set-up that handled PATH leaves a record, and
   // from then on PATH is the person's: a block they took out stays out.
   printLine(await repairLauncherPath(context));
-  // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored.
-  const scrubHint = scrubHintOnce(context.home);
-  if (scrubHint !== undefined) process.stdout.write(scrubHint);
   // Every update ends with this refresh, run by the version it activated: the one place an update hears what that
   // version's engine says of the packs it keeps at their installed versions.
   printLine(installedRulesNotRun(context.home));
+  printLine(await packsLeftOutAfterOldUpdater(context));
   // The version it activated takes over the daemon too, so the dashboard and engine are that version's from now on,
   // not from a coding agent's next hook. The daemon is not the refresh's to fail on: an update goes on to the packs.
   printLine(await replaceOtherPackageDaemon(context).catch(daemonCheckFailed));
   // Auto-retire merged local copies and print a short non-blocking notice if any custom rules remain on this computer.
   // Migration is never allowed to fail the refresh or block `rerail packs update`.
   await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
+  // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored. It
+  // asks the person to run a command, so it comes last, where the update's other lines cannot bury it.
+  const scrubHint = scrubHintOnce(context.home);
+  if (scrubHint !== undefined) process.stdout.write(`\n${scrubHint}`);
+}
+
+/** The first release whose `rerail update` moves the installed rule packs itself, with `rerail packs update`, once this refresh is done. */
+const FIRST_UPDATER_MOVING_PACKS = "0.2.1";
+
+/**
+ * Once after an update run by a release before {@link FIRST_UPDATER_MOVING_PACKS}: the installed rule packs this
+ * version leaves out that the version it replaced loaded, and the command that moves them. Such an updater only names
+ * those packs, and 0.1.0 to 0.1.4 suggest `rerail packs add <id>`, which keeps the version installed; this refresh is the
+ * one step of that update the new version runs. The update state keeps `previous` past later refreshes and updates that
+ * find nothing new, so `OLD_UPDATER_PACKS_HINT_FILE` records the update spoken of. Undefined after an update from a
+ * later release, which runs `rerail packs update` next, when nothing is left out, once said, or when the update state
+ * or the packs cannot be read.
+ */
+async function packsLeftOutAfterOldUpdater(context: SetupContext): Promise<string | undefined> {
+  try {
+    const { current, previous } = await context.updater.readState();
+    if (previous === undefined || compareSemver(previous.version, FIRST_UPDATER_MOVING_PACKS) >= 0) return undefined;
+    const update = `${previous.version} -> ${current.version}`;
+    const marker = join(context.home, OLD_UPDATER_PACKS_HINT_FILE);
+    if (recordedUpdate(marker) === update) return undefined;
+    const leftOut = packsLeftOutByCore(context.home, current.version, previous.version);
+    if (leftOut.length === 0) return undefined;
+    // Not being able to record it only means the lines show again on the next refresh.
+    await writeFile(marker, `${JSON.stringify({ update })}\n`, { mode: 0o600 }).catch(() => undefined);
+    const one = leftOut.length === 1;
+    return [
+      `Rerail ${current.version} leaves out ${one ? "this rule pack" : `these ${leftOut.length} rule packs`}, so repositories that add ${one ? "it run none of its" : "them run none of their"} rules:`,
+      ...leftOut.map(line => `  ${line}`),
+      `Rerail ${previous.version}'s update does not move rule packs: run \`rerail packs update\` to move each one to the newest version that fits; one with no such version stays left out. \`rerail packs add <id>\` keeps the version installed.`,
+    ].join("\n");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The update `marker` records, or undefined when there is none or it cannot be read: such a marker counts as missing. */
+function recordedUpdate(marker: string): unknown {
+  try {
+    return (JSON.parse(readFileSync(marker, "utf8")) as { update?: unknown } | null)?.update;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Prints `line` on stdout, when there is one. */
@@ -970,7 +1000,8 @@ interface InstallPlan {
   readonly explicitRoot: string | undefined;
   readonly root: string;
   readonly remove: boolean;
-  readonly deleteData: boolean;
+  /** What `--keep-data` or `--delete-data` says to do with the data; undefined when neither is given. */
+  readonly data: UninstallData | undefined;
   /** The managed install: `current`, or before any set-up the running package, which is what Pi's gallery entry stands in for. A checkout registered with `--root` never wrote it. */
   readonly managed: boolean;
   /** Removing every coding agent from the managed install is the uninstall. Removing one coding agent, or a checkout registered with `--root`, leaves the shared rules and history in place. */
@@ -989,13 +1020,21 @@ async function installRoot(options: ReadonlyMap<string, string>, context: SetupC
 async function planInstall(flags: ReadonlySet<string>, options: ReadonlyMap<string, string>, context: SetupContext): Promise<InstallPlan> {
   const parsed = registrationArguments(options, flags);
   const remove = flags.has("--remove");
-  const deleteData = flags.has("--delete-data");
-  if (deleteData && !remove) throw new Error("install --delete-data goes with --remove");
+  const data = dataFlag(flags, remove);
   const located = await installRoot(options, context, remove, parsed.dryRun);
   const uninstall = isUninstall(remove, parsed.hosts, located.managed);
-  // Checked before anything changes: the data is everyone's, so only the whole uninstall deletes it.
-  if (deleteData && !uninstall) throw new Error("install --delete-data deletes every repository's history, so it only goes with removing Rerail from every coding agent: drop --agents, and --root unless it names the active install");
-  return { parsed, remove, deleteData, uninstall, ...located };
+  // Checked before anything changes: the data is everyone's, so only the whole uninstall deletes it, or keeps it.
+  if (data === "delete" && !uninstall) throw new Error("install --delete-data deletes every repository's history, so it only goes with removing Rerail from every coding agent: drop --agents, and --root unless it names the active install");
+  if (data === "keep" && !uninstall) throw new Error("install --keep-data answers the uninstall's question, and removing Rerail from only some coding agents touches no data: drop --keep-data, or --agents and --root unless it names the active install");
+  return { parsed, remove, data, uninstall, ...located };
+}
+
+/** The answer `--keep-data` or `--delete-data` gives the uninstall's question; each goes with `--remove`, and only one. */
+function dataFlag(flags: ReadonlySet<string>, remove: boolean): UninstallData | undefined {
+  const given = UNINSTALL_ANSWERS.filter(answer => flags.has(answer.flag));
+  for (const { flag } of given) if (!remove) throw new Error(`install ${flag} goes with --remove`);
+  if (given.length > 1) throw new Error("install --keep-data and --delete-data answer one question: give one of them");
+  return given[0] === undefined ? undefined : given[0] === KEEP_DATA ? "keep" : "delete";
 }
 
 /** The whole uninstall: the managed install removed from every coding agent, with no `--agents` list narrowing it. */
@@ -1014,10 +1053,38 @@ async function applyInstallPlan({ parsed, root, remove, managed }: InstallPlan, 
   return report;
 }
 
-/** What only the uninstall takes out: the data (or a backup of it), the launcher on PATH and the installation. */
-async function finishUninstall({ parsed, deleteData }: InstallPlan, report: RegistrationReport, context: SetupContext): Promise<void> {
-  const deleted = deleteData ? await deleteRulesAndHistory(context.home, parsed.dryRun, context.machine) : undefined;
-  if (!deleteData) await backUpRulesAndHistory(context.home, parsed.dryRun);
+/**
+ * The uninstall's answer to what to do with the data: the flag's, else the person's at a terminal. Where nobody can be
+ * asked (a coding agent's shell, CI, a script, or a dry run, which changes nothing to ask about), the data is kept:
+ * the answer that can be taken back, and what `--remove` alone did before the question. Undefined when the person
+ * cancels the question.
+ */
+async function uninstallData({ data, parsed }: InstallPlan, context: SetupContext): Promise<UninstallData | undefined> {
+  if (data !== undefined) return data;
+  const ask = parsed.dryRun || context.askUninstall === null ? undefined : context.askUninstall ?? terminalUninstallQuestion();
+  if (ask !== undefined) return await ask(context.home, () => removedEverything(context));
+  process.stdout.write(parsed.dryRun
+    ? `A dry run asks nothing, so this one shows the uninstall that keeps your data; add ${REMOVE_EVERYTHING.flag} to see what removing everything deletes.\n`
+    : `Nobody to ask at a terminal, and neither ${KEEP_DATA.flag} nor ${REMOVE_EVERYTHING.flag} given: the uninstall keeps your data. Run it with ${REMOVE_EVERYTHING.flag} to remove everything.\n`);
+  return "keep";
+}
+
+/**
+ * What removing everything deletes, as its confirmation at a terminal lists it: the data, then the Rerail home, or only
+ * Rerail's files in it when it also holds others (`RERAIL_HOME=$HOME`), which the removal keeps, as its dry run says.
+ */
+function removedEverything(context: SetupContext): string[] {
+  const { home } = context;
+  const data = planDataDeletion(home, context.machine).remove.map(({ path, what }) => `${path} (${what})`);
+  const { keep } = planRemoval(context);
+  const shared = (existsSync(home) ? readdirSync(home) : []).some(name => holdsOthers(home, name, keep));
+  return [...data, shared ? `Rerail's settings, logs and records in ${home}, which also holds files that are not Rerail's: those stay` : `${home} (the Rerail home, with Rerail's settings, logs and records)`];
+}
+
+/** What only the uninstall takes out: the data, unless it is kept, the launcher on PATH and the installation. */
+async function finishUninstall({ parsed }: InstallPlan, data: UninstallData, report: RegistrationReport, context: SetupContext): Promise<void> {
+  const deleted = data === "delete" ? await deleteRulesAndHistory(context.home, parsed.dryRun, context.machine) : undefined;
+  if (data === "keep") await stopKeepingData(context.home, parsed.dryRun);
   const binDir = dirname(context.updater.launcherPath);
   const removed = describeLauncherPath(await removeLauncherFromPath({ binDir, home: codingAgentHome(), dryRun: parsed.dryRun }), binDir, "remove", parsed.dryRun);
   if (removed !== undefined) process.stdout.write(`${removed}\n`);
@@ -1025,7 +1092,7 @@ async function finishUninstall({ parsed, deleteData }: InstallPlan, report: Regi
   const installation = await removeInstallation(context, parsed.dryRun);
   const configs = report.changes.map(({ path }) => path);
   if (deleted !== undefined) await deleteRerailHome(context, { installation, deleted, configs }, parsed.dryRun);
-  else if (!parsed.dryRun) await describeKeptHome(context, installation);
+  else await describeKeptData(context, installation, parsed.dryRun);
 }
 
 /** A checkout registered with `--root` gets the launcher on PATH too, and says what to do next. */
@@ -1043,13 +1110,19 @@ async function runRefreshAlone(flags: ReadonlySet<string>, options: ReadonlyMap<
 export async function runInstallCommand(args: readonly string[], context: SetupContext): Promise<number> {
   const { flags, options } = parseArguments(
     args,
-    { flags: ["--dry-run", "--remove", "--refresh", "--delete-data"], options: ["--root", "--agents"] },
+    { flags: ["--dry-run", "--remove", "--refresh", ...UNINSTALL_ANSWERS.map(answer => answer.flag)], options: ["--root", "--agents"] },
     argument => `Unknown install option: ${argument}`,
   );
   if (flags.has("--refresh")) return await runRefreshAlone(flags, options, context);
   const plan = await planInstall(flags, options, context);
+  // Asked before anything changes, so a cancelled question leaves Rerail as it was.
+  const data = plan.uninstall ? await uninstallData(plan, context) : undefined;
+  if (plan.uninstall && data === undefined) {
+    process.stdout.write("Nothing changed: Rerail is still installed.\n");
+    return 1;
+  }
   const report = await applyInstallPlan(plan, context);
-  if (plan.uninstall) await finishUninstall(plan, report, context);
+  if (data !== undefined) await finishUninstall(plan, data, report, context);
   if (plan.explicitRoot !== undefined && !plan.remove) await finishExplicitRoot(plan, context);
   return 0;
 }
@@ -1079,8 +1152,8 @@ export function setupIo(args: readonly string[] = [], asks: boolean = !args.incl
   return {
     lane: "terminal",
     say,
-    ask: async prompt => await input.line(prompt),
-    choose: async menu => await input.choose(menu),
+    ask: async (prompt, signal) => await input.line(prompt, signal),
+    choose: async (menu, signal) => await input.choose(menu, signal),
     close: () => input.close(),
   };
 }
@@ -1299,6 +1372,7 @@ function pageUrl(origin: string, scope: RulesDashboardScope, page: DashboardPage
 export function setupEnvironment(context: SetupContext, port?: number): SetupEnvironment {
   return {
     packs: context.packs ?? npmPackStore(context.home),
+    progress: streamProgress(process.stderr),
     agentsFound: () => detectHarnesses(codingAgentHome()),
     agentsSeen: () => seenCodingAgents(context.home),
     async connect(agents, repoRoot) {

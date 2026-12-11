@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:child_process", { spy: true });
 
-import { cleanCommandError, CommandTimeoutError, environmentForNode, runCommand, runNpm, windowsNpmCliPath } from "../../src/runtime/npm.js";
+import { checkRegistry, cleanCommandError, CommandTimeoutError, environmentForNode, isRegistryUnusable, NPM_QUERY_TIMEOUT_MS, runCommand, runNpm, windowsNpmCliPath, type NpmRunner } from "../../src/runtime/npm.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { fromDriveRoot, fullyQualified } from "../support/platform/windows-paths.js";
 
@@ -179,17 +179,13 @@ describe("cleanCommandError", () => {
 
 describe("runCommand", () => {
   it("stops a command that runs past its timeout", async () => {
-    const started = Date.now();
     const failure = runCommand(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { timeoutMs: 200 });
     await expect(failure).rejects.toThrow(CommandTimeoutError);
-    expect(Date.now() - started).toBeLessThan(10_000);
-  });
+  }, 10_000);
 
   it("kills a command that ignores SIGTERM once its grace period is over", async () => {
-    const started = Date.now();
     const script = "process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1_000)";
     await expect(runCommand(process.execPath, ["-e", script], { timeoutMs: 500 })).rejects.toThrow(CommandTimeoutError);
-    expect(Date.now() - started).toBeLessThan(12_000);
   }, 20_000);
 
   it("leaves a command that finishes in time alone", async () => {
@@ -254,12 +250,10 @@ describe.skipIf(process.platform === "win32")("runNpm", () => {
 
   it("stops npm once it runs past its timeout, and says which npm command was stopped", async () => {
     const bin = await fakeNpm("exec sleep 30");
-    const started = Date.now();
     const failure = runNpm(["install", "--prefix", "/nowhere", "@neralabs/rerail@1.0.0"], { env: { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` }, timeoutMs: 1_000 });
     await expect(failure).rejects.toThrow(CommandTimeoutError);
     await expect(failure).rejects.toThrow("npm install did not finish within 1 s and was stopped");
-    expect(Date.now() - started).toBeLessThan(10_000);
-  });
+  }, 10_000);
 
   it("keeps the last lines npm printed before it was stopped, redacted", async () => {
     const bin = await fakeNpm('printf "npm http fetch GET 200 one\\nnpm http fetch GET 200 two\\n//x/:_authToken=secret-token\\n" >&2; exec sleep 30');
@@ -273,6 +267,43 @@ describe.skipIf(process.platform === "win32")("runNpm", () => {
 
   it("leaves other npm failures unchanged", async () => {
     const bin = await fakeNpm('echo "npm error code E404" >&2; exit 1');
-    await expect(runNpm(["view", "@neralabs/missing"], { env: { PATH: bin } })).rejects.toThrow(/^npm failed \(1\): npm error code E404$/u);
+    const error = await runNpm(["view", "@neralabs/missing"], { env: { PATH: bin } }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/^npm failed \(1\): npm error code E404$/u);
+    expect(isRegistryUnusable(error)).toBe(false);
+  });
+
+  it.each([
+    ["E401", 'echo "npm error code E401" >&2; exit 1'],
+    ["ECONNREFUSED", 'printf "npm error code ECONNREFUSED\\nnpm error FetchError: request to http://127.0.0.1:9/ failed\\n" >&2; exit 1'],
+    ["FETCH_ERROR timeout", 'printf "npm error code FETCH_ERROR\\nnpm error network timeout at: http://127.0.0.1:9/@neralabs%%2frerail\\n" >&2; exit 1'],
+  ])("marks wrapped %s failures from runNpm as registry-unusable without string-matching wording", async (_case, script) => {
+    const bin = await fakeNpm(script);
+    const error = await runNpm(["view", "@neralabs/rerail"], { env: { PATH: bin } }).catch((caught: unknown) => caught);
+    expect(isRegistryUnusable(error)).toBe(true);
+  });
+});
+
+describe("checkRegistry", () => {
+  it("runs npm view with an empty cache, no update notifier, and default or caller timeouts outside any project", async () => {
+    const calls: Array<{ args: string[]; cwd: string | undefined; timeoutMs: number | undefined }> = [];
+    const npm: NpmRunner = async (args, options = {}) => {
+      calls.push({ args: [...args], cwd: options.cwd, timeoutMs: options.timeoutMs });
+      return { stdout: "1.0.0\n", stderr: "" };
+    };
+
+    await checkRegistry("@neralabs/rerail@latest", npm);
+    await checkRegistry("@neralabs/rerail-pack-typescript@latest", npm, { fetchTimeoutMs: 10_000, timeoutMs: 35_000 });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.args).toEqual(["view", "@neralabs/rerail@latest", "version", "--cache", join(calls[0]!.cwd!, "cache"), "--no-update-notifier", "--fetch-timeout=30000"]);
+    expect(calls[0]!.timeoutMs).toBe(NPM_QUERY_TIMEOUT_MS);
+    expect(calls[1]!.args).toEqual(["view", "@neralabs/rerail-pack-typescript@latest", "version", "--cache", join(calls[1]!.cwd!, "cache"), "--no-update-notifier", "--fetch-timeout=10000"]);
+    expect(calls[1]!.timeoutMs).toBe(35_000);
+  });
+
+  it("ignores ENOTCACHED (offline mode) and rethrows unreachable or timeout failures", async () => {
+    await expect(checkRegistry("@neralabs/rerail@latest", async () => { throw new Error("npm error code ENOTCACHED"); })).resolves.toBeUndefined();
+    await expect(checkRegistry("@neralabs/rerail@latest", async () => { throw new CommandTimeoutError("npm view", 35_000); })).rejects.toThrow(CommandTimeoutError);
   });
 });

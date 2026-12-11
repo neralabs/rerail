@@ -10,7 +10,9 @@
  *   it, and in the same run it is never steered, nor has a finding, for the committed file that already breaks it;
  * - what Git does not carry, the repository's rule settings, moves with `rerail rules export` on A and `rerail rules
  *   import` on B: the pack rule the teammate turned off is off in the clone too, and every rule's mode and on or off
- *   match;
+ *   match; and a rule the teammate keeps in their checkout's `.rerail/rules/` without committing it goes with the export,
+ *   is written into the clone's `.rerail/rules/` by the import, and steers a session there (from
+ *   `FIRST_CORE_MOVING_REPOSITORY_RULES`, #1569);
  * - a second clone of the repository that a coding agent's session reaches before the person does runs none of the
  *   repository's rules until the person accepts it (`POST /api/checkouts/accept`), and runs them from then on.
  *
@@ -24,14 +26,14 @@
  * the checkout (`rerail rules approve <id>`, `docs/writing-rules.md` at that release). There the person approves it, as a
  * person on that release does, and the approval-free assertions are skipped, decided by the candidate's version alone.
  */
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
 import { auditSettled, awaitFindings, type RecordedFinding } from "../support/audit.js";
-import { FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS, FIRST_CORE_MOVING_REPOSITORY_RULES, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
-import { approveWhereAsked, draftOf, type CreatedRule } from "../support/created-rule.js";
+import { approveWhereAsked, draftOf, writeRuleFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { sandboxReview } from "../review/sandbox-review.js";
@@ -47,6 +49,8 @@ const SETUP_TIMEOUT_MS = 2_400_000;
 const STEP_TIMEOUT_MS = 300_000;
 
 const RULE: CreatedRule = { id: "local:journey-teammate-call", marker: "teammateCall", mode: "steer" };
+/** A rule the teammate keeps uncommitted in their checkout's `.rerail/rules/`, which `rules export` carries to the clone. */
+const UNCOMMITTED: CreatedRule = { id: "local:journey-teammate-uncommitted", marker: "teammateUncommitted", mode: "steer" };
 const BREAKS = `${RULE.marker}();\n`;
 /** Where the teammate commits the rule, and the file from before it that already breaks it. */
 const RULE_FILE = ".rerail/rules/teammate-call.json";
@@ -190,11 +194,23 @@ describe("the team: a teammate's clone of a repository with a committed rule", (
     await daemonClient(machineA).put("/api/repository/settings", { repository: repositories[0]!.repositoryKey, owner: "repository", targets: [{ kind: "rule", id: turnedOff }], on: false });
     expect((await settingsOf(machineA))[turnedOff], "the pack rule on the teammate's machine").toMatchObject({ on: false });
     expect((await settingsOf(clone()))[turnedOff], "the pack rule in the clone before the import").toMatchObject({ on: true });
+    // A rule the teammate keeps in their checkout's `.rerail/rules/` and has not committed: Git does not carry it, the
+    // export does (from FIRST_CORE_MOVING_REPOSITORY_RULES, #1569).
+    const movesOwnRules = !predatesRelease(core, FIRST_CORE_MOVING_REPOSITORY_RULES);
+    const ownFile = movesOwnRules ? writeRuleFile(machineA.repo, UNCOMMITTED) : undefined;
+    if (ownFile !== undefined) {
+      await vi.waitFor(async () => expect((await settingsOf(machineA))[UNCOMMITTED.id], `${UNCOMMITTED.id} on the teammate's machine`).toEqual({ on: true, mode: "steer" }), { timeout: 30_000, interval: 500 });
+    }
 
     const exported = join(machineA.root, "team-settings.json");
     const dumped = await machineA.rerail(["rules", "export", "--output", exported]);
     expect(dumped.status, `${dumped.stdout}\n${dumped.stderr}`).toBe(0);
     expect(dumped.stdout).toMatch(/^Exported \d+ rules created by you and [1-9]\d* repositories/u);
+    if (ownFile !== undefined) {
+      const dump = JSON.parse(readFileSync(exported, "utf8")) as { repositories: Array<{ rules?: Array<{ ruleId: string; fileName: string }> }> };
+      expect(dump.repositories.flatMap((each) => each.rules ?? []).map((each) => [each.ruleId, each.fileName]), "the repository's own rules the export carries")
+        .toContainEqual([UNCOMMITTED.id, basename(ownFile)]);
+    }
 
     await review.step("import", async (step) => {
       const imported = await step.typed(() => clone().rerail(["rules", "import", exported]));
@@ -202,7 +218,24 @@ describe("the team: a teammate's clone of a repository with a committed rule", (
       expect(imported.status, `${imported.stdout}\n${imported.stderr}`).toBe(0);
       expect(imported.stdout).toMatch(/^Imported \d+ rules created by you and [1-9]\d* repositories/u);
     });
+    if (ownFile !== undefined) expect(readFileSync(join(clone().repo, ownFile), "utf8"), `${ownFile} in the clone after the import`).toContain(UNCOMMITTED.id);
     expect(await settingsOf(clone()), "every rule's mode and on or off in the clone, against the teammate's").toEqual(await settingsOf(machineA));
+    if (ownFile === undefined) return;
+
+    // The imported rule steers a session in the clone.
+    const sessionId = "team-imported-rule";
+    const since = Date.now() - 1_000;
+    const agent = scriptedSession(clone(), "claude-code", sessionId);
+    await agent.start();
+    try {
+      const broken = await agent.write("src/imported.ts", `${UNCOMMITTED.marker}();\n`);
+      const next = steerFor("src/imported.ts", broken) === undefined ? await agent.shell("git status --short") : undefined;
+      expect(steerFor("src/imported.ts", broken, next), `${UNCOMMITTED.id} steers a session in the clone:\n${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+      await auditSettled(api(), sessionId);
+    } finally {
+      await agent.stop();
+    }
+    expect((await awaitFindings(api(), { ruleId: UNCOMMITTED.id, since }, "imported.ts")).map((each) => ({ sessionId: each.sessionId, logged: each.logged })), "who the imported rule's finding is recorded for").toEqual([{ sessionId, logged: false }]);
   }, STEP_TIMEOUT_MS);
 
   it("runs none of the repository's rules in a second clone a session reaches first, until the person accepts it", async (context) => {

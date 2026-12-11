@@ -7,7 +7,18 @@ import { readRerailSummary, readRulesDashboard } from "../presentation/session-p
 import type { RepositoryStartState } from "../engine/catalog/repository-model.js";
 import { BROWSER_OFF_NOTE, DAEMON_DID_NOT_OPEN_NOTE, nodeExecutable, openDashboardThroughDaemon, type CommandOpening } from "../runtime/daemon-control.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
-import { bugReportInstructions, createRuleInstructions, RERAIL_COMMANDS, showMeInstructions, type RerailCommandName } from "./rerail-commands.js";
+import {
+  bugReportInstructions,
+  createRuleInstructions,
+  KEEP_DATA,
+  REMOVE_EVERYTHING,
+  RERAIL_COMMANDS,
+  showMeInstructions,
+  UNINSTALL_ANSWERS,
+  UNINSTALL_QUESTION,
+  uninstallDataLine,
+  type RerailCommandName,
+} from "./rerail-commands.js";
 import { renderRerailSummary } from "./rerail-summary.js";
 import { repositoryName } from "../engine/catalog/repository-identity.js";
 import { pickSetup, type SetupStepRunner } from "./setup-picker.js";
@@ -158,10 +169,6 @@ async function stopFromCommand(options: HostCommandOptions, ctx: HostCommandCont
   notifyResult(ctx, "rerail-stop", result);
 }
 
-const REMOVE = "Remove, keep a backup";
-const DELETE_EVERYTHING = "Remove and delete everything";
-const STOP_HERE = "Only stop it in this repo";
-
 type CommandAction = (ctx: HostCommandContext, args: string) => Promise<void>;
 
 export function registerHostCommands(pi: HostCommandHost, options: HostCommandOptions): void {
@@ -233,36 +240,33 @@ export function registerHostCommands(pi: HostCommandHost, options: HostCommandOp
       : result);
   });
 
-  // Design A9/A10: say what goes and what stays, ask once, and remove only on an explicit yes. Deleting everything
-  // cannot be undone, so its dry run is shown and confirmed before anything changes.
+  // Design A9/A10: say what goes, ask the uninstall's one question, and remove only with the answer the person gave.
+  // Removing everything cannot be undone, so its dry run is shown and confirmed before anything changes.
   register("rerail-uninstall", async ctx => {
+    const home = defaultRerailHome();
     const choice = await ctx.ui.select([
-      "Remove Rerail from this computer?",
+      UNINSTALL_QUESTION,
       "",
       "Removes /rerail commands, hooks and the status line from every coding agent; Rerail stops in every repo.",
       "Removes Rerail itself: its installed versions, the rerail command, rule packs and cache.",
       "",
-      `${REMOVE}: your rules and history move to a backup folder; reinstall and restore them anytime.`,
-      `${DELETE_EVERYTHING}: also deletes your rules, history, backups, settings and the Rerail home. This cannot be undone.`,
-    ].join("\n"), [REMOVE, DELETE_EVERYTHING, STOP_HERE, "Cancel"]);
-    if (choice === STOP_HERE) {
-      await stopFromCommand(options, ctx);
-      return;
-    }
-    if (choice === REMOVE) await removeRerail(options, ctx, ["install", "--remove"]);
-    else if (choice === DELETE_EVERYTHING) await deleteEverything(options, ctx);
+      uninstallDataLine(home),
+      ...UNINSTALL_ANSWERS.map(answer => `${answer.label}: ${answer.hint(home)}.`),
+    ].join("\n"), UNINSTALL_ANSWERS.map(answer => answer.label));
+    if (choice === KEEP_DATA.label) await removeRerail(options, ctx, ["install", "--remove", KEEP_DATA.flag]);
+    else if (choice === REMOVE_EVERYTHING.label) await deleteEverything(options, ctx);
   });
 }
 
 /** `--delete-data`, once the person has seen its dry run, which names what it deletes and what it cannot reach, and said yes. */
 async function deleteEverything(options: HostCommandOptions, ctx: HostCommandContext): Promise<void> {
-  const preview = await runLauncher(options, ["install", "--remove", "--delete-data", "--dry-run"]);
+  const preview = await runLauncher(options, ["install", "--remove", REMOVE_EVERYTHING.flag, "--dry-run"]);
   if (preview.code !== 0) {
     notifyResult(ctx, "rerail-uninstall", preview);
     return;
   }
   if (!await ctx.ui.confirm("Delete Rerail and everything it kept? This cannot be undone.", preview.stdout.trim())) return;
-  await removeRerail(options, ctx, ["install", "--remove", "--delete-data"]);
+  await removeRerail(options, ctx, ["install", "--remove", REMOVE_EVERYTHING.flag]);
 }
 
 /** Runs the removal `args` name, releasing the session's handles first; a removal that fails gives them back. */

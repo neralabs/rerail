@@ -1275,16 +1275,18 @@ Report a vulnerability through [SECURITY.md](../SECURITY.md) instead.
 
 ## Removing Rerail completely
 
-`rerail install --remove` deletes the installation and keeps your settings, data and backups for you to delete.
-`rerail install --remove --delete-data` deletes those too, and `~/.rerail` itself; it cannot be undone.
+`rerail install --remove` asks whether to uninstall and keep your data or remove everything; `--keep-data` and
+`--delete-data` answer without asking. Either way it deletes the installation. Removing everything deletes your data
+too, and `~/.rerail` itself; it cannot be undone.
 
-What `--remove` keeps, and names:
+What keeping your data keeps, and names:
 
-- **`~/.rerail`**: Rerail's settings, logs and records, such as `consent.json` and `daemon.log`.
-- **`~/.rerail-clean-YYYYMMDD/`**: your rules and history.
+- **`~/.rerail`**: `rerail.sqlite`, with the rules kept on this computer and every repository's history, and Rerail's
+  settings, logs and records, such as `consent.json` and `daemon.log`. `npx @neralabs/rerail setup` brings them back.
+- **`~/.rerail-clean-YYYYMMDD/`** backups an uninstall by Rerail 0.2.6 or earlier made.
 - **`<file>.<timestamp>.bak`** copies beside every agent config file it changed.
 
-`--delete-data` keeps only what it cannot reach, such as those `.bak` copies, which hold your own settings, and
+Removing everything keeps only what it cannot reach, such as those `.bak` copies, which hold your own settings, and
 names each with the command that deletes it. Both lists in full:
 [What each removal leaves behind](how-setup-works.md#what-each-removal-leaves-behind).
 
@@ -1296,15 +1298,17 @@ is kept too; only Rerail's files go.
 
 1. Disconnects every coding agent.
 2. Stops the daemon.
-3. Moves your database into a backup, `~/.rerail-clean-YYYYMMDD/`.
+3. Keeping your data, leaves the database where it is; removing everything, deletes it.
 4. Takes `~/.rerail/bin` off `PATH`, and deletes the `<file>.rerail.bak` it kept.
 5. Deletes `~/.rerail/current`, `~/.rerail/bin`, `~/.rerail/versions`, the rule packs and `~/.cache/rerail` (on Windows
    `%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there).
 
 It prints each removed path (`Removed <path> (<what>).`) and each kept one:
 
-- `Kept ~/.rerail: … (Rerail's settings, logs and records; delete it if you will not install Rerail again).`
 - `Kept <path> (<what>): it holds files that are not Rerail's: <names>.`
+- Keeping your data, last: `Kept your data in ~/.rerail:`, a line for `rerail.sqlite` and one for Rerail's settings,
+  logs and records, then `To get your data back, set Rerail up again: npx @neralabs/rerail setup` and
+  `To delete it instead: npx @neralabs/rerail install --remove --delete-data`.
 
 A file it cannot remove, such as one Windows locks while a session still runs Rerail, is named with the command that
 finishes the job:

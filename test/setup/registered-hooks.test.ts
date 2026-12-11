@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -117,13 +117,27 @@ describe("running the registered Claude hook as Claude Code will", () => {
   it("gives up on a hook whose stdout stays open past the time limit, and says so", async () => {
     const home = await homeRunning([
       "const { spawn } = require('node:child_process');",
-      "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'],",
-      "  { cwd: require('node:os').tmpdir(), detached: true, stdio: ['ignore', 'inherit', 'ignore'], windowsHide: true }).unref();",
+      "const { writeFileSync } = require('node:fs');",
+      "const { join } = require('node:path');",
+      "const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'],",
+      "  { cwd: require('node:os').tmpdir(), detached: true, stdio: ['ignore', 'inherit', 'ignore'], windowsHide: true });",
+      "writeFileSync(join(__dirname, 'orphan.pid'), String(child.pid));",
+      "child.unref();",
     ].join("\n"));
-    const started = Date.now();
-    expect(await runRegisteredClaudeHook(home, process.env, 300)).toBe("Claude Code's Rerail hook did not answer within 0.3 s");
-    expect(Date.now() - started).toBeLessThan(4_000);
-  });
+    const orphanPidFile = join(home, "install", "dist", "hosts", "claude", "orphan.pid");
+    try {
+      // Allow enough time (3 s) for a cold Node start on Windows to spawn the 30 s orphan and write its pid file.
+      expect(await runRegisteredClaudeHook(home, process.env, 3_000)).toBe("Claude Code's Rerail hook did not answer within 3 s");
+      const pid = Number(readFileSync(orphanPidFile, "utf8").trim());
+      // The detached process is still alive and holding stdout open: the check gave up without waiting for it.
+      expect(() => process.kill(pid, 0)).not.toThrow();
+    } finally {
+      try {
+        const pid = Number(readFileSync(orphanPidFile, "utf8").trim());
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+      } catch { /* never written or already exited */ }
+    }
+  }, 15_000);
 
   it("finds a bare node on PATH, as the exec form Rerail registers on Windows names it, and never in the current folder", async () => {
     const home = await homeRunning("let t='';process.stdin.on('data',c=>t+=c).on('end',()=>{JSON.parse(t);process.stdout.write('{}');});", "node");

@@ -109,6 +109,20 @@ function esbuildOutputs(script: string): string[] {
   });
 }
 
+const CODEX_INSTALL_DOCS = ["plugins/codex/skills/install/SKILL.md", "plugins/codex/README.md"];
+const POWERSHELL_FENCE = /^([ \t]*)```powershell[ \t]*\r?\n([\s\S]*?)^\1```[ \t]*$/gmu;
+
+describe("Codex installer plugin", () => {
+  it.each(CODEX_INSTALL_DOCS)("gives a pinned PowerShell relay command in %s", async path => {
+    const { version } = z.object({ version: z.string() }).parse(await json("plugins/codex/plugin.json"));
+    const markdown = await readFile(path, "utf8");
+    const lines = Array.from(markdown.matchAll(POWERSHELL_FENCE)).flatMap(([, indent = "", block = ""]) =>
+      block.replace(/\r?\n$/u, "").split(/\r?\n/u).map(line => line.startsWith(indent) ? line.slice(indent.length) : line));
+
+    expect(lines).toEqual([`npx.cmd --yes @neralabs/rerail@${version} setup --relay --powershell`]);
+  });
+});
+
 describe("supported host plugin manifests", () => {
   it("publishes native OMP and Pi extension manifests", async () => {
     const manifest = PackageSchema.parse(await json("package.json"));

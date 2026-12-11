@@ -573,4 +573,31 @@ describe("the daemon's change stream (GET /api/changes)", () => {
 
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("sends a new token at the beat when a main checkout's .rerail/rules changes, on both repository-only and linked-worktree streams", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const base = realpathSync(root);
+    const main = gitRepository(join(base, "main-stream"));
+    const linked = join(base, "wt-stream");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "feat", linked], { cwd: main });
+    const mainCtx = recordCheckout(database, main, "person");
+    recordCheckout(database, linked, "person");
+
+    const repoStream = await open(`?${new URLSearchParams({ repository: mainCtx.repositoryKey })}`);
+    const wtStream = await open(`?${new URLSearchParams({ checkout: linked })}`);
+    try {
+      const repoFirst = await repoStream.next();
+      const wtFirst = await filesRead(wtStream);
+
+      mkdirSync(join(main, ".rerail", "rules"), { recursive: true });
+      writeFileSync(join(main, ".rerail", "rules", "from-main.json"), "{}\n");
+      await vi.advanceTimersByTimeAsync(BEAT_MS);
+
+      expect(await movedFrom(repoStream, repoFirst.data)).toBeDefined();
+      expect(await movedFrom(wtStream, wtFirst.data)).toBeDefined();
+    } finally {
+      await repoStream.stop();
+      await wtStream.stop();
+    }
+  });
 });

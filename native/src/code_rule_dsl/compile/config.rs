@@ -584,7 +584,7 @@ pub fn resolve(document: &Value) -> Result<(Value, Options)> {
             let option_path = format!("{options_path}/{name}");
             if !is_option_name(name) {
                 return Err(invalid(format!(
-                    "{option_path}: an option's name starts with a letter or _ and holds letters, digits, _, - and ."
+                    "{option_path}: an option's name starts with a letter or `_` and holds letters, digits, `_`, `-` and `.`"
                 )));
             }
             if declared.contains_key(name) {

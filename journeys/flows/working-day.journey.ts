@@ -8,7 +8,9 @@
  *    computer, where nothing turns autostart off), the candidate's, on the port set-up was given, and the session's
  *    edit is steered;
  * 2. a session started in the linked worktree is steered on its edit; its violation names the session, and the audit
- *    that found it names the worktree; `rerail session claude-code <id>` reads the session as on and steered;
+ *    that found it names the worktree; `rerail session claude-code <id>` reads the session as on and steered; and a rule
+ *    the person writes in the main checkout's `.rerail/rules/` and does not commit steers a session in the linked
+ *    worktree too (from `FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT`, #1568);
  * 3. files the coding agent writes with a command in its shell are steered: in the checkout, by Claude Code and by
  *    Cursor; in the worktree beside the checkout, by a Claude Code command that runs there (the walk of the
  *    repository's worktrees finds it after the hook answers, so the steer may come with the session's next call); and
@@ -22,13 +24,13 @@
  * Each section has sessions of its own; the one rule is the person's, committed before the branch and the worktrees,
  * so every one of them has it. Only a session's own (ongoing) findings count: a scan runs in Log and never steers.
  */
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { auditSettled, awaitFindings, type RecordedFinding } from "../support/audit.js";
-import { FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT, FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
-import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
+import { addCreatedRule, writeRuleFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail } from "../support/install.js";
 import type { JourneyReview, StepContext } from "../review/recorder.js";
@@ -46,6 +48,8 @@ const DAEMON_UP_WITHIN_MS = 60_000;
 
 const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
 const RULE: CreatedRule = { id: "local:journey-working-day-call", marker: "workingDayCall", mode: "steer" };
+/** A second rule, written in the main checkout's `.rerail/rules/` in section 2 and never committed. */
+const UNCOMMITTED: CreatedRule = { id: "local:journey-working-day-uncommitted", marker: "uncommittedCall", mode: "steer" };
 const CALL = `${RULE.marker}()`;
 const BREAKS = `${CALL};\n`;
 
@@ -241,6 +245,31 @@ describe("a working day with Rerail", () => {
       expect(summary.stdout).toContain("Rerail is on in this repo");
       expect(summary.stdout).toContain("steered 1× in this session");
     });
+  }, STEP_TIMEOUT_MS);
+
+  it("2b. steers a session in the linked worktree for a rule the main checkout holds and has not committed", async (context) => {
+    if (predatesRelease(candidate.core, FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT)) {
+      context.skip(`the candidate (${candidate.core}) predates a main checkout's .rerail/rules/ running in its worktrees (first in ${FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT}, #1568)`);
+    }
+    // The person writes a second rule in the main checkout and commits nothing: the linked worktree has no such file.
+    const file = writeRuleFile(installed().repo, UNCOMMITTED);
+    expect(existsSync(join(linked(), file)), `${file} in the linked worktree`).toBe(false);
+    await vi.waitFor(async () => {
+      const { rules } = await api().get<{ rules: Array<{ rule: { id: string }; source: { id: string }; on: boolean; mode: string }> }>("/api/repository/rules", { repository: repositoryKey, checkout: linked() });
+      const listed = rules.find((each) => each.rule.id === UNCOMMITTED.id);
+      expect(listed === undefined ? undefined : { source: listed.source.id, on: listed.on, mode: listed.mode }, `${UNCOMMITTED.id} in the linked worktree`).toEqual({ source: "worktree", on: true, mode: "steer" });
+    }, { timeout: DAEMON_UP_WITHIN_MS, interval: 500 });
+
+    const sessionId = "working-day-uncommitted";
+    const since = Date.now() - 1_000;
+    await inSession("claude-code", sessionId, { cwd: linked() }, async (session) => {
+      const broken = await session.write("src/uncommitted.ts", `${UNCOMMITTED.marker}();\n`);
+      const next = steerFor("src/uncommitted.ts", broken) === undefined ? await session.shell("git status --short") : undefined;
+      expect(steerFor("src/uncommitted.ts", broken, next), `${UNCOMMITTED.id} steers the session in the linked worktree:\n${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+      await auditSettled(api(), sessionId);
+    });
+    const found = await awaitFindings(api(), { ruleId: UNCOMMITTED.id, since }, "uncommitted.ts");
+    expect(found.map(owner), "who the uncommitted rule's finding is recorded for").toEqual([{ sessionId, logged: false }]);
   }, STEP_TIMEOUT_MS);
 
   describe("3. files the coding agent writes with a command in its shell", () => {

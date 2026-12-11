@@ -50,7 +50,20 @@ function readRecord(path: string, name: string): ReviewRecord | undefined {
   } catch (error) {
     return leftOut(path, name, `it could not be read as JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return isReviewRecord(parsed) ? parsed : leftOut(path, name, "it is not a review record");
+  return isReviewRecord(parsed) ? withoutKnownBugs(parsed) : leftOut(path, name, "it is not a review record");
+}
+
+/**
+ * A record written while journeys still had known bugs: a step that ran into one (`knownBug: "#<issue>"`) passed only
+ * because its check let the bug's failure through, so it reads as failed, as the same step fails now. Earlier runs'
+ * history keeps such records for up to 90 days.
+ */
+function withoutKnownBugs(record: ReviewRecord): ReviewRecord {
+  const steps = record.steps.map((step) => {
+    const { knownBug, ...rest } = step as typeof step & { knownBug?: unknown };
+    return typeof knownBug === "string" ? { ...rest, passed: false, failure: rest.failure ?? `known bug ${knownBug}` } : step;
+  });
+  return { ...record, steps };
 }
 
 /** Every review record in `folder`, at any depth; a JSON file that is not one (vitest's report) is skipped. */

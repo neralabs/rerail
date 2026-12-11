@@ -5,7 +5,7 @@
 import { h, setAttr, setText, setClass, syncChildren } from "../dom.js";
 import { fmt, plural, whenLabel } from "../format.js";
 import { INTERNAL_TESTING, isFromPack, isInternalTesting, isLog, isRunning, notRunningReason, ON_COMPUTER, riskLabel, violationOutcomes } from "../derive.js";
-import { isMeasured, isAudited, fires, allFires, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, dimensionsOf, rulesArray } from "../state.js";
+import { isMeasured, isAudited, fires, allFires, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, dimensionsOf, rulesArray, ui, data } from "../state.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "./enforcement.js";
 import { editedCopiesIn } from "./rule-changes.js";
 
@@ -25,13 +25,15 @@ function createRow(stored) {
   const internal = h("span.badge", { hidden: true, title: "Not in this release." }, INTERNAL_TESTING);
   // On Custom rules, a rule that is not in the repo: usually the few among many, and the ones nobody else gets.
   const local = h("span.badge", { hidden: true }, ON_COMPUTER);
+  // In a checkout-scoped view of a multi-checkout repo, show whether a `.rerail/rules/` rule came from main or only here.
+  const ruleOrigin = h("span.badge", { hidden: true });
   const folder = h("span.mono", { title: "Added at" });
   const risk = h("span", { hidden: true });
   const last = h("span");
   const row = h("div.row", { "data-act": "detail", "data-i": id },
     h("div.rmain", null, h("div.rtitle", null, title), h("div.rside", null, enforcement, count, sw),
-      h("div.rmeta", null, local, internal, stopped, edited, h("span.mono", null, id), risk, folder, last)));
-  row._r = { title, count, sw, enforcement, local, internal, stopped, edited, folder, risk, last };
+      h("div.rmeta", null, local, ruleOrigin, internal, stopped, edited, h("span.mono", null, id), risk, folder, last)));
+  row._r = { title, count, sw, enforcement, local, ruleOrigin, internal, stopped, edited, folder, risk, last };
   return row;
 }
 
@@ -76,6 +78,19 @@ function updateRow(row, stored) {
   updateStopped(r.stopped, stored);
   // Only a rule of the library comes from no pack at all: the checkout's own rules are in the repo.
   setAttr(r.local, "hidden", isFromPack(stored));
+  const scopedCheckout = ui.scope?.checkout;
+  const shownRepo = data.repositories.find(repo => repo.repositoryKey === data.repository?.repositoryKey);
+  const multiCheckout = shownRepo !== undefined && (shownRepo.activeCheckoutCount ?? shownRepo.checkoutCount) > 1;
+  const origin = stored.ruleOrigin;
+  const showOrigin = scopedCheckout !== undefined && multiCheckout && origin !== null && origin !== undefined;
+  setAttr(r.ruleOrigin, "hidden", !showOrigin);
+  if (showOrigin) {
+    const fromMain = origin.kind === "main";
+    setText(r.ruleOrigin, fromMain ? "From main" : "This checkout");
+    setAttr(r.ruleOrigin, "title", fromMain
+      ? `Recorded from main checkout (${origin.checkoutPath}). Switch changes apply to this checkout only.`
+      : `Loaded from this checkout's .rerail/rules (${origin.checkoutPath}). Switch changes apply to this checkout only.`);
+  }
   setAttr(r.edited, "hidden", stored.enabled || !table.copies.has(id));
   setAttr(row, "aria-selected", panelRuleId() === id ? "true" : null);
   setText(r.title, title);
@@ -87,7 +102,9 @@ function updateRow(row, stored) {
   setAttr(r.count, "title", count.tip);
   updateEnforcementTag(r.enforcement, stored);
   setAttr(r.sw, "aria-checked", String(stored.enabled));
-  setAttr(r.sw, "aria-label", `Turn ${title} ${stored.enabled ? "off" : "on"}`);
+  const checkoutOnlySwitch = scopedCheckout !== undefined && stored.source?.kind === "pack" && stored.source?.packId === "worktree";
+  setAttr(r.sw, "aria-label", `Turn ${title} ${stored.enabled ? "off" : "on"}${checkoutOnlySwitch ? " in this checkout" : ""}`);
+  setAttr(r.sw, "title", checkoutOnlySwitch ? "Applies to this checkout only" : null);
   setAttr(r.internal, "hidden", !isInternalTesting(stored));
   // The folders the rule is added at, when it is not the whole repository.
   setText(r.folder, stored.folders.filter(f => f !== "").join(", "));

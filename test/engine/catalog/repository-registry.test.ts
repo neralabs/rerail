@@ -9,7 +9,7 @@ import { openRerailDatabase, type RerailDatabase } from "../../../src/engine/sto
 import { openRecordWriter, type RecordWriter } from "../../../src/engine/storage/record-writes.js";
 import { checkouts, mergeAssistState, repositories } from "../../../src/engine/storage/schema.js";
 import { withinCheckout } from "../../../src/engine/catalog/checkout-control.js";
-import type { CheckoutContext, CheckoutRecord, RepositoryStatus } from "../../../src/engine/catalog/repository-model.js";
+import type { CheckoutRecord, RepositoryStatus } from "../../../src/engine/catalog/repository-model.js";
 import {
   adoptRemote,
   checkoutAccepted,
@@ -1179,9 +1179,11 @@ describe("the repository registry", () => {
     git(main, "worktree", "add", "-q", "-b", "child", worktree);
     git(main, "worktree", "add", "-q", "-b", "other", other);
     if (recordMain) recordCheckout(database, main, "person");
-    // Sessions that start only in worktrees record those alone; Git is asked in one that is on disk.
+    // Recording a linked worktree auto-registers its main checkout; for the unrecorded-main case (e.g. a pre-existing
+    // DB where main was never recorded), remove main's row before pruning so Git is asked through `other`.
     recordCheckout(database, other, "person");
     recordCheckout(database, worktree, "person");
+    if (!recordMain) database.delete(checkouts).where(eq(checkouts.checkoutPath, main)).run();
     checkoutSetting(database, worktree);
     git(main, "worktree", "remove", worktree);
     expect(existsSync(join(main, ".worktrees"))).toBe(true);
@@ -1308,13 +1310,6 @@ describe("a checkout's record while another process holds the database's write l
     return database.select({ at: checkouts.lastSeenAt }).from(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).get()?.at;
   }
 
-  /** Milliseconds `run` kept this thread. */
-  function msOf(run: () => void): number {
-    const started = process.hrtime.bigint();
-    run();
-    return Number(process.hrtime.bigint() - started) / 1e6;
-  }
-
   // A session's start records its checkout. Before, that write took the lock in an immediate transaction on the daemon's
   // thread at every start, waited the 5 s busy timeout and failed, so the session opened without its start note.
   it("sees a recorded checkout again at once, and moves its seen time once the lock is given back", async () => {
@@ -1324,10 +1319,12 @@ describe("a checkout's record while another process holds the database's write l
     const main = gitRepository(join(root, "main"));
     const recorded = recordCheckout(database, main, "person", 1_000);
     const records = recordWriter(path);
+    // Any direct write on `database` while `holder` holds the lock on this thread would fail immediately with SQLITE_BUSY.
+    database.$client.pragma("busy_timeout = 0");
     const holder = lockHeld(path);
 
-    let seen: CheckoutContext | undefined;
-    expect(msOf(() => { seen = recordCheckout(database, main, "person", 2_000, records); })).toBeLessThan(1_000);
+    const seen = recordCheckout(database, main, "person", 2_000, records);
+    expect(holder.inTransaction).toBe(true);
     expect(seen).toMatchObject({ checkoutPath: main, repositoryKey: recorded.repositoryKey, cloneId: recorded.cloneId });
     expect(seenAt(database, main)).toBe(1_000);
 
@@ -1414,5 +1411,29 @@ describe("a checkout's record while another process holds the database's write l
     expect(listRepositories(database)[0]?.checkouts.map(row => [row.checkoutPath, row.lastSeenAt]))
       .toEqual([[worktree, 3_000], [main, 1_000]]);
     expect(settingOwners(database)).toEqual([{ owner_kind: "checkout", owner_id: worktree }]);
+  });
+
+  it("promotes a Git-verified main checkout from main = false to true on automatic recording, while keeping a worktree with deleted .git at false", async () => {
+    const root = await temporary("rerail-registry-main-promote-");
+    const database = open(join(root, "rerail.sqlite"));
+    const main = gitRepository(join(root, "main"));
+    const worktree = join(root, "feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    recordCheckout(database, main, "person", 1_000);
+    recordCheckout(database, worktree, "person", 1_000);
+
+    // Simulate main having been off-disk during migration or inserted by an older build (`main = false`).
+    database.update(checkouts).set({ main: false }).where(eq(checkouts.checkoutPath, main)).run();
+    recordCheckout(database, main, "automatic", 2_000);
+    expect(database.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, main)).get()?.main).toBe(true);
+
+    // Deleting a linked worktree's `.git` file and keeping its clone id in `.rerail/repository-id` leaves
+    // `location.git === false`, so automatic recording never promotes it to `main = true`.
+    const cloneId = database.select({ cloneId: checkouts.cloneId }).from(checkouts).where(eq(checkouts.checkoutPath, worktree)).get()!.cloneId;
+    unlinkSync(join(worktree, ".git"));
+    mkdirSync(join(worktree, ".rerail"), { recursive: true });
+    writeFileSync(join(worktree, ".rerail", "repository-id"), `${cloneId}\n`);
+    recordCheckout(database, worktree, "automatic", 3_000);
+    expect(database.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, worktree)).get()?.main).toBe(false);
   });
 });

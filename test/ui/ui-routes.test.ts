@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bootRoute, hashOf, parseRoute, repositoryUrl, urlFor, type Route } from "../../ui/routes.js";
+import { bootRoute, checkoutUrl, hashOf, parseRoute, repositoryUrl, urlFor, type Route } from "../../ui/routes.js";
 
 const PAGE = "http://127.0.0.1:4000/";
 
@@ -139,5 +139,11 @@ describe("the page's URL", () => {
     expect([...url.searchParams]).toEqual([["repository", "B"]]);
     expect(url.hash).toBe("#overview");
     expect([...new URL(repositoryUrl(`${PAGE}?repository=A#history`, null)).searchParams]).toEqual([]);
+  });
+
+  it("choosing a checkout scopes the page to it on Overview and drops the session", () => {
+    const url = new URL(checkoutUrl(`${PAGE}?repository=A&checkout=%2Fw&sessionId=s1&host=pi#settings`, "B", "/w/b-tree"));
+    expect([...url.searchParams]).toEqual([["repository", "B"], ["checkout", "/w/b-tree"]]);
+    expect(url.hash).toBe("#overview");
   });
 });

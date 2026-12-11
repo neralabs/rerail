@@ -8,6 +8,7 @@ import type { JourneySpec } from "../types.js";
 
 export const agentSkills: JourneySpec = {
   id: "agent-skills",
+  name: "Skills in Claude Code",
   title: "The first day and a rule of your own, in Claude Code's skills",
   who: "A developer who works in Claude Code and asks it, not a terminal, to set Rerail up and change its rules.",
   goal: "Install Rerail, add a rule and narrow it, and report a rule that flagged fine code, all from Claude Code.",

@@ -192,9 +192,11 @@ describe("a pruning pass over a share that does not answer", () => {
 
   it("waits for one recorded folder on the share at a time, and ends at once when it is stopped", async () => {
     const { root, main, database, recorded } = cloneWithRemovedWorktree();
-    const away = join(root, "share", "away");
-    git(main, "worktree", "add", "-q", "-b", "away", away);
-    recordCheckout(database, away, "person");
+    for (const name of ["away", "other"]) {
+      const folder = join(root, "share", name);
+      git(main, "worktree", "add", "-q", "-b", name, folder);
+      recordCheckout(database, folder, "person");
+    }
     const before = recorded();
     share.root = join(root, "share");
     const looked = nextLook();
@@ -202,8 +204,8 @@ describe("a pruning pass over a share that does not answer", () => {
 
     const pass = pruneCheckouts(database, { signal: abort.signal });
     await looked;
-    // Time for a second look to begin, were the pass to look at two at once.
-    await sleep(200);
+    // Flush microtasks and I/O turns so a parallel pass over both recorded share folders would have started its second look.
+    await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
     expect(share.waiting).toBe(1);
     abort.abort();
 

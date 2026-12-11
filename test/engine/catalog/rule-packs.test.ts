@@ -27,11 +27,12 @@ import {
 } from "../../../src/engine/catalog/rule-packs.js";
 import { installedPacksPrefix } from "../../../src/engine/catalog/rule-catalog.js";
 import { readRuleDocument } from "../../../src/engine/catalog/rule-documents.js";
+import { joinReasons, sentence } from "../../../src/engine/diagnostics/sentence.js";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 import { CALLER_CWD_HEADER } from "../../../src/engine/catalog/repository-model.js";
 import { MOCK_CONVERSATION_RULES } from "../../../src/cli/index.js";
-import { installPack, removeInstalledPacks } from "../../support/installed-packs.js";
+import { installPack, installPackDirectory, removeInstalledPacks, thirdPartyPack } from "../../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -97,6 +98,32 @@ async function withTestPacks(repository = false): Promise<readonly RulePack[]> {
   return readRulePacks([typescript, ...(repository ? [acme] : [])]);
 }
 
+describe("diagnostic sentence helpers", () => {
+  it.each([
+    ["plain clause", "plain clause."],
+    ["already ended.", "already ended."],
+    ["already ended.  ", "already ended."],
+    ["urgent!", "urgent!"],
+    ["question?", "question?"],
+    ['has id "no-pass."', 'has id "no-pass.".'],
+    ["holds `_`, `-` and `.`", "holds `_`, `-` and `.`."],
+  ])("ends %j once as %j", (input, expected) => {
+    expect(sentence(input)).toBe(expected);
+  });
+
+  it.each([
+    [["one.", "two."], "one; two."],
+    [["one.", "two"], "one; two."],
+    [['has id "no-pass."', "pack.json: invalid"], 'has id "no-pass."; pack.json: invalid.'],
+    [['has id "no-pass."'], 'has id "no-pass.".'],
+    [["holds `_`, `-` and `.`.", "other."], "holds `_`, `-` and `.`; other."],
+    [["wait...", "next"], "wait...; next."],
+    [["first.", "what?"], "first; what?"],
+  ])("joins %j into %j", (input, expected) => {
+    expect(joinReasons(input)).toBe(expected);
+  });
+});
+
 describe("rule pack definitions", () => {
   const conversation = { ...MOCK_CONVERSATION_RULES[0]!, id: "talk" };
   const codeRule = { ...typescriptRule.rule, id: "cyclomatic" };
@@ -149,7 +176,7 @@ describe("rule pack definitions", () => {
     expect(() => readRulePacks(missing)).toThrow("Rule pack one lists missing, whose document rules/missing.json does not exist");
     const otherId = await packFolder([definition("one", "cyclomatic")]);
     writeFileSync(join(otherId[0]!, "rules", "cyclomatic.json"), JSON.stringify(conversation));
-    expect(() => readRulePacks(otherId)).toThrow("Rule pack one lists cyclomatic, but rules/cyclomatic.json has id talk");
+    expect(() => readRulePacks(otherId)).toThrow('Rule pack one lists cyclomatic, but rules/cyclomatic.json has id "talk"');
   });
 
   it("reject a rule id in another style, or a document not named for its id", async () => {
@@ -747,6 +774,33 @@ describe("rule pack API", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "rule_packs_list", arguments: {} } }),
       }));
       expect(((await response.json()) as { result: { structuredContent: unknown } }).result.structuredContent).toMatchObject({ skipped: [{ reason }] });
+    } finally {
+      removeInstalledPacks();
+      stores.close();
+    }
+  });
+
+  it("names a pack left out for its core range in the shape the dashboard's API and an agent's rule_packs_list promise", async () => {
+    const root = realpathSync(await temporaryDirectory("rerail-rule-pack-api-core-range-"));
+    const databasePath = join(root, "rerail.sqlite");
+    const stores = new DatabaseApiStores(databasePath, {
+      health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
+      origin: () => "http://127.0.0.1:4737",
+    });
+    try {
+      installPackDirectory(thirdPartyPack(join(root, "copies"), "rerail-pack-acme", "acme", "0.3.0", "<0.1.0"), "rerail-pack-acme", undefined, "0.3.0");
+
+      // The schema is strict: what the catalog keeps for itself about a skipped pack stays out of the answer.
+      const listed = rulePackListSchema.parse(await (await createRerailApi(stores, operations, { version: "0.0.0-test" }).request("/api/rule-packs")).json());
+      expect(listed.skipped.map(skipped => [skipped.packageName, skipped.reason.startsWith("it is for Rerail <0.1.0")])).toEqual([["rerail-pack-acme", true]]);
+      const mcp = createRerailMcpHandler(stores, operations, { version: "0.0.0-test" });
+      const response = await mcp(new Request("http://localhost:4737/mcp", {
+        method: "POST",
+        headers: { host: "localhost:4737", "content-type": "application/json", accept: "application/json, text/event-stream", [CALLER_CWD_HEADER]: encodeURIComponent(root) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "rule_packs_list", arguments: {} } }),
+      }));
+      const answered = rulePackListSchema.parse(((await response.json()) as { result: { structuredContent: unknown } }).result.structuredContent);
+      expect(answered.skipped.map(skipped => skipped.packageName)).toEqual(["rerail-pack-acme"]);
     } finally {
       removeInstalledPacks();
       stores.close();

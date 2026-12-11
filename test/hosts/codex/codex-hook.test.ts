@@ -18,9 +18,29 @@ import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
 import { gitRepository } from "../../support/repository-setup.js";
 import { editSteer, steeredRules } from "../../support/steers.js";
+import { stubUserHome } from "../../support/user-home.js";
+
+/** Resolves once `acquireLock` sees `EEXIST` on `path`, proving a contender reached the held lock file. */
+const lockContended = vi.hoisted(() => ({ path: undefined as string | undefined, onContended: undefined as (() => void) | undefined }));
+vi.mock("node:fs/promises", async () => {
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  return {
+    ...actual,
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      try {
+        return await actual.writeFile(...args);
+      } catch (error) {
+        if (args[0] === lockContended.path && (error as NodeJS.ErrnoException).code === "EEXIST") lockContended.onContended?.();
+        throw error;
+      }
+    },
+  };
+});
 
 const temporaryDirectory = temporaryDirectories("rerail-codex-hook-");
 afterEach(() => {
+  lockContended.path = undefined;
+  lockContended.onContended = undefined;
   vi.unstubAllEnvs();
 });
 
@@ -141,8 +161,7 @@ describe("Codex one-shot hook", () => {
     expect(await startIn(stopped)).toEqual({});
 
     const home = gitRepository(join(root, "me"));
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
+    stubUserHome(home);
     expect(await startIn(home)).toEqual({});
   });
 
@@ -402,17 +421,18 @@ describe("Codex one-shot hook", () => {
     await handleCodexEvent(cat, next, storageRoot);
     expect(next.events).toEqual([expect.objectContaining({ kind: "result", toolCallId: "patch-1" }), expect.objectContaining({ kind: "call", toolCallId: "cat-1" })]);
     // Held by another hook of the session, the lock keeps an untaken hook from the patches file, and so from sending
-    // anything, until it is let go of. A real wait: without the lock the hook's whole run takes milliseconds, so after
-    // 300 ms it would have sent its events; with it, it sends none while the lock is held.
-    const [taken, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    // anything, until it is let go of.
+    const [taken, released, contended] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     const holding = withSessionLock(storageRoot, "codex", "codex-session", async () => {
       taken.resolve();
       await released.promise;
     });
     await taken.promise;
+    lockContended.path = join(storageRoot, "codex-locks", `${createHash("sha256").update("codex-session").digest("hex")}.lock`);
+    lockContended.onContended = contended.resolve;
     const blocked = untaken();
     const waiting = handleCodexEvent({ ...cat, tool_use_id: "cat-2" }, blocked, storageRoot);
-    await new Promise(done => setTimeout(done, 300));
+    await contended.promise;
     const sentWhileHeld = [...blocked.events];
     released.resolve();
     await Promise.all([holding, waiting]);

@@ -201,7 +201,7 @@ describe("the installed-pack catalog", () => {
       {
         name: "a document whose id differs from the listing",
         breakPack: directory => editJson(directory, `rules/${PYTHON_RULE}.json`, rule => ({ ...rule, id: "something-else" })),
-        reason: new RegExp(`^Rule pack complexity lists ${PYTHON_RULE}, but rules/${PYTHON_RULE}\\.json has id something-else$`, "u"),
+        reason: new RegExp(`^Rule pack complexity lists ${PYTHON_RULE}, but rules/${PYTHON_RULE}\\.json has id "something-else"$`, "u"),
       },
       {
         name: "a code rule the engine rejects",

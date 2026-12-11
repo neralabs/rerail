@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IgnoreRuleFiles } from "../../../src/engine/code-rule/ignore-rule-files.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { stubUserHome } from "../../support/user-home.js";
 
 let home: string;
 
 beforeEach(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), "rerail-ignore-rule-files-")));
-  vi.stubEnv("HOME", home);
+  stubUserHome(home);
   vi.stubEnv("XDG_CONFIG_HOME", "");
   vi.stubEnv("GIT_CONFIG_GLOBAL", join(home, "no-gitconfig"));
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");

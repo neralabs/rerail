@@ -127,6 +127,7 @@ describe("rerail's command dispatch", () => {
     [["install", "--nope"], "Unknown install option: --nope"],
     [["install", "--refresh", "--remove"], "install --refresh takes no other options"],
     [["install", "--delete-data"], "install --delete-data goes with --remove"],
+    [["install", "--keep-data"], "install --keep-data goes with --remove"],
     [["scan", "--nope"], "Unknown option: --nope"],
     [["scan", "--pack"], "--pack requires a value"],
     [["scan", "--paths-from"], "--paths-from requires a value"],
@@ -139,6 +140,14 @@ describe("rerail's command dispatch", () => {
     [["-v", "now"], "-v takes no arguments"],
   ])("%j says so, and only that, and exits 1", (args, message) => {
     refuses(args, message, false);
+  }, 60_000);
+
+  it.each([["--help"], ["-h"], ["help"]])("update %s prints the update lines of rerail help and exits 0", flag => {
+    const run = rerail(["update", flag]);
+    expect(run.stdout).toBe(`Usage:\n${usage.split("\n").filter(line => line.startsWith("  rerail update")).join("\n")}\n`);
+    expect(run.stdout).toContain("  rerail update check [--channel <tag>]\n");
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
   }, 60_000);
 
   it("bare rerail points a newcomer at rerail setup and rerail help, without the usage, and exits 1", () => {

@@ -8,10 +8,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const autostart = vi.hoisted(() => ({ calls: 0 }));
+const autostart = vi.hoisted(() => ({ calls: 0, lookups: 0 }));
 vi.mock("../../src/runtime/daemon-control.js", async () => {
   const actual = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
-  return { ...actual, autostartDaemon: () => { autostart.calls += 1; } };
+  return {
+    ...actual,
+    autostartDaemon: () => { autostart.calls += 1; },
+    daemonEngineEndpoint: (...args: Parameters<typeof actual.daemonEngineEndpoint>) => {
+      autostart.lookups += 1;
+      return actual.daemonEngineEndpoint(...args);
+    },
+    runningDaemonEngineEndpoint: (...args: Parameters<typeof actual.runningDaemonEngineEndpoint>) => {
+      autostart.lookups += 1;
+      return actual.runningDaemonEngineEndpoint(...args);
+    },
+  };
 });
 
 import {
@@ -49,6 +60,7 @@ function tracked<T extends ChildProcess>(child: T): T {
 afterEach(async () => {
   vi.unstubAllEnvs();
   autostart.calls = 0;
+  autostart.lookups = 0;
   await Promise.all([...running].map(child => {
     const exited = once(child, "exit");
     child.kill();
@@ -628,9 +640,9 @@ describe("a hook beside the daemon upgrading the database in its start (#1391)",
           answered: await runtime.ingest(prompt("during the upgrade")), untaken: runtime.untaken,
         }));
         const options = { storageRoot: join(rerailHome, "sessions"), daemonDeadline: Date.now() + 60_000, arrivedAt: 1_000 };
-        const began = Date.now();
         expect(await runHostHook("claude-code", rerailHome, "s", startsSession, options, handle, event)).toEqual({ answered: [], untaken: true });
-        expect(Date.now() - began).toBeLessThan(5_000);
+        expect(autostart.lookups).toBe(0);
+        expect(autostart.calls).toBe(0);
         expect(leftFor(rerailHome, upgrader)).toHaveLength(1);
         expect(readHookFailures(rerailHome, 0).failures).toEqual([]);
       } finally {

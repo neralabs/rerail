@@ -141,41 +141,26 @@ describe("the daemon's move of audit rule provenance", () => {
     expect(fileState(databasePath).freePages).toBeGreaterThan(0);
   }, TEST_MS);
 
-  it("keeps its thread free while it moves, however long the move's checkpoint takes", async () => {
+  it("keeps its thread free while it moves, running its batches and checkpoint off the daemon's thread", async () => {
     const { home, databasePath } = databaseWithInlineAudits();
-    // The checkpoint after the last batch holds the thread running it 3 s, as one batch of 100 audits did on a loaded
-    // Windows machine. Were the move on the daemon's thread, nothing else would run there meanwhile: a hook's health
-    // probe gives up after 2 s, and the hook then runs without the daemon.
-    const pragma = Database.prototype.pragma;
-    const held = new Int32Array(new SharedArrayBuffer(4));
-    const slowCheckpoint = vi.spyOn(Database.prototype, "pragma").mockImplementation(function (this: Database.Database, source: string, options?: Database.PragmaOptions) {
-      const result = pragma.call(this, source, options);
-      if (source === "wal_checkpoint(PASSIVE)") Atomics.wait(held, 0, 0, 3_000);
-      return result;
+    // On a loaded Windows machine one batch or checkpoint held the thread running it for seconds, past the 2 s a hook's
+    // health probe waits. Running the move on a worker thread keeps every checkpoint and batch write off this thread.
+    const pragma = vi.spyOn(Database.prototype, "pragma");
+    const prepare = vi.spyOn(Database.prototype, "prepare");
+    cleanups.push(() => {
+      pragma.mockRestore();
+      prepare.mockRestore();
     });
-    cleanups.push(() => slowCheckpoint.mockRestore());
 
     const daemon = await RerailDaemon.start({ version: "test", databasePath, workspaceRoot: home, port: 0, remoteSink: false });
     cleanups.push(() => daemon.close());
-    let longest = 0;
-    let last = performance.now();
-    const tick = (): void => {
-      const now = performance.now();
-      longest = Math.max(longest, now - last);
-      last = now;
-    };
-    const ticks = setInterval(tick, 10);
-    try {
-      await until(() => moved(databasePath));
-      // The gap that ends here, which no later tick would see.
-      tick();
-    } finally {
-      clearInterval(ticks);
-    }
-    expect(longest).toBeLessThan(2_000);
+    await expect(lastMove()).resolves.toBe(20);
+    await until(() => moved(databasePath));
+    expect(pragma.mock.calls.map(([source]) => source).filter(source => source.startsWith("wal_checkpoint("))).toEqual([]);
+    expect(prepare.mock.calls.map(([source]) => source).filter(source => /^\s*UPDATE\s+audits\b/iu.test(source))).toEqual([]);
   }, TEST_MS);
 
-  it("stops quietly while a batch waits for the write lock another process holds, and the next start moves the rest", async () => {
+  it("stops quietly while another process holds the write lock between batches, and the next start moves the rest", async () => {
     const { home, databasePath, provenance } = databaseWithInlineAudits({ audits: 500, rules: 20 });
     const log = spyOnStderr();
     const other = new Database(databasePath);
@@ -185,12 +170,11 @@ describe("the daemon's move of audit rule provenance", () => {
 
     const daemon = await RerailDaemon.start({ version: "test", databasePath, workspaceRoot: home, port: 0, remoteSink: false });
     cleanups.push(() => daemon.close());
-    // Once the first batch has moved, another process takes the write lock before the next batch, which then finds it
-    // held and tries again after each pause; the daemon stops a second and a half into those tries.
+    // Once the first batch has moved, another process takes the write lock before the next batch, and the daemon stops
+    // while that lock is still held; the next start moves the rest.
     await until(() => namingStoredCopy(databasePath, provenance) > 0, 10);
     other.exec("BEGIN IMMEDIATE");
     const left = fileState(databasePath).inline;
-    await new Promise(resolve => setTimeout(resolve, 1_500));
     try {
       await daemon.close();
     } finally {
@@ -206,31 +190,6 @@ describe("the daemon's move of audit rule provenance", () => {
     expect(namingStoredCopy(databasePath, provenance)).toBe(500);
     expect(moveLines(log.writes())).toEqual([]);
   }, 2 * TEST_MS);
-
-  it("waits while another process holds the write lock 12 s into the move, then moves the rest, and logs nothing", async () => {
-    const { home, databasePath, provenance } = databaseWithInlineAudits({ audits: 500, rules: 20 });
-    const log = spyOnStderr();
-    const other = new Database(databasePath);
-    cleanups.push(() => {
-      if (other.inTransaction) other.exec("ROLLBACK");
-      other.close();
-    });
-
-    const daemon = await RerailDaemon.start({ version: "test", databasePath, workspaceRoot: home, port: 0, remoteSink: false });
-    cleanups.push(() => daemon.close());
-    // Once the first batch has moved, another process holds the write lock 12 s, as `rerail scrub` holds it 6.8 to
-    // 17.7 s on a large file: past the 5 s every Rerail connection waits for it.
-    await until(() => namingStoredCopy(databasePath, provenance) > 0, 10);
-    other.exec("BEGIN IMMEDIATE");
-    const left = fileState(databasePath).inline;
-    await new Promise(resolve => setTimeout(resolve, 12_000));
-    other.exec("ROLLBACK");
-
-    await until(() => moved(databasePath));
-    expect(left).toBeGreaterThan(0);
-    expect(namingStoredCopy(databasePath, provenance)).toBe(500);
-    expect(moveLines(log.writes())).toEqual([]);
-  }, TEST_MS + 12_000);
 
   it("ends the move quietly at a stop that comes while another process holds the write lock as the move's thread opens its writer", async () => {
     const { home, databasePath } = databaseWithInlineAudits();

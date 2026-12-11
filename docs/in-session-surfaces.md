@@ -28,7 +28,7 @@ Every coding agent gets the same commands:
 - `/rerail-manage`: open the dashboard.
 - `/rerail-create`: write a rule in your own words, change one, or get rule suggestions for this repository.
 - `/rerail-start`, `/rerail-stop`, `/rerail-update`.
-- `/rerail-uninstall`: remove Rerail from this computer, keeping your rules and history in a backup or deleting everything.
+- `/rerail-uninstall`: uninstall Rerail from this computer, keeping your data or removing everything.
 - `/rerail-show-me`: a demo that breaks a throwaway rule, gets steered, fixes it and cleans up.
 - `/rerail-bug-report`: fix your own rule, or report a Rerail bug in an issue.
 
@@ -233,7 +233,7 @@ In Claude Code, Codex and Cursor, the session's edits, shell commands and turn e
 In OMP and Pi nothing waits for the rules to open:
 
 - Edits made meanwhile are not checked at their own result; the first pass once the rules open checks every changed file.
-- OMP's footer shows ` · indexing` while it lasts, only if it takes over half a second.
+- OMP's and Pi's footers show ` · indexing` while it lasts, only if it takes over half a second.
 - The dashboard timeline says code rules were not yet running at those steps.
 
 The daemon frees what a session that sends nothing for 30 minutes holds in memory. The session stays open, since its
@@ -366,7 +366,7 @@ It only reads: it never starts a daemon, runs a check or writes anything. OMP an
 <summary>Suffixes appended when they apply</summary>
 
 - ` · worktree` after the rule count, while the checkout runs its own rules from `.rerail/rules` ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)). Links to their pack page: `R E R A I L ● 27 rules · worktree · steered 3×`.
-- ` · indexing` in OMP, not Pi, during indexing ([above](#edits-made-by-shell-commands-and-before-rules-are-ready)).
+- ` · indexing` in OMP and Pi during indexing ([above](#edits-made-by-shell-commands-and-before-rules-are-ready)).
 - `engine unavailable` if the rule engine could not load, or this Rerail has no [content store](how-setup-works.md#the-content-store) for code rules; `rerail status` gives the reason.
 - `audit failed (N failures)` if the latest audit failed; N counts every failure, including any beyond its list of at most 20. An audit with one failure says it instead: `audit failed: <file>: <reason>`, or `audit failed: <reason>` when it names no file, its reason cut to 120 characters.
 - For a completed audit with gaps: `N files not checked`, `N rules over budget in this checkout` (`.rerail` rules whose run over the checkout passed its deadline or memory, or never got its turn: [troubleshooting](troubleshooting.md#the-status-line-says-n-rules-over-budget-in-this-checkout-or-a-rerail-check-says-not-checked-)), `N rules ran out of work`, `N rules stopped by file work`.

@@ -6,7 +6,13 @@ This plugin installs Rerail. It holds one skill, `install`, and no hooks, MCP se
 
 ## Install
 
-In Codex (the CLI or the desktop app), in the repository you want Rerail in, ask Codex to install Rerail; the plugin also offers its `install` skill as its setup step. You need Node.js 24 or later and Git. The skill runs Rerail's own installer, pinned to one version:
+In Codex (the CLI or the desktop app), in the repository you want Rerail in, ask Codex to install Rerail; the plugin also offers its `install` skill as its setup step. You need Node.js 24 or later and Git. The skill runs Rerail's own installer, pinned to one version. In PowerShell on Windows (Windows PowerShell or PowerShell 7), it runs:
+
+```powershell
+npx.cmd --yes @neralabs/rerail@0.2.6 setup --relay --powershell
+```
+
+In a POSIX shell, including Git Bash on Windows, it runs:
 
 ```sh
 npx --yes @neralabs/rerail@0.2.6 setup --relay

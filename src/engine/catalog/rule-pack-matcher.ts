@@ -297,7 +297,7 @@ function globTokenLength(glob: string, index: number): number {
   if (glob.startsWith("**", index)) return 2;
   if (glob[index] !== "{") return 1;
   const close = glob.indexOf("}", index);
-  if (close === -1) throw new Error(`Unclosed { in glob ${glob}`);
+  if (close === -1) throw new Error(`Unclosed { in glob ${JSON.stringify(glob)}`);
   const nested = glob.indexOf("{", index + 1);
   if (nested !== -1 && nested < close) throw new Error(`Nested { in glob ${glob}: braces do not nest`);
   return close + 1 - index;

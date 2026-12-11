@@ -431,19 +431,52 @@ describe("rerail support-bundle", () => {
     expect(bundle.platform.os).toBe(process.platform);
   });
 
-  it("takes about as long where the database records a thousand checkouts as where it records none", { timeout: 180_000 }, async () => {
-    const elapsed = async (checkoutCount: number): Promise<number> => {
+  it("scales scrubbing and database work independently of how many checkouts the database records", { timeout: 60_000 }, async () => {
+    const workFor = async (checkoutCount: number): Promise<{ replacements: number; queries: number }> => {
       const world = await fixture();
       busyHistory(world, checkoutCount);
-      const started = performance.now();
-      const { exit, bundle } = await run(world);
-      expect(exit).toBe(0);
-      expect(bundle.session?.audits).toHaveLength(50);
-      return performance.now() - started;
+      const probe = openRerailDatabase(defaultRerailDatabasePath());
+      const statementProto = Object.getPrototypeOf(probe.$client.prepare("SELECT 1")) as {
+        get: (...args: unknown[]) => unknown;
+        all: (...args: unknown[]) => unknown;
+        run: (...args: unknown[]) => unknown;
+      };
+      probe.$client.close();
+      const { replace, replaceAll } = String.prototype;
+      const { get, all, run: runStmt } = statementProto;
+      let replacements = 0;
+      let queries = 0;
+      String.prototype.replace = function (this: string, ...args: unknown[]) {
+        replacements += 1;
+        return (replace as (this: string, ...a: unknown[]) => string).apply(this, args);
+      } as typeof replace;
+      String.prototype.replaceAll = function (this: string, ...args: unknown[]) {
+        replacements += 1;
+        return (replaceAll as (this: string, ...a: unknown[]) => string).apply(this, args);
+      } as typeof replaceAll;
+      statementProto.get = function (...args: unknown[]) { queries += 1; return get.apply(this, args); };
+      statementProto.all = function (...args: unknown[]) { queries += 1; return all.apply(this, args); };
+      statementProto.run = function (...args: unknown[]) { queries += 1; return runStmt.apply(this, args); };
+      try {
+        const { exit, bundle } = await run(world);
+        expect(exit).toBe(0);
+        expect(bundle.session?.audits).toHaveLength(50);
+        return { replacements, queries };
+      } finally {
+        String.prototype.replace = replace;
+        String.prototype.replaceAll = replaceAll;
+        statementProto.get = get;
+        statementProto.all = all;
+        statementProto.run = runStmt;
+      }
     };
-    const none = await elapsed(0);
-    const thousand = await elapsed(1_000);
-    expect(thousand, `${none.toFixed(0)} ms with none, ${thousand.toFixed(0)} ms with a thousand`).toBeLessThan(3 * none + 2_000);
+    const none = await workFor(0);
+    const thousand = await workFor(1_000);
+    expect(thousand.queries).toBe(none.queries);
+    // Adding 1,000 checkouts adds only O(checkouts) setup passes (pathForms / escapeRegExp — ~10–30 per checkout across
+    // POSIX and Windows), not O(strings * checkouts) per-text replacement passes (which would add millions across the
+    // bundle's events and audit failures).
+    expect(thousand.replacements - none.replacements).toBeLessThan(50_000);
   });
 
   it("says Rerail is not the managed install when it runs from a package outside the home's versions, and why it has no content store", async () => {

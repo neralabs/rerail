@@ -63,6 +63,16 @@
             reason.starts_with("duplicate key `not` at /clauses/0/forbid/ast/rule at line 4"),
             "{reason}"
         );
+        let dotted_pointer = r#"{"rule.": {"id": "x", "id": "y"}}"#;
+        let reason = rejection(CodeRuleDslRuntime::compile(
+            dotted_pointer.to_owned(),
+            "json".to_owned(),
+            CAPABILITIES.to_owned(),
+        ));
+        assert!(
+            reason.starts_with(r#"duplicate key `id` at "/rule." at line 1"#),
+            "{reason}"
+        );
         let yaml_source = "format: rerail.policy/v1\nid: p\nrevision: 1\nid: q\nclauses: []\n";
         let reason = rejection(CodeRuleDslRuntime::compile(
             yaml_source.to_owned(),

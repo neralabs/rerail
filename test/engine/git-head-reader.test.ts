@@ -43,28 +43,18 @@ vi.mock("node:fs/promises", async importOriginal => {
 import { gitHead } from "../../src/engine/git.js";
 import { gitHeadReader, type GitHeadReader } from "../../src/engine/git-head-reader.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { stubUserHome } from "../support/user-home.js";
 
 const folders: string[] = [];
-const environment = new Map<string, string | undefined>();
 afterEach(async () => {
   started.failing.clear();
   started.oldGit = false;
   statFaults.refused.clear();
   statFaults.frozen.clear();
   vi.restoreAllMocks();
-  for (const [name, value] of environment) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-  environment.clear();
+  vi.unstubAllEnvs();
   await Promise.all(folders.splice(0).map(async folder => await removeFolder(folder)));
 });
-
-/** Sets an environment variable for this test only. */
-function setVariable(name: string, value: string): void {
-  if (!environment.has(name)) environment.set(name, process.env[name]);
-  process.env[name] = value;
-}
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -166,7 +156,7 @@ describe("gitHeadReader", () => {
     const included = join(root, "included.cfg");
     await writeFile(global, "[user]\n\tname = Rerail\n");
     await writeFile(included, "[core]\n\tabbrev = 12\n");
-    setVariable("GIT_CONFIG_GLOBAL", global);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", global);
     git(main, "config", "include.path", included);
     git(main, "config", "core.repositoryFormatVersion", "1");
     git(main, "config", "extensions.worktreeConfig", "true");
@@ -262,7 +252,7 @@ describe("gitHeadReader", () => {
 
   it("asks Git on every read while GIT_DIR moves where Git looks", async () => {
     const { main, worktree } = await repository();
-    setVariable("GIT_DIR", join(main, ".git"));
+    vi.stubEnv("GIT_DIR", join(main, ".git"));
     const reader = filesReader();
     for (const time of [1, 2]) {
       const answer = await read(reader, worktree);
@@ -326,7 +316,7 @@ describe("gitHeadReader", () => {
     }],
     ["a path in Git's home (`~/`)", async (_, root) => {
       await mkdir(join(root, "home"));
-      setVariable("HOME", join(root, "home"));
+      stubUserHome(join(root, "home"));
       git(join(root, "main"), "config", "include.path", "~/home.cfg");
       return join(root, "home", "home.cfg");
     }],
@@ -446,7 +436,7 @@ describe("gitHeadReader", () => {
       if (process.platform === "win32") skip();
       throw error;
     }
-    setVariable("GIT_CONFIG_GLOBAL", link);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", link);
     const reader = filesReader();
     expect((await read(reader, main)).heads).toBe(1);
     expect((await read(reader, main)).git).toBe(0);
@@ -473,7 +463,7 @@ describe("gitHeadReader", () => {
 
   it("asks Git on every read while git var names a relative global file, which each checkout's Git opens in its own folder", async () => {
     const { main } = await repository();
-    setVariable("GIT_CONFIG_GLOBAL", "relative-global.cfg");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", "relative-global.cfg");
     const reader = filesReader();
     for (const time of [1, 2]) {
       const answer = await read(reader, main);

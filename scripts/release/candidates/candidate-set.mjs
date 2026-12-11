@@ -297,6 +297,26 @@ export async function resolveSetFittingCore(core, view = npmVersionsView, packNa
   );
 }
 
+/**
+ * The older stable core releases to test upgrades from: the newest `count` published stable releases strictly older
+ * than `latest` and at or above `floor`, followed by `floor` itself when published, older than `latest`, and not
+ * already in that window. Moves forward automatically as new releases ship while keeping `floor` covered.
+ * @param {{ latest: string, count: number, floor: string }} input
+ * @param {NpmView} [view]
+ * @returns {Promise<string[]>}
+ */
+export async function resolveRollingUpgradeCores({ latest, count, floor }, view = npmVersionsView) {
+  const packument = await corePackument(view);
+  const eligible = semver.rsort(
+    Object.keys(packument.versions).filter(
+      (version) => semver.valid(version) !== null && semver.prerelease(version) === null && semver.gte(version, floor) && semver.lt(version, latest),
+    ),
+  );
+  const window = eligible.slice(0, Math.max(0, count));
+  if (eligible.includes(floor) && !window.includes(floor)) window.push(floor);
+  return window;
+}
+
 /** The set's identity: sha256 (hex) of its core version and packs, keys sorted, so key order and `leftOut` do not change it. */
 export function candidateSetHash(set) {
   const packs = Object.fromEntries(Object.entries(set.packs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));

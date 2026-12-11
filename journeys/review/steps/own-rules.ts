@@ -4,6 +4,7 @@ import type { JourneySpec } from "../types.js";
 
 export const ownRules: JourneySpec = {
   id: "own-rules",
+  name: "Rule Creation",
   title: "Making rules your own: create a rule, turn one down, decline a steer",
   who: "A developer who wants Rerail to enforce their own conventions, and to tune what steers.",
   goal: "Write a rule and see it steer at once; turn a rule that steers too often off or to Log only; see the agent's reason kept when it declines a steer.",

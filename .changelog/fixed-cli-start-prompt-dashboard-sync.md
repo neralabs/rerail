@@ -1,0 +1,1 @@
+Starting Rerail from the dashboard while `rerail start` or `rerail setup` waits at "Start Rerail in <repo>?" now finishes set-up with the packs it offered, so rules and the session footer turn on without going back to the terminal. At an earlier question, the prompt closes on its own once the repository is set up and started elsewhere.

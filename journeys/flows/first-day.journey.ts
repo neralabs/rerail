@@ -23,6 +23,7 @@ import { basename } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
+import { uninstallDryRuns } from "../support/candidate-features.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { installedInvocations } from "../support/command-files.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
@@ -244,9 +245,9 @@ describe("the first day with Rerail, in a React and TypeScript repository", () =
       expectUpdateChecked(ok(await installed().rerail(["update", "check"], { actor: { agent: host, sessionId } })).stdout);
     });
 
-    it(`${sigil}rerail-uninstall starts with a dry run that removes nothing`, async (context) => {
+    it(`${sigil}rerail-uninstall starts with dry runs that remove nothing`, async (context) => {
       await requireShipped(context, "rerail-uninstall");
-      await expectDryRunRemovedNothing(installed(), ok(await run("rerail-uninstall", ["install", "--remove", "--dry-run"])).stdout);
+      for (const dryRun of uninstallDryRuns(candidate.core)) await expectDryRunRemovedNothing(installed(), ok(await run("rerail-uninstall", dryRun)).stdout);
     });
 
     it(`${sigil}rerail-create reads the repository's evidence`, async (context) => {

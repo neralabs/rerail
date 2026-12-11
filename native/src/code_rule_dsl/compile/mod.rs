@@ -162,9 +162,16 @@ impl<'de> Visitor<'de> for UniqueKeys {
         while let Some(key) = entries.next_key::<String>()? {
             if values.contains_key(&key) {
                 let at = if self.path.is_empty() {
-                    "/"
+                    "/".to_owned()
+                } else if self
+                    .path
+                    .chars()
+                    .last()
+                    .is_some_and(|ch| matches!(ch, '.' | '!' | '?') || ch.is_whitespace())
+                {
+                    serde_json::to_string(&self.path).expect("JSON string")
                 } else {
-                    self.path.as_str()
+                    self.path.clone()
                 };
                 return Err(de::Error::custom(format!("duplicate key `{key}` at {at}")));
             }

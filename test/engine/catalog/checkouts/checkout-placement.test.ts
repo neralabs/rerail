@@ -305,8 +305,13 @@ describe("placeCheckout and placeReached", () => {
         const child = result.value as childProcess.ChildProcess;
         return /^git(\.exe)?$/iu.test(basename(String(spawn.mock.calls[before + i]![0]))) && child.exitCode === null && child.signalCode === null;
       });
-      await new Promise(resolve => setTimeout(resolve, 200));
+      await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
       expect({ running: running.length, startedAfter: spawn.mock.calls.length - placedAt }).toEqual({ running: 0, startedAfter: 0 });
+      // The sibling reads beside the failing submodule read finished and cached their answers before placement returned.
+      expect(await gitStarts(() => {
+        worktreeRegistry(main);
+        readRemoteAddress(main);
+      })).toEqual({ blocking: [], notBlocking: [] });
     }, () => undefined);
     // Each checkout placed, the top level and the failing worktree among them.
     expect(learnt).toBe(checkouts.length);

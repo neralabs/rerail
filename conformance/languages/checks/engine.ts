@@ -8,9 +8,9 @@ import { join } from "node:path";
 import {
   bundledCodeRuleDslDirectory,
   codeRuleSchema,
+  findDuplicateJsonKeys,
   loadPackRuleDocuments,
   loadNativeBinding,
-  parseJsonWithoutDuplicateKeys,
   type RrDescription,
   stableJsonText,
 } from "../../../src/engine/index.js";
@@ -38,25 +38,6 @@ export interface Engine {
   compile(text: string): CompiledPolicy;
   /** Each `.rerail` file of `paths` read with its includes and checked, nothing run (`describeRr`): a row per path. */
   describe(paths: readonly string[]): RrDescription[];
-}
-
-/**
- * Every repeated object key in a JSON text, as src/engine's `findDuplicateJsonKeys` reports it: read back from the
- * error `parseJsonWithoutDuplicateKeys` (exported by src/engine/index.ts) names them in, until index.ts exports
- * `findDuplicateJsonKeys` itself. Only the first repeat is read back, which is all `loads` reports; text that is not
- * JSON throws, as there.
- */
-function findDuplicateJsonKeys(text: string): { pointer: string; key: string }[] {
-  const label = "document";
-  try {
-    parseJsonWithoutDuplicateKeys(text, label);
-    return [];
-  } catch (error) {
-    if (!(error instanceof Error) || error instanceof SyntaxError || !error.message.startsWith(`${label}: duplicate key \``)) throw error;
-    const first = error.message.slice(`${label}: `.length).split("; duplicate key `")[0]!;
-    const match = /^duplicate key `([\s\S]*)` at ([\s\S]*)$/u.exec(first);
-    return [match === null ? { pointer: "", key: first } : { key: match[1]!, pointer: match[2] === "/" ? "" : match[2]! }];
-  }
 }
 
 /** This checkout's engine, the one `loads` judges every rule on. */

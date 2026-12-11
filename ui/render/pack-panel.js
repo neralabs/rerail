@@ -8,11 +8,18 @@
 import { h, setContent, icon, searchIcon } from "../dom.js";
 import { fmt, plural } from "../format.js";
 import { categoryLabel, inPack, isRerailPack, isWorktreePack, packSuppressions, publisherLabel } from "../derive.js";
-import { data, ui, isAttached, keptPacks, reviewing, repoName } from "../state.js";
+import { data, ui, isAttached, isSetUp, keptPacks, reviewing, repoName, rulesAnswer } from "../state.js";
 import { SHEET_FILTER_AT, sheetRules, startGroups, suggestedReason } from "../pack-model.js";
 
-/** Whether the pack is on where its button shows: kept, during the review of a repository not set up yet; else added. */
-const packOn = pack => (reviewing() ? keptPacks().includes(pack.id) : isAttached(pack));
+/** Whether a pack is on in the review view: kept recommendations until set up, else attached; `null` while pending. */
+function reviewOn(pack) {
+  if (data.repository === null) return null;
+  if (!isSetUp()) return data.recommendations === null ? null : keptPacks().includes(pack.id);
+  return rulesAnswer() === null ? null : isAttached(pack);
+}
+
+/** Whether the pack is on where its button shows: kept during review, else added; `null` while the answer is pending. */
+const packOn = pack => (ui.view === "review" ? reviewOn(pack) : rulesAnswer() === null ? null : isAttached(pack));
 
 /** Remove pack's question, in place: the whole pack goes, its history stays. */
 function removeQuestion(pack) {
@@ -34,9 +41,11 @@ export function removePackControl(pack, quiet = false) {
   return h(`button.btn.sm.danger${quiet ? ".quiet" : ""}`, { "data-act": "removepack", "data-i": pack.id }, "Remove pack");
 }
 
-/** Add pack while the pack is not on here; else Remove pack (`removePackControl`). */
+/** Add pack while the pack is not on here; else Remove pack (`removePackControl`); `null` while membership is pending. */
 export function packAction(pack, { solid = false, quiet = false } = {}) {
-  if (!packOn(pack) && !isWorktreePack(pack)) return h(`button.btn.sm${solid ? ".solid" : ""}`, { "data-act": "addpack", "data-i": pack.id }, icon("plus"), "Add pack");
+  const on = packOn(pack);
+  if (on === null) return null;
+  if (!on && !isWorktreePack(pack)) return h(`button.btn.sm${solid ? ".solid" : ""}`, { "data-act": "addpack", "data-i": pack.id }, icon("plus"), "Add pack");
   return removePackControl(pack, quiet);
 }
 
@@ -89,8 +98,8 @@ function renderHead(pack, on) {
   setContent(sheet.head, JSON.stringify(["head", pack.id, on]), () => [
     h("div.ptop", null, packIcon(pack), h("div", null, h("div.eyebrow", null, `Rule pack · ${packKind(pack)}`), h("h2", null, pack.name)),
       h("button.x", { "data-act": "close", "aria-label": "Close" }, "✕")),
-    h("div.pact", null, h("span.muted", null, `${fmt(n)} ${plural(n, "rule")}${on ? " · added" : ""}`),
-      h("span.grow"), on ? null : packAction(pack, { solid: true }))]);
+    h("div.pact", null, h("span.muted", null, `${fmt(n)} ${plural(n, "rule")}${on === true ? " · added" : ""}`),
+      h("span.grow"), on === false ? packAction(pack, { solid: true }) : null)]);
 }
 
 /** Why Rerail suggested the pack for this repository, when it did and said why. */
@@ -100,11 +109,12 @@ function sheetWhy(reason) {
 
 function renderIntro(pack, on, suppressions) {
   const reason = suggestedReason(data.recommendations, pack.id);
+  const next = on === null ? "" : on
+    ? " Turn its rules on or off on its page in the menu."
+    : " Adding it gives its rules a page in the menu. Each rule starts as listed below.";
   setContent(sheet.intro, JSON.stringify(["intro", pack.id, on, suppressions, reason, repoName()]), () => [
     sheetWhy(reason),
-    h("p.pintro", null, pack.covers, " ", on
-      ? "Turn its rules on or off on its page in the menu."
-      : "Adding it gives its rules a page in the menu. Each rule starts as listed below."),
+    h("p.pintro", null, pack.covers, next),
     suppressionsLine(suppressions)]);
 }
 
@@ -151,7 +161,7 @@ function startList(rows) {
 
 function listContent(rows, on) {
   if (rows.length === 0) return h("p.pintro.muted", null, `No rules match “${sheet.query.trim()}”.`);
-  return on ? rows.map(rule => sheetRow(rule, false)) : startList(rows);
+  return on === false ? startList(rows) : rows.map(rule => sheetRow(rule, false));
 }
 
 function renderList(pack) {
@@ -161,7 +171,7 @@ function renderList(pack) {
 
 /** Once the pack is added here, outside the review: how its rules treat suppression comments; `null` before. */
 function sheetSuppressions(pack) {
-  if (!isAttached(pack) || reviewing()) return null;
+  if (rulesAnswer() === null || !isAttached(pack) || reviewing()) return null;
   // Every rule the pack added in some folder: a rule may also be added on its own elsewhere, and that folder comes first.
   const present = [...data.rules.values()].filter(r => inPack(r, pack.id));
   return present.length > 0 ? packSuppressions(present) : null;
@@ -178,6 +188,6 @@ export function renderPackPanel(root, pack) {
   sheet.filter.hidden = pack.rules.length <= SHEET_FILTER_AT;
   sheet.input.placeholder = `Filter ${fmt(pack.rules.length)} rules`;
   renderList(pack);
-  sheet.foot.hidden = !on;
-  setContent(sheet.foot, JSON.stringify(["foot", pack.id, on, ui.removeAsk === pack.id, repoName()]), () => (on ? removePackControl(pack) : null));
+  sheet.foot.hidden = on !== true;
+  setContent(sheet.foot, JSON.stringify(["foot", pack.id, on, ui.removeAsk === pack.id, repoName()]), () => (on === true ? removePackControl(pack) : null));
 }

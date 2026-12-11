@@ -435,11 +435,17 @@ describe("Claude Code hook with a daemon that misses its health probe", () => {
     await runClaudeHook({ ...common, hook_event_name: "SessionStart", source: "startup" }, daemonPath);
     const front = await silentFront();
     await rewriteState(state => ({ ...state, url: front, port: Number(new URL(front).port) }));
-    const started = performance.now();
-    expect(await runClaudeHook({ ...common, hook_event_name: "PreToolUse", tool_name: "Read", tool_use_id: "t1", tool_input: { file_path: "a.ts" } }, daemonPath)).toEqual({});
-    // Had the wait begun after the start check, the check would have waited 2 s, then the endpoint lookup its own
-    // `HOOK_WAIT_MS`.
-    expect(performance.now() - started).toBeLessThan(HOOK_WAIT_MS + 1_000);
+    const timeouts = vi.spyOn(AbortSignal, "timeout");
+    try {
+      expect(await runClaudeHook({ ...common, hook_event_name: "PreToolUse", tool_name: "Read", tool_use_id: "t1", tool_input: { file_path: "a.ts" } }, daemonPath)).toEqual({});
+      // Had the wait begun after the start check, the check would have requested 2 s and the endpoint lookup its own
+      // `HOOK_WAIT_MS` on top; sharing one arrival deadline keeps every timeout budget within `HOOK_WAIT_MS`.
+      const budgets = timeouts.mock.calls.map(([ms]) => ms);
+      expect(budgets.length).toBeGreaterThanOrEqual(2);
+      expect(budgets.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual(HOOK_WAIT_MS + 100);
+    } finally {
+      timeouts.mockRestore();
+    }
   });
 
   // RERAIL_AUTOSTART=1 is a person's session, where the start finds the daemon alive and waits for it; 0 starts none.
@@ -452,12 +458,18 @@ describe("Claude Code hook with a daemon that misses its health probe", () => {
     const front = await silentFront();
     await rewriteState(state => ({ ...state, url: front, port: Number(new URL(front).port) }));
     const daemonPath = daemonHookOptions(root, { keepDatabase: false });
-    const started = performance.now();
-    await expect(runClaudeHook({ session_id: "silent-start", cwd: root, hook_event_name: "SessionStart", source: "startup" }, daemonPath))
-      .rejects.toThrow(/is alive but not answering/u);
-    // Had the wait begun after the start check, the check would have waited 2 s, then the start's lookup its own
-    // `HOOK_WAIT_MS`, and with RERAIL_AUTOSTART=0 the busy wait twice.
-    expect(performance.now() - started).toBeLessThan(HOOK_WAIT_MS + 1_000);
+    const timeouts = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await expect(runClaudeHook({ session_id: "silent-start", cwd: root, hook_event_name: "SessionStart", source: "startup" }, daemonPath))
+        .rejects.toThrow(/is alive but not answering/u);
+      // Had the wait begun after the start check, the check would have requested 2 s and the start's lookup its own
+      // `HOOK_WAIT_MS`, and with RERAIL_AUTOSTART=0 the busy wait twice.
+      const budgets = timeouts.mock.calls.map(([ms]) => ms);
+      expect(budgets.length).toBeGreaterThanOrEqual(2);
+      expect(budgets.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual(HOOK_WAIT_MS + 100);
+    } finally {
+      timeouts.mockRestore();
+    }
   });
 });
 

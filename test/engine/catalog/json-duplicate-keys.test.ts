@@ -33,6 +33,7 @@ describe("findDuplicateJsonKeys", () => {
   it("parses like JSON.parse but names every repeated key", () => {
     expect(parseJsonWithoutDuplicateKeys('{"a":[1]}', "doc")).toEqual({ a: [1] });
     expect(() => parseJsonWithoutDuplicateKeys('{"rule":{"id":"x","id":"y"}}', "doc")).toThrow("doc: duplicate key `id` at /rule");
+    expect(() => parseJsonWithoutDuplicateKeys('{"rule.":{"id":"x","id":"y"}}', "doc")).toThrow('doc: duplicate key `id` at "/rule."');
     expect(() => parseJsonWithoutDuplicateKeys('{"a":', "doc")).toThrow(SyntaxError);
   });
 });

@@ -1,0 +1,1 @@
+`rerail packs add <id>` for a pack that stays left out at its pinned version now says why and fails, naming `rerail packs update` and `rerail packs add <id>@<version>`, instead of only listing every installed pack.

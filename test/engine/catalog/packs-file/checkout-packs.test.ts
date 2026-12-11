@@ -55,7 +55,7 @@ function checkout(): string {
 describe("the packs a checkout's .rerail/packs.json keeps in the repository, in its sessions", () => {
   it("adds each listed folder as a pack attached at its folders, and nothing from a .rerail no top-level file lists", () => {
     const root = checkout();
-    const catalog = sessionRuleCatalog(loadRuleCatalog(), root);
+    const catalog = sessionRuleCatalog(loadRuleCatalog(), root, []);
     const pack = catalog.packs.get("design-rerail");
     expect(pack).toMatchObject({ name: "design/.rerail", publisher: "folder", localSource: { kind: "folder", path: join(root, "design", ".rerail") }, checkoutFolders: ["design"] });
     expect(catalog.packOf.get("design-rule")).toBe("design-rerail");
@@ -107,7 +107,7 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     const catalogs = new CheckoutCatalogs(databasePath);
     try {
       catalogs.refresh(root);
-      const catalog = sessionRuleCatalog(loadRuleCatalog(), root);
+      const catalog = sessionRuleCatalog(loadRuleCatalog(), root, []);
       const rules = (path: string) => loadCheckoutRuleSet(catalogs.database, catalog, catalogs.checkout(root)!, { started: true, setUp: true, startedBy: "repository" }, [])
         .rulesFor(path).filter(rule => rule.source.packId === "design-rerail").map(rule => [rule.document.rule.id, rule.attachmentFolder, rule.mode]);
       expect(rules("design/a.py")).toEqual([["design-rule", "design", "steer"]]);
