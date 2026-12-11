@@ -1,11 +1,11 @@
 import { writeFileSync } from "node:fs";
-import http from "node:http";
-import https from "node:https";
-import { syncBuiltinESMExports } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 
 const traceFile = process.env.RERAIL_BENCH_HOOK_TRACE_FILE;
 
 if (traceFile) {
+  const probeRequire = createRequire(import.meta.url);
+  const http = probeRequire("node:http");
   const now = () => performance.timeOrigin + performance.now();
   const trace = {
     pid: process.pid,
@@ -187,7 +187,6 @@ if (traceFile) {
   }
 
   wrapRequest(http, "http");
-  wrapRequest(https, "https");
   syncBuiltinESMExports();
 
   // Trace stdout write for the hook's JSON answer.
