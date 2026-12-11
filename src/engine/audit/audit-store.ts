@@ -968,13 +968,15 @@ function ruleActivity(database: RerailDatabase, since: number, repositoryId?: Re
       SELECT ruleId, count(*) AS violations, sum(logged) AS loggedViolations, sum(unattributed) AS unattributedViolations
       FROM decided GROUP BY ruleId
     ),
+    -- Each session that claimed a tie found in range: read from the ties alone, as the rollup's rows of no session hold
+    -- the repository's unattributed violations too, which no session claims.
     claimed AS (
-      SELECT DISTINCT seen.ruleId AS ruleId, claim.session_id AS sessionId, violation.started_at AS startedAt
-      FROM seen CROSS JOIN ${auditViolations} violation
-        ON violation.session_id IS NULL AND violation.rule_id = seen.ruleId
-          AND violation.violation_key = seen.violationKey AND violation.started_at >= ${since}
+      SELECT DISTINCT violation.rule_id AS ruleId, claim.session_id AS sessionId, violation.started_at AS startedAt
+      FROM ${auditViolations} violation INDEXED BY audit_violations_tie
       JOIN ${auditClaimants} claim ON claim.audit_id = violation.audit_id
-      WHERE seen.sessionId IS NULL AND violation.repository_id = seen.repositoryId AND ${scopedSessions(sql`claim.session_id`, repositoryId)}${inCheckout("violation")}
+      WHERE violation.attribution = 'tie' AND violation.rule_id IS NOT NULL AND violation.started_at >= ${since}
+        AND ${scopedOwner(sql`violation.session_id`, sql`violation.repository_id`, repositoryId)}
+        AND ${scopedSessions(sql`claim.session_id`, repositoryId)}${inCheckout("violation")}
     ),
     reach AS (
       SELECT ruleId, count(DISTINCT sessionId) AS sessions, max(lastSeenAt) AS lastSeenAt

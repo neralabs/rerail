@@ -200,6 +200,7 @@ describe("the rule's figures", () => {
         const auditId = store.start({
           sessionId, workspaceRoot, scope: "ai-output", mode, revision: 1, catalogRevision: null,
           ruleRevisions: [{ ruleId: RULE, revision: 1 }], paths: ["src/same.py"],
+          attribution: "writer", claimants: [{ sessionId, basis: "tool-call", toolCallId: "edit" }],
         });
         store.finish(auditId, { status: "completed", violations: [violation], failures: [] });
       }

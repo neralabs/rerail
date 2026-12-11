@@ -1,1 +1,0 @@
-A branch switch, merge or rebase is now checked once for the repository, not once per open session, and its findings name Git. Changes no agent made now count in each rule's figures as Log only, and every check records what made its change and which tool call.

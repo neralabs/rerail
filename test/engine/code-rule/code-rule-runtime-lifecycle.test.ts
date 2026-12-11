@@ -1925,7 +1925,8 @@ describe("source-scoped steers", () => {
           path: "route.py", language: "python",
           previousReadError: expect.any(String), generatedText: "cursor.execute('SELECT 1')\n",
         }],
-        attributed: { attribution: "writer", claimants: [{ sessionId }], source: "agent" },
+        // The shell call ran in the checkout as the file was written: that is its claim, and the call that makes it.
+        attributed: { attribution: "writer", claimants: [{ sessionId, basis: "in-checkout", toolCallId: "shell-1" }], source: "agent" },
       }]);
       expect(writeBoundary).toEqual([expect.objectContaining({ content: "CURSOR_EXECUTE revision 1" })]);
 
@@ -1994,7 +1995,7 @@ describe("source-scoped steers", () => {
         expect(batches).toEqual([{
           revision: 1, checkpoints: ["edit", "function"],
           edits: [{ path: "route.py", language: "python", previousText: "transaction.fetch_value('SELECT 1')\n", generatedText: "cursor.execute('SELECT 1')\n" }],
-          attributed: { attribution: "writer", claimants: [{ sessionId: test.session.sessionId }], source: "agent" },
+          attributed: { attribution: "writer", claimants: [{ sessionId: test.session.sessionId, basis: "tool-call", toolCallId: "call_patch" }], source: "agent" },
         }]);
         // Another writer, while no call of the session runs: with the patch's hooks seen, the turn is no call of its own,
         // so the change is no agent's: audited once in Log as unattributed, and steering no one.

@@ -205,7 +205,7 @@ const attributionField = z.enum(AUDIT_ATTRIBUTIONS).nullable()
 const logReasonField = z.enum(LOG_REASONS).nullable()
   .describe("Why an audit in Log mode told no one: rule (its rules were on Log), approval (its rules await approval, so they only log), unattributed (no agent to steer), rewind (the change was rolled back). Null for a steer, or an audit recorded before Rerail kept the reason.");
 const sourceField = z.enum(CHANGE_SOURCES).nullable()
-  .describe("What made the change the audit checked: agent (an agent's tool call, in claimants), git (Git, its operation in gitOperation), rerail (Rerail's rollback of an edit), unknown (no agent's call, nor Git, nor Rerail explains it: a person, an editor or another process), none (it checked no change, as a scan). Null for an audit recorded before Rerail kept sources.");
+  .describe("What made the change the audit checked: agent (an agent's tool call, in claimants), git (Git, its operation in gitOperation), rerail (Rerail's rollback of an edit), unknown (no agent's call, nor Git, nor Rerail explains it: a person, an editor or another process), none (it checked no change: a scan, or a failure of Rerail's own that checked none). Null for an audit recorded before Rerail kept sources.");
 const gitOperationField = z.string().nullable()
   .describe("Of a change Git made, the operation its reflog names (checkout, merge, rebase, reset…); null for any other source, or where the reflog named none.");
 const claimantsField = z.array(agentRefSchema.extend({

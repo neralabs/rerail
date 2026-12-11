@@ -668,10 +668,14 @@ export const auditViolations = sqliteTable(
     // The same maxima for a repository's own audits, whose rows share the null session.
     index("audit_violations_repository_key").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.sessionId} IS NULL`),
     // A violation's findings, whatever their owner: one index probe by its rule, checkout and key (decision 0793). It
-    // holds the owner and attribution too, so the history's total, its tests of which finding a violation is shown by,
-    // and a rule's unattributed violations, which the rollup leaves out, read the index alone.
+    // holds the owner and attribution too, so the history's total and its tests of which finding a violation is shown by
+    // read the index alone.
     index("audit_violations_place").on(table.ruleId, table.workspaceRoot, table.violationKey, table.startedAt, table.sessionId,
       table.repositoryId, table.attribution),
+    // A tie's findings, which a session's figures read as its own (`TIED` in `session-store.ts`) and a rule's sessions
+    // count the claimants of (`ruleActivity`): few among the repository's, whose unattributed findings the rollup holds
+    // as well (#1617).
+    index("audit_violations_tie").on(table.repositoryId, table.ruleId, table.violationKey).where(sql`${table.attribution} = 'tie'`),
   ],
 );
 

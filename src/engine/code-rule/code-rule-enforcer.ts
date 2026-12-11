@@ -2896,7 +2896,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     revision: number,
     paths: string[],
     failures: AuditFailure[],
-    attributed: AuditAttributed = {},
+    // A failure of the engine itself (its catalog, its spool) checked no change.
+    attributed: AuditAttributed = { source: "none" },
   ): void {
     this.#finishAudit(this.#startAudit(scope, mode, revision, paths, undefined, undefined, undefined, attributed), "failed", [], failures);
   }

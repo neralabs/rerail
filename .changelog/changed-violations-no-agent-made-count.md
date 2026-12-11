@@ -1,0 +1,1 @@
+Violations in changes no agent made, such as your own edits or Git's, now count in each rule's figures as Log only, including those recorded before you update, so figures over a long range can rise. In the rules activity API, `unattributedViolations` is now part of `violations`, not in addition to it.

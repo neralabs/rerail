@@ -14,7 +14,7 @@ import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join, relative, sep } from "node:path";
 import Database from "better-sqlite3";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import { DatabaseApiStores, invokeOperation, operations } from "../../../../src/api/index.js";
 import { ADAPTER_CAPABILITIES, type AdapterDelivery, type AdapterEvent, type AdapterSession, type CallEffect, type RerailHost } from "../../../../src/engine/adapter-contract.js";
 import { SqliteAuditStore, type RuleActivityTotals, type ViolationHistoryEntry } from "../../../../src/engine/audit/audit-store.js";
@@ -214,6 +214,10 @@ export interface Scene {
   watched(): string[];
   /** The session that started `sessionId`, as the store records it (`sessions.dispatched_by_*`); undefined for none. */
   lineage(sessionId: string): { sessionId: string; agentId?: string } | undefined;
+  /**
+   * Ends the scene, once every audit it recorded names its change's source: none left null, none `unknown` for an
+   * agent's change, and every claimant with its evidence (#1617).
+   */
   close(): Promise<void>;
 }
 
@@ -527,6 +531,17 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
       walks.close();
       store.close();
       opening.mockRestore();
+      const database = new Database(databasePath, { readonly: true });
+      try {
+        const count = (query: string) => (database.prepare(query).get() as { n: number }).n;
+        expect({
+          withoutSource: count("SELECT count(*) AS n FROM audits WHERE change_source IS NULL"),
+          agentsUnknown: count("SELECT count(*) AS n FROM audits WHERE change_source = 'unknown' AND attribution IS NOT 'unattributed'"),
+          claimantsWithoutEvidence: count("SELECT count(*) AS n FROM audit_claimants WHERE basis IS NULL"),
+        }, "every audit names its change's source (#1617)").toEqual({ withoutSource: 0, agentsUnknown: 0, claimantsWithoutEvidence: 0 });
+      } finally {
+        database.close();
+      }
     },
   };
 }
