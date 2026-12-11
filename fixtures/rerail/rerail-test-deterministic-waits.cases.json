@@ -1,0 +1,30 @@
+{
+  "caught": [
+    {
+      "path": "test/daemon/remote-sink.test.ts",
+      "content": "import { expect, it } from \"vitest\";\n\nit(\"sends nothing while disabled\", async () => {\n  await new Promise(resolve => setTimeout(resolve, 300));\n  expect(requests).toHaveLength(0);\n});\n"
+    },
+    {
+      "path": "test/daemon/tray.test.ts",
+      "content": "import { setTimeout as delay } from \"node:timers/promises\";\nimport { expect, it } from \"vitest\";\n\nit(\"stays quiet after exit\", async () => {\n  await delay(200);\n  expect(logs).toHaveLength(1);\n});\n"
+    },
+    {
+      "path": "test/daemon/native-session-server.test.ts",
+      "content": "import { expect, it, vi } from \"vitest\";\n\nit(\"logs repeated failures once\", async () => {\n  const reads = vi.fn();\n  await vi.waitFor(() => expect(reads.mock.results.filter(({ type }) => type === \"throw\").length).toBeGreaterThanOrEqual(5), { timeout: 15_000 });\n});\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "test/daemon/heap-ceiling.test.ts",
+      "content": "import { expect, it, vi } from \"vitest\";\n\nit(\"checks once per interval\", async () => {\n  vi.useFakeTimers();\n  await vi.advanceTimersByTimeAsync(1_000);\n  expect(checks).toBe(1);\n});\n"
+    },
+    {
+      "path": "test/daemon/daemon-quiet-session.test.ts",
+      "content": "import { expect, it, vi } from \"vitest\";\n\nit(\"completes session\", async () => {\n  await vi.waitFor(async () => {\n    expect(await status()).toBe(\"completed\");\n  });\n});\n"
+    },
+    {
+      "path": "test/api/api-changes.test.ts",
+      "content": "import { expect, it } from \"vitest\";\n\nit(\"receives event before deadline\", async () => {\n  const result = await Promise.race([waiting, new Promise<string>(resolve => setTimeout(resolve, 2_000, \"timeout\"))]);\n  expect(result).toBe(\"ready\");\n});\n"
+    }
+  ]
+}
