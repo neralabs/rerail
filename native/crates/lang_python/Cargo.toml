@@ -68,7 +68,7 @@ regex-automata = "=0.4.19"
 regex-syntax = "=0.8.12"
 rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
 fallible-iterator = "0.3"
-ruff_python_parser = "=0.0.10"
+ruff_python_parser = "=0.0.23"
 ruff_python_ast = "=0.0.10"
 ruff_python_trivia = "=0.0.10"
 ruff_text_size = "=0.0.10"

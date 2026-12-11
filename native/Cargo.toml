@@ -147,7 +147,7 @@ fallible-iterator = "0.3"
 # recovers from errors. 0.0.10 is the last release that builds on the pinned toolchain (1.95).
 # The same crates give CPython's other verdicts on Python source (code_rule_dsl/cpython: ast.unparse, ast.dump,
 # literal_eval, string annotations); 0.0.10 is Ruff's tag 0.16.4 (11c76bf48) as published by Astral.
-ruff_python_parser = "=0.0.10"
+ruff_python_parser = "=0.0.23"
 ruff_python_ast = "=0.0.10"
 ruff_text_size = "=0.0.10"
 rustc-hash = "=2.1.3"
