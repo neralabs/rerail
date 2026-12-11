@@ -24,6 +24,8 @@ describe("the daemon's watch for a blocked event loop", () => {
   it("writes nothing while the event loop is free", async () => {
     const lines: string[] = [];
     onTestFinished(watchEventLoopBlocking(line => lines.push(line)));
+    // Real time, not fake timers: the watch reads the event loop's own busy time, which only real time moves. Two of
+    // the watch's 250 ms looks pass meanwhile.
     await new Promise<void>(done => setTimeout(done, 600));
     expect(lines).toEqual([]);
   });

@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
-import { once } from "node:events";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { ServerResponse } from "node:http";
-import { connect, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -13,6 +11,7 @@ import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
 import { testEmbedder } from "../../support/hook-events.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { startTestRepository } from "../../support/started-repository.js";
+import { stopHook } from "./support/stop-hook.js";
 
 /** The steer the turn's edit checks find once the test lets them end. */
 const LATE = "late steer";
@@ -75,22 +74,6 @@ async function heldStopService(facts = false) {
   return { root, engine, settling: settling.promise, release: () => checks.resolve(), steered: steered.promise, next };
 }
 
-/** The server's side of the next connection the engine takes in. */
-function nextServerSocket(): Promise<Socket> {
-  const taken = Promise.withResolvers<Socket>();
-  const take = (message: unknown): void => {
-    const socket: unknown = typeof message === "object" && message !== null ? Reflect.get(message, "socket") : undefined;
-    if (!(socket instanceof Socket)) return;
-    unsubscribe("net.server.socket", take);
-    taken.resolve(socket);
-  };
-  subscribe("net.server.socket", take);
-  onTestFinished(() => {
-    unsubscribe("net.server.socket", take);
-  });
-  return taken.promise;
-}
-
 /** The engine's answer to the next event request it takes in, so a test can see whether it has been written. */
 function nextEventAnswer(): Promise<ServerResponse> {
   const taken = Promise.withResolvers<ServerResponse>();
@@ -105,30 +88,6 @@ function nextEventAnswer(): Promise<ServerResponse> {
     unsubscribe("http.server.request.start", take);
   });
   return taken.promise;
-}
-
-/**
- * Sends the turn's end as a hook does, with `headers`, on a connection the test closes as the hook gives up: `giveUp`
- * resolves once the engine's side of it has closed.
- */
-async function stopHook(socketPath: string, root: string, headers: string): Promise<{ giveUp: () => Promise<void> }> {
-  const accepted = nextServerSocket();
-  const client = connect(socketPath);
-  client.on("error", () => undefined);
-  onTestFinished(() => {
-    client.destroy();
-  });
-  await once(client, "connect");
-  const body = JSON.stringify({ event: { kind: "turn-end", eventId: "stop", sessionId: SESSION, session: { host: "claude-code", sessionId: SESSION, cwd: root }, text: "" } });
-  client.write(`POST /events HTTP/1.1\r\nHost: localhost\r\nconnection: close\r\n${headers}content-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
-  const server = await accepted;
-  const closed = once(server, "close");
-  return {
-    giveUp: async () => {
-      client.destroy();
-      await closed;
-    },
-  };
 }
 
 /** How many times the session's ledger records `content` as delivered to its agent. */
@@ -146,7 +105,7 @@ const STOP_HOOKS = [
 describe("an engine service whose hook gave up on a stop", () => {
   it.each(STOP_HOOKS)("hands the steers the stop's checks find to the session's next event, once, and records them once, from $hook", async ({ facts, headers }) => {
     const held = await heldStopService(facts);
-    const { giveUp } = await stopHook(held.engine.socketPath, held.root, headers);
+    const { giveUp } = await stopHook(held.engine.socketPath, SESSION, held.root, headers);
     await held.settling;
     await giveUp();
     held.release();

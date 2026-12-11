@@ -53,6 +53,17 @@ describe("a hook event's timing", () => {
     ]);
   });
 
+  it("names the wait in progress when its hook disconnects, however short", () => {
+    const { clock, lines, timing } = timed();
+    clock.now = 300;
+    timing.begin("edit-checks");
+    clock.now = 320;
+    timing.gaveUp();
+    expect(lines).toEqual([
+      "rerail: hook event session-start of session s took 320 ms in the daemon, the hook disconnected before the answer: 20 ms waiting for edit checks (in progress), 300 ms unattributed\n",
+    ]);
+  });
+
   it("says so when its hook gives up before its request is read", () => {
     const lines: string[] = [];
     const clock = { now: 0 };

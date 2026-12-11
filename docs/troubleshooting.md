@@ -1000,7 +1000,8 @@ The following lines are what this start wrote to `~/.rerail/daemon.log`, and say
 
 A Claude Code or Codex hook sent its event to the daemon and timed out waiting for the answer. When the hook
 disconnects, the daemon writes a line for that event to `~/.rerail/daemon.log`. It writes one too for any hook event
-that takes over 10 seconds there, even one it answered.
+that takes over 10 seconds there, even one it answered. A stop can take that long by design: its file-system scan
+and its edit checks together may take up to 25 seconds, so a stop that uses most of that time gets a line too.
 
 ```text
 rerail: hook event turn-end of session <id> took 203 ms in the daemon, the hook disconnected before the answer: 195 ms waiting for edit checks (in progress)

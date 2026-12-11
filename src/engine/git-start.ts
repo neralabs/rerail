@@ -75,6 +75,9 @@ type Starts = Required<EngineGitStarts>;
 
 let engine: Starts | undefined;
 
+/** The time this thread has spent in blocking Git runs ({@link runGitSync}) since the process started. */
+let synchronousGitMilliseconds = 0;
+
 /**
  * Starts Git through the engine from now on in this process, on Linux, when `load` gives an engine that can. A process
  * of a few megabytes copies itself in no time, so only a large one, the daemon, turns this on; one whose engine cannot
@@ -197,13 +200,11 @@ export function runGitSync(executable: string, args: readonly string[], env: Nod
   }
 }
 
-/** The time this thread has spent in blocking Git runs ({@link runGitSync}) since the process started. */
-let synchronousGitMilliseconds = 0;
-
 /**
  * The milliseconds this thread has spent waiting for blocking Git runs ({@link runGitSync}) since the process started,
  * whichever session's work ran them: nothing else runs on the thread meanwhile, so a hook event's time includes every
- * one that ran while it was in the daemon (`hook-event-timing.ts`).
+ * one that ran while it was in the daemon (`hook-event-timing.ts`). The search for Git that `askedInThread` (`git.ts`)
+ * waits for through `Atomics.wait` blocks the thread too, but is no run of Git and is not counted.
  */
 export function synchronousGitTime(): number {
   return synchronousGitMilliseconds;

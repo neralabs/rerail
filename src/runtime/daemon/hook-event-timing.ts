@@ -7,13 +7,18 @@
 import { synchronousGitTime } from "../../engine/git-start.js";
 
 /**
- * A hook event that takes longer than this in the daemon gets a log line; a quicker one gets none, unless its hook gave
- * up. Above the waits a hook event makes by design while its hook still waits: a result's 1 s for its edit's checks, a
- * prompt's 5 s for rules that changed, a turn end's walk (10 s), so an answered event logs only where it took long.
+ * A hook event that takes longer than this in the daemon gets a log line; a quicker one gets none, unless its hook
+ * disconnected. Above most waits a hook event makes by design while its hook still waits (a result's 1 s for its
+ * edit's checks, a prompt's 5 s for rules that changed), so a call, result or prompt logs only where it took long.
+ * Not above a stop's: its file-system scan (up to 10 s) and then its edit checks (`RUN_END_WAIT_MS`, 15 s) can take
+ * 25 s, and a stop that uses that budget logs too, as the runtime's own `turn end … waited` line does past 1 s.
  */
 export const SLOW_HOOK_EVENT_MS = 10_000;
 
-/** A wait shorter than this is not named in the line: its time counts as unattributed. */
+/**
+ * A finished wait shorter than this is not named in the line: its time counts as unattributed. The wait in progress
+ * when the line is written is always named, however short: it is where the hook disconnected.
+ */
 const NAMED_WAIT_MS = 100;
 
 /** What a hook's event can wait for in the daemon, and how its log line says so. */
@@ -59,6 +64,9 @@ interface OpenWait {
  * (`EventWaits`), and the time synchronous Git calls blocked the event loop meanwhile, from any session. It writes one
  * line to `log`, at most: when the hook gives up (`gaveUp`), with the wait still going then, or when the event ends
  * (`ended`) after more than `slowMs` ({@link SLOW_HOOK_EVENT_MS}).
+ *
+ * The Git time is the whole process's, so it can overlap the named waits. A database write that waits for another
+ * process's lock is no wait of its own: its time counts in the wait it happens in, or as unattributed.
  */
 export class HookEventTiming implements EventWaits {
   readonly #log: (line: string) => void;
@@ -117,7 +125,7 @@ export class HookEventTiming implements EventWaits {
       waited.set(wait, (waited.get(wait) ?? 0) + now - startedAt);
       ongoing.add(wait);
     }
-    const named = [...waited].filter(([, ms]) => ms >= NAMED_WAIT_MS).sort(([, a], [, b]) => b - a);
+    const named = [...waited].filter(([wait, ms]) => ms >= NAMED_WAIT_MS || ongoing.has(wait)).sort(([, a], [, b]) => b - a);
     const other = total - named.reduce((sum, [, ms]) => sum + ms, 0);
     const parts = named.map(([wait, ms]) => `${Math.round(ms)} ms ${WAITS[wait]}${ongoing.has(wait) ? " (in progress)" : ""}`);
     if (other >= NAMED_WAIT_MS || parts.length === 0) parts.push(`${Math.round(Math.max(0, other))} ms unattributed`);

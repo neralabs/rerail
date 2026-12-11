@@ -273,8 +273,6 @@ type EngineServiceOptions = Omit<RerailRuntimeOptions, "workspaceRoot"> & {
   pipeFallback?: () => string;
   /** Defaults to `IDLE_SESSION_MS`; tests pass their own. */
   idleSessionMs?: number;
-  /** How long an answered hook event takes before it gets a line in the timing log: `SLOW_HOOK_EVENT_MS`; tests pass their own. */
-  slowHookEventMs?: number;
   /**
    * The clock idle sessions are measured by, `Date.now` by default; the runtimes no session uses are measured by it too
    * when it is given, else by the monotonic clock, as their timers were, so a wall clock set forward closes none sooner.
@@ -1499,9 +1497,9 @@ export function engineWorktreeWalks(): RepositoryWorktreeWalks {
   return new RepositoryWorktreeWalks({ treeWatch });
 }
 
-/** A timing for each hook event, writing to `log`: past `slowMs` an answered event gets a line (`SLOW_HOOK_EVENT_MS` by default). */
-function timeHookEvent(log: (line: string) => void, slowMs: number | undefined): () => HookEventTiming {
-  return () => new HookEventTiming(log, slowMs);
+/** A timing for each hook event, writing to `log` (`HookEventTiming`). */
+function timeHookEvent(log: (line: string) => void): () => HookEventTiming {
+  return () => new HookEventTiming(log);
 }
 
 /**
@@ -1570,7 +1568,7 @@ export async function startEngineService(options: EngineServiceOptions): Promise
       await answerEngineEvent(request.event, caller, eventCaller => routeEngineEvent(request, options, routing, eventCaller));
     },
     recordReceipt: (receipt, configuration) => recordHandedReceipt(routing, options, receipt, configuration),
-    timeHookEvent: options.timingLog === undefined ? undefined : timeHookEvent(options.timingLog, options.slowHookEventMs),
+    timeHookEvent: options.timingLog === undefined ? undefined : timeHookEvent(options.timingLog),
   };
   const server = new EngineServer((incoming, response) => void answerEngineRequest(incoming, response, answers, options.accessToken));
   let socketPath = options.socketPath;
