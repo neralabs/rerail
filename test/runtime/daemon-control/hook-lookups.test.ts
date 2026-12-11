@@ -46,7 +46,9 @@ it("lists pipes and proves the Windows engine once for the start check and event
   });
   const pipes = vi.fn(() => [pipe]);
   const capabilityProof = vi.fn(async () => "proved" as const);
-  const machine = fakeMachine("win32", { env: { ...process.env, RERAIL_HOME: home }, pipes, capabilityProof });
+  const machine = fakeMachine("win32", {
+    env: { ...process.env, RERAIL_HOME: home }, kill: () => true, pipes, capabilityProof,
+  });
   const deadline = Date.now() + HOOK_DAEMON_WAIT_MS;
 
   expect(await recordedDaemonStatusForEvent(state, machine)).toBe("alive");
