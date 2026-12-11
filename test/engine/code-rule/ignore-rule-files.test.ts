@@ -111,7 +111,7 @@ describe("IgnoreRuleFiles", () => {
     expect(await files.changes(look, [root])).toEqual([{ path: join(home, ".config", "git", "ignore"), via: "observed", ignoresMore: ["*.local"] }]);
   });
 
-  it("retries exclude-file discovery on the next look after a partial read left only configFiles stamped, without false widening on config writes", async () => {
+  it("retries exclude-file discovery on the next look after a partial read left only configFiles stamped, even with an empty checkout list", async () => {
     const root = await checkout(join(home, "repo"));
     await appendFile(join(root, ".git", "info", "exclude"), "existing/\n");
     const actual = await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js");
@@ -120,12 +120,29 @@ describe("IgnoreRuleFiles", () => {
       return resolved === undefined ? undefined : { excludeFiles: undefined, configFiles: resolved.configFiles };
     });
 
-    const files = await IgnoreRuleFiles.open(root, [root]);
-    // An unrelated git config write while `root` is pending must not report existing exclude patterns as new, and
-    // calling `changes` with an empty checkout list still retries the pending session root.
-    execFileSync("git", ["config", "user.name", "Rerail"], { cwd: root });
+    const files = await IgnoreRuleFiles.open(root, []);
+    expect(gitIgnoreAndConfigFiles).toHaveBeenCalledTimes(1);
     expect(await files.changes(look, [])).toEqual([]);
+    expect(gitIgnoreAndConfigFiles).toHaveBeenCalledTimes(2);
     await appendFile(join(root, ".git", "info", "exclude"), "retried/\n");
     expect(await files.changes(look, [])).toEqual([{ path: ".git/info/exclude", via: "observed", ignoresMore: ["retried/"] }]);
+  });
+
+  it("reports a newly configured core.excludesFile from empty when a pending checkout's config changes, without reporting existing info/exclude patterns", async () => {
+    const root = await checkout(join(home, "repo"));
+    await appendFile(join(root, ".git", "info", "exclude"), "existing/\n");
+    const actual = await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js");
+    vi.mocked(gitIgnoreAndConfigFiles).mockImplementationOnce(async (cwd, options) => {
+      const resolved = await actual.gitIgnoreAndConfigFiles(cwd, options);
+      return resolved === undefined ? undefined : { excludeFiles: undefined, configFiles: resolved.configFiles };
+    });
+
+    const files = await IgnoreRuleFiles.open(root, []);
+    expect(gitIgnoreAndConfigFiles).toHaveBeenCalledTimes(1);
+    await writeFile(join(root, "ig"), "cfg/\n");
+    execFileSync("git", ["config", "core.excludesFile", "ig"], { cwd: root });
+    expect(await files.changes(look, [])).toEqual([{ path: "ig", via: "observed", ignoresMore: ["cfg/"] }]);
+    expect(gitIgnoreAndConfigFiles).toHaveBeenCalledTimes(1);
+    expect(await files.changes(look, [])).toEqual([]);
   });
 });

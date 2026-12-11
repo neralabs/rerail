@@ -126,10 +126,15 @@ export class IgnoreRuleFiles {
   async #followConfiguration(): Promise<void> {
     if (!(await this.#configurationChanged())) return;
     for (const checkout of this.#checkouts) {
-      if (this.#pendingExcludes.has(checkout)) continue;
       const files = await this.#git.run(signal => gitExcludeFiles(checkout, { signal }));
       if (files === undefined) continue;
-      for (const file of files) this.#excludeFiles.add(file);
+      if (this.#pendingExcludes.delete(checkout)) {
+        const [infoExclude, ...configured] = files;
+        if (infoExclude !== undefined) await this.#watchExcludeFile(infoExclude);
+        for (const file of configured) this.#excludeFiles.add(file);
+      } else {
+        for (const file of files) this.#excludeFiles.add(file);
+      }
     }
   }
 
@@ -147,7 +152,7 @@ export class IgnoreRuleFiles {
 
   /** Watches the exclude and configuration files of each of `checkouts` not watched yet, from what they hold now. */
   async #watch(checkouts: readonly string[]): Promise<void> {
-    for (const checkout of checkouts) {
+    for (const checkout of new Set(checkouts)) {
       if (this.#checkouts.has(checkout) && !this.#pendingExcludes.has(checkout)) continue;
       this.#checkouts.add(checkout);
       const named = await this.#git.run(signal => gitIgnoreAndConfigFiles(checkout, { signal }));
