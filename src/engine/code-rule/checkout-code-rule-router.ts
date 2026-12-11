@@ -307,13 +307,18 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
   /** Forgets a removed checkout without refreshing its eligibility or reading its rules. */
   forgetCheckout(root: string): void {
     for (const [path, lane] of this.#lanes) if (withinCheckout(root, path)) this.#closeLane(lane);
+    for (const kept of [this.#eligibility, this.#answeredByOthers]) forgetPathsUnder(kept, root);
+    this.#forgetGitIgnoresUnder(root);
+    this.#options.catalogs.forget(root);
+    this.#options.owners.forgetCheckout(root);
+  }
+
+  #forgetGitIgnoresUnder(root: string): void {
     for (const path of this.#gitIgnore.keys()) if (withinCheckout(root, path)) this.#forgetGitIgnore(path);
-    for (const kept of [this.#eligibility, this.#answeredByOthers, this.#gitIgnoreOpenAgainAt]) forgetPathsUnder(kept, root);
+    forgetPathsUnder(this.#gitIgnoreOpenAgainAt, root);
     for (const key of this.#gitIgnoreReported) {
       if (withinCheckout(root, key.slice(0, key.indexOf("\0")))) this.#gitIgnoreReported.delete(key);
     }
-    this.#options.catalogs.forget(root);
-    this.#options.owners.forgetCheckout(root);
   }
 
   #closeLane(lane: Lane): void {

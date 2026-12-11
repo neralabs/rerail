@@ -2199,6 +2199,11 @@ function gitIndexReader<T>(
   same: (held: T, now: T) => boolean,
 ): GitIndexReader<T> {
   const entries = new Map<string, GitIndexEntry<T>>();
+  const keep = (entry: GitIndexEntry<T>, last: GitIndexEntry<T>["held"], stamp: string, now: T): T => {
+    const value = last !== undefined && same(last.value, now) ? last.value : now;
+    entry.held = { stamp, value };
+    return value;
+  };
   const readEntry = async (cwd: string, entry: GitIndexEntry<T>, signal: AbortSignal | undefined): Promise<T | undefined> => {
     // Stamped before the read: an index written between the two reads as changed next time.
     const stamp = await indexStamp(cwd, entry, signal);
@@ -2207,9 +2212,7 @@ function gitIndexReader<T>(
     entry.held = undefined;
     const now = await read(cwd, signal);
     if (now === undefined || stamp === undefined) return now;
-    const value = last !== undefined && same(last.value, now) ? last.value : now;
-    entry.held = { stamp, value };
-    return value;
+    return keep(entry, last, stamp, now);
   };
   const answer = async (cwd: string, { signal }: GitReadOptions = {}): Promise<T | undefined> => {
     const entry: GitIndexEntry<T> = entries.get(cwd) ?? { held: undefined };
