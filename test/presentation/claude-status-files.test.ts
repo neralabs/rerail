@@ -180,6 +180,15 @@ describe("the Claude Code status files the daemon keeps", () => {
     expect(readdirSync(folder)).toEqual([]);
   });
 
+  it("keeps reading a named session at SQLite's file-list limit", () => {
+    recordSilentSession("named", 1);
+    store.closeSession("named", 2);
+    // SQLite accepts 32,766 bindings; the original query reserved two for host and cutoff.
+    const names = Array.from({ length: 32_764 }, (_, i) => `file-${i}`);
+    names[names.length - 1] = "named";
+    expect(stores.reader.drawnSessions("claude-code", 3, names).map(s => s.sessionId)).toEqual(["named"]);
+  });
+
   it("skips recently ended sessions without status files when reading a status pass", async () => {
     recordSession("still-open", workspace, 3);
     const now = Date.now();
