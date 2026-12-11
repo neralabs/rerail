@@ -245,7 +245,7 @@ class StatusFileKeeper implements ClaudeStatusFiles {
     const drawn = this.#forgetRemovedFiles();
     let kept = true;
     for (const session of sessions) kept = await this.#keepSession(session, drawn, now, everySession) && kept;
-    this.#forgetUnread(sessions);
+    this.#forgetUnread(sessions, drawn);
     return kept;
   }
 
@@ -256,10 +256,10 @@ class StatusFileKeeper implements ClaudeStatusFiles {
     return drawn;
   }
 
-  /** Forgets what no pass reads any more: sessions past `UNREAD_AFTER_MS` whose file is gone. */
-  #forgetUnread(sessions: readonly DrawnSession[]): void {
-    const read = new Set(sessions.map(session => session.sessionId));
-    for (const sessionId of this.#endedAt.keys()) if (!read.has(sessionId)) this.#endedAt.delete(sessionId);
+  /** Keeps end times only for sessions the next pass can still read. */
+  #forgetUnread(sessions: readonly DrawnSession[], drawn: ReadonlySet<string>): void {
+    const keep = new Set(sessions.filter(session => session.endedAt === null || drawn.has(session.sessionId)).map(session => session.sessionId));
+    for (const sessionId of this.#endedAt.keys()) if (!keep.has(sessionId)) this.#endedAt.delete(sessionId);
   }
 
   /** Does what a pass does with `session`'s file; false, with the failure reported, when it could not. */
@@ -303,6 +303,7 @@ class StatusFileKeeper implements ClaudeStatusFiles {
   #remove(sessionId: string): void {
     rmSync(join(this.#folder, sessionId), { force: true });
     this.#written.delete(sessionId);
+    this.#endedAt.delete(sessionId);
   }
 
   /** The session's line as the daemon answers for it now, written when it differs from its file. */

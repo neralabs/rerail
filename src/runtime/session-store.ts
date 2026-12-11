@@ -1291,25 +1291,26 @@ export class SqliteSessionReader {
   }
 
   /**
-   * The sessions of `host` active at or after `since`, and those among `sessionIds` whatever their activity: what a
-   * surface drawn ahead of time for each session (the Claude Code status files) reads to keep them current. Ended
-   * sessions are among them: a daemon's stop ends every open session, and the session's next event opens it again, so
-   * an ended one may still be running. So may one that never ended, whose end hook did not arrive; its activity alone
-   * says whether anything still reads it.
+   * The open sessions of `host` active at or after `since`, and those among `sessionIds` whatever their activity.
+   * `sessionIds` names existing status files. The daemon's stop ends every open session, so an ended session with
+   * a file may still be running. Its next event opens it again. An open session whose end hook did not arrive
+   * only gets a status line while its activity is recent.
    */
   drawnSessions(host: AdapterSession["host"], since: number, sessionIds: readonly string[]): DrawnSession[] {
     const database = this.#database.open();
     if (database === undefined) return [];
-    const named = sessionIds.length === 0 ? sql`0` : sql`drawn.sessionId IN (${sql.join(sessionIds.map(sessionId => sql`${sessionId}`), sql`, `)})`;
-    // Each session's latest event by sequence, read from the (session, sequence) index.
+    const ids = sql.join(sessionIds.map(sessionId => sql`${sessionId}`), sql`, `);
+    const namedRow = sessionIds.length === 0 ? sql`0` : sql`session.session_id IN (${ids})`;
+    const namedDrawn = sessionIds.length === 0 ? sql`0` : sql`drawn.sessionId IN (${ids})`;
+    // Skip ended sessions without a file before looking up their last event.
     return database.all<DrawnSession>(sql`
       SELECT * FROM (
         SELECT
           session.session_id AS sessionId, session.cwd AS cwd, session.ended_at AS endedAt,
           coalesce((SELECT event.observed_at FROM ${events} AS event WHERE event.session_id = session.session_id
             ORDER BY event.sequence DESC LIMIT 1), session.started_at) AS lastActiveAt
-        FROM ${sessions} AS session WHERE session.host = ${host}
-      ) AS drawn WHERE drawn.lastActiveAt >= ${since} OR ${named}
+        FROM ${sessions} AS session WHERE session.host = ${host} AND (session.ended_at IS NULL OR ${namedRow})
+      ) AS drawn WHERE drawn.lastActiveAt >= ${since} OR ${namedDrawn}
     `);
   }
 
