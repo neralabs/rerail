@@ -116,10 +116,10 @@ function expectGoneWorktreesAnswers(...folders: string[]): number {
 }
 
 function expectAnswers(folders: readonly string[], answer: (folder: string) => RepositoryIdentityLocation): number {
-  const asked = [...new Set(folders.map(folder => resolve(folder)))];
-  const before = asked.reduce((sum, folder) => sum + locateCalls(folder), 0);
+  const calls = (): number => vi.mocked(runGit).mock.calls.length + vi.mocked(runGitAsync).mock.calls.length + vi.mocked(gitText).mock.calls.length;
+  const before = calls();
   for (const folder of folders) expect(repositoryIdentityLocation(folder), folder).toEqual(answer(folder));
-  return asked.reduce((sum, folder) => sum + locateCalls(folder), 0) - before;
+  return calls() - before;
 }
 
 describe("a linked worktree is placed from the files Git reads, as Git places it", () => {

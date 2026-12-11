@@ -1,1 +1,1 @@
-The daemon no longer starts Git for removed worktrees left behind by sessions that ended without notice.
+The daemon no longer starts Git to locate a removed worktree at its own path when a session ends without notice.

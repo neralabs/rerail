@@ -1057,19 +1057,14 @@ export class CheckoutCatalogs {
    */
   #read(entries: readonly CheckoutEntry[], placeAgain: boolean): void {
     const roots = entries.map(entry => entry.root);
-    let rows = this.#recorded.read(roots);
-    const recorded = ownRows(entries, rows, placeAgain);
+    let recorded = ownRows(entries, this.#recorded.read(roots), placeAgain);
     // One pass over Git's registries for every worktree this read records, and a worktree recorded here may hold another
     // of the entries, so all of them are read again with its row.
     const registries = new WorktreeRegistryPass();
     if (entries.filter(entry => !recorded.has(entry.root) && this.#recordWorktree(entry, registries)).length > 0) {
-      rows = this.#recorded.read(roots);
+      recorded = ownRows(entries, this.#recorded.read(roots), false);
     }
-    // Placement may also change without a write, when a stopped worktree returns to its recorded path.
-    for (const entry of entries) {
-      const row = rows.get(entry.root);
-      this.#apply(entry, row !== undefined && ownRow(entry, row.cloneId, false) ? row : undefined);
-    }
+    for (const entry of entries) this.#apply(entry, recorded.get(entry.root));
   }
 
   #apply(entry: CheckoutEntry, recorded: RecordedCheckoutStatus | undefined): void {
