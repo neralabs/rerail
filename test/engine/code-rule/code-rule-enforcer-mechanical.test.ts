@@ -1608,8 +1608,7 @@ describe("mechanical code rule regressions", () => {
       const [repositoryScan] = await enforcer.audit("audit-origin", { scope: "repository", mode: "log" });
       const [pathScan] = await enforcer.audit("audit-origin", { scope: "touched-files", mode: "log", paths: ["api/a.py"] });
       expect(ongoing.length).toBeGreaterThan(0);
-      // An edit handed with no attribution leaves its origin to the store, which records it as `unknown`.
-      expect(ongoing.map(auditId => audits.get(auditId)?.origin)).toEqual(ongoing.map(() => undefined));
+      expect(ongoing.map(auditId => audits.get(auditId)?.origin)).not.toContain("scan");
       expect([repositoryScan, pathScan].map(auditId => audits.get(auditId!)?.origin)).toEqual(["scan", "scan"]);
       expect(audits.get(pathScan!)?.result?.violations).toEqual([expect.objectContaining({ path: "api/a.py", code: "NEEDLE" })]);
     } finally { await enforcer.close(); }

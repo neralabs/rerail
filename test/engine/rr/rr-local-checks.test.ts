@@ -316,4 +316,45 @@ describe("RerailLocalChecks", () => {
     expect(ran).toHaveLength(3);
     expect(steers).toHaveLength(2);
   });
+
+  // Review of #1628 (F2): one audit records one origin, so deferred files of changes made otherwise are checked apart.
+  it("checks the deferred files of changes made otherwise apart at turn end, each in an audit of its own origin", async () => {
+    const root = tempDir("rr-local-origins-");
+    const tsRule = makeRule(tempDir("rr-local-origins-rules-"), "no-bad", ["**/*.ts"], "typescript");
+    const ran: string[][] = [];
+    const pool = {
+      run: async (request: RrLocalRequest): Promise<RrLocalOutcome> => {
+        ran.push([...request.inputFiles]);
+        return { status: "completed", files: request.inputFiles.length, wallMs: 1, peakRssBytes: 1, failures: [], findings: [] };
+      },
+    } as unknown as RrLocalPool;
+    const started: { origin: string | undefined; paths: readonly string[] | undefined }[] = [];
+    const audits: AuditRecorder = {
+      start: record => `audit-${started.push({ origin: record.origin, paths: record.paths })}`,
+      finish: () => undefined,
+      progress: () => undefined,
+      interrupt: () => undefined,
+    };
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => [tsRule],
+      catalogRevision: () => "v1",
+      audits,
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool,
+    });
+    // Both files differ on disk from what their change wrote, so both wait for the turn's end.
+    writeFileSync(join(root, "agent.ts"), "other\n");
+    writeFileSync(join(root, "rewound.ts"), "other\n");
+    await checks.check([{ path: "agent.ts", language: "typescript", generatedText: "const a = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    await checks.check([{ path: "rewound.ts", language: "typescript", generatedText: "const b = 1;\n", previousText: "" }], 2, "ai-output", "log", "session", { origin: "rerail" });
+    expect(ran).toEqual([]);
+    writeFileSync(join(root, "agent.ts"), "const a = 1;\n");
+    writeFileSync(join(root, "rewound.ts"), "const b = 1;\n");
+    await checks.turnEnded();
+    expect(started).toEqual([{ origin: "agent", paths: ["agent.ts"] }, { origin: "rerail", paths: ["rewound.ts"] }]);
+    expect(ran).toEqual([["agent.ts"], ["rewound.ts"]]);
+  });
 });

@@ -230,13 +230,14 @@ export class RerailEditRuns implements RrRunOwner {
   /**
    * The files gathered by now, handed to a run as its turn comes, with the rules that take them: a rule whose file
    * changed since the catalog read it is left out, with a failure, so the child never reads text the catalog did not read.
-   * One audit records one origin, so a run takes the files made alike to its first (`madeAlike`), and the others wait
-   * for the next, which starts as this one settles. None where the checkout was removed by then (`#removed`).
+   * One audit records one origin, so a run takes the files made alike (`madeAlike`), those that steer first, and the
+   * others wait for the next, which starts as this one settles. None where the checkout was removed by then (`#removed`).
    */
   claim(): RrClaim | undefined {
     if (this.#closed) return undefined;
     if (checkoutRemoved(this.#host.workspaceRoot)) return this.#removed();
-    const groups = madeAlike(this.#takeAsWritten());
+    const steers = (files: readonly Gathered[]): number => (files.some(file => file.mode === "steer") ? 0 : 1);
+    const groups = madeAlike(this.#takeAsWritten()).sort((left, right) => steers(left) - steers(right));
     for (const [index, files] of groups.entries()) {
       const claim = this.#claimAlike(files);
       if (claim === undefined) continue;

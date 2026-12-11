@@ -319,8 +319,9 @@ describe("a session's .rerail runs when the session or its rules change", () => 
     const { runs, started, finished, edits, write } = session([assert]);
     onDisk("made/agent.py", "x = 1\n");
     onDisk("made/rewound.py", "x = 2\n");
-    write(1, written("made/agent.py"));
-    edits.gather([written("made/rewound.py", "x = 2\n")], 2, "touched-files", "log", { origin: "rerail" });
+    // The rewind is gathered first; the agent's edit, which steers, runs first all the same.
+    edits.gather([written("made/rewound.py", "x = 2\n")], 1, "touched-files", "log", { origin: "rerail" });
+    write(2, written("made/agent.py"));
     await vi.waitFor(() => expect(runs).toHaveLength(1));
     expect(started.map(({ origin, paths }) => ({ origin, paths }))).toEqual([{ origin: "agent", paths: ["made/agent.py"] }]);
     runs[0]!.end(completed([]));
