@@ -28,6 +28,10 @@ code-rule steer strategies on real coding agents. Nothing here ships. Only the p
   recorded: a main agent's write, two subagents' (one isolated in a worktree), a background command's, and a child
   `claude -p` started after a `cd`. It shows who is steered for each and what the store records. See its
   [README](attribution-live/README.md); its [RESULTS.md](attribution-live/RESULTS.md) is the other committed result.
+- `hook-latency/measure.ts` breaks Claude Code hook wait times into process start, module load, pre-send checks, socket
+  connect, daemon queue wait, daemon event work, and answer-back against a fresh daemon serving a ~2,000-file repository
+  with 20 linked worktrees (1 session and 4 concurrent sessions), using external preload probes (`hook-probe.mjs`,
+  `daemon-probe.mjs`). Its [RESULTS.md](hook-latency/RESULTS.md) records the `main` vs fixed measurements.
 - `perf/engine.ts` measures the engine core into `rerail-perf/v1` records (`perf/record.ts`), the one shape the
   performance history keeps; `perf/compare.ts` compares a night's records with that history. See
   [Performance records](#performance-records).
