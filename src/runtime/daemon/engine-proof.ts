@@ -1,4 +1,3 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
 import type { RequestOptions } from "node:http";
@@ -11,6 +10,10 @@ const require = createRequire(import.meta.url);
 let httpModule: typeof import("node:http") | undefined;
 function nodeHttp(): typeof import("node:http") {
   return (httpModule ??= require("node:http") as typeof import("node:http"));
+}
+let proofCryptoModule: typeof import("node:crypto") | undefined;
+function proofCrypto(): typeof import("node:crypto") {
+  return (proofCryptoModule ??= require("node:crypto") as typeof import("node:crypto"));
 }
 
 /**
@@ -51,7 +54,7 @@ export function isEngineChallenge(value: unknown): value is string {
  * reads it nothing about the capability. The label keeps it from matching an HMAC made for anything else.
  */
 export function engineProof(accessToken: string, challenge: string): string {
-  return createHmac("sha256", accessToken).update(`rerail-engine-proof\n${challenge}`).digest("hex");
+  return proofCrypto().createHmac("sha256", accessToken).update(`rerail-engine-proof\n${challenge}`).digest("hex");
 }
 
 /**
@@ -63,7 +66,7 @@ export function engineProof(accessToken: string, challenge: string): string {
 function provesChallenge(answer: Buffer, expected: string): boolean {
   try {
     const proof: unknown = (JSON.parse(answer.toString("utf8")) as { proof?: unknown } | null)?.proof;
-    return typeof proof === "string" && PROOF.test(proof) && timingSafeEqual(Buffer.from(proof, "latin1"), Buffer.from(expected, "latin1"));
+    return typeof proof === "string" && PROOF.test(proof) && proofCrypto().timingSafeEqual(Buffer.from(proof, "latin1"), Buffer.from(expected, "latin1"));
   } catch {
     return false;
   }
@@ -231,7 +234,7 @@ export async function engineCapabilityProof(
   socketPath: string,
   accessToken: string,
   timeoutMs = 2_000,
-  { challenge = randomBytes(32).toString("hex"), sleep: wait = sleep, waitForInstance = false }: EngineProofOptions = {},
+  { challenge = proofCrypto().randomBytes(32).toString("hex"), sleep: wait = sleep, waitForInstance = false }: EngineProofOptions = {},
 ): Promise<EngineProofAnswer> {
   const asked = Date.now();
   const route = await proofRoute(socketPath, asked + (waitForInstance ? INSTANCE_WAIT_MS : timeoutMs), wait);
@@ -249,7 +252,7 @@ export async function engineHoldsCapability(
   socketPath: string,
   accessToken: string,
   timeoutMs = 2_000,
-  challenge: string = randomBytes(32).toString("hex"),
+  challenge: string = proofCrypto().randomBytes(32).toString("hex"),
 ): Promise<boolean> {
   return await engineCapabilityProof(socketPath, accessToken, timeoutMs, { challenge, waitForInstance: true }) === "proved";
 }

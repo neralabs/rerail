@@ -4,14 +4,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailHost } from "../engine/adapter-contract.js";
 import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import { readRepositoryState } from "../presentation/session-presentation.js";
+import { readHookRepositoryState } from "../runtime/daemon/hook-presentation.js";
 import {
   engineLink,
   engineRequestBody,
   type EngineLink,
   type EngineRuntimeConfiguration,
 } from "../runtime/daemon/engine-link.js";
-import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
+import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/daemon/event-wire.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
@@ -44,6 +44,7 @@ import {
   type SessionLock,
 } from "./hook-adapter.js";
 import type { SemanticEmbedder } from "../engine/native/semantic-types.js";
+
 import { rerailRunsIn } from "../engine/catalog/repository-model.js";
 import type * as HookFallback from "./hook-fallback.js";
 
@@ -99,7 +100,7 @@ export async function hookRerailStarted(
   host: RerailHost, workspace: string, databasePath?: string, readStarted: ReadLocalStart = readHookStart,
 ): Promise<boolean> {
   if (databasePath === undefined && await daemonLeftEventUntaken() === undefined) {
-    const answered = await readRepositoryState(workspace, host);
+    const answered = await readHookRepositoryState(workspace, host);
     if (answered !== null) return rerailRunsIn(answered);
   }
   return await readStarted(workspace, databasePath);

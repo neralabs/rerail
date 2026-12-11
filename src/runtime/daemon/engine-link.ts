@@ -5,16 +5,15 @@ import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from
 import {
   decodeEngineRefusal,
   decodeRerailEventResult,
-  EngineRequestSchema,
+  encodeEngineRequest,
+  encodeReceiptRequest,
   EVENT_ANSWER_HEADER,
   EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
-  ReceiptRequestSchema,
-  RERAIL_EVENT_MAX_FRAME_BYTES,
   type EngineRuntimeConfiguration,
   type RerailEventErrorCode,
   type RerailEventSuccessFrame,
   type SteerReceipt,
-} from "../event-protocol.js";
+} from "./event-wire.js";
 
 export type { EngineRuntimeConfiguration };
 
@@ -31,9 +30,7 @@ export const RECEIPTS_PATH = "/receipts";
 
 /** The body that hands `event` to the engine service: over its socket, or left untaken in the home (`untaken-events.ts`). */
 export function engineRequestBody(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): string {
-  const body = JSON.stringify(EngineRequestSchema.parse({ event, configuration }));
-  if (Buffer.byteLength(body) > RERAIL_EVENT_MAX_FRAME_BYTES) throw new RangeError("Kernel event exceeds frame limit");
-  return body;
+  return encodeEngineRequest(event, configuration);
 }
 
 /**
@@ -161,7 +158,7 @@ async function handEngineReceipt(
   configuration: EngineRuntimeConfiguration | undefined,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const { sent, answer } = post(RECEIPTS_PATH, JSON.stringify(ReceiptRequestSchema.parse({ receipt, configuration })));
+  const { sent, answer } = post(RECEIPTS_PATH, encodeReceiptRequest(receipt, configuration));
   const drop = (): void => void sent.destroy(new Error("The hook stopped waiting for the Rerail daemon"));
   signal?.addEventListener("abort", drop, { once: true });
   try {
