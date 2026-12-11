@@ -20,3 +20,6 @@ export const IGNORED_DIRECTORIES = new Set([
   "target",
   "vendor",
 ]);
+
+/** Version control's and Rerail's own folders hold no project code: skipped like the others, but never named in reports. */
+export const UNNAMED_IGNORED_DIRECTORIES = new Set([".git", ".hg", ".svn", ".rerail"]);

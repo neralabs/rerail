@@ -101,6 +101,11 @@ export class CheckoutReaders<State, Member> {
     return this.#readers.get(root);
   }
 
+  /** The readers still held by open sessions. */
+  active(): Iterable<CheckoutReader<State, Member>> {
+    return this.#readers.values();
+  }
+
   /** Whether some session's reader reads `root`. */
   reads(root: string): boolean {
     return this.#readers.has(root);

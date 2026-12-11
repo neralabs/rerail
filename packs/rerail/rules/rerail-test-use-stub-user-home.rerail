@@ -1,0 +1,373 @@
+.policy "rerail-test-use-stub-user-home" revision 1
+.description "Use the shared stubUserHome helper in tests instead of stubbing HOME or USERPROFILE directly; it moves both so Windows never sees the real profile."
+.language typescript
+.mode steer
+.scope include "test/**/*.ts", "test/**/*.tsx", "test/**/*.js", "test/**/*.mjs", "integration/**/*.ts", "integration/**/*.tsx", "integration/**/*.js", "integration/**/*.mjs"
+.scope exclude "test/support/**", "test/**/support/**", "integration/support/**", "integration/**/support/**", "**/node_modules/**"
+
+// Reports test code under test/ and integration/ that moves the user home by hand instead of calling stubUserHome:
+//   - `vi.stubEnv("HOME", …)` or `vi.stubEnv("USERPROFILE", …)`, with any receiver or a bare `stubEnv`;
+//   - `process.env.HOME = …`, `process.env["USERPROFILE"] = …`, `Reflect.set(process.env, "HOME", …)`,
+//     also through an alias such as `const env = process.env` or `const { env } = process`;
+//   - a variable key that is known to be HOME/USERPROFILE: a const bound to "HOME", a for…of loop or
+//     forEach/map/… callback over a list or object naming them, or a local helper called with them;
+//   - `Object.assign(process.env, { HOME: … })` and `process.env = { …, HOME: … }`.
+// Not reported:
+//   - unsetting (`undefined` or ""): that tests a fallback and does not move the home;
+//   - home-precedence tests that stub HOME/USERPROFILE/HOMEDRIVE/HOMEPATH to different values in one function
+//     or one object literal, because stubUserHome can only set one path for both;
+//   - `env: { HOME: … }` objects for child processes, reads of process.env.HOME, and other variables;
+//   - shared helpers in any support/ folder. The path is checked in the rule too, so they stay quiet
+//     however the scope is applied.
+
+#include "tsx/eslint-a-common.rerail"
+
+// ---- Names and places --------------------------------------------------------------------------------------------
+
+// The variables stubUserHome sets.
+.decl home_var(v: symbol)
+home_var("HOME"). home_var("USERPROFILE").
+// Every variable a home lookup may read; setting two of them to different values marks a precedence test.
+.decl home_family_var(v: symbol)
+home_family_var("HOME"). home_family_var("USERPROFILE"). home_family_var("HOMEDRIVE"). home_family_var("HOMEPATH").
+
+// Node kinds that open a function scope (own list; the library's function_kind differs slightly).
+.decl scope_fn_kind(k: symbol)
+scope_fn_kind("function_declaration"). scope_fn_kind("function_expression"). scope_fn_kind("arrow_function").
+scope_fn_kind("method_definition"). scope_fn_kind("generator_function_declaration"). scope_fn_kind("function").
+
+// A test file outside every support/ folder.
+.decl in_test_file(n: node)
+in_test_file(n) :- docof(n, d), doc(d, p, _), (glob("test/**", p) ; glob("integration/**", p)),
+    !glob("test/support/**", p), !glob("test/**/support/**", p),
+    !glob("integration/support/**", p), !glob("integration/**/support/**", p).
+
+// ---- Expression helpers ------------------------------------------------------------------------------------------
+
+// strip(e, x): e without parentheses, `as const` or `satisfies`.
+.decl strip(e: node, x: node)
+strip(e, x) :- deparen(e, x), !kind(x, "as_expression"), !kind(x, "satisfies_expression").
+strip(e, x) :- deparen(e, a), (kind(a, "as_expression") ; kind(a, "satisfies_expression")), child(a, i, 0), strip(i, x).
+
+// const_value(d, x, v): `const x = v` in document d.
+.decl const_value(d: number, x: symbol, v: node)
+const_value(d, x, v) :- kind(dc, "variable_declarator"), field(dc, "name", nm), kind(nm, "identifier"), text(nm, x),
+    field(dc, "value", v0), strip(v0, v), docof(dc, d).
+
+// A value that unsets the variable: undefined or "".
+.decl cleared(val: node)
+cleared(val) :- deparen(val, u), kind(u, "undefined").
+cleared(val) :- deparen(val, u), kind(u, "identifier"), text(u, "undefined").
+cleared(val) :- deparen(val, u), static_string(u, "").
+
+.decl home_var_string(s: node)
+home_var_string(s) :- static_string(s, v), home_var(v).
+
+// ---- The test process's environment ------------------------------------------------------------------------------
+
+// process.env, globalThis.process.env, `const env = process.env`, or `const { env } = process`.
+.decl process_env(e: node)
+process_env(e) :- static_prop(e, o, "env"), kind(o, "identifier"), text(o, "process").
+process_env(e) :- static_prop(e, o, "env"), static_prop(o, _, "process").
+process_env(e) :- kind(e, "identifier"), text(e, x), docof(e, d), const_value(d, x, v), process_env(v).
+process_env(e) :- kind(e, "identifier"), text(e, x), docof(e, d), env_destructured(d, x).
+
+// `const { env } = process` or `const { env: x } = process` binds x in document d.
+.decl env_destructured(d: number, x: symbol)
+env_destructured(d, "env") :- kind(dc, "variable_declarator"), field(dc, "name", p), kind(p, "object_pattern"),
+    child(p, s, _), kind(s, "shorthand_property_identifier_pattern"), text(s, "env"),
+    field(dc, "value", v0), deparen(v0, v), kind(v, "identifier"), text(v, "process"), docof(dc, d).
+env_destructured(d, x) :- kind(dc, "variable_declarator"), field(dc, "name", p), kind(p, "object_pattern"),
+    child(p, s, _), kind(s, "pair_pattern"), field(s, "key", k), text(k, "env"), field(s, "value", i),
+    kind(i, "identifier"), text(i, x),
+    field(dc, "value", v0), deparen(v0, v), kind(v, "identifier"), text(v, "process"), docof(dc, d).
+
+// vi.stubEnv(a, …) or stubEnv(a, …), with a the stripped first argument.
+.decl stub_env_call(c: node, a: node)
+stub_env_call(c, a) :- callee(c, f), static_prop(f, _, "stubEnv"), call_arg(c, a0, 0), strip(a0, a).
+stub_env_call(c, a) :- callee(c, f), kind(f, "identifier"), text(f, "stubEnv"), call_arg(c, a0, 0), strip(a0, a).
+
+// stub_env_by_name(c, x): vi.stubEnv(x, …) where x is a variable.
+.decl stub_env_by_name(c: node, x: symbol)
+stub_env_by_name(c, x) :- stub_env_call(c, a), kind(a, "identifier"), text(a, x).
+
+// env_index_assign(x, k): `process.env[k] = …` where k is a variable.
+.decl env_index_assign(x: node, k: symbol)
+env_index_assign(x, k) :- kind(x, "assignment_expression"), field(x, "left", l), kind(l, "subscript_expression"),
+    field(l, "object", o0), deparen(o0, o), process_env(o), field(l, "index", i0), deparen(i0, i), kind(i, "identifier"),
+    text(i, k).
+
+// ---- Literal-key stubs and precedence tests ----------------------------------------------------------------------
+
+// named_env_set(n, v, val): n sets the home-family variable v, named literally, to val.
+.decl named_env_set(n: node, v: symbol, val: node)
+named_env_set(n, v, val) :- stub_env_call(n, a), static_string(a, v), home_family_var(v), call_arg(n, val, 1).
+named_env_set(x, v, val) :- (kind(x, "assignment_expression") ; kind(x, "augmented_assignment_expression")),
+    field(x, "left", l), static_prop(l, e, v), home_family_var(v), process_env(e), field(x, "right", val).
+// Reflect.set(process.env, "HOME", v), Object.defineProperty(process.env, "HOME", { value: v })
+named_env_set(c, v, val) :- callee(c, f), static_prop(f, o, m), kind(o, "identifier"),
+    ((text(o, "Reflect"), m = "set") ; (text(o, "Object"), m = "defineProperty")),
+    call_arg(c, a0, 0), deparen(a0, e), process_env(e), call_arg(c, k0, 1), deparen(k0, k), static_string(k, v),
+    home_family_var(v), call_arg(c, val, 2).
+
+// The innermost function around a literal-key set, or the program at top level.
+.decl enclosing_scope(n: node, f: node)
+enclosing_scope(n, f) :- named_env_set(n, _, _), nearest(n, f, scope_fn_kind).
+enclosing_scope(n, p) :- named_env_set(n, _, _), count : { nearest(n, _, scope_fn_kind) } = 0, docof(n, d), program(d, p).
+
+// A precedence test: another home-family variable set to a different value in the same scope.
+.decl precedence_stub(n: node)
+precedence_stub(n) :- named_env_set(n, v, val), enclosing_scope(n, f), named_env_set(m, w, val2), enclosing_scope(m, f),
+    w != v, !cleared(val2), text(val, t1), text(val2, t2), t1 != t2.
+
+// ---- Collections that name HOME / USERPROFILE --------------------------------------------------------------------
+
+.decl home_key(p: node)
+home_key(p) :- kind(p, "pair"), field(p, "key", k), key_static(k, v), home_var(v).
+home_key(p) :- kind(p, "shorthand_property_identifier"), text(p, v), home_var(v).
+
+// { HOME: undefined } only clears the variable.
+.decl cleared_pair(p: node)
+cleared_pair(p) :- kind(p, "pair"), field(p, "value", v), cleared(v).
+
+// { HOME: a, HOMEDRIVE: …, USERPROFILE: b } sets home variables to different values on purpose.
+.decl family_pair(o: node, w: symbol, t: symbol)
+family_pair(o, w, t) :- kind(o, "object"), child(o, p, _), kind(p, "pair"), field(p, "key", k), key_static(k, w),
+    home_family_var(w), field(p, "value", v), !cleared(v), text(v, t).
+.decl precedence_object(o: node)
+precedence_object(o) :- family_pair(o, w1, t1), family_pair(o, w2, t2), w1 != w2, t1 != t2.
+
+// names_home_var(e): an object, array (possibly nested) or const that sets or lists HOME / USERPROFILE.
+.decl names_home_var(e: node)
+names_home_var(o) :- kind(o, "object"), child(o, p, _), home_key(p), !cleared_pair(p), !precedence_object(o).
+names_home_var(a) :- kind(a, "array"), child(a, s0, _), strip(s0, s), home_var_string(s).
+names_home_var(a) :- kind(a, "array"), child(a, b0, _), strip(b0, b), kind(b, "array"), names_home_var(b).
+names_home_var(i) :- kind(i, "identifier"), text(i, x), docof(i, d), const_value(d, x, v), names_home_var(v).
+
+// ---- Loops and callbacks over a collection -----------------------------------------------------------------------
+
+// unwrap(r, x): the collection r iterates, with Object.entries / Object.keys unwrapped.
+.decl unwrap(r: node, x: node)
+unwrap(r, x) :- strip(r, x), !kind(x, "call_expression").
+unwrap(r, x) :- strip(r, c), callee(c, f), (static_prop(f, _, "entries") ; static_prop(f, _, "keys")),
+    call_arg(c, a, 0), strip(a, x).
+
+// for…of / for…in: a name bound on the left, and the collection on the right.
+.decl loop_var(s: node, x: symbol)
+loop_var(s, x) :- kind(s, "for_in_statement"), field(s, "left", l), kind(l, "identifier"), text(l, x).
+loop_var(s, x) :- kind(s, "for_in_statement"), field(s, "left", l), within(i, l), kind(i, "identifier"), text(i, x).
+.decl loop_src(s: node, x: node)
+loop_src(s, x) :- kind(s, "for_in_statement"), field(s, "right", r), unwrap(r, x).
+
+.decl iter_method(m: symbol)
+iter_method("forEach"). iter_method("map"). iter_method("some"). iter_method("every"). iter_method("filter").
+iter_method("flatMap").
+
+// iter(s, x, src): inside s, x names an entry of the collection src: a for…of loop, or a callback passed to
+// src.forEach / .map / .some / .every / .filter / .flatMap.
+.decl iter(s: node, x: symbol, src: node)
+iter(s, x, src) :- loop_var(s, x), loop_src(s, src).
+iter(cb, x, src) :- callee(k, g), static_prop(g, recv, m), iter_method(m), call_arg(k, cb0, 0), strip(cb0, cb),
+    (kind(cb, "arrow_function") ; kind(cb, "function_expression") ; kind(cb, "function")),
+    callback_param(cb, x), unwrap(recv, src).
+// Any named parameter, or a name destructured from the first one (`([name, value]) => …`).
+.decl callback_param(f: node, x: symbol)
+callback_param(f, x) :- fn_param_name(f, x).
+callback_param(f, x) :- field(f, "parameters", ps), child(ps, p, 0), field(p, "pattern", pat), within(id, pat),
+    kind(id, "identifier"), text(id, x).
+
+// env_set_from(c, src): c sets environment variables whose names come from src.
+.decl env_set_from(c: node, src: node)
+env_set_from(c, src) :- stub_env_by_name(c, x), iter(s, x, src), within(c, s).
+env_set_from(x, src) :- env_index_assign(x, k), iter(s, k, src), within(x, s).
+// Object.assign(process.env, src)
+env_set_from(c, src) :- callee(c, f), static_prop(f, _, "assign"), call_arg(c, a0, 0), deparen(a0, e), process_env(e),
+    call_arg(c, a, i), i > 0, strip(a, src).
+// process.env = src
+env_set_from(x, src) :- kind(x, "assignment_expression"), field(x, "left", l), deparen(l, e), process_env(e),
+    field(x, "right", r), strip(r, src).
+
+// ---- Local helper functions --------------------------------------------------------------------------------------
+
+.decl fn_param_name(f: node, x: symbol)
+fn_param_name(f, x) :- field(f, "parameters", ps), child(ps, p, _), field(p, "pattern", id), kind(id, "identifier"), text(id, x).
+fn_param_name(f, x) :- kind(f, "arrow_function"), field(f, "parameter", id), text(id, x).
+.decl fn_name(f: node, x: symbol)
+fn_name(f, x) :- kind(f, "function_declaration"), field(f, "name", n), text(n, x).
+fn_name(f, x) :- kind(dc, "variable_declarator"), field(dc, "name", n), kind(n, "identifier"), text(n, x),
+    field(dc, "value", v), strip(v, f), (kind(f, "arrow_function") ; kind(f, "function_expression") ; kind(f, "function")).
+
+// local_call(k, f): k calls the named function f by name in the same document.
+.decl local_call(k: node, f: node)
+local_call(k, f) :- fn_name(f, x), docof(f, d), callee(k, g), kind(g, "identifier"), text(g, x), docof(k, d).
+
+// name_param_setter(f, px): f does `process.env[px] = …` with its parameter px.
+.decl name_param_setter(f: node, px: symbol)
+name_param_setter(f, px) :- env_index_assign(x, px), fn_param_name(f, px), within(x, f).
+
+// ---- What is reported --------------------------------------------------------------------------------------------
+
+.decl home_stub(n: node)
+// A literal HOME/USERPROFILE set that neither clears it nor belongs to a precedence test.
+home_stub(n) :- named_env_set(n, v, val), home_var(v), !cleared(val), !precedence_stub(n).
+// `function setVar(name, value) { vi.stubEnv(name, value) }` called as setVar("HOME", value), value not cleared.
+home_stub(k) :- stub_env_by_name(c, px), fn_param_name(f, px), within(c, f), local_call(k, f),
+    call_arg(k, a1, 0), strip(a1, s), home_var_string(s), call_arg(k, v1, 1), !cleared(v1).
+// `const put = (name, value) => { process.env[name] = value }` called as put("HOME", …).
+home_stub(k) :- name_param_setter(f, px), local_call(k, f), call_arg(k, a1, 0), strip(a1, s), home_var_string(s).
+// vi.stubEnv(key, …) with `const key = "HOME"`.
+home_stub(c) :- stub_env_by_name(c, x), docof(c, d), const_value(d, x, v), home_var_string(v).
+// Loops, Object.assign and process.env = … over a collection naming HOME / USERPROFILE.
+home_stub(c) :- env_set_from(c, src), names_home_var(src).
+// A local helper that loops over or assigns its parameter, called with such a collection (reported at the call).
+home_stub(k) :- env_set_from(c, src), kind(src, "identifier"), text(src, px), fn_param_name(f, px), within(c, f),
+    local_call(k, f), call_arg(k, a, _), strip(a, o), names_home_var(o).
+
+.violation STUB_USER_HOME(at: node) "Replace this manual HOME/USERPROFILE stub with `stubUserHome(path)` from test/support/user-home.ts; it sets both, so Windows (which reads USERPROFILE) never sees the real profile. Keep `vi.unstubAllEnvs()` for cleanup and stub other variables such as RERAIL_HOME as before. Leave it when the test needs HOME and USERPROFILE at different paths or unset on purpose."
+STUB_USER_HOME(n) :- home_stub(n), in_test_file(n).
+
+// ---- Tests -------------------------------------------------------------------------------------------------------
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
+
+// Every spelling of a literal process.env / stubEnv set is caught.
+.test caught_process_env_spellings exactly
+    .fixture "integration/home.test.ts" ```
+        import { it, vi } from "vitest";
+        it("moves home", () => {
+          process.env.HOME = "/tmp/h";
+          process.env["USERPROFILE"] = "/tmp/h";
+          Object.assign(process.env, { HOME: "/tmp/h" });
+          vi.stubEnv(`USERPROFILE`, "/tmp/h");
+        });
+        ```
+    .expect STUB_USER_HOME at "integration/home.test.ts":3
+    .expect STUB_USER_HOME at "integration/home.test.ts":4
+    .expect STUB_USER_HOME at "integration/home.test.ts":5
+    .expect STUB_USER_HOME at "integration/home.test.ts":6
+.end
+
+// A for…of loop over a list naming HOME is caught, with a renamed vi.
+.test caught_loop_key exactly
+    .fixture "test/cli/loop.test.ts" ```
+        import { it, vi as v } from "vitest";
+        it("moves home", () => {
+          for (const key of ["RERAIL_HOME", "HOME", "USERPROFILE"] as const) v.stubEnv(key, "/tmp/h");
+        });
+        ```
+    .expect STUB_USER_HOME at "test/cli/loop.test.ts":3
+.end
+
+// stubUserHome, other variables, unsetting, reads and child-process env objects pass.
+.test passed_helper_and_other_vars exactly
+    .fixture "test/cli/ok.test.ts" ```
+        import { afterEach, it, vi } from "vitest";
+        import { spawnSync } from "node:child_process";
+        import { stubUserHome } from "../support/user-home.js";
+        afterEach(() => { vi.unstubAllEnvs(); });
+        it("moves home", () => {
+          stubUserHome("/tmp/h");
+          vi.stubEnv("RERAIL_HOME", "/tmp/r");
+          vi.stubEnv("XDG_CONFIG_HOME", "");
+          const home = process.env.HOME;
+          spawnSync("git", ["status"], { env: { ...process.env, HOME: "/tmp/h", USERPROFILE: "/tmp/h" } });
+          return home;
+        });
+        ```
+.end
+
+// Code outside test/ and integration/ is not checked.
+.test passed_outside_tests exactly
+    .fixture "scripts/ship/waits.ts" ```
+        export function f(dir: string) {
+          process.env.HOME = dir;
+        }
+        ```
+.end
+
+// Objects that unset HOME or set home variables to different values (a precedence test) pass.
+.test passed_domain_setup exactly
+    .fixture "test/daemon/tray-like.test.ts" ```
+        import { it, vi } from "vitest";
+        it("takes the share", () => {
+          const share = "C:\\share";
+          for (const [name, value] of Object.entries({ HOME: undefined, HOMEDRIVE: share.slice(0, 2), HOMEPATH: share.slice(2) })) vi.stubEnv(name, value);
+          for (const [name, value] of Object.entries({ HOME: undefined, HOMEDRIVE: share.slice(0, 2), USERPROFILE: "C:\\p" })) vi.stubEnv(name, value);
+        });
+        ```
+.end
+
+// Reflect.set on process.env is caught.
+.test caught_reflect_set exactly
+    .fixture "test/runtime/reflect.test.ts" ```
+        import { it } from "vitest";
+        it("moves home", () => {
+          Reflect.set(process.env, "HOME", "/tmp/h");
+        });
+        ```
+    .expect STUB_USER_HOME at "test/runtime/reflect.test.ts":3
+.end
+
+// forEach over a const list, `as const` keys and a helper looping over its parameter are caught.
+.test caught_foreach_spellings exactly
+    .fixture "test/cli/foreach.test.ts" ```
+        import { it, vi } from "vitest";
+        const HOME_VARS = ["HOME", "USERPROFILE"] as const;
+        function stubAll(vars: Record<string, string>): void {
+          Object.entries(vars).forEach(([name, value]) => vi.stubEnv(name, value));
+        }
+        it("moves home", () => {
+          HOME_VARS.forEach(name => vi.stubEnv(name, "/tmp/h"));
+          vi.stubEnv("HOME" as const, "/tmp/h");
+          stubAll({ HOME: "/tmp/h" });
+        });
+        ```
+    .expect STUB_USER_HOME at "test/cli/foreach.test.ts":7
+    .expect STUB_USER_HOME at "test/cli/foreach.test.ts":8
+    .expect STUB_USER_HOME at "test/cli/foreach.test.ts":9
+.end
+
+// forEach over other variables and an unused "HOME" const pass.
+.test passed_foreach_other_vars exactly
+    .fixture "test/cli/foreach-ok.test.ts" ```
+        import { it, vi } from "vitest";
+        import { stubUserHome } from "../support/user-home.js";
+        it("moves temp", () => {
+          stubUserHome("/tmp/h");
+          ["TMPDIR", "TEMP", "TMP"].forEach(name => vi.stubEnv(name, "/tmp/t"));
+          const label = "HOME";
+          return label;
+        });
+        ```
+.end
+
+// Local wrappers taking the variable name are caught at the call that passes HOME / USERPROFILE.
+.test caught_wrapper_with_name_param exactly
+    .fixture "test/cli/wrapper.test.ts" ```
+        import { it, vi } from "vitest";
+        function setVar(name: string, value: string): void {
+          vi.stubEnv(name, value);
+        }
+        const put = (name: string, value: string) => { process.env[name] = value; };
+        it("moves home", () => {
+          setVar("RERAIL_HOME", "/tmp/r");
+          setVar("HOME", "/tmp/h");
+          put("USERPROFILE", "/tmp/h");
+        });
+        ```
+    .expect STUB_USER_HOME at "test/cli/wrapper.test.ts":8
+    .expect STUB_USER_HOME at "test/cli/wrapper.test.ts":9
+.end
+
+// `const { env } = process` is an alias of process.env.
+.test caught_destructured_env_and_stray_userinfo exactly
+    .fixture "test/runtime/destructure.test.ts" ```
+        import { userInfo } from "node:os";
+        import { it } from "vitest";
+        const { env } = process;
+        it("moves home", () => {
+          const who = userInfo().username;
+          env.HOME = "/tmp/" + who;
+        });
+        ```
+    .expect STUB_USER_HOME at "test/runtime/destructure.test.ts":6
+.end
