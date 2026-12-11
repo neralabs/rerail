@@ -201,7 +201,7 @@ packs/<id>/
   (TypeScript under JavaScript and TypeScript), or More for a pack of three or more languages as the dashboard shows
   them. Each id appears once. A framework pack names its language's ids: a React pack is `["javascript", "typescript"]`, and Blade's
   is `["php", "blade"]`, filed under PHP. A pack that states them must name every language whose files one of its
-  rules reads, as the engine works that out from the rule's scope and `.language` (check 1). A pack that leaves the field out, as one from before it does, is filed by the languages its rules read, which `GET /api/rule-packs` gives in its place. Every pack Rerail
+  rules reads, as the engine works that out from the rule's scope and `.language` (check 1). A pack without the field (one from before it, or a folder of rules) is filed by the languages its rules read, which `GET /api/rule-packs` gives in its place. Every pack Rerail
   publishes states it. Cores before 0.3.0 refuse the field, so once core is at 0.3.0 the pack validation fails a pack
   using it whose core range admits an older core, and the Release pull request raises the range of each such pack it
   releases to `>=0.3.0-0`.

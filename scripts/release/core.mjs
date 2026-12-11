@@ -324,13 +324,33 @@ export function shippedTags(directory, since = TAG_SINCE) {
   const rules = join(directory, "rules");
   const rerail = existsSync(rules) ? readdirSync(rules, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".rerail")) : [];
   for (const entry of rerail) {
-    for (const line of readFileSync(join(entry.parentPath, entry.name), "utf8").split("\n")) {
-      // The engine reads a setting's quoted texts and bare words alike (`words` in rr_host/describe.rs).
-      const setting = /^\.tags\s(.*)$/u.exec(line)?.[1];
-      if (setting !== undefined) for (const [, quoted, bare] of setting.matchAll(/"([^"]*)"|([A-Za-z_][\w-]*)/gu)) named.add(quoted ?? bare);
-    }
+    const lines = readFileSync(join(entry.parentPath, entry.name), "utf8").split("\n");
+    lines.forEach((line, index) => {
+      if (/^\.tags\s/u.test(line)) settingWords(lines, index).forEach((word) => named.add(word));
+    });
   }
   return [...named].filter((tag) => since.has(tag)).sort();
+}
+
+/**
+ * The words and quoted texts of the `.rerail` setting on `lines[index]` after its name, as the engine reads them
+ * (`words` in native/src/code_rule_dsl/rr_host/describe.rs, over rr_syntax's lexer): a word is letters, digits and
+ * `_`, a comment is no word, and a line that ends in `,` goes on to the next.
+ */
+function settingWords(lines, index) {
+  const token = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"((?:[^"\\]|\\.)*)"|([A-Za-z_]\w*)|(\S)/gu;
+  const words = [];
+  let last;
+  for (let at = index; at < lines.length; at += 1) {
+    const text = at === index ? lines[at].replace(/^\.\w+/u, "") : lines[at];
+    for (const [match, quoted, word, other] of text.matchAll(token)) {
+      if (quoted !== undefined) words.push(quoted.replace(/\\(.)/gu, "$1"));
+      else if (word !== undefined) words.push(word);
+      if (!match.startsWith("//") && !match.startsWith("/*")) last = other ?? match;
+    }
+    if (last !== ",") break;
+  }
+  return words;
 }
 
 /** The fields of PACK_FIELD_SINCE that a parsed `pack.json` names, on the pack or on one of its rules, sorted. */

@@ -41,9 +41,10 @@ export const languagesShown = ids => [...new Set(ids.map(shownAs))];
 const MANY_LANGUAGES = 3;
 
 /**
- * The language a pack is filed under on Add rule packs: the first it says it is for (`languages` in its pack.json,
- * which the daemon sends), as shown; null for a pack that says none, or that is for many languages (Function complexity,
- * Rerail's own). So the TypeScript pack is filed under JavaScript and TypeScript, and Blade, which says PHP first, under PHP.
+ * The language a pack is filed under on Add rule packs: the first of its `languages`, as shown. The daemon sends those
+ * its pack.json states, or, where it states none, those its rules read, in the rules' order. Null for a pack whose rules
+ * read no language, or that is for many languages (Function complexity, Rerail's own). So the TypeScript pack is filed
+ * under JavaScript and TypeScript, and Blade, which states PHP first, under PHP.
  */
 export function filedLanguage(pack) {
   const shown = languagesShown(pack.languages ?? []);

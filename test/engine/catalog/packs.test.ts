@@ -1046,20 +1046,22 @@ describe("ruleKeyRangeFailure", () => {
 // A tag added to RULE_TAGS after 0.3.0 is the same hazard again: a core before it refuses a rule naming the tag, and
 // pack.json's whole. TAG_SINCE names none yet, so these tests give their own.
 describe("tagRangeFailure", () => {
-  const since = new Map([["observability", "0.4.0"]]);
+  // `caching` stands for a tag only a comment names, which no core reads as a tag.
+  const since = new Map([["observability", "0.4.0"], ["caching", "0.4.0"]]);
 
   it("finds a new tag wherever a pack's rules name it: pack.json, a JSON rule and a .rerail rule's .tags line", ({ onTestFinished }) => {
-    const pack = (where: "pack.json" | "json" | "rerail" | "rerail, unquoted") => {
+    const pack = (where: "pack.json" | "json" | "rerail" | "rerail, unquoted" | "rerail, on the next line") => {
       const directory = mkdtempSync(join(tmpdir(), "rerail-pack-tags-"));
       onTestFinished(() => removeFolderSync(directory));
       mkdirSync(join(directory, "rules"));
       writeFileSync(join(directory, "pack.json"), JSON.stringify({ rules: [{ id: "a", tags: where === "pack.json" ? ["logging", "observability"] : ["logging"] }] }));
       if (where === "json") writeFileSync(join(directory, "rules", "a.json"), JSON.stringify({ id: "a", tags: ["observability"] }));
       if (where === "rerail") writeFileSync(join(directory, "rules", "a.rerail"), '.id a\n.tags "logging", "observability"\n');
-      if (where === "rerail, unquoted") writeFileSync(join(directory, "rules", "a.rerail"), ".id a\n.tags logging, observability\n");
+      if (where === "rerail, unquoted") writeFileSync(join(directory, "rules", "a.rerail"), ".id a\n.tags logging, observability // not caching\n");
+      if (where === "rerail, on the next line") writeFileSync(join(directory, "rules", "a.rerail"), '.id a\n.tags "logging", /* not caching */\n  observability\n.language python\n');
       return directory;
     };
-    for (const where of ["pack.json", "json", "rerail", "rerail, unquoted"] as const) expect(shippedTags(pack(where), since), where).toEqual(["observability"]);
+    for (const where of ["pack.json", "json", "rerail", "rerail, unquoted", "rerail, on the next line"] as const) expect(shippedTags(pack(where), since), where).toEqual(["observability"]);
   });
 
   it.each([
