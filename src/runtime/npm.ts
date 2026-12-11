@@ -212,12 +212,13 @@ function markRegistryUnusable(error: Error): Error {
 
 /**
  * Whether `error` means the npm registry itself cannot be used for any package (timed out, unreachable, or
- * missing/expired credentials), whether already wrapped by `runNpm` or thrown raw by a runner.
+ * missing/expired credentials), whether already wrapped by `runNpm` or thrown raw by a runner, or is the `cause` of an
+ * error that says more about it (such as an update's, which adds what is still active).
  */
 export function isRegistryUnusable(error: unknown): boolean {
   if (error instanceof CommandTimeoutError) return true;
   if (!(error instanceof Error)) return false;
-  if (REGISTRY_UNUSABLE in error) return true;
+  if (REGISTRY_UNUSABLE in error || (error.cause !== undefined && isRegistryUnusable(error.cause))) return true;
   return NPM_UNAUTHORIZED.test(error.message) || unreachableRegistryReason(error.message) !== undefined;
 }
 
@@ -229,8 +230,11 @@ function unauthorizedError(error: unknown): Error | undefined {
   return markRegistryUnusable(new Error(`npm registry credentials are missing or expired. Run \`npm login\` to refresh them. (${line.trim()})`, { cause: error }));
 }
 
-/** The debug log npm writes for a failed run: `A complete log of this run can be found in: <path>`. */
-const NPM_LOG_PATH = /A complete log of this run can be found in:?\s*(\S[^\r\n]*?)\r?$/mu;
+/**
+ * The debug log npm writes for a failed run: `A complete log of this run can be found in: <path>`, or from npm 8 and
+ * earlier the path alone on the next line, after its `npm ERR!` prefix.
+ */
+const NPM_LOG_PATH = /A complete log of this run can be found in:?[ \t]*(?:\r?\nnpm (?:ERR!|error)[ \t]+)?(\S[^\r\n]*?)\r?$/mu;
 
 /** What a passing network fault calls for: the connection opened and dropped, or never answered in time. */
 const TRY_AGAIN = "This is usually a passing network problem: try again; if it keeps failing, a VPN, proxy or firewall may be cutting the connection.";

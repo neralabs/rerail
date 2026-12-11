@@ -705,7 +705,7 @@ jobs:
             done
 
       # The run of the latest release, the version npm's `latest` points at, which the index compares every run with for
-      # regressions (`--release`): the newest of this repository's runs of release.yml on that version's tag, then of
+      # regressions (`--release`): the newest of this repository's runs, of release.yml on that version's tag or of
       # journeys.yml dispatched by hand, whose review data is of that core. None found only leaves the comparison out.
       - name: Download the latest release's review data
         if: ${{ !cancelled() }}

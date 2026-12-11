@@ -13,6 +13,7 @@ import {
   gitBashShim,
   launcherShim,
   machinePackageSpecs,
+  stoppedUpdateLine,
   validateManagedInstallation,
   type Installation,
   type PackageRegistry,
@@ -916,6 +917,18 @@ describe("NpmPackageRegistry", () => {
     await expect(failed).rejects.toThrow(`${unreachable.message}\nNothing was changed; Rerail 1.0.0 is still active.`);
     await expect(failed).rejects.toHaveProperty("cause", unreachable);
     expect((await updater.status()).current.version).toBe("1.0.0");
+
+    // A channel the person named is recorded though the update stopped: the line says so, not that nothing changed.
+    const onNext = updater.update("next");
+    await expect(onNext).rejects.toThrow(`${unreachable.message}\nRerail 1.0.0 is still active; updates now follow next.`);
+    await expect(onNext).rejects.not.toThrow("Nothing was changed");
+    expect((await updater.status()).channel).toBe("next");
+  });
+
+  it("says once that nothing changed, where the error already says nothing was installed", () => {
+    expect(stoppedUpdateLine("npm failed. Nothing was installed.", "1.0.0")).toBe("Rerail 1.0.0 is still active.");
+    expect(stoppedUpdateLine("could not reach the npm registry (ECONNRESET): the connection was reset.", "1.0.0")).toBe("Nothing was changed; Rerail 1.0.0 is still active.");
+    expect(stoppedUpdateLine("npm failed. Nothing was installed.", "1.0.0", "next")).toBe("Rerail 1.0.0 is still active; updates now follow next.");
   });
 
   it("refuses the update before running any staged code when a signature does not verify", async () => {
@@ -1099,7 +1112,7 @@ describe("NpmPackageRegistry: one engine per machine", () => {
     await expect(run.update).rejects.toThrow(new Error(
       `npm could not install ${engineSpec}, the engine @neralabs/rerail@1.1.0 runs on here (${code}): the registry npm installs from${registry} does not have it. ` +
       `A mirror, proxy or allowlist must carry ${engine} as well as @neralabs/rerail: check the registry in your npm configuration. Nothing was installed.\n` +
-      "Nothing was changed; Rerail 1.0.0 is still active.",
+      "Rerail 1.0.0 is still active.",
     ));
     await expectNothingStaged(run);
   });

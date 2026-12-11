@@ -257,6 +257,10 @@ describe("the review page", () => {
     // Step B went over budget this run, and was within it in the latest release: its square is ringed.
     expect(html).toMatch(/<a class="sq s-1 worse" href="first-day\.html#step-2" title="2\. Step B \(Linux x64\): 20 s \(acceptable 10 s\), scored \+1, worse than in 0\.2\.3, the latest release"/u);
     expect(html, "the key names the release compared with").toContain("Worse than the latest release, 0.2.3");
+    // A version from downloaded review data is escaped wherever the index names it.
+    const odd = renderIndex([now], [JOURNEY], RUN, [], { ...release, records: [{ ...release.records[0]!, core: "0.2.3<b>" }] });
+    expect(odd).not.toContain("0.2.3<b>");
+    expect(odd).toContain("the latest release, 0.2.3&lt;b&gt;, which a square is compared with");
     expect(html, "the release's own squares are never ringed").not.toMatch(/latest release\): [^"]*worse/u);
     // Without the latest release's run, a step that only got worse than the runs before it is not ringed.
     const unbased = renderIndex([now], [JOURNEY], RUN, history);

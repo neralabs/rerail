@@ -922,7 +922,7 @@ export function renderIndex(reviews: readonly JourneyReview[], specs: readonly J
   // Every record of a run is of one candidate; were they not, each is named, so no page passes one off as another.
   const cores = [...new Set(records.map((record) => record.core))];
   const tags = [...new Set(cores.map((core) => releaseCandidate(core).tag))];
-  const compared = releaseVersion === undefined ? "" : `, then the run of the latest release, ${releaseVersion}, which a square is compared with`;
+  const compared = releaseVersion === undefined ? "" : `, then the run of the latest release, ${escapeHtml(releaseVersion)}, which a square is compared with`;
   const rest = `${compared}${earlier.length === 0 ? "" : `, then the ${earlier.length === 1 ? "run" : `${earlier.length} runs`} before this one, newest first`}`;
   const candidate =
     cores.length === 0

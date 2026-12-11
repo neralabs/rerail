@@ -269,6 +269,17 @@ describe.skipIf(process.platform === "win32")("runNpm", () => {
     await expect(runNpm(["view", "@neralabs/rerail"], { env: { PATH: bin } })).rejects.toThrow(`could not reach the npm registry (${named}, ECONNRESET): the connection was reset.`);
   });
 
+  it("names npm's debug log where npm 8 and earlier put it, on the line after its own", () => {
+    const message = "npm ERR! code ECONNRESET\nnpm ERR! A complete log of this run can be found in:\nnpm ERR!     /home/me/.npm/_logs/2026-12-11T19_23_40_943Z-debug-0.log\n";
+    expect(unreachableRegistryReason(message)).toMatch(/ npm's full log: \/home\/me\/\.npm\/_logs\/2026-12-11T19_23_40_943Z-debug-0\.log$/u);
+  });
+
+  it("finds a registry failure in an error's cause, as an update's error carries it", () => {
+    const timedOut = new CommandTimeoutError("npm view", 1_000);
+    expect(isRegistryUnusable(new Error("npm view did not finish. Rerail 1.0.0 is still active.", { cause: timedOut }))).toBe(true);
+    expect(isRegistryUnusable(new Error("npm failed. Rerail 1.0.0 is still active.", { cause: new Error("npm error code E404") }))).toBe(false);
+  });
+
   it("names npm's debug log where npm wrote one", () => {
     const message = "npm error code ECONNRESET\r\nnpm error A complete log of this run can be found in: C:\\Users\\me\\AppData\\Local\\npm-cache\\_logs\\2026-12-11T19_23_40_943Z-debug-0.log\r\n";
     expect(unreachableRegistryReason(message)).toMatch(/ npm's full log: C:\\Users\\me\\AppData\\Local\\npm-cache\\_logs\\2026-12-11T19_23_40_943Z-debug-0\.log$/u);

@@ -769,6 +769,17 @@ async function unlinkIfPresent(path: string): Promise<void> {
   }
 }
 
+/**
+ * The line an update that stopped before switching versions ends with: which version is still active, and that nothing
+ * was changed. Where its error already says nothing was installed, only the first. Where the person named a channel
+ * (`recordedChannel`), it was recorded all the same, and the line says so in place of "nothing was changed".
+ */
+export function stoppedUpdateLine(message: string, active: string, recordedChannel?: string): string {
+  const still = `Rerail ${active} is still active`;
+  if (recordedChannel !== undefined) return `${still}; updates now follow ${recordedChannel}.`;
+  return /Nothing was installed\.\s*$/u.test(message) ? `${still}.` : `Nothing was changed; ${still}.`;
+}
+
 export class ManagedUpdater {
   readonly home: string;
   readonly statePath: string;
@@ -1074,8 +1085,10 @@ export class ManagedUpdater {
         await this.writeState({ ...state, channel: channel ?? state.channel, lastCheckAt: checkedAt }).catch(() => undefined);
         // A staging folder that could not be removed is named in the error (`removeStaging`): something was left.
         if (repairing || !(error instanceof Error) || error instanceof AggregateError) throw error;
-        // The new version is staged apart and the switch had not started: say so, and that running it again is safe.
-        throw new Error(`${error.message}\nNothing was changed; Rerail ${state.current.version} is still active.`, { cause: error });
+        // The new version is staged apart and the switch had not started: say what is still active, and that nothing
+        // else changed unless a channel the person named was recorded above. The error stays its `cause`, which
+        // `isRegistryUnusable` follows.
+        throw new Error(`${error.message}\n${stoppedUpdateLine(error.message, state.current.version, channel !== undefined && channel !== state.channel ? channel : undefined)}`, { cause: error });
       }
       await progress.step(`Switching to Rerail ${next.version}`, async () => await this.writeState({
         schemaVersion: 1,
