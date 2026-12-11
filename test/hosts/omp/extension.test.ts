@@ -688,6 +688,7 @@ describe("OMP conversation-rules extension", () => {
     /** Whether each initialize asked for its session's runtime to be built again. */
     const rebuilds: boolean[] = [];
     const gaps: unknown[] = [];
+    const initialized = new Set<string>();
     const firstPoll = Promise.withResolvers<void>();
     const gapRequested = Promise.withResolvers<void>();
     const ingested: unknown[] = [];
@@ -706,15 +707,19 @@ describe("OMP conversation-rules extension", () => {
       return { arrived: arrived.promise, release: reply.resolve };
     }
 
-    async function initializeReply(body: unknown): Promise<void> {
-      rebuilds.push(z.object({ input: z.object({ rebuild: z.boolean() }) }).parse(body).input.rebuild);
+    async function initializeReply(body: unknown, sessionId: string): Promise<void> {
+      const { input } = z.object({ input: z.object({ rebuild: z.boolean().optional() }).nullish() }).parse(body);
+      rebuilds.push(input?.rebuild === true);
       const reply = heldInitialize;
       heldInitialize = undefined;
       await reply?.();
+      if (!state.down.has(sessionId)) initialized.add(sessionId);
     }
 
-    function recordGap(body: unknown): Response {
-      // Match the native session server's record-gap input. Signal receipt even when it would refuse the payload.
+    function recordGap(body: unknown, sessionId: string): Response {
+      // Signal receipt even when the native session server would refuse the request.
+      gapRequested.resolve();
+      if (!initialized.has(sessionId)) return new Response("native session is not initialized", { status: 400 });
       const gap = z.object({ input: z.object({
         id: z.string().min(1),
         count: z.number().int().positive(),
@@ -724,13 +729,13 @@ describe("OMP conversation-rules extension", () => {
         firstDroppedAt: z.number().int().nonnegative(),
         lastDroppedAt: z.number().int().nonnegative(),
       }) }).safeParse(body);
-      gapRequested.resolve();
       if (!gap.success) return new Response("Invalid gap", { status: 400 });
       gaps.push(gap.data.input);
       return Response.json({ result: null, deliveries: [], entries: [] });
     }
 
-    async function eventReply(operation: string, body: unknown): Promise<Response> {
+    async function eventReply({ operation, sessionId }: { operation: string; sessionId: string }, body: unknown): Promise<Response> {
+      if (operation === "close") initialized.delete(sessionId);
       if (operation === "ingest") ingested.push(z.object({ event: z.object({ json: z.unknown() }) }).parse(body).event.json);
       const answer = operation === "ingest" ? state.ingest : operation === "yield" ? state.yield : undefined;
       return Response.json({ result: null, deliveries: await answer?.() ?? [], entries: [] });
@@ -742,32 +747,51 @@ describe("OMP conversation-rules extension", () => {
       const request = z.object({ operation: z.string(), sessionId: z.string() }).parse(body);
       requests.push(request);
       if (request.operation === "poll") firstPoll.resolve();
-      if (request.operation === "initialize") await initializeReply(body);
+      if (request.operation === "initialize") await initializeReply(body, request.sessionId);
       if (state.down.has(request.sessionId)) throw new TypeError("fetch failed");
-      return request.operation === "record-gap" ? recordGap(body) : eventReply(request.operation, body);
+      return request.operation === "record-gap" ? recordGap(body, request.sessionId) : eventReply(request, body);
     });
     return { state, requests, rebuilds, gaps, ingested, firstPoll: firstPoll.promise, gapRequested: gapRequested.promise, holdInitialize, initializes: (sessionId: string) => requests.filter(r => r.operation === "initialize" && r.sessionId === sessionId).length };
   }
 
-  async function runTimersUntil(request: Promise<void>): Promise<void> {
+  async function advanceUntil(observed: () => boolean, signal?: AbortSignal): Promise<void> {
+    // Each advance yields to real I/O, which can schedule the next timer after the queue empties.
+    while (!observed() && !signal?.aborted && vi.isFakeTimers()) await vi.advanceTimersToNextTimerAsync();
+    expect(observed(), "expected daemon request did not arrive").toBe(true);
+  }
+
+  async function runTimersUntil(request: Promise<void>, signal?: AbortSignal): Promise<void> {
     let arrived = false;
     void request.then(() => { arrived = true; });
-    // Each advance yields to real I/O, which can schedule the next timer after the queue empties.
-    while (!arrived && vi.isFakeTimers()) await vi.advanceTimersToNextTimerAsync();
+    await advanceUntil(() => arrived, signal);
   }
 
   const realSetImmediate = setImmediate;
+  const initializeReplyFailure = "initialize reply failed";
 
-  async function expectInitializeFailure(event: unknown, release: () => void, failure: Error): Promise<void> {
-    const outcome = Promise.resolve(event);
+  function isInitializeReplyFailure(error: unknown): boolean {
+    if (!(error instanceof Error)) return false;
+    return error.message === initializeReplyFailure
+      || (error.cause instanceof Error && error.cause.message === initializeReplyFailure);
+  }
+
+  async function expectPending(outcome: Promise<unknown>): Promise<void> {
     const settled = vi.fn();
     void outcome.then(settled, settled);
     // Let an event that returns or rejects without waiting for initialize finish first.
     await new Promise<void>(done => { realSetImmediate(done); });
     expect(settled).not.toHaveBeenCalled();
-    release();
-    await expect(outcome).rejects.toBe(failure);
   }
+
+  async function expectInitializeFailure(event: unknown, release: () => void): Promise<void> {
+    const outcome = Promise.resolve(event);
+    await expectPending(outcome);
+    release();
+    await expect(outcome).rejects.toSatisfy(isInitializeReplyFailure);
+  }
+
+  const droppedMarkers = (entries: ReadonlyArray<{ customType: string; data: unknown }>) =>
+    entries.filter(entry => entry.customType === EVENTS_DROPPED_ENTRY_TYPE).map(entry => entry.data);
 
   describe("attach retry", () => {
 
@@ -873,17 +897,16 @@ describe("OMP conversation-rules extension", () => {
       await harness.handlers.get("session_start")!({ type: "session_start" }, harness.context);
       expect(daemon.initializes("omp-test-session")).toBe(1);
 
-      // Three failed polls (100, then 100 and 200 of backoff) put the breaker one 400ms wait from asking the host to rebuild.
+      // Three failed polls make the breaker schedule a rebuild, regardless of how far apart the polls are.
       daemon.state.down.add("omp-test-session");
-      await vi.advanceTimersByTimeAsync(400);
-      expect(daemon.requests.filter(r => r.operation === "poll")).toHaveLength(3);
+      await advanceUntil(() => daemon.requests.filter(r => r.operation === "poll").length >= 3, AbortSignal.timeout(5_000));
 
-      // The switch's initialize is held open when the old session's rebuild fires; the daemon has healed by then.
+      // Run the scheduled rebuild while the switch's initialize is held open.
       const held = daemon.holdInitialize();
       const switching = harness.handlers.get("session_switch")!({ type: "session_switch" }, next) as Promise<void>;
       await held.arrived;
       daemon.state.down.delete("omp-test-session");
-      await vi.advanceTimersByTimeAsync(400);
+      await vi.runOnlyPendingTimersAsync();
       held.release();
       await expect(switching).resolves.toBeUndefined();
       await harness.handlers.get("before_agent_start")!({ type: "before_agent_start", prompt: "hello" }, next);
@@ -897,8 +920,6 @@ describe("OMP conversation-rules extension", () => {
       message: { role: "assistant", timestamp: 1, responseId },
       assistantMessageEvent: { type: "text_delta", delta: text },
     });
-    const droppedMarkers = (entries: ReadonlyArray<{ customType: string; data: unknown }>) =>
-      entries.filter(entry => entry.customType === EVENTS_DROPPED_ENTRY_TYPE).map(entry => entry.data);
 
     it("counts an event that waited on a breaker-driven reattach that failed, and records it once the daemon is back", async () => {
       const harness = await createHarness();
@@ -909,14 +930,13 @@ describe("OMP conversation-rules extension", () => {
       await harness.handlers.get("session_start")!({ type: "session_start" }, harness.context);
 
       daemon.state.down.add("omp-test-session");
-      const failure = new TypeError("initialize reply failed");
-      const held = daemon.holdInitialize(failure);
+      const held = daemon.holdInitialize(new TypeError(initializeReplyFailure));
       // Failed polls re-arm the breaker until it asks OMP to rebuild. That attempt waits on the held reply.
       await runTimersUntil(held.arrived);
 
       // The event waits for the failed rebuild, then the runtime it left behind counts it.
       const racing = harness.handlers.get("message_update")!(delta("racing", "while rebuilding"), harness.context);
-      await expectInitializeFailure(racing, held.release, failure);
+      await expectInitializeFailure(racing, held.release);
       expect(droppedMarkers(harness.entries)).toEqual([
         expect.objectContaining({ count: 1, kinds: { "assistant-delta": 1 }, recovered: false }),
       ]);
@@ -939,15 +959,14 @@ describe("OMP conversation-rules extension", () => {
       // The first failed poll opens the breaker; the reload's initialize is held open.
       daemon.state.down.add("omp-test-session");
       await runTimersUntil(daemon.firstPoll);
-      const failure = new TypeError("initialize reply failed");
-      const held = daemon.holdInitialize(failure);
+      const held = daemon.holdInitialize(new TypeError(initializeReplyFailure));
       const reload = harness.commands.get("cosine-rules")!("reload", { ui: { notify() {} } });
       const reloadError = Promise.resolve(reload).then(() => undefined, (error: unknown) => error);
       await held.arrived;
 
       const racing = harness.handlers.get("message_update")!(delta("racing", "while reloading"), harness.context);
-      await expectInitializeFailure(racing, held.release, failure);
-      expect(await reloadError).toBe(failure);
+      await expectInitializeFailure(racing, held.release);
+      expect(await reloadError).toSatisfy(isInitializeReplyFailure);
       expect(droppedMarkers(harness.entries)).toEqual([
         expect.objectContaining({ count: 1, kinds: { "assistant-delta": 1 }, recovered: false }),
       ]);
@@ -969,16 +988,20 @@ describe("OMP conversation-rules extension", () => {
       // The host re-attaches the same session while the daemon is out; a delta waits on that attach, which fails and counts it.
       daemon.state.down.add("omp-test-session");
       const held = daemon.holdInitialize();
-      const attaching = expect(harness.handlers.get("session_tree")!({ type: "session_tree" }, harness.context) as Promise<void>).rejects.toThrow("fetch failed");
+      const attaching = harness.handlers.get("session_tree")!({ type: "session_tree" }, harness.context);
+      const counted = harness.handlers.get("message_update")!(delta("streaming", "Guest checkout "), harness.context);
+      const outcomes = Promise.allSettled([attaching, counted]);
       await held.arrived;
-      const counted = expect(harness.handlers.get("message_update")!(delta("streaming", "Guest checkout "), harness.context) as Promise<void>).rejects.toThrow("fetch failed");
       held.release();
-      await Promise.all([attaching, counted]);
+      const failed = { status: "rejected", reason: expect.objectContaining({ message: "fetch failed" }) };
+      expect(await outcomes).toEqual([failed, failed]);
       expect(droppedMarkers(harness.entries)).toEqual([expect.objectContaining({ count: 1, kinds: { "assistant-delta": 1 }, recovered: false })]);
 
-      // The retry attaches onto the runtime the session already had, so nothing resets its streamed messages.
+      // Observe the retry before ending the message. The old client alone could still send the full text.
       daemon.state.down.delete("omp-test-session");
-      await vi.advanceTimersByTimeAsync(1_000);
+      const retry = daemon.holdInitialize();
+      await runTimersUntil(retry.arrived, AbortSignal.timeout(5_000));
+      retry.release();
 
       const message = { role: "assistant", timestamp: 1, responseId: "streaming", content: [{ type: "text", text: "Guest checkout remains available." }], stopReason: "stop" };
       await harness.handlers.get("message_end")!({ type: "message_end", message }, harness.context);
@@ -1268,9 +1291,13 @@ describe("OMP conversation-rules extension", () => {
       // The retry's initialize is held open, so the tool call waits on an attach that is about to fail again.
       const held = daemon.holdInitialize();
       await runTimersUntil(held.arrived);
-      const call = harness.handlers.get("tool_call")!(toolCall("call-1"), harness.context);
+      const call = Promise.resolve(harness.handlers.get("tool_call")!(toolCall("call-1"), harness.context));
+      await expectPending(call);
       held.release();
       await expect(call).resolves.toBeUndefined();
+      expect(droppedMarkers(harness.entries)).toEqual([
+        expect.objectContaining({ count: 1, kinds: { call: 1 }, recovered: false }),
+      ]);
       expect(hookFailures(stderr)).toEqual([]);
       vi.useRealTimers();
     });
