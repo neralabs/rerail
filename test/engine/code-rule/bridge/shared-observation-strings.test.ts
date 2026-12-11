@@ -1,12 +1,12 @@
 import { Dir, existsSync } from "node:fs";
-import { rename, writeFile } from "node:fs/promises";
+import { rename, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { type ObservedSource, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { linkFolder } from "../../../support/platform/links.js";
-import { auditor, checkoutsAt, createBridge, git, holdDiscovery, registerBridgeCleanup, response, workingIn, workspace } from "./support/bridge-harness.js";
+import { auditor, checkoutsAt, createBridge, git, holdDiscovery, passes, registerBridgeCleanup, releases, response, workingIn, workspace } from "./support/bridge-harness.js";
 import { discovery } from "./support/bridge-mocks.js";
 import { CheckedStrings, readHeapStrings } from "./support/heap-strings.js";
 
@@ -132,6 +132,44 @@ it("shares strings with a linked checkout when the main .git is a directory link
     await bridge.openWorkspace(basename(checkout));
     await bridge.settleWalk();
   }
+
+  const strings = new CheckedStrings();
+  capture(repository.readers.at(root)?.state.observed, strings);
+  capture(repository.readers.at(linked)?.state.observed, strings);
+  expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
+}, 30_000);
+
+it("shares strings restored after a deletion audit rejects", async () => {
+  const root = await workspace();
+  const { linked } = await seedCheckouts(root, false);
+  const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
+  const options = { readers: repository.readers };
+  const submitted = Promise.withResolvers<void>();
+  const reject = Promise.withResolvers<void>();
+  releases.push(reject.resolve);
+  const codeRules = auditor(async (id, batch) => {
+    if (id === "first" && batch.edits.some(edit => edit.path === path && edit.deleted === true)) {
+      submitted.resolve();
+      await reject.promise;
+      throw new Error("Deletion audit rejected");
+    }
+    return response(batch);
+  });
+  const first = createBridge(root, codeRules, options);
+  await first.openWorkspace("first");
+  await first.settleWalk();
+  await unlink(join(root, path));
+  const turn = first.checkpoint("turn");
+  passes.push(turn.catch(() => undefined));
+  await submitted.promise;
+  expect(repository.readers.at(root)?.state.observed.has(path)).toBe(false);
+
+  const peer = createBridge(linked, codeRules, options);
+  await peer.openWorkspace("peer");
+  await peer.settleWalk();
+  reject.resolve();
+  await turn;
+  await first.settleWalk();
 
   const strings = new CheckedStrings();
   capture(repository.readers.at(root)?.state.observed, strings);
