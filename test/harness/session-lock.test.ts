@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, constants, existsSync, openSync, readFileSync, renameSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, existsSync, lstatSync, openSync, readFileSync, renameSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { appendFile, mkdir, mkdtemp, open, readFile, rename, rm, truncate, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pendingPath, persistPending, routeDeliveries, withSessionLock } from "../../src/harness/hook-adapter.js";
+import { pendingPath, persistPending, routeDeliveries, sessionFilesMayExist, withSessionLock } from "../../src/harness/hook-adapter.js";
 import * as hookHost from "../../src/harness/hook-host.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
@@ -289,6 +289,25 @@ describe("session file operations on idle hooks", () => {
     await expect(withSessionLock(root, "claude-code", "session-1", lock =>
       lock.released(async () => "answered"), timing)).resolves.toBe("answered");
     expect(writePaths()).not.toContain(lockPath(root));
+  });
+
+  it("takes the lock after an idle reply when Windows refuses to stat the lock file", async () => {
+    const root = await lockRoot();
+    const file = lockPath(root);
+    const pending = pendingPath(root, "claude-code", "session-1");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const stat = vi.mocked(lstatSync).mockImplementation((path, options) => {
+      if (path === file) throw Object.assign(new Error("The lock file is busy"), { code: "EPERM" });
+      return fs.lstatSync(path, options);
+    });
+    try {
+      await expect(withSessionLock(root, "claude-code", "session-1", async lock => {
+        await lock.released(async () => "idle", () => sessionFilesMayExist(lock, pending));
+        return existsSync(file);
+      }, { lazy: true, platform: "win32" })).resolves.toBe(true);
+    } finally {
+      stat.mockReset();
+    }
   });
 
   it("does not remove a missing pending file when the hook carries its steer directly", async () => {
