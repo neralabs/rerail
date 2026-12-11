@@ -6,7 +6,7 @@ import { type ObservedSource, type SourceObservationCache } from "../../../../sr
 import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { linkFolder } from "../../../support/platform/links.js";
-import { auditor, checkoutsAt, createBridge, git, holdDiscovery, passes, registerBridgeCleanup, releases, response, workingIn, workspace } from "./support/bridge-harness.js";
+import { auditor, checkoutsAt, createBridge, git, passes, registerBridgeCleanup, releases, response, workingIn, workspace } from "./support/bridge-harness.js";
 import { discovery } from "./support/bridge-mocks.js";
 import { CheckedStrings, readHeapStrings } from "./support/heap-strings.js";
 
@@ -89,17 +89,15 @@ async function capturePair(donor: Holder, recipient: Holder, strings: CheckedStr
   await first.openWorkspace("first");
   await first.settleWalk();
   await first.settleWorktreeWalk();
-  const state = repository.readers.at(root)?.state;
-  const walked = (folder: string) => state?.view.snapshot(basename(folder))?.sources;
-  capture(donor === "walk" ? walked(linked) : state?.observed, strings);
-  if (recipient === "walk") {
-    capture(walked(receiver), strings);
-  } else {
+  if (recipient === "reader") {
     const second = createBridge(receiver, codeRules, options);
     await second.openWorkspace("second");
     await second.settleWalk();
-    capture(repository.readers.at(receiver)?.state.observed, strings);
   }
+  const state = repository.readers.at(root)?.state;
+  const walked = (folder: string) => state?.view.snapshot(basename(folder))?.sources;
+  capture(donor === "walk" ? walked(linked) : state?.observed, strings);
+  capture(recipient === "walk" ? walked(receiver) : repository.readers.at(receiver)?.state.observed, strings);
 }
 
 it("keeps one relative path and digest for each pair of checkout readers and walks", async () => {
@@ -196,9 +194,12 @@ it("shares cached strings when a checkout reopens beside an active peer", async 
   const peer = createBridge(linked, codeRules, options);
   await peer.openWorkspace("peer");
   await peer.settleWalk();
+  const openSource = vi.fn(async () => undefined);
+  discovery.opens.set(join(root, path), [openSource]);
   const reopened = createBridge(root, codeRules, options);
   await reopened.openWorkspace("reopened");
   await reopened.settleWalk();
+  expect(openSource).not.toHaveBeenCalled();
 
   const strings = new CheckedStrings();
   capture(repository.readers.at(linked)?.state.observed, strings);
@@ -226,20 +227,21 @@ it("shares a resumed reader's held observation with a checkout opened during sus
   const peer = createBridge(linked, codeRules, options);
   await peer.openWorkspace("peer");
   await peer.settleWalk();
-  const resumed = createBridge(root, codeRules, { ...options, resume: resume! });
-  const listing = holdDiscovery("directories", root);
-  const strings = new CheckedStrings();
-  try {
-    await resumed.openWorkspace("first");
-    await listing.entered;
-    const restored = repository.readers.at(root)?.state.observed;
-    expect(restored?.get(path)).toEqual(resume?.held.get(path));
-    capture(restored, strings);
-    capture(repository.readers.at(linked)?.state.observed, strings);
-  } finally {
-    listing.release();
-  }
+  let restored: ReadonlyMap<string, ObservedSource> | undefined;
+  const resumed = createBridge(root, {
+    ...codeRules,
+    walkView: () => {
+      restored ??= new Map(repository.readers.at(root)?.state.observed);
+      return codeRules;
+    },
+  }, { ...options, resume: resume! });
+  await resumed.openWorkspace("first");
   await resumed.settleWalk();
+
+  expect(restored?.get(path)).toEqual(resume?.held.get(path));
+  const strings = new CheckedStrings();
+  capture(restored, strings);
+  capture(repository.readers.at(linked)?.state.observed, strings);
   expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
 }, 30_000);
 

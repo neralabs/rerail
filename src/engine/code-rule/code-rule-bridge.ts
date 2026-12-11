@@ -5444,7 +5444,7 @@ export class CodeRuleBridge {
     for (const edit of edits.filter(edit => !underBaselineRoot(gone, edit.path))) {
       const before = walk.previous.get(edit.path);
       if (before === undefined) this.#unobserve(edit.path);
-      else this.#keepObservation(before);
+      else this.#observe(before);
     }
   }
 
