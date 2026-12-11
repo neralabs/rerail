@@ -16,7 +16,8 @@ function escapePointerToken(token: string): string {
 
 /** Describe a repeated key the way the engine does: "duplicate key `kind` at /clauses/0/forbid". */
 export function describeDuplicateJsonKey({ pointer, key }: DuplicateJsonKey): string {
-  return `duplicate key \`${key}\` at ${pointer === "" ? "/" : pointer}`;
+  const location = pointer === "" ? "/" : /[.!?\s]$/u.test(pointer) ? JSON.stringify(pointer) : pointer;
+  return `duplicate key \`${key}\` at ${location}`;
 }
 
 class Scanner {

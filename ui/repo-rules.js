@@ -29,7 +29,8 @@ function rulesWords(started, counts) {
  * 12 rules", "Set up · No rules added", "Not set up · no rules run". One checkout goes unsaid.
  */
 export function repoLine(repo, counts) {
-  const checkouts = repo.checkoutCount > 1 ? [`${fmt(repo.checkoutCount)} checkouts`] : [];
+  const count = repo.activeCheckoutCount ?? repo.checkoutCount;
+  const checkouts = count > 1 ? [`${fmt(count)} checkouts`] : [];
   const state = repo.setUp ? ["Set up", ...rulesWords(repo.started, counts)] : ["Not set up", "no rules run"];
   return [...state, ...checkouts].join(" · ");
 }

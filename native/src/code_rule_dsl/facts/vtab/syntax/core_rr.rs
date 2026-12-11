@@ -602,6 +602,8 @@ pub(super) struct CoreRows {
     src_line: Vec<[i64; 3]>,
     split_line: Vec<[i64; 3]>,
     lf_line: Vec<[i64; 3]>,
+    /// `clone_line(d, i, l, before, after)` (`logic::strings::clone_lines`).
+    clone_line: Vec<[i64; 5]>,
     line_count: Vec<[i64; 2]>,
     str_part: Vec<[i64; 5]>,
     str_part_start: Vec<[i64; 4]>,
@@ -848,6 +850,14 @@ impl CoreRows {
     /// A withheld document's one row: its first error (`verdict`).
     pub(super) fn withheld(&mut self, p: &Projected, (l, msg): &(u32, String), string: &mut dyn FnMut(&str) -> usize) {
         self.syntax_error.push([i64::from(p.key), i64::from(*l), string(msg) as i64]);
+    }
+
+    /// A file's `clone_line` rows: its lines as `split_line` splits them, those a duplicate-code check counts, each with
+    /// its index among them and the rolling hash before and after it (`logic::strings::clone_lines`).
+    pub(super) fn clone_lines(&mut self, p: &Projected, hash_comments: bool) {
+        let key = i64::from(p.key);
+        let rows = crate::code_rule_dsl::logic::strings::clone_lines::clone_lines(hash_comments, Lines::split_python(&p.facts.source));
+        self.clone_line.extend(rows.into_iter().map(|[i, l, before, after]| [key, i, l, before, after]));
     }
 
     /// A document's rows: its source-text spans (a file's own, `own_text`; a guest's text is part of its file's), and
@@ -1140,6 +1150,7 @@ impl CoreRows {
             ("src_line", make(&["d", "l", "sp"], &self.src_line, [false, false, false], atom)),
             ("split_line", make(&["d", "l", "t"], &self.split_line, [false, false, true], atom)),
             ("lf_line", make(&["d", "l", "t"], &self.lf_line, [false, false, true], atom)),
+            ("clone_line", make(&["d", "i", "l", "before", "after"], &self.clone_line, [false; 5], atom)),
             ("line_count", pair(&["d", "k"], &self.line_count)),
             ("str_part", make(&["lit", "i", "v", "at", "spec"], &self.str_part, [false, false, true, false, false], atom)),
             ("str_part_word", make(&["lit", "i", "w", "at", "spec"], &self.str_part_word, [false, false, true, false, false], atom)),

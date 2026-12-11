@@ -145,15 +145,6 @@ interface InitializeOptions {
   onlyIfCurrent?: boolean;
 }
 
-/** A repository indexed within this never shows `indexing` in the footer, so a quick open does not flicker it. */
-const INDEXING_SHOWN_AFTER_MS = 500;
-
-/** The live runtime's repository indexing, which the footer shows while it lasts. */
-interface Indexing {
-  client: NativeSessionClient;
-  done: boolean;
-}
-
 /** The OMP adapter's delivery boundary, shared by live detection and local previews. */
 export function deliverOmpGuidance(pi: Pick<ExtensionAPI, "sendMessage">, delivery: AdapterDelivery): Promise<void> {
   // A preview bypasses detection; it records no steer receipt because no runtime session owns it.
@@ -179,7 +170,6 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
     const codeRuleTools = new Map<string, string>();
     let semantic: NativeSemanticToolRuntime | undefined;
     let remote: NativeSessionClient | undefined;
-    let indexing: Indexing | undefined;
     /** The session OMP is in: set when a session event delivers it, so a runtime of a session OMP left cannot write into this one. */
     let liveSessionId: string | undefined;
     /** Each session this extension built, so a rebuild keeps the lineage its first build took. */
@@ -196,8 +186,7 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
       remote = undefined;
       activeSession = undefined;
       semantic = undefined;
-      indexing = undefined;
-      presentation.indexing(false);
+      presentation.clearIndexing();
       // The runtime that replaces this one saw none of the deltas of the messages streaming now, so each is marked dropped
       // for its end to send the whole text again; the deltas still in flight settle against a runtime that is no longer live.
       for (const messageId of streamedMessages) droppedDeltaMessages.add(messageId);
@@ -467,26 +456,8 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
       guardCompactions();
       presentation.start(ctx);
       // A rebuilt session indexes again behind its new evaluator.
-      if (remote !== undefined && (options_.rebuild === true || indexing?.client !== remote)) watchIndexing(remote);
-    };
-
-    /**
-     * Shows `indexing` in the footer while the daemon indexes the repository the attached runtime checks. Nothing waits
-     * for it: until it ends, the session's tool calls, results and turn ends go on without code rules.
-     */
-    const watchIndexing = (client: NativeSessionClient): void => {
-      const watched: Indexing = { client, done: false };
-      const shown = setTimeout(() => {
-        if (indexing === watched && !watched.done) presentation.indexing(true);
-      }, INDEXING_SHOWN_AFTER_MS);
-      shown.unref();
-      // A daemon that cannot say clears the footer: its runtime reports its own faults.
-      void client.awaitCodeRules().catch(() => undefined).finally(() => {
-        watched.done = true;
-        clearTimeout(shown);
-        if (indexing === watched) presentation.indexing(false);
-      });
-      indexing = watched;
+      const client = remote;
+      if (client !== undefined) presentation.watchIndexing(client, () => client.awaitCodeRules(), { rebuild: options_.rebuild === true });
     };
 
     // Internal testing: each family of tools and `/cosine-rules` only while its experiment is on in OMP's process.
