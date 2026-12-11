@@ -1391,7 +1391,9 @@ Minor ways another OS user on the same machine could see Rerail's secrets or sta
   time between the two is not short. A Claude Code or Codex hook checks before it
   waits for its session's lock, up to 30 s (`LOCK_WAIT_MS`); so does a Cursor hook, and one that reads its transcript
   then sends each new line, and its own event, on that one check. A proof the hook's start check got counts for up to
-  12 s (`HOOK_DAEMON_WAIT_MS`). After Windows has answered, the event's own connection can wait up to 30 s for a free
+  12 s (`HOOK_DAEMON_WAIT_MS`). A one-shot tool hook that looks up the running daemon without `RERAIL_ENGINE_SOCKET`
+  can also reuse a proof from that check for the same daemon record, for at most 12 s. The event stream and ordinary
+  daemon lookups still ask for a fresh proof. After Windows has answered, the event's own connection can wait up to 30 s for a free
   instance of a busy pipe, as Node's connect does (the check's own wait for an instance, `ENGINE_ANSWER_WAIT_MS`, is
   as long). If the daemon ends in that time and another user creates a pipe of that name, that user gets the event and
   the capability. The other user cannot end the daemon to open that window. What would close it: the same check on

@@ -29,7 +29,7 @@ import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./daemon/engine-proof.js";
-import { untakenFor } from "../engine/storage/hook-records/untaken-events.js";
+import { hasUntakenEvents, untakenFor } from "../engine/storage/hook-records/untaken-events.js";
 import { schemaUpgradeUnderway, type SchemaUpgrade } from "../engine/storage/schema-upgrade.js";
 import { formatDuration } from "../engine/storage/duration.js";
 import { databasePipeListed, enginePipeListed, isNamedPipe, listPipes, pipeListed, pipeNameOf, pipeServer, type PipeServer, type PipeServerAnswer } from "./daemon/engine-pipe.js";
@@ -1009,7 +1009,38 @@ const PROOF_VERDICT: Readonly<Record<EngineProofAnswer, ProofVerdict>> = { prove
  * How long a reader of a state file gives the engine's proof ({@link recordedDaemon}): its limit, and whether a Windows
  * pipe whose instances are all taken is first waited for until one is free (`EngineProofOptions.waitForInstance`).
  */
-type ProofWait = { timeoutMs: number } & Pick<EngineProofOptions, "waitForInstance">;
+type ProofWait = { timeoutMs: number; hookDeadline?: number | undefined } & Pick<EngineProofOptions, "waitForInstance">;
+
+interface HookStartProof {
+  readonly endpoint: string;
+  readonly when: number;
+  readonly elapsedAt: number;
+}
+
+const hookStartProofs = new WeakMap<DaemonMachine, HookStartProof>();
+
+/** Match the same daemon record and addresses before reusing a proof for a different request. */
+function hookProofEndpoint(state: DaemonState): string {
+  return JSON.stringify([state.pid, state.startedAt, state.kernelSocketPath.toLowerCase(), state.accessToken, state.url, state.tlsFingerprint256]);
+}
+
+function noteEngineProof(machine: DaemonMachine, state: DaemonState, accessToken: string, wait: ProofWait): void {
+  noteProof(machine, state.kernelSocketPath, accessToken);
+  if (wait.waitForInstance === true && machine.platform === "win32") {
+    hookStartProofs.set(machine, { endpoint: hookProofEndpoint(state), when: Date.now(), elapsedAt: performance.now() });
+  }
+}
+
+/** Only the hook's own start check can stand for this lookup, for at most one hook wait. */
+function provedAtHookStart(state: DaemonState, machine: DaemonMachine, deadline: number | undefined): boolean {
+  if (deadline === undefined) return false;
+  const proof = hookStartProofs.get(machine);
+  const now = Date.now();
+  return proof !== undefined && proof.when <= now
+    && proof.when >= Math.max(now, deadline) - HOOK_DAEMON_WAIT_MS
+    && performance.now() - proof.elapsedAt <= HOOK_DAEMON_WAIT_MS
+    && proof.endpoint === hookProofEndpoint(state);
+}
 
 /**
  * Whether the daemon `state` records may still run, as this user's: the one check every reader of a state file makes
@@ -1043,8 +1074,8 @@ async function recordedDaemon(state: DaemonState, machine: DaemonMachine, wait: 
  * in, read by `readDeadline`, the lookup's own limit, decides whether it is the daemon that wrote the record
  * ({@link olderDaemon}).
  */
-async function lookedUpEngine(state: DaemonState, machine: DaemonMachine, timeoutMs: number, readDeadline: number): Promise<RecordedEngine> {
-  const recorded = await proofVerdict(state, machine, { timeoutMs });
+async function lookedUpEngine(state: DaemonState, machine: DaemonMachine, wait: ProofWait, readDeadline: number): Promise<RecordedEngine> {
+  const recorded = await proofVerdict(state, machine, wait);
   return recorded === "no-proof" ? olderDaemon(state, machine, readDeadline) : recorded;
 }
 
@@ -1057,6 +1088,7 @@ async function lookedUpEngine(state: DaemonState, machine: DaemonMachine, timeou
  * elevated terminal or agent session.
  */
 async function windowsRecordedDaemon(state: DaemonState, signalable: boolean, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
+  if (provedAtHookStart(state, machine, wait.hookDeadline)) return "alive";
   if (!enginePipeExists(state, machine)) return "gone";
   return await engineVerdict(state, signalable, machine, wait);
 }
@@ -1076,7 +1108,7 @@ async function windowsRecordedDaemon(state: DaemonState, signalable: boolean, ma
 async function engineVerdict(state: DaemonState, signalable: boolean, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
   if (state.accessToken === undefined) return signalable ? "alive" : "gone";
   const answer = await machine.capabilityProof(state.kernelSocketPath, state.accessToken, wait.timeoutMs, wait);
-  if (answer === "proved") noteProof(machine, state.kernelSocketPath, state.accessToken);
+  if (answer === "proved") noteEngineProof(machine, state, state.accessToken, wait);
   return answer === "no-proof" ? noProofVerdict(state, signalable) : PROOF_VERDICT[answer];
 }
 
@@ -1241,11 +1273,15 @@ export async function lookupDaemon(
   probeTimeoutMs: number = PROBE_TIMEOUT_MS,
   readLimitMs: number = probeTimeoutMs,
 ): Promise<DaemonLookup> {
+  return await lookupDaemonWithin(home, machine, { timeoutMs: probeTimeoutMs, readLimitMs });
+}
+
+async function lookupDaemonWithin(home: string, machine: DaemonMachine, wait: ProofWait & { readLimitMs: number }): Promise<DaemonLookup> {
   const stateFile = join(home, DAEMON_STATE_FILE);
   const state = await readDaemonState(stateFile, machine.platform);
   if (state === undefined) return { status: "absent" };
-  const deadline = Date.now() + readLimitMs;
-  const found = await checkedLookup(stateFile, state, machine, probeTimeoutMs, deadline);
+  const deadline = Date.now() + wait.readLimitMs;
+  const found = await checkedLookup(stateFile, state, machine, wait, deadline);
   if (foundRunning(found) || found.status === "absent" || recordedProcess(home, state, machine, deadline) !== "not-ours") return found;
   await rm(stateFile, { force: true });
   return { status: "absent", notDaemon: state.pid };
@@ -1255,9 +1291,9 @@ export async function lookupDaemon(
  * What the pid, the engine's proof and the health probe make of the daemon `state` records, within `probeTimeoutMs`;
  * the start of a daemon whose engine has no proof is read by `readDeadline` (epoch ms), the lookup's own limit.
  */
-async function checkedLookup(stateFile: string, state: DaemonState, machine: DaemonMachine, probeTimeoutMs: number, readDeadline: number): Promise<DaemonLookup> {
-  const deadline = Date.now() + probeTimeoutMs;
-  const recorded = await lookedUpEngine(state, machine, probeTimeoutMs, readDeadline);
+async function checkedLookup(stateFile: string, state: DaemonState, machine: DaemonMachine, wait: ProofWait, readDeadline: number): Promise<DaemonLookup> {
+  const deadline = Date.now() + wait.timeoutMs;
+  const recorded = await lookedUpEngine(state, machine, wait, readDeadline);
   // A pid no process holds, a process this user may not signal whose engine does not prove the capability, and on
   // Windows a pid without its engine pipe: the state is stale, and its URL is never probed.
   if (recorded === "gone") {
@@ -1909,9 +1945,16 @@ export type HookDaemon = { status: "running"; endpoint: EngineEndpoint } | Exclu
  * ({@link daemonServesPackage}), is replaced as `daemonEngineEndpoint(true)` replaces it, so steering carries on with
  * this package's engine; with `replaceOtherPackage` false it is taken as `daemonEngineEndpoint(false)` takes it, which
  * the event stream asks after its first event, so a stream that outlives `rerail update` keeps the newer daemon.
+ * On Windows a one-shot hook may reuse the proof from its start check; the event stream asks for a fresh proof.
  */
-export async function runningDaemonEngineEndpoint(deadline?: number, machine: DaemonMachine = THIS_MACHINE, replaceOtherPackage = true): Promise<HookDaemon> {
-  const lookup = await patientLookup(defaultRerailHome(machine.env), machine, deadline);
+export async function runningDaemonEngineEndpoint(
+  deadline?: number, machine: DaemonMachine = THIS_MACHINE, replaceOtherPackage = true, caller: "hook" | "stream" = "hook",
+): Promise<HookDaemon> {
+  const home = defaultRerailHome(machine.env);
+  const first = await lookupDaemonWithin(home, machine, {
+    timeoutMs: PROBE_TIMEOUT_MS, readLimitMs: PROBE_TIMEOUT_MS, hookDeadline: caller === "hook" ? deadline : undefined,
+  });
+  const lookup = await patientLookup(home, machine, deadline, first);
   if (!foundRunning(lookup)) return lookup;
   const endpoint = await daemonServesPackage(lookup, PACKAGE_ROOT)
     ? engineEndpointOf(lookup.state)
@@ -1923,10 +1966,11 @@ export async function runningDaemonEngineEndpoint(deadline?: number, machine: Da
  * The daemon the home records, when a hook already waited its whole wait for it and left an event it has not taken
  * since (`untakenFor`): its event loop has not run since then, so a hook asks it nothing and leaves its event behind
  * that one. Only an event in the folder the daemon watches counts (`DaemonState.untakenFolder`), and only while the
- * daemon may still run (`recordedDaemonMayRun`). Reads two files, and on Linux connects once; waits for nothing.
+ * daemon may still run (`recordedDaemonMayRun`). With no event file, the hook reads no daemon state.
  */
 export async function daemonLeftEventUntaken(machine: DaemonMachine = THIS_MACHINE): Promise<DaemonState | undefined> {
   const home = defaultRerailHome(machine.env);
+  if (!hasUntakenEvents(home)) return undefined;
   // A state file that cannot be read says nothing here: the hook asks the daemon, which records why it failed.
   const state = await readDaemonState(join(home, DAEMON_STATE_FILE), machine.platform).catch(() => undefined);
   if (state?.untakenFolder === undefined || !untakenFor(home, state.pid, state.untakenFolder)) return undefined;

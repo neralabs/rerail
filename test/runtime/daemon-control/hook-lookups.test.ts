@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { PACKAGE_ROOT } from "../../../src/engine/index.js";
+import { leaveUntaken, PACKAGE_ROOT, UNTAKEN_EVENTS_DIR, UNTAKEN_WATCH_MARK } from "../../../src/engine/index.js";
 import {
   DAEMON_STATE_FILE, daemonLeftEventUntaken, lookupDaemon,
   recordedDaemonStatusForEvent, runningDaemonEngineEndpoint, type DaemonState,
@@ -59,13 +59,29 @@ it("lists pipes and proves the Windows engine once for the start check and event
 
   expect((await lookupDaemon(home, machine)).status).toBe("running");
   expect({ listings: pipes.mock.calls.length, proofs: capabilityProof.mock.calls.length }).toEqual({ listings: 2, proofs: 2 });
+
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + HOOK_DAEMON_WAIT_MS + 1);
+  try {
+    expect((await runningDaemonEngineEndpoint(deadline, machine)).status).toBe("running");
+    expect({ listings: pipes.mock.calls.length, proofs: capabilityProof.mock.calls.length }).toEqual({ listings: 3, proofs: 3 });
+  } finally {
+    clock.mockRestore();
+  }
 });
 
-it("does not read daemon.json to find an untaken event when no event file exists", async () => {
-  const { home } = await recordDaemon("engine.sock", "folder-1");
-  const machine = fakeMachine("linux", { env: { ...process.env, RERAIL_HOME: home } });
+it("reads no daemon.json before an untaken event arrives, then finds the event on the next check", async () => {
+  const pipe = "rerail-untaken-test";
+  const { home, state } = await recordDaemon(`\\\\.\\pipe\\${pipe}`, "folder-1");
+  const machine = fakeMachine("win32", { env: { ...process.env, RERAIL_HOME: home }, kill: () => true, pipes: () => [pipe] });
+  const folder = join(home, UNTAKEN_EVENTS_DIR);
+  await mkdir(folder);
+  await writeFile(join(folder, UNTAKEN_WATCH_MARK), "folder-1");
   vi.mocked(readFile).mockClear();
 
   expect(await daemonLeftEventUntaken(machine)).toBeUndefined();
   expect(vi.mocked(readFile)).not.toHaveBeenCalled();
+
+  await leaveUntaken(home, state.pid, "{}", Date.now());
+  expect(await daemonLeftEventUntaken(machine)).toEqual(state);
+  expect(vi.mocked(readFile)).toHaveBeenCalledTimes(1);
 });

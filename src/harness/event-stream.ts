@@ -188,7 +188,7 @@ async function endpointOrWhyNot(event: AdapterEvent, replaceOtherPackage: boolea
   const named = process.env.RERAIL_ENGINE_SOCKET;
   if (named !== undefined) return await engineEndpointAt(named, deadline);
   if (event.kind === "session-start" || autostartOff()) return await daemonEngineEndpoint(replaceOtherPackage, deadline);
-  const daemon = await runningDaemonEngineEndpoint(deadline, undefined, replaceOtherPackage);
+  const daemon = await runningDaemonEngineEndpoint(deadline, undefined, replaceOtherPackage, "stream");
   if (daemon.status === "running") return daemon.endpoint;
   if (daemon.status === "absent") launchAutostart();
   throw new Error(lostEventReason(daemon));
