@@ -21,11 +21,11 @@ identity:
   summary: >-
     A checklist rubric for evaluating tests in a Rerail pull request: 7 criteria in 5 lenses,
     22 pass, fail, or not-applicable predicates (2 mechanical, 20 judged). Each predicate is either
-    mechanical (a named CI check run or command decides it) or judged (a reviewer decides it from
-    the diff, the base checkout, the pull request description, and the review thread). Blocking
-    proof and repository-gate criteria (reproduction, repo_gates) drive the primary metric
-    (proof_and_gates_score); layering, determinism, restraint, and review-conduct failures are
-    reported as advisory findings.
+    mechanical (a named CI check run step or command decides it) or judged (a reviewer decides it
+    from the diff, the base checkout, the pull request description, and the review thread).
+    Blocking proof and repository-gate criteria (reproduction, repo_gates) drive the primary metric
+    (proof_and_gates_score); failures in the advisory criteria (layer, clocks, conciseness,
+    contracts, review_conduct) are reported as advisory_findings.
   created: '2026-12-09'
   last_changed: '2026-12-11'
 
@@ -49,26 +49,28 @@ reporting:
     - name: proof_and_gates_score
       interpretation: >-
         Mean over the applicable criteria in the blocking proof and repository-gate subset
-        (reproduction, repo_gates), floored to 0.0 whenever a bug_fix, feature, or pack pull
-        request has no test that fails on base (reproduction.1 fails because no test proves the
-        changed behaviour). A test diff clears the blocking testing bar at 1.0 (every applicable
-        proof and repository-gate predicate passes). Keeping the primary metric on proof and gates
-        — with a 0.0 floor for untested changes — prevents an untested fix from outscoring tested
-        pull requests that trigger non-blocking style findings.
+        (reproduction, repo_gates), floored to 0.0 whenever reproduction scores 0.0 on a bug_fix,
+        feature, or pack pull request (reproduction.1 fails and no added or modified case passes
+        reproduction.2 — either because no test cases were added or modified so reproduction.2 is
+        n/a, or because reproduction.2 also fails). A test diff clears the blocking testing bar at
+        1.0 (every applicable proof and repository-gate predicate passes). Keeping the primary
+        metric on proof and gates — with a 0.0 floor when reproduction scores 0.0 — prevents an
+        untested fix from outscoring tested pull requests that trigger non-blocking findings.
       direction: higher_is_better
     - name: advisory_findings
       interpretation: >-
-        The failed predicates under the non-blocking lenses (layering, determinism, restraint, and
-        review_conduct), each citing the test file and line and the in-place remedy (simplify,
-        collapse, move down a layer, or remove unrelated tests). Reported as a list of findings
-        rather than folded into proof_and_gates_score.
+        The failed predicates under the advisory criteria (layer, clocks, conciseness, contracts,
+        and review_conduct — i.e., the layering, determinism, and restraint lenses plus the
+        review_conduct criterion in invariants), each citing the test file and line and the
+        in-place remedy (simplify, collapse, move down a layer, or remove unrelated tests).
+        Reported as a list of findings rather than folded into proof_and_gates_score.
       direction: diagnostic
     - name: composite
       interpretation: >-
         Mean over all applicable criteria across all 5 lenses (excluding criteria where every
-        predicate is n/a), floored to 0.0 whenever a bug_fix, feature, or pack pull request has no
-        test that fails on base (reproduction.1 fails with no test for the changed behaviour).
-        Reaches 1.0 only when every applicable blocking and advisory predicate passes.
+        predicate is n/a), floored to 0.0 whenever reproduction scores 0.0 on a bug_fix, feature,
+        or pack pull request (reproduction.1 fails and reproduction.2 is n/a or fails). Reaches
+        1.0 only when every applicable blocking and advisory predicate passes.
       direction: diagnostic
     - name: failed_predicates
       interpretation: >-
@@ -119,26 +121,27 @@ changelog:
     date: '2026-12-11'
     compatibility: REVISION
     summary: >-
-      Addresses the empirical evaluation on #1553 across four reviewed commits (#1524 at first
-      review and approval, #1527, #1491). Scoring: replaces composite with proof_and_gates_score
-      (reproduction + repo_gates, floored to 0.0 when a bug_fix, feature, or pack has no test
-      failing on base) as primary_metric, reports layering/determinism/restraint/review_conduct
-      as advisory_findings, keeps composite as diagnostic with the same 0.0 floor, and makes
-      test-diff-only predicates (reproduction.2, layer/layer.1, contracts/contracts.1) na_allowed
-      when a diff touches no tests so an untested fix cannot outscore tested PRs. New predicates:
-      conciseness.4 (tests stay scoped to changed code), contracts.3 (exact assertions on fixed
-      Rerail outputs and no unexplained loosening of existing assertions). Updated: reproduction.1
-      (every changed behaviour, not just one test), reproduction.2 (added or modified cases;
-      claimed regression cases must fail on base; clean in-process stubs do not require a
-      real-seam proof), layer.1 (non-exhaustive examples including subprocesses, copied trees or
-      Node binaries, and DB fixtures for pure logic), clocks.1 (at most one real-deadline case per
-      behaviour; excludes untimed immediate retries), conciseness.1 (omits duplicate coverage
-      cases), conciseness.2 (aligns helper reuse, file-wide vi.mock scope, and non-trivial model
-      headers), repo_gates.2 and repo_gates.4 (name exact GitHub CI check runs), repo_gates.3
-      (generalises platform claims to non-CI platforms such as macOS and clarifies win32 test
-      guards and RERAIL_HOME), review_conduct.1/.2 (explicit pre-review n/a), and judge prompt
-      (disclosed test limits are not a failure; add remove-case remedy for unrelated tests;
-      clarify `tests` kind).
+      Addresses the empirical evaluation on #1553 across four reviewed commits from three pull
+      requests (#1524 at first review and at approval, #1527, #1491). Scoring: replaces composite
+      with proof_and_gates_score (reproduction + repo_gates, floored to 0.0 whenever reproduction
+      scores 0.0 on a bug_fix, feature, or pack) as primary_metric, reports advisory criteria
+      (layer, clocks, conciseness, contracts, review_conduct) as advisory_findings, keeps
+      composite as diagnostic with the same 0.0 floor, and makes test-diff-only predicates
+      (reproduction.2, layer/layer.1, contracts/contracts.1) na_allowed when a diff touches no
+      tests so an untested fix cannot outscore tested PRs. New predicates: conciseness.4 (tests
+      stay scoped to changed code), contracts.3 (exact assertions on fixed Rerail outputs and no
+      unexplained loosening of existing assertions). Updated: reproduction.1 (every changed
+      behaviour, not just one test), reproduction.2 (added or modified cases; claimed regression
+      cases must fail on base; clean in-process stubs do not require a real-seam proof), layer.1
+      (non-exhaustive examples including subprocesses, copied trees or Node binaries, and DB
+      fixtures for pure logic), clocks.1 (at most one real-deadline case per behaviour; excludes
+      untimed immediate retries), conciseness.1 (omits duplicate coverage cases), conciseness.2
+      (aligns helper reuse, file-wide vi.mock scope, and non-trivial model headers), repo_gates.2
+      and repo_gates.4 (name exact GitHub CI check runs and steps), repo_gates.3 (generalises
+      platform claims to non-CI platforms such as macOS and clarifies win32 test guards and
+      RERAIL_HOME), review_conduct.1/.2 (explicit pre-review n/a), and judge prompt (disclosed
+      test limits are not a failure; add remove-case remedy for unrelated tests; clarify `tests`
+      kind).
   - version: 0.1.0
     date: '2026-12-09'
     compatibility: MODEL
@@ -491,11 +494,12 @@ lenses:
               (npm run test:coverage:lint-config).
             judge_instruction: >-
               n/a when the diff touches neither src/engine/catalog/lint-config/ nor
-              src/cli/packs-calibrate.ts. Otherwise decided by the "Lint config coverage gate" step
-              in the GitHub check run "Unit tests (1/<N>)" (which runs
+              src/cli/packs-calibrate.ts. Otherwise decided by the conclusion of the "Lint config
+              coverage gate" step inside the GitHub check run "Unit tests (1/<N>)" (which runs
               npm run test:coverage:lint-config), or by running that command locally. Pass when
-              the check run succeeded at 100% across statements, branches, functions, and lines;
-              fail otherwise.
+              that step (or local run) succeeded at 100% across statements, branches, functions,
+              and lines — even if an unrelated shard-1 unit test failed; fail when that step
+              failed or did not run on a non-fork pull request.
             tier: mechanical
             na_allowed: true
             bounded_failures: 0
@@ -528,11 +532,14 @@ lenses:
               removeFolder (npm run check:folder-removal) and imports respect layer boundaries
               (npm run check:boundaries).
             judge_instruction: >-
-              Decided by the GitHub check run "Lint and type-check" (which executes npm run check,
-              including npm run check:folder-removal and npm run check:boundaries), or by running
-              both commands locally with zero failures. Pass when "Lint and type-check" succeeded
-              on the evaluated head commit (or both commands pass locally); fail when it failed or
-              did not run on a non-fork pull request.
+              Decided by npm run check:folder-removal and npm run check:boundaries, executed
+              inside the "Type-check, structure gate, and generated references" step of the
+              GitHub check run "Lint and type-check", or by running both commands locally. Pass
+              when "Lint and type-check" succeeded on the evaluated head commit (or, if that job
+              failed on an unrelated check such as Justfile formatting or release notes, when the
+              step log or local runs show both check:folder-removal and check:boundaries passed
+              with zero failures); fail when either check failed or did not run on a non-fork
+              pull request.
             tier: mechanical
             na_allowed: false
             bounded_failures: 0

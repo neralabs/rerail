@@ -14,16 +14,17 @@ rubric scorers can evaluate a pull request's test diff consistently.
 `passes / applicable_predicates` (criteria whose predicates are all `n/a` drop out of the mean).
 
 - **Primary metric — `proof_and_gates_score`:** Mean over applicable criteria in the blocking proof and repository-gate
-  subset (`reproduction`, `repo_gates`), floored to `0.0` whenever a `bug_fix`, `feature`, or `pack` pull request has no
-  test that fails on base (`reproduction.1` fails with no test proving the changed behaviour). Clears the blocking
-  testing bar at `1.0`.
-- **Advisory findings — `advisory_findings`:** Failed predicates under the non-blocking lenses (`layering`,
-  `determinism`, `restraint`, and `review_conduct`), reported as an actionable list with file/line citations and
+  subset (`reproduction`, `repo_gates`), floored to `0.0` whenever `reproduction` scores `0.0` on a `bug_fix`,
+  `feature`, or `pack` pull request (`reproduction.1` fails and `reproduction.2` is `n/a` or fails). Clears the
+  blocking testing bar at `1.0`.
+- **Advisory findings — `advisory_findings`:** Failed predicates under the advisory criteria (`layer`, `clocks`,
+  `conciseness`, `contracts`, and `review_conduct` — i.e., the `layering`, `determinism`, and `restraint` lenses plus
+  the `review_conduct` criterion in `invariants`), reported as an actionable list with file/line citations and
   in-place remedies rather than folded into `proof_and_gates_score`.
 - **Diagnostic outputs — `composite`, `failed_predicates`, `mechanical_pass_rate`:** `composite` reports the mean across
-  all applicable criteria in all 5 lenses (with the same `0.0` floor when `reproduction.1` fails on an untested change);
-  `failed_predicates` lists every failed predicate across all lenses; `mechanical_pass_rate` tracks the two mechanical
-  gates (`repo_gates.2`, `repo_gates.4`) alone.
+  all applicable criteria in all 5 lenses (with the same `0.0` floor when `reproduction` scores `0.0` on a `bug_fix`,
+  `feature`, or `pack`); `failed_predicates` lists every failed predicate across all lenses; `mechanical_pass_rate`
+  tracks the two mechanical gates (`repo_gates.2`, `repo_gates.4`) alone.
 
 | Lens | Criterion | Predicates | Role | Focus |
 | --- | --- | --- | --- | --- |
@@ -43,30 +44,15 @@ rubric scorers can evaluate a pull request's test diff consistently.
   its own PR).
 - **Keep style and restraint critiques non-blocking.** What blocks a merge is set by [`REVIEW.md`](../../REVIEW.md);
   this rubric is an offline scoring spec where `reproduction` and `repo_gates` drive `proof_and_gates_score`, and
-  findings under `layering`, `determinism`, `restraint`, and `review_conduct` are non-blocking follow-ups or nits.
+  findings under the advisory criteria (`layer`, `clocks`, `conciseness`, `contracts`, `review_conduct`) are
+  non-blocking follow-ups or nits.
 - **Do not penalise transparency.** An author's honest disclosure of known test limits in the pull request description
   is not in itself a predicate failure; fail a predicate only when the diff itself breaches what that predicate requires.
 
 ## Changes in `0.2.0`
 
-Grounded in the empirical evaluation of `0.1.0` on `#1553` across four maintainer-reviewed commits (`#1524` at first
-review and approval, `#1527`, and `#1491`):
-
-- **Fixed scoring inversion on untested changes:** Switched `primary_metric` from unweighted `composite` (where an
-  untested bug fix scored `0.875`, above all six runs on sent-back PRs) to `proof_and_gates_score` (`reproduction` +
-  `repo_gates` with a `0.0` floor when `reproduction.1` fails with no test), moved non-blocking lenses to
-  `advisory_findings`, applied the same `0.0` floor to `composite`, and marked test-diff-only predicates
-  (`reproduction.2`, `layer`/`layer.1`, `contracts`/`contracts.1`) `na_allowed` when a diff touches no tests.
-- **Raised recall on diff-visible review findings:** Added `conciseness.4` (test scope limited to changed code) and
-  `contracts.3` (exact assertions on fixed Rerail outputs and no unexplained loosening of existing assertions);
-  tightened `reproduction.1` (every changed behaviour, not just one test), `reproduction.2` (added or modified cases,
-  base-passing regression claims fail, clean in-process stubs pass without a real-seam proof), `layer.1`
-  (non-exhaustive examples including subprocesses, copied trees or Node binaries, and DB fixtures for pure logic),
-  `clocks.1` (at most one real-deadline case per behaviour; untimed immediate retries excluded), `conciseness.1`
-  (duplicate coverage omitted), `conciseness.2` (helper reuse, file-wide `vi.mock` scope, and headers only on
-  substantial simulation models), and `repo_gates.3` (non-CI platform claims such as macOS, plus clarifying test-only
-  `process.platform` guards, unchanged `win32` branches, and `RERAIL_HOME`).
-- **Settled mechanical gates, pre-review `n/a`, and disclosed limits:** Named the exact GitHub check runs deciding
-  `repo_gates.2` (`Unit tests (1/<N>)`, step `Lint config coverage gate`) and `repo_gates.4` (`Lint and type-check`),
-  clarified pre-review `n/a` for `review_conduct.*` and when `tests` kind applies, added removing unrelated tests as a
-  remedy in the judge prompt, and added the rule that disclosed test limits are not in themselves a failure.
+Following the empirical evaluation of `0.1.0` on `#1553`, version `0.2.0` moves the primary metric to
+`proof_and_gates_score` with advisory criteria reported separately under `advisory_findings`, adds `conciseness.4`
+(test scope) and `contracts.3` (exact assertions), tightens predicate and mechanical-gate wording, and adds the
+disclosed-limits rule. See the `changelog` entry in [`testing.scoring-spec.yaml`](testing.scoring-spec.yaml) for the
+complete predicate-by-predicate record.
