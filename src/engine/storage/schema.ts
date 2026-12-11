@@ -30,6 +30,7 @@ import {
 import { RULE_MODES } from "../catalog/rule-mode.js";
 import type { ConversationRule } from "../catalog/rule-schema.js";
 import type { RuleDocument, StoredLibraryDocument } from "../catalog/rule-store.js";
+import type { RecordedRuleDocument } from "../catalog/repository-rules/recorded-rules.js";
 import { PRESENTATION_PRESENCES } from "./presentation-presence.js";
 
 /**
@@ -208,6 +209,12 @@ export const checkouts = sqliteTable(
     lastSeenAt: integer("last_seen_at").notNull(),
     accepted: integer("accepted", { mode: "boolean" }).notNull().default(false),
     acceptedByPerson: integer("accepted_by_person", { mode: "boolean" }).notNull().default(false),
+    /**
+     * Whether the checkout is a clone's own checkout (Git's `RepositoryIdentityLocation.main`) or a folder outside Git.
+     * False for a linked worktree. Persisted when recorded and never flipped false -> true without a person's recording,
+     * so a linked worktree cannot promote itself by removing `.git`.
+     */
+    main: integer("main", { mode: "boolean" }).notNull().default(false),
   },
   table => [index("checkouts_clone").on(table.cloneId), index("checkouts_repository").on(table.repositoryKey)],
 );
@@ -329,6 +336,31 @@ export const libraryRules = sqliteTable(
   ],
 );
 
+/**
+ * The rule files of a repository's own rules (`.rerail/rules/`) as Rerail last read them, one row per checkout and file
+ * (`recorded-rules.ts`): a copy of each checkout's folder, never a choice between checkouts. Which copy runs where is
+ * read from these rows: every checkout runs the main checkouts' (the one recorded first, where two hold a rule id) and
+ * its own files; a linked worktree's rows run nowhere else, and the dashboard lists them as that checkout's. A row
+ * follows its file: written when the file loads, kept with the last copy that loaded while the file is broken, gone with
+ * the file, and gone with its checkout when Rerail forgets it.
+ */
+export const checkoutRuleFiles = sqliteTable(
+  "checkout_rule_files",
+  {
+    /** The checkout whose `.rerail/rules/` holds the file; repository membership and `main` come from `checkouts`. */
+    checkoutPath: text("checkout_path")
+      .notNull()
+      .references(() => checkouts.checkoutPath, { onDelete: "cascade", onUpdate: "cascade" }),
+    /** The file's name in `.rerail/rules/`. */
+    fileName: text("file_name").notNull(),
+    ruleId: text("rule_id").notNull(),
+    document: text("document_json", { mode: "json" }).$type<RecordedRuleDocument>().notNull(),
+    payloadHash: text("payload_hash").notNull(),
+    recordedAt: integer("recorded_at").notNull(),
+  },
+  table => [primaryKey({ columns: [table.checkoutPath, table.fileName] })],
+);
+
 /** What a person approved, while rule approval existed: one rule's content, or one pack's content at one version. */
 export const RULE_APPROVAL_SUBJECTS = ["rule", "pack"] as const;
 
@@ -363,13 +395,18 @@ export const sessions = sqliteTable(
     sessionId: text("session_id").primaryKey(),
     host: text("host").$type<RerailHost>().notNull(),
     cwd: text("cwd").notNull(),
+    /** Canonical checkout root (`checkoutRealpath`) resolved when the session opened; null only for unmigrated/older rows. */
+    checkoutPath: text("checkout_path"),
     repositoryId: text("repository_id"),
     startedAt: integer("started_at").notNull(),
     endedAt: integer("ended_at"),
     dispatchedBySessionId: text("dispatched_by_session_id"),
     dispatchedByAgentId: text("dispatched_by_agent_id"),
   },
-  table => [index("sessions_repository_started").on(table.repositoryId, table.startedAt)],
+  table => [
+    index("sessions_repository_started").on(table.repositoryId, table.startedAt),
+    index("sessions_checkout_started").on(table.checkoutPath, table.startedAt),
+  ],
 );
 
 export const events = sqliteTable(
@@ -834,17 +871,80 @@ export function inRepositories(repository: SQL | SQLiteColumn, repositoryIds: st
   return ids.length === 0 ? sql`0` : sql`${repository} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`;
 }
 
+/** Scope for history reads (sessions, audits, violations, rule activity): repository ids and/or a canonical checkout path. */
+export interface HistoryScope {
+  readonly repositoryIds?: string | readonly string[] | undefined;
+  readonly checkout?: string | undefined;
+}
+
+/** Whether `column` equals `root` or sits inside it (POSIX `/` or Windows `\`). */
+function pathWithinCheckout(column: SQL | SQLiteColumn, root: string): SQL {
+  const prefixLen = root.length + 1;
+  return sql`(${column} = ${root} OR substr(${column}, 1, ${prefixLen}) IN (${`${root}/`}, ${`${root}\\`}))`;
+}
+
+/**
+ * Whether a session belongs to the checkout at canonical `checkoutPath`:
+ * 1. Its canonical `checkout_path` equals `checkoutPath`, OR
+ * 2. It is a legacy/older-build row with `checkout_path IS NULL` whose `cwd` falls inside `checkoutPath` and not inside
+ *    a deeper recorded checkout nested under `checkoutPath`, OR
+ * 3. It ran an ongoing audit whose canonical `workspace_root` equals `checkoutPath`, OR
+ * 4. It claimed (via `audit_claimants`) a repository-owned ongoing audit whose canonical `workspace_root` equals
+ *    `checkoutPath` (keeping session counts, `sessions_list`, and `sessionsWithViolations` consistent).
+ */
+export function sessionInCheckout(checkoutPath: string): SQL {
+  return sql`(${sessions.checkoutPath} = ${checkoutPath}
+    OR (${sessions.checkoutPath} IS NULL AND ${pathWithinCheckout(sessions.cwd, checkoutPath)} AND NOT EXISTS (
+      SELECT 1 FROM ${checkouts} nested
+      WHERE nested.checkout_path <> ${checkoutPath}
+        AND length(nested.checkout_path) > ${checkoutPath.length}
+        AND ${pathWithinCheckout(sql`nested.checkout_path`, checkoutPath)}
+        AND (${sessions.cwd} = nested.checkout_path
+          OR substr(${sessions.cwd}, 1, length(nested.checkout_path) + 1) IN (nested.checkout_path || '/', nested.checkout_path || '\\'))
+    ))
+    OR EXISTS (
+      SELECT 1 FROM ${audits}
+      WHERE ${audits.sessionId} = ${sessions.sessionId}
+        AND ${audits.origin} = 'ongoing'
+        AND ${audits.workspaceRoot} = ${checkoutPath}
+    )
+    OR EXISTS (
+      SELECT 1 FROM ${auditClaimants} claim
+      JOIN ${audits} claimed_audit ON claimed_audit.audit_id = claim.audit_id
+      WHERE claim.session_id = ${sessions.sessionId}
+        AND claimed_audit.session_id IS NULL
+        AND claimed_audit.origin = 'ongoing'
+        AND claimed_audit.workspace_root = ${checkoutPath}
+    ))`;
+}
+
 /**
  * The ids of the sessions recorded under any of `repositoryIds` (a repository key, its aliases and the
  * clone ids of its checkouts), as a subquery for `session_id IN (...)`; `ended` narrows it to sessions
- * that have finished. An empty list matches nothing.
+ * that have finished, and `checkout` narrows it to sessions belonging to that checkout.
+ * An empty list matches nothing.
  */
-export function sessionsOfRepository(repositoryIds: string | readonly string[], { ended = false }: { ended?: boolean } = {}): SQL {
+export function sessionsOfRepository(
+  repositoryIds: string | readonly string[],
+  { ended = false, checkout }: { ended?: boolean; checkout?: string } = {},
+): SQL {
   const ids = typeof repositoryIds === "string" ? [repositoryIds] : [...repositoryIds];
   const matches = ids.length === 0 ? sql`0` : inArray(sessions.repositoryId, ids);
   return sql`SELECT ${sessions.sessionId} FROM ${sessions} WHERE ${matches}${
     ended ? sql` AND ${sessions.endedAt} IS NOT NULL` : sql``
-  }`;
+  }${checkout === undefined ? sql`` : sql` AND ${sessionInCheckout(checkout)}`}`;
+}
+
+/**
+ * Subquery selecting `session_id`s matching `repositoryIds` and/or `checkout`; undefined when neither filters.
+ */
+export function sessionsMatchingScope(
+  repositoryIds: string | readonly string[] | undefined,
+  checkout?: string,
+): SQL | undefined {
+  if (repositoryIds !== undefined) return sessionsOfRepository(repositoryIds, checkout === undefined ? {} : { checkout });
+  if (checkout === undefined) return undefined;
+  return sql`SELECT ${sessions.sessionId} FROM ${sessions} WHERE ${sessionInCheckout(checkout)}`;
 }
 
 /**

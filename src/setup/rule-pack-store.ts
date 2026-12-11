@@ -44,7 +44,7 @@ import {
 import { RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { compareDeterministicStrings } from "../engine/stable-json.js";
 import { defaultRerailHome, UPDATE_STATE_FILE } from "../engine/storage/rerail-home.js";
-import { CommandTimeoutError, outsideAnyProject, prefixInstallNpm, runNpm, unreachableRegistryReason, type NpmRunner } from "../runtime/npm.js";
+import { checkRegistry, CommandTimeoutError, isRegistryUnusable, outsideAnyProject, prefixInstallNpm, runNpm, unreachableRegistryReason, type NpmRunner } from "../runtime/npm.js";
 import { formatDuration, NO_PROGRESS, type Progress } from "../runtime/progress.js";
 import { withPacksLock } from "./packs-lock.js";
 
@@ -53,12 +53,23 @@ export const PACK_FALLBACK_TAG = "next";
 /** A staging folder older than this is left from a run that never finished, and is removed by the next fetch. */
 const STALE_STAGING_MS = 60 * 60 * 1000;
 /**
- * An npm install or uninstall in the packs prefix is stopped at this; a checked install then puts the prefix back. A
- * pack is a few MB (the largest of Rerail's, python, is about 6 MB unpacked): seconds on most lines. The packs lock
- * is held through a stopped install and its put-back, which can be an install and a removal: three npm calls, each
- * stopped at this plus `KILL_GRACE_MS`, about 4 min 15 s in all, under the `PACKS_LOCK_WAIT_MS` another process waits.
+ * An npm install or uninstall in the packs prefix, or one per-pack discovery `npm install` call, is stopped at this; a
+ * checked install then puts the prefix back. A pack is a few MB (the largest of Rerail's, python, is about 6 MB
+ * unpacked): seconds on most lines, and still finishes when every pack downloads in parallel over a slow link. The
+ * packs lock is held through a stopped install and its put-back, which can be an install and a removal: three npm
+ * calls, each stopped at this plus `KILL_GRACE_MS`, about 4 min 15 s in all, under the `PACKS_LOCK_WAIT_MS` another
+ * process waits.
  */
-const PACK_INSTALL_TIMEOUT_MS = 80_000;
+export const PACK_INSTALL_TIMEOUT_MS = 80_000;
+/**
+ * npm's own per-request socket-inactivity limit for pack discovery (both the reachability probe and each per-pack
+ * `npm install` call): long enough for a slow but working network, while a registry that accepts connections and never
+ * answers fails cleanly with npm's `network timeout at: <url>` within ~23 s (two attempts under `FETCH_RETRY_OPTIONS`),
+ * naming the registry instead of waiting out npm's 5-minute default twice (#633).
+ */
+export const PACK_DISCOVERY_FETCH_TIMEOUT_MS = 10_000;
+/** Hard child-process limit on the discovery reachability probe: covers two attempts, retry backoff, and npm startup. */
+export const PACK_DISCOVERY_PROBE_TIMEOUT_MS = 35_000;
 
 /** One pack at an exact version: what set-up shows a person and installs once they confirm. */
 export interface PackVersion {
@@ -145,6 +156,26 @@ const NO_VERSION_UNDER_TAG = /\bETARGET\b|No matching version found|\bnotarget\b
 const NO_ACCESS = /\bE40[34]\b/u;
 
 /**
+ * One fast `npm view` with an empty cache before fanning out one `npm install` per pack: against an offline or
+ * blackholed registry, `npm install` would otherwise spawn one process per pack and fall back to npm's stale cache
+ * without saying the registry could not be reached. Returns the one-line failure reason when the registry cannot be
+ * used, or undefined when the registry answered (including per-package 404/ETARGET) or npm is configured offline.
+ */
+async function probeDiscoveryRegistry(packId: string, tag: string, npm: NpmRunner): Promise<string | undefined> {
+  const packageName = rulePackPackageName(packId);
+  try {
+    await checkRegistry(`${packageName}@${tag}`, npm, {
+      fetchTimeoutMs: PACK_DISCOVERY_FETCH_TIMEOUT_MS,
+      timeoutMs: PACK_DISCOVERY_PROBE_TIMEOUT_MS,
+    });
+    return undefined;
+  } catch (error) {
+    if (!isRegistryUnusable(error)) return undefined;
+    return fetchProblemReason(packageName, error);
+  }
+}
+
+/**
  * Why npm would not give a pack, in one line. The packs are public, so a 404 means npm found no such package where it
  * looked: never published, or a registry or token in the npm configuration that refuses it. `runNpm` already words a
  * missing or expired login.
@@ -200,13 +231,35 @@ export function npmPackStore(home: string = defaultRerailHome(), runner: NpmRunn
   return {
     home,
     async fetch(ids, tag) {
+      if (ids.length === 0) return { fetched: [], problems: [], release: async () => {} };
+      const registryProblem = await probeDiscoveryRegistry(ids[0]!, tag, npm);
+      if (registryProblem !== undefined) {
+        return {
+          fetched: [],
+          problems: ids.map(id => ({ packageName: rulePackPackageName(id), reason: registryProblem })),
+          release: async () => {},
+        };
+      }
       const staging = join(prefix, "staging");
       mkdirSync(staging, { recursive: true, mode: 0o700 });
       await removeStaleStaging(staging, Date.now());
       const run = await mkdtemp(join(staging, "run-"));
       const fetchOne = async (id: string): Promise<FetchedPack> => {
         const into = join(run, id);
-        const install = (at: string) => npm(["install", "--prefix", into, ...quiet, "--no-package-lock", "--save-exact", "--", `${rulePackPackageName(id)}@${at}`]);
+        const install = (at: string) => npm(
+          [
+            "install",
+            "--prefix", into,
+            ...quiet,
+            "--no-update-notifier",
+            "--no-package-lock",
+            "--save-exact",
+            `--fetch-timeout=${PACK_DISCOVERY_FETCH_TIMEOUT_MS}`,
+            "--",
+            `${rulePackPackageName(id)}@${at}`,
+          ],
+          { timeoutMs: PACK_INSTALL_TIMEOUT_MS },
+        );
         try {
           await install(tag);
         } catch (error) {
@@ -572,9 +625,9 @@ function discoveryCatalog(home: string, fromNpm: readonly FetchedPack[]): { cata
  * with why, and the installed one is still offered.
  * Installed packs are read from `store.home`. Discovery itself never fails on one pack.
  */
-export async function discoverPacks(repositoryRoot: string | undefined, store: PackStore): Promise<PackDiscovery> {
+export async function discoverPacks(repositoryRoot: string | undefined, store: PackStore, progress: Progress = NO_PROGRESS): Promise<PackDiscovery> {
   const { home } = store;
-  const fetch = await store.fetch(RULE_PACK_LIST.map(pack => pack.id), updateChannel(home));
+  const fetch = await progress.step("Looking for rule packs on npm", async () => await store.fetch(RULE_PACK_LIST.map(pack => pack.id), updateChannel(home)));
   try {
     // What is on disk, loaded or not: the version set-up would replace, and the one its downgrade guard compares.
     const newerInstalled = (fetched: FetchedPack): boolean => {

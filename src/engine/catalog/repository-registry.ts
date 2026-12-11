@@ -3,10 +3,10 @@
  * physical git top-level, and belongs to one repository: the repository of another checkout of the same clone, else
  * the one its `origin` (or sole) remote names, else a repository of its own keyed by its clone id.
  */
-import { accessSync, constants as fsConstants, lstatSync } from "node:fs";
+import { accessSync, constants as fsConstants, lstatSync, statSync } from "node:fs";
 import { opendir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, parse, resolve, sep } from "node:path";
+import { basename, dirname, join, parse, resolve, sep } from "node:path";
 import { and, eq, getTableColumns, inArray, ne, notInArray, sql } from "drizzle-orm";
 import { earlierPhysicalPath, physicalPath, storedPathAsync, withinCheckout } from "./checkout-control.js";
 import type { RerailDatabase } from "../storage/database.js";
@@ -38,6 +38,7 @@ import { configFilesText, includesAnother, remoteConfigFiles } from "./checkouts
 import { checkouts, mergeAssistState, repositories, ruleSettings } from "../storage/schema.js";
 import { nameOnce, storedArray, storedItems, type StoredListLog } from "../storage/stored-list.js";
 import { openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
+import { forgetCheckoutCatalog } from "./worktree-pack.js";
 
 type Reader = Pick<RerailDatabase, "select">;
 type Writer = Pick<RerailDatabase, "select" | "insert" | "update" | "delete">;
@@ -293,11 +294,56 @@ function recordListedCheckout(
     placed => db.select({ cloneId: checkouts.cloneId }).from(checkouts).where(eq(checkouts.checkoutPath, physicalPath(placed.workspaceRoot))).get()?.cloneId,
   );
   const checkoutPath = physicalPath(location.workspaceRoot);
-  const seen: SeenAt = { location, checkoutPath, cloneId, now, by, listed: listed ?? automaticListing(db, location, checkoutPath, cloneId, by) };
+  const resolvedListed = listed ?? automaticListing(db, location, checkoutPath, cloneId, by);
+  const seen: SeenAt = {
+    location,
+    checkoutPath,
+    cloneId,
+    now,
+    by,
+    listed: resolvedListed,
+    verifiedMainPath: verifiedMainCheckout(db, location, checkoutPath, cloneId, by, resolvedListed),
+  };
   const repositoryKey = (records === undefined ? undefined : seenCheckout(db, records, seen))
     // `db` itself, not the transaction's handle, so a line `listedRow` writes names the file; both run on its one connection.
     ?? db.transaction(() => recordCheckoutRow(db, seen), { behavior: "immediate" });
   return adoptRemoteOnce(db, contextOf(location, checkoutPath, repositoryKey, cloneId), location, now, by);
+}
+
+/**
+ * When recording a linked worktree, resolves and verifies its clone's main checkout on disk (via Git's `commonDir` and
+ * `WorktreeRegistryPass`, so a forged `.git` file cannot claim an unrelated repo) whenever that main checkout is not
+ * already recorded as accepted and main for this clone. Auto-recording it keeps `main` automatically on (`started: null`,
+ * inheriting the repository's start state) and spreads its `.rerail/rules/` without requiring a separate `rerail start`
+ * inside `main`.
+ */
+function verifiedMainCheckout(
+  db: FileReader, location: RepositoryIdentityLocation, checkoutPath: string, cloneId: string, by: RecordedBy, listed: boolean,
+): string | undefined {
+  if (!location.git || location.main) return undefined;
+  if (by !== "person") {
+    const worktreeRow = db.select({ cloneId: checkouts.cloneId, accepted: checkouts.accepted })
+      .from(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).get();
+    const willAccept = worktreeRow?.cloneId === cloneId ? worktreeRow.accepted : listed;
+    if (!willAccept) return undefined;
+  }
+  const commonDir = physicalPath(dirname(location.identityPath));
+  if (basename(commonDir) !== ".git") return undefined;
+  const candidate = physicalPath(dirname(commonDir));
+  if (candidate === checkoutPath) return undefined;
+  const existing = db.select({ cloneId: checkouts.cloneId, accepted: checkouts.accepted, main: checkouts.main })
+    .from(checkouts).where(eq(checkouts.checkoutPath, candidate)).get();
+  if (existing !== undefined && (existing.cloneId !== cloneId || (existing.accepted && existing.main))) return undefined;
+  try {
+    if (!statSync(candidate).isDirectory()) return undefined;
+  } catch {
+    return undefined;
+  }
+  const mainLocation = repositoryIdentityLocation(candidate);
+  if (!mainLocation.git || !mainLocation.main) return undefined;
+  if (physicalPath(dirname(mainLocation.identityPath)) !== commonDir) return undefined;
+  if (!new WorktreeRegistryPass().lists(candidate, commonDir, checkoutPath)) return undefined;
+  return candidate;
 }
 
 /**
@@ -371,6 +417,7 @@ interface SeenAt {
   readonly now: number;
   readonly by: RecordedBy;
   readonly listed: boolean;
+  readonly verifiedMainPath: string | undefined;
 }
 
 /**
@@ -382,9 +429,11 @@ interface SeenAt {
  * recorded under another clone id or not at all, which takes the transaction: its repository comes from its write.
  */
 function seenCheckout(db: FileReader, records: RecordWriter, seen: SeenAt): RepositoryKey | undefined {
-  const recorded = db.select({ cloneId: checkouts.cloneId, repositoryKey: checkouts.repositoryKey }).from(checkouts)
+  if (seen.verifiedMainPath !== undefined) return undefined;
+  const recorded = db.select({ cloneId: checkouts.cloneId, repositoryKey: checkouts.repositoryKey, main: checkouts.main }).from(checkouts)
     .where(eq(checkouts.checkoutPath, seen.checkoutPath)).get();
   if (recorded?.cloneId !== seen.cloneId) return undefined;
+  if (!recorded.main && seen.location.git && seen.location.main) return undefined;
   records.write(database => { recordCheckoutRow(database, seen); });
   return recorded.repositoryKey;
 }
@@ -429,8 +478,18 @@ function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey
   const person = by === "person";
   const existing = tx.select().from(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).get();
   if (existing?.cloneId === cloneId) {
-    tx.update(checkouts).set(person ? { lastSeenAt: now, accepted: true, acceptedByPerson: true } : { lastSeenAt: now })
+    // A person's recording sets `main` directly; an automatic recording may raise `false -> true` only when Git
+    // confirms a real main checkout (`location.git && location.main`), healing rows that were off-disk during
+    // migration or written by an older build without letting a linked worktree promote itself by deleting `.git`.
+    const promoteMain = !person && !existing.main && location.git && location.main;
+    tx.update(checkouts)
+      .set(person
+        ? { lastSeenAt: now, accepted: true, acceptedByPerson: true, main: location.main }
+        : promoteMain ? { lastSeenAt: now, main: true } : { lastSeenAt: now })
       .where(eq(checkouts.checkoutPath, checkoutPath)).run();
+    if ((person || existing.accepted) && seen.verifiedMainPath !== undefined) {
+      ensureMainCheckoutRow(tx, seen.verifiedMainPath, existing.repositoryKey, cloneId, now, person);
+    }
     return existing.repositoryKey;
   }
   // A bare repository recorded under its own marker before its linked checkouts gave it their shared id: the same
@@ -455,9 +514,33 @@ function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey
   const kept = existing?.repositoryKey === repositoryKey ? existing : undefined;
   const accepted = person || kept?.accepted === true || (byClone !== undefined ? seen.listed : !byRemote!.known);
   const acceptedByPerson = person || kept?.acceptedByPerson === true;
-  tx.insert(checkouts).values({ checkoutPath, repositoryKey, cloneId, started: null, createdAt: now, lastSeenAt: now, accepted, acceptedByPerson }).run();
+  tx.insert(checkouts).values({
+    checkoutPath, repositoryKey, cloneId, started: null, createdAt: now, lastSeenAt: now, accepted, acceptedByPerson, main: location.main,
+  }).run();
+  if (accepted && seen.verifiedMainPath !== undefined) {
+    ensureMainCheckoutRow(tx, seen.verifiedMainPath, repositoryKey, cloneId, now, person);
+  }
   if (person && byRemote?.known === true) unacceptAutomaticClones(tx, repositoryKey, cloneId);
   return repositoryKey;
+}
+
+/** Auto-records a verified main checkout for an accepted linked worktree so `main` inherits the repository's on/off state. */
+function ensureMainCheckoutRow(
+  tx: Writer, mainPath: string, repositoryKey: RepositoryKey, cloneId: string, now: number, person: boolean,
+): void {
+  const existing = tx.select().from(checkouts).where(eq(checkouts.checkoutPath, mainPath)).get();
+  if (existing === undefined) {
+    tx.insert(checkouts).values({
+      checkoutPath: mainPath, repositoryKey, cloneId, started: null, createdAt: now, lastSeenAt: now,
+      accepted: true, acceptedByPerson: person, main: true,
+    }).run();
+    return;
+  }
+  if (existing.cloneId === cloneId && existing.repositoryKey === repositoryKey) {
+    tx.update(checkouts)
+      .set({ lastSeenAt: now, main: true, accepted: true, ...(person ? { acceptedByPerson: true } : {}) })
+      .where(eq(checkouts.checkoutPath, mainPath)).run();
+  }
 }
 
 /**
@@ -1924,7 +2007,9 @@ export async function pruneCheckouts(
   void looking.then(answered, answered);
   const looked = await unlessAborted(looking, signal);
   if (looked === undefined || looked.gone.length === 0 || !await seenTimesMade(db.$client.name, signal)) return [];
-  return db.transaction(tx => forgetCheckouts(tx, looked, now), { behavior: "immediate" });
+  const forgotten = db.transaction(tx => forgetCheckouts(tx, looked, now), { behavior: "immediate" });
+  for (const path of forgotten) forgetCheckoutCatalog(path);
+  return forgotten;
 }
 
 /**

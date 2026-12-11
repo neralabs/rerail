@@ -1324,6 +1324,7 @@ function pageUrl(origin: string, scope: RulesDashboardScope, page: DashboardPage
 export function setupEnvironment(context: SetupContext, port?: number): SetupEnvironment {
   return {
     packs: context.packs ?? npmPackStore(context.home),
+    progress: streamProgress(process.stderr),
     agentsFound: () => detectHarnesses(codingAgentHome()),
     agentsSeen: () => seenCodingAgents(context.home),
     async connect(agents, repoRoot) {

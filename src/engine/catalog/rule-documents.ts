@@ -80,9 +80,11 @@ function jsonErrorPlace(message: string): string {
   return at[2] === undefined ? ` at position ${at[1]}` : ` at line ${at[2]} column ${at[3]}`;
 }
 
-/** The JSON at `path` ({@link readRuleFileText}), without duplicate keys; one that does not parse is refused without quoting it. */
-export function readJsonDocument(path: string): unknown {
-  const text = readRuleFileText(path);
+/**
+ * The JSON at `path` ({@link readRuleFileText}), or `text` as Rerail recorded the file at `path`, without duplicate keys;
+ * one that does not parse is refused without quoting it.
+ */
+export function readJsonDocument(path: string, text: string = readRuleFileText(path)): unknown {
   try {
     return parseJsonWithoutDuplicateKeys(text, path);
   } catch (error) {

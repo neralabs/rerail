@@ -192,7 +192,7 @@ The exact reading rules (what counts as data in a flat config, the order each li
 Rules come from three sources; attachments make them present in a folder, and settings decide how they run.
 
 - **By Rerail**: rules of the rule packs installed from npm (`$RERAIL_HOME/packs`). The dashboard labels a third party's pack's rules **By** its publisher instead (`By @acme`; [third parties' packs](rule-packs.md#third-parties-packs)).
-- **Custom rules, in the repo**: rule documents in the repository's own `.rerail/rules/`, where `/rerail-create` writes a rule you ask for; a file runs in the checkout that holds it, and once committed, in every checkout of the branch ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
+- **Custom rules, in the repo**: rule documents in the repository's own `.rerail/rules/`, where `/rerail-create` writes a rule you ask for; a file in a main checkout runs in every checkout of the repository on this computer (its worktrees and other clones), committed or not, a file in a linked worktree in that worktree alone, and once committed, on every computer whose checkout has the commit ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
 - **Custom rules, on this computer**: the library, rules people wrote, stored once per machine. Rules made before new rules went to `.rerail/rules/` stay here until `rerail rules move` moves them into a repository.
 
 <details>
@@ -200,7 +200,7 @@ Rules come from three sources; attachments make them present in a folder, and se
 
 - **By Rerail** rules are read from the installed packs and never copied into the database. A third party's pack is installed and read the same way, and everything below applies to it.
 - **Custom rules, on this computer:** a library rule can't take a By Rerail rule's id, and an id keeps one kind (`code` or `conversation`). If an installed pack later ships a rule with a library rule's id, the library rule wins and the By Rerail rule is reported as unavailable.
-- **Custom rules, in the repo:** the documents are read from the checkout's working tree as the pack `worktree`. They are present in that whole checkout without an attachment, and in no other. Settings apply to them as to any pack's rules.
+- **Custom rules, in the repo:** the documents are read from the checkout's working tree as the pack `worktree`. They are present in that whole checkout without an attachment. Rerail records each one a main checkout holds, and every other checkout of the repository on this computer runs the recorded copy, unless its own `.rerail/rules/` names that id (or holds a broken file with that filename); a linked worktree's own stay in it. Because a linked worktree unions in main's recorded rules by id, editing a rule on a branch overrides main's copy in that worktree, whereas deleting a rule or renaming it to a new id on a branch still runs the main checkout's copy in that worktree until the deletion or rename reaches a main checkout. To silence that rule in one worktree in the meantime, set a checkout setting turning it off there (in the dashboard scoped to that checkout, or via `PUT /api/repository/settings` with `owner: "checkout"`). Settings apply to them as to any pack's rules.
 
 </details>
 
@@ -393,7 +393,7 @@ A checkout wins, then the repository, then the calling agent's checkout. A repos
 
 How rule configuration moves between machines, and what each audit records about it.
 
-`rerail rules export` writes a version 1 dump: the library, and each repository's key, name, aliases, set-up time, attachments and repository settings. `rerail rules import <file>` reads it back. Checkout settings and start state belong to this machine and are not exported. It refuses a library rule that is quarantined and a repository setting whose stored options are no JSON (a damaged file or a hand edit), naming the setting on its error output, since a dump without them would import without them.
+`rerail rules export` writes a version 2 dump when any repository carries own `.rerail/rules/` files (version 1 otherwise): the library, and each repository's key, name, aliases, set-up time, attachments, repository settings and own rules (the `.rerail/rules/` files of its accepted main checkouts on this computer, committed or not). It names on its output every file left out (broken files, losing copies from later clones, and linked-worktree-only rules). `rerail rules import <file> [--replace]` accepts both version 1 and version 2 dumps, writing a repository's own rules into `.rerail/rules/` of its main checkout on this computer (the one recorded first, where there are several; [a repository's own rules](rule-packs.md#a-repositorys-own-rules)) while preserving existing files with different content unless `--replace` is passed, or keeping them on this computer for the repository where it has no main checkout here; a rule whose id a rule kept on this computer or a By Rerail rule already has is refused there, never replaced. Checkout settings and start state belong to this machine and are not exported. It refuses a library rule that is quarantined and a repository setting whose stored options are no JSON (a damaged file or a hand edit), naming the setting on its error output, since a dump without them would import without them.
 
 Each audit records, per rule, its revision, payload hash, source (pack, By Rerail rule or library rule), repository key, checkout, and a `placement` array. Later edits don't rewrite past audits.
 
@@ -405,7 +405,7 @@ A setting's `suppressions` and `config` are written only when set, so a dump wit
 An imported library rule runs as it is set at once.
 
 - `rerail rules import` is refused in a coding agent's session.
-- `rerail rules import` accepts only that format, and is all-or-nothing after every code rule compiles.
+- `rerail rules import` accepts version 1 and version 2 dumps; database changes apply all-or-nothing after every code rule compiles, existing `.rerail/rules/` files with different content are kept untouched unless `--replace` is passed, and hard file, symlink, or ID refusals exit non-zero.
 - `rerail reset`, and Clear history in the dashboard's Settings (`repository_reset`), delete only that repository's execution history.
 
 Each folder's entry in an audit's `placement` has `on`, `mode`, `suppressions`, `onFrom`, `modeFrom` and `suppressionsFrom`. Audits recorded before `suppressions` existed lack those two.
