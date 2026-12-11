@@ -143,3 +143,10 @@ export function uninstallDryRuns(version: string): string[][] {
   if (predatesRelease(version, FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA)) return [["install", "--remove", "--dry-run"]];
   return [["install", "--remove", "--keep-data", "--dry-run"], ["install", "--remove", "--delete-data", "--dry-run"]];
 }
+
+// Assumes the #633 fix ships in 0.2.7; update if it ships in a later core release.
+/**
+ * The first core release whose pack discovery bounds its npm wait so an offline or blackholed registry fails cleanly
+ * within a minute and names the registry (#633); an older core waits out npm's 5-minute default twice.
+ */
+export const FIRST_CORE_BOUNDING_PACK_DISCOVERY = "0.2.7";

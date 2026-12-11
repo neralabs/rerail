@@ -285,7 +285,7 @@ async function recommend(args: readonly string[], usage: () => string, store: Pa
   const repo = options.get("--repo");
   const { workspaceRoot } = repositoryIdentityLocation(repo === undefined ? process.cwd() : folderFromAnswer(repo, homedir()));
   if (isHomeFolder(workspaceRoot)) throw new Error(HOME_FOLDER_REFUSED);
-  const discovery = await discoverPacks(workspaceRoot, store);
+  const discovery = await discoverPacks(workspaceRoot, store, streamProgress(process.stderr));
   const here = workspacePacks(workspaceRoot, join(store.home, RERAIL_DATABASE_FILE));
   write([
     ...recommendHeading(discovery, workspaceRoot),
