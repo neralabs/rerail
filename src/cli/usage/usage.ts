@@ -21,10 +21,10 @@ export function packageManifest(root: string): PackageManifest {
 export function usage(): string {
   return [
     "Usage:",
-    "  rerail setup [--answer <answer>] [--allow-sessions] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--repository] [--port <n>] [--json] [--relay] [--database <file>]",
+    "  rerail setup [--answer <answer>] [--allow-sessions] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor|none] [--repository] [--port <n>] [--json] [--relay] [--database <file>]",
     "  rerail install [--root <package>] [--agents <list>] [--remove [--keep-data | --delete-data]] [--dry-run]",
     "  rerail install --refresh",
-    "  rerail start [--repo <dir>] [--repository] [--agents <list>] [--answer <answer>] [--json] [--relay] [--database <file>] [--cursor-cloud]",
+    "  rerail start [--repo <dir>] [--repository] [--agents <list>|none] [--answer <answer>] [--json] [--relay] [--database <file>] [--cursor-cloud]",
     "  rerail stop [<host> [<session-id>]] [--repo <dir>] [--repository] [--database <file>]",
     "  rerail state [--set-up | --never-started] [--repo <dir>] [--database <file>]",
     "  rerail status",

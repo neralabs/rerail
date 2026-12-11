@@ -10,8 +10,8 @@ import type { PackStore } from "../../src/setup/index.js";
 import { directoryPackStore } from "./directory-pack-store.js";
 
 export interface FakeSetupEnvironment extends SetupEnvironment {
-  /** Every `connect` call that connects a coding agent, in order. */
-  readonly connections: Array<{ agents: readonly Harness[]; repoRoot: string | undefined }>;
+  /** Every `connect` call that connects a coding agent or is to change none but those named (`--agents none`), in order. */
+  readonly connections: Array<{ agents: readonly Harness[]; repoRoot: string | undefined; onlyNamed?: true }>;
   /** Every dashboard page set-up asked for, in order, with the checkout it is scoped to and the daemon it keeps. */
   readonly pages: Array<{ repoRoot: string | null; repositoryKey: string; page: DashboardPage; open: DashboardOpen; daemon: DashboardDaemon }>;
 }
@@ -61,8 +61,8 @@ export function fakeSetupEnvironment(options: {
     packs: options.packs ?? directoryPackStore(undefined, ["typescript"]),
     agentsFound: () => found,
     agentsSeen: () => (seen === undefined ? undefined : [...seen]),
-    async connect(agents, repoRoot) {
-      if (agents.length > 0) connections.push({ agents, repoRoot });
+    async connect(agents, repoRoot, { onlyNamed = false } = {}) {
+      if (agents.length > 0 || onlyNamed) connections.push({ agents, repoRoot, ...(onlyNamed ? { onlyNamed } : {}) });
       const unreadable = new Set(options.unreadable ?? []);
       const hookFails = new Set(options.hookFails ?? []);
       const changed = agents.filter(id => !unreadable.has(id) && !connected.has(id));

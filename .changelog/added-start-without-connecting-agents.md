@@ -1,0 +1,1 @@
+`rerail start --agents none` and `rerail setup --agents none` set a repository up and start it without connecting any coding agent, leaving each agent's config as it is, for scripts and throwaway Rerail homes. The summary says how to connect one later.

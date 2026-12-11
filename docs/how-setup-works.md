@@ -93,7 +93,7 @@ pack that fits is shown.
 <summary>What the recommendation shows</summary>
 
 - Each fit shows its rule count, why it matched and the folder it would be added in.
-- The agents to connect ("Will connect to: …"; `--agents` names others).
+- The agents to connect ("Will connect to: …"; `--agents` names others; `--agents none` connects none).
 - Pack rules that start on, start off or take options from the repository's own lint config, so the packs run the
   rules its linters run ([The repository's own lint config](rule-scoping.md#the-repositorys-own-lint-config)).
 - With no match, no pack is offered; the repository can still start and add packs in the dashboard later.
@@ -114,8 +114,9 @@ repository. Other repositories stay off.
 <details>
 <summary>What each coding agent gets</summary>
 
-Set-up connects all agents found, unless `--agents` names others. It starts every checkout of the repository not
-stopped on its own, this one included.
+Set-up connects all agents found, unless `--agents` names others. `--agents none` connects none and leaves every
+agent's config as it is, for a script or a throwaway Rerail home; `rerail install --agents <ids>` connects one later.
+It starts every checkout of the repository not stopped on its own, this one included.
 
 Registrations point at `~/.rerail/current`, so hooks follow an update unchanged. `rerail update` re-registers only
 agents already connected, to bring the new version's commands and skills.
@@ -339,7 +340,8 @@ with one command per answer. Answer flags:
 
 - `--answer <allow|decline|yes|other-folder|pick-myself|start|choose|not-now|folder|skip>`
 - `--repo <folder>`
-- `--agents <ids>` (`omp,pi,claude-code,codex,cursor`): works on its own or with any answer; no question asks for it.
+- `--agents <ids>` (`omp,pi,claude-code,codex,cursor`), or `none`: works on its own or with any answer; no question
+  asks for it.
 - `--packs <id@version,…>`: the exact versions an answer installs; a third party's pack by its package name
   (`@acme/rerail-pack-sql@1.0.0`); `none` for none.
 - `--allow-sessions`: the yes to reading sessions, without using up `--answer`. Never in an answer command: the run

@@ -46,6 +46,7 @@ import { setupReviewOffered } from "../engine/catalog/setup-review.js";
 import {
   CONFIRM_PACKS_ANSWERS,
   confirmPacksAnswers,
+  NO_AGENTS,
   NO_PACKS,
   NO_REPO_ANSWERS,
   PACKS_NOT_DOWNLOADED_ANSWERS,
@@ -115,11 +116,13 @@ export function parseCodingAgents(list: string): Harness[] {
 }
 
 /**
- * `--agents` as set-up takes it. A fresh run fails on a bad list before anything changes. An answer's bad list
- * (`--answer`, relayed from a person's typing) becomes `agentsError`, and set-up asks its confirm question again.
+ * `--agents` as set-up takes it, or `none` to connect none. A fresh run fails on a bad list before anything changes. An
+ * answer's bad list (`--answer`, relayed from a person's typing) becomes `agentsError`, and set-up asks its confirm
+ * question again. `rerail install --agents` takes no `none`: it would do nothing.
  */
 export function setupAgents(list: string | undefined, answer: string | undefined): Pick<RepositorySetupOptions, "agents" | "agentsError"> {
   if (list === undefined) return {};
+  if (list.trim().toLowerCase() === NO_AGENTS) return { agents: [] };
   try {
     return { agents: parseCodingAgents(list) };
   } catch (error) {
@@ -171,9 +174,10 @@ export interface SetupEnvironment {
   agentsSeen(): readonly Harness[] | undefined;
   /**
    * Connect these coding agents, each on its own, and record every one found or named as seen, but one that could not
-   * be connected, which leaves the record. `repoRoot` is the repository the person said yes to, if any.
+   * be connected, which leaves the record. `repoRoot` is the repository the person said yes to, if any. `onlyNamed`
+   * (`--agents none`): change no coding agent's config but those in `agents` (`connectCodingAgents`).
    */
-  connect(agents: readonly Harness[], repoRoot: string | undefined): Promise<ConnectResult>;
+  connect(agents: readonly Harness[], repoRoot: string | undefined, options?: { onlyNamed?: boolean }): Promise<ConnectResult>;
   /** Whether the person has let Rerail read their coding agent sessions on this computer (T2b, asked once). */
   sessionsApproved(): boolean;
   /** Record their answer: yes is kept, no takes back an earlier yes. */
@@ -190,7 +194,7 @@ export interface SetupEnvironment {
 
 export interface RepositorySetupOptions {
   databasePath?: string;
-  /** `--agents`: the coding agents to connect. Those found on this computer when absent. */
+  /** `--agents`: the coding agents to connect. Those found on this computer when absent; none with `--agents none`. */
   agents?: readonly Harness[];
   /** An answer's `--agents` that `parseCodingAgents` rejected: set-up asks its confirm question again, with this error. */
   agentsError?: string;
@@ -722,14 +726,15 @@ async function summary(run: Run, repository: Repository, firstStart: boolean, ag
  * the others are connected. `again`: set-up ran again where it was set up, so without `--agents` it connects only the
  * agents found since an earlier run saw any, never one the person removed or left out. With no record to go by (an
  * install from before there was one) it connects none: what is found now is recorded, and the next agent installed is
- * the first new one.
+ * the first new one. `--agents none` changes no coding agent's config, and records every one found as seen, as a list
+ * that leaves them out does.
  */
 async function connect(run: Run, repository: Repository | undefined, again = false): Promise<AgentsConnection> {
   const { environment, agents: named } = run.request;
   const found = environment.agentsFound();
   const seen = again ? environment.agentsSeen() : undefined;
   const agents = named ?? (!again ? found : seen === undefined ? [] : found.filter(id => !seen.includes(id)));
-  const result = await environment.connect(agents, repository?.root);
+  const result = await environment.connect(agents, repository?.root, { onlyNamed: named?.length === 0 });
   // A registration written whose hook then failed is changed and failed at once: it is named only as failed.
   const failed = new Set(result.failures.map(({ agent }) => agent));
   return {
@@ -1009,6 +1014,7 @@ function packsInput(run: Run, repository: Repository, offering: Offering): Recom
     unavailable: offering.unavailable,
     withoutRules: offering.withoutRules,
     agentsFound: codingAgents(connecting),
+    ...(run.request.agents?.length === 0 ? { connectsNone: true } : {}),
     ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
     lintConfig: readRepositoryLintConfig(repository.root, offering.catalog, offering.offers.map(({ recommendation }) => recommendation.pack.id)),
     ...(offering.nothingFits === undefined ? {} : { nothingFits: offering.nothingFits }),
