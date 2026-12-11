@@ -1020,10 +1020,16 @@ async function uninstallData({ data, parsed }: InstallPlan, context: SetupContex
   return "keep";
 }
 
-/** What removing everything deletes, as its confirmation at a terminal lists it: the data, then the Rerail home. */
+/**
+ * What removing everything deletes, as its confirmation at a terminal lists it: the data, then the Rerail home, or only
+ * Rerail's files in it when it also holds others (`RERAIL_HOME=$HOME`), which the removal keeps, as its dry run says.
+ */
 function removedEverything(context: SetupContext): string[] {
-  const data = planDataDeletion(context.home, context.machine).remove.map(({ path, what }) => `${path} (${what})`);
-  return [...data, `${context.home} (the Rerail home, with Rerail's settings, logs and records)`];
+  const { home } = context;
+  const data = planDataDeletion(home, context.machine).remove.map(({ path, what }) => `${path} (${what})`);
+  const { keep } = planRemoval(context);
+  const shared = (existsSync(home) ? readdirSync(home) : []).some(name => holdsOthers(home, name, keep));
+  return [...data, shared ? `Rerail's settings, logs and records in ${home}, which also holds files that are not Rerail's: those stay` : `${home} (the Rerail home, with Rerail's settings, logs and records)`];
 }
 
 /** What only the uninstall takes out: the data, unless it is kept, the launcher on PATH and the installation. */

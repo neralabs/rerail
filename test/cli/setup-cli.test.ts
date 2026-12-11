@@ -658,6 +658,12 @@ describe("rerail install --root", () => {
     expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
     expect(output.mock.calls.join("")).toContain(`Would keep ${context.home}, which also holds files that are not Rerail's.`);
     expect(output.mock.calls.join("")).not.toContain(`Would delete ${bin} `);
+    // The terminal's confirmation of removing everything says the same: Rerail's files go, the home stays.
+    let listed: readonly string[] = [];
+    const cancelling: SetupContext = { ...context, askUninstall: async (_home, deletes) => { listed = deletes(); return undefined; } };
+    expect(await runInstallCommand(["--root", packageRoot, "--remove"], cancelling)).toBe(1);
+    expect(listed.at(-1)).toBe(`Rerail's settings, logs and records in ${context.home}, which also holds files that are not Rerail's: those stay`);
+    expect(listed.some(each => each.startsWith(`${context.home} (`))).toBe(false);
     output.mockClear();
 
     expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
