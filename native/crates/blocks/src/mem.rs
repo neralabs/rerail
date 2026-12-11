@@ -742,7 +742,8 @@ pub(crate) unsafe fn give_back(p: *mut u8, len: usize) -> usize {
 }
 
 /// Marks pages `free_pages` gave back as in use again, before they are written: macOS counts them in the footprint
-/// again (without it, its ledger of reusable pages would not); elsewhere nothing.
+/// again (without it, its ledger of reusable pages would not); Windows recommits pages `reset` decommitted so writing
+/// them never faults into `windows::on_fault`; elsewhere nothing.
 ///
 /// # Safety
 /// `p` and `len` lie in a reservation.
@@ -751,7 +752,11 @@ pub(crate) unsafe fn reuse_pages(p: *mut u8, len: usize) {
     unsafe {
         libc::madvise(p.cast(), len, libc::MADV_FREE_REUSE);
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(windows)]
+    {
+        crate::windows::commit_rw(p, len).expect("recommit pages given back");
+    }
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     let _ = (p, len);
 }
 

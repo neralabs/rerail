@@ -39,6 +39,17 @@ struct Region {
 static REGIONS: RwLock<Vec<Region>> = RwLock::new(Vec::new());
 static HANDLER: std::sync::Once = std::sync::Once::new();
 
+#[cfg(test)]
+thread_local! {
+    static THREAD_FAULTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Number of demand-commit faults handled by [`on_fault`] on the calling thread (tests only).
+#[cfg(test)]
+pub fn thread_fault_count() -> usize {
+    THREAD_FAULTS.with(|c| c.get())
+}
+
 #[repr(C)]
 struct ExceptionRecord {
     code: u32,
@@ -101,7 +112,13 @@ unsafe extern "system" fn on_fault(info: *mut ExceptionPointers) -> i32 {
     // SAFETY: pages of the reservation, reserved and not yet committed (another thread's commit of them meanwhile is
     // one of the same pages: committing committed pages succeeds).
     let p = unsafe { VirtualAlloc(from as *const _, to - from, MEM_COMMIT, protect) };
-    if p.is_null() { CONTINUE_SEARCH } else { CONTINUE_EXECUTION }
+    if p.is_null() {
+        CONTINUE_SEARCH
+    } else {
+        #[cfg(test)]
+        let _ = THREAD_FAULTS.try_with(|c| c.set(c.get() + 1));
+        CONTINUE_EXECUTION
+    }
 }
 
 /// The protection of the page at `at` if it is committed.
@@ -161,6 +178,21 @@ pub fn anon_guarded(len: usize, lead: usize, trail: usize) -> io::Result<*mut u8
     let k = regions.partition_point(|r| r.start < start);
     regions.insert(k, Region { start, end: start + len, frozen: AtomicBool::new(false) });
     Ok(base)
+}
+
+/// Commits `[base, base + len)` read-write (idempotent on pages already committed, preserving their bytes).
+///
+/// Called proactively before handing out bytes of an anonymous reservation so normal reads and writes never trap
+/// into [`on_fault`] (`EXCEPTION_CONTINUE_EXECUTION`). On Windows 11 24H2 / Windows Server 2025 (Build 26100),
+/// `KiDispatchException`'s `RtlpCopyXStateChunk` can drop the upper 128 bits of `YMM` registers when resuming from
+/// a user-mode exception (`JDK-8365196`), silently zeroing 16-byte tails during AVX2 `memcpy`.
+pub fn commit_rw(base: *mut u8, len: usize) -> io::Result<()> {
+    if len == 0 {
+        return Ok(());
+    }
+    // SAFETY: caller ensures `[base, base + len)` lies inside a live writable reservation.
+    let p = unsafe { VirtualAlloc(base.cast(), len, MEM_COMMIT, PAGE_READWRITE) };
+    if p.is_null() { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// Commits every page of `[base, base + len)` (of a reservation `anon` made) not yet committed, as the region's
@@ -353,5 +385,63 @@ mod tests {
         assert_eq!(committed(p as usize + 13 * GRANULE), Some(PAGE_READONLY), "a device's commit keeps the freeze");
         assert_eq!(unsafe { *p }, 7);
         release(p);
+    }
+
+    /// Blocks, free-listed blocks, scratch stacks (including decommit/reuse), long rooms, and the descriptor table
+    /// commit their pages proactively before handing them out, so normal use never traps into [`on_fault`].
+    #[test]
+    fn proactive_commits_avoid_veh_faults() {
+        use crate::block::{Block, kind};
+        let before = thread_fault_count();
+
+        // 1. Anonymous bump block across multiple 64 KiB granules with large copies crossing granule boundaries.
+        let b = Block::anon(kind::FACTS, 1 << 20);
+        let src = vec![0x5Au8; 3 * GRANULE];
+        let off = b.alloc(src.len(), 64);
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), b.ptr::<u8>(off), src.len()) };
+        assert_eq!(b.bytes(off, off + src.len()), src.as_slice());
+
+        // 2. Free-listed block across multiple granules.
+        let fb = Block::anon(kind::FACTS, 2 << 20).with_free_list();
+        let mut chunks = Vec::new();
+        for i in 0..8usize {
+            let a = fb.try_alloc_chunk(GRANULE, 64).unwrap();
+            unsafe { std::ptr::write_bytes(fb.ptr::<u8>(a), (i + 1) as u8, GRANULE) };
+            chunks.push(a);
+        }
+        for a in chunks {
+            fb.free_chunk(a, GRANULE);
+        }
+
+        // 3. Scratch stack push past KEEP + GIVE_STEP so settle decommits, then push again so reuse_pages recommits.
+        crate::scratch::with(|s| {
+            let buf = s.take::<u8>(3 << 20);
+            buf.fill(0x3Cu8);
+            assert_eq!(buf[buf.len() - 1], 0x3Cu8);
+        });
+        crate::scratch::with(|s| {
+            let buf = s.take::<u8>(3 << 20);
+            buf.fill(0x7Eu8);
+            assert_eq!(buf[0], 0x7Eu8);
+            assert_eq!(buf[buf.len() - 1], 0x7Eu8);
+        });
+
+        // 4. Long room across multiple runs.
+        use rerail_vector::Room as _;
+        let room = crate::long::LongRoom::new();
+        let mut regions = Vec::new();
+        for _ in 0..8 {
+            let mut r = room.region(4096, 64, "test");
+            unsafe { std::ptr::write_bytes(r.as_mut_ptr(), 0xA5u8, r.len()) };
+            regions.push(r);
+        }
+        drop(regions);
+
+        // 5. Descriptor table take/give.
+        let d = crate::descriptor::take(0x1000);
+        assert_eq!(crate::descriptor::host_base(d), 0x1000);
+        crate::descriptor::give(d);
+
+        assert_eq!(thread_fault_count(), before, "proactive commit must not trap into windows::on_fault");
     }
 }

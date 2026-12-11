@@ -202,6 +202,10 @@ pub struct Block {
     gpu: std::sync::Mutex<Option<(rerail_device::device::Buffer, usize)>>,
     /// Its ledger (decision 0487): its live chunks, the GPU's queued uses, and when chunks and memory may go.
     ledger: Arc<crate::ledger::Ledger>,
+    /// Windows: committed high-water mark (bytes from `base`) for an anonymous reservation, committed proactively
+    /// before handing memory to callers so normal access never traps into `windows::on_fault` (`JDK-8365196`).
+    #[cfg(windows)]
+    committed: AtomicUsize,
 }
 
 unsafe impl Send for Block {}
@@ -341,6 +345,33 @@ impl Block {
             trims: false,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             gpu: std::sync::Mutex::new(None),
+            #[cfg(windows)]
+            committed: AtomicUsize::new(if file.is_none() && backing.is_none() { 0 } else { reserved }),
+        }
+    }
+
+    /// Ensures `[0, end)` of an anonymous block is committed on Windows before callers touch it, avoiding VEH
+    /// demand-commit faults (`windows::commit_rw`).
+    #[cfg(windows)]
+    #[inline]
+    pub(crate) fn ensure_committed(&self, end: usize) {
+        if end <= self.committed.load(Acquire) {
+            return;
+        }
+        self.commit_to(end);
+    }
+
+    #[cfg(windows)]
+    #[cold]
+    fn commit_to(&self, end: usize) {
+        let end = end.min(self.reserved);
+        let mut cur = self.committed.load(Acquire);
+        while end > cur {
+            let target = end.next_multiple_of(crate::windows::GRANULE).min(self.reserved);
+            // SAFETY: `[self.base + cur, self.base + target)` lies inside this block's live writable reservation.
+            crate::windows::commit_rw(unsafe { self.base.add(cur) }, target - cur)
+                .unwrap_or_else(|e| panic!("VirtualAlloc(MEM_COMMIT) of {cur}..{target} in block failed: {e}"));
+            cur = self.committed.fetch_max(target, AcqRel).max(target);
         }
     }
 
@@ -382,6 +413,8 @@ impl Block {
     /// Its used bytes reach at least `end`: a block whose bytes its holder hands out itself (a thread's stack,
     /// `scratch::Stack`), so the device's wrap of it (`device_buffer`, its used bytes) covers each region it reads.
     pub(crate) fn reach(&self, end: usize) {
+        #[cfg(windows)]
+        self.ensure_committed(end);
         if end > self.ext.top.load(Acquire) {
             self.ext.top.fetch_max(end, AcqRel);
         }
@@ -684,6 +717,8 @@ impl Block {
     }
 
     fn init(&self, kind: u32) {
+        #[cfg(windows)]
+        self.ensure_committed(size_of::<Header>());
         self.ext.top.store(round_up(size_of::<Header>(), 64), Relaxed);
         let h = unsafe { &mut *(self.base as *mut Header) };
         h.magic = MAGIC;
@@ -763,6 +798,8 @@ impl Block {
             }
             match self.ext.top.compare_exchange_weak(cur, end, AcqRel, Relaxed) {
                 Ok(_) => {
+                    #[cfg(windows)]
+                    self.ensure_committed(end);
                     if self.listed {
                         self.ledger.taken_front(start, size);
                     }
@@ -888,6 +925,8 @@ impl Block {
     /// (decision 0736 D6, `<ukl/delta/op.h>`'s `claim`), handed out as `try_claim` hands it out.
     pub fn claimed_to(&self, end: usize) {
         assert!(end <= self.reserved && self.writable, "a device's claims within a writable block's reservation");
+        #[cfg(windows)]
+        self.ensure_committed(end);
         let from = self.ext.top.fetch_max(end, AcqRel);
         if end > from && self.listed {
             self.ledger.taken_front(from, end - from);

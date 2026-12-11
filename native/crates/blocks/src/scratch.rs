@@ -139,6 +139,8 @@ impl Stack {
             self.given[0].store(0, Relaxed);
             self.given[1].store(0, Relaxed);
         }
+        #[cfg(windows)]
+        self.block.ensure_committed(end);
         let h = self.head(head);
         h.prev.store(self.last.load(Relaxed) as u64 | ((head - top) as u64) << PREV_BITS, Relaxed);
         h.state.store(state, Relaxed);

@@ -41,9 +41,32 @@ static NEXT: AtomicU32 = AtomicU32::new(1);
 static FREE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 // state: bookkeeping (the host's table of bases by descriptor, reserved once)
 static TABLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+// state: bookkeeping (committed byte length of the host's descriptor table on Windows)
+#[cfg(windows)]
+static TABLE_COMMITTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(windows)]
+fn ensure_table_committed(base: *mut AtomicU64, up_to_idx: usize) {
+    let need = (up_to_idx + 1) * size_of::<AtomicU64>();
+    let cur = TABLE_COMMITTED.load(Acquire);
+    if need <= cur {
+        return;
+    }
+    let cap = MAX as usize * size_of::<AtomicU64>();
+    let target = need.next_multiple_of(crate::windows::GRANULE).min(cap);
+    // SAFETY: `[base + cur, base + target)` lies inside the process-lifetime descriptor table reservation.
+    crate::windows::commit_rw(unsafe { (base as *mut u8).add(cur) }, target - cur)
+        .unwrap_or_else(|e| panic!("VirtualAlloc(MEM_COMMIT) of descriptor table {cur}..{target} failed: {e}"));
+    TABLE_COMMITTED.fetch_max(target, std::sync::atomic::Ordering::AcqRel);
+}
 
 fn table() -> *mut AtomicU64 {
-    *TABLE.get_or_init(|| crate::mem::reserve(MAX as usize * 8) as usize) as *mut AtomicU64
+    *TABLE.get_or_init(|| {
+        let p = crate::mem::reserve(MAX as usize * 8) as *mut AtomicU64;
+        #[cfg(windows)]
+        ensure_table_committed(p, 0);
+        p as usize
+    }) as *mut AtomicU64
 }
 
 /// The host's table of bases: word `d` is descriptor `d`'s block's host address, for every live descriptor. What the
@@ -57,8 +80,11 @@ pub fn host_table() -> *const u64 {
 pub(crate) fn take(base: usize) -> u32 {
     let d = FREE.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_else(|| NEXT.fetch_add(1, Relaxed));
     assert!(d < MAX, "more than {MAX} blocks live at once: the descriptors' table is full");
+    let t = table();
+    #[cfg(windows)]
+    ensure_table_committed(t, d as usize);
     // SAFETY: word `d` of the reserved table, below `MAX`; no reader reads it before the descriptor is handed out.
-    unsafe { (*table().add(d as usize)).store(base as u64, Release) };
+    unsafe { (*t.add(d as usize)).store(base as u64, Release) };
     d
 }
 
