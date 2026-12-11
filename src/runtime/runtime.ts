@@ -833,7 +833,7 @@ interface PendingSteer {
   /**
    * A note, naming no rule. `merge-assist`: the conflict store keeps it until a delivery takes it, so closing the session
    * loses nothing. `changed-file`: a file the agent wrote was changed by no agent's call (`#queueChangedFileNote`); it
-   * rides only an answer of `NOTE_POINTS`, never a background send. `budget-stop`: `.rerail` rules on but not running
+   * rides only an answer of `NOTE_POINTS`, never a background send. `budget-stop`: `.rerail` rules Rerail turned off
    * because a run of them passed its budget (decision 0796, `RuleSteerDelivery.requestNote`); it rides any answer, so
    * the agent can tell the person, who decides what fixes it.
    */

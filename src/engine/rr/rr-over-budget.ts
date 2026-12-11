@@ -248,10 +248,15 @@ export function clearBudgetStops(repositories: ReadonlySet<string>, ruleId?: str
 
 /**
  * Every stop of the Rerail home, oldest first, each with only the rules no cold run of which completed since: what
- * the dashboard shows as rules turned off. A stop none of whose rules is left is not listed.
+ * the dashboard shows as rules turned off. A stop none of whose rules is left is not listed; one whose budget was set
+ * higher since ends here, so a restarted daemon shows its rules as running before their next check runs them.
  */
 export function budgetStops(): BudgetStop[] {
-  return [...stops().values()]
+  const all = stops();
+  const raised = [...all].filter(([, stop]) => budgetRaised(stop));
+  for (const [key] of raised) all.delete(key);
+  if (raised.length > 0) changed();
+  return [...all.values()]
     .map(stop => ({ ...view(stop), ruleIds: stop.ruleIds.filter(id => (ran.get(ranKey(stop.repository, id)) ?? -Infinity) < stop.since) }))
     .filter(stop => stop.ruleIds.length > 0)
     .sort((a, b) => a.since - b.since);

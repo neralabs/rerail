@@ -75,7 +75,9 @@ describe("budget stops of .rerail rule sets", () => {
     expect(blockingStop(main, RULES)).toBeUndefined();
     rememberStop(main, RULES, "memory", BUDGETS, 0);
     expect(blockingStop(main, RULES)).toBeDefined();
+    // The dashboard's list drops it as soon as it is read, before the set's next check.
     process.env.RERAIL_RR_MEMORY_MB = "131072";
+    expect(budgetStops()).toEqual([]);
     expect(blockingStop(main, RULES)).toBeUndefined();
   });
 

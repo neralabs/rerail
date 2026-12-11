@@ -1567,8 +1567,8 @@ export interface RuleSteerDelivery {
    */
   undelivered?(sessionId: string, path: string): boolean;
   /**
-   * A note to the session's agent naming no finding: `.rerail` rules that are on but not running, because a run of
-   * them passed its budget (decision 0796). It rides the agent's next answer, as a steer does, and is said once.
+   * A note to the session's agent naming no finding: `.rerail` rules Rerail turned off because a run of them passed
+   * its budget (decision 0796). It rides the agent's next answer, as a steer does, and is said once.
    */
   requestNote?(sessionId: string, content: string): void;
 }

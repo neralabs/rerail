@@ -331,11 +331,11 @@ describe("Rerail session startup", () => {
     try {
       await runtime.ingest({ kind: "session-start", eventId: "start", session });
       await runtime.codeRulesOpened(session.sessionId);
-      delivery!.requestNote!(session.sessionId, "Rerail: the .rerail rule a is on but not running in this repository");
+      delivery!.requestNote!(session.sessionId, "Rerail: Rerail turned the .rerail rule a off in every checkout of this repository");
       // An unknown session takes none.
       delivery!.requestNote!("another", "Rerail: not this one");
       const delivered = await runtime.collectDeliveries(session.sessionId);
-      expect(delivered).toEqual([expect.objectContaining({ content: "Rerail: the .rerail rule a is on but not running in this repository", ruleIds: [], strategy: "message" })]);
+      expect(delivered).toEqual([expect.objectContaining({ content: "Rerail: Rerail turned the .rerail rule a off in every checkout of this repository", ruleIds: [], strategy: "message" })]);
       expect(await runtime.collectDeliveries(session.sessionId)).toEqual([]);
     } finally {
       await runtime.dispose();

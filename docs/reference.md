@@ -930,9 +930,9 @@ one and each worktree) share.
   changed. Rerail 0.2.4 listed their files too, and re-evaluated every file after each such change.
 - **Budgets.** The session's first run, and its first run of rules it has not run before, may take the `.rerail`
   runner's default deadline, a run after a write 5 minutes, and a run over the whole checkout after edits 5 minutes. A
-  session past its deadline or its memory is stopped and lost, and its rules are not tried again in any checkout of
-  the repository until a retry time: 10 minutes after the first stop, twice as long after each stop in a row, at most
-  4 hours. They stay on; the dashboard shows them as not running until a run of them completes. A scan's run takes the runner's default deadline, since
+  session past its deadline or its memory is stopped and lost, and Rerail turns its rules off in every checkout of
+  the repository, across restarts, until the budget is raised, their files change or you choose Try again in the
+  dashboard. They stay on in your settings; the dashboard and the status line show them as turned off. A scan's run takes the runner's default deadline, since
   no agent waits for it.
   `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
   over a checkout, every session's check and its first run take turns in one queue, one child computing at a time. Rules whose findings depend only on the edited file are the exception: they are checked on that file alone, in single-thread workers of their own outside this queue (a quarter of the cores, at least 1 and at most 4; `RERAIL_RR_LOCAL_WORKERS` replaces that). They wait for no whole-checkout run and no other checkout's check, and a cross-file pack that passes its budget does not stop them.
