@@ -114,7 +114,7 @@ export async function handleClaudeEvent(
 ): Promise<HookOutput> {
   const hook = requiredText(input, "hook_event_name");
   const sessionId = requiredText(input, "session_id");
-  const events = await withBackgroundKnown(claudeHookEvents(input), backgroundPath(storageRoot, sessionId));
+  const events = await withBackgroundKnown(claudeHookEvents(input), () => backgroundPath(storageRoot, sessionId));
   const deliveries: AdapterDelivery[] = [];
   for (const event of events) deliveries.push(...await eventLoop.ingest(event));
   if (hook === "SessionStart") await passLineage(env, sessionId);
@@ -146,11 +146,12 @@ function backgroundPath(storageRoot: string, sessionId: string): string {
  * subagent leaves running meanwhile makes it again. A file that cannot be made leaves the session's later `Stop` without
  * its `background-ended`, nothing else: the call is sent all the same.
  */
-async function withBackgroundKnown(events: readonly AdapterEvent[], path: string): Promise<readonly AdapterEvent[]> {
+async function withBackgroundKnown(events: readonly AdapterEvent[], pathOf: () => string): Promise<readonly AdapterEvent[]> {
   if (events.some(event => event.kind === "call" && event.effect?.kind === "command" && event.effect.background)) {
-    await writeFixedRecord(CLAUDE_BACKGROUND_MARK, path).catch(() => undefined);
+    await writeFixedRecord(CLAUDE_BACKGROUND_MARK, pathOf()).catch(() => undefined);
   }
   if (!events.some(event => event.kind === "background-ended")) return events;
+  const path = pathOf();
   if (await readLedgerFile(path, dirname(path)) === undefined) return events.filter(event => event.kind !== "background-ended");
   await rm(path, { force: true });
   return events;
@@ -174,6 +175,19 @@ interface ClaudeAnswerAt {
   storageRoot: string;
   env: NodeJS.ProcessEnv;
   answered: EventAnswerFacts;
+}
+
+/** Routes and links deliveries already returned by the daemon (used when the warm fast path receives steers or sees pending files). */
+export async function answerClaudeDeliveries(
+  input: HookInput,
+  deliveries: readonly AdapterDelivery[],
+  answered: EventAnswerFacts,
+  storageRoot: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<HookOutput> {
+  const hook = requiredText(input, "hook_event_name");
+  const sessionId = requiredText(input, "session_id");
+  return await answerClaudeHook(input, { hook, sessionId, storageRoot, env, answered }, deliveries);
 }
 
 /**

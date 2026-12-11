@@ -1,11 +1,14 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { hookText, type RerailEventLoop } from "../../engine/adapter-contract.js";
 import { claudeWorkspace } from "./claude-event-adapter.js";
-import { handleClaudeEvent, supportsClaudeHook } from "./claude-hook-adapter.js";
-import { endsOnceWritten, serveHook, serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
+import { handleClaudeEvent, supportsClaudeHook, answerClaudeDeliveries } from "./claude-hook-adapter.js";
+import { tryWarmClaudeHook } from "./claude-warm-hook.js";
+import { bindSteerReceipt, endsOnceWritten, serveHook, serveHookEntry, withSessionLock, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
 import { recordHookFailure, thrownReason } from "../../engine/storage/hook-records/hook-failures.js";
 import { offHereNote } from "../../harness/off-here.js";
 import { answerAutostartOff, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
+import { openRecordWriter } from "../../engine/storage/record-writes.js";
+import { steerReceiptWrite } from "../../runtime/session-store.js";
 
 export { claudeHookOutput, handleClaudeEvent } from "./claude-hook-adapter.js";
 export { serveHook };
@@ -58,6 +61,24 @@ function handingOver(eventLoop: RerailEventLoop, handed: { left: boolean }): Rer
  */
 export async function runClaudeHook(input: HookInput, options: HookOptions = {}): Promise<HookOutput> {
   if (!supportsClaudeHook(input)) return {};
+  const warm = await tryWarmClaudeHook(input, options);
+  if (warm.status === "handled") return warm.output;
+  if (warm.status === "needs-routing") {
+    const workspace = claudeWorkspace(input.cwd);
+    const sessionId = requiredText(input, "session_id");
+    const session = { host: "claude-code" as const, sessionId, cwd: workspace };
+    return await withSessionLock(warm.storageRoot, "claude-code", sessionId, async () => {
+      const output = await answerClaudeDeliveries(input, warm.deliveries, warm.facts, warm.storageRoot);
+      return bindSteerReceipt(output, (receiptId, ruleIds) => {
+        const writer = openRecordWriter(warm.configuration.databasePath);
+        try {
+          writer.write(steerReceiptWrite(warm.configuration.databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
+        } finally {
+          writer.close();
+        }
+      });
+    });
+  }
   const waiting = withDaemonDeadline(options);
   const workspace = claudeWorkspace(input.cwd);
   const event = requiredText(input, "hook_event_name");
