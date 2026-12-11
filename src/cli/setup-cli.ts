@@ -1103,8 +1103,8 @@ export function setupIo(args: readonly string[] = [], asks: boolean = !args.incl
   return {
     lane: "terminal",
     say,
-    ask: async prompt => await input.line(prompt),
-    choose: async menu => await input.choose(menu),
+    ask: async (prompt, signal) => await input.line(prompt, signal),
+    choose: async (menu, signal) => await input.choose(menu, signal),
     close: () => input.close(),
   };
 }
