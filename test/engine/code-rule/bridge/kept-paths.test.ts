@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { expect, it } from "vitest";
 import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
-import { checkoutsAt, createBridge, git, registerBridgeCleanup, workingIn, workspace } from "./support/bridge-harness.js";
+import { checkoutsAt, createBridge, git, registerBridgeCleanup, repositoryPath, workingIn, workspace } from "./support/bridge-harness.js";
 import { CheckedStrings, readHeapStrings } from "./support/heap-strings.js";
 
 registerBridgeCleanup();
@@ -41,7 +41,7 @@ it("does not keep absolute file paths behind a watched checkout's relative paths
   await bridge.openWorkspace("session-1");
   await bridge.settleWalk();
   await bridge.settleWorktreeWalk();
-  const sources = repository.readers.at(root)?.state.view.snapshot("watched")?.sources;
+  const sources = repository.readers.at(root)?.state.view.snapshot(repositoryPath(root, watched))?.sources;
   const keys = [...sources?.keys() ?? []];
   const valuePaths = Array.from(sources?.values() ?? [], source => source.path);
   const expected = [...paths].sort();

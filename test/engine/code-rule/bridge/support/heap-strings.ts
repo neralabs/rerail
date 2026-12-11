@@ -43,23 +43,26 @@ export async function readHeapStrings(names: CheckedStrings): Promise<readonly H
     .toBeGreaterThanOrEqual(0);
 
   const checked: number[] = [];
+  const readElements = (start: number, end: number): void => {
+    for (let edge = start; edge < end; edge += edges.length) {
+      if (heap.edges[edge + edgeType] === element) checked[heap.edges[edge + edgeName]!] = heap.edges[edge + target]!;
+    }
+  };
   const backings = new Map<number, string>();
+  const readBacking = (node: number, start: number, end: number): void => {
+    for (let edge = start; edge < end; edge += edges.length) {
+      if (heap.edges[edge + edgeType] === internal && heap.edges[edge + edgeName] === parent) {
+        const child = heap.edges[edge + target]!;
+        backings.set(node, heap.strings[heap.nodes[child + name]!]!);
+      }
+    }
+  };
   let edge = 0;
   for (let node = 0; node < heap.nodes.length; node += nodes.length) {
     const end = edge + heap.nodes[node + edgeCount]! * edges.length;
     const kind = heap.nodes[node + type];
-    const marker = kind === object && heap.nodes[node + name] === arrayName;
-    if (marker || kind === slice) {
-      for (; edge < end; edge += edges.length) {
-        const child = heap.edges[edge + target]!;
-        const edgeKind = heap.edges[edge + edgeType];
-        const edgeLabel = heap.edges[edge + edgeName]!;
-        if (marker && edgeKind === element) checked[edgeLabel] = child;
-        if (kind === slice && edgeKind === internal && edgeLabel === parent) {
-          backings.set(node, heap.strings[heap.nodes[child + name]!]!);
-        }
-      }
-    }
+    if (kind === object && heap.nodes[node + name] === arrayName) readElements(edge, end);
+    if (kind === slice) readBacking(node, edge, end);
     edge = end;
   }
   expect(checked).toHaveLength(names.length);

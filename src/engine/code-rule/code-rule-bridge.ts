@@ -4706,8 +4706,11 @@ export class CodeRuleBridge {
     });
     // Reuse the listing for identity. The late `.git` existence check still follows Git's verdicts.
     const commonGit = gitEntry === undefined ? undefined : await gitCommonFolder(request.root, gitEntry);
-    const strings = commonGit === undefined ? undefined : { commonGit, peers: () => this.#peerSources(request.root, commonGit) };
-    return abandoned() ? undefined : { ...scan, seen, strings };
+    return abandoned() ? undefined : { ...scan, seen, strings: this.#worktreeStringPeers(request.root, commonGit) };
+  }
+
+  #worktreeStringPeers(root: string, commonGit: string | undefined) {
+    return commonGit === undefined ? undefined : { commonGit, peers: () => this.#peerSources(root, commonGit) };
   }
 
   /**
@@ -5948,8 +5951,8 @@ export class CodeRuleBridge {
     const discovery = this.#discovery;
     if (discovery?.commonGit === undefined) return observation(source);
     const earlier = discovery.observed.get(source.path);
-    const fallback = earlier ?? this.#observations?.get(discovery.root)?.get(source.path);
-    return shareObservation(source, earlier, this.#peerSources(discovery.root, discovery.commonGit), fallback);
+    const cached = earlier === undefined ? this.#observations?.get(discovery.root)?.get(source.path) : undefined;
+    return shareObservation(source, earlier, this.#peerSources(discovery.root, discovery.commonGit), cached);
   }
 
   /** Read through the existing holders. The lookup takes no ownership of any observation map. */
