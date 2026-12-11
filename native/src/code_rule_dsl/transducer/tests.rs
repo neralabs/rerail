@@ -264,14 +264,8 @@
 
     #[test]
     fn selector_index_persists_only_the_kind_family() {
-        let database = std::env::temp_dir().join(format!(
-            "rerail-kind-index-{}-{}.sqlite",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let database =
+            crate::content_store::test_support::TemporaryDatabase::new("rerail-kind-index");
         let store = crate::content_store::ContentStore::open(&database).unwrap();
         let files = [tape("execute();\n"), tape("commit();\n")];
         let source = store.put_source(b"source", &[]).unwrap();
@@ -283,9 +277,6 @@
         persist_search_index_batch(&store, &tape_ids, &files).unwrap();
         assert_eq!(crate::content_store::search_index_family_writes(), 2);
         drop(store);
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
-        }
     }
 
     #[test]

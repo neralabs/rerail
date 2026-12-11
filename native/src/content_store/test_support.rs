@@ -18,10 +18,10 @@ fn unique_temporary_path(name: &str) -> PathBuf {
 /// A new, empty folder `<name>-<process id>-<nanoseconds>` below the system's temporary folder,
 /// which no other test or run uses. Dropping it removes the folder and everything in it, also when
 /// the test fails an assert, since `Drop` runs as the test unwinds.
-pub(crate) struct TemporaryFolder(PathBuf);
+pub struct TemporaryFolder(PathBuf);
 
 impl TemporaryFolder {
-    pub(crate) fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         loop {
             let path = unique_temporary_path(name);
             match std::fs::create_dir(&path) {
@@ -63,14 +63,14 @@ impl Drop for TemporaryFolder {
 /// Bind it to a name, never `_`, so it drops after every store on it. A hook or thread that needs
 /// the path takes `to_path_buf()`: a closure the guard moves into removes the database when the
 /// closure drops.
-pub(crate) struct TemporaryDatabase {
+pub struct TemporaryDatabase {
     path: PathBuf,
     /// Dropped after `drop` has closed the connections, which removes the folder.
     _folder: TemporaryFolder,
 }
 
 impl TemporaryDatabase {
-    pub(crate) fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let folder = TemporaryFolder::new(name);
         Self {
             path: folder.join(STORE_FILE_NAME),
