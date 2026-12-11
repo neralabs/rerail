@@ -1,6 +1,6 @@
 # 0797. Repository rules precedence, version manifest, upgrade path and personal rules
 
-Status: decided (2026-12-11). §1 and §5 built in PR #1575; §2 (#1607), §3, and §4 (#1608) planned as follow-up issues. Complements decision 0796 (per-file `.engine "<semver>"` in `.rerail` rules).
+Status: decided (2026-12-11). §1, §4 (experimental gate `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`), and §5 built in PR #1575; §2 (#1607), §3, and non-experimental personal-rules UX (#1608) planned as follow-up issues. Complements decision 0796 (per-file `.engine "<semver>"` in `.rerail` rules).
 
 ## Intro
 
@@ -39,11 +39,11 @@ The guiding rule for all three: easiest to maintain, least UX friction, and zero
    - One person runs `rerail rules migrate` in a single checkout of the repository; it updates `.rerail/rules/` only in that checkout and bumps `.rerail/rerail.json`, committed through normal Git review. Other checkouts and teammates pick it up via `git pull`.
    - **Format invariants:** every rule format keeps a top-level string `"id"` in JSON documents (and `.policy "<id>"` in `.rerail` documents) so an older Rerail's `rowStands` preserves recorded rows rather than deleting them on downgrade; `rerail rules migrate` preserves rule IDs so worktrees on older branches never run both old and new IDs at once.
 
-4. **Personal rules in a team repository — Option A (planned).**
-   - Re-allow creating new library ("on this computer") rules as explicit personal rules, lifting the `409 new-rules-in-repo` refusal for explicit personal rule creation.
+4. **Personal (individual) rules in a team repository — Option A (experimental behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`; full UX in #1608).**
+   - Re-allow creating new library ("on this computer") rules as explicit personal rules, gated for now behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1` (`personalRulesEnabled()` in `src/engine/experimental-features.ts`). While off (default), `library_rules_upsert` (`409 new-rules-in-repo`) and `rerail rules add` continue refusing brand-new library rules.
    - `/rerail-create` continues to default to `.rerail/rules/` (team rules); personal rules are explicit opt-in so coding agents never silently put team rules in the personal library or dirty team repositories with personal rules.
-   - A personal rule may not take a team rule's id. If a team later commits a `.rerail/rules/` rule with the same id, `.rerail/rules/` already wins while the worktree pack is on (`rule-configuration.ts`); the dashboard and status surface the shadowed state. Repository and checkout settings (`on`/`off`, `mode`) remain how a person overrides a team rule.
-   - Distinguish deliberate personal rules (or retire the legacy `rerail rules move` upgrade/status nag) so Rerail stops telling people to commit personal rules into a team repository.
+   - A personal rule may not take a team rule's id (`409 team-rule-id-taken` in `library_rules_upsert`, and refused in `rerail rules add`). If a team later commits a `.rerail/rules/` rule with the same id, `.rerail/rules/` already wins while the worktree pack is on (`rule-configuration.ts`); the dashboard and status will surface the shadowed state (#1608). Repository and checkout settings (`on`/`off`, `mode`) remain how a person overrides a team rule.
+   - Distinguish deliberate personal rules (or retire the legacy `rerail rules move` upgrade/status nag) before graduating personal rules out of experimental (#1608).
 
 5. **Compatibility and rolling-window upgrade verification (built, PR #1575).**
    - Fast unit tests verify that an older Rerail opening a database containing `checkout_rule_files` reads, writes, and cascade-deletes checkouts cleanly, and that future-format rule files or stored copies do not cause older Rerails to delete recorded rows or modify working-tree files.

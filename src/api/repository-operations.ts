@@ -57,7 +57,7 @@ import {
 import { configureBundledCodeRule } from "../engine/catalog/rule-config.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
-import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
+import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, personalRulesEnabled, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { checkoutRecordedRules, checkoutsOnDisk, recordCheckoutRules, recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
@@ -1130,12 +1130,22 @@ export const repositoryOperations: readonly Operation[] = [
       if (caller.kind === "agent" && existing !== undefined) guardRepositoriesUsing(stores, caller, input.id, existing.copiedFrom !== null);
       const target = input.attach === true ? resolveTarget(stores, input, caller, true) : undefined;
       if (target !== undefined) guardAgent(stores, caller, target, existing === undefined || existing.copiedFrom !== null);
-      if (existing === undefined) {
+      if (existing === undefined && !personalRulesEnabled()) {
         throw new ApiError(
           409,
           "new-rules-in-repo",
           "New custom rules live in the repository's .rerail/rules/ folder, not on this computer. Save the rule file to .rerail/rules/ instead (only edits to existing local rules or By Rerail pack rules use library_rules_upsert).",
         );
+      }
+      if (existing === undefined && target !== undefined) {
+        const repoCatalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
+        if (repoCatalog.packOf.get(input.id) === WORKTREE_PACK_ID) {
+          throw new ApiError(
+            409,
+            "team-rule-id-taken",
+            `Rule ${input.id} is already a team rule in ${WORKTREE_RULES_FOLDER}/. Override it with settings instead of creating a personal rule with the same id.`,
+          );
+        }
       }
       const document = libraryWrite(() => validateLibraryDocument(input.rule, input.kind));
       // The rule, its attachment and a first set-up are one change.
