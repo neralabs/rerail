@@ -148,7 +148,7 @@ function renderStats(stored, id) {
 function renderNotRunning(stored) {
   const reason = notRunningReason(stored);
   const stopped = isBudgetStopped(stored);
-  setContent(p.notRunning, JSON.stringify([reason, stopped]), () => (reason === null ? null
+  setContent(p.notRunning, JSON.stringify([stored.rule.id, reason, stopped]), () => (reason === null ? null
     : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
       h("b", null, stopped ? "Turned off by Rerail: over budget." : "On, but not running."),
       h("p", null, reason),

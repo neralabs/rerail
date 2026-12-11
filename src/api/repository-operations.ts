@@ -441,10 +441,26 @@ function ruleDatesOf(db: RerailDatabase, repositoryKey: string): RuleDates {
 export function stoppedRules(stores: RerailApiStores, repositoryKey: string): ReadonlyMap<string, BudgetStop> {
   const stops = budgetStops();
   if (stops.length === 0) return new Map();
+  const mine = repositoryStops(stores, repositoryKey);
+  return new Map(stops.filter(mine).flatMap(stop => stop.ruleIds.map(id => [id, stop] as const)));
+}
+
+/** Whether a stop is repository `repositoryKey`'s, as {@link stoppedRules} reads it: what Try again ends too. */
+function repositoryStops(stores: RerailApiStores, repositoryKey: string): (stop: BudgetStop) => boolean {
   const paths = repositoryCheckoutPaths(stores, repositoryKey);
   const commons = new Set([...paths].map(repositoryOf));
-  const mine = stops.filter(stop => commons.has(stop.repository) || paths.has(stop.passedIn) || stop.checkouts.some(path => paths.has(path)));
-  return new Map(mine.flatMap(stop => stop.ruleIds.map(id => [id, stop] as const)));
+  return stop => commons.has(stop.repository) || paths.has(stop.passedIn) || stop.checkouts.some(path => paths.has(path));
+}
+
+/**
+ * How many of repository `repositoryKey`'s `.rerail` rules that are on Rerail turned off for their budget: what a
+ * session's status line says apart from its rules that run. A stop of rules since turned off or taken out counts none.
+ */
+export function turnedOffRuleCount(stores: RerailApiStores, repositoryKey: string): number {
+  const stopped = stoppedRules(stores, repositoryKey);
+  if (stopped.size === 0) return 0;
+  const rules = listRepositoryRules(stores.database(), checkoutRuleCatalog(stores, undefined, repositoryKey), repositoryKey).rules;
+  return new Set(rules.filter(rule => rule.on && stoppedInactive(rule, stopped) !== undefined).map(rule => rule.document.rule.id)).size;
 }
 
 /** The paths of repository `repositoryKey`'s recorded checkouts. */
@@ -988,8 +1004,7 @@ export const repositoryOperations: readonly Operation[] = [
     handler: (stores, input, caller) => {
       if (caller.kind === "agent") throw new ApiError(403, "agent-not-permitted", "only a person runs again a rule Rerail turned off for its budget, in the dashboard");
       const { repository } = resolveTarget(stores, input, caller, false);
-      const commons = new Set([...repositoryCheckoutPaths(stores, repository.repositoryKey)].map(repositoryOf));
-      return { repositoryKey: repository.repositoryKey, cleared: clearBudgetStops(commons, input.ruleId) };
+      return { repositoryKey: repository.repositoryKey, cleared: clearBudgetStops(repositoryStops(stores, repository.repositoryKey), input.ruleId) };
     },
   }),
   defineOperation({

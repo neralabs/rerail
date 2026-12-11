@@ -336,7 +336,7 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     fake.runs[1]!({ status: "killed", reason: "deadline", wallMs: 300_000, peakRssBytes: 2, budgets: { ...BUDGETS, deadlineMs: 300_000 } });
     await checked;
     // After Try again, the next check starts the session again, cold.
-    expect(clearBudgetStops(new Set([repositoryOf(root)]))).toBe(1);
+    expect(clearBudgetStops(stop => stop.repository === repositoryOf(root))).toBe(1);
     fake.lose(undefined);
     onDisk("b.py", "y = 1\nassert y\n");
     const retried = fake.check(2, written("b.py", "y = 1\nassert y\n", "y = 1\n"));

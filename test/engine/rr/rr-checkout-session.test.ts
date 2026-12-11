@@ -32,8 +32,8 @@ function daemonLog(): () => string[] {
 }
 
 const BUDGETS: RrBudgets = { deadlineMs: 30_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
-const RULES = { policies: ["/packs/a.rerail"], options: {} };
-const OTHER_RULES = { policies: ["/packs/a.rerail", "/packs/b.rerail"], options: {} };
+const RULES = { policies: ["/packs/a.rerail"], options: {}, ids: ["a"] };
+const OTHER_RULES = { policies: ["/packs/a.rerail", "/packs/b.rerail"], options: {}, ids: ["a", "b"] };
 
 /** Where the tests' checkouts are: a session's run in a checkout whose folder is gone starts no child. */
 const folders = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-session-")));
@@ -274,7 +274,7 @@ describe("a checkout's resident .rerail session", () => {
   it("starts nothing for a checkout with no .rerail rule", async () => {
     const fake = fakeSession();
     const { shared, starts } = checkout(fake);
-    shared.warm({ policies: [], options: {} });
+    shared.warm({ policies: [], options: {}, ids: [] });
     await settle();
     expect(starts()).toBe(0);
   });
@@ -387,7 +387,7 @@ describe("a checkout's resident .rerail session", () => {
     expect((await shared.check(RULES)).outcome).toMatchObject({ status: "unrun", overBudget: true });
     expect([starts(), shared.startsAgain]).toEqual([1, false]);
     // Try again: the next check starts a child of its own and reads the checkout cold; a completed run runs them as before.
-    expect(clearBudgetStops(new Set([repositoryOf(root)]))).toBe(1);
+    expect(clearBudgetStops(stop => stop.repository === repositoryOf(root))).toBe(1);
     expect(shared.startsAgain).toBe(true);
     const retried = shared.check(RULES);
     await settle();
@@ -970,7 +970,7 @@ describe("a repository's resident .rerail session, shared by its checkouts", () 
     // The worktree's check runs nothing either; after Try again, it starts another child, which reads it cold.
     expect((await b!.check(RULES)).outcome).toMatchObject({ status: "unrun", overBudget: true });
     expect(children).toHaveLength(1);
-    clearBudgetStops(new Set([repositoryOf(main)]));
+    clearBudgetStops(stop => stop.repository === repositoryOf(main));
     const checked = b!.check(RULES);
     await settle();
     expect(children).toHaveLength(2);

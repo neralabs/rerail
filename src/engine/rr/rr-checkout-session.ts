@@ -61,8 +61,11 @@ const startSession: StartResidentSession = reported => new RrSession(rrBudgets()
 export interface RrRuleSet {
   readonly policies: readonly string[];
   readonly options: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-  /** The ids of the rules the policies are of, named in a budget stop (`BudgetStop.ruleIds`); no part of the set's identity. */
-  readonly ids?: readonly string[];
+  /**
+   * The ids of the rules the policies are of, named in a budget stop (`BudgetStop.ruleIds`), so every rule a stop keeps
+   * from running is shown as turned off; no part of the set's identity.
+   */
+  readonly ids: readonly string[];
 }
 
 /**
@@ -596,7 +599,7 @@ export class CheckoutRrSession implements RepositoryRrUser {
   #overBudget(session: ResidentRrSession, repository: RepositoryRrSession, ruleSet: RrRuleSet, rules: string, reason: "deadline" | "memory", outcome: Extract<RrRunOutcome, { status: "killed" }>, cold: boolean): void {
     const passed = reason === "deadline" ? `passed its deadline of ${outcome.budgets.deadlineMs} ms` : `passed its memory cap of ${mib(outcome.budgets.memoryBytes)} MiB`;
     const run = cold ? "first run" : "check";
-    const { stop } = rememberStop(this.#root, ruleSet, reason, outcome.budgets);
+    const { stop } = rememberStop(this.#root, ruleSet, reason, outcome.budgets, cold ? undefined : CHECK_DEADLINE_MS);
     if (this.#session === session) {
       this.#session = undefined;
       this.#last = undefined;

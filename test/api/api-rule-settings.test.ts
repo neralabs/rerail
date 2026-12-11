@@ -152,7 +152,7 @@ describe("rule settings: suppressions and config", () => {
 
     const rules = { policies: [read.rule.path], options: {}, ids: ["mine-no-print"] };
     const budgets = { deadlineMs: 600_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
-    rememberStop(checkout, rules, "deadline", budgets, Date.UTC(2026, 11, 11, 12));
+    rememberStop(checkout, rules, "deadline", budgets, undefined, Date.UTC(2026, 11, 11, 12));
     skippedFor(checkout, rules);
     const stopped = await mine();
     // The stop is in the daemon's memory, not the database: the answer's tag changes with it.
@@ -168,8 +168,17 @@ describe("rule settings: suppressions and config", () => {
     expect(repositoryRuleCounts(stores, repositoryKey)).toEqual({ total: runningCounts.total, on: runningCounts.on - 1 });
     // A session's status line in the repository counts it apart.
     stores.sessionStore().openSession({ host: "codex", sessionId: "turned-off", cwd: checkout }, 1_000, repositoryKey);
-    const presented = await app.request(`/api/presentation?${new URLSearchParams({ repository: checkout, host: "codex", sessionId: "turned-off", onDemand: "true" })}`);
-    expect(((await presented.json()) as { context?: { session: { hud: unknown } | null } }).context?.session?.hud).toMatchObject({ turnedOffRuleCount: 1 });
+    const hud = async () => {
+      const presented = await app.request(`/api/presentation?${new URLSearchParams({ repository: checkout, host: "codex", sessionId: "turned-off", onDemand: "true" })}`);
+      return ((await presented.json()) as { context?: { session: { hud: Record<string, unknown> } | null } }).context?.session?.hud;
+    };
+    expect(await hud()).toMatchObject({ turnedOffRuleCount: 1 });
+    // Once the person turns the rule off, as the fixes say they may, the status line counts it no longer.
+    const mineRule = { kind: "rule", id: "mine-no-print" };
+    expect(await setting({ on: false }, mineRule)).toMatchObject({ status: 200 });
+    expect(await hud()).not.toHaveProperty("turnedOffRuleCount");
+    expect(await setting({ on: null }, mineRule)).toMatchObject({ status: 200 });
+    expect(await hud()).toMatchObject({ turnedOffRuleCount: 1 });
 
     // Try again is the person's: a coding agent's call is refused, a person's runs the rule at its next check.
     const tryAgain = operations.find(operation => operation.id === "repository_rules_try_again")!;
