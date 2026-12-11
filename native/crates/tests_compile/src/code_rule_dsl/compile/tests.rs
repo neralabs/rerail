@@ -59,11 +59,7 @@
             "{reason}"
         );
         let dotted_pointer = r#"{"rule.": {"id": "x", "id": "y"}}"#;
-        let reason = rejection(CodeRuleDslRuntime::compile(
-            dotted_pointer.to_owned(),
-            "json".to_owned(),
-            CAPABILITIES.to_owned(),
-        ));
+        let reason = rejection(crate::code_rule_dsl::rule_api::compile(dotted_pointer, "json", CAPABILITIES));
         assert!(
             reason.starts_with(r#"duplicate key `id` at "/rule." at line 1"#),
             "{reason}"
