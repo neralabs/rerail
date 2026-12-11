@@ -456,6 +456,31 @@ describe("Rerail API over HTTP", () => {
     expect(await getJson(`${url}&${padded}`)).toEqual(sessionPage);
   });
 
+  it("keeps a Steered page and its row evidence in one snapshot when feedback commits", async () => {
+    seedAudit({ at: 1_000, finishedAt: 1_010, violations: [flagged] });
+    sessionStore.append({ sessionId: SESSION.sessionId, kind: "steering-delivered", observedAt: 1_020, payload: { ruleIds: [flagged.ruleId] } });
+    const read = stores.audits.listViolationHistory.bind(stores.audits);
+    const page = vi.spyOn(stores.audits, "listViolationHistory").mockImplementationOnce((...query) => {
+      const result = read(...query);
+      database.insert(steerFeedback).values({
+        id: "answer", ruleId: flagged.ruleId, sessionId: SESSION.sessionId, repositoryId: "repo",
+        reason: "Already handled", rerailVersion: "0", recordedAt: 1_030,
+      }).run();
+      return result;
+    });
+    const url = `/api/violations?since=0&ruleId=${flagged.ruleId}&outcome=`;
+    try {
+      expect(await getJson(`${url}steered`)).toMatchObject({
+        total: 1, violations: [{ id: flagged.id, delivered: true, declinedReasons: [] }],
+      });
+    } finally {
+      page.mockRestore();
+    }
+    expect(await getJson(`${url}declined`)).toMatchObject({
+      total: 1, violations: [{ id: flagged.id, declinedReasons: ["Already handled"] }],
+    });
+  });
+
   it("refuses an unknown violation outcome as a negative control", async () => {
     const response = await app.request("/api/violations?since=0&outcome=unknown");
     expect(response.status).toBe(400);
