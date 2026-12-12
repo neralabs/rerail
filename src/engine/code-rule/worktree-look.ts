@@ -126,6 +126,8 @@ export class WorktreeLooks {
 
   /** Forgets each worktree not in `roots`. */
   retain(roots: ReadonlySet<string>): void {
+    this.#readUnmerged.retain(roots);
+    this.#readTrackedIgnored.retain(roots);
     for (const root of this.#ignoreFiles.keys()) if (!roots.has(root)) this.#ignoreFiles.delete(root);
   }
 

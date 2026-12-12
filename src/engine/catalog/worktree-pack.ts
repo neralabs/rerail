@@ -10,7 +10,7 @@ import { lstatSync, type Dirent, type Stats } from "node:fs";
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { ZodError } from "zod";
-import { forgetPathsUnder } from "./checkout-control.js";
+import { withinCheckout } from "./checkout-control.js";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import { compareDeterministicStrings, stableJsonText } from "../stable-json.js";
 import type { RrDescription } from "../rr/rr-runner.js";
@@ -657,7 +657,10 @@ export function readCheckoutRuleSnapshot(
 }
 
 export function forgetWorktreeCatalog(root: string): void {
-  forgetPathsUnder(worktreeCatalogs, root);
+  for (const key of worktreeCatalogs.keys()) {
+    const checkout = key.split("\0", 1)[0]!;
+    if (withinCheckout(root, checkout)) worktreeCatalogs.delete(key);
+  }
 }
 
 /**

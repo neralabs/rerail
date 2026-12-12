@@ -96,7 +96,7 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
   readonly #sessionRoot: string;
   readonly #places: FolderPlaces;
   readonly #lanes = new Map<string, Lane>();
-  readonly #eligibility = new Map<string, CheckoutEligibility>();
+  #eligibility = new Map<string, CheckoutEligibility>();
   /** The daemon's Git ignore matchers (`gitIgnoreMatchers`), or the router's own. */
   readonly #gitIgnoreMatchers: GitIgnoreMatchers;
   /** Git's exclude stack of each checkout a path was asked of, and of each lane's checkout; null outside Git. */
@@ -244,8 +244,8 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
   }
 
   /**
-   * Re-read every known checkout's eligibility, in one statement however many the session knows: its walks come to
-   * know every worktree of its repository. A lane whose checkout may no longer run rules (stopped, not set up, or the
+   * Re-read eligibility in one statement for the checkouts the reader still holds. A lookup alone, such as checking
+   * whether a stopped checkout has returned, holds nothing. A lane whose checkout may no longer run rules (stopped, not set up, or the
    * session's own checkout stopped) is closed, so its last result stops reaching later responses; it opens again if
    * the checkout becomes eligible. The session's own checkout reads its rules again now, since the session's rule
    * coverage reports its catalog after every event. Every other lane reads them at its next use (`#lane`), before it
@@ -259,11 +259,12 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
    * or when the session ends (`interrupt`): reading every lane's rules folder at each refresh would cost a few
    * milliseconds per refresh at a few hundred lanes on Windows.
    */
-  refreshCodeRules(): void {
+  refreshCodeRules(registered?: ReadonlySet<string>): void {
     if (this.#closing) return;
+    if (registered !== undefined) this.#retainRegistered(registered);
     const ran = new Map([...this.#gitIgnore.keys()].map(root => [root, this.#mayRun(root)]));
     this.#placeStartingAgain();
-    for (const [root, eligibility] of this.#options.catalogs.refreshAll([...this.#eligibility.keys()])) this.#eligibility.set(root, eligibility);
+    this.#eligibility = this.#options.catalogs.refreshAll(this.#eligibility.keys());
     this.#refreshes += 1;
     this.#forgetGitIgnoreOfChanged(ran);
     this.#closeLanesThatMayNotRun();
@@ -272,6 +273,19 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
     if (!this.#rulesChanged(own)) return;
     this.#refreshAnsweredCatalogs();
     for (const lane of [...this.#lanes.values()]) this.#lane(lane.root);
+  }
+
+  /** A peer may have left since the walk. Drop this router's answers, not the catalogs other readers still use. */
+  #retainRegistered(registered: ReadonlySet<string>): void {
+    const held = (root: string) => root === this.#options.startingCheckout || registered.has(root);
+    for (const root of this.#gitIgnore.keys()) if (!held(root)) this.#forgetGitIgnore(root);
+    for (const root of this.#eligibility.keys()) {
+      if (held(root)) continue;
+      this.#eligibility.delete(root);
+      this.#answeredByOthers.delete(root);
+      const lane = this.#lanes.get(root);
+      if (lane !== undefined) this.#closeLane(lane);
+    }
   }
 
   /**

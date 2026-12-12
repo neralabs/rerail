@@ -56,7 +56,7 @@ export function folderAuditor(auditor: CodeRuleAuditor, paths: FolderPaths): Cod
     acceptsPath: path => auditor.acceptsPath(toSession(path)),
     auditGeneratedEdits: async (sessionId, batch) => await auditor.auditGeneratedEdits(sessionId, { ...batch, edits: edits(batch.edits) }),
     close: async options => await auditor.close(options),
-    ...optional("refreshCodeRules", () => auditor.refreshCodeRules!()),
+    ...optional("refreshCodeRules", registered => auditor.refreshCodeRules!(registered)),
     ...optional("refreshOwners", from => auditor.refreshOwners!(from.map(toSession))),
     ...optional("prepareRules", async from => await auditor.prepareRules!(from.map(toSession))),
     ...optional("rulesBuiltAhead", async () => await auditor.rulesBuiltAhead!()),

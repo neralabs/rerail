@@ -3934,7 +3934,13 @@ export class CodeRuleBridge {
   }
 
   refreshCodeRules(): void {
-    this.#auditor.refreshCodeRules?.();
+    this.#auditor.refreshCodeRules?.(this.#registeredCheckouts(this.#reader?.members));
+  }
+
+  /** A shared walk asks one session's auditor about the checkouts of every session reading the folder. */
+  #registeredCheckouts(members: readonly CodeRuleBridge[] = [this]): ReadonlySet<string> {
+    if (members.length === 1) return members[0]!.#checkouts.registered();
+    return new Set(members.flatMap(member => [...member.#checkouts.registered()]));
   }
 
   updateSettings(settings: Required<AuditSettings>): void {
@@ -4386,7 +4392,7 @@ export class CodeRuleBridge {
 
   #worktreeCandidates(discovery: SourceDiscovery): string[] {
     const { root } = discovery;
-    const registered = new Set(this.#membersOf(discovery).flatMap(member => [...member.#checkouts.registered()]));
+    const registered = this.#registeredCheckouts(this.#membersOf(discovery));
     if (registered.size === 0) return [];
     const own = this.#owningCheckout(root, "");
     return [...registered].filter(checkout => checkout !== root && checkout !== own);

@@ -1611,8 +1611,8 @@ export function appendToGroup<K, V>(groups: Map<K, V[]>, key: K, item: V): void 
 
 export interface CodeRuleAuditor {
   openWorkspace(sessionId: string): Promise<void>;
-  /** Refresh live rules before filtering paths for a tool's preimages; `acceptsPath` reflects them on return. */
-  refreshCodeRules?(): void;
+  /** Refresh live rules before filtering paths. A shared reader supplies the checkouts its sessions still hold. */
+  refreshCodeRules?(registered?: ReadonlySet<string>): void;
   /**
    * Before a tool call's files are filtered, at its start and at its result: `paths` (as for `acceptsPath`) are found
    * again in the checkout that owns them now, where a folder above one became a checkout after a lookup passed it.
