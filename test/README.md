@@ -39,11 +39,12 @@ also names the folder vitest copies the run's modules into when its module cache
 makes that folder in the temp folder before the run folder exists, and it goes with the run folder, unless the run
 was killed after its teardown removed the run folder, while vitest closed.
 
-On Linux and macOS the folder goes in `/tmp`, or in the folder `RERAIL_TEST_SHORT_TEMP` names, when the temp folder
-leaves no room below it for the deepest socket a test binds: that socket ends 54 bytes below the run folder, the run
-folder adds up to 18 bytes with its separator, and a socket path holds at most 107 bytes on Linux and 103 on macOS.
-macOS's per-user temp folder never leaves the room. On Linux a `TMPDIR` of 35 bytes or fewer always does, since a
-pid has at most 7 digits; a longer one does while its bytes and the pid's digits come to 42 or fewer. `/tmp` can be
+On Linux and macOS setup measures the resolved temp path, or the given path if it cannot resolve it. The run folder
+goes in `/tmp`, or in the folder `RERAIL_TEST_SHORT_TEMP` names, when that path leaves no room for the deepest socket
+a test binds. That socket ends 54 bytes below the run folder, the run folder adds up to 18 bytes with its separator, and a socket
+path holds at most 107 bytes on Linux and 103 on macOS. macOS's per-user temp folder never leaves the room. On Linux a
+resolved temp path of 35 bytes or fewer always does, since a pid has at most 7 digits. A longer one fits while its
+bytes and the pid's digits come to 42 or fewer. `/tmp` can be
 another filesystem than the temp folder (tmpfs on many Linux hosts), and a test that depends on the order a folder
 lists its files in can pass in one and fail in the other. Such a run still removes, by the same rules, the folders of
 ended runs it finds in the temp folder. When that folder refuses the run folder (a read-only `/tmp`
