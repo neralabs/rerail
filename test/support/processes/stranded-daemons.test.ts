@@ -10,7 +10,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([false, true])("checks a process list over 1 MiB for a daemon at the end: %s", async daemon => {
+it.skipIf(process.platform === "win32").each([false, true])("checks a process list over 1 MiB for a daemon at the end: %s", async daemon => {
   vi.resetModules();
   const afterAll = vi.fn<(cleanup: () => Promise<void>) => void>();
   vi.doMock("vitest", () => ({ vi, beforeEach: vi.fn(), afterAll }));
@@ -22,8 +22,9 @@ it.each([false, true])("checks a process list over 1 MiB for a daemon at the end
   vi.stubEnv("PATH", `${homedir()}${delimiter}${process.env.PATH}`);
   const kill = vi.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error(), { code: "ESRCH" }); });
 
+  expect(afterAll).toHaveBeenCalledOnce();
   const cleanup = afterAll.mock.calls[0]![0];
-  if (daemon && process.platform !== "win32") {
+  if (daemon) {
     await expect(cleanup()).rejects.toThrow(new Error("Test file left 1 Rerail daemon(s) running (stopped now): pid 4242 in /home"));
     expect(kill.mock.calls).toEqual([[4242, "SIGTERM"]]);
   } else {
