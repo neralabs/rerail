@@ -92,7 +92,7 @@ import {
 import { POSIX_MODES } from "../support/platform/file-mode.js";
 import { stubUserHome } from "../support/user-home.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
-import { installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
+import { installPackDirectory, thirdPartyPack, withOlderTokenRule } from "../support/installed-packs.js";
 import { fixturesPath } from "../support/oracles.js";
 
 const temporaryDirectories: string[] = [];
@@ -620,12 +620,12 @@ describe("rerail install --root", () => {
     expect(existsSync(home)).toBe(false);
   });
 
-  it("deletes the pack verdicts a catalog read keeps and the remote sink's files with --delete-data, then the home", async () => {
+  it("deletes the pack verdicts a catalog read keeps, the .rerail rule sets turned off for their budget and the remote sink's files with --delete-data, then the home", async () => {
     const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
     // By the names on disk: what every command that reads the rule packs writes, and what `rerail remote add` and the
     // daemon's sender write, a token included.
-    const written = ["pack-compile-checks.json", "remote.json", "machine-id", "remote-outbox.sqlite", "remote-outbox.sqlite-wal"];
+    const written = ["pack-compile-checks.json", "rr-budget-stops.json", "remote.json", "machine-id", "remote-outbox.sqlite", "remote-outbox.sqlite-wal"];
     for (const name of written) await writeFile(join(context.home, name), "");
     await mkdir(join(context.home, "remote-tokens"));
     await writeFile(join(context.home, "remote-tokens", "acme"), "token");
@@ -1072,6 +1072,60 @@ describe("rerail install --refresh", () => {
     expect(await runInstallCommand(["--refresh"], context)).toBe(0);
 
     expect(output.stdout()).toContain("This Rerail does not run 1 rule of Valid 0.1.0 (1): it tests a token parsed files now leave out. The pack's next version runs it again; rerail packs list names it.\n");
+  });
+
+  // `rerail update` from 0.1.x runs 0.1.x's updater, which only names the packs the new core leaves out; this refresh is
+  // the one step of it the new version runs. From 0.2.1 on, the updater runs `rerail packs update` after it.
+  it.each([["0.1.0", true], ["0.1.5", true], ["0.2.1", false]])("after an update from %s, names the packs this version leaves out with rerail packs update: %s", async (previous, named) => {
+    const { context, packageRoot } = await fixture();
+    installPackDirectory(thirdPartyPack(join(context.home, "copy"), "rerail-pack-acme", "acme", "0.3.0", "<1.0.0"), "rerail-pack-acme", context.home, "0.3.0");
+    await writeFile(join(context.home, UPDATE_STATE_FILE), JSON.stringify({
+      schemaVersion: 1,
+      channel: "latest",
+      current: { version: "1.0.0", packageRoot },
+      previous: { version: previous, packageRoot: join(dirname(packageRoot), "older") },
+    }));
+    const output = captureOutput();
+
+    expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+    const lines = [
+      "Rerail 1.0.0 leaves out this rule pack, so repositories that add it run none of its rules:\n  rerail-pack-acme@0.3.0: ",
+      `Rerail ${previous}'s update does not move rule packs: run \`rerail packs update\` to move each one to the newest version that fits; one with no such version stays left out. \`rerail packs add <id>\` keeps the version installed.\n`,
+    ];
+    for (const line of lines) expect(output.stdout().includes(line)).toBe(named);
+    // The update state keeps `previous` past this refresh: the next one, or an update that finds nothing new, says it no more.
+    const again = captureOutput();
+    expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+    expect(again.stdout()).not.toContain("leaves out this rule pack");
+  });
+
+  it("names the packs left out after an update from 0.1.x when the record of saying so cannot be read", async () => {
+    const { context, packageRoot } = await fixture();
+    installPackDirectory(thirdPartyPack(join(context.home, "copy"), "rerail-pack-acme", "acme", "0.3.0", "<1.0.0"), "rerail-pack-acme", context.home, "0.3.0");
+    await writeFile(join(context.home, UPDATE_STATE_FILE), JSON.stringify({
+      schemaVersion: 1,
+      channel: "latest",
+      current: { version: "1.0.0", packageRoot },
+      previous: { version: "0.1.0", packageRoot: join(dirname(packageRoot), "older") },
+    }));
+    await writeFile(join(context.home, "old-updater-packs-hint.json"), "");
+    const output = captureOutput();
+
+    expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+    expect(output.stdout()).toContain("Rerail 1.0.0 leaves out this rule pack, so repositories that add it run none of its rules:\n");
+  });
+
+  it("asks to scrub what earlier versions stored last, set apart, so the update's other lines cannot bury it", async () => {
+    const { context } = await fixture();
+    await mkdir(context.home, { recursive: true });
+    await writeFile(join(context.home, RERAIL_DATABASE_FILE), "");
+    const output = captureOutput();
+
+    expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+    expect(output.stdout()).toMatch(/\n\nRun `rerail scrub` once to redact secrets [^\n]+\n$/u);
   });
 
   it("says so and writes nothing when no coding agent is connected", async () => {

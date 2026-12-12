@@ -40,7 +40,7 @@ Terminal only: `rerail settings`, `rerail status`, `rerail update check`, `rerai
 - **OMP and Pi:** native extension commands. `/rerail-create` and `/rerail-show-me` hand instructions to the agent; `/rerail-uninstall` asks you with a selector.
 - **Claude Code:** setup adds hooks, adds Rerail to your status line, and writes commands to `~/.claude/commands/` with their tool permissions. `/rerail-start` may run set-up's commands without re-asking, so in a repository not set up the agent relays each set-up question to you. `/rerail-uninstall` is not pre-approved; Claude Code asks first.
 - **Codex:** one skill per command in `~/.codex/skills/<name>/SKILL.md`, invoked as `$rerail`, `$rerail-manage`, and so on. Codex's hook trust and command approval still apply; it may ask before `$rerail` reads the local daemon.
-- **Cursor:** the same commands in `~/.cursor/commands/`.
+- **Cursor:** the same commands in `~/.cursor/commands/` (and in `<checkout>/.cursor/commands/`, kept out of Git, on a Cursor cloud agent VM via `rerail start --cursor-cloud`).
 
 </details>
 
@@ -304,7 +304,7 @@ Recorded:
 Not recorded:
 
 - A shell write inside an ignored folder, file by file: the walk never enters such a folder, which is what keeps it fast. The change to the ignore rules that put the folder out of reach is recorded, if a session saw it.
-- Anything under the built-in folders Rerail never reads (`.git`, `node_modules`, `dist`, `build`, `vendor` and the rest of `IGNORED_DIRECTORIES`), whatever the setting.
+- Anything under the built-in folders Rerail never reads at any depth (`.git`, `node_modules`, `dist`, `build`, `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)), whatever the setting.
 - A `.gitignore` above the session's folder, when the session starts below its checkout's root: the walk starts at the session's folder.
 - An excludes file named by the system gitconfig, which only an administrator writes, or by a file an `include.path` pulls in.
 
@@ -369,7 +369,8 @@ It only reads: it never starts a daemon, runs a check or writes anything. OMP an
 - ` · indexing` in OMP and Pi during indexing ([above](#edits-made-by-shell-commands-and-before-rules-are-ready)).
 - `engine unavailable` if the rule engine could not load, or this Rerail has no [content store](how-setup-works.md#the-content-store) for code rules; `rerail status` gives the reason.
 - `audit failed (N failures)` if the latest audit failed; N counts every failure, including any beyond its list of at most 20. An audit with one failure says it instead: `audit failed: <file>: <reason>`, or `audit failed: <reason>` when it names no file, its reason cut to 120 characters.
-- For a completed audit with gaps: `N files not checked`, `N rules over budget in this checkout` (`.rerail` rules whose run over the checkout passed its deadline or memory, or never got its turn: [troubleshooting](troubleshooting.md#the-status-line-says-n-rules-over-budget-in-this-checkout-or-a-rerail-check-says-not-checked-)), `N rules ran out of work`, `N rules stopped by file work`.
+- `N rules turned off by Rerail: over budget` after the rule count, where Rerail turned `.rerail` rules off in the session's repository because a run of them passed its deadline or memory; `N rules` does not count them. Links to the dashboard, which says why and offers Try again ([troubleshooting](troubleshooting.md#the-status-line-says-n-rules-turned-off-by-rerail-over-budget-or-a-rerail-check-says-not-checked-)).
+- For a completed audit with gaps: `N files not checked`, `N rules over budget in this checkout` (`.rerail` rules whose run over the checkout passed its deadline or memory, that Rerail turned off, or that never got their turn: [troubleshooting](troubleshooting.md#the-status-line-says-n-rules-turned-off-by-rerail-over-budget-or-a-rerail-check-says-not-checked-)), `N rules ran out of work`, `N rules stopped by file work`.
 - `N hook events not recorded` last, where the session's coding agent could not hand Rerail some of its hook events since its newest recorded one.
 - ` · ◐ <summary>` after the steering count where Merge Assist is on, while any in-flight conflict in the session's checkout is open and not quiet. Links to that conflict's card on the Merge Assist page. It is the newest such conflict's line, cut to 90 characters, with ` (+N)` when N more are open: the conflict hook command's `status` when it gave one ([the conflict hook](merge-assist-v1-build.md#the-conflict-hook)), else the conflict's summary, `<their label> (<author>) is changing <symbol or file>` (without the author when none is known).
 
