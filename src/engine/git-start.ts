@@ -75,6 +75,9 @@ type Starts = Required<EngineGitStarts>;
 
 let engine: Starts | undefined;
 
+/** The time this thread has spent in blocking Git runs ({@link runGitSync}) since the process started. */
+let synchronousGitMilliseconds = 0;
+
 /**
  * Starts Git through the engine from now on in this process, on Linux, when `load` gives an engine that can. A process
  * of a few megabytes copies itself in no time, so only a large one, the daemon, turns this on; one whose engine cannot
@@ -186,10 +189,25 @@ const SPAWN_SYNC_MAX_BUFFER = 1024 * 1024;
  * wait is Git's run and no copy of this process; else, and for any run the engine cannot start, through `spawnSync`.
  */
 export function runGitSync(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, limits: GitRunLimits = {}): GitRunResult {
-  const ran = engine === undefined ? undefined : ranByEngine(engine, executable, args, env, limits);
-  if (ran !== undefined) return ran;
-  const result = spawnSync(executable, [...args], { encoding: "utf8", ...limits, env });
-  return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr, ...(result.error === undefined ? {} : { error: result.error }) };
+  const startedAt = performance.now();
+  try {
+    const ran = engine === undefined ? undefined : ranByEngine(engine, executable, args, env, limits);
+    if (ran !== undefined) return ran;
+    const result = spawnSync(executable, [...args], { encoding: "utf8", ...limits, env });
+    return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr, ...(result.error === undefined ? {} : { error: result.error }) };
+  } finally {
+    synchronousGitMilliseconds += performance.now() - startedAt;
+  }
+}
+
+/**
+ * The milliseconds this thread has spent waiting for blocking Git runs ({@link runGitSync}) since the process started,
+ * whichever session's work ran them: nothing else runs on the thread meanwhile, so a hook event's time includes every
+ * one that ran while it was in the daemon (`hook-event-timing.ts`). The search for Git that `askedInThread` (`git.ts`)
+ * waits for through `Atomics.wait` blocks the thread too, but is no run of Git and is not counted.
+ */
+export function synchronousGitTime(): number {
+  return synchronousGitMilliseconds;
 }
 
 /**

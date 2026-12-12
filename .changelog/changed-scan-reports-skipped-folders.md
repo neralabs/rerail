@@ -1,1 +1,0 @@
-`rerail scan` now reports non-VCS folders skipped by Rerail's built-in ignore list (such as `build`, `target`, `dist`, `vendor` and `coverage`) in both text output and `--json` (`skippedFolders`), with each folder's path, file count and reason.

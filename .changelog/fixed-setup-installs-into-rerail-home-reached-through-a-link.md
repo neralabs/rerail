@@ -1,1 +1,0 @@
-Set-up and `rerail update` install again when the Rerail home's path goes through a symbolic link, such as a home folder that is a link. They used to stop with "npm installed … without @neralabs/rerail-engine-…", though npm had installed the engine.

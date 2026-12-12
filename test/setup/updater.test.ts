@@ -13,6 +13,8 @@ import {
   gitBashShim,
   launcherShim,
   machinePackageSpecs,
+  stoppedUpdateLine,
+  EngineRefusedError,
   validateManagedInstallation,
   type Installation,
   type PackageRegistry,
@@ -402,7 +404,10 @@ describe("ManagedUpdater", () => {
     await updater.install();
     installed = true;
 
-    await expect(updater.update()).rejects.toThrow("npm rebuild did not fix it");
+    const failed = updater.update();
+    await expect(failed).rejects.toThrow("npm rebuild did not fix it");
+    // The repair ran on the installed version itself, so the update does not say it changed nothing.
+    await expect(failed).rejects.not.toThrow("Nothing was changed");
     expect((await updater.status()).lastCheckAt).toBeDefined();
   });
 
@@ -563,7 +568,7 @@ const take = async (inside, role) => {
     validateInstallation: async () => {},
     ${engine}
   });
-  await updater.update().catch(error => { if (error !== checked) throw error; });
+  await updater.update().catch(error => { if (error.cause !== checked) throw error; });
 };`,
       busy: /^Another Rerail update is already running/u,
       ...size,
@@ -901,6 +906,39 @@ describe("NpmPackageRegistry", () => {
     }
   });
 
+  it("says nothing was changed, and which version is still active, when npm cannot reach the registry (#557)", async () => {
+    const { home, packageRoot } = await fixture();
+    const unreachable = new Error("could not reach the npm registry (https://registry.npmjs.org, ECONNRESET): the connection was reset.");
+    const registry = new FakeRegistry("1.0.0");
+    const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0", registry, validateInstallation: assertPackageIdentity });
+    await updater.install();
+    registry.resolveVersion = async () => { throw unreachable; };
+
+    const failed = updater.update();
+    await expect(failed).rejects.toThrow(`${unreachable.message}\nNothing was changed; Rerail 1.0.0 is still active.`);
+    await expect(failed).rejects.toHaveProperty("cause", unreachable);
+    expect((await updater.status()).current.version).toBe("1.0.0");
+
+    // A channel the person named is recorded though the update stopped: the line says so, not that nothing changed.
+    const onNext = updater.update("next");
+    await expect(onNext).rejects.toThrow(`${unreachable.message}\nRerail 1.0.0 is still active; updates now follow next.`);
+    await expect(onNext).rejects.not.toThrow("Nothing was changed");
+    expect((await updater.status()).channel).toBe("next");
+
+    // Where the channel could not be recorded (a full disk, a read-only home), the line does not claim it was.
+    vi.spyOn(updater as unknown as { writeState: () => Promise<void> }, "writeState").mockRejectedValueOnce(new Error("ENOSPC"));
+    const unsaved = updater.update("latest");
+    await expect(unsaved).rejects.toThrow(`${unreachable.message}\nNothing was changed; Rerail 1.0.0 is still active.`);
+    expect((await updater.status()).channel).toBe("next");
+  });
+
+  it("says once that nothing changed, where the error already says nothing was installed", () => {
+    expect(stoppedUpdateLine(new EngineRefusedError("npm could not install the engine. Nothing was installed."), "1.0.0")).toBe("Rerail 1.0.0 is still active.");
+    // Only the error's type decides it, never its wording.
+    expect(stoppedUpdateLine(new Error("npm failed. Nothing was installed."), "1.0.0")).toBe("Nothing was changed; Rerail 1.0.0 is still active.");
+    expect(stoppedUpdateLine(new EngineRefusedError("npm could not install the engine. Nothing was installed."), "1.0.0", "next")).toBe("Rerail 1.0.0 is still active; updates now follow next.");
+  });
+
   it("refuses the update before running any staged code when a signature does not verify", async () => {
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const { npm, calls } = fakeNpm(async () => {
@@ -909,7 +947,9 @@ describe("NpmPackageRegistry", () => {
     const validate = vi.fn(async (_installation: Installation) => {});
     const updater = await updaterWith(npm, validate);
 
-    await expect(updater.update()).rejects.toThrow("invalid registry signature");
+    const failed = updater.update();
+    await expect(failed).rejects.toThrow("invalid registry signature");
+    await expect(failed).rejects.toThrow("\nNothing was changed; Rerail 1.0.0 is still active.");
     expect(calls.map(call => call.args[0])).toContain("audit");
     expect(validate).not.toHaveBeenCalled();
     expect((await updater.status()).current.version).toBe("1.0.0");
@@ -1079,7 +1119,8 @@ describe("NpmPackageRegistry: one engine per machine", () => {
     const run = await updateWith({ failure: ([spec]) => output(spec!) });
     await expect(run.update).rejects.toThrow(new Error(
       `npm could not install ${engineSpec}, the engine @neralabs/rerail@1.1.0 runs on here (${code}): the registry npm installs from${registry} does not have it. ` +
-      `A mirror, proxy or allowlist must carry ${engine} as well as @neralabs/rerail: check the registry in your npm configuration. Nothing was installed.`,
+      `A mirror, proxy or allowlist must carry ${engine} as well as @neralabs/rerail: check the registry in your npm configuration. Nothing was installed.\n` +
+      "Rerail 1.0.0 is still active.",
     ));
     await expectNothingStaged(run);
   });

@@ -6,7 +6,7 @@ import { ServerResponse } from "node:http";
 import { connect, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ingestEngineEvent, startEngineService } from "../../../src/runtime/engine-service.js";
 import { EVENT_ANSWER_HEADER, EVENT_ANSWER_WITH_FACTS } from "../../../src/runtime/event-protocol.js";
 import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
@@ -21,9 +21,9 @@ const SESSION = "hook-gave-up";
 /**
  * An engine service in a folder of its own with a Claude Code session started, whose turn's edit checks end only once
  * the test calls `release`, then steer `LATE` once. With `facts`, it tells a hook that asks the facts of each answer, as
- * the daemon's does.
+ * the daemon's does. Its timing lines go to `timingLog`, as the daemon's go to its log.
  */
-async function heldStopService(facts = false) {
+async function heldStopService(facts = false, timingLog?: (line: string) => void) {
   const root = await mkdtemp(join(tmpdir(), "rerail-hook-gave-up-"));
   onTestFinished(async () => {
     await removeFolder(root);
@@ -42,6 +42,7 @@ async function heldStopService(facts = false) {
     databasePath,
     embedder: testEmbedder,
     ...(facts ? { answerFacts: () => ({ dashboard: null }) } : {}),
+    ...(timingLog === undefined ? {} : { timingLog }),
     createAuditor: ({ steerDelivery }) => ({
       openWorkspace: async () => {
         opened.resolve();
@@ -156,6 +157,21 @@ describe("an engine service whose hook gave up on a stop", () => {
     expect(await held.next("next")).toEqual([LATE]);
     expect(await held.next("after")).toEqual([]);
     expect(await recordedDeliveries(held.root, LATE)).toBe(1);
+  });
+
+  // A hook that timed out said "Kernel request timed out" and the daemon log said nothing of the event (#1042).
+  it("writes a line to the daemon's log naming the session, the stop and the wait in progress when its hook disconnected", async () => {
+    const lines: string[] = [];
+    const held = await heldStopService(false, line => lines.push(line));
+    const { giveUp } = await stopHook(held.engine.socketPath, held.root, "");
+    await held.settling;
+    await giveUp();
+    // The runtime's own timing lines, such as its evaluator's opening, go to the same log.
+    const hookEventLines = () => lines.filter(line => line.startsWith("rerail: hook event "));
+    await vi.waitFor(() => expect(hookEventLines()).toHaveLength(1));
+    expect(hookEventLines()[0]).toMatch(
+      /^rerail: hook event turn-end of session hook-gave-up took \d+ ms in the daemon, the hook disconnected before the answer: \d+ ms waiting for edit checks \(in progress\)/u,
+    );
   });
 
   it("answers a stop whose hook still waits once its checks end, with the steers they find", async () => {

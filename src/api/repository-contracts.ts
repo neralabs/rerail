@@ -5,6 +5,8 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { INACTIVE_CODE_RULE_CODES, READS_LEFT_OUT_TOKEN_CODE } from "../engine/code-rule/code-rule-compile.js";
+import type { BudgetStop } from "../engine/rr/rr-over-budget.js";
+import { budgetStopReason } from "../engine/rr/rr-violations.js";
 import { codeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-language-support.js";
 import { codeRuleSchema, codeRuleValueSchema } from "../engine/code-rule/code-rule-schema.js";
 import { RULE_SETTING_OWNER_KINDS, RULE_SETTING_TARGET_KINDS, RULE_SOURCE_KINDS, RULE_SUPPRESSIONS } from "../engine/catalog/repository-model.js";
@@ -98,10 +100,21 @@ export const deciderSchema = z.discriminatedUnion("by", [
  */
 export const EXPERIMENTAL_OFF_CODE = "experimental-off";
 
+/**
+ * The code of a `.rerail` rule Rerail turned off: a run of it passed its deadline or memory cap (decision 0796). The
+ * person's setting keeps it on; it runs again once they raise the budget, change it, or choose Try again.
+ */
+export const BUDGET_STOP_CODE = "budget-stop";
+
 export const inactiveRuleSchema = z
-  .object({ code: z.enum([...INACTIVE_CODE_RULE_CODES, EXPERIMENTAL_OFF_CODE]), reason: z.string() })
+  .object({
+    code: z.enum([...INACTIVE_CODE_RULE_CODES, EXPERIMENTAL_OFF_CODE, BUDGET_STOP_CODE]),
+    reason: z.string(),
+    since: z.number().int().optional().describe("budget-stop only: epoch milliseconds Rerail turned the rule off."),
+    checkouts: z.array(z.string()).optional().describe("budget-stop only: the checkouts whose checks of the rule were recorded as not checked since."),
+  })
   .strict()
-  .describe("The rule is kept but never evaluated, whatever on says. language-not-supported: its language, or a capability it reads, is not supported yet. reads-left-out-token: this Rerail no longer runs the rule as its installed pack writes it; the pack's next version runs it again. being-read: Rerail is still reading its .rerail file; it runs once that read is done, no broken rule. experimental-off: a conversation rule, while the daemon runs without conversation rules (internal testing).");
+  .describe("The rule is on but not evaluated now. language-not-supported: its language, or a capability it reads, is not supported yet. reads-left-out-token: this Rerail no longer runs the rule as its installed pack writes it; the pack's next version runs it again. being-read: Rerail is still reading its .rerail file; it runs once that read is done, no broken rule. experimental-off: a conversation rule, while the daemon runs without conversation rules (internal testing). budget-stop: Rerail turned this .rerail rule off in every checkout of the repository because a run of it passed its deadline or memory cap; the person's setting keeps it on, reason says what to do, and repository_rules_try_again runs it again.");
 
 export type InactiveRule = z.infer<typeof inactiveRuleSchema>;
 
@@ -126,6 +139,11 @@ function codeRuleInactive(rule: unknown, notRun: string | null | undefined): Ina
 export function inactiveOf(kind: string, rule: unknown, notRun?: string | null): { inactive?: InactiveRule } {
   const inactive = kind === "conversation" ? conversationRuleInactive() : kind === "code" ? codeRuleInactive(rule, notRun) : undefined;
   return inactive === undefined ? {} : { inactive };
+}
+
+/** The `inactive` field of a `.rerail` rule of a stopped set (`stop`, decision 0796): on, and not running now. */
+export function budgetStopInactive(stop: BudgetStop): InactiveRule {
+  return { code: BUDGET_STOP_CODE, reason: budgetStopReason(stop), since: stop.since, checkouts: [...stop.checkouts] };
 }
 
 /** One of a `.rerail` rule's files as the API returns it: its language, scope and text. */
@@ -214,7 +232,7 @@ const effectiveRuleBase = {
 export const effectiveRuleSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, ...effectiveRuleBase, ...inactiveField }).strict(),
   z.object({ kind: z.literal("conversation"), rule: conversationRuleSchema, ...effectiveRuleBase, ...inactiveField }).strict(),
-  z.object({ kind: z.literal("rerail"), rule: rerailRuleBodySchema, ...effectiveRuleBase }).strict(),
+  z.object({ kind: z.literal("rerail"), rule: rerailRuleBodySchema, ...effectiveRuleBase, ...inactiveField }).strict(),
 ]);
 
 export const unavailableReferenceSchema = z.object({
@@ -411,6 +429,16 @@ export const followGitignoreBodySchema = z.object({
 }).strict();
 
 export const resetBodySchema = z.object({ ...targetShape }).strict();
+
+export const tryAgainBodySchema = z.object({
+  ...targetShape,
+  ruleId: z.string().optional().describe("A rule Rerail turned off: its whole set, every rule of it, runs again; every turned-off set of the repository where omitted."),
+}).strict();
+
+export const tryAgainResultSchema = z.object({
+  repositoryKey: z.string(),
+  cleared: z.number().int().nonnegative().describe("How many turned-off rule sets run again at their next check."),
+}).strict();
 
 export const resetResultSchema = z.object({
   repositoryKey: z.string(),
