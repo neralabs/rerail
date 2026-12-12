@@ -98,15 +98,18 @@ export function budgetStopWords(stored) {
   const { passedIn, budget, since, reason } = stored.inactive;
   if (budget === undefined || passedIn === undefined || since === undefined) return { what: reason, fix: "" };
   const limit = budget.kind === "deadline" ? `${limitLabel(budget.deadlineMs)} deadline` : `${budget.memoryMib} MiB memory cap`;
-  const setting = budget.kind === "deadline" ? "RERAIL_RR_DEADLINE_MS" : "RERAIL_RR_MEMORY_MB";
+  // The value to beat, in the setting's own unit: the limit above is rounded for reading.
+  const raise = budget.kind === "deadline"
+    ? `raise RERAIL_RR_DEADLINE_MS above ${budget.deadlineMs} (milliseconds)`
+    : `raise RERAIL_RR_MEMORY_MB above ${budget.memoryMib}`;
   return {
     what: `A run in ${checkoutOf({ checkout: passedIn }).name} passed its ${limit} on ${shortStamp(since)}. It stays on in your settings, but no checkout runs it until you act.`,
-    fix: `To run it again, raise ${setting} and restart the daemon. Or narrow its folders and choose Try again.`,
+    fix: `To run it again, ${raise} and restart the daemon. Or narrow its folders and choose Try again.`,
   };
 }
 
 /** The dashboard's words for a budget stop, as one hover text. */
-export function budgetStopText(stored) {
+function budgetStopText(stored) {
   const { what, fix } = budgetStopWords(stored);
   return fix === "" ? what : `${what} ${fix}`;
 }

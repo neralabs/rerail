@@ -7,7 +7,7 @@
  */
 import { h, setContent, icon, searchIcon } from "../dom.js";
 import { fmt, plural } from "../format.js";
-import { budgetStopText, categoryLabel, inPack, isRerailPack, isWorktreePack, packSuppressions, publisherLabel } from "../derive.js";
+import { categoryLabel, inPack, isRerailPack, isWorktreePack, packSuppressions, publisherLabel } from "../derive.js";
 import { data, ui, isAttached, isSetUp, keptPacks, reviewing, repoName, rulesAnswer } from "../state.js";
 import { SHEET_FILTER_AT, sheetRules, startGroups, suggestedReason } from "../pack-model.js";
 
@@ -131,12 +131,8 @@ function startTag(rule) {
   return h(`span.enftag.${tag.kind}`, { title: tag.tip }, icon(tag.glyph, 12), tag.label);
 }
 
-/** A rule Rerail keeps but never evaluates (`inactive`) says so, its hover why: "Turned off by Rerail" for a budget stop. */
-const notRunning = rule => (rule.inactive
-  ? (rule.inactive.code === "budget-stop"
-    ? h("span.m", { title: budgetStopText(rule) }, "Turned off by Rerail")
-    : h("span.m", { title: rule.inactive.reason ?? null }, "Not running"))
-  : null);
+/** A rule Rerail keeps but never evaluates (`inactive`) says so, its hover why. */
+const notRunning = rule => (rule.inactive ? h("span.m", { title: rule.inactive.reason ?? null }, "Not running") : null);
 
 /**
  * One rule of the sheet: its title, which opens the rule once it is here, with its id under it; `tagged`, for a pack not

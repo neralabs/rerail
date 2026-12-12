@@ -57,8 +57,8 @@ it off, and says so on every surface the person and the agent read, with what br
    panel heads `Turned off by Rerail: over budget.` with Try again. The dashboard words the stop itself from those
    fields, in two short sentences (`budgetStopWords`): which checkout's run passed which budget and when, that it stays
    on in the person's settings but no checkout runs it, and the setting to raise or Try again after narrowing it. The
-   API's `reason` is written for a coding agent and the command line, which read it whole; in the panel it repeated
-   the checkout's path and sent the person to the dashboard they were in. The badge's hover says the same two
+   API's `reason` is written for a coding agent and the command line, which read it whole. The fix sentence names the
+   setting's value to beat in its own unit, since the limit is shown rounded. The badge's hover says the same two
    sentences.
 5. **The status line says `N rules turned off by Rerail: over budget`**, linked to the dashboard, counting the
    session's repository's rules that are on and that a stop names (`turnedOffRuleCount`), and `N rules` no longer

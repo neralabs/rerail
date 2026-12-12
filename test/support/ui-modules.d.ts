@@ -145,7 +145,6 @@ declare module "*/ui/derive.js" {
   export function notRunningReason(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): string | null;
   export function isBudgetStopped(stored: { inactive?: { code?: string } | null }): boolean;
   export function budgetStopWords(stored: { inactive: { reason: string; since?: number; passedIn?: string; budget?: { kind: "deadline"; deadlineMs: number } | { kind: "memory"; memoryMib: number } } }): { what: string; fix: string };
-  export function budgetStopText(stored: { inactive: { reason: string; since?: number; passedIn?: string; budget?: { kind: "deadline"; deadlineMs: number } | { kind: "memory"; memoryMib: number } } }): string;
   export const RISK_LABELS: ReadonlyArray<readonly [string, string]>;
   export function packSuppressions(rules: readonly object[]): string;
   export function inPack(rule: object, packId: string): boolean;
