@@ -163,6 +163,11 @@ export function untakenFor(home: string, daemonPid: number, folderId: string): b
   return untakenFolderId(home) === folderId && waitingNames(home).some(entry => entry.order[1] === daemonPid);
 }
 
+/** Whether the folder lists a possible event, without reading daemon state or any marker files. */
+export function hasUntakenEvents(home: string): boolean {
+  return folderNames(home).some(name => UNTAKEN.test(name));
+}
+
 /** What waits in `home` for the daemon `daemonPid`: how many events, and when the first of them came (epoch ms). */
 export interface UntakenWaiting {
   events: number;
