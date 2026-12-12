@@ -1,1 +1,0 @@
-The dashboard no longer offers Add pack for a pack that is already added, labels an installed pack Not installed, miscounts Custom rules, or says an edit makes a copy while it is still loading; it waits for the answer and keeps links and the rule editor usable meanwhile.
