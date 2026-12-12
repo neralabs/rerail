@@ -3019,9 +3019,9 @@ export class CodeRuleBridge {
       this.#folder = folder;
       this.#rerailState = await Promise.all(this.#rerailStateGiven.map(physicalPath));
       const held = this.#resume?.held;
-      const commonGit = await gitCommonFolder(root);
       // Before the evaluator opens, which takes seconds: a shell write the agent makes meanwhile finds the text it left.
-      const from = { ...await this.#takeResume(root, startedAt), commonGit };
+      const resume = await this.#takeResume(root, startedAt);
+      const from = { ...resume, commonGit: await gitCommonFolder(root) };
       await this.#auditor.openWorkspace(sessionId);
       return { root, folder, held, from };
     } catch (error) {
@@ -4694,19 +4694,21 @@ export class CodeRuleBridge {
     const scope: WalkScope = { root: request.root, startedAt: request.startedAt, get cancelled() { return abandoned(); } };
     const seen = { folders: new Set<string>(), leftOut: new Set<string>() };
     let gitEntry: Dirent | undefined;
+    const gitCommon = once(() => gitCommonFolder(request.root, gitEntry));
     const scan = await this.#observeSources({
       discovery: scope, checkoutOf: path => this.#owningCheckout(discovery.root, named(path)), view,
       observedAt: request.observedAt, previousSources: request.previous, captureChanges: request.captureChanges,
       baselineRoots: request.baselineRoots, buffers: new WalkReadBuffers(MAX_SOURCE_BYTES + 1),
       scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip,
-      gitCommon: once(() => gitCommonFolder(request.root)),
+      gitCommon,
       rootGitEntry: entry => { gitEntry = entry; },
       // Its findings serve every session watching the worktree, so only the records of them all spare a refusal its look.
       held: request.held,
       withdrawn: request.withdrawn,
     });
-    // Reuse the listing for identity. The late `.git` existence check still follows Git's verdicts.
-    const commonGit = gitEntry === undefined ? undefined : await gitCommonFolder(request.root, gitEntry);
+    // The lookup identifies string peers. #checkoutStands checks .git after Git answers so the files of a removed
+    // worktree don't count as edits.
+    const commonGit = gitEntry === undefined ? undefined : await gitCommon();
     return abandoned() ? undefined : { ...scan, seen, strings: this.#worktreeStringPeers(request.root, commonGit) };
   }
 

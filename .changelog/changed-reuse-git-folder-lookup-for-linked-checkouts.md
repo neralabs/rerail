@@ -1,0 +1,1 @@
+When you resume a session, its first event no longer waits for Rerail to find the Git folder. When Rerail scans a linked worktree that contains another worktree, it looks up the shared Git folder once instead of twice.

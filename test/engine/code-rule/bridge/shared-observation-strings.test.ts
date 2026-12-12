@@ -1,4 +1,5 @@
-import { Dir, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -6,11 +7,15 @@ import { type ObservedSource, type SourceObservationCache } from "../../../../sr
 import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { linkFolder } from "../../../support/platform/links.js";
-import { auditor, checkoutsAt, createBridge, git, passes, registerBridgeCleanup, releases, response, workingIn, workspace } from "./support/bridge-harness.js";
+import {
+  auditor, checkoutsAt, createBridge, git, passes, registerBridgeCleanup, releases, response, withoutSlotWaits, workingIn, workspace,
+} from "./support/bridge-harness.js";
 import { discovery } from "./support/bridge-mocks.js";
 import { CheckedStrings, readHeapStrings } from "./support/heap-strings.js";
 
 vi.mock("node:fs/promises", async importOriginal => (await import("./support/bridge-mocks.js")).mockFsPromises(await importOriginal()));
+vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
+vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
 
 registerBridgeCleanup();
 
@@ -235,9 +240,25 @@ it("shares a resumed reader's held observation with a checkout opened during sus
       return codeRules;
     },
   }, { ...options, resume: resume! });
-  await resumed.openWorkspace("first");
+  const lookup = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  releases.push(release.resolve);
+  discovery.lstats.set(join(root, ".git"), [async () => {
+    lookup.resolve();
+    await release.promise;
+  }]);
+  const opening = resumed.openWorkspace("first");
+  passes.push(opening.catch(() => undefined));
+  await Promise.race([lookup.promise, opening.then(() => { throw new Error("The resume did not look up .git"); })]);
+  const ready = await withoutSlotWaits(() => Promise.race([
+    resumed.heldTextsRead().then(() => "fulfilled", () => "rejected"),
+    new Promise<string>(resolve => setImmediate(() => resolve("pending"))),
+  ]));
+  release.resolve();
+  await opening;
   await resumed.settleWalk();
 
+  expect(ready).toBe("fulfilled");
   expect(restored?.get(path)).toEqual(resume?.held.get(path));
   const strings = new CheckedStrings();
   capture(restored, strings);
@@ -245,27 +266,7 @@ it("shares a resumed reader's held observation with a checkout opened during sus
   expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
 }, 30_000);
 
-// On a case-sensitive test volume, model only the listing spelling. Lookups and Git still use the real .git file.
-async function listUppercaseGit(root: string) {
-  const lower = join(root, ".git");
-  const upper = join(root, ".GIT");
-  await rename(lower, upper);
-  if (existsSync(lower)) return undefined;
-  await rename(upper, lower);
-  const iterate = Dir.prototype[Symbol.asyncIterator];
-  return vi.spyOn(Dir.prototype, Symbol.asyncIterator).mockImplementation(async function* (this: Dir) {
-    for await (const entry of iterate.call(this)) {
-      if (this.path === root && entry.name === ".git") entry.name = ".GIT";
-      yield entry;
-    }
-    return undefined;
-  });
-}
-
-it("shares paths and digests when the linked checkout lists its Git file as .GIT", async () => {
-  const root = await workspace();
-  const { linked } = await seedCheckouts(root, false);
-  using listing = await listUppercaseGit(linked);
+async function walkLinked(root: string, linked: string) {
   const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
   const codeRules = { ...auditor(async (_id, batch) => response(batch)), ...checkoutsAt(root, [linked]) };
   const reader = createBridge(root, codeRules, {
@@ -274,10 +275,59 @@ it("shares paths and digests when the linked checkout lists its Git file as .GIT
   await reader.openWorkspace("first");
   await reader.settleWalk();
   await reader.settleWorktreeWalk();
+  return repository.readers.at(root)?.state;
+}
 
-  const state = repository.readers.at(root)?.state;
+async function expectSharedWalkStrings(state: Awaited<ReturnType<typeof walkLinked>>, linked: string): Promise<void> {
   const strings = new CheckedStrings();
   capture(state?.observed, strings);
   capture(state?.view.snapshot(basename(linked))?.sources, strings);
   expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
+}
+
+it("shares paths and digests from the real .git file when the listing reports a .GIT folder", async () => {
+  const root = await workspace();
+  const { linked } = await seedCheckouts(root, false);
+  const { opendir } = fs;
+  let advertised = false;
+  using openListing = vi.spyOn(fs, "opendir").mockImplementation(async folder => {
+    const dir = await opendir(folder);
+    if (folder !== linked) return dir;
+    // Change only the listed entry. Looking up .git by name still finds the real file.
+    const entries = dir[Symbol.asyncIterator]();
+    dir[Symbol.asyncIterator] = async function* () {
+      for await (const entry of entries) {
+        if (entry.name === ".git") {
+          Object.assign(entry, { name: ".GIT", isFile: () => false, isDirectory: () => true });
+          advertised = true;
+        }
+        yield entry;
+      }
+      return undefined;
+    };
+    return dir;
+  });
+  const state = await walkLinked(root, linked);
+  expect(advertised).toBe(true);
+  await expectSharedWalkStrings(state, linked);
 }, 30_000);
+
+it("shares paths and digests after renaming the real Git file to .GIT", async context => {
+  const root = await workspace();
+  const { linked } = await seedCheckouts(root, false);
+  const lower = join(linked, ".git");
+  await rename(lower, join(linked, ".GIT"));
+  if (!existsSync(lower)) context.skip("requires case-insensitive lookups");
+  expect(await fs.readdir(linked)).toContain(".GIT");
+  await expectSharedWalkStrings(await walkLinked(root, linked), linked);
+}, 30_000);
+
+it("looks up the common Git folder once when a scanned checkout contains a linked checkout", async () => {
+  const root = await workspace();
+  const { linked } = await seedCheckouts(root, false);
+  git(root, "worktree", "add", "--quiet", "--detach", join(linked, "nested"));
+  const common = join(root, ".git", "worktrees", basename(linked), "commondir");
+  using readFile = vi.spyOn(fs, "readFile");
+  await walkLinked(root, linked);
+  expect(readFile.mock.calls.filter(([file]) => file === common)).toHaveLength(1);
+});
