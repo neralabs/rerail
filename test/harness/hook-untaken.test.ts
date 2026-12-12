@@ -31,6 +31,9 @@ vi.mock("node:fs", async importOriginal => {
   return { ...observed, default: observed };
 });
 
+const readers = [fsPromises.readFile, fsPromises.open, fs.readFile, fs.readFileSync,
+  fs.open, fs.openSync, fs.createReadStream, fs.openAsBlob].map(reader => vi.mocked(reader));
+
 let home: string;
 let folder: string;
 beforeEach(async () => {
@@ -44,7 +47,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  vi.restoreAllMocks();
+  for (const reader of readers) reader.mockReset();
   vi.unstubAllEnvs();
   await removeFolder(home);
 });
@@ -66,8 +69,6 @@ async function recordWatchingDaemon(socketPath: string, port?: number): Promise<
 it("does not open the daemon record when only the watch and taken markers remain", async () => {
   const stateFile = await recordWatchingDaemon(testEngineEndpoint(home));
   await writeFile(join(folder, "taken"), "0000000001000-1-1-1-2.json");
-  const readers = [fsPromises.readFile, fsPromises.open, fs.readFile, fs.readFileSync,
-    fs.open, fs.openSync, fs.createReadStream, fs.openAsBlob].map(reader => vi.mocked(reader));
   for (const reader of readers) reader.mockClear();
 
   expect(await daemonLeftEventUntaken()).toBeUndefined();
@@ -89,6 +90,9 @@ it("leaves its event behind one that arrives during the repository-start request
     }
     // Leave the earlier event before the daemon answers the repository-start check.
     const earlier = engineRequestBody({ kind: "user-prompt", eventId: "earlier", sessionId: "s", text: "Start" });
+    // This test assumes the hook still makes the repository-start request after its deadline expires. A hook
+    // that skips it, or a file write and rename that outlast the presentation client's two-second timeout on a
+    // busy runner, can fail the test even if the events stay in order.
     void leaveUntaken(home, process.pid, earlier, 1_000).then(
       () => response.writeHead(200, { "Content-Type": "application/json" }).end('{"presence":"compact","repositoryState":"started"}'),
       () => response.writeHead(500).end(),
