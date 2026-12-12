@@ -1,12 +1,12 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { MODULE_COPIES_LINE, OWNER_FILE, thisPlace } from "./run-folder.js";
+import { MODULE_COPIES_LINE, OWNER_FILE, SOCKET_FIXTURE_PREFIX, thisPlace } from "./run-folder.js";
 import { removeFolder } from "../platform/remove-folder.js";
 
 /** This checkout, whose vitest.config.ts every run below uses. */
@@ -121,14 +121,13 @@ async function scratch(): Promise<{ temp: string; tests: string }> {
 }
 
 /**
- * An empty temp folder `bytes` long, outside this run's folder, as a TMPDIR set by hand may be, so a run there picks
- * its run folder's place as such a run does. Its parent in /tmp is named rerail-vitest-*, so a later run removes it a
- * day after a kill left it.
+ * An empty temp folder outside this run's folder. Pad its resolved path to at least `bytes`, even when /tmp is a link.
  */
 async function tempOfLength(bytes: number): Promise<string> {
-  const root = await mkdtemp("/tmp/rerail-vitest-k-");
+  const root = await mkdtemp(join("/tmp", SOCKET_FIXTURE_PREFIX));
   scratches.push(root);
-  const temp = join(root, "t".repeat(bytes - root.length - 1));
+  const padding = Math.max(1, bytes - Buffer.byteLength(await realpath(root)) - 1);
+  const temp = join(root, "t".repeat(padding));
   await mkdir(temp);
   return temp;
 }
@@ -268,6 +267,8 @@ describe("a test run's temporary folders", () => {
     // Each test file's home and store from before the run folder, made straight in the temp folder.
     const olderRunsDayOld = "rerail-vitest-home-g7h8i9";
     const olderRunsRecent = "rerail-vitest-store-j1k2l3";
+    const oldFixture = await mkdtemp(join(temp, SOCKET_FIXTURE_PREFIX));
+    await backdate(oldFixture, 2 * DAY_MS);
     // A running Rerail's own folder, of a family the sweep never removes.
     const notATestFolder = "rerail-clock-m4n5o6";
     // Folders of module copies that vitest named for the ended run and for the running one.
@@ -367,31 +368,49 @@ describe("a test run's temporary folders", () => {
     expect(await readdir(temp)).toEqual([]);
   }, 120_000);
 
-  it.skipIf(process.platform === "win32")("stay on the temp folder's filesystem when the deepest socket a test binds fits below a run folder there", async () => {
+  it.skipIf(process.platform === "win32")("stay on the temp folder's filesystem when the deepest socket a test binds fits below a run folder there", async ({ skip }) => {
     const { tests } = await scratch();
-    const temp = await tempOfLength(ROOMY_TEMP_BYTES);
-
-    const run = await startRun(join(tests, "socket"), temp).ended;
+    const fixture = await tempOfLength(ROOMY_TEMP_BYTES);
+    // On a host with a longer /tmp target, the parent may fit even when the fixture does not.
+    const temp = Buffer.byteLength(await realpath(fixture)) <= ROOMY_TEMP_BYTES ? fixture : "/tmp";
+    const resolved = await realpath(temp);
+    if (Buffer.byteLength(resolved) > ROOMY_TEMP_BYTES) skip("No room below the resolved /tmp for this socket fixture");
+    const run = await startRun(join(tests, "socket"), temp, { RERAIL_TEST_SHORT_TEMP: dirname(fixture) }).ended;
 
     expect(run.code, run.output).toBe(0);
-    // The socket test file's temp folder was a run folder in `temp`.
     const used = await readFile(join(tests, "socket", NOTE), "utf8");
-    expect([dirname(used), basename(used)]).toEqual([temp, expect.stringMatching(RUN_FOLDER)]);
-    expect(await readdir(temp)).toEqual([]);
+    expect([await realpath(dirname(used)), basename(used)]).toEqual([resolved, expect.stringMatching(RUN_FOLDER)]);
+    expect(Buffer.byteLength(used) + DEEPEST_SOCKET_BYTES).toBeLessThanOrEqual(SOCKET_PATH_BYTES);
+    await expect(lstat(used)).rejects.toMatchObject({ code: "ENOENT" });
   }, 120_000);
 
-  it.skipIf(process.platform === "win32")("go in /tmp when the deepest socket a test binds would not fit below a run folder in the temp folder", async () => {
+  it.skipIf(process.platform === "win32").each(["direct path", "symlink"])("go in /tmp when the temp folder, given by %s, leaves no room for the deepest socket", async spelling => {
     const { tests } = await scratch();
     const temp = await tempOfLength(CRAMPED_TEMP_BYTES);
-    const run = startRun(join(tests, "socket"), temp);
+    const input = spelling === "symlink" ? join(dirname(temp), "s") : temp;
+    if (input !== temp) await symlink(temp, input);
 
-    const result = await run.ended;
+    const run = await startRun(join(tests, "socket"), input).ended;
 
-    expect(result.code, result.output).toBe(0);
+    expect(run.code, run.output).toBe(0);
     const used = await readFile(join(tests, "socket", NOTE), "utf8");
-    expect([dirname(used), basename(used)]).toEqual(["/tmp", expect.stringMatching(RUN_FOLDER)]);
+    expect([await realpath(dirname(used)), basename(used)]).toEqual([await realpath("/tmp"), expect.stringMatching(RUN_FOLDER)]);
     expect(await readdir(temp)).toEqual([]);
-    expect((await readdir("/tmp")).filter(name => name.startsWith(`rv-${run.child.pid}-`))).toEqual([]);
+    await expect(lstat(used)).rejects.toMatchObject({ code: "ENOENT" });
+  }, 120_000);
+
+  it.skipIf(process.platform === "win32")("keep the live run when TMPDIR and the short fallback name the same directory", async () => {
+    const { tests } = await scratch();
+    const temp = await tempOfLength(70);
+    const alias = join(dirname(temp), "s");
+    await symlink(temp, alias);
+
+    const run = await startRun(join(tests, "socket"), alias, { RERAIL_TEST_SHORT_TEMP: alias }).ended;
+
+    expect(run.code, run.output).toBe(0);
+    const used = await readFile(join(tests, "socket", NOTE), "utf8");
+    expect(dirname(used)).toBe(alias);
+    expect(await readdir(temp)).toEqual([]);
   }, 120_000);
 
   it.skipIf(process.platform === "win32")("of ended runs in a temp folder too long for the sockets go, though the run's own folder went to /tmp", async () => {
