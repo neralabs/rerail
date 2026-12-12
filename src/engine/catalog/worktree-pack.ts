@@ -627,10 +627,19 @@ function directoryExists(directory: string): boolean {
   }
 }
 
+function recordedCatalogKey(checkoutRoot: string): string {
+  return `${checkoutRoot}\0recorded`;
+}
+
+/** Which views of this checkout's rules the cache holds, without reading or refreshing either one. */
+export function heldWorktreeCatalogs(checkoutRoot: string): { own: boolean; recorded: boolean } {
+  return { own: worktreeCatalogs.has(checkoutRoot), recorded: worktreeCatalogs.has(recordedCatalogKey(checkoutRoot)) };
+}
+
 /** Drops cached worktree catalog entries for `checkoutRoot` (e.g. when a removed worktree is pruned). */
 export function forgetCheckoutCatalog(checkoutRoot: string): void {
   worktreeCatalogs.delete(checkoutRoot);
-  worktreeCatalogs.delete(`${checkoutRoot}\0recorded`);
+  worktreeCatalogs.delete(recordedCatalogKey(checkoutRoot));
 }
 
 /** Number of checkout entries currently held in `worktreeCatalogs` (exposed for cache-bound testing). */

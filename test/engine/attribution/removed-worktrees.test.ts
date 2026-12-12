@@ -1,7 +1,7 @@
 import { rename, writeFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { worktreeCatalogCacheSize } from "../../../src/engine/catalog/worktree-pack.js";
+import { heldWorktreeCatalogs } from "../../../src/engine/catalog/worktree-pack.js";
 import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { GitIgnoreMatchers } from "../../../src/engine/native/git-ignore-matchers.js";
@@ -33,7 +33,7 @@ vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
     ...fs, accessSync: observe(fs.accessSync), existsSync: observe(fs.existsSync, "exists"),
-    lstatSync: observe(fs.lstatSync), statSync: observe(fs.statSync, "stat"),
+    lstatSync: observe(fs.lstatSync, "stat"), statSync: observe(fs.statSync, "stat"),
   };
 });
 
@@ -49,11 +49,15 @@ afterEach(async () => {
 
 function refreshedRoots(): string[] {
   const seen: string[] = [];
-  const refresh = CheckoutCatalogs.prototype.refreshAll;
+  const { refresh, refreshAll } = CheckoutCatalogs.prototype;
+  vi.spyOn(CheckoutCatalogs.prototype, "refresh").mockImplementation(function (this: CheckoutCatalogs, root) {
+    seen.push(root);
+    return refresh.call(this, root);
+  });
   vi.spyOn(CheckoutCatalogs.prototype, "refreshAll").mockImplementation(function (this: CheckoutCatalogs, roots) {
     const batch = [...roots];
     seen.push(...batch);
-    return refresh.call(this, batch);
+    return refreshAll.call(this, batch);
   });
   return seen;
 }
@@ -68,7 +72,6 @@ it("stops refreshing a peer's worktree when the only session working there ends"
   await s.settle();
   expect(s.watched()).toContain(root);
   await b.end();
-  await removeFolder(root);
   await a.turnEnd();
   await s.settle();
   const roots = refreshedRoots();
@@ -173,17 +176,22 @@ it("audits an identical shell write in a re-added worktree without carrying over
   expect(s.auditsOf(file).map(audit => [audit.sessionId, audit.ruleIds])).toEqual([["a", [RULE]], ["a", [RULE]]]);
 });
 
-it("releases the removed worktree's catalog and Git ignore index through the session walk", { timeout: 60_000 }, async () => {
+it("releases the removed worktree's catalog and Git ignore index through the session walk", { timeout: 60_000 }, async ({ onTestFinished }) => {
   const s = open = await scene();
+  const [root] = s.worktrees;
   await s.writes(join(s.main, ".rerail", "rules", "shared.json"), JSON.stringify(codeRule("shared")));
+  await s.writes(join(root, ".rerail", "rules", "local.json"), JSON.stringify(codeRule("local")));
+  // Keep an independent index open without adding a holder to the session's cache.
+  const control = new GitIgnoreMatchers();
+  const user = {};
+  const held = control.matcher(root, user);
+  onTestFinished(() => control.release(user));
   const catalogs = vi.spyOn(CheckoutCatalogs.prototype, "catalog");
   const matchers = vi.spyOn(GitIgnoreMatchers.prototype, "matcher");
   const a = await s.session("a", s.main);
   const matcherCount = (): number => [...new Set(matchers.mock.contexts)]
     .filter(cache => cache instanceof GitIgnoreMatchers).reduce((count, cache) => count + cache.size, 0);
   const before = matcherCount();
-  const held = worktreeCatalogCacheSize();
-  const [root] = s.worktrees;
   await a.write(join(root, "src", "app.py"), BREAKS);
   await s.settle();
   const cache = catalogs.mock.contexts.find(context => context instanceof CheckoutCatalogs && context.holdsCatalog(root));
@@ -196,19 +204,18 @@ it("releases the removed worktree's catalog and Git ignore index through the ses
   }
   const original = opened.value;
   expect(matcherCount()).toBe(before + 1);
-  expect(worktreeCatalogCacheSize()).toBe(held + 1);
+  expect(heldWorktreeCatalogs(root).recorded).toBe(true);
 
   const moved = join(s.root, "moved");
   await rename(root, moved);
   await a.turnEnd();
   await s.settle();
   expect([cache.holdsCatalog(root), matcherCount()]).toEqual([false, before]);
-  expect(worktreeCatalogCacheSize()).toBe(held);
+  expect(heldWorktreeCatalogs(root)).toEqual({ own: false, recorded: false });
 
-  // The original matcher would still be reusable if the cache had dropped a different checkout.
+  // If the store dropped a different checkout, it could still reuse the original index.
   await rename(moved, root);
-  expect(original.sourcesUnchanged()).toBe(true);
-  const user = {};
+  expect(held?.sourcesUnchanged()).toBe(true);
   try {
     const reopened = store.matcher(root, user);
     expect(reopened).not.toBeNull();
@@ -257,10 +264,13 @@ it("keeps a reached worktree registered when checking its folder returns EPERM",
   await a.write(join(root, "src", "app.py"), BREAKS);
   await s.settle();
 
-  // Deny admission, not the later lstat that checks a watched folder's identity.
+  // A separate reader owns the walk, so no later folder identity check can stand in for admission.
+  const b = await s.session("b", root);
   folderLookup.denied = root;
   await a.turnEnd();
   await s.settle();
   expect(folderLookup.refused).toBe(root);
+  delete folderLookup.denied;
+  await b.end();
   expect(s.watched()).toEqual([s.main, root]);
 });
