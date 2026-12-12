@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { stubDaemonRequest } from "../runtime/support/daemon-request.js";
 import { type AdapterDelivery, sessionStartNote } from "../../src/engine/index.js";
 import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, engineProof, HELD_STEERS, type DaemonMachine, type EngineEndpoint } from "../../src/runtime/index.js";
 import { defaultEngineSocketPath } from "../../src/daemon/index.js";
@@ -726,7 +727,7 @@ describe("hook host durable state", () => {
 describe("a session's start where RERAIL_AUTOSTART keeps hooks from starting or replacing a daemon", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   const notRunning = (setting: string) =>
@@ -792,7 +793,7 @@ describe("a session's start where RERAIL_AUTOSTART keeps hooks from starting or 
       kernelSocketPath: PIPE, ui: "dev", startedAt: STARTED_AT, packageRoot: kept.packageRoot, accessToken: "capability", nativeToken: "native",
     };
     await writeFile(join(home, "daemon.json"), JSON.stringify(state));
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       const path = new URL(url).pathname;
       asked.push(path);
       return path === "/healthz" ? Response.json({ status: "ok", pid: DEAD_PID }) : new Response(null, { status: 404 });

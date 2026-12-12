@@ -2,16 +2,10 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
 import type { RequestOptions } from "node:http";
-import { createRequire } from "node:module";
 import { connect, type Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
+import { nodeHttp } from "./http.js";
 import { isNamedPipe, pipeNameOf } from "./engine-pipe.js";
-
-const require = createRequire(import.meta.url);
-let httpModule: typeof import("node:http") | undefined;
-function nodeHttp(): typeof import("node:http") {
-  return (httpModule ??= require("node:http") as typeof import("node:http"));
-}
 
 /**
  * How a process asks whether the engine on a socket or pipe is this Rerail home's without presenting the home's access

@@ -4,6 +4,7 @@ import { createServer as createNetServer, type AddressInfo, type Socket } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stubDaemonRequest } from "../runtime/support/daemon-request.js";
 import {
   dashboardOrigin,
   formatTerminalStatus,
@@ -54,7 +55,7 @@ beforeEach(async () => {
     session: structuredClone(sessionContext),
   } };
   vi.stubEnv("RERAIL_HOME", home);
-  vi.stubGlobal("fetch", vi.fn(async (input: URL | string) => {
+  stubDaemonRequest(vi.fn(async (input: URL | string) => {
     const url = new URL(input);
     requested.push(url.href);
     if (url.pathname === "/api/presentation") return Response.json(response);
@@ -63,7 +64,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await releaseEndpoint();
   await removeFolder(home);
@@ -457,7 +458,7 @@ describe("a live daemon that does not answer in time", () => {
    * with `recorded` over the state the daemon writes.
    */
   const holdRequests = async (recorded: Record<string, unknown> = {}): Promise<void> => {
-    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     asked = [];
     // The answer never comes.
     held = createServer(request => { asked.push(new URL(request.url ?? "/", "http://daemon").pathname); });
@@ -592,7 +593,7 @@ describe("rules page", () => {
 
   /** Liveness is only provable over the wire, so these fixtures answer `/healthz` from a real listener. */
   const listen = async (pid: number = process.pid): Promise<number> => {
-    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     knownCheckout = true;
     served = [];
     health = { status: "ok", pid, database: { path: database, exists: true }, native: { ok: true } };

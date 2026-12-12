@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sendDaemonRequest, stubDaemonRequest } from "../../runtime/support/daemon-request.js";
 /** Attach-retry tests replace daemon discovery, which polls on real timers, with a daemon that is already up. */
 const daemonRoute = vi.hoisted(() => ({ start: undefined as (() => Promise<unknown>) | undefined }));
 vi.mock("../../../src/runtime/daemon-control.js", async () => {
@@ -114,7 +115,7 @@ afterEach(async () => {
   for (const shutdown of shutdowns.splice(0)) await shutdown();
   daemonRoute.start = undefined;
   await closeNativeTestDaemons();
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   if (originalRerailHome === undefined) delete process.env.RERAIL_HOME;
   else process.env.RERAIL_HOME = originalRerailHome;
@@ -678,7 +679,7 @@ describe("OMP conversation-rules extension", () => {
       started: false,
       daemon: { state: { url: "http://127.0.0.1:4737/", nativeToken: "native-token" }, health: { workspaceRoot: cwd } },
     });
-    const fetchNative = globalThis.fetch;
+    const fetchNative = sendDaemonRequest;
     const state = {
       down: new Set<string>(),
       ingest: undefined as (() => Promise<readonly AdapterDelivery[]>) | undefined,
@@ -741,7 +742,7 @@ describe("OMP conversation-rules extension", () => {
       return Response.json({ result: null, deliveries: await answer?.() ?? [], entries: [] });
     }
 
-    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (url: URL, init: RequestInit) => {
       if (url.port !== "4737") return fetchNative(url, init);
       const body: unknown = JSON.parse(String(init.body));
       const request = z.object({ operation: z.string(), sessionId: z.string() }).parse(body);

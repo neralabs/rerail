@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sendDaemonRequest, stubDaemonRequest } from "../runtime/support/daemon-request.js";
 const nativeBoundary = vi.hoisted(() => ({
   startDaemonForPackage: vi.fn(),
   isMainRerailBuild: vi.fn<() => boolean>(),
@@ -53,7 +54,6 @@ afterEach(async () => {
   await closeNativeTestDaemons();
   nativeBoundary.startDaemonForPackage.mockReset();
   nativeBoundary.isMainRerailBuild.mockReset();
-  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -66,7 +66,7 @@ describe("daemon native client delivery lifecycle", () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const received: string[] = [];
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = JSON.parse(String(init.body)) as { operation: string };
       if (request.operation === "ingest") {
         entered.resolve();
@@ -116,7 +116,7 @@ describe("daemon native client delivery lifecycle", () => {
         },
       };
     });
-    vi.stubGlobal("fetch", async () => Response.json({ deliveries: [], entries: [] }));
+    stubDaemonRequest(async () => Response.json({ deliveries: [], entries: [] }));
 
     await expect(createNativeSession({
       current: () => undefined,
@@ -162,7 +162,7 @@ describe("pi session routing", () => {
       started: false,
       daemon: { state: { url: "http://127.0.0.1:4737", nativeToken: "private-token" }, health: { workspaceRoot: "/workspace" } },
     });
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       initialized.push(JSON.parse(String(init.body)) as { host?: unknown; operation?: unknown });
       return Response.json({ deliveries: [], entries: [] });
     });
@@ -237,7 +237,7 @@ describe("the daemon a session's runtime reaches", () => {
 
   it("starts the host's runtime of the session again in place where the daemon, its certificate pin and its token are the same", async () => {
     daemonAnswers({ nativeToken: "private-token", tlsFingerprint256: "pin" });
-    vi.stubGlobal("fetch", async () => Response.json({ deliveries: [], entries: [] }));
+    stubDaemonRequest(async () => Response.json({ deliveries: [], entries: [] }));
     const held = new NativeSessionClient({
       instance: { workspaceRoot: "/workspace", url: new URL("http://127.0.0.1:4737"), tlsFingerprint256: "pin" },
       token: "private-token",
@@ -257,7 +257,7 @@ describe("the daemon a session's runtime reaches", () => {
   it("sends the daemon's access capability with each request", async () => {
     daemonAnswers({ nativeToken: "private-token", accessToken: "access-capability" });
     const access: Array<string | null> = [];
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       access.push(new Headers(init.headers).get("x-rerail-access"));
       return Response.json({ deliveries: [], entries: [] });
     });
@@ -272,7 +272,7 @@ describe("the daemon a session's runtime reaches", () => {
 
   it("builds no runtime for a daemon without native sessions, and says how to replace it", async () => {
     daemonAnswers({});
-    vi.stubGlobal("fetch", async () => Response.json({ deliveries: [], entries: [] }));
+    stubDaemonRequest(async () => Response.json({ deliveries: [], entries: [] }));
     const active: NativeSessionClient[] = [];
 
     await expect(createNativeSession(hostHolding(active), {}, session, false, {}))
@@ -284,7 +284,7 @@ describe("the daemon a session's runtime reaches", () => {
   it("closes a runtime whose start the host refused, and throws the host's failure", async () => {
     daemonAnswers({ nativeToken: "private-token" });
     const operations: string[] = [];
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const { operation } = readBody(init);
       operations.push(operation);
       return Response.json({ deliveries: operation === "initialize" ? [delivery("steer")] : [], entries: [] });
@@ -323,8 +323,8 @@ describe("daemon native client branch encoding", () => {
     ];
     expect(() => JSON.stringify(branch)).toThrow(TypeError);
     const bodies: NativeRequestBody[] = [];
-    const network = globalThis.fetch;
-    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    const network = sendDaemonRequest;
+    stubDaemonRequest(async (url: URL, init: RequestInit) => {
       bodies.push(readBody(init));
       return network(url, init);
     });
@@ -358,7 +358,7 @@ describe("daemon native client polling resilience", () => {
     const received: string[] = [];
     let stillWorking = 2;
     const sent = z.object({ operation: z.string(), input: z.object({ ticket: z.string().optional() }).passthrough().optional(), event: z.unknown().optional() });
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = sent.parse(JSON.parse(String(init.body)));
       const eventId = request.event === undefined
         ? undefined
@@ -403,7 +403,7 @@ describe("daemon native client polling resilience", () => {
     vi.useFakeTimers();
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const operations: string[] = [];
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const { operation } = readBody(init);
       operations.push(operation);
       if (operation === "ingest") return Response.json({ pendingReply: "stuck", deliveries: [], entries: [] });
@@ -443,7 +443,7 @@ describe("daemon native client polling resilience", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const received: string[] = [];
     let polls = 0;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       if (request.operation !== "poll") return Response.json({ deliveries: [], entries: [], result: { ok: true } });
       polls += 1;
@@ -479,7 +479,7 @@ describe("daemon native client polling resilience", () => {
     const received: string[] = [];
     const bodies: NativeRequestBody[] = [];
     let resident = true;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       bodies.push(request);
       if (request.operation === "initialize") {
@@ -521,7 +521,7 @@ describe("daemon native client polling resilience", () => {
     const operations: string[] = [];
     let resident = true;
     let rejectReplays = 1;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       operations.push(request.operation);
       if (request.operation === "initialize") {
@@ -572,7 +572,7 @@ describe("daemon native client polling resilience", () => {
     const entries: Array<{ customType: string; data: unknown }> = [];
     const reported: number[] = [];
     let healthy = true;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       operations.push(request.operation);
       if (request.operation === "record-gap") gaps.push(request.input);
@@ -648,7 +648,7 @@ describe("daemon native client polling resilience", () => {
     const gaps: Array<{ input: unknown; recorded: boolean }> = [];
     let healthy = true;
     let recordGaps = false;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       if (request.operation === "record-gap") {
         gaps.push({ input: request.input, recorded: recordGaps });
@@ -703,7 +703,7 @@ describe("daemon native client polling resilience", () => {
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const operations: string[] = [];
     let wedged = false;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const { operation } = readBody(init);
       operations.push(operation);
       if (wedged && operation === "record-gap") return await new Promise<Response>(() => undefined);
@@ -751,7 +751,7 @@ describe("daemon native client polling resilience", () => {
     const entries: Array<{ recovered?: boolean; id?: string }> = [];
     let healthy = true;
     let refuseRecords = true;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       if (request.operation === "record-gap") {
         recorded.push({ id: recordedGap.parse(request.input).id, accepted: !refuseRecords });
@@ -802,7 +802,7 @@ describe("daemon native client polling resilience", () => {
     const recorded: Array<{ id: string; accepted: boolean }> = [];
     let healthy = true;
     let sessionKnown = false;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       if (request.operation === "record-gap") {
         recorded.push({ id: recordedGap.parse(request.input).id, accepted: sessionKnown });
@@ -842,8 +842,8 @@ describe("daemon native client polling resilience", () => {
     const daemon = await startNativeTestDaemon(root);
     const operations: string[] = [];
     let wedged = false;
-    const network = globalThis.fetch;
-    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    const network = sendDaemonRequest;
+    stubDaemonRequest(async (url: URL, init: RequestInit) => {
       const { operation } = readBody(init);
       operations.push(operation);
       if (wedged && operation === "ingest") return Response.json({ error: "native-request-invalid", message: "daemon wedged" }, { status: 500 });
@@ -891,7 +891,7 @@ describe("daemon native client polling resilience", () => {
     vi.useFakeTimers();
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const operations: string[] = [];
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       operations.push(request.operation);
       if (request.operation === "cosine") return Response.json({ error: "native-request-invalid", message: "unknown action" }, { status: 400 });
@@ -916,7 +916,7 @@ describe("daemon native client polling resilience", () => {
 
   it("rejects a daemon reply that names a requested kind outside the rule modes instead of delivering it", async () => {
     const delivered: AdapterDelivery[] = [];
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const retired = readBody(init).operation === "cosine" ? [{ ...delivery("Recorded only."), requested: "observe" }] : [];
       return Response.json({ deliveries: retired, entries: [], result: null });
     });
@@ -939,7 +939,7 @@ describe("daemon native client polling resilience", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const operations: string[] = [];
     let mode: "down" | "new-token" | "healthy" = "healthy";
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       operations.push(readBody(init).operation);
       if (mode === "down") throw new TypeError("fetch failed");
       if (mode === "new-token") return Response.json({ error: "native-authorization-invalid" }, { status: 401 });
@@ -1000,7 +1000,7 @@ describe("daemon native client polling resilience", () => {
     const recorded: Array<{ token: string | null; input: unknown }> = [];
     const entries: Array<{ customType: string; data: unknown }> = [];
     let restarted = false;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       const token = new Headers(init.headers).get("authorization");
       // The daemon restarted: it no longer knows the old token, so the retiring runtime cannot record its gap there.
@@ -1051,7 +1051,7 @@ describe("daemon native client polling resilience", () => {
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const recorded: Array<string | null> = [];
     let restarted = false;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const token = new Headers(init.headers).get("authorization");
       if (restarted && token === "Bearer old-token") return Response.json({ error: "native-authorization-invalid" }, { status: 401 });
       if (readBody(init).operation === "record-gap") recorded.push(token);
@@ -1097,7 +1097,7 @@ describe("daemon native client polling resilience", () => {
     const footer: number[] = [];
     const inFlight = Promise.withResolvers<Response>();
     let restarted = false;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       const token = new Headers(init.headers).get("authorization");
       if (restarted && token === "Bearer old-token") {
@@ -1151,7 +1151,7 @@ describe("daemon native client polling resilience", () => {
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const recorded: Array<{ token: string | null; input: unknown }> = [];
     let restarted = false;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = readBody(init);
       const token = new Headers(init.headers).get("authorization");
       if (restarted && token === "Bearer old-token") return Response.json({ error: "native-authorization-invalid" }, { status: 401 });
@@ -1195,7 +1195,7 @@ describe("daemon native client polling resilience", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const operations: string[] = [];
     let healthy = true;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       operations.push(readBody(init).operation);
       if (!healthy) throw new TypeError("fetch failed");
       return Response.json({ deliveries: [], entries: [], result: { ok: true } });
@@ -1243,7 +1243,7 @@ describe("daemon native client polling resilience", () => {
     vi.useFakeTimers();
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     let healthy = true;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       readBody(init);
       if (!healthy) throw new TypeError("fetch failed");
       return Response.json({ deliveries: [], entries: [], result: { ok: true } });
@@ -1316,8 +1316,8 @@ describe("an idle native session", () => {
     const asked: string[] = [];
     // The first poll after activation takes what the new session owes, so the ask after it waits on the daemon.
     const heldAsk = Promise.withResolvers<void>();
-    const network = globalThis.fetch;
-    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    const network = sendDaemonRequest;
+    stubDaemonRequest(async (url: URL, init: RequestInit) => {
       const { operation } = readBody(init);
       asked.push(operation);
       if (operation === "await-deliveries") heldAsk.resolve();
@@ -1360,7 +1360,7 @@ describe("an idle native session", () => {
     vi.useFakeTimers();
     const asked: string[] = [];
     const held = Promise.withResolvers<AbortSignal>();
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const { operation } = readBody(init);
       asked.push(operation);
       if (operation !== "await-deliveries") {
@@ -1397,7 +1397,7 @@ describe("an idle native session", () => {
     const asked: string[] = [];
     let held: PromiseWithResolvers<Response> | undefined;
     let down = false;
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const { operation } = readBody(init);
       asked.push(operation);
       if (down) throw new TypeError("fetch failed");

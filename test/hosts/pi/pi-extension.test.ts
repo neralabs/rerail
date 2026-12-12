@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext, MessageRenderer, MessageRenderOptions, Theme } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { stubDaemonRequest } from "../../runtime/support/daemon-request.js";
 
 /** A main build's Pi goes through the daemon; tests that set `main` stand in for that daemon. */
 const daemonRoute = vi.hoisted(() => ({ main: undefined as boolean | undefined, startDaemonForPackage: vi.fn() }));
@@ -82,7 +83,7 @@ const settleIo = (): Promise<void> => {
 };
 
 const originalRerailHome = process.env.RERAIL_HOME;
-/** Every harness is shut down before its fetch stub goes: a live client left polling would bleed its close into the next test. */
+/** Every harness is shut down before its request stub goes: a live client left polling would bleed its close into the next test. */
 const shutdowns: Array<() => Promise<unknown>> = [];
 
 /**
@@ -102,7 +103,7 @@ afterEach(async () => {
   daemonRoute.main = undefined;
   vi.stubEnv("RERAIL_AUTOSTART", autostartBefore);
   daemonRoute.startDaemonForPackage.mockReset();
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   if (originalRerailHome === undefined) delete process.env.RERAIL_HOME;
   else process.env.RERAIL_HOME = originalRerailHome;
@@ -246,7 +247,7 @@ describe("Pi conversation-rules extension", () => {
     stopTestRepository(harness.context.cwd);
     const widgets: Array<string[] | undefined> = [];
     const fetchSpy = vi.fn(async () => { throw new Error("no daemon may be asked"); });
-    vi.stubGlobal("fetch", fetchSpy);
+    stubDaemonRequest(fetchSpy);
     try {
       Object.assign(harness.context, { hasUI: true, ui: { setWidget: (_key: string, content: string[] | undefined) => { widgets.push(content); } } });
       createPiConversationRulesExtension({ modelPath: resolve("model"), registerTool: false, registerCommand: false })(harness.pi);
@@ -254,7 +255,7 @@ describe("Pi conversation-rules extension", () => {
       expect(widgets.every(lines => lines === undefined)).toBe(true);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
-      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
     }
   });
 
@@ -714,7 +715,7 @@ describe("Pi conversation-rules extension", () => {
       started: false,
       daemon: { state: { url: "http://127.0.0.1:4737/", nativeToken: "native-token" }, health: { workspaceRoot: harness.context.cwd } },
     });
-    vi.stubGlobal("fetch", async () => {
+    stubDaemonRequest(async () => {
       throw new TypeError("fetch failed");
     });
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
@@ -742,8 +743,8 @@ describe("Pi conversation-rules extension", () => {
     /** A daemon that answers every request, each one kept. */
     const answering = () => {
       const requests: Array<{ operation: string; sessionId: string; event?: { json: Record<string, unknown> }; input?: unknown }> = [];
-      vi.stubGlobal("fetch", async (_url: URL, init: { body?: string }) => {
-        if (init.body !== undefined) requests.push(JSON.parse(init.body) as (typeof requests)[number]);
+      stubDaemonRequest(async (_url: URL, init: RequestInit) => {
+        if (init.body !== undefined) requests.push(JSON.parse(String(init.body)) as (typeof requests)[number]);
         return Response.json({ result: null, deliveries: [], entries: [] });
       });
       return requests;
@@ -965,8 +966,8 @@ describe("Pi conversation-rules extension", () => {
         await harness.handlers.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, harness.context);
         // From here the daemon refuses every request, so an attach of the closed session would fail and arm a retry.
         requests.length = 0;
-        vi.stubGlobal("fetch", async (_url: URL, init: { body?: string }) => {
-          if (init.body !== undefined) requests.push(JSON.parse(init.body) as (typeof requests)[number]);
+        stubDaemonRequest(async (_url: URL, init: RequestInit) => {
+          if (init.body !== undefined) requests.push(JSON.parse(String(init.body)) as (typeof requests)[number]);
           throw new TypeError("fetch failed");
         });
         vi.useFakeTimers();
@@ -998,8 +999,8 @@ describe("Pi conversation-rules extension", () => {
       daemon: { state: { url: "http://127.0.0.1:4737/", nativeToken: "native-token" }, health: { workspaceRoot: harness.context.cwd } },
     });
     const wedged = Promise.withResolvers<void>();
-    vi.stubGlobal("fetch", async (_url: URL, init: { body: string }) => {
-      const request = JSON.parse(init.body) as { operation: string };
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
+      const request = JSON.parse(String(init.body)) as { operation: string };
       if (request.operation === "ingest") await wedged.promise;
       return Response.json({ result: null, deliveries: [], entries: [] });
     });
@@ -1030,8 +1031,8 @@ describe("Pi conversation-rules extension", () => {
     // The daemon can refuse the old session, and its next initialize can be held mid-flight.
     const state = { down: new Set<string>(), hold: undefined as PromiseWithResolvers<void> | undefined };
     const requests: Array<{ operation: string; sessionId: string }> = [];
-    vi.stubGlobal("fetch", async (_url: URL, init: { body: string }) => {
-      const request = JSON.parse(init.body) as { operation: string; sessionId: string };
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
+      const request = JSON.parse(String(init.body)) as { operation: string; sessionId: string };
       requests.push({ operation: request.operation, sessionId: request.sessionId });
       if (request.operation === "initialize" && state.hold !== undefined) {
         const { promise } = state.hold;
@@ -1086,8 +1087,8 @@ describe("Pi conversation-rules extension", () => {
     // The daemon refuses the session's events (not its start), so the attached client's gap opens and stays open.
     const state = { down: false };
     const requests: Array<{ operation: string; sessionId: string }> = [];
-    vi.stubGlobal("fetch", async (_url: URL, init: { body: string }) => {
-      const request = JSON.parse(init.body) as { operation: string; sessionId: string };
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
+      const request = JSON.parse(String(init.body)) as { operation: string; sessionId: string };
       requests.push({ operation: request.operation, sessionId: request.sessionId });
       if (state.down && (request.operation === "ingest" || request.operation === "poll")) throw new TypeError("fetch failed");
       return Response.json({ result: null, deliveries: [], entries: [] });
@@ -1121,8 +1122,8 @@ describe("Pi conversation-rules extension", () => {
       const opening = Promise.withResolvers<void>();
       const reopening = Promise.withResolvers<void>();
       let codeRulesWaits = 0;
-      vi.stubGlobal("fetch", async (_url: URL, init: { body?: string }) => {
-        const request = init.body === undefined ? undefined : JSON.parse(init.body) as { operation: string };
+      stubDaemonRequest(async (_url: URL, init: RequestInit) => {
+        const request = init.body === undefined ? undefined : JSON.parse(String(init.body)) as { operation: string };
         if (request?.operation === "await-code-rules") {
           codeRulesWaits += 1;
           await (codeRulesWaits === 1 ? opening : reopening).promise;
