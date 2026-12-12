@@ -1,10 +1,9 @@
 import { afterAll, beforeEach } from "vitest";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { join } from "node:path";
 import { removeFolder } from "./platform/remove-folder.js";
+import { stopStrandedDaemons } from "./processes/stranded-daemons.js";
 import { watchRealAgentSettings } from "./user-home.js";
 import { CLEARED_AGENT_SESSION_VARIABLES } from "./environment/agent-session-variables.js";
 
@@ -50,54 +49,13 @@ for (const name of Object.keys(process.env)) {
   if (name === "RERAIL_EXPERIMENTAL" || name.startsWith("RERAIL_EXPERIMENTAL_")) delete process.env[name];
 }
 
-/**
- * Daemons this test file spawned that are still running. A spawned daemon is detached but keeps this worker as its
- * parent until the worker exits, after which nothing would ever stop it. Windows launches through the native binding
- * and has no `ps`; it is not checked.
- */
-function strandedDaemons(): Array<{ pid: number; home: string }> {
-  if (process.platform === "win32") return [];
-  const stranded: Array<{ pid: number; home: string }> = [];
-  for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: Infinity }).split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+.*[\\/]dist[\\/]daemon\.js --state-file (.+?)(?: --|$)/u.exec(line);
-    if (match !== null && Number(match[2]) === process.pid) stranded.push({ pid: Number(match[1]), home: dirname(match[3]!) });
-  }
-  return stranded;
-}
-
-/** Sends `signal` to `pid`; false when the process is already gone. */
-function signalProcess(pid: number, signal: NodeJS.Signals | 0): boolean {
-  try {
-    process.kill(pid, signal);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw error;
-  }
-}
-
-/**
- * Stops the process `ps` found rather than going through `stopDaemon(home)`: that signals whatever pid the home's
- * state file records, which a test may have pointed at another process, and a test file's `vi.mock` can replace it.
- */
-async function stopProcess(pid: number): Promise<void> {
-  if (!signalProcess(pid, "SIGTERM")) return;
-  const deadline = Date.now() + 2_000;
-  while (signalProcess(pid, 0) && Date.now() < deadline) await sleep(25);
-  signalProcess(pid, "SIGKILL");
-}
-
 afterAll(async () => {
   try {
     const leaked = realSettingsLeaks();
     if (leaked.length > 0) {
       throw new Error(`A test wrote temp folders into the real coding agent settings: ${leaked.join(", ")}. Restore them with rerail install --refresh, and move the test's home with stubUserHome.`);
     }
-    const stranded = strandedDaemons();
-    if (stranded.length > 0) {
-      for (const daemon of stranded) await stopProcess(daemon.pid);
-      throw new Error(`Test file left ${stranded.length} Rerail daemon(s) running (stopped now): ${stranded.map(daemon => `pid ${daemon.pid} in ${daemon.home}`).join(", ")}`);
-    }
+    await stopStrandedDaemons();
   } finally {
     if (priorRerailHome === undefined) delete process.env.RERAIL_HOME;
     else process.env.RERAIL_HOME = priorRerailHome;
