@@ -509,6 +509,7 @@ Every operation is both an HTTP route under `/api` and an MCP tool of the same n
 | `repository_start` | `POST /api/repository/start` | Start; `scope` is `checkout` (and checkouts inside) or `repository`. |
 | `repository_stop` | `POST /api/repository/stop` | Stop, same scopes; rules and history kept. |
 | `repository_link` | `POST /api/repository/aliases` | Resolve another remote address here. People only. Refused, naming the repository, while its stored aliases, or those of the repository the address names, are not a JSON array. |
+| `repository_rules_try_again` | `POST /api/repository/rules/try-again` | `{ repository \| checkout, ruleId? }`: run again the `.rerail` rule set Rerail turned off holding that rule, all its rules, because a run of it passed its deadline or memory (`inactive.code` `budget-stop` in `repository_rules_get`), or every such set of the repository where `ruleId` is omitted; each runs at its next check. Answers how many stops ended. People only. |
 | `repository_reset` | `POST /api/repository/reset` | Clear history like `rerail reset`. Ended sessions go; running ones keep recording; rules and settings stay. People only. |
 | `checkouts_accept` | `POST /api/checkouts/accept` | `{ checkout }`: accept a recorded checkout into the repository it is recorded under, as `rerail start` there in a terminal outside a coding agent's session does. A checkout a coding agent's session recorded into a repository Rerail already knew, by its remote alone or by a clone id no accepted checkout's Git lists it under, runs none of that repository's rules and places no coding agent there until it is accepted ([what a coding agent may change](#targets-and-what-a-coding-agent-may-change)). People only; `409 checkout-not-accepted` when the folder now holds another clone than the one recorded there. |
 | `rules_activity` | `GET /api/rules/activity?since=&repository=` | Per rule since a time: `violations`, the rule broken at one place in one checkout, once however many audits or sessions found it ([decision 0793](final-shape/decisions/0793-what-one-violation-is.md)), so the length of the rule's `violations_list` less its unattributed rows (`loggedViolations`, those every audit recorded on Log; `deliveredViolations`, those a steer reached the agent for, and `declinedDeliveredViolations`, the declined ones among them), sessions, last sighting, `audits`, `rerails` (steers delivered); `unattributedViolations`, the violations of changes no agent claimed that no agent's audit in range found too, counted apart from every other figure, each once as `violations` counts them; removed rules with violations as `removed: true`. `sessions: { started, active, withViolations, steers }`: `active` counts the sessions with an event (else their end, else their start) in range, so a session started earlier and still running counts; `steers` the steers that reached a coding agent, as the sessions' status lines count them. A steer whose stored record is no JSON (a damaged file or a hand edit) is not counted, and `daemon.log` names its session and event once; one whose `ruleIds` is no list counts for no rule. |
@@ -947,7 +948,11 @@ one and each worktree) share.
   has `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period.
   A run stopped at a budget gives each of its rules a `budget-exceeded` failure that names the setting to raise, a
   coverage gap that fails no audit by itself, and the status line counts such rules (`N rules over budget in this
-  checkout`); the other rules' results stand. Each stop, each session ended for memory and each run that waited past
+  checkout`); the other rules' results stand. Rerail then turns those rules off in every checkout of the repository,
+  across restarts, until the budget is raised, their files change or you choose Try again in the dashboard; the
+  dashboard and the status line (`N rules turned off by Rerail: over budget`) show them, and the agent of a session
+  whose edits they did not check is told once per stop, and asked to tell you
+  ([troubleshooting](troubleshooting.md#the-status-line-says-n-rules-turned-off-by-rerail-over-budget-or-a-rerail-check-says-not-checked-)). Each stop, each session ended for memory and each run that waited past
   its deadline is written once to `daemon.log`, with the checkout and the figures. `RERAIL_RR_STORE=checkout` keeps the
   engine's on-disk store of the checkout between runs over the whole checkout: faster on a small project, slower and
   heavier on a large one.
@@ -967,9 +972,10 @@ one and each worktree) share.
   A JSON code rule check whose engine call takes more than 60 s is given up, its workspace closed so other
   repositories' checks go on, and its audit recorded as failed; a `.rerail` run keeps the deadlines above.
 - **Which files.** A `.rerail` run reads the files Git lists in the checkout (tracked, and untracked ones Git does
-  not ignore), leaving out the folders Rerail's own walks never enter (`node_modules`, `dist`, `.git`, `.venv` and the
-  like). It reads no file Git ignores, even where the repository's audits are set not to follow `.gitignore`, and no
-  file named like one holding secrets ([what a coding agent may read](#what-a-coding-agent-may-read)).
+  not ignore), leaving out the built-in folders Rerail's own walks never enter (`node_modules`, `dist`, `build`,
+  `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth,
+  even when Git does not ignore them. It reads no file Git ignores, even where the repository's audits are set not to
+  follow `.gitignore`, and no file named like one holding secrets ([what a coding agent may read](#what-a-coding-agent-may-read)).
   Findings in a checkout nested in this one are left to that checkout's own rules.
 - **Options and fixes.** A rule runs with the values the repository's settings give the options it reads; rules given
   the same values share one run, and each other set of values takes a run of its own in the same process. A finding of a rule that offers a fix carries it, and its steer shows it as a suggested fix, as a JSON
@@ -1150,7 +1156,7 @@ The default ignores what the rest of an edited file already broke. Saved setting
 
 With `RERAIL_EXPERIMENTAL_FIRST_REPOSITORY_AUDIT=1` ([internal testing](internal-testing.md)), each repository gets one automatic full-repository, `log`-only audit at its first session, never repeated; without it, none runs. A later user-requested scan becomes the repository's latest audit without changing saved defaults. History filters never change evaluation settings.
 
-**Scope and outcomes.** Explicit repository scans cover the whole eligible workspace. Git-diff scans take tracked, staged and untracked changed files at request time; an empty diff fails rather than scanning everything. Automatic AI-output evaluation keeps using captured preimages and changed ranges.
+**Scope and outcomes.** Explicit repository scans cover the whole eligible workspace, skipping Rerail's built-in ignored folder names (`node_modules`, `dist`, `build`, `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth even when Git does not ignore them (a headless `rerail scan` lists skipped non-VCS folders with non-ignored files in `skippedFolders`; see [Headless scan](headless-scan.md#the-report-rerailscan1)). Git-diff scans take tracked, staged and untracked changed files at request time; an empty diff fails rather than scanning everything. Automatic AI-output evaluation keeps using captured preimages and changed ranges.
 
 </details>
 

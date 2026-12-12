@@ -7,7 +7,7 @@
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
-import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
+import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, isBudgetStopped, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
 import { data, ui, rangeLabel, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, packDefinitionPending, packsAnswer, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
@@ -142,14 +142,17 @@ function renderStats(stored, id) {
 
 /**
  * For a rule switched on that runs nowhere (its options don't apply, or Rerail does not run its document), that it
- * does not run and why: its switch and mode below say what it would do; nothing for a rule that runs or is off.
+ * does not run and why: its switch and mode below say what it would do; nothing for a rule that runs or is off. One
+ * Rerail turned off for its budget says so, with Try again (decision 0796).
  */
 function renderNotRunning(stored) {
   const reason = notRunningReason(stored);
-  setContent(p.notRunning, JSON.stringify([reason]), () => (reason === null ? null
+  const stopped = isBudgetStopped(stored);
+  setContent(p.notRunning, JSON.stringify([stored.rule.id, reason, stopped]), () => (reason === null ? null
     : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-      h("b", null, "On, but not running."),
-      h("p", null, reason)))));
+      h("b", null, stopped ? "Turned off by Rerail: over budget." : "On, but not running."),
+      h("p", null, reason),
+      stopped ? h("button.btn.sm.solid", { "data-act": "tryagain", "data-i": stored.rule.id }, "Try again") : null))));
 }
 
 /** The pack origin row for a non-custom rule; `null` while pack definitions are pending. */

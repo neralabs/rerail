@@ -1,1 +1,0 @@
-Pack install, update, setup, and daemon-restart refusals no longer add a second period to reasons that already end with sentence punctuation. Mismatched rule IDs, unclosed globs, closure set names, and allowed option-name characters are quoted so dots inside them stay distinct from sentence punctuation.

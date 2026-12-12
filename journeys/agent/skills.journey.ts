@@ -366,7 +366,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       const before = await ruleIds();
       const createSession = crypto.randomUUID();
       const added = async (): Promise<string[]> => [...new Set(await ruleIds())].filter((id) => !before.includes(id));
-      await review.step("create", (step) => requestUntil(sandbox, "/rerail-create Never call console.log.", "Yes, add it.", createSession, async () => (await added()).length > 0, step));
+      await review.step("create", (step) => requestUntil(sandbox, "/rerail-create Never call console.log, anywhere in this repository.", "Yes, add it.", createSession, async () => (await added()).length > 0, step));
       const [ruleId, ...others] = await added();
       expect([ruleId, ...others].filter(Boolean), "the rules /rerail-create added to the repository's rules").toHaveLength(1);
       // A candidate that predates the approval guard's removal holds the rule in Log until the person approves it.

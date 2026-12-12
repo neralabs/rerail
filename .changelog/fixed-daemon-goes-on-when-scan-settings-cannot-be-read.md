@@ -1,1 +1,0 @@
-The daemon no longer ends, with every open session, when it cannot read a checkout's scan settings (a damaged page): it says why in `daemon.log` and goes on, answering sessions in other checkouts; that checkout's own sessions still get errors.

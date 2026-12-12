@@ -4,7 +4,7 @@
  */
 import { h, setAttr, setText, setClass, syncChildren } from "../dom.js";
 import { fmt, plural, whenLabel } from "../format.js";
-import { INTERNAL_TESTING, isFromPack, isInternalTesting, isLog, isRunning, notRunningReason, ON_COMPUTER, riskLabel, violationOutcomes } from "../derive.js";
+import { INTERNAL_TESTING, isBudgetStopped, isFromPack, isInternalTesting, isLog, isRunning, notRunningReason, ON_COMPUTER, riskLabel, violationOutcomes } from "../derive.js";
 import { isMeasured, isAudited, fires, allFires, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, dimensionsOf, rulesArray, ui, data } from "../state.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "./enforcement.js";
 import { editedCopiesIn } from "./rule-changes.js";
@@ -57,9 +57,13 @@ function countContent(stored) {
   return { text: "–", zero: true, tip: "Not run yet." };
 }
 
-/** The "Not running" badge: a rule switched on that Rerail runs nowhere, and why in its hover. */
+/**
+ * The "Not running" badge: a rule switched on that Rerail runs nowhere, and why in its hover; "Turned off by Rerail"
+ * for one Rerail turned off because a run of it passed its budget.
+ */
 function updateStopped(badge, stored) {
   setAttr(badge, "hidden", isRunning(stored) || !stored.enabled);
+  setText(badge, isBudgetStopped(stored) ? "Turned off by Rerail" : "Not running");
   setAttr(badge, "title", notRunningReason(stored));
 }
 
