@@ -7,7 +7,7 @@
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
-import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, isBudgetStopped, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
+import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, isBudgetStopped, budgetStopWords, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
 import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, packDefinitionPending, packsAnswer, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
@@ -149,10 +149,19 @@ function renderNotRunning(stored) {
   const reason = notRunningReason(stored);
   const stopped = isBudgetStopped(stored);
   setContent(p.notRunning, JSON.stringify([stored.rule.id, reason, stopped]), () => (reason === null ? null
-    : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-      h("b", null, stopped ? "Turned off by Rerail: over budget." : "On, but not running."),
-      h("p", null, reason),
-      stopped ? h("button.btn.sm.solid", { "data-act": "tryagain", "data-i": stored.rule.id }, "Try again") : null))));
+    : h("div.welcome.warn", { role: "status" }, icon("steered", 22), stopped ? budgetStopNotice(stored) : h("div", null,
+      h("b", null, "On, but not running."),
+      h("p", null, reason)))));
+}
+
+/** The panel's notice for a rule Rerail turned off for its budget: what happened, what brings it back, and Try again. */
+function budgetStopNotice(stored) {
+  const { what, fix } = budgetStopWords(stored);
+  return h("div", null,
+    h("b", null, "Turned off by Rerail: over budget."),
+    h("p", null, what),
+    fix === "" ? null : h("p", null, fix),
+    h("p.acts", null, h("button.btn.sm.solid", { "data-act": "tryagain", "data-i": stored.rule.id }, "Try again")));
 }
 
 /** The pack origin row for a non-custom rule; `null` while pack definitions are pending. */

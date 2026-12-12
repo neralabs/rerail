@@ -160,7 +160,7 @@ describe("rule settings: suppressions and config", () => {
     expect(stopped.rule).toMatchObject({
       on: true,
       inactive: {
-        code: "budget-stop", since: Date.UTC(2026, 11, 11, 12), checkouts: [checkout],
+        code: "budget-stop", since: Date.UTC(2026, 11, 11, 12), checkouts: [checkout], passedIn: checkout, budget: { kind: "deadline", deadlineMs: 600_000 },
         reason: `Rerail turned it off in every checkout of this repository at 2026-12-11 12:00 UTC, because a run of it over ${checkout} passed its deadline of 600000 ms. Checks skipped since in ${checkout}. It stays on in your settings. To run it again, raise RERAIL_RR_DEADLINE_MS (milliseconds) in the Rerail daemon's environment and restart the daemon, or narrow it to fewer folders and choose Try again on the rule in the dashboard. Or turn it off there.`,
       },
     });
