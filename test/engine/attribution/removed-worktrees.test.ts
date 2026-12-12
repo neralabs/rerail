@@ -1,12 +1,14 @@
 import { rename, writeFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { worktreeCatalogCacheSize } from "../../../src/engine/catalog/worktree-pack.js";
 import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { GitIgnoreMatchers } from "../../../src/engine/native/git-ignore-matchers.js";
 import { openRerailDatabase, recordCheckout } from "../../../src/engine/index.js";
 import { setCheckoutStarted } from "../../../src/runtime/index.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { codeRule } from "../../support/rule-configuration-builders.js";
 import { BREAKS, CLEAN, RULE, git, scene, type Scene } from "./support/attribution-scene.js";
 
 const folderLookup = vi.hoisted((): { before?: (path: unknown, canRefuse: boolean) => void } => ({}));
@@ -160,12 +162,14 @@ it("checks edits in a re-added worktree without carrying over the old file's wri
 
 it("releases the removed worktree's catalog and Git ignore index through the session walk", { timeout: 60_000 }, async () => {
   const s = open = await scene();
+  await s.writes(join(s.main, ".rerail", "rules", "shared.json"), JSON.stringify(codeRule("shared")));
   const catalogs = vi.spyOn(CheckoutCatalogs.prototype, "catalog");
   const matchers = vi.spyOn(GitIgnoreMatchers.prototype, "matcher");
   const a = await s.session("a", s.main);
   const matcherCount = (): number => [...new Set(matchers.mock.contexts)]
     .filter(cache => cache instanceof GitIgnoreMatchers).reduce((count, cache) => count + cache.size, 0);
   const before = matcherCount();
+  const held = worktreeCatalogCacheSize();
   const [root] = s.worktrees;
   await a.write(join(root, "src", "app.py"), BREAKS);
   await s.settle();
@@ -179,12 +183,14 @@ it("releases the removed worktree's catalog and Git ignore index through the ses
   }
   const original = opened.value;
   expect(matcherCount()).toBe(before + 1);
+  expect(worktreeCatalogCacheSize()).toBe(held + 1);
 
   const moved = join(s.root, "moved");
   await rename(root, moved);
   await a.turnEnd();
   await s.settle();
   expect([cache.holdsCatalog(root), matcherCount()]).toEqual([false, before]);
+  expect(worktreeCatalogCacheSize()).toBe(held);
 
   // The original matcher would still be reusable if the cache had dropped a different checkout.
   await rename(moved, root);

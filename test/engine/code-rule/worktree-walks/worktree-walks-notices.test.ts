@@ -557,6 +557,24 @@ describe("what a walk looks at in a watched worktree that no notice tells of", (
     expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([3, 3, 3]);
   });
 
+  it("drops both nested index answers when the walk releases a worktree", async () => {
+    const { main, worktrees } = await repository(["outer", "outer/lib"]);
+    const root = worktrees[0]!;
+    const nested = worktrees[1]!;
+    const looks = new WorktreeLooks();
+    const reads = new GitReads();
+    const look = async () => {
+      const result = await looks.look(reads, looks.begin(), root, [nested]);
+      return [result.nested.get(nested), result.forced.get(nested)];
+    };
+    expect(await look()).toEqual([new Map(), ""]);
+    // The linked checkout's index still exists under main, but the replacement folder has no Git checkout.
+    await removeFolder(root);
+    looks.retain(new Set([main]));
+    await mkdir(nested, { recursive: true });
+    expect(await look()).toEqual([undefined, undefined]);
+  });
+
   it("asks Git for the ignore files again after it could not name them, so a later change to one counts", async () => {
     const { main } = await repository();
     const looks = new WorktreeLooks();
