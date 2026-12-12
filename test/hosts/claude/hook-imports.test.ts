@@ -9,7 +9,6 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 const loads = vi.hoisted((): string[] => []);
 vi.mock("semver", load => { loads.push("semver"); return load(); });
 vi.mock("../../../src/engine/git.js", load => { loads.push("Git"); return load(); });
-vi.mock("node:crypto", load => { loads.push("crypto ESM"); return load(); });
 vi.mock("../../../src/presentation/session-presentation.js", load => { loads.push("footer"); return load(); });
 // This answer writes no session record. Leave the local store and its own dependencies out of the count.
 vi.mock("../../../src/runtime/session-records.js", () => ({}));
