@@ -9,19 +9,23 @@ import { afterEach, describe, expect, test } from "vitest";
 const run = promisify(execFile);
 
 /**
- * Records the npm packages node resolves from here on, and defines `report()`, which prints them with the process's
+ * Records the built-ins and npm packages Node resolves, and defines `report()`, which prints them with the process's
  * peak working set (`maxRSS`, PeakWorkingSetSize on Windows).
  */
 const RESOLVED_PACKAGES = String.raw`
 import { registerHooks } from "node:module";
 const packages = new Set();
+const builtins = new Set();
 registerHooks({ resolve(specifier, context, next) {
   const resolved = next(specifier, context);
+  if (resolved.url.startsWith("node:")) builtins.add(resolved.url);
   const name = /\/node_modules\/((?:@[^/]+\/)?[^/]+)\//u.exec(resolved.url)?.[1];
   if (name !== undefined) packages.add(name);
   return resolved;
 } });
-const report = () => console.log(JSON.stringify({ packages: [...packages].sort(), peakMB: Math.round(process.resourceUsage().maxRSS / 1024) }));
+const report = () => console.log(JSON.stringify({
+  builtins: [...builtins].sort(), packages: [...packages].sort(), peakMB: Math.round(process.resourceUsage().maxRSS / 1024),
+}));
 `;
 
 /** Imports the bundle `HOOK_BUNDLE` names. It is not argv[1], so it loads without serving a hook. */
@@ -40,6 +44,7 @@ report();
 `;
 
 interface Cost {
+  builtins: string[];
   packages: string[];
   peakMB: number;
 }
@@ -72,6 +77,9 @@ describe("hook bundles", () => {
     "dist/hosts/omp/default-extension.js",
   ])("%s resolves no npm package at run time but better-sqlite3, and stays under 150 MB", { timeout: 30_000 }, async bundle => {
     const cost = await probe(IMPORT_PROBE, bundle);
+    if (bundle === "dist/hosts/claude/claude-hook.js") {
+      expect(cost.builtins.filter(name => ["node:http", "node:https", "node:tls"].includes(name))).toEqual([]);
+    }
     expect(cost.packages.filter(name => name !== "better-sqlite3")).toEqual([]);
     expect(cost.peakMB).toBeLessThan(150);
   });
