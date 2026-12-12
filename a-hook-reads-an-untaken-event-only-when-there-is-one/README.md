@@ -1,6 +1,6 @@
 # Skip the record read when no untaken event is listed
 
-For [pull request #1611](https://github.com/neralabs/rerail/pull/1611), head 3c45e3e6d5fa. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-hook-reads-an-untaken-event-only-when-there-is-one`, not opened yet, head 90848ab22414. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -12,7 +12,7 @@ For [pull request #1611](https://github.com/neralabs/rerail/pull/1611), head 3c4
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 122 lines in 4 files: 10 ship, 112 are tests and text | High risk. The event store needs a person's review. | Review. Check that both event observations stay in place. | 4 |
+| 127 lines in 4 files: 11 ship, 116 are tests and text | High risk. The event store needs a person's review. | Review. Check that both event observations stay in place. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -74,20 +74,20 @@ Read the filename check with the test that leaves an event between observations.
 
 <details><summary><b>7. How it fits</b></summary>
 
-Stands alone. No change to daemon verification, event delivery, or stored files.
+Git merged main 7a22428435 without conflicts. A trial merge with #1626 also succeeded. It changes other lines in `src/runtime/daemon-control.ts`.
 
 </details>
 
 <details><summary><b>8. What is not covered</b>: 4 not verified, 1 limit that stays</summary>
 
-1. **Related tests** One unit file timed out at both Linux revisions. Windows head repeated a failure seen at the earlier merge base. The Windows pinned-main comparison did not finish.
+1. **Related tests** Before the test revisions, one Linux file timed out with and without the change. Windows repeated a failure from the earlier merge base. The comparison with main on Windows did not finish.
 2. **Windows laptop** The read count does not measure laptop latency.
 3. **Concurrent sessions** No load measurement for edit checks at this head.
-4. **GitHub CI** The 30-round results on both systems are from f79ab2153e. Full CI has not run at this head.
+4. **GitHub CI** We owe 30 Linux x64 rounds at 90848ab22414 and the fork's npm run build, npm run check and full npm test there and at main 7a22428435.
 
 **Limits that stay**
 
-- The focused regression counts only opens in the untaken check, not daemon discovery.
+- The drain test counts opens in the untaken check, not daemon discovery. The ordering test needs the start request despite an expired deadline and a file write and rename within two seconds.
 
 </details>
 
@@ -103,11 +103,11 @@ The built hooks count total reads. The focused cases count opens in the untaken 
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 and Windows 11 | Both built hooks, one event each before and after the product change. Both systems ran before the latest test-only change. | Four record reads became two per hook. Each event succeeded. |
-| Linux x64 and Windows 11 | Three runs with main's source and three at f79ab2153e on each system | The drain check opened the record once with main's source and zero times at f79ab2153e. The ordering case passed at both revisions. |
-| Linux x64 and Windows 11 x64 | 30 rounds with the two CI shard neighbours on each system at f79ab2153e | The test file passed all 30 rounds on each system. |
-| Linux x64 | One focused run at 3c45e3e6d5fa after the comment edit | Both tests passed. |
-| Linux x64 and Windows 11 | Drop the second check or ignore all matching filenames | Only the ordering case failed. Each edit made the hook send GET /healthz after the start request. |
+| Linux x64 and Windows 11 | One event per built hook before and after the product change, before the test revisions | Record reads fell from four to two and watch marker reads from two to zero. Each event succeeded. |
+| Windows 11 x64 | 30 rounds at 90848ab22414 with its native engine and both the current and previous pairs of CI shard neighbours | All 30 rounds passed. The five files together had eight passes, no failures and no skips each round. |
+| Linux x64 | Both cases at 14cb1d569565 before the merge, with and without the second check | Both passed with the check. Without it, only the ordering case failed. The hook sent an extra GET /healthz. |
+| Linux x64 and Windows 11 | Three runs with main's source at 0df8f0945d and three at f79ab2153e per system | The drain check opened the record once with main's source and zero times at f79ab2153e. The ordering case passed at both revisions. |
+| Linux x64 and Windows 11 | At f79ab2153e, drop the second check or ignore all matching filenames | Only the ordering case failed. Each edit made the hook send GET /healthz after the start request. |
 
 **Sources.** Built-hook file counts, Vitest reports and a trial merge with main.
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Pull request 1611 report</title>
+<title>Pull request report</title>
 <style>
 /* Base: the team page's tokens, type, layout, figures and tables. */
 /* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
@@ -320,16 +320,16 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 </nav>
 <main>
 <header class="hero" id="decision">
-  <div class="eyebrow">Decision report &middot; Rerail pull request #1611</div>
+  <div class="eyebrow">Decision report &middot; Rerail pull request, not opened yet</div>
   <h1>Skip the record read when no untaken event is listed</h1>
   <div class="q"><div class="ql">1. The one question</div>
   <p>Can a hook skip the record read and still find a waiting event?</p>
   <ol><li><svg class="fl full" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg>Check filenames before each of the two record reads. <b>Changes the intent.</b></li></ol></div>
   <p class="rec"><b>We recommend:</b> check the filenames each time before opening the daemon record.</p>
   <div class="big">
-    <div><b class="w">122 lines</b><span>in 4 files. 10 ship, 112 are tests and text.</span></div><div><b class="w">High risk review</b><span>The event store needs a person&#x27;s review.</span></div><div><b class="w">Waits on Review</b><span>Check that both event observations stay in place.</span></div><div><b class="w">4 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+    <div><b class="w">127 lines</b><span>in 4 files. 11 ship, 116 are tests and text.</span></div><div><b class="w">High risk review</b><span>The event store needs a person&#x27;s review.</span></div><div><b class="w">Waits on Review</b><span>Check that both event observations stay in place.</span></div><div><b class="w">4 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
   </div>
-  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1611">GitHub</a> on 11 December 2026, at head 3c45e3e6d5fa.</p>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/tree/JeanFrancoisGagne/a-hook-reads-an-untaken-event-only-when-there-is-one">GitHub</a> on 12 December 2026, at head 90848ab22414.</p>
 </header>
 <section id="intent"><h2>2. Intent, and the gap</h2>
 <figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr class="intent"><td class="k"><b>Untaken-event check</b></td><td class="in" data-l="Intended">Find an event left for the recorded daemon, including one left between the two checks. <span class="tagx">hook behavior</span></td><td class="fo" data-l="Found">Both checks open the record even when no matching event file exists. <span class="tagx">exact path count</span></td><td class="now" data-l="Now"><svg class="fl full" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg><b>Changes the intent: answer 1.</b> checks names first without dropping either observation. A maintainer must agree.</td></tr></tbody></table>
@@ -351,18 +351,18 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 <p><b>Would change our mind:</b> Evidence that the filename check hides an event the hook should find.</p>
 <details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">Check filenames twice <span class='tag new'>chosen</span></td><td data-l="What a user gets">Skip the record reads and keep both observations.</td><td data-l="Cost">Still list the event folder at each check.</td><td data-l="What it breaks">No change to event order or daemon verification.</td></tr><tr><td class="k">Drop the second check</td><td data-l="What a user gets">One fewer observation.</td><td data-l="Cost">The hook can miss the event that arrives between checks.</td><td data-l="What it breaks">The hook can ask a daemon that has left work untaken.</td></tr></tbody></table></div><p><b>Evidence.</b> Dropping the second check makes the hook send a health request after the loopback listener answers. With both checks, the hook sends no follow-up request and leaves the two events in order.</p></details></div>
 </section><section id="fits"><h2>7. How it fits</h2>
-<p>Stands alone. No change to daemon verification, event delivery, or stored files.</p>
+<p>Git merged main 7a22428435 without conflicts. A trial merge with #1626 also succeeded. It changes other lines in <code>src/runtime/daemon-control.ts</code>.</p>
 </section><section id="gaps"><h2>8. What is not covered</h2>
 <ul class="lines">
-<li><b>Related tests</b> One unit file timed out at both Linux revisions. Windows head repeated a failure seen at the earlier merge base. The Windows pinned-main comparison did not finish.</li>
+<li><b>Related tests</b> Before the test revisions, one Linux file timed out with and without the change. Windows repeated a failure from the earlier merge base. The comparison with main on Windows did not finish.</li>
 <li><b>Windows laptop</b> The read count does not measure laptop latency.</li>
 <li><b>Concurrent sessions</b> No load measurement for edit checks at this head.</li>
-<li><b>GitHub CI</b> The 30-round results on both systems are from f79ab2153e. Full CI has not run at this head.</li>
+<li><b>GitHub CI</b> We owe 30 Linux x64 rounds at 90848ab22414 and the fork&#x27;s npm run build, npm run check and full npm test there and at main 7a22428435.</li>
 </ul>
 <details class="ev"><summary>One limit that stays</summary>
 <p><b>Limits that stay.</b></p>
 <ul class="facts">
-<li>The focused regression counts only opens in the untaken check, not daemon discovery.</li>
+<li>The drain test counts opens in the untaken check, not daemon discovery. The ordering test needs the start request despite an expired deadline and a file write and rename within two seconds.</li>
 </ul></details>
 </section><section id="asks"><h2>9. What we ask of you</h2>
 <p class="sub">Ask 1 rules on answer 1.</p>
@@ -371,7 +371,7 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 </ol>
 </section><section id="evidence"><h2>10. Evidence</h2>
 <p>The built hooks count total reads. The focused cases count opens in the untaken check and check ordering at the daemon request.</p>
-<details class="ev"><summary>Runs at this head</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:40%"><col style="width:44%"></colgroup><thead><tr><th>Where</th><th>What ran</th><th>Result</th></tr></thead><tbody><tr><td class="k">Linux x64 and Windows 11</td><td data-l="What ran">Both built hooks, one event each before and after the product change. Both systems ran before the latest test-only change.</td><td data-l="Result">Four record reads became two per hook. Each event succeeded.</td></tr><tr><td class="k">Linux x64 and Windows 11</td><td data-l="What ran">Three runs with main&#x27;s source and three at f79ab2153e on each system</td><td data-l="Result">The drain check opened the record once with main&#x27;s source and zero times at f79ab2153e. The ordering case passed at both revisions.</td></tr><tr><td class="k">Linux x64 and Windows 11 x64</td><td data-l="What ran">30 rounds with the two CI shard neighbours on each system at f79ab2153e</td><td data-l="Result">The test file passed all 30 rounds on each system.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">One focused run at 3c45e3e6d5fa after the comment edit</td><td data-l="Result">Both tests passed.</td></tr><tr><td class="k">Linux x64 and Windows 11</td><td data-l="What ran">Drop the second check or ignore all matching filenames</td><td data-l="Result">Only the ordering case failed. Each edit made the hook send GET /healthz after the start request.</td></tr></tbody></table></div></details>
+<details class="ev"><summary>Runs at this head</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:40%"><col style="width:44%"></colgroup><thead><tr><th>Where</th><th>What ran</th><th>Result</th></tr></thead><tbody><tr><td class="k">Linux x64 and Windows 11</td><td data-l="What ran">One event per built hook before and after the product change, before the test revisions</td><td data-l="Result">Record reads fell from four to two and watch marker reads from two to zero. Each event succeeded.</td></tr><tr><td class="k">Windows 11 x64</td><td data-l="What ran">30 rounds at 90848ab22414 with its native engine and both the current and previous pairs of CI shard neighbours</td><td data-l="Result">All 30 rounds passed. The five files together had eight passes, no failures and no skips each round.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Both cases at 14cb1d569565 before the merge, with and without the second check</td><td data-l="Result">Both passed with the check. Without it, only the ordering case failed. The hook sent an extra GET /healthz.</td></tr><tr><td class="k">Linux x64 and Windows 11</td><td data-l="What ran">Three runs with main&#x27;s source at 0df8f0945d and three at f79ab2153e per system</td><td data-l="Result">The drain check opened the record once with main&#x27;s source and zero times at f79ab2153e. The ordering case passed at both revisions.</td></tr><tr><td class="k">Linux x64 and Windows 11</td><td data-l="What ran">At f79ab2153e, drop the second check or ignore all matching filenames</td><td data-l="Result">Only the ordering case failed. Each edit made the hook send GET /healthz after the start request.</td></tr></tbody></table></div></details>
 <details class="ev"><summary>Sources</summary><p>Built-hook file counts, Vitest reports and a trial merge with main.</p></details>
 </section>
 <footer><p>A figure we could not source is left out.</p></footer>
