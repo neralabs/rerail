@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { GitIgnoreMatchers } from "../../../src/engine/native/git-ignore-matchers.js";
+import { openRerailDatabase, recordCheckout } from "../../../src/engine/index.js";
+import { setCheckoutStarted } from "../../../src/runtime/index.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { BREAKS, CLEAN, RULE, git, scene, type Scene } from "./support/attribution-scene.js";
 
@@ -32,6 +34,61 @@ afterEach(async () => {
   await open?.close();
   open = undefined;
   vi.restoreAllMocks();
+});
+
+function refreshedRoots(): string[] {
+  const seen: string[] = [];
+  const refresh = CheckoutCatalogs.prototype.refreshAll;
+  vi.spyOn(CheckoutCatalogs.prototype, "refreshAll").mockImplementation(function (this: CheckoutCatalogs, roots) {
+    const batch = [...roots];
+    seen.push(...batch);
+    return refresh.call(this, batch);
+  });
+  return seen;
+}
+
+it("stops refreshing a peer's worktree when the only session working there ends", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const a = await s.session("a", s.main);
+  const b = await s.session("b", s.main);
+  const [root] = s.worktrees;
+  await b.write(join(root, "src", "app.py"), CLEAN);
+  await a.turnEnd();
+  await s.settle();
+  expect(s.watched()).toContain(root);
+  await b.end();
+  await removeFolder(root);
+  await a.turnEnd();
+  await s.settle();
+  const roots = refreshedRoots();
+  await a.next();
+  expect(roots).toContain(s.main);
+  expect(roots).not.toContain(root);
+});
+
+it("does not refresh a stopped worktree that returned and disappeared again", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const a = await s.session("a", s.main);
+  const [root] = s.worktrees;
+  await a.write(join(root, "src", "app.py"), CLEAN);
+  await s.settle();
+  const db = openRerailDatabase(s.databasePath);
+  try {
+    setCheckoutStarted(db, recordCheckout(db, root, "person"), false);
+  } finally {
+    db.$client.close();
+  }
+  const moved = join(s.root, "moved");
+  for (const [from, to] of [[root, moved], [moved, root], [root, moved]] as const) {
+    await rename(from, to);
+    await a.turnEnd();
+    await s.settle();
+    expect(s.watched()).toEqual([s.main]);
+  }
+  const roots = refreshedRoots();
+  await a.next();
+  expect(roots).toContain(s.main);
+  expect(roots).not.toContain(root);
 });
 
 it("does not look up reached worktree folders on an idle read-only hook", { timeout: 60_000 }, async () => {
