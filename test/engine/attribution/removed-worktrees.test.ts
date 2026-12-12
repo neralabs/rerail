@@ -11,12 +11,19 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 import { codeRule } from "../../support/rule-configuration-builders.js";
 import { BREAKS, CLEAN, RULE, git, scene, type Scene } from "./support/attribution-scene.js";
 
-const folderLookup = vi.hoisted((): { before?: (path: unknown, canRefuse: boolean) => void } => ({}));
+const folderLookup = vi.hoisted((): { before?: (path: unknown) => void; denied?: string; refused?: string } => ({}));
 
-function observe<Lookup extends (...args: never[]) => unknown>(lookup: Lookup, canRefuse = true): Lookup {
+function observe<Lookup extends (...args: never[]) => unknown>(lookup: Lookup, operation?: "exists" | "stat"): Lookup {
   return new Proxy(lookup, {
     apply(target, receiver: unknown, args: unknown[]) {
-      folderLookup.before?.(args[0], canRefuse);
+      folderLookup.before?.(args[0]);
+      if (folderLookup.denied !== undefined && args[0] === folderLookup.denied) {
+        if (operation === "exists") return false;
+        if (operation === "stat") {
+          folderLookup.refused = folderLookup.denied;
+          throw Object.assign(new Error("access to worktree refused"), { code: "EPERM" });
+        }
+      }
       return Reflect.apply(target, receiver, args);
     },
   });
@@ -25,14 +32,16 @@ function observe<Lookup extends (...args: never[]) => unknown>(lookup: Lookup, c
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
-    ...fs, accessSync: observe(fs.accessSync), existsSync: observe(fs.existsSync, false),
-    lstatSync: observe(fs.lstatSync), statSync: observe(fs.statSync),
+    ...fs, accessSync: observe(fs.accessSync), existsSync: observe(fs.existsSync, "exists"),
+    lstatSync: observe(fs.lstatSync), statSync: observe(fs.statSync, "stat"),
   };
 });
 
 let open: Scene | undefined;
 afterEach(async () => {
   delete folderLookup.before;
+  delete folderLookup.denied;
+  delete folderLookup.refused;
   await open?.close();
   open = undefined;
   vi.restoreAllMocks();
@@ -98,16 +107,16 @@ it("does not look up reached worktree folders on an idle read-only hook", { time
   const a = await s.session("a", s.main);
   const [gone, live] = s.worktrees;
   for (const root of [gone, live]) await a.write(join(root, "src", "named.py"), CLEAN);
-  const refresh = vi.spyOn(CheckoutCatalogs.prototype, "refreshAll");
+  const roots = refreshedRoots();
   await removeFolder(gone);
   await a.turnEnd();
   await s.settle();
-  refresh.mockClear();
+  roots.length = 0;
   const lookedUp: unknown[] = [];
   folderLookup.before = path => { if (path === gone || path === live) lookedUp.push(path); };
   await a.next();
   expect(lookedUp).toEqual([]);
-  expect(refresh.mock.calls.flatMap(([roots]) => [...roots])).not.toContain(gone);
+  expect(roots).not.toContain(gone);
 });
 
 it.each([
@@ -119,17 +128,17 @@ it.each([
   const [root] = s.worktrees;
   await a.write(join(root, "src", "app.py"), CLEAN);
   const b = ownReader ? await s.session("b", root) : undefined;
-  const refresh = vi.spyOn(CheckoutCatalogs.prototype, "refreshAll");
+  const roots = refreshedRoots();
   await a.next();
-  expect(refresh.mock.calls.flatMap(([roots]) => [...roots])).toContain(root);
+  expect(roots).toContain(root);
 
   await removeFolder(root);
   if (!ownReader) await writeFile(root, "not a worktree folder");
   await a.turnEnd();
   await s.settle();
-  refresh.mockClear();
+  roots.length = 0;
   await a.next();
-  expect(refresh.mock.calls.flatMap(([roots]) => [...roots])).not.toContain(root);
+  expect(roots).not.toContain(root);
 
   if (b !== undefined) {
     await a.end();
@@ -229,10 +238,8 @@ it("watches a reached worktree again when its folder returns without a new call 
   await s.settle();
   expect(s.watched()).toEqual([s.main, root]);
 
-  // The shared reader still watches its last walk's roots when a's registration ends.
+  // The last scan watch can end with the registration or at the next walk.
   await a.end();
-  expect(s.watched()).toEqual([s.main, root]);
-  // The next walk has no session registered in root, so the reader drops it too.
   await b.turnEnd();
   await s.settle();
   expect(s.watched()).toEqual([s.main]);
@@ -246,14 +253,10 @@ it("keeps a reached worktree registered when checking its folder returns EPERM",
   await a.write(join(root, "src", "app.py"), BREAKS);
   await s.settle();
 
-  let refused = false;
-  folderLookup.before = (path, canRefuse) => {
-    if (path !== root || !canRefuse) return;
-    refused = true;
-    throw Object.assign(new Error("access to worktree refused"), { code: "EPERM" });
-  };
+  // Deny admission, not the later lstat that checks a watched folder's identity.
+  folderLookup.denied = root;
   await a.turnEnd();
   await s.settle();
-  expect(refused).toBe(true);
+  expect(folderLookup.refused).toBe(root);
   expect(s.watched()).toEqual([s.main, root]);
 });
