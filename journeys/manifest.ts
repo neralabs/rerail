@@ -121,10 +121,10 @@ export const JOURNEYS: JourneyDeclaration[] = [
     suite: "flow",
     tier: "scripted",
     covers: {
-      commands: ["update", "update status", "rules add", "rules show", "packs", "install", "setup", "daemon stop", "daemon start"],
-      routes: ["GET /api/repositories", "GET /api/repository/rules", "GET /api/library-rules", "GET /api/rule-packs", "GET /api/rules/activity", "GET /api/sessions", "GET /api/violations"],
+      commands: ["update", "update status", "rules add", "rules show", "packs", "install", "setup", "daemon stop"],
+      routes: ["GET /api/repositories", "GET /api/repository/checkouts", "GET /api/repository/rules", "GET /api/library-rules", "GET /api/rule-packs", "GET /api/rules/activity", "GET /api/sessions", "GET /api/violations"],
       hosts: ["claude-code", "codex", "cursor"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "install:upgraded-from-latest", "install:upgraded-from-older-release", "network:online"],
+      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "install:upgraded-from-latest", "install:upgraded-from-older-release", "network:online"],
     },
   },
   {
@@ -177,7 +177,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
         "GET /api/library-rules/{id}", "PUT /api/library-rules/{id}", "DELETE /api/library-rules/{id}",
         "POST /api/library-rules/{id}/move", "POST /api/library-rules/{id}/remove-local", "POST /api/repository/aliases",
         "PUT /api/repository/follow-gitignore", "POST /api/repository/start", "POST /api/repository/stop", "POST /api/repository/reset",
-        "GET /api/rule-packs/published",
+        "GET /api/rule-packs/published", "POST /api/repository/rules/try-again",
       ],
       hosts: ["claude-code"],
       situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],

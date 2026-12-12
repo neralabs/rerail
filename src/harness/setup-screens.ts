@@ -251,14 +251,14 @@ export interface QuestionStep {
 export function renderQuestion(form: QuestionForm, lane: SetupLane, step?: QuestionStep): string {
   // The blank line the other lanes put between the lead and the question stays between the lead and the trail.
   if (lane === "json") return lines([...form.lead, ...(form.lead.length === 0 || form.trail.length === 0 ? [] : [""]), ...form.trail]);
-  if (lane === "terminal") return `${renderQuestionHead(form, step)}${lines(choiceRows(form, TERMINAL_STYLE, 0))}`;
+  if (lane === "terminal") return `${renderQuestionHead(form, step)}${lines(choiceRows(form.choices, TERMINAL_STYLE, 0))}`;
   const style = styleFor(lane);
   return lines([
     AGENT_QUESTION_INTRO,
     "",
     ...questionBody(form, style, form.prompt),
     "",
-    ...form.choices.map((choice, index) => answerText(form, choice, index, style)),
+    ...form.choices.map((choice, index) => answerText(form.choices, choice, index, style)),
     "",
     AGENT_QUESTION_OUTRO,
     ...form.choices.map((choice, index) => `${index + 1}. ${agentCommand(form, choice)}`),
@@ -270,16 +270,19 @@ function questionBody(form: QuestionForm, style: Style, prompt: string): string[
   return [...form.lead, ...(form.lead.length === 0 ? [] : [""]), style.bold(prompt), ...form.trail];
 }
 
+/** What a menu shows of one answer: its label, and a hint after it. */
+export type MenuChoice = Pick<Choice, "label" | "hint">;
+
 /** One answer, numbered; its hint lines up in one column, past the longest answer. */
-function answerText(form: QuestionForm, choice: Choice, index: number, style: Style): string {
-  const width = Math.max(...form.choices.map((other, otherIndex) => `${otherIndex + 1}. ${other.label}`.length)) + 4;
+function answerText(choices: readonly MenuChoice[], choice: MenuChoice, index: number, style: Style): string {
+  const width = Math.max(...choices.map((other, otherIndex) => `${otherIndex + 1}. ${other.label}`.length)) + 4;
   const text = `${index + 1}. ${choice.label}`;
   return choice.hint === undefined ? text : `${text.padEnd(width)}${style.dim(choice.hint)}`;
 }
 
 /** Terminal: the answers, with the cursor on `highlight`. */
-function choiceRows(form: QuestionForm, style: Style, highlight: number): string[] {
-  return form.choices.map((choice, index) => `${index === highlight ? style.brand("❯") : " "} ${answerText(form, choice, index, style)}`);
+function choiceRows(choices: readonly MenuChoice[], style: Style, highlight: number): string[] {
+  return choices.map((choice, index) => `${index === highlight ? style.brand("❯") : " "} ${answerText(choices, choice, index, style)}`);
 }
 
 /**
@@ -296,7 +299,23 @@ export function renderQuestionHead(form: QuestionForm, step?: QuestionStep): str
  * line to answer on, without a line break after it. The menu draws it again in place each time the cursor moves.
  */
 export function renderMenu(form: QuestionForm, highlight: number): string {
-  return [...choiceRows(form, TERMINAL_STYLE, highlight), "", `${TERMINAL_STYLE.dim("↑↓ to move, Enter to choose, or type a number:")} `].join("\n");
+  return renderChoiceMenu(form.choices, highlight);
+}
+
+/** The keys under a menu. */
+const MENU_KEYS = "↑↓ to move, Enter to choose, or type a number:";
+
+/** {@link MENU_KEYS} for a question that may be left unanswered: Ctrl-C there changes nothing. */
+export const MENU_KEYS_WITH_CANCEL = "↑↓ to move, Enter to choose, Ctrl-C to cancel, or type a number:";
+
+/** {@link renderMenu} for the answers of a question asked outside set-up, as the uninstall's is, over `keys`. */
+export function renderChoiceMenu(choices: readonly MenuChoice[], highlight: number, keys: string = MENU_KEYS): string {
+  return [...choiceRows(choices, TERMINAL_STYLE, highlight), "", `${TERMINAL_STYLE.dim(keys)} `].join("\n");
+}
+
+/** {@link renderQuestionHead} for a question asked outside set-up: a blank line, the question, the lines under it, a blank line. */
+export function renderPromptHead(prompt: string, trail: readonly string[]): string {
+  return lines(["", TERMINAL_STYLE.bold(prompt), ...trail, ""]);
 }
 
 /** The question as `--json` reports it. `baseArgs` start every answer's arguments: `setup`, `--port`, `--json`. */
@@ -1014,6 +1033,8 @@ export interface AgentsConnection {
   readonly ompPlugin?: boolean;
   /** cmd.exe ran no command at set-up, so Claude Code's hooks start with `node` from its PATH. */
   readonly nodeHookFallback?: boolean;
+  /** At least one coding agent's hooks or commands were written or updated: open sessions need a new session / reload. */
+  readonly restartRequired?: boolean;
   /** Whether any coding agent was found on this computer. */
   readonly anyFound: boolean;
   /** Every coding agent Rerail works with, named when none is connected. */
@@ -1103,9 +1124,18 @@ function nodeHookRows(agents: AgentsConnection): string[] {
     : [];
 }
 
-/** What the person does in a coding agent after set-up connected it: trust Codex's hooks, and the like. */
+/** Coding agents load hooks and commands at session start (Cursor also caches commands per window), so say so once written. */
+function restartRows(agents: AgentsConnection): string[] {
+  if (agents.restartRequired !== true || agents.connected.length === 0) return [];
+  const hasCursor = agents.connected.some(agent => agent.id === "cursor");
+  return summaryRow("Restart", hasCursor
+    ? ["Open a new agent session (in Cursor, reload the window or restart Cursor)", "so newly installed hooks and commands appear."]
+    : ["Open a new agent session so newly installed hooks and commands appear."]);
+}
+
+/** What the person does in a coding agent after set-up connected it: trust Codex's hooks, restart/reload, and the like. */
 function agentStepRows(agents: AgentsConnection): string[] {
-  return [...codexTrustRows(agents), ...ompPluginRows(agents), ...nodeHookRows(agents)];
+  return [...codexTrustRows(agents), ...ompPluginRows(agents), ...nodeHookRows(agents), ...restartRows(agents)];
 }
 
 /**
@@ -1166,7 +1196,7 @@ function summaryLines(input: SummaryInput, style: Style): string[] {
     "",
     // Without a coding agent there is no session to type a command in: the terminal's command instead.
     otherReposLine(repo, input.otherStartedRepos ?? [], connected.length === 0 ? "run rerail start" : `type ${commandIn(connected, "rerail-start")}`),
-    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any session for help and every command.`]),
+    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any new session for help and every command.`]),
     "",
   ];
 }
@@ -1433,7 +1463,7 @@ export function renderSkipped(agents: AgentsConnection, lane: SetupLane, started
   const { connected } = agents;
   const start = connected.length === 0
     ? summaryRow("Start", ["Run rerail start in one of your repos.", "Rerail asks, suggests rule packs, and starts there."])
-    : summaryRow("Start", [`Open a session in one of your repos and type ${commandIn(connected, "rerail-start")}.`, "Rerail asks, suggests rule packs, and starts there.", ...otherFormLines(connected, "rerail-start")]);
+    : summaryRow("Start", [`Open a new session in one of your repos and type ${commandIn(connected, "rerail-start")}.`, "Rerail asks, suggests rule packs, and starts there.", ...otherFormLines(connected, "rerail-start")]);
   const where = startedRepos === undefined ? undefined : onAlready(startedRepos) ?? "not on in any repo yet";
   const summary = [
     bullet(where === undefined ? "Rerail is installed" : `Rerail is installed · ${where}`, style),
@@ -1443,7 +1473,7 @@ export function renderSkipped(agents: AgentsConnection, lane: SetupLane, started
     ...noAgentRows(agents),
     ...start,
     "",
-    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any session for help and every command.`, ""]),
+    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any new session for help and every command.`, ""]),
   ];
   if (lane === "terminal") return lines(["", ...summary]);
   return lines(lane === "agent" ? [AGENT_SUMMARY_INTRO, "", ...summary] : summary);

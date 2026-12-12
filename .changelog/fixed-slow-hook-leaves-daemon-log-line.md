@@ -1,0 +1,1 @@
+A Claude Code or Codex hook that timed out left nothing in `daemon.log`. Now the log says what the hook's event waited for, and when the daemon's event loop was blocked long enough for hooks to time out. Hook sessions also write the daemon's other timing lines.

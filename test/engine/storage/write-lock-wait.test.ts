@@ -90,26 +90,60 @@ async function releaseAt(holder: Database.Database, at: number, writes: boolean)
 
 describe("waiting for the write lock", () => {
   it("ends its thread at once when stopped while another connection keeps the lock", async () => {
-    const { waitForWriteLock } = await import("../../../src/engine/storage/write-lock-wait.js");
     const held = await databaseFile();
+    const preload = join(held, "..", "observe-lock-wait.cjs");
+    const sqliteModule = createRequire(import.meta.url).resolve("better-sqlite3");
+    // Records in a shared word how many lock tries the worker made and the max SQLite busy_timeout it used: 0 proves
+    // the worker never sleeps inside SQLite's 5 s busy handler where a stop cannot reach it.
+    await writeFile(preload, [
+      `const Database = require(${JSON.stringify(sqliteModule)});`,
+      "const { workerData } = require('node:worker_threads');",
+      "const observed = workerData && workerData.observed;",
+      "if (observed) {",
+      "  const exec = Database.prototype.exec;",
+      "  Database.prototype.exec = function (sql) {",
+      "    if (sql === 'BEGIN IMMEDIATE') {",
+      "      const timeout = this.pragma('busy_timeout', { simple: true });",
+      "      if (typeof timeout === 'number' && timeout > Atomics.load(observed, 1)) Atomics.store(observed, 1, timeout);",
+      "      Atomics.add(observed, 0, 1);",
+      "      Atomics.notify(observed, 0);",
+      "    }",
+      "    return exec.call(this, sql);",
+      "  };",
+      "}",
+    ].join("\n"));
+    const observed = new Int32Array(new SharedArrayBuffer(8));
+    vi.doMock("node:worker_threads", async () => {
+      const actual = await vi.importActual<typeof import("node:worker_threads")>("node:worker_threads");
+      class Worker extends actual.Worker {
+        constructor(script: string | URL, options: import("node:worker_threads").WorkerOptions = {}) {
+          super(script, {
+            ...options,
+            execArgv: [...(options.execArgv ?? []), "--require", preload],
+            workerData: { ...(options.workerData as object), observed },
+          });
+        }
+      }
+      return { ...actual, Worker };
+    });
+    const { waitForWriteLock } = await import("../../../src/engine/storage/write-lock-wait.js");
     const holder = new Database(held);
     holder.exec("BEGIN IMMEDIATE");
     try {
       const stop = new AbortController();
+      const tried = Atomics.waitAsync(observed, 0, 0);
       const waiting = waitForWriteLock(held, stop.signal);
-      // Three whole waits of other threads, one after another and each started after the first, have it trying the held
-      // lock by then.
-      for (let wait = 0; wait < 3; wait += 1) await expect(waitForWriteLock(await databaseFile())).resolves.toBe(true);
+      if (tried.async) await tried.value;
 
-      const stopped = process.hrtime.bigint();
       stop.abort();
       await expect(waiting).resolves.toBe(false);
-      // A thread inside SQLite's busy wait could end only when that wait did, up to 5 s on.
-      expect(Number(process.hrtime.bigint() - stopped) / 1e6).toBeLessThan(1_000);
+      expect(holder.inTransaction).toBe(true);
+      expect(Atomics.load(observed, 0)).toBeGreaterThanOrEqual(1);
+      expect(Atomics.load(observed, 1)).toBe(0);
     } finally {
       holder.close();
     }
-  }, 60_000);
+  }, 30_000);
 
   // A holder that changed the database adds its pages to the write-ahead log as it commits, a moment before it gives the
   // lock back: the wait tries then, not at the next of SQLite's 100 ms pauses.

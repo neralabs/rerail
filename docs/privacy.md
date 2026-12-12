@@ -292,8 +292,10 @@ is filed or added to an issue until you submit it or ask it to.
 Three commands remove data, each reaching further.
 
 - **`rerail reset`** deletes the current repository's history.
-- **`rerail install --remove`** uninstalls Rerail and **moves** the database to a backup.
+- **`rerail install --remove --keep-data`** uninstalls Rerail and **keeps** the database in the Rerail home.
 - **`rerail install --remove --delete-data`** deletes the databases, backups, cache, recorded ledgers and Rerail home.
+
+`rerail install --remove` with neither flag asks which at a terminal, and keeps the data where nobody can be asked.
 
 <details>
 <summary>Exactly what each command removes</summary>
@@ -301,10 +303,10 @@ Three commands remove data, each reaching further.
 - **`rerail reset`** in a repository deletes its history (sessions, events, steer feedback, audits) and rewrites the
   database so it cannot be recovered, and deletes the Claude Code status line kept for each session it deletes. Rules,
   settings, `.rerail/sessions/`, the content cache and daemon log stay. All writes zero freed space (`secure_delete`).
-- **`rerail install --remove`** disconnects agents, stops the daemon, **moves** the database to
-  `~/.rerail-clean-YYYYMMDD`, removes Rerail from `PATH`, and deletes the installation, the rule packs, the Claude
-  Code status lines and the content cache.
-- **`rerail install --remove --delete-data`** deletes the databases, every `~/.rerail-clean-*` backup, the content cache,
+- **`rerail install --remove --keep-data`** disconnects agents, stops the daemon, **keeps** the database and settings in
+  the Rerail home, removes Rerail from `PATH`, and deletes the installation, the rule packs, the Claude Code status
+  lines and the content cache. Set-up run again opens the kept database.
+- **`rerail install --remove --delete-data`** deletes the databases, every `~/.rerail-clean-*` backup an earlier release made, the content cache,
   recorded checkouts' `.rerail/sessions/`, the device secrets of `rerail activate` profiles, and everything else Rerail
   wrote in its home, then the home. `--dry-run` previews. Unrecorded checkouts, a custom `RERAIL_STORAGE_ROOT` and the
   `<file>.<timestamp>.bak` copies of agent configs are not deleted; the output names each with the command that does.

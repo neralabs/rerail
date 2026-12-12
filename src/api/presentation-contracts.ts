@@ -37,6 +37,9 @@ export const sessionHudSchema = z.object({
   // Optional: a footer reader may meet a daemon from before overlays, which sends none.
   overlays: z.array(z.string()).optional()
     .describe("Labels of the rule overlays in force in the session's checkout, e.g. worktree while its .rerail/rules holds rules."),
+  // Optional: a footer reader may meet a daemon from before budget stops (decision 0796), which sends none.
+  turnedOffRuleCount: z.number().int().nonnegative().optional()
+    .describe("The .rerail rules Rerail turned off in the session's repository because a run of them passed its deadline or memory: on in the person's settings, run nowhere until they act. Not in activeRuleCount."),
   mergeAssist: z.object({
     conflicts: z.number().int().nonnegative(),
     summary: z.object({ id: z.string(), text: z.string() }).describe("The newest open conflict's status line text: the hook's status, else its summary."),

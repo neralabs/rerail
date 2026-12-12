@@ -19,6 +19,7 @@ import {
   type CheckoutContext,
   type EffectiveRule,
   type LibraryRule,
+  type RepositoryKey,
   type RepositoryStatus,
   type RuleAttachment,
   type RuleCatalog,
@@ -27,7 +28,7 @@ import {
   type RuleSettingTargetKind,
   type RuleSuppressions,
 } from "../engine/catalog/repository-model.js";
-import { checkoutRealpath } from "../engine/catalog/checkout-control.js";
+import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
 import { idRefusedNotice, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
 import {
   acceptCheckout,
@@ -56,16 +57,19 @@ import {
 import { configureBundledCodeRule } from "../engine/catalog/rule-config.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
-import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
+import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, personalRulesEnabled, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
+import { checkoutRecordedRules, checkoutsOnDisk, recordCheckoutRules, recordedRepositoryRules, recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
 import {
   checkoutBranchName,
   cleanMigratedLibraryRules,
   migrateLibraryRulesToCheckout,
   retireMergedLibraryRules,
 } from "../engine/catalog/migration/rule-migration.js";
-import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
+import { recordedRuleCatalog, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleOrigin, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
+import { rerailRuleFiles } from "../engine/catalog/rerail-rules/rerail-rule.js";
+import { type BudgetStop, budgetStops, clearBudgetStops, repositoryOf, ruleFingerprint } from "../engine/rr/rr-over-budget.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
 import { ApiError, defineOperation, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
@@ -73,7 +77,9 @@ import {
   attachmentRecordSchema,
   attachmentsSetBodySchema,
   blockNoteShape,
+  budgetStopInactive,
   followGitignoreBodySchema,
+  type InactiveRule,
   inactiveOf,
   libraryRuleMoveBodySchema,
   libraryRuleMoveResultSchema,
@@ -85,6 +91,7 @@ import {
   linkBodySchema,
   quarantinedRuleSchema,
   rerailRuleBody,
+  repositoryCheckoutsSchema,
   repositoryContextSchema,
   repositoryRulesSchema,
   repositorySummarySchema,
@@ -97,6 +104,8 @@ import {
   startBodySchema,
   startResultSchema,
   targetShape,
+  tryAgainBodySchema,
+  tryAgainResultSchema,
 } from "./repository-contracts.js";
 import { publishedRulePacksSchema, rulePackRecommendationsSchema } from "./rule-pack-contracts.js";
 import { rulesDashboardUrl } from "./session-contracts.js";
@@ -226,9 +235,26 @@ function guardAgentRepository(stores: RerailApiStores, caller: ApiCaller, target
     `a coding agent ${does} only in the repository it works in${own === undefined ? "" : `, ${own}`}; a person can see ${repository.displayName} in the dashboard`);
 }
 
-/** The catalog an operation on `checkout` reads: the installed packs, plus, when it names one, the packs its `.rerail/packs.json` keeps in the repository and its own rules (`sessionRuleCatalog`). */
-export function checkoutRuleCatalog(stores: RerailApiStores, checkout: CheckoutContext | undefined): RuleCatalog {
-  return checkout === undefined ? stores.ruleCatalog() : sessionRuleCatalog(stores.ruleCatalog(), checkout.checkoutPath);
+/**
+ * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail/packs.json` keeps in the
+ * repository and its own rules, with those its repository's main checkouts hold (`sessionRuleCatalog`). On the
+ * repository `repositoryKey` alone: the installed packs and the rules its main checkouts hold, as pack `worktree`
+ * (`recordedRuleCatalog`). Either records what the main checkouts hold first, so the dashboard's repository view shows a
+ * file edited there with no session at work; a recording that changes nothing costs a stat of each main checkout's
+ * rules folder. Neither: the installed packs.
+ */
+export function checkoutRuleCatalog(stores: RerailApiStores, checkout: CheckoutContext | undefined, repositoryKey?: RepositoryKey): RuleCatalog {
+  const installed = stores.ruleCatalog();
+  if (checkout !== undefined) {
+    return sessionRuleCatalog(installed, checkout.checkoutPath, recordedRuleFiles(stores.database(), installed, checkout));
+  }
+  if (repositoryKey === undefined) return installed;
+  return recordedRuleCatalog(installed, repositoryKey, recordedRuleFiles(stores.database(), installed, { repositoryKey }));
+}
+
+/** The key of the repository `key` (a key or an alias names), or undefined where Rerail knows none. */
+export function repositoryKeyOf(stores: RerailApiStores, key: string): RepositoryKey | undefined {
+  return findRepository(stores.database(), key)?.repositoryKey;
 }
 
 /**
@@ -288,7 +314,10 @@ function effectiveStatus(db: RerailDatabase, checkout: CheckoutContext): Reposit
   return checkoutStatus(db, checkout);
 }
 
-export function repositorySummary(repository: RepositoryListing): z.infer<typeof repositorySummarySchema> {
+export function repositorySummary(
+  repository: RepositoryListing,
+  db?: Pick<RerailDatabase, "select">,
+): z.infer<typeof repositorySummarySchema> {
   return {
     repositoryKey: repository.repositoryKey,
     name: repository.displayName,
@@ -299,6 +328,7 @@ export function repositorySummary(repository: RepositoryListing): z.infer<typeof
     state: stateOf({ started: repository.started, setUp: repository.configuredAt !== null, startedBy: "repository" }),
     followGitignore: repository.followGitignore,
     checkoutCount: repository.checkouts.length,
+    ...(db === undefined ? {} : { activeCheckoutCount: checkoutsOnDisk(db, repository.repositoryKey).length }),
   };
 }
 
@@ -337,6 +367,38 @@ export function historyScope(stores: RerailApiStores, caller: ApiCaller, reposit
 }
 
 /**
+ * The canonical checkout path `checkout` filters history to, or undefined when omitted. A coding agent may only filter
+ * to a checkout recorded in its own repository; naming another repository's checkout (or one outside its repository) is
+ * refused with `403 agent-not-permitted`.
+ */
+export function historyCheckout(
+  stores: RerailApiStores,
+  caller: ApiCaller,
+  checkout: string | undefined,
+): string | undefined {
+  if (checkout === undefined) return undefined;
+  const resolved = physicalPath(checkout);
+  if (caller.kind === "person") {
+    try {
+      return checkoutAt(stores, resolved, false).checkout.checkoutPath;
+    } catch {
+      return resolved;
+    }
+  }
+  if (caller.checkout === undefined) {
+    throw new ApiError(403, "agent-not-permitted",
+      `a coding agent reads only the history of the repository it works in; connect through Rerail's MCP bridge from a session in that repository, which names it in ${CALLER_CWD_HEADER}`);
+  }
+  const own = checkoutAt(stores, caller.checkout, false);
+  const requested = checkoutAt(stores, resolved, false);
+  if (!own.recorded || !requested.recorded || requested.checkout.repositoryKey !== own.checkout.repositoryKey) {
+    throw new ApiError(403, "agent-not-permitted",
+      `a coding agent reads only the history of the repository it works in${own.recorded ? `, ${own.checkout.repositoryKey}` : ""}`);
+  }
+  return requested.checkout.checkoutPath;
+}
+
+/**
  * When each effective rule was added here and, for a rule created by you, when it was last edited and which By Rerail
  * rule it is an edited copy of.
  */
@@ -371,15 +433,162 @@ function ruleDatesOf(db: RerailDatabase, repositoryKey: string): RuleDates {
   };
 }
 
-function effectiveRuleRecord(rule: EffectiveRule, dates: RuleDates): z.infer<typeof repositoryRulesSchema>["rules"][number] {
-  const hasLocalFallback = rule.source.kind === "pack"
-    && rule.source.packId === WORKTREE_PACK_ID
-    && dates.localFallbacks.has(rule.document.rule.id);
+/** The `.rerail` rules Rerail turned off for their budget, as one view of a repository reads them. */
+export interface StoppedRules {
+  /** Each rule id's stops, oldest first. */
+  readonly byRule: ReadonlyMap<string, readonly BudgetStop[]>;
+  /** Whether `stop` holds `rule` as it is now, its files and values, for this view. */
+  readonly holds: (stop: BudgetStop, rule: EffectiveRule) => boolean;
+}
+
+const NONE_STOPPED: StoppedRules = { byRule: new Map(), holds: () => false };
+
+/**
+ * The `.rerail` rules of repository `repositoryKey` that Rerail turned off: a run of their set over one of its
+ * checkouts passed a budget, and the person has not acted since (decision 0796, `rr-over-budget.ts`). A stop is the
+ * repository's where it was made in the common Git folder of one of its recorded checkouts, or one of them ran or
+ * skipped the set (a checkout outside Git is its own repository). A rule reads as turned off only by a stop that holds
+ * it as it is now: on `checkout`, as that checkout holds it, its own files and values; on the repository, as the
+ * repository's rules hold it or as one of the checkouts the stop names still does, so a worktree's own copy turned off
+ * there reads as turned off too. An edited rule, or one with other values, runs, so it reads as running at once.
+ */
+export function stoppedRules(stores: RerailApiStores, repositoryKey: string, checkout?: CheckoutContext): StoppedRules {
+  const stops = budgetStops();
+  if (stops.length === 0) return NONE_STOPPED;
+  const mine = repositoryStops(stores, repositoryKey);
+  const byRule = new Map<string, BudgetStop[]>();
+  for (const stop of stops.filter(mine)) for (const id of stop.ruleIds) byRule.set(id, [...(byRule.get(id) ?? []), stop]);
+  if (byRule.size === 0) return NONE_STOPPED;
+  const holdsHere = (stop: BudgetStop, rule: EffectiveRule) => stop.rules[rule.document.rule.id] === fingerprintOf(rule);
+  if (checkout !== undefined) return { byRule, holds: holdsHere };
+  const held = stoppedCheckoutFingerprints(stores, repositoryKey, [...byRule.values()].flat());
+  return {
+    byRule,
+    holds: (stop, rule) => holdsHere(stop, rule)
+      || stopCheckouts(stop).some(path => held.get(path)?.get(rule.document.rule.id)?.has(stop.rules[rule.document.rule.id]!) === true),
+  };
+}
+
+/** The fingerprint of a `.rerail` rule as `rule` holds it: its files as the catalog read them, and its values. */
+function fingerprintOf(rule: EffectiveRule): string | undefined {
+  return rule.document.kind === "rerail" ? ruleFingerprint(rerailRuleFiles(rule.document.rule), rule.config) : undefined;
+}
+
+/** The checkouts where `stop` was made or skipped its set. */
+const stopCheckouts = (stop: BudgetStop): readonly string[] => [stop.passedIn, ...stop.checkouts];
+
+/**
+ * For each recorded checkout of repository `repositoryKey` that `stops` name, the fingerprints of its own `.rerail`
+ * rules (files and values) by rule id, for the rules those stops hold. A checkout no longer on disk holds none.
+ */
+function stoppedCheckoutFingerprints(
+  stores: RerailApiStores,
+  repositoryKey: string,
+  stops: readonly BudgetStop[],
+): ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>> {
+  const ids = new Set(stops.flatMap(stop => stop.ruleIds));
+  const byCheckout = new Map<string, ReadonlyMap<string, ReadonlySet<string>>>();
+  for (const checkout of stoppedCheckouts(stores, repositoryKey, stops)) {
+    const byId = new Map<string, Set<string>>();
+    for (const rule of checkoutRules(stores, checkout)) {
+      const fingerprint = fingerprintOf(rule);
+      if (fingerprint === undefined || !ids.has(rule.document.rule.id)) continue;
+      byId.set(rule.document.rule.id, (byId.get(rule.document.rule.id) ?? new Set()).add(fingerprint));
+    }
+    byCheckout.set(checkout.checkoutPath, byId);
+  }
+  return byCheckout;
+}
+
+/** The recorded checkouts of repository `repositoryKey`, on disk now, where `stops` were made or skipped their sets. */
+function stoppedCheckouts(stores: RerailApiStores, repositoryKey: string, stops: readonly BudgetStop[]): CheckoutContext[] {
+  const recorded = repositoryCheckoutPaths(stores, repositoryKey);
+  const paths = new Set(stops.flatMap(stopCheckouts).filter(path => recorded.has(path) && existsSync(path)));
+  return [...paths].flatMap(path => {
+    const checkout = stores.checkouts()(path);
+    return checkout?.repositoryKey === repositoryKey ? [checkout] : [];
+  });
+}
+
+/**
+ * What the repository view of `repositoryKey`'s rules Rerail turned off reads beyond its own catalog: each checkout a
+ * stop names, as its catalog reads its rules now. Part of that view's entity tag, so a worktree's edit to its own copy
+ * of a turned-off rule shows. Empty where nothing is turned off.
+ */
+export function stoppedCheckoutsDigest(stores: RerailApiStores, repositoryKey: string): string {
+  const all = budgetStops();
+  // Nothing turned off, the common case: no checkout is read.
+  if (all.length === 0) return "";
+  const stops = all.filter(repositoryStops(stores, repositoryKey));
+  if (stops.length === 0) return "";
+  return stoppedCheckouts(stores, repositoryKey, stops)
+    .map(checkout => `${checkout.checkoutPath}=${checkoutRuleCatalog(stores, checkout, repositoryKey).digest}`).join(",");
+}
+
+/** Whether a stop is repository `repositoryKey`'s, as {@link stoppedRules} reads it: what Try again ends too. */
+function repositoryStops(stores: RerailApiStores, repositoryKey: string): (stop: BudgetStop) => boolean {
+  const paths = repositoryCheckoutPaths(stores, repositoryKey);
+  const commons = new Set([...paths].map(repositoryOf));
+  return stop => commons.has(stop.repository) || paths.has(stop.passedIn) || stop.checkouts.some(path => paths.has(path));
+}
+
+/** The rules `checkout` holds: the repository's, with its own `.rerail` rules and the settings of it and its parents. */
+function checkoutRules(stores: RerailApiStores, checkout: CheckoutContext): readonly EffectiveRule[] {
+  const db = stores.database();
+  return listRepositoryRules(db, checkoutRuleCatalog(stores, checkout, checkout.repositoryKey), checkout.repositoryKey, {
+    checkoutPath: checkout.checkoutPath,
+    parentCheckoutPaths: parentCheckouts(db, checkout).map(parent => parent.checkoutPath),
+  }).rules;
+}
+
+/**
+ * How many of repository `repositoryKey`'s `.rerail` rules that are on Rerail turned off for their budget: what a
+ * session's status line says apart from its rules that run. On `checkout`, the session's, as that checkout holds its
+ * rules; otherwise as the repository view reads them. A stop of rules since turned off or taken out counts none.
+ */
+export function turnedOffRuleCount(stores: RerailApiStores, repositoryKey: string, checkout?: CheckoutContext): number {
+  const stopped = stoppedRules(stores, repositoryKey, checkout);
+  if (stopped.byRule.size === 0) return 0;
+  const rules = checkout === undefined
+    ? listRepositoryRules(stores.database(), checkoutRuleCatalog(stores, undefined, repositoryKey), repositoryKey).rules
+    : checkoutRules(stores, checkout);
+  return new Set(rules.filter(rule => rule.on && stoppedInactive(rule, stopped) !== undefined).map(rule => rule.document.rule.id)).size;
+}
+
+/** The paths of repository `repositoryKey`'s recorded checkouts. */
+function repositoryCheckoutPaths(stores: RerailApiStores, repositoryKey: string): Set<string> {
+  return new Set(stores.database().select({ path: checkouts.checkoutPath }).from(checkouts)
+    .where(eq(checkouts.repositoryKey, repositoryKey)).all().map(row => row.path));
+}
+
+/** Why `rule` does not run, where it is a `.rerail` rule Rerail turned off (`stopped`) as it is now. */
+function stoppedInactive(rule: EffectiveRule, stopped: StoppedRules): InactiveRule | undefined {
+  if (rule.document.kind !== "rerail") return undefined;
+  const stop = stopped.byRule.get(rule.document.rule.id)?.findLast(each => stopped.holds(each, rule));
+  return stop === undefined ? undefined : budgetStopInactive(stop);
+}
+
+/** `record`, given why Rerail turned its rule off (`inactive`) where nothing else keeps it from running first. */
+function withStopped<T extends object>(record: T, inactive: InactiveRule | undefined): T | (T & { inactive: InactiveRule }) {
+  if (inactive === undefined || "inactive" in record && record.inactive !== undefined) return record;
+  return { ...record, inactive };
+}
+
+function effectiveRuleRecord(
+  rule: EffectiveRule,
+  dates: RuleDates,
+  catalog: RuleCatalog,
+  stopped: StoppedRules,
+): z.infer<typeof repositoryRulesSchema>["rules"][number] {
+  const isWorktreeRule = rule.source.kind === "pack" && rule.source.packId === WORKTREE_PACK_ID;
+  const hasLocalFallback = isWorktreeRule && dates.localFallbacks.has(rule.document.rule.id);
+  const ruleOrigin = isWorktreeRule ? worktreeRuleOrigin(catalog, rule.document.rule.id) : undefined;
   const shared = {
     addedAt: dates.added.get(`${rule.source.kind}\0${rule.source.id}\0${rule.attachmentFolder}`) ?? null,
     updatedAt: rule.source.kind === "library_rule" ? dates.updated.get(rule.source.id) ?? null : null,
     copiedFromRuleId: rule.source.kind === "library_rule" ? dates.copiedFrom.get(rule.source.id) ?? null : null,
     ...(hasLocalFallback ? { hasLocalFallback: true } : {}),
+    ...(ruleOrigin === undefined ? {} : { ruleOrigin }),
     source: { ...rule.source },
     folder: rule.attachmentFolder,
     on: rule.on,
@@ -394,7 +603,7 @@ function effectiveRuleRecord(rule: EffectiveRule, dates: RuleDates): z.infer<typ
     revision: rule.revision,
     payloadHash: rule.payloadHash,
   };
-  return { ...ruleDocumentRecord(rule.document, rule.notRun), ...shared };
+  return { ...withStopped(ruleDocumentRecord(rule.document, rule.notRun), stoppedInactive(rule, stopped)), ...shared };
 }
 
 /** How many rules a repository has, one per rule id however many folders add it, and how many of them run. */
@@ -411,13 +620,15 @@ export interface RepositoryRuleCounts {
  */
 export function repositoryRuleCounts(stores: RerailApiStores, repositoryKey: string): RepositoryRuleCounts {
   const byId = new Map<string, { folders: Set<string>; runs: boolean }>();
-  for (const rule of listRepositoryRules(stores.database(), stores.ruleCatalog(), repositoryKey).rules) {
+  const stopped = stoppedRules(stores, repositoryKey);
+  const catalog = checkoutRuleCatalog(stores, undefined, repositoryKey);
+  for (const rule of listRepositoryRules(stores.database(), catalog, repositoryKey).rules) {
     const known = byId.get(rule.document.rule.id) ?? { folders: new Set<string>(), runs: true };
     byId.set(rule.document.rule.id, known);
     // A folder already counted for the rule is not counted again, as the dashboard reads only its first entry there.
     if (known.folders.has(rule.attachmentFolder)) continue;
     known.folders.add(rule.attachmentFolder);
-    known.runs &&= runsAtFolder(rule);
+    known.runs &&= runsAtFolder(rule) && stoppedInactive(rule, stopped) === undefined;
   }
   return { total: byId.size, on: [...byId.values()].filter(rule => rule.runs).length };
 }
@@ -431,8 +642,9 @@ function runsAtFolder(rule: EffectiveRule): boolean {
 
 /** Every repository Rerail knows, as `GET /api/repositories` lists them to a person, each with its {@link repositoryRuleCounts}. */
 export function repositoriesWithRuleCounts(stores: RerailApiStores): { repository: z.infer<typeof repositorySummarySchema>; counts: RepositoryRuleCounts }[] {
-  return listRepositories(stores.database()).map(repository => ({
-    repository: repositorySummary(repository),
+  const db = stores.database();
+  return listRepositories(db).map(repository => ({
+    repository: repositorySummary(repository, db),
     counts: repositoryRuleCounts(stores, repository.repositoryKey),
   }));
 }
@@ -670,7 +882,8 @@ export const repositoryOperations: readonly Operation[] = [
     handler: (stores, _input, caller) => {
       const own = callerRepositoryKey(stores, caller);
       const listed = listRepositories(stores.database()).filter(repository => caller.kind === "person" || repository.repositoryKey === own);
-      return { repositories: listed.map(repositorySummary) };
+      const db = stores.database();
+      return { repositories: listed.map(repository => repositorySummary(repository, db)) };
     },
   }),
   defineOperation({
@@ -697,7 +910,7 @@ export const repositoryOperations: readonly Operation[] = [
         }]);
       }
       return {
-        repository: repositorySummary(target.repository),
+        repository: repositorySummary(target.repository, stores.database()),
         clones: [...clones].map(([cloneId, checkouts]) => ({ cloneId, checkouts })),
         checkout: target.checkout === undefined ? null : {
           checkoutPath: target.checkout.checkoutPath,
@@ -706,6 +919,36 @@ export const repositoryOperations: readonly Operation[] = [
           state: stateOf(effectiveStatus(stores.database(), target.checkout)),
           ...(target.checkout.idRefused === undefined ? {} : { idRefused: idRefusedNotice(target.checkout.idRefused, target.checkout.recordedCloneId) }),
         },
+      };
+    },
+  }),
+  defineOperation({
+    id: "repository_checkouts_list",
+    method: "GET",
+    path: "/api/repository/checkouts",
+    summary: "List a repository's checkouts on this computer that a person accepted, main checkouts first: each one's path, whether it is a clone's own checkout (main) or a linked worktree, its Git branch (or detached at <short-sha>, null outside Git), its effective state, and the rules in its .rerail/rules that no main checkout holds (onlyHere): a linked worktree's rules, which run there alone until they reach a main checkout. Reads each checkout's .rerail/rules and its branch, so it is for a person picking a checkout, not for polling.",
+    query: z.object({ ...targetShape }).strict(),
+    output: repositoryCheckoutsSchema,
+    handler: async (stores, input, caller) => {
+      const target = resolveTarget(stores, input, caller, false);
+      const db = stores.database();
+      const installed = stores.ruleCatalog();
+      const repositoryKey = target.repository.repositoryKey;
+      const present = checkoutsOnDisk(db, repositoryKey);
+      // What each checkout holds now, its own folder read, so a worktree no session works in is listed as it is.
+      for (const checkout of present) recordCheckoutRules(db, installed, { repositoryKey, checkoutPath: checkout.checkoutPath });
+      const running = new Set(recordedRepositoryRules(db, repositoryKey).map(rule => rule.ruleId));
+      const stateAt = listedCheckoutStates(target.repository);
+      return {
+        repositoryKey,
+        checkouts: await Promise.all(present.map(async ({ checkoutPath, main }) => ({
+          checkoutPath,
+          main,
+          branch: await checkoutBranchName(checkoutPath).catch(() => null),
+          state: stateOf(stateAt(checkoutPath).status),
+          onlyHere: checkoutRecordedRules(db, checkoutPath).filter(rule => !running.has(rule.ruleId))
+            .map(({ ruleId, fileName }) => ({ ruleId, fileName })),
+        }))),
       };
     },
   }),
@@ -726,12 +969,14 @@ export const repositoryOperations: readonly Operation[] = [
           checkoutPath: target.checkout!.checkoutPath,
         }).catch(() => undefined);
       }
-      const view = listRepositoryRules(db, checkoutRuleCatalog(stores, target.checkout), target.repository.repositoryKey, target.checkout === undefined ? {} : {
+      const catalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
+      const view = listRepositoryRules(db, catalog, target.repository.repositoryKey, target.checkout === undefined ? {} : {
         checkoutPath: target.checkout.checkoutPath,
         parentCheckoutPaths: parentCheckouts(db, target.checkout).map(parent => parent.checkoutPath),
       });
       const dates = ruleDatesOf(db, target.repository.repositoryKey);
-      const rules = view.rules.map(rule => effectiveRuleRecord(rule, dates));
+      const stopped = stoppedRules(stores, target.repository.repositoryKey, target.checkout);
+      const rules = view.rules.map(rule => effectiveRuleRecord(rule, dates, catalog, stopped));
       const checkoutBranch = checkoutOnDiskNow && rules.some(rule => rule.source.kind === "library_rule")
         ? await checkoutBranchName(target.checkout!.checkoutPath).catch(() => null)
         : null;
@@ -769,7 +1014,7 @@ export const repositoryOperations: readonly Operation[] = [
         on: input.on, mode: input.mode, suppressions: input.suppressions, config: input.config,
       }));
       refuseExperimentsOff(changes.map(change => settingModeWrite(db, owner, change)));
-      const catalog = checkoutRuleCatalog(stores, target.checkout);
+      const catalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
       for (const change of changes) checkSetting(stores, catalog, change);
       // Merged over the settings as the database holds them once the write lock is free, and saved in that transaction.
       const settings = await writtenWhenFree(stores, database => {
@@ -804,7 +1049,7 @@ export const repositoryOperations: readonly Operation[] = [
       const owner = { kind: "repository" as const, repositoryKey };
       const changes = foldedChanges((input.settings ?? []).map(change => ({ ...change, folder: folderOf(change.folder ?? "") })));
       refuseExperimentsOff(changes.map(change => settingModeWrite(db, owner, change)));
-      const catalog = checkoutRuleCatalog(stores, target.checkout);
+      const catalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
       for (const change of changes) checkSetting(stores, catalog, change);
       // The attachments and the settings that go with them are one change: nobody sees a pack before its settings.
       db.transaction(tx => {
@@ -821,7 +1066,7 @@ export const repositoryOperations: readonly Operation[] = [
         for (const entry of remove) removeAttachment(tx, { repositoryKey, ...entry });
       }, { behavior: "immediate" });
       return {
-        repository: repositorySummary(requireRepository(db, repositoryKey)),
+        repository: repositorySummary(requireRepository(db, repositoryKey), db),
         attachments: attachmentsOf(db, repositoryKey),
         ...blockNote(changes.map(change => change.mode)),
       };
@@ -844,6 +1089,19 @@ export const repositoryOperations: readonly Operation[] = [
     body: startBodySchema,
     output: startResultSchema,
     handler: (stores, input, caller) => startOrStop(stores, input, caller, false),
+  }),
+  defineOperation({
+    id: "repository_rules_try_again",
+    method: "POST",
+    path: "/api/repository/rules/try-again",
+    summary: "Run again a .rerail rule Rerail turned off in a repository because a run of it passed its deadline or memory (inactive code budget-stop), or every such rule there where ruleId is omitted: each runs at its next check, reading the checkout cold. People only: deciding what a slow rule costs is the person's.",
+    body: tryAgainBodySchema,
+    output: tryAgainResultSchema,
+    handler: (stores, input, caller) => {
+      if (caller.kind === "agent") throw new ApiError(403, "agent-not-permitted", "only a person runs again a rule Rerail turned off for its budget, in the dashboard");
+      const { repository } = resolveTarget(stores, input, caller, false);
+      return { repositoryKey: repository.repositoryKey, cleared: clearBudgetStops(repositoryStops(stores, repository.repositoryKey), input.ruleId) };
+    },
   }),
   defineOperation({
     id: "repository_reset",
@@ -879,7 +1137,7 @@ export const repositoryOperations: readonly Operation[] = [
       const repositoryKey = target.repository.repositoryKey;
       db.update(repositories).set({ followGitignore: input.followGitignore, updatedAt: Date.now() })
         .where(eq(repositories.repositoryKey, repositoryKey)).run();
-      return { repository: repositorySummary(requireRepository(db, repositoryKey)) };
+      return { repository: repositorySummary(requireRepository(db, repositoryKey), db) };
     },
   }),
   defineOperation({
@@ -1053,12 +1311,29 @@ export const repositoryOperations: readonly Operation[] = [
       if (caller.kind === "agent" && existing !== undefined) guardRepositoriesUsing(stores, caller, input.id, existing.copiedFrom !== null);
       const target = input.attach === true ? resolveTarget(stores, input, caller, true) : undefined;
       if (target !== undefined) guardAgent(stores, caller, target, existing === undefined || existing.copiedFrom !== null);
-      if (existing === undefined) {
+      if (existing === undefined && !personalRulesEnabled()) {
         throw new ApiError(
           409,
           "new-rules-in-repo",
           "New custom rules live in the repository's .rerail/rules/ folder, not on this computer. Save the rule file to .rerail/rules/ instead (only edits to existing local rules or By Rerail pack rules use library_rules_upsert).",
         );
+      }
+      if (existing === undefined) {
+        const collisionTarget = target !== undefined
+          ? { repositoryKey: target.repository.repositoryKey, ...(target.checkout === undefined ? {} : { checkoutPath: target.checkout.checkoutPath }) }
+          : (input.repository !== undefined || input.checkout !== undefined)
+            ? (() => {
+              const resolved = resolveTarget(stores, input, caller, false);
+              return { repositoryKey: resolved.repository.repositoryKey, ...(resolved.checkout === undefined ? {} : { checkoutPath: resolved.checkout.checkoutPath }) };
+            })()
+            : undefined;
+        if (teamRuleIdConflict(db, ruleCatalog, input.id, collisionTarget)) {
+          throw new ApiError(
+            409,
+            "team-rule-id-taken",
+            `Rule ${input.id} is already a team rule in ${WORKTREE_RULES_FOLDER}/. Override it with settings instead of creating a personal rule with the same id.`,
+          );
+        }
       }
       const document = libraryWrite(() => validateLibraryDocument(input.rule, input.kind));
       // The rule, its attachment and a first set-up are one change.
@@ -1260,6 +1535,7 @@ function libraryRuleReadable(stores: RerailApiStores, caller: ApiCaller): (ruleI
 export function activityRules(
   stores: RerailApiStores,
   key: string | undefined,
+  checkoutPath?: string,
 ): { id: string; kind: RuleDocument["kind"]; rule: unknown; notRun: string | null }[] {
   const db = stores.database();
   const ruleCatalog = stores.ruleCatalog();
@@ -1273,7 +1549,21 @@ export function activityRules(
   }
   const repository = findRepository(db, key);
   if (repository === undefined) return [];
-  const present = new Map(listRepositoryRules(db, ruleCatalog, repository.repositoryKey).rules
+  let checkout: CheckoutContext | undefined;
+  if (checkoutPath !== undefined) {
+    try {
+      const found = checkoutAt(stores, checkoutPath, false).checkout;
+      if (found.repositoryKey === repository.repositoryKey) checkout = found;
+    } catch {
+      checkout = undefined;
+    }
+  }
+  const catalog = checkoutRuleCatalog(stores, checkout, repository.repositoryKey);
+  const view = listRepositoryRules(db, catalog, repository.repositoryKey, checkout === undefined ? {} : {
+    checkoutPath: checkout.checkoutPath,
+    parentCheckoutPaths: parentCheckouts(db, checkout).map(parent => parent.checkoutPath),
+  });
+  const present = new Map(view.rules
     .map(rule => [rule.document.rule.id, { kind: rule.document.kind, rule: rule.document.rule as unknown, notRun: rule.notRun }] as const));
   return [...present].map(([id, entry]) => ({ id, ...entry }));
 }
@@ -1296,7 +1586,7 @@ function startOrStop(
     setCheckoutStarted(db, target.checkout, started);
   }
   return {
-    repository: repositorySummary(requireRepository(db, target.repository.repositoryKey)),
+    repository: repositorySummary(requireRepository(db, target.repository.repositoryKey), db),
     checkout: target.checkout === undefined ? null : {
       checkoutPath: target.checkout.checkoutPath,
       state: stateOf(effectiveStatus(db, target.checkout)),

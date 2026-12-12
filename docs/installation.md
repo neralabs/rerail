@@ -145,8 +145,10 @@ restart OMP. Set-up cannot replace OMP's copy, so both would load; set-up and `r
 ### On Cursor cloud agents
 
 A Cursor cloud agent runs on a VM that Cursor prepares from the repository's `.cursor/environment.json`. It loads only
-the repository's own hooks, never `~/.cursor/hooks.json`, and fires no session start or end, so set-up alone records
-nothing there. Set Rerail up in `install`, and run `rerail start --cursor-cloud` there and in `start`:
+the repository's own `.cursor/` files (`.cursor/hooks.json` and `.cursor/commands/`), never `~/.cursor/hooks.json` or
+`~/.cursor/commands/` from the VM's home folder, and fires no session start or end, so set-up alone records nothing and
+surfaces no `/rerail-*` commands there. Set Rerail up in `install`, and run `rerail start --cursor-cloud` there and in
+`start`:
 
 ```json
 {
@@ -156,15 +158,17 @@ nothing there. Set Rerail up in `install`, and run `rerail start --cursor-cloud`
 ```
 
 Commit this file on the repository's **default branch**: Cursor runs `install` only from there, into a Build that
-every agent's VM boots from. The hooks have to be written in `install`, as above: a cloud agent reads
-`.cursor/hooks.json` once, as its VM boots, and doesn't read a hooks file written after that.
+every agent's VM boots from. Both hooks and commands have to be written in `install`, as above: a cloud agent reads
+`.cursor/hooks.json` once as its VM boots, and an already-running Cursor session does not pick up newly written
+`/rerail-*` commands without starting a new session.
 
-`rerail start --cursor-cloud` writes Rerail's hooks into the repository's `.cursor/hooks.json` on that VM only, and
-keeps the file out of Git there, so an agent's pull request never carries it. It then starts the daemon, before the
-agent's first hook. The agent's session is recorded from its first hook, and the note a session's start gives comes
-with its first tool result. A new agent's opening prompt, and a prompt that boots a new VM, never reach the VM: the
-session shows a placeholder saying Rerail could not record that prompt, and rules on what the person writes don't see
-it; the agent's work on it is recorded. Prompts later in the chat are recorded.
+`rerail start --cursor-cloud` writes Rerail's hooks into `<checkout>/.cursor/hooks.json` and Rerail's `/rerail-*`
+command files into `<checkout>/.cursor/commands/` on that VM only (leaving any non-Rerail command file with the same
+name untouched), and keeps every file it manages out of Git there, so an agent's pull request never carries them. It
+then starts the daemon, before the agent's first hook. The agent's session is recorded from its first hook, and the note
+a session's start gives comes with its first tool result. A new agent's opening prompt, and a prompt that boots a new
+VM, never reach the VM: the session shows a placeholder saying Rerail could not record that prompt, and rules on what
+the person writes don't see it; the agent's work on it is recorded. Prompts later in the chat are recorded.
 
 ## Update
 
@@ -193,8 +197,9 @@ Rerunning `npx @neralabs/rerail setup` also updates.
   The daemon restarts on it, on the same port, so reload an open dashboard to see it
   ([how updates hand over](how-setup-works.md#one-main-instance)).
 - Once core is updated, `rerail update` updates each installed rule pack to the newest version that fits it
-  (`rerail packs update` does the same on its own). The update from 0.1.5 runs 0.1.5's updater, which only lists the
-  newer packs: run `rerail packs update` once after it.
+  (`rerail packs update` does the same on its own). An update from 0.1.x runs that version's updater, which only names
+  the packs the new version leaves out (0.1.0 to 0.1.4 suggest `rerail packs add <id>`, which keeps the version
+  installed): run `rerail packs update` once after it, as the new version then says.
 
 </details>
 
@@ -220,30 +225,36 @@ How checkouts and worktrees inherit this: [Rule scoping](rule-scoping.md#start-a
 
 ## Remove
 
-Removal keeps your rules and history unless you ask to delete them. `/rerail-uninstall` in a coding agent offers both.
+`rerail install --remove` asks one question: uninstall and keep your data, or remove everything. Your data is the rules
+kept on this computer, the history and the settings. `/rerail-uninstall` in a coding agent asks the same question.
 
 ```sh
 rerail rules export --output ~/rerail-rules.json   # optional: a portable copy of your rules
 rerail install --remove --dry-run                  # print what would change
-rerail install --remove                            # remove, keeping a backup
-rerail install --remove --delete-data              # remove and delete everything; cannot be undone
+rerail install --remove                            # asks: keep your data, or remove everything
+rerail install --remove --keep-data                # uninstall and keep your data, without asking
+rerail install --remove --delete-data              # remove everything, without asking; cannot be undone
 ```
 
+Where nobody can be asked, as in a coding agent's shell, CI or a script, and neither flag is given, it keeps your data.
 Restart open coding agent sessions afterwards.
 
 <details>
 <summary>What removal keeps and deletes</summary>
 
 `rerail install --remove` takes Rerail out of every coding agent and off `PATH`, backing up each file it changes and
-leaving other tools' entries alone. It stops the daemon and moves your database into `~/.rerail-clean-YYYYMMDD/`.
+leaving other tools' entries alone. It stops the daemon, then deletes, naming each path, `~/.rerail/current`, the
+launcher, every version, the rule packs and the cache `~/.cache/rerail` (on Windows
+`%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there).
 
-It then deletes, naming each path, `~/.rerail/current`, the launcher, every version, the rule packs and the cache
-`~/.cache/rerail` (on Windows `%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there).
-Your settings, logs and records stay in `~/.rerail`.
+Keeping your data leaves it where it is, in `~/.rerail`: `rerail.sqlite` holds the rules kept on this computer and
+every repository's history, and the other files there are Rerail's settings, logs and records. Set Rerail up again with
+`npx @neralabs/rerail setup` and they are back, with nothing to restore. To delete them later, run
+`npx @neralabs/rerail install --remove --delete-data`.
 
-`rerail install --remove --delete-data` deletes the database, its backups, the checkouts' session ledgers, the cache
-and everything else Rerail wrote in `~/.rerail`, then `~/.rerail` itself. Nothing it deletes can be restored. Its
-output names what it cannot reach, with the command that deletes each.
+Removing everything deletes the database, the backups an earlier release's uninstall made, the checkouts' session
+ledgers, the cache and everything else Rerail wrote in `~/.rerail`, then `~/.rerail` itself. Nothing it deletes can be
+restored. Its output names what it cannot reach, with the command that deletes each.
 
 </details>
 
@@ -272,7 +283,7 @@ In short: macOS, glibc Linux and Windows 11 on arm64 or x64, with Node.js 24+, f
     plugin. Older versions do not tell hooks which prompt they belong to, so Rerail records none of their prompts or
     turn ends and steers nothing as a turn ends.
   - Codex CLI or the Codex app; trust the hooks once, with `/hooks` in the CLI or in the app's Settings > Hooks.
-  - Cursor's IDE agent and its CLI (`cursor-agent`).
+  - Cursor's IDE agent, its CLI (`cursor-agent`), and its cloud agents (via `rerail start --cursor-cloud`, [above](#on-cursor-cloud-agents)).
   - OMP and Pi.
   - On Windows, Claude Code runs Rerail's commands in Git Bash, and Codex and Cursor in PowerShell; set-up writes each
     agent's commands for its shell. Claude Code there needs Git Bash, from Git for Windows, even though Claude Code
@@ -295,7 +306,7 @@ In short: macOS, glibc Linux and Windows 11 on arm64 or x64, with Node.js 24+, f
 - Node.js 23 or older.
 - No Git, or Git only inside the repository or a `node_modules` folder.
 - Other coding agents and editors: GitHub Copilot, Windsurf, Gemini CLI, Cline, Roo Code, Zed's agent, Aider, Continue,
-  OpenCode, Amp and the rest. Cursor's cloud agents, which run no user hooks.
+  OpenCode, Amp and the rest.
 - Agent config folders moved with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. A config file that is not strict JSON (comments,
   trailing commas) is left alone; that coding agent stays unconnected until the file is fixed.
 - A coding agent on Windows with Rerail in WSL, or the other way round.
