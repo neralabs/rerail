@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { mkdtemp, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseApiStores } from "../../src/api/index.js";
 import { defaultRerailDatabasePath, loadRuleCatalog, openRerailDatabase, ruleConfigurationSignature, STATUS_LINES_FOLDER } from "../../src/engine/index.js";
@@ -178,6 +179,62 @@ describe("the Claude Code status files the daemon keeps", () => {
     // An ended session with no file gets none back on a later pass.
     await kept.refresh();
     expect(readdirSync(folder)).toEqual([]);
+  });
+
+  it("still accepts the 32,764 file names the original query supported", () => {
+    recordSilentSession("named", 1);
+    store.closeSession("named", 2);
+    // SQLite accepts 32,766 bindings; the original query reserved two for host and cutoff.
+    const names = Array.from({ length: 32_764 }, (_, i) => `file-${i}`);
+    names[names.length - 1] = "named";
+    expect(stores.reader.drawnSessions("claude-code", 3, names).map(s => s.sessionId)).toEqual(["named"]);
+  });
+
+  it("reads no events for a finished session without a file during refresh", async () => {
+    const open = recordSession("still-open", workspace, 3);
+    const now = Date.now();
+    store.append({ sessionId: open.sessionId, kind: "user-prompt", payload: {}, observedAt: now }, open);
+    for (const id of ["ended-with-file", "ended-without-file"]) {
+      recordSilentSession(id, now);
+      store.closeSession(id, now);
+    }
+
+    const reads = new Set<string>();
+    const selected: string[][] = [];
+    const watched = new WeakSet<Database.Database>();
+    const database = stores.database().$client;
+    // Keep the real rows and indexes. The view records rows even for queries that project no event columns.
+    database.exec(`ALTER TABLE events RENAME TO test_events;
+      CREATE VIEW events AS SELECT * FROM test_events WHERE note_event_read(session_id)`);
+    const prepare = Database.prototype.prepare;
+    const observe = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, source: string) {
+      if (this.name === database.name && !watched.has(this)) {
+        this.function("note_event_read", (id: string) => {
+          reads.add(id);
+          return 1;
+        });
+        watched.add(this);
+      }
+      return prepare.call(this, source);
+    });
+    const select = stores.reader.drawnSessions.bind(stores.reader);
+    const selection = vi.spyOn(stores.reader, "drawnSessions").mockImplementation((...args) => {
+      const sessions = select(...args);
+      selected.push(sessions.map(session => session.sessionId).sort());
+      return sessions;
+    });
+    try {
+      const kept = keeper();
+      await kept.refresh();
+      writeFileSync(join(folder, "ended-with-file"), "an earlier daemon's line\n");
+      await kept.refresh();
+    } finally {
+      selection.mockRestore();
+      observe.mockRestore();
+    }
+    expect([...reads], "event reads during refresh").not.toContain("ended-without-file");
+    expect(selected).toEqual([["still-open"], ["ended-with-file", "still-open"]]);
+    expect(shown(drawn("still-open")![2]!)).toBe("R E R A I L ● 3 rules");
   });
 
   it("leaves everything in the folder that is not a session's status file, or a write of one cut short", async () => {
