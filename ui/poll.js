@@ -10,8 +10,8 @@
  * 5 s pace until a message comes. Data lands in the store; the caller re-renders and
  * reconciles in place. Every poll reads the repository list and the daemon's health, and with a repository in scope
  * its context; beyond that only the needs the page names (`setNeeds`: the open view's, the sidebar's and an open
- * sheet's, from `views/index.js`). Long lists are paged with a cursor. A poll refreshes the first page and usually
- * keeps the further pages the person loaded. History checks the loaded rows again when an outcome is selected.
+ * sheet's, from `views/index.js`). Long lists are paged with a cursor: a poll refreshes their first page and keeps the
+ * further pages the person loaded.
  */
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
 import { data, ui, sinceFor, setScope, pagedList, packById, panelRuleId, keepRestoredDates } from "./state.js";
@@ -626,33 +626,18 @@ async function loadNextPage(name, field) {
   return true;
 }
 
-function historyPageKey(id, since, outcome, attribution, limit = FINDINGS_PAGE) {
+function historyPageKey(id, since, outcome, attribution) {
   const only = attribution === null ? "" : `&attribution=${encodeURIComponent(attribution)}`;
   const selected = outcome === null ? "" : `&outcome=${encodeURIComponent(outcome)}`;
-  return `/api/violations?since=${since}&ruleId=${encodeURIComponent(id)}${only}${selected}&limit=${limit}${historyFilter()}`;
+  return `/api/violations?since=${since}&ruleId=${encodeURIComponent(id)}${only}${selected}&limit=${FINDINGS_PAGE}${historyFilter()}`;
 }
 
-/** A cached row can leave the outcome even past the first page. Keep only rows the server still matches. */
-async function refreshFilteredHistory(path) {
-  const current = data.findings;
-  const body = await fetchFresh(path, "findings", () => data.findings === current);
-  if (body === undefined) return false;
-  data.findings = { ...current, rows: body.violations, total: body.total, next: body.nextCursor };
-  return true;
-}
-
-/** History: the page for the selected rule and filter, independent of the rest of a poll. */
+/** History: the first page for the selected rule and filter, independent of the rest of a poll. */
 export async function readHistoryRule(since = sinceFor()) {
   const id = historyRuleId();
   if (id === null) return false;
-  const outcome = findingsOutcome(), attribution = ui.histAttribution;
-  const key = historyPageKey(id, since, outcome, attribution);
-  if (outcome !== null && data.findings.key === key && data.findings.pages > 1) {
-    // Use this refresh's one request to check the loaded rows, up to the API's page limit.
-    const limit = Math.min(200, Math.max(FINDINGS_PAGE, data.findings.rows.length));
-    return refreshFilteredHistory(historyPageKey(id, since, outcome, attribution, limit));
-  }
-  return loadFirstPage("findings", "violations", key, findingsOwner(id));
+  const key = historyPageKey(id, since, findingsOutcome(), ui.histAttribution), owner = findingsOwner(id);
+  return loadFirstPage("findings", "violations", key, owner);
 }
 
 /** History: the next page of the shown rule's violations. */

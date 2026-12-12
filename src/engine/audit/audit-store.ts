@@ -1538,13 +1538,11 @@ export class SqliteAuditReader implements AuditReader {
   readonly #log: AuditSource["log"];
 
   /** `log`: where the line that names an audit whose stored lists do not read goes (`sayUnreadable`). */
-  constructor(path: string, {
-    repositoryId, log = process.stderr, database = new LazyReadonlyRerailDatabase(path),
-  }: { repositoryId?: string | readonly string[]; log?: AuditSource["log"]; database?: LazyReadonlyRerailDatabase } = {}) {
+  constructor(path: string, { repositoryId, log = process.stderr }: { repositoryId?: string | readonly string[]; log?: AuditSource["log"] } = {}) {
     this.path = path;
     this.#repositoryId = repositoryId;
     this.#log = log;
-    this.#database = database;
+    this.#database = new LazyReadonlyRerailDatabase(path);
   }
 
   get(auditId: string): AuditRecord | undefined {
@@ -1582,14 +1580,6 @@ export class SqliteAuditReader implements AuditReader {
     return database === undefined
       ? { violations: [], total: 0, nextCursor: null }
       : listViolationHistory({ database, log: this.#log }, query, repositoryIds ?? this.#repositoryId);
-  }
-  /** Read the page and any evidence read by `project` on this connection in the same snapshot. */
-  withViolationHistory<T>(query: ViolationHistoryQuery, repositoryIds: readonly string[] | undefined, project: (page: ViolationHistoryPage) => T): T {
-    if (query.cursor !== undefined) decodeCursor(query.cursor, historyCursorSchema);
-    const database = this.#database.open();
-    return database === undefined
-      ? project({ violations: [], total: 0, nextCursor: null })
-      : database.transaction(() => project(this.listViolationHistory(query, repositoryIds)));
   }
   workspaceRoots(auditIds: readonly string[]): Map<string, string> {
     const database = this.#database.open();

@@ -310,33 +310,6 @@ describe("Load more on a paged list", () => {
     expect(data.findings.total).toBe(4);
   });
 
-  it("refreshes two loaded Steered pages after a steer is declined", async () => {
-    ui.view = "history";
-    ui.actRule = "r";
-    ui.histOutcome = "steered";
-    const all: Array<Violation & { delivered: boolean; declinedReasons?: string[] }> =
-      Array.from({ length: 27 }, (_, n) => ({ ...violation(n + 1), delivered: true }));
-    answer = url => {
-      if (url.pathname !== "/api/violations") return emptyDaemon(url);
-      const rows = url.searchParams.get("outcome") === "steered" ? all.filter(row => !row.declinedReasons?.length) : all;
-      const start = url.searchParams.has("cursor") ? 25 : 0;
-      const end = start + Number(url.searchParams.get("limit"));
-      return { violations: rows.slice(start, end), total: rows.length, nextCursor: end < rows.length ? "c25" : null };
-    };
-    await refresh();
-    await loadMoreFindings();
-    expect(data.findings.rows).toHaveLength(27);
-
-    all[0]!.declinedReasons = ["Already handled"];
-    requested.length = 0;
-    await refresh();
-
-    expect(ids(data.findings.rows)).toEqual(ids(all.slice(1)));
-    expect(data.findings.total).toBe(26);
-    expect(data.findings.rows).toHaveLength(data.findings.total);
-    expect(requested.filter(url => url.pathname === "/api/violations")).toHaveLength(1);
-  });
-
   it("starts over from the fresh first page when more rows arrived than it reaches, and takes a complete page whole", async () => {
     ui.view = "history";
     ui.actRule = "r";

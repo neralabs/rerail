@@ -1326,13 +1326,11 @@ export class SqliteSessionReader {
   readonly #log: StoredListLog;
 
   /** `log`: where the line that names an event whose stored text does not read goes (`sayLeftOut`). */
-  constructor(path: string, {
-    repositoryId, log = process.stderr, database = new LazyReadonlyRerailDatabase(path),
-  }: RepositoryScope & { log?: StoredListLog; database?: LazyReadonlyRerailDatabase } = {}) {
+  constructor(path: string, { repositoryId, log = process.stderr }: RepositoryScope & { log?: StoredListLog } = {}) {
     this.path = path;
     this.#repositoryIds = repositoryId;
     this.#log = log;
-    this.#database = database;
+    this.#database = new LazyReadonlyRerailDatabase(path);
   }
 
   sessions(repositoryIds: readonly string[] | undefined = undefined): readonly StoredSessionSummary[] {
