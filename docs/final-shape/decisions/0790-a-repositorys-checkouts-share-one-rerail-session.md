@@ -34,6 +34,9 @@ under the `file` and `package*` rows entering the nested worktrees; 0789 removes
 4. **Outputs by checkout, then rule set** (`out/<checkout>/<rule set>`). The child removes only the checkout's earlier
    rule-set directories (`rr-child.ts`), never another checkout's; a checkout that stops using the session has its
    directory removed after the runs asked before (`RrSession.forget`).
+   **Amended.** The session now uses numbered directories (`out/<number>`) instead. When it retires an output,
+   it releases the records between runs and removes the directory separately. It reuses the path only after
+   both steps succeed.
 5. **Counted once, let go with the last checkout.** The repository's session is the pool's memory member: one child,
    its size the most it reported. A checkout whose last holder ends, or whose folder is removed or replaced, stops
    using it (`#leave`); the child is killed only when no checkout uses it. A removed checkout's place goes at its
