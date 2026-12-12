@@ -88,8 +88,9 @@ export interface WalkFiles {
  * checkout's index reader, kept while a session watches the worktree.
  */
 export class WorktreeLooks {
-  readonly #readUnmerged = gitUnmergedReader();
-  readonly #readTrackedIgnored = gitTrackedIgnoredReader();
+  /** A checkout can be a walked root and a nested checkout. Both reads follow the same index. */
+  readonly readUnmerged = gitUnmergedReader();
+  readonly readTrackedIgnored = gitTrackedIgnoredReader();
   readonly #mountInfo: () => string | undefined;
   /** By worktree, the ignore files Git named for it, and their text then. */
   readonly #ignoreFiles = new Map<string, { readonly paths: readonly string[]; readonly text: string }>();
@@ -110,8 +111,8 @@ export class WorktreeLooks {
     const forced = new Map<string, string | undefined>();
     for (const checkout of checkouts) {
       if (checkout === root) continue;
-      nested.set(checkout, await git.run(signal => this.#readUnmerged(checkout, { signal })));
-      forced.set(checkout, await git.run(signal => this.#readTrackedIgnored(checkout, { signal })));
+      nested.set(checkout, await git.run(signal => this.readUnmerged(checkout, { signal })));
+      forced.set(checkout, await git.run(signal => this.readTrackedIgnored(checkout, { signal })));
     }
     return { folder: folderIdentity(root), nested, forced, ignores: await this.#ignores(git, files, root), mounts: this.#mountsIn(files, root) };
   }
@@ -124,10 +125,16 @@ export class WorktreeLooks {
     return await this.#ignores(git, { texts: new Map(), mounts: [] }, root);
   }
 
+  /** The old index can still exist under the main checkout after a linked worktree moves. */
+  forgetIndexes(roots: ReadonlySet<string>): void {
+    this.readUnmerged.forget(roots);
+    this.readTrackedIgnored.forget(roots);
+  }
+
   /** Forgets each worktree not in `roots`. */
   retain(roots: ReadonlySet<string>): void {
-    this.#readUnmerged.retain(roots);
-    this.#readTrackedIgnored.retain(roots);
+    this.readUnmerged.retain(roots);
+    this.readTrackedIgnored.retain(roots);
     for (const root of this.#ignoreFiles.keys()) if (!roots.has(root)) this.#ignoreFiles.delete(root);
   }
 

@@ -4488,7 +4488,9 @@ export class CodeRuleBridge {
       for (const path of paths.keys()) if (contains(path)) paths.delete(path);
     }
     discovery.passedCheckouts = new Set([...discovery.passedCheckouts].filter(path => !contains(path)));
+    this.#readers.forgetHanded(contains);
     discovery.readUnmerged.forget(gone);
+    discovery.worktrees.watch?.forgetIndexes(gone);
   }
 
   #releaseCheckouts(gone: ReadonlySet<string>, contains: (path: string) => boolean): void {
