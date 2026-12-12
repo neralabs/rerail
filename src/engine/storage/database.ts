@@ -1,6 +1,6 @@
 import { accessSync, constants, existsSync, mkdirSync } from "node:fs";
 import Database from "better-sqlite3";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname } from "node:path";
 import { sql } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import * as schema from "./schema.js";
@@ -10,7 +10,7 @@ import { RERAIL_SCHEMA_STATEMENTS } from "./schema-sql.generated.js";
 import { enableWal, isBusy } from "./sqlite-wal.js";
 import { recordSchemaUpgrade, schemaUpgradeUnderway, type SchemaUpgrade } from "./schema-upgrade.js";
 import { formatDuration } from "./duration.js";
-import { defaultRerailHome, RERAIL_DATABASE_FILE } from "./rerail-home.js";
+import { defaultRerailDatabasePath, RERAIL_DATABASE_FILE } from "./rerail-home.js";
 import { keepFilesPrivate, keepRerailHomeFilesPrivate, makeDatabaseFolder, type PrivateMachine } from "./private-files.js";
 import { apartFromLockWaits } from "./write-lock-wait.js";
 
@@ -25,7 +25,7 @@ export interface OpenRerailDatabaseOptions {
   machine?: PrivateMachine;
 }
 
-export { RERAIL_DATABASE_FILE };
+export { defaultRerailDatabasePath, RERAIL_DATABASE_FILE };
 
 /**
  * How long a statement on a Rerail connection waits for another connection's write lock before it fails with
@@ -34,11 +34,6 @@ export { RERAIL_DATABASE_FILE };
  * when it was asked (`record-writes.ts`).
  */
 export const BUSY_TIMEOUT_MS = 5_000;
-
-/** `$RERAIL_HOME/rerail.sqlite`, with the Rerail home defaulting to `~/.rerail`. */
-export function defaultRerailDatabasePath(environment: NodeJS.ProcessEnv = process.env): string {
-  return join(defaultRerailHome(environment), RERAIL_DATABASE_FILE);
-}
 
 /**
  * A connection that has changed nothing on disk yet; a writable one creates the directory and an absent file. A
