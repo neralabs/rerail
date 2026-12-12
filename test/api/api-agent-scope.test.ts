@@ -81,6 +81,7 @@ function probes(victim: Victim, ownSession: string, ownCheckout: string): Record
     repository_start: [["refuses", { checkout, scope: "checkout" }]],
     repository_stop: [["refuses", { checkout, scope: "checkout" }]],
     repository_reset: [["refuses", { repository }]],
+    repository_rules_try_again: [["refuses", { repository }], ["refuses", { checkout, ruleId: "other-rule" }]],
     repository_follow_gitignore_set: [["refuses", { checkout, followGitignore: true }]],
     repository_link: [["refuses", { repository, address: "https://example.test/other/elsewhere.git" }]],
     checkouts_accept: [["refuses", { checkout }], ["refuses", { checkout: ownCheckout }]],

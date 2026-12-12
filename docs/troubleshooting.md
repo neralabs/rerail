@@ -1078,30 +1078,50 @@ rule you add runs at once.
 Rerail 0.2.4 instead failed the checks of that second with `policy rule … is skipped: Rerail is still reading this rule
 file`, and its `daemon.log` said such a pack was `left out`. Update Rerail (`rerail update`).
 
-### The status line says `N rules over budget in this checkout`, or a `.rerail` check says `Not checked: …`
+### The status line says `N rules turned off by Rerail: over budget`, or a `.rerail` check says `Not checked: …`
 
-A checkout's `.rerail` rules (a pack's, or the repository's own) run in a process the daemon keeps per repository,
-which the main checkout and every worktree of it share. A checkout's first run reads the whole checkout, evaluating
-only what the process has not read in the repository's other checkouts. Where that run, or a later check, passes its
-deadline (10 minutes for a first run, 5 for a check) or its memory (half the machine's), those rules do not run in that
-checkout again until they change or the daemon starts again: each check of them is recorded as not checked, a coverage
-gap that fails no audit, and the status line counts them. The stop ends the process for the repository's other
-checkouts too, which start another at their next check. A first run that passed a budget stops the same rules' first
-run in every other worktree of the repository too, and `daemon.log` says so once, with the checkout and the figures.
-The audit's failures say which:
+A checkout's `.rerail` rules that read more than one file (a pack's, or the repository's own) run in a process the
+daemon keeps per repository, which the main checkout and every worktree of it share. A checkout's first run of them
+reads the whole checkout, evaluating only what the process has not read in the repository's other checkouts. Rules
+whose findings for a file depend on that file alone never take that run: each edit runs them over the files it touched.
 
-- `Not checked: a run of these .rerail rules over this checkout passed its deadline of … ms` (or `its memory cap of …
-  MiB`): this checkout's run did.
-- `Not checked: the first run of these .rerail rules over <checkout>, another checkout of this repository, passed …`:
-  another worktree's did.
+Where a run of them passes its deadline (10 minutes for a first run, 5 for a check) or its memory (half the machine's),
+Rerail turns them off in every checkout of the repository, so the same slow run does not hold every checkout's checks
+again. They stay on in your settings, and Rerail remembers the stop across restarts. Until you act:
+
+- The dashboard's Overview opens with a banner naming them, with **Try again**. Each shows as **Turned off by Rerail**
+  in the rules list, and its panel says when, which run passed which budget, in which checkouts checks were skipped,
+  and what brings it back. They are not counted among the rules that are on.
+- The status line says `N rules turned off by Rerail: over budget`, linked to the dashboard, and does not count them
+  in `N rules`.
+- Each check of them is recorded as not checked, a coverage gap that fails no audit.
+- The agent of a session whose edits they did not check is told once per stop, and asked to tell you.
+- `daemon.log` says so once per stop, with the checkout and the figures.
+
+The audit's failures say which run passed its budget:
+
+- `Not checked: Rerail turned these .rerail rules off … because a run of them over this checkout passed its deadline
+  of … ms` (or `its memory cap of … MiB`): this checkout's run did.
+- `… over <checkout>, another checkout of this repository, passed …`: another worktree's did.
 - `Not checked: the .rerail run waited … s for its turn behind … other .rerail runs and did not start`: the daemon runs
   one `.rerail` process at a time, and other checkouts' runs held it for the whole wait, which is the run's own
-  deadline.
+  deadline. This turns nothing off: the next check runs them.
 
-To check those rules, raise the budget the message names (`RERAIL_RR_DEADLINE_MS` in milliseconds, or
-`RERAIL_RR_MEMORY_MB`) in the daemon's environment and restart the daemon (`rerail daemon stop`, then `rerail daemon
-start`), or turn off the packs your repository does not need in the dashboard, so fewer rules read the whole checkout.
-[The reference](reference.md) gives every budget.
+What brings them back is your choice:
+
+- Raise the budget the message names (`RERAIL_RR_DEADLINE_MS` in milliseconds, or `RERAIL_RR_MEMORY_MB`) in the
+  daemon's environment and restart the daemon (`rerail daemon stop`, then `rerail daemon start`). The next check runs
+  them under the new budget. [The reference](reference.md) gives every budget.
+- Narrow the rules to fewer folders, so their run reads less of the checkout, then choose **Try again** on the rule in
+  the dashboard.
+- Choose **Try again** as it is, where the machine was busy when the run passed its budget.
+- Turn the rules, or the packs your repository does not need, off in the dashboard.
+
+A change to the rules' files, such as a pack update, also runs them again.
+
+Rerail 0.2.6 and earlier instead kept rules whose first run passed its budget from running in every checkout of the
+repository until they changed or the daemon started again, while the dashboard still showed them on; only each
+check's `Not checked:` and the status line's `over budget in this checkout` said so. Update Rerail (`rerail update`).
 
 Rerail 0.2.4 instead left such checks `running` for half an hour or more, then failed every rule with `ran past its
 deadline of 600000 ms` (even checks that never ran) or `the .rerail session was ended: the .rerail children of this
