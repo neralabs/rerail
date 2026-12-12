@@ -1,1 +1,0 @@
-`rerail start --cursor-cloud` now writes Rerail's `/rerail-*` commands into the checkout's `.cursor/commands/` folder (kept out of Git alongside `.cursor/hooks.json`) so Cursor cloud agents load them. Set-up's summary also says to open a new session, or reload Cursor, before using newly installed commands.
