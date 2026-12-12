@@ -1,16 +1,16 @@
-# A rule's history follows the outcome chip
+# Dashboard: Log only, Steered and Declined each mean one thing
 
-For [pull request #1528](https://github.com/neralabs/rerail/pull/1528), head 6ac44b5c6129. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1528](https://github.com/neralabs/rerail/pull/1528), head ce6f1392ebcc. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
-**Should History by rule filter the selected rule before paging?**
+**At `ce6f1392ebcc`, History filters before paging, without read-ahead, snapshots or rereading loaded pages, as you asked on 9 and 10 December.**
 
-**We recommend:** yes; use the same outcome for the rows, summary and Load more count.
+**We recommend:** approve the filter and the **Log only** wording.
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 796 lines in 37 files: 470 ship, 326 are tests and text | Human review. A person approves dashboard changes. | Maintainer approval. The review covers filtering, navigation and wording. | 2 |
+| 660 lines in 35 files: 386 ship, 274 are tests and text | Human review. A person approves dashboard changes. | Maintainer approval. The review covers filtering, navigation and wording. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -25,20 +25,20 @@ People reported mixed outcomes in History by rule in #1024 and #840.
 
 | Change | Where main states the intent | The cause, and what was measured |
 |---|---|---|
-| A. Rule detail | The December 7 triage comments on #1024 and #840 ask for filtering before paging. | The detail did not send the outcome. Reading badge evidence after selecting a filtered page could still make the two disagree. |
+| A. Rule detail | The December 7 triage comments on #1024 and #840 ask for filtering before paging. | The detail request omitted the outcome, so the server counted and returned every outcome. |
 | B. One mode name | The review of #1528 distinguishes the Log only outcome from all detected violations. The API already makes the distinction. | Some labels used logged for the generic count. Other labels used it for violations in Log mode only. |
 
 </details>
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Filter the chosen rule, medium risk, 313 lines; B, Name the Log only outcome, low risk, 157 lines. Read first: audit-store.ts, poll.js, overview.js. To skim: 317 lines of tests and 9 lines of reference and release note.">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Filter the chosen rule, medium risk, 229 lines; B, Name the Log only outcome, low risk, 157 lines. Read first: audit-store.ts, poll.js, overview.js. To skim: 265 lines of tests and 9 lines of reference and release note.">
 
-1. **Read first**, 2 min: `audit-store.ts`: `withViolationHistory`. Do the page, count and badge evidence come from one SQLite snapshot?
-2. **Read first**, 2 min: `poll.js`: `readHistoryRule`. Does the request use the selected rule and outcome?
+1. **Read first**, 2 min: `audit-store.ts`: `historyOutcomeMatching`. Does the server filter whole violations before counting and paging?
+2. **Read first**, 2 min: `poll.js`: `readHistoryRule`. Does the request use the selected rule, checkout and outcome?
 3. **Read first**, 1 min: `overview.js`: `updateRuleRow`. Does the generic count describe every violation?
 4. 1 min: `shell.js`: `startRouting`.
-5. 2 min: `operations.ts`, `operation.ts`, `stores.ts`, `session-store.ts`, `history-model.js`, `history.js`.
+5. 2 min: `operations.ts`, `session-store.ts`, `history-model.js`, `history.js`.
 6. 1 min: `derive.js`, `topbar.js`, `pack-model.js`, `panel.js`, `rule-sheet-actions.js`, `rule-sheet-model.js`.
 7. 1 min: `rules.js`, `timeline.js`, `state.js`, `pack.js`, `sessions.js`, `first-open.js`, `ui/README.md`.
 
@@ -54,7 +54,7 @@ Start with the outcome filter and the first visible row.
 
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
-| A. Outcome filter | rules scan: nothing new | One refresh reads up to 200 matching rows. Load more reaches later matches. |
+| A. Outcome filter | rules scan: nothing new | The timing covers the mature example, not a repository with years of findings. |
 | B. Log only | independent review | A maintainer still reviews the dashboard wording. |
 | A and B | CI at this head | Hosted CI has not run at this revision. |
 
@@ -66,9 +66,9 @@ Start with the outcome filter and the first visible row.
 
 - **Problem:** The chip changes which rules appear, but the selected rule can still show unrelated violations.
 - **Who meets it:** People reading why a coding agent declined a steer.
-- **What it does:** Filters whole violations before paging. Reads counts and badge evidence in one SQLite snapshot. If History cannot show matching rows, it keeps the count visible.
-- **Risk:** Medium. Reading notes after page selection can show a Declined row in the Steered list.
-- **Check:** Read the HTTP case that commits a decline between reads and the Chromium case for a positive count with no readable rows.
+- **What it does:** Filters whole violations before counting or paging. History reads the first page on a chip change and keeps the filter on Load more. If History cannot show matching rows, it keeps the count visible.
+- **Risk:** Medium. Filtering a page in the browser would hide later matches and leave the count wrong.
+- **Check:** Compare the 51 matching IDs in the HTTP test with both pages. In Chromium, select Declined and read the agent's reason.
 - **Picture:** The same rule under Declined showed six rows before and one after filtering.
 - **Method:** Earlier Linux Chromium comparison of the same rule and Declined chip. Both screenshots are in the description.
 
@@ -112,18 +112,19 @@ Start with the outcome filter and the first visible row.
 
 <details><summary><b>7. How it fits</b></summary>
 
-This keeps #1430's violation identity and #1574's Recent sessions. Overview says No violations found above the list. Main and five pull requests merged cleanly. #1435, #1565 and #1581 need manual merges.
+The sheet keeps #1629's budget warning and Try again for the displayed rule, labels the range and waits for #1581's pack details. History filters whole violations within the checkout. It keeps #1430's violation identity and #1575's checkout scope. Overview keeps #1574's Recent sessions.
 
-This change keeps #1430's violation identity and #1574's Recent sessions in ranges without violations. Git could not combine #1435 or #1565 in the same five files, or #1581 in three files.
+History keeps violation identity and checkout scope. Git merge conflicts affect the dashboard and pack docs in #1435 and #1565, API and rule code in #1565 and the rule sheet in #1632.
 
-**Trial merges.** Git combined this revision with main at 4b0e774105, #1496, #1560, #1575 at c8cf74a5a2, #1576 and #1584. It could not combine #1435 or #1565 in the dashboard README, rule sheet, rule list, Overview and pack view, but #1565's API operation merged cleanly. #1581 needs a manual merge in the rule sheet test, panel and sheet model.
+**Trial merges.** Git combined the change with main, #1496, #1560, #1615, #1628 and #1637. In session-store.ts, #1637 changes a different function. Git merge conflicts remain with #1435 in the dashboard and pack docs, #1565 there and in API and rule changes, and #1632 in ui/render/panel.js.
 
 </details>
 
-<details><summary><b>8. What is not covered</b>: 2 not verified</summary>
+<details><summary><b>8. What is not covered</b>: 3 not verified</summary>
 
 1. **Long histories** The cost of counting matches with years of findings was not measured.
-2. **Daemon startup test** Of 356 Linux unit files, 352 passed, three skipped and one timed out. The startup case also timed out alone before and after these fixes.
+2. **Complexity check** The check flagged updateRow at 17 against 6. Main also counts 17. The only change there replaces last logged with last found.
+3. **Combined filters** The HTTP tests cover checkout and outcome separately. No case sends both filters in the same request.
 
 </details>
 
@@ -137,14 +138,12 @@ The screenshots show the same rule and Declined chip in an earlier Linux Chromiu
 
 | Where | What ran | Result |
 |---|---|---|
-| Chromium on Linux and Windows | Log only titles | Both titles failed on old source and passed with the fix. On each system, restoring either old title on its own failed just that assertion. |
-| Linux x64 and Windows 11 | Five unit files that reach the renderers | All 115 cases passed on each system. No files were excluded or needed pack test data. |
-| Linux x64 and Windows 11 | One SQLite snapshot at bab310b89a53 | All 43 HTTP cases passed with the fix. The regression failed on old source and with just the outer transaction removed. |
-| Chromium on Linux x64 | Positive count with no readable rows at bab310b89a53 | The old renderer and each one-line reversion failed the focused case. The fix passed all 106 cases in 18 specs without retries. |
-| Linux x64 and Windows 11 | 356 unit files per system at bab310b89a53 | Windows passed 7,017 cases and skipped 172. Linux passed 7,102, skipped 108 and timed out in one daemon startup case. |
-| Linux x64 | Rules review at 6ac44b5c6129 | Rerail built from main found no new rule or complexity findings. The published version could not load the pack and gave no verdict. |
-| Linux x64 and Windows 11 | Off note with another rule on | The old note failed and the selected rule's note passed on both systems. All 212 cases in the 12 unit files that reach the rule sheet passed on each system. |
-| Linux x64 and Windows 11 | Seven changed unit files at 7e174c6ec479 | All 175 cases passed on each system, including padded session requests. Both systems caught all five unit mutations. |
+| Linux x64 and Windows 11 | Seven changed Vitest files at ce6f1392ebcc | All 178 cases passed once on each system. The HTTP test covers padded session IDs and filtering before paging. |
+| Linux x64 Chromium | Four changed specs at ce6f1392ebcc | All 34 cases passed once without skips or retries. All 11 changed test files need fresh repeats. |
+| Linux x64 | Unit files that import a changed module | Of 411 files, Vitest excludes 13 and 18 need pack test data. Of the remaining 380, 377 passed and three skipped. The 7,491 passes and 109 skips include the seven changed files. |
+| Linux x64 Chromium | Log only to Steered in the mature example | At ce6f1392ebcc, 12 hash changes took 7 to 16 ms and 12 clicks took 14 to 21 ms. On the same host, main 7a2242843535 took 1 to 3 ms and 36 to 49 ms respectively. Main already showed a Steered row. The loads differed. |
+| Linux x64 and Windows 11 | Earlier repeats at ed95d4f772b5 | All 30 passed. Each time Linux passed 481 unit cases with six skips and 34 browser cases. Windows passed 424 unit cases. Unit counts include other files in the same shards. |
+| Linux x64 and Windows 11 | Comparison at 311f59e76cfa | With main's product code, ten Vitest and eight Chromium cases failed on each system. Both control cases passed. |
 
 **Sources.** Issues #1024 and #840, the History browser test, dashboard paging tests and violations HTTP tests.
 
