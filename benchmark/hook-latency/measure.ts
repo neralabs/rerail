@@ -1370,6 +1370,10 @@ interface ColdStartResult {
   unprobedWallMs: number[];
   probed: StatPair;
   probedBreakdown: KindBreakdown | null;
+  reusedUnprobed: StatPair;
+  reusedUnprobedWallMs: number[];
+  reusedProbed: StatPair;
+  reusedProbedBreakdown: KindBreakdown | null;
 }
 
 /** Waits for an autostarted daemon to write `daemon.json` and answer `/healthz`, then stops it cleanly. */
@@ -1406,6 +1410,8 @@ async function runColdStarts(opts: Options, launch: Launch): Promise<ColdStartRe
 
   const unprobedWallMs: number[] = [];
   const probedSamples: HookSample[] = [];
+  const reusedUnprobedWallMs: number[] = [];
+  const reusedProbedSamples: HookSample[] = [];
 
   for (let i = 0; i < opts.coldStarts; i += 1) {
     const rerailHome = join(runDir, `home-u-${i}`);
@@ -1442,14 +1448,61 @@ async function runColdStarts(opts: Options, launch: Launch): Promise<ColdStartRe
     }
   }
 
+  // Reused home: one setup + one priming start/stop so pack_compile_checks is populated, matching a user restarting
+  // after daemon stop or reboot rather than a brand-new empty Rerail home.
+  const reusedHome = join(runDir, "home-reused");
+  mkdirSync(reusedHome, { recursive: true });
+  const reusedEnv = { ...baseEnv, RERAIL_HOME: reusedHome };
+  await setUpRepositories(launch, reusedEnv, [{ main, packs: PACKS }]);
+  try {
+    await runHook("cold-reused-prime", worktrees[0]!, "SessionStart", 0, {
+      hook_event_name: "SessionStart",
+      source: "startup",
+    }, { env: reusedEnv, runDir, traceDir, instrumented: false, hookPath: opts.hookPath, hookShell: opts.hookShell });
+    await waitAndStopAutostartedDaemon(reusedHome, reusedEnv);
+
+    for (let i = 0; i < opts.coldStarts; i += 1) {
+      try {
+        const sample = await runHook(`cold-ru-${i}`, worktrees[0]!, "SessionStart", 0, {
+          hook_event_name: "SessionStart",
+          source: "startup",
+        }, { env: reusedEnv, runDir, traceDir, instrumented: false, hookPath: opts.hookPath, hookShell: opts.hookShell });
+        reusedUnprobedWallMs.push(round(sample.wallMs, 1));
+      } finally {
+        await waitAndStopAutostartedDaemon(reusedHome, reusedEnv);
+      }
+    }
+
+    for (let i = 0; i < probedCount; i += 1) {
+      try {
+        const sample = await runHook(`cold-rp-${i}`, worktrees[0]!, "SessionStart", 0, {
+          hook_event_name: "SessionStart",
+          source: "startup",
+        }, { env: reusedEnv, runDir, traceDir, instrumented: true, hookPath: opts.hookPath, hookShell: opts.hookShell });
+        reusedProbedSamples.push(sample);
+      } finally {
+        await waitAndStopAutostartedDaemon(reusedHome, reusedEnv);
+      }
+    }
+  } finally {
+    await waitAndStopAutostartedDaemon(reusedHome, reusedEnv);
+    if (!opts.keep) rmSync(reusedHome, { recursive: true, force: true });
+  }
+
   attachParts(probedSamples, []);
+  attachParts(reusedProbedSamples, []);
   const probedBreakdown = summarizeScenario(probedSamples).find((r) => r.kind === "SessionStart") ?? null;
+  const reusedProbedBreakdown = summarizeScenario(reusedProbedSamples).find((r) => r.kind === "SessionStart") ?? null;
   const result: ColdStartResult = {
     runs: opts.coldStarts,
     unprobed: stats(unprobedWallMs),
     unprobedWallMs,
     probed: stats(probedSamples.map((s) => s.wallMs)),
     probedBreakdown,
+    reusedUnprobed: stats(reusedUnprobedWallMs),
+    reusedUnprobedWallMs,
+    reusedProbed: stats(reusedProbedSamples.map((s) => s.wallMs)),
+    reusedProbedBreakdown,
   };
   writeFileSync(join(runDir, "results.json"), `${JSON.stringify(result, null, 2)}\n`);
   if (!opts.keep) {
@@ -1537,10 +1590,15 @@ async function main(): Promise<void> {
 
   if (cold) {
     console.log(`\n## Cold-start first hook with no daemon (T6, ${cold.runs} runs)`);
-    console.log(`Unprobed SessionStart: p50=${cold.unprobed.p50} ms, p95=${cold.unprobed.p95} ms, max=${cold.unprobed.max} ms (samples: ${cold.unprobedWallMs.join(", ")})`);
-    console.log(`Probed SessionStart:   p50=${cold.probed.p50} ms, p95=${cold.probed.p95} ms, max=${cold.probed.max} ms`);
+    console.log(`Fresh home unprobed SessionStart:  p50=${cold.unprobed.p50} ms, p95=${cold.unprobed.p95} ms, max=${cold.unprobed.max} ms (samples: ${cold.unprobedWallMs.join(", ")})`);
+    console.log(`Fresh home probed SessionStart:    p50=${cold.probed.p50} ms, p95=${cold.probed.p95} ms, max=${cold.probed.max} ms`);
     if (cold.probedBreakdown) {
       console.log(formatTable([cold.probedBreakdown]));
+    }
+    console.log(`Reused home unprobed SessionStart: p50=${cold.reusedUnprobed.p50} ms, p95=${cold.reusedUnprobed.p95} ms, max=${cold.reusedUnprobed.max} ms (samples: ${cold.reusedUnprobedWallMs.join(", ")})`);
+    console.log(`Reused home probed SessionStart:   p50=${cold.reusedProbed.p50} ms, p95=${cold.reusedProbed.p95} ms, max=${cold.reusedProbed.max} ms`);
+    if (cold.reusedProbedBreakdown) {
+      console.log(formatTable([cold.reusedProbedBreakdown]));
     }
   }
 
