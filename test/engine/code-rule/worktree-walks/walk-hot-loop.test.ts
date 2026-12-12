@@ -173,15 +173,16 @@ describe("turn-end walk hot-loop work", () => {
     const bridgeB = new CodeRuleBridge(repo, makeAuditor([]), { readers, rerailState: [stateB] });
     bridges.push(bridgeB);
 
+    await waitPastTick(repo, Date.now());
     await writeFile(join(stateA, "db.ts"), "export const s = 2;\n");
     await writeFile(join(stateB, "other.ts"), "export const b = 2;\n");
     await writeFile(join(repo, "src", "app.ts"), "export const a = 2;\n");
 
-    // Join sibling session B after bridgeA's turn-end walk has constructed its keptByRerail matcher,
-    // before the walk expands z-state's contents.
+    // Join sibling session B deterministically at lstat(stateB), after bridgeA's walk has built its
+    // keptByRerail matcher and strictly before #expandDirectory(stateB) examines z-state/other.ts.
     let joinedMidWalk = false;
     counts.onLstat = async target => {
-      if (!joinedMidWalk && target === join(repo, "src", "app.ts")) {
+      if (!joinedMidWalk && target === stateB) {
         joinedMidWalk = true;
         await bridgeB.openWorkspace("s-b");
       }
