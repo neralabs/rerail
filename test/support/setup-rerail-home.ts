@@ -58,7 +58,7 @@ for (const name of Object.keys(process.env)) {
 function strandedDaemons(): Array<{ pid: number; home: string }> {
   if (process.platform === "win32") return [];
   const stranded: Array<{ pid: number; home: string }> = [];
-  for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n")) {
+  for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: Infinity }).split("\n")) {
     const match = /^\s*(\d+)\s+(\d+)\s+.*[\\/]dist[\\/]daemon\.js --state-file (.+?)(?: --|$)/u.exec(line);
     if (match !== null && Number(match[2]) === process.pid) stranded.push({ pid: Number(match[1]), home: dirname(match[3]!) });
   }
