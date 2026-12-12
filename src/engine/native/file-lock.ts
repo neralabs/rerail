@@ -17,7 +17,7 @@
  * its engine and one that cannot do not see each other's lock; both run from one package, and so agree, unless two
  * Rerail versions update the home at the same moment.
  */
-import { randomUUID } from "../node/crypto.js";
+import { randomUUID } from "node:crypto";
 import { readFileSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";

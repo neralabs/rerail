@@ -22,7 +22,6 @@ import {
   homeDaemonStarting,
 } from "../engine/native/home-daemon-lock.js";
 import { forgetMainInstanceHolder, mainInstanceLockHeld } from "../engine/native/main-instance.js";
-import { withHomeLock } from "../engine/native/file-lock.js";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
@@ -1309,6 +1308,7 @@ export async function findRunningDaemon(home: string, machine: DaemonMachine = T
  * (`withHomeLock`), free the moment a start holding it ends, however it ends.
  */
 export async function withStartLock<T>(home: string, operation: () => Promise<T>): Promise<T> {
+  const { withHomeLock } = await import("../engine/native/file-lock.js");
   return await withHomeLock(home, {
     name: START_LOCK,
     waitMs: START_TIMEOUT_MS,
