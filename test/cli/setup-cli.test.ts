@@ -620,12 +620,12 @@ describe("rerail install --root", () => {
     expect(existsSync(home)).toBe(false);
   });
 
-  it("deletes the pack verdicts a catalog read keeps and the remote sink's files with --delete-data, then the home", async () => {
+  it("deletes the pack verdicts a catalog read keeps, the .rerail rule sets turned off for their budget and the remote sink's files with --delete-data, then the home", async () => {
     const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
     // By the names on disk: what every command that reads the rule packs writes, and what `rerail remote add` and the
     // daemon's sender write, a token included.
-    const written = ["pack-compile-checks.json", "remote.json", "machine-id", "remote-outbox.sqlite", "remote-outbox.sqlite-wal"];
+    const written = ["pack-compile-checks.json", "rr-budget-stops.json", "remote.json", "machine-id", "remote-outbox.sqlite", "remote-outbox.sqlite-wal"];
     for (const name of written) await writeFile(join(context.home, name), "");
     await mkdir(join(context.home, "remote-tokens"));
     await writeFile(join(context.home, "remote-tokens", "acme"), "token");

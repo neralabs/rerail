@@ -446,6 +446,8 @@ export interface SessionHud {
   overlays: string[];
   /** The footer's Merge Assist segment, present only while the session's checkout has an open conflict that is not quiet. */
   mergeAssist?: ConflictFooter;
+  /** The `.rerail` rules Rerail turned off in the session's repository for their budget (decision 0796), set by the API. */
+  turnedOffRuleCount?: number;
 }
 
 /** What a session's active-rule count was computed from, so the footer can tell whether it is still current. */

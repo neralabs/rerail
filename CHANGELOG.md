@@ -4,6 +4,52 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## 0.2.7 (2026-12-11)
+
+0.2.7 makes the rules in `.rerail/rules/` apply to your whole repository, not just the checkout that holds them. After 0.2.6 moved your custom rules there, each ran only in that checkout, and `rerail rules export` skipped them. Now your main checkout's rules, committed or not, run in every checkout of the repository on your computer, and export and import carry them, so export again if you keep a copy. A rule written in a worktree stays there until you merge it.
+
+### Added
+
+- The `.rerail` rule engine adds the native `clone_line` relation (normalized, non-blank, non-comment lines with rolling hashes; `#` comments are skipped for languages whose adapter declares them, such as Python) and the `@window_key` function for keying duplicate-code windows. Line- and AST-based duplicate-block rules are added as documentation spikes, not shipped in a rule pack.
+- The Pi footer now appends ` · indexing` while a session's code rules are opening when opening takes over half a second, matching OMP so you can see when code rules are not active yet.
+
+### Changed
+
+- Rerail can use less daemon memory when sessions read several linked worktrees of one repository. When Rerail recognizes the worktrees as part of the same repository, it shares matching file paths and content digests but tracks changes in each checkout separately.
+- Rerail's MCP endpoint sends a smaller tool list and still describes every field of a code rule. The TypeScript MCP client can reuse its compiled reply checks when it lists tools again.
+- When npm can't reach the registry, Rerail now says what that error usually means and what to try first, suggests `npm ping`, and names npm's log where npm wrote one. `rerail update` also says that nothing was changed and which version is still active, so running it again is safe.
+- `rerail scan` now reports non-VCS folders skipped by Rerail's built-in ignore list (such as `build`, `target`, `dist`, `vendor` and `coverage`) in both text output and `--json` (`skippedFolders`), with each folder's path, file count and reason.
+- The one-time hint to run `rerail scrub` after an update now comes after the update's other notices, set apart, and leads with the command.
+- `rerail install --remove` and `/rerail-uninstall` ask whether to keep your data or remove everything, which at a terminal lists what it deletes and asks again. Kept data stays in `~/.rerail` for set-up to reopen. `/rerail-uninstall` no longer stops Rerail in one repository: use `/rerail-stop`. Without a terminal, pass `--keep-data` or `--delete-data`; with neither, your data is kept.
+
+### Fixed
+
+- The daemon uses less memory for watched files: it keeps only each file's relative path, not the whole path behind it.
+- The daemon no longer starts Git to locate a removed worktree at its own path when a session ends without notice.
+- A `.rerail` rule whose first run passed its budget was skipped in every checkout until the daemon restarted, while the dashboard showed it as on. Rerail now turns it off openly: the dashboard, status line and agent say why and how to bring it back. It stays off until you raise the budget, change the rule or choose Try again.
+- Starting Rerail from the dashboard while `rerail start` or `rerail setup` waits at "Start Rerail in <repo>?" now finishes set-up with the packs it offered, so rules and the session footer turn on without going back to the terminal. At an earlier question, the prompt closes on its own once the repository is set up and started elsewhere.
+- `rerail start --cursor-cloud` now writes Rerail's `/rerail-*` commands into the checkout's `.cursor/commands/` folder (kept out of Git alongside `.cursor/hooks.json`) so Cursor cloud agents load them. Set-up's summary also says to open a new session, or reload Cursor, before using newly installed commands.
+- On Windows, Cursor's hooks no longer fail when PowerShell passes them the event with a byte order mark in front. Before, the hook could not read the event, so Rerail recorded nothing and steered no one in Cursor.
+- The daemon no longer ends, with every open session, when it cannot read a checkout's scan settings (a damaged page): it says why in `daemon.log` and goes on, answering sessions in other checkouts; that checkout's own sessions still get errors.
+- On macOS and Linux, the daemon names and refuses a TLS certificate or key pipe with no writer, at start and on a restart, instead of waiting for one while holding the Rerail home. A pipe whose writer has not finished within 10 seconds of the start of the TLS reads is refused by name.
+- The dashboard no longer offers Add pack for a pack that is already added, labels an installed pack Not installed, miscounts Custom rules, or says an edit makes a copy while it is still loading; it waits for the answer and keeps links and the rule editor usable meanwhile.
+- If a hook gave up waiting for a session's rules to open and the tool wrote the file straight away, that edit was sometimes missed. It is now checked and steered at the call that made it.
+- When the daemon answers a Claude Code or Codex tool hook with no new or held steer to deliver, the hook no longer takes its session lock or removes a pending-steer file that does not exist. It takes the lock when another hook of the session may be writing a steer or session state needs updating.
+- An invalid AST kind whose name contains `language-not-supported: ` is now refused as invalid by `rerail rules add` and quarantined as invalid with the full compiler reason by the rule catalog, instead of being stored and skipped as an unsupported language.
+- Overview lists Recent sessions for a range in which no rule logged a violation, under the block that says so, so the sessions active today show even on a day none of them logged one.
+- `rerail packs add <id>` for a pack that stays left out at its pinned version now says why and fails, naming `rerail packs update` and `rerail packs add <id>@<version>`, instead of only listing every installed pack.
+- Pack install, update, setup, and daemon-restart refusals no longer add a second period to reasons that already end with sentence punctuation. Mismatched rule IDs, unclosed globs, closure set names, and allowed option-name characters are quoted so dots inside them stay distinct from sentence punctuation.
+- Rules in a main checkout's `.rerail/rules/` now run in every checkout of that repository on this computer, committed or not (starting in a worktree registers `main` automatically); worktree-only rules stay local until merged. `rerail rules export` and `import [--replace]` carry them. The dashboard's repository menu scopes rules, violations, sessions, and activity by checkout.
+- With the rewind steer strategy, an edit Rerail could not put back is steered as a message again, even when another check of the checkout runs while the rollback is undone.
+- `rerail rules test`, `rerail rules add`, and `rerail rules import` now report a missing, directory, or unreadable file in Rerail's own words—naming the path and what to pass—instead of printing Node's raw filesystem errors, including in `rerail rules test --json`.
+- `rerail rules test` now reports unfinished validation (`valid: null` in JSON) instead of invalid when the engine is unavailable or an experimental feature is off, still exiting 1 with the reason. `rerail rules move` and `rerail rules show` on pack rules now print the compiler's reason on stderr when a JSON code rule uses an unsupported language feature.
+- Set-up and `rerail update` install again when the Rerail home's path goes through a symbolic link, such as a home folder that is a link. They used to stop with "npm installed … without @neralabs/rerail-engine-…", though npm had installed the engine.
+- `rerail start` and `rerail setup` no longer hang for minutes during rule pack discovery when offline or on a network that drops responses. Pack discovery now prints progress on stderr, probes npm reachability with a short timeout, bounds each pack fetch, and either falls back to already-installed packs or reports the unreachable registry within seconds.
+- A Claude Code or Codex hook that timed out left nothing in `daemon.log`. Now the log says what the hook's event waited for, and when the daemon's event loop was blocked long enough for hooks to time out. Hook sessions also write the daemon's other timing lines.
+- After an update from 0.1.x, the new version names the rule packs it leaves out and says to run `rerail packs update`: 0.1.x updaters only list them, and 0.1.0 to 0.1.4 suggest `rerail packs add <id>`, which keeps the version installed.
+- `rerail update --help` (and `-h`) lists the `rerail update` commands instead of failing with "Unknown update action".
+- A check of another checkout of the repository no longer compiles that checkout's rules on the daemon's thread while they are still being compiled in the background, so hooks no longer wait on it.
+
 ## 0.2.6 (2026-12-09)
 
 0.2.6 finishes moving your rules into your repository. `rerail rules move` brings the custom rules kept on your computer into `.rerail/rules/`, where your team reviews and shares them like any other change, and every new rule goes there too. `rerail packs update` folds the retired Python and Django REST framework packs into `python` and `django`, keeping each rule's settings and history. Rerail also shows its status in your menu bar or system tray now, and a new session's first edit is steered like any other.
