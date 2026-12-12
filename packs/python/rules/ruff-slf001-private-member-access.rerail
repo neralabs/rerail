@@ -1,4 +1,5 @@
 .policy "ruff-slf001-private-member-access" revision 2
+.engine "0.3.0"
 .description "Avoid accessing underscore-prefixed members of other objects; use the class's public interface, since private members can change without notice."
 .language python
 .mode steer
@@ -64,7 +65,7 @@ slf_in_operator(e) :- slf_runs_in(e, f), def_name(f, x), kind(f, "function_defin
 slf_runs_in(e, l) :- attr_of(e, _, _), nearest(e, l, lscope), !slf_in_params(e, l).
 slf_runs_in(e, s) :- attr_of(e, _, _), nearest(e, l, lscope), slf_in_params(e, l), nearest(l, s, lscope).
 .decl slf_in_params(e: node, l: node)
-slf_in_params(e, l) :- attr_of(e, _, _), nearest(e, l, lscope), field(l, "parameters", ps), within(e, ps).
+slf_in_params(e, l) :- attr_of(e, _, _), nearest_in_field(e, l, lscope, "parameters"), field(l, "parameters", ps).
 .decl slf_operator(x: symbol)
 slf_operator("__lt__"). slf_operator("__le__"). slf_operator("__eq__"). slf_operator("__ne__").
 slf_operator("__gt__"). slf_operator("__ge__"). slf_operator("__add__"). slf_operator("__sub__").

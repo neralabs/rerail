@@ -1,4 +1,5 @@
 .policy "typescript-eslint-prefer-as-const" revision 5
+.engine "0.3.0"
 .description "Use as const instead of repeating a literal as its own type, in assertions or annotations; it states the intent without duplication."
 .language typescript
 .mode steer
@@ -39,5 +40,9 @@ annot_pair(e, ty) :- (kind(d, "variable_declarator") ; kind(d, "public_field_def
 // only of the pairs above: on its own it matched every literal with every literal type of the same text.
 .decl same_literal(e: node, ty: node, t: node)
 same_literal(e, ty, t) :- (assert_pair(e, ty) ; annot_pair(e, ty)), deparen(e, v), type_child(ty, t),
-    kind(t, "literal_type"), child(t, l, 0), kind(l, k), (k = "string" ; k = "number" ; k = "true" ; k = "false"),
+    kind(t, "literal_type"), child(t, l, 0), kind(l, k), ks_8389d9_1(k),
     kind(v, k), text(l, x), text(v, x).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_8389d9_1(k: symbol)
+ks_8389d9_1("string"). ks_8389d9_1("number"). ks_8389d9_1("true"). ks_8389d9_1("false").

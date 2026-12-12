@@ -1,4 +1,5 @@
 .policy "typescript-eslint-prefer-function-type" revision 3
+.engine "0.3.0"
 .description "Use a function type instead of an interface or type literal that holds only a call signature; it is shorter and reads as what it is."
 .language typescript
 .mode steer
@@ -74,7 +75,7 @@ fn_text(s, f) :- returns(s, _), annotation(s, a), text(s, st), text(a, at), chil
 annotation(s, a) :- kind(s, "call_signature"), field(s, "return_type", a).
 annotation(s, a) :- kind(s, "construct_signature"), field(s, "type", a).
 .decl line_indent(n: node, d: symbol)  // the blanks that start the line n starts on
-line_indent(n, d) :- sole_signature(n, _), docof(n, c), line(n, l), split_line(c, l, x), match("(?s)(?<d>[ \\t]*).*", x).
+line_indent(n, d) :- sole_signature(n, _), docof(n, c), node_line_number(n, l), document_line_by_number(c, l, ln), line_text(ln, x), match("(?s)(?<d>[ \\t]*).*", x).
 .decl head_params(i: node, p: symbol)  // the interface's own type parameters, kept on the alias
 head_params(i, p) :- kind(i, "interface_declaration"), field(i, "type_parameters", t), text(t, p).
 head_params(i, "") :- kind(i, "interface_declaration"), !field(i, "type_parameters", _).
@@ -82,8 +83,12 @@ head_params(i, "") :- kind(i, "interface_declaration"), !field(i, "type_paramete
 semi(s, ";") :- returns(s, _), ends_semi(s).
 semi(s, "") :- returns(s, _), !ends_semi(s).
 .decl ends_semi(s: node)
-ends_semi(s) :- returns(s, _), token_after(s, t), text(t, ";").
+ends_semi(s) :- returns(s, _), node_to_token_after(s, t), token_text(t, ";").
 .decl wrapped(o: node)  // TSUnionType, TSIntersectionType and TSArrayType need parentheses around a function type
-wrapped(o) :- child(p, o, _), (kind(p, "union_type") ; kind(p, "intersection_type") ; kind(p, "array_type")).
+wrapped(o) :- child(p, o, _), kind(p, kk_1), ks_b28467_1(kk_1).
 .decl default_export(i: node)
 default_export(i) :- child(e, i, _), kind(e, "export_statement"), op(e, "default").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_b28467_1(k: symbol)
+ks_b28467_1("union_type"). ks_b28467_1("intersection_type"). ks_b28467_1("array_type").

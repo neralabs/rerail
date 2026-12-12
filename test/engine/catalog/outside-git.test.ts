@@ -7,7 +7,8 @@ import { join, resolve, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { repositoryIdentityLocation, repositoryIdentityLocationAsync } from "../../../src/engine/catalog/repository-identity.js";
 import { createCheckoutResolver, recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
-import { runGitSync, startGit } from "../../../src/engine/git-start.js";
+import { isRepositoryVariable } from "../../../src/engine/git.js";
+import { runGitSync, runGitSyncBytes, startGit } from "../../../src/engine/git-start.js";
 import { openRerailDatabase, type RerailDatabase } from "../../../src/engine/storage/database.js";
 import { startStateReader } from "../../../src/runtime/index.js";
 import { POSIX_MODES } from "../../support/platform/file-mode.js";
@@ -32,6 +33,7 @@ const temporaryDirectories: string[] = [];
 const openDatabases: RerailDatabase[] = [];
 beforeEach(() => {
   vi.mocked(runGitSync).mockClear();
+  vi.mocked(runGitSyncBytes).mockClear();
   vi.mocked(startGit).mockClear();
 });
 
@@ -60,14 +62,16 @@ function git(cwd: string, ...args: string[]): void {
 }
 
 /** Git's own answer for `folder`, in this process's environment: its top level, or undefined outside a work tree. */
+/** Git's top level for `folder`, as Rerail's Git answers: with no repository variable of this process ({@link isRepositoryVariable}). */
 function gitTop(folder: string): string | undefined {
-  const result = spawnSync("git", ["-C", folder, "rev-parse", "--show-toplevel"], { encoding: "utf8" });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !isRepositoryVariable(name)));
+  const result = spawnSync("git", ["-C", folder, "rev-parse", "--show-toplevel"], { encoding: "utf8", env });
   return result.status === 0 ? resolve(result.stdout.trim()) : undefined;
 }
 
 /** Count both kinds of Git starts without filtering by command. Fixture Git runs bypass this runner. */
 function gitStarts(): number {
-  return vi.mocked(runGitSync).mock.calls.length + vi.mocked(startGit).mock.calls.length;
+  return vi.mocked(runGitSync).mock.calls.length + vi.mocked(runGitSyncBytes).mock.calls.length + vi.mocked(startGit).mock.calls.length;
 }
 
 /** Rerail's answer for `folder` against Git's: whether it is in Git, and its top level when it is. */
@@ -194,6 +198,7 @@ describe("a linked worktree whose main checkout was deleted", () => {
     await removeFolder(main);
     expect(gitTop(worktree), "Git refuses the worktree: its .git file names a Git folder that went with the main checkout").toBeUndefined();
     vi.mocked(runGitSync).mockClear();
+    vi.mocked(runGitSyncBytes).mockClear();
     vi.mocked(startGit).mockClear();
     const resolveCheckout = createCheckoutResolver(db);
     const startState = startStateReader(db);
@@ -441,9 +446,9 @@ const askedShapes: readonly Shape[] = [
   { name: "a link into a checkout", asks: true, make: root => linkAt(folderAt(checkout(root, "main"), "src"), join(root, "link")) },
   { name: "a link inside a checkout to a folder outside one", asks: true, make: root => linkAt(folderAt(root, "outside"), join(checkout(root, "main"), "out")) },
   { name: "a link to a checkout's top folder", asks: true, make: root => linkAt(checkout(root, "main"), join(root, "link")) },
-  { name: "a plain folder while GIT_DIR names a repository", asks: true, make: root => notesWhile(root, "GIT_DIR", join(checkout(root, "main"), ".git")) },
-  { name: "a plain folder while GIT_DIR names no repository", asks: true, make: root => notesWhile(root, "GIT_DIR", folderAt(root, "empty")) },
-  { name: "a main-gone worktree under GIT_DIR", asks: true, make: root => ({ folder: goneMainWorktree(root), env: { GIT_DIR: join(checkout(root, "other"), ".git") } }) },
+  { name: "a plain folder while GIT_DIR names a repository, which Rerail's Git never gets", asks: false, make: root => notesWhile(root, "GIT_DIR", join(checkout(root, "main"), ".git")) },
+  { name: "a plain folder while GIT_DIR names no repository", asks: false, make: root => notesWhile(root, "GIT_DIR", folderAt(root, "empty")) },
+  { name: "a main-gone worktree under GIT_DIR, which Rerail's Git never gets", asks: false, make: root => ({ folder: goneMainWorktree(root), env: { GIT_DIR: join(checkout(root, "other"), ".git") } }) },
   { name: "a folder in a checkout past GIT_CEILING_DIRECTORIES", asks: true, make: root => ({ folder: folderAt(checkout(root, "main"), "src"), env: { GIT_CEILING_DIRECTORIES: join(root, "main") } }) },
   { name: "a checkout Git takes as another owner's", asks: true, make: root => ({ folder: checkout(root, "main"), env: { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" } }) },
   { name: "a folder that is gone", asks: false, make: root => join(root, "gone") },
@@ -454,7 +459,7 @@ const askedShapes: readonly Shape[] = [
 
 const shapesHere = [...outsideShapes, ...askedShapes].filter(shape => process.platform === "win32" || shape.windowsOnly !== true);
 
-describe("each folder shape gets Git's answer, and Git is asked only where a .git, a HEAD or GIT_DIR can lead it to a repository", () => {
+describe("each folder shape gets Git's answer, and Git is asked only where a .git or a HEAD can lead it to a repository", () => {
   it.for(shapesHere)("$name", async (shape, context) => {
     const made = shape.make(await plainRoot());
     const { folder, env = {}, skip }: Exclude<Made, string> = typeof made === "string" ? { folder: made } : made;

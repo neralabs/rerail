@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 description = "A lean Python parser for the tape alone: tree-sitter-python's tape, written as the parse goes, its lexer in 64-byte blocks."
 
+[features]
+# The tests' shared object for reads outside a run (decision 0442).
+test-hooks = ["rerail-tape-format/test-hooks"]
+
 [dependencies]
 # The engine's tape, which the parser writes.
 rerail-tape-format = { path = "../tape_format" }
@@ -13,3 +17,16 @@ unicode-ident = "=1.0.27"
 
 [dependencies.rerail-simd8]
 path = "../simd8"
+
+[dev-dependencies]
+rerail-python-lean = { path = ".", features = ["test-hooks"] }
+# The parser as Rust the example `compare_aot` times this one against, without its test builds' checks.
+rerail-python-aot = { path = "../python_aot" }
+# Its numbering of the AOT's keys (`aot_key_names`), as the JIT's.
+rerail-python-parser = { path = "../python_parser" }
+# 16z's next form measured (tests/z16_next.rs): JSON's tapes beside Python's, LZ4 with a dictionary, suffix arrays
+# (SA-IS, one thread) and the store's zstd for the sources the text replaces.
+rerail-json-aot = { path = "../json_aot", features = ["test-hooks"] }
+lz4-sys = "=1.11.1"
+libsais-sys = { version = "=0.2.0", default-features = false }
+zstd = "=0.14.5"

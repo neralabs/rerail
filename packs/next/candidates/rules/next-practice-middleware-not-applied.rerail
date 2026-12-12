@@ -49,7 +49,7 @@ mna_where("", "the repository root") :- mna_home(_, "").
 // export that Next.js would run (a default, or the binding named after the file). In a package that uses Next.js:
 // the nearest package.json above it lists next (a React Router or Hono app has middleware files of its own). Whether
 // another file imports it (mna_imported, across files) is asked where it is reported.
-.decl mna_entry(d: number, e: node, f: symbol, dir: symbol)
+.decl mna_entry(d: doc, e: node, f: symbol, dir: symbol)
 mna_entry(d, e, f, @dir(p)) :- file_name(d, f), match("(middleware|proxy)\\.(tsx|ts|jsx|js)", f), doc(d, p, _),
     package_for(p, pd), mna_next_pkg(pd), mna_runs(d, e), mna_next_like(d).
 .decl mna_next_pkg(dir: symbol)
@@ -57,7 +57,7 @@ mna_next_pkg(dir) :- package_field(dir, k, _),
     (k = "dependencies/next" ; k = "devDependencies/next" ; k = "peerDependencies/next").
 // mna_runs(d, e): export e is `export default …`, or exports the file's own name: `export function middleware`,
 // `export const proxy = …`, `export { auth as middleware }`, `export { auth as middleware } from "./auth"`.
-.decl mna_runs(d: number, e: node)
+.decl mna_runs(d: doc, e: node)
 mna_runs(d, e) :- kind(e, "export_statement"), op(e, "default"), docof(e, d).
 mna_runs(d, e) :- mna_exported(e, x), docof(e, d), file_name(d, f), prefix(cat(x, "."), f).
 .decl mna_exported(e: node, x: symbol)
@@ -70,7 +70,7 @@ mna_exported(e, x) :- kind(e, "export_statement"), child(e, l, _), kind(l, "expo
 mna_exported(e, x) :- kind(e, "export_statement"), child(e, l, _), kind(l, "export_clause"), child(l, s, _),
     kind(s, "export_specifier"), !field(s, "alias", _), field(s, "name", n), text(n, x).
 // mna_next_like(d): d exports `config` or imports a request-handling Next.js API.
-.decl mna_next_like(d: number)
+.decl mna_next_like(d: doc)
 mna_next_like(d) :- mna_exported(e, "config"), docof(e, d).
 mna_next_like(d) :- mna_spec(i, s), docof(i, d),
     (s = "next/server" ; s = "next-intl/middleware" ; prefix("next-auth", s) ; prefix("@auth/", s) ; prefix("@clerk/nextjs", s)).
@@ -109,20 +109,20 @@ mna_spec(i, s) :- kind(i, k), (k = "import_statement" ; k = "export_statement"),
 // extension, or as its folder's index), or an alias (`@/x`, `~/x`, `#x/…`, `@scope/x`) whose rest ends d's path.
 // Each file's specifiers are read in its own rules, as paths (mna_rel, mna_alias); only the join of two files'
 // paths crosses, keyed by the two documents.
-.decl mna_base(d: number, b: symbol)
-mna_base(d, b) :- file_name(d, f), match("(middleware|proxy)\\.(tsx|ts|jsx|js)", f), doc(d, p, _),
+.decl mna_base(d: doc, b: symbol, p: symbol)
+mna_base(d, b, p) :- file_name(d, f), match("(middleware|proxy)\\.(tsx|ts|jsx|js)", f), doc(d, p, _),
     match("(?<b>.*)\\.(tsx|ts|jsx|js)", p).
 // mna_rel(d, t): document d names path t, a relative specifier joined to its folder.
-.decl mna_rel(d: number, t: symbol)
+.decl mna_rel(d: doc, t: symbol)
 mna_rel(d, @join(@dir(p), s)) :- mna_spec(i, s), prefix(".", s), docof(i, d), doc(d, p, _).
 // mna_alias(d, rest): document d imports an alias whose path after the prefix is rest.
-.decl mna_alias(d: number, rest: symbol)
+.decl mna_alias(d: doc, rest: symbol)
 mna_alias(d, rest) :- mna_spec(i, s), match("[@~#][^/]*/(?<rest>.+)", s), docof(i, d).
-.decl mna_imported(d: number, by: number) cross_file
-mna_imported(d, by) :- mna_base(d, b), mna_rel(by, b), by != d.
-mna_imported(d, by) :- mna_base(d, _), doc(d, p, _), mna_rel(by, p), by != d.
-mna_imported(d, by) :- mna_base(d, b), mna_alias(by, b), by != d.
-mna_imported(d, by) :- mna_base(d, b), mna_alias(by, rest), by != d, suffix(cat("/", rest), b).
+.decl mna_imported(d: doc, by: doc) cross_file staged
+mna_imported(d, by) :- mna_base(d, b, _), mna_rel(by, b), by != d.
+mna_imported(d, by) :- mna_base(d, _, p), mna_rel(by, p), by != d.
+mna_imported(d, by) :- mna_base(d, b, _), mna_alias(by, b), by != d.
+mna_imported(d, by) :- mna_base(d, b, _), mna_alias(by, rest), by != d, suffix(cat("/", rest), b).
 
 // The cases, `upstream/next-practice/authored/next-practice-middleware-not-applied/`, read as one repository of several
 // Next.js apps: each line ending in `// caught` is reported, and no other line.

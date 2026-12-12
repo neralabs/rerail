@@ -223,6 +223,19 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
     },
   },
   {
+    id: "analysis-scope-release-retry",
+    up(database) {
+      addColumn(database, "analysis_scope_releases", "next_attempt_at", "integer DEFAULT 0 NOT NULL");
+    },
+  },
+  {
+    id: "analysis-scope-probe-failures",
+    up(database) {
+      addColumn(database, "analysis_scope_release_probes", "attempts", "integer DEFAULT 0 NOT NULL");
+      addColumn(database, "analysis_scope_release_probes", "last_error", "text");
+    },
+  },
+  {
     // Rule approval is gone: every rule and pack runs as it is set, and a copy of a rule switches the original off
     // where it is added when it is made (`copyRerailRuleToLibrary`), not at its first approval. A copy that was still
     // waiting for that first approval (no approval recorded for it since it was created) switches its original off

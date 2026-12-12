@@ -1,4 +1,5 @@
 .policy "celery-practice-unknown-task-name" revision 1
+.engine "0.3.0"
 .description "Name Celery tasks by strings that match a registered task; a worker discards messages for unknown names, so a mistyped beat entry never runs."
 .language python
 .mode log
@@ -64,14 +65,14 @@ uk_live(at) :- docof(at, d), !cel_test_doc(d).
 // module variable whose value reaches the beat setting), "uk_beat_fn" (a run function whose result reaches it) and
 // "uk_tcls" (celery's Task, or a class of the run deriving from it or from `<app>.Task`). It spans files on purpose
 // (a beat setting reads a constant another module binds); symbols alone: cross_file.
-.decl uk_holds(q: symbol, k: symbol) cross_file
+.decl uk_holds(q: symbol, k: symbol) cross_file staged
 uk_holds(q, k) :- cel_is(q, k).
-uk_holds(q, "uk_beat_var") :- uk_var_beat_if(q, nq, nk), uk_holds(nq, nk).
-uk_holds(q, "uk_beat_var") :- uk_var_read(q, nq, nk), uk_holds(nq, nk).
-uk_holds(gq, "uk_beat_fn") :- uk_fn_call(gq, nq, nk), uk_holds(nq, nk).
-uk_holds(hq, "uk_beat_fn") :- uk_holds(gq, "uk_beat_fn"), reach(gq, hq).
+uk_holds(q, "uk_beat_var") :- uk_var_beat_if(_, q, nq, nk), uk_holds(nq, nk).
+uk_holds(q, "uk_beat_var") :- uk_var_read(_, q, nq, nk), uk_holds(nq, nk).
+uk_holds(gq, "uk_beat_fn") :- uk_fn_call(_, gq, nq, nk), uk_holds(nq, nk).
+uk_holds(hq, "uk_beat_fn") :- uk_holds(gq, "uk_beat_fn"), cel_reach(gq, hq).
 uk_holds("celery.Task", "uk_tcls"). uk_holds("celery.app.task.Task", "uk_tcls").
-uk_holds(q, "uk_tcls") :- uk_tcls_if(q, nq, nk), uk_holds(nq, nk).
+uk_holds(q, "uk_tcls") :- uk_tcls_if(_, q, nq, nk), uk_holds(nq, nk).
 
 // ---- values ------------------------------------------------------------------------------------------------------
 // uk_str_here(v, n): v is the string n, or a local name of its own function bound once to it. uk_str_sym(v, q): v is
@@ -83,10 +84,12 @@ uk_str_here(v, n) :- unparen(v, u), kind(u, "identifier"), text(u, x), look(u, x
     asg(s, x, w, _), str(w, n), count : { asg(s, x, _, _) } = 1.
 .decl uk_str_sym(v: node, q: symbol)
 uk_str_sym(v, q) :- unparen(v, u), (kind(u, "identifier") ; kind(u, "attribute")), cel_sym(u, q).
-// uk_const(q, n): q, a module constant or a class attribute bound once, is the string n. Stated in q's own file.
-.decl uk_const(q: symbol, n: symbol)
-uk_const(@dot(mq, x), n) :- modnode(_, m), modname(m, mq), asg(m, x, w, _), str(w, n), count : { asg(m, x, _, _) } = 1.
-uk_const(@dot(cq, x), n) :- class_def(c, cq), asg(c, x, w, _), str(w, n), count : { asg(c, x, _, _) } = 1.
+// uk_const_at(d, q, n), uk_const(q, n): q, a module constant or a class attribute bound once, is the string n. Stated in q's own file.
+.decl uk_const_at(d: doc, q: symbol, n: symbol) staged
+uk_const_at(d, @dot(mq, x), n) :- modnode(d, m), modname(m, mq), asg(m, x, w, _), str(w, n), count : { asg(m, x, _, _) } = 1.
+uk_const_at(d, @dot(cq, x), n) :- class_def(c, cq), docof(c, d), asg(c, x, w, _), str(w, n), count : { asg(c, x, _, _) } = 1.
+.decl uk_const(q: symbol, n: symbol) no_inline cross_file staged
+uk_const(q, n) :- uk_const_at(_, q, n).
 
 // ---- the names the run uses --------------------------------------------------------------------------------------
 // uk_site(e, how, nq, nk): expression e is where a task is named: send_task's first argument or `name=`,
@@ -126,16 +129,16 @@ uk_beat_read(r, nq, nk) :- uk_beat_expr(e, nq, nk), within(r, e).
 // uk_var_beat_if(q, nq, nk): module variable q's own value reaches the beat setting (a beat_schedule setting's
 // value). uk_var_read(q, nq, nk): q is read in a beat expression, or in a function ("uk_beat_fn"). Each stated in
 // its own file, by symbol.
-.decl uk_var_beat_if(q: symbol, nq: symbol, nk: symbol)
-uk_var_beat_if(q, nq, nk) :- cel_module_var(q, w), unparen(w, u), uk_beat_expr(u, nq, nk).
-.decl uk_var_read(q: symbol, nq: symbol, nk: symbol)
-uk_var_read(q, nq, nk) :- uk_beat_read(r, nq, nk), (kind(r, "identifier") ; kind(r, "attribute")), cel_run_var(r, q).
-uk_var_read(q, gq, "uk_beat_fn") :- kind(g, "function_definition"), within(r, g),
-    (kind(r, "identifier") ; kind(r, "attribute")), cel_run_var(r, q), qualname(g, gq).
-// uk_fn_call(g, nq, nk): a beat expression calls run function g (`CELERY_BEAT_SCHEDULE = parse_beat_schedule()`); the
-// functions g reaches through the call graph (python/calls' reach) are beat functions too (uk_holds).
-.decl uk_fn_call(g: symbol, nq: symbol, nk: symbol)
-uk_fn_call(gq, nq, nk) :- uk_beat_read(c, nq, nk), kind(c, "call"), field(c, "function", f), cel_run_def(f, gq).
+.decl uk_var_beat_if(d: doc, q: symbol, nq: symbol, nk: symbol)
+uk_var_beat_if(d, q, nq, nk) :- cel_module_var(q, w), unparen(w, u), uk_beat_expr(u, nq, nk), docof(w, d).
+.decl uk_var_read(d: doc, q: symbol, nq: symbol, nk: symbol)
+uk_var_read(d, q, nq, nk) :- uk_beat_read(r, nq, nk), (kind(r, "identifier") ; kind(r, "attribute")), cel_run_var(r, q), docof(r, d).
+uk_var_read(d, q, gq, "uk_beat_fn") :- kind(g, "function_definition"), within(r, g),
+    (kind(r, "identifier") ; kind(r, "attribute")), cel_run_var(r, q), qualname(g, gq), docof(r, d).
+// uk_fn_call(d, g, nq, nk): a beat expression calls run function g (`CELERY_BEAT_SCHEDULE = parse_beat_schedule()`); the
+// functions g reaches through the call graph (cel_reach) are beat functions too (uk_holds).
+.decl uk_fn_call(d: doc, g: symbol, nq: symbol, nk: symbol)
+uk_fn_call(d, gq, nq, nk) :- uk_beat_read(c, nq, nk), kind(c, "call"), field(c, "function", f), cel_run_def(f, gq), docof(c, d).
 // uk_beat_target(t, nq, nk): t is the beat setting: `<x>.conf.beat_schedule`, or a name bound to a beat expression
 // (`CELERY_BEAT_SCHEDULE`, a celeryconfig's `beat_schedule`).
 .decl uk_beat_target(t: node, nq: symbol, nk: symbol)
@@ -156,19 +159,19 @@ uk_ref_sym(e, q, nq, nk) :- uk_site(e, _, nq, nk), uk_str_sym(e, q).
 // uk_reg(n, how): a task of the run is registered as n, "explicit" (a name= or a class's name attribute) or "implicit"
 // (<module>.<def>, <module>.<Class>). A fact of the whole run (cross_file, names alone), from what each file states
 // of its own tasks: uk_reg_here (a string), uk_reg_sym (a constant, uk_const).
-.decl uk_reg(n: symbol, how: symbol) cross_file
-uk_reg(n, how) :- uk_reg_here(n, how, nq, nk), uk_holds(nq, nk).
-uk_reg(n, how) :- uk_reg_sym(q, how, nq, nk), uk_holds(nq, nk), uk_const(q, n).
-.decl uk_reg_here(n: symbol, how: symbol, nq: symbol, nk: symbol)
-.decl uk_reg_sym(q: symbol, how: symbol, nq: symbol, nk: symbol)
-uk_reg_here(n, "explicit", nq, nk) :- cel_task_option(_, "name", v, nq, nk), uk_str_here(v, n).
-uk_reg_sym(q, "explicit", nq, nk) :- cel_task_option(_, "name", v, nq, nk), uk_str_sym(v, q).
-uk_reg_here(n, "implicit", nq, nk) :- cel_task_name(f, n, nq, nk), !cel_task_named_opt(f).
+.decl uk_reg(n: symbol, how: symbol) cross_file 
+uk_reg(n, how) :- uk_reg_here(_, n, how, nq, nk), uk_holds(nq, nk).
+uk_reg(n, how) :- uk_reg_sym(_, q, how, nq, nk), uk_holds(nq, nk), uk_const(q, n).
+.decl uk_reg_here(d: doc, n: symbol, how: symbol, nq: symbol, nk: symbol)
+.decl uk_reg_sym(d: doc, q: symbol, how: symbol, nq: symbol, nk: symbol)
+uk_reg_here(d, n, "explicit", nq, nk) :- cel_task_option(_, "name", v, nq, nk), uk_str_here(v, n), docof(v, d).
+uk_reg_sym(d, q, "explicit", nq, nk) :- cel_task_option(_, "name", v, nq, nk), uk_str_sym(v, q), docof(v, d).
+uk_reg_here(d, n, "implicit", nq, nk) :- cel_task_name(f, n, nq, nk), !cel_task_named_opt(f), docof(f, d).
 // `app.task(fn)`, `app.task(fn, name=...)`, `shared_task(name=...)(fn)` called as functions, fn a def or class of
 // the run.
-uk_reg_here(n, "explicit", nq, nk) :- uk_wrap_call(c, nq, nk), uk_wrap_name(c, v), uk_str_here(v, n).
-uk_reg_sym(q, "explicit", nq, nk) :- uk_wrap_call(c, nq, nk), uk_wrap_name(c, v), uk_str_sym(v, q).
-uk_reg_here(q, "implicit", nq, nk) :- uk_wrap_call(c, nq, nk), !uk_wrap_named(c), posarg(c, 0, a), cel_run_def(a, q).
+uk_reg_here(d, n, "explicit", nq, nk) :- uk_wrap_call(c, nq, nk), uk_wrap_name(c, v), uk_str_here(v, n), docof(c, d).
+uk_reg_sym(d, q, "explicit", nq, nk) :- uk_wrap_call(c, nq, nk), uk_wrap_name(c, v), uk_str_sym(v, q), docof(c, d).
+uk_reg_here(d, q, "implicit", nq, nk) :- uk_wrap_call(c, nq, nk), !uk_wrap_named(c), posarg(c, 0, a), cel_run_def(a, q), docof(c, d).
 .decl uk_wrap_call(c: node, nq: symbol, nk: symbol)
 uk_wrap_call(c, nq, nk) :- kind(c, "call"), field(c, "function", fn), cel_task_fn(fn, nq, nk), posarg(c, 0, a),
     cel_run_def(a, _).
@@ -180,9 +183,9 @@ uk_wrap_name(c, v) :- kind(c, "call"), field(c, "function", k), kind(k, "call"),
 .decl uk_wrap_named(c: node)
 uk_wrap_named(c) :- uk_wrap_name(c, _).
 // A task class: registered under its `name` attribute (such a value), else <module>.<Class>.
-uk_reg_here(n, "explicit", nq, nk) :- uk_task_class(c, nq, nk), uk_class_name_attr(c, v), uk_str_here(v, n).
-uk_reg_sym(q, "explicit", nq, nk) :- uk_task_class(c, nq, nk), uk_class_name_attr(c, v), uk_str_sym(v, q).
-uk_reg_here(@dot(mq, x), "implicit", nq, nk) :- uk_task_class(c, nq, nk), !uk_class_named(c), def_name(c, x),
+uk_reg_here(d, n, "explicit", nq, nk) :- uk_task_class(c, nq, nk), uk_class_name_attr(c, v), uk_str_here(v, n), docof(c, d).
+uk_reg_sym(d, q, "explicit", nq, nk) :- uk_task_class(c, nq, nk), uk_class_name_attr(c, v), uk_str_sym(v, q), docof(c, d).
+uk_reg_here(d, @dot(mq, x), "implicit", nq, nk) :- uk_task_class(c, nq, nk), !uk_class_named(c), def_name(c, x),
     docof(c, d), doc(d, _, mq), mq != "", nearest(c, m, scope), kind(m, "module").
 // uk_task_class(c, nq, nk): c derives from celery's Task, directly, through `<app>.Task`, or through the run's
 // classes ("uk_tcls" of a base). uk_tcls_if: the same by symbol, for the classes deriving from c.
@@ -190,8 +193,8 @@ uk_reg_here(@dot(mq, x), "implicit", nq, nk) :- uk_task_class(c, nq, nk), !uk_cl
 uk_task_class(c, b, "uk_tcls") :- kind(c, "class_definition"), cel_class_base(c, b).
 uk_task_class(c, nq, nk) :- kind(c, "class_definition"), field(c, "superclasses", al), child(al, e, _),
     attr_of(e, o, "Task"), unparen(o, u), (cel_app_ref(u, nq, nk) ; cel_app_value(u, nq, nk)).
-.decl uk_tcls_if(q: symbol, nq: symbol, nk: symbol)
-uk_tcls_if(q, nq, nk) :- uk_task_class(c, nq, nk), class_def(c, q).
+.decl uk_tcls_if(d: doc, q: symbol, nq: symbol, nk: symbol)
+uk_tcls_if(d, q, nq, nk) :- uk_task_class(c, nq, nk), class_def(c, q), docof(c, d).
 // uk_class_name_attr(c, v): `name = v` in c's body (any value: one that does not resolve registers no implicit name).
 .decl uk_class_name_attr(c: node, v: node)
 uk_class_name_attr(c, v) :- kind(c, "class_definition"), field(c, "body", b), body_stmt(b, s, _),
@@ -203,37 +206,40 @@ uk_class_named(c) :- uk_class_name_attr(c, _).
 // ---- the names asked about ---------------------------------------------------------------------------------------
 // uk_name(n): a string some site names a task by (a superset: whatever its site needs). uk_unknown(n): no task of
 // the run registers n, the run owns n, and n is none of Celery's own. Facts of the whole run, over names alone.
-.decl uk_name(n: symbol) cross_file
-uk_name(n) :- uk_ref_name(n).
-uk_name(n) :- uk_ref_const(q), uk_const(q, n).
-.decl uk_ref_name(n: symbol)
-uk_ref_name(n) :- uk_ref(_, n, _, _).
-.decl uk_ref_const(q: symbol)
-uk_ref_const(q) :- uk_ref_sym(_, q, _, _).
-.decl uk_unknown(n: symbol) cross_file
+.decl uk_name(n: symbol) cross_file 
+uk_name(n) :- uk_ref_name(_, n).
+uk_name(n) :- uk_ref_const(_, q), uk_const(q, n).
+.decl uk_ref_name(d: doc, n: symbol) staged
+uk_ref_name(d, n) :- uk_ref(e, n, _, _), docof(e, d).
+.decl uk_ref_const(d: doc, q: symbol) staged
+uk_ref_const(d, q) :- uk_ref_sym(e, q, _, _), docof(e, d).
+.decl uk_unknown(n: symbol) cross_file staged
 uk_unknown(n) :- uk_name(n), !uk_known(n), uk_owned(n), !uk_celery_own(n).
-.decl uk_known(n: symbol)
+.decl uk_reg_implicit_suffix(s: symbol) cross_file
+uk_reg_implicit_suffix(t) :- uk_reg(q, "implicit"), match("^[^.]+\\.(?<t>.+)$", q).
+uk_reg_implicit_suffix(t) :- uk_reg_implicit_suffix(q), match("^[^.]+\\.(?<t>.+)$", q).
+.decl uk_known(n: symbol) cross_file
 uk_known(n) :- uk_name(n), uk_reg(n, _).
-uk_known(n) :- uk_name(n), uk_reg(q, "implicit"), suffix(cat(".", n), q).
+uk_known(n) :- uk_name(n), uk_reg_implicit_suffix(n).
 
 // ---- ownership ---------------------------------------------------------------------------------------------------
 // uk_owned(n): n's module part is exactly a module of the run, or n's first segment is shared by an explicit dotted
 // name. A module that merely ends with n's module part (`app.tasks` for `tasks.x`) does not own it: another service's
 // worker may well have a top-level `tasks` module.
-.decl uk_owned(n: symbol) cross_file
-uk_owned(n) :- uk_name(n), split_dot(n, m, _), m != "", uk_module(m).
+.decl uk_owned(n: symbol) cross_file 
+uk_owned(n) :- uk_name(n), split_dot(n, m, _), m != "", uk_module(_, m).
 uk_owned(n) :- uk_name(n), split_dot(n, m, _), m != "", h = @head(n), uk_reg(x, "explicit"), x != h, @head(x) = h.
-.decl uk_module(m: symbol)
-uk_module(m) :- doc(_, _, m).
+.decl uk_module(d: doc, m: symbol)
+uk_module(d, m) :- doc(d, _, m).
 // uk_celery_own(n): Celery's own tasks (celery/app/builtins.py registers them as `celery.*`).
-.decl uk_celery_own(n: symbol)
+.decl uk_celery_own(n: symbol) cross_file 
 uk_celery_own(n) :- uk_name(n), @head(n) = "celery".
 // uk_moved(n, q): a task whose def is named for n's last segment is registered as q. Each file states its tasks' def
 // names and registered names (uk_task_def).
-.decl uk_moved(n: symbol, q: symbol) cross_file
-uk_moved(n, q) :- uk_name(n), split_dot(n, _, x), uk_task_def(x, q, nq, nk), uk_holds(nq, nk), q != n.
-.decl uk_task_def(x: symbol, q: symbol, nq: symbol, nk: symbol)
-uk_task_def(x, q, nq, nk) :- cel_task(f, nq, nk), def_name(f, x), cel_task_name(f, q, nq, nk).
+.decl uk_moved(n: symbol, q: symbol) cross_file staged
+uk_moved(n, q) :- uk_name(n), split_dot(n, _, x), uk_task_def(_, x, q, nq, nk), uk_holds(nq, nk), q != n.
+.decl uk_task_def(d: doc, x: symbol, q: symbol, nq: symbol, nk: symbol)
+uk_task_def(d, x, q, nq, nk) :- cel_task(f, nq, nk), def_name(f, x), cel_task_name(f, q, nq, nk), docof(f, d).
 
 // The cases, `upstream/celery-practice/authored/celery-practice-unknown-task-name/`: one repository in which each line
 // ending in `# caught` is reported and no other line.

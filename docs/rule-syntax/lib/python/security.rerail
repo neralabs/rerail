@@ -66,15 +66,15 @@ import_name(a, s) :- kind(a, "aliased_import"), field(a, "name", d), text(d, s).
 // The order is Bandit's walk, CPython's ast order (core's visit_index): a def's decorators come after its body,
 // so in `@p.loads(x)` / `def f(): import pickle as p` the decorator sees the alias.
 // first_import(d, how, s, k): the first import of document d that is like (or exactly) s is at visit index k.
-.decl first_import(d: number, how: symbol, s: symbol, k: number)
+.decl first_import(d: doc, how: symbol, s: symbol, k: number)
 // Driven by the documents that hold a matching import (a min over none gives no row), not every document x probe.
 first_import(d, "like", s, k) :- like_import(d, s),
     k = min j : { import_entry(i, e), contains(s, e), docof(i, d), visit_index(i, j) }.
-.decl like_import(d: number, s: symbol)
+.decl like_import(d: doc, s: symbol)
 like_import(d, s) :- like_probe(s), import_entry(i, e), contains(s, e), docof(i, d).
 first_import(d, "exact", s, k) :- exact_import(d, s),
     k = min j : { import_entry(i, s), docof(i, d), visit_index(i, j) }.
-.decl exact_import(d: number, s: symbol)
+.decl exact_import(d: doc, s: symbol)
 exact_import(d, s) :- exact_probe(s), import_entry(i, s), docof(i, d).
 .decl imported_like(n: node, s: symbol)
 imported_like(c, s) :- kind(c, "call"), docof(c, d), first_import(d, "like", s, k), visit_index(c, j), k < j.
@@ -144,7 +144,7 @@ literal(e, "float", v) :- kind(e, "float"), value(e, v), !imaginary(e).
 literal(e, "complex", t) :- imaginary(e), text(e, t).
 literal(e, "ellipsis", "...") :- kind(e, "ellipsis").
 .decl imaginary(e: node)  // `1024j`: tree-sitter calls it an integer or a float
-imaginary(e) :- (kind(e, "integer") ; kind(e, "float")), text(e, t), match(".*[jJ]", t).
+imaginary(e) :- (kind(e, "integer") ; kind(e, "float")), match(".*[jJ]", e).
 literal(e, t, v) :- kind(e, "string"), string_kind(e, t), value(e, v).
 literal(e, t, v) :- kind(e, "concatenated_string"), child(e, s0, 0), string_kind(s0, t),
     !mixed(e), v = join s by i sep "" : { child(e, p, i), kind(p, "string"), value(p, s) }.
@@ -162,8 +162,8 @@ mixed(e) :- kind(e, "concatenated_string"), child(e, s0, 0), string_kind(s0, t),
 // report_at(c, v, at): where Bandit puts a finding on call c that it moves to the line of argument v
 // (`lineno=get_lineno_for_call_arg(k)`): v's line, at the call's column. at is c when they share a line, else v.
 .decl report_at(c: node, v: node, at: node)
-report_at(c, v, c) :- kwarg(c, _, v), line(c, l), line(v, l).
-report_at(c, v, v) :- kwarg(c, _, v), line(c, l), !line(v, l).
+report_at(c, v, c) :- kwarg(c, _, v), node_line_number(c, l), node_line_number(v, l).
+report_at(c, v, v) :- kwarg(c, _, v), node_line_number(c, l), !node_line_number(v, l).
 // truthy(e): e's literal is true in Python, as `a or b` reads it: not zero or "" (a container is taken as
 // non-empty). "None" is truthy: Bandit has turned None into a string by then.
 .decl truthy(e: node)

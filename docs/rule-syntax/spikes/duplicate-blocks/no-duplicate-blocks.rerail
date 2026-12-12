@@ -35,46 +35,47 @@
 .decl window(n: number)
 window(30).
 // win(d, i, k): the window of counted lines from line i of document d has key k.
-.decl win(d: number, i: number, k: number)
+.decl win(d: doc, i: number, k: number)
 win(d, i, k) :- window(n), clone_line(d, i, _, b, _), j = i + n - 1, clone_line(d, j, _, _, a), k = @window_key(b, a, n).
 // win_n(d, k, c): document d has c windows of key k. What the file hands on: no line.
-.decl win_n(d: number, k: number, c: number)
+.decl win_n(d: doc, k: number, c: number)
 win_n(d, k, c) :- win(d, _, k), c = count : { win(d, _, k) }.
 
-// ---- 2. across files: the keys two places share ------------------------------------------------------------
-// A key and nothing else: the repository's duplicated windows, as a set.
-.decl dup_key(k: number) cross_file
-dup_key(k) :- win_n(_, k, c), c > 1.
-dup_key(k) :- win_n(d, k, _), win_n(e, k, _), d != e.
+// ---- 2. across files: the keys two files share --------------------------------------------------------------
+// A key and nothing else: keys shared across files, staged so each file's own rules read it (decision 0729).
+.decl dup_key_cross(k: number) cross_file staged
+dup_key_cross(k) :- win_n(d, k, _), win_n(e, k, _), d != e.
 
 // ---- 3. per file again: runs of duplicated windows ----------------------------------------------------------
-.decl dup_at(d: number, i: number, k: number)
-dup_at(d, i, k) :- win(d, i, k), dup_key(k).
+.decl dup_at(d: doc, i: number, k: number)
+dup_at(d, i, k) :- win(d, i, k), win_n(d, k, c), c > 1.
+dup_at(d, i, k) :- win(d, i, k), dup_key_cross(k).
 // A run starts at a duplicated window whose window before is not one, and ends at one whose window after is not.
-.decl dup_start(d: number, s: number, k: number)
+.decl dup_start(d: doc, s: number, k: number)
 dup_start(d, s, k) :- dup_at(d, s, k), p = s - 1, !dup_at(d, p, _).
-.decl dup_end(d: number, e: number)
+.decl dup_end(d: doc, e: number)
 dup_end(d, e) :- dup_at(d, e, _), x = e + 1, !dup_at(d, x, _).
 // run_first(d, s, a): the run from window s starts on line a. run_last(d, s, z, c): it ends on line z, after c
 // counted lines. Each reads clone_line at an index it has bound: in one rule with both reads, the plan joined every
 // counted line of a file with every other one before it knew the indexes.
-.decl run_first(d: number, s: number, a: number)
+.decl run_first(d: doc, s: number, a: number)
 run_first(d, s, a) :- dup_start(d, s, _), clone_line(d, s, a, _, _).
-.decl run_last(d: number, s: number, z: number, c: number)
+.decl run_last(d: doc, s: number, z: number, c: number)
 run_last(d, s, z, c) :- dup_start(d, s, _), e = min x : { dup_end(d, x), x >= s }, window(n), c = e - s + n,
     last = e + n - 1, clone_line(d, last, z, _, _).
 // block(d, s, a, z, c): the run from window s covers lines a to z, c counted lines.
-.decl block(d: number, s: number, a: number, z: number, c: number)
+.decl block(d: doc, s: number, a: number, z: number, c: number)
 block(d, s, a, z, c) :- run_first(d, s, a), run_last(d, s, z, c).
 
 // ---- 4. the other copies, named by their places -----------------------------------------------------------------
-// dup_place(k, w): a window of key k starts at w ("path:line"), for the keys a run starts with.
-.decl dup_place(k: number, w: symbol) cross_file
-dup_place(k, w) :- dup_start(_, _, k), win(e, i, k), clone_line(e, i, l, _, _), doc(e, p, _), w = cat(p, ":", to_string(l)).
+// dup_place(d, k, w): a duplicated window of key k in document d starts at w ("path:line"), staged per document
+// (decision 0729 RR326) so every file's `copy_of` reads all files' places at `_`.
+.decl dup_place(d: doc, k: number, w: symbol) staged
+dup_place(d, k, w) :- dup_at(d, i, k), clone_line(d, i, l, _, _), doc(d, p, _), w = cat(p, ":", to_string(l)).
 // copy_of(d, s, ws): the block from window s of document d is also at each place of ws, in text order.
-.decl copy_of(d: number, s: number, ws: symbol)
+.decl copy_of(d: doc, s: number, ws: symbol)
 copy_of(d, s, ws) :- dup_start(d, s, k), block(d, s, a, _, _), doc(d, p, _), own = cat(p, ":", to_string(a)),
-    ws = join w by w sep ", " : { dup_place(k, w), w != own }.
+    ws = join w by w sep ", " : { dup_place(_, k, w), w != own }.
 
 // One finding at each copy's first line.
 .violation DUPLICATE_BLOCK(at: loc, a: number, z: number, n: number, others: symbol)

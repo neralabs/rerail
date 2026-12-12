@@ -1725,7 +1725,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     this.#discoveryWaitMs = options.discoveryWaitMs;
     this.#worktreeWalks = options.worktreeWalks ?? new RepositoryWorktreeWalks();
     this.#gitIgnoreMatchers = options.gitIgnoreMatchers ?? new GitIgnoreMatchers();
-    this.#owners = new CheckoutOwners(() => this.#catalogs.recordedCheckoutsVersion(), this.#worktreeWalks.places);
     this.#timingLog = options.timingLog;
     this.#autostart = options.autostart ?? true;
     this.#createAuditor = options.createAuditor ?? ((auditorOptions) => new CheckoutCodeRuleRouter({
@@ -1758,6 +1757,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       audits = new SqliteAuditStore(databasePath);
       controls = new SqliteAuditControlStore(databasePath);
       this.#catalogs = catalogs;
+      // The recorded checkouts' owners, their places on disk the daemon's (`RepositoryWorktreeWalks.places`).
+      this.#owners = new CheckoutOwners(catalogs.database, undefined, this.#worktreeWalks.places);
       this.#checkoutRecords = checkoutRecords;
       this.#sessionStore = sessionStore;
       this.#audits = audits;

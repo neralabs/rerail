@@ -1,4 +1,5 @@
 .policy "ruff-ruf049-dataclass-enum" revision 2
+.engine "0.3.0"
 .description "Avoid decorating an enum class with the dataclass decorator; the generated methods can make distinct members compare equal."
 .language python
 .mode steer

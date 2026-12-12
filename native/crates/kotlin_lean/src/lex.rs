@@ -12,7 +12,8 @@
 //! Comments are extras, in a list of their own, written where the parser next opens a node or
 //! reads a token.
 
-use crate::block::{self, Blocks};
+use crate::block::{self, Blocks, Lexed};
+use rerail_simd8::swar::{self, Class};
 
 /// Why the parser left a file to tree-sitter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +181,10 @@ pub fn decode(src: &[u8], at: usize) -> Option<(char, usize)> {
 /// Unicode's `Alphabetic` is `\p{L}`. Any other character past ASCII in a name is refused.
 fn letter(c: char) -> Option<bool> {
     let u = c as u32;
-    let sure = matches!(u, 0xc0..=0x24f | 0x370..=0x3ff | 0x400..=0x4ff | 0x3040..=0x30ff | 0x4e00..=0x9fff | 0xac00..=0xd7a3)
+    // Note: tree-sitter-kotlin's compiled parser.c only includes the First/Last endpoints
+    // of CJK (`0x4e00`, `0x9fff`) and Hangul (`0xac00`, `0xd7a3`) rather than their ranges,
+    // so refuse CJK/Hangul identifiers to match tree-sitter-kotlin's parser table.
+    let sure = matches!(u, 0xc0..=0x24f | 0x370..=0x3ff | 0x400..=0x4ff | 0x3040..=0x30ff)
         && u != 0xd7
         && u != 0xf7
         && u != 0x37e
@@ -194,6 +198,87 @@ fn letter(c: char) -> Option<bool> {
         None
     }
 }
+
+/// Digit classes (`swar::class_end`, 8 bytes a step) and a quoted name's body (any byte but
+/// `` ` `` and a line end).
+static DEC: Class = swar::class_of(b"0123456789");
+static HEX: Class = swar::class_of(b"0123456789abcdefABCDEF");
+static BIN: Class = swar::class_of(b"01");
+static TICK_BODY: Class = {
+    let mut t = [true; 256];
+    t[b'`' as usize] = false;
+    t[b'\n' as usize] = false;
+    t[b'\r' as usize] = false;
+    t
+};
+
+/// Bytes that start a name (`[A-Za-z_]`; one past ASCII goes the long way).
+static NAME_START: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut c = 0;
+    while c < 256 {
+        t[c] = (c as u8).is_ascii_alphabetic() || c == b'_' as usize;
+        c += 1;
+    }
+    t
+};
+
+// The bytes after a one-byte token that make it longer (`FOLLOW`'s bits, a token's `ONE`).
+const F_DOT: u16 = 1;
+const F_COLON: u16 = 2;
+const F_EQ: u16 = 4;
+const F_BANG: u16 = 8;
+const F_PLUS: u16 = 16;
+const F_MINUS: u16 = 32;
+const F_GT: u16 = 64;
+const F_AMP: u16 = 128;
+const F_DIGIT: u16 = 256;
+
+static FOLLOW: [u16; 256] = {
+    let mut t = [0u16; 256];
+    t[b'.' as usize] = F_DOT;
+    t[b':' as usize] = F_COLON;
+    t[b'=' as usize] = F_EQ;
+    t[b'!' as usize] = F_BANG;
+    t[b'+' as usize] = F_PLUS;
+    t[b'-' as usize] = F_MINUS;
+    t[b'>' as usize] = F_GT;
+    t[b'&' as usize] = F_AMP;
+    let mut d = b'0';
+    while d <= b'9' {
+        t[d as usize] = F_DIGIT;
+        d += 1;
+    }
+    t
+};
+
+/// A one-byte token by its byte (`token_at`'s): its kind, and the next bytes that make it another
+/// (`u16::MAX`: no one-byte token, or one read the long way).
+static ONE: [(T, u16); 256] = {
+    let mut t = [(T::Eof, u16::MAX); 256];
+    t[b'(' as usize] = (T::LParen, 0);
+    t[b')' as usize] = (T::RParen, 0);
+    t[b'[' as usize] = (T::LBracket, 0);
+    t[b']' as usize] = (T::RBracket, 0);
+    t[b'{' as usize] = (T::LBrace, 0);
+    t[b'}' as usize] = (T::RBrace, 0);
+    t[b';' as usize] = (T::Semi, 0);
+    t[b',' as usize] = (T::Comma, 0);
+    t[b'@' as usize] = (T::At, 0);
+    t[b'?' as usize] = (T::Question, F_DOT | F_COLON);
+    t[b':' as usize] = (T::Colon, F_COLON);
+    t[b'.' as usize] = (T::Dot, F_DOT | F_DIGIT);
+    t[b'=' as usize] = (T::Eq, F_EQ);
+    t[b'!' as usize] = (T::Bang, F_EQ | F_BANG);
+    t[b'+' as usize] = (T::Plus, F_PLUS | F_EQ);
+    t[b'-' as usize] = (T::Minus, F_MINUS | F_EQ | F_GT);
+    t[b'*' as usize] = (T::Star, F_EQ);
+    t[b'%' as usize] = (T::Percent, F_EQ);
+    t[b'&' as usize] = (T::Amp, F_AMP);
+    t[b'<' as usize] = (T::Lt, F_EQ);
+    t[b'>' as usize] = (T::Gt, F_EQ);
+    t
+};
 
 /// An automatic semicolon (the external scanner's `_automatic_semicolon`) where the parser's state
 /// takes one.
@@ -250,6 +335,11 @@ impl<'s> Lexer<'s> {
     /// token starts, and whether a line end is in the white space passed.
     #[inline]
     pub fn skip(&self, mut at: usize, extras: &mut Vec<(u32, u32, u32)>) -> R<(usize, bool)> {
+        // A token touching the last one (`f(`, `.b`): no white space, no comment.
+        if let Some(&c) = self.src.get(at)
+            && c < 0x80 && c != b'/' && !block::is_space(c) {
+                return Ok((at, false));
+            }
         let mut nl = false;
         loop {
             loop {
@@ -276,7 +366,8 @@ impl<'s> Lexer<'s> {
         }
     }
 
-    /// The comment starting at `at`, if one does; an unclosed `/*` refused. Block comments nest.
+    /// The comment starting at `at`, if one does. Block comments nest; an unclosed `/*` runs to
+    /// the file's end (matching tree-sitter-kotlin's scanner).
     #[inline]
     pub fn comment(&self, at: usize) -> R<Option<Extra>> {
         if self.at(at) != b'/' {
@@ -291,10 +382,10 @@ impl<'s> Lexer<'s> {
                 }
                 Ok(Some(Extra { start: at as u32, end: end as u32, block: false }))
             }
-            b'*' => match self.block_comment_end(at) {
-                Some(end) => Ok(Some(Extra { start: at as u32, end: end as u32, block: true })),
-                None => Err(Refusal::Lex(at as u32)),
-            },
+            b'*' => {
+                let end = self.block_comment_end(at).unwrap_or(self.src.len());
+                Ok(Some(Extra { start: at as u32, end: end as u32, block: true }))
+            }
             _ => Ok(None),
         }
     }
@@ -333,6 +424,55 @@ impl<'s> Lexer<'s> {
         }
     }
 
+    /// Tokens from `at` on into `out`, a block at a time (`Blocks::lex_blocks`): names and
+    /// one-byte punctuation straight from the block's masks and two tables, every other token by
+    /// `token`. Returns where the next is to be read from; at least `min` tokens are made unless
+    /// the text ends.
+    pub fn lex_run(&self, at: usize, out: &mut Vec<Tok>, min: usize, extras: &mut Vec<(u32, u32, u32)>) -> R<usize> {
+        let src = self.src;
+        self.blocks.lex_blocks(
+            at,
+            out,
+            min,
+            extras,
+            #[inline(always)]
+            |extras, pos, run, nl| {
+                let c = src[pos];
+                let tok = |kind, word, tick, e: usize| Ok(Lexed::Tok(Tok { kind, word, nl, tick, start: pos as u32, end: e as u32 }, e));
+                if NAME_START[c as usize] {
+                    // A name of ASCII bytes (past the block too), ended before ASCII.
+                    let e = if run == usize::MAX { self.blocks.word_end(pos) } else { pos + run };
+                    if self.at(e) < 0x80 {
+                        return tok(T::Name, word(src, pos, e), false, e);
+                    }
+                } else {
+                    let (kind, bad) = ONE[c as usize];
+                    if bad != u16::MAX && FOLLOW[self.at(pos + 1) as usize] & bad == 0 {
+                        return tok(kind, 0, false, pos + 1);
+                    }
+                    if c >= 0x80 {
+                        // White space past ASCII is refused (`skip`): the long way.
+                        return Ok(Lexed::Slow);
+                    }
+                    if c == b'/'
+                        && let Some(x) = self.comment(pos)? {
+                            let kind = if x.block { crate::K::MultilineComment } else { crate::K::LineComment };
+                            extras.push((crate::tw::key(kind, 0, true), x.start, x.end));
+                            return Ok(Lexed::Extra(x.end as usize));
+                        }
+                }
+                // Any other token from its first byte, as `token` reads it there.
+                let (kind, e, word, tick) = self.token_at(pos)?;
+                tok(kind, word, tick, e)
+            },
+            |extras, gap, nl| {
+                let mut t = self.token(gap, extras)?;
+                t.nl |= nl;
+                Ok((t, t.end as usize, t.kind == T::Eof))
+            },
+        )
+    }
+
     /// The next token from `at`, white space and comments passed.
     #[inline]
     pub fn token(&self, at: usize, extras: &mut Vec<(u32, u32, u32)>) -> R<Tok> {
@@ -357,10 +497,7 @@ impl<'s> Lexer<'s> {
                 return Ok((Name, end, code, tick));
             }
             b'`' => {
-                let mut i = s + 1;
-                while i < self.src.len() && !matches!(self.src[i], b'`' | b'\n' | b'\r') {
-                    i += 1;
-                }
+                let i = swar::class_end(self.src, s + 1, &TICK_BODY);
                 if i == s + 1 || self.at(i) != b'`' {
                     return refuse;
                 }
@@ -391,10 +528,13 @@ impl<'s> Lexer<'s> {
                 Some(end) => return Ok((Char, end, 0, false)),
                 None => return refuse,
             },
-            b'#' if (s == 0 || (s == 3 && self.src.starts_with("\u{feff}".as_bytes())))
-                && next == b'!' => {
+            b'#' if s == 0 || (s == 3 && self.src.starts_with("\u{feff}".as_bytes())) => {
+                if next == b'!' {
                     (Shebang, 2)
+                } else {
+                    return refuse;
                 }
+            }
             b'(' => (LParen, 1),
             b')' => (RParen, 1),
             b'[' => (LBracket, 1),
@@ -510,19 +650,14 @@ impl<'s> Lexer<'s> {
 
     /// `DEC_DIGITS` from `i` (`[0-9]+` runs with runs of `_` between them): its end, `None` where no
     /// digit starts it.
-    fn digits(&self, mut i: usize, digit: impl Fn(u8) -> bool) -> Option<usize> {
-        if !digit(self.at(i)) {
+    fn digits(&self, mut i: usize, digit: &Class) -> Option<usize> {
+        if !digit[self.at(i) as usize] {
             return None;
         }
         loop {
-            while digit(self.at(i)) {
-                i += 1;
-            }
-            let mut k = i;
-            while self.at(k) == b'_' {
-                k += 1;
-            }
-            if k > i && digit(self.at(k)) {
+            i = swar::class_end(self.src, i, digit);
+            let k = swar::run_end(self.src, i, b'_');
+            if k > i && digit[self.at(k) as usize] {
                 i = k;
                 continue;
             }
@@ -536,24 +671,23 @@ impl<'s> Lexer<'s> {
             return None;
         }
         let k = if matches!(self.at(i + 1), b'+' | b'-') { i + 2 } else { i + 1 };
-        self.digits(k, |c| c.is_ascii_digit())
+        self.digits(k, &DEC)
     }
 
     /// A number at `s` (a digit, or a `.` before one): the longest of the grammar's literals. A
     /// `long_literal`'s `L` and an `unsigned_literal`'s suffix are tokens of their own.
     fn number(&self, s: usize) -> R<(T, usize, u8, bool)> {
-        let dec = |c: u8| c.is_ascii_digit();
         let (c0, c1) = (self.at(s), self.at(s + 1));
         if c0 == b'0' && matches!(c1, b'x' | b'X')
-            && let Some(e) = self.digits(s + 2, |c| c.is_ascii_hexdigit()) {
+            && let Some(e) = self.digits(s + 2, &HEX) {
                 return Ok((T::Hex, e, 0, false));
             }
         if c0 == b'0' && matches!(c1, b'b' | b'B')
-            && let Some(e) = self.digits(s + 2, |c| c == b'0' || c == b'1') {
+            && let Some(e) = self.digits(s + 2, &BIN) {
                 return Ok((T::Bin, e, 0, false));
             }
         let mut best = (T::Int, s);
-        let int = if c0 == b'.' { None } else { self.digits(s, dec) };
+        let int = if c0 == b'.' { None } else { self.digits(s, &DEC) };
         if let Some(e) = int {
             best = (T::Int, e);
             if let Some(x) = self.exponent(e) {
@@ -566,7 +700,7 @@ impl<'s> Lexer<'s> {
         // `DEC_DIGITS? '.' DEC_DIGITS REAL_EXPONENT? [fF]?`.
         let dot = int.unwrap_or(s);
         if self.at(dot) == b'.'
-            && let Some(f) = self.digits(dot + 1, dec) {
+            && let Some(f) = self.digits(dot + 1, &DEC) {
                 let x = self.exponent(f).unwrap_or(f);
                 let x = if matches!(self.at(x), b'f' | b'F') { x + 1 } else { x };
                 if x > best.1 {
@@ -834,17 +968,15 @@ impl<'s> Lexer<'s> {
                     b'i' => return (if self.word_at(i, b"import") { Asi::Zero } else { Asi::No }, from as u32),
                     b'/' if matches!(self.at(i + 1), b'/' | b'*') => {
                         // The scanner declines; the comment is lexed; the scanner runs again after it.
+                        // `line_comment` is `//.*`, which reads `\r` and stops only at `\n`.
                         let end = if self.at(i + 1) == b'/' {
                             let mut k = i + 2;
-                            while k < n && !matches!(self.src[k], b'\n' | b'\r') {
+                            while k < n && self.src[k] != b'\n' {
                                 k += 1;
                             }
                             k
                         } else {
-                            match self.block_comment_end(i) {
-                                Some(e) => e,
-                                None => return (Asi::No, from as u32),
-                            }
+                            self.block_comment_end(i).unwrap_or(n)
                         };
                         from = end;
                         continue 'call;
@@ -883,7 +1015,7 @@ impl<'s> Lexer<'s> {
                         // it marks the token's end past the comment, the comment is lost: a
                         // zero-width comment there (and the scanner asked again from there), or a
                         // semicolon there.
-                        let Some(end) = self.block_comment_end(i) else { return (Asi::No, from as u32) };
+                        let end = self.block_comment_end(i).unwrap_or(n);
                         let mut k = end;
                         while space(self.at(k)) {
                             k += 1;
@@ -900,7 +1032,12 @@ impl<'s> Lexer<'s> {
                             _ => return zero,
                         };
                         if comment {
-                            lost.push((i as u32, k as u32));
+                            // `tree-sitter-kotlin`'s `scanner.c` only collapses the comment span
+                            // to zero-width `(k, k)` when `while (iswspace) skip(lexer)` actually
+                            // executes (`k > end`); when `k == end` (e.g. `*//*`), the full span stays.
+                            if k > end {
+                                lost.push((i as u32, k as u32));
+                            }
                             from = k;
                             continue 'call;
                         }
@@ -910,19 +1047,25 @@ impl<'s> Lexer<'s> {
                     _ => Asi::No,
                 },
                 b'+' | b'-' => return zero,
-                b'!'
-                    if self.at(i + 1) == b'=' => {
+                b'!' => {
+                    if self.at(i + 1) == b'=' {
                         Asi::No
+                    } else {
+                        return zero;
                     }
+                }
                 b'b' if cx.by && self.word_at(i, b"by") => Asi::No,
                 b'e' if self.word_at(i, b"else") && !self.else_arrow(i) => Asi::No,
                 b'a' if self.word_at(i, b"as") => Asi::No,
                 b'w' if self.word_at(i, b"where") => Asi::No,
                 b'i' | b'p' if cx.ctor && self.modifier_then_constructor(i) => Asi::No,
-                b'c' if cx.ctor
-                    && self.word_at(i, b"constructor") => {
+                b'c' if cx.ctor => {
+                    if self.word_at(i, b"constructor") {
                         Asi::Ctor
+                    } else {
+                        return zero;
                     }
+                }
                 b'c' if self.word_at(i, b"catch") => Asi::No,
                 b'f' if self.word_at(i, b"finally") => Asi::No,
                 b'@' if cx.ctor && self.annotation_then_constructor(i) => Asi::No,
@@ -930,6 +1073,76 @@ impl<'s> Lexer<'s> {
                 _ => return zero,
             };
             return (a, from as u32);
+        }
+    }
+}
+
+#[cfg(test)]
+mod block_lexer_tests {
+    use super::*;
+
+    type Run = (Vec<String>, Vec<(u32, u32, u32)>, Option<Refusal>);
+
+    /// The tokens, the comments and the refusal from `at`, by the token loop (`token` a token at
+    /// a time) and by the block lexer (`lex_run`).
+    fn both(src: &[u8], at: usize) -> [Run; 2] {
+        let lx = Lexer::new(src);
+        let one = {
+            let (mut toks, mut extras, mut at) = (Vec::new(), Vec::new(), at);
+            let r = loop {
+                match lx.token(at, &mut extras) {
+                    Ok(t) => {
+                        toks.push(format!("{t:?}"));
+                        if t.kind == T::Eof {
+                            break None;
+                        }
+                        at = t.end as usize;
+                    }
+                    Err(e) => break Some(e),
+                }
+            };
+            (toks, extras, r)
+        };
+        let run = {
+            let (mut toks, mut extras, mut at) = (Vec::new(), Vec::new(), at);
+            let r = loop {
+                match lx.lex_run(at, &mut toks, 3, &mut extras) {
+                    Ok(next) => {
+                        if toks.last().is_some_and(|t: &Tok| t.kind == T::Eof) {
+                            break None;
+                        }
+                        at = next;
+                    }
+                    Err(e) => break Some(e),
+                }
+            };
+            (toks.iter().map(|t| format!("{t:?}")).collect(), extras, r)
+        };
+        [one, run]
+    }
+
+    #[test]
+    fn the_block_lexer_is_the_token_loop() {
+        // Texts of the bytes the lexer treats apart, long enough to cross blocks.
+        let alphabet: &[&[u8]] = &[b"a", b"bc", b"_x9", b"fun", b"val", b"0", b"12", b"1.5", b" ", b"  ", b"\n", b"\r\n", b"\t", b"//c\n", b"/*c*/", b"/*\n*/", b"\"s\"", b"\"$a\"", b"'c'", b"`n`", b".", b"..", b"?", b"?.", b"?:", b":", b"::", b"=", b"==", b"!", b"!!", b"+", b"++", b"-", b"->", b"*", b"/", b"%", b"&", b"&&", b"|", b"||", b"<", b">", b"(", b")", b"[", b"]", b"{", b"}", b";", b",", b"@", b"$", b"\xc3\xa9", b"\xe2\x80\x83", b"\xe3\x81\x82", b"#"];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..3000 {
+            let n = (next() % 200) as usize;
+            let mut src = Vec::new();
+            while src.len() < n {
+                src.extend_from_slice(alphabet[(next() % alphabet.len() as u64) as usize]);
+            }
+            let starts: Vec<usize> = if round % 10 == 0 { (0..=src.len()).collect() } else { vec![0] };
+            for at in starts {
+                let [one, run] = both(&src, at);
+                assert_eq!(one, run, "{:?} from {at}", String::from_utf8_lossy(&src));
+            }
         }
     }
 }

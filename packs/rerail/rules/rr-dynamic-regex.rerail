@@ -1,0 +1,99 @@
+.policy "rr-dynamic-regex" revision 1
+.engine "0.3.0"
+.description "Avoid building regex patterns dynamically with cat() or @concat() from runtime variables because each row recompiles the regex."
+.language rr
+.mode log
+.scope include "**/*.rerail"
+
+// Compiling a regex per row via `match(cat("^", name, "$"), s)` or `@rx_matches(s, @concat(...))` defeats the
+// engine's compiled DFA/ByteNfa cache and makes matching orders of magnitude slower (or panics on unescaped
+// metacharacters). Use literal prefix/suffix/contains/cat decompositions, or capture the token with a constant regex
+// and join on the captured string.
+
+.violation dynamic_regex_pattern(at: node, fn: symbol) code "RR513"
+    "{fn} builds a regex pattern dynamically with cat/@concat from a variable: use a constant regex with a capture group or literal prefix/suffix/cat matching instead"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+.decl clause_node(c: node)
+clause_node(c) :- kind(c, "clause"), !in_test(c).
+
+// User-configured regex option variables (from option/option_item or helper relations/assignments/captures
+// derived from them) are unavoidably dynamic; exempt concat expressions whose only variables come from config options.
+.decl option_name_rel(r: symbol)
+option_name_rel("option"). option_name_rel("option_item"). option_name_rel("vue_opt_pattern").
+
+// Non-recursive helper edges for propagating option variables without loop-invariant AST work in recursion.
+.decl head_col_var(d: doc, c: node, r: symbol, i: number, x: symbol)
+head_col_var(d, c, r, i, x) :- clause_node(c), docof(c, d), field(c, "head", hd), field(hd, "relation", rn), text(rn, r),
+    field(hd, "arguments", hal), child(hal, hv, i), kind(hv, "variable"), text(hv, x).
+.decl body_col_var(d: doc, c: node, r: symbol, i: number, x: symbol)
+body_col_var(d, c, r, i, x) :- clause_node(c), docof(c, d), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", rn), text(rn, r), field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x).
+.decl assign_var_dep(c: node, x: symbol, u: symbol)
+assign_var_dep(c, x, u) :- clause_node(c), field(c, "body", b), kind(q, "comparison"), within(q, b), op(q, "="),
+    ((field(q, "left", lv), field(q, "right", re)) ; (field(q, "right", lv), field(q, "left", re))),
+    kind(lv, "variable"), text(lv, x), kind(rv, "variable"), within(rv, re), text(rv, u).
+.decl match_cap_dep(c: node, x: symbol, u: symbol)
+match_cap_dep(c, x, u) :- clause_node(c), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", rn), (text(rn, "match") ; text(rn, "match_all") ; text(rn, "match_group")),
+    field(a, "arguments", al), child(al, pat, 0), kind(pat, "string"), text(pat, ps),
+    child(al, subj, 1), kind(subj, "variable"), text(subj, u),
+    match_all("\\(\\?<(?<x>[A-Za-z_][A-Za-z0-9_]*)>", ps).
+
+.decl option_var(c: node, x: symbol)
+option_var(c, x) :- body_col_var(_, c, r, _, x), option_name_rel(r).
+option_var(c, x) :- option_rel_col(d, r, i), body_col_var(d, c, r, i, x).
+option_var(c, x) :- option_var(c, u), assign_var_dep(c, x, u).
+option_var(c, x) :- option_var(c, u), match_cap_dep(c, x, u).
+.decl option_rel_col(d: doc, r: symbol, i: number)
+option_rel_col(d, r, i) :- option_var(c, x), head_col_var(d, c, r, i, x).
+
+// concat_expr(c, e): expression e inside clause c is `cat(...)` or `@concat(...)` containing at least one non-option variable.
+.decl concat_expr(c: node, e: node)
+concat_expr(c, e) :- clause_node(c), field(c, "body", b), (kind(e, "call") ; kind(e, "functor_call")), within(e, b),
+    field(e, "function", f), (text(f, "cat") ; text(f, "concat")), field(e, "arguments", al),
+    kind(v, "variable"), within(v, al), text(v, x), !option_var(c, x).
+
+// dyn_pat_var(c, p): in clause c, variable p is assigned from a dynamic `cat`/`@concat` expression.
+.decl dyn_pat_var(c: node, p: symbol)
+dyn_pat_var(c, p) :- clause_node(c), field(c, "body", b), kind(q, "comparison"), within(q, b), op(q, "="),
+    ((field(q, "left", v), field(q, "right", e)) ; (field(q, "right", v), field(q, "left", e))),
+    kind(v, "variable"), text(v, p), concat_expr(c, e).
+
+// Regex atom `match` / `match_all` / `match_group`: pattern is argument 0.
+.decl rx_atom_pat(c: node, a: node, fn: symbol, pat: node)
+rx_atom_pat(c, a, fn, pat) :- clause_node(c), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", rn), text(rn, fn), (fn = "match" ; fn = "match_all" ; fn = "match_group"),
+    field(a, "arguments", al), child(al, pat, 0).
+
+// Regex functor `@rx_matches` / `@rx_replace` / `@rx_extract` / `@rx_find`: pattern is argument 1.
+.decl rx_fn_pat(c: node, k: node, fn: symbol, pat: node)
+rx_fn_pat(c, k, fn, pat) :- clause_node(c), field(c, "body", b), kind(k, "functor_call"), within(k, b),
+    field(k, "function", f), text(f, fn), match("rx_[a-z_]+", fn),
+    field(k, "arguments", al), child(al, pat, 1).
+
+dynamic_regex_pattern(a, fn) :- rx_atom_pat(c, a, fn, pat), concat_expr(c, pat).
+dynamic_regex_pattern(a, fn) :- rx_atom_pat(c, a, fn, pat), kind(pat, "variable"), text(pat, p), dyn_pat_var(c, p).
+dynamic_regex_pattern(k, fn) :- rx_fn_pat(c, k, fn, pat), concat_expr(c, pat).
+dynamic_regex_pattern(k, fn) :- rx_fn_pat(c, k, fn, pat), kind(pat, "variable"), text(pat, p), dyn_pat_var(c, p).
+
+.test dynamic_regex_is_reported exactly
+    .fixture "dynrx.rerail" ```
+        .decl bad1(n: node, name: symbol)
+        bad1(n, name) :- kind(n, "comment"), target(name), match(cat(".*\\b", name, "\\b.*"), n).
+        .decl bad2(n: node, name: symbol)
+        bad2(n, name) :- kind(n, "comment"), text(n, t), target(name), p = @concat("^", name), @rx_matches(t, p) = 1.
+        .decl ok1(n: node, name: symbol)
+        ok1(n, name) :- kind(n, "comment"), match(".*\\b(?<w>[A-Za-z_]+)\\b.*", n), text(w, name), target(name).
+        .decl opt_pat(p: symbol)
+        opt_pat(p) :- option_item("patterns", _, raw), p = @replace_all(raw, "\\*", ".*").
+        .decl ok_opt(n: node)
+        ok_opt(n) :- opt_pat(p), text(n, t), match(cat("(?i)", p), t).
+        .decl ok_opt_cap(n: node)
+        ok_opt_cap(n) :- option_item("ignore", _, raw), match("/(?<re>.*)/", raw), text(n, t), match(cat(".*", re, ".*"), t).
+        ```
+    .expect RR513 at "dynrx.rerail":2
+    .expect RR513 at "dynrx.rerail":4
+.end

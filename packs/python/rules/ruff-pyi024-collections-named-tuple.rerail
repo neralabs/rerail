@@ -1,4 +1,5 @@
 .policy "ruff-pyi024-collections-named-tuple" revision 2
+.engine "0.3.0"
 .description "Use typing.NamedTuple instead of collections.namedtuple; it lets each field carry a type annotation that type checkers can analyze."
 .language python
 .mode steer
@@ -21,9 +22,21 @@ PYI024(e) :- case_value_name(e, q), (q = "collections.namedtuple" ; prefix("coll
 // tree-sitter reads `[*collections.namedtuple]` as the attribute `namedtuple` of the splat `*collections`; Ruff's
 // attribute starts after the `*`, at `collections`.
 PYI024(r) :- attr_of(_, s, "namedtuple"), kind(s, "list_splat"), child(s, r, 0), ruff_qual(r, "collections").
+PYI024(e) :- ann_nt_ref_out(e).
+// References to `collections.namedtuple` inside string annotations (`def a(self) -> "namedtuple":`),
+// read in the annotation context (decision 0597).
+.decl ann_nt_qn(e: node, q: symbol)
+ann_nt_qn(e, q) :- ann_in(e, _), kind(e, "identifier"), look(e, x, s), ibind(s, x, q).
+ann_nt_qn(e, @dot(q, a)) :- ann_in(e, _), attr_of(e, o, a), ann_nt_qn(o, q).
+.decl ann_nt_ref(e: node)
+ann_nt_ref(e) :- ann_nt_qn(e, "collections.namedtuple").
+.context annotation of python roots ann_tree exports ann_nt_ref
+.from annotation ann_nt_ref as ann_nt_ref_out
 // deleted(e, x): an unconditional `del x` comes between the import and the read e, which then reads nothing.
+.decl last_imp_before(e: node, s: node, x: symbol, a: node)
+last_imp_before(e, s, x, a) :- look(e, x, s), a = max imp : { binding(s, x, imp, "import"), imp < e }.
 .decl deleted(e: node, x: symbol)
-deleted(e, x) :- look(e, x, s), del_site(s, n, st), text(n, x), st < e,
-    count : { binding(s, x, a, "import"), st < a, a < e } = 0.
+deleted(e, x) :- look(e, x, s), del_site(s, n, st), text(n, x), st < e, !last_imp_before(e, s, x, _).
+deleted(e, x) :- look(e, x, s), del_site(s, n, st), text(n, x), st < e, last_imp_before(e, s, x, a), a <= st.
 .decl root_deleted(e: node)  // the name at the root of attribute chain e is deleted
 root_deleted(e) :- chain_root(e, r), ast_name(r, x), deleted(r, x).

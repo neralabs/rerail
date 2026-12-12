@@ -1,4 +1,5 @@
 .policy "next-practice-revalidate-unknown-target" revision 1
+.engine "0.3.0"
 .description "Revalidate a route the app has; a misspelt, renamed or untyped revalidatePath target refreshes nothing, and readers keep serving stale data."
 .language typescript
 .mode steer
@@ -50,9 +51,9 @@ UntypedPattern(c, p) :- rut_untyped_pattern(c), rut_arg(c, 0, a), text(a, p), do
     !rut_test_doc(d).
 // rut_next_doc(d): d is in a package that uses Next.js: the nearest package.json above it lists next
 // (dependencies, devDependencies or peerDependencies), not only an import that names next/cache.
-.decl rut_next_doc(d: number)
+.decl rut_next_doc(d: doc)
 rut_next_doc(d) :- doc(d, p, _), package_for(p, dir), rut_next_pkg(dir).
-.decl rut_next_pkg(dir: symbol)
+.decl rut_next_pkg(dir: symbol) no_inline
 rut_next_pkg(dir) :- package_field(dir, k, _),
     (k = "dependencies/next" ; k = "devDependencies/next" ; k = "peerDependencies/next").
 
@@ -68,7 +69,7 @@ rut_call(c, x) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "
     text(p, x), rut_api(x).
 .decl rut_arg(c: node, i: number, a: node)
 rut_arg(c, i, a) :- rut_call(c, _), field(c, "arguments", args), child(args, a, i).
-.decl rut_test_doc(d: number)  // a test helper outside the scope's test globs: a browser-test runner's folder
+.decl rut_test_doc(d: doc)  // a test helper outside the scope's test globs: a browser-test runner's folder
 rut_test_doc(d) :- doc(d, p, _), match("(?:.*/)?(?:e2e|playwright|cypress)/.*", p).
 
 // ---- revalidatePath's path ------------------------------------------------------------------------------------

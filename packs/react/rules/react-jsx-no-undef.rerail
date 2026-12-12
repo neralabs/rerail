@@ -1,4 +1,5 @@
 .policy "react-jsx-no-undef" revision 2
+.engine "0.3.0"
 .description "Import or declare every component used in JSX in the same file; an undefined component name crashes at render."
 .language typescript
 .mode steer
@@ -83,20 +84,22 @@ escope(i) :- kind(i, "index_signature"), child(i, c, _), kind(c, "mapped_type_cl
 .decl sig_kind(k: symbol)  // TypeScript's function scopes with no body
 sig_kind("function_signature"). sig_kind("method_signature"). sig_kind("abstract_method_signature").
 sig_kind("function_type"). sig_kind("constructor_type"). sig_kind("call_signature"). sig_kind("construct_signature").
+.decl own_block_kind(k: symbol)
+own_block_kind(k) :- function_kind(k).
+own_block_kind("class_static_block"). own_block_kind("internal_module"). own_block_kind("module").
 .decl own_block(b: node)  // the `{ … }` of a function, static block or namespace: no scope of its own
-own_block(b) :- field(s, "body", b), kind(s, k), (function_kind(k) ; k = "class_static_block" ; k = "internal_module" ;
-    k = "module").
+own_block(b) :- field(s, "body", b), kind(s, k), own_block_kind(k).
 .decl named_fx(f: node, x: symbol)
 named_fx(f, x) :- kind(f, k), (k = "function_expression" ; k = "generator_function"), field(f, "name", n), text(n, x).
 // first_scope(d, s): the module's first child scope; first_child(s, c): the first scope directly inside s. Only in a
 // file with a JSX tag (tag_doc): first_var is read for a tag's name, in the tag's file.
-.decl tag_doc(d: number)
+.decl tag_doc(d: doc)
 tag_doc(d) :- tag_part(t), docof(t, d).
-.decl top_scope(d: number, s: node)
+.decl top_scope(d: doc, s: node)
 top_scope(d, s) :- tag_doc(d), escope(s), docof(s, d), !scope_up(s, _).
 .decl scope_up(c: node, s: node)  // s is the scope c is directly in
 scope_up(c, s) :- escope(c), docof(c, d), tag_doc(d), nearest(c, s, escope).
-.decl first_scope(d: number, s: node)
+.decl first_scope(d: doc, s: node)
 first_scope(d, s) :- tag_doc(d), a = min b : { top_scope(d, t), node(d, t, _, b, _) }, top_scope(d, s),
     node(d, s, _, a, _).
 .decl first_child(s: node, c: node)

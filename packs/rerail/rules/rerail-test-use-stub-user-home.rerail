@@ -1,4 +1,5 @@
 .policy "rerail-test-use-stub-user-home" revision 1
+.engine "0.3.0"
 .description "Use the shared stubUserHome helper in tests instead of stubbing HOME or USERPROFILE directly; it moves both so Windows never sees the real profile."
 .language typescript
 .mode steer
@@ -50,7 +51,7 @@ strip(e, x) :- deparen(e, x), !kind(x, "as_expression"), !kind(x, "satisfies_exp
 strip(e, x) :- deparen(e, a), (kind(a, "as_expression") ; kind(a, "satisfies_expression")), child(a, i, 0), strip(i, x).
 
 // const_value(d, x, v): `const x = v` in document d.
-.decl const_value(d: number, x: symbol, v: node)
+.decl const_value(d: doc, x: symbol, v: node)
 const_value(d, x, v) :- kind(dc, "variable_declarator"), field(dc, "name", nm), kind(nm, "identifier"), text(nm, x),
     field(dc, "value", v0), strip(v0, v), docof(dc, d).
 
@@ -73,7 +74,7 @@ process_env(e) :- kind(e, "identifier"), text(e, x), docof(e, d), const_value(d,
 process_env(e) :- kind(e, "identifier"), text(e, x), docof(e, d), env_destructured(d, x).
 
 // `const { env } = process` or `const { env: x } = process` binds x in document d.
-.decl env_destructured(d: number, x: symbol)
+.decl env_destructured(d: doc, x: symbol)
 env_destructured(d, "env") :- kind(dc, "variable_declarator"), field(dc, "name", p), kind(p, "object_pattern"),
     child(p, s, _), kind(s, "shorthand_property_identifier_pattern"), text(s, "env"),
     field(dc, "value", v0), deparen(v0, v), kind(v, "identifier"), text(v, "process"), docof(dc, d).

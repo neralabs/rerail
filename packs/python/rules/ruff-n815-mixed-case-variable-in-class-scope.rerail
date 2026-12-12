@@ -1,4 +1,5 @@
 .policy "ruff-n815-mixed-case-variable-in-class-scope" revision 2
+.engine "0.3.0"
 .description "Name class-level variables in snake_case instead of mixedCase, as PEP 8 recommends for variable names."
 .language python
 .mode steer

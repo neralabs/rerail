@@ -1,4 +1,5 @@
 .policy "ruff-ann001-missing-type-function-argument" revision 3
+.engine "0.3.0"
 .description "Annotate every function parameter with a type so type checkers can verify calls and readers know what the function accepts."
 .language python
 .mode steer

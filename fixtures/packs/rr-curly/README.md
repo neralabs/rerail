@@ -5,8 +5,7 @@ A fixture pack whose one rule, `eslint-curly`, is a copy of the JavaScript pack'
 rule, written in `.rerail`. To it the copy adds only
 a `.test` block. The rule reads two options (`option`, `option2`), offers a fix on each finding
 (`fix add_braces`, `fix drop_braces`) and names ESLint's, Oxlint's and Biome's suppression comments (`suppress eslint
-"curly"`, …). It includes the pack's own library file, `rules/tsx/statements.rerail`, a copy of the translations'
-library of that name.
+"curly"`, …). It includes core's `tsx/statements.rerail` library, as `packs/javascript/rules/eslint-curly.rerail` does.
 
 `rules/eslint-curly.rerail` is derived from ESLint (MIT, OpenJS Foundation and other contributors), as its source is,
 and `REUSE.toml` annotates it so; the pack's `license` names both licences. The pack is never published and never

@@ -7,7 +7,7 @@ description = "CPU time and counts by stage (RERAIL_PROF), shared by the engine 
 
 [features]
 default = ["all-languages", "dump-cli", "python-syntax-error", "tape-cache"]
-all-languages = ["lang-c", "lang-cpp", "lang-csharp", "lang-css", "lang-go", "lang-html", "lang-java", "lang-markdown"]
+all-languages = ["lang-c", "lang-cpp", "lang-csharp", "lang-css", "lang-go", "lang-html", "lang-java", "lang-kotlin", "lang-markdown", "lang-scala", "lang-swift"]
 lang-blade = []
 lang-csharp = []
 lang-css = []
@@ -18,12 +18,15 @@ lang-c = []
 lang-cpp = []
 lang-javascript = []
 lang-json = []
+lang-kotlin = []
 lang-markdown = []
 lang-php = []
 lang-python = []
 lang-rr = []
 lang-rust = []
+lang-scala = []
 lang-sql = []
+lang-swift = []
 lang-typescript = []
 lang-vue = []
 headless = []
@@ -34,17 +37,23 @@ system-allocator = []
 code-rule-profile = []
 p-anchor-corpus = []
 metal-tests = []
-test-hooks = ["rerail-rr-syntax/test-hooks"]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-context/test-hooks", "rerail-rr-syntax/test-hooks"]
 
 [target.'cfg(unix)'.dependencies]
 mimalloc = { version = "=0.1.52", default-features = false }
 libc = "0.2.189"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 [dependencies]
+# Its structures lie in blocks (`rerail_blocks::vector::Vector`, `maps`), as the engine\'s do.
+rerail-blocks = { path = "../blocks" }
+# The scratch survey's count of the heap's allocations (`rerail_vector::probe`, note t60), off unless asked for.
+rerail-vector = { path = "../vector" }
+rerail-section = { path = "../section" }
 rerail-accel = { path = "../../../accel" }
+rerail-context = { path = "../context" }
 base64 = "=0.22.1"
 ed25519-dalek = { version = "=3.0.0", default-features = false }
 ast-grep-core = "=0.51.0"
@@ -107,5 +116,6 @@ block = "0.1.6"
 metal = "0.33.0"
 
 [dev-dependencies]
+rerail-context = { path = "../context", features = ["test-hooks"] }
 # This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
 rerail-prof = { path = ".", features = ["test-hooks"] }

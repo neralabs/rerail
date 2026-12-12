@@ -1,4 +1,5 @@
 .policy "rerail-session-paths" revision 2
+.engine "0.3.0"
 .description "Resolve a session's storage root and model path in one place and pass them in, instead of re-reading the environment or rebuilding the defaults; copies disagree."
 .language typescript
 .mode steer

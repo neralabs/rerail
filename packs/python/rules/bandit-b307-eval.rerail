@@ -1,4 +1,5 @@
 .policy "bandit-b307-eval" revision 3
+.engine "0.3.0"
 .description "Avoid eval() calls in Python, including through import aliases; use ast.literal_eval() when you only need to parse literal values."
 .language python
 .mode steer

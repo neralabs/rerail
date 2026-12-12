@@ -1,4 +1,5 @@
 .policy "ruff-pyi018-unused-private-type-var" revision 2
+.engine "0.3.0"
 .description "Remove private type variables that are never used, or use them; an unused underscore-prefixed type variable is likely a mistake."
 .language python
 .mode steer

@@ -50,11 +50,11 @@
     "`{api}()` reads the incoming request inside a cache scope ({how} at {sp}:{s.line}). Next.js forbids that: it throws `next-request-in-use-cache` (with unstable_cache, an error that the function cannot depend on the request), on a dynamic route only when the route runs. Read `{api}()` in the caller, outside the cached function, and pass the value you need in as an argument so it becomes part of the cache key. If the result must differ per user and the value cannot be passed in, use 'use cache: private' instead of 'use cache'."
 RequestInCache(r, api, how, sp, a) :- rac_request(r, api), nearest(r, h, rac_fnkind),
     s = min x : { rac_runs(x, h) }, rac_scope(s, how, a), docof(a, d), rac_next_doc(d), doc(d, sp, _).
-.violation RequestReached(at: node, g: symbol, api: symbol, rp: symbol, r: node, how: symbol, sp: symbol, s: node)
+.violation RequestReached(at: node, g: symbol, api: symbol, rp: symbol, r: node_path, how: symbol, sp: symbol, s: node)
     "`{g}()` reads the incoming request (`{api}()` at {rp}:{r.line}) and is called inside a cache scope ({how} at {sp}:{s.line}). Next.js forbids that, and the restriction follows the call stack: it throws `next-request-in-use-cache` (with unstable_cache, an error that the function cannot depend on the request), on a dynamic route only when the route runs. Call `{g}()` in the caller, outside the cached function, and pass the value you need in as an argument so it becomes part of the cache key. If the result must differ per user and the value cannot be passed in, use 'use cache: private' instead of 'use cache'."
 RequestReached(c, g, api, rp, r, how, sp, a) :- rac_call_in(c, h), s = min x : { rac_runs(x, h) }, rac_scope(s, how, a),
-    field(c, "function", fn), text(fn, g), r = min y : { rac_callee(c, t), rac_reach(t, y) }, rac_request(r, api),
-    docof(r, rd), doc(rd, rp, _), docof(a, d), rac_next_doc(d), doc(d, sp, _).
+    field(c, "function", fn), text(fn, g), rac_call_hit(c, api, rp, r), !rac_call_hit_before(c, api, rp, r),
+    docof(a, d), rac_next_doc(d), doc(d, sp, _).
 .violation SearchParamsInCache(at: node, how: symbol, sp: symbol, s: node)
     "This page reads `searchParams`, request data, but is cached ({how} at {sp}:{s.line}). Next.js forbids that: it throws `next-request-in-use-cache`, or the prerender stalls until it times out. Take the cache off the page: read `searchParams` in the page and pass the values you need, as arguments, to a cached function or component."
 SearchParamsInCache(n, how, sp, a) :- rac_page_scope(s), rac_scope(s, how, a), rac_search_params(s, n), docof(a, d),
@@ -62,7 +62,7 @@ SearchParamsInCache(n, how, sp, a) :- rac_page_scope(s), rac_scope(s, how, a), r
 
 // rac_next_doc(d): d is in a package that uses Next.js: the nearest package.json above it lists next
 // (dependencies, devDependencies or peerDependencies), not only an import that names next/headers or next/cache.
-.decl rac_next_doc(d: number)
+.decl rac_next_doc(d: doc)
 rac_next_doc(d) :- doc(d, p, _), package_for(p, dir), rac_next_pkg(dir).
 .decl rac_next_pkg(dir: symbol)
 rac_next_pkg(dir) :- package_field(dir, k, _),
@@ -83,7 +83,7 @@ rac_scope(f, cat("'", t, "'"), st) :- rac_directive(f, st, t), rac_fn(f), rac_ca
 rac_scope(f, cat("'", t, "' at the top of the file"), st) :- kind(p, "program"), rac_directive(p, st, t), rac_cache_dir(t),
     rac_exported_fn(p, f).
 rac_scope(f, "unstable_cache", u) :- rac_unstable_cache(u, a), rac_unparen(a, f), rac_fn(f).
-rac_scope(f, "unstable_cache", u) :- rac_unstable_cache(u, a), kind(a, "identifier"), rac_name_fn(a, f).
+rac_scope(f, "unstable_cache", u) :- rac_unstable_cache(u, a), kind(a, "identifier"), rac_local_name_fn(a, f).
 .decl rac_unstable_cache(u: node, a: node)  // u is unstable_cache(a, …) from next/cache
 rac_unstable_cache(u, a) :- kind(u, "call_expression"), field(u, "function", fn), rac_ext(fn, "next/cache", "unstable_cache"),
     field(u, "arguments", as), child(as, a, 0).
@@ -116,31 +116,82 @@ rac_api("next/headers", "cookies"). rac_api("next/headers", "headers"). rac_api(
 rac_api("next-auth", "getServerSession"). rac_api("next-auth/next", "getServerSession").
 rac_api("@clerk/nextjs/server", "auth"). rac_api("@clerk/nextjs/server", "currentUser").
 rac_api("@kinde-oss/kinde-auth-nextjs/server", "getKindeServerSession").
+.decl rac_direct_request(r: node, api: symbol)
+rac_direct_request(r, y) :- kind(r, "call_expression"), field(r, "function", fn), rac_ext(fn, m, y), rac_api(m, y).
 .decl rac_request(r: node, api: symbol)
-rac_request(r, y) :- kind(r, "call_expression"), field(r, "function", fn), rac_ext(fn, m, y), rac_api(m, y).
+rac_request(r, y) :- rac_direct_request(r, y).
 // Auth.js v5: `auth` imported from the workspace file that destructures it from `NextAuth(…)`.
 rac_request(r, "auth") :- kind(r, "call_expression"), field(r, "function", fn), kind(fn, "identifier"), text(fn, x),
-    docof(r, d), rac_import(d, x, s, "auth"), rac_target(d, s, d2), rac_nextauth(d2).
+    docof(r, d), rac_nextauth_import(d, x).
+.decl rac_nextauth_import(d: doc, x: symbol) cross_file staged
+rac_nextauth_import(d, x) :- rac_import(d, x, s, "auth"), rac_target(d, s, d2), rac_nextauth(d2).
 // rac_nextauth(d): document d declares `const { auth, … } = NextAuth(…)`, NextAuth being next-auth's default export.
-.decl rac_nextauth(d: number)
+.decl rac_nextauth(d: doc)
 rac_nextauth(d) :- kind(v, "variable_declarator"), field(v, "name", pat), kind(pat, "object_pattern"), child(pat, n, _),
     kind(n, "shorthand_property_identifier_pattern"), text(n, "auth"), field(v, "value", c), kind(c, "call_expression"),
     field(c, "function", fn), kind(fn, "identifier"), text(fn, x), docof(v, d), rac_import(d, x, "next-auth", "default").
 // rac_call_in(c, h): c is a call written in h's own code (not in a function nested in h).
 .decl rac_call_in(c: node, h: node)
 rac_call_in(c, h) :- kind(c, "call_expression"), nearest(c, h, rac_fnkind).
-// rac_callee(c, g): call c runs workspace function g.
-.decl rac_callee(c: node, g: node)
-rac_callee(c, g) :- kind(c, "call_expression"), field(c, "function", fn), rac_name_fn(fn, g).
-// rac_reachable(g): g is a scope, or a function some code in a scope may call (bounds the call graph).
+// rac_local_callee(c, g): call c runs function g in the same file.
+.decl rac_local_callee(c: node, g: node)
+rac_local_callee(c, g) :- kind(c, "call_expression"), field(c, "function", fn), rac_local_name_fn(fn, g).
+// rac_imp_callee(c, d, s, y): call c in document d calls export y of imported specifier s.
+.decl rac_imp_callee(c: node, d: doc, s: symbol, y: symbol)
+rac_imp_callee(c, d, s, y) :- kind(c, "call_expression"), field(c, "function", fn), rac_imp_name(fn, d, s, y).
+// rac_reachable(g): g is a scope, an exported function, or a same-file function one of them calls.
 .decl rac_reachable(g: node)
 rac_reachable(s) :- rac_scope(s, _, _).
-rac_reachable(g) :- rac_sub(_, h), rac_call_in(c, h), rac_callee(c, g), !rac_own_cache(g), !rac_private(g),
+rac_reachable(g) :- rac_export_local(_, _, g), !rac_own_cache(g), !rac_private(g), !rac_server_fn(g).
+rac_reachable(g) :- rac_sub(_, h), rac_call_in(c, h), rac_local_callee(c, g), !rac_own_cache(g), !rac_private(g),
     !rac_server_fn(g).
-// rac_reach(g, r): calling g runs request call r: in g's code, or in a function g's code calls.
-.decl rac_reach(g: node, r: node)
-rac_reach(g, r) :- rac_sub(g, h), rac_request(r, _), nearest(r, h, rac_fnkind), !rac_own_cache(g).
-rac_reach(g, r) :- rac_sub(g, h), rac_call_in(c, h), rac_callee(c, t), t != g, rac_reach(t, r), !rac_own_cache(g).
+// rac_local_reach_req(g, r, api): calling g runs a direct request call r in the same file.
+.decl rac_local_reach_req(g: node, r: node, api: symbol)
+rac_local_reach_req(g, r, api) :- rac_sub(g, h), rac_direct_request(r, api), nearest(r, h, rac_fnkind), !rac_own_cache(g),
+    !rac_private(g), !rac_server_fn(g).
+rac_local_reach_req(g, r, api) :- rac_sub(g, h), rac_call_in(c, h), rac_local_callee(c, t), t != g,
+    rac_local_reach_req(t, r, api), !rac_own_cache(g), !rac_private(g), !rac_server_fn(g).
+// rac_local_reach_nextauth(g, r, s): calling g runs a call r to imported `auth` from specifier s in the same file.
+.decl rac_local_reach_nextauth(g: node, r: node, s: symbol)
+rac_local_reach_nextauth(g, r, s) :- rac_sub(g, h), rac_call_in(r, h), field(r, "function", fn), kind(fn, "identifier"),
+    text(fn, x), docof(r, d), rac_import(d, x, s, "auth"), !rac_own_cache(g), !rac_private(g), !rac_server_fn(g).
+rac_local_reach_nextauth(g, r, s) :- rac_sub(g, h), rac_call_in(c, h), rac_local_callee(c, t), t != g,
+    rac_local_reach_nextauth(t, r, s), !rac_own_cache(g), !rac_private(g), !rac_server_fn(g).
+// rac_local_reach_imp(g, d, s, y): calling g in document d reaches a call to imported export y of specifier s.
+.decl rac_local_reach_imp(g: node, d: doc, s: symbol, y: symbol)
+rac_local_reach_imp(g, d, s, y) :- rac_sub(g, h), rac_call_in(c, h), rac_imp_callee(c, d, s, y), !rac_own_cache(g),
+    !rac_private(g), !rac_server_fn(g).
+rac_local_reach_imp(g, d, s, y) :- rac_sub(g, h), rac_call_in(c, h), rac_local_callee(c, t), t != g,
+    rac_local_reach_imp(t, d, s, y), !rac_own_cache(g), !rac_private(g), !rac_server_fn(g).
+// Exported function summaries (per-file) and cross-file reachability (by doc and export name).
+.decl rac_exp_req(d: doc, x: symbol, api: symbol, rp: symbol, rw: node_path)
+rac_exp_req(d, x, api, rp, rw) :- rac_export_local(d, x, g), r = min y : { rac_local_reach_req(g, y, _) },
+    rac_local_reach_req(g, r, api), doc(d, rp, _), rw = @node_path(r).
+.decl rac_exp_nextauth(d: doc, x: symbol, s: symbol, rp: symbol, rw: node_path)
+rac_exp_nextauth(d, x, s, rp, rw) :- rac_export_local(d, x, g), r = min y : { rac_local_reach_nextauth(g, y, _) },
+    rac_local_reach_nextauth(g, r, s), doc(d, rp, _), rw = @node_path(r).
+.decl rac_exp_imp(d: doc, x: symbol, s: symbol, y: symbol)
+rac_exp_imp(d, x, s, y) :- rac_export_local(d, x, g), rac_local_reach_imp(g, d, s, y).
+.decl rac_xedge(d: doc, x: symbol, td: doc, tx: symbol) cross_file
+rac_xedge(d, x, td, tx) :- rac_exp_imp(d, x, s, y), rac_target(d, s, d2), rac_export_target(d2, y, td, tx).
+.decl rac_xreach(d: doc, x: symbol, api: symbol, rp: symbol, rw: node_path) cross_file
+rac_xreach(d, x, api, rp, rw) :- rac_exp_req(d, x, api, rp, rw).
+rac_xreach(d, x, "auth", rp, rw) :- rac_exp_nextauth(d, x, s, rp, rw), rac_target(d, s, d2), rac_nextauth(d2).
+rac_xreach(d, x, api, rp, rw) :- rac_xedge(d, x, td, tx), rac_xreach(td, tx, api, rp, rw).
+.decl rac_imp_req(d: doc, s: symbol, y: symbol, api: symbol, rp: symbol, rw: node_path) cross_file staged
+rac_imp_req(d, s, y, api, rp, rw) :- rac_spec(d, s), rac_target(d, s, d2), rac_export_target(d2, y, td, tx),
+    rac_xreach(td, tx, api, rp, rw).
+.decl rac_call_hit(c: node, api: symbol, rp: symbol, rw: node_path)
+rac_call_hit(c, api, rp, rw) :- rac_local_callee(c, t), rac_local_reach_req(t, r, api), docof(r, d), doc(d, rp, _),
+    rw = @node_path(r).
+rac_call_hit(c, "auth", rp, rw) :- rac_local_callee(c, t), rac_local_reach_nextauth(t, r, s), field(r, "function", fn),
+    kind(fn, "identifier"), text(fn, x), docof(r, d), rac_nextauth_import(d, x), doc(d, rp, _), rw = @node_path(r).
+rac_call_hit(c, api, rp, rw) :- rac_local_callee(c, t), rac_local_reach_imp(t, d, s, y), docof(c, d),
+    rac_imp_req(d, s, y, api, rp, rw).
+rac_call_hit(c, api, rp, rw) :- rac_imp_callee(c, d, s, y), docof(c, d), rac_imp_req(d, s, y, api, rp, rw).
+.decl rac_call_hit_before(c: node, api: symbol, rp: symbol, rw: node_path)
+rac_call_hit_before(c, api, rp, rw) :- rac_call_hit(c, api, rp, rw), rac_call_hit(c, api2, rp2, rw2),
+    (rp2 < rp ; rp2 = rp, rw2 < rw ; rp2 = rp, rw2 = rw, api2 < api).
 
 // ---- searchParams in a cached page -----------------------------------------------------------------------------
 // rac_page_scope(s): s is the default export of an App Router page: `app/**/page.*` or `src/app/**/page.*` from the
@@ -149,7 +200,7 @@ rac_reach(g, r) :- rac_sub(g, h), rac_call_in(c, h), rac_callee(c, t), t != g, r
 rac_page_scope(s) :- kind(p, "program"), docof(p, d), rac_app_page(d),
     child(p, e, _), kind(e, "export_statement"), op(e, "default"), (field(e, "declaration", s) ; field(e, "value", x),
     rac_unparen(x, s)), rac_fn(s).
-.decl rac_app_page(d: number)
+.decl rac_app_page(d: doc)
 rac_app_page(d) :- doc(d, p, _), package_for(p, ""), rac_next_pkg(""), match("(src/)?app/(.*/)?page\\.(tsx|ts|jsx|js)", p).
 rac_app_page(d) :- doc(d, p, _), package_for(p, dir), dir != "", rac_next_pkg(dir), prefix(cat(dir, "/"), p),
     rel = substr(p, strlen(dir) + 1, strlen(p) - strlen(dir) - 1), match("(src/)?app/(.*/)?page\\.(tsx|ts|jsx|js)", rel).
@@ -168,7 +219,7 @@ rac_props(s, p) :- rac_page_scope(s), field(s, "parameters", ps), child(ps, x, 0
     (field(x, "pattern", p) ; kind(x, "identifier"), p = x).
 
 // ---- test code -------------------------------------------------------------------------------------------------
-.decl rac_test_doc(d: number)
+.decl rac_test_doc(d: doc)
 rac_test_doc(d) :- doc(d, p, _), match("(.*/)?(__tests__|__mocks__|tests?|e2e)/.*|.*\\.(test|spec|stories|story)\\.[cm]?[jt]sx?", p).
 
 // ---- library candidate: directives and parentheses ------------------------------------------------------------
@@ -195,27 +246,27 @@ rac_unparen(e, x) :- kind(e, "parenthesized_expression"), child(e, c, _), !kind(
 //   rac_target(d, s, d2)   specifier s of document d is document d2: relative by path; `@/x` and `~/x` by file
 //                          layout, the nearest directory above d with x or src/x (create-next-app's `"@/*"` paths);
 //                          extensions .ts/.tsx/.js/.jsx/.mts and index files tried. Workspace packages are opaque.
-.decl rac_import(d: number, x: symbol, s: symbol, y: symbol)  // d binds local x to export y ("default", "*") of s
+.decl rac_import(d: doc, x: symbol, s: symbol, y: symbol)  // d binds local x to export y ("default", "*") of s
 rac_import(d, x, s, "default") :- rac_import_clause(i, c, d, s), child(c, id, _), kind(id, "identifier"), text(id, x).
 rac_import(d, x, s, y) :- rac_import_clause(i, c, d, s), child(c, n, _), kind(n, "named_imports"), child(n, sp, _),
     kind(sp, "import_specifier"), !op(sp, "type"), field(sp, "name", nm), text(nm, y),
     (field(sp, "alias", al), text(al, x) ; !field(sp, "alias", _), x = y).
 rac_import(d, x, s, "*") :- rac_import_clause(i, c, d, s), child(c, ns, _), kind(ns, "namespace_import"),
     child(ns, id, 0), text(id, x).
-.decl rac_import_clause(i: node, c: node, d: number, s: symbol)
+.decl rac_import_clause(i: node, c: node, d: doc, s: symbol)
 rac_import_clause(i, c, d, s) :- kind(i, "import_statement"), !op(i, "type"), field(i, "source", src), str(src, s),
     child(i, c, _), kind(c, "import_clause"), docof(i, d).
 .decl rac_ext(n: node, m: symbol, y: symbol)
 rac_ext(n, m, y) :- kind(n, "identifier"), text(n, x), docof(n, d), rac_import(d, x, m, y), y != "*", !prefix(".", m).
 rac_ext(n, m, y) :- kind(n, "member_expression"), field(n, "object", o), kind(o, "identifier"), text(o, x), docof(n, d),
     rac_import(d, x, m, "*"), !prefix(".", m), field(n, "property", p), text(p, y).
-.decl rac_name_fn(n: node, g: node)
-rac_name_fn(n, g) :- kind(n, "identifier"), text(n, x), docof(n, d), rac_top(d, x, g).
-rac_name_fn(n, g) :- kind(n, "identifier"), text(n, x), rac_inner(f, x, g), within(n, f).
-rac_name_fn(n, g) :- kind(n, "identifier"), text(n, x), docof(n, d), rac_import(d, x, s, y), y != "*",
-    rac_target(d, s, d2), rac_export(d2, y, g).
-rac_name_fn(n, g) :- kind(n, "member_expression"), field(n, "object", o), kind(o, "identifier"), text(o, x), docof(n, d),
-    rac_import(d, x, s, "*"), rac_target(d, s, d2), field(n, "property", p), text(p, y), rac_export(d2, y, g).
+.decl rac_local_name_fn(n: node, g: node)
+rac_local_name_fn(n, g) :- kind(n, "identifier"), text(n, x), docof(n, d), rac_top(d, x, g).
+rac_local_name_fn(n, g) :- kind(n, "identifier"), text(n, x), rac_inner(f, x, g), within(n, f).
+.decl rac_imp_name(n: node, d: doc, s: symbol, y: symbol)
+rac_imp_name(n, d, s, y) :- kind(n, "identifier"), text(n, x), docof(n, d), rac_import(d, x, s, y), y != "*".
+rac_imp_name(n, d, s, y) :- kind(n, "member_expression"), field(n, "object", o), kind(o, "identifier"), text(o, x),
+    docof(n, d), rac_import(d, x, s, "*"), field(n, "property", p), text(p, y).
 // rac_decl_fn(st, x, g): declaration st declares x as function g: `function x`, `const x = async () => …`, or
 // `const x = cache(async () => …)` with React's cache, which runs its function in the caller's request.
 .decl rac_decl_fn(st: node, x: symbol, g: node)
@@ -228,45 +279,56 @@ rac_decl_fn(st, x, g) :- kind(st, k), (k = "lexical_declaration" ; k = "variable
 rac_fn_value(e, g) :- rac_unparen(e, g), rac_fn(g).
 rac_fn_value(e, g) :- rac_unparen(e, c), kind(c, "call_expression"), field(c, "function", fn), rac_ext(fn, "react", "cache"),
     field(c, "arguments", as), child(as, a, 0), rac_unparen(a, g), rac_fn(g).
-.decl rac_top(d: number, x: symbol, g: node)  // a top-level function x of document d
+.decl rac_top(d: doc, x: symbol, g: node)  // a top-level function x of document d
 rac_top(d, x, g) :- kind(p, "program"), docof(p, d), child(p, st, _), rac_decl_fn(st, x, g).
 rac_top(d, x, g) :- kind(p, "program"), docof(p, d), child(p, e, _), kind(e, "export_statement"), field(e, "declaration", st),
     rac_decl_fn(st, x, g).
 .decl rac_inner(f: node, x: symbol, g: node)  // function x declared in function f's own code
 rac_inner(f, x, g) :- rac_decl_fn(st, x, g), nearest(st, f, rac_fnkind).
-.decl rac_export(d: number, x: symbol, g: node)  // document d exports function g as x
-rac_export(d, x, g) :- kind(p, "program"), docof(p, d), child(p, e, _), kind(e, "export_statement"),
+.decl rac_export_local(d: doc, x: symbol, g: node)  // document d locally exports function g as x
+rac_export_local(d, x, g) :- kind(p, "program"), docof(p, d), child(p, e, _), kind(e, "export_statement"),
     field(e, "declaration", st), rac_decl_fn(st, x, g), !op(e, "default").
-rac_export(d, "default", g) :- kind(p, "program"), docof(p, d), child(p, e, _), kind(e, "export_statement"), op(e, "default"),
+rac_export_local(d, "default", g) :- kind(p, "program"), docof(p, d), child(p, e, _), kind(e, "export_statement"), op(e, "default"),
     (field(e, "declaration", g), rac_fn(g) ; field(e, "value", v), rac_fn_value(v, g)).
-rac_export(d, "default", g) :- kind(p, "program"), docof(p, d), child(p, e, _), kind(e, "export_statement"), op(e, "default"),
+rac_export_local(d, "default", g) :- kind(p, "program"), docof(p, d), child(p, e, _), kind(e, "export_statement"), op(e, "default"),
     field(e, "value", v), kind(v, "identifier"), text(v, y), rac_top(d, y, g).
-rac_export(d, x, g) :- rac_export_spec(e, sp, d, y, x), !field(e, "source", _), rac_top(d, y, g).
-rac_export(d, x, g) :- rac_export_spec(e, sp, d, y, x), field(e, "source", src), str(src, s), rac_target(d, s, d2),
-    rac_export(d2, y, g).
-rac_export(d, x, g) :- kind(e, "export_statement"), field(e, "source", src), str(src, s), docof(e, d),
-    count : { child(e, c, _), (kind(c, "export_clause") ; kind(c, "namespace_export")) } = 0, rac_target(d, s, d2),
-    rac_export(d2, x, g), x != "default".
-.decl rac_export_spec(e: node, sp: node, d: number, y: symbol, x: symbol)  // `export { y as x }`
+rac_export_local(d, x, g) :- rac_export_spec(e, sp, d, y, x), !field(e, "source", _), rac_top(d, y, g).
+.decl rac_export_local_sym(d: doc, x: symbol)
+rac_export_local_sym(d, x) :- rac_export_local(d, x, g), !rac_own_cache(g), !rac_private(g), !rac_server_fn(g).
+.decl rac_reexport(d: doc, x: symbol, s: symbol, y: symbol)
+rac_reexport(d, x, s, y) :- rac_export_spec(e, _, d, y, x), field(e, "source", src), str(src, s).
+.decl rac_reexport_star(d: doc, s: symbol)
+rac_reexport_star(d, s) :- kind(e, "export_statement"), field(e, "source", src), str(src, s), docof(e, d),
+    count : { child(e, c, _), (kind(c, "export_clause") ; kind(c, "namespace_export")) } = 0.
+.decl rac_export_target(d: doc, x: symbol, td: doc, tx: symbol) cross_file
+rac_export_target(d, x, d, x) :- rac_export_local_sym(d, x).
+rac_export_target(d, x, td, tx) :- rac_reexport(d, x, s, y), rac_target(d, s, d2), rac_export_target(d2, y, td, tx).
+rac_export_target(d, x, td, tx) :- rac_reexport_star(d, s), rac_target(d, s, d2), rac_export_target(d2, x, td, tx),
+    x != "default".
+.decl rac_export_spec(e: node, sp: node, d: doc, y: symbol, x: symbol)  // `export { y as x }`
 rac_export_spec(e, sp, d, y, x) :- kind(e, "export_statement"), docof(e, d), child(e, c, _), kind(c, "export_clause"),
     child(c, sp, _), kind(sp, "export_specifier"), field(sp, "name", n), text(n, y),
     (field(sp, "alias", a), text(a, x) ; !field(sp, "alias", _), x = y).
-.decl rac_spec(d: number, s: symbol)  // a specifier imported or re-exported in d
+.decl rac_spec(d: doc, s: symbol)  // a specifier imported or re-exported in d
 rac_spec(d, s) :- kind(i, k), (k = "import_statement" ; k = "export_statement"), field(i, "source", src), str(src, s),
     docof(i, d).
-.decl rac_target(d: number, s: symbol, d2: number)
-rac_target(d, s, d2) :- rac_spec(d, s), prefix(".", s), doc(d, p, _), rac_file(@join(@dir(p), s), d2).
+.decl rac_rel_spec(d: doc, s: symbol, b: symbol)
+rac_rel_spec(d, s, @join(@dir(p), s)) :- rac_spec(d, s), prefix(".", s), doc(d, p, _).
+.decl rac_alias_spec(d: doc, s: symbol, rest: symbol)
+rac_alias_spec(d, s, rest) :- rac_spec(d, s), match("[@~]/(?<rest>.+)", s).
+.decl rac_target(d: doc, s: symbol, d2: doc) cross_file
+rac_target(d, s, d2) :- rac_rel_spec(d, s, b), rac_file(d2, b).
 rac_target(d, s, d2) :- rac_alias_hit(d, s, k, d2), k = max n : { rac_alias_hit(d, s, n, _) }.
-.decl rac_alias_hit(d: number, s: symbol, n: number, d2: number)  // the alias resolves under a directory n deep
-rac_alias_hit(d, s, strlen(a), d2) :- rac_spec(d, s), match("[@~]/(?<rest>.+)", s), doc(d, p, _), rac_anc(p, a),
+.decl rac_alias_hit(d: doc, s: symbol, n: number, d2: doc) cross_file  // the alias resolves under a directory n deep
+rac_alias_hit(d, s, strlen(a), d2) :- rac_alias_spec(d, s, rest), rac_anc(d, a),
     (a = "", (b = cat("src/", rest) ; b = rest) ; a != "", (b = cat(a, "/src/", rest) ; b = cat(a, "/", rest))),
-    rac_file(b, d2).
-.decl rac_anc(p: symbol, a: symbol)  // a is a directory above document p, "" for the root
-rac_anc(p, a) :- rac_spec(d, s), match("[@~]/.+", s), doc(d, p, _), match("(?<a>.*)/[^/]*", p).
-rac_anc(p, "") :- rac_spec(d, s), match("[@~]/.+", s), doc(d, p, _).
-rac_anc(p, a) :- rac_anc(p, b), match("(?<a>.*)/[^/]*", b).
-.decl rac_file(b: symbol, d2: number)  // module path b, as written without extension, is document d2
-rac_file(b, d2) :- doc(d2, f, _), rac_ext_name(e), strlen(f) > strlen(e), b = substr(f, 0, strlen(f) - strlen(e)),
+    rac_file(d2, b).
+.decl rac_anc(d: doc, a: symbol)  // a is a directory above document d, "" for the root
+rac_anc(d, a) :- rac_spec(d, s), match("[@~]/.+", s), doc(d, p, _), match("(?<a>.*)/[^/]*", p).
+rac_anc(d, "") :- rac_spec(d, s), match("[@~]/.+", s).
+rac_anc(d, a) :- rac_anc(d, b), match("(?<a>.*)/[^/]*", b).
+.decl rac_file(d2: doc, b: symbol)  // module path b, as written without extension, is document d2
+rac_file(d2, b) :- doc(d2, f, _), rac_ext_name(e), strlen(f) > strlen(e), b = substr(f, 0, strlen(f) - strlen(e)),
     f = cat(b, e).
 .decl rac_ext_name(e: symbol)
 rac_ext_name(""). rac_ext_name(".ts"). rac_ext_name(".tsx"). rac_ext_name(".js"). rac_ext_name(".jsx"). rac_ext_name(".mts").

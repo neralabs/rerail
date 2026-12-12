@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-empty-object-type" revision 2
+.engine "0.3.0"
 .description "Avoid empty TypeScript interfaces and the empty object type; both accept any non-nullish value, so use object, unknown or the extended type instead."
 .language typescript
 .mode steer

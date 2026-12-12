@@ -1,4 +1,5 @@
 .policy "phpcs-squiz-php-eval" revision 2
+.engine "0.3.0"
 .description "Avoid eval() in PHP; running strings as code is a security risk and hard to debug."
 .language php
 .mode steer

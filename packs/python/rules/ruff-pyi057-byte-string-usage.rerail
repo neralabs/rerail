@@ -1,4 +1,5 @@
 .policy "ruff-pyi057-byte-string-usage" revision 3
+.engine "0.3.0"
 .description "Avoid ByteString from typing and collections.abc; it is deprecated and unclear, so use Buffer or a union of bytes types instead."
 .language python
 .mode steer

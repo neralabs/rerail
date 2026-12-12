@@ -1,4 +1,5 @@
 .policy "ruff-pt019-pytest-fixture-param-without-value" revision 2
+.engine "0.3.0"
 .description "Activate fixtures a test does not read with the usefixtures mark instead of declaring underscore-prefixed parameters for them."
 .language python
 .mode steer
@@ -33,6 +34,7 @@ unknown_names(f) :- argnames(f, a), (kind(a, "list") ; kind(a, "tuple")), child(
 // parametrized(f, x): x is one of the names: "a, _x" split at commas, or a str element of a list or tuple.
 .decl parametrized(f: node, x: symbol)
 parametrized(f, x) :- argnames(f, a), plain_str(a, v), sig_param(f, _, nm, _, _, _, _), text(nm, x),
-    match(cat(cat("([\\s\\S]*,)?\\s*", x), "\\s*(,[\\s\\S]*)?"), v).
+    norm = @replace_all(@replace_all(v, "^\\s+|\\s+$", ""), "\\s*,\\s*", ","),
+    contains(cat(",", x, ","), cat(",", norm, ",")).
 parametrized(f, x) :- argnames(f, a), (kind(a, "list") ; kind(a, "tuple")), child(a, s0, _), unparen(s0, s),
-    plain_str(s, v), sig_param(f, _, nm, _, _, _, _), text(nm, x), match(cat(cat("\\s*", x), "\\s*"), v).
+    plain_str(s, v), sig_param(f, _, nm, _, _, _, _), text(nm, x), @replace_all(v, "^\\s+|\\s+$", "") = x.

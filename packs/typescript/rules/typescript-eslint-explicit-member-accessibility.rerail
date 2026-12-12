@@ -1,4 +1,5 @@
 .policy "typescript-eslint-explicit-member-accessibility" revision 6
+.engine "0.3.0"
 .description "Declare public, private or protected on every TypeScript class member and parameter property; #private members are exempt."
 .language typescript
 .mode steer
@@ -13,7 +14,7 @@
 //   "off":                     either way
 // `accessibility` sets the level, and overrides.constructors, .accessors, .methods, .properties and
 // .parameterProperties set it per kind; ignoredMethodNames skips methods by name. `#private` members are left alone.
-.violation explicit_member_accessibility(at: loc, msg: symbol) code "@typescript-eslint/explicit-member-accessibility"
+.violation explicit_member_accessibility(at: place, msg: symbol) code "@typescript-eslint/explicit-member-accessibility"
     "{msg}"
     suppress eslint "@typescript-eslint/explicit-member-accessibility"
     suppress oxlint "explicit-member-accessibility"
@@ -39,7 +40,7 @@ class_member(m) :- kind(m, "abstract_method_signature").
 
 // level(c, l): the override for c, else `accessibility`, else explicit. Per member kind, a fact: joined with
 // member, which reads ts_member_name, a negation here would meet engine gap 1.
-.decl level(c: symbol, l: symbol)
+.decl level(c: symbol, l: symbol) staged
 level(c, l) :- member_kind(c), setting(cat("overrides.", c), l).
 level(c, l) :- member_kind(c), !setting(cat("overrides.", c), _), setting("accessibility", l).
 level(c, "explicit") :- member_kind(c), !setting(cat("overrides.", c), _), !setting("accessibility", _).

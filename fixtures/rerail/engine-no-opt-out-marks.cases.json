@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_exec/src/op.rs",
+      "content": "fn launch(slots: &[BlockId]) -> Vec<BlockId> {\n    // copy: not block data\n    slots.to_vec()\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_exec/src/op.rs",
+      "content": "/// Copies the launch's slot identifiers.\nfn launch(slots: &[BlockId]) -> Vec<BlockId> {\n    slots.to_vec()\n}\n"
+    }
+  ]
+}

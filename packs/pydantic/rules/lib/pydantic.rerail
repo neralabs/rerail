@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/pydantic: Pydantic v2 models, fields, config, validators, instances and the project's pinned major version, as
 // the pydantic-practice rules read them. Names resolve through imports (python/names' sym_of), so `import pydantic`
 // with `pydantic.BaseModel`, `from pydantic import BaseModel` and `from pydantic.main import BaseModel` all reach a
@@ -200,8 +201,8 @@ pd_settings(c) :- pd_is(c, "settings").
 pd_sqlmodel(c) :- pd_is(c, "sqlmodel").
 // pd_kind_at(d, q, k): class q is of kind k, asked in document d: a class of a module d's file reads (its own among
 // them), by the phase's ancestry of q (lib/django's dj_model_at shape), or a class of d itself (pd_is).
-.decl pd_kind_at(d: number, q: symbol, k: symbol)
-pd_kind_at(d, q, k) :- doc(d, p, _), py_names__reads_at(p, m), py_names__class(m, q), py_names__ancestor(m, q, b),
+.decl pd_kind_at(d: doc, q: symbol, k: symbol)
+pd_kind_at(d, q, k) :- doc(d, p, _), py_names__asked_at(p, k0), py_names__denotes(k0, q), py_names__ancestor(q, _, b),
     pd_kind_base(b, k).
 pd_kind_at(d, q, k) :- class_def(c, q), docof(c, d), pd_is(c, k).
 // pd_class_ref(e, q): expression e names model class q of the run.
@@ -209,18 +210,22 @@ pd_kind_at(d, q, k) :- class_def(c, q), docof(c, d), pd_is(c, k).
 pd_class_ref(e, q) :- sym_of(e, q), docof(e, d), pd_kind_at(d, q, "model").
 // By symbol, no node: what a file says of its own classes, for the rules' cross-file relations over symbols. A
 // known base is a model (settings class) here too.
-.decl pd_model_q(q: symbol)
+.decl pd_model_own(d: doc, q: symbol) staged
+pd_model_own(d, q) :- pd_model(c), class_def(c, q), docof(c, d).
+.decl pd_model_q(q: symbol) cross_file staged
 pd_model_q(q) :- pd_model_base(q).
-pd_model_q(q) :- pd_model(c), class_def(c, q).
-.decl pd_settings_q(q: symbol)
+pd_model_q(q) :- pd_model_own(_, q).
+.decl pd_settings_own(d: doc, q: symbol) staged
+pd_settings_own(d, q) :- pd_settings(c), class_def(c, q), docof(c, d).
+.decl pd_settings_q(q: symbol) cross_file staged
 pd_settings_q(q) :- pd_settings_base(q).
-pd_settings_q(q) :- pd_settings(c), class_def(c, q).
-.decl pd_base_q(q: symbol, b: symbol)
-pd_base_q(q, b) :- class_def(c, q), pd_base(c, b).
+pd_settings_q(q) :- pd_settings_own(_, q).
+.decl pd_base_q(d: doc, q: symbol, b: symbol) staged
+pd_base_q(d, q, b) :- class_def(c, q), pd_base(c, b), docof(c, d).
 // pd_ancestor(q, b): class q of the run inherits from b, at any depth: the phase py_names' answer, over symbols
 // (python/scopes' subclass read every file's classes, a node-holding closure).
-.decl pd_ancestor(q: symbol, b: symbol)
-pd_ancestor(q, b) :- py_names__ancestor(_, q, b).
+.decl pd_ancestor(q: symbol, b: symbol) no_inline cross_file staged
+pd_ancestor(q, b) :- py_names__ancestor(q, _, b).
 
 // ---- fields ------------------------------------------------------------------------------------------------------
 // pd_class_ann(c, x, a, t): class c's body has annotated assignment a, `x: t` or `x: t = v`.
@@ -307,10 +312,10 @@ pd_config(c, k, v) :- pd_config_class(c, k0), field(k0, "body", b), body_stmt(b,
     child(s, a, 0), kind(a, "assignment"), field(a, "left", l), kind(l, "identifier"), text(l, k), field(a, "right", v).
 pd_config(c, k, v) :- pd_model(c), field(c, "superclasses", al), child(al, ka, _), kind(ka, "keyword_argument"),
     field(ka, "name", n), text(n, k), k != "metaclass", field(ka, "value", v).
-// pd_config_text(q, k, vt): pd_config by symbol, the value by its text: what a rule's cross-file relation reads of a
+// pd_config_text(d, q, k, vt): pd_config by symbol, the value by its text: what a rule's cross-file relation reads of a
 // base's config.
-.decl pd_config_text(q: symbol, k: symbol, vt: symbol)
-pd_config_text(q, k, vt) :- pd_config(c, k, v), class_def(c, q), text(v, vt).
+.decl pd_config_text(d: doc, q: symbol, k: symbol, vt: symbol) staged
+pd_config_text(d, q, k, vt) :- pd_config(c, k, v), class_def(c, q), text(v, vt), docof(c, d).
 .decl pd_config_class(c: node, k: node)
 pd_config_class(c, k) :- pd_model(c), field(c, "body", b), body_stmt(b, k, _), kind(k, "class_definition"),
     def_name(k, "Config").
@@ -336,7 +341,7 @@ pd_validator_deco(f, api, e) :- kind(f, "function_definition"), decorator(f, e0)
 // pd_mode(e, api, m): the mode decorator e gives its validator.
 .decl pd_mode(e: node, api: symbol, m: symbol)
 pd_mode(e, api, m) :- pd_validator_deco(_, api, e), (api = "field_validator" ; api = "model_validator"),
-    call_arg(e, -1, "mode", v), str(v, m).
+    call_arg(e, -1, "mode", v), str_const(v, m).
 pd_mode(e, "field_validator", "after") :- pd_validator_deco(_, "field_validator", e), !call_arg(e, -1, "mode", _).
 pd_mode(e, api, "before") :- pd_validator_deco(_, api, e), (api = "validator" ; api = "root_validator"),
     call_arg(e, -1, "pre", v), kind(v, "true").
@@ -390,20 +395,20 @@ pd_fnv_def(f, vk) :- kind(f, "function_definition"), qualname(f, vk).
 pd_fnv_def(f, vk) :- pd_fn_validator_call(_, a, _), unparen(a, f), kind(f, "lambda"), pt_tm(f, vk).
 // pd_fnv_field_q(vk, m, q): a field of model q of this file holds validator call vk in its annotation, or in a
 // same-module alias the annotation names (pd_ann_meta).
-.decl pd_fnv_field_q(vk: symbol, mode: symbol, q: symbol)
-pd_fnv_field_q(vk, m, q) :- pd_field(c, _, _, t), pd_ann_meta(t, k), pd_fnv_key(k, vk, m), class_def(c, q).
-// pd_field_global_q(q, g): a field of model q of this file names g, a module-level name of another module, in its
+.decl pd_fnv_field_q(d: doc, vk: symbol, mode: symbol, q: symbol) staged
+pd_fnv_field_q(d, vk, m, q) :- pd_field(c, _, _, t), pd_ann_meta(t, k), pd_fnv_key(k, vk, m), class_def(c, q), docof(c, d).
+// pd_field_global_q(d, q, g): a field of model q of this file names g, a module-level name of another module, in its
 // annotation (pd_ann_global).
-.decl pd_field_global_q(q: symbol, g: symbol)
-pd_field_global_q(q, g) :- pd_field(c, _, _, t), pd_ann_global(t, g), class_def(c, q).
-// pd_fnv_global_q(g, vk, m): this file's module-level name g holds validator call vk in its value.
-.decl pd_fnv_global_q(g: symbol, vk: symbol, mode: symbol)
-pd_fnv_global_q(g, vk, m) :- pd_global_value(g, v), within(k, v), pd_fnv_key(k, vk, m).
+.decl pd_field_global_q(d: doc, q: symbol, g: symbol)
+pd_field_global_q(d, q, g) :- pd_field(c, _, _, t), pd_ann_global(t, g), class_def(c, q), docof(c, d).
+// pd_fnv_global_q(d, g, vk, m): this file's module-level name g holds validator call vk in its value.
+.decl pd_fnv_global_q(d: doc, g: symbol, vk: symbol, mode: symbol)
+pd_fnv_global_q(d, g, vk, m) :- pd_global_value(g, v), within(k, v), pd_fnv_key(k, vk, m), docof(v, d).
 // pd_fnv_attached(vk, m, q): validator vk runs in mode m on a field of model q. It joins the files (a model's file and
 // an alias's module) by symbol on purpose, and holds none of their nodes.
-.decl pd_fnv_attached(vk: symbol, mode: symbol, q: symbol) cross_file
-pd_fnv_attached(vk, m, q) :- pd_fnv_field_q(vk, m, q).
-pd_fnv_attached(vk, m, q) :- pd_field_global_q(q, g), pd_fnv_global_q(g, vk, m).
+.decl pd_fnv_attached(vk: symbol, mode: symbol, q: symbol) cross_file staged
+pd_fnv_attached(vk, m, q) :- pd_fnv_field_q(_, vk, m, q).
+pd_fnv_attached(vk, m, q) :- pd_field_global_q(_, q, g), pd_fnv_global_q(_, g, vk, m).
 
 // ---- names -------------------------------------------------------------------------------------------------------
 // Module-level names: a file reads its own module's by lookup (pd_name_value, nodes of the file), and another module's
@@ -419,10 +424,10 @@ pd_name_global(n, q) :- (kind(n, "identifier") ; kind(n, "attribute")), sym_of(n
 pd_gname(n, q) :- kind(n, "identifier"), text(n, x), look(n, x, s), kind(s, "module"), asg(s, x, _, _), modname(s, mq),
     q = cat(mq, ".", x).
 pd_gname(n, q) :- pd_name_global(n, q).
-.decl pd_gdef(q: symbol)
-pd_gdef(q) :- pd_global_value(q, _).
-.decl pd_gv_call(q: symbol, h: symbol)
-pd_gv_call(q, h) :- pd_global_value(q, v), unparen(v, k), kind(k, "call"), field(k, "function", g), pd_gname(g, h).
+.decl pd_gdef(d: doc, q: symbol) staged
+pd_gdef(d, q) :- pd_global_value(q, v), docof(v, d).
+.decl pd_gv_call(d: doc, q: symbol, h: symbol)
+pd_gv_call(d, q, h) :- pd_global_value(q, v), unparen(v, k), kind(k, "call"), field(k, "function", g), pd_gname(g, h), docof(v, d).
 
 // ---- routes ------------------------------------------------------------------------------------------------------
 // pd_router_name(g): expression g names a router class: one of pd_router_base, or a run class deriving from one.
@@ -436,17 +441,17 @@ pd_router_factory(fd) :- kind(fd, "function_definition"), field(fd, "return_type
     pd_router_name(n).
 pd_router_factory(fd) :- kind(fd, "function_definition"), kind(r, "return_statement"), nearest(r, fd, fdef),
     child(r, e0, 0), unparen(e0, e), pd_router_name(e).
-.decl pd_router_factory_q(fq: symbol)
-pd_router_factory_q(fq) :- pd_router_factory(fd), qualname(fd, fq).
-// pd_gv_router(o): this file's module-level o is assigned a call of a router class.
-.decl pd_gv_router(o: symbol)
-pd_gv_router(o) :- pd_global_value(o, v), unparen(v, k), kind(k, "call"), field(k, "function", g), pd_router_name(g).
+.decl pd_router_factory_q(d: doc, fq: symbol)
+pd_router_factory_q(d, fq) :- pd_router_factory(fd), qualname(fd, fq), docof(fd, d).
+// pd_gv_router(d, o): this file's module-level o is assigned a call of a router class.
+.decl pd_gv_router(d: doc, o: symbol) staged
+pd_gv_router(d, o) :- pd_global_value(o, v), unparen(v, k), kind(k, "call"), field(k, "function", g), pd_router_name(g), docof(v, d).
 // pd_router_obj(o): module-level o holds a router: a router class's instance, or that of a module-level name bound
 // to what a router factory returns (`APIRouter = get_api_router_class(APIRoute)`, polar's pattern). The object, the
 // factory's result and the factory may sit in three modules: joined by symbol, on purpose, holding no node.
-.decl pd_router_obj(o: symbol) cross_file
-pd_router_obj(o) :- pd_gv_router(o).
-pd_router_obj(o) :- pd_gv_call(o, g), pd_gv_call(g, fq), pd_router_factory_q(fq).
+.decl pd_router_obj(o: symbol) cross_file staged
+pd_router_obj(o) :- pd_gv_router(_, o).
+pd_router_obj(o) :- pd_gv_call(_, o, g), pd_gv_call(_, g, fq), pd_router_factory_q(_, fq).
 // pd_route_via(f, o): def f is decorated with a call `o.<method>(...)`, o module-level name o (here or imported).
 .decl pd_route_via(f: node, o: symbol)
 pd_route_via(f, o) :- kind(f, "function_definition"), decorator(f, e0), unparen(e0, e), kind(e, "call"),
@@ -506,11 +511,11 @@ pd_manifest_name("Pipfile.lock").
 pd_is_manifest(n) :- pd_manifest_name(n).
 pd_is_manifest(n) :- dir_entry(_, n, 0), (glob("requirements*.txt", n) ; glob("requirements*.in", n)).
 // pd_manifest(x, f): f is a manifest file in directory x ("" for the root).
-.decl pd_manifest(x: symbol, f: symbol)
+.decl pd_manifest(x: symbol, f: symbol) staged
 pd_manifest(x, f) :- dir_entry(".", f, 0), pd_is_manifest(f), x = "".
 pd_manifest(x, f) :- pd_walk(x, _), dir_entry(x, n, 0), pd_is_manifest(n), f = cat(x, "/", n).
 // pd_doc_dir(d, x): x is a manifest directory at or above document d ("" for the root of the run).
-.decl pd_doc_dir(d: number, x: symbol)
+.decl pd_doc_dir(d: doc, x: symbol)
 pd_doc_dir(d, x) :- doc(d, _, _), pd_manifest(x, _), x = "".
 pd_doc_dir(d, x) :- doc(d, p, _), pd_manifest(x, _), x != "", prefix(cat(x, "/"), p).
 // pd_manifest_pin(f, i, major): line i of manifest f pins pydantic to major version 1 or 2. A requirement whose
@@ -535,25 +540,29 @@ pd_manifest_pin(f, i, 1) :- pd_manifest(_, f), file_line(f, i, l),
     match("(?i)^\\s*pydantic\\s*=\\s*[\\{\"'].*[\"'][\\^~=]*\\s*1\\..*", l).
 pd_manifest_pin(f, i, 1) :- pd_manifest(_, f), file_line(f, i, l), match("^name = \"pydantic\"\\s*$", l),
     j = i + 1, file_line(f, j, l2), match("^version = \"1\\..*", l2).
-.decl pd_dir_pin(x: symbol, major: number)
+.decl pd_dir_pin(x: symbol, major: number) cross_file staged
 pd_dir_pin(x, k) :- pd_manifest(x, f), pd_manifest_pin(f, _, k).
-.decl pd_any_pin()
-pd_any_pin() :- pd_dir_pin(_, _).
+.decl pd_any_pin(k: number) no_inline cross_file staged
+pd_any_pin(1) :- pd_dir_pin(_, _).
 // pd_v2_name(x): names only Pydantic 2 exports from the `pydantic` package.
 .decl pd_v2_name(x: symbol)
 pd_v2_name("field_validator"). pd_v2_name("model_validator"). pd_v2_name("ConfigDict"). pd_v2_name("RootModel").
 pd_v2_name("field_serializer"). pd_v2_name("model_serializer"). pd_v2_name("computed_field").
 pd_v2_name("TypeAdapter"). pd_v2_name("AliasChoices"). pd_v2_name("AliasPath"). pd_v2_name("ValidationInfo").
-.decl pd_v2_code()
-pd_v2_code() :- import_alias(i, _, m, _, _), (m = "pydantic_settings" ; prefix("pydantic_settings.", m)), docof(i, _).
-pd_v2_code() :- kind(i, "import_from_statement"), module_text(i, m), (m = "pydantic_settings" ;
-    prefix("pydantic_settings.", m)).
-pd_v2_code() :- kind(n, "identifier"), sym_of(n, q), split_dot(q, "pydantic", x), pd_v2_name(x).
-.decl pd_v2_doc(d: number)
-pd_v2_doc(d) :- pd_doc_dir(d, x), pd_dir_pin(x, 2), !pd_v1_doc(d).
-pd_v2_doc(d) :- doc(d, _, _), !pd_any_pin(), pd_v2_code().
-.decl pd_v1_doc(d: number)
-pd_v1_doc(d) :- pd_doc_dir(d, x), pd_dir_pin(x, 1).
+.decl pd_v2_code_at(d: doc) staged
+pd_v2_code_at(d) :- import_alias(i, _, m, _, _), (m = "pydantic_settings" ; prefix("pydantic_settings.", m)), docof(i, d).
+pd_v2_code_at(d) :- kind(i, "import_from_statement"), module_text(i, m), (m = "pydantic_settings" ;
+    prefix("pydantic_settings.", m)), docof(i, d).
+pd_v2_code_at(d) :- kind(n, "identifier"), sym_of(n, q), split_dot(q, "pydantic", x), pd_v2_name(x), docof(n, d).
+.decl pd_v2_code(k: number) no_inline cross_file staged
+pd_v2_code(1) :- pd_v2_code_at(_).
+.decl pd_v2_doc(d: doc)
+pd_v2_doc(d) :- doc(d, _, _), pd_dir_pin("", 2), !pd_v1_doc(d).
+pd_v2_doc(d) :- doc(d, p, _), pd_dir_pin(x, 2), x != "", prefix(cat(x, "/"), p), !pd_v1_doc(d).
+pd_v2_doc(d) :- doc(d, _, _), !pd_any_pin(1), pd_v2_code(1).
+.decl pd_v1_doc(d: doc)
+pd_v1_doc(d) :- doc(d, _, _), pd_dir_pin("", 1).
+pd_v1_doc(d) :- doc(d, p, _), pd_dir_pin(x, 1), x != "", prefix(cat(x, "/"), p).
 
 
 // ---- from_attributes ---------------------------------------------------------------------------------------------
@@ -569,10 +578,10 @@ pd_v1_doc(d) :- pd_doc_dir(d, x), pd_dir_pin(x, 1).
 // the modules, on purpose, holding no node. A rule reads it in its output, by the model's qualified name.
 .decl pd_fa_lib(q: symbol)
 pd_fa_lib("sqlmodel.SQLModel"). pd_fa_lib("sqlmodel.main.SQLModel").
-.decl pd_from_attributes(q: symbol) cross_file
-pd_from_attributes(q) :- pd_config_text(q, "from_attributes", vt), vt != "False".
-pd_from_attributes(q) :- pd_model_q(q), !pd_config_text(q, "from_attributes", _), pd_base_q(q, b), pd_fa_lib(b).
-pd_from_attributes(q) :- pd_model_q(q), !pd_config_text(q, "from_attributes", _), pd_base_q(q, b),
+.decl pd_from_attributes(q: symbol) cross_file staged
+pd_from_attributes(q) :- pd_config_text(_, q, "from_attributes", vt), vt != "False".
+pd_from_attributes(q) :- pd_model_q(q), !pd_config_text(_, q, "from_attributes", _), pd_base_q(_, q, b), pd_fa_lib(b).
+pd_from_attributes(q) :- pd_model_q(q), !pd_config_text(_, q, "from_attributes", _), pd_base_q(_, q, b),
     pd_from_attributes(b).
 
 // ---- version shims -----------------------------------------------------------------------------------------------
@@ -611,6 +620,8 @@ pd_guard_value(m, v) :- pd_guard_probe(m), kind(m, "identifier"), text(m, x), lo
 .decl pd_version_sym(q: symbol)
 pd_version_sym("pydantic.VERSION"). pd_version_sym("pydantic.version.VERSION"). pd_version_sym("pydantic.__version__").
 pd_version_sym("pydantic.version.version_short"). pd_version_sym("pydantic.version.version_info").
+.decl pd_guard_val_node(m: node, w: node)
+pd_guard_val_node(m, w) :- pd_guard_value(m, v), (w = v ; within(w, v)), pd_guard_probe(w).
 // pd_version_read(m): m reads the Pydantic version or probes the v2 API, by what its own file shows.
 .decl pd_version_read(m: node)
 pd_version_read(m) :- pd_guard_probe(m), sym_of(m, q), pd_version_sym(q).
@@ -618,7 +629,7 @@ pd_version_read(m) :- pd_guard_probe(m), kind(m, "call"), call_arg(m, _, _, s), 
 pd_version_read(m) :- pd_guard_probe(m), kind(m, "call"), field(m, "function", f),
     (sym_of(f, "builtins.hasattr") ; sym_of(f, "builtins.getattr")), call_arg(m, 1, "", s), str(s, a),
     match("model_[a-z_]+", a).
-pd_version_read(m) :- pd_guard_value(m, v), (w = v ; within(w, v)), pd_version_read(w).
+pd_version_read(m) :- pd_guard_val_node(m, w), pd_version_read(w).
 pd_version_read(m) :- pd_guard_probe(m), (kind(m, "identifier") ; kind(m, "attribute")), !pd_guard_value(m, _),
     !pd_name_global(m, _), (text(m, x) ; attr_of(m, _, x)), match("(?i)(is_)?pydantic_?(v[0-9].*|version.*)", x).
 // pd_version_dep(m, q, how): m reads q through an import (another module's name, or one outside the run), directly
@@ -628,7 +639,7 @@ pd_version_read(m) :- pd_guard_probe(m), (kind(m, "identifier") ; kind(m, "attri
 pd_version_dep(m, q, how) :- pd_guard_probe(m), !pd_guard_value(m, _), pd_name_global(m, q),
     (text(m, x) ; attr_of(m, _, x)), ((match("(?i)(is_)?pydantic_?(v[0-9].*|version.*)", x), how = "name") ;
     (!match("(?i)(is_)?pydantic_?(v[0-9].*|version.*)", x), how = "value")).
-pd_version_dep(m, q, how) :- pd_guard_value(m, v), (w = v ; within(w, v)), pd_version_dep(w, q, how).
+pd_version_dep(m, q, how) :- pd_guard_val_node(m, w), pd_version_dep(w, q, how).
 .decl pd_version_guarded(n: node)
 pd_version_guarded(n) :- pd_shim_demand(n), within(n, i), pd_guard(i, c), (m = c ; within(m, c)), pd_version_read(m).
 pd_version_guarded(n) :- pd_shim_demand(n), within(n, t), kind(t, "try_statement"), child(t, x, _),
@@ -636,34 +647,34 @@ pd_version_guarded(n) :- pd_shim_demand(n), within(n, t), kind(t, "try_statement
     catches(x, "builtins.AttributeError")).
 // pd_guard_dep_q(nk, q, how): the demanded node of term nk (pt_tm) is under a guard that reads q through an import
 // (pd_version_dep). By term, no node: what the node's file hands on for pd_shim_elsewhere.
-.decl pd_guard_dep_q(nk: symbol, q: symbol, how: symbol)
-pd_guard_dep_q(nk, q, how) :- pd_shim_demand(n), within(n, i), pd_guard(i, c), (m = c ; within(m, c)),
-    pd_version_dep(m, q, how), pt_tm(n, nk).
+.decl pd_guard_dep_q(d: doc, nk: symbol, q: symbol, how: symbol)
+pd_guard_dep_q(d, nk, q, how) :- pd_shim_demand(n), within(n, i), pd_guard(i, c), (m = c ; within(m, c)),
+    pd_version_dep(m, q, how), pt_tm(n, nk), docof(n, d).
 // By symbol, no node: this file's module-level q reads the version (pd_gv_flag), or reads q2 through an import
 // (pd_gv_dep); a name named like a flag that some guard reads through an import (pd_flag_dep_q).
-.decl pd_gv_flag(q: symbol)
-pd_gv_flag(q) :- pd_global_value(q, v), (w = v ; within(w, v)), pd_version_read(w).
-.decl pd_gv_dep(q: symbol, q2: symbol, how: symbol)
-pd_gv_dep(q, q2, how) :- pd_global_value(q, v), (w = v ; within(w, v)), pd_version_dep(w, q2, how).
-.decl pd_flag_dep_q(q: symbol)
-pd_flag_dep_q(q) :- pd_version_dep(_, q, "name").
+.decl pd_gv_flag(d: doc, q: symbol) staged
+pd_gv_flag(d, q) :- pd_global_value(q, v), (w = v ; within(w, v)), pd_version_read(w), docof(v, d).
+.decl pd_gv_dep(d: doc, q: symbol, q2: symbol, how: symbol)
+pd_gv_dep(d, q, q2, how) :- pd_global_value(q, v), (w = v ; within(w, v)), pd_version_dep(w, q2, how), docof(v, d).
+.decl pd_flag_dep_q(d: doc, q: symbol) staged
+pd_flag_dep_q(d, q) :- pd_version_dep(m, q, "name"), docof(m, d).
 // pd_flag(q): module-level q of the run reads the Pydantic version, in its own module or through the flags it reads
 // from others. pd_flag_ok(q, how): a guard reading q through an import is a version test: q is such a flag, or,
 // named like one, no module of the run assigns it. pd_shim_elsewhere(nk): the node keyed nk is under such a guard.
 // They join the modules' names by symbol, on purpose, and hold no node: the node's file finds its own node by its
 // term (pt_tm) in a rule's output.
-.decl pd_flag(q: symbol) cross_file
-pd_flag(q) :- pd_gv_flag(q).
-pd_flag(q) :- pd_gv_dep(q, q2, how), pd_flag_ok(q2, how).
-.decl pd_flag_ok(q: symbol, how: symbol) cross_file
+.decl pd_flag(q: symbol) cross_file staged
+pd_flag(q) :- pd_gv_flag(_, q).
+pd_flag(q) :- pd_gv_dep(_, q, q2, how), pd_flag_ok(q2, how).
+.decl pd_flag_ok(q: symbol, how: symbol) cross_file staged
 pd_flag_ok(q, "value") :- pd_flag(q).
 pd_flag_ok(q, "name") :- pd_flag(q).
-pd_flag_ok(q, "name") :- pd_flag_dep_q(q), !pd_gdef(q).
-.decl pd_shim_elsewhere(nk: symbol) cross_file
-pd_shim_elsewhere(nk) :- pd_guard_dep_q(nk, q, how), pd_flag_ok(q, how).
+pd_flag_ok(q, "name") :- pd_flag_dep_q(_, q), !pd_gdef(_, q).
+.decl pd_shim_elsewhere(nk: symbol) cross_file staged
+pd_shim_elsewhere(nk) :- pd_guard_dep_q(_, nk, q, how), pd_flag_ok(q, how).
 
 // ---- files -------------------------------------------------------------------------------------------------------
-.decl pd_test_doc(d: number)
+.decl pd_test_doc(d: doc)
 pd_test_doc(d) :- doc(d, _, _), (path_part(d, "tests") ; path_part(d, "test") ; path_part(d, "testing") ;
     path_part(d, "unittests")).
 pd_test_doc(d) :- file_name(d, s), (glob("test_*.py", s) ; glob("*_tests.py", s) ; glob("*_test.py", s) ;

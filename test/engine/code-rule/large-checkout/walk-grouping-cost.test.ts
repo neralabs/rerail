@@ -130,7 +130,7 @@ async function routedSession(count: number, folders: number) {
   const databasePath = join(base, "rerail.sqlite");
   setUpTestRepository(root, { library: [{ kind: "code", rule: NEEDLE_RULE }] }, databasePath);
   const catalogs = new CheckoutCatalogs(databasePath);
-  const owners = new CheckoutOwners(() => catalogs.recordedCheckoutsVersion());
+  const owners = new CheckoutOwners(catalogs.database);
   const router = new CheckoutCodeRuleRouter({
     sessionRoot: root,
     startingCheckout: startingCheckout(owners, root).checkoutRoot,

@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-unused-private-class-members" revision 3
+.engine "0.3.0"
 .description "Remove private and #private class members that nothing in their class reads; they are dead code."
 .language typescript
 .mode steer
@@ -59,8 +60,7 @@ member_key(at, k) :- kind(at, "computed_property_name"), child(at, e, 0), depare
 .decl literal_key(s: node, k: symbol)
 literal_key(s, k) :- literal_text(s, v), (!match("#.*", v), k = v ; match("#.*", v), k = cat("'", v)).
 .decl literal_text(s: node, v: symbol)
-literal_text(s, v) :- (kind(s, "string") ; kind(s, "number") ; kind(s, "true") ; kind(s, "false") ; kind(s, "null") ;
-    kind(s, "regex")), static_string(s, v).
+literal_text(s, v) :- kind(s, kk_1), ks_d9e94c_1(kk_1), static_string(s, v).
 literal_text(s, v) :- kind(s, "template_string"), static_string(s, _), text(s, t), v = @slice(t, 1, -1).
 .decl final_member(c: node, m: node, k: symbol, st: symbol)  // the last member under a key: the analyser's Map
 final_member(c, m, k, st) :- member(c, m, k, _, _, st), !later_member(c, m, k, st).
@@ -149,6 +149,8 @@ access(m, c, k, st) :- kind(m, "public_field_definition"), op(m, "accessor"), ho
 .decl hash_nearer(u: node, c: node, k: symbol)
 hash_nearer(u, c, k) :- kind(u, "private_property_identifier"), text(u, k), inside(u, c, class_kind),
     member(c, _, k, _, _, _), inside(u, d, class_kind), within(d, c), member(d, _, k, _, _, _).
+.shape within bound d
+.shape member bound c, k
 // self_site(s): a name a declarator binds from `= this`: `const self = this` (site: the declarator) or
 // `const { y: self } = this` (site: the name), never written again. The analyser reads the first definition's
 // declarator, and gives up on any write reference but the initialiser.
@@ -161,7 +163,7 @@ this_bound(p) :- this_declarator(d), pattern_name(p, _, d).
 this_declarator(d) :- kind(d, "variable_declarator"), field(d, "value", v), deparen(v, t), kind(t, "this").
 .decl reassigned(s: node)  // `self = o`, `self += o`, `for (self of a)`, `self++`, `[self] = a`, `({ self } = o)`
 reassigned(s) :- this_bound(s), ref_site(i, s), deparen(w, i), field(a, "left", w),
-    (kind(a, "assignment_expression") ; kind(a, "augmented_assignment_expression") ; kind(a, "for_in_statement")).
+    kind(a, kk_2), ks_d9e94c_2(kk_2).
 reassigned(s) :- this_bound(s), ref_site(i, s), deparen(w, i), field(a, "argument", w), kind(a, "update_expression").
 reassigned(s) :- this_bound(s), ref_site(i, s), bound_name(i, _), (kind(a, "assignment_expression") ;
     kind(a, "for_in_statement")), field(a, "left", l), (kind(l, "object_pattern") ; kind(l, "array_pattern")), within(i, l).
@@ -193,8 +195,7 @@ pattern_key(q, k) :- kind(q, "object_assignment_pattern"), field(q, "left", i), 
 write_only(a) :- access(a, _, _, _), target_of(a, p), kind(p, "assignment_expression").
 write_only(a) :- access(a, _, _, _), target_of(a, p), kind(p, "augmented_assignment_expression"), up(p, s),
     kind(s, "expression_statement").
-write_only(a) :- access(a, _, _, _), target_of(a, p), (kind(p, "for_in_statement") ; kind(p, "assignment_pattern") ;
-    kind(p, "array_pattern") ; kind(p, "rest_pattern") ; kind(p, "pair_pattern")).
+write_only(a) :- access(a, _, _, _), target_of(a, p), kind(p, kk_3), ks_d9e94c_3(kk_3).
 write_only(a) :- access(a, _, _, _), up(a, p), kind(p, "update_expression"), up(p, s), kind(s, "expression_statement").
 // target_of(e, p): e is what p writes: an assignment's or a for-in/of head's left, a default's left, an array
 // pattern's element, a rest's argument, an object pattern's property value.
@@ -208,6 +209,15 @@ up(n, p) :- (access(n, _, _, _) ; kind(n, "update_expression") ; kind(n, "augmen
 
 // Tests (decision 0130): the review's counterexamples (review/typescript-03.review.md), against typescript-eslint
 // 8.74.0. `accessor #x`'s own key reads it; `private accessor y` is reported.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_d9e94c_1(k: symbol)
+ks_d9e94c_1("string"). ks_d9e94c_1("number"). ks_d9e94c_1("true"). ks_d9e94c_1("false"). ks_d9e94c_1("null"). ks_d9e94c_1("regex").
+.decl ks_d9e94c_2(k: symbol)
+ks_d9e94c_2("assignment_expression"). ks_d9e94c_2("augmented_assignment_expression"). ks_d9e94c_2("for_in_statement").
+.decl ks_d9e94c_3(k: symbol)
+ks_d9e94c_3("for_in_statement"). ks_d9e94c_3("assignment_pattern"). ks_d9e94c_3("array_pattern"). ks_d9e94c_3("rest_pattern"). ks_d9e94c_3("pair_pattern").
+
 .test an_accessor_hash_key_reads_itself exactly
     .fixture "d1.ts" ```
         export class A { accessor #x = 1; private accessor y = 2; }

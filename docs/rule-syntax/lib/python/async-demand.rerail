@@ -3,13 +3,13 @@
 #include "python/async-candidate-targets.rerail"
 .decl py_call_site(d: number, report: node, call: node, ref: node)
 .input py_call_site
-.decl async_documents(d:number)
+.decl async_documents(d:doc)
 async_documents(d) :- doc(d,_,_).
-.decl async_candidates(c:node,f:node,r:node,o:node)
+.decl async_candidates(c:node,f:node,r:node,o:node) no_inline
 async_candidates(c,f,r,o) :- python_candidates(c,f,r,o,async_documents,async_candidate_target,"async_function","open").
 
 .decl async_api_target(q: symbol) extensible
-.decl async_site(c: node, f: node, r: node)
+.decl async_site(c: node, f: node, r: node) no_inline
 async_site(c,f,r) :- async_candidates(c,f,r,_).
 .decl async_reference(n: node)
 async_reference(n) :- async_site(_,_,n), n >= 0.
@@ -23,7 +23,7 @@ async_blocking_demand(c,f,q) :- async_site(c,f,r), async_qualified(r,q).
 async_open_receiver(f,o) :- async_candidates(_,f,_,o), o >= 0.
 .decl async_receiver_demand(o: node)
 async_receiver_demand(o) :- async_open_receiver(_,o).
-.decl async_receiver_value(o: node,v: node)
+.decl async_receiver_value(o: node,v: node) no_inline
 async_receiver_value(o,v) :- python_origins(o,v,async_receiver_demand).
 .decl async_constructor(v: node,f: node)
 async_constructor(v,f) :- async_receiver_value(_,v), py_call_site(_,f,v,_).

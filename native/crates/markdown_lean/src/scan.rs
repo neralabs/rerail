@@ -146,7 +146,7 @@ pub struct Saved {
 pub struct Scanner<'s> {
     src: &'s [u8],
     /// The text's byte classes (stage 1), for the scans over a line's rest.
-    pub b: Blocks<'s>,
+    pub b: Blocks,
     pub open_blocks: Vec<u8>,
     v: Scalars,
     simulate: bool,
@@ -285,7 +285,7 @@ impl<'s> Scanner<'s> {
             INDENTED_CODE_BLOCK => {
                 while self.v.indentation < 4 {
                     if self.blank() {
-                        self.v.indentation += self.advance();
+                        self.v.indentation = self.v.indentation.wrapping_add(self.advance());
                     } else {
                         break;
                     }
@@ -299,7 +299,7 @@ impl<'s> Scanner<'s> {
                 let need = block - LIST_ITEM + 2;
                 while self.v.indentation < need {
                     if self.blank() {
-                        self.v.indentation += self.advance();
+                        self.v.indentation = self.v.indentation.wrapping_add(self.advance());
                     } else {
                         break;
                     }
@@ -322,7 +322,7 @@ impl<'s> Scanner<'s> {
                     self.advance();
                     self.v.indentation = 0;
                     if self.blank() {
-                        self.v.indentation += self.advance() - 1;
+                        self.v.indentation = self.v.indentation.wrapping_add(self.advance() - 1);
                     }
                     return true;
                 }

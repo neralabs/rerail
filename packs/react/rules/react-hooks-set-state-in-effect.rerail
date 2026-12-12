@@ -1,4 +1,5 @@
 .policy "react-hooks-set-state-in-effect" revision 2
+.engine "0.3.0"
 .description "Avoid setting state synchronously in the body of a useEffect, useLayoutEffect or useInsertionEffect callback; derive the value during render or set it from a subscription callback."
 .language typescript
 .mode steer
@@ -83,10 +84,14 @@ from_ref(g, c) :- checked(g), rc_own(c, g), kind(c, "call_expression"), call_arg
 // compiler's refDerivedValues, where an instruction with a derived operand derives its result.
 //   const r = ref.current.getBoundingClientRect();  const { a } = stateRef.current;  x = f(ref);  o.k = el;
 //   let v = n; if (keyRef.current) { v = 1; }       v: a phi with an operand from a block a ref controls
+.decl checked_id_site(g: node, n: node, s: node)
+checked_id_site(g, n, s) :- checked(g), kind(n, "identifier"), within(n, g), ref_site(n, s).
+.decl checked_expr_above(g: node, n: node, e: node)
+checked_expr_above(g, n, e) :- checked_id_site(g, n, _), (e = n ; within(n, e)), within(e, g).
 .decl derived(g: node, e: node)
-derived(g, e) :- checked(g), reads_ref(g, n), (e = n ; within(n, e)), within(e, g).
+derived(g, e) :- reads_ref(g, n), checked_expr_above(g, n, e).
 .decl reads_ref(g: node, n: node)
-reads_ref(g, n) :- checked(g), kind(n, "identifier"), within(n, g), ref_site(n, s), (rc_ref_site(s) ; tainted(g, s)).
+reads_ref(g, n) :- checked_id_site(g, n, s), (rc_ref_site(s) ; tainted(g, s)).
 .decl tainted(g: node, s: node)  // binding site s, in g, gets a derived value
 tainted(g, d) :- kind(d, "variable_declarator"), field(d, "value", v), derived(g, v).
 tainted(g, s) :- kind(d, "variable_declarator"), field(d, "value", v), field(d, "name", p), within(s, p), derived(g, v).
@@ -101,18 +106,22 @@ tainted(g, s) :- kind(a, "assignment_expression"), ref_controlled(g, a), field(a
 //   const el = ref.current; if (el && el.offsetWidth < el.scrollWidth) setTip(true);
 //   const menu = ref.current; if (!menu) return; if (x) f(); setHeight(f(menu));   not reported
 //   if (!ref.current) return; switch (s) { case 1: setS(2); }                       reported: the switch decides
-.decl ref_controlled(g: node, c: node)
-ref_controlled(g, c) :- checked(g), rc_own(c, g), inside(c, s, "if_statement"), within(s, g), field(s, "condition", t),
-    derived(g, t), !within(c, t).
-ref_controlled(g, c) :- checked(g), rc_own(c, g), inside(c, s, "ternary_expression"), within(s, g),
-    field(s, "condition", t), derived(g, t), !within(c, t).
-ref_controlled(g, c) :- checked(g), rc_own(c, g), inside(c, s, "binary_expression"), within(s, g), rc_lazy(s),
-    field(s, "left", t), derived(g, t), !within(c, t).
-ref_controlled(g, c) :- checked(g), rc_own(c, g), inside(c, s, "switch_statement"), within(s, g), field(s, "value", t),
-    derived(g, t), !within(c, t).
-ref_controlled(g, c) :- checked(g), rc_own(c, g), kind(s, "if_statement"), rc_own(s, g), field(s, "condition", t),
-    derived(g, t), has(s, r, return_kind), rc_own(r, g), node(_, s, _, _, e), node(_, c, _, i, _), e <= i,
+// ctrl_edge(g, c, t): static control-dependence edge from test expression t to node c in function g,
+// hoisted out of the derived/ref_controlled recursion so AST walks run once instead of every wave.
+.decl ctrl_edge(g: node, c: node, t: node)
+ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), inside(c, s, "if_statement"), within(s, g), field(s, "condition", t),
+    !within(c, t).
+ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), inside(c, s, "ternary_expression"), within(s, g),
+    field(s, "condition", t), !within(c, t).
+ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), inside(c, s, "binary_expression"), within(s, g), rc_lazy(s),
+    field(s, "left", t), !within(c, t).
+ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), inside(c, s, "switch_statement"), within(s, g), field(s, "value", t),
+    !within(c, t).
+ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), kind(s, "if_statement"), rc_own(s, g), field(s, "condition", t),
+    has(s, r, return_kind), rc_own(r, g), node(_, s, _, _, e), node(_, c, _, i, _), e <= i,
     !branch_after(g, c, e).
+.decl ref_controlled(g: node, c: node)
+ref_controlled(g, c) :- ctrl_edge(g, c, t), derived(g, t).
 // branch_after(g, c, e): c sits in a branch, or in a lazy `&&`/`||`, of g's own code that starts at or after
 // byte e, the end of an `if` of g. Over base relations and `checked` only, so its negation stays out of derived's
 // recursion (two `count … = 0` there lowered to another program when printed and read again). Only for a checked

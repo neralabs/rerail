@@ -1,18 +1,12 @@
-//! The Bitlex ladder's checks (the engine's tests and this crate's use them): thirteen languages, from one keyword to a data language with nested
-//! records, lists, texts, escapes, numbers and two kinds of comment, a step at a time. Each is
-//! parsed by its Bitlex file alone (`bitlex_ladder/`), with no Rust between the bytes and the
-//! nodes.
+//! The checks of a Bitlex grammar against the reference (the engine's tests and this crate's use them): JSON's
+//! grammars (`json_parser/`: `json-rfc`, `jsonc`, the token loop's `json` and `json-simdjson`), and any other grammar
+//! given (`.rr`'s, Kotlin's, the C directives'). Each is parsed by its Bitlex file alone, with no Rust between the
+//! bytes and the nodes.
 //!
-//! The languages are made up, so that no step is a known format: records are `< >`, lists
-//! `( )`, items are separated by `;`, an entry is `#key# = value`, texts are between `#`, a caret
-//! escapes, the booleans are `vrai` and `fausse`, nothing is `nul`, a number has a tilde for minus
-//! and a decimal comma (`~3,14e~2`), and comments are `-- …` and `{- … -}`.
+//! No grammar's test code knows its language: the documents are drawn from the grammar's own tree grammar, its
+//! tokens' keywords and checks, and then mutated a byte at a time.
 //!
-//! Each step adds one construct to the one before. No step's test code knows its language: the
-//! documents are drawn from the step's own tree grammar, its tokens' keywords and checks, and
-//! then mutated a byte at a time.
-//!
-//! For each step and document, the same nodes (or the same refusal, where the file goes to
+//! For each grammar and document, the same nodes (or the same refusal, where the file goes to
 //! tree-sitter) from:
 //!
 //! 1. the reference: the evaluator and tree parser of `tools/bitlex`, which run Bitlex without
@@ -21,13 +15,10 @@
 //! 3. the compiled path, `native_cpu_stream::Parser`: one Cranelift function per tier, tier 2
 //!    reading tier 1's buffers as written.
 //!
-//! Tier 1 on Metal (generated MSL) equals its interpreter bit for bit, and on Cranelift by the
-//! contract between the tiers (decision 0177, `tier1_agrees`): the records, the totals and every
-//! mask the CPU makes. And each step has the
-//! shape the compiler promises: tier 1's body has no branch but the loop's and the extracts'
-//! flattening (it is branchless per block; a CPU form that makes no mask is the record pass's
-//! token loop alone), and tier 2 has one loop, over the tokens (and one over 64-byte blocks
-//! inside each `check`); neither calls anything.
+//! Tier 1 on Cranelift and on Metal (generated MSL) equals its interpreter bit for bit. And each
+//! grammar has the shape the compiler promises: tier 1's body has no branch but the loop's and the
+//! extracts' flattening (it is branchless per block), and tier 2 has one loop, over the tokens
+//! (and one over 64-byte blocks inside each `check`); neither calls anything.
 
 
 use crate::native_cpu_shape::Step;
@@ -35,6 +26,9 @@ use crate::native_ir::Structure;
 use crate::program::Words;
 use ::bitlex::syntax::{Gram, Stmt, parse};
 use std::collections::HashMap;
+
+/// The cost of a sentence that cannot be derived: a refusal, or a rule with none.
+const FAR: usize = 1 << 20;
 
 /// A seeded xorshift: the corpus is the same on every run.
 pub struct Rng(pub u64);
@@ -52,69 +46,120 @@ impl Rng {
     }
 }
 
-/// Ids by name, for a corpus grammar: each kind is numbered at its first use, from 1, and each
-/// field (`field NAME`) apart, from 1, as a tree-sitter grammar numbers them. A field's id is
-/// a code's bits above its kind on the tape tier 2 writes (decision 0140), under
-/// `rerail_tape_format::FIELD_LIMIT`.
+/// Ids by name, for a corpus grammar: each kind or field is numbered at its first use, from 1,
+/// kinds and fields apart.
 #[derive(Default)]
 pub struct Ids(pub std::cell::RefCell<HashMap<String, u16>>);
 
 impl Ids {
+    /// A kind's id, or a field's (`field NAME`). Fields are numbered apart from kinds, from 1, as
+    /// a grammar's are: a tape keeps a field in 6 bits (`rerail_tape_format::FIELD_LIMIT`), and
+    /// one count over both would pass it in a step with many kinds.
     pub fn of(&self, name: &str) -> u16 {
         let mut m = self.0.borrow_mut();
-        if let Some(&id) = m.get(name) {
-            return id;
+        if let Some(&n) = m.get(name) {
+            return n;
         }
         let field = name.starts_with("field ");
-        let id = m.keys().filter(|k| k.starts_with("field ") == field).count() as u16 + 1;
-        m.insert(name.to_owned(), id);
-        id
+        let n = m.keys().filter(|k| k.starts_with("field ") == field).count() as u16 + 1;
+        assert!(!field || usize::from(n) < rerail_tape_format::FIELD_LIMIT, "a field past the tape's field bits: {name}");
+        m.insert(name.to_owned(), n);
+        n
     }
 
-    /// The ids back to their names: the kinds', and the fields' (without `field `).
+    /// The names by id: the kinds', then the fields' (without `field `).
     pub fn names(&self) -> (HashMap<u16, String>, HashMap<u16, String>) {
         let (mut kinds, mut fields) = (HashMap::new(), HashMap::new());
-        for (n, &id) in self.0.borrow().iter() {
+        for (n, &i) in self.0.borrow().iter() {
             match n.strip_prefix("field ") {
-                Some(f) => fields.insert(id, f.to_owned()),
-                None => kinds.insert(id, n.clone()),
+                Some(f) => fields.insert(i, f.to_owned()),
+                None => kinds.insert(i, n.clone()),
             };
         }
         (kinds, fields)
     }
 }
 
-/// The ladder's directory (`bitlex_ladder/` beside this crate's `src/`), found as the program runs: above the program,
+/// JSON's grammars' directory (`json_parser/`, beside this crate), found as the program runs: above the program,
 /// `CARGO_MANIFEST_DIR` or the working directory. Not written into the build (decision 0224): with its checkout's path
 /// in, this crate and every crate above it were a different crate in every checkout, for every profile.
 pub fn dir() -> String {
-    let ladder = std::path::Path::new(file!()).parent().and_then(std::path::Path::parent).expect("src/ladder.rs").join("bitlex_ladder");
+    let crates = std::path::Path::new(file!()).ancestors().nth(3).expect("crates/compiler/src/ladder.rs");
+    let json = crates.join("json_parser");
     let starts = [std::env::current_exe().ok(), std::env::var_os("CARGO_MANIFEST_DIR").map(Into::into), std::env::current_dir().ok()];
     starts
         .into_iter()
         .flatten()
-        .find_map(|start| start.ancestors().map(|a| a.join(&ladder)).find(|d| d.is_dir()))
-        .unwrap_or_else(|| panic!("no directory above the program, CARGO_MANIFEST_DIR or the working directory holds {}", ladder.display()))
+        .find_map(|start| start.ancestors().map(|a| a.join(&json)).find(|d| d.is_dir()))
+        .unwrap_or_else(|| panic!("no directory above the program, CARGO_MANIFEST_DIR or the working directory holds {}", json.display()))
         .to_string_lossy()
         .into_owned()
 }
 
-/// The ladder's files, in order.
-pub fn steps() -> Vec<(String, String)> {
-    steps_in(&dir())
+/// A grammar whose gap mark (`semi`) is read from the blank run before each token, with two
+/// comment kinds as extras (`ladder_tests::a_gap_mark_read_from_the_blanks`): each extra keeps
+/// the blank marks of its own gap (`Records::extra`). The Metal tests run it too.
+pub const BLANKS_STEP: &str = r#"lexer t
+class ws        = ' ' '\n'
+class lf        = '\n'
+class slash     = '/'
+class star      = '*'
+class dq        = '"'
+class word      = 'a'..'z'
+class punct     = '(' ')' ';'
+mask line_open  = slash & next(slash)
+mask block_open = slash & next(star)
+mask block_end  = slash & prev(star)
+regions hidden {
+  line  = line_open .. lf outside
+  block = block_open .. block_end
+  str   = dq .. dq
+}
+mask code       = ~hidden & ~o_line & ~o_block & ~o_str
+mask last_byte  = ~next(~empty)
+error "a comment or a string open at the end of the file" by tokens when (f_block | f_str) & last_byte
+mask w          = code & word
+mask name       = fill(w, ~w)
+error "a byte no token takes" by tokens when code & ~ws & ~name & ~punct
+token line_comment = start slash & o_line read line
+token multiline_comment = start slash & o_block read block
+token string    = start o_str read str
+token simple_identifier = start name & ~prev(name) run word
+token punct     = start code & punct
+keywords simple_identifier { "k" }
+keywords punct { "(" ")" ";" } required
+skip ws
+mark semi       = lf & code unless after ";", end, ends
+tree t {
+  node source_file whole = (statement (semi | ';'))*
+  choice statement nested = call | simple_identifier | string
+  node call             = 'k' '(' [simple_identifier | string] ')'
+  hidden semi
+  extra line_comment multiline_comment
+}
+"#;
+
+/// A text of `BLANKS_STEP` whose comments lie after a line break, one after another too, and
+/// on their token's line: semi's bits of its records are 0, 0, 1, 1, 0, 1.
+pub const BLANKS_TEXT: &[u8] = b"a // x\n// y\n/* z */ /* w */\nb\n";
+
+/// JSON's two reference forms, by name: `json-rfc` (RFC 8259, as simdjson accepts it) and `jsonc` (with comments, as
+/// tree-sitter-json parses it). The token loop's forms in `dir()` (`json`, `json-simdjson`) have their own shape and are
+/// checked by `rerail_parser_tests::json`.
+pub fn grammars() -> Vec<(String, String)> {
+    grammars_in(&dir()).into_iter().filter(|(n, _)| n == "json-rfc" || n == "jsonc").collect()
 }
 
-/// The steps of a ladder in `dir`, in order: its `.bitlex` files (not those of its
-/// subdirectories, which are other ladders).
-pub fn steps_in(dir: &str) -> Vec<(String, String)> {
+/// The grammars in `dir`, by name: its `.bitlex` files.
+pub fn grammars_in(dir: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = std::fs::read_dir(dir)
-        .expect("the ladder's directory")
+        .expect("the grammars' directory")
         .map(|e| e.expect("an entry").path())
         .filter(|p| p.extension().is_some_and(|x| x == "bitlex"))
         .map(|p| (p.file_stem().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).expect("reads")))
         .collect();
     out.sort();
-    // `RERAIL_LADDER`: only the steps whose names hold it.
+    // `RERAIL_LADDER`: only the grammars whose names hold it.
     let only = std::env::var("RERAIL_LADDER").ok();
     out.retain(|(n, _)| only.as_deref().is_none_or(|o| n.contains(o)));
     out
@@ -194,7 +239,6 @@ impl Lang {
     }
 
     fn cost(&self, g: &Gram) -> usize {
-        const FAR: usize = 1 << 20;
         match g {
             Gram::Lit(_) => 1,
             Gram::Sym(s) => match self.rules.get(s) {
@@ -204,10 +248,11 @@ impl Lang {
             Gram::Seq(gs) => gs.iter().map(|g| self.cost(g)).fold(0, |a, b| (a + b).min(FAR)),
             Gram::Alt(gs) => gs.iter().map(|g| self.cost(g)).min().unwrap_or(FAR),
             Gram::Opt(_) | Gram::Star(_) => 0,
-            Gram::Plus(g) | Gram::Field(_, g) | Gram::Retag(_, g) | Gram::Merge(_, g) | Gram::As(_, g) | Gram::Flag { body: g, .. } | Gram::Unless { body: g, .. } => self.cost(g),
+            Gram::Plus(g) | Gram::Field(_, g) | Gram::Retag(_, g) | Gram::Inner { body: g, .. } | Gram::Merge(_, g) | Gram::As(_, g) | Gram::Flag { body: g, .. } | Gram::Unless { body: g, .. } => self.cost(g),
             Gram::Wrap { body, .. } | Gram::Relabel { body, .. } | Gram::Fold { body, .. } | Gram::Reread { body, .. } => self.cost(body),
             Gram::Balanced { .. } => 2,
             Gram::Any(_) => 1,
+            Gram::Leaf { rule, .. } => self.cost(&Gram::Sym(rule.clone())),
         }
     }
 
@@ -221,8 +266,11 @@ impl Lang {
                 None => out.push(self.token(rng, s)),
             },
             Gram::Seq(gs) => gs.iter().for_each(|g| self.derive(rng, g, depth, out)),
+            // An arm that refuses (`refused`, no arms) derives no sentence: the others are picked from.
             Gram::Alt(gs) => {
-                let g = if deep { gs.iter().min_by_key(|g| self.cost(g)).unwrap() } else { rng.pick(gs) };
+                let arms: Vec<&Gram> = gs.iter().filter(|g| self.cost(g) < FAR).collect();
+                let Some(&least) = arms.iter().min_by_key(|g| self.cost(g)) else { return };
+                let g = if deep { least } else { *rng.pick(&arms) };
                 self.derive(rng, g, depth, out)
             }
             Gram::Opt(g) => {
@@ -237,10 +285,12 @@ impl Lang {
                     self.derive(rng, g, depth, out)
                 }
             }
-            Gram::Field(_, g) | Gram::Retag(_, g) | Gram::Merge(_, g) | Gram::As(_, g) | Gram::Flag { body: g, .. } | Gram::Unless { body: g, .. } => self.derive(rng, g, depth, out),
+            Gram::Field(_, g) | Gram::Retag(_, g) | Gram::Inner { body: g, .. } | Gram::Merge(_, g) | Gram::As(_, g) | Gram::Flag { body: g, .. } | Gram::Unless { body: g, .. } => self.derive(rng, g, depth, out),
             Gram::Wrap { body, .. } | Gram::Relabel { body, .. } | Gram::Fold { body, .. } | Gram::Reread { body, .. } => self.derive(rng, body, depth, out),
             // A word: a token of most kinds.
             Gram::Any(_) => out.push(self.token(rng, "identifier")),
+            // The tokens of a sentence of its rule.
+            Gram::Leaf { rule, .. } => self.derive(rng, &Gram::Sym(rule.clone()), depth, out),
             // The opener, maybe a few tokens and a nested pair, the closer.
             Gram::Balanced { open, close, .. } => {
                 out.push(self.keyword(rng, open));
@@ -320,9 +370,9 @@ impl Lang {
                     self.bytes(rng, g, long, out)
                 }
             }
-            Gram::Field(_, g) | Gram::Retag(_, g) | Gram::Merge(_, g) | Gram::As(_, g) | Gram::Flag { body: g, .. } | Gram::Unless { body: g, .. } => self.bytes(rng, g, long, out),
+            Gram::Field(_, g) | Gram::Retag(_, g) | Gram::Inner { body: g, .. } | Gram::Merge(_, g) | Gram::As(_, g) | Gram::Flag { body: g, .. } | Gram::Unless { body: g, .. } => self.bytes(rng, g, long, out),
             Gram::Wrap { body, .. } | Gram::Relabel { body, .. } | Gram::Fold { body, .. } | Gram::Reread { body, .. } => self.bytes(rng, body, long, out),
-            Gram::Balanced { .. } | Gram::Any(_) => {}
+            Gram::Balanced { .. } | Gram::Any(_) | Gram::Leaf { .. } => {}
         }
     }
 }
@@ -478,22 +528,79 @@ pub struct Compiled {
     pub program: Words,
     pub native: Structure,
     pub parser: crate::native_cpu_stream::Parser,
+    /// The program's text, as the assembler read it.
+    pub text: String,
+    /// Tier 2's state machine as text (`grammar::text`).
+    pub machine: String,
+}
+
+/// The compiled parser's nodes of `bytes`: the interpreter's, where the compiled tape is the one they make
+/// (`Parser::against`); else why not (a refusal, at its word, or a tape that differs).
+pub fn compiled_nodes(c: &Compiled, bytes: &[u8]) -> Result<Vec<crate::stream::Node>, String> {
+    let interp = crate::stream::run(&c.program, bytes, &c.program.block_programs[0].run(bytes));
+    match c.parser.against(bytes, interp.clone()) {
+        (Ok(got), Ok(want)) if got == want => Ok(interp.expect("the interpreter's nodes")),
+        (Err(a), Err(b)) if a == b => Err(format!("refused at word {a}")),
+        (got, want) => Err(format!("the compiled tape is not the interpreter's: {:?} against {:?}", got.map(|t| t.len()), want.map(|t| t.len()))),
+    }
+}
+
+/// A language of the codes of the nodes `program`'s interpreter makes of `files` (`stream::lang_of`): what a test
+/// numbers a grammar's tapes in where the grammar has no table of its own.
+pub fn lang_over(program: &Words, files: &[&[u8]]) -> rerail_tape_format::f16::Lang {
+    let nodes: Vec<crate::stream::Node> = files.iter().flat_map(|f| crate::stream::run(program, f, &program.block_programs[0].run(f)).unwrap_or_default()).collect();
+    crate::stream::lang_of(&nodes, &program.readings.extras)
+}
+
+/// What a measurement of tier 2 writes with (a test's): a writer kept from one document to the next, and a language
+/// with its numbers by a parser's tier 2's keys, and the lines' terminators.
+pub struct Writing<'a> {
+    pub w: rerail_tape_format::f16::Writer,
+    pub lang: &'a rerail_tape_format::f16::Lang,
+    pub numbers: crate::native_cpu_stream::Numbers,
+    pub terminators: rerail_tape_format::newlines::Terminators,
+}
+
+impl<'a> Writing<'a> {
+    pub fn new(parser: &crate::native_cpu_stream::Parser, lang: &'a rerail_tape_format::f16::Lang, terminators: rerail_tape_format::newlines::Terminators) -> Self {
+        Writing { w: rerail_tape_format::f16::Writer::empty(), lang, numbers: parser.tier2.numbers(lang), terminators }
+    }
+
+    /// Tier 2 and the writer over `batch`, tier 1's run of `bytes` (`Parser::words16`): the tape's nodes, or `None`
+    /// where it refuses. The tape goes back to the writer, the next one's room.
+    pub fn words(&mut self, parser: &crate::native_cpu_stream::Parser, batch: &crate::native_cpu_block::Batch, bytes: &[u8]) -> Option<usize> {
+        let t = parser.words16(&mut self.w, batch, bytes, crate::native_cpu_stream::Out16 { lang: self.lang, numbers: &self.numbers, terminators: self.terminators, format: rerail_tape_format::Format::F16 }).ok()?;
+        let n = t.len();
+        self.w.recycle(t);
+        Some(n)
+    }
 }
 
 pub fn compile_step(name: &str, source: &str) -> Compiled {
+    compile_step_shaped(name, source, crate::bitlex_masks::Shape::Auto)
+}
+
+/// `compile_step` with tier 2's shape: `Shape::Rules` makes the rules calls.
+pub fn compile_step_shaped(name: &str, source: &str, shape: crate::bitlex_masks::Shape) -> Compiled {
+    // `RERAIL_STEP_TIMES`: each phase's time.
+    let times = std::env::var_os("RERAIL_STEP_TIMES").is_some();
+    let (mut t0, mut c0) = (std::time::Instant::now(), crate::native_cpu_block::thread_cpu());
+    let mut phase = |what: &str| {
+        let c = crate::native_cpu_block::thread_cpu();
+        if times {
+            eprintln!("{name}: {what} {:.2?} wall, {:.2}s CPU", t0.elapsed(), c - c0);
+        }
+        (t0, c0) = (std::time::Instant::now(), c);
+    };
     let stmts = parse(source).unwrap_or_else(|e| panic!("{name}: parses: {e}"));
     let ids = Ids::default();
     let compiled = {
         let kind = |n: &str| Some(ids.of(n));
-        // A field's id goes on the tape in a code's bits above its kind (`native_cpu_tape::kf`).
-        let field = |n: &str| {
-            let id = ids.of(&format!("field {n}"));
-            assert!(usize::from(id) < rerail_tape_format::FIELD_LIMIT, "{name}: field {n} past the tape's {}", rerail_tape_format::FIELD_LIMIT);
-            Some(id)
-        };
-        let symbols = crate::bitlex_masks::Symbols { kind: &kind, field: &field };
-        crate::bitlex_masks::compile(&stmts, &[crate::bitlex_masks::FALLBACK], Some(&symbols)).unwrap_or_else(|e| panic!("{name}: compiles: {e}"))
+        let field = |n: &str| Some(ids.of(&format!("field {n}")));
+        let symbols = crate::bitlex_masks::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
+        crate::bitlex_masks::compile_shaped(&stmts, &[crate::bitlex_masks::FALLBACK], Some(&symbols), shape).unwrap_or_else(|e| panic!("{name}: compiles: {e}"))
     };
+    phase("bitlex compile");
     let text = compiled.text();
     // `RERAIL_LADDER_DUMP`: the program as text, for a step whose name holds it.
     if std::env::var("RERAIL_LADDER_DUMP").is_ok_and(|d| name.contains(&d)) {
@@ -501,8 +608,21 @@ pub fn compile_step(name: &str, source: &str) -> Compiled {
     }
     let program = crate::rir_asm::assemble(&text).unwrap_or_else(|e| panic!("{name}: assembles: {e}\n{text}"));
     let native = crate::native_ir::lower(&program, 0, 0).unwrap_or_else(|e| panic!("{name}: lowers: {e:?}"));
+    phase("assemble and lower");
     let parser = crate::native_cpu_stream::Parser::new(&native).unwrap_or_else(|e| panic!("{name}: Cranelift refuses: {e:?}"));
-    Compiled { stmts, ids, program, native, parser }
+    phase("Cranelift (tier 1 and tier 2)");
+    let machine = compiled.machine.clone();
+    Compiled { stmts, ids, program, native, parser, text, machine }
+}
+
+/// Why the compiler refuses `source` in tier 2's `shape`; `None` where it compiles.
+pub fn compile_error_shaped(source: &str, shape: crate::bitlex_masks::Shape) -> Option<String> {
+    let stmts = parse(source).unwrap_or_else(|e| panic!("parses: {e}"));
+    let ids = Ids::default();
+    let kind = |n: &str| Some(ids.of(n));
+    let field = |n: &str| Some(ids.of(&format!("field {n}")));
+    let symbols = crate::bitlex_masks::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
+    crate::bitlex_masks::compile_shaped(&stmts, &[crate::bitlex_masks::FALLBACK], Some(&symbols), shape).err()
 }
 
 /// Why the compiler refuses `source`; `None` where it compiles.
@@ -511,7 +631,7 @@ pub fn compile_error(source: &str) -> Option<String> {
     let ids = Ids::default();
     let kind = |n: &str| Some(ids.of(n));
     let field = |n: &str| Some(ids.of(&format!("field {n}")));
-    let symbols = crate::bitlex_masks::Symbols { kind: &kind, field: &field };
+    let symbols = crate::bitlex_masks::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
     crate::bitlex_masks::compile(&stmts, &[crate::bitlex_masks::FALLBACK], Some(&symbols)).err()
 }
 
@@ -548,70 +668,14 @@ pub fn reference(c: &Compiled, bytes: &[u8]) -> Option<Vec<IdNode>> {
     )
 }
 
-/// What tier 1 on the CPU owes tier 2, as decision 0177 states the contract between the tiers:
-/// the records (every position, every code), every total, and every output the CPU's form
-/// makes. The outputs its form makes a zero constant (the masks the record pass and its token
-/// loop make from the bytes where they read them: `BlockNative::cpu_form`) are not made, and
-/// the gap marks tier 2 on the CPU tests itself (`native_cpu_block::lazy_marks`) are not in its
-/// codes, where the interpreter's codes have them; except a lazy mark with token tests
-/// (`native_cpu_block::lazy_coded`), whose tests' hits the token loop writes in the code: there a
-/// code holds the hit where the interpreter's holds the mark.
-pub struct Contract {
-    unmade: Vec<bool>,
-    lazy: u32,
-    /// The lazy marks whose tests' hits are in the code (`lazy_coded`), as code bits.
-    coded: u32,
-}
-
-impl Contract {
-    pub fn of(block: &crate::block_native::BlockNative) -> Self {
-        let cpu = block.cpu_form();
-        let unmade = cpu.outputs.iter().map(|&o| matches!(cpu.insts[usize::from(o)], crate::block_native::BlockInst::Const(0))).collect();
-        let (lazy, coded) = block.records.as_ref().map_or((0, 0), |r| {
-            let bytes = crate::native_cpu_bytes::Bytewise::of(block);
-            let coded = crate::native_cpu_block::lazy_coded(r);
-            crate::native_cpu_block::lazy_marks(r, &|o| bytes.can(o)).iter().fold((0, 0), |(a, c), &(k, _)| {
-                let bit = 1 << (crate::records::MARK_SHIFT + u32::from(k));
-                (a | bit, if coded >> k & 1 == 1 { c | bit } else { c })
-            })
-        });
-        Self { unmade, lazy, coded }
-    }
-}
-
-/// Whether tier 1 on the CPU (`cpu`) keeps the contract with its interpreter's run (`interp`).
-/// A file whose totals send it to the fallback owes tier 2 nothing but them: tier 2's first
-/// words are its `EMPTY`s (`bitlex_tier2`), which refuse it before any record is read, and the
-/// token loop stops where it refuses, its codes from there not made.
-pub fn tier1_agrees(contract: &Contract, cpu: &crate::block::BlockRun, interp: &crate::block::BlockRun) -> bool {
-    let falls = interp.totals.iter().any(|&t| t != 0);
-    // Sent to the fallback: the totals alone are owed (the token loop left at its refusal, its records from there
-    // not made, so fewer positions and codes than the interpreter's, which goes on).
-    if falls {
-        return cpu.totals == interp.totals;
-    }
-    cpu.positions == interp.positions
-        && cpu.totals == interp.totals
-        && cpu.codes.len() == interp.codes.len()
-        // A code's lazy bits: none but a coded mark's hit, where the interpreter's code has the mark.
-        && (cpu.codes.iter().zip(&interp.codes).all(|(&c, &i)| c & !contract.lazy == i & !contract.lazy && c & contract.lazy & !(contract.coded & i) == 0))
-        && cpu.outputs.len() == interp.outputs.len()
-        && cpu.outputs.iter().zip(&interp.outputs).zip(&contract.unmade).all(|((c, i), &unmade)| unmade || c == i)
-}
-
-/// The step's shape: tier 1's body branches only for its loop, its extracts' flattening and, when
-/// it has values known on ASCII bytes, one all-ASCII test, and one branch per gated region (a
-/// program whose CPU form makes no mask is its record pass's token loop alone, decision 0177);
-/// tier 2 loops only over tokens, over a mask's words, 64 bytes a turn (a `check` is tier 1's
-/// masks), over the calls it pops, and (a grammar with wraps) over the node table once, at the
-/// end; nothing calls.
+/// The step's shape: tier 1's body (a pass with a block loop) branches only for its loop, its
+/// extracts' flattening and, when it has values known on ASCII bytes, one all-ASCII test, and one
+/// branch per gated region; tier 2 loops only over tokens, over a mask's words, 64 bytes a turn (a
+/// `check` is tier 1's masks), over the calls it pops, and (a grammar with wraps) over the node
+/// table once, at the end; nothing calls.
 pub fn check_shape(name: &str, c: &Compiled) {
     // Each pass of tier 1 (one, without `back_fill`): a forward pass's body as above; a
     // backward pass's function branches only for its files, its blocks and their ends.
-    let block = &c.native.block_programs[0];
-    let cpu = block.cpu_form();
-    let makes_masks = cpu.insts.iter().any(|i| !matches!(i, crate::block_native::BlockInst::Const(_)));
-    assert!(makes_masks || block.records.is_some(), "{name}: tier 1 on the CPU makes no mask and has no record pass");
     for (k, pass) in c.parser.tier1.passes.iter().enumerate() {
         let branches = |lines: &[String]| lines.iter().filter(|l| crate::clif_text::opcode(l) == "brif").count();
         if pass.back {
@@ -619,16 +683,22 @@ pub fn check_shape(name: &str, c: &Compiled) {
             assert_eq!(branches(&lines), 4, "{name}: tier 1's backward pass {k} branches beyond its loops");
             continue;
         }
-        // A program whose CPU form makes no mask (decision 0177: its token loop reads its
-        // tokens' bytes where it reads them) has no full blocks' body: it is the record pass's
-        // token loop alone, whose loops the verifier states (`native_cpu_shape::check`: over the
-        // blocks, their tokens and their readers' words).
-        if !makes_masks {
+        // A pass whose body makes nothing has no block loop (`PassShape::block_loop`): its hot
+        // loop is the token loop's, which only the last pass has.
+        if !pass.block_loop {
+            assert_eq!(k + 1, c.parser.tier1.passes.len(), "{name}: tier 1's pass {k} has no block loop and is not the last");
             continue;
         }
-        let body = crate::clif_text::body_of(&pass.clif);
-        let want = 1 + 2 * pass.extracts + usize::from(pass.ascii_branch) + pass.gate_branches + pass.round_branches;
-        assert_eq!(branches(&body), want, "{name}: tier 1's pass {k} branches beyond its loop, its flattening, its ASCII test and its gates");
+        if !pass.block_loop {
+            // No block loop (`native_cpu_block::bodiless_body`): the token loop is the pass's.
+            continue;
+        }
+        let body: Vec<String> = crate::clif_text::hot_loop_until(&pass.clif, &pass.exits).into_iter().flat_map(|(_, l)| l).collect();
+        // Its back edge's branch, where it loops to itself; a body that goes on to the token
+        // loop over the final blocks jumps there instead (`PassShape::exits`).
+        let back_edge = usize::from(pass.exits.len() == 1);
+        let want = back_edge + 2 * pass.extracts + usize::from(pass.ascii_branch) + pass.gate_branches + pass.round_branches + pass.rare_branches;
+        assert_eq!(branches(&body), want, "{name}: tier 1's pass {k} branches beyond its loop, its flattening, its ASCII test, its gates and its rare paths");
     }
     let heads = &c.parser.tier2.heads;
     assert!(heads.iter().any(|h| h.1 == Step::Token), "{name}: tier 2 has no token loop");
@@ -638,49 +708,112 @@ pub fn check_shape(name: &str, c: &Compiled) {
             // The table's final pass (parents, extras), and the wraps' placing.
             Step::Node => true,
             // No loop over bits: a local check (`CHECK`) is word-parallel, a loop over words.
-            Step::Bits | Step::File | Step::Round | Step::Region | Step::Word | Step::Bytes => false,
+            Step::Bits | Step::File | Step::Round | Step::Region | Step::Word | Step::Bytes | Step::Pop | Step::Probe | Step::Item | Step::Halve => false,
         };
         assert!(ok, "{name}: tier 2 loops at {b} over {step:?}");
     }
     // Each tier calls only its own outlined functions (`native_cpu_block::general`,
     // `native_cpu_stream::outline`).
-    // An indirect jump only through a jump table of its own: tier 2's shared arms
-    // (`native_cpu_stream::shared_runs`) end in one, a `br` each; tier 1's token loop takes a
-    // token's rule by one, as the lean lexer's `match` on its first byte (decision 0177).
-    use crate::clif_text::{Transfer, count_transfers, transfers};
-    let tables_in = |clif: &str| clif.lines().filter(|l| l.contains(" br_table ")).count();
-    let tables1 = c.parser.tier1.passes.iter().map(|p| tables_in(&p.clif) + p.outlined.iter().map(|o| tables_in(&o.clif)).sum::<usize>()).sum();
-    let tables = tables_in(&c.parser.tier2.clif);
-    for (tier, asm, own, tables) in [("tier 1", &c.parser.tier1.disassembly, c.parser.tier1.own_calls(), tables1), ("tier 2", &c.parser.tier2.disassembly, c.parser.tier2.own_calls, tables)] {
-        // A jump table's sequence is one line, its indirect jump inside, its entries the
-        // function's labels.
-        let out: Vec<&str> = asm.lines().filter(|l| transfers(l).iter().any(|t| matches!(t, Transfer::NearCall | Transfer::Jump))).take(4).collect();
+    // No indirect jump: tier 2's shared arms (`native_cpu_stream::shared_runs`) end in a jump
+    // table of their own in the IR, which Cranelift's code has as a tree of compares
+    // (`native_cpu_codegen::switch_trees`: its Arm jump tables carry a speculation
+    // barrier), so neither tier's machine code has a jump table or a `br`.
+    for (tier, asm, own) in [("tier 1", &c.parser.tier1.disassembly, c.parser.tier1.own_calls()), ("tier 2", &c.parser.tier2.disassembly, c.parser.tier2.own_calls)] {
+        let (tables_asm, rest): (Vec<&str>, Vec<&str>) = asm.lines().partition(|l| MachineCode::table(l));
+        let out: Vec<&&str> = rest.iter().filter(|l| MachineCode::out(l)).take(4).collect();
         assert!(out.is_empty(), "{name}: {tier} jumps out: {out:?}");
-        assert_eq!(count_transfers(asm, Transfer::Table), tables, "{name}: {tier} jumps other than by its own tables");
-        assert_eq!(count_transfers(asm, Transfer::FarCall), own, "{name}: {tier} calls out: {:?}", asm.lines().filter(|l| transfers(l).iter().any(|t| matches!(t, Transfer::FarCall))).collect::<Vec<_>>());
+        assert!(tables_asm.is_empty(), "{name}: {tier} has a jump table in Cranelift's code: {tables_asm:?}");
+        let calls: Vec<&str> = asm.lines().filter(|l| MachineCode::own_call(l)).collect();
+        assert_eq!(calls.len(), own, "{name}: {tier} calls out: {calls:?}");
     }
 }
 
-/// Tier 1 compiled agrees with its interpreter on a document: the same run, or, for a file both
-/// refuse, the same but for the codes past the token that refused (decision 0177, "A refusal
-/// leaves the loop"): the compiled loop leaves there and writes no code after it (each is 0), while
-/// the interpreter goes on. The stage's outputs and positions, made before the loop, are the same.
-fn refused_alike(compiled: &crate::block::BlockRun, interpreted: &crate::block::BlockRun) -> bool {
-    let refused = |r: &crate::block::BlockRun| r.totals.iter().any(|&t| t != 0);
-    if compiled == interpreted {
-        return true;
+/// The forms of Cranelift's machine code (its VCode text) the ladder's checks read, the target's: a jump table, a
+/// jump or call out of the function, and a call of one of its own outlined functions (through a register, as the
+/// JIT calls them).
+struct MachineCode;
+
+#[cfg(target_arch = "aarch64")]
+impl MachineCode {
+    /// A jump table's sequence is one line, its `br` inside, its entries the function's labels.
+    fn table(l: &str) -> bool {
+        l.contains("jt_entries")
     }
-    let left = compiled.codes.iter().zip(&interpreted.codes).position(|(a, b)| a != b).unwrap_or(compiled.codes.len());
-    refused(compiled)
-        && refused(interpreted)
-        && compiled.totals == interpreted.totals
-        && compiled.outputs == interpreted.outputs
-        && compiled.positions == interpreted.positions
-        && compiled.codes.len() == interpreted.codes.len()
-        && compiled.codes[left..].iter().all(|&c| c == 0)
+    fn out(l: &str) -> bool {
+        l.contains(" bl ") || l.contains(" br ") || l.trim_start().starts_with("br ")
+    }
+    fn own_call(l: &str) -> bool {
+        l.contains("blr")
+    }
 }
 
-/// A ladder's checks (`every_step_parses_as_the_reference`) over `steps`, mutations drawn from
+#[cfg(target_arch = "x86_64")]
+impl MachineCode {
+    /// A jump table's sequence is one line (`br_table`).
+    fn table(l: &str) -> bool {
+        l.trim_start().starts_with("br_table")
+    }
+    /// A direct call, an indirect jump, or a tail call.
+    fn out(l: &str) -> bool {
+        let l = l.trim_start();
+        (l.starts_with("call ") && !l.starts_with("call    *")) || l.starts_with("jmpq") || l.starts_with("return_call")
+    }
+    fn own_call(l: &str) -> bool {
+        l.trim_start().starts_with("call    *")
+    }
+}
+
+/// A target with no JIT (wasm32) compiles no step, so it has no machine code to read.
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+impl MachineCode {
+    fn table(_: &str) -> bool {
+        false
+    }
+    fn out(_: &str) -> bool {
+        false
+    }
+    fn own_call(_: &str) -> bool {
+        false
+    }
+}
+
+/// Tier 1 compiled agrees with its interpreter on a document, on what the CPU makes: every output
+/// but those in `made` (`tier1_made`), the positions and totals, and the codes but for the bits in
+/// `lazy` (the gap marks tier 2 on the CPU tests itself, `native_cpu_block::lazy_code_bits`). A
+/// file both send to the fallback (a total set) is the same up to its refusal (decision 0177, "A
+/// refusal leaves the loop"): the compiled loop leaves there, so its positions are a prefix of the
+/// interpreter's, which goes on, and its codes the interpreter's up to the refusal and none or 0s
+/// past it.
+pub(crate) fn tier1_agrees(cpu: &crate::block::BlockRun, interpreted: &crate::block::BlockRun, made: &[usize], lazy: u32) -> bool {
+    let outputs = cpu.outputs.len() == interpreted.outputs.len() && (0..cpu.outputs.len()).all(|o| made.contains(&o) || cpu.outputs[o] == interpreted.outputs[o]);
+    let codes = cpu.codes.len() == interpreted.codes.len() && cpu.codes.iter().zip(&interpreted.codes).all(|(a, b)| a & !lazy == b & !lazy);
+    let fell = interpreted.totals.iter().any(|&t| t != 0);
+    if fell {
+        let prefix = |a: &[u32], b: &[u32]| a.len() <= b.len() && a == &b[..a.len()];
+        // Past the refusal the compiled loop writes no code: none (a shorter run), or 0s.
+        let left = cpu.codes.iter().zip(&interpreted.codes).position(|(a, b)| a & !lazy != b & !lazy).unwrap_or(cpu.codes.len());
+        let codes = cpu.codes.len() <= interpreted.codes.len() && cpu.codes[left..].iter().all(|&c| c & !lazy == 0);
+        let positions = cpu.positions.len() == interpreted.positions.len() && cpu.positions.iter().zip(&interpreted.positions).all(|(a, b)| prefix(a, b));
+        return cpu.totals == interpreted.totals && positions && codes;
+    }
+    cpu.positions == interpreted.positions && cpu.totals == interpreted.totals && outputs && codes
+}
+
+/// The outputs tier 1 on the CPU does not make as the interpreter does: those its record pass
+/// makes and the totals no one reads by their rows (`BlockNative::cpu_unstored`), and all of them
+/// where a pass has no block loop (`PassShape::block_loop`).
+fn tier1_made(c: &Compiled) -> rerail_blocks::vector::Vector<usize> {
+    let block = &c.native.block_programs[0];
+    let looped = c.parser.tier1.passes.iter().all(|p| p.back || p.block_loop);
+    if !looped {
+        return (0..block.outputs.len()).collect();
+    }
+    let mut made = block.cpu_unstored();
+    made.extend(block.records_made());
+    made
+}
+
+/// A ladder's checks (`every_grammar_parses_as_the_reference`) over `steps`, mutations drawn from
 /// `alphabet`, and `fixed` documents besides; and `also`, for each document, given the
 /// reference's nodes: a difference with another parser, if any. The differences, one per step at
 /// most.
@@ -695,75 +828,92 @@ pub fn check_ladder(
     for (name, source) in steps {
         let c = compile_step(name, source);
         check_shape(name, &c);
-        let mut lang = Lang::of(&c.stmts);
-        for (kind, texts) in samples {
-            lang.samples.insert((*kind).to_owned(), texts.iter().map(|t| t.as_bytes().to_vec()).collect());
-        }
-        let (mut parsed, mut fell, mut with_extras) = (0usize, 0usize, 0usize);
-        let (mut sentences, mut mutations) = ([0usize; 2], [0usize; 2]);
-        let mut reasons: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-        let extra_ids: Vec<u16> = lang.extras.iter().map(|e| c.ids.of(e)).collect();
-        let contract = Contract::of(&c.native.block_programs[0]);
-        let (mut docs, before) = documents_with(&lang, seed(name), &|b| reference(&c, b).is_some(), alphabet);
-        docs.extend(fixed.iter().map(|d| d.as_bytes().to_vec()));
-        for (i, bytes) in docs.into_iter().enumerate() {
-            let show = || format!("{name}: {:?}", String::from_utf8_lossy(&bytes));
-            let want = reference(&c, &bytes);
-            let run = c.program.block_programs[0].run_files(&[&bytes]).remove(0);
-            let interp = crate::stream::run(&c.program, &bytes, &run).ok().map(as_ids);
-            let compiled = c.parser.parse(&bytes).ok().map(as_ids);
-            let tier1 = c.parser.tier1.extract(&bytes);
-            if !tier1_agrees(&contract, &tier1, &run) && !refused_alike(&tier1, &run) {
-                differ.push(format!("{}: tier 1 compiled differs from its interpreter", show()));
-                break;
-            }
-            if interp != want || compiled != want {
-                let why = crate::stream::run(&c.program, &bytes, &run).err().map(|r| format!("word {}: {}", r.pc, r.why));
-                let fell = run.totals.iter().any(|&t| t != 0);
-                differ.push(format!("{}:\n  reference {want:?}\n  interpreters {interp:?} ({why:?}, tier 1 falls back: {fell})\n  compiled {compiled:?}", show()));
-                break;
-            }
-            // The tape's bytes: the compiled code's, the interpreter's nodes through the tape's
-            // writer (`stream::image`), each extra's code flagged.
-            if let (Ok(image), Ok(nodes)) = (c.parser.image(&bytes), crate::stream::run(&c.program, &bytes, &run)) {
-                let want = crate::stream::image(&nodes, &c.program.readings.extras, c.parser.tier2.widths_tag().1, &bytes);
-                if image != want {
-                    let at = image.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(image.len().min(want.len()));
-                    differ.push(format!("{}: the tape differs from the interpreter's at {}", show(), rerail_tape_format::place(&want, at)));
-                    break;
-                }
-            }
-            if let Some(d) = also(name, &c, &bytes, &want) {
-                differ.push(format!("{}:\n  {d}", show()));
-                break;
-            }
-            let bucket = if i < before { &mut sentences } else { &mut mutations };
-            bucket[usize::from(want.is_none())] += 1;
-            match &want {
-                Some(nodes) => {
-                    parsed += 1;
-                    with_extras += usize::from(nodes.iter().any(|n| extra_ids.contains(&n.0)));
-                }
-                None => {
-                    fell += 1;
-                    if i < before {
-                        *reasons.entry(refusal(&c, &bytes)).or_default() += 1;
-                    }
-                }
-            }
-        }
-        eprintln!(
-            "{name}: {} words. sentences: {} parsed, {} refused {reasons:?}. mutated: {} parsed, {} refused. {with_extras} parsed with extras",
-            c.native.structural.len(),
-            sentences[0],
-            sentences[1],
-            mutations[0],
-            mutations[1]
-        );
-        if parsed < 20 || fell < 10 || (!extra_ids.is_empty() && with_extras < 20) {
-            differ.push(format!("{name}: {parsed} parsed, {fell} to tree-sitter: too few to test"));
-        }
+        differ.extend(check_documents(name, &c, alphabet, samples, fixed, also));
     }
     differ
+}
+
+/// One step's documents (`check_ladder`'s, without the shape): the grammar's sentences, their
+/// mutations from `alphabet`, and `fixed`. The first difference, if any.
+pub fn check_documents(
+    name: &str,
+    c: &Compiled,
+    alphabet: &[u8],
+    samples: &[(&str, &[&str])],
+    fixed: &[&str],
+    also: &dyn Fn(&str, &Compiled, &[u8], &Option<Vec<IdNode>>) -> Option<String>,
+) -> Option<String> {
+    let mut lang = Lang::of(&c.stmts);
+    for (kind, texts) in samples {
+        lang.samples.insert((*kind).to_owned(), texts.iter().map(|t| t.as_bytes().to_vec()).collect());
+    }
+    let (mut parsed, mut fell, mut with_extras) = (0usize, 0usize, 0usize);
+    let (mut sentences, mut mutations) = ([0usize; 2], [0usize; 2]);
+    let mut reasons: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let extra_ids: Vec<u16> = lang.extras.iter().map(|e| c.ids.of(e)).collect();
+    let (made, lazy) = (tier1_made(c), crate::native_cpu_block::lazy_code_bits(&c.native.block_programs[0]));
+    let (mut docs, before) = documents_with(&lang, seed(name), &|b| reference(c, b).is_some(), alphabet);
+    docs.extend(fixed.iter().map(|d| d.as_bytes().to_vec()));
+    for (i, bytes) in docs.into_iter().enumerate() {
+        let show = || format!("{name}: {:?}", String::from_utf8_lossy(&bytes));
+        let want = reference(c, &bytes);
+        let run = c.program.block_programs[0].run_files(&[&bytes]).remove(0);
+        let interp = crate::stream::run(&c.program, &bytes, &run).ok().map(as_ids);
+        let tier1 = c.parser.tier1.extract(&bytes);
+        if !tier1_agrees(&tier1, &run, &made, lazy) {
+            if std::env::var_os("RERAIL_LADDER_CODES").is_some() {
+                eprintln!("codes interp {:x?}\n      cpu    {:x?}\nstarts {:?}", run.codes, tier1.codes, run.positions.first());
+            }
+            return Some(format!("{}: tier 1 compiled differs from its interpreter", show()));
+        }
+        // A statement recovered (`recover`, decision 0650): an ERROR leaf where the reference, which does not
+        // recover, refuses. There the interpreter's tree is not the reference's; the compiled code's is checked against
+        // the interpreter's by its tape below, as everywhere. The lean parser's tape is the grammar's own tests'.
+        let recovered = want.is_none() && interp.as_ref().is_some_and(|n| n.iter().any(|x| x.0 == crate::stream_ir::ERROR_LEAF));
+        if !recovered && interp != want {
+            let why = crate::stream::run(&c.program, &bytes, &run).err().map(|r| format!("word {}: {}", r.pc, r.why));
+            let fell = run.totals.iter().any(|&t| t != 0);
+            return Some(format!("{}:\n  reference {want:?}\n  interpreters {interp:?} ({why:?}, tier 1 falls back: {fell})", show()));
+        }
+        // The tape: the compiled code's, and the interpreter's nodes through the writer (`stream::image16`), each
+        // extra's code flagged; or both refuse.
+        match c.parser.against(&bytes, crate::stream::run(&c.program, &bytes, &run)) {
+            (Ok(got), Ok(tape)) if got != tape => {
+                let at = got.iter().zip(&tape).position(|(a, b)| a != b).unwrap_or(got.len().min(tape.len()));
+                return Some(format!("{}: the tape differs from the interpreter's at byte {at} (lengths {} and {})", show(), got.len(), tape.len()));
+            }
+            (Ok(_), Ok(_)) | (Err(_), Err(_)) => {}
+            (got, tape) => return Some(format!("{}:\n  reference {want:?}\n  compiled refuses at {:?}, the interpreter at {:?}", show(), got.err(), tape.err())),
+        }
+        if let Some(d) = also(name, c, &bytes, &want) {
+            return Some(format!("{}:\n  {d}", show()));
+        }
+        let bucket = if i < before { &mut sentences } else { &mut mutations };
+        bucket[usize::from(want.is_none())] += 1;
+        match &want {
+            Some(nodes) => {
+                parsed += 1;
+                with_extras += usize::from(nodes.iter().any(|n| extra_ids.contains(&n.0)));
+            }
+            None => {
+                fell += 1;
+                if i < before {
+                    *reasons.entry(refusal(c, &bytes)).or_default() += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{name}: {} words. sentences: {} parsed, {} refused {reasons:?}. mutated: {} parsed, {} refused. {with_extras} parsed with extras",
+        c.native.structural.len(),
+        sentences[0],
+        sentences[1],
+        mutations[0],
+        mutations[1]
+    );
+    if parsed < 20 || fell < 10 || (!extra_ids.is_empty() && with_extras < 20) {
+        return Some(format!("{name}: {parsed} parsed, {fell} to tree-sitter: too few to test"));
+    }
+    None
 }
 

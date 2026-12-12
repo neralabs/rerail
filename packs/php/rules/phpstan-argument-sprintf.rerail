@@ -1,4 +1,5 @@
 .policy "phpstan-argument-sprintf" revision 2
+.engine "0.3.0"
 .description "Pass sprintf() exactly as many values as its format string's placeholders, and keep the format valid; too few values throw and extra ones are silently ignored."
 .language php
 .mode steer

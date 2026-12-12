@@ -66,8 +66,8 @@ RouteMissingSiblingAuth(f, fx, n, dep) :- kind(f, "function_definition"), pt_def
     docof(f, d), !fa_test_doc(d), def_name(f, fx).
 // ra_report(f, n, dep): open write route f of a router no auth covers, whose n >= 3 other routes have auth (dep for
 // one) and none other is open.
-.decl ra_report(f: symbol, n: number, dep: symbol)
-ra_report(fq, n, dep) :- ra_open(r, fq), ra_write_at(fq), !ra_covered(r), count : { ra_open(r, g), g != fq } = 0,
+.decl ra_report(f: symbol, n: number, dep: symbol) cross_file staged
+ra_report(fq, n, dep) :- ra_open(r, fq), ra_write_at(_, fq), !ra_covered(r), count : { ra_open(r, g), g != fq } = 0,
     n = count : { ra_authed(r, g), g != fq }, n >= 3, ra_dep_pick(r, fq, dep).
 
 // ---- names -------------------------------------------------------------------------------------------------------
@@ -108,15 +108,15 @@ ra_scheme_value(e) :- kind(e, "call"), field(e, "function", f), fa_names(f, b), 
 ra_scheme_value(e) :- fa_value(e, v), ra_scheme_value(v).
 // A variable of another module, stated in its file: ra_var_scheme(q): it holds a scheme instance (or names another
 // variable that does); ra_var_auth(q): it is built by a callee whose name says it authenticates.
-.decl ra_var_scheme_here(q: symbol)
-ra_var_scheme_here(q) :- fa_module_var(q, v), ra_scheme_value(v).
-.decl ra_var_ref(q: symbol, q2: symbol)
-ra_var_ref(q, q2) :- fa_module_var(q, v), fa_ext(v, q2).
-.decl ra_var_scheme(q: symbol)
-ra_var_scheme(q) :- ra_var_scheme_here(q).
-ra_var_scheme(q) :- ra_var_ref(q, q2), ra_var_scheme(q2).
-.decl ra_var_auth(q: symbol)
-ra_var_auth(q) :- fa_module_var(q, v), ra_auth_at(v, "var").
+.decl ra_var_scheme_here(d: doc, q: symbol)
+ra_var_scheme_here(d, q) :- fa_module_var(q, v), ra_scheme_value(v), docof(v, d).
+.decl ra_var_ref(d: doc, q: symbol, q2: symbol)
+ra_var_ref(d, q, q2) :- fa_module_var(q, v), fa_ext(v, q2), docof(v, d).
+.decl ra_var_scheme(q: symbol) cross_file
+ra_var_scheme(q) :- ra_var_scheme_here(_, q).
+ra_var_scheme(q) :- ra_var_ref(_, q, q2), ra_var_scheme(q2).
+.decl ra_var_auth(d: doc, q: symbol)
+ra_var_auth(d, q) :- fa_module_var(q, v), ra_auth_at(v, "var"), docof(v, d).
 // ra_dc(c, ck, c1, c2): Depends/Security call c authenticates when (ck, c1, c2) holds (ra_cond): ("sure", "", "") it
 // is a Security call, it names a scheme instance of this module, or its dependency's name says so; ("vscheme", q, "")
 // its dependency is a variable q of another module holding a scheme instance; ("vname", q, "") that variable is built
@@ -132,38 +132,38 @@ ra_dc(c, "spec", how, q) :- fa_dep_spec(c, how, q).
 // name it by. ra_dc_at: ra_dc by place.
 .decl ra_place(c: node, p: symbol, t: symbol)
 ra_place(c, p, t) :- fa_depends(c), docof(c, d), doc(d, p, _), pt_tm(c, t).
-.decl ra_dc_at(p: symbol, t: symbol, ck: symbol, c1: symbol, c2: symbol)
-ra_dc_at(p, t, ck, c1, c2) :- ra_dc(c, ck, c1, c2), ra_place(c, p, t).
-.decl ra_cond(ck: symbol, c1: symbol, c2: symbol)
+.decl ra_dc_at(d: doc, p: symbol, t: symbol, ck: symbol, c1: symbol, c2: symbol)
+ra_dc_at(d, p, t, ck, c1, c2) :- ra_dc(c, ck, c1, c2), ra_place(c, p, t), docof(c, d).
+.decl ra_cond(ck: symbol, c1: symbol, c2: symbol) cross_file
 ra_cond("sure", "", "").
 ra_cond("vscheme", q, "") :- ra_var_scheme(q).
-ra_cond("vname", q, "") :- ra_var_auth(q).
+ra_cond("vname", q, "") :- ra_var_auth(_, q).
 ra_cond("spec", how, q) :- fa_spec_runs(how, q, g), ra_auth_def(g).
 // ra_dc_ok(p, t): the Depends call at (p, t) authenticates.
-.decl ra_dc_ok(p: symbol, t: symbol)
-ra_dc_ok(p, t) :- ra_dc_at(p, t, ck, c1, c2), ra_cond(ck, c1, c2).
-// ra_pdc(f, p, t, txt): a Depends call (written txt) at (p, t) fills a parameter of def f: in its signature or an
-// alias of its module. ra_alias_dc(aq, p, t, txt): the Depends call in alias aq's metadata. Stated in their files.
-.decl ra_pdc(f: symbol, p: symbol, t: symbol, txt: symbol)
-ra_pdc(fq, p, t, txt) :- fa_param_dep(f, _, _, c), ra_place(c, p, t), text(c, txt), pt_def(f, fq).
-.decl ra_alias_dc(aq: symbol, p: symbol, t: symbol, txt: symbol)
-ra_alias_dc(aq, p, t, txt) :- fa_alias_dep(aq, c), ra_place(c, p, t), text(c, txt).
+.decl ra_dc_ok(p: symbol, t: symbol) cross_file
+ra_dc_ok(p, t) :- ra_dc_at(_, p, t, ck, c1, c2), ra_cond(ck, c1, c2).
+// ra_pdc(d, f, p, t, txt): a Depends call (written txt) at (p, t) fills a parameter of def f: in its signature or an
+// alias of its module. ra_alias_dc(d, aq, p, t, txt): the Depends call in alias aq's metadata. Stated in their files.
+.decl ra_pdc(d: doc, f: symbol, p: symbol, t: symbol, txt: symbol)
+ra_pdc(d, fq, p, t, txt) :- fa_param_dep(f, _, _, c), ra_place(c, p, t), text(c, txt), pt_def(f, fq), docof(f, d).
+.decl ra_alias_dc(d: doc, aq: symbol, p: symbol, t: symbol, txt: symbol)
+ra_alias_dc(d, aq, p, t, txt) :- fa_alias_dep(aq, c), ra_place(c, p, t), text(c, txt), docof(c, d).
 // ra_auth_def(g): dependency def g authenticates: its name says so (ra_def_auth, stated in its file), or one of its
 // parameters' Depends calls does (recursively: the closure fa_needs_reach walks, with the scheme instances and
 // Security calls it has no def for).
-.decl ra_def_auth(g: symbol)
-ra_def_auth(gq) :- ra_auth_at(g, "def"), pt_def(g, gq).
-.decl ra_auth_def(g: symbol)
-ra_auth_def(g) :- fa_dependency(g), ra_def_auth(g).
-ra_auth_def(g) :- fa_dependency(g), ra_pdc(g, p, t, _), ra_dc_ok(p, t).
-ra_auth_def(g) :- fa_dependency(g), fa_palias_at(g, _, aq), ra_alias_dc(aq, p, t, _), ra_dc_ok(p, t).
+.decl ra_def_auth(d: doc, g: symbol)
+ra_def_auth(d, gq) :- ra_auth_at(g, "def"), pt_def(g, gq), docof(g, d).
+.decl ra_auth_def(g: symbol) cross_file
+ra_auth_def(g) :- fa_dependency(g), ra_def_auth(_, g).
+ra_auth_def(g) :- fa_dependency(g), ra_pdc(_, g, p, t, _), ra_dc_ok(p, t).
+ra_auth_def(g) :- fa_dependency(g), fa_palias_at(g, _, aq), ra_alias_dc(_, aq, p, t, _), ra_dc_ok(p, t).
 // ra_auth_dep(f, txt): FastAPI runs auth dependency txt, a Depends call in f's signature (or an alias it names) or a
 // route decorator's `dependencies=`, for route f.
-.decl ra_auth_dep(f: symbol, txt: symbol)
-ra_auth_dep(fq, txt) :- ra_pdc(fq, p, t, txt), ra_dc_ok(p, t).
-ra_auth_dep(fq, txt) :- fa_palias_at(fq, _, aq), ra_alias_dc(aq, p, t, txt), ra_dc_ok(p, t).
-ra_auth_dep(fq, txt) :- ra_ddc(fq, p, t, txt), ra_dc_ok(p, t).
-.decl ra_has_auth(f: symbol)
+.decl ra_auth_dep(f: symbol, txt: symbol) cross_file
+ra_auth_dep(fq, txt) :- ra_pdc(_, fq, p, t, txt), ra_dc_ok(p, t).
+ra_auth_dep(fq, txt) :- fa_palias_at(fq, _, aq), ra_alias_dc(_, aq, p, t, txt), ra_dc_ok(p, t).
+ra_auth_dep(fq, txt) :- ra_ddc(_, fq, p, t, txt), ra_dc_ok(p, t).
+.decl ra_has_auth(f: symbol) cross_file
 ra_has_auth(fq) :- ra_auth_dep(fq, _).
 
 // ---- routes ------------------------------------------------------------------------------------------------------
@@ -177,51 +177,51 @@ ra_reg(c, fq, k, "api_route") :- fa_add_route(c, k, e), sym_of(e, fq).
 ra_reg(dc, fq, k, m) :- fa_hand_route(dc, k, m, e), sym_of(e, fq).
 .decl ra_path(dc: node, p: symbol)
 ra_path(dc, p) :- ra_reg(dc, _, _, _), (call_arg(dc, 0, "", a) ; call_arg(dc, -1, "path", a)), str(a, p).
-.decl ra_path_pub(f: symbol)
-ra_path_pub(fq) :- ra_reg(dc, fq, _, _), ra_path(dc, p), ra_public_word(w),
-    match(cat("(?i)(.*[/_.{}-])?(", w, ")([/_.{}-].*)?"), p).
-.decl ra_path_getpub(f: symbol)
-ra_path_getpub(fq) :- ra_reg(dc, fq, _, "get"), ra_path(dc, p), ra_get_word(w),
-    match(cat("(?i)(.*[/_.{}-])?(", w, ")([/_.{}-].*)?"), p).
-.decl ra_write_at(f: symbol)
-ra_write_at(fq) :- ra_reg(_, fq, _, m), (m = "post" ; m = "put" ; m = "patch" ; m = "delete").
-ra_write_at(fq) :- ra_reg(dc, fq, _, "api_route"), call_arg(dc, -1, "methods", l0), unparen(l0, l), fa_list_item(l, i),
-    str(i, s), match("(?i)post|put|patch|delete", s).
-.decl ra_ddc(f: symbol, p: symbol, t: symbol, txt: symbol)
-ra_ddc(fq, p, t, txt) :- ra_reg(dc, fq, _, _), call_arg(dc, -1, "dependencies", l0), unparen(l0, l),
-    fa_list_item(l, c), fa_depends(c), ra_place(c, p, t), text(c, txt).
+.decl ra_path_pub(d: doc, f: symbol)
+ra_path_pub(d, fq) :- ra_reg(dc, fq, _, _), ra_path(dc, p), ra_public_word(w),
+    match(cat("(?i)(.*[/_.{}-])?(", w, ")([/_.{}-].*)?"), p), docof(dc, d).
+.decl ra_path_getpub(d: doc, f: symbol)
+ra_path_getpub(d, fq) :- ra_reg(dc, fq, _, "get"), ra_path(dc, p), ra_get_word(w),
+    match(cat("(?i)(.*[/_.{}-])?(", w, ")([/_.{}-].*)?"), p), docof(dc, d).
+.decl ra_write_at(d: doc, f: symbol)
+ra_write_at(d, fq) :- ra_reg(dc, fq, _, m), (m = "post" ; m = "put" ; m = "patch" ; m = "delete"), docof(dc, d).
+ra_write_at(d, fq) :- ra_reg(dc, fq, _, "api_route"), call_arg(dc, -1, "methods", l0), unparen(l0, l), fa_list_item(l, i),
+    str(i, s), match("(?i)post|put|patch|delete", s), docof(dc, d).
+.decl ra_ddc(d: doc, f: symbol, p: symbol, t: symbol, txt: symbol)
+ra_ddc(d, fq, p, t, txt) :- ra_reg(dc, fq, _, _), call_arg(dc, -1, "dependencies", l0), unparen(l0, l),
+    fa_list_item(l, c), fa_depends(c), ra_place(c, p, t), text(c, txt), docof(dc, d).
 // ra_on(r, f): f is an HTTP route of router r (HEAD, OPTIONS and websocket routes left out).
-.decl ra_on(r: symbol, f: symbol)
+.decl ra_on(r: symbol, f: symbol) cross_file
 ra_on(r, fq) :- fa_route_at(fq, r, m), fa_router_key(r, _), m != "head", m != "options", m != "websocket".
 
 // ---- routers -----------------------------------------------------------------------------------------------------
-// ra_inc(p, c, ip, it): `p.include_router(c, ...)` (lib/fastapi's fa_include) at the call of path ip and term it;
-// ra_inc_dep(ip, it, dp, dt): that call lists the Depends call at (dp, dt) in `dependencies=`; ra_rdep(r, dp, dt):
+// ra_inc(d, p, c, ip, it): `p.include_router(c, ...)` (lib/fastapi's fa_include) at the call of path ip and term it;
+// ra_inc_dep(d, ip, it, dp, dt): that call lists the Depends call at (dp, dt) in `dependencies=`; ra_rdep(d, r, dp, dt):
 // router r's constructor does. Stated in their files.
-.decl ra_inc(p: symbol, c: symbol, ip: symbol, it: symbol)
-ra_inc(pk, ck, ip, it) :- fa_include(pk, ck, call), docof(call, d), doc(d, ip, _), pt_tm(call, it).
-.decl ra_inc_dep(ip: symbol, it: symbol, dp: symbol, dt: symbol)
-ra_inc_dep(ip, it, dp, dt) :- fa_include(_, _, call), fa_include_kw(call, "dependencies", l), fa_list_item(l, c),
+.decl ra_inc(d: doc, p: symbol, c: symbol, ip: symbol, it: symbol)
+ra_inc(d, pk, ck, ip, it) :- fa_include(pk, ck, call), docof(call, d), doc(d, ip, _), pt_tm(call, it).
+.decl ra_inc_dep(d: doc, ip: symbol, it: symbol, dp: symbol, dt: symbol)
+ra_inc_dep(d, ip, it, dp, dt) :- fa_include(_, _, call), fa_include_kw(call, "dependencies", l), fa_list_item(l, c),
     fa_depends(c), ra_place(c, dp, dt), docof(call, d), doc(d, ip, _), pt_tm(call, it).
-.decl ra_rdep(r: symbol, dp: symbol, dt: symbol)
-ra_rdep(k, dp, dt) :- fa_router_dep(r, c), fa_rkey(r, k), ra_place(c, dp, dt).
+.decl ra_rdep(d: doc, r: symbol, dp: symbol, dt: symbol)
+ra_rdep(d, k, dp, dt) :- fa_router_dep(r, c), fa_rkey(r, k), ra_place(c, dp, dt), docof(c, d).
 // ra_rk(k0, k): an include's router k0 is router k: itself, or one imported from a module of a namespace package (a
 // directory without __init__.py, as dispatch's `dispatch/case_cost/`), whose module name the run takes from its path
 // (`src.dispatch.case_cost.views`) while the import names it from the package root (`dispatch.case_cost.views`): the
 // import's name, no module variable of the run, is then a dotted suffix of the variable's.
-.decl ra_var(q: symbol)
-ra_var(q) :- fa_module_var(q, _).
-.decl ra_inc_need(k: symbol)
-ra_inc_need(k) :- ra_inc(k, _, _, _).
-ra_inc_need(k) :- ra_inc(_, k, _, _).
-.decl ra_rk(k0: symbol, k: symbol)
+.decl ra_var(d: doc, q: symbol)
+ra_var(d, q) :- fa_module_var(q, v), docof(v, d).
+.decl ra_inc_need(k: symbol) cross_file
+ra_inc_need(k) :- ra_inc(_, k, _, _, _).
+ra_inc_need(k) :- ra_inc(_, _, k, _, _).
+.decl ra_rk(k0: symbol, k: symbol) cross_file
 ra_rk(k, k) :- ra_inc_need(k), fa_router_key(k, _).
-ra_rk(q, k) :- ra_inc_need(q), !ra_var(q), fa_router_key(k, _), suffix(cat(".", q), k).
+ra_rk(q, k) :- ra_inc_need(q), !ra_var(_, q), fa_router_key(k, _), suffix(cat(".", q), k).
 // ra_covered(r): every route of r runs an auth dependency its router, an include of it or its app lists.
-.decl ra_covered(r: symbol)
-ra_covered(r) :- ra_rdep(r, dp, dt), ra_dc_ok(dp, dt).
-ra_covered(r) :- ra_inc(_, c0, ip, it), ra_rk(c0, r), ra_inc_dep(ip, it, dp, dt), ra_dc_ok(dp, dt).
-ra_covered(r) :- ra_inc(p0, c0, _, _), ra_rk(c0, r), ra_rk(p0, p), ra_covered(p).
+.decl ra_covered(r: symbol) cross_file
+ra_covered(r) :- ra_rdep(_, r, dp, dt), ra_dc_ok(dp, dt).
+ra_covered(r) :- ra_inc(_, _, c0, ip, it), ra_rk(c0, r), ra_inc_dep(_, ip, it, dp, dt), ra_dc_ok(dp, dt).
+ra_covered(r) :- ra_inc(_, p0, c0, _, _), ra_rk(c0, r), ra_rk(p0, p), ra_covered(p).
 
 // ---- public routes -----------------------------------------------------------------------------------------------
 .decl ra_public_word(w: symbol)
@@ -229,65 +229,66 @@ ra_public_word("(?i)login|logout|logon|signin|sign_in|signout|sign_out|signup|si
 .decl ra_get_word(w: symbol)
 ra_get_word("(?i)status|version|metrics|config|info|about|manifest|favicon|robots").
 // A word w is in a name or path s when s matches `(?i)(.*[/_.{}-])?(w)([/_.{}-].*)?`: between start, end, `/`, `_`,
-// `-`, `.`, `{` or `}`. ra_def_pub(f), ra_def_getpub(f): def f's name holds a public word, a GET-only word.
-.decl ra_def_pub(f: symbol)
-ra_def_pub(fq) :- kind(f, "function_definition"), def_name(f, x), ra_public_word(w),
-    match(cat("(?i)(.*[/_.{}-])?(", w, ")([/_.{}-].*)?"), x), pt_def(f, fq).
-.decl ra_def_getpub(f: symbol)
-ra_def_getpub(fq) :- kind(f, "function_definition"), def_name(f, x), ra_get_word(w),
-    match(cat("(?i)(.*[/_.{}-])?(", w, ")([/_.{}-].*)?"), x), pt_def(f, fq).
+// `-`, `.`, `{` or `}`. ra_def_pub(d, f), ra_def_getpub(d, f): def f's name holds a public word, a GET-only word.
+.decl ra_def_pub(d: doc, f: symbol)
+ra_def_pub(d, fq) :- kind(f, "function_definition"), def_name(f, x), ra_public_word(w),
+    match(cat("(?i)(.*[/_.{}-])?(", w, ")([/_.{}-].*)?"), x), pt_def(f, fq), docof(f, d).
+.decl ra_def_getpub(d: doc, f: symbol)
+ra_def_getpub(d, fq) :- kind(f, "function_definition"), def_name(f, x), ra_get_word(w),
+    match(cat("(?i)(.*[/_.{}-])?(", w, ")([/_.{}-].*)?"), x), pt_def(f, fq), docof(f, d).
 // ra_public(f): f's name or path says the endpoint is public (a status, version, metrics, ... name or path on a GET
 // route).
-.decl ra_public(f: symbol)
-ra_public(fq) :- ra_def_pub(fq).
-ra_public(fq) :- ra_path_pub(fq).
-ra_public(fq) :- ra_def_getpub(fq), fa_route_at(fq, _, "get").
-ra_public(fq) :- ra_path_getpub(fq).
+.decl ra_public(f: symbol) cross_file
+ra_public(fq) :- ra_def_pub(_, fq).
+ra_public(fq) :- ra_path_pub(_, fq).
+ra_public(fq) :- ra_def_getpub(_, fq), fa_route_at(fq, _, "get").
+ra_public(fq) :- ra_path_getpub(_, fq).
 // ra_by_hand(f): f reads or checks credentials itself: a `Header(...)` parameter named for auth, a token, a key, a
 // signature, a secret or the client IP, any `Cookie(...)` parameter, `<x>.headers` or `<x>.cookies` in its body, a
 // call in its body of a helper whose name says it authenticates, verifies or allowlists (ra_hand_sure, stated in its
 // file); a credential the client sends in the request itself (ra_hand_cred, ra_hand_model).
-.decl ra_hand_sure(f: symbol)
-ra_hand_sure(fq) :- fa_param(f, _, x, _, d), ra_param_call(d, k), ra_hand_param(k, x), pt_def(f, fq).
-ra_hand_sure(fq) :- fa_param(f, _, x, a, _), fa_annotated(a, _, m), ra_param_call(m, k), ra_hand_param(k, x),
-    pt_def(f, fq).
-ra_hand_sure(fq) :- kind(f, "function_definition"), attr_of(n, _, a), (a = "headers" ; a = "cookies"), def_frame(n, f),
-    pt_def(f, fq).
-ra_hand_sure(fq) :- kind(f, "function_definition"), kind(c, "call"), def_frame(c, f), ra_check_at(c), pt_def(f, fq).
+.decl ra_hand_sure(d: doc, f: symbol)
+ra_hand_sure(d, fq) :- fa_param(f, _, x, _, defv), ra_param_call(defv, k), ra_hand_param(k, x), pt_def(f, fq), docof(f, d).
+ra_hand_sure(d, fq) :- fa_param(f, _, x, a, _), fa_annotated(a, _, m), ra_param_call(m, k), ra_hand_param(k, x),
+    pt_def(f, fq), docof(f, d).
+ra_hand_sure(d, fq) :- kind(f, "function_definition"), attr_of(n, _, a), (a = "headers" ; a = "cookies"), def_frame(n, f),
+    pt_def(f, fq), docof(f, d).
+ra_hand_sure(d, fq) :- kind(f, "function_definition"), kind(c, "call"), def_frame(c, f), ra_check_at(c), pt_def(f, fq), docof(f, d).
 // A parameter not filled by a dependency, or a field of the body model a parameter is typed with (or of a base of
 // it), named for a token, a secret, a code or a password (polar's `claim_seat(seat_claim: SeatClaim)`,
-// `SeatClaim.invitation_token`). ra_hand_cred(f, aq), ra_hand_model(f, q, aq): such a parameter of f, its model class
+// `SeatClaim.invitation_token`). ra_hand_cred(d, f, aq), ra_hand_model(d, f, q, aq): such a parameter of f, its model class
 // q; aq "" when no Depends call of its signature fills it, else the alias of another module its annotation names,
 // which must hold none (ra_dep_alias).
-.decl ra_hand_cred(f: symbol, aq: symbol)
-ra_hand_cred(fq, "") :- ra_cred_param(f, x), !fa_param_dep(f, _, x, _), !fa_param_alias(f, _, x, _), pt_def(f, fq).
-ra_hand_cred(fq, aq) :- ra_cred_param(f, x), !fa_param_dep(f, _, x, _), fa_param_alias(f, _, x, aq), pt_def(f, fq).
-.decl ra_hand_model(f: symbol, q: symbol, aq: symbol)
-ra_hand_model(fq, q, "") :- fa_param_type(f, _, x, t), !fa_param_dep(f, _, x, _), !fa_param_alias(f, _, x, _),
-    sym_of(t, q), pt_def(f, fq).
-ra_hand_model(fq, q, aq) :- fa_param_type(f, _, x, t), !fa_param_dep(f, _, x, _), fa_param_alias(f, _, x, aq),
-    sym_of(t, q), pt_def(f, fq).
-.decl ra_dep_alias(aq: symbol)
-ra_dep_alias(aq) :- fa_alias_dep(aq, _).
-// ra_cred_param(f, x): def f's parameter x is named for a credential. ra_cls_cred(b): class b's body binds a name
+.decl ra_hand_cred(d: doc, f: symbol, aq: symbol)
+ra_hand_cred(d, fq, "") :- ra_cred_param(f, x), !fa_param_dep(f, _, x, _), !fa_param_alias(f, _, x, _), pt_def(f, fq), docof(f, d).
+ra_hand_cred(d, fq, aq) :- ra_cred_param(f, x), !fa_param_dep(f, _, x, _), fa_param_alias(f, _, x, aq), pt_def(f, fq), docof(f, d).
+.decl ra_hand_model(d: doc, f: symbol, q: symbol, aq: symbol)
+ra_hand_model(d, fq, q, "") :- fa_param_type(f, _, x, t), !fa_param_dep(f, _, x, _), !fa_param_alias(f, _, x, _),
+    sym_of(t, q), pt_def(f, fq), docof(f, d).
+ra_hand_model(d, fq, q, aq) :- fa_param_type(f, _, x, t), !fa_param_dep(f, _, x, _), fa_param_alias(f, _, x, aq),
+    sym_of(t, q), pt_def(f, fq), docof(f, d).
+.decl ra_dep_alias(d: doc, aq: symbol)
+ra_dep_alias(d, aq) :- fa_alias_dep(aq, c), docof(c, d).
+// ra_cred_param(f, x): def f's parameter x is named for a credential. ra_cls_cred(d, b): class b's body binds a name
 // named so, stated in its file; ra_cred_class(q): q or a base of it (python/scopes' subclass) does.
 .decl ra_cred_param(f: node, x: symbol)
 ra_cred_param(f, x) :- fa_param(f, _, x, _, _),
     match("(?i)(.*_)?(token|secret|signature|otp|totp|nonce|hmac|password|code)|(.*_)?api_?key", x),
     !match("(?i)(.*_)?(country|currency|language|lang|zip|postal|area|status|error|discount|promo|color|colour)_?code", x).
-.decl ra_cls_cred(b: symbol)
-ra_cls_cred(b) :- class_def(c, b), kind(a, "assignment"), scope_node(a, c), field(a, "left", l), kind(l, "identifier"),
+.decl ra_cls_cred(d: doc, b: symbol)
+ra_cls_cred(d, b) :- class_def(c, b), kind(a, "assignment"), scope_node(a, c), field(a, "left", l), kind(l, "identifier"),
     text(l, y), match("(?i)(.*_)?(token|secret|signature|otp|totp|nonce|hmac|password|code)|(.*_)?api_?key", y),
-    !match("(?i)(.*_)?(country|currency|language|lang|zip|postal|area|status|error|discount|promo|color|colour)_?code", y).
-.decl ra_cred_class(q: symbol)
-ra_cred_class(q) :- ra_cls_cred(q).
-ra_cred_class(q) :- subclass(q, b), ra_cls_cred(b).
-.decl ra_by_hand(f: symbol)
-ra_by_hand(fq) :- ra_hand_sure(fq).
-ra_by_hand(fq) :- ra_hand_cred(fq, "").
-ra_by_hand(fq) :- ra_hand_cred(fq, aq), aq != "", !ra_dep_alias(aq).
-ra_by_hand(fq) :- ra_hand_model(fq, q, ""), ra_cred_class(q).
-ra_by_hand(fq) :- ra_hand_model(fq, q, aq), aq != "", !ra_dep_alias(aq), ra_cred_class(q).
+    !match("(?i)(.*_)?(country|currency|language|lang|zip|postal|area|status|error|discount|promo|color|colour)_?code", y),
+    docof(c, d).
+.decl ra_cred_class(q: symbol) cross_file
+ra_cred_class(q) :- ra_cls_cred(_, q).
+ra_cred_class(q) :- subclass(_, q, b), ra_cls_cred(_, b).
+.decl ra_by_hand(f: symbol) cross_file
+ra_by_hand(fq) :- ra_hand_sure(_, fq).
+ra_by_hand(fq) :- ra_hand_cred(_, fq, "").
+ra_by_hand(fq) :- ra_hand_cred(_, fq, aq), aq != "", !ra_dep_alias(_, aq).
+ra_by_hand(fq) :- ra_hand_model(_, fq, q, ""), ra_cred_class(q).
+ra_by_hand(fq) :- ra_hand_model(_, fq, q, aq), aq != "", !ra_dep_alias(_, aq), ra_cred_class(q).
 // ra_param_call(e, k): e is fastapi's `Header(...)` or `Cookie(...)` (k "Header" / "Cookie").
 .decl ra_param_call(e: node, k: symbol)
 ra_param_call(e, k) :- kind(e, "call"), field(e, "function", fn), sym_of(fn, q), (k = "Header" ; k = "Cookie"),
@@ -299,19 +300,19 @@ ra_hand_param("Header", x) :- fa_param(_, _, x, _, _),
 
 // ---- the rule ----------------------------------------------------------------------------------------------------
 // ra_open(r, f): route f of r has no auth and is not public or authenticated by hand. ra_authed(r, f): it has auth.
-.decl ra_bare(r: symbol, f: symbol)
+.decl ra_bare(r: symbol, f: symbol) cross_file
 ra_bare(r, f) :- ra_on(r, f), !ra_has_auth(f).
-.decl ra_open(r: symbol, f: symbol)
+.decl ra_open(r: symbol, f: symbol) cross_file
 ra_open(r, f) :- ra_bare(r, f), !ra_public(f), !ra_by_hand(f).
-.decl ra_authed(r: symbol, f: symbol)
+.decl ra_authed(r: symbol, f: symbol) cross_file
 ra_authed(r, f) :- ra_on(r, f), ra_has_auth(f).
 // ra_dep_pick(r, f, txt): the auth dependency the message names for open route f of r: the least, by its text, of the
 // other routes' (a `min` over symbols would order their ids).
-.decl ra_dep_c(r: symbol, f: symbol, txt: symbol)
+.decl ra_dep_c(r: symbol, f: symbol, txt: symbol) cross_file
 ra_dep_c(r, f, txt) :- ra_open(r, f), ra_authed(r, g), g != f, ra_auth_dep(g, txt).
-.decl ra_dep_less(r: symbol, f: symbol, txt: symbol)
+.decl ra_dep_less(r: symbol, f: symbol, txt: symbol) cross_file
 ra_dep_less(r, f, txt) :- ra_dep_c(r, f, txt), ra_dep_c(r, f, t2), t2 < txt.
-.decl ra_dep_pick(r: symbol, f: symbol, txt: symbol)
+.decl ra_dep_pick(r: symbol, f: symbol, txt: symbol) cross_file
 ra_dep_pick(r, f, txt) :- ra_dep_c(r, f, txt), !ra_dep_less(r, f, txt).
 
 // The cases, `upstream/fastapi-practice/authored/fastapi-practice-route-missing-sibling-auth/`, read as one repository:

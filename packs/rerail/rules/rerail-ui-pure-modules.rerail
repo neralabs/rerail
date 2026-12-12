@@ -1,4 +1,5 @@
 .policy "rerail-ui-pure-modules" revision 2
+.engine "0.3.0"
 .description "Keep the dashboard's pure derivation modules free of network, storage and DOM work and of imports of the modules that do it; they stay testable without a browser."
 .language javascript
 .mode log

@@ -1,4 +1,5 @@
 .policy "ruff-up018-native-literals" revision 3
+.engine "0.3.0"
 .description "Write the literal directly instead of calling str, bytes, int, float, bool or complex on a literal or with no arguments."
 .language python
 .mode steer

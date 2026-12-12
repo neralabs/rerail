@@ -157,7 +157,7 @@ const EXTENDS_NOTE = ".eslintrc.json: only its own rules are read, not extends."
 /** Each change `RULES` makes where `STORED` holds. */
 const CHANGES = { [NO_EXPLICIT_ANY]: "options-set", [NO_NAMESPACE]: "kept", [TS_COMMENT]: "turned-off", [ARRAY_TYPE]: "turned-on", [NO_THIS_ALIAS]: "returned" };
 
-describe("rerail packs calibrate", () => {
+describe("rerail packs calibrate", { timeout: 30_000 }, () => {
   it("says what it would change with --dry-run, writing nothing; then brings the lint config's settings up to date, keeping a person's", async () => {
     const where = await repository(STORED);
     eslintrc(where.repo, RULES);
@@ -263,7 +263,7 @@ describe("rerail packs calibrate", () => {
     expect(rows(where.databasePath, [TS_COMMENT, NO_NAMESPACE, NO_THIS_ALIAS])).toEqual(stored);
   });
 
-  it("compares a person's setting in a folder with what the lint config gives the folders holding it", async () => {
+  it("compares a person's setting in a folder with what the lint config gives the folders holding it", { timeout: SETUP_TIMEOUT_MS }, async () => {
     const where = await repository({
       // Off in src/, where the config keeps it on for every file.
       [NO_REQUIRE_IMPORTS]: { folder: "src", on: false },

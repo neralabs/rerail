@@ -1,4 +1,5 @@
 .policy "ruff-n805-invalid-first-argument-name-for-method" revision 3
+.engine "0.3.0"
 .description "Use self as the name of the first parameter of instance methods, as PEP 8 recommends."
 .language python
 .mode steer

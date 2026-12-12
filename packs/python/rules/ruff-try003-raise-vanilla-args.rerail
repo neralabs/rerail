@@ -1,4 +1,5 @@
 .policy "ruff-try003-raise-vanilla-args" revision 3
+.engine "0.3.0"
 .description "Build exception messages inside a custom exception class instead of passing message text at the raise site; the wording then stays consistent wherever it is raised."
 .language python
 .mode steer

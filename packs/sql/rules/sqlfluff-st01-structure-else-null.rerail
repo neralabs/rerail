@@ -1,4 +1,5 @@
 .policy "sqlfluff-st01-structure-else-null" revision 2
+.engine "0.3.0"
 .description "Remove ELSE NULL from SQL CASE expressions; CASE already returns NULL when no branch matches."
 .language sql
 .mode steer

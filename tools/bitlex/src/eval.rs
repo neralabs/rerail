@@ -35,11 +35,24 @@ pub struct Token {
     pub kind: String,
     pub start: usize,
     pub end: usize,
-    /// A soft keyword's kind: the token keeps its own kind, and the grammar may take it as the
-    /// keyword where it can take the keyword (`tree`).
+    /// A soft keyword's kind (its alias, else its word): the token keeps its own kind, and the grammar may take it
+    /// as the keyword where it can take the keyword (`tree`). Its word is its text.
     pub soft: Option<String>,
     /// A mark (`mark K = E`): no width, before the token at `start`.
     pub mark: bool,
+    /// A settling mark's (`, settles`): its least bit since the grammar token before, and
+    /// whether its `drops` mask holds at the token's start (Q235). The extras before the bit
+    /// are the nodes' that it is taken in; where it drops, the extra before the token goes.
+    pub settle: Option<(usize, bool)>,
+    /// The marks whose `loses` mask holds at this token's start: where a level asks for one
+    /// of them here, the extra before the token is of no width, at its start (`tree`).
+    pub lose: Vec<String>,
+    /// The marks whose `refuses` question holds at this token's start (at the file's end, on
+    /// the marks put there): where a level asks for one of them here, the file is refused.
+    pub refuse: Vec<String>,
+    /// A mark's: its `refuses taken` question holds at the token it is before, so a level
+    /// that takes it refuses the file.
+    pub refuse_taken: bool,
 }
 
 /// A `tree` section's grammar (docs/parser-generators/18-tree-as-grammar.md).
@@ -50,6 +63,8 @@ pub struct TreeDecl {
     /// Each `choice`: name, supertype, alternatives.
     pub choices: Vec<(String, Option<String>, crate::syntax::Gram)>,
     pub extra: Vec<String>,
+    /// The tokens no rule takes (`untaken K`): `any` and `balanced` neither.
+    pub untaken: Vec<String>,
     /// The root spans the whole file (`node K whole`): from byte 0, and it may hold no token.
     pub whole: bool,
     /// The marks (`hidden K`) taken where the grammar can take them, skipped elsewhere.
@@ -65,12 +80,16 @@ pub struct TreeDecl {
     pub nested: Vec<String>,
     /// Each `reading NAME = …`, by name (`reread`).
     pub readings: Vec<(String, crate::syntax::Reading)>,
-    /// The `provisional` fields: none may be left in a finished tree.
-    pub provisional: Vec<String>,
     /// The `remember` choices: the token each takes is its level's word (`as CHOICE`).
     pub remember: Vec<String>,
     /// The flags a level runs with (`flag F`, `with F A`, `unless F A`).
     pub flags: Vec<String>,
+    /// Each `ending RULE K …`: what a nested level does with the node made last at it where it ends (decision 0668).
+    pub endings: Vec<(String, String, crate::syntax::Ending)>,
+    /// The `indented` levels (decision 0698): each holds the column of its first token, which a
+    /// mark's `deeper` and `shallower` compare with. `tree::nodes` does not ask columns yet, and
+    /// refuses a grammar that has them.
+    pub indented: Vec<String>,
 }
 
 pub struct Output {
@@ -96,11 +115,17 @@ struct TokDef {
     start: Mask,
     through: Option<Mask>,
     last: Option<Mask>,
+    /// A `read`'s regions with `open K`: each `K`, and the byte where a token ends open at the file's end
+    /// (`TokenRule::open_ends`): there the token is a `K`.
+    opens: Vec<(String, Mask)>,
 }
 
 pub struct Ev<'a> {
     src: &'a [u8],
     n: usize,
+    /// With a prefix the file starts with (`Stmt::Prefix`), the stream's bytes: those after it.
+    /// Classes, `~`, `next` and `back_fill` are cut to it, so no value has the prefix's bytes.
+    stream: Option<Mask>,
     vars: HashMap<String, Val>,
     templates: HashMap<String, (Vec<String>, Vec<Stmt>)>,
     instances: HashMap<String, Vec<String>>,
@@ -111,8 +136,7 @@ pub struct Ev<'a> {
     rounds: Vec<(String, usize)>,
     prefix: String,
     toks: Vec<TokDef>,
-    munch: Vec<(String, Mask, Vec<(Vec<u8>, Option<String>)>)>,
-    keywords: Vec<(String, Vec<(Vec<u8>, Option<String>)>, Vec<Vec<u8>>, bool)>,
+    keywords: Vec<(String, Vec<(Vec<u8>, Option<String>)>, Vec<(Vec<u8>, Option<String>)>, bool)>,
     skip: Mask,
     /// Each `mark`, in the order declared: its kind, its bits, and whether the end has it.
     /// Each mark: its kind, its bits (none for a token mark), whether the end has it.
@@ -122,8 +146,20 @@ pub struct Ev<'a> {
     token_marks: HashMap<usize, (Vec<TokenElem>, Vec<Vec<TokenElem>>)>,
     /// A mark's `unless after` words (`Stmt::Mark`), by its index in `marks`.
     unless: HashMap<usize, Vec<Vec<u8>>>,
+    /// A settling mark's `drops` questions (`Stmt::Mark`, `GapPattern`), by its index in
+    /// `marks`: none, where it has none.
+    settles: HashMap<usize, Vec<crate::syntax::GapPattern>>,
+    /// Each mark's `loses` questions, by its index in `marks`.
+    loses: HashMap<usize, Vec<crate::syntax::GapPattern>>,
+    /// Each mark's `refuses` questions, by its index in `marks`.
+    refuses: HashMap<usize, Vec<crate::syntax::GapPattern>>,
+    /// Each mark's `refuses taken` questions, by its index in `marks`.
+    refuses_taken: HashMap<usize, Vec<crate::syntax::GapPattern>>,
     /// A mark's `else escape` reason (`Stmt::Mark`), by its index in `marks`.
     unplaced: HashMap<usize, String>,
+    /// A mark's `before`s and `unless before`s (`Stmt::Mark`), by its index in `marks`: the
+    /// tokens from the one after it, each with whether it is an `unless`.
+    next: HashMap<usize, Vec<(bool, Vec<Vec<TokenElem>>)>>,
     tables: &'a HashMap<String, Vec<(u32, u32)>>,
     tree: Option<TreeDecl>,
     /// Each class's byte ranges, for `check`; and each `check`: a token kind and its grammar.
@@ -176,9 +212,11 @@ pub fn load_table(parser_c: &str, sym: &str) -> R<Vec<(u32, u32)>> {
 impl<'a> Ev<'a> {
     pub fn run(prog: &[Stmt], src: &'a [u8], tables: &'a HashMap<String, Vec<(u32, u32)>>) -> R<Output> {
         let n = src.len();
+        let stream = crate::syntax::prefix_of(prog)?.filter(|p| src.starts_with(p)).map(|p| Mask::from_fn(n, |i| i >= p.len()));
         let mut ev = Ev {
             src,
             n,
+            stream,
             vars: HashMap::new(),
             templates: HashMap::new(),
             instances: HashMap::new(),
@@ -189,13 +227,17 @@ impl<'a> Ev<'a> {
             rounds: vec![],
             prefix: String::new(),
             toks: vec![],
-            munch: vec![],
             keywords: vec![],
             skip: Mask::zeros(n),
             marks: vec![],
             token_marks: HashMap::new(),
+            next: HashMap::new(),
             unless: HashMap::new(),
             unplaced: HashMap::new(),
+            settles: HashMap::new(),
+            loses: HashMap::new(),
+            refuses: HashMap::new(),
+            refuses_taken: HashMap::new(),
             tables,
             tree: None,
             byte_classes: HashMap::new(),
@@ -207,7 +249,7 @@ impl<'a> Ev<'a> {
         let tokens = ev.finish()?;
         if let Some(tree) = &mut ev.tree {
             tree.marks = ev.marks.iter().map(|m| m.0.clone()).collect();
-            tree.soft = ev.keywords.iter().flat_map(|k| k.2.iter().map(|w| String::from_utf8_lossy(w).into_owned())).collect();
+            tree.soft = ev.keywords.iter().flat_map(|k| k.2.iter().map(|(w, alias)| alias.clone().unwrap_or_else(|| String::from_utf8_lossy(w).into_owned()))).collect();
         }
         Ok(Output { tree: ev.tree, tokens, errors: ev.errors, rounds: ev.rounds, vars: ev.vars })
     }
@@ -224,6 +266,14 @@ impl<'a> Ev<'a> {
             self.stmt(s)?;
         }
         Ok(())
+    }
+
+    /// `m` cut to the stream (`stream`): as it is without a prefix.
+    fn cut(&self, m: Mask) -> Mask {
+        match &self.stream {
+            Some(s) => m.and(s),
+            None => m,
+        }
     }
 
     fn err(&mut self, msg: &str, m: &Mask) {
@@ -245,6 +295,7 @@ impl<'a> Ev<'a> {
                     let b = self.src[i] as u32;
                     items.iter().any(|&(lo, hi)| lo <= b && b <= hi)
                 });
+                let m = self.cut(m);
                 self.vars.insert(name.clone(), Val::M(m));
             }
             Stmt::Mask(name, e) => {
@@ -334,6 +385,8 @@ impl<'a> Ev<'a> {
             }
             Stmt::Exit(name) => self.lane_exit = Some(name.clone()),
             Stmt::Rounds { n: Some(n), body, .. } => self.rounds(*n, body)?,
+            // Regions with a level: no fixed point of masks, walked (`RegionLevel`).
+            Stmt::Rounds { n: None, regions: Some(r), .. } if r.level.is_some() => self.walk_regions(r)?,
             // The fixed point: a strictly causal body is right on a byte more each round, so it
             // settles within a round per byte, and one to confirm.
             Stmt::Rounds { n: None, body, .. } => {
@@ -371,7 +424,7 @@ impl<'a> Ev<'a> {
                     self.vars.insert(name.clone(), Val::M(m));
                 }
             }
-            Stmt::Token { kind, start, through, last, .. } => {
+            Stmt::Token { kind, start, through, last, rule } => {
                 let start = self.mask(start)?;
                 let through = match through {
                     Some(t) => Some(self.mask(t)?),
@@ -381,11 +434,11 @@ impl<'a> Ev<'a> {
                     Some(l) => Some(self.mask(l)?),
                     None => None,
                 };
-                self.toks.push(TokDef { kind: kind.clone(), start, through, last });
-            }
-            Stmt::Munch { kind, over, lits } => {
-                let over = self.mask(over)?;
-                self.munch.push((kind.clone(), over, lits.clone()));
+                let mut opens = Vec::new();
+                for (k, e) in rule.as_ref().map(|r| r.open_ends()).unwrap_or_default() {
+                    opens.push((k, self.mask(&e)?));
+                }
+                self.toks.push(TokDef { kind: kind.clone(), start, through, last, opens });
             }
             Stmt::Keywords { kind, words, soft, required } => {
                 self.keywords.push((kind.clone(), words.clone(), soft.clone(), *required));
@@ -394,11 +447,18 @@ impl<'a> Ev<'a> {
                 let m = self.mask(e)?;
                 self.skip = self.skip.or(&m);
             }
+            // Read at the start (`stream`).
+            Stmt::Prefix(_) => {}
+            // A backend's (`long_of`): no mask.
+            Stmt::Long(_) => {}
+            // A fact of the token loop: no mask of its own (decision 0607).
+            Stmt::Assume { .. } | Stmt::AssumeEnds { .. } | Stmt::Speculate { .. } => {}
             Stmt::Tree { body, .. } => {
                 self.tree.get_or_insert_with(TreeDecl::default);
-                self.exec(body)?;
+                // `leaf K R` as the grammar's other elements say it (`desugar_leaves`).
+                self.exec(&crate::syntax::desugar_leaves(body).map_err(|e| e.to_string())?)?;
             }
-            Stmt::Node { kind, nested, whole, body } => {
+            Stmt::Node { kind, nested, whole, body, .. } => {
                 let tree = self.tree.get_or_insert_with(TreeDecl::default);
                 if tree.rules.is_empty() {
                     tree.whole = *whole;
@@ -419,15 +479,34 @@ impl<'a> Ev<'a> {
             }
             Stmt::Extra(kinds) => self.tree.get_or_insert_with(TreeDecl::default).extra.extend(kinds.iter().cloned()),
             Stmt::Hidden(kinds) => self.tree.get_or_insert_with(TreeDecl::default).hidden.extend(kinds.iter().cloned()),
+            Stmt::Untaken(kinds) => self.tree.get_or_insert_with(TreeDecl::default).untaken.extend(kinds.iter().cloned()),
             Stmt::Refuse { mark, levels } => self.tree.get_or_insert_with(TreeDecl::default).refuse.push((mark.clone(), levels.clone())),
             Stmt::Reading { name, reading } => self.tree.get_or_insert_with(TreeDecl::default).readings.push((name.clone(), reading.clone())),
-            Stmt::Provisional(fields) => self.tree.get_or_insert_with(TreeDecl::default).provisional.extend(fields.iter().cloned()),
             Stmt::Flags(names) => self.tree.get_or_insert_with(TreeDecl::default).flags.extend(names.iter().cloned()),
             Stmt::Remember(names) => self.tree.get_or_insert_with(TreeDecl::default).remember.extend(names.iter().cloned()),
+            Stmt::Indented(names) => self.tree.get_or_insert_with(TreeDecl::default).indented.extend(names.iter().cloned()),
             // Applied by the parser (`A as IMPLIED` in the rule's body).
             Stmt::Implied { .. } => {}
-            Stmt::Mark { kind, at, end, unless, unplaced, checks } => {
+            // The executors' (decision 0650): this evaluator refuses a file whose statement fails, as before.
+            Stmt::Recover { .. } => {}
+            Stmt::Ending { rule, kind, ending } => self.tree.get_or_insert_with(TreeDecl::default).endings.push((rule.clone(), kind.clone(), ending.clone())),
+            Stmt::Mark { kind, at, end, unless, unplaced, checks, next, settles, drops, loses, refuses, refuses_taken, .. } => {
                 let m = self.mask(at)?;
+                if !refuses_taken.is_empty() {
+                    self.refuses_taken.insert(self.marks.len(), refuses_taken.clone());
+                }
+                if !refuses.is_empty() {
+                    self.refuses.insert(self.marks.len(), refuses.clone());
+                }
+                if !loses.is_empty() {
+                    self.loses.insert(self.marks.len(), loses.clone());
+                }
+                if *settles {
+                    self.settles.insert(self.marks.len(), drops.clone());
+                }
+                if !next.is_empty() {
+                    self.next.insert(self.marks.len(), next.clone());
+                }
                 for c in checks {
                     let x = self.mask(&c.expr)?;
                     self.mark_checks.push((self.marks.len(), c.after, c.kind.clone(), c.test, x, c.least));
@@ -440,8 +519,11 @@ impl<'a> Ev<'a> {
                 }
                 self.marks.push((kind.clone(), m, *end));
             }
-            Stmt::TokenMark { kind, before, seq } => {
+            Stmt::TokenMark { kind, before, seq, next } => {
                 self.token_marks.insert(self.marks.len(), (before.clone(), seq.clone()));
+                if !next.is_empty() {
+                    self.next.insert(self.marks.len(), next.clone());
+                }
                 self.marks.push((kind.clone(), Mask::zeros(self.n), false));
             }
             Stmt::Error(msg, e) | Stmt::TokenError(msg, e) => {
@@ -487,6 +569,180 @@ impl<'a> Ev<'a> {
         let inst = self.instances.entry(template.to_string()).or_default();
         if !inst.iter().any(|x| x == name) {
             inst.push(name.to_string());
+        }
+        Ok(())
+    }
+
+    /// Regions walked left to right, as the backends walk them (`block::Walk`), with a level
+    /// (`RegionLevel`): their `o_K`, `f_K`, `else`s, hidden bytes and deep brackets.
+    fn walk_regions(&mut self, r: &crate::syntax::Regions) -> R<()> {
+        let n = self.n;
+        let level = r.level.as_ref().expect("a level");
+        let (opens, closes) = (self.mask(&level.opens)?, self.mask(&level.closes)?);
+        let mut ins = Vec::new();
+        for k in &r.kinds {
+            let second = match &k.or {
+                Some((c2, m)) => Some((self.mask(c2)?, *m)),
+                None => None,
+            };
+            let closer = self.mask(&k.closer)?;
+            let all = match &second {
+                Some((c2, _)) => closer.or(c2),
+                None => closer.clone(),
+            };
+            ins.push((self.mask(&k.opener)?, all, second));
+        }
+        // A kind that nests itself (`Region::nests`, decision 0625): its openers in it that are no
+        // closer, each a level one byte on, and its `else` past its levels.
+        let inner: Vec<Option<Mask>> = ins.iter().zip(&r.kinds).map(|((o, c, _), k)| k.nests.as_ref().map(|_| o.andnot(c))).collect();
+        let mut too_deep: Vec<Mask> = r.kinds.iter().map(|_| Mask::zeros(n)).collect();
+        // The first bit of `m` in `from..to`, a word at a time.
+        let next = |m: &Mask, from: usize, to: usize| {
+            let (mut i, to) = (from, to.min(n));
+            while i < to {
+                let w = m.w[i / 64] >> (i % 64);
+                if w != 0 {
+                    return Some(i + w.trailing_zeros() as usize).filter(|&b| b < to);
+                }
+                i = (i / 64 + 1) * 64;
+            }
+            None
+        };
+        let (mut hidden, mut deep) = (Mask::zeros(n), Mask::zeros(n));
+        let mut open: Vec<Mask> = r.kinds.iter().map(|_| Mask::zeros(n)).collect();
+        let mut fill = open.clone();
+        let mut empty = open.clone();
+        let set = |m: &mut Mask, a: usize, b: usize| (a..b.min(n)).for_each(|i| m.set(i));
+        let plain = |k: &str| r.kinds.iter().position(|q| q.kind == k).expect("verified: a kind");
+        let (mut resume, mut last, mut lv) = (0usize, None::<usize>, 0u8);
+        let nest = level.nest.as_ref().map_or(1, |x| usize::from(x.0));
+        let mut around: Vec<(Option<usize>, u8)> = Vec::new();
+        // The frames open in templates' code, the templates' and the brackets': `max` bounds them.
+        let mut total = 0u8;
+        let (mut d0, mut d1) = (Mask::zeros(n), Mask::zeros(n));
+        loop {
+            let mut best: Option<(usize, usize)> = None;
+            for (k, kind) in r.kinds.iter().enumerate() {
+                if !kind.after.is_empty() && !(lv == 0 && last.is_some_and(|l| kind.after.iter().any(|a| plain(a) == l))) {
+                    continue;
+                }
+                if let Some(t) = next(&ins[k].0, resume, n).filter(|&t| best.is_none_or(|b| t < b.0)) {
+                    best = Some((t, k));
+                }
+            }
+            if last.is_some() {
+                let limit = best.map_or(n, |b| b.0);
+                let (o, c) = (next(&opens, resume, limit), next(&closes, resume, limit));
+                if let Some(b) = o.into_iter().chain(c).min() {
+                    if o == Some(b) {
+                        if total == level.max {
+                            deep.set(b);
+                        } else {
+                            lv += 1;
+                            total += 1;
+                        }
+                    } else if lv == 0 {
+                        // A close with a template's frame on top.
+                        deep.set(b);
+                    } else {
+                        lv -= 1;
+                        total -= 1;
+                    }
+                    resume = b + 1;
+                    continue;
+                }
+            }
+            let Some((t, k)) = best else { break };
+            let kind = &r.kinds[k];
+            // Its closer past its opener's bytes (`Region::opens`); one that nests itself, the
+            // first with no level of it open (`Region::nests`): an opener in it at `p` opens one
+            // at `p + 1`, which a closer from `p + 2` on closes, the innermost first.
+            let closer = match (&kind.nests, &inner[k]) {
+                (Some((levels, _)), Some(io)) => {
+                    let (mut lv, mut from_o, mut from_c) = (0u8, t + 1, t + usize::from(kind.opens));
+                    loop {
+                        let c = next(&ins[k].1, from_c, n);
+                        if let Some(p) = next(io, from_o, c.map_or(n, |c| c - 1)).filter(|&p| p + 1 < n) {
+                            if lv == *levels {
+                                too_deep[k].set(p + 1);
+                            } else {
+                                lv += 1;
+                            }
+                            from_o = p + 1;
+                            continue;
+                        }
+                        match c {
+                            Some(c) if lv > 0 => {
+                                lv -= 1;
+                                from_c = c + 1;
+                            }
+                            c => break c,
+                        }
+                    }
+                }
+                _ => next(&ins[k].1, t + usize::from(kind.opens), n),
+            };
+            if let (Some((_, m)), None) = (&kind.empty, closer) {
+                empty[k].set(t);
+                set(&mut hidden, t + 1, t + usize::from(*m));
+                resume = t + usize::from(*m);
+                continue;
+            }
+            open[k].set(t);
+            if level.nest.is_some() {
+                let depth = if kind.resumes { around.len() } else if last.is_some() { around.len() + 1 } else { 0 };
+                if depth & 1 != 0 {
+                    d0.set(t);
+                }
+                if depth & 2 != 0 {
+                    d1.set(t);
+                }
+            }
+            let Some(c) = closer else {
+                set(&mut fill[k], t, n);
+                set(&mut hidden, t + 1, n);
+                break;
+            };
+            set(&mut fill[k], t, c);
+            let wide = ins[k].2.as_ref().filter(|(c2, _)| c2.get(c)).map(|x| x.1);
+            if kind.after.is_empty() && wide.is_some() {
+                if last.is_some() {
+                    if around.len() + 1 < nest {
+                        around.push((last, lv));
+                    } else {
+                        deep.set(c);
+                    }
+                }
+                if total == level.max {
+                    deep.set(c);
+                } else {
+                    total += 1;
+                }
+                (last, lv) = (Some(k), 0);
+            }
+            if kind.resumes && wide.is_none() {
+                (last, lv) = around.pop().unwrap_or((None, 0));
+                total = total.saturating_sub(1);
+            }
+            let to = if kind.outside { c } else { c + usize::from(wide.unwrap_or(kind.bytes)) };
+            set(&mut hidden, t + 1, to);
+            resume = to.max(t + 1);
+        }
+        for (k, kind) in r.kinds.iter().enumerate() {
+            self.vars.insert(format!("o_{}", kind.kind), Val::M(open[k].clone()));
+            self.vars.insert(format!("f_{}", kind.kind), Val::M(fill[k].clone()));
+            if let Some((e, _)) = &kind.empty {
+                self.vars.insert(e.clone(), Val::M(empty[k].clone()));
+            }
+            if let Some((_, e)) = &kind.nests {
+                self.vars.insert(e.clone(), Val::M(std::mem::replace(&mut too_deep[k], Mask::zeros(0))));
+            }
+        }
+        self.vars.insert(r.hidden.clone(), Val::M(hidden));
+        self.vars.insert(level.deep.clone(), Val::M(deep));
+        if let Some((_, a, b)) = &level.nest {
+            self.vars.insert(a.clone(), Val::M(d0));
+            self.vars.insert(b.clone(), Val::M(d1));
         }
         Ok(())
     }
@@ -830,7 +1086,7 @@ impl<'a> Ev<'a> {
                 }
                 out
             }
-            Expr::Not(a) => self.mask(a)?.not(),
+            Expr::Not(a) => self.cut(self.mask(a)?.not()),
             Expr::And(a, b) => self.mask(a)?.and(&self.mask(b)?),
             Expr::Or(a, b) => self.mask(a)?.or(&self.mask(b)?),
             Expr::Xor(a, b) => self.mask(a)?.xor(&self.mask(b)?),
@@ -936,7 +1192,7 @@ impl<'a> Ev<'a> {
                         Mask::from_fn(n, |i| if strict { a[i] > b[i] } else { a[i] >= b[i] })
                     }
                     "prev" => self.seg_prev(&ea(0)?, na(1, 1)?),
-                    "next" => self.seg_next(&ea(0)?, na(1, 1)?),
+                    "next" => self.cut(self.seg_next(&ea(0)?, na(1, 1)?)),
                     "starts" => {
                         let a = ea(0)?;
                         a.andnot(&self.seg_prev(&a, 1))
@@ -989,7 +1245,7 @@ impl<'a> Ev<'a> {
                         if let Some(sg) = &self.seg {
                             e = e.or(&sg.last);
                         }
-                        Mask::back_fill(&s, &e)
+                        self.cut(Mask::back_fill(&s, &e))
                     }
                     // simdjson's escaped bytes; `after_odd_run` is the ones outside the run.
                     "after_odd_run" | "escaped" => {
@@ -1080,51 +1336,22 @@ impl<'a> Ev<'a> {
     fn finish(&mut self) -> R<Vec<Token>> {
         let n = self.n;
         let mut kind_at: Vec<u32> = vec![0; n]; // 1 + index into kinds
-        let mut len_at: Vec<u32> = vec![0; n]; // fixed length (munch), or 0
         let mut kinds: Vec<String> = vec![];
         let mut throughs: Vec<Option<Mask>> = vec![];
         let mut lasts: Vec<Option<Mask>> = vec![];
+        let mut opens: Vec<&[(String, Mask)]> = vec![];
         let mut overlap: Option<String> = None;
         for t in &self.toks {
             kinds.push(t.kind.clone());
             throughs.push(t.through.clone());
             lasts.push(t.last.clone());
+            opens.push(&t.opens);
             let k = kinds.len() as u32;
             for i in t.start.ones_iter() {
                 if kind_at[i] != 0 && overlap.is_none() {
                     overlap = Some(format!("tokens {} and {} both start at byte {i}", kinds[kind_at[i] as usize - 1], t.kind));
                 }
                 kind_at[i] = k;
-            }
-        }
-        for (_, over, lits) in &self.munch {
-            let mut runs = vec![];
-            over.runs(|a, b| runs.push((a, b)));
-            for (a, b) in runs {
-                let mut i = a;
-                while i < b {
-                    let best = lits.iter().filter(|(l, _)| self.src[i..b].starts_with(l)).max_by_key(|(l, _)| l.len());
-                    let Some((l, alias)) = best else {
-                        self.errors.push(format!("munch: no operator at byte {i}"));
-                        break;
-                    };
-                    let kind = alias.clone().unwrap_or_else(|| String::from_utf8_lossy(l).into_owned());
-                    let k = match kinds.iter().position(|x| *x == kind) {
-                        Some(p) => p as u32 + 1,
-                        None => {
-                            kinds.push(kind.clone());
-                            throughs.push(None);
-                            lasts.push(None);
-                            kinds.len() as u32
-                        }
-                    };
-                    if kind_at[i] != 0 && overlap.is_none() {
-                        overlap = Some(format!("tokens {} and {kind} both start at byte {i}", kinds[kind_at[i] as usize - 1]));
-                    }
-                    kind_at[i] = k;
-                    len_at[i] = l.len() as u32;
-                    i += l.len();
-                }
             }
         }
         if let Some(o) = overlap {
@@ -1138,9 +1365,7 @@ impl<'a> Ev<'a> {
             }
             let k = kind_at[i] as usize - 1;
             let mut end = i + 1;
-            if len_at[i] > 0 {
-                end = i + len_at[i] as usize;
-            } else if let Some(t) = &throughs[k] {
+            if let Some(t) = &throughs[k] {
                 while end < n && t.get(end) && kind_at[end] == 0 {
                     end += 1
                 }
@@ -1155,13 +1380,15 @@ impl<'a> Ev<'a> {
             for j in i..end {
                 covered.set(j)
             }
-            toks.push(Token { kind: kinds[k].clone(), start: i, end, soft: None, mark: false });
+            // A region open at the file's end: its `open` kind's token (`Region::open`).
+            let kind = opens[k].iter().find(|(_, m)| end == n && m.get(n - 1)).map_or(&kinds[k], |(o, _)| o).clone();
+            toks.push(Token { kind, start: i, end, soft: None, mark: false, settle: None, lose: vec![], refuse: vec![], refuse_taken: false });
         }
         // A token that starts inside the one before (tier 2 refuses it too).
         if let Some(w) = toks.windows(2).find(|w| w[1].start < w[0].end) {
             self.errors.push(format!("token {} starts inside {} (byte {})", w[1].kind, w[0].kind, w[1].start));
         }
-        let gap = covered.or(&self.skip).not();
+        let gap = self.cut(covered.or(&self.skip).not());
         if let Some(i) = gap.first() {
             self.errors.push(format!("byte {i} is in no token"));
         }
@@ -1171,6 +1398,7 @@ impl<'a> Ev<'a> {
             match test {
                 TokenTest::Count => (t.start..t.end).filter(|&i| m.get(i)).count() >= n,
                 TokenTest::Run => t.end - t.start >= n && (t.start..t.start + n).all(|i| m.get(i)),
+                TokenTest::All => t.end - t.start >= n && (t.start..t.end).all(|i| m.get(i)),
             }
         };
         let mut failed = Vec::new();
@@ -1192,13 +1420,16 @@ impl<'a> Ev<'a> {
                 }
             }
         }
+        // Each token's kind as its rule made it, before a keyword names it: a token mark's kind
+        // holds at either, as the compiler's code keeps the rule's kind with the keyword's word.
+        let lexed: Vec<String> = toks.iter().map(|t| t.kind.clone()).collect();
         for (kind, words, soft, required) in &self.keywords {
             for t in toks.iter_mut().filter(|t| &t.kind == kind) {
                 let text = &self.src[t.start..t.end];
                 if let Some((w, alias)) = words.iter().find(|(w, _)| w == text) {
                     t.kind = alias.clone().unwrap_or_else(|| String::from_utf8_lossy(w).into_owned());
-                } else if let Some(w) = soft.iter().find(|w| *w == text) {
-                    t.soft = Some(String::from_utf8_lossy(w).into_owned());
+                } else if let Some((w, alias)) = soft.iter().find(|(w, _)| w == text) {
+                    t.soft = Some(alias.clone().unwrap_or_else(|| String::from_utf8_lossy(w).into_owned()));
                 } else if *required {
                     self.errors.push(format!("{kind} {:?} is no keyword (byte {})", String::from_utf8_lossy(text), t.start));
                 }
@@ -1215,40 +1446,85 @@ impl<'a> Ev<'a> {
         if self.marks.is_empty() {
             return Ok(toks);
         }
+        // A trial read (`E reads R`) reads a grammar rule from a token: tier 2's, which the marks here, read before the
+        // tree, can not answer. The reference refuses such a grammar's files.
+        let trial = |s: &[Vec<TokenElem>]| s.iter().flatten().any(|x| matches!(x, TokenElem::Reads(_)));
+        if self.token_marks.values().any(|(_, s)| trial(s)) || self.next.values().flatten().any(|(_, s)| trial(s)) {
+            self.errors.push("a trial read (`reads R`): tier 2's, read of a rule the reference's marks do not read".into());
+            return Ok(toks);
+        }
+        // A kept mark (`E keeps M`) holds where a mark was taken, which the tree decides: tier 2's too.
+        let keeps = |s: &[Vec<TokenElem>]| s.iter().flatten().any(|x| matches!(x, TokenElem::Keeps(_)));
+        if self.token_marks.values().any(|(_, s)| keeps(s)) || self.next.values().flatten().any(|(_, s)| keeps(s)) {
+            self.errors.push("a kept mark (`keeps M`): tier 2's, held where the tree takes its keeper".into());
+            return Ok(toks);
+        }
         // Each mark before the first grammar token (not an extra) at or after each of its bits.
         let extra = self.tree.as_ref().map_or(&[][..], |t| &t.extra[..]);
         let grammar: Vec<usize> = (0..toks.len()).filter(|&i| !extra.contains(&toks[i].kind)).collect();
         let mut before: Vec<Vec<bool>> = vec![vec![false; self.marks.len()]; toks.len()];
+        // Each mark's least bit before each token, and after the last (a settling mark's place).
+        let mut least: Vec<Vec<usize>> = vec![vec![usize::MAX; self.marks.len()]; toks.len()];
+        let mut least_end = vec![self.n; self.marks.len()];
         // A token mark: at each grammar token that begins its run, after its token before.
-        // A choice at a token: its kind, or its text as a word (its kind's spelling, a
-        // keyword's, or its soft word). `~`: none of its choices, and never the file's end. A
-        // kind takes the tokens a keyword of its row renamed (`#include`, `hash_word`'s), as the
-        // compiler's rows do.
-        let keywords = &self.keywords;
-        let src = self.src;
-        let one = |t: &Token, c: &TokenElem| match c {
-            TokenElem::Kind(k) => {
-                &t.kind == k
-                    || keywords.iter().any(|(row, words, _, _)| {
-                        row == k && words.iter().any(|(w, alias)| src[t.start..t.end] == w[..] && alias.as_deref().map_or(t.kind.as_bytes() == &w[..], |a| a == t.kind))
-                    })
+        // A choice at a token: its kind (or the rule's, a keyword's token: `lexed`), or its text
+        // as a word (its kind's spelling, a keyword's, or its soft word). `~`: none of its
+        // choices, and never the file's end.
+        // A soft keyword's word is its text (its `soft` its kind, an alias where it has one).
+        let src = &self.src[..];
+        let one = |i: usize, c: &TokenElem| match c {
+            TokenElem::Kind(k) => &toks[i].kind == k || &lexed[i] == k,
+            TokenElem::Word(w) => toks[i].kind.as_bytes() == w.as_slice() || toks[i].soft.is_some() && &src[toks[i].start..toks[i].end] == w.as_slice(),
+            TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Without(_) | TokenElem::With(_) | TokenElem::Starting(_) | TokenElem::Reads(_) | TokenElem::Keeps(_) => false,
+        };
+        // Each mark's bit at each grammar token, as its record holds it (`TokenElem::Without`):
+        // its mask's bits (and its tests') lifted to the next grammar token, its `unless after`
+        // applied; no `before`.
+        let mut coded: Vec<Vec<bool>> = vec![vec![false; self.marks.len()]; toks.len()];
+        for (k, (_, m, _)) in self.marks.iter().enumerate() {
+            let unless: Vec<&Vec<u8>> = self.unless.get(&k).map_or(vec![], |ws| ws.iter().collect());
+            for i in m.ones_iter().chain(checked.iter().filter(|c| c.0 == k).map(|c| c.1)) {
+                let g = grammar.partition_point(|&t| toks[t].start < i);
+                if g > 0 && unless.iter().any(|w| toks[grammar[g - 1]].kind.as_bytes() == w.as_slice() || toks[grammar[g - 1]].soft.is_some() && &src[toks[grammar[g - 1]].start..toks[grammar[g - 1]].end] == w.as_slice()) {
+                    continue;
+                }
+                if let Some(&t) = grammar.get(g) {
+                    coded[t][k] = true;
+                }
             }
-            TokenElem::Word(w) => t.kind.as_bytes() == w.as_slice() || t.soft.as_deref().is_some_and(|s| s.as_bytes() == w.as_slice()),
-            TokenElem::Not(_) | TokenElem::End => false,
-        };
-        let is = |t: Option<&Token>, e: &[TokenElem]| match (e, t) {
-            ([TokenElem::Not(inner)], Some(t)) => !inner.iter().any(|c| one(t, c)),
-            ([TokenElem::Not(_)], None) => false,
+        }
+        let names: Vec<&String> = self.marks.iter().map(|(kind, _, _)| kind).collect();
+        let without = |t: usize, e: &[TokenElem]| e.iter().all(|c| match c {
+            TokenElem::Without(m) => !names.iter().position(|n| *n == m).is_some_and(|k| coded[t][k]),
+            TokenElem::With(m) => names.iter().position(|n| *n == m).is_some_and(|k| coded[t][k]),
+            TokenElem::Starting(b) => b.contains(&self.src[toks[t].start]),
+            _ => true,
+        });
+        let is = |t: Option<usize>, e: &[TokenElem]| match (e, t) {
+            // A run's `~` with marks (`(~(C) without M)*`): none of the choices, each mark's question.
+            ([TokenElem::Not(inner), marks @ ..], Some(t)) => !inner.iter().any(|c| one(t, c)) && without(t, marks),
+            ([TokenElem::Not(_), ..], None) => false,
             (_, None) => e.contains(&TokenElem::End),
-            (_, Some(t)) => e.iter().any(|c| one(t, c)),
+            (_, Some(t)) => e.iter().any(|c| one(t, c)) && without(t, e),
         };
+        // A run of elements from the grammar token `g` on: each at the next grammar token, a run
+        // (`Many`) any number of its choices and the elements after it from any of them on.
+        let gn = grammar.len();
+        let at_g = |g: usize, e: &[TokenElem]| is(grammar.get(g).copied(), e);
+        let follows = |g: usize, seq: &[Vec<TokenElem>]| seq_holds(g, seq, gn, &at_g);
         for (&k, (pre, seq)) in &self.token_marks {
             for g in 0..grammar.len() {
-                let at = |i: usize| grammar.get(g + i).map(|&x| &toks[x]);
-                let run = seq.iter().enumerate().all(|(i, e)| is(at(i), e));
-                let after = pre.is_empty() || (g > 0 && is(Some(&toks[grammar[g - 1]]), pre));
-                if run && after {
+                let run = follows(g, seq);
+                // `after ~E`: none of `E`'s before, or no token before (the file's first).
+                let after = pre.is_empty() || (g > 0 && is(Some(grammar[g - 1]), pre)) || (g == 0 && matches!(pre.as_slice(), [TokenElem::Not(_)]));
+                // Its other `before`s: any one of them holds it too (decision 0633); `unless
+                // before`: none where one of its runs follows.
+                let nexts = self.next.get(&k).map_or(&[][..], |n| n.as_slice());
+                let other = nexts.iter().any(|(u, s)| !u && follows(g, s));
+                let kept = !nexts.iter().any(|(u, s)| *u && follows(g, s));
+                if (run && after || other) && kept {
                     before[grammar[g]][k] = true;
+                    least[grammar[g]][k] = toks[grammar[g]].start;
                 }
             }
         }
@@ -1259,13 +1535,19 @@ impl<'a> Ev<'a> {
             for i in bits {
                 let g = grammar.partition_point(|&t| toks[t].start < i);
                 // `unless after`: none where the grammar token before is one of its words.
-                if g > 0 && !unless.is_empty() && is(Some(&toks[grammar[g - 1]]), &unless) {
+                if g > 0 && !unless.is_empty() && is(Some(grammar[g - 1]), &unless) {
                     continue;
                 }
                 match grammar.get(g) {
-                    Some(&t) => before[t][k] = true,
+                    // `before`, `unless before`: the tokens from the one after.
+                    Some(_) if self.next.get(&k).is_some_and(|n| !nexts_hold(n, &|seq| follows(g, seq))) => {}
+                    Some(&t) => {
+                        before[t][k] = true;
+                        least[t][k] = least[t][k].min(i);
+                    }
                     // `else escape`: no grammar token at or after the bit.
                     None => {
+                        least_end[k] = least_end[k].min(i);
                         if let Some(why) = self.unplaced.get(&k) {
                             escapes.push(format!("escape: {why} (byte {i})"));
                         }
@@ -1274,23 +1556,120 @@ impl<'a> Ev<'a> {
             }
         }
         self.errors.extend(escapes);
+        // The `drops` and `loses` questions (`GapPattern`, decision 0451), at each grammar
+        // token: over the records as the lexer wrote them, extras included. An extra's marks are
+        // those of its own gap, from the byte after the start of the record before to its start
+        // (`Records::extra`); a grammar token's, as its record holds them (`coded`).
+        let is_extra = |i: usize| extra.contains(&toks[i].kind);
+        let raw_bit = |i: usize, k: usize| {
+            if is_extra(i) {
+                let from = if i == 0 { 0 } else { toks[i - 1].start + 1 };
+                (from..=toks[i].start.min(self.n.saturating_sub(1))).any(|b| b < self.n && self.marks[k].1.get(b))
+            } else {
+                coded[i][k]
+            }
+        };
+        let raw_is = |i: Option<usize>, e: &[TokenElem]| match (e, i) {
+            // `~E` before the first record holds, as a token mark's `after ~E`.
+            ([TokenElem::Not(_)], None) => true,
+            ([TokenElem::Not(inner)], Some(i)) => !inner.iter().any(|c| one(i, c)),
+            (_, None) => false,
+            (_, Some(i)) => {
+                let chosen = !e.iter().any(|c| matches!(c, TokenElem::Kind(_) | TokenElem::Word(_)));
+                (chosen || e.iter().any(|c| one(i, c)))
+                    && e.iter().all(|c| match c {
+                        TokenElem::With(m) => names.iter().position(|n| n == &m).is_some_and(|k| raw_bit(i, k)),
+                        TokenElem::Without(m) => !names.iter().position(|n| n == &m).is_some_and(|k| raw_bit(i, k)),
+                        TokenElem::Starting(b) => b.contains(&self.src[toks[i].start]),
+                        _ => true,
+                    })
+            }
+        };
+        let pattern_holds = |p: &crate::syntax::GapPattern, t: usize| {
+            let a = p.after.len();
+            // `since`: from the grammar token before (none: before the file's first), each
+            // before the token.
+            let g = (0..t).rev().find(|&i| !is_extra(i)).map_or(0, |g| g + 1);
+            let after = |j: usize, e: &[TokenElem]| if p.since { (g + j).checked_sub(1).map_or(true, |i| i < t) && raw_is((g + j).checked_sub(1), e) } else { raw_is((t + j).checked_sub(a), e) };
+            p.after.iter().enumerate().all(|(j, e)| after(j, e)) && p.before.iter().enumerate().all(|(j, e)| raw_is(Some(t + j).filter(|&i| i < toks.len()), e))
+        };
+        // None of the `unless` entries, and one of the others.
+        let asks = |ps: &[crate::syntax::GapPattern], t: usize| !ps.is_empty() && !ps.iter().any(|p| p.unless && pattern_holds(p, t)) && ps.iter().any(|p| !p.unless && pattern_holds(p, t));
+        let drop_at: Vec<Vec<bool>> = (0..toks.len()).map(|t| (0..self.marks.len()).map(|k| !is_extra(t) && self.settles.get(&k).is_some_and(|d| asks(d, t))).collect()).collect();
+        let lose_at: Vec<Vec<bool>> = (0..toks.len()).map(|t| (0..self.marks.len()).map(|k| !is_extra(t) && self.loses.get(&k).is_some_and(|l| asks(l, t))).collect()).collect();
+        let refuse_taken_at: Vec<Vec<bool>> = (0..=toks.len()).map(|t| (0..self.marks.len()).map(|k| (t == toks.len() || !is_extra(t)) && self.refuses_taken.get(&k).is_some_and(|r| asks(r, t))).collect()).collect();
+        let refuse_at: Vec<Vec<bool>> = (0..=toks.len()).map(|t| (0..self.marks.len()).map(|k| (t == toks.len() || !is_extra(t)) && self.refuses.get(&k).is_some_and(|l| asks(l, t))).collect()).collect();
+        let settle = |k: usize, bit: usize, at: Option<usize>| self.settles.get(&k).map(|_| (bit, at.is_some_and(|t| drop_at[t][k])));
+        let n_toks = toks.len();
         let mut out = Vec::with_capacity(toks.len());
-        for (t, tok) in toks.into_iter().enumerate() {
+        for (t, mut tok) in toks.into_iter().enumerate() {
             for (k, (kind, _, _)) in self.marks.iter().enumerate() {
                 if before[t][k] {
-                    out.push(Token { kind: kind.clone(), start: tok.start, end: tok.start, soft: None, mark: true });
+                    let refuse_taken = refuse_taken_at[t][k];
+                    out.push(Token { kind: kind.clone(), start: tok.start, end: tok.start, soft: None, mark: true, settle: settle(k, least[t][k].min(tok.start), Some(t)), lose: vec![], refuse: vec![], refuse_taken });
+                }
+                if lose_at[t][k] {
+                    tok.lose.push(kind.clone());
+                }
+                if refuse_at[t][k] {
+                    tok.refuse.push(kind.clone());
                 }
             }
             out.push(tok);
         }
         // A bit after the last grammar token's start puts no mark; `, end` puts one at the end.
-        for (kind, _, end) in &self.marks {
+        for (k, (kind, _, end)) in self.marks.iter().enumerate() {
             if *end {
-                out.push(Token { kind: kind.clone(), start: self.n, end: self.n, soft: None, mark: true });
+                // The marks asked at the end that refuse there, on each mark put at the end.
+                let refuse = self.marks.iter().enumerate().filter(|&(j, _)| refuse_at[n_toks][j]).map(|(_, m)| m.0.clone()).collect();
+                out.push(Token { kind: kind.clone(), start: self.n, end: self.n, soft: None, mark: true, settle: settle(k, least_end[k], None), lose: vec![], refuse, refuse_taken: refuse_taken_at[n_toks][k] });
             }
         }
         Ok(out)
     }
+}
+
+/// Whether `seq` holds from grammar token `g` on (of `n`): each element at the next token, a
+/// run (`TokenElem::Many`) any number of its choices, then the elements after it from any of
+/// them on. `at(g, e)`: element `e` at token `g` (`g == n`: past the last).
+fn seq_holds(g: usize, seq: &[Vec<TokenElem>], n: usize, at: &dyn Fn(usize, &[TokenElem]) -> bool) -> bool {
+    let Some((e, rest)) = seq.split_first() else { return true };
+    if let [TokenElem::Many(set, nests, ending)] = e.as_slice() {
+        // The depths it counts (`Nest`): the rest only where each is 0; a closer at 0 ends it.
+        let mut depth = vec![0u32; nests.len()];
+        let mut q = g;
+        loop {
+            // `ending`: its last token (the one before it, where it took none) one of them.
+            let ends = ending.is_empty() || (q > 0 && at(q - 1, ending));
+            if depth.iter().all(|&d| d == 0) && ends && seq_holds(q, rest, n, at) {
+                return true;
+            }
+            // Inside a depth it takes whole (`Nest::whole`), any token.
+            let inside = depth.iter().zip(nests).any(|(&d, nest)| nest.whole && d > 0);
+            if q >= n || !inside && !at(q, set) {
+                return false;
+            }
+            for (d, nest) in depth.iter_mut().zip(nests) {
+                if at(q, &nest.close) {
+                    if *d == 0 {
+                        return false;
+                    }
+                    *d -= 1;
+                } else if at(q, &nest.open) {
+                    *d += 1;
+                }
+            }
+            q += 1;
+        }
+    }
+    at(g.min(n), e) && (g >= n || seq_holds(g + 1, rest, n, at))
+}
+
+/// Whether a mark's `before`s and `unless before`s hold (`Stmt::Mark`'s `next`): none of the
+/// `unless` ones, and one of the others where it has any.
+fn nexts_hold(next: &[(bool, Vec<Vec<TokenElem>>)], holds: &dyn Fn(&[Vec<TokenElem>]) -> bool) -> bool {
+    let (unless, before): (Vec<_>, Vec<_>) = next.iter().partition(|(u, _)| *u);
+    !unless.iter().any(|(_, s)| holds(s)) && (before.is_empty() || before.iter().any(|(_, s)| holds(s)))
 }
 
 /// One UTF-8 character: its code point and length. An invalid sequence is one byte, U+FFFD.
@@ -1363,8 +1742,55 @@ fn byte_ends(g: &Gram, text: &[u8], at: usize, classes: &HashMap<String, Vec<(u3
             }
             out
         }
-        Gram::Field(..) | Gram::Retag(..) | Gram::Merge(..) | Gram::Wrap { .. } | Gram::Relabel { .. } | Gram::Fold { .. } | Gram::Reread { .. } | Gram::Balanced { .. } | Gram::Any(_) | Gram::As(..) | Gram::Flag { .. } | Gram::Unless { .. } => return Err("check: a tree's notation in a byte grammar".into()),
+        Gram::Field(..) | Gram::Retag(..) | Gram::Inner { .. } | Gram::Merge(..) | Gram::Wrap { .. } | Gram::Relabel { .. } | Gram::Fold { .. } | Gram::Reread { .. } | Gram::Balanced { .. } | Gram::Any(_) | Gram::As(..) | Gram::Flag { .. } | Gram::Unless { .. } | Gram::Leaf { .. } => return Err("check: a tree's notation in a byte grammar".into()),
     })
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    /// A run that counts depths (Q339), as `type_args_end` does: the rest only where `<` and `(`
+    /// are closed, and a closer at depth 0 ends the run.
+    #[test]
+    fn a_run_counts_its_depths() {
+        use crate::syntax::Nest;
+        let w = |s: &str| TokenElem::Word(s.as_bytes().to_vec());
+        let set = vec![TokenElem::Kind("name".into()), w("<"), w(">"), w("("), w(")"), w(",")];
+        let nests = vec![Nest { open: vec![w("<")], close: vec![w(">")], whole: false }, Nest { open: vec![w("(")], close: vec![w(")")], whole: false }];
+        let seq = vec![vec![w("<")], vec![TokenElem::Many(set.clone(), nests, vec![])], vec![w(">")], vec![w("(")]];
+        let flat = vec![vec![w("<")], vec![TokenElem::Many(set, vec![], vec![])], vec![w(">")], vec![w("(")]];
+        let holds = |seq: &[Vec<TokenElem>], text: &str| {
+            let toks: Vec<&str> = text.split(' ').collect();
+            let at = |i: usize, e: &[TokenElem]| {
+                let t = toks.get(i).copied().unwrap_or("");
+                e.iter().any(|c| match c {
+                    TokenElem::Word(x) => x.as_slice() == t.as_bytes(),
+                    TokenElem::Kind(_) => !t.is_empty() && t.chars().all(|c| c.is_ascii_lowercase()),
+                    _ => false,
+                })
+            };
+            seq_holds(0, seq, toks.len(), &at)
+        };
+        for (text, want, flat_want) in [
+            ("< a > (", true, true),
+            ("< a < b > , c > (", true, true),
+            // The first `>` closes: what follows it is no `(`.
+            ("< a > c > (", false, true),
+            ("< a ) > (", false, true),
+            ("< ( a > b ) > (", false, true),
+        ] {
+            assert_eq!(holds(&seq, text), want, "{text}");
+            assert_eq!(holds(&flat, text), flat_want, "{text}, no depths");
+        }
+        // A depth it takes whole (decision 0633): names and parentheses at depth 0, any token
+        // inside them, then `=`.
+        let paren = Nest { open: vec![w("(")], close: vec![w(")")], whole: true };
+        let whole = vec![vec![TokenElem::Kind("name".into())], vec![TokenElem::Many(vec![TokenElem::Kind("name".into()), w("("), w(")")], vec![paren], vec![])], vec![w("=")]];
+        for (text, want) in [("a ( b < c ) =", true), ("a ( ( < ) ) d =", true), ("a < b =", false), ("a ( b =", false), ("a ) =", false)] {
+            assert_eq!(holds(&whole, text), want, "{text}, whole");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1464,5 +1890,52 @@ mask comment = line | (slash & next(open))
         let prog = crate::syntax::parse(&ahead).expect("parses");
         let e = Ev::run(&prog, b"\"a\"", &HashMap::new()).err().expect("refused");
         assert!(e.contains("`next` of a value a carry reaches"), "{e}");
+    }
+
+    /// `munch`'s masks give the tokens a sequential longest match gives, and a chain longer than
+    /// the bound is an error, never a wrong split.
+    #[test]
+    fn munch_is_the_longest_match_left_to_right() {
+        const OPS: &[&str] = &["<<=", ">>=", "...", "->", "<<", ">>", "<=", ">=", "--", "++", "-=", "<", ">", "=", "-", "+", "."];
+        let lits: String = OPS.iter().map(|o| format!(" \"{o}\"")).collect();
+        let text = format!("lexer m\nclass opc = '<' '>' '=' '-' '+' '.'\nclass sp = ' '\nmunch op over opc {{{lits} }}\nskip sp\n");
+        let prog = crate::syntax::parse(&text).expect("parses");
+        let tables = HashMap::new();
+        let longest = |src: &[u8]| {
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < src.len() {
+                if src[i] == b' ' {
+                    i += 1;
+                    continue;
+                }
+                let l = OPS.iter().filter(|o| src[i..].starts_with(o.as_bytes())).map(|o| o.len()).max().expect("an operator");
+                out.push((i, i + l));
+                i += l;
+            }
+            out
+        };
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let (mut chains, mut read) = (0, 0);
+        for len in 0..400 {
+            let src: Vec<u8> = (0..len % 24)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    b"<>=-+. "[(seed % 7) as usize]
+                })
+                .collect();
+            let out = Ev::run(&prog, &src, &tables).unwrap_or_else(|e| panic!("{e}"));
+            if out.errors.iter().any(|e| e.contains("chain of operators")) {
+                chains += 1;
+                continue;
+            }
+            assert!(out.errors.is_empty(), "{:?}: {:?}", String::from_utf8_lossy(&src), out.errors);
+            let got: Vec<(usize, usize)> = out.tokens.iter().map(|t| (t.start, t.end)).collect();
+            assert_eq!(got, longest(&src), "{:?}", String::from_utf8_lossy(&src));
+            read += 1;
+        }
+        assert!(read > 200 && chains > 0, "{read} read, {chains} chains refused");
     }
 }

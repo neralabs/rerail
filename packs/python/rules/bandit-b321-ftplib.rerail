@@ -1,4 +1,5 @@
 .policy "bandit-b321-ftplib" revision 2
+.engine "0.3.0"
 .description "Avoid opening ftplib.FTP connections; FTP sends credentials and data unencrypted, so use SFTP, SCP, or another encrypted protocol."
 .language python
 .mode steer

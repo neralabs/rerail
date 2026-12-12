@@ -1,4 +1,5 @@
 .policy "ruff-int003-printf-in-get-text-func-call" revision 2
+.engine "0.3.0"
 .description "Pass a constant template to a gettext call and format the translated result; a printf-style formatted string is evaluated before the catalog lookup."
 .language python
 .mode steer

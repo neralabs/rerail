@@ -16,16 +16,14 @@ cmp_key(n, x) :- node(_, n, _, _, _), !cmp_key_holder(n, _), cmp_key_of(n, x).
 // cmp_key_holder(n, k): the key node k of a holder n.
 .decl cmp_key_holder(n: node, k: node)
 cmp_key_holder(n, k) :- (kind(n, "pair") ; kind(n, "pair_pattern")), field(n, "key", k).
-cmp_key_holder(n, k) :- (kind(n, "method_definition") ; kind(n, "public_field_definition")
-    ; kind(n, "method_signature") ; kind(n, "property_signature")), field(n, "name", k).
+cmp_key_holder(n, k) :- kind(n, kk_1), ks_fbad29_1(kk_1), field(n, "name", k).
 cmp_key_holder(n, k) :- (kind(n, "field_definition") ; kind(n, "member_expression")), field(n, "property", k).
 cmp_key_holder(n, k) :- kind(n, "subscript_expression"), field(n, "index", k).
 
 // cmp_key_of(k, x): the name key node k gives. An identifier key is its text; a computed key's expression, without
 // its parentheses, is what it folds to; any other key is the literal it is.
 .decl cmp_key_of(k: node, x: symbol)
-cmp_key_of(k, x) :- (kind(k, "property_identifier") ; kind(k, "shorthand_property_identifier")
-    ; kind(k, "shorthand_property_identifier_pattern")), text(k, x).
+cmp_key_of(k, x) :- kind(k, kk_2), ks_fbad29_2(kk_2), text(k, x).
 cmp_key_of(k, x) :- kind(k, "computed_property_name"), child(k, e, _), cmp_bare(e, s), cmp_static(s, x).
 cmp_key_of(k, x) :- cmp_bare(k, s), cmp_static(s, x).
 
@@ -39,7 +37,7 @@ cmp_bare(e, x) :- kind(e, "parenthesized_expression"), child(e, c, _), !kind(c, 
 cmp_static(s, x) :- (kind(s, "string") ; kind(s, "number")), value(s, x).
 cmp_static(s, x) :- kind(s, "template_string"), value(s, x),
     count : { child(s, c, _), kind(c, "template_substitution") } = 0.
-cmp_static(s, x) :- (kind(s, "true") ; kind(s, "false") ; kind(s, "null") ; kind(s, "regex")), text(s, x).
+cmp_static(s, x) :- kind(s, kk_3), ks_fbad29_3(kk_3), text(s, x).
 
 // cmp_unquoted(n, x): n's text, without one pair of matching quotes around it.
 //   'foo'  "foo"  `foo`     all three are foo;   foo is foo;   'foo" is 'foo"
@@ -56,9 +54,17 @@ cmp_quoted(n) :- text(n, t), l = strlen(t), l >= 2, q = substr(t, 0, 1), q = sub
 //   'a'  is a;   0x10  is 16;   foo  is foo;   #foo  is foo;   f()  has none
 .decl cmp_value(n: node, x: symbol)
 cmp_value(n, x) :- value(n, x).
-cmp_value(n, x) :- (kind(n, "identifier") ; kind(n, "property_identifier") ; kind(n, "shorthand_property_identifier")
-    ; kind(n, "shorthand_property_identifier_pattern") ; kind(n, "type_identifier") ; kind(n, "statement_identifier")
-    ; kind(n, "undefined")), !cmp_valued(n), text(n, x).
+cmp_value(n, x) :- kind(n, kk_4), ks_fbad29_4(kk_4), !cmp_valued(n), text(n, x).
 cmp_value(n, x) :- kind(n, "private_property_identifier"), !cmp_valued(n), text(n, t), x = substr(t, 1, strlen(t) - 1).
 .decl cmp_valued(n: node)
 cmp_valued(n) :- value(n, _).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_fbad29_1(k: symbol)
+ks_fbad29_1("method_definition"). ks_fbad29_1("public_field_definition"). ks_fbad29_1("method_signature"). ks_fbad29_1("property_signature").
+.decl ks_fbad29_2(k: symbol)
+ks_fbad29_2("property_identifier"). ks_fbad29_2("shorthand_property_identifier"). ks_fbad29_2("shorthand_property_identifier_pattern").
+.decl ks_fbad29_3(k: symbol)
+ks_fbad29_3("true"). ks_fbad29_3("false"). ks_fbad29_3("null"). ks_fbad29_3("regex").
+.decl ks_fbad29_4(k: symbol)
+ks_fbad29_4("identifier"). ks_fbad29_4("property_identifier"). ks_fbad29_4("shorthand_property_identifier"). ks_fbad29_4("shorthand_property_identifier_pattern"). ks_fbad29_4("type_identifier"). ks_fbad29_4("statement_identifier"). ks_fbad29_4("undefined").

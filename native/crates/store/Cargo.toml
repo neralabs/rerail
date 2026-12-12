@@ -3,24 +3,34 @@ name = "rerail-store"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "The engine's content store (SQLite): sources, tapes, memos, run records; and the git workspace it reads."
+description = "The engine's content store (SQLite): sources, tapes, memos, run records, over its base and its observer (rerail-store-base, rerail-observe)."
 
-# The sources stay where they were (`native/src/content_store`, `native/src/git_workspace.rs`): this crate
-# compiles them in place (`#[path]`), so the engine builds them once, not with every change of its own.
+# Its sources are in its own src/ (the crate split, step 9), and `git_workspace.rs` is rerail-observe's
+# (`#[path]`): the engine builds them once, not with every change of its own.
 
 [features]
 # The store's test hooks (busy-wait overrides, write counters, test-only writers), for the engine's tests. The
 # engine turns it on always, not only for its tests: a feature that differed between its test and bin builds
 # would rebuild the engine at each switch. The hooks do nothing unless a test sets them.
-test-hooks = ["rerail-prof/test-hooks"]
+test-hooks = ["rerail-store-base/test-hooks", "rerail-observe/test-hooks", "rerail-blocks/test-hooks", "rerail-prof/test-hooks", "rerail-clif/test-hooks", "rerail-tape-format/test-hooks", "rerail-atoms/test-hooks"]
 
 [dependencies]
+rerail-store-base = { path = "../store_base" }
+# The atoms (`content_store::atoms`).
+rerail-atoms = { path = "../atoms" }
+rerail-observe = { path = "../observe" }
 # `\\?\` free canonical paths on Windows (std's are verbatim, which `/`-joined text and text comparisons break).
 dunce = "=1.0.5"
 rerail-prof = { path = "../prof" }
 rerail-accel = { path = "../../../accel" }
 # The memo's segments are journal blocks of deferrable leases (decision 0295 §4).
 rerail-blocks = { path = "../blocks" }
+rerail-section = { path = "../section" }
+# The rolling cache's shape (`view::cache`) for the text tests' verdicts (decision 0478 step 2d); the view alone.
+rerail-clif = { path = "../clif", default-features = false }
+# A document's source where it lies (`home::Text`, decision 0353 step 7, row 13): the store queues and loads it.
+rerail-tape-format = { path = "../tape_format" }
+clru = "=0.6.3"
 foldhash = "=0.2.0"
 gix = { version = "=0.91.0", default-features = false, features = ["status", "parallel", "sha1", "sha256", "revision"] }
 hashbrown = { version = "=0.16.1", default-features = false }
@@ -28,6 +38,7 @@ libc = "0.2.189"
 parking_lot = { version = "0.12", features = ["arc_lock"] }
 rayon = "=1.12.0"
 regex = "=1.13.2"
+regex-automata = "=0.4.19"
 regex-syntax = "=0.8.12"
 rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab", "array"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -35,14 +46,21 @@ serde_json = "1.0"
 sha2 = "0.11"
 zstd = "=0.14.5"
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+same-file = "1.0.6"
+tempfile = "=3.27.0"
+
 [target.'cfg(not(any(windows, target_family = "wasm")))'.dependencies]
 tikv-jemalloc-sys = { version = "=0.7.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-# `Win32_Storage_FileSystem` and `Win32_System_SystemInformation`: NTFS's change time, file id, attributes and
-# volume beside a worktree file's stat, and the clock it stamps a change with (`git_workspace`).
-# `Win32_System_LibraryLoader`: the module this code was loaded from (`source_tree`'s image), the addon and not node.exe.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
+onig = { version = "=6.5.3", default-features = false }
+# A store file's identity (volume serial, file index) where Unix has its device and inode (`atoms.rs`).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+# Exercise the Windows matcher on Unix in the same test suite.
+onig = { version = "=6.5.3", default-features = false }
 
 [dev-dependencies]
 # This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).

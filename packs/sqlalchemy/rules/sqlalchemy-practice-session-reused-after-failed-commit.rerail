@@ -1,4 +1,5 @@
 .policy "sqlalchemy-practice-session-reused-after-failed-commit" revision 1
+.engine "0.3.0"
 .description "Roll back the SQLAlchemy session in an except handler that swallows a failed commit() or flush() when the session is used again afterwards."
 .language python
 .mode steer
@@ -73,7 +74,7 @@ srf_why(t, x, s, "the next loop iteration uses the same session") :- srf_candida
     srf_loop_reuse(t, x, s).
 srf_why(t, x, s, "code after the try uses the session again") :- srf_candidate(t, x, s, _), !srf_handler_use(t, x, s),
     !srf_loop_reuse(t, x, s), srf_later_use(t, x, s).
-.decl srf_why_any(t: node, x: node, s: node)
+.decl srf_why_any(t: node, x: node, s: node) no_inline
 srf_why_any(t, x, s) :- srf_why(t, x, s, _).
 // srf_handler_use(t, x, s): handler x itself calls a method on s (`session.execute(update(...))` to mark a failure).
 .decl srf_handler_use(t: node, x: node, s: node)
@@ -265,23 +266,25 @@ srf_arg(c, an) :- kind(c, "call"), call_target(c, _), call_arg(c, _, _, a), kind
 .decl srf_goes_on(c: node, an: symbol)
 srf_goes_on(c, an) :- srf_caller_loop(c, an, l), !srf_name_bound_in(c, an, l).
 srf_goes_on(c, an) :- srf_caller_later(c, an).
-// srf_pass_kw_q(f, n): a call of def f passes, by keyword for its parameter n, a name its caller goes on using.
-// srf_pass_pos_q(f, i, b): the same as its positional argument i, in call form b (lib's sa_call_form).
-.decl srf_pass_kw_q(f: symbol, n: symbol)
-srf_pass_kw_q(fq, n) :- srf_arg(c, an), call_target(c, fq), call_arg(c, -1, n, a), kind(a, "identifier"), text(a, an),
-    srf_goes_on(c, an).
-.decl srf_pass_pos_q(f: symbol, i: number, b: symbol)
-srf_pass_pos_q(fq, i, b) :- srf_arg(c, an), call_target(c, fq), call_arg(c, i, "", a), kind(a, "identifier"),
-    text(a, an), sa_call_form(c, b), srf_goes_on(c, an).
+// srf_pass_kw_q(d, f, n): a call of def f passes, by keyword for its parameter n, a name its caller goes on using.
+// srf_pass_pos_q(d, f, i, b): the same as its positional argument i, in call form b (lib's sa_call_form).
+.decl srf_pass_kw_q(d: doc, f: symbol, n: symbol) staged
+srf_pass_kw_q(d, fq, n) :- srf_arg(c, an), call_target(c, fq), call_arg(c, -1, n, a), kind(a, "identifier"), text(a, an),
+    srf_goes_on(c, an), docof(c, d).
+.decl srf_pass_pos_q(d: doc, f: symbol, i: number, b: symbol) staged
+srf_pass_pos_q(d, fq, i, b) :- srf_arg(c, an), call_target(c, fq), call_arg(c, i, "", a), kind(a, "identifier"),
+    text(a, an), sa_call_form(c, b), srf_goes_on(c, an), docof(c, d).
 // srf_reused_q(f, n): some caller of def f goes on using the name it passed for f's parameter n.
-.decl srf_reused_q(f: symbol, n: symbol)
-srf_reused_q(fq, n) :- srf_pass_kw_q(fq, n).
-srf_reused_q(fq, n) :- srf_pass_pos_q(fq, i, b), sa_param_for(fq, i, b, n).
+.decl srf_reused_q(f: symbol, n: symbol) cross_file staged
+srf_reused_q(fq, n) :- srf_pass_kw_q(_, fq, n).
+srf_reused_q(fq, n) :- srf_pass_pos_q(_, fq, i, b), sa_param_for(fq, i, b, n).
 .decl srf_caller_loop(c: node, an: symbol, l: node)
 srf_caller_loop(c, an, l) :- srf_arg(c, an), srf_loop(l, lb), within_stop(c, lb, sa_region_stop).
 .decl srf_name_bound_in(c: node, an: symbol, l: node)
 srf_name_bound_in(c, an, l) :- srf_caller_loop(c, an, l), nearest(c, g, fdef), binding(g, an, site, form), form != "param",
     within(site, l).
+.shape within bound site
+.shape srf_caller_loop bound l, an
 .decl srf_caller_later(c: node, an: symbol)
 srf_caller_later(c, an) :- srf_arg(c, an), nearest(c, g, fdef), srf_climb(c, st), body_stmt(b, st, i),
     !srf_exit_inside(c, st), within(b, g), body_stmt(b, st2, j), j > i, has(st2, r, "identifier"), text(r, an),

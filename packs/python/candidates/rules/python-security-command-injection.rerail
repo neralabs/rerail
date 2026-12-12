@@ -60,7 +60,9 @@ ShellCommand(c, what, p, l) :- ci_hit(c, "shell", need, _), ci_live(c), pt_tm(c,
 ClientProgram(c, what, p, l) :- ci_hit(c, "program", need, _), ci_live(c), pt_tm(c, ct), ci_need(ct, need),
     sec_xfirst(cat("program", need), ct, k), sec_src_info(k, what, p, l).
 // The functions that run a command are this rule's sinks: a validator-named one is no check.
-sec_sink_fn(gq) :- ci_sink(c, _, _, _), nearest(c, g, fdef), pt_def(g, gq).
+.decl ci_sink_fn_at(d: doc, g: symbol) staged
+ci_sink_fn_at(d, gq) :- ci_sink(c, _, _, _), nearest(c, g, fdef), pt_def(g, gq), docof(c, d).
+sec_sink_fn(gq) :- ci_sink_fn_at(_, gq).
 sec_flavor("civ"). sec_flavor("cip"). sec_flavor("cipr"). sec_flavor("cil"). sec_flavor("citrue").
 
 // ---- checks ------------------------------------------------------------------------------------------------------
@@ -83,10 +85,10 @@ ci_checked_expr(e) :- sec_checked_expr(e).
 ci_val(e, o) :- sec_start(e, o).
 ci_val(e, o) :- sec_stepg(e, a), !ci_quoted(e), ci_val(a, o).
 ci_val(e, g) :- sec_stepq("civ", e, a, g), !ci_quoted(e), ci_val(a, _).
-sec_gin(g, o) :- sec_stepq("civ", e, a, g), !ci_quoted(e), ci_val(a, o).
+sec_gin(d, g, o) :- sec_stepq("civ", e, a, g), !ci_quoted(e), ci_val(a, o), docof(e, d).
 ci_val(r, o) :- ci_vin(r, h, x, o), !ci_checked(h, x), !sec_nchk_any("sec", h, x).
 ci_val(r, g) :- ci_vin(r, h, x, _), !ci_checked(h, x), sec_ngate("sec", "civ", h, x, g).
-sec_gin(g, o) :- ci_vin(_, h, x, o), !ci_checked(h, x), sec_ngate("sec", "civ", h, x, g).
+sec_gin(d, g, o) :- ci_vin(_, h, x, o), !ci_checked(h, x), sec_ngate("sec", "civ", h, x, g), docof(h, d).
 ci_val(e, o) :- attr_of(e, b, a), sec_validated_attr(a), kind(b, "identifier"), text(b, x), look(b, x, h),
     sec_holder_call(h, x, c), call_arg(c, _, _, v), ci_val(v, o).
 ci_val(c, o) :- sec_call_q(c, "shlex.split"), sec_arg(c, 0, _, a), ci_val(a, o).
@@ -105,7 +107,7 @@ sec_fpass("civ", c, a, o) :- call_arg(c, _, _, a), ci_val(a, o).
 sec_fctx("civ", c, o) :- call_arg(c, _, _, a), ci_val(a, o).
 sec_fret("civ", g, o) :- ci_ret(g, v), ci_val(v, o), !sec_echk_any("sec", v).
 sec_fret("civ", g, eg) :- ci_ret(g, v), ci_val(v, _), sec_egate("sec", "civ", v, eg).
-sec_gin(eg, o) :- ci_ret(g, v), ci_val(v, o), sec_egate("sec", "civ", v, eg).
+sec_gin(d, eg, o) :- ci_ret(g, v), ci_val(v, o), sec_egate("sec", "civ", v, eg), docof(v, d).
 // ci_ret(g, v): function g returns v, which it does not check.
 .decl ci_ret(g: node, v: node)
 ci_ret(g, v) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fdef), !ci_checked_expr(v).
@@ -124,25 +126,27 @@ sec_bret("cil", g, o) :- kind(rs, "return_statement"), child(rs, v, 0), nearest(
 // ci_maybe_list(e): e is an argument list only where another file says so (a call of the run, sec_bres).
 .decl ci_maybe_list(e: node)
 ci_maybe_list(e) :- ci_listy(e, o), o != "T", !ci_listy(e, "T").
-// ci_xlisty(e): e, by its term, is an argument list. ci_plus_at(b, a, r): `a + r` by the terms.
-.decl ci_xlisty(e: symbol) cross_file
-ci_xlisty(et) :- ci_listy(e, o), pt_tm(e, et), sec_bres(o).
-.decl ci_plus_at(b: symbol, a: symbol, r: symbol)
-ci_plus_at(bt, at, rt) :- ci_plus(b, a, r), pt_tm(b, bt), pt_tm(a, at), pt_tm(r, rt).
+// ci_xlisty(e): e, by its term, is an argument list. ci_plus_at(d, b, a, r): `a + r` by the terms.
+.decl ci_listy_at(d: doc, e: symbol, o: symbol) staged
+ci_listy_at(d, et, o) :- ci_listy(e, o), pt_tm(e, et), docof(e, d).
+.decl ci_xlisty(e: symbol) cross_file staged
+ci_xlisty(et) :- ci_listy_at(_, et, o), sec_bres(o).
+.decl ci_plus_at(d: doc, b: symbol, a: symbol, r: symbol) staged
+ci_plus_at(d, bt, at, rt) :- ci_plus(b, a, r), pt_tm(b, bt), pt_tm(a, at), pt_tm(r, rt), docof(b, d).
 .decl ci_plus(b: node, a: node, r: node)
 ci_plus(b, a, r) :- kind(b, "binary_operator"), op(b, "+"), field(b, "left", a), field(b, "right", r).
 // The gates on a shape another file decides: `cil:<e>` e is an argument list, `nocil:<e>` it is none, `plus:<b>` an
 // operand of `+` b is one, `noplus:<b>` none is.
 sec_xcond(c) :- sec_xcondq(c), match("cil:(?<et>.*)", c), ci_xlisty(et).
 sec_xcond(c) :- sec_xcondq(c), match("nocil:(?<et>.*)", c), !ci_xlisty(et).
-sec_xcond(c) :- sec_xcondq(c), match("plus:(?<bt>.*)", c), ci_plus_at(bt, at, rt), (ci_xlisty(at) ; ci_xlisty(rt)).
-sec_xcond(c) :- sec_xcondq(c), match("noplus:(?<bt>.*)", c), ci_plus_at(bt, at, rt), !ci_xlisty(at),
+sec_xcond(c) :- sec_xcondq(c), match("plus:(?<bt>.*)", c), ci_plus_at(_, bt, at, rt), (ci_xlisty(at) ; ci_xlisty(rt)).
+sec_xcond(c) :- sec_xcondq(c), match("noplus:(?<bt>.*)", c), ci_plus_at(_, bt, at, rt), !ci_xlisty(at),
     !ci_xlisty(rt).
 // ci_vnl(e, o): ci_val(e, o) where e is no argument list: surely, or through a gate on its shape (`G|nocil:…|`).
 .decl ci_vnl(e: node, o: symbol)
 ci_vnl(e, o) :- ci_val(e, o), !ci_listy(e, _).
 ci_vnl(e, g) :- ci_val(e, _), ci_maybe_list(e), pt_tm(e, et), g = cat("G|nocil:", cat(et, "|")).
-sec_gin(g, o) :- ci_val(e, o), ci_maybe_list(e), pt_tm(e, et), g = cat("G|nocil:", cat(et, "|")).
+sec_gin(d, g, o) :- ci_val(e, o), ci_maybe_list(e), pt_tm(e, et), g = cat("G|nocil:", cat(et, "|")), docof(e, d).
 // ci_shaped(e): ci_prog reads e by its shape, not as one value.
 .decl ci_shaped(e: node)
 ci_shaped(e) :- kind(e, "list"). ci_shaped(e) :- kind(e, "tuple"). ci_shaped(e) :- kind(e, "list_comprehension").
@@ -164,13 +168,14 @@ ci_prog(p, o) :- kind(p, "parenthesized_expression"), unparen(p, a), p != a, ci_
 // `a + r`: a list's program is a's when either is a list, else the sum is one value.
 ci_prog(b, o) :- ci_plus(b, a, r), (ci_listy(a, "T") ; ci_listy(r, "T")), ci_prog(a, o).
 ci_prog(b, g) :- ci_plus(b, a, r), ci_plus_maybe(b), ci_prog(a, _), pt_tm(b, bt), g = cat("G|plus:", cat(bt, "|")).
-sec_gin(g, o) :- ci_plus(b, a, _), ci_plus_maybe(b), ci_prog(a, o), pt_tm(b, bt), g = cat("G|plus:", cat(bt, "|")).
+sec_gin(d, g, o) :- ci_plus(b, a, _), ci_plus_maybe(b), ci_prog(a, o), pt_tm(b, bt), g = cat("G|plus:", cat(bt, "|")),
+    docof(b, d).
 ci_prog(b, o) :- ci_plus(b, a, r), !ci_listy(a, _), !ci_listy(r, _), ci_val(b, o).
 ci_prog(b, g) :- ci_plus_maybe(b), ci_val(b, _), pt_tm(b, bt), g = cat("G|noplus:", cat(bt, "|")).
-sec_gin(g, o) :- ci_plus_maybe(b), ci_val(b, o), pt_tm(b, bt), g = cat("G|noplus:", cat(bt, "|")).
+sec_gin(d, g, o) :- ci_plus_maybe(b), ci_val(b, o), pt_tm(b, bt), g = cat("G|noplus:", cat(bt, "|")), docof(b, d).
 ci_prog(r, o) :- ci_pin(r, h, x, o), !ci_checked(h, x), !sec_nchk_any("sec", h, x).
 ci_prog(r, g) :- ci_pin(r, h, x, _), !ci_checked(h, x), sec_ngate("sec", "cip", h, x, g).
-sec_gin(g, o) :- ci_pin(_, h, x, o), !ci_checked(h, x), sec_ngate("sec", "cip", h, x, g).
+sec_gin(d, g, o) :- ci_pin(_, h, x, o), !ci_checked(h, x), sec_ngate("sec", "cip", h, x, g), docof(h, d).
 ci_prog(r, k) :- sec_param_ref(r, g, x), sec_route_param(g, x, p), sec_key(p, k).
 ci_prog(r, o) :- sec_porig(r, "cipr", _, _, o).
 ci_prog(c, o) :- sec_rorig(c, "cip", o).
@@ -192,13 +197,13 @@ sec_fpass("cip", c, a, o) :- call_arg(c, _, _, a), ci_prog(a, o).
 sec_ffree("cip").
 sec_fret("cip", g, o) :- ci_ret(g, v), ci_prog(v, o), !sec_echk_any("sec", v).
 sec_fret("cip", g, eg) :- ci_ret(g, v), ci_prog(v, _), sec_egate("sec", "cip", v, eg).
-sec_gin(eg, o) :- ci_ret(g, v), ci_prog(v, o), sec_egate("sec", "cip", v, eg).
+sec_gin(d, eg, o) :- ci_ret(g, v), ci_prog(v, o), sec_egate("sec", "cip", v, eg), docof(v, d).
 // ci_shellcmd(e, o): command e of a shell holds client text: the string, or a list's first item.
 .decl ci_shellcmd(e: node, o: symbol)
 ci_shellcmd(e, o) :- ci_vnl(e, o).
 ci_shellcmd(e, o) :- ci_listy(e, "T"), ci_prog(e, o).
 ci_shellcmd(e, g) :- ci_maybe_list(e), ci_prog(e, _), pt_tm(e, et), g = cat("G|cil:", cat(et, "|")).
-sec_gin(g, o) :- ci_maybe_list(e), ci_prog(e, o), pt_tm(e, et), g = cat("G|cil:", cat(et, "|")).
+sec_gin(d, g, o) :- ci_maybe_list(e), ci_prog(e, o), pt_tm(e, et), g = cat("G|cil:", cat(et, "|")), docof(e, d).
 
 // ---- the shell flag ------------------------------------------------------------------------------------------------
 // ci_truthy(v, o): v is True (o "T"): the literal, a name assigned it, a parameter defaulting to it; or a parameter
@@ -230,13 +235,13 @@ ci_kw_shell(k, o) :- kind(k, "identifier"), text(k, x), look(k, x, h), kind(c, "
     nearest(c, h, scope).
 ci_kw_shell(k, cat("P|cikw|", cat(gq, cat("|", x)))) :- kind(k, "identifier"), text(k, x), look(k, x, g),
     sig_param(g, _, nm, _, "kwarg", _, _), text(nm, x), pt_def(g, gq).
-// ci_kw_pass(g, o): a call of this file to the def whose symbol is g passes `shell=` a value that is True by o.
-// ci_kwarg_q(g, x): that def's `**x`.
-.decl ci_kw_pass(g: symbol, o: symbol)
-ci_kw_pass(gq, o) :- call_target(c, gq), sec_arg(c, -1, "shell", vv), ci_truthy(vv, o).
-.decl ci_kwarg_q(g: symbol, x: symbol)
-ci_kwarg_q(gq, x) :- sig_param(g, _, nm, _, "kwarg", _, _), text(nm, x), pt_def(g, gq).
-sec_bxparam("cikw", gq, x) :- ci_kw_pass(gq, o), sec_bres(o), ci_kwarg_q(gq, x).
+// ci_kw_pass(d, g, o): a call of document d to the def whose symbol is g passes `shell=` a value that is True by o.
+// ci_kwarg_q(d, g, x): that def's `**x`.
+.decl ci_kw_pass(d: doc, g: symbol, o: symbol) staged
+ci_kw_pass(d, gq, o) :- call_target(c, gq), sec_arg(c, -1, "shell", vv), ci_truthy(vv, o), docof(c, d).
+.decl ci_kwarg_q(d: doc, g: symbol, x: symbol) staged
+ci_kwarg_q(d, gq, x) :- sig_param(g, _, nm, _, "kwarg", _, _), text(nm, x), pt_def(g, gq), docof(g, d).
+sec_bxparam("cikw", gq, x) :- ci_kw_pass(_, gq, o), sec_bres(o), ci_kwarg_q(_, gq, x).
 // ci_shell_on(c, o): call c turns the shell on, by o: `shell=` a true value, or a `**k` that holds it.
 .decl ci_shell_on(c: node, o: symbol)
 ci_shell_on(c, o) :- sec_arg(c, -1, "shell", v), ci_truthy(v, o).
@@ -244,14 +249,16 @@ ci_shell_on(c, o) :- kind(c, "call"), field(c, "arguments", al), child(al, sp, _
     child(sp, k, 0), ci_kw_shell(k, o).
 // ci_xshell(c): call c, by its term, turns the shell on. ci_need(c, need): sink call c is one of its kind: always
 // (need ""), with its shell on ("on"), or off ("off").
-.decl ci_xshell(c: symbol) cross_file
-ci_xshell(ct) :- ci_shell_on(c, o), pt_tm(c, ct), sec_bres(o).
-.decl ci_need(c: symbol, need: symbol) cross_file
-ci_need(ct, "") :- ci_sink_at(ct).
-ci_need(ct, "on") :- ci_sink_at(ct), ci_xshell(ct).
-ci_need(ct, "off") :- ci_sink_at(ct), !ci_xshell(ct).
-.decl ci_sink_at(c: symbol)
-ci_sink_at(ct) :- ci_sink(c, _, _, _), pt_tm(c, ct).
+.decl ci_shell_on_at(d: doc, c: symbol, o: symbol) staged
+ci_shell_on_at(d, ct, o) :- ci_shell_on(c, o), pt_tm(c, ct), docof(c, d).
+.decl ci_xshell(c: symbol) cross_file staged
+ci_xshell(ct) :- ci_shell_on_at(_, ct, o), sec_bres(o).
+.decl ci_need(c: symbol, need: symbol) cross_file staged
+ci_need(ct, "") :- ci_sink_at(_, ct).
+ci_need(ct, "on") :- ci_sink_at(_, ct), ci_xshell(ct).
+ci_need(ct, "off") :- ci_sink_at(_, ct), !ci_xshell(ct).
+.decl ci_sink_at(d: doc, c: symbol) staged
+ci_sink_at(d, ct) :- ci_sink(c, _, _, _), pt_tm(c, ct), docof(c, d).
 
 // ---- sinks -------------------------------------------------------------------------------------------------------
 .decl ci_popen_q(q: symbol)

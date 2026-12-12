@@ -50,10 +50,10 @@ the file, so the new store starts empty.
 store missing any object (new, or lacking an index this build added) takes the exclusive lock and
 applies the DDL; a new store also gets `auto_vacuum=INCREMENTAL`.
 
-`PRAGMA user_version` is the compatibility floor, `SCHEMA_VERSION` (5). A build refuses a store
+`PRAGMA user_version` is the compatibility floor, `SCHEMA_VERSION` (7). A build refuses a store
 whose floor is newer than its own. Additive changes such as indexes never raise it.
 
-The renamed file is `STORE_FILE_NAME`, now `content-v5.sqlite`. The old file is neither migrated nor
+The renamed file is `STORE_FILE_NAME`, now `content-v11.sqlite`. The old file is neither migrated nor
 deleted.
 
 Tests: `newer_compatibility_floor_is_refused`,
@@ -136,9 +136,11 @@ signed 64-bit lanes, each eight digest bytes read with `i64::from_be_bytes`. SHA
 
 ## Objects
 
-Each source and tape is stored once. A scan's sources and tapes are kept uncompressed in segment files beside the
-store (`content-v5.sqlite.objects/`), read in place; the row points at its range and holds no bytes. Other writes keep
-an independent compressed frame in the row, checked on every read.
+Each source and tape is stored once, uncompressed, in segment files beside the store (`content-v11.sqlite.objects/`),
+and read in place; the row points at its range and holds no bytes. Check results, call summaries and tree pages are
+kept the same way (floor 8). A scan gathers its files into a few large
+segments; any other write (a publication, a snapshot, a single put) writes one segment of its own objects before its
+transaction, which numbers it and inserts the rows. Each read checks the range's length against the row.
 
 - **`source_objects`:** each source under its SHA-256.
 - **`tape_objects`:** one syntax tape per source and grammar.
@@ -147,19 +149,19 @@ an independent compressed frame in the row, checked on every read.
 <details>
 <summary>Columns, aliases and integrity checks</summary>
 
-- **`source_objects`** stores raw length, codec (1, Zstandard) and frame.
+- **`source_objects`** stores raw length, codec (0: as it is) and the object's range in a segment (`seg`, `seg_at`,
+  `seg_len`); an aged object's `seg` is `-2`, its bytes one Zstandard frame in `object_archive` (below).
 - **`tape_objects`** stores one tape per source, `grammar_id`, `grammar_version` (the grammar build
-  identity) and `tape_format_version`.
+  identity) and `tape_format_version`, with its range the same way.
 
-Each frame is an independent level-3 Zstandard frame, readable alone. Both tables carry a
-`created_generation` for collection.
+Both tables carry a `created_generation` for collection.
 
 Publication adds an alias when evaluated bytes, from a repository index or host edit, hash to the
 committed blob. Only files whose path is clean in the worktree are hashed (`clean_blob_alias`). An
 alias naming different bytes fails publication as corrupt.
 
 Reads check codec, raw length and SHA-256 against the row, failing with `StoreError::Corrupt` (test:
-`corrupt_zstandard_frames_fail_closed`). A stored tape that does not load is parsed again.
+`objects_whose_rows_disagree_with_their_segments_fail_closed`). A stored tape that does not load is parsed again.
 
 </details>
 
@@ -262,7 +264,10 @@ gitlink (submodule) is recorded as a nested path, not descended into.
   on one commit share a snapshot. `publish_snapshot` registers the workspace in the snapshot's own
   transaction and requires a published root tree (test: `snapshots_require_a_published_root_tree`).
 - **`workspaces`:** root, repository (Git common directory), owner (`rerail:<pid>:<worktree>`),
-  snapshot, lease and state (1 active, 2 retiring).
+  snapshot, lease and state (1 active, 2 ended and aged, 3 released).
+- **`store_sessions`:** one row per durable owner (decision 0450 §2): a workspace, keyed by its
+  root; a corpus lane; a pin's owner. It records the latest generation, when it was last registered or renewed, and, once it
+  ended, when and how many bytes its snapshot and overlay held.
 
 A clean file's committed blob is its alias, found without reading the file (`clean_source_alias`).
 Before a restore, `holds_blob_bytes` confirms the worktree still holds the blob's bytes: one `lstat`
@@ -291,8 +296,8 @@ most 64 paths).
 Rule results are cached per file content and context; completion records mark which clean trees may
 reuse them.
 
-- **Context results** (`context_check_results`): one file's results for one clause, keyed by source
-  and context.
+- **Workspace results:** one file's results for every clause under one context and one catalog, a
+  single entry of the store's per-file memo (`held::memo_pack`), keyed by content and context.
 - **Completion record:** `completeStorageRevisionAsync()` marks the clean trees a finished index
   covered.
 - **Restore:** a repository index restores a clean file only with results for every clause and its
@@ -302,27 +307,26 @@ Scan budgets: [Reference](reference.md#scan-and-settings-controls). Result pages
 `resultPageAsync()` pages an in-memory `ResultPageIndex`.
 
 <details>
-<summary>Catalog and result tables</summary>
+<summary>Result and completion entries</summary>
 
-- **`candidate_catalogs`:** a rule catalog's identity, a SHA-256 over the code-rule catalog, grammar
-  set, scanner version and tape format (`CandidateCatalogIdentity`).
-- **`candidate_checks`:** one clause of a catalog, by rule (policy hash) and clause key.
-- **`context_check_results(source_id, context_hash_id, check_id, codec_id, raw_length, frame)`:**
-  per-file results. The context (`file_context`) is all non-content inputs: path, language, Python
-  module, nearest `package.json` and any calls-closure stamp (`result_context`).
-- **`local_check_results(source_id, check_id, ...)`:** still in the schema and still collected, but
-  never written.
+Results are kept as memo entries (`results.rs`, t33 step 8): each entry's bytes as they are in a
+memo segment, read there in place, and one `memo_entries` row finding it. The five tables that held
+them (`candidate_catalogs`, `candidate_checks`, `context_check_results`, `completed_directory_reuse`,
+`completed_workspace_revisions`) are dropped.
 
-`LocalResultCache` keeps up to 32 MiB of decoded results per process.
-
-</details>
-
-<details>
-<summary>Completion records</summary>
-
-In a Git worktree, `completeStorageRevisionAsync()` writes
-`completed_directory_reuse(tree_hash_id, prefix, package_hash_id, catalog_hash_id)` per clean tree,
-plus the workspace's `completed_workspace_revisions` row (`complete_directories`).
+- **The catalog** (`CandidateCatalogIdentity`) is a SHA-256 over the code-rule catalog, grammar
+  set, scanner version and tape format. Nothing stores it alone: it is part of each entry's key and
+  image.
+- **A results entry** (`put_workspace_results`, `workspace_results`) holds one file's results under
+  one context: each clause's rule, clause key and result bytes, a file's call summary among them. Its
+  part is a digest of catalog, content and context, and its image names them again, so a read never
+  takes another's entry. It is written whole, restored results included, and replaces the entry it
+  had. The context (`file_context`) is all non-content inputs: path, language, Python module, nearest
+  `package.json`; a calls consumer's results go under the context with its calls-closure stamp
+  (`result_context`). An entry whose segment is gone is a miss.
+- **A directory entry** (`complete_directories`, `reusable_directory_prefixes`): in a Git worktree,
+  `completeStorageRevisionAsync()` records each clean tree's prefix, tree and package hash under the
+  catalog. Without a repository a completion records nothing.
 
 The package hash covers what the tree's files read outside it: ancestors' Python package markers and
 the inherited `package.json` of its ECMAScript files. If the write fails, the audit keeps its
@@ -338,7 +342,7 @@ A repository index (`index.rs`):
 1. Walks the host-selected files and finds clean trees with a completion record for the current
    catalog (`reusable_directory_prefixes`).
 2. Under those prefixes, bulk-resolves clean files' aliases (`stored_sources_by_alias`) and results
-   (`local_check_results_by_key`).
+   (`workspace_results`).
 3. Restores a file only with results for every clause and its blob's bytes still present. Listing
    and restoring evaluate nothing.
 4. Reads the rest in chunks of at most `INDEX_BATCH_FILES` (32) files, closing a chunk at
@@ -390,7 +394,7 @@ decode gets an incomplete set, leaving the backlog.
 `publish_overlay_files` publishes 1 to `MAX_PUBLICATION_BATCH` (64) files of one workspace, doing
 all it can outside the write lock.
 
-Hashing, lookups and compression run without the lock. An object pass and a relationship pass then
+Hashing, lookups and writing the objects' segment run without the lock. An object pass and a relationship pass then
 write under it.
 
 Publication alone does not make results reusable: a repository index restores only under a
@@ -415,10 +419,10 @@ A pass needing over ten data statements fails. A fresh read then checks every ro
 collection between read and write can delete rows the pass relied on; the next pass rewrites them.
 Publication fails after eight incomplete passes.
 
-**Relationship pass.** It writes overlay rows, new result-context hashes and `context_check_results`,
-chunked to SQLite's variable limit, in at most ten statements. Under the write lock it first checks
-every prepared path, source, tape, catalog and check ID is still current
-(`relationship_references_current`); otherwise the whole publication restarts, at most eight times.
+**Relationship pass.** It writes the overlay rows in one statement. Under the write lock it first
+checks every prepared path, source and tape ID is still current (`relationship_references_current`);
+otherwise the whole publication restarts, at most eight times. The files' results are written after
+the publication, as memo entries (`put_workspace_results`).
 
 Every pass runs under `retry_busy`. Cancellation is checked between passes and before commit: an
 uncommitted pass rolls back; committed passes stay valid. `PublicationResult` reports statement,
@@ -426,7 +430,7 @@ pass, retry and timing counts.
 
 Tests:
 
-- ten-statement budget: `overlay_publication_replaces_payload_and_candidates_atomically`;
+- ten-statement budget: `overlay_publication_replaces_payload_atomically`;
 - no hashing under the write lock:
   `relationship_revalidation_does_not_hash_payloads_under_write_lock`;
 - reconciliation: `reconciliation_reprepares_source_collected_after_the_read`,
@@ -447,7 +451,15 @@ path (`shared_content_store`). Every 30 seconds the thread:
 - builds search indexes.
 
 Collection starts at 7 GiB; from 9 GiB new sources, tapes and search indexes are refused. A closed
-workspace stops being renewed, so its lease expires and collection retires it.
+workspace stops being renewed, so its lease expires and its session ends. Its snapshot and
+overlay are then aged, not dropped (decision 0450 step 3). They are kept while the workspaces that
+ended after it hold together at most 384 MiB, and for at most 30 days, the oldest released first.
+A workspace registered again over its root is live again; its old overlay goes.
+
+What only aged owners hold is archived by upkeep after collection (decision 0450 step 4): each
+source or tape is compressed into one zstd frame in `object_archive`, and its row's `seg` becomes
+-2. Compaction then frees its bytes from its segment. A reader that meets an archived row places it
+back in a new segment first, then reads it there.
 
 <details>
 <summary>Capacity thresholds</summary>
@@ -469,19 +481,19 @@ Database relationships are the only liveness authority; there are no reference c
 `collect(now, batch)` takes at most `MAX_COLLECTION_BATCH` (256) rows per statement, in one
 `BEGIN IMMEDIATE` transaction, in this order:
 
-1. Expired `object_pins`.
-2. Workspaces whose lease expired become retiring; their overlay rows go, then the workspace and its
-   `completed_workspace_revisions` row.
+1. Workspaces whose lease expired end (state 2), and a pin owner whose last pin lapsed ends; their
+   sessions record when and how many bytes. Ended workspaces past the age budget are released
+   (state 3): their overlay rows go, then the workspace and its session.
+2. Expired `object_pins`, except a source's or tape's whose owner is aged.
 3. The files of one snapshot no workspace references, then the snapshot once empty.
 4. Tapes no snapshot file, overlay, pin or `file_documents.document_tape_id` references. A deleted
    primary tape takes its `file_documents` rows, search index set and FTS document with it, so a
    later pass deletes the derived tapes no row names.
-5. Unreferenced sources, after their aliases and stored results.
-6. Checks without results, catalogs without checks, and `completed_directory_reuse` rows whose
-   catalog is gone.
-7. Git trees no snapshot reaches, each deleted whole with its entries, within the
+5. Unreferenced sources, after their aliases; then the results entries of a content no source
+   keeps, and the directory entries of a catalog with no results entry (`collect_workspace_results`).
+6. Git trees no snapshot reaches, each deleted whole with its entries, within the
    `GIT_TREE_BATCH_ENTRIES` budget (always at least one tree).
-8. Unreferenced paths, strings and hashes.
+7. Unreferenced paths, strings and hashes.
 
 Collection deletes only objects with `created_generation` older than the store's generation, then
 increments it, so objects published since the last pass survive. After commit it runs
@@ -499,10 +511,9 @@ caller.
 
 Each process bounds its caches and connections; `release_memory()` frees them.
 
-- **Read cache:** up to 32 MiB of decompressed sources and tapes, 30-second sliding lifetime.
-- **`LocalResultCache`:** up to 32 MiB of decoded results.
 - **Connections:** 1 MiB SQLite page cache each.
-- **`release_memory()`** clears both caches and closes idle connections.
+- **`release_memory()`** closes idle connections. Sources, tapes and results need no cache: they are read where
+  they lie in their segments.
 
 <details>
 <summary>How the read cache maps memory</summary>

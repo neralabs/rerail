@@ -1,4 +1,5 @@
 .policy "ruff-fast002-fast-api-non-annotated-dependency" revision 2
+.engine "0.3.0"
 .description "Declare FastAPI route dependencies and parameter markers inside Annotated type hints instead of as default values, so the function keeps ordinary defaults when called directly."
 .language python
 .mode steer

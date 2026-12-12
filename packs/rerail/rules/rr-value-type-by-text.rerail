@@ -1,0 +1,61 @@
+.policy "rr-value-type-by-text" revision 1
+.engine "0.3.0"
+.description "Use value_type_of(n, t) or static_value_type_of(n, t) instead of joining value(n, v) with value_type(v, t), which conflates string and number literals."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+
+// `value_type(v, t)` classifies a literal by its decoded text `v` alone, so `"12"` and `12` share the same text `"12"`
+// and container/bytes literals have no row at all. Always use `value_type_of(n, t)` for `value(n, v)` and
+// `static_value_type_of(n, t)` for `static_value(n, v)` so the engine reads the node's own type directly.
+
+.violation value_type_by_text(at: node, prod: symbol) code "RR520"
+    "Joining {prod}(n, v) with value_type(v, t) conflates literals that share text (like \"12\" and 12): use value_type_of(n, t) or static_value_type_of(n, t) instead"
+    fix safe to_value_type_of "Replace with `value_type_of` or `static_value_type_of`"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+.decl clause_atom(c: node, a: node, r: symbol)
+clause_atom(c, a, r) :- kind(c, "clause"), !in_test(c), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", rn), text(rn, r).
+
+.decl atom_var(a: node, i: number, x: symbol)
+atom_var(a, i, x) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x), x != "_".
+
+.decl v_used_elsewhere(c: node, va: node, vt: node, v: symbol)
+v_used_elsewhere(c, va, vt, v) :- clause_atom(c, va, prod), (prod = "value" ; prod = "static_value"),
+    atom_var(va, 1, v), clause_atom(c, vt, "value_type"), atom_var(vt, 0, v),
+    kind(uv, "variable"), within(uv, c), text(uv, v), !within(uv, va), !within(uv, vt).
+
+value_type_by_text(vt, prod) :- clause_atom(c, va, prod), (prod = "value" ; prod = "static_value"),
+    atom_var(va, 1, v), clause_atom(c, vt, "value_type"), atom_var(vt, 0, v).
+to_value_type_of(vt, prod) :- clause_atom(c, va, prod), (prod = "value" ; prod = "static_value"),
+    atom_var(va, 1, v), clause_atom(c, vt, "value_type"), atom_var(vt, 0, v),
+    !v_used_elsewhere(c, va, vt, v),
+    field(va, "arguments", val), child(val, na, 0),
+    field(vt, "arguments", vtl), child(vtl, ta, 1),
+    trel = cat(prod, "_type_of")
+    => delete(va), replace(vt, `$trel($na, $ta)`).
+to_value_type_of(vt, prod) :- clause_atom(c, va, prod), (prod = "value" ; prod = "static_value"),
+    atom_var(va, 1, v), clause_atom(c, vt, "value_type"), atom_var(vt, 0, v),
+    v_used_elsewhere(c, va, vt, v),
+    field(va, "arguments", val), child(val, na, 0),
+    field(vt, "arguments", vtl), child(vtl, ta, 1),
+    trel = cat(prod, "_type_of")
+    => replace(vt, `$trel($na, $ta)`).
+
+.test value_type_by_text_is_reported exactly
+    .fixture "vtype.rerail" ```
+        .decl bad_int(n: node)
+        bad_int(n) :- value(n, v), value_type(v, "int").
+        .decl bad_static(n: node)
+        bad_static(n) :- static_value(n, v), value_type(v, "str").
+        .decl ok_int(n: node)
+        ok_int(n) :- value_type_of(n, "int").
+        .decl ok_static(n: node)
+        ok_static(n) :- static_value_type_of(n, "str").
+        ```
+    .expect RR520 at "vtype.rerail":2
+    .expect RR520 at "vtype.rerail":4
+.end

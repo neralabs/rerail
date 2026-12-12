@@ -1,4 +1,5 @@
 .policy "react-no-danger" revision 2
+.engine "0.3.0"
 .description "Avoid dangerouslySetInnerHTML on DOM elements; injecting raw HTML opens the door to cross-site scripting."
 .language typescript
 .mode steer

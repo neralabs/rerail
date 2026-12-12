@@ -1,0 +1,6 @@
+# The dead-code program's join rows over idc_package() (the_dead_code_programs_join_work_is_within_its_budget),
+# measured 2026-11-30 (7746 on 9485fdfaf6; 7088 once the program took the stage's relations, decision 0734;
+# 6323 once flowd carried the dispatched method's class, not the method, 2026-12-02, RR105;
+# 6487 after merging main's py_names/names.rerail qn_exported re-export resolution, 2026-12-06).
+# Lower it with a change that lowers the work; raise it only with the reason here.
+6487

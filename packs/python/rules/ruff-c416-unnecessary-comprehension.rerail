@@ -1,4 +1,5 @@
 .policy "ruff-c416-unnecessary-comprehension" revision 3
+.engine "0.3.0"
 .description "Pass the iterable to list, set or dict directly instead of a comprehension that rebuilds it unchanged."
 .language python
 .mode steer
@@ -43,7 +44,7 @@ same_items(e, k) :- comp(e, k, t, x), (k = "list" ; k = "set"), kind(t, "identif
     text(t, n), text(x, n).
 // `[(k, v) for k, v in d.items()]`, `[(k, v) for [k, v] in d.items()]`: only over a dict's items.
 same_items(e, k) :- comp(e, k, t, x), (k = "list" ; k = "set"), lookup_simple(e, fc), field(fc, "right", i),
-    dict_items(i), (kind(t, "pattern_list") ; kind(t, "tuple_pattern") ; kind(t, "list_pattern")), kind(x, "tuple"),
+    dict_items(i), kind(t, kk_1), ks_9d3010_1(kk_1), kind(x, "tuple"),
     names2(t, a, b), names2(x, a, b).
 // `{k: v for k, v in y}`.
 same_items(e, "dict") :- comp(e, "dict", t, p), (kind(t, "pattern_list") ; kind(t, "tuple_pattern")), names2(t, a, b),
@@ -80,3 +81,7 @@ third(t, i, j) :- pair_at(t), child(t, _, i), child(t, _, j), i < j, child(t, z,
 .decl dict_items(i: node)
 dict_items(i) :- unparen(i, c), kind(c, "call"), call_nargs(c, 0), call_nkwargs(c, 0), field(c, "function", f),
     attr_of(f, o, "items"), kind(o, "identifier"), dict_ref(o).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_9d3010_1(k: symbol)
+ks_9d3010_1("pattern_list"). ks_9d3010_1("tuple_pattern"). ks_9d3010_1("list_pattern").

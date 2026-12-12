@@ -1,4 +1,5 @@
 .policy "n-no-unpublished-bin" revision 3
+.engine "0.3.0"
 .description "Publish every file package.json lists as a bin executable: keep it in package.json's files field and out of .npmignore, or npm leaves the command out of the package."
 .language typescript
 .mode steer
@@ -12,7 +13,7 @@
 
 #include "tsx/node-npm-01.rerail"   // npm01_leaves_out; node-package's pkg_bin_file, pkg_file
 
-.violation unpublished_bin(at: loc) code "n/no-unpublished-bin"
+.violation unpublished_bin(at: node) code "n/no-unpublished-bin"
     "npm ignores this bin file, so the published package lacks the executable; list it in package.json's files field and keep .npmignore from ignoring it."
     suppress eslint "n/no-unpublished-bin"
 unpublished_bin(@place(f, 1)) :- pkg_bin_file(d), pkg_file(d, dir, rel), npm01_leaves_out(d, dir, rel), doc(d, f, _),

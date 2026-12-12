@@ -42,7 +42,7 @@ rt_in(y) :- rt_in(t), unparen(t, x), kind(x, "type"), child(x, y, 0).
 rt_in(a) :- rt_raw(_, _, _, a).
 rt_in(e) :- rt_tuple_slice(_, x), child(x, e, _), !kind(e, "comment").
 rt_in(x) :- rt_in(t), rt_strip(t, m), kind(m, k), (k = "binary_operator" ; k = "union_type"), child(m, x, _).
-rt_in(r) :- rt_in(t), rt_strip(t, s), str_node(s), parsed(s, "annotation", r).
+rt_in(r) :- rt_in(t), rt_strip(t, s), str_node(s), ann_parse(s, r).
 .decl rt_strip(t: node, m: node)
 rt_strip(t, m) :- rt_in(t), unparen(t, m), !kind(m, "type").
 rt_strip(t, m) :- rt_in(t), unparen(t, x), kind(x, "type"), child(x, y, 0), rt_strip(y, m).

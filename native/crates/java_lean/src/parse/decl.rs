@@ -236,6 +236,9 @@ impl<'a> P<'a> {
                     self.leaf(k, f::NONE, C_NONE)?;
                     self.close(m);
                 }
+                if (self.is_word(w::TRANSITIVE) || self.is_word(w::STATIC)) && self.kind_at(1) == T::Dot {
+                    return self.refuse();
+                }
                 self.name(slot(f::MODULE, Ctx::Bare))?;
                 self.punct_tk(K::RequiresModuleDirective, T::Semi, false)?;
                 self.close(n);

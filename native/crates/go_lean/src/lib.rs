@@ -30,7 +30,39 @@ mod oracle;
 
 pub use kinds::{FIELDS, K, KINDS, f};
 pub use lex::Refusal;
-pub use rerail_tape_format::Columns as Tape;
+/// A tape this crate writes (`tape`): format 16 in its language's table, numbered by names (`sink`; decision 0631).
+pub type Tape = rerail_tape_format::f16::Finished;
+
+/// The language's tape tag.
+pub const TAPE_TAG: u8 = 27;
+
+/// The line terminators of the language's ecosystem (decision 0612).
+pub const TERMINATORS: rerail_tape_format::newlines::Terminators = rerail_tape_format::newlines::Terminators::Lf;
+
+/// Key `key`'s names, as the grammar names them: what its number in its language's table is found by (decision
+/// 0631; `sink`, and the engine's `formats::lean_named`). `None` for a key the parser does not write.
+pub fn names(key: u32) -> Option<rerail_tape_format::KeyNames> {
+    let (kind, field, class, extra) = unkey(key);
+    let (kind, named) = *KINDS.get(usize::from(kind))?;
+    Some(rerail_tape_format::KeyNames {
+        kind,
+        named,
+        field: FIELDS.get(usize::from(field)).copied()?,
+        flags: if extra { rerail_tape_format::CODE_EXTRA } else { 0 },
+        classes: if extra { &[] } else { CLASSES.get(usize::from(class)).copied()? },
+    })
+}
+
+/// The crate's own sink (decision 0631): format 16, each key numbered in the language's table by its names (`names`),
+/// as the engine numbers the parser's keys (its `formats::lean_named`): one numbering, so the tapes are the same.
+pub fn sink() -> rerail_tape_format::Named {
+    rerail_tape_format::Named::new(TAPE_TAG, TERMINATORS, names)
+}
+
+/// `sink`'s tape: its tree is the language's (a code its table lacks is the parser's bug).
+pub(crate) fn written(t: Result<Tape, String>) -> Tape {
+    t.unwrap_or_else(|e| panic!("the parser's tree is no format 16 tape of its language's table: {e}"))
+}
 
 /// The supertype sets a node is in, as the tape names them (in the tape's order).
 pub const CLASSES: &[&[&str]] = &[
@@ -76,60 +108,37 @@ pub fn tape_within(src: &[u8], budget: &dyn Fn() -> bool) -> Result<Tape, Refusa
     parse::parse(src, rerail_tape_format::guard::Guard::new(src.len(), budget))
 }
 
+/// [`tape`], the parser's writer writing to `finish`'s target and finished by it: format 16 or 16z, written by its ops
+/// as the parse goes (`Writer::finish_16`, decision 0434).
+pub fn tape_into<T>(src: &[u8], finish: &mut dyn rerail_tape_format::Sink<T>) -> Result<T, Refusal> {
+    if src.len() >= u32::MAX as usize / 2 {
+        return Err(Refusal::TooLarge);
+    }
+    parse::parse_into(src, finish)
+}
+
 /// The tokens of `src`, lexed alone (no parse), as the parser's buffer lexes them: their count,
 /// and comments; `None` where the lexer refuses one. For the cost examples (`*_costs lex`).
 #[doc(hidden)]
 pub fn lex_only(src: &[u8]) -> Option<(usize, usize)> {
     let lx = lex::Lexer::new(src);
-    let (mut at, mut n, mut extras) = (0, 0, Vec::new());
+    let (mut at, mut n, mut extras, mut toks) = (0, 0, Vec::new(), Vec::with_capacity(16));
     loop {
-        let t = lx.token(at, &mut extras).ok()?;
-        n += 1;
-        if t.kind == lex::T::Eof {
-            return Some((n, extras.len()));
+        toks.clear();
+        at = lx.run(at, &mut extras, &mut toks, 16);
+        n += toks.len();
+        match toks.last() {
+            Some(t) if t.kind == lex::T::Eof && t.word == u8::MAX => return None,
+            Some(t) if t.kind == lex::T::Eof => return Some((n, extras.len())),
+            _ => {}
         }
-        at = t.end as usize;
     }
 }
 
 /// A tape as plain text, as the engine's `python_tape_plain` writes one (the oracle's form): a node
 /// a line, indented by depth, its kind, field, flags, supertypes and span.
 pub fn tape_text(tape: &Tape) -> String {
-    use rerail_tape_format::TAIL_FROM_START;
-    let cell = |column: &[u8], width: u8, i: usize| -> u32 {
-        let w = usize::from(width & 0x7f);
-        let b = &column[i * w..i * w + w];
-        if w == 2 { u32::from(u16::from_le_bytes([b[0], b[1]])) } else { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) }
-    };
-    let n = tape.code.len() / 2;
-    let start = |i: usize| {
-        let b = i / rerail_tape_format::CHECKPOINT_STRIDE;
-        u32::from_le_bytes(tape.base[4 * b..4 * b + 4].try_into().expect("a base")) + cell(&tape.off, tape.widths[1], i)
-    };
-    let mut out = String::new();
-    let mut open: Vec<usize> = Vec::new();
-    for i in 0..n {
-        while open.last().is_some_and(|&end| end <= i) {
-            open.pop();
-        }
-        let code = u16::from_le_bytes([tape.code[2 * i], tape.code[2 * i + 1]]);
-        let (kind, field, class, extra) = unkey(tape.keys[usize::from(code)]);
-        let size = cell(&tape.size, tape.widths[0], i) as usize;
-        let s = start(i);
-        let from = if tape.widths[2] & TAIL_FROM_START != 0 { s } else { start(i + size - 1) };
-        let end = from + cell(&tape.tail, tape.widths[2], i);
-        let classes = CLASSES[usize::from(class)];
-        out.push_str(&format!(
-            "{}{}{}{}{} [{s}..{end}]\n",
-            "  ".repeat(open.len()),
-            KINDS[usize::from(kind)].0,
-            if field == 0 { String::new() } else { format!(" {}:", FIELDS[usize::from(field)]) },
-            if extra { " flags=1".to_owned() } else { String::new() },
-            if classes.is_empty() { String::new() } else { format!(" {{{}}}", classes.join(",")) },
-        ));
-        open.push(i + size);
-    }
-    out
+    tape.tape.text().unwrap_or_else(|e| panic!("a tape this crate wrote: {e}"))
 }
 
 #[cfg(test)]
@@ -143,5 +152,17 @@ mod tests {
         assert_eq!(unkey(key(K::Identifier, f::NAME, 6, false)), (K::Identifier as u16, f::NAME, 6, false));
         assert_eq!(unkey(key(K::Comment, 0, 0, true)), (K::Comment as u16, 0, 0, true));
         assert!(key(kinds::LAST, f::VALUE, 9, true) < 1 << 19);
+    }
+
+    #[test]
+    fn type_instantiation_requires_a_type_operand() {
+        // Fuzz regression: `y[xi,]` parses `y` as an identifier first; `literal_type` must rekind it to
+        // `type_identifier` (and refuse non-type operands) before wrapping under `field('type', $._type)` of
+        // `type_instantiation_expression` (key 0x3e49 is absent from format-16 table 27.tsv).
+        let src = b"package a\n\nvar (\n\ta = F[int](x)\n\tb = pkg.F[T](x)\n\tc = f(y[xi,] )\n\td = G[:pkg.T](x, y)\n\te1= (*T)(p)\nTide\tm = a[1:2:3]\n\tn = x.(T)\n)\n";
+        let t = tape(src).expect("valid Go type instantiation rekinded to type_identifier");
+        let text = tape_text(&t);
+        assert!(text.contains("type_instantiation_expression"), "{text}");
+        assert!(tape(b"package a\nvar x = f()[T, U]\n").is_err());
     }
 }

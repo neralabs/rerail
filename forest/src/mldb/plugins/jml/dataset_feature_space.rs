@@ -16,6 +16,7 @@
 //! feature to column hash mapping is the one dataset_feature_space.cc defines (type 1, then the hash's high and low
 //! 32 bits), not the "type 0" its header's comment describes.
 
+use rerail_context::CarriedExt;
 use crate::bucket::{BucketDescriptions, BucketList};
 use crate::jml::feature::{Feature, MISSING_FEATURE};
 use std::collections::HashMap;
@@ -250,7 +251,7 @@ impl DatasetFeatureSpace {
     /// parallel; a column's index is its place in the list (upstream: the dataset's columns that were asked for).
     pub fn from_columns(columns: &[(String, Vec<crate::bucket::CellValue>)], label_info: FeatureType) -> Result<Self, String> {
         use rayon::prelude::*;
-        let infos: Vec<ColumnInfo> = columns.par_iter().map(|(name, values)| ColumnInfo::from_values(name, values, 255)).collect::<Result<_, _>>()?;
+        let infos: Vec<ColumnInfo> = rerail_context::on_cores(|| columns.par_iter().carried().map(|(name, values)| ColumnInfo::from_values(name, values, 255)).collect::<Result<_, _>>())?;
         let mut fs = DatasetFeatureSpace { label_info, ..Default::default() };
         for (i, mut info) in infos.into_iter().enumerate() {
             info.index = i as i32;
@@ -350,19 +351,19 @@ impl ColumnInfo {
     /// points over the distinct values, and one copy of the packed words.
     pub fn from_column_device(column_name: &str, data: &ColumnData, max_num_buckets: i32) -> Result<ColumnInfo, String> {
         use crate::compute_kernel_grid::ComputeKernelArgument::{Buffer as B, Int};
-        use crate::compute_kernel_metal::{alloc_uninitialized_array_sync, transfer_to_device_immutable, transfer_to_host_sync, MetalComputeQueue};
-        use crate::randomforest_kernels_grid::kernel;
+        use crate::device::{alloc_uninitialized_array_sync, transfer_to_device_immutable, transfer_to_host_sync, ComputeQueue};
+        use crate::randomforest_kernels_metal::kernel;
         let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
         let device = &shared.device;
         let n = data.len();
-        let run = |queue: &MetalComputeQueue, name: &str, args: &[(&str, crate::compute_kernel_grid::ComputeKernelArgument)], grid: u32| -> Result<(), String> {
+        let run = |queue: &ComputeQueue, name: &str, args: &[(&str, crate::compute_kernel_grid::ComputeKernelArgument)], grid: u32| -> Result<(), String> {
             let k = kernel(name)?;
             let mut ctx = queue.new_bind_context(k.function);
             k.enqueue(args, &[grid], &mut ctx)
         };
         let mut descriptions = BucketDescriptions::default();
         let buckets = alloc_uninitialized_array_sync::<u32>(device, n);
-        let mut queue = MetalComputeQueue::new(&shared.queue);
+        let mut queue = ComputeQueue::new(&shared.queue);
         match data {
             ColumnData::Numeric(values) => {
                 let mut has_nulls = false;
@@ -376,7 +377,7 @@ impl ColumnInfo {
                 let split_keys: Vec<i64> = descriptions.numeric.splits.iter().map(|&s| order_key(s)).collect();
                 let d_keys = transfer_to_device_immutable(device, &keys);
                 let d_splits = transfer_to_device_immutable(device, &split_keys);
-                run(&queue, "numericBuckets", &[
+                run(&queue, "numericBucketsKernel", &[
                     ("numRows", Int(n as i64)),
                     ("numSplits", Int(split_keys.len() as i64)),
                     ("numericOffset", Int(descriptions.numeric.offset as i64)),
@@ -389,7 +390,7 @@ impl ColumnInfo {
                 let nc = names.len();
                 let d_codes = transfer_to_device_immutable(device, codes);
                 let present = transfer_to_device_immutable(device, &vec![0u32; nc + 1]);
-                run(&queue, "markCodes", &[("numRows", Int(n as i64)), ("numCodes", Int(nc as i64)), ("codes", B(&d_codes)), ("presentOut", B(&present))], n as u32)?;
+                run(&queue, "markCodesKernel", &[("numRows", Int(n as i64)), ("numCodes", Int(nc as i64)), ("codes", B(&d_codes)), ("presentOut", B(&present))], n as u32)?;
                 queue.flush().await_()?;
                 let present = transfer_to_host_sync::<u32>(&present, nc + 1);
                 let used: Vec<String> = (0..nc).filter(|&c| present[c] != 0).map(|c| names[c].clone()).collect();
@@ -399,14 +400,14 @@ impl ColumnInfo {
                     code_buckets[c] = descriptions.get_bucket(&crate::bucket::CellValue::String(names[c].clone()))?;
                 }
                 let d_code_buckets = transfer_to_device_immutable(device, &code_buckets);
-                run(&queue, "categoricalBuckets", &[("numRows", Int(n as i64)), ("numCodes", Int(nc as i64)), ("codes", B(&d_codes)), ("codeBuckets", B(&d_code_buckets)), ("bucketsOut", B(&buckets))], n as u32)?;
+                run(&queue, "categoricalBucketsKernel", &[("numRows", Int(n as i64)), ("numCodes", Int(nc as i64)), ("codes", B(&d_codes)), ("codeBuckets", B(&d_code_buckets)), ("bucketsOut", B(&buckets))], n as u32)?;
             }
         }
         let num_buckets = descriptions.num_buckets() as u32;
         let entry_bits = crate::bucket::highest_bit(num_buckets, 0) as u32 + 1;
         let num_words = crate::bucket::WritableBucketList::words_required(n, num_buckets);
         let words = alloc_uninitialized_array_sync::<u32>(device, num_words);
-        run(&queue, "packBuckets", &[
+        run(&queue, "packBucketsKernel", &[
             ("numRows", Int(n as i64)),
             ("entryBits", Int(entry_bits as i64)),
             ("numWords", Int(num_words as i64)),
@@ -432,7 +433,7 @@ impl DatasetFeatureSpace {
     /// `from_columns` on the device (`ColumnInfo::from_column_device`, 255 buckets), the columns in parallel.
     pub fn from_columns_device(columns: &[(String, ColumnData)], label_info: FeatureType) -> Result<Self, String> {
         use rayon::prelude::*;
-        let infos: Vec<ColumnInfo> = columns.par_iter().map(|(name, data)| ColumnInfo::from_column_device(name, data, 255)).collect::<Result<_, _>>()?;
+        let infos: Vec<ColumnInfo> = rerail_context::on_cores(|| columns.par_iter().carried().map(|(name, data)| ColumnInfo::from_column_device(name, data, 255)).collect::<Result<_, _>>())?;
         let mut fs = DatasetFeatureSpace { label_info, ..Default::default() };
         for (i, mut info) in infos.into_iter().enumerate() {
             info.index = i as i32;

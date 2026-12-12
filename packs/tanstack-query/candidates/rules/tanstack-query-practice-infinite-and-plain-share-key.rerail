@@ -48,16 +48,15 @@
 #include "tsx/names.rerail"
 #include "tsx/eslint-a-common.rerail"
 
-.violation InfiniteAndPlainShareKey(at: node, key: symbol, api: symbol, other: symbol, oline: number, oapi: symbol)
-    "The key {key} of this infinite query ({api}) is also the key of a plain query ({oapi} at {other}:{oline}). TanStack Query keeps one cache entry per key, and an infinite query stores a pages/pageParams object there: whichever runs second reads the other's shape (`data.pages` undefined, getNextPageParam throwing, or a list rendering the wrapper). Give the infinite query its own key, e.g. add an 'infinite' element or use a separate key-factory entry, and point any setQueryData/getQueryData meant for the paged data at it; invalidating the shared prefix still reaches both. Leave it if the two run under different QueryClients (separate apps)."
-InfiniteAndPlainShareKey(kn, key, x, p2, l2, x2) :- tqis_keyed(_, "infinite", x, kn, t, k1), tqis_keyed(s2, "plain", x2, _, t, k2),
-    tqis_share(k1, k2), text(kn, key), docof(s2, d2), doc(d2, p2, _), line(s2, l2).
+.violation InfiniteAndPlainShareKey(at: node, key: symbol, api: symbol, other: symbol, ow: node_path, oapi: symbol)
+    "The key {key} of this infinite query ({api}) is also the key of a plain query ({oapi} at {other}:{ow.line}). TanStack Query keeps one cache entry per key, and an infinite query stores a pages/pageParams object there: whichever runs second reads the other's shape (`data.pages` undefined, getNextPageParam throwing, or a list rendering the wrapper). Give the infinite query its own key, e.g. add an 'infinite' element or use a separate key-factory entry, and point any setQueryData/getQueryData meant for the paged data at it; invalidating the shared prefix still reaches both. Leave it if the two run under different QueryClients (separate apps)."
+InfiniteAndPlainShareKey(kn, key, x, p2, w2, x2) :- tqis_keyed(_, "infinite", x, kn, t, k1),
+    tqis_plain_match(k1, t, p2, w2, x2), text(kn, key).
 
-.violation InfiniteKeyWrittenFlat(at: node, key: symbol, other: symbol, oline: number)
-    "setQueryData writes {key}, the key of the infinite query at {other}:{oline}, with a value that has no `pages`: the infinite query then reads a flat value where it expects a pages/pageParams object and breaks (`data.pages` undefined). Update the cached pages instead (return `old` spread with `pages: old.pages.map(...)`), or invalidate the key. If this write is meant for a plain query that shares the key, give the infinite query its own key."
-InfiniteKeyWrittenFlat(kn, key, p2, l2) :- tqis_flat_write(c, kn), tqis_val(kn, v), tqis_tpl(v, t), tqis_pkg_of(c, k1),
-    tqis_keyed(s2, "infinite", _, _, t, k2), tqis_share(k1, k2), !tqis_plain_tpl(t, k1), text(kn, key),
-    docof(s2, d2), doc(d2, p2, _), line(s2, l2).
+.violation InfiniteKeyWrittenFlat(at: node, key: symbol, other: symbol, ow: node_path)
+    "setQueryData writes {key}, the key of the infinite query at {other}:{ow.line}, with a value that has no `pages`: the infinite query then reads a flat value where it expects a pages/pageParams object and breaks (`data.pages` undefined). Update the cached pages instead (return `old` spread with `pages: old.pages.map(...)`), or invalidate the key. If this write is meant for a plain query that shares the key, give the infinite query its own key."
+InfiniteKeyWrittenFlat(kn, key, p2, w2) :- tqis_flat_write(c, kn), tqis_kn_tpl(kn, t), tqis_pkg_of(c, k1),
+    tqis_inf_match(k1, t, p2, w2), !tqis_plain_tpl(t, k1), text(kn, key).
 
 // ---- TanStack Query names ----------------------------------------------------------------------------------------
 .decl tqis_lib(s: symbol)
@@ -81,7 +80,7 @@ tqis_method("ensureInfiniteQueryData", "infinite").
 tqis_page_opt("initialPageParam"). tqis_page_opt("getNextPageParam"). tqis_page_opt("getPreviousPageParam").
 
 // tqis_doc(d): document d imports from a TanStack Query package.
-.decl tqis_doc(d: number)
+.decl tqis_doc(d: doc)
 tqis_doc(d) :- import_binding(sp, _, s, _), tqis_lib(s), docof(sp, d).
 // tqis_callee(f, x): f names TanStack's x: an imported name (renamed too) or a member of a namespace import.
 .decl tqis_callee(f: node, x: symbol)
@@ -139,11 +138,13 @@ tqis_paged(c) :- called(c, f), static_prop(f, _, "setQueryData"), (has(c, n, "pr
     (t = "pages" ; t = "pageParams" ; t = "InfiniteData").
 
 // ---- key values --------------------------------------------------------------------------------------------------
-// tqis_ask(e): the expressions whose value is read: options arguments, keys, and the consts they name.
+// tqis_ask(e): the expressions whose value is read: options arguments, keys, top-level const initialisers, and the
+// local consts they name.
 .decl tqis_ask(e: node)
 tqis_ask(a) :- tqis_call(c, _, _), call_arg(c, a, 0).
 tqis_ask(kn) :- tqis_site(_, _, _, kn).
 tqis_ask(kn) :- tqis_flat_write(_, kn).
+tqis_ask(w) :- top_level(s, _), tqis_const(s, w).
 tqis_ask(w) :- tqis_hop(_, w).
 // tqis_unwrap(e, x): e without parentheses, `as const`, `satisfies T` and `!`.
 .decl tqis_unwrap(e: node, x: node)
@@ -154,17 +155,14 @@ tqis_wrapper(w) :- kind(w, k), (k = "parenthesized_expression" ; k = "as_express
     k = "non_null_expression").
 .decl tqis_strip(e: node, x: node)
 tqis_strip(e, x) :- tqis_unwrap(e, x), !tqis_wrapper(x).
-// tqis_hop(i, w): name i is a const whose initialiser is w: in this file, or exported by a file it imports.
+// tqis_hop(i, w): name i is a const of this file whose initialiser is w.
 .decl tqis_hop(i: node, w: node)
 tqis_hop(i, w) :- tqis_strip(_, i), (kind(i, "identifier") ; kind(i, "shorthand_property_identifier")), ref_site(i, s),
-    tqis_const(s, w).
-tqis_hop(i, w) :- tqis_strip(_, i), (kind(i, "identifier") ; kind(i, "shorthand_property_identifier")), ref_site(i, sp),
-    import_binding(sp, _, src, x), docof(i, d), tqis_resolve(d, src, p), doc(d2, p, _), top_level(s, x), docof(s, d2),
     tqis_const(s, w).
 .decl tqis_const(s: node, w: node)
 tqis_const(s, w) :- kind(s, "variable_declarator"), binding_value(s, w), child(l, s, _), kind(l, "lexical_declaration"),
     op(l, "const").
-// tqis_val(e, v): e's value expression, through consts.
+// tqis_val(e, v): e's value expression, through local consts.
 .decl tqis_val(e: node, v: node)
 tqis_val(e, v) :- tqis_strip(e, v), !tqis_hop(v, _).
 tqis_val(e, v) :- tqis_strip(e, i), tqis_hop(i, w), tqis_val(w, v).
@@ -173,6 +171,7 @@ tqis_val(e, v) :- tqis_strip(e, i), tqis_hop(i, w), tqis_val(w, v).
 .decl tqis_keyv(v: node)
 tqis_keyv(v) :- tqis_site(_, _, _, kn), tqis_val(kn, v).
 tqis_keyv(v) :- tqis_flat_write(_, kn), tqis_val(kn, v).
+tqis_keyv(v) :- top_level(s, _), tqis_const(s, w), tqis_val(w, v).
 .decl tqis_el(a: node, e: node, i: number)
 tqis_el(a, e, i) :- tqis_keyv(a), kind(a, "array"), child(a, e, i), !kind(e, "comment").
 // tqis_lit(e, t): a literal element by value: 'a' and `a` alike, numbers and keywords as written.
@@ -185,7 +184,7 @@ tqis_lit(e, t) :- tqis_el(_, e, _), kind(e, k), (k = "number" ; k = "true" ; k =
 .decl tqis_need(e: node)
 tqis_need(e) :- tqis_el(_, e, _), !tqis_lit(e, _).
 tqis_need(v) :- tqis_keyv(v), !kind(v, "array").
-token_text_ask(e) :- tqis_need(e).
+node_tokens_text_ask(e) :- tqis_need(e).
 .decl tqis_down(e: node, n: node)
 tqis_down(e, e) :- tqis_need(e).
 tqis_down(e, m) :- tqis_down(e, n), (kind(n, "member_expression"), field(n, "object", m) ;
@@ -199,25 +198,52 @@ tqis_rsym(e, cat(src, "#", x)) :- tqis_down(e, r), kind(r, "identifier"), ref_si
 tqis_rsym(e, cat(p, "#", x)) :- tqis_down(e, r), kind(r, "identifier"), ref_site(r, s), top_level(s, x), docof(r, d),
     doc(d, p, _).
 .decl tqis_expr(e: node, t: symbol)
-tqis_expr(e, cat(q, "|", s)) :- tqis_need(e), token_text(e, s), tqis_rsym(e, q).
-tqis_expr(e, s) :- tqis_need(e), token_text(e, s), !tqis_rsym(e, _).
+tqis_expr(e, cat(q, "|", s)) :- tqis_need(e), node_tokens_text(e, s), tqis_rsym(e, q).
+tqis_expr(e, s) :- tqis_need(e), node_tokens_text(e, s), !tqis_rsym(e, _).
 .decl tqis_tok(e: node, t: symbol)
 tqis_tok(e, t) :- tqis_lit(e, t).
 tqis_tok(e, t) :- tqis_el(_, e, _), tqis_expr(e, t).
-// tqis_tpl(v, t): key value v as a comparable string.
+// tqis_tpl(v, t): local key value v as a comparable string.
 .decl tqis_tpl(v: node, t: symbol)
 tqis_tpl(a, cat("[", s, "]")) :- tqis_keyv(a), kind(a, "array"), s = join t by i sep ", " : { tqis_el(a, e, i), tqis_tok(e, t) }.
 tqis_tpl(v, t) :- tqis_keyv(v), !kind(v, "array"), tqis_expr(v, t).
+// Cross-file const key templates: a top-level const exported by another file (possibly re-aliased across files).
+.decl tqis_imp_ref(v: node, p: symbol, x: symbol)
+tqis_imp_ref(v, p, x) :- tqis_keyv(v), (kind(v, "identifier") ; kind(v, "shorthand_property_identifier")),
+    ref_site(v, sp), import_binding(sp, _, src, x), docof(v, d), tqis_resolve(d, src, p).
+.decl tqis_local_const_tpl(d: doc, p: symbol, x: symbol, t: symbol)
+tqis_local_const_tpl(d, p, x, t) :- top_level(s, x), tqis_const(s, w), tqis_val(w, v), !tqis_imp_ref(v, _, _),
+    tqis_tpl(v, t), docof(s, d), doc(d, p, _).
+.decl tqis_const_alias(d: doc, p: symbol, x: symbol, p2: symbol, y: symbol)
+tqis_const_alias(d, p, x, p2, y) :- top_level(s, x), tqis_const(s, w), tqis_val(w, v), tqis_imp_ref(v, p2, y),
+    docof(s, d), doc(d, p, _).
+.decl tqis_xconst_x(p: symbol, x: symbol, t: symbol) cross_file
+tqis_xconst_x(p, x, t) :- tqis_local_const_tpl(_, p, x, t).
+tqis_xconst_x(p, x, t) :- tqis_const_alias(_, p, x, p2, y), tqis_xconst_x(p2, y, t).
+.decl tqis_xconst_tpl(p: symbol, x: symbol, t: symbol) cross_file staged
+tqis_xconst_tpl(p, x, t) :- tqis_xconst_x(p, x, t).
+// tqis_kn_tpl(kn, t): key expression kn's template, following an imported const when that file defines one.
+.decl tqis_kn_imp_tpl(kn: node, t: symbol)
+tqis_kn_imp_tpl(kn, t) :- tqis_val(kn, v), tqis_imp_ref(v, p, x), tqis_xconst_tpl(p, x, t).
+.decl tqis_kn_tpl(kn: node, t: symbol)
+tqis_kn_tpl(kn, t) :- tqis_kn_imp_tpl(kn, t).
+tqis_kn_tpl(kn, t) :- tqis_val(kn, v), !tqis_kn_imp_tpl(kn, _), tqis_tpl(v, t).
 // tqis_keyed(s, k, x, kn, t, pk): site s's key kn reads t, in package pk.
 .decl tqis_keyed(s: node, k: symbol, x: symbol, kn: node, t: symbol, pk: symbol)
-tqis_keyed(s, k, x, kn, t, pk) :- tqis_site(s, k, x, kn), tqis_val(kn, v), tqis_tpl(v, t), tqis_pkg_of(s, pk).
-.decl tqis_plain_tpl(t: symbol, pk: symbol)
-tqis_plain_tpl(t, pk) :- tqis_keyed(_, "plain", _, _, t, k2), tqis_share(pk, k2), tqis_pkg_of(_, pk).
+tqis_keyed(s, k, x, kn, t, pk) :- tqis_site(s, k, x, kn), tqis_kn_tpl(kn, t), tqis_pkg_of(s, pk).
+.decl tqis_site_keyed(d: doc, k: symbol, x: symbol, t: symbol, pk: symbol, p: symbol, w: node_path)
+tqis_site_keyed(d, k, x, t, pk, p, w) :- tqis_keyed(s, k, x, _, t, pk), docof(s, d), doc(d, p, _), w = @node_path(s).
+.decl tqis_plain_match(k1: symbol, t: symbol, p2: symbol, w2: node_path, x2: symbol) cross_file staged
+tqis_plain_match(k1, t, p2, w2, x2) :- tqis_site_keyed(_, "plain", x2, t, k2, p2, w2), tqis_share(k1, k2).
+.decl tqis_inf_match(k1: symbol, t: symbol, p2: symbol, w2: node_path) cross_file staged
+tqis_inf_match(k1, t, p2, w2) :- tqis_site_keyed(_, "infinite", _, t, k2, p2, w2), tqis_share(k1, k2).
+.decl tqis_plain_tpl(t: symbol, pk: symbol) cross_file staged
+tqis_plain_tpl(t, pk) :- tqis_site_keyed(_, "plain", _, t, k2, _, _), tqis_share(pk, k2).
 
 // ---- packages ----------------------------------------------------------------------------------------------------
 // tqis_pkg(d, pk): document d belongs to package pk, the folder of its nearest package.json ("" for the root, and
 // for a repository without one).
-.decl tqis_pkg(d: number, pk: symbol)
+.decl tqis_pkg(d: doc, pk: symbol)
 tqis_pkg(d, pk) :- doc(d, p, _), package_for(p, pk).
 tqis_pkg(d, "") :- doc(d, p, _), !package_for(p, _).
 // tqis_pkg_of(n, pk): site or write n is in package pk, which depends on TanStack Query (any `@tanstack/*query*`
@@ -226,30 +252,37 @@ tqis_pkg(d, "") :- doc(d, p, _), !package_for(p, _).
 .decl tqis_pkg_of(n: node, pk: symbol)
 tqis_pkg_of(n, pk) :- tqis_site(n, _, _, _), docof(n, d), tqis_pkg(d, pk), tqis_tq_dep(pk).
 tqis_pkg_of(n, pk) :- tqis_flat_write(n, _), docof(n, d), tqis_pkg(d, pk), tqis_tq_dep(pk).
+.decl tqis_pkg_has_site(d: doc, pk: symbol)
+tqis_pkg_has_site(d, pk) :- tqis_pkg_of(n, pk), docof(n, d).
 .decl tqis_tq_dep(dir: symbol)
 tqis_tq_dep(dir) :- package_field(dir, k, _),
     match("(dependencies|devDependencies|peerDependencies)/(@tanstack~1[a-z0-9-]*query[a-z0-9-]*|react-query|@trpc~1(react-query|tanstack-react-query|next))", k).
 // tqis_share(a, b): code of packages a and b can run under one QueryClient: the same package, or a package that a
 // file of the other imports by its package.json name (`@acme/ui-kit`, `@acme/ui-kit/hooks`).
-.decl tqis_share(a: symbol, b: symbol)
-tqis_share(a, a) :- tqis_pkg_of(_, a).
+.decl tqis_share(a: symbol, b: symbol) cross_file
+tqis_share(a, a) :- tqis_pkg_has_site(_, a).
 tqis_share(a, b) :- tqis_uses(a, b).
 tqis_share(b, a) :- tqis_uses(a, b).
-.decl tqis_lib_pkg(pk: symbol, n: symbol)
-tqis_lib_pkg(pk, n) :- tqis_pkg_of(_, pk), package(pk, n).
-.decl tqis_uses(a: symbol, b: symbol)
-tqis_uses(a, b) :- tqis_lib_pkg(b, n), import_binding(sp, _, src, _), (src = n ; prefix(cat(n, "/"), src)),
-    docof(sp, d), tqis_pkg(d, a), a != b.
+.decl tqis_lib_pkg(pk: symbol, n: symbol) cross_file
+tqis_lib_pkg(pk, n) :- tqis_pkg_has_site(_, pk), package(pk, n).
+.decl tqis_pkg_imp(d: doc, a: symbol, src: symbol)
+tqis_pkg_imp(d, a, src) :- import_binding(sp, _, src, _), docof(sp, d), tqis_pkg(d, a).
+.decl tqis_uses(a: symbol, b: symbol) cross_file
+tqis_uses(a, b) :- tqis_lib_pkg(b, n), tqis_pkg_imp(_, a, src), (src = n ; prefix(cat(n, "/"), src)), a != b.
 
 // ---- library candidate: import resolution ------------------------------------------------------------------------
 // tqis_resolve(d, src, p): import specifier src in document d names the file p: relative to d, or an alias (`@/x`,
 // `~/x`, `#/x`) under d's package's src/ or root, the extensions and index files TypeScript tries. tsconfig paths
 // are not read (the engine's tsconfig facts are not bound in .rerail runs).
-.decl tqis_resolve(d: number, src: symbol, p: symbol)
-tqis_resolve(d, src, p) :- import_binding(sp, _, src, _), prefix(".", src), docof(sp, d), doc(d, f, _),
-    b = @join(@dir(f), src), tqis_ext(e), p = cat(b, e), doc(_, p, _).
-tqis_resolve(d, src, p) :- import_binding(sp, _, src, _), match("[@~#]/(?<rest>.*)", src), docof(sp, d), tqis_pkg(d, pk),
-    tqis_alias_root(pk, r), b = @join(r, rest), tqis_ext(e), p = cat(b, e), doc(_, p, _).
+.decl tqis_doc_path(d: doc, p: symbol)
+tqis_doc_path(d, p) :- doc(d, p, _).
+.decl tqis_imp_cand(d: doc, src: symbol, p: symbol)
+tqis_imp_cand(d, src, p) :- import_binding(sp, _, src, _), prefix(".", src), docof(sp, d), doc(d, f, _),
+    b = @join(@dir(f), src), tqis_ext(e), p = cat(b, e).
+tqis_imp_cand(d, src, p) :- import_binding(sp, _, src, _), match("[@~#]/(?<rest>.*)", src), docof(sp, d), tqis_pkg(d, pk),
+    tqis_alias_root(pk, r), b = @join(r, rest), tqis_ext(e), p = cat(b, e).
+.decl tqis_resolve(d: doc, src: symbol, p: symbol) cross_file staged
+tqis_resolve(d, src, p) :- tqis_imp_cand(d, src, p), tqis_doc_path(_, p).
 .decl tqis_alias_root(pk: symbol, r: symbol)
 tqis_alias_root("", "src"). tqis_alias_root("", "").
 tqis_alias_root(pk, cat(pk, "/src")) :- tqis_pkg(_, pk), pk != "".

@@ -10,9 +10,9 @@ import sys
 import unittest
 from pathlib import Path
 
-LOGIC = Path(__file__).resolve().parents[2] / "native/src/code_rule_dsl/logic"
-GOLDEN = LOGIC / "plan/golden/sql_select.txt"
-sys.path.insert(0, str(LOGIC / "front"))
+ROOT = Path(__file__).resolve().parents[2]
+GOLDEN = ROOT / "native/src/code_rule_dsl/logic/plan/golden/sql_select.txt"
+sys.path.insert(0, str(ROOT / "native/crates/logic/src/code_rule_dsl/logic/front"))
 import rdl  # noqa: E402
 from rdl import Agg, Atom, Call, Cmp, Const, Nearest, TopT, Var as V, Wild  # noqa: E402
 

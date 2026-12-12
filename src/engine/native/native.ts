@@ -124,6 +124,7 @@ export interface NativeCodeRuleDslEditor {
 export interface NativeStorageAttachment {
   attached: boolean;
   reason?: string;
+  cacheUnavailable?: boolean;
   /** Wall time the attach spent discovering the Git checkout (0 if it did not get that far). */
   discoveryMilliseconds: number;
   /** Wall time the attach spent opening the store and publishing the checkout's snapshot (0 if that phase did not run). */
@@ -153,7 +154,7 @@ export interface NativeCodeRuleDslWorkspace {
    * binding never chooses a store itself and refuses an empty path. A file `secretNames` names is evaluated but never
    * written to the store (not its source, syntax trees or results): it stays in the workspace's memory instead.
    */
-  enableStorageAsync(root: string, storePath: string, secretNames: NativeSecretNames): Promise<NativeStorageAttachment>;
+  enableStorageAsync(root: string, storePath: string, secretNames: NativeSecretNames, analysis?: NativeAnalysisScopeRun, generation?: number, home?: string, expectedStore?: string): Promise<NativeStorageAttachment>;
   /**
    * `placement`, when given, is a JSON `CodeRulePlacement` (repository-model.ts): this workspace runs the code rule per folder
    * at the entry's mode (`null` is off there), and a linter's suppression comment silences its violations there unless the
@@ -175,12 +176,14 @@ export interface NativeCodeRuleDslWorkspace {
   applyAsync(requestJson: string): Promise<string>;
   applyBufferAsync(request: Buffer): Promise<string>;
   /** One bounded chunk of a repository index over the attached Git worktree; call until `done`. */
+  enableRevisionStorageAsync(source: NativeGitRevisionSource, storePath: string, secretNames: NativeSecretNames, analysis?: NativeAnalysisScopeRun): Promise<NativeStorageAttachment>;
   indexRepositoryAsync(options: NativeRepositoryIndexOptions): Promise<string>;
   /** Records the current revision as reusable in the content store, off the JS thread. */
   completeStorageRevisionAsync(): Promise<void>;
+  retainAnalysisScopeAsync(): Promise<void>;
   memoryProfile(): string;
   /** One page of ordered results, computed off the JS thread; the last page releases the result index. */
-  resultPageAsync(cursor: number, maximumBytes: number): Promise<string>;
+  resultPageAsync(cursor: number, maximumBytes: number, includeMatchText?: boolean): Promise<string>;
   evictInactive(): boolean;
   /** A snapshot-qualified reference to the deepest node spanning exactly the range, or null. */
   nodeReference(path: string, startByte: number, endByte: number): string | null;
@@ -193,10 +196,35 @@ export interface NativeCodeRuleDslWorkspace {
    * targets resolve among the files the workspace holds.
    */
   setRoot(root: string): void;
+  setScanFingerprintPrefix(prefix: string): void;
   close(): void;
 }
 
-/** The bounds of one repository index; every chunk call carries the same. */
+export type GitPathSkipReason = "absent" | "symlink" | "gitlink" | "not-directory" | "unsupported-mode";
+export interface GitPathIdentity { encoding: "utf8" | "hex"; value: string }
+
+/** One pinned Git tree, with its optional commit and source selection. */
+export interface NativeGitRevisionSource {
+  restrictPaths(paths: string[]): void;
+  setSourceLanguages(json: string): void;
+  readonly tree: string;
+  readonly commit: string | null;
+  containsPath(path: string): boolean;
+  pathStatus(path: string): { status: "selected" | GitPathSkipReason; mode?: number };
+  invalidPaths(): string[];
+  sourceFailures(): { path: string; message: string; pathIdentity: GitPathIdentity }[];
+  /** Legacy nullable shorthand for a read with a 32,000,000-byte limit. */
+  readSource(path: string): Buffer | null;
+  /** A required Git object that is unavailable or corrupt raises an error. */
+  readSourceChecked(path: string, limit: number): { status: "ok"; bytes: Buffer } | { status: "absent" } | { status: "too-large" };
+  /** A missing directory gives no entries. An unreadable object throws. */
+  readDirectory(path: string): { name?: string; nameBytes?: Buffer; mode: number }[] | null;
+  /** A file above the byte limit gives no result. A read failure throws. */
+  readFile(path: string, limit: number): Buffer | null;
+  /** Release pinned Git directory and repository handles immediately instead of waiting for GC. */
+  close?(): void;
+}
+
 export interface NativeRepositoryIndexOptions {
   maxFiles: number;
   maxSourceBytes: number;
@@ -210,6 +238,7 @@ export interface NativeRepositoryIndexOptions {
   nestedCheckouts: string[];
   /** Leave out what Git ignores (nested `.gitignore`s, `.git/info/exclude`, `core.excludesFile`); never a tracked file. */
   followGitignore: boolean;
+  paths?: string[];
 }
 
 /**
@@ -376,6 +405,10 @@ export type RrDescription =
       description: string | null;
       mode: "block" | "steer" | "log";
       language: string | null;
+      /** Optional `.engine "<semver>"` header declared by the rule or its includes (highest version), or null when omitted. */
+      engine?: string | null | undefined;
+      /** Non-null warning when `.engine` targets an older Rerail engine than the running build. */
+      engineWarning?: string | null | undefined;
       /**
        * Whether every finding of this policy for an edited file depends only on that file (plus options and repository
        * settings): running it with `inputFiles: [file]` produces identical findings to running over the whole checkout.
@@ -598,6 +631,23 @@ export interface NativeTreeWatcher {
   close(): void;
 }
 
+export interface NativeAnalysisScopeRun {
+  readonly storeIdentity: string;
+  readonly acquisition: string;
+  readonly publication: "published" | "released" | "aborted" | "unavailable" | null;
+  selectSource(root: string, source?: NativeGitRevisionSource): void;
+  finish(succeeded: boolean): string | null;
+  warn(message: string): void;
+}
+
+export interface NativeLoadedRrPolicies {
+  load(path: string, source?: NativeGitRevisionSource): string;
+  /** The policy a failed `load` of `path` names: the one `.policy` its own text declares, read without lowering it. */
+  failedPolicy(path: string, source?: NativeGitRevisionSource): string | null;
+  /** Drop cached policies (and any pinned Git sources they retain) immediately. */
+  close?(): void;
+}
+
 /** The process holding the server end of a Windows named pipe ({@link NativeBinding.namedPipeServer}). */
 export interface NativeNamedPipeServer {
   /** Absent when other clients kept every instance taken until the wait ran out, or Windows gave `windowsError`. */
@@ -609,6 +659,16 @@ export interface NativeNamedPipeServer {
 }
 
 export interface NativeBinding {
+  AnalysisScopeRun: new (store: string, scope: string, directory: boolean, id: string, generation: number, home?: string, expectedStore?: string) => NativeAnalysisScopeRun;
+  prepareAnalysisStoreAsync(store: string): Promise<void>;
+  prepareAnalysisStoreRegistrationAsync(store: string, directory: string, home: string, recorded?: boolean): Promise<{ identity: string; cutoff?: number }>;
+  prepareDirectoryAnalysisStoreAsync(store: string, directory: string, home: string): Promise<number | null>;
+  collectAnalysisCacheAsync(store: string, identities?: string[]): Promise<void>;
+  inspectRrPolicy(path: string, source?: NativeGitRevisionSource): string;
+  LoadedRrPolicies: new (store?: string) => NativeLoadedRrPolicies;
+  GitRevisionSource: new (root: string, revision: string, analysisScope: string, invocation?: string) => NativeGitRevisionSource;
+  /** `target`: the policy files, the checkout's root, the content store, the output directory and the source paths the scan is held to. */
+  scanRrPoliciesAsync(target: { paths: string[]; root: string; store: string; output: string; sourcePaths?: string[] }, analysis?: NativeAnalysisScopeRun, source?: NativeGitRevisionSource, policySource?: NativeGitRevisionSource, loaded?: NativeLoadedRrPolicies): Promise<string>;
   CodeRuleDslExecution: new () => NativeCodeRuleDslExecution;
   CodeRuleSqlExecutor: NativeCodeRuleSqlExecutorConstructor;
   executeSqlRequest(storePath: string, requestJson: string): string;
@@ -687,8 +747,15 @@ export interface NativeBinding {
    * says no pipe of that name exists, and on every other system. A binary built before it lacks it.
    */
   namedPipeServer?(path: string, timeoutMs: number): Promise<NativeNamedPipeServer | null>;
-  /** The content-store file name this binary's store schema owns (`content-v5.sqlite` at store floor 5). */
+  /** The content-store file name this binary's store schema owns (`content-v11.sqlite` at store floor 11). */
   contentStoreFileName(): string;
+  deleteAnalysisScope(storePath: string, value: string, directory: boolean, release?: string, expectedStore?: string, recorded?: boolean): void;
+  releaseNamedAnalysisScope(store: string, name: string, expectedIdentities: string[]): { identity: string; hadMembers: boolean } | null;
+  namedAnalysisAcquisitionState(store: string, name: string, identity: string, acquisition: string, scan: string): "published" | "pending" | "absent";
+  legacyNamedAnalysisRouteState(store: string, name: string, identity: string): "published" | "pending" | "absent";
+  owningDirectoryAnalysisStore(storePath: string, directory: string, home: string, recorded?: boolean): string | null;
+  existingDirectoryAnalysisOwnership(storePath: string, directory: string, home: string): boolean;
+  retireUpkeepUnder?(directory: string): void;
   /** Locks `path` exclusively, creating the file; null while any other handle, in any process, holds it. */
   tryLockExclusive(path: string): NativeExclusiveFileLock | null;
   /**

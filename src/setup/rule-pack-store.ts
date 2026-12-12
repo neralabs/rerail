@@ -14,6 +14,8 @@ import { RULE_PACK_LIST } from "../engine/catalog/pack-list.generated.js";
 import { removeScratch } from "../engine/file-replace.js";
 import {
   activeCoreVersion,
+  admitsPreBreakingCore,
+  atOrPastBreakingCore,
   installedPackageName,
   installedPackDirectories,
   installedPacksPrefix,
@@ -29,9 +31,11 @@ import {
   explainNoFit,
   mergedPackSuccessor,
   packIdOfPackage,
+  RERAIL_PUBLISHER,
   RULE_PACK_PACKAGE_NAME,
   rulePackPackageName,
   rulePackPackageOf,
+  rulePackPublisher,
   rulePacksThatFit,
   rulesStartingOn,
   type NoFitExplanation,
@@ -452,8 +456,16 @@ function candidateVersions(listing: PackListing, tagged: string, installed: stri
 }
 
 /** Whether core `coreVersion` loads `pack` by its core range; one that names none fits any core. */
-const fitsCore = (pack: ViewedPack, coreVersion: string): boolean =>
-  pack.coreRange === undefined || semver.satisfies(coreVersion, pack.coreRange, { includePrerelease: true });
+const fitsCore = (pack: ViewedPack, coreVersion: string, packageName: string): boolean => {
+  if (pack.coreRange === undefined) return true;
+  if (!semver.satisfies(coreVersion, pack.coreRange, { includePrerelease: true })) return false;
+  // Rerail's own packs ship `.rerail` rules: from 0.3.0 on, pre-0.3.0 packs published with open ranges (`>=0.2.3-0`)
+  // do not fit and are never offered as updates.
+  if (rulePackPublisher(packageName) === RERAIL_PUBLISHER && atOrPastBreakingCore(coreVersion) && admitsPreBreakingCore(pack.coreRange)) {
+    return false;
+  }
+  return true;
+};
 
 /**
  * The newest version of `pack` that core `coreVersion` loads, up to the version under `channel` (or `next`), when it is
@@ -472,7 +484,7 @@ async function newestFittingVersion(npm: NpmRunner, cwd: string, pack: Installed
   // every version has, keeps each answer whole.
   const answers = await view([`${pack.packageName}@${candidates.join(" || ")}`, "name", "version", "peerDependencies"]);
   const viewed = new Map(viewedPacks(answers).map(found => [found.version, found]));
-  const available = candidates.find(version => viewed.has(version) && fitsCore(viewed.get(version)!, coreVersion));
+  const available = candidates.find(version => viewed.has(version) && fitsCore(viewed.get(version)!, coreVersion, pack.packageName));
   return available === undefined ? undefined : { packageName: pack.packageName, installed: pack.version, available, tag: tagged.tag };
 }
 

@@ -18,7 +18,7 @@ use crate::kinds::{K, f};
 use crate::lex::{Lexer, R, Refusal, Semi, SemiCtx, T, Tok, w};
 use crate::tw::{Mark, Node, Tw};
 use rerail_tape_format::guard::{self, Guard};
-use rerail_tape_format::{Redo, Widths};
+use rerail_tape_format::{Redo, Sink, Widths};
 
 mod decl;
 mod expr;
@@ -54,12 +54,25 @@ pub(crate) struct P<'a> {
     hack_calls: u32,
     /// The last semicolon asked: (from, flags, answer, where the scanner was last asked).
     semi_memo: (u32, u8, Semi),
+    /// A compilation condition stopped at a function's name not of the grammar's (`_runtime(…)`):
+    /// tree-sitter ends the directive there and reads the call as an expression's.
+    cc_call: bool,
     /// The parse's token cap and budget, checked as tokens are read and buffered.
     guard: Guard<'a>,
+    attr_args_memo: std::collections::HashMap<usize, bool>,
 }
 
 /// `src` parsed within `guard`.
 pub fn parse(src: &[u8], guard: Guard<'_>) -> R<crate::Tape> {
+    parse_into_guarded(src, Some(guard), &mut crate::sink()).map(crate::written)
+}
+
+/// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
+pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_into_guarded(src, None, finish)
+}
+
+fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     let lx = Lexer::new(src);
     if let Some(at) = lx.blocks.first_nul() {
         return Err(Refusal::Lex(at as u32));
@@ -69,35 +82,42 @@ pub fn parse(src: &[u8], guard: Guard<'_>) -> R<crate::Tape> {
     }
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            lx: &lx,
-            toks: Vec::with_capacity(src.len() / 4 + 4),
-            i: 0,
-            next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
-            t: Tw::new(widths, src.len() / 3 + 16),
-            depth: 0,
-            far: 0,
-            stmt: true,
-            sx: SemiCtx::default(),
-            no_lambda: false,
-            if_true: false,
-            u_end: 0,
-            try_bang: false,
-            hack_calls: 0,
-            semi_memo: (u32::MAX, 0, Semi::No),
-            guard,
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+            let mut p = P {
+                src,
+                lx: &lx,
+                toks: Vec::with_capacity(src.len() / 4 + 4),
+                i: 0,
+                next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
+                t: Tw::new(widths, src.len() / 3 + 16, finish.target(), src),
+                depth: 0,
+                far: 0,
+                stmt: true,
+                sx: SemiCtx::default(),
+                no_lambda: false,
+                if_true: false,
+                u_end: 0,
+                try_bang: false,
+                hack_calls: 0,
+                semi_memo: (u32::MAX, 0, Semi::No),
+                cc_call: false,
+                guard,
+                attr_args_memo: std::collections::HashMap::new(),
+            };
+            if let Err(r) = guard::run(|| p.source_file()).map_err(Refusal::Stopped)? {
+                return Err(match r {
+                    Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
+                    r => r,
+                });
+            }
+            p.t.w
         };
-        if let Err(r) = guard::run(|| p.source_file()).map_err(Refusal::Stopped)? {
-            return Err(match r {
-                Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
-                r => r,
-            });
-        }
-        match p.t.w.finish_columns() {
-            Ok(columns) => return Ok(columns),
+        match finish.finish(w) {
+            Ok(done) => return Ok(done),
             Err(Redo(w)) => {
-                if w == widths {
+                if w == widths && !finish.again() {
                     return Err(Refusal::TooLarge);
                 }
                 widths = w;
@@ -189,6 +209,9 @@ impl<'a> P<'a> {
     fn fill(&mut self, k: usize) {
         self.guard.step();
         while self.toks.len() <= self.i + k {
+            if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+                return;
+            }
             self.lex_batch();
         }
     }
@@ -204,27 +227,23 @@ impl<'a> P<'a> {
             self.toks.push(t);
             return;
         }
-        self.toks.reserve(BATCH);
-        for _ in 0..BATCH {
-            let t = match self.lx.token(self.next, &mut self.t.extras) {
-                Ok(t) => t,
-                // A token the lexer refuses is refused where the parser reads it.
-                Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => Tok { kind: T::Eof, word: u8::MAX, nl: false, tick: false, start: at, end: at },
-                Err(Refusal::TooLarge | Refusal::Stopped(_)) => Tok { kind: T::Eof, word: u8::MAX, nl: false, tick: false, start: 0, end: 0 },
-            };
-            self.next = t.end as usize;
-            self.guard.tokens(self.toks.len());
-            self.toks.push(t);
-            if t.kind == T::Eof {
-                return;
-            }
+        self.guard.tokens(self.toks.len());
+        let prev = self.next;
+        // A block at a time (`Lexer::lex_run`), at least a batch.
+        match self.lx.lex_run(self.next, &mut self.toks, BATCH, &mut self.t.extras) {
+            Ok(next) if next > prev || self.toks.last().is_some_and(|t| t.kind == T::Eof) => self.next = next,
+            Ok(next) => self.toks.push(Tok { kind: T::Eof, word: u8::MAX, nl: false, tick: false, start: next as u32, end: next as u32 }),
+            // A token the lexer refuses is refused where the parser reads it.
+            Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => self.toks.push(Tok { kind: T::Eof, word: u8::MAX, nl: false, tick: false, start: at, end: at }),
+            Err(Refusal::TooLarge | Refusal::Stopped(_)) => self.toks.push(Tok { kind: T::Eof, word: u8::MAX, nl: false, tick: false, start: 0, end: 0 }),
         }
+        self.guard.tokens(self.toks.len().saturating_sub(1));
     }
 
     #[inline(always)]
     fn tok(&mut self) -> Tok {
         self.fill(0);
-        self.toks[self.i]
+        self.toks[self.i.min(self.toks.len() - 1)]
     }
 
     #[inline(always)]
@@ -235,7 +254,7 @@ impl<'a> P<'a> {
     #[inline(always)]
     fn peek_at(&mut self, k: usize) -> Tok {
         self.fill(k);
-        self.toks[self.i + k]
+        self.toks[(self.i + k).min(self.toks.len() - 1)]
     }
 
     #[inline(always)]
@@ -314,7 +333,13 @@ impl<'a> P<'a> {
 
     /// The next token read, its extras before it written.
     #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.guard.step();
+        Ok(())
+    }
+
     fn bump(&mut self) -> R<Tok> {
+        self.tick()?;
         let t = self.tok();
         if t.kind == T::Eof && t.word == u8::MAX {
             return Err(Refusal::Lex(t.start));
@@ -399,7 +424,21 @@ impl<'a> P<'a> {
         self.t.mark(s)
     }
 
+    /// Whether `f` reads from here (a trial: the tape and the parser's state go back after it,
+    /// whatever it read). Tree-sitter's GLR keeps a reading where it holds: this asks whether one does.
+    fn trial(&mut self, f: impl FnOnce(&mut Self) -> R<()>) -> bool {
+        let saved = self.t.save();
+        let (i, depth, far, stmt, sx, no_lambda, if_true) = (self.i, self.depth, self.far, self.stmt, self.sx, self.no_lambda, self.if_true);
+        let (u_end, try_bang, hack_calls, semi_memo) = (self.u_end, self.try_bang, self.hack_calls, self.semi_memo);
+        let ok = f(self).is_ok();
+        self.t.rewind(saved);
+        (self.i, self.depth, self.far, self.stmt, self.sx, self.no_lambda, self.if_true) = (i, depth, far, stmt, sx, no_lambda, if_true);
+        (self.u_end, self.try_bang, self.hack_calls, self.semi_memo) = (u_end, try_bang, hack_calls, semi_memo);
+        ok
+    }
+
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();
@@ -462,6 +501,11 @@ impl<'a> P<'a> {
                 Ok(true)
             }
             Semi::Explicit(at) => {
+                // `tree-sitter-swift`'s `eat_whitespace()` marks token end on leading whitespace
+                // and advances past `;` without calling `mark_end()`, leaving `;` unconsumed.
+                if at > self.t.last_end {
+                    return self.refuse();
+                }
                 let t = self.tok();
                 if t.kind != T::Semi || t.start != at {
                     return self.refuse();
@@ -484,16 +528,15 @@ impl<'a> P<'a> {
             self.t.token(K::TBang, f::NONE, first.start + 1, first.end);
             let e = self.lx.blocks.eol(first.end as usize);
             self.t.last_end = e as u32;
+            // Drop any comments lexed by lookahead inside the shebang line so they are not
+            // flushed after `shebang_line` out of byte order.
+            self.t.extras.truncate(self.t.flushed);
             self.relex_at(e);
             self.close(n);
         }
         while self.peek() != T::Eof {
-            if self.peek() == T::Semi {
-                self.bump()?;
-                continue;
-            }
             self.statement(true)?;
-            if !self.semi()? && self.peek() != T::Eof && !self.directive_next() {
+            if !self.semi()? && self.peek() != T::Eof && !(self.tok().nl && self.directive_next()) {
                 return self.refuse();
             }
         }
@@ -506,9 +549,11 @@ impl<'a> P<'a> {
         Ok(())
     }
 
-    /// Whether `#error`, `#warning` or `#sourceLocation` is next.
+    /// Whether `#error`, `#warning` or `#sourceLocation` is next (`/(error|warning|sourceLocation)[^\r\n]*/`).
     fn diagnostic_next(&mut self) -> bool {
-        self.peek() == T::Hash && self.adjacent(0) && matches!(self.word_at(1), w::ERROR | w::WARNING | w::SOURCELOCATION)
+        self.peek() == T::Hash
+            && self.adjacent(0)
+            && matches!(self.word_at(1), w::ERROR | w::WARNING | w::SOURCELOCATION)
     }
 
     /// `diagnostic`: `#` and the rest of its line (the grammar's `/error([^\r\n]*)/`).
@@ -516,6 +561,8 @@ impl<'a> P<'a> {
         let t = self.bump()?;
         let e = self.lx.blocks.eol(t.end as usize);
         self.t.leaf(K::Diagnostic, f::NONE, t.start, e as u32);
+        // Drop any comments lexed by lookahead inside the diagnostic line.
+        self.t.extras.truncate(self.t.flushed);
         self.relex_at(e);
         self.t.last_end = e as u32;
         Ok(())
@@ -580,7 +627,7 @@ impl<'a> P<'a> {
                     p.bump()?;
                 } else {
                     p.statement(false)?;
-                    if !p.semi()? && !p.statements_end(entry) && !p.directive_next() {
+                    if !p.semi()? && !p.statements_end(entry) && !(p.tok().nl && p.directive_next()) {
                         return p.refuse();
                     }
                 }
@@ -618,7 +665,17 @@ impl<'a> P<'a> {
             return self.diagnostic();
         }
         match t.kind {
-            T::Hash if matches!(self.word_at(1), w::IF | w::ELSEIF | w::ELSE | w::ENDIF) && self.adjacent(0) => return self.directive(),
+            T::Hash if matches!(self.word_at(1), w::IF | w::ELSEIF | w::ELSE | w::ENDIF) && self.adjacent(0) => {
+                let m = self.mark();
+                self.directive()?;
+                if std::mem::take(&mut self.cc_call) {
+                    // `#if _runtime(_ObjC) && os(macOS)`: the directive ends at the name, the
+                    // rest is an expression's, the directive the first call's function (probed).
+                    self.directive_call(m)?;
+                }
+                self.t.unmark(m);
+                return Ok(());
+            }
             T::Name if !t.tick => {
                 match t.word {
                     w::IF => return self.if_statement(),
@@ -628,7 +685,17 @@ impl<'a> P<'a> {
                     w::WHILE => return self.while_statement(),
                     w::REPEAT if self.kind_at(1) == T::LBrace => return self.repeat_while_statement(),
                     w::DO if self.kind_at(1) == T::LBrace || self.is_word_at(1, w::THROWS) => return self.do_statement(),
-                    w::RETURN | w::BREAK | w::CONTINUE | w::YIELD | w::THROW => return self.control_transfer(top),
+                    w::RETURN | w::BREAK | w::CONTINUE | w::THROW => return self.control_transfer(top),
+                    w::YIELD => {
+                        let next = self.peek_at(1);
+                        if next.nl || matches!(next.kind, T::Semi | T::RBrace | T::Eof) || next.start == t.end {
+                            // Bare `yield` (`simple_identifier`) or touching (`yield(...)`, `yield=====p`).
+                        } else if next.kind == T::Custom {
+                            return self.refuse();
+                        } else {
+                            return self.control_transfer(top);
+                        }
+                    }
                     _ => {}
                 }
                 // A label before a loop: `name:` touching.
@@ -671,6 +738,9 @@ impl<'a> P<'a> {
     }
 
     fn control_transfer(&mut self, top: bool) -> R<()> {
+        if top {
+            return self.refuse();
+        }
         let n = self.open(K::ControlTransferStatement);
         let word = self.word();
         if word == w::THROW {
@@ -679,7 +749,6 @@ impl<'a> P<'a> {
             self.close(n);
             return Ok(());
         }
-        let _ = top;
         let k = match word {
             w::RETURN => K::TReturn,
             w::BREAK => K::TBreak,
@@ -687,8 +756,11 @@ impl<'a> P<'a> {
             _ => K::TYield,
         };
         self.tk(k)?;
-        // A result: on the same line, an expression's start.
+        // A result: on the same line, an expression's start (`break`/`continue` take a label).
         if !self.ends() && self.expression_starts() {
+            if matches!(word, w::BREAK | w::CONTINUE) && self.peek() != T::Name {
+                return self.refuse();
+            }
             let m = self.mark();
             self.expression()?;
             self.t.field_since(m, f::RESULT);
@@ -996,6 +1068,11 @@ impl<'a> P<'a> {
             })?;
         }
         self.expect(T::Colon)?;
+        // `tree-sitter-swift` requires at least one statement in a `switch_entry`; an empty
+        // `case ...:` immediately before another `case`/`default`/`}` is refused.
+        if self.statements_end(true) {
+            return self.refuse();
+        }
         // `fallthrough` is read as a name (the grammar's token is never taken).
         self.statements(true)?;
         self.close(n);
@@ -1049,6 +1126,9 @@ impl<'a> P<'a> {
             T::LParen => {
                 self.tk(K::TLParen)?;
                 self.compilation_condition(0)?;
+                if self.cc_call {
+                    return self.refuse();
+                }
                 self.expect(T::RParen)?;
             }
             T::Name => {
@@ -1100,12 +1180,20 @@ impl<'a> P<'a> {
                     }
                     _ => {
                         self.simple_identifier()?;
+                        if call && self.touching() {
+                            self.cc_call = true;
+                            self.depth -= 1;
+                            return Ok(());
+                        }
                     }
                 }
             }
             _ => return self.refuse(),
         }
         loop {
+            if self.cc_call {
+                break;
+            }
             match self.peek() {
                 T::AmpAmp if min < 2 => {
                     self.tk(K::TAmpAmp)?;

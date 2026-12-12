@@ -1,4 +1,5 @@
 .policy "eslint-no-alert" revision 2
+.engine "0.3.0"
 .description "Avoid the browser's alert, confirm and prompt dialogs; they block the page and make for poor UI."
 .language typescript
 .mode steer

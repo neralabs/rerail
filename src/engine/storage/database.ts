@@ -46,7 +46,7 @@ export function defaultRerailDatabasePath(environment: NodeJS.ProcessEnv = proce
  * it read-only, and the writer would then change its mode before failing.
  */
 function connectSqlite(path: string, readonly: boolean): RerailDatabase {
-  if (!readonly) {
+  if (!readonly && path !== ":memory:") {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     // The folder too: SQLite writes its journal and WAL beside the file.
     for (const target of existsSync(path) ? [path, dirname(path)] : []) accessSync(target, constants.W_OK);
@@ -97,8 +97,11 @@ export function commitEveryWriteDurably(): void {
  * (`invokeOperation`, `syncHistoryLog`). `docs/reference.md` (Rerail database) says the same, and a test holds the two
  * together.
  */
-function prepareWriter(database: RerailDatabase): void {
-  enableWal(() => database.run(sql`PRAGMA journal_mode = WAL`));
+function prepareWriter(database: RerailDatabase, path: string, journalMode: "wal" | "delete" = "wal"): void {
+  if (path !== ":memory:") {
+    if (journalMode === "delete") database.run(sql`PRAGMA journal_mode = DELETE`);
+    else enableWal(() => database.run(sql`PRAGMA journal_mode = WAL`));
+  }
   database.run(sql`PRAGMA foreign_keys = ON`);
   database.run(sql.raw(`PRAGMA synchronous = ${writerSynchronous}`));
   database.run(sql`PRAGMA secure_delete = ON`);
@@ -123,13 +126,13 @@ export function commitDurably<T>(client: Database.Database, write: () => T): T {
 }
 
 /** Open the Node-owned SQLite database without applying Rerail's project schema. */
-export function openSqliteDatabase(path: string, options: OpenRerailDatabaseOptions = {}): RerailDatabase {
+export function openSqliteDatabase(path: string, options: OpenRerailDatabaseOptions & { journalMode?: "wal" | "delete" } = {}): RerailDatabase {
   const readonly = options.readonly === true;
   const database = connectSqlite(path, readonly);
   try {
     if (!readonly) {
-      keepFilesPrivate(dirname(path), [basename(path)]);
-      prepareWriter(database);
+      if (path !== ":memory:") keepFilesPrivate(dirname(path), [basename(path)]);
+      prepareWriter(database, path, options.journalMode);
     }
     return database;
   } catch (error) {
@@ -442,8 +445,8 @@ function checkBeforeWriting(database: RerailDatabase, path: string, supported: n
   // A plain read: the WAL switch cannot run inside a transaction, so the stamp is read again under the lock.
   const refusal = schemaRefusal(path, schemaStamp(database), supported);
   if (refusal !== undefined) throw new Error(refusal);
-  keepRerailHomeFilesPrivate(dirname(path), [basename(path)]);
-  prepareWriter(database);
+  if (path !== ":memory:") keepRerailHomeFilesPrivate(dirname(path), [basename(path)]);
+  prepareWriter(database, path);
 }
 
 /**

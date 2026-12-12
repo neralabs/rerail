@@ -21,6 +21,9 @@ impl JITBuilder {
     pub fn with_flags(_: &[(&str, &str)], _: LibcallNames) -> ModuleResult<Self> {
         no_jit()
     }
+    pub fn with_isa(_: std::sync::Arc<dyn isa::TargetIsa>, _: LibcallNames) -> Self {
+        unreachable!("no JIT on wasm32")
+    }
     pub fn symbol<K: Into<String>>(&mut self, _: K, _: *const u8) -> &mut Self {
         self
     }

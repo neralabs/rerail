@@ -46,7 +46,7 @@
 
 // ---- the lookup --------------------------------------------------------------------------------------------------
 .decl lookup_name(x: symbol) extensible
-.decl lookup_ask(n: node, x: symbol) extensible
+.decl lookup_ask(n: node, x: symbol) no_inline extensible
 .decl lookup_builtin(n: node, x: symbol)
 lookup_builtin(n, x) :- lookup_ask(n, x), builtin(x), !lookup_seen(n, x).
 .decl lookup_seen(n: node, x: symbol)
@@ -74,10 +74,9 @@ lookup_run(n, s) :- lookup_at(n), lookup_host(n, h), !nearest(n, _, lscope), loo
 lookup_at(h) :- lookup_chain(_, _, s), kind(s, k), comp_scope(k), lookup_host(s, h), !nearest(s, _, lscope).
 .decl lookup_outside(n: node, c: node)
 lookup_outside(n, c) :- first_for(c, fc), field(fc, "right", e), (n = e ; within(n, e)), nearest(n, c, lscope).
-lookup_outside(n, f) :- field(f, "parameters", ps), within(n, ps), nearest(n, f, lscope).
-lookup_outside(n, f) :- kind(f, "function_definition"), field(f, "return_type", t), (n = t ; within(n, t)),
-    nearest(n, f, lscope).
-lookup_outside(n, c) :- kind(c, "class_definition"), field(c, "superclasses", b), within(n, b), nearest(n, c, lscope).
+lookup_outside(n, f) :- nearest_in_field(n, f, lscope, "parameters").
+lookup_outside(n, f) :- kind(f, "function_definition"), nearest_in_field(n, f, lscope, "return_type").
+lookup_outside(n, c) :- kind(c, "class_definition"), nearest_in_field(n, c, lscope, "superclasses").
 .decl lookup_in_default(p: node, o: node)  // p is in a parameter default of o
 lookup_in_default(p, o) :- field(o, "parameters", ps), child(ps, q, _), field(q, "value", v), (p = v ; within(p, v)).
 // lookup_chain(n, x, s): the scopes the lookup of x from n visits: n's, then outwards, class bodies passed over.
@@ -95,6 +94,8 @@ lookup_open(q, p) :- lookup_chain(_, _, s), lookup_host(s, h), lookup_run(h, q),
 .decl lookup_done(n: node, s: node)
 lookup_done(n, s) :- lookup_chain(n, x, s), lookup_chain(n, x, f), (kind(f, "function_definition") ; kind(f, "lambda")),
     within(f, s).
+.shape within bound f
+.shape lookup_chain bound s, x
 lookup_done(n, s) :- lookup_chain(n, _, s), typedef_node(n).
 
 // lookup_bind(s, x, site, how): a binding of x in scope s, where it is written (no `global` moves it).
@@ -135,8 +136,8 @@ lookup_sees(n, s, site, how) :- lookup_chain(n, x, s), lookup_bind(s, x, site, h
     !lookup_done(n, s), lookup_file(n, p), earlier(site, p), !within(p, site), !lookup_late(p, site).
 // lookup_late(p, t): Ruff binds target t after it evaluates p: the iterable of t's `for` loop, the value of t's walrus.
 .decl lookup_late(p: node, t: node)
-lookup_late(p, t) :- lookup_file(_, p), nearest(t, f, "for_statement"), field(f, "right", e), (p = e ; within(p, e)),
-    field(f, "left", l), (t = l ; within(t, l)).
+lookup_late(p, t) :- lookup_file(_, p), lookup_bind(_, _, t, _), nearest_in_field(t, f, "for_statement", "left"),
+    field(f, "right", e), (p = e ; within(p, e)).
 lookup_late(p, t) :- lookup_file(_, p), kind(w, "named_expression"), field(w, "name", t), within(p, w).
 
 // ---- calls -------------------------------------------------------------------------------------------------------
@@ -158,6 +159,28 @@ lookup_builtin_call(c, x) :- kind(c, "call"), field(c, "function", g), unparen(g
     builtin_at(m, x), lookup_name(x).
 .decl lookup_str_call(c: node, x: symbol)
 lookup_str_call(c, x) :- lookup_callee(c, f, x), typedef_node(c), lookup_builtin(f, x).
+// Per-host-string builtin lookup for string type definitions whose tape values may be shared across scopes
+// (e.g. `a: "dict({})"` at module level beside `def f(dict): x: "dict({})"`).
+.decl lookup_str_top(n: node, p: node)
+lookup_str_top(n, p) :- lookup_host(n, p), !typedef_node(p).
+lookup_str_top(n, p) :- lookup_host(n, h), typedef_node(h), lookup_str_top(h, p).
+lookup_at(p) :- lookup_str_top(_, p).
+.decl lookup_str_chain(n: node, x: symbol, p: node, s: node)
+lookup_str_chain(n, x, p, s) :- lookup_ask(n, x), typedef_node(n), lookup_str_top(n, p), !nearest(n, _, lscope),
+    lookup_run(p, s).
+lookup_str_chain(n, x, p, s) :- lookup_ask(n, x), typedef_node(n), lookup_str_top(n, p), nearest(n, _, lscope),
+    lookup_run(n, s).
+lookup_str_chain(n, x, p, q) :- lookup_str_chain(n, x, p, s), nearest(s, q, lfscope).
+lookup_str_chain(n, x, p, q) :- lookup_str_chain(n, x, p, s), kind(s, k), comp_scope(k), !nearest(s, _, lscope),
+    lookup_run(p, r), lookup_open(r, q).
+.decl lookup_str_seen(n: node, x: symbol, p: node)
+lookup_str_seen(n, x, p) :- lookup_str_chain(n, x, p, s), lookup_bind(s, x, _, how), how != "comp", how != "except".
+lookup_str_seen(n, x, p) :- lookup_str_chain(n, x, p, s), lookup_bind(s, x, site, "comp"), lookup_sees(n, s, site, "comp").
+lookup_str_seen(n, x, p) :- lookup_ask(n, x), typedef_node(n), lookup_str_top(n, p), tp_name(o, x), within(p, o),
+    !lookup_in_default(p, o).
+.decl lookup_str_call_at(c: node, x: symbol, p: node)
+lookup_str_call_at(c, x, p) :- lookup_callee(c, f, x), typedef_node(c), lookup_str_top(f, p), builtin(x),
+    !lookup_str_seen(f, x, p).
 
 // ---- arguments ---------------------------------------------------------------------------------------------------
 .decl lookup_ccall(c: node)  // the calls these relations know: of a lookup_name, or of `builtins.x`
@@ -175,10 +198,12 @@ lookup_two(c) :- lookup_item(c, _, i), lookup_item(c, _, j), i < j.
 lookup_only(c, m) :- lookup_item(c, a, _), lookup_pos(a), !lookup_two(c), unparen(a, m).
 lookup_only(c, g) :- lookup_ccall(c), field(c, "arguments", g), kind(g, "generator_expression").
 .decl lookup_first(c: node, a: node)
-lookup_first(c, m) :- lookup_item(c, a, j), lookup_pos(a), !lookup_earlier_arg(c, j), unparen(a, m).
+lookup_first(c, m) :- lookup_item(c, a, j), lookup_pos(a), lookup_first_idx(c, j), unparen(a, m).
 lookup_first(c, g) :- lookup_ccall(c), field(c, "arguments", g), kind(g, "generator_expression").
-.decl lookup_earlier_arg(c: node, j: number)  // an argument before position j is positional or `*xs`
-lookup_earlier_arg(c, j) :- lookup_item(c, _, j), lookup_item(c, b, i), i < j, (lookup_pos(b) ; kind(b, "list_splat")).
+.decl lookup_pos_or_splat(c: node, i: number)
+lookup_pos_or_splat(c, i) :- lookup_item(c, b, i), (lookup_pos(b) ; kind(b, "list_splat")).
+.decl lookup_first_idx(c: node, j: number)
+lookup_first_idx(c, j) :- lookup_pos_or_splat(c, _), j = min i : { lookup_pos_or_splat(c, i) }.
 .decl lookup_nkw0(c: node)
 lookup_nkw0(c) :- lookup_ccall(c), !lookup_kw(c).
 .decl lookup_kw(c: node)

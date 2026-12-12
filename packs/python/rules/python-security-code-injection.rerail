@@ -1,4 +1,5 @@
 .policy "python-security-code-injection" revision 1
+.engine "0.3.0"
 .description "Never let client request data reach Python evaluation, imports, pickle-style or unsafe YAML deserializers, or a template's source; parse it as data instead."
 .language python
 .mode steer
@@ -66,8 +67,12 @@ DjangoTemplateSource(c, cn, what, p, l) :- ci_sink(c, "template", _), ci_django_
 DjangoTemplateSource(c, cn, what, p, l) :- ci_fs_sink(c, _), pt_tm(c, ct), ci_xfs(ct, "dj"), sec_xfirst("fs", ct, k),
     sec_src_info(k, what, p, l), ci_callee_text(c, cn).
 // The functions that run code are this rule's sinks: a validator-named one is no check.
-sec_sink_fn(gq) :- ci_sink(c, _, _), nearest(c, g, fdef), pt_def(g, gq).
-sec_sink_fn(gq) :- ci_fs_sink(c, _), pt_tm(c, ct), ci_xfs(ct, _), nearest(c, g, fdef), pt_def(g, gq).
+.decl ci_sink_fn_at(d: doc, g: symbol) staged
+ci_sink_fn_at(d, gq) :- ci_sink(c, _, _), nearest(c, g, fdef), pt_def(g, gq), docof(c, d).
+.decl ci_fs_fn_at(d: doc, c: symbol, g: symbol)
+ci_fs_fn_at(d, ct, gq) :- ci_fs_sink(c, _), pt_tm(c, ct), nearest(c, g, fdef), pt_def(g, gq), docof(c, d).
+sec_sink_fn(gq) :- ci_sink_fn_at(_, gq).
+sec_sink_fn(gq) :- ci_fs_fn_at(_, ct, gq), ci_xfs(ct, _).
 
 // What each sink takes (sec_tainted): sink call c, outside test code, takes argument a, which holds client data,
 // unless a is a value its function checked (ci_checked); a check call of the run passes it through a gate that holds
@@ -79,7 +84,7 @@ sec_fhit(fam, c, g) :- ci_sink(c, fam, a), ci_live(c, a), sec_tainted(a, _), sec
     !ci_hmac_fam(fam, a).
 sec_fhit("fs", c, o) :- ci_fs_sink(c, a), ci_live(c, a), sec_tainted(a, o), !sec_echk_any("cic", a).
 sec_fhit("fs", c, g) :- ci_fs_sink(c, a), ci_live(c, a), sec_tainted(a, _), sec_egate("cic", "t", a, g).
-sec_gin(g, o) :- (ci_sink(_, _, a) ; ci_fs_sink(_, a)), sec_tainted(a, o), sec_egate("cic", "t", a, g).
+sec_gin(d, g, o) :- (ci_sink(_, _, a) ; ci_fs_sink(_, a)), sec_tainted(a, o), sec_egate("cic", "t", a, g), docof(a, d).
 // ci_live(c, a): code argument a of call c, outside test code, is not checked.
 .decl ci_live(c: node, a: node)
 ci_live(c, a) :- (ci_sink(c, _, a) ; ci_fs_sink(c, a)), docof(c, d), !sec_test_doc(d), !ci_checked(a).
@@ -167,8 +172,8 @@ ci_yaml_loader(c, v) :- sec_arg(c, 1, "", v).
 // from one (the phase py_names), or an expression naming one (`getattr(yaml, "CSafeLoader", yaml.SafeLoader)`).
 .decl ci_safe_loader(v: node)
 ci_safe_loader(v) :- sym_of(v, q), ci_safe_loader_q(q).
-ci_safe_loader(v) :- sym_of(v, q), docof(v, d), doc(d, p, _), py_names__reads_at(p, m), py_names__ancestor(m, q, b),
-    ci_safe_loader_q(b).
+ci_safe_loader(v) :- sym_of(v, q), docof(v, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__ancestor(q, _, b), ci_safe_loader_q(b).
 ci_safe_loader(v) :- text(v, t), (contains("SafeLoader", t) ; contains("BaseLoader", t)).
 .decl ci_safe_loader_q(q: symbol)
 ci_safe_loader_q(cat(m, l)) :- (m = "yaml." ; m = "yaml.loader." ; m = "yaml.cyaml."),
@@ -207,37 +212,40 @@ ci_env_kind(r, ek, cat("M|", q)) :- ci_env_cand(r), kind(r, "identifier"), sym_o
 ci_env_cand(r) :- ci_fs(_, r).
 ci_env_cand(v) :- ci_env_cand(r), kind(r, "identifier"), text(r, x), look(r, x, h), asg(h, x, v0, _), unparen(v0, v).
 ci_env_cand(v) :- modnode(_, m), asg(m, _, v0, _), unparen(v0, v).
-// ci_modvar(q, ek, o): module variable q of this file (`<module>.<x>`) is bound to an environment of kind ek, by o.
-.decl ci_modvar(q: symbol, ek: symbol, o: symbol)
-ci_modvar(cat(mq, cat(".", x)), ek, o) :- modnode(_, m), modname(m, mq), asg(m, x, v0, _), unparen(v0, v),
+// ci_modvar(d, q, ek, o): module variable q of this file (`<module>.<x>`) is bound to an environment of kind ek, by o.
+.decl ci_modvar(d: doc, q: symbol, ek: symbol, o: symbol) 
+ci_modvar(d, cat(mq, cat(".", x)), ek, o) :- modnode(d, m), modname(m, mq), asg(m, x, v0, _), unparen(v0, v),
     ci_env_kind(v, ek, o).
 // ci_xvar(q, ek): module variable q is an environment of kind ek: by its module's own binding, or through the module
 // variables it names, across files by qualified name (`from app.templating import env`, decision 0691: a module's
 // variable read in another file is a meant crossing, keyed by symbol), so it is declared cross_file.
-.decl ci_xvar(q: symbol, ek: symbol) cross_file
-ci_xvar(q, ek) :- ci_modvar(q, ek, "T").
-ci_xvar(q, ek) :- ci_modvar(q, ek, o), match("M\\|(?<q2>.*)", o), ci_xvar(q2, ek).
+.decl ci_xvar(q: symbol, ek: symbol) cross_file 
+ci_xvar(q, ek) :- ci_modvar(_, q, ek, "T").
+ci_xvar(q, ek) :- ci_modvar(_, q, ek, o), match("M\\|(?<q2>.*)", o), ci_xvar(q2, ek).
+// ci_env_at(d, r, ek, o): `from_string` receiver r, by its term, is an environment of kind ek by o.
+.decl ci_env_at(d: doc, r: symbol, ek: symbol, o: symbol) 
+ci_env_at(d, rt, ek, o) :- ci_fs(_, r), ci_env_kind(r, ek, o), pt_tm(r, rt), docof(r, d).
 // ci_xek(r, ek): `from_string` receiver r, by its term, is an environment of kind ek.
-.decl ci_xek(r: symbol, ek: symbol) cross_file
-ci_xek(rt, ek) :- ci_fs(_, r), ci_env_kind(r, ek, "T"), pt_tm(r, rt).
-ci_xek(rt, ek) :- ci_fs(_, r), ci_env_kind(r, ek, o), match("M\\|(?<q>.*)", o), ci_xvar(q, ek), pt_tm(r, rt).
-// ci_fs_at(c, r): `from_string` call c on receiver r, by their terms. ci_fs_named(c): its receiver is named like an
+.decl ci_xek(r: symbol, ek: symbol) cross_file 
+ci_xek(rt, ek) :- ci_env_at(_, rt, ek, "T").
+ci_xek(rt, ek) :- ci_env_at(_, rt, ek, o), match("M\\|(?<q>.*)", o), ci_xvar(q, ek).
+// ci_fs_at(d, c, r): `from_string` call c on receiver r, by their terms. ci_fs_named(d, c): its receiver is named like an
 // environment, in a file that builds no sandbox.
-.decl ci_fs_at(c: symbol, r: symbol)
-ci_fs_at(ct, rt) :- ci_fs(c, r), pt_tm(c, ct), pt_tm(r, rt).
-.decl ci_fs_named(c: symbol)
-ci_fs_named(ct) :- ci_fs(c, r), ci_env_named(r), docof(c, d), !ci_sandbox_doc(d), pt_tm(c, ct).
+.decl ci_fs_at(d: doc, c: symbol, r: symbol) 
+ci_fs_at(d, ct, rt) :- ci_fs(c, r), pt_tm(c, ct), pt_tm(r, rt), docof(c, d).
+.decl ci_fs_named(d: doc, c: symbol) 
+ci_fs_named(d, ct) :- ci_fs(c, r), ci_env_named(r), docof(c, d), !ci_sandbox_doc(d), pt_tm(c, ct).
 // ci_xfs(c, how): `from_string` call c is a sink: of a Django template (how "dj") or another ("tpl").
-.decl ci_xfs(c: symbol, how: symbol) cross_file
-ci_xfs(ct, "dj") :- ci_fs_at(ct, rt), ci_xek(rt, "dj"), !ci_xek(rt, "sb").
-ci_xfs(ct, "tpl") :- ci_fs_at(ct, rt), ci_xek(rt, "env"), !ci_xek(rt, "sb"), !ci_xek(rt, "dj").
-ci_xfs(ct, "tpl") :- ci_fs_at(ct, rt), ci_fs_named(ct), !ci_xek(rt, "sb"), !ci_xek(rt, "dj").
+.decl ci_xfs(c: symbol, how: symbol) cross_file staged
+ci_xfs(ct, "dj") :- ci_fs_at(_, ct, rt), ci_xek(rt, "dj"), !ci_xek(rt, "sb").
+ci_xfs(ct, "tpl") :- ci_fs_at(_, ct, rt), ci_xek(rt, "env"), !ci_xek(rt, "sb"), !ci_xek(rt, "dj").
+ci_xfs(ct, "tpl") :- ci_fs_at(_, ct, rt), ci_fs_named(_, ct), !ci_xek(rt, "sb"), !ci_xek(rt, "dj").
 // ci_env_callee(f): callee f builds a template environment: a library class, or a class of the run deriving from
 // jinja2's Environment that no sandbox class is an ancestor of (the phase py_names).
 .decl ci_env_callee(f: node)
 ci_env_callee(f) :- sym_of(f, q), ci_env_class(q).
-ci_env_callee(f) :- sec_run_class(f, q), docof(f, d), doc(d, p, _), py_names__reads_at(p, m),
-    py_names__ancestor(m, q, b), ci_env_class0(b), !ci_sandbox_callee(f).
+ci_env_callee(f) :- sec_run_class(f, q), docof(f, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__ancestor(q, _, b), ci_env_class0(b), !ci_sandbox_callee(f).
 .decl ci_env_class(q: symbol)
 ci_env_class("jinja2.Environment"). ci_env_class("jinja2.environment.Environment").
 ci_env_class("jinja2.nativetypes.NativeEnvironment"). ci_env_class("django.template.Engine").
@@ -255,12 +263,12 @@ ci_env_named(r) :- leaf_name(r, x), (icontains("env", x) ; icontains("engine", x
 ci_sandbox_call(r) :- kind(r, "call"), field(r, "function", f), ci_sandbox_callee(f).
 .decl ci_sandbox_callee(f: node)
 ci_sandbox_callee(f) :- sym_of(f, q), ci_sandbox_class(q).
-ci_sandbox_callee(f) :- sym_of(f, q), docof(f, d), doc(d, p, _), py_names__reads_at(p, m), py_names__ancestor(m, q, b),
-    ci_sandbox_class(b).
+ci_sandbox_callee(f) :- sym_of(f, q), docof(f, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__ancestor(q, _, b), ci_sandbox_class(b).
 .decl ci_sandbox_class(q: symbol)
 ci_sandbox_class("jinja2.sandbox.SandboxedEnvironment"). ci_sandbox_class("jinja2.sandbox.ImmutableSandboxedEnvironment").
 // ci_sandbox_doc(d): document d builds a sandboxed environment, so its unresolved environment receivers may be one.
-.decl ci_sandbox_doc(d: number)
+.decl ci_sandbox_doc(d: doc)
 ci_sandbox_doc(d) :- ci_sandbox_call(c), docof(c, d).
 
 // ---- verified payloads -------------------------------------------------------------------------------------------

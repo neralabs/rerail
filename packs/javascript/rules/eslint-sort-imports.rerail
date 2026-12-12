@@ -1,4 +1,5 @@
 .policy "eslint-sort-imports" revision 3
+.engine "0.3.0"
 .description "Sort import declarations by import style and then alphabetically, and list the names inside each import alphabetically."
 .language typescript
 .mode steer
@@ -33,7 +34,7 @@ member_syntax(i, s) :- member_at(i, m, 0), !kind(m, "namespace_import"), n = cou
 // Options, all off by default: ignoreCase, ignoreDeclarationSort, ignoreMemberSort and allowSeparatedGroups
 // are "true" or unset. memberSyntaxSortOrder lists the four syntaxes; option_item keeps its order, one row
 // per element: ("memberSyntaxSortOrder", 0, "none"), …. syntax_pos(s, k) is s's place in it.
-.decl syntax_pos(s: symbol, k: number)
+.decl syntax_pos(s: symbol, k: number) staged
 syntax_pos(s, k) :- option_item("memberSyntaxSortOrder", k, s).
 syntax_pos(s, k) :- default_order(s, k), !option_item("memberSyntaxSortOrder", _, _).
 .decl default_order(s: symbol, k: number)
@@ -51,7 +52,7 @@ key(m, @lower(x)) :- member(_, m, x), option("ignoreCase", "true").
 // (blank, comment, code) starts a new group. By start offset, not tsx/modules' import_prev: the engine gives no
 // visit_index for TypeScript, so import_prev has no rows (NOTES-javascript-03).
 .decl prev(i: node, p: node)
-prev(i, p) :- !option("ignoreDeclarationSort", "true"), before(i, p), line(i, a), end_line(p, b),
+prev(i, p) :- !option("ignoreDeclarationSort", "true"), before(i, p), node_line_number(i, a), node_end_line_number(p, b),
     (a - b - 1 <= 0 ; !option("allowSeparatedGroups", "true")).
 .decl before(i: node, p: node)  // p is the import declaration just before i in its file
 before(i, p) :- import_decl(i), node(d, i, _, si, _), j = max s : { import_decl(o), node(d, o, _, s, _), s < si },

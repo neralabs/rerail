@@ -1,4 +1,5 @@
 .policy "ruff-ann401-any-type" revision 3
+.engine "0.3.0"
 .description "Use a specific type instead of Any in function signatures; Any switches off type checking for every value that passes through it."
 .language python
 .mode steer

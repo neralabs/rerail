@@ -228,7 +228,7 @@ fn is_space(c: char) -> bool {
 
 pub struct Lexer<'s> {
     pub src: &'s [u8],
-    pub blocks: Blocks<'s>,
+    pub blocks: Blocks,
 }
 
 impl<'s> Lexer<'s> {
@@ -276,7 +276,12 @@ impl<'s> Lexer<'s> {
                     at = i;
                 }
                 c if c >= 0x80 => match decode(self.src, at) {
-                    Some((c, n)) if is_space(c) => at += n,
+                    Some((c, n)) if is_space(c) => {
+                        if is_name_char(c) {
+                            return Err(Refusal::Lex(at as u32));
+                        }
+                        at += n;
+                    }
                     _ => return Ok(at),
                 },
                 _ => return Ok(at),
@@ -333,6 +338,15 @@ impl<'s> Lexer<'s> {
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 let end = self.name_end(s)?;
+                if matches!(c, b'e' | b'E') {
+                    // tree-sitter-php's `float` regex starts with `\d*`, so `[eE][+-]?\d+(_\d+)*`
+                    // can lex as `float` where `float` is valid (`e3`, `e+1`).
+                    let k = if matches!(next, b'+' | b'-') { s + 2 } else { s + 1 };
+                    let exp = self.run(k, |b| b.is_ascii_digit());
+                    if exp > k && exp >= end {
+                        return refuse;
+                    }
+                }
                 return Ok((Name, end, word(self.src, s, end)));
             }
             b'0'..=b'9' => return self.number(s),

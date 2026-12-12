@@ -1,4 +1,5 @@
 .policy "prisma-practice-one-client" revision 1
+.engine "0.3.0"
 .description "Create PrismaClient once per process: never per call in a route handler, server action or request helper, and in a Next.js app cache the module-level client on globalThis."
 .language typescript
 .mode log
@@ -56,7 +57,7 @@ UncachedNextClient(n) :- poc_ctor(n, d), !poc_offline(d), poc_next_doc(d), !poc_
 
 // poc_http_driver(d): d builds its client on a driver adapter that speaks HTTP, or on Prisma Accelerate, which keep
 // no connection pool open: a copy per hot reload costs nothing.
-.decl poc_http_driver(d: number)
+.decl poc_http_driver(d: doc)
 poc_http_driver(d) :- poc_ctor(_, d), import_binding(sp, _, s, x), docof(sp, d),
     (s = "@prisma/adapter-planetscale" ; s = "@prisma/adapter-d1" ; s = "@prisma/adapter-libsql" ;
      s = "@prisma/extension-accelerate" ; (s = "@prisma/adapter-neon", x = "PrismaNeonHTTP")).
@@ -64,14 +65,14 @@ poc_http_driver(d) :- poc_ctor(_, d), import_binding(sp, _, s, x), docof(sp, d),
 // poc_exports(d): d exports something (`export …`, `module.exports`, `exports.x =`): a module the app imports. A file
 // that exports nothing is an entry point run on its own (a script running `main()`), not part of the Next.js
 // server's module graph.
-.decl poc_exports(d: number)
+.decl poc_exports(d: doc)
 poc_exports(d) :- poc_ctor(_, d), kind(e, "export_statement"), docof(e, d).
 poc_exports(d) :- poc_ctor(_, d), kind(m, "member_expression"), docof(m, d), field(m, "object", o), text(o, x),
     (x = "module" ; x = "exports"), field(a, "left", l), kind(a, "assignment_expression"), (l = m ; within(m, l)).
 // poc_ctor(n, d): n in document d is `new PrismaClient(...)`: its constructor is imported as PrismaClient (renamed
 // or not, from any module: @prisma/client, a generated folder, a workspace re-export), or destructured from a
 // require() of a module whose name mentions prisma.
-.decl poc_ctor(n: node, d: number)
+.decl poc_ctor(n: node, d: doc)
 poc_ctor(n, d) :- kind(n, "new_expression"), field(n, "constructor", c0), deparen(c0, c), kind(c, "identifier"),
     ref_site(c, sp), poc_class_site(sp), docof(n, d).
 .decl poc_class_site(sp: node)
@@ -88,8 +89,7 @@ poc_up(n, n, n) :- poc_ctor(n, _).
 poc_up(n, r, r) :- poc_root(n, e), kind(dcl, "variable_declarator"), field(dcl, "value", e), ref_site(r, dcl).
 poc_up(n, x, p) :- poc_up(n, x, y), poc_wrap(y, p).
 .decl poc_wrap(x: node, p: node)
-poc_wrap(x, p) :- child(p, x, 0), kind(p, k), (k = "parenthesized_expression" ; k = "as_expression" ;
-    k = "satisfies_expression" ; k = "non_null_expression" ; k = "await_expression").
+poc_wrap(x, p) :- child(p, x, 0), kind(p, k), ks_c800ec_1(k).
 poc_wrap(x, p) :- field(m, "object", x), kind(m, "member_expression"), field(m, "property", q), text(q, "$extends"),
     field(p, "function", m), kind(p, "call_expression").
 // poc_root(n, e): e is a largest expression that carries n's client.
@@ -140,7 +140,7 @@ poc_in_class(f) :- poc_fn(_, f), within(f, b), kind(b, "class_body").
 // poc_next_doc(d): d's package is a Next.js app: its nearest package.json lists next (the root's, when no
 // package.json is nearer). A workspace package that a Next.js app depends on (`packages/db`) is not: its package.json
 // does not say which servers load it.
-.decl poc_next_doc(d: number)
+.decl poc_next_doc(d: doc)
 poc_next_doc(d) :- poc_ctor(_, d), doc(d, p, _), package_for(p, dir), poc_next_pkg(dir).
 poc_next_doc(d) :- poc_ctor(_, d), doc(d, p, _), !poc_has_pkg(p), poc_next_pkg("").
 .decl poc_has_pkg(p: symbol)
@@ -149,12 +149,12 @@ poc_has_pkg(p) :- poc_ctor(_, d), doc(d, p, _), package_for(p, _).
 poc_next_pkg(dir) :- package_field(dir, "dependencies/next", _).
 poc_next_pkg(dir) :- package_field(dir, "devDependencies/next", _).
 // poc_global_cache(d): d reads the global object (`globalThis`, Node's `global`), where the cached client lives.
-.decl poc_global_cache(d: number)
+.decl poc_global_cache(d: doc)
 poc_global_cache(d) :- poc_ctor(_, d), kind(r, "identifier"), docof(r, d), (text(r, "globalThis") ; text(r, "global")),
     !ref_site(r, _).
 // poc_offline(d): d is one-shot or test code by its path: a folder or file named for scripts or tools, or holding a
 // test, seed, migration, mock or benchmark word at a `-`/`_`/`.` or camelCase boundary.
-.decl poc_offline(d: number)
+.decl poc_offline(d: doc)
 poc_offline(d) :- poc_ctor(_, d), path_part(d, s), poc_offline_name(s).
 poc_offline(d) :- poc_ctor(_, d), path_part(d, s),
     match("(?:.*[-_.])?_*(?:tests?|testing|e2e|specs?|mocks?|seeds?|seeders?|migrate|migrations?|bench|benchmarks?|fixtures?)_*(?:[-_.A-Z].*)?", s).
@@ -166,6 +166,11 @@ poc_offline_name("tools"). poc_offline_name("playwright"). poc_offline_name("cyp
 
 // The cases, `upstream/prisma-practice/authored/prisma-practice-one-client/`, read as one repository: each line ending
 // in `// caught` is reported, and no other line.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_c800ec_1(k: symbol)
+ks_c800ec_1("parenthesized_expression"). ks_c800ec_1("as_expression"). ks_c800ec_1("satisfies_expression"). ks_c800ec_1("non_null_expression"). ks_c800ec_1("await_expression").
+
 .test cases exactly
     .fixture "package.json" from "../upstream/prisma-practice/authored/prisma-practice-one-client/package.json"
     .fixture "tsconfig.json" from "../upstream/prisma-practice/authored/prisma-practice-one-client/tsconfig.json"

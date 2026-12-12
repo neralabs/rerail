@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-unsafe-declaration-merging" revision 2
+.engine "0.3.0"
 .description "Don't give a TypeScript class and an interface the same name in one scope; the merge adds the interface's members to the class without checking them."
 .language typescript
 .mode steer

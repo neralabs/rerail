@@ -1,5 +1,4 @@
 .policy "ruff-int001-f-string-in-get-text-func-call" revision 1
-.guests off
 .description "Pass a constant template to a gettext call and format the translated result; an f-string is evaluated before the catalog lookup."
 .language python
 .mode steer
@@ -11,7 +10,7 @@
 // INT001(n): a finding at node n, from clause `f-string-in-gettext-call`.
 // Each rule below is one way the JSON `rule` can match.
 // Columns after `at` are the metavariables the JSON's message, anchor or `each` names: one finding per distinct row.
-.violation INT001(at: loc, arg: node) "Translate a constant template, then format the result: `_(\"Hello, %s!\") % name`, not `_(f\"Hello, {{name}}!\")`. Leave it if the callee is not a translation function or the text is a computed catalog key."
+.violation INT001(at: node, arg: node) "Translate a constant template, then format the result: `_(\"Hello, %s!\") % name`, not `_(f\"Hello, {{name}}!\")`. Leave it if the callee is not a translation function or the text is a computed catalog key."
     suppress noqa "INT001"
 INT001(ARG, n) :- int001_target(n), node(_, n, _, _, _), ARG = n.
 INT001(ARG, n) :- int001_in_annotation(n, ARG).
@@ -44,7 +43,7 @@ int001_target(n) :-
 
 // in_annotation(n): the JSON util `in-annotation`, used where the JSON says `matches: "in-annotation"`
 //   ARG: metavariable this relation binds for the calling rule
-.decl int001_in_annotation(n: node, arg: loc)
+.decl int001_in_annotation(n: node, arg: node)
 int001_in_annotation(n, ARG) :- (kind(n, "string") ; kind(n, "concatenated_string")),
     parsed(n, "annotation", r1), within(c2, r1), int001_alt_4(c2, ARG).
 
@@ -66,6 +65,6 @@ int001_alt_2(n) :- node(_, n, _, _, _), glob("[(,]", n).
 
 // alt_4(n): the JSON `any`: n matches if any one of these rules does
 //   ARG: metavariable this relation binds for the calling rule
-.decl int001_alt_4(n: node, arg: loc)
+.decl int001_alt_4(n: node, arg: node)
 int001_alt_4(n, ARG) :- int001_target(n), ARG = n.
 int001_alt_4(n, ARG) :- int001_in_annotation(n, ARG).

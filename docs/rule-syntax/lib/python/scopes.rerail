@@ -17,7 +17,7 @@
 //   5. Unconditional rebinding: live_def, live_asg (which of several bindings of x survive to the end of the body).
 //   6. Qualified names: qn, then sym_of (python/names follows re-exports through the phase py_names).
 //   7. Interface (after "==== interface"): what rule files use: scope_node, binding, ref_site, sym_of, annotation,
-//      catches, class_def/class_base/subclass/mro_method, the site_* binding filters.
+//      catches, class_def/class_base (by symbol: class_named)/subclass (by document: `subclass(d, q, b)`), the site_* binding filters.
 //   From layers 1-6, rules may also use: bound_in(s, x) (scope s binds x), walk(n, x, s) and look(n, x, s) (the
 //   scopes lookup visits from n, and the one it lands on), miss(n, x) and builtin_ref(n, x) (nothing in the file
 //   binds x), and builtin(x), typing_mod(m), py_keyword(x) (the tables at the end); python/calls also uses
@@ -26,10 +26,11 @@
 // Precision: this is approximate, file-local name resolution, not a type checker. Lookup lands on a scope, and every
 // binding of the name in that scope is a candidate (may-precise); only straight-line rebinding (layer 5) prunes.
 #include "python/syntax.rerail"       // syntax alone: unparen, call_arg, body_stmt, docstring, ...
+#include "python/annotation.rerail"   // before imports: names and imports are one unit, listed after what it includes
 #include "python/imports.rerail"
 
 // Kind sets used with `nearest`/`within`. `scope` is every node that opens a Python scope.
-.decl scope(kind: symbol)
+.decl scope(kind: symbol) staged
 scope("module"). scope("function_definition"). scope("class_definition").
 scope("lambda").
 // `fscope` is the scopes a nested reference can see. Python skips class bodies when resolving names from inside a
@@ -55,13 +56,9 @@ lfscope(k) :- comp_scope(k).
 .decl first_for(c: node, fc: node)
 first_for(c, fc) :- comp_scope(k), kind(c, k), child(c, fc, i), kind(fc, "for_in_clause"),
     count : { child(c, g, j), kind(g, "for_in_clause"), j < i } = 0.
-// first_iter(c, e): e is the iterable of comprehension c's first `for` clause, which runs in the enclosing scope.
-.decl first_iter(c: node, e: node)
-// Built from the comprehensions (comp_scope binds their kinds), so it is no filter the inliner folds into a reader.
-first_iter(c, e) :- comp_scope(k), kind(c, k), first_for(c, fc), field(fc, "right", e).
 
 // modnode(d, m): m is the root "module" node of document d.
-.decl modnode(d: number, m: node)
+.decl modnode(d: doc, m: node) no_inline
 modnode(d, m) :- node(d, m, "module", _, _).
 // modname(m, q): module node m has the dotted module name q (e.g. "pkg.sub.mod"), from the document facts.
 .decl modname(m: node, q: symbol)
@@ -73,10 +70,16 @@ modname(m, q) :- modnode(d, m), doc(d, _, q).
 // any `name` field (the name of a def/class or the keyword in `f(k=1)`), which are not reads.
 .decl nameref(n: node, x: symbol)
 nameref(n, x) :- kind(n, "identifier"), text(n, x), !field(_, "attribute", n), !field(_, "name", n),
-    !kwpat_key(n).
+    !kwpat_key(n), !pat_tail(n).
+.form nameref tape.text args identifier / attribute name reads kwpat_key pat_tail
 // kwpat_key(n): the attribute name `x` in the class pattern `case Point(x=px)`, which is not a name read.
 .decl kwpat_key(n: node)
 kwpat_key(n) :- kind(k, "keyword_pattern"), child(k, n, 0).
+// pat_tail(n): a later part of a dotted class or value pattern, `PathLike` in `case os.PathLike()` and `sep` in
+// `case os.sep`: an attribute of the first name, not a name read.
+.decl pat_tail(n: node)
+pat_tail(n) :- kind(d, "dotted_name"), child(d, n, i), i > 0, child(p, d, _),
+    kind(p, kk_1), ks_47d746_1(kk_1).
 // rdefn(s, x, f): `def x(...)` or `class x:` statement f sits directly in scope s, so it binds x there.
 // e.g. in `def outer(): def inner(): ...`, rdefn(outer, "inner", <inner's def>).
 .decl rdefn(s: node, x: symbol, f: node)
@@ -87,10 +90,17 @@ rdefn(s, x, f) :- kind(f, "class_definition"), field(f, "name", nm), text(nm, x)
 .decl rasg(s: node, x: symbol, r: node, a: node)
 rasg(s, x, r, a) :- kind(a, "assignment"), field(a, "left", l), kind(l, "identifier"), text(l, x), field(a, "right", r), nearest(a, s, scope).
 // param(f, x, i): function f's i-th parameter is named x. First rule: a bare `x`. Second: a wrapped one whose
-// first child is the identifier: `x: int`, `x=1`, `x: int = 1`, `*x`, `**x`.
+// first child is the identifier: `x: int`, `x=1`, `x: int = 1`, `*x`, `**x`. Third: `*x: int`.
 .decl param(f: node, x: symbol, i: number)
-param(f, x, i) :- field(f, "parameters", ps), child(ps, p, i), kind(p, "identifier"), text(p, x).
-param(f, x, i) :- field(f, "parameters", ps), child(ps, p, i), child(p, id, 0), kind(id, "identifier"), text(id, x).
+param(f, x, i) :- param_list(f, ps), child(ps, p, i), kind(p, "identifier"), text(p, x).
+param(f, x, i) :- param_list(f, ps), child(ps, p, i), child(p, id, 0), kind(id, "identifier"), text(id, x).
+// Third: a typed splat, `*x: int` and `**x: int`, whose first child is the splat.
+param(f, x, i) :- param_list(f, ps), child(ps, p, i), kind(p, "typed_parameter"), child(p, sp, 0),
+    child(sp, id, 0), kind(id, "identifier"), text(id, x).
+// param_list(f, ps): f's parameter list. Only a function and a lambda have one (the grammar's `parameters` field), and
+// naming them starts the joins at the functions: from `kind(p, "identifier")` they went through every name.
+.decl param_list(f: node, ps: node)
+param_list(f, ps) :- (kind(f, "function_definition") ; kind(f, "lambda")), field(f, "parameters", ps).
 // Targets whose value is not tracked: patterns, loop and comprehension variables, `with`/`except` names, walrus,
 // augmented assignment, and names a `global`/`nonlocal` declaration hands to another scope.
 // patkind(k): node kinds that destructure: `a, b = ...`, `[a, *rest] = ...`, `(a, b) = ...`.
@@ -144,10 +154,19 @@ star(s) :- kind(i, "import_from_statement"), child(i, w, _), kind(w, "wildcard_i
 // `global x` / `nonlocal x`: the scope's bindings of x are the module's / the enclosing function's.
 // decl(s, x, t): scope s declares x global (t = the module node) or nonlocal (t = nearest enclosing function or
 // module scope, skipping classes). e.g. `def f(): global n; n = 1` assigns the module's n, not a local.
-// Simplification: nonlocal takes the nearest enclosing fscope, not the nearest one that actually binds x.
 .decl decl(s: node, x: symbol, t: node)
 decl(s, x, m) :- kind(g, "global_statement"), child(g, i, _), text(i, x), nearest(g, s, scope), docof(g, d), modnode(d, m).
-decl(s, x, p) :- kind(g, "nonlocal_statement"), child(g, i, _), text(i, x), nearest(g, s, scope), nearest(s, p, fscope).
+// nonlocal: the nearest enclosing function that binds x itself, past one that declares x `nonlocal` too.
+decl(s, x, t) :- nl_try(s, x, t), nl_owns(t, x).
+.decl rnl(s: node, x: symbol)
+rnl(s, x) :- kind(g, "nonlocal_statement"), child(g, i, _), text(i, x), nearest(g, s, scope).
+.decl nl_try(s: node, x: symbol, p: node)
+nl_try(s, x, p) :- rnl(s, x), nearest(s, p, fscope), !kind(p, "module").
+nl_try(s, x, q) :- nl_try(s, x, p), !nl_owns(p, x), nearest(p, q, fscope), !kind(q, "module").
+// nl_owns(p, x): function p binds x as its own (a raw binding or a parameter, with no `nonlocal x` in p).
+.decl nl_owns(p: node, x: symbol)
+nl_owns(p, x) :- rbound(p, x), !rnl(p, x).
+nl_owns(p, x) :- param(p, x, _), !rnl(p, x).
 // rbound(s, x): some raw binding of x sits syntactically in s (parameters are excluded: they cannot be global).
 .decl rbound(s: node, x: symbol)
 rbound(s, x) :- rdefn(s, x, _).
@@ -194,49 +213,129 @@ bound_in(c, x) :- kind(c, "class_definition"), (x = "__qualname__" ; x = "__modu
 // assignment" check), which is why bound_in ignores statement order.
 .decl walk(n: node, x: symbol, s: node)
 walk(n, x, s) :- nameref(n, x), wstart(n, s), !tp_ref(n, x).
-walk(n, x, p) :- walk(n, x, s), !bound_in(s, x), nearest(s, p, lfscope).
+walk(n, x, p) :- walk(n, x, s), !bound_in(s, x), !gbefore(n, x, s), scope_up(s, p).
+walk(n, x, p) :- walk(n, x, s), cls_late(n, x, s), scope_up(s, p).
+// gbefore(n, x, s): s declares x `global` and binds it before read n. Ruff records that binding in s too (flagged
+// global), and a read after it stops there: the walk ends at s (look below), as W's does. A read before any such
+// binding sees only the `global` statement and continues in the module. A read in an assignment's own value is
+// before that assignment.
+.decl gbefore(n: node, x: symbol, s: node)
+gbefore(n, x, s) :- gbind(s, x, b), nameref(n, x), b < n, !within(n, b).
+.decl gbind(s: node, x: symbol, b: node)
+gbind(s, x, b) :- decl(s, x, m), kind(m, "module"), rasg(s, x, _, b).
+gbind(s, x, b) :- decl(s, x, m), kind(m, "module"), rdefn(s, x, b).
+gbind(s, x, t) :- decl(s, x, m), kind(m, "module"), tgt(t), kind(t, "identifier"), text(t, x), tscope(t, s).
+// cls_late(n, x, s): read n in class body s, which binds x only after n (`f = f`: the class's f is not made yet). A
+// class body runs in order, so the read is looked up outside. A binding with no node (a `for` target, an import)
+// counts as early.
+.decl cls_late(n: node, x: symbol, s: node)
+cls_late(n, x, s) :- cls_read(n, x, s), bound_in(s, x), !cls_early(n, x, s),
+    !otgt(s, x), !ibind(s, x, _), x != "__qualname__", x != "__module__".
+.decl cls_early(n: node, x: symbol, s: node)
+cls_early(n, x, s) :- cls_read(n, x, s), defn(s, x, f), f < n.
+cls_early(n, x, s) :- cls_read(n, x, s), asg(s, x, _, a), a < n, !within(n, a).
+// cls_read(n, x, s): read n of x, looked up from class body s: the few reads the two above ask about, keyed by the
+// class and the name together, so a class's definitions and assignments meet only its reads of their names.
+.decl cls_read(n: node, x: symbol, s: node) no_inline
+cls_read(n, x, s) :- wstart(n, s), kind(s, "class_definition"), nameref(n, x).
 // wstart(n, s): where the lookup of n starts: its nearest scope or comprehension, except that a comprehension's
 // first iterable is looked up from the scope around the comprehension. (One level: an iterable nested in another
-// comprehension's first iterable starts at the outer comprehension.) A name parsed from a string annotation starts
-// where the string sits.
+// comprehension's first iterable starts at the outer comprehension.) A name in a string annotation's tree starts
+// where the string sits (`ann_start` below).
 .decl wstart(n: node, s: node)
-wstart(n, s) :- nameref(n, _), nearest(n, s, lscope), kind(s, k), scope(k).
-wstart(n, c) :- nameref(n, _), nearest(n, c, lscope), kind(c, k), comp_scope(k), !in_first_iter(n, c).
-wstart(n, s) :- in_first_iter(n, c), nearest(c, s, lscope).
-wstart(n, s) :- nameref(n, _), parsed_in(n, h), nearest(h, s, lscope), kind(s, k), scope(k).
-wstart(n, c) :- nameref(n, _), parsed_in(n, h), nearest(h, c, lscope), kind(c, k), comp_scope(k).
+// One start a reference: the rules are apart, by `def_outside` and `in_first_iter` against their negations and by
+// `scope` against `comp_scope` (no kind in both); a string annotation's tree has no scope of its own. Declared, as
+// rules apart by kind sets are not inferred (decision 0361); the run checks it.
+.layout wstart key(n)
+wstart(n, s) :- wstart_tape(n, s).
+// A name of a string annotation's tree starts where its host's string does. Apart from the tape's starts: which
+// strings are annotations is read through names (`up006_annotated_metadata` resolves `Annotated`), so this rule is in
+// the recursion through the guests' request, where a Rust form may not be (it is made whole, once).
+wstart(n, s) :- nameref(n, _), host_node(n, h), ann_start(h, s).
+// wstart_tape(n, s): the starts the tape gives, made by its Rust form (`python.wstart`): one pass down each tape,
+// each node's nearest scope carried from its parent's, the exceptions read from their relations. The rules are its
+// definition, and the form's tests' oracle; the form's kinds are scope's, then comp_scope's.
+.decl wstart_tape(n: node, s: node)
+.form wstart_tape python.wstart reads nameref def_outside in_first_iter args module function_definition class_definition lambda / list_comprehension set_comprehension dictionary_comprehension generator_expression
+.layout wstart_tape key(n)
+wstart_tape(n, s) :- nameref(n, _), nearest(n, s, lscope), kind(s, k), scope(k), !def_outside(n, _).
+wstart_tape(n, c) :- nameref(n, _), nearest(n, c, lscope), kind(c, k), comp_scope(k), !in_first_iter(n, c).
+wstart_tape(n, s) :- def_outside(n, f), nearest(f, s, lscope).
+wstart_tape(n, s) :- in_first_iter(n, c), nearest(c, s, lscope).
+// def_outside(n, f): read n sits in function or lambda f's parameters (an annotation, a default) or its return
+// annotation, which run where the definition does: the lookup starts in the scope around f. One level: a lambda
+// default inside another definition's parameters starts at that definition.
+.decl def_outside(n: node, f: node)
+def_outside(n, f) :- nameref(n, _), !bind_only(n), (nearest_in_field(n, f, lscope, "parameters") ; nearest_in_field(n, f, lscope, "return_type")),
+    (kind(f, "function_definition") ; kind(f, "lambda")).
 .decl in_first_iter(n: node, c: node)
-// Through first_iter, a relation of the comprehensions' iterables: split from first_for, a join started from
-// `field(fc, "right", e)` and walked every assignment's right side.
-in_first_iter(n, c) :- nameref(n, _), nearest(n, c, lscope), first_iter(c, e), (n = e ; within(n, e)).
+in_first_iter(n, c) :- nameref(n, _), nearest(n, c, lscope), comp_scope(k), kind(c, k), first_for(c, fc),
+    field(fc, "right", e), (n = e ; within(n, e)).
 // PEP 695 type parameters: `def f[T](x: T)`, `class K[T]`, `type A[T] = list[T]`. They live in an annotation
 // scope that sees the whole definition (methods included), so a T read anywhere inside its owner is resolved,
 // and is not looked up. tp_name(o, x): definition o declares type parameter x (`T`, `T: int`, `*Ts`, `**P`).
 .decl tp_name(o: node, x: symbol)
-tp_name(o, x) :- (kind(o, "function_definition") ; kind(o, "class_definition")), field(o, "type_parameters", tp),
-    tp_list(tp, x).
-tp_name(o, x) :- kind(o, "type_alias_statement"), field(o, "left", l), child(l, g, 0), kind(g, "generic_type"),
-    child(g, tp, _), kind(tp, "type_parameter"), tp_list(tp, x).
+tp_name(o, x) :- tp_owner(o, tp), tp_list(tp, x).
+// tp_owner(o, tp): definition o declares its parameters in tp: a def's or class's `[T]`, a type alias's. A
+// `type_parameter` is also the subscript of every generic type an annotation writes (`list[int]`, 299K on PostHog):
+// tp_list and tp_ident read only the ones a definition declares, not every annotation's (rr-walk-costs, RR302: they
+// were 3 s of CPU each there, nearly all on annotations).
+.decl tp_owner(o: node, tp: node)
+tp_owner(o, tp) :- (kind(o, "function_definition") ; kind(o, "class_definition")), field(o, "type_parameters", tp),
+    kind(tp, "type_parameter").
+tp_owner(o, tp) :- kind(o, "type_alias_statement"), field(o, "left", l), child(l, g, 0), kind(g, "generic_type"),
+    child(g, tp, _), kind(tp, "type_parameter").
+.decl tp_decl_cand(tp: node, d: node)
+tp_decl_cand(tp, d) :- tp_owner(_, tp), child(tp, ty, _), kind(ty, "type"), child(ty, d, 0).
+// PEP 696's default, `T: int = int`: the declaration is the `type_default`'s name.
+tp_decl_cand(tp, d) :- tp_owner(_, tp), child(tp, td, _), kind(td, "type_default"), field(td, "name", ty),
+    child(ty, d, 0).
 .decl tp_list(tp: node, x: symbol)
-tp_list(tp, x) :- kind(tp, "type_parameter"), child(tp, ty, _), kind(ty, "type"), child(ty, d, 0), tp_decl(d, x).
+tp_list(tp, x) :- tp_decl_cand(tp, d), tp_decl(d, x).
 .decl tp_decl(d: node, x: symbol)
-tp_decl(d, x) :- kind(d, "identifier"), text(d, x).
-tp_decl(d, x) :- kind(d, "splat_type"), child(d, i, _), kind(i, "identifier"), text(i, x).
-tp_decl(d, x) :- kind(d, "constrained_type"), child(d, ty, 0), child(ty, i, 0), kind(i, "identifier"), text(i, x).
+tp_decl(d, x) :- tp_decl_cand(_, d), kind(d, "identifier"), text(d, x).
+tp_decl(d, x) :- tp_decl_cand(_, d), kind(d, "splat_type"), child(d, i, _), kind(i, "identifier"), text(i, x).
+tp_decl(d, x) :- tp_decl_cand(_, d), kind(d, "constrained_type"), child(d, ty, 0), child(ty, i, 0), kind(i, "identifier"), text(i, x).
 // tp_ref(n, x): n names type parameter x inside the definition that declares it.
 .decl tp_ref(n: node, x: symbol)
-tp_ref(n, x) :- tp_name(o, x), nameref(n, x), within(n, o).
+tp_ref(n, x) :- tp_doc(d), docof(n, d), nameref(n, x), tp_name(o, x), docof(o, d), within(n, o).
+.shape within bound n
+.shape tp_name bound o, x
+// tp_doc(d): a document that declares type parameters (PEP 695); only its names are tested against them. Joined on x
+// alone, every name read met each parameter of its spelling in the batch, to be dropped by `within`.
+.decl tp_doc(d: doc)
+tp_doc(d) :- tp_name(o, _), docof(o, d).
 // look(n, x, s): the lookup of reference n stops at scope s, which binds x. At most one s per reference.
 .decl look(n: node, x: symbol, s: node)
-look(n, x, s) :- walk(n, x, s), bound_in(s, x).
+// One scope a reference: its walk is one chain (one start, `scope_up` keyed by s) and stops at the first scope that
+// binds x (not a class binding it late) or declares it global before n. Declared, as a recursion's end is not
+// inferred (decision 0361); the run checks it.
+.layout look key(n)
+look(n, x, s) :- walk(n, x, s), bound_in(s, x), !cls_late(n, x, s).
+look(n, x, s) :- walk(n, x, s), !bound_in(s, x), gbefore(n, x, s).
 // Bound nowhere: a builtin, or (a star import, `globals()`) unknown.
 // miss(n, x): the walk reached the module and the module does not bind x either.
 .decl miss(n: node, x: symbol)
-miss(n, x) :- walk(n, x, m), kind(m, "module"), !bound_in(m, x).
+miss(n, x) :- walk(n, x, m), modnode(_, m), !bound_in(m, x).
 // builtin_ref(n, x): a miss on a known builtin name, in a module with no star import (which might shadow it).
 // e.g. `len(xs)` with no local `len` gives builtin_ref(<len>, "len").
 .decl builtin_ref(n: node, x: symbol)
 builtin_ref(n, x) :- miss(n, x), builtin(x), docof(n, d), modnode(d, m), !star(m).
+// A name in a string annotation's tree (python/annotation) is looked up from the string's place (`wstart`), and
+// steps through the host's scopes: the annotation context's instance of `walk`, `look` and `miss` is these rules over
+// its trees' names, reading the host's scopes and bindings finished. The host reads its lookups as ann_look and
+// ann_miss, where a host fact counts an annotation's names (`ref_site`; python/typing's `read_in`, python/pyflakes'
+// `unbound_ref`).
+//   ann_start(h, s)    the lookup of a name whose host node is h (`host_node`: the string's content, the same for
+//                      every node of its tree) starts at scope (or comprehension) s, the string's
+//   scope_up(s, p)     from scope s a lookup steps to p; a module has no step
+.decl ann_start(h: node, s: node)
+ann_start(h, s) :- ann_host(h, t), nearest(t, s, lscope).
+.decl scope_up(s: node, p: node)
+scope_up(s, p) :- kind(s, k), lscope(k), nearest(s, p, lfscope).
+.context annotation of python roots ann_tree exports look, miss
+.from python ann_start, scope_up, modnode, bound_in, defn, asg, otgt, ibind, gbind, binding for annotation
+.from annotation ann_in, look as ann_look, miss as ann_miss
 
 // ---- unconditional rebinding --------------------------------------------------------------------------------------
 // A statement of a scope's own body (not inside an `if`, loop or `try`) binding x; a later one replaces an earlier one.
@@ -281,6 +380,7 @@ class_asg(q, x, r) :- class_def(c, q), field(c, "body", b), child(b, s, _), kind
 // attr_of(n, o, a): n is the attribute expression `o.a`.
 .decl attr_of(n: node, o: node, a: symbol)
 attr_of(n, o, a) :- kind(n, "attribute"), field(n, "object", o), field(n, "attribute", at), text(at, a).
+.form attr_of tape.field_and_text args attribute / object attribute
 // Qualified names: an imported name and attributes of one (`os.path.join`), whether or not the workspace defines it.
 // qn(n, q): after `import os`, the `os` in `os.path.join` has qn "os", `os.path` has "os.path", and the whole
 // expression "os.path.join". Recursive along the attribute chain. Purely syntactic: no re-export following here.
@@ -302,12 +402,14 @@ scope_node(n, s) :- nearest(n, s, scope).
 // def_name(f, s): function or class definition f is named s.
 .decl def_name(f: node, s: symbol)
 def_name(f, s) :- kind(f, k), (k = "function_definition" ; k = "class_definition"), field(f, "name", n), text(n, s).
+.form def_name tape.field_text args function_definition class_definition / name
 // qualname(f, q): dotted path of a definition from its module: `class C: def m` in pkg.mod gives "pkg.mod.C.m".
 // First rule: defined directly in the module. Second: inside another def/class, append to that one's qualname
 // (recursive). Unlike Python's __qualname__, functions nested in functions get no "<locals>" segment.
 .decl qualname(f: node, q: symbol)
 qualname(f, @dot(m, x)) :- def_name(f, x), nearest(f, s, scope), modname(s, m).
 qualname(f, @dot(p, x)) :- def_name(f, x), nearest(f, s, scope), !kind(s, "module"), qualname(s, p).
+.form qualname tape.dotted reads def_name modname args module function_definition class_definition lambda
 // scope_name(n, s): the enclosing function's name, prefixed by its class when it has one ("C.m"), for messages.
 // Note `nearest(..., {"class_definition"})` finds any enclosing class, not only the immediate parent scope.
 .decl scope_name(n: node, s: symbol)  // "Class.method", as linters report it
@@ -334,7 +436,7 @@ binding(s, x, f, "def")    :- defn(s, x, f), kind(f, "function_definition").
 binding(s, x, f, "class")  :- defn(s, x, f), kind(f, "class_definition").
 binding(s, x, a, "assign") :- asg(s, x, _, a).
 // For a parameter the site is the parameter node itself (`x`, or `x: int = 1`).
-binding(f, x, p, "param")  :- param(f, x, i), field(f, "parameters", ps), child(ps, p, i).
+binding(f, x, p, "param")  :- param(f, x, i), param_list(f, ps), child(ps, p, i).
 // For an import the site is the alias node (`a as b`, or the dotted name), one per imported name.
 binding(s, x, i, "import") :- import_site(i, x), nearest(i, s0, scope), home(s0, x, s).
 binding(s, x, t, form)    :- tgt(t), kind(t, "identifier"), text(t, x), target_form(t, form),
@@ -387,17 +489,14 @@ ann_site(s, x, a) :- kind(a, "assignment"), field(a, "left", l), kind(l, "identi
     !field(a, "right", _), nearest(a, s0, scope), home(s0, x, s), count : { binding(s, x, o, _), o < a } = 0.
 // tp_site(o, d): definition o declares a PEP 695 type parameter at identifier d (`T` in `def f[T]()`, `*Ts`, `T: int`).
 .decl tp_site(o: node, d: node)
-tp_site(o, d) :- (kind(o, "function_definition") ; kind(o, "class_definition")), field(o, "type_parameters", tp),
-    tp_ident(tp, d).
-tp_site(o, d) :- kind(o, "type_alias_statement"), field(o, "left", l), child(l, g, 0), kind(g, "generic_type"),
-    child(g, tp, _), kind(tp, "type_parameter"), tp_ident(tp, d).
-.decl tp_ident(tp: node, i: node)
-tp_ident(tp, i) :- kind(tp, "type_parameter"), child(tp, ty, _), kind(ty, "type"), child(ty, d, 0), tp_decl_id(d, i).
+tp_site(o, d) :- tp_owner(o, tp), tp_ident(tp, d).
+.decl tp_ident(tp: node, i: node)  // read from tp_owner's, as tp_list is
+tp_ident(tp, i) :- tp_decl_cand(tp, d), tp_decl_id(d, i).
 // tp_decl_id(d, i): the identifier i of tp_decl's d, rule for rule.
 .decl tp_decl_id(d: node, i: node)
-tp_decl_id(d, d) :- kind(d, "identifier").
-tp_decl_id(d, i) :- kind(d, "splat_type"), child(d, i, _), kind(i, "identifier").
-tp_decl_id(d, i) :- kind(d, "constrained_type"), child(d, ty, 0), child(ty, i, 0), kind(i, "identifier").
+tp_decl_id(d, d) :- tp_decl_cand(_, d), kind(d, "identifier").
+tp_decl_id(d, i) :- tp_decl_cand(_, d), kind(d, "splat_type"), child(d, i, _), kind(i, "identifier").
+tp_decl_id(d, i) :- tp_decl_cand(_, d), kind(d, "constrained_type"), child(d, ty, 0), child(ty, i, 0), kind(i, "identifier").
 // glob_site(s, n, g): `global x` statement g, in a function or class scope s, names x at identifier n. Ruff binds
 // the name in the declaring scope (a `global` at module level binds nothing).
 .decl glob_site(s: node, n: node, g: node)
@@ -409,15 +508,15 @@ glob_site(s, n, g) :- kind(g, "global_statement"), child(g, n, _), kind(n, "iden
 del_site(s, n, st) :- kind(st, "delete_statement"), del_unbinds(st, n), !del_conditional(st), nearest(st, s, scope).
 .decl del_unbinds(st: node, n: node)
 del_unbinds(st, n) :- kind(st, "delete_statement"), child(st, n, _), kind(n, "identifier").
-del_unbinds(st, n) :- kind(st, "delete_statement"), child(st, l, _), (kind(l, "expression_list") ; kind(l, "parenthesized_expression") ; kind(l, "tuple") ; kind(l, "list")),
+del_unbinds(st, n) :- kind(st, "delete_statement"), child(st, l, _), kind(l, kk_2), ks_47d746_2(kk_2),
     child(l, n, _), kind(n, "identifier").
 // del_conditional(st): main's `conditional_delete`: an `if`, `while` or `match` around st at any depth, an `except`
 // clause in st's own function or class body, or the `else` of a `for`, `while` or `try` around it.
 .decl del_conditional(st: node)
 del_conditional(st) :- kind(st, "delete_statement"), within(st, a),
-    (kind(a, "if_statement") ; kind(a, "while_statement") ; kind(a, "match_statement")).
+    kind(a, kk_3), ks_47d746_3(kk_3).
 del_conditional(st) :- kind(st, "delete_statement"), within(st, a), kind(a, "else_clause"), child(p, a, _),
-    (kind(p, "for_statement") ; kind(p, "while_statement") ; kind(p, "try_statement")).
+    kind(p, kk_4), ks_47d746_4(kk_4).
 del_conditional(st) :- kind(st, "delete_statement"), within(st, a), (kind(a, "except_clause") ; kind(a, "except_group_clause")),
     count : { within(st, f), within(f, a), (kind(f, "function_definition") ; kind(f, "class_definition")) } = 0.
 bind_name(n, g) :- glob_site(_, n, g).
@@ -434,6 +533,7 @@ site_scope(st, k) :- del_site(s, _, st), kind(s, sk), scope_kind(sk, k).
 // e.g. `x = 1; if c: x = 2; print(x)`: the x in print has two ref_site rows. No flow pruning is done here.
 .decl ref_site(r: node, site: node)
 ref_site(r, site) :- look(r, x, s), binding(s, x, site, _), !bind_only(r).
+ref_site(r, site) :- ann_look(r, x, s), binding(s, x, site, _).   // a name an annotation's string reads
 // bind_only(n): identifier n binds a name and does not read it, so it is no reference to any site: the targets of
 // `x = 1`, `for x in`, `with … as x`, `except E as x`, match captures and `(x := v)`, a parameter's name, and the
 // names in import, global and nonlocal statements. `x += 1` reads x as well as binding it, so it is not here.
@@ -441,8 +541,23 @@ ref_site(r, site) :- look(r, x, s), binding(s, x, site, _), !bind_only(r).
 .decl bind_only(n: node)
 bind_only(l) :- kind(a, "assignment"), field(a, "left", l), kind(l, "identifier").
 bind_only(t) :- tgt(t), kind(t, "identifier"), !aug_target(t).
-bind_only(id) :- field(f, "parameters", ps), child(ps, p, _), (id = p ; child(p, id, 0)), kind(id, "identifier").
-bind_only(n) :- (kind(i, "import_statement") ; kind(i, "import_from_statement") ; kind(i, "future_import_statement")),
+bind_only(id) :- param_list(_, ps), child(ps, p, _), (id = p ; child(p, id, 0)), kind(id, "identifier").
+// A typed splat's name, `*x: int` and `**x: int` (param's third rule), sits under the splat.
+bind_only(id) :- param_list(_, ps), child(ps, p, _), kind(p, "typed_parameter"), child(p, sp, 0),
+    child(sp, id, 0), kind(id, "identifier").
+// A type parameter's name, `T` in `def f[T]` and `class K[T: B]`, declares it (tp_site; a subscript's arguments in an
+// annotation, `dict[str, T]`, are `type_parameter` nodes too, and are reads).
+bind_only(i) :- tp_site(_, i).
+// A type alias's left side declares: `type A[T] = ...`. tree-sitter's grammar (and the tape's) also parses a statement
+// `type(self).x = v` as a type alias, whose left side W's walk reads nothing of. A type parameter's bound and default
+// (`type A[T: B = D] = ...`) are reads, as a `def`'s and a `class`'s are (W's scope table reads them lazily).
+bind_only(i) :- kind(t, "type_alias_statement"), field(t, "left", l), within(i, l), kind(i, "identifier"),
+    !tp_alias_read(i).
+// tp_alias_read(i): identifier i is in a type parameter of a type alias, and is not the parameter's name.
+.decl tp_alias_read(i: node)
+tp_alias_read(i) :- kind(t, "type_alias_statement"), field(t, "left", l), child(l, g, 0), kind(g, "generic_type"),
+    child(g, tp, _), kind(tp, "type_parameter"), within(i, tp), kind(i, "identifier"), !tp_site(t, i).
+bind_only(n) :- kind(i, kk_5), ks_47d746_5(kk_5),
     within(n, i), kind(n, "identifier").
 bind_only(n) :- (kind(g, "global_statement") ; kind(g, "nonlocal_statement")), child(g, n, _), kind(n, "identifier").
 .decl aug_target(t: node)
@@ -469,67 +584,16 @@ sym_of(n, q) :- builtin_ref(n, x), q = @dot("builtins", x).
 .decl global_ref(n: node, x: symbol)
 global_ref(n, x) :- builtin_ref(n, x).
 
-// A program that says `.guests off` sees files only: its names are not resolved inside string annotations either
-// (no parse is asked for; guest_policy("library", "off"), decision 0055).
 // annotation(n): n is (inside) a type annotation: parameter types, return types, `x: T = ...`, and the parsed
 // contents of string annotations such as `def f() -> "Foo[int]"`. Rules use it to ignore type-only uses of a name.
 .decl annotation(n: node)
 annotation(t) :- ann_root(t).
 annotation(n) :- ann_root(t), within(n, t).                            // every node below an annotation root
-annotation(n) :- parsed_in(n, _).                                      // and the trees parsed from its strings
-annotation(r) :- !guest_policy("library", "off"), string_annotation(s), parsed(s, "annotation", r).   // native sub-grammar parse of "Foo[int]"
-annotation(n) :- !guest_policy("library", "off"), string_annotation(s), parsed(s, "annotation", r), within(n, r).
-// ann_root(t): the root of an annotation: a parameter's, a return's, an annotated assignment's.
+annotation(n) :- ann_in(n, _).                                         // and the trees of its strings (python/annotation)
+// ann_root(t) (python/annotation): the root of an annotation: a parameter's, a return's, an annotated assignment's.
 //   def f(x: int) -> str: ...      ann_root(<int>), ann_root(<str>)
-.decl ann_root(t: node)
-ann_root(t) :- kind(p, k), (k = "typed_parameter" ; k = "typed_default_parameter"), field(p, "type", t).
-ann_root(t) :- kind(f, "function_definition"), field(f, "return_type", t).
-ann_root(t) :- kind(a, "assignment"), field(a, "type", t).
-// parsed_in(e, s): e is in the tree parsed from string annotation s, or from a string nested in one; s is the
-// outermost string. The tree has no ancestors of its own, so s's place stands for it: lookup (wstart) starts at
-// s's scope. A string that is part of an implicit concatenation is parsed as the whole; strings in `Literal[...]`
-// are values, not types, and so is `Annotated[T, ...]`'s metadata: neither is parsed.
-//   def f(x: "List['int']"): ...      parsed_in(<List>, <"List['int']">), parsed_in(<int>, <"List['int']">)
-.decl parsed_in(e: node, s: node) extensible   // python/python-03 adds the trees of nested strings it reads
-.decl ann_ctx(s: node)  // s is an annotation root or inside one: where a string annotation can stand
-ann_ctx(s) :- ann_root(a), (s = a ; within(s, a)).
-parsed_in(e, s) :- !guest_policy("library", "off"), ann_ctx(s), ann_str(s), parsed(s, "annotation", r), (e = r ; within(e, r)).
-// s is a string inside a parsed annotation: only those are asked to be parsed again. parsed_in binds s inside a
-// parsed tree, so s is in a fragment document already; a test of its document's role (`d = @doc(s), doc_role(d,
-// "fragment")`, once frag_str) was planned before the fragments existed and crossed each with every string of the
-// chunk (4.2 M rows on 859 posthog files, none kept).
-parsed_in(e, s0) :- !guest_policy("library", "off"), parsed_in(s, s0), ann_str(s), parsed(s, "annotation", r), (e = r ; within(e, r)).
-.decl str_node(s: node)  // a string or an implicit concatenation: what a parse request may name
-str_node(s) :- kind(s, "string").
-str_node(s) :- kind(s, "concatenated_string").
-.decl ann_str(s: node)
-ann_str(s) :- (kind(s, "string") ; kind(s, "concatenated_string")), !concat_part(s), !literal_str(s), !meta_str(s).
-.decl concat_part(s: node)  // s is one of the strings of `"a" "b"`
-concat_part(s) :- kind(c, "concatenated_string"), child(c, s, _).
-.decl literal_str(s: node)  // s is inside the brackets of `Literal[...]` or `x.Literal[...]`
-literal_str(s) :- kind(l, "subscript"), field(l, "value", v), (kind(v, "identifier") ; kind(v, "attribute")),
-    text(v, t), (t = "Literal" ; suffix(".Literal", t)),
-    within(s, l), !within(s, v).
-literal_str(s) :- kind(l, "generic_type"), child(l, v, 0), text(v, "Literal"), within(s, l).
-// meta_str(s): s is in the metadata of `Annotated[T, meta…]` (or `x.Annotated`): any argument after the first. In
-// Ruff `Annotated[(T, m)]` is the same tuple slice as `Annotated[T, m]`.
-//   x: Annotated[int, "doc"]          meta_str(<"doc">)
-.decl meta_str(s: node)
-meta_str(s) :- annotated_arg(_, a, i), i > 0, (s = a ; within(s, a)).
-.decl annotated_arg(l: node, a: node, i: number)  // a is the i-th argument of `Annotated[…]` l
-annotated_arg(l, a, i) :- annotated_written(l, a, i).
-annotated_arg(l, e, i) :- annotated_written(l, a, 0), !annotated_written(l, _, 1),
-    (t = a ; kind(a, "type"), child(a, t, 0)), kind(t, "tuple"), child(t, e, j), !kind(e, "comment"),
-    i = count : { child(t, b, k), k < j, !kind(b, "comment") }.
-.decl annotated_written(l: node, a: node, i: number)  // a is the i-th argument of `Annotated[…]` l, as written
-annotated_written(l, a, i) :- kind(l, "subscript"), field(l, "value", v), annotated_head(v), field(l, "subscript", a),
-    child(l, a, j), i = count : { field(l, "subscript", b), child(l, b, k), k < j }.
-annotated_written(l, a, i) :- kind(l, "generic_type"), child(l, v, 0), annotated_head(v), child(l, tp, 1),
-    kind(tp, "type_parameter"), child(tp, a, j), !kind(a, "comment"),
-    i = count : { child(tp, b, k), k < j, !kind(b, "comment") }.
-.decl annotated_head(v: node)
-annotated_head(v) :- (kind(v, "identifier") ; kind(v, "attribute")), text(v, t),
-    (t = "Annotated" ; suffix(".Annotated", t)).
+// ann_ctx(s), str_node(s), ann_str(s) (python/annotation): where a string annotation can stand, what a parse request
+// may name, a string read as a type.
 // type_checking_block(b): b is the body of `if TYPE_CHECKING:` (from typing or typing_extensions). Code there never
 // runs, so imports in it do not count as import-time (see python/imports' import_time).
 .decl type_checking_block(b: node)
@@ -559,18 +623,17 @@ class_def(c, q) :- kind(c, "class_definition"), qualname(c, q).
 .decl class_base(c: node, q: symbol)
 class_base(c, q) :- kind(c, "class_definition"), field(c, "superclasses", al), child(al, e, _),
     !kind(e, "keyword_argument"), sym_of(e, q).
+// class_named(q): class_def by symbol, stated in the class's own file. A rule that joins classes of several files
+// reads it, or subclass (by document, decision 0729), and holds no node (decision 0727).
+.decl class_named(q: symbol)
+class_named(q) :- class_def(_, q).
 // subclass(q, b): q inherits from b, directly or transitively (recursive transitive closure).
-.decl subclass(q: symbol, b: symbol)
-subclass(q, b) :- class_def(c, q), class_base(c, b).
-subclass(q, b) :- subclass(q, m), subclass(m, b).
+.decl subclass(d: doc, q: symbol, b: symbol) staged  // by q's document (decision 0729, RR326): read at `_`
+subclass(d, q, b) :- class_def(c, q), class_base(c, b), docof(c, d).
+subclass(d, q, b) :- subclass(d, q, m), subclass(_, m, b).
 // method(cq, x, f): class cq defines method x as f, directly in its body.
 .decl method(cq: symbol, x: symbol, f: node)
 method(cq, x, f) :- class_def(c, cq), kind(f, "function_definition"), nearest(f, c, scope), def_name(f, x).
-// mro_method(cq, x, f): what `cq().x` may resolve to: its own method, else one from any ancestor. This is an
-// approximation of Python's MRO: with no own method it takes every ancestor's x (may), not the first in C3 order.
-.decl mro_method(cq: symbol, x: symbol, f: node)
-mro_method(cq, x, f) :- method(cq, x, f).
-mro_method(cq, x, f) :- class_def(_, cq), !method(cq, x, _), subclass(cq, b), method(b, x, f).
 // assigned_attr(f, obj, attr, rhs): in function f, `obj.attr = rhs` where obj is a plain name (typically
 // `self.x = ...` in `__init__`). obj is the name's text, not resolved.
 .decl assigned_attr(f: node, obj: symbol, attr: symbol, rhs: node)
@@ -586,7 +649,9 @@ assigned_attr(f, o, a, r) :- kind(s, "assignment"), field(s, "left", l), kind(l,
 target_stmt("assignment"). target_stmt("augmented_assignment"). target_stmt("for_statement").
 target_stmt("for_in_clause"). target_stmt("named_expression"). target_stmt("with_item").
 target_stmt("except_clause"). target_stmt("case_clause"). target_stmt("type_alias_statement").
-target_form(t, f) :- nearest(t, a, target_stmt), kind(a, k), form_of_kind(k, f).
+.decl target_kind(t: node, k: symbol)
+target_kind(t, k) :- tgt(t), kind(t, "identifier"), nearest(t, a, target_stmt), kind(a, k).
+target_form(t, f) :- target_kind(t, k), form_of_kind(k, f).
 // form_of_kind(k, form): node kind to the short form name used in binding.
 .decl form_of_kind(k: symbol, form: symbol)
 form_of_kind("assignment", "assign"). form_of_kind("augmented_assignment", "augassign").
@@ -679,3 +744,15 @@ builtin("UnicodeTranslateError"). builtin("UnicodeWarning"). builtin("WindowsErr
 builtin("None"). builtin("True"). builtin("copyright"). builtin("credits"). builtin("exit"). builtin("license").
 builtin("quit"). builtin("__build_class__"). builtin("__loader__"). builtin("__package__").
 builtin("__annotations__"). builtin("__builtins__"). builtin("__cached__").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_47d746_1(k: symbol)
+ks_47d746_1("case_pattern"). ks_47d746_1("class_pattern"). ks_47d746_1("dict_pattern"). ks_47d746_1("keyword_pattern"). ks_47d746_1("union_pattern").
+.decl ks_47d746_2(k: symbol)
+ks_47d746_2("expression_list"). ks_47d746_2("parenthesized_expression"). ks_47d746_2("tuple"). ks_47d746_2("list").
+.decl ks_47d746_3(k: symbol)
+ks_47d746_3("if_statement"). ks_47d746_3("while_statement"). ks_47d746_3("match_statement").
+.decl ks_47d746_4(k: symbol)
+ks_47d746_4("for_statement"). ks_47d746_4("while_statement"). ks_47d746_4("try_statement").
+.decl ks_47d746_5(k: symbol)
+ks_47d746_5("import_statement"). ks_47d746_5("import_from_statement"). ks_47d746_5("future_import_statement").

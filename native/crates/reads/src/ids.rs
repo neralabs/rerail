@@ -1,0 +1,494 @@
+//! A projection's numbering as its reads are told where it lies (decision 0353 step 2): the rank index of the tape
+//! nodes it numbers, and its granule table. Each column is a run in the block the descriptor is in, `off` bytes from
+//! the run's own address (a 64-bit byte offset, then a 64-bit length). One definition: the host's `Ranks` and
+//! `granules::Table` fill it, its reads read it (`Numbering::is`, …, on the host; `id_reads` in CLIF for the JIT and
+//! the kernels), and its MSL is written from it.
+//!
+//! The rank index is groups of 64 tape nodes, `WORDS` u64s each: one word of bits per item (a numbered node, a token,
+//! a node under a field, a node after a sibling), then the nodes before the group (low 32 bits) and the tokens (high
+//! 32 bits), then the fielded nodes (low) and the nodes after a sibling (high) before it. A select sample gives the group of every `SAMPLE`-th item.
+//!
+//! The granule table is per granule (in preorder of their starts): its start and its subtree's end as ranks of each
+//! item (`rank_starts`, `rank_ends`; nodes, then tokens), its parent, its own nodes and tokens as prefix sums, its
+//! slots, its child granules (`kids`: the granule, and its parent's own nodes and tokens before it) and the run rank
+//! of each stretch between them (`runs`), and the slots and runs by key (`by_slot`, `run_at`).
+
+/// The items a rank index marks: numbered nodes, tokens, nodes under a field, nodes after a numbered sibling, spread
+/// nodes, the token order's (the lexical tokens, the places with a token, one before, one after), `op`'s (a
+/// numbered node's anonymous children), the nodes with a numbered tape parent (and the root: `structural_before`'s,
+/// `rr_token_named`'s), an anchored projection's anchors, and the nodes with text (`Item`'s numbers).
+pub const ITEMS: u32 = 13;
+/// `op`'s item (the engine's `ranks::Item::Op`): a numbered node's anonymous children, which `view_op` selects.
+pub const OP_ITEM: u32 = 9;
+/// `text`'s item (`ranks::Item::Text`): a numbered node with text, `text`'s first rows, which `view_text` selects.
+pub const TEXT_ITEM: u32 = 12;
+/// A group's words: one of bits an item, then the counts before it, two to a word.
+pub const WORDS: u32 = ITEMS + ITEMS.div_ceil(2);
+/// Items a select sample stands for: 16, so a select's sample is nearly always its item's group or the one before
+/// (at 64, a probe's select read two to three groups past it; 4 bytes a sample, a quarter of a byte an item).
+pub const SAMPLE: u32 = 16;
+const _: () = assert!(SAMPLE.is_power_of_two());
+/// An id's low 32 bits: its granule's slot, then its index in it (`INDEX_BITS`).
+pub const SLOT_BITS: u32 = 14;
+pub const INDEX_BITS: u32 = 32 - SLOT_BITS;
+/// The top slots, from the last down, that hold a document's spans past its nodes and tokens (`span_low`).
+pub const SPAN_SLOTS: u32 = 16;
+/// The slots below the spans' that hold the spans a batch makes beside a document's tape (the facts' `ExtraSpan`:
+/// its lines, its comments no node is, its matches): two, then the matches' 14.
+pub const EXTRA_SLOTS: u32 = 16;
+/// The slot of a document's `source` span and its `src_line` spans (`ExtraSpan::Line`, the extra spans' first): line
+/// `l`'s id has low bits `LINE_SLOT << INDEX_BITS | l`, line 0 the whole source (`view_line_span`).
+pub const LINE_SLOT: u32 = (1 << SLOT_BITS) - SPAN_SLOTS - EXTRA_SLOTS;
+/// An order key's low bits: its index in its granule; above them, its run's rank.
+pub const ORDER_INDEX_BITS: u32 = 18;
+/// The items a granule jump stands for (`Numbering::jumps`).
+pub const JUMP: u32 = 64;
+
+/// `len` items, `off` bytes from the run's own address (a 64-bit byte offset, then a 64-bit length).
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct Run {
+    pub off: i64,
+    pub len: u64,
+}
+
+impl Run {
+    /// Points the run at `len` items at `target`.
+    ///
+    /// # Safety
+    /// `this` is the run's address, and the items stay where they are as long as the run is read.
+    pub unsafe fn set<T>(this: *mut Run, target: *const T, len: usize) {
+        unsafe {
+            (*this).off = target as i64 - this as i64;
+            (*this).len = len as u64;
+        }
+    }
+
+    /// The items, as a slice.
+    ///
+    /// # Safety
+    /// The run was set (`set`) to `T`s that are still there.
+    pub unsafe fn as_slice<T>(&self) -> &[T] {
+        if self.len == 0 {
+            return &[];
+        }
+        unsafe { std::slice::from_raw_parts((self as *const Run as *const u8).offset(self.off as isize) as *const T, self.len as usize) }
+    }
+}
+
+/// A projection's numbering (`Numbering` in the kernels).
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct Numbering {
+    /// The first group's number (its first tape node over 64).
+    pub first: u32,
+    /// The granules (0: no table; ids are in preorder).
+    pub granules: u32,
+    /// Each item's count.
+    pub count: [u32; ITEMS as usize],
+    /// The order keys are preorder indexes: the runs or a granule's nodes outgrow the key's bits.
+    pub preorder_keys: u32,
+    /// The rank index: `[u64; WORDS]` a group, and each item's samples (u32 groups).
+    pub groups: Run,
+    pub samples: [Run; ITEMS as usize],
+    /// Per granule (u32s): its start and end on the tape, its parent (`u32::MAX` for the root's).
+    pub starts: Run,
+    pub ends: Run,
+    pub parents: Run,
+    /// Own nodes and tokens of granules `..g`: prefix sums (u32s), one longer than the granules.
+    pub nodes: Run,
+    pub tokens: Run,
+    /// Granule `g`'s slots are `slots[at[g]..at[g + 1]]` (u32s).
+    pub at: Run,
+    pub slots: Run,
+    /// `[slot, granule, continuation]`, by slot.
+    pub by_slot: Run,
+    /// Granule `g`'s child granules are `kids[first_kid[g]..first_kid[g + 1]]`: `[granule, nodes before, tokens
+    /// before]`.
+    pub first_kid: Run,
+    pub kids: Run,
+    /// Granule `g`'s stretch `s` has run rank `runs[first_kid[g] + g + s]`; each run's `[granule, stretch]` by rank.
+    pub runs: Run,
+    pub run_at: Run,
+    /// Each granule's start and end as ranks: `[nodes, tokens]`.
+    pub rank_starts: [Run; 2],
+    pub rank_ends: [Run; 2],
+    /// By item, the last granule starting at or before item number `JUMP * b`, for each `b` (u32s): a number's
+    /// granule is searched between two of them.
+    pub jumps: [Run; 2],
+}
+const _: () = assert!(std::mem::size_of::<Numbering>() == 64 + 16 * 32);
+
+/// No number, no node, no granule: a read's answer for none (the CLIF's `NONE`).
+pub const NONE: u32 = u32::MAX;
+
+/// The position of `m`'s set bit `k` (`k` below its popcount): the byte by the bytes' running popcounts, then the bit
+/// within it (the CLIF's `select64`).
+#[inline]
+pub fn select64(m: u64, k: u32) -> u32 {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let x = m - ((m >> 1) & 0x5555_5555_5555_5555);
+    let x = (x & 0x3333_3333_3333_3333) + ((x >> 2) & 0x3333_3333_3333_3333);
+    let x = (x + (x >> 4)) & 0x0f0f_0f0f_0f0f_0f0f;
+    // Byte b of `sums`: the set bits of bytes 0..=b.
+    let sums = x.wrapping_mul(ONES);
+    // The bytes whose running count is at most `k` come before the bit's byte: one high bit for each.
+    let byte = ((u64::from(k).wrapping_mul(ONES) | HIGH).wrapping_sub(sums) & HIGH).count_ones();
+    // The set bits of the bytes before it: `sums` a byte up, read at the byte (0 for the first), no branch: as one, taken
+    // whenever the bit lay in the first byte, it was a fifth of `select`'s samples.
+    let before = ((sums << 8) >> (8 * byte)) & 0xff;
+    let bits = (m >> (8 * byte)) & 0xff;
+    // The bit within the byte, from a table: clearing the byte's lower set bits in a loop of 0 to 7 turns, its exit
+    // mispredicted, was 54% of `select`'s samples in an idc run (1,044 of 1,930).
+    8 * byte + u32::from(SELECT_IN_BYTE[bits as usize][(u64::from(k) - before) as usize])
+}
+
+/// `SELECT_IN_BYTE[b][j]`: the position of byte `b`'s set bit `j` (8 where it has none).
+const SELECT_IN_BYTE: [[u8; 8]; 256] = {
+    let mut t = [[8u8; 8]; 256];
+    let mut b = 0;
+    while b < 256 {
+        let (mut j, mut i) = (0, 0);
+        while i < 8 {
+            if b >> i & 1 != 0 {
+                t[b][j] = i as u8;
+                j += 1;
+            }
+            i += 1;
+        }
+        b += 1;
+    }
+    t
+};
+
+/// The first `i` in `lo..hi` for which `below(i)` is false, `below` true before it and false from it (`hi` where
+/// none is; the CLIF's `bisect_in`).
+#[inline]
+/// The first `i` in `0..n` for which `below(i)` is false (`bisect` from 0).
+pub(crate) fn bisect_n(n: u32, below: impl Fn(u32) -> bool) -> u32 {
+    bisect(0, n, below)
+}
+
+fn bisect(mut lo: u32, mut hi: u32, below: impl Fn(u32) -> bool) -> u32 {
+    while lo < hi {
+        let middle = lo.wrapping_add(hi) >> 1;
+        if below(middle) {
+            lo = middle + 1;
+        } else {
+            hi = middle;
+        }
+    }
+    lo
+}
+
+/// A walk of a numbering's `item` tape nodes in order (`Numbering::nodes_from`, `nodes_at`): the bits of its group
+/// not yet walked, `g`'s.
+#[derive(Clone, Copy)]
+pub struct Nodes<'a> {
+    n: &'a Numbering,
+    item: u32,
+    g: u32,
+    m: u64,
+}
+
+impl Nodes<'_> {
+    /// The item it walks.
+    #[inline]
+    pub fn item(&self) -> u32 {
+        self.item
+    }
+
+    /// The next numbered tape node, `NONE` past the last.
+    ///
+    /// # Safety
+    /// As every read's.
+    #[inline]
+    pub unsafe fn next(&mut self) -> u32 {
+        while self.m == 0 {
+            self.g += 1;
+            if self.g >= self.n.groups.len as u32 {
+                return NONE;
+            }
+            // SAFETY: `g` is a group.
+            self.m = unsafe { self.n.group(self.g) }[self.item as usize];
+        }
+        let x = (self.n.first + self.g) * 64 + self.m.trailing_zeros();
+        self.m &= self.m - 1;
+        x
+    }
+}
+
+/// The numbering's reads (decision 0536): written directly, the same reads as the CLIF's (`id_reads`, the JIT's
+/// and the kernels' MSL), held equal to them by the facts crate's tests. An item is a numbered node (0), a token
+/// (1), a node under a field (2) or a node after a sibling (3); a number is an item's rank among its kind.
+///
+/// # Safety
+/// Every read: the descriptor's runs were set (`Run::set`) to items that are still there.
+impl Numbering {
+    /// Run `run`'s items.
+    #[inline(always)]
+    unsafe fn of<T>(run: &Run) -> &[T] {
+        // SAFETY: the caller's (the reads').
+        unsafe { run.as_slice() }
+    }
+
+    /// Group `g`'s words.
+    #[inline(always)]
+    unsafe fn group(&self, g: u32) -> &[u64; WORDS as usize] {
+        // SAFETY: the caller's.
+        let groups = unsafe { Self::of::<[u64; WORDS as usize]>(&self.groups) };
+        &groups[g as usize]
+    }
+
+    /// `item`'s count before group `g`: word `ITEMS + item / 2`'s low or high half (nodes, tokens; fielded, siblings;
+    /// spread).
+    #[inline(always)]
+    unsafe fn before(&self, g: u32, item: u32) -> u32 {
+        // SAFETY: the caller's.
+        let word = unsafe { self.group(g) }[(ITEMS + item / 2) as usize];
+        (word >> (32 * (item & 1))) as u32
+    }
+
+    /// Granule `g`'s u32 in the column `run`.
+    #[inline(always)]
+    unsafe fn u32_at(run: &Run, g: u32) -> u32 {
+        // SAFETY: the caller's.
+        let column = unsafe { Self::of::<u32>(run) };
+        column[g as usize]
+    }
+
+    /// Whether tape node `x` is a numbered `item` (`num_is`).
+    ///
+    /// # Safety
+    /// As every read's (the impl's).
+    #[inline]
+    pub unsafe fn is(&self, item: u32, x: u32) -> bool {
+        let g = (x >> 6).wrapping_sub(self.first);
+        if x >> 6 < self.first || g >= self.groups.len as u32 {
+            return false;
+        }
+        // SAFETY: the caller's; `g` is a group.
+        let bits = unsafe { self.group(g) }[item as usize];
+        bits >> (x & 63) & 1 != 0
+    }
+
+    /// The numbered `item`s before tape node `x` (`num_rank`).
+    ///
+    /// # Safety
+    /// As every read's.
+    #[inline]
+    pub unsafe fn rank(&self, item: u32, x: u32) -> u32 {
+        if x >> 6 < self.first {
+            return 0;
+        }
+        let g = (x >> 6) - self.first;
+        if g >= self.groups.len as u32 {
+            return self.count[item as usize];
+        }
+        // SAFETY: the caller's; `g` is a group.
+        let (before, bits) = unsafe { (self.before(g, item), self.group(g)[item as usize]) };
+        before + (bits & ((1u64 << (x & 63)) - 1)).count_ones()
+    }
+
+    /// The tape node of `item` number `r` (`NONE` past the last): its sample's group, forward (`num_select`).
+    ///
+    /// # Safety
+    /// As every read's.
+    #[inline]
+    pub unsafe fn select(&self, item: u32, r: u32) -> u32 {
+        if r >= self.count[item as usize] {
+            return NONE;
+        }
+        // SAFETY: the caller's; an item's sample of every `SAMPLE`th number, and `r` a number.
+        let mut g = unsafe { Self::u32_at(&self.samples[item as usize], r >> SAMPLE.trailing_zeros()) };
+        // A node's number lies in its sample's group or the next, about half each (20 M node numbers of 8,890 Python
+        // files: 49.9% and 49.9%, 0.2% further): that step taken without a branch, so the loop's first test holds.
+        // As a branch, its exit mispredicted half the time (half of `select`'s samples, with the in-byte loop gone).
+        if g + 1 < self.groups.len as u32 {
+            // SAFETY: the caller's; `g + 1` a group.
+            g += u32::from(unsafe { self.before(g + 1, item) } <= r);
+        }
+        loop {
+            // SAFETY: the caller's; number `r` lies in a group from its sample's on.
+            let (m, before) = unsafe { (self.group(g)[item as usize], self.before(g, item)) };
+            let k = r.wrapping_sub(before);
+            if k < m.count_ones() {
+                return (self.first + g) * 64 + select64(m, k);
+            }
+            g += 1;
+        }
+    }
+
+    /// The groups `select(item, r)` steps past its sample's to reach number `r` (a measurement's read: the walk's length
+    /// is the layout's, not the caller's).
+    ///
+    /// # Safety
+    /// As every read's; `r` below the item's count.
+    #[doc(hidden)]
+    pub unsafe fn select_walk(&self, item: u32, r: u32) -> u32 {
+        // SAFETY: the caller's.
+        unsafe {
+            let g0 = Self::u32_at(&self.samples[item as usize], r >> SAMPLE.trailing_zeros());
+            let mut g = g0;
+            while r.wrapping_sub(self.before(g, item)) >= self.group(g)[item as usize].count_ones() {
+                g += 1;
+            }
+            g - g0
+        }
+    }
+
+    /// `select`, its group searched from `hint` (the last select's group, which a probe's cursor keeps): where number
+    /// `r` lies a few groups past it at most, from there with no read of the sample; else from the sample. Any hint
+    /// gives the same tape node.
+    ///
+    /// # Safety
+    /// As every read's.
+    #[inline]
+    pub unsafe fn select_near(&self, item: u32, r: u32, hint: &mut u32) -> u32 {
+        if r >= self.count[item as usize] {
+            return NONE;
+        }
+        let h = *hint;
+        // SAFETY: the caller's; a group from the hint's (at or before number `r`'s) or its sample's on holds it.
+        unsafe {
+            let near = (h as u64) < self.groups.len && r.checked_sub(self.before(h, item)).is_some_and(|d| d < 4 * SAMPLE);
+            let mut g = if near { h } else { Self::u32_at(&self.samples[item as usize], r >> SAMPLE.trailing_zeros()) };
+            loop {
+                let (m, before) = (self.group(g)[item as usize], self.before(g, item));
+                let k = r.wrapping_sub(before);
+                if k < m.count_ones() {
+                    *hint = g;
+                    return (self.first + g) * 64 + select64(m, k);
+                }
+                g += 1;
+            }
+        }
+    }
+
+    /// `item`'s numbered tape nodes in order from number `r` on (`Nodes`): one `select`, then each next set bit of
+    /// the groups, where a `select` of each would search from its sample.
+    ///
+    /// # Safety
+    /// As every read's.
+    #[inline]
+    pub unsafe fn nodes_from(&self, item: u32, r: u32) -> Nodes<'_> {
+        // SAFETY: the caller's.
+        unsafe { self.nodes_at(item, self.select(item, r)) }
+    }
+
+    /// `item`'s numbered tape nodes in order from tape node `x` on (`Nodes`; none for `NONE`): from a numbered node's
+    /// tape node plus one, the numbers after it, with no sample read.
+    ///
+    /// # Safety
+    /// As every read's.
+    #[inline]
+    pub unsafe fn nodes_at(&self, item: u32, x: u32) -> Nodes<'_> {
+        let end = self.groups.len as u32;
+        if x == NONE || x >> 6 >= self.first + end {
+            return Nodes { n: self, item, g: end, m: 0 };
+        }
+        let (g, keep) = if x >> 6 < self.first { (0, u64::MAX) } else { ((x >> 6) - self.first, u64::MAX << (x & 63)) };
+        // SAFETY: `g` is a group.
+        let m = unsafe { self.group(g) }[item as usize] & keep;
+        Nodes { n: self, item, g, m }
+    }
+
+}
+
+/// A field's byte offset in the descriptor.
+pub mod at {
+    use super::{Numbering, Run};
+    use std::mem::offset_of;
+    pub const FIRST: i32 = offset_of!(Numbering, first) as i32;
+    pub const GRANULES: i32 = offset_of!(Numbering, granules) as i32;
+    pub const COUNT: i32 = offset_of!(Numbering, count) as i32;
+    pub const PREORDER_KEYS: i32 = offset_of!(Numbering, preorder_keys) as i32;
+    pub const GROUPS: i32 = offset_of!(Numbering, groups) as i32;
+    pub const SAMPLES: i32 = offset_of!(Numbering, samples) as i32;
+    pub const STARTS: i32 = offset_of!(Numbering, starts) as i32;
+    pub const ENDS: i32 = offset_of!(Numbering, ends) as i32;
+    pub const PARENTS: i32 = offset_of!(Numbering, parents) as i32;
+    pub const NODES: i32 = offset_of!(Numbering, nodes) as i32;
+    pub const TOKENS: i32 = offset_of!(Numbering, tokens) as i32;
+    pub const AT: i32 = offset_of!(Numbering, at) as i32;
+    pub const SLOTS: i32 = offset_of!(Numbering, slots) as i32;
+    pub const BY_SLOT: i32 = offset_of!(Numbering, by_slot) as i32;
+    pub const FIRST_KID: i32 = offset_of!(Numbering, first_kid) as i32;
+    pub const KIDS: i32 = offset_of!(Numbering, kids) as i32;
+    pub const RUNS: i32 = offset_of!(Numbering, runs) as i32;
+    pub const RUN_AT: i32 = offset_of!(Numbering, run_at) as i32;
+    pub const RANK_STARTS: i32 = offset_of!(Numbering, rank_starts) as i32;
+    pub const RANK_ENDS: i32 = offset_of!(Numbering, rank_ends) as i32;
+    pub const JUMPS: i32 = offset_of!(Numbering, jumps) as i32;
+    /// A run's size, and its fields'.
+    pub const RUN: i32 = std::mem::size_of::<Run>() as i32;
+    pub const RUN_OFF: i32 = offset_of!(Run, off) as i32;
+    pub const RUN_LEN: i32 = offset_of!(Run, len) as i32;
+}
+
+/// The descriptor in UKL: `struct Run`, `struct Numbering`, each field's offset and the size asserted against this
+/// definition's, so the kernels cannot read a layout of their own.
+pub fn ukl() -> String {
+    use std::mem::offset_of;
+    let (count, samples) = (format!("count[{ITEMS}]"), format!("samples[{ITEMS}]"));
+    let fields: [(&str, &str, usize); 21] = [
+        ("uint32_t", "first", offset_of!(Numbering, first)),
+        ("uint32_t", "granules", offset_of!(Numbering, granules)),
+        ("uint32_t", &count, offset_of!(Numbering, count)),
+        ("uint32_t", "preorder_keys", offset_of!(Numbering, preorder_keys)),
+        ("Run", "groups", offset_of!(Numbering, groups)),
+        ("Run", &samples, offset_of!(Numbering, samples)),
+        ("Run", "starts", offset_of!(Numbering, starts)),
+        ("Run", "ends", offset_of!(Numbering, ends)),
+        ("Run", "parents", offset_of!(Numbering, parents)),
+        ("Run", "nodes", offset_of!(Numbering, nodes)),
+        ("Run", "tokens", offset_of!(Numbering, tokens)),
+        ("Run", "at", offset_of!(Numbering, at)),
+        ("Run", "slots", offset_of!(Numbering, slots)),
+        ("Run", "by_slot", offset_of!(Numbering, by_slot)),
+        ("Run", "first_kid", offset_of!(Numbering, first_kid)),
+        ("Run", "kids", offset_of!(Numbering, kids)),
+        ("Run", "runs", offset_of!(Numbering, runs)),
+        ("Run", "run_at", offset_of!(Numbering, run_at)),
+        ("Run", "rank_starts[2]", offset_of!(Numbering, rank_starts)),
+        ("Run", "rank_ends[2]", offset_of!(Numbering, rank_ends)),
+        ("Run", "jumps[2]", offset_of!(Numbering, jumps)),
+    ];
+    let mut s = String::from("#include <ukl/backend.h>\ntypedef struct Run {\n    int64_t off;\n    uint64_t len;\n} Run;\nUKL_STATIC_ASSERT(sizeof(Run) == 16, \"Run: size\");\n");
+    s += "typedef struct Numbering {\n";
+    for (ty, name, _) in fields.iter() {
+        s += &format!("    {ty} {name};\n");
+    }
+    s += "} Numbering;\n";
+    s += &format!("UKL_STATIC_ASSERT(sizeof(Numbering) == {}, \"Numbering: size\");\n", std::mem::size_of::<Numbering>());
+    for (_, name, at) in fields.iter() {
+        let name = name.split('[').next().unwrap_or(name);
+        s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(Numbering, {name}) == {at}, \"Numbering.{name}\");\n");
+    }
+    s
+}
+
+#[cfg(test)]
+mod select_tests {
+    /// `select64` finds set bit `k` of a word as a scan of its bits does: every set bit of words of every density,
+    /// each byte's every pattern among them.
+    #[test]
+    fn a_words_set_bit_k_is_where_a_scan_finds_it() {
+        let mut words: Vec<u64> = (0..256u64).flat_map(|b| (0..8).map(move |at| b << (8 * at))).collect();
+        let mut r = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..20_000 {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            // Sparse, even and dense words.
+            words.extend([r, r & r.rotate_left(17), r | r.rotate_left(29), u64::MAX, 1 << (r % 64)]);
+        }
+        for &m in &words {
+            let set: Vec<u32> = (0..64).filter(|&i| m >> i & 1 != 0).collect();
+            for (k, &want) in set.iter().enumerate() {
+                assert_eq!(super::select64(m, k as u32), want, "{m:#x} bit {k}");
+            }
+        }
+    }
+}

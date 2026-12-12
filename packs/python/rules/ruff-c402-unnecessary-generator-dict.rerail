@@ -1,4 +1,5 @@
 .policy "ruff-c402-unnecessary-generator-dict" revision 2
+.engine "0.3.0"
 .description "Use a dict comprehension instead of passing a generator of key-value pairs to dict; it reads more directly and skips building a tuple per item."
 .language python
 .mode steer

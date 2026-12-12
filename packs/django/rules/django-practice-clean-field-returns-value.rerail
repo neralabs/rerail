@@ -1,4 +1,5 @@
 .policy "django-practice-clean-field-returns-value" revision 1
+.engine "0.3.0"
 .description "A Django form's clean_<field>() must return the field's cleaned value on every path that does not raise."
 .language python
 .mode steer
@@ -51,8 +52,8 @@ cfr_clean(f, m, x) :- cfr_form(c), kind(f, "function_definition"), nearest(f, c,
 // it). A base's calls, in any file, are read by symbol from the phase dj_names (anc_clean_call, decision 0677).
 .decl cfr_helper(c: node, m: symbol, x: symbol)
 cfr_helper(c, m, x) :- cfr_form(c), cfr_self_call(c, m), match("clean_(?<x>.+)", m).
-cfr_helper(c, m, x) :- cfr_form(c), class_def(c, q), docof(c, d), doc(d, p, _), py_names__reads_at(p, mq),
-    dj_names__anc_clean_call(mq, q, m), match("clean_(?<x>.+)", m).
+cfr_helper(c, m, x) :- cfr_form(c), class_def(c, q), docof(c, d), doc(d, p, _), py_names__own_at(p, q),
+    dj_names__anc_clean_call(q, _, m), match("clean_(?<x>.+)", m).
 cfr_helper(c, m, x) :- cfr_form(c), kind(g, "function_definition"), nearest(g, c, scope), def_name(g, x),
     m = cat("clean_", x).
 .decl cfr_self_call(c: node, m: symbol)
@@ -91,8 +92,10 @@ cfr_s_open(s) :- cfr_stmt(s), cfr_ending_loop(s), field(s, "alternative", a), ki
     field(a, "body", b), cfr_open(b).
 cfr_s_open(s) :- cfr_stmt(s), (kind(s, "while_statement") ; kind(s, "for_statement")), kind(k, "break_statement"),
     nearest(k, s, cfr_loop).
-cfr_s_open(s) :- cfr_stmt(s), kind(s, "match_statement"), within(b, s), kind(b, "block"), child(cc, b, _),
-    kind(cc, "case_clause"), nearest(cc, s, "match_statement"), cfr_open(b).
+.decl cfr_match_case_block(s: node, b: node)
+cfr_match_case_block(s, b) :- kind(s, "match_statement"), child(s, mb, _), kind(mb, "block"),
+    child(mb, cc, _), kind(cc, "case_clause"), child(cc, b, _), kind(b, "block").
+cfr_s_open(s) :- cfr_stmt(s), cfr_match_case_block(s, b), cfr_open(b).
 cfr_s_open(s) :- cfr_stmt(s), kind(s, "match_statement"), !cfr_match_total(s).
 .decl cfr_ending_loop(s: node)
 cfr_ending_loop(s) :- kind(s, "for_statement").

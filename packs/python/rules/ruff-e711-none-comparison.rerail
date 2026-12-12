@@ -1,4 +1,5 @@
 .policy "ruff-e711-none-comparison" revision 3
+.engine "0.3.0"
 .description "Use is None or is not None instead of == or != to compare with None; equality can be overridden and gives surprising results."
 .language python
 .mode steer

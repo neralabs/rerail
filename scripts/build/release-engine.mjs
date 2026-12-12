@@ -51,6 +51,11 @@ if (target.endsWith("-linux-gnu")) {
   for (const [tool, name] of [["CC", "cc"], ["CXX", "c++"], ["AR", "ar"], ["RANLIB", "ranlib"]]) {
     env[`${tool}_${key}`] ||= onPath(name);
   }
+  const compiler = spawnSync(env[`CXX_${key}`], ["--version"], { encoding: "utf8" });
+  if (compiler.status === 0) {
+    const first = compiler.stdout.split(/\r?\n/u)[0]?.trim();
+    if (first) console.log(`release-engine: Linux host C++ compiler: ${first}`);
+  }
 }
 // After `--`, cargo's: the library alone.
 const napi = spawnSync(process.execPath, [join(napiCli, "dist", "cli.js"), ...args, "--", "--lib"], { stdio: "inherit", env });

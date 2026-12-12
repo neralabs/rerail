@@ -1,4 +1,5 @@
 .policy "eslint-prefer-exponentiation-operator" revision 3
+.engine "0.3.0"
 .description "Use the ** exponentiation operator instead of calling Math.pow(); it is shorter and reads like the math it expresses."
 .language typescript
 .mode steer
@@ -57,9 +58,11 @@ needs_parens(x) :- pow(_, _, x), precedence(x, p), p < 15.
 tight(c) :- pow(c, _, _), estree_parent(c, p), !paren_wrapped(c), operand_of(c, p).
 .decl paren_wrapped(c: node)
 paren_wrapped(c) :- child(q, c, _), kind(q, "parenthesized_expression").
+.decl tight_op_kind(k: symbol)
+tight_op_kind("unary_expression"). tight_op_kind("await_expression"). tight_op_kind("update_expression").
+tight_op_kind(k) :- ts_expression(k).
 .decl operand_of(c: node, p: node)
-operand_of(c, p) :- estree_parent(c, p), (kind(p, "unary_expression") ; kind(p, "await_expression") ;
-    kind(p, "update_expression") ; kind(p, k), ts_expression(k)).
+operand_of(c, p) :- estree_parent(c, p), kind(p, k), tight_op_kind(k).
 operand_of(c, p) :- estree_parent(c, p), (field(p, "function", c) ; field(p, "constructor", c) ; field(p, "object", c)).
 operand_of(c, p) :- estree_parent(c, p), kind(p, "binary_expression"), op(p, "**"), field(p, "left", c).
 operand_of(c, p) :- estree_parent(c, p), (kind(p, "class_heritage") ; kind(p, "extends_clause")).
@@ -67,8 +70,7 @@ operand_of(c, p) :- estree_parent(c, p), (kind(p, "class_heritage") ; kind(p, "e
 // stmt_head(c): ESLint's check for a statement's start (eslint/eslint#20987): a base whose first token is `{`,
 // `function`, `class` or `async function` would start a block or a declaration, so the whole goes in parentheses.
 .decl stmt_head(c: node)
-stmt_head(c) :- pow(c, b, _), !tight(c), !needs_parens(b), stmt_start(c, _), text(b, t),
-    match("(?s)(\\{|function\\b|class\\b|async\\s+function\\b).*", t).
+stmt_head(c) :- pow(c, b, _), !tight(c), !needs_parens(b), stmt_start(c, _), match("(?s)(\\{|function\\b|class\\b|async\\s+function\\b).*", b).
 .decl whole(c: node)  // the whole `b**x` goes in parentheses
 whole(c) :- tight(c).
 whole(c) :- stmt_head(c).

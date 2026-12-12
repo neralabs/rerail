@@ -4,6 +4,16 @@
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
 
+# The x86-64 baseline the engine targets has AVX2 and PCLMULQDQ: x86-64-v3 (AVX2, BMI1 and BMI2, LZCNT, FMA, MOVBE),
+# plus the carry-less multiply every AVX2 CPU has, which x86-64-v3 leaves out (`prefix_xor` is one `pclmulqdq`, as
+# NEON's is one `pmull`, not six shift-XOR rounds; decision 0341). Without x86-64-v3 a build is SSE2 only, and the vector code's byte shuffles (`rerail_simd`'s `swizzle_dyn`, `pshufb` from SSSE3) and
+# variable shifts compile to loops of bytes, with branches. Cargo joins the flags of every `cfg` table that matches.
+# LLVM's x86 cmov converter by default turns every conditional move with a memory operand into a branch around the
+# load (`-x86-cmov-converter-force-mem-operand`), a `select_unpredictable` too: the branch-free passes (decision 0698)
+# need their selections kept as selections.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "target-feature=+pclmulqdq", "-C", "llvm-args=-x86-cmov-converter-force-mem-operand=false"]
+
 # SQLite's memory statistics take one process-wide mutex on every allocation and free, which
 # serializes the content store connections that evaluation workers read through. Nothing reads
 # them; SQLite recommends this setting.
@@ -25,6 +35,6 @@ LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEME
 # also bounds expression depth, so deep expressions recurse further on the stack before failing.
 # Drop this once libsqlite3-sys bundles SQLite >= 3.54.2.
 SQLITE_MAX_EXPR_DEPTH = "50000"
-# The conformance fixtures every crate's tests read (`fixtures_dir!`, `native/src/code_rule_dsl/fixtures.rs`). The
+# The conformance fixtures every crate's tests read (`fixtures_dir!`, `native/crates/lang/src/code_rule_dsl/fixtures.rs`). The
 # engine's build script sets it too, from `RERAIL_ORACLES_DIR` when that is set (`native/build.rs`).
 RERAIL_FIXTURES_DIR = { value = "fixtures", relative = true }

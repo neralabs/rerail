@@ -141,7 +141,7 @@ interface Walked {
 async function routedSession(root: string, databasePath: string, recorded = root, plainRoots: readonly string[] = []): Promise<Walked> {
   setUpTestRepository(recorded, { library: [{ kind: "code", rule: NEEDLE_RULE }] }, databasePath);
   const catalogs = new CheckoutCatalogs(databasePath);
-  const routed = (owners = new CheckoutOwners(() => catalogs.recordedCheckoutsVersion())): CheckoutCodeRuleRouter => {
+  const routed = (owners = new CheckoutOwners(catalogs.database)): CheckoutCodeRuleRouter => {
     for (const plain of plainRoots) owners.addPlainRoot(plain);
     return new CheckoutCodeRuleRouter({
       sessionRoot: root, startingCheckout: startingCheckout(owners, root).checkoutRoot, owners, catalogs, followGitignore: true,
@@ -149,7 +149,7 @@ async function routedSession(root: string, databasePath: string, recorded = root
       audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
     });
   };
-  const owners = new CheckoutOwners(() => catalogs.recordedCheckoutsVersion());
+  const owners = new CheckoutOwners(catalogs.database);
   const router = routed(owners);
   const fresh = async (path: string): Promise<string | undefined> => {
     const other = routed();

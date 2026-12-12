@@ -1,4 +1,5 @@
 .policy "ruff-up006-non-pep585-annotation" revision 2
+.engine "0.3.0"
 .description "Use built-in and collections generics such as list[int] instead of typing aliases such as List[int]; the aliases are deprecated since Python 3.9."
 .language python
 .mode steer
@@ -17,12 +18,16 @@
 //   typing_ref(e, x), rewritable(n, m), pep585(x, b) (python/upgrade-typing);
 //   str_typing_ref(e, x), str_rewritable(e, m): the same inside a string; tparam_named(o, x, k) (python/ast)
 
-.violation UP006(at: node) code "UP006"
-    "Replace `{at}` with the builtin generic (`list`, `dict`, `set`, `frozenset`, `tuple`, `type`) or `collections.deque` / `collections.defaultdict`, and drop the typing import if unused."
+.violation UP006(at: node, name: symbol) code "UP006"
+    "Replace `{name}` with the builtin generic (`list`, `dict`, `set`, `frozenset`, `tuple`, `type`) or `collections.deque` / `collections.defaultdict`, and drop the typing import if unused."
     suppress ruff "UP006"
-UP006(e) :- typing_ref(e, x), pep585(x, _), (ast_name(e, _) ; kind(e, "attribute")), rewritable(e, 9),
-    !type_param_ref(e).
-UP006(e) :- str_typing_ref(e, x), pep585(x, _), str_rewritable(e, 9).
+.violation UP006_str(at: node, name: symbol, guest_host: node) code "UP006"
+    "Replace `{name}` with the builtin generic (`list`, `dict`, `set`, `frozenset`, `tuple`, `type`) or `collections.deque` / `collections.defaultdict`, and drop the typing import if unused."
+    suppress ruff "UP006"
+UP006(e, name) :- typing_ref(e, x), pep585(x, _), (ast_name(e, _) ; kind(e, "attribute")), rewritable(e, 9),
+    !type_param_ref(e), text(e, name).
+UP006_str(e, de, s0) :- str_typing_ref(e, x), pep585(x, _), str_type(e, s0), want(9), docof(s0, d),
+    (stub_file(d) ; targets(9) ; targets(7), future_annotations(d), typing_only(s0)), str_ann_ref(e, _, de).
 .decl type_param_ref(e: node)  // e is the name of a PEP 695 type parameter, read inside its definition
 type_param_ref(e) :- ast_name(e, x), tparam_named(o, x, _), within(e, o).
 

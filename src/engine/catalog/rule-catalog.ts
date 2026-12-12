@@ -208,6 +208,32 @@ export interface RuleCatalogOptions {
 }
 
 /**
+ * The oldest core release whose `.rerail` rule packs this engine loads: 0.3.0 made breaking changes to the `.rerail`
+ * language (declared cross-file placement, typed `doc`/`place`/`line`/`token` columns, explicit guest relations, and
+ * removal of legacy line helpers). Earlier packs published open ranges (`>=0.2.3-0`), so semver alone admits 0.3.0
+ * even though this engine refuses their rules.
+ */
+export const RERAIL_PACK_CORE_FLOOR = "0.3.0";
+
+/** Whether `range` admits a Rerail core older than `RERAIL_PACK_CORE_FLOOR` (a pack targeting pre-0.3.0 `.rerail`). */
+export function admitsPreBreakingCore(range: string): boolean {
+  return semver.validRange(range) !== null && semver.intersects(range, `<${RERAIL_PACK_CORE_FLOOR}-0`, { includePrerelease: true });
+}
+
+/** Whether `coreVersion` is at or past `RERAIL_PACK_CORE_FLOOR` (including its prereleases). */
+export function atOrPastBreakingCore(coreVersion: string): boolean {
+  return semver.valid(coreVersion) !== null && semver.gte(coreVersion, `${RERAIL_PACK_CORE_FLOOR}-0`);
+}
+
+/** Why a `.rerail` pack carrying pre-0.3.0 `range` cannot load in this Rerail, in words for the person. */
+function preBreakingCoreProblem(range: string): string {
+  return `it was written for an earlier Rerail (${range}) before ${RERAIL_PACK_CORE_FLOOR}'s rule-language changes; \`rerail packs update\` installs a ${RERAIL_PACK_CORE_FLOOR}+ pack`;
+}
+
+/** Whether `loaded` ships at least one rule written in `.rerail`. */
+const shipsRerailRules = (loaded: LoadedRulePack): boolean => loaded.documents.some(document => document.kind === "rerail");
+
+/**
  * Why a core `version` outside `range` cannot load a pack, in words for the person: which Rerail the pack is for, and
  * what to do when theirs is the older one.
  */
@@ -244,6 +270,7 @@ function packProblem(
     if (packageJson === undefined) return { reason: `pack ${pack.id} has no package.json naming the core versions it fits` };
     const range = packageJson.peerDependencies[RERAIL_PACKAGE_NAME];
     if (range === undefined || !semver.satisfies(options.coreVersion, range, { includePrerelease: true })) return { reason: coreRangeProblem(range, options.coreVersion), coreRange: true };
+    if (atOrPastBreakingCore(options.coreVersion) && shipsRerailRules(loaded) && admitsPreBreakingCore(range)) return { reason: preBreakingCoreProblem(range), coreRange: true };
   }
   const clash = ruleClash(pack, holders, owner);
   return clash === undefined ? undefined : { reason: clash };
@@ -372,7 +399,7 @@ export function packsWithRulesNotRun(catalog: RuleCatalog): { readonly name: str
  * rule documents this core cannot read: a pack made for a newer Rerail, which is then told so and not shown the
  * schema's refusal of what it does not know.
  */
-function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined): string | undefined {
+function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined, errorMessage?: string): string | undefined {
   if (coreVersion === undefined) return undefined;
   let range: unknown;
   try {
@@ -382,7 +409,19 @@ function unreadCoreRangeProblem(directory: string, coreVersion: string | undefin
     return undefined;
   }
   if (typeof range !== "string" || semver.validRange(range) === null) return undefined;
-  return semver.satisfies(coreVersion, range, { includePrerelease: true }) ? undefined : coreRangeProblem(range, coreVersion);
+  if (!semver.satisfies(coreVersion, range, { includePrerelease: true })) return coreRangeProblem(range, coreVersion);
+  // A 0.2.x pack published with an open range (`>=0.2.3-0`) whose `.rerail` rules this 0.3.0 engine refuses: tell the
+  // person it predates 0.3.0's rule-language changes rather than showing raw compiler diagnostics. Never mislabel a
+  // runner timeout, memory stop, or child-process failure as a pre-0.3.0 rule-language mismatch.
+  if (
+    errorMessage !== undefined
+    && /\.rerail the engine refuses:/u.test(errorMessage)
+    && !/(?:was stopped past its|did not finish reading it|it was not read|deadline|memory|child process)/iu.test(errorMessage)
+    && admitsPreBreakingCore(range)
+  ) {
+    return preBreakingCoreProblem(range);
+  }
+  return undefined;
 }
 
 /**
@@ -465,8 +504,9 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
       const localSource = options.localSources?.get(directory);
       read.push({ at, directory, loaded: localSource === undefined ? loaded : { ...loaded, pack: { ...loaded.pack, localSource } } });
     } catch (error) {
-      const coreRange = unreadCoreRangeProblem(directory, options.coreVersion);
-      const reason = coreRange ?? (error instanceof Error ? error.message : String(error));
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const coreRange = unreadCoreRangeProblem(directory, options.coreVersion, errorMessage);
+      const reason = coreRange ?? errorMessage;
       const entry = coreRange === undefined && error instanceof RulePackBeingReadError ? { ...skippedPack(directory, reason), beingRead: true as const } : skippedPack(directory, reason);
       reserve(directory, entry.packageName);
       skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error), ...(coreRange === undefined ? {} : { [packCoreRange]: true as const }) } });

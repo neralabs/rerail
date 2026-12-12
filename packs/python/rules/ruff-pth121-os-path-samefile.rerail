@@ -1,4 +1,5 @@
 .policy "ruff-pth121-os-path-samefile" revision 2
+.engine "0.3.0"
 .description "Use the samefile method of a Path object instead of os.path.samefile; pathlib reads better than string-based os.path functions."
 .language python
 .mode steer
@@ -7,10 +8,14 @@
 // Ruff PTH121 (flake8-use-pathlib): every call of `os.path.samefile`, however it is imported. Reported at
 // the callee.
 //   os.path.samefile("a", "b")           ← PTH121: `Path("a").samefile("b")`
-#include "python/pathlib.rerail"
-//   pth_call(c, q, f)   c calls q; f the callee (python/pathlib)
+#include "python/python-21.rerail"
+//   pth_checked_call_file(c, q, f), pth_checked_call_str(c, q, f, s)   c calls q; f the callee (python/python-21)
 
 .violation PTH121(at: node) code "PTH121"
     "Use `Path(first).samefile(second)` instead of `os.path.samefile(first, second)`; leave it for bytes paths, which `Path` rejects."
     suppress ruff "PTH121"
-PTH121(f) :- pth_call(_, "os.path.samefile", f).
+.violation PTH121_str(at: node, guest_host: node) code "PTH121"
+    "Use `Path(first).samefile(second)` instead of `os.path.samefile(first, second)`; leave it for bytes paths, which `Path` rejects."
+    suppress ruff "PTH121"
+PTH121(f) :- pth_checked_call_file(_, "os.path.samefile", f).
+PTH121_str(f, h) :- pth_checked_call_str(_, "os.path.samefile", f, h).

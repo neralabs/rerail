@@ -1,4 +1,5 @@
 .policy "ruff-f633-invalid-print-syntax" revision 2
+.engine "0.3.0"
 .description "Use print()'s file argument instead of Python 2's >> redirection, which raises TypeError with the print function."
 .language python
 .mode steer
@@ -10,7 +11,7 @@
 //   print("Hello", file=sys.stderr)   not reported
 #include "python/pyflakes.rerail"
 
-.violation F633(at: loc) code "F633"
+.violation F633(at: place) code "F633"
     "Replace `>>` with print()'s `file=` argument, as in `print(msg, file=sys.stderr)`."
     suppress ruff "F633"
 // tree-sitter still parses the Python 2 statement: a print_statement with a `>>` chevron. Its `print` is a

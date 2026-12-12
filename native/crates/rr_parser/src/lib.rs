@@ -1,4 +1,4 @@
-//! The `.rerail` parser: the Bitlex grammar of `.rerail` (the last step of `rr_syntax/bitlex_ladder/`), compiled
+//! The `.rerail` parser: the Bitlex grammar of `.rerail` (`rr.bitlex`), compiled
 //! once per process through the Bitlex compiler to tier 1 and tier 2 on Cranelift, and shared by
 //! every thread.
 //!
@@ -12,14 +12,19 @@
 //! corpus that is a file the engine refuses too, or a pathological one the grammar leaves to it
 //! on purpose: a run of four backticks or more, braces nested past 127.
 
-use rerail_compiler::bitlex_masks as bitlex_compile;
-use rerail_compiler::{native_cpu_stream, native_ir, rir_asm as rir};
+use rerail_bitlex::bitlex_masks as bitlex_compile;
+use rerail_compiler::native_ir;
+use rerail_rir::rir_asm as rir;
+use rerail_cpu_stream::native_cpu_stream;
 use rerail_rr_syntax as rr;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The grammar: the ladder's last step.
-const GRAMMAR: &str = include_str!("../../rr_syntax/bitlex_ladder/22-test-blocks.bitlex");
+const GRAMMAR: &str = include_str!("../rr.bitlex");
+
+/// The provers' answers to the grammar's questions, shipped beside it (decision 0669).
+const ANSWERS: &[u8] = include_bytes!("../rr.answers");
 
 /// Sample documents, for the profile tier 2 is cut by when the grammar compiles
 /// (docs/parser-generators/28-tier-2-in-clusters.md): 12 of the repository's `.rerail`
@@ -39,6 +44,67 @@ const SAMPLES: [&str; 12] = [
     include_str!("../samples/swallowed-exceptions.rerail.sample"),
     include_str!("../samples/typescript-eslint-no-dynamic-delete.rerail.sample"),
 ];
+
+/// Texts with lean's `Bad` tokens (decision 0650 step 5): a run of bytes no token begins with,
+/// each region open at the file's end (in its first block and blocks past it), a backslash
+/// before a quote outside a string (the quote opens one, as the lean lexer's), and an escape
+/// the engine checks in a string open at the end (a `bad` token: no check). Each is a `bad`
+/// record in tier 1, which no state takes: its statement recovers.
+/// Lattices' values (decision 0655): a functor named, not called (`@max`, lean's `lattice_operation` peek), a call, a
+/// term, a named functor before an operator (which the engine refuses).
+#[cfg(test)]
+fn lattice_cases() -> Vec<String> {
+    [
+        ".lattice l<number> { join -> @max, meet -> @min }\n",
+        ".lattice l<> { join -> @max(a, b), bottom -> 0 }\n",
+        ".lattice l<number> { join -> a + b * 2, top -> -1 }\n",
+        ".lattice l<number> { join -> @f(x) + 1, meet -> @g }\n",
+        ".lattice l<number> { join -> @f /* a comment */ , meet -> x }\n",
+        ".lattice l<number> { join -> @f * 2 }\n",
+        ".lattice l<symbol> { join -> n: 1 }\n",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+#[cfg(test)]
+fn bad_token_cases() -> Vec<String> {
+    let mut out: Vec<String> = [
+        "a(x).\n$ b(x).\nc(y).\n",
+        "a(x) :- b(x), x = ?? 1.\nc(y).\n",
+        "a(x). \u{e9}t\u{e9}\nc(y).\n",
+        "a(x).\n\u{1}\u{7f}\nc(y).\n",
+        // Lean's `Bad`s a byte each, a character past ASCII one, and none taken where it reads
+        // any token (a raw line): its statement recovers.
+        "a(x).\n$$\u{e9}\u{e9}?\nc(y).\n",
+        ".type t = a $b\nc(y).\n",
+        ".type t = a \u{e9}b\nc(y).\n",
+        "r(x) :- a(x) \\\"x\" b(x).\nc(y).\n",
+        "r(x) :- a(x) \\\\\"x\" b(x).\nc(y).\n",
+        "a(x).\nb(\"open\n",
+        "a(x).\nb(\"open\\",
+        "a(x).\nb(\"\\u12",
+        "a(x).\nb(\"\\q",
+        "a(x).\n.policy {\"a\": \"\\q",
+        "a(x).\n\"",
+        "a(x).\n/* open",
+        "a(x).\n/*",
+        "a(x).\nb(`open\n",
+        "a(x).\nb(```open``\n",
+        "$",
+        "\"",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    for n in [60usize, 200, 700] {
+        out.push(format!("a(x).\nb(\"{}", "y".repeat(n)));
+        out.push(format!("a(x).\n/* {}", "z".repeat(n)));
+        out.push(format!("a(x).\nb(`{}", "w".repeat(n)));
+        out.push(format!("a(x).\n{}$ c(y).\n", " ".repeat(n)));
+    }
+    out
+}
 
 /// The cap of tier 2's clusters, in words (doc 28: 2,500 runs fastest on `.rerail`).
 const CLUSTER_CAP: usize = 2500;
@@ -69,6 +135,47 @@ pub struct Compiled {
     pub machine: String,
     /// The program as assembled: the interpreter's input, for the analyses.
     pub program: rerail_compiler::program::Words,
+    /// Tier 1 as Rust, written by the Bitlex compiler from the grammar in this compile (`bitlex_lex_rust`), so its
+    /// codes are the JIT's, or why it is not written (`rerail-rr-aot` holds it).
+    pub lexer_rust: Result<String, String>,
+    /// Tier 2 as Rust, from the tree rules in this compile as calls over tier 1's records (`bitlex_rust::tier2_calls_reads`,
+    /// the CPU's form), or why it is not written.
+    pub rust: Result<String, String>,
+    /// Tier 2 as one loop over tier 1's records (`bitlex_rust::tier2_loop`, the device's form, decision 0618), or why it
+    /// is not written.
+    pub rust_loop: Result<String, String>,
+    /// The `.rerail` table's numbers by tier 2's keys (`CompiledStream::numbers`), made at the first tape.
+    numbers: std::sync::OnceLock<native_cpu_stream::Numbers>,
+}
+
+impl Compiled {
+    /// The table's numbers by tier 2's keys, made once.
+    fn numbers(&self) -> &native_cpu_stream::Numbers {
+        self.numbers.get_or_init(|| self.parser.tier2.numbers(rr::tape::lang()))
+    }
+
+    /// `src`'s tape in format 16 as tier 2 writes it (decision 0631), its keys numbered in the `.rerail` table, or why
+    /// it is not one: the word that refused the file.
+    pub fn image(&self, src: &[u8]) -> Result<Tape, String> {
+        let numbers = self.numbers();
+        self.parser.image16(src, rr::syntax::TERMINATORS, rr::tape::lang(), numbers, rerail_tape_format::Format::from_env())
+    }
+
+    /// `image` of file `i` of a device's run of tier 1 (`tier2_on::image16_on`).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub fn image_on(&self, run: &rerail_metal_programs::block_program::serial::Resident, i: usize) -> Result<Tape, String> {
+        let numbers = self.numbers();
+        rerail_cpu_stream::tier2_on::image16_on(&self.parser, run, i, rr::syntax::TERMINATORS, rr::tape::lang(), numbers, rerail_tape_format::Format::from_env())
+    }
+}
+
+/// A `.rerail` tape, in the run's format (`RERAIL_TAPE`, the lean parser's), with each block's presence.
+pub type Tape = rerail_tape_format::f16::Written;
+
+/// The interpreter's tape of `nodes` over `src` (`stream::image16`): the meaning the compiled tiers' tapes are
+/// checked against.
+pub fn interpreted(nodes: &[rerail_compiler::stream::Node], extras: &[u16], src: &[u8]) -> Tape {
+    rerail_compiler::stream::image16(nodes, extras, rr::tape::lang(), rr::syntax::TERMINATORS, rerail_tape_format::RR_TAG, rerail_tape_format::Format::from_env(), src).expect("the .rerail table numbers every code")
 }
 
 // SAFETY: nothing changes a compiled parser once it is made. Its JIT module holds finished code
@@ -99,13 +206,19 @@ pub fn compile_with(shape: bitlex_compile::Shape) -> Result<Compiled, String> {
 
 /// `compile_with` of a grammar's text (a test's variant of the `.rerail` grammar).
 pub fn compile_text(grammar: &str, shape: bitlex_compile::Shape) -> Result<Compiled, String> {
-    compile_padded(grammar, shape, rerail_compiler::native_cpu_block::BACK as u16)
+    compile_padded(grammar, shape, rerail_cpu_block::native_cpu_block::BACK as u16)
 }
 
 /// `compile_text`, the code counting on `pad` zero bytes after every file (`BlockNative::pad`,
 /// the application's input): with fewer than a window reaches, each window is cut on a rare
 /// branch.
 pub fn compile_padded(grammar: &str, shape: bitlex_compile::Shape, pad: u16) -> Result<Compiled, String> {
+    rerail_bitlex::answers::answered_shipped("rr", grammar.as_bytes(), ANSWERS, |known| compile_known(grammar, shape, pad, known))
+}
+
+/// `compile_padded` from the provers' answers `known` (decision 0669), and the answers its compile
+/// made.
+fn compile_known(grammar: &str, shape: bitlex_compile::Shape, pad: u16, known: rerail_bitlex::bitlex_prove::Known) -> Result<(Compiled, Vec<(rerail_bitlex::bitlex_prove::Key, rerail_bitlex::bitlex_prove::Answer)>), String> {
     let stmts = ::bitlex::syntax::parse(grammar)?;
     let own: RefCell<HashMap<String, u16>> = RefCell::new(HashMap::new());
     let id = |names: &[&str], name: &str| -> u16 {
@@ -118,8 +231,9 @@ pub fn compile_padded(grammar: &str, shape: bitlex_compile::Shape, pad: u16) -> 
     };
     let kind = |n: &str| Some(if n == "ERROR" { u16::MAX } else { id(rr::tape::KIND_NAMES, n) });
     let field = |n: &str| Some(id(rr::tape::FIELD_NAMES, n.trim_start_matches("field ")));
-    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field };
-    let compiled = bitlex_compile::compile_shaped(&stmts, &[bitlex_compile::FALLBACK], Some(&symbols), shape)?;
+    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
+    // Its tiers as Rust too, which its tests read (`rust_tests`; decision 0669: a 0.09 s compile).
+    let compiled = bitlex_compile::compile_proved(&stmts, &[bitlex_compile::FALLBACK], Some(&symbols), shape, known, bitlex_compile::AsRust::Yes)?;
     let program = rir::assemble(&compiled.text())?;
     let mut native = native_ir::lower(&program, 0, 0).map_err(|e| format!("lowers: {e:?}"))?;
     native.tag = rerail_tape_format::RR_TAG;
@@ -137,28 +251,28 @@ pub fn compile_padded(grammar: &str, shape: bitlex_compile::Shape, pad: u16) -> 
         rerail_compiler::native_cpu_clusters::Cut { pick_traffic: traffic.clone(), near: true, unsigned: true, speed: true, ..rerail_compiler::native_cpu_clusters::by_rules(&native) }
     };
     let parser = native_cpu_stream::Parser::with_cut(&native, &cut).map_err(|e| format!("Cranelift: {e:?}"))?;
-    Ok(Compiled { parser, native: native.block_programs[0].clone(), costs: compiled.costs.clone(), origin: compiled.origin.clone(), values: compiled.values.clone(), block: program.block_programs[0].clone(), labels: compiled.labels.clone(), rows: compiled.rows.clone(), words: compiled.words.clone(), machine: compiled.machine.clone(), program })
+    Ok((Compiled { parser, native: native.block_programs[0].clone(), costs: compiled.costs.clone(), origin: compiled.origin.clone(), values: compiled.values.clone(), block: program.block_programs[0].clone(), labels: compiled.labels.clone(), rows: compiled.rows.clone(), words: compiled.words.clone(), machine: compiled.machine.clone(), program, lexer_rust: compiled.lexer_rust.clone().unwrap_or_else(|| Err("no tree section".into())), rust: compiled.rust.clone().unwrap_or_else(|| Err("no tree section".into())), rust_loop: compiled.rust_loop.clone().unwrap_or_else(|| Err("no tree section".into())), numbers: Default::default() }, compiled.proofs))
 }
 
-/// `src`'s tape, the engine's bytes (decision 0140): from the compiled grammar, or, for a file
-/// the grammar refuses, from the engine's parser (`logic::rr::tape`) through the tape's writer.
-pub fn tape(src: &str) -> Vec<u8> {
+/// `src`'s tape, the engine's (decisions 0140, 0631): from the compiled grammar, or, for a file
+/// the grammar refuses, from the engine's parser (`logic::rr::tape`) through format 16's ops.
+pub fn tape(src: &str) -> Tape {
     compiled_tape(src).unwrap_or_else(|| engine_tape(src))
 }
 
 /// The compiled grammar's tape, or `None` where it refuses the file (or did not compile). Every
-/// byte is the compiled code's, each column written by tier 2's words at its place as it
-/// parses: no pass after the parse (docs/parser-generators/37).
-pub fn compiled_tape(src: &str) -> Option<Vec<u8>> {
-    compiled().ok()?.parser.image(src.as_bytes()).ok()
+/// node is the compiled code's, given to format 16's ops by tier 2's words as it parses: no pass
+/// after the parse (docs/parser-generators/37, decision 0434 §6).
+pub fn compiled_tape(src: &str) -> Option<Tape> {
+    compiled().ok()?.image(src.as_bytes()).ok()
 }
 
 /// The tapes of `files`, in order, as `tape` gives each: tier 1 over the whole batch on
 /// the device (Metal's forward carry), then tier 2 over each file reading tier 1's buffers where
 /// the device left them; without a device, `tape` file by file.
-pub fn tapes(files: &[&str]) -> Vec<Vec<u8>> {
+pub fn tapes(files: &[&str]) -> Vec<Tape> {
     let mut out = Vec::with_capacity(files.len());
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if let Ok(c) = compiled() {
         if metal_tapes(c, files, &mut out) {
             return out;
@@ -172,25 +286,25 @@ pub fn tapes(files: &[&str]) -> Vec<Vec<u8>> {
 }
 
 /// Tier 1's segments on the device: 29 blocks and a warm-up block each side, a SIMD group.
-#[cfg(target_os = "macos")]
-const SEGMENTS: rerail_metal::block_program::serial::Segments = rerail_metal::block_program::serial::Segments { blocks: 29, warm: 1 };
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+const SEGMENTS: rerail_metal_programs::block_program::serial::Segments = rerail_metal_programs::block_program::serial::Segments { blocks: 29, warm: 1 };
 
 /// `tapes` on Metal: halves while the device refuses the batch for capacity; `false` when it
 /// cannot run it at all.
-#[cfg(target_os = "macos")]
-#[allow(clippy::explicit_counter_loop, reason = "the parse path's only loops are `for file in files` (`the_parse_path_is_compiled_code`)")]
-fn metal_tapes(c: &Compiled, files: &[&str], out: &mut Vec<Vec<u8>>) -> bool {
-    use rerail_metal::block_program::serial::run_resident;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn metal_tapes(c: &Compiled, files: &[&str], out: &mut Vec<Tape>) -> bool {
+    use rerail_metal_programs::block_program::serial::run_resident;
     let mut batch = Vec::with_capacity(files.len());
     for file in files {
         batch.push(rerail_compiler::block::BatchFile { bytes: file.as_bytes(), program: 0 });
     }
     match run_resident(&[&c.native], &batch, SEGMENTS) {
         Ok((_, run)) => {
-            let mut i = 0;
+            // Each file's place in the run: the tapes this call has given so far (`out` holds the earlier halves').
+            let first = out.len();
             for file in files {
-                out.push(rerail_metal::tier2_on::image_on(&c.parser, &run, i).unwrap_or_else(|_| engine_tape(file)));
-                i += 1;
+                let i = out.len() - first;
+                out.push(c.image_on(&run, i).unwrap_or_else(|_| engine_tape(file)));
             }
             true
         }
@@ -202,9 +316,9 @@ fn metal_tapes(c: &Compiled, files: &[&str], out: &mut Vec<Vec<u8>>) -> bool {
     }
 }
 
-/// The fallback: the engine's parser's nodes through the tape's writer, its bytes.
-pub fn engine_tape(src: &str) -> Vec<u8> {
-    rr::tape::image(&rr::engine_tape(src), src)
+/// The fallback: the engine's parser's nodes through format 16's ops.
+pub fn engine_tape(src: &str) -> Tape {
+    rr::tape::image(&rr::engine_tape(src), src).expect("the .rerail table numbers every code")
 }
 
 /// Why the grammar did not compile, if it did not: a test's check.
@@ -214,24 +328,127 @@ pub fn compile_error() -> Option<String> {
 }
 
 #[cfg(test)]
+mod chunked_tests;
+#[cfg(test)]
 mod gating_tests;
+#[cfg(test)]
+mod rust_tests;
 #[cfg(test)]
 mod token_local_tests;
 
+/// The shipped answers (`rr.answers`, decision 0669) answer every question the grammar's compile
+/// asks (`answers::check_shipped`; `RERAIL_BLESS_ANSWERS=1` writes them again).
+#[cfg(test)]
+#[test]
+fn the_shipped_answers_answer_the_grammar() {
+    let path = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("rr.answers");
+    rerail_bitlex::answers::check_shipped(&path, ANSWERS, |known| Ok(compile_known(GRAMMAR, bitlex_compile::Shape::Rules, rerail_cpu_block::native_cpu_block::BACK as u16, known)?.1));
+}
+
 #[cfg(test)]
 pub mod tests {
+    use super::bitlex_compile;
+
+    /// The walk lemmas (`bitlex_masks::NO_WALK_LEMMAS`: a walk's regions never overlap; this grammar's walk has six
+    /// kinds, strings, comments and backtick spans) change at most what tier 2 is proved to need: the grammar reads
+    /// each text as without them, the same tape or the same refusal. (Kotlin's grammar had this test until its
+    /// regions nested, decision 0621, with no walk.) The compile without them proves cold, the budget lifted.
+    #[test]
+    fn walk_lemmas_keep_the_tapes() {
+        let with = crate::compiled().expect("the grammar compiles");
+        let walks = &with.program.block_programs[0].walks;
+        assert!(walks.iter().any(|w| w.kinds.len() > 1), "the grammar has no walk of two kinds for the lemmas");
+        bitlex_compile::NO_WALK_LEMMAS.set(true);
+        bitlex_compile::PROVING_STEPS_HERE.set(Some(1 << 40));
+        let without = super::compile_known(super::GRAMMAR, bitlex_compile::Shape::Rules, rerail_cpu_block::native_cpu_block::BACK as u16, Default::default());
+        bitlex_compile::PROVING_STEPS_HERE.set(None);
+        bitlex_compile::NO_WALK_LEMMAS.set(false);
+        let without = without.expect("the grammar compiles without the walk lemmas").0;
+        assert!(with.program.words.len() <= without.program.words.len(), "the walk lemmas make tier 2 larger: {} words, {} without", with.program.words.len(), without.program.words.len());
+        let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("samples");
+        let mut texts: Vec<String> = std::fs::read_dir(&dir).expect("the samples").map(|e| std::fs::read_to_string(e.expect("a sample").path()).expect("a sample's text")).collect();
+        texts.sort();
+        for t in [
+            ".decl r(x: symbol)\nr(\"a // b\") :- true. // c \"d\"\n",
+            "/* \"x\" // */ .decl a()\n",
+            "r(\"/* x */\"). // `y`\n",
+            "`a` ``b`` ```c // d``` \"`\"\n",
+            "// only\n",
+            "/* open\n",
+            "\"open\n",
+            "``open\n",
+            "```open\n",
+        ] {
+            texts.push(t.to_string());
+        }
+        for t in &texts {
+            assert_eq!(with.image(t.as_bytes()).ok(), without.image(t.as_bytes()).ok(), "{t:?}");
+        }
+    }
+
+    /// The interpreter's tape of `src` (`stream::run`, then `stream::image16`: `crate::interpreted`), or why it refused it.
+    pub(crate) fn interp_tape(c: &crate::Compiled, src: &str) -> Result<crate::Tape, String> {
+        let run = c.program.block_programs[0].run(src.as_bytes());
+        rerail_compiler::stream::run(&c.program, src.as_bytes(), &run).map(|n| crate::interpreted(&n, &c.program.readings.extras, src.as_bytes())).map_err(|r| r.why.to_owned())
+    }
+
+    /// A lattice's value (decision 0655): a functor named, not called, by the token mark `bare_functor`, as lean's
+    /// `lattice_operation` peeks; else the term any value is. Each executor reads it as the engine (whole) or as lean
+    /// (a statement recovered).
+    #[test]
+    fn lattice_values_are_the_engines() {
+        let c = crate::compiled().expect("compiles");
+        let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
+        for src in &crate::lattice_cases() {
+            let src = src.as_str();
+            let tapes = [("the interpreter", interp_tape(c, src)), ("the JIT", c.image(src.as_bytes())), ("the machine", machine.image(src.as_bytes()))];
+            // A named functor before an operator is no value: its statement recovered.
+            reads_as_lean(src, !src.contains("@f * 2"), &tapes);
+            assert!(tapes.iter().all(|t| t.1.is_ok()), "{src:?}: every executor reads it");
+        }
+    }
+
+    /// How each executor's tape of `src` reads it (decision 0650), the interpreter's first: all take it, or all refuse
+    /// it; where `taken`, whole, the engine's tape; else a statement recovered (the lean parser's tape, an ERROR leaf in
+    /// it) or, for a limit, refused.
+    pub(crate) fn reads_as_lean(src: &str, taken: bool, tapes: &[(&str, Result<crate::Tape, String>)]) {
+        // An ERROR node: the tape's faults (its writer lists its ERROR and MISSING nodes; `.rerail` has no MISSING).
+        let error = |t: &crate::Tape| t.faults().is_some_and(|f| !f.is_empty());
+        for (who, t) in tapes {
+            assert_eq!(t.is_ok(), tapes[0].1.is_ok(), "{src:?}: {who} takes it as {} does: {:?}", tapes[0].0, t.as_ref().err());
+            match t {
+                Ok(t) if taken => assert_eq!(*t, crate::engine_tape(src), "{src:?}: {who}: the engine's tape"),
+                Ok(t) => {
+                    assert_eq!(Ok(t), crate::rr::lean::tape(src).as_ref(), "{src:?}: {who}: the lean parser's tape");
+                    assert!(error(t), "{src:?}: {who}: a statement recovered");
+                }
+                Err(why) => assert!(!taken, "{src:?}: {who}: refused ({why})"),
+            }
+        }
+    }
+
+    /// No device here that runs a block program (none at all, or SIMD groups not of 32 lanes:
+    /// `block_program::ready`): a test's device half is left out, as the executors' are.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn no_device() -> bool {
+        rerail_metal_programs::block_program::ready().is_err()
+    }
+
     /// The compiled grammar's tape is the engine's, node for node (extras and parents too), on
     /// documents it parses; the ones it leaves to the engine come back from there.
-    /// Tier 2's grammar calls are the machine's (`by_rules`): nested past `DEPTH`, a file is
-    /// refused (to the fallback), not run off the stack. Nested within it, it parses.
+    /// Tier 2's grammar calls are the machine's (`by_rules`): nested past the stack it may take
+    /// (`STACK_BYTES`), a file is refused (to the fallback), not run off the stack. Nested within it, it parses.
     #[test]
     fn deep_nesting_is_refused_not_overflowed() {
         let nested = |n: usize| format!(".decl r(x: number)\nr(x) :- x = {}1{}.\n", "(".repeat(n), ")".repeat(n));
         let c = crate::compiled().expect("compiles");
         let shallow = nested(100);
-        assert_eq!(c.parser.image(shallow.as_bytes()).ok(), Some(crate::engine_tape(&shallow)), "100 deep parses as the engine's");
-        let deep = nested(3_000);
-        assert!(c.parser.image(deep.as_bytes()).is_err(), "3,000 deep: refused");
+        assert_eq!(c.image(shallow.as_bytes()).ok(), Some(crate::engine_tape(&shallow)), "100 deep parses as the engine's");
+        // The stack's bytes bound the calls open (`STACK_BYTES`), not their count: 30,000 deep passes them whatever a
+        // rule function's frame.
+        let deep = nested(30_000);
+        let got = c.image(deep.as_bytes());
+        assert!(got.is_err(), "30,000 deep: refused");
         // (The engine's parser, recursive too, runs off a test thread's stack at that depth.)
     }
 
@@ -242,7 +459,8 @@ pub mod tests {
     /// (`Shape::Machine`): no rules. Both write the engine's tapes.
     #[test]
     fn tier2_is_a_function_a_grammar_rule() {
-        use rerail_compiler::{native_cpu_clusters, native_ir, stream};
+        use rerail_compiler::{native_ir, stream};
+        use rerail_compiler::native_cpu_clusters;
         let c = crate::compiled().expect("compiles");
         let rules = &c.program.rules;
         assert!(rules.len() > 20, "a rule a level: {}", rules.len());
@@ -272,15 +490,19 @@ pub mod tests {
         // the token, 0133): 3,932 words, the states and arms the same. The token marks the grammar
         // takes nowhere tested by `TOKEN`, once a token, not by each state (0139): 3,515. A
         // number's 19 digits checked at its token (`CHECK`, 0133) in the arms that take one: 3,563.
-        // A float one token, made a float by the mark after it (`relabel _ as float`): 3,322.
-        assert!(states <= 413 && arms <= 3004 && c.program.words.len() <= 3322, "{states} states, {arms} arms, {} words", c.program.words.len());
+        // A float one token, made a float by the mark after it (`relabel _ as float`): 3,322; by its
+        // own token's test (0655 step 9).
+        // What the engine reads and the grammar refused, read (0650: `#` words on a line, a named
+        // argument at a literal's start, `product`, a pattern's selector): 406 states, 3,097 arms. A suppress line's `,`
+        // before a string alone (`comma_rule`): 407 states, 3,098 arms.
+        assert!(states <= 413 && arms <= 3098 && c.program.words.len() <= 3322, "{states} states, {arms} arms, {} words", c.program.words.len());
         let native = native_ir::lower(&c.program, 0, 0).expect("lowers");
         let cut = native_cpu_clusters::by_rules(&native);
         assert_eq!((cut.count as usize, cut.calls), (rules.len(), true), "a function a rule");
         assert_eq!(c.parser.tier2.clusters, rules.len(), "as compiled");
         // The calls open counted by the machine's stack, as the lean parser's: no `RETURN` runs
         // with no call open, and no `ACCEPT` within one, so neither is checked.
-        assert!(rerail_compiler::native_cpu_stream::calls_on_stack(&native), "the calls open on the stack");
+        assert!(rerail_cpu_stream::native_cpu_stream::calls_on_stack(&native), "the calls open on the stack");
         // A jump from one rule into another, not a call's: refused, into a later rule or an
         // earlier one. A function is entered by calls alone, as the lean parser's methods are.
         use rerail_compiler::program::{GOTO, PUSH, split, word};
@@ -299,12 +521,12 @@ pub mod tests {
             assert!(stream::validate_rules(&bad).is_err(), "a jump across rules, into {into}");
         }
         // The machine: no rules. Each shape writes the engine's tape on the samples.
-        let m = crate::compile_with(rerail_compiler::bitlex_masks::Shape::Machine).expect("compiles as one machine");
+        let m = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
         assert!(m.program.rules.is_empty());
         for (i, s) in crate::SAMPLES.iter().enumerate() {
             let engine = Some(crate::engine_tape(s));
-            assert_eq!(c.parser.image(s.as_bytes()).ok(), engine, "sample {i}, as rules");
-            assert_eq!(m.parser.image(s.as_bytes()).ok(), engine, "sample {i}, as one machine");
+            assert_eq!(c.image(s.as_bytes()).ok(), engine, "sample {i}, as rules");
+            assert_eq!(m.image(s.as_bytes()).ok(), engine, "sample {i}, as one machine");
         }
     }
 
@@ -341,16 +563,19 @@ pub mod tests {
             "r(x).\n.end",
             ".test a\nr(x).",
         ];
+        // Each refused by every executor, or a statement recovered as the lean parser recovers it (decision 0650).
+        let c = crate::compiled().expect("compiles");
+        let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
         for src in refused {
-            assert!(super::compiled_tape(src).is_none(), "the grammar takes {src:?}");
-            assert_eq!(super::tape(src), super::engine_tape(src), "{src:?}");
+            let tapes = [("the interpreter", interp_tape(c, src)), ("the JIT", c.image(src.as_bytes())), ("the machine", machine.image(src.as_bytes()))];
+            reads_as_lean(src, false, &tapes);
         }
     }
 
     /// The rule files that carry tests (decision 0130): the grammar takes each, and its tape is the engine's.
     #[test]
     fn rule_files_with_tests_are_the_engines() {
-        let machine = crate::compile_with(rerail_compiler::bitlex_masks::Shape::Machine).expect("compiles as one machine");
+        let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
         for src in [
             include_str!("../../../../packs/python/rules/bandit-b101-assert-used.rerail"),
             include_str!("../../../../docs/rule-syntax/spikes/rr-tests/print-calls.rerail"),
@@ -359,16 +584,16 @@ pub mod tests {
             let engine = super::engine_tape(src);
             assert!(super::compiled_tape(src).is_some(), "the grammar refuses a rule file with tests");
             assert_eq!(super::tape(src), engine);
-            assert_eq!(machine.parser.image(src.as_bytes()).ok(), Some(engine), "as one machine");
+            assert_eq!(machine.image(src.as_bytes()).ok(), Some(engine), "as one machine");
         }
     }
 
-    /// Tier 2 writes the table as it stands at the end (`rust_stream::node_words`): a wrap
+    /// Tier 2 writes the table as it stands at the end (the JIT's, `native_cpu_stream`): a wrap
     /// placed at once, before the node it wraps (a leaf's swap, or a larger node's rows moved,
     /// their parents with them); a dropped node taken out where it is dropped. Chains of wraps,
     /// wraps over large operands and inside them, and comments among them, as the engine's.
-    /// A reread that meets a dropped node's place refuses, as the interpreter, which keeps the
-    /// dropped row there, and the reference do.
+    /// An aggregate's value of two terms in parentheses refuses its statement, as the lean parser's `agg_part`
+    /// refuses it: recovered as the lean parser recovers it (decision 0650).
     #[test]
     fn the_table_is_written_in_place() {
         let parsed = [
@@ -383,8 +608,9 @@ pub mod tests {
             assert_eq!(super::tape(src), super::engine_tape(src), "{src:?}");
         }
         let src = "r(n) :- n = min (a, b) : { s(a, b) }.";
-        assert!(super::compiled_tape(src).is_none(), "the grammar takes {src:?}");
-        assert_eq!(super::tape(src), super::engine_tape(src), "{src:?}");
+        let c = crate::compiled().expect("compiles");
+        let tapes = [("the interpreter", interp_tape(c, src)), ("the JIT", c.image(src.as_bytes()))];
+        reads_as_lean(src, false, &tapes);
     }
 
     /// Tier 2's state machine is built once per rule, not once per place a rule is used: rules
@@ -398,7 +624,7 @@ pub mod tests {
     /// own (`tier2_is_a_function_a_grammar_rule`).
     #[test]
     fn the_state_machine_shares_its_rules() {
-        let c = super::compile_with(rerail_compiler::bitlex_masks::Shape::Machine).expect("compiles");
+        let c = super::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles");
         let states = c.machine.lines().filter(|l| l.starts_with("state ")).count();
         let arms = c.machine.lines().filter(|l| l.starts_with("arm ")).count();
         assert!(states <= 271, "{states} states");
@@ -416,17 +642,26 @@ pub mod tests {
     fn the_parse_path_is_compiled_code() {
         let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("src");
         let read = |f: &str| std::fs::read_to_string(dir.join(f)).expect("the source");
+        // Each function, and what it may hold: `write16`'s run again with the bound's room (at most twice) and its
+        // finished tape taken out of a `Result` (`.map`), and `write_on`'s line index from tier 1's line-end bits (a
+        // pass over the line ends, `newlines::index_of`).
         let path = [
             ("lib.rs", "pub fn tape(src: &str)"),
             ("lib.rs", "pub fn compiled_tape("),
-            ("../../compiler/src/native_cpu_stream.rs", "pub fn image(&self, bytes: &[u8])"),
-            ("../../compiler/src/native_cpu_stream.rs", "pub fn image(mut self)"),
-            ("../../compiler/src/native_cpu_stream.rs", "pub fn tape(&self, batch"),
+            ("lib.rs", "pub fn image(&self, src: &[u8])"),
+            ("lib.rs", "pub fn image_on(&self, run"),
+            ("../../compiler/src/native_cpu_stream.rs", "pub fn image16(&self, bytes"),
+            ("../../compiler/src/native_cpu_stream.rs", "pub fn image16_in(&self"),
+            ("../../compiler/src/native_cpu_stream.rs", "pub fn image16_by(&self"),
+            ("../../compiler/src/native_cpu_stream.rs", "fn write16(&self"),
+            ("../../compiler/src/native_cpu_stream.rs", "fn write(&self, w"),
+            ("../../compiler/src/native_cpu_stream.rs", "pub fn words16(&self"),
+            ("../../compiler/src/native_cpu_stream.rs", "fn write_on(&self"),
+            ("../../compiler/src/native_cpu_stream.rs", "fn words_raw(&self"),
             ("../../compiler/src/native_cpu_stream.rs", "pub fn tape(&self, n: usize)"),
-            ("../../compiler/src/native_cpu_stream.rs", "pub fn words(&self, batch"),
             ("../../compiler/src/native_cpu_stream.rs", "fn stream<'b>(&self"),
             ("../../compiler/src/native_cpu_stream.rs", "pub unsafe fn call(&self, bytes"),
-            ("../../metal/src/tier2_on.rs", "pub fn image_on(parser: &Parser"),
+            ("../../cpu_stream/src/tier2_on.rs", "pub fn image16_on(parser: &Parser"),
             ("../../compiler/src/native_cpu_stream.rs", "unsafe fn call_once(&self"),
             ("../../compiler/src/native_cpu_stream.rs", "fn full_tape(&self"),
             ("../../compiler/src/native_cpu_stream.rs", "fn sized(&self"),
@@ -434,14 +669,18 @@ pub mod tests {
             ("lib.rs", "fn metal_tapes("),
             ("../../compiler/src/native_cpu_block.rs", "pub fn new(program: &CompiledBlock, files"),
             ("../../compiler/src/native_cpu_block.rs", "pub fn call(&mut self, program: &CompiledBlock)"),
+            ("../../compiler/src/native_cpu_block.rs", "fn start_feeds(&mut self, f: Feed)"),
             ("../../compiler/src/native_cpu_block.rs", "fn run(&mut self, entry: Entry)"),
         ];
-        let walks = [".iter(", ".iter_mut(", ".into_iter(", ".chunks", ".windows(", ".flatten(", ".map(", ".fold(", ".for_each(", ".bytes()", ".chars()", ".collect", ".position(", ".find(", ".any(", ".all(", ".filter(", ".sum(", ".count()", "while ", "loop {", "nodes()"];
-        let loops_allowed = ["for file in files", "for entry in &program.entries"];
+        let walks = [".iter(", ".iter_mut(", ".into_iter(", ".chunks", ".windows(", ".flatten(", ".map(", ".fold(", ".for_each(", ".bytes()", ".chars()", ".collect", ".position(", ".find(", ".any(", ".all(", ".filter(", ".sum(", ".count()", "while ", "loop {", ".nodes()"];
+        // A loop over the files or the entries; a feed's over its files (decision 0496).
+        let loops_allowed = ["for file in files", "for entry in &program.entries", "for state in self.feeds.drain(..)", "for file in 0..self.rows.len()"];
+        let held: [(&str, &[&str]); 2] = [("fn write16(&self", &["loop {", ".map("]), ("fn write_on(&self", &[".filter(", ".count()"])];
         for (file, head) in path {
             // The code alone: comments dropped.
             let b: String = body_of(&read(file), head).lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
-            for w in walks {
+            let may = held.iter().find(|h| h.0 == head).map_or(&[][..], |h| h.1);
+            for w in walks.iter().filter(|w| !may.contains(w)) {
                 assert!(!b.contains(w), "{file} `{head}`: `{w}` on the parse path");
             }
             for (k, _) in b.match_indices("for ") {
@@ -476,11 +715,11 @@ pub mod tests {
     /// mask the CPU does not make (its lasts are by the end rules, decision 0177: the contract
     /// between the tiers is the records). Prints the GPU time.
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[ignore = "the corpus on Metal: run by hand"]
     fn tier1_on_metal_equals_cranelift() {
         use rerail_compiler::block;
-        use rerail_metal::block_program::serial::{Segments, run_serial_split};
+        use rerail_metal_programs::block_program::serial::{Segments, run_serial_split};
         let c = super::compiled().expect("compiles");
         let files = corpus();
         let refs: Vec<&[u8]> = files.iter().map(|f| f.as_bytes()).collect();
@@ -489,9 +728,10 @@ pub mod tests {
         let native = &c.native;
         let got = run_serial_split(&[native], &batch, Segments { blocks: 29, warm: 1 }).expect("Metal runs tier 1");
         let mut differ = 0;
-        // The CPU's form leaves out the masks its record pass makes (`BlockNative::records_made`).
-        let unmade = native.records_made();
-        let same_outputs = |g: &[Vec<u64>], w: &[Vec<u64>]| g.len() == w.len() && (0..w.len()).all(|o| unmade.contains(&o) || g[o] == w[o]);
+        // The CPU's form leaves out the masks its record pass makes, and the rows of the totals
+        // no one reads by them (`BlockNative::cpu_unstored`).
+        let unmade = native.cpu_unstored();
+        let same_outputs = |g: &[rerail_blocks::vector::Vector<u64>], w: &[rerail_blocks::vector::Vector<u64>]| g.len() == w.len() && (0..w.len()).all(|o| unmade.contains(&o) || g[o] == w[o]);
         // Metal sets the gap marks the CPU's tier 2 tests itself (`lazy_marks`).
         let lazy = lazy_bits(native);
         for (k, (g, w)) in got.run.files.iter().zip(&want).enumerate() {
@@ -503,7 +743,7 @@ pub mod tests {
             let refused = refusal(&w.totals);
             let differs = if refused {
                 let cut = native.totals.iter().filter_map(|&t| g.outputs.get(t)).filter_map(|o| o.iter().position(|&x| x != 0).map(|j| j as u32 * 64 + o[j].trailing_zeros())).min().unwrap_or(u32::MAX);
-                let before = |v: &[Vec<u32>]| v.iter().map(|p| p.iter().copied().filter(|&x| x < cut).collect::<Vec<_>>()).collect::<Vec<_>>();
+                let before = |v: &[rerail_blocks::vector::Vector<u32>]| v.iter().map(|p| p.iter().copied().filter(|&x| x < cut).collect::<Vec<_>>()).collect::<Vec<_>>();
                 let r = native.records.as_ref().expect("records");
                 let n = w.positions[usize::from(r.lasts)].iter().filter(|&&x| x < cut).count().min(w.codes.len()).min(g.codes.len());
                 refusal(&g.totals) != refused || !prefix_of(&before(&w.positions), &before(&g.positions)) || unlazy(&g.codes[..n], lazy) != unlazy(&w.codes[..n], lazy)
@@ -523,19 +763,90 @@ pub mod tests {
         assert_eq!(differ, 0);
     }
 
+    /// Lean's `Bad` tokens in tier 1 (decision 0650 step 5): each a record of the `bad` kind (a
+    /// byte, a character past ASCII, or a region open at the end, to the file's last byte), no
+    /// word and none of a reader's marks, the file not refused; the CPU's records the
+    /// interpreter's and Metal's the CPU's.
+    #[test]
+    fn tier1_reads_leans_bad_tokens() {
+        let c = crate::compiled().expect("compiles");
+        let block = &c.program.block_programs[0];
+        let r = block.records.as_ref().expect("records");
+        let bad = r.kinds[usize::from(b'$')];
+        assert!(r.readers.iter().any(|rd| rd.arms.iter().any(|a| a.none == rerail_compiler::records::ReadNone::Bad(bad))), "a region open at the end is a `bad` token");
+        let lazy = lazy_bits(&c.native);
+        let cases = crate::bad_token_cases();
+        let refs: Vec<&[u8]> = cases.iter().map(|s| s.as_bytes()).collect();
+        let cpu = c.parser.tier1.run_files(&refs);
+        for (src, g) in cases.iter().zip(&cpu) {
+            let want = block.run(src.as_bytes());
+            assert!(!refusal(&want.totals) && !refusal(&g.totals), "{src:?}: not refused");
+            assert_eq!(g.positions[usize::from(r.starts)], want.positions[usize::from(r.starts)], "{src:?}: the starts");
+            assert_eq!(g.positions[usize::from(r.lasts)], want.positions[usize::from(r.lasts)], "{src:?}: the lasts");
+            assert_eq!(unlazy(&g.codes, lazy), unlazy(&want.codes, lazy), "{src:?}: the codes");
+            // A `bad` record: its kind (the punctuation's too, whose switches go by its words), or
+            // a character's past ASCII (`bad_char`, `#`'s kind), and no word, so every switch
+            // refuses it.
+            let is_bad = |x: u32| ((x & 0xff) as u8 == bad || (x & 0xff) as u8 == r.kinds[0xc3]) && rerail_compiler::records::word_of(x) == 0;
+            assert!(want.codes.iter().any(|&x| is_bad(x)), "{src:?}: a `bad` record");
+            // The last record, where it is a region's opener: open to the file's last byte.
+            let (starts, lasts) = (&want.positions[usize::from(r.starts)], &want.positions[usize::from(r.lasts)]);
+            if let (Some(&s), Some(&l)) = (starts.last(), lasts.last())
+                && matches!(src.as_bytes()[s as usize], b'"' | b'/' | b'`')
+            {
+                assert_eq!((want.codes.last().is_some_and(|&x| is_bad(x)), l), (true, src.len() as u32 - 1), "{src:?}: a `bad` token to the file's end");
+            }
+        }
+        metal_reads_as_the_cpu(&c.native, &refs, &cpu, lazy);
+        // Tier 2 refuses the `bad` record, and the statement recovers: lean's tape, with its
+        // ERROR leaf, of the interpreter, the JIT and one machine.
+        let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
+        for src in &cases {
+            let tapes = [("the interpreter", interp_tape(c, src)), ("the JIT", c.image(src.as_bytes())), ("the machine", machine.image(src.as_bytes()))];
+            reads_as_lean(src, false, &tapes);
+        }
+    }
+
+    /// Metal's tier 1 records are the CPU's on `refs` (none refused).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn metal_reads_as_the_cpu(native: &rerail_compiler::block_native::BlockNative, refs: &[&[u8]], cpu: &[rerail_compiler::block::BlockRun], lazy: u32) {
+        if no_device() {
+            return;
+        }
+        use rerail_compiler::block;
+        use rerail_metal_programs::block_program::serial::{Segments, run_serial_split};
+        let batch: Vec<block::BatchFile<'_>> = refs.iter().map(|b| block::BatchFile { bytes: b, program: 0 }).collect();
+        let got = run_serial_split(&[native], &batch, Segments { blocks: 29, warm: 1 }).expect("Metal runs tier 1");
+        for ((g, w), src) in got.run.files.iter().zip(cpu).zip(refs) {
+            let src = String::from_utf8_lossy(src);
+            assert!(!refusal(&g.totals), "{src:?}: Metal refuses it");
+            assert_eq!(g.positions, w.positions, "{src:?}: Metal's positions");
+            assert_eq!(unlazy(&g.codes, lazy), unlazy(&w.codes, lazy), "{src:?}: Metal's codes");
+        }
+    }
+
+    /// No device lane off macOS, Linux and Windows.
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    fn metal_reads_as_the_cpu(_: &rerail_compiler::block_native::BlockNative, _: &[&[u8]], _: &[rerail_compiler::block::BlockRun], _: u32) {}
+
     /// A file refused at its start, then many tokens: Metal's record pass stops at the first
     /// token refused (decision 0177, "A refusal leaves the loop"), as the CPU's loop does. Its
     /// codes end there and are the CPU's; the same tokens without the refusal are all coded.
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn a_refused_files_records_stop_on_metal() {
+        if no_device() {
+            return;
+        }
         use rerail_compiler::block;
-        use rerail_metal::block_program::serial::{Segments, run_serial_split};
+        use rerail_metal_programs::block_program::serial::{Segments, run_serial_split};
         let c = super::compiled().expect("compiles");
         let lazy = lazy_bits(&c.native);
         let body = "r(x) :- a(x), \"s\". // c\n".repeat(400);
-        // Refused by a mask total (no token coded), and by a token the record pass refuses.
-        for head in ["\u{1}", "````a````.", "x = 1.2.3."] {
+        // Refused by a mask total (no token coded: four backticks; a byte no token takes is a
+        // `bad` token now, 0650 step 5; a number of 19 digits a number, 0655 step 13).
+        {
+            let head = "````a````.";
             let (bad, good) = (format!("a(x).\n{head}\n{body}"), format!("a(x).\n{body}"));
             let refs = [bad.as_bytes(), good.as_bytes()];
             let files: Vec<block::BatchFile<'_>> = refs.iter().map(|b| block::BatchFile { bytes: b, program: 0 }).collect();
@@ -557,7 +868,7 @@ pub mod tests {
         // them is run again (`dropped`): the total is in a segment before them, whose start is
         // final. With the carries exact (the default) none is listed.
         let long = format!("a(\"{}\").\n", "s ".repeat(3000)).repeat(4);
-        let (bad, good) = (format!("\u{1}\n{long}"), long.clone());
+        let (bad, good) = (format!("````a````.\n{long}"), long.clone());
         for (src, refused) in [(&bad, true), (&good, false)] {
             let f = [block::BatchFile { bytes: src.as_bytes(), program: 0 }];
             let got = run_serial_split(&[&c.native], &f, Segments { blocks: 29, warm: 1 }).expect("Metal runs tier 1");
@@ -582,11 +893,11 @@ pub mod tests {
         let long = "r(x) :- s(x), !t(x). // c\n.decl r(a: number)\n".repeat(200);
         let files = ["r(x) :- s(x), !t(x). // c\n.decl r(a: number)\n", "r(x) :- ````a````.", ".policy {\"a\": [1, {\"b\": null}]}\n/* d */ r(x) :- x ~ `a`, y = \"s\".", deep.as_str(), "", long.as_str()];
         let got = super::tapes(&files);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             let mut on = Vec::new();
-            assert!(super::metal_tapes(super::compiled().expect("compiles"), &files, &mut on), "Metal runs the batch");
-            assert_eq!(on, got);
+            assert!(no_device() || super::metal_tapes(super::compiled().expect("compiles"), &files, &mut on), "Metal runs the batch");
+            assert!(no_device() || on == got, "Metal's tapes, the CPU's");
         }
         for (src, g) in files.iter().zip(&got) {
             assert_eq!(*g, super::tape(src), "{src:?}");
@@ -599,7 +910,8 @@ pub mod tests {
     #[test]
     #[ignore = "a probe: run by hand, --test-threads=1"]
     fn rr_tier1_split() {
-        use rerail_compiler::{native_cpu_block, native_cpu_codegen::retired};
+        use rerail_compiler::native_cpu_codegen::retired;
+        use rerail_cpu_block::native_cpu_block;
         let c = crate::compiled().expect("compiles");
         let corpus = corpus();
         let files: Vec<&[u8]> = corpus.iter().map(|f| f.as_bytes()).collect();
@@ -617,8 +929,22 @@ pub mod tests {
         let tokens: usize = files.iter().map(|f| c.parser.tier1.extract(f).codes.len()).sum();
         eprintln!("{tokens} tokens");
         let mut last = 0u64;
-        for (name, form) in [("as it is", &full), ("no record pass", &no_records), ("no extracts either", &no_extracts)] {
-            let compiled = native_cpu_block::compile(form).expect("compiles");
+        // Then no totals (the refusals' flags), and no output at all: what is left is the regions'
+        // walk and the loop over the blocks.
+        let mut no_totals = no_extracts.clone();
+        no_totals.totals.clear();
+        let mut nothing = no_totals.clone();
+        nothing.outputs.clear();
+        nothing.output_delays.clear();
+        nothing.masks.clear();
+        for (name, form) in [("as it is", &full), ("no record pass", &no_records), ("no extracts either", &no_extracts), ("no totals either", &no_totals), ("no output at all", &nothing)] {
+            let compiled = match native_cpu_block::compile(form) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("{name:>20}: does not compile: {e:?}");
+                    continue;
+                }
+            };
             let mut batch = native_cpu_block::Batch::new(&compiled, &files);
             let best = (0..5)
                 .map(|_| {
@@ -628,7 +954,14 @@ pub mod tests {
                 })
                 .min()
                 .expect("rounds");
-            eprintln!("{name:>20}: {:7.1}M instructions{}", best as f64 / 1e6, if last > 0 { format!(" ({:+.1}M)", (best as f64 - last as f64) / 1e6) } else { String::new() });
+            let bytes: usize = files.iter().map(|f| f.len()).sum();
+            eprintln!(
+                "{name:>20}: {:7.1}M instructions, {:5.1} a byte, {:5.1} a token{}",
+                best as f64 / 1e6,
+                best as f64 / bytes as f64,
+                best as f64 / tokens as f64,
+                if last > 0 { format!(" ({:+.1}M)", (best as f64 - last as f64) / 1e6) } else { String::new() }
+            );
             last = best;
         }
     }
@@ -677,7 +1010,7 @@ pub mod tests {
         }
         // And the CPU's tier 1 (the walk lowered) gives the engine's tapes on the edges.
         for f in &edges {
-            if let Ok(t) = c.parser.image(f.as_bytes()) {
+            if let Ok(t) = c.image(f.as_bytes()) {
                 assert_eq!(t, crate::engine_tape(f), "{f:?}");
             }
         }
@@ -701,16 +1034,25 @@ pub mod tests {
     fn corpus_tapes_are_the_engines() {
         let files = corpus();
         let rules = crate::compiled().expect("compiles");
-        let machine = crate::compile_with(rerail_compiler::bitlex_masks::Shape::Machine).expect("compiles as one machine");
+        let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
         let mut taken = [0usize; 2];
         let mut differ = Vec::new();
         for (i, f) in files.iter().enumerate() {
             let engine = crate::engine_tape(f);
             for (k, c) in [rules, &machine].into_iter().enumerate() {
-                if let Ok(t) = c.parser.image(f.as_bytes()) {
+                if let Ok(t) = c.image(f.as_bytes()) {
                     taken[k] += 1;
                     // The engine's, and the lean parser's rows byte for byte.
                     if t != engine {
+                        if differ.is_empty() {
+                            // The first node whose code or span differs, and where it starts in the file.
+                            use rerail_tape_format::tape::Tape as _;
+                            let lang = crate::rr::tape::lang();
+                            let (a, b) = (t.reader(lang).expect("a .rerail tape"), engine.reader(lang).expect("a .rerail tape"));
+                            let n = a.len().min(b.len());
+                            let at = (0..n).find(|&k| (a.code(k), a.start(k), a.end(k)) != (b.code(k), b.start(k), b.end(k))).unwrap_or(n);
+                            eprintln!("file {i} differs from node {at} (of {} and {}), at byte {}", a.len(), b.len(), if at < b.len() { b.start(at) } else { f.len() as u64 });
+                        }
                         differ.push((i, k));
                     }
                 }
@@ -728,37 +1070,36 @@ pub mod tests {
     #[ignore = "the corpus: run by name"]
     fn an_unpadded_programs_tapes_are_the_padded() {
         let padded = crate::compiled().expect("compiles");
-        let bare = crate::compile_padded(crate::GRAMMAR, rerail_compiler::bitlex_masks::Shape::Rules, 0).expect("compiles unpadded");
-        assert_eq!((padded.parser.tier1.pad, bare.parser.tier1.pad), (rerail_compiler::native_cpu_block::BACK, 0));
+        let bare = crate::compile_padded(crate::GRAMMAR, rerail_bitlex::bitlex_masks::Shape::Rules, 0).expect("compiles unpadded");
+        assert_eq!((padded.parser.tier1.pad, bare.parser.tier1.pad), (rerail_cpu_block::native_cpu_block::BACK, 0));
         let mut differ = Vec::new();
         for (i, f) in corpus().iter().enumerate() {
-            if padded.parser.image(f.as_bytes()).ok() != bare.parser.image(f.as_bytes()).ok() {
+            if padded.image(f.as_bytes()).ok() != bare.image(f.as_bytes()).ok() {
                 differ.push(i);
             }
         }
         assert_eq!(differ, Vec::<usize>::new(), "files whose tapes differ");
     }
 
-    /// The engine's bytes over the corpus, against the lean parser's: the interpreter's tape
-    /// (`stream::image`), and the JIT's, as its generated code writes it (decision 0140,
+    /// The engine's tapes over the corpus, against the lean parser's: the interpreter's tape
+    /// (`stream::image16`), and the JIT's, as its generated code writes it (decisions 0140, 0631,
     /// docs/parser-generators/37).
     #[test]
     #[ignore = "the corpus: run by name"]
     fn corpus_images_are_the_lean_tapes() {
-        use rerail_tape_format::RR_TAG;
         let files = corpus();
         let c = crate::compiled().expect("compiles");
         let extras = &c.program.readings.extras;
         let (mut taken, mut jit, mut interp) = (0, Vec::new(), Vec::new());
         for (i, f) in files.iter().enumerate() {
-            let Ok(image) = c.parser.image(f.as_bytes()) else { continue };
+            let Ok(image) = c.image(f.as_bytes()) else { continue };
             taken += 1;
-            let lean = crate::rr::lean::tape(f);
+            let lean = crate::rr::lean::tape(f).expect("a .rerail tape");
             if image != lean {
                 jit.push(i);
             }
             let run = c.program.block_programs[0].run(f.as_bytes());
-            let same = rerail_compiler::stream::run(&c.program, f.as_bytes(), &run).is_ok_and(|n| rerail_compiler::stream::image(&n, extras, RR_TAG, f.as_bytes()) == lean);
+            let same = rerail_compiler::stream::run(&c.program, f.as_bytes(), &run).is_ok_and(|n| crate::interpreted(&n, extras, f.as_bytes()) == lean);
             if !same {
                 interp.push(i);
             }
@@ -766,6 +1107,85 @@ pub mod tests {
         eprintln!("{} files, {taken} taken", files.len());
         assert_eq!(jit, Vec::<usize>::new(), "files whose JIT image is not the lean tape");
         assert_eq!(interp, Vec::<usize>::new(), "files whose interpreter image is not the lean tape");
+    }
+
+    /// Where the grammar refuses a text, against where the lean parser writes an ERROR leaf: over the corpus and
+    /// lean's edited copies of it (`lean_tape_is_the_engines_on_edited_files`' edits and seed). Each refusal is
+    /// tallied by its word's `why` and by where lean's first ERROR leaf lies: none, over the refused token, or
+    /// apart from it. A probe for statement recovery (decision 0623): only a refusal inside lean's errored
+    /// statement may become one.
+    #[test]
+    #[ignore = "a probe: run by name"]
+    fn where_the_grammar_refuses_against_leans_errors() {
+        use std::collections::BTreeMap;
+        let c = crate::compiled().expect("compiles");
+        let texts = edited_corpus();
+        let mut tally: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        let mut shown: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        let mut taken_with_error = 0;
+        for src in &texts {
+            let lean = crate::rr::engine_tape(src);
+            let error = lean.iter().find(|n| n.kind == crate::rr::tape::ERROR);
+            let run = c.program.block_programs[0].run(src.as_bytes());
+            match rerail_compiler::stream::run(&c.program, src.as_bytes(), &run) {
+                Ok(_) => taken_with_error += usize::from(error.is_some()),
+                Err(r) => {
+                    let place = match (error, r.at) {
+                        (None, _) => "lean: no error",
+                        (Some(_), None) => "lean: error, refusal unplaced",
+                        (Some(e), Some(at)) if e.start <= at && at <= e.end => "lean: error over it",
+                        (Some(e), Some(at)) if at < e.start => "lean: error after it",
+                        _ => "lean: error before it",
+                    };
+                    *tally.entry((r.why, place)).or_default() += 1;
+                    let n = shown.entry((r.why, place)).or_default();
+                    let most = if r.why == "no state takes the token" { 40 } else if r.why.starts_with("tier 1") { 0 } else { 12 };
+                    if *n < most && place != "lean: error over it" {
+                        *n += 1;
+                        let around = |at: usize, before: usize, after: usize| {
+                            let (a, b) = (at.saturating_sub(before), (at + after).min(src.len()));
+                            let a = (0..=a).rev().find(|&i| src.is_char_boundary(i)).unwrap_or(0);
+                            let b = (b..=src.len()).find(|&i| src.is_char_boundary(i)).unwrap_or(src.len());
+                            format!("{:?}", &src[a..b])
+                        };
+                        let at = r.at.unwrap_or(0) as usize;
+                        eprintln!("--- {} / {place} at {at} (pc {}):\n  refused: {} >>> {}", r.why, r.pc, around(at, 60, 0), around(at, 0, 30));
+                        if let Some(e) = error {
+                            eprintln!("  lean's ERROR {}..{}: {}", e.start, e.end, around(e.start as usize, 30, (e.end - e.start) as usize + 30));
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("{} texts; taken with a lean error: {taken_with_error}", texts.len());
+        for ((why, place), n) in &tally {
+            eprintln!("{n:7}  {why:50} {place}");
+        }
+    }
+
+    /// The gap marks tier 2 on the CPU tests itself (`native_cpu_block::lazy_marks`: the line
+    /// marks, where a statement asks whether the next token is on its line) read the token's
+    /// `Next` and `Start` as their caller has them: in one function, whose state is in a stack
+    /// slot, as in clusters by rules, whose state is in `ctx`. Each tree is the interpreter's: a
+    /// `.policy` with no object ends at its line, a setting's arguments are on its line.
+    /// PR #508's 0d1f9497e (t47).
+    #[test]
+    fn a_lazy_marks_token_is_its_callers() {
+        use rerail_compiler::native_cpu_clusters as cl;
+        let c = crate::compiled().expect("compiles");
+        let mut native = rerail_compiler::native_ir::lower(&c.program, 0, 0).expect("lowers");
+        native.tag = rerail_tape_format::RR_TAG;
+        let n = native.structural.len();
+        for (shape, cut) in [("one function", cl::Cut::one(n)), ("by rules", cl::by_rules(&native))] {
+            let parser = rerail_cpu_stream::native_cpu_stream::Parser::with_cut(&native, &cut).expect("compiles");
+            for src in [".policy\nmust().", ".mode\nr(x).", ".policy // c\n\nmust().", ".mode a\n.policy must().", ".policy must()."] {
+                let run = c.program.block_programs[0].run(src.as_bytes());
+                let interp = rerail_compiler::stream::run(&c.program, src.as_bytes(), &run);
+                assert!(interp.is_ok(), "{shape}: {src:?}: the interpreter parses it");
+                let (got, want) = parser.against(src.as_bytes(), interp);
+                assert!(got.is_ok() && got == want, "{shape}: {src:?}: the compiled tape is the interpreter's");
+            }
+        }
     }
 
     /// `tapes` over the corpus as one batch equals `tape` file by file. Prints the time.
@@ -800,11 +1220,11 @@ pub mod tests {
         // Cranelift's share: tier 1 and tier 2 made again from the lowered program.
         let native = rerail_compiler::native_ir::lower(program, 0, 0).expect("lowers");
         let t = thread_cpu();
-        let _t1 = rerail_compiler::native_cpu_block::compile(&native.block_programs[0]).expect("tier 1");
+        let _t1 = rerail_cpu_block::native_cpu_block::compile(&native.block_programs[0]).expect("tier 1");
         let t1 = thread_cpu() - t;
         let t = thread_cpu();
         let _ = cranelift_codegen::timing::take_current();
-        let _t2 = rerail_compiler::native_cpu_stream::compile(&native).expect("tier 2");
+        let _t2 = rerail_cpu_stream::native_cpu_stream::compile(&native).expect("tier 2");
         eprintln!("Cranelift: tier 1 {t1:.2?} CPU, tier 2 {:.2?} CPU", thread_cpu() - t);
         // Where tier 2's compile goes, by Cranelift's passes (the register allocator's share
         // is what grows faster than the function).
@@ -997,8 +1417,10 @@ pub mod tests {
         v.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         eprintln!("words: {} lines; machine: {} lines", c.words.lines().count(), c.machine.lines().count());
         eprintln!("{v:?}");
-        let at = c.words.lines().position(|l| l.contains("TOKEN")).unwrap_or(0) + 30000;
-        eprintln!("lines:\n{}", c.words.lines().skip(at).take(250).collect::<Vec<_>>().join("\n"));
+        // `RERAIL_WORDS_AT`: the lines from that one past the first `TOKEN` (30,000 by default), and how many.
+        let (from, take) = std::env::var("RERAIL_WORDS_AT").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((30000, 250));
+        let at = c.words.lines().position(|l| l.contains("TOKEN")).unwrap_or(0) + from;
+        eprintln!("lines:\n{}", c.words.lines().skip(at).take(take).collect::<Vec<_>>().join("\n"));
     }
 
     /// The process's CPU time so far, user and sys: the one thread runs alone.
@@ -1008,10 +1430,10 @@ pub mod tests {
 
     /// Where a Metal run's wall time goes: two runs in a row over the corpus's first files.
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[ignore = "a probe: run by hand"]
     fn rr_metal_probe() {
-        use rerail_metal::block_program::serial::run_resident;
+        use rerail_metal_programs::block_program::serial::run_resident;
         let w = std::time::Instant::now();
         let c = super::compiled().expect("compiles");
         eprintln!("compiled in {:.2?} wall", w.elapsed());
@@ -1096,11 +1518,12 @@ pub mod tests {
     /// (`compiles`). Each run: the corpus (`RR_REPEAT` times) as batches under the device's
     /// budget, halved where refused; its GPU seconds by kind (the first pass, the runs again,
     /// the positions), its launches and rounds, and the host's CPU and wall.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[ignore = "a benchmark: run by hand"]
     fn rr_metal_bench() {
-        use rerail_metal::block_program::serial::{compiles, prewarm, run_resident_digested, SerialRun};
+        use rerail_metal_programs::block_program::serial::{compiles, prewarm, run_resident_digested, SerialRun};
         let c = super::compiled().expect("compiles");
         let n: usize = std::env::var("RR_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
         let files: Vec<String> = (0..n).flat_map(|_| corpus()).collect();
@@ -1169,11 +1592,11 @@ pub mod tests {
         let ours: Vec<&String> = files.iter().filter(|f| crate::compiled_tape(f).is_some()).collect();
         let bytes: usize = ours.iter().map(|f| f.len()).sum();
         let p = &c.parser;
-        let mut batches: Vec<_> = ours.iter().map(|f| rerail_compiler::native_cpu_block::Batch::new(&p.tier1, &[f.as_bytes()])).collect();
+        let mut batches: Vec<_> = ours.iter().map(|f| rerail_cpu_block::native_cpu_block::Batch::new(&p.tier1, &[f.as_bytes()])).collect();
         for b in &mut batches {
             b.call(&p.tier1);
         }
-        let mut tapes: Vec<_> = batches.iter().map(|b| p.tape(b)).collect();
+        let mut writing = rerail_cpu_stream::ladder::Writing::new(p, super::rr::tape::lang(), super::rr::syntax::TERMINATORS);
         let nodes: usize = ours.iter().map(|f| super::rr::engine_tape(f).len()).sum();
         let retired = rerail_compiler::native_cpu_codegen::retired;
         // tier 1, tier 2, the Rust parser, the lean parser's lexer, the lean parser whole, the
@@ -1186,8 +1609,8 @@ pub mod tests {
                 b.call(&p.tier1);
             }
             let (t1, (i1, c1)) = (thread_cpu(), retired());
-            for (b, t) in batches.iter().zip(&mut tapes) {
-                let _ = p.words(b, t);
+            for (b, f) in batches.iter().zip(&ours) {
+                let _ = writing.words(p, b, f.as_bytes());
             }
             let (t2, (i2, c2)) = (thread_cpu(), retired());
             let mut n = 0;
@@ -1201,7 +1624,7 @@ pub mod tests {
             }
             let (t4, (i4, c4)) = (thread_cpu(), retired());
             for f in &ours {
-                n += super::rr::lean::tape(f).len();
+                n += super::rr::lean::tape(f).map_or(0, |t| t.len());
             }
             std::hint::black_box(n);
             let (t5, (i5, c5)) = (thread_cpu(), retired());
@@ -1242,7 +1665,7 @@ pub mod tests {
         let mut v: Vec<_> = by.into_iter().collect();
         v.sort_by_key(|b| std::cmp::Reverse(b.1.1));
         let total: u64 = v.iter().map(|x| x.1.1).sum();
-        let pushes = rerail_compiler::native_cpu_stream::push_targets(&native);
+        let pushes = rerail_cpu_stream::native_cpu_stream::push_targets(&native);
         // The switches as run: their runs of bytes, weighted by how often each switch runs.
         let (mut sw_runs, mut sw_n) = (0u64, 0u64);
         for (pc, &r) in runs.iter().enumerate() {
@@ -1330,47 +1753,72 @@ pub mod tests {
         }
     }
 
-    /// A token mark (decision 0129), `no_value`: an aggregate's word, then `(`, `)`, `:`, with
-    /// comments between or none, is refused by every shape and the interpreter; with a value,
-    /// taken, as the engine's tape.
+    /// A token mark (decision 0129), `agg_call`: an aggregate's word, then `(`, `)`, `:`, with
+    /// comments between or none, is an aggregate whose value, none, fails its statement, recovered as the lean
+    /// parser's tape (decision 0650); with a value, taken, as the engine's tape.
     #[test]
     fn token_marks_refuse_and_take() {
         let c = crate::compiled().expect("compiles");
-        // Each token mark's bit in the record is its first word's alone: no mask read.
-        let alone = c.block.records.as_ref().expect("records").marks.iter().filter(|m| m.0 == rerail_compiler::records::WORD_ALONE).count();
-        assert_eq!(alone, c.program.token_marks.len(), "the token marks' bits by their words");
-        let machine = crate::compile_with(rerail_compiler::bitlex_masks::Shape::Machine).expect("compiles as one machine");
+        // Each token mark's bit in the record is its first word's alone: no mask read. A token mark past the code's
+        // bits (`comma_rule`) holds none: tier 2 tests its tokens alone.
+        let records = c.block.records.as_ref().expect("records");
+        let alone = records.marks.iter().filter(|m| m.0 == rerail_compiler::records::WORD_ALONE).count();
+        let held = c.program.token_marks.iter().filter(|m| usize::from(m.order) < records.mark_bits()).count();
+        assert_eq!(alone, held, "the token marks' bits by their words");
+        assert!(held < c.program.token_marks.len(), "a token mark tested alone");
+        let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
         let head = ".decl a(n: number, j: number)\n.decl d(n: number, k: number)\n";
         let rule = |agg: &str| format!("{head}d(n, k) :- a(n, _), k = {agg} : {{ a(n, j) }}.\n");
         for (agg, taken) in [("max j", true), ("max (j)", true), ("max ()", false), ("min /* c */ ( /* d */ )", false), ("join ()", false), ("count", true)] {
-            let src = rule(agg);
+            let src = &rule(agg);
+            let tapes = [("the interpreter", interp_tape(c, src)), ("the JIT", c.image(src.as_bytes())), ("the machine", machine.image(src.as_bytes()))];
+            reads_as_lean(src, taken, &tapes);
+        }
+    }
+
+    /// What the engine's parser reads and the grammar once refused (decision 0650): a `#` word in a
+    /// setting's line and a declaration's tail, a named argument at a literal's start, `product`'s
+    /// aggregate, a pattern's selector. Taken by every shape and the interpreter, as the engine's tape.
+    #[test]
+    fn the_grammar_reads_what_the_engine_reads() {
+        let c = crate::compiled().expect("compiles");
+        let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
+        let head = ".decl a(x: number, y: number)\n";
+        let cases = [
+            ".policy \"p\" revi#sion 1\n".to_owned(),
+            ".scope include \"**/*\" #include \"x\"\n".to_owned(),
+            format!("{head}.decl b(p: number)#\n"),
+            format!("{head}.decl b(p: number) #x inline\n"),
+            format!("{head}b(n) :- a(n, _), cont : {{ a(n, 1) }} = 0.\n"),
+            format!("{head}b(k) :- a(_, k), k = product w : {{ a(w, _) }}.\n"),
+            format!("{head}b(k) :- a(_, k), k = product(w) : {{ a(w, _) }}.\n"),
+            format!("{head}b(n) :- a(n, _), n ~ `x` at \"call\".\n"),
+            format!("{head}b(n) :- a(n, _), !n ~ `x` at /* c */ \"call\", n ~ `y`.\n"),
+            // A `,` then a string after a pattern: the next literal, not a selector.
+            format!("{head}b(n) :- a(n, _), n ~ `x`, \"s\" = \"s\".\n"),
+            ".violation v(n: number) \"m\" suppress t \"a\", /* c */ \"b\" over {n}\n".to_owned(),
+        ];
+        for src in &cases {
             let interp = rerail_compiler::stream::run(&c.program, src.as_bytes(), &c.program.block_programs[0].run(src.as_bytes()));
-            assert_eq!(interp.is_ok(), taken, "{agg}: the interpreter");
-            for p in [&c.parser, &machine.parser] {
-                match p.image(src.as_bytes()) {
-                    Ok(t) => {
-                        assert!(taken, "{agg}: taken");
-                        assert_eq!(t, crate::engine_tape(&src), "{agg}: the engine's tape");
-                    }
-                    Err(_) => assert!(!taken, "{agg}: refused"),
-                }
+            assert!(interp.is_ok(), "{src}: the interpreter {:?}", interp.as_ref().err());
+            for p in [c, &machine] {
+                assert_eq!(p.image(src.as_bytes()).ok(), Some(crate::engine_tape(src)), "{src}: the engine's tape");
             }
         }
     }
 
-    /// The token marks the grammar takes nowhere (`TokenMark::refuses`): `TOKEN` tests them, once
-    /// a token, and no state does. A functor named, not called, before a token that can not
-    /// follow it; an I/O directive with no relation before an `#include` or at the end: refused
-    /// by every shape and the interpreter, comments between the tokens or none; else taken, as
-    /// the engine's tape.
+    /// An I/O directive's relations are none where a `.` is next (`io_none`), as the lean parser's
+    /// `list(DOT, …)`; before an `#include`, a `!` or at the end it reads a relation, so its statement fails,
+    /// comments between the tokens or none, recovered as the lean parser's tape (decision 0673 step 5); else
+    /// taken, as the engine's tape. rr has no token mark the grammar takes nowhere (`TokenMark::refuses`;
+    /// Kotlin's `bt_cref` is one). A functor named, not called, in a term: refused by its
+    /// call's arguments (no mark: in a setting's line or a declaration's tail it is a word, as the
+    /// engine reads it; decision 0650).
     #[test]
-    fn refusing_token_marks_refuse_at_any_level() {
+    fn bare_directives_and_functors_read_as_lean() {
         let c = crate::compiled().expect("compiles");
-        let refusing = c.program.token_marks.iter().filter(|m| m.refuses).count();
-        assert_eq!(refusing, 3, "`no_value`, `fn_uncalled`, `io_bare`");
-        let words = c.program.words.iter().filter(|&&w| rerail_compiler::program::split(w).0 == rerail_compiler::program::MARK);
-        assert!(words.clone().all(|&w| !c.program.token_marks.iter().any(|m| m.refuses && m.order == rerail_compiler::program::split(w).1 % 32)), "no state tests a refusing mark");
-        let machine = crate::compile_with(rerail_compiler::bitlex_masks::Shape::Machine).expect("compiles as one machine");
+        assert!(!c.program.token_marks.iter().any(|m| m.refuses), "no refusing mark: `io_none` is a peek");
+        let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
         let head = ".decl a(x: number)\n";
         let cases = [
             (format!("{head}a(x) :- a(y), x = @f(y).\n"), true),
@@ -1378,59 +1826,46 @@ pub mod tests {
             (format!("{head}a(x) :- a(y), x = @f.\n"), false),
             (format!("{head}a(x) :- a(y), x = @f /* c */ .\n"), false),
             (format!("{head}a(x) :- a(y), x = @f + 1.\n"), false),
+            (format!("{head}.mode st@eer\n"), true),
+            (format!("{head}.decl b(x: number) @f inline\n"), true),
             (format!("{head}.input a\n"), true),
             (format!("{head}.output a, a\n.input a\n"), true),
             (format!("{head}.input\n.decl b(x: number)\n"), true),
             (format!("{head}.input\n"), false),
+            (format!("{head}.input !a(x)\n"), false),
             (format!("{head}.output /* c */\n"), false),
             (format!("{head}.input\n#include \"x.rerail\"\n"), false),
         ];
         for (src, taken) in &cases {
-            let interp = rerail_compiler::stream::run(&c.program, src.as_bytes(), &c.program.block_programs[0].run(src.as_bytes()));
-            assert_eq!(interp.is_ok(), *taken, "{src}: the interpreter {:?}", interp.as_ref().err());
-            for p in [&c.parser, &machine.parser] {
-                match p.image(src.as_bytes()) {
-                    Ok(t) => {
-                        assert!(*taken, "{src}: taken");
-                        assert_eq!(t, crate::engine_tape(src), "{src}: the engine's tape");
-                    }
-                    Err(_) => assert!(!*taken, "{src}: refused"),
-                }
-            }
+            let tapes = [("the interpreter", interp_tape(c, src)), ("the JIT", c.image(src.as_bytes())), ("the machine", machine.image(src.as_bytes()))];
+            reads_as_lean(src, *taken, &tapes);
         }
     }
 
-    /// A number of 19 digits or more goes to the engine, checked at its token (decision 0133's
-    /// local check: the token's first 19 bytes); 18 digits are taken, as the engine's tape. In
-    /// a block or across two, by every shape and the interpreter.
+    /// A number's digits are its text (decision 0655 step 13): an integer of 19 digits or more is
+    /// a number, as a checker reads it, and its tape the engine's with an integer of its length
+    /// the engine's `i64` holds in its place; 18 digits, and a float of any length, the engine's.
+    /// In a block or across two, by every shape and the interpreter.
     #[test]
-    fn long_numbers_go_to_the_engine() {
+    fn long_numbers_are_numbers() {
         let c = crate::compiled().expect("compiles");
         assert!(c.values.iter().all(|v| !["sig", "sig16", "long_int"].contains(&v.name.as_str())), "no mask counts digits");
-        let machine = crate::compile_with(rerail_compiler::bitlex_masks::Shape::Machine).expect("compiles as one machine");
+        let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
         let d18 = "123456789012345678";
         let d19 = "1234567890123456789";
+        // Past the engine's `i64`, and what it reads in its place: the same bytes' tape.
+        let (d20, z20) = ("12345678901234567890", "00000000000000000001");
         let mut cases = Vec::new();
         for pad in [0usize, 40, 50, 60] {
             let head = format!(".decl a(x: number)\n// {}\n", "x".repeat(pad));
-            cases.push((format!("{head}a({d18}).\n"), true));
-            cases.push((format!("{head}a({d18}.5).\n"), true));
-            cases.push((format!("{head}a(x) :- a(y), x = y + {d18}.\n"), true));
-            cases.push((format!("{head}a({d19}).\n"), false));
-            cases.push((format!("{head}a({d19}0).\n"), false));
-            cases.push((format!("{head}a(x) :- a(y), x = y + {d19}.\n"), false));
+            for body in [format!("a({d18}).\n"), format!("a({d18}.5).\n"), format!("a({d19}.5).\n"), format!("a(x) :- a(y), x = y + {d18}.\n"), format!("a({d19}).\n"), format!("a(x) :- a(y), x = y + {d19}.\n"), format!("a({d20}).\n"), format!("a({d20}.5).\n"), format!("a(x) :- a(y), x = y + {d20}.\n")] {
+                cases.push((format!("{head}{body}"), format!("{head}{}", body.replace(d20, z20))));
+            }
         }
-        for (src, taken) in &cases {
-            let interp = rerail_compiler::stream::run(&c.program, src.as_bytes(), &c.program.block_programs[0].run(src.as_bytes()));
-            assert_eq!(interp.is_ok(), *taken, "{src}: the interpreter {:?}", interp.as_ref().err());
-            for p in [&c.parser, &machine.parser] {
-                match p.image(src.as_bytes()) {
-                    Ok(t) => {
-                        assert!(*taken, "{src}: taken");
-                        assert_eq!(t, crate::engine_tape(src), "{src}: the engine's tape");
-                    }
-                    Err(_) => assert!(!*taken, "{src}: refused"),
-                }
+        for (src, engine) in &cases {
+            let tapes = [("the interpreter", interp_tape(c, src)), ("the JIT", c.image(src.as_bytes())), ("the machine", machine.image(src.as_bytes()))];
+            for (who, t) in tapes {
+                assert_eq!(t.as_ref().ok(), Some(&crate::engine_tape(engine)), "{src:?}: {who}: the engine's tape of {engine:?}");
             }
         }
     }
@@ -1442,25 +1877,56 @@ pub mod tests {
     fn token_rules_are_their_last_masks() {
         let old = crate::GRAMMAR
             .replace("start hash & directive run word", "start hash & directive last hashword & ~next(hashword & ~directive)")
-            .replace("start alpha & ident & ~prev(ident) run word", "start alpha & ident & ~prev(ident) last ident & ~next(ident)")
-            .replace("start digit & int & ~prev(int) run num_run", "start digit & int & ~prev(int) last numeral & ~next(numeral)")
+            .replace("start id_first run word", "start id_first last ident & ~next(ident)")
+            .replace("start int_first run num_run once dot", "start int_first last numeral & ~next(numeral)")
             .replace("start punct & p_start pair two_start", "start punct & p_start last p_last")
-            .replace("read str", "last prev(f_str) & ~f_str")
-            .replace("read line | block", "last (f_line & ~next(f_line)) | (prev(f_block) & ~f_block)")
-            .replace("read t1 | t2 | t3", "last (prev(f_t1) & ~f_t1) | (prev(f_t2, 2) & ~prev(f_t2)) | (prev(f_t3, 3) & ~prev(f_t3, 2)) | prev(e_t2)")
+            .replace("start bad_first pair empty", "start bad_first last bad_first")
+            .replace("start char_first run cont", "start char_first last code & high & ~next(cont)")
+            // A region `open` at the file's end ends at its last byte.
+            .replace("read str", "last (prev(f_str) & ~f_str) | (f_str & last_byte)")
+            .replace("read line | block", "last (f_line & ~next(f_line)) | (prev(f_block) & ~f_block) | (f_block & last_byte)")
+            .replace("read t1 | t2 | t3", "last (prev(f_t1) & ~f_t1) | (prev(f_t2, 2) & ~prev(f_t2)) | (prev(f_t3, 3) & ~prev(f_t3, 2)) | prev(e_t2) | ((f_t1 | f_t3) & last_byte)")
             // The gap pass's clauses need the loop; this compares the starts and lasts alone.
-            .replace("lf unless after \",\", end", "lf, end")
-            .replace(", else escape \"a float the file ends with\"", "")
+            .replace("eol unless after \",\", end", "eol, end")
             // The marks' token tests need the loop too: their masks alone.
-            .replace(", after number when count(dot) at least 1", "")
+            .replace(", at number when count(dot) at least 1", "")
             .replace("mark json_bad    = ff,", "mark json_bad    = ff")
+            // A token mark past the code's bits needs the token step's extras; its `,` reads as before it.
+            .replace("mark comma_rule  = tokens \",\" string", "")
+            .replace("(comma_rule ',' rule: string)*", "(',' rule: string)*")
+            .replace(" at_on comma_rule bare_functor", " at_on")
+            .replace("mark bare_functor = tokens \"@\" identifier ~\"(\"", "")
+            .replace("(bare_functor value: lattice_functor | value: term)", "value: term")
+            // The directives' marks too: every statement is a setting, and a block holds no other.
+            .replace(" test_on fixtures_on policy_on decl_on violation_on edit_on functor_on type_on io_on lattice_on pragma_on json_flat paren_term paren_tilde paren_closes count_on agg_call agg_word apart colon_neg", "")
+            .replace("negation | paren_term term [literal_tail] | paren_tilde paren_subject pattern_tail | group\n                        | term [literal_tail]", "negation | group | term [literal_tail]")
+            .replace("paren_closes paren_subject | term", "term")
+            .replace("'_' as wildcard | count_on aggregate | agg_call aggregate | agg_word aggregate\n                        | call_on ('_' as wildcard | identifier wrap call function arguments: argument_list)\n                        | unless no_named (named_on ('_' as wildcard | 'min' as variable | 'max' as variable | 'sum' as variable | 'product' as variable | 'mean' as variable | 'join' as variable | identifier wrap named_argument name ':' value: term))\n                        | identifier as variable", "'_' as wildcard | identifier as variable")
+            .replace("colon_neg ':-' number", "':-' number")
+            .replace("(json_flat argument: json | argument: word | punctuation)* (newline | argument: json)", "(argument: json | argument: word | punctuation)* newline")
+            .replace("test_on test_block | fixtures_on fixtures_block | plain_statement", "plain_statement")
+            .replace("include | directive | clause", "include | setting | clause")
+            // The lean parser's peeks before a token it writes.
+            .replace(" empty_angle empty_parens code_str safe_on modal_on neg_number call_on named_on by_list", "")
+            .replace("[empty_angle '<' '>' | implied '<' argument: identifier implied '>']", "[implied '<' argument: identifier implied '>']")
+            .replace("[empty_parens parameters: '(' ')' | implied '(' parameters: leaf raw_text io_parameters implied ')']", "[implied '(' parameters: leaf raw_text io_parameters implied ')']")
+            .replace("code_str implied 'code' code: string | code: code_column", "code: code_column")
+            .replace("[safe_on 'safe'] ", "")
+            .replace("[modal_on modal: ('must' | 'may')] ", "")
+            .replace("neg_number '-' (float_at merge float number | merge number number) | unary_expression", "unary_expression")
+            .replace("  implied name_primary ':'\n", "")
+            .replace("  implied aggregate ','\n", "")
+            .replace("(by_list 'by' '(' key: term (',' key: term)* ')' ('sep' separator: string ':' implied '{' | ':' '{')\n                            | ['by'", "(['by'")
+            .replace("test_on refused | fixtures_on refused | plain_statement", "plain_statement")
             .lines()
+            .filter(|l| !["empty_angle", "empty_parens", "code_str", "safe_on", "modal_on", "neg_number", "call_on", "named_on", "by_list", "test_on", "fixtures_on", "policy_on", "decl_on", "violation_on", "edit_on", "functor_on", "type_on", "io_on", "lattice_on", "pragma_on", "json_flat", "paren_term", "paren_tilde", "paren_closes", "count_on", "agg_call", "agg_word", "apart", "colon_neg"].iter().any(|m| l.starts_with(&format!("mark {m} "))))
+            .filter(|l| !(l.starts_with("  choice directive") || l.starts_with("                        | edit_on") || l.starts_with("                        | io_on")))
             .filter(|l| !(l.starts_with("escape ") && l.contains(" at number when ")))
             .filter(|l| !(l.starts_with("                   after ") || l.starts_with("                   at ")))
             .map(|l| format!("{l}\n"))
             .collect::<String>();
         assert!(old.lines().filter(|l| l.starts_with("token ")).all(|l| !l.contains(" run ") && !l.contains(" pair ") && !l.contains(" read ")), "every rule written back as its mask");
-        let (a, b) = (crate::compiled().expect("compiles"), crate::compile_text(&old, rerail_compiler::bitlex_masks::Shape::Rules).expect("the old form compiles"));
+        let (a, b) = (crate::compiled().expect("compiles"), crate::compile_text(&old, rerail_bitlex::bitlex_masks::Shape::Rules).expect("the old form compiles"));
         let files = corpus();
         let mut inputs: Vec<&[u8]> = files.iter().step_by(7).map(|f| f.as_bytes()).collect();
         inputs.extend(crate::SAMPLES.iter().map(|s| s.as_bytes()));
@@ -1473,7 +1939,7 @@ pub mod tests {
             let (lx, ly) = (&x.positions[usize::from(ra.lasts)], &y.positions[usize::from(rb.lasts)]);
             if let Some(k) = lx.iter().zip(ly).position(|(p, q)| p != q) {
                 let s0 = x.positions[usize::from(ra.starts)][k] as usize;
-                let text = String::from_utf8_lossy(&f[s0.saturating_sub(10)..(s0 + 30).min(f.len())]).into_owned();
+                let text = String::from_utf8_lossy(&f[s0.saturating_sub(10)..(lx[k].max(ly[k]) as usize + 3).min(f.len())]).into_owned();
                 panic!("token {k} at {s0}: the rule's last {}, the mask's {}: {text:?}", lx[k], ly[k]);
             }
             assert_eq!(lx.len(), ly.len(), "the lasts' count");
@@ -1514,7 +1980,7 @@ pub mod tests {
     fn the_loop_reads_no_record_back() {
         let c = crate::compiled().expect("compiles");
         let r = c.native.records.as_ref().expect("records");
-        assert!(rerail_compiler::native_cpu_block::lazy_coded(r) != 0, "a gap mark with token tests (`json_bad`)");
+        assert!(rerail_cpu_block::native_cpu_block::lazy_coded(r) != 0, "a gap mark with token tests (`json_bad`)");
         let shape = c.parser.tier1.passes.last().expect("a pass");
         assert_eq!(shape.reads_back, 0, "the token loop reads a record back");
     }
@@ -1522,7 +1988,7 @@ pub mod tests {
     /// A run rule with a short form (a number: its 16 bytes from one window, its tests from the
     /// same bits) is read in the token loop's arm for its first byte, no call, as the lean
     /// lexer reads a number in its `match` arm (`PassShape::arms`). A longer one calls the
-    /// rule's whole function (`a_numbers_checks_are_at_its_token` reads those).
+    /// rule's whole function (`a_numbers_token_takes_its_digits` reads those).
     #[test]
     fn a_short_run_is_the_loops_arm() {
         let c = crate::compiled().expect("compiles");
@@ -1550,6 +2016,13 @@ pub mod tests {
         let c = crate::compiled().expect("compiles");
         let shape = c.parser.tier1.passes.last().expect("a pass");
         assert!(shape.arms >= 4, "the run's and the readers' arms: {}", shape.arms);
+        // The number's by name: its cut (`run … once dot`) is made in the run's window, so its
+        // short form calls nothing but its whole function (decision 0413).
+        let r = c.native.records.as_ref().expect("records");
+        for (what, b) in [("the number", b'7'), ("the string", b'"'), ("the comment", b'/')] {
+            let k = r.ends[usize::from(b)];
+            assert!(shape.arm_rules.contains(&k), "{what}'s rule {k} is no arm: {:?}", shape.arm_rules);
+        }
     }
 
     /// Decision 0177, stage 2a: the tokens by the loop, each at the first byte after the one
@@ -1628,7 +2101,8 @@ pub mod tests {
         for &o in &at {
             assert!(matches!(cpu.insts[usize::from(cpu.outputs[o])], BlockInst::Const(0)), "the CPU makes test {o}'s mask");
         }
-        // Tier 2's `\\u` checks read their mask from the bytes too: the CPU's body makes nothing.
+        // Tier 2's `\\u` checks read their mask from the bytes too, and a number's chain is
+        // cut by the loop (`run … once dot`): the CPU's body makes nothing.
         let made: Vec<String> = cpu.insts.iter().filter(|i| !matches!(i, BlockInst::Const(_))).map(|i| format!("{i:?}")).collect();
         assert!(made.is_empty(), "the CPU's body makes {made:?}");
     }
@@ -1640,7 +2114,7 @@ pub mod tests {
     fn a_tests_first_byte_filters_it() {
         let c = crate::compiled().expect("compiles");
         let r = c.native.records.as_ref().expect("records");
-        let filtered: Vec<Vec<u8>> = r.checks.iter().filter_map(|k| rerail_compiler::native_cpu_block::test_filter(&c.native, k)).map(|n| (0..=255u8).filter(|&b| n.has(b)).collect()).collect();
+        let filtered: Vec<Vec<u8>> = r.checks.iter().filter_map(|k| rerail_cpu_block::native_cpu_block::test_filter(&c.native, k)).map(|n| (0..=255u8).filter(|&b| n.has(b)).collect()).collect();
         assert_eq!(filtered, vec![b"-".to_vec(), b"0".to_vec()]);
     }
 
@@ -1652,11 +2126,12 @@ pub mod tests {
         let c = crate::compiled().expect("compiles");
         let r = c.native.records.as_ref().expect("records");
         let found: Vec<usize> = r.rules.iter().enumerate().filter_map(|(k, e)| match *e {
-            rerail_compiler::records::EndRule::Next(i) => rerail_compiler::native_cpu_block::pair_nibbles(r, &r.nexts[usize::from(i)], k).map(|n| n[0].iter().fold(0u8, |a, &x| a | x).count_ones() as usize),
+            rerail_compiler::records::EndRule::Next(i) => rerail_cpu_block::native_cpu_block::pair_nibbles(r, &r.nexts[usize::from(i)], k).map(|n| n[0].iter().fold(0u8, |a, &x| a | x).count_ones() as usize),
             _ => None,
         }).collect();
-        // `:` `=` `!` `<` `>` `-`: six first bytes, six bits.
-        assert_eq!(found, vec![6]);
+        // `:` `=` `!` `<` `>` `-`: six first bytes, six bits; and `pair empty`'s table of none,
+        // no bits (0355: its word is zero, no lookup).
+        assert_eq!(found, vec![6, 0]);
     }
 
     /// A `within(d)` the CPU's windows leave out (`native_cpu_lanes::unguarded`): where another
@@ -1666,7 +2141,7 @@ pub mod tests {
     #[test]
     fn a_within_goes_where_a_zero_byte_refuses() {
         use rerail_compiler::block_native::BlockInst::{And, EqByte, Not, Prev, Within};
-        use rerail_compiler::native_cpu_lanes::{unguarded, zero_kills};
+        use rerail_cpu_block::native_cpu_lanes::{unguarded, zero_kills};
         let c = crate::compiled().expect("compiles");
         let mut n = c.native.clone();
         n.insts = vec![EqByte(b'.'), Prev(0, 1), Within(1), And(1, 2), Not(0), And(4, 2), EqByte(0), And(6, 2), And(3, 0)];
@@ -1687,11 +2162,11 @@ pub mod tests {
     #[test]
     fn a_prevs_bound_goes_where_the_zeros_say_it() {
         use rerail_compiler::block_native::BlockInst::{EqByte, Not};
-        use rerail_compiler::native_cpu_bytes::zeros_bound;
+        use rerail_cpu_block::native_cpu_bytes::zeros_bound;
         let c = crate::compiled().expect("compiles");
         let mut n = c.native.clone();
         n.insts = vec![EqByte(b'.'), Not(0), EqByte(0)];
-        let front = rerail_compiler::native_cpu_block::FRONT as i64;
+        let front = rerail_cpu_block::native_cpu_block::FRONT as i64;
         assert!(zeros_bound(&n, 0, 1));
         assert!(zeros_bound(&n, 0, front));
         assert!(!zeros_bound(&n, 0, front + 1));
@@ -1704,7 +2179,7 @@ pub mod tests {
     /// byte alone is one, a compare.
     #[test]
     fn a_digit_is_a_range() {
-        use rerail_compiler::native_cpu_lanes::set_range;
+        use rerail_cpu_block::native_cpu_lanes::set_range;
         let set = |bytes: &[u8]| {
             let mut s = [0u64; 4];
             for &b in bytes {
@@ -1729,7 +2204,7 @@ pub mod tests {
         let cpu = &c.native;
         let r = c.program.block_programs[0].records.as_ref().expect("records");
         let counts: Vec<_> = r.checks.iter().filter(|t| t.count && !t.always()).collect();
-        let exact: Vec<_> = counts.iter().filter_map(|t| rerail_compiler::native_cpu_bytes::exact(cpu, t.o).map(|n| (t, n))).collect();
+        let exact: Vec<_> = counts.iter().filter_map(|t| rerail_cpu_block::native_cpu_bytes::exact(cpu, t.o).map(|n| (t, n))).collect();
         assert!(exact.len() >= 2, "{counts:?}");
         for (t, n) in &exact {
             assert_eq!((n.lo, n.hi, n.ranges()), (0, 0, vec![(b'.', b'.')]), "{t:?}");
@@ -1758,6 +2233,19 @@ pub mod tests {
         let holds = |s: usize| rerail_compiler::records::test_holds(r, t, s, s, &run.outputs);
         for (s, want) in [(4, false), (9, true), (14, true), (26, false)] {
             assert_eq!(holds(s), want, "at byte {s} ({:?})", f[s] as char);
+        }
+    }
+
+    /// The JIT's dispatches are compare trees, as rustc lowers a `match`
+    /// (`native_cpu_codegen::switch_trees`), not Cranelift's `br_table`, whose `csdb` barrier
+    /// held each rare token (a number, a string, a comment) until its entry's load: 75 cycles
+    /// a number against the AOT's 17. The IR keeps its tables (the AOT's `match`).
+    #[test]
+    fn the_jits_dispatches_are_trees() {
+        let c = crate::compiled().expect("compiles");
+        assert!(c.parser.tier1.clif.contains(" br_table "), "the IR keeps the rules' table");
+        for (name, code) in [("tier 1", &c.parser.tier1.disassembly), ("tier 2", &c.parser.tier2.disassembly)] {
+            assert!(!code.contains("csdb"), "{name}: a table's barrier");
         }
     }
 
@@ -1792,34 +2280,11 @@ pub mod tests {
         // own start alone. Its pairs chain (`=>=`), read left to right. `#` (`#include`), whose
         // run starts after it, takes the general tail.
         let (kn, kr) = t.fused.expect("the fused rules");
-        assert_eq!(rerail_compiler::native_cpu_block::lean_starts(r, &c.native, r.skip.expect("starts by the loop"), kn, kr), Some(true));
+        assert_eq!(rerail_cpu_block::native_cpu_block::lean_starts(r, &c.native, r.skip.expect("starts by the loop"), kn, kr), Some(true));
         assert_eq!(t.lean, Some(true));
         let src = ".decl a(x: number)\na(1). // c\na(\"s\").\n";
-        let lean = crate::rr::lean::tape(src);
-        assert_eq!(c.parser.image(src.as_bytes()).ok().as_deref(), Some(&lean[..]), "rows: the lean tape");
-    }
-
-    /// The gap marks tier 2 on the CPU tests itself (`native_cpu_block::lazy_marks`: the line
-    /// marks, where a statement asks whether the next token is on its line) read the token's
-    /// `Next` and `Start` as their caller has them: in one function, whose state is in a stack
-    /// slot, as in clusters by rules, whose state is in `ctx`. Each tree is the interpreter's: a
-    /// `.policy` with no object ends at its line, a setting's arguments are on its line.
-    #[test]
-    fn a_lazy_marks_token_is_its_callers() {
-        use rerail_compiler::native_cpu_clusters as cl;
-        let c = crate::compiled().expect("compiles");
-        let mut native = rerail_compiler::native_ir::lower(&c.program, 0, 0).expect("lowers");
-        native.tag = rerail_tape_format::RR_TAG;
-        let n = native.structural.len();
-        for (shape, cut) in [("one function", cl::Cut::one(n)), ("by rules", cl::by_rules(&native))] {
-            let parser = rerail_compiler::native_cpu_stream::Parser::with_cut(&native, &cut).expect("compiles");
-            for src in [".policy\nmust().", ".mode\nr(x).", ".policy // c\n\nmust().", ".mode a\n.policy must().", ".policy must()."] {
-                let run = c.program.block_programs[0].run(src.as_bytes());
-                let want = rerail_compiler::stream::run(&c.program, src.as_bytes(), &run).map(rerail_compiler::ladder::as_ids).expect("the interpreter parses it");
-                let got = parser.parse(src.as_bytes()).map(rerail_compiler::ladder::as_ids).ok();
-                assert_eq!(got.as_ref(), Some(&want), "{shape}: {src:?}");
-            }
-        }
+        let lean = crate::rr::lean::tape(src).expect("a .rerail tape");
+        assert_eq!(c.image(src.as_bytes()).ok(), Some(lean), "rows: the lean tape");
     }
 
     /// What a rule's count tests need of the bytes, together (`native_cpu_bytes::needs`): a
@@ -1829,9 +2294,9 @@ pub mod tests {
     fn a_strings_tests_need_a_control_byte_or_a_backslash() {
         let c = crate::compiled().expect("compiles");
         let r = c.native.records.as_ref().expect("records");
-        let mut by_rule: std::collections::BTreeMap<u8, Option<rerail_compiler::native_cpu_bytes::Needs>> = Default::default();
+        let mut by_rule: std::collections::BTreeMap<u8, Option<rerail_cpu_block::native_cpu_bytes::Needs>> = Default::default();
         for k in r.checks.iter().filter(|k| k.count) {
-            let n = rerail_compiler::native_cpu_bytes::needs(&c.native, k.o);
+            let n = rerail_cpu_block::native_cpu_bytes::needs(&c.native, k.o);
             let e = by_rule.entry(k.rule).or_insert(n);
             *e = e.zip(n).map(|(a, b)| a.union(b));
         }
@@ -1842,16 +2307,15 @@ pub mod tests {
     /// The code bits of the gap marks tier 2 on the CPU tests itself
     /// (`native_cpu_block::lazy_marks`): the CPU's tier 1 sets none of them.
     fn lazy_bits(block: &rerail_compiler::block_native::BlockNative) -> u32 {
-        let r = block.records.as_ref().expect("records");
-        let bw = rerail_compiler::native_cpu_bytes::Bytewise::of(block);
-        rerail_compiler::native_cpu_block::lazy_marks(r, &|o| bw.can(o)).iter().fold(0, |a, &(k, _)| a | 1 << (rerail_compiler::records::MARK_SHIFT + u32::from(k)))
+        assert!(block.records.is_some(), "records");
+        rerail_cpu_block::native_cpu_block::lazy_code_bits(block)
     }
 
     /// Of those, the code bits of the marks with token tests too (`native_cpu_block::lazy_coded`):
     /// the CPU's tier 1 sets their tests' hits, tier 2 tests their gaps.
     fn lazy_coded_bits(block: &rerail_compiler::block_native::BlockNative) -> u32 {
         let r = block.records.as_ref().expect("records");
-        let coded = rerail_compiler::native_cpu_block::lazy_coded(r);
+        let coded = rerail_cpu_block::native_cpu_block::lazy_coded(r);
         lazy_bits(block) & coded.checked_shl(rerail_compiler::records::MARK_SHIFT).unwrap_or(0)
     }
 
@@ -1860,14 +2324,25 @@ pub mod tests {
         codes.iter().map(|c| c & !lazy).collect()
     }
 
+    /// A compiled tier 1's codes against another run's: the same; or, for a file it refuses (a
+    /// total set), the same up to the refusal and none or 0s past it, as a refusal leaves the
+    /// compiled loop (decision 0177; `ladder::tier1_agrees`'s rule) where the interpreter reads on.
+    fn codes_agree(got: &[u32], want: &[u32], refused: bool) -> bool {
+        if !refused {
+            return got == want;
+        }
+        let left = got.iter().zip(want).position(|(g, w)| g != w).unwrap_or(got.len());
+        got.len() <= want.len() && got[left..].iter().all(|&c| c == 0)
+    }
+
     /// A file refused: any of its totals set (an error output's count, or the loop's flag).
     fn refusal(totals: &[u64]) -> bool {
         totals.iter().any(|&t| t != 0)
     }
 
     /// Each of `short`'s position lists a prefix of `long`'s: a refused file's records, cut at
-    /// the token that refused.
-    #[cfg(target_os = "macos")]
+    /// the token that refused. Metal's check against the CPU's reads it.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn prefix_of(short: &[Vec<u32>], long: &[Vec<u32>]) -> bool {
         short.len() == long.len() && short.iter().zip(long).all(|(s, l)| l.starts_with(s))
     }
@@ -1881,19 +2356,19 @@ pub mod tests {
         let c = crate::compiled().expect("compiles");
         let t = c.parser.tier1.records.as_ref().expect("the record pass");
         for b in *b"\"`/" {
-            assert_eq!(t.end_at(b), rerail_compiler::native_cpu_block::TokenEnd::Plain, "{:?} ends plainly", b as char);
+            assert_eq!(t.end_at(b), rerail_cpu_block::native_cpu_block::TokenEnd::Plain, "{:?} ends plainly", b as char);
         }
         for b in *b"07#a(" {
-            assert_ne!(t.end_at(b), rerail_compiler::native_cpu_block::TokenEnd::Plain, "{:?} does not", b as char);
+            assert_ne!(t.end_at(b), rerail_cpu_block::native_cpu_block::TokenEnd::Plain, "{:?} does not", b as char);
         }
         // A number's and `#include`'s last byte is no pair's first (`12.5`'s dot is no run's
         // last): the byte after is put back where it is a run byte alone, as the lean lexer's
         // number arm reads the word after it. A punctuation's can be a pair's first.
         for b in *b"07#" {
-            assert_eq!(t.end_at(b), rerail_compiler::native_cpu_block::TokenEnd::Word, "{:?} ends with no pair's first byte", b as char);
+            assert_eq!(t.end_at(b), rerail_cpu_block::native_cpu_block::TokenEnd::Word, "{:?} ends with no pair's first byte", b as char);
         }
         for b in *b"\"/(" {
-            assert_ne!(t.end_at(b), rerail_compiler::native_cpu_block::TokenEnd::Word, "{:?} is not of the class", b as char);
+            assert_ne!(t.end_at(b), rerail_cpu_block::native_cpu_block::TokenEnd::Word, "{:?} is not of the class", b as char);
         }
     }
 
@@ -1913,6 +2388,7 @@ pub mod tests {
             inputs.push(format!("r(x) :- a(x), {}.\n", "b".repeat(n)).into_bytes());
             inputs.push(format!("{}\"open", " ".repeat(n)).into_bytes());
         }
+        inputs.extend(crate::bad_token_cases().into_iter().map(String::into_bytes));
         // A word on past its block by its next block's first 16 bytes (`short_word`) or more,
         // and one to the file's end.
         for pad in [48usize, 50, 62, 63] {
@@ -2030,7 +2506,7 @@ pub mod tests {
                 if let Some(i) = (0..upto(x.len(), y.len())).find(|&i| x.get(i) != y.get(i)) {
                     let at = y.get(i).or(x.get(i)).copied().unwrap_or(0) as usize;
                     let text = String::from_utf8_lossy(&f[at.saturating_sub(8).min(f.len())..(at + 12).min(f.len())]).into_owned();
-                    let around = |v: &Vec<u32>, w: &Vec<u32>| (i.saturating_sub(2)..(i + 3).min(v.len())).map(|j| (v[j], w.get(j).copied())).collect::<Vec<_>>();
+                    let around = |v: &[u32], w: &[u32]| (i.saturating_sub(2)..(i + 3).min(v.len())).map(|j| (v[j], w.get(j).copied())).collect::<Vec<_>>();
                     panic!("file {k} ({} bytes): {what} {i} the CPU's {:?}, the interpreter's {:?} ({} and {} of them), near {text:?}; the CPU's (start, last) {:?}, the interpreter's {:?}", f.len(), x.get(i), y.get(i), x.len(), y.len(), around(&g.positions[usize::from(r.starts)], &g.positions[usize::from(r.lasts)]), around(&want.positions[usize::from(r.starts)], &want.positions[usize::from(r.lasts)]));
                 }
             }
@@ -2192,10 +2668,11 @@ pub mod tests {
         let any_mark = |l: &&str| l.contains(" TOKEN m=") && !l.contains(" TOKEN m=128 ");
         assert!(!c.words.lines().any(|l| any_mark(&l)), "tier 2 reads no mask of any mark");
         assert!(!r.unless.is_empty(), "a line break after a `,` is the gap pass's, not a mask's");
-        assert!(r.unplaced != 0, "a float the file ends with is the gap pass's, not a mask's");
+        // A float is its own token's test (0655 step 9): no mark's bit waits for a token after it.
+        assert!(r.unplaced == 0, "no mark the file's end leaves unplaced");
     }
 
-    /// The marks' token tests (decision 0177): `float_after` and `json_bad` from checks at their
+    /// The marks' token tests (decision 0177): `float_at` and `json_bad` from checks at their
     /// tokens, as a lexer marks what it reads, are the masks they replace. The old form (the
     /// masks, from the regions; a `-` a pair's second byte, as `:-`, none: the tests take a `-`
     /// token) and the new give the same tape or refusal through tier 2; the CPU's and Metal's
@@ -2219,16 +2696,21 @@ pub mod tests {
             taken[usize::from(kept)] += usize::from(k < MARKS_PADS.len() * MARKS_CASES.len());
             at_token.extend(stopped.then_some(k));
         }
-        #[cfg(target_os = "macos")]
-        forms.check_metal(&refs, &cpu);
+        // The device's tier 1 over the cases, a fifth of the corpus and every file refused at a token: on the
+        // device layer's CPU backend it reads some 25 KB a second (Q383).
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        {
+            let files: Vec<usize> = (0..refs.len()).filter(|&k| k < cased || (k - cased).is_multiple_of(5) || at_token.contains(&k)).collect();
+            forms.check_metal(&refs, &cpu, &files);
+        }
         assert!(taken[0] > 0 && taken[1] > 0, "the cases both refused and taken: {taken:?}");
-        // The files tier 1 refuses at a token, whose codes are compared only up to it: the last two
-        // cases, of a number it refuses, after each pad, and of the corpus a file in a hundred at
-        // most (today one, a library with a number of 19 digits). A file added with such a
-        // number passes; a change that sent many files to the fallback does not.
-        let number_cases: Vec<usize> = (0..MARKS_PADS.len()).flat_map(|p| [MARKS_CASES.len() - 2, MARKS_CASES.len() - 1].map(|c| p * MARKS_CASES.len() + c)).collect();
+        // The files tier 1 refuses at a token, whose codes are compared only up to it: the case of
+        // four backticks, after each pad (a number of 19 digits is a number, 0655 step 13), and of
+        // the corpus a file in a hundred at most (today none). A change that sent many files to
+        // the fallback fails.
+        let ticks_cases: Vec<usize> = (0..MARKS_PADS.len()).map(|p| p * MARKS_CASES.len() + MARKS_CASES.len() - 1).collect();
         let (cases_at_token, corpus_at_token) = at_token.into_iter().partition::<Vec<usize>, _>(|&k| k < cased);
-        assert_eq!(cases_at_token, number_cases, "the cases tier 1 refuses at a token");
+        assert_eq!(cases_at_token, ticks_cases, "the cases tier 1 refuses at a token");
         assert!(corpus_at_token.len() * 100 <= refs.len() - cased, "{} of {} corpus files refused at a token", corpus_at_token.len(), refs.len() - cased);
         eprintln!("{} files: the same marks; of the cases {} refused, {} taken", refs.len(), taken[0], taken[1]);
     }
@@ -2237,7 +2719,7 @@ pub mod tests {
     const MARKS_PADS: [usize; 5] = [0, 40, 55, 60, 63];
 
     /// The marks test's cases.
-    const MARKS_CASES: [&str; 21] = [
+    const MARKS_CASES: [&str; 22] = [
         "r(x) :- x = ps - fe.\n",
         "r(x) :- x = ps - fe, y = \"\\\\s*\".\n",
         "r(x) :- x = {\"a\": \"b\tc\"}.\n",
@@ -2257,9 +2739,12 @@ pub mod tests {
         "r(x) :- x = 1. // \\u12\n",
         "r(x) :- x = {\"a\": 1 /* \\u12 */}.\n",
         "r(x) :- x = \"\\u12\".\n",
-        // A number tier 1 refuses, 19 digits and a second `.`, with tokens after it.
+        // A number of 19 digits, a number (0655 step 13), and a float's second `.`, a statement
+        // recovered past tier 1, with tokens after each.
         "r(x) :- x = 1234567890123456789, y = 2.\n",
         "r(x) :- x = 1.2.3, y = 2.\n",
+        // A file tier 1 refuses at a token: four backticks, a literal no region reads.
+        "r(x) :- x = ````a````, y = 2.\n",
     ];
 
     /// The marks test's cases, each after each of `MARKS_PADS`; then a form feed in a gap across
@@ -2277,10 +2762,10 @@ pub mod tests {
         inputs
     }
 
-    /// The grammar's old form: the marks from masks, not from token tests.
+    /// The grammar's old form: `json_bad` from masks, not from token tests. `float_at` keeps its test: a mask of it at
+    /// the number's first byte would be made from the bytes after it (0655 step 9).
     fn old_marks_grammar() -> String {
         crate::GRAMMAR
-            .replace("mark float_after = empty, after number when count(dot) at least 1,", "mask frac_last  = frac & ~next(frac)\nmark float_after = frac_last,")
             .lines()
             .filter(|l| !(l.starts_with("                   after ") || l.starts_with("                   at ")))
             .map(|l| if l.starts_with("mark json_bad ") { "mask in_str      = f_str & ~o_str\nmark json_bad    = (in_str & ctl) | (in_str & escaped & ~jesc) | (in_str & uesc & ~h4) | o_line | o_block | (code & ff) | (code & minus & ~next(digit) & ~second) | (int & zero & ~prev(int) & next(int))\n".to_string() } else { format!("{l}\n") })
@@ -2303,16 +2788,16 @@ pub mod tests {
             let new = crate::compiled().expect("compiles");
             let old_text = old_marks_grammar();
             assert!(!old_text.contains(" after string when"), "the old form has the masks alone");
-            let old = crate::compile_text(&old_text, rerail_compiler::bitlex_masks::Shape::Rules).expect("the old form compiles");
+            let old = crate::compile_text(&old_text, rerail_bitlex::bitlex_masks::Shape::Rules).expect("the old form compiles");
             // `json_bad`'s tests alone, no gap (`ff`): the bits the CPU's tier 1 sets of it, its
             // gap tier 2's (`lazy_coded`).
             let checks_text = crate::GRAMMAR.replace("mark json_bad    = ff,\n", "mark json_bad    = empty,\n");
             assert!(checks_text != crate::GRAMMAR, "json_bad's gap is a form feed");
-            let checks = crate::compile_text(&checks_text, rerail_compiler::bitlex_masks::Shape::Rules).expect("the tests alone compile");
+            let checks = crate::compile_text(&checks_text, rerail_bitlex::bitlex_masks::Shape::Rules).expect("the tests alone compile");
             let r = new.program.block_programs[0].records.as_ref().expect("records");
             assert!(r.checks.iter().any(|c| matches!(c.then, rerail_compiler::records::CheckThen::After(_))), "a mark after its token");
             assert!(r.checks.iter().any(|c| matches!(c.then, rerail_compiler::records::CheckThen::At(_))), "a mark at its token");
-            assert!(r.tested_only != 0, "float_after reads no mask");
+            assert!(r.tested_only != 0, "float_at reads no mask");
             // No region on the CPU: its form calls no walk (the readers read them, decision 0177).
             assert!(new.native.cpu_form().walks.is_empty(), "the CPU walks the regions");
             let (lazy, coded) = (lazy_bits(&new.native), lazy_coded_bits(&new.native));
@@ -2344,30 +2829,32 @@ pub mod tests {
             // The CPU's tier 2 takes the gaps: its tape or refusal is the interpreter's, over the
             // cases (the corpus: its tape where it takes the file; two files of 500 KB it
             // refuses as before, the work queue's).
-            let image = new.parser.image(f);
+            let image = new.image(f);
             assert!(!cased || image.is_ok() == x.is_ok(), "file {k} {:?}: the CPU's tier 2 takes it as the interpreter: {:?} / {:?}", String::from_utf8_lossy(&f[..f.len().min(80)]), image.as_ref().err(), x.as_ref().err());
             if let (Ok(i), Ok(x)) = (&image, &x) {
-                assert!(*i == rerail_compiler::stream::image(x, &new.program.readings.extras, rerail_tape_format::RR_TAG, f), "file {k}: the CPU's tape");
+                assert!(*i == crate::interpreted(x, &new.program.readings.extras, f), "file {k}: the CPU's tape");
             }
             assert_eq!(cpu.totals, a.totals, "file {k}: the CPU's refusals");
             (x.is_ok(), refusing.is_some())
         }
 
-        /// Metal's tier 1 of `refs`: Metal sets the gap marks tier 2 on the CPU tests itself, so
-        /// its codes are the interpreter's whole, up to and with the token a refused file stops at
-        /// (the record pass's `stop`); the CPU's (`cpu`) are those up to its refusal.
-        #[cfg(target_os = "macos")]
-        fn check_metal(&self, refs: &[&[u8]], cpu: &[rerail_compiler::block::BlockRun]) {
-            use rerail_metal::block_program::serial::{Segments, run_serial_split};
-            let batch: Vec<rerail_compiler::block::BatchFile<'_>> = refs.iter().map(|b| rerail_compiler::block::BatchFile { bytes: b, program: 0 }).collect();
+        /// The device's tier 1 of the files `files` of `refs`: it sets the gap marks tier 2 on the CPU tests
+        /// itself, so its codes are the interpreter's whole, up to a refusal (`codes_agree`), as the CPU's (`cpu`).
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        fn check_metal(&self, refs: &[&[u8]], cpu: &[rerail_compiler::block::BlockRun], files: &[usize]) {
+            // No device here: no device run to hold to the CPU's.
+            if no_device() {
+                return;
+            }
+            use rerail_metal_programs::block_program::serial::{Segments, run_serial_split};
+            let batch: Vec<rerail_compiler::block::BatchFile<'_>> = files.iter().map(|&k| rerail_compiler::block::BatchFile { bytes: refs[k], program: 0 }).collect();
             let got = run_serial_split(&[&self.new.native], &batch, Segments { blocks: 29, warm: 1 }).expect("Metal runs tier 1");
-            let program = &self.new.program.block_programs[0];
-            let records = program.records.as_ref().expect("records");
-            for (k, m) in got.run.files.iter().enumerate() {
-                let run = program.run(refs[k]);
-                let coded = refusing_token(records, refs[k], &run).map_or(run.codes.len(), |t| t + 1);
-                assert_eq!(m.codes, run.codes[..coded], "file {k}: Metal's codes");
-                assert_eq!(unlazy(&m.codes[..cpu[k].codes.len()], self.lazy), unlazy(&cpu[k].codes, self.lazy), "file {k}: Metal's codes, the CPU's");
+            for (&k, m) in files.iter().zip(&got.run.files) {
+                let interp = self.new.program.block_programs[0].run(refs[k]);
+                let refused = refusal(&interp.totals);
+                assert!(codes_agree(&m.codes, &interp.codes, refused), "file {k}: Metal's codes ({} of {}), up to a refusal", m.codes.len(), interp.codes.len());
+                let (mc, cc) = (unlazy(&m.codes, self.lazy), unlazy(&cpu[k].codes, self.lazy));
+                assert!(codes_agree(&cc, &mc, refused) || codes_agree(&mc, &cc, refused), "file {k}: Metal's codes, the CPU's");
                 assert_eq!(m.totals, cpu[k].totals, "file {k}: Metal's refusals");
             }
         }
@@ -2391,46 +2878,55 @@ pub mod tests {
         })
     }
 
-    /// A number's checks at its token (`escape … at number when …`, decision 0177): a second
-    /// `.` and 19 digits from its first refuse the file, on the interpreter, the CPU and Metal
-    /// alike, with the token across a block's edge and longer than a block.
+    /// A number's token, its digits its text (decision 0655 step 13): no check refuses one, an
+    /// integer of 19 digits as a float's; a second `.` past a float is refused past tier 1, on
+    /// the interpreter, the CPU and Metal alike, with the token across a block's edge and longer
+    /// than a block.
     #[test]
-    fn a_numbers_checks_are_at_its_token() {
-        #[cfg(target_os = "macos")]
-        use rerail_compiler::block;
+    fn a_numbers_token_takes_its_digits() {
         let c = crate::compiled().expect("compiles");
         let r = c.native.records.as_ref().expect("records");
-        assert_eq!(r.checks.iter().filter(|c| c.then == rerail_compiler::records::CheckThen::Escape).count(), 2, "a count and a run, the number rule's");
+        assert_eq!(r.checks.iter().filter(|c| c.then == rerail_compiler::records::CheckThen::Escape).count(), 0, "no token's check refuses");
         let mut cases: Vec<(String, bool)> = Vec::new();
         for pad in [0usize, 30, 40, 44, 50, 55, 58, 60, 63] {
             let head = format!(".decl a(x: number)\n// {}\n", "x".repeat(pad));
             cases.push((format!("{head}a(123456789012345678).\n"), true));
-            cases.push((format!("{head}a(1234567890123456789).\n"), false));
-            cases.push((format!("{head}a(0000000000000000001).\n"), false));
+            cases.push((format!("{head}a(1234567890123456789).\n"), true));
+            cases.push((format!("{head}a(0000000000000000001).\n"), true));
             cases.push((format!("{head}a(123456789012345678.5).\n"), true));
-            cases.push((format!("{head}a(1234567890123456789.5).\n"), false));
+            cases.push((format!("{head}a(1234567890123456789.5).\n"), true));
             cases.push((format!("{head}a(1.{}).\n", "7".repeat(80)), true));
             cases.push((format!("{head}a(1.{}.5).\n", "7".repeat(80)), false));
             cases.push((format!("{head}a(1.2.3).\n"), false));
         }
-        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+        #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(unused_variables))]
         let refs: Vec<&[u8]> = cases.iter().map(|(s, _)| s.as_bytes()).collect();
         for (src, taken) in &cases {
-            let interp = rerail_compiler::stream::run(&c.program, src.as_bytes(), &c.program.block_programs[0].run(src.as_bytes()));
-            assert_eq!(interp.is_ok(), *taken, "{src:?}: the interpreter");
-            assert_eq!(c.parser.image(src.as_bytes()).is_ok(), *taken, "{src:?}: the CPU");
+            let tapes = [("the interpreter", interp_tape(c, src)), ("the CPU", c.image(src.as_bytes()))];
+            reads_as_lean(src, *taken, &tapes);
         }
-        #[cfg(target_os = "macos")]
-        {
-            use rerail_metal::block_program::serial::{Segments, run_serial_split};
-            let want = c.parser.tier1.run_files(&refs);
-            let batch: Vec<block::BatchFile<'_>> = refs.iter().map(|b| block::BatchFile { bytes: b, program: 0 }).collect();
-            let got = run_serial_split(&[&c.native], &batch, Segments { blocks: 29, warm: 1 }).expect("Metal runs tier 1");
-            for ((g, w), (src, _)) in got.run.files.iter().zip(&want).zip(&cases) {
-                assert_eq!(g.totals.iter().any(|&t| t != 0), w.totals.iter().any(|&t| t != 0), "{src:?}: Metal refuses as the CPU");
-            }
+        metal_refuses_as_the_cpu(c, &refs, &cases);
+    }
+
+    /// Metal's tier 1 refuses each of `cases` where the CPU's does (`a_numbers_token_takes_its_digits`).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn metal_refuses_as_the_cpu(c: &crate::Compiled, refs: &[&[u8]], cases: &[(String, bool)]) {
+        if no_device() {
+            return;
+        }
+        use rerail_compiler::block;
+        use rerail_metal_programs::block_program::serial::{Segments, run_serial_split};
+        let want = c.parser.tier1.run_files(refs);
+        let batch: Vec<block::BatchFile<'_>> = refs.iter().map(|b| block::BatchFile { bytes: b, program: 0 }).collect();
+        let got = run_serial_split(&[&c.native], &batch, Segments { blocks: 29, warm: 1 }).expect("Metal runs tier 1");
+        for ((g, w), (src, _)) in got.run.files.iter().zip(&want).zip(cases) {
+            assert_eq!(g.totals.iter().any(|&t| t != 0), w.totals.iter().any(|&t| t != 0), "{src:?}: Metal refuses as the CPU");
         }
     }
+
+    /// No device lane off macOS, Linux and Windows.
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    fn metal_refuses_as_the_cpu(_: &crate::Compiled, _: &[&[u8]], _: &[(String, bool)]) {}
 
     /// A line break after a `,` is none (`mark newline = lf unless after ","`): a list goes on
     /// over lines, comments between, as the engine reads it; a break after any other token ends
@@ -2450,7 +2946,7 @@ pub mod tests {
         for src in cases {
             let interp = rerail_compiler::stream::run(&c.program, src.as_bytes(), &c.program.block_programs[0].run(src.as_bytes()));
             let engine = std::panic::catch_unwind(|| crate::engine_tape(src)).ok();
-            match (c.parser.image(src.as_bytes()), engine) {
+            match (c.image(src.as_bytes()), engine) {
                 (Ok(t), Some(e)) => {
                     assert!(interp.is_ok(), "{src:?}: the interpreter takes it");
                     assert_eq!(t, e, "{src:?}: the engine's tape");
@@ -2461,40 +2957,36 @@ pub mod tests {
         }
     }
 
-    /// A float read as simdjson reads one: digits, a `.`, digits, then a byte that is not
-    /// one more `.` and digit. `1.2.3` goes to the engine; tier 1 iterates nothing for it.
+    /// A float read as the engine reads one: digits, a `.`, digits. A `.` after a fraction is
+    /// no float's: `1.2.3` is `1.2`, `.` and `3`, and `1.2.3.4` is `1.2`, `.` and `3.4`. Every
+    /// case is the engine's tape, or its statement fails, recovered as the lean parser's (decision 0650).
     #[test]
-    fn chained_floats_go_to_the_engine() {
+    fn chained_floats_read_as_the_engine() {
         let c = crate::compiled().expect("compiles");
-        let machine = crate::compile_with(rerail_compiler::bitlex_masks::Shape::Machine).expect("compiles as one machine");
+        let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
         let mut cases = Vec::new();
         for pad in [0usize, 40, 50, 55, 58, 60] {
             let head = format!(".decl a(x: number)\n// {}\n", "x".repeat(pad));
             cases.push((format!("{head}a(1.5).\n"), true));
             cases.push((format!("{head}a(x) :- a(y), x = y + 12.25 * 3.0.\n"), true));
             cases.push((format!("{head}a(x) :- a(y), x = y - 0.125.\n"), true));
+            // A chain in a clause is the engine's syntax error too; in a setting, its floats
+            // and dots: `1.2`, `.`, `3.4`, `.`, `5`.
             cases.push((format!("{head}a(1.2.3).\n"), false));
             cases.push((format!("{head}a(x) :- a(y), x = 10.25.5.\n"), false));
+            cases.push((format!("{head}.scope 1.2.3.4.5\na(1).\n"), true));
+            cases.push((format!("{head}.mode 10.25.5 x\na(1).\n"), true));
             cases.push((format!("{head}a(x) :- a(y), x = -1.5, y = -20.\n"), true));
             cases.push((format!("{head}.limit 1.5\na(1).\n"), true));
             cases.push((format!("{head}.options {{\"a\": 1.5, \"b\": -0.25, \"c\": 3}}\n"), true));
             cases.push((format!("{head}a(1.5, 1234.5, 2)."), true));
         }
-        // A float the file ends with: no token after it to mark.
-        cases.push((".decl a(x: number)\n.limit 1.5".to_string(), false));
-        cases.push((".decl a(x: number)\n.limit 1.5 // a comment".to_string(), false));
+        // A float the file ends with: its own token says it is one, as the lean lexer's number arm (0655 step 9).
+        cases.push((".decl a(x: number)\n.limit 1.5".to_string(), true));
+        cases.push((".decl a(x: number)\n.limit 1.5 // a comment".to_string(), true));
         for (src, taken) in &cases {
-            let interp = rerail_compiler::stream::run(&c.program, src.as_bytes(), &c.program.block_programs[0].run(src.as_bytes()));
-            assert_eq!(interp.is_ok(), *taken, "{src}: the interpreter {:?}", interp.as_ref().err());
-            for p in [&c.parser, &machine.parser] {
-                match p.image(src.as_bytes()) {
-                    Ok(t) => {
-                        assert!(*taken, "{src}: taken");
-                        assert_eq!(t, crate::engine_tape(src), "{src}: the engine's tape");
-                    }
-                    Err(_) => assert!(!*taken, "{src}: refused"),
-                }
-            }
+            let tapes = [("the interpreter", interp_tape(c, src)), ("the JIT", c.image(src.as_bytes())), ("the machine", machine.image(src.as_bytes()))];
+            reads_as_lean(src, *taken, &tapes);
         }
     }
 
@@ -2522,23 +3014,26 @@ pub mod tests {
             std::fs::write(format!("{dir}/tier2.ranges"), ranges).expect("writes");
             std::fs::write(format!("{dir}/tier2.machine"), &c.machine).expect("writes");
         }
-        let mut batches: Vec<_> = ours.iter().map(|f| rerail_compiler::native_cpu_block::Batch::new(&p.tier1, &[f.as_bytes()])).collect();
+        let mut batches: Vec<_> = ours.iter().map(|f| rerail_cpu_block::native_cpu_block::Batch::new(&p.tier1, &[f.as_bytes()])).collect();
         for b in &mut batches {
             b.call(&p.tier1);
         }
-        let mut tapes: Vec<_> = batches.iter().map(|b| p.tape(b)).collect();
+        let mut writing = rerail_cpu_stream::ladder::Writing::new(p, super::rr::tape::lang(), super::rr::syntax::TERMINATORS);
+        let numbers = p.tier2.numbers(super::rr::tape::lang());
         let retired = rerail_compiler::native_cpu_codegen::retired;
         let (t0, (i0, c0)) = (thread_cpu(), retired());
         let (mut rounds, mut n) = (0usize, 0usize);
         while (thread_cpu() - t0).as_secs_f64() < seconds {
             match form.as_str() {
-                "lean" => ours.iter().for_each(|f| n += super::rr::lean::tape(f).len()),
+                "lean" => ours.iter().for_each(|f| n += super::rr::lean::tape(f).map_or(0, |t| t.len())),
                 "lexer" => ours.iter().for_each(|f| n += super::rr::lean::token_count(f)),
                 "tier1" => batches.iter_mut().for_each(|b| b.call(&p.tier1)),
-                "tier2" => batches.iter().zip(&mut tapes).for_each(|(b, t)| {
-                    let _ = p.words(b, t);
+                "tier2" => batches.iter().zip(&ours).for_each(|(b, f)| {
+                    let _ = writing.words(p, b, f.as_bytes());
                 }),
-                other => panic!("RR_FORM={other}: lean, lexer, tier1 or tier2"),
+                // The JIT whole, as `rr_aot_against_jit` times it: tier 1, the tape, tier 2, the tape in format 16.
+                "image" => ours.iter().for_each(|f| n += p.image16(f.as_bytes(), super::rr::syntax::TERMINATORS, super::rr::tape::lang(), &numbers, rerail_tape_format::Format::from_env()).map_or(0, |w| w.extent().len())),
+                other => panic!("RR_FORM={other}: lean, lexer, tier1, tier2 or image"),
             }
             rounds += 1;
         }
@@ -2555,16 +3050,19 @@ pub mod tests {
         use std::sync::atomic::Ordering::Relaxed;
         let c = crate::compiled().expect("compiles");
         let rounds: usize = std::env::var("RR_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
-        let tier1: Vec<(&str, rerail_compiler::native_cpu_block::CompiledBlock)> = [("off", false), ("on", true)]
+        // The compiles' options are the run's (decision 0442).
+        let _run = rerail_context::test_run();
+        let options = rerail_compiler::native_cpu_codegen::options();
+        let tier1: Vec<(&str, rerail_cpu_block::native_cpu_block::CompiledBlock)> = [("off", false), ("on", true)]
             .into_iter()
             .map(|(label, on)| {
-                rerail_compiler::native_cpu_codegen::OPTIMIZE_TIER1.store(on, Relaxed);
-                (label, rerail_compiler::native_cpu_block::compile(&c.native).expect("tier 1"))
+                options.optimize_tier1.store(on, Relaxed);
+                (label, rerail_cpu_block::native_cpu_block::compile(&c.native).expect("tier 1"))
             })
             .collect();
-        rerail_compiler::native_cpu_codegen::OPTIMIZE_TIER1.store(false, Relaxed);
+        options.optimize_tier1.store(false, Relaxed);
         let files = corpus();
-        let mut batches: Vec<Vec<_>> = tier1.iter().map(|(_, t)| files.iter().map(|f| rerail_compiler::native_cpu_block::Batch::new(t, &[f.as_bytes()])).collect()).collect();
+        let mut batches: Vec<Vec<_>> = tier1.iter().map(|(_, t)| files.iter().map(|f| rerail_cpu_block::native_cpu_block::Batch::new(t, &[f.as_bytes()])).collect()).collect();
         let mut best = vec![(std::time::Duration::MAX, u64::MAX, u64::MAX); tier1.len()];
         for _ in 0..rounds {
             for (k, (_, t)) in tier1.iter().enumerate() {
@@ -2588,7 +3086,7 @@ pub mod tests {
     #[ignore = "a benchmark: run by hand"]
     fn rr_tier2_clusters() {
         use rerail_compiler::native_cpu_clusters::{by_traffic, crossings, traffic, Cut};
-        use rerail_compiler::native_cpu_stream::Parser;
+        use rerail_cpu_stream::native_cpu_stream::Parser;
         let c = super::compiled().expect("compiles");
         let mut native = rerail_compiler::native_ir::lower(&c.program, 0, 0).expect("lowers");
         native.tag = rerail_tape_format::RR_TAG;
@@ -2688,15 +3186,16 @@ pub mod tests {
         let batches: Vec<_> = files
             .iter()
             .map(|f| {
-                let mut b = rerail_compiler::native_cpu_block::Batch::new(&one.tier1, &[f.as_bytes()]);
+                let mut b = rerail_cpu_block::native_cpu_block::Batch::new(&one.tier1, &[f.as_bytes()]);
                 b.call(&one.tier1);
                 b
             })
             .collect();
-        let want: Vec<_> = batches.iter().map(|b| {
-            let mut tape = one.tape(b);
-            one.words(b, &mut tape).map(|_| tape.image()).map_err(|r| r.pc)
-        }).collect();
+        let numbers = one.tier2.numbers(super::rr::tape::lang());
+        let tape_by = |p: &Parser, b: &rerail_cpu_block::native_cpu_block::Batch, f: &str, numbers: &rerail_cpu_stream::native_cpu_stream::Numbers| {
+            p.words16(&mut rerail_tape_format::f16::Writer::empty(), b, f.as_bytes(), rerail_cpu_stream::native_cpu_stream::Out16 { lang: super::rr::tape::lang(), numbers, terminators: super::rr::syntax::TERMINATORS, format: rerail_tape_format::Format::from_env() }).map(|t| t.extent().to_vec())
+        };
+        let want: Vec<_> = batches.iter().zip(&files).map(|(b, f)| tape_by(one, b, f, &numbers)).collect();
         let asm = |text: &str| {
             let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.ends_with(':') && !l.starts_with(';')).collect();
             (lines.len(), lines.iter().filter(|l| ["[sp", "[fp", "spillslot"].iter().any(|p| l.contains(p))).count())
@@ -2708,12 +3207,12 @@ pub mod tests {
             // Its CPU over every thread (the process's: run alone), and its wall time.
             let _ = rerail_compiler::native_cpu_codegen::parallel_pass_times();
             let (t, w) = (cpu(), std::time::Instant::now());
-            let tier2 = rerail_compiler::native_cpu_stream::compile_cut(&native, cut).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let tier2 = rerail_cpu_stream::native_cpu_stream::compile_cut(&native, cut).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             let (compile, compile_wall) = (cpu() - t, w.elapsed());
             let mut times = cranelift_codegen::timing::take_current();
             times.add(&rerail_compiler::native_cpu_codegen::parallel_pass_times());
             let timing = times.to_string();
-            let p = Parser { tier1: rerail_compiler::native_cpu_block::compile(&native.block_programs[0]).expect("tier 1"), tier2 };
+            let p = Parser::from_parts(rerail_cpu_block::native_cpu_block::compile(&native.block_programs[0]).expect("tier 1"), tier2);
             if std::env::var_os("RR_TIMING").is_some() {
                 eprintln!("{name}:\n{timing}");
             }
@@ -2726,10 +3225,9 @@ pub mod tests {
             }
             // The state's own loads and stores, in one function's stack frame: not spills.
             let state = p.tier2.clif.lines().filter(|l| l.contains("stack_load") || l.contains("stack_store")).count();
-            for (k, b) in batches.iter().enumerate() {
-                let mut tape = p.tape(b);
-                let got = p.words(b, &mut tape).map(|_| tape.image()).map_err(|r| r.pc);
-                assert!(got == want[k], "{name}: file {k} differs from the one function's");
+            let numbers = p.tier2.numbers(super::rr::tape::lang());
+            for (k, (b, f)) in batches.iter().zip(&files).enumerate() {
+                assert!(tape_by(&p, b, f, &numbers) == want[k], "{name}: file {k} differs from the one function's");
             }
             eprintln!(
                 "{name:>16}: {:>3} functions, {:>4} tail calls, {:.3} of the sample's steps cross ({:.4} of the corpus's); compile {compile:.2?} CPU, {compile_wall:.2?} wall (register allocation {regalloc} s CPU); {code} instructions, {} stack loads/stores, {state} of them the state's",
@@ -2742,13 +3240,13 @@ pub mod tests {
         let rounds: usize = std::env::var("RR_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
         // CPU time, and the instructions retired and cycles (each its least over the rounds).
         let mut best = vec![(std::time::Duration::MAX, u64::MAX, u64::MAX); made.len()];
-        let mut tapes: Vec<Vec<_>> = made.iter().map(|(_, p)| batches.iter().map(|b| p.tape(b)).collect()).collect();
+        let mut writings: Vec<_> = made.iter().map(|(_, p)| rerail_cpu_stream::ladder::Writing::new(p, super::rr::tape::lang(), super::rr::syntax::TERMINATORS)).collect();
         for _ in 0..rounds {
             for (i, (_, p)) in made.iter().enumerate() {
                 let (i0, c0) = rerail_compiler::native_cpu_codegen::retired();
                 let t = thread_cpu();
-                for (b, tape) in batches.iter().zip(&mut tapes[i]) {
-                    let _ = p.words(b, tape);
+                for (b, f) in batches.iter().zip(&files) {
+                    let _ = writings[i].words(p, b, f.as_bytes());
                 }
                 let t = thread_cpu() - t;
                 let (i1, c1) = rerail_compiler::native_cpu_codegen::retired();
@@ -2772,7 +3270,7 @@ pub mod tests {
     #[test]
     #[ignore = "a benchmark: run by hand"]
     fn rr_throughput() {
-        use rerail_compiler::native_cpu_block::Batch;
+        use rerail_cpu_block::native_cpu_block::Batch;
         const REPEAT: u32 = 3;
         let c = super::compiled().expect("compiles");
         let p = &c.parser;
@@ -2784,7 +3282,7 @@ pub mod tests {
         let want: Vec<_> = files.iter().map(|f| super::tape(f)).collect();
         let tokens: usize = files.iter().map(|f| super::rr::engine_tape(f).len()).sum();
         // (CPU, wall) a pass of `f`, its last pass's tables checked.
-        let time = |warm: usize, f: &mut dyn FnMut() -> Option<Vec<Vec<u8>>>| {
+        let time = |warm: usize, f: &mut dyn FnMut() -> Option<Vec<super::Tape>>| {
             let w = std::time::Instant::now();
             for _ in 0..warm {
                 let _ = f();
@@ -2807,18 +3305,18 @@ pub mod tests {
         };
         eprintln!("{} files, {mb:.2} MB, {} reader nodes", files.len(), tokens);
         eprintln!("  {:<44} {:>10} {:>10} {:>8}", "", "CPU/pass", "wall/pass", "MB/s CPU");
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
-            use rerail_metal::block_program::serial::Resident;
-            /// What `parts` gives each part to: its GPU seconds, its first file, its file count, its buffers.
-            type Each<'a> = dyn FnMut(f64, usize, usize, Option<&Resident>) + 'a;
+            use rerail_metal_programs::block_program::serial::Resident;
             // Tier 1 on Metal over `files`, halved while the device refuses it for capacity (as
             // `metal_tapes`), each part's buffers given to `each` as they come (held all at once,
             // they pass the device's budget): its GPU seconds, its first file, its buffers (none:
             // a file past the device's room alone).
-            fn parts(c: &super::Compiled, files: &[rerail_compiler::block::BatchFile<'_>], digests: &[[u8; 32]], at: usize, each: &mut Each<'_>) {
+            // A part's GPU seconds, its first file, its files, and its buffers.
+            type Part<'a> = dyn FnMut(f64, usize, usize, Option<&Resident>) + 'a;
+            fn parts(c: &super::Compiled, files: &[rerail_compiler::block::BatchFile<'_>], digests: &[[u8; 32]], at: usize, each: &mut Part<'_>) {
                 let (t, w) = (thread_cpu(), std::time::Instant::now());
-                let r = rerail_metal::block_program::serial::run_resident_digested(&[&c.native], files, Some(digests), super::SEGMENTS);
+                let r = rerail_metal_programs::block_program::serial::run_resident_digested(&[&c.native], files, Some(digests), super::SEGMENTS);
                 if std::env::var_os("RR_PARTS").is_some() {
                     eprintln!("      run_resident {} files: {:.2?} CPU {:.2?} wall {}", files.len(), thread_cpu() - t, w.elapsed(), if r.is_ok() { "ok" } else { "refused" });
                 }
@@ -2849,7 +3347,7 @@ pub mod tests {
             // Three calls first: the second runs a program its first run learned from (its source
             // made and compiled again), the third the settled one.
             let metal = time(3, &mut || {
-                let mut out: Vec<Option<Vec<u8>>> = vec![None; want.len()];
+                let mut out: Vec<Option<super::Tape>> = vec![None; want.len()];
                 let (mut np, mut oc) = (0, 0);
                 parts(c, &batch, &digests, 0, &mut |secs, at, n, res| {
                     gpu += secs;
@@ -2857,7 +3355,7 @@ pub mod tests {
                     let t = thread_cpu();
                     for i in 0..n {
                         out[at + i] = Some(match res {
-                            Some(res) => rerail_metal::tier2_on::image_on(p, res, i).unwrap_or_else(|_| want[at + i].clone()),
+                            Some(res) => c.image_on(res, i).unwrap_or_else(|_| want[at + i].clone()),
                             None => {
                                 oc += 1;
                                 super::tape(&files[at + i])
@@ -2867,7 +3365,7 @@ pub mod tests {
                     t2_cpu += thread_cpu() - t;
                 });
                 (n_parts, on_cpu) = (np, oc);
-                Some(out.into_iter().map(Option::unwrap_or_default).collect())
+                Some(out.into_iter().map(|t| t.expect("each file's tape")).collect())
             });
             row("one batch, tier 1 on Metal, tier 2 on the CPU", metal, &format!("({n_parts} batches; {on_cpu} files too big, on the CPU)"));
             let passes = f64::from(REPEAT + 3);
@@ -2944,6 +3442,47 @@ pub mod tests {
         rerail_prof::thread_cpu()
     }
 
+    /// The corpus and lean's edited copies of it: each file, then four copies of it after one to four edits (a
+    /// character of `.rerail`'s syntax inserted, a byte deleted, two swapped), the edits and the seed those of
+    /// `lean_tape_is_the_engines_on_edited_files`, the copies that are still UTF-8.
+    pub fn edited_corpus() -> Vec<String> {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        const ALPHABET: &[u8] = b"(){}[],.:;!=<>+-*/%@$#_|&~?\\\"'`\n \taz09";
+        let mut texts = Vec::new();
+        for text in corpus() {
+            for round in 0..4 {
+                let mut bytes = text.as_bytes().to_vec();
+                for _ in 0..=round {
+                    if bytes.is_empty() {
+                        break;
+                    }
+                    let at = (next() % bytes.len() as u64) as usize;
+                    match next() % 3 {
+                        0 => bytes.insert(at, ALPHABET[(next() % ALPHABET.len() as u64) as usize]),
+                        1 => {
+                            bytes.remove(at);
+                        }
+                        _ => {
+                            let to = (at + 1 + (next() % 8) as usize).min(bytes.len() - 1);
+                            bytes.swap(at, to);
+                        }
+                    }
+                }
+                if let Ok(s) = String::from_utf8(bytes) {
+                    texts.push(s);
+                }
+            }
+            texts.push(text);
+        }
+        texts
+    }
+
     /// The repository's `.rerail` files.
     pub fn corpus() -> Vec<String> {
         let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../..");
@@ -2976,7 +3515,9 @@ pub mod tests {
     #[test]
     #[ignore = "a profile: run by hand"]
     fn rr_parser_profile() {
-        use rerail_compiler::native_cpu_block::Batch;
+        // Its counts are the run's (decision 0442).
+        let _run = rerail_context::test_run();
+        use rerail_cpu_block::native_cpu_block::Batch;
         const REPEAT: u32 = 5;
         let c = super::compiled().expect("compiles");
         let p = &c.parser;
@@ -2984,7 +3525,8 @@ pub mod tests {
         let bytes: usize = files.iter().map(String::len).sum();
         let mb = bytes as f64 / 1e6;
         let mut stage = [std::time::Duration::ZERO; 5];
-        let names = ["layout (Batch::new)", "tier 1 (masks, extracts)", "tape allocated", "tier 2 (words)", "columns taken"];
+        let names = ["layout (Batch::new)", "tier 1 (masks, extracts)", "(nothing: the writer is kept)", "tier 2 and the writer", "the tape given back"];
+        let (mut writer, numbers) = (rerail_tape_format::f16::Writer::empty(), p.tier2.numbers(super::rr::tape::lang()));
         let (mut nodes_n, mut refused) = (0usize, 0usize);
         for _ in 0..REPEAT {
             for src in &files {
@@ -2999,17 +3541,16 @@ pub mod tests {
                 lap(0, &mut t);
                 batch.call(&p.tier1);
                 lap(1, &mut t);
-                let mut tape = p.tape(&batch);
                 lap(2, &mut t);
-                let ok = p.words(&batch, &mut tape).is_ok();
+                let out = p.words16(&mut writer, &batch, b, rerail_cpu_stream::native_cpu_stream::Out16 { lang: super::rr::tape::lang(), numbers: &numbers, terminators: super::rr::syntax::TERMINATORS, format: rerail_tape_format::Format::from_env() });
                 lap(3, &mut t);
-                if !ok {
+                let Ok(out) = out else {
                     refused += 1;
                     continue;
-                }
-                let out = tape.image();
-                lap(4, &mut t);
+                };
                 nodes_n += out.len();
+                writer.recycle(out);
+                lap(4, &mut t);
             }
         }
         let total: std::time::Duration = stage.iter().sum();
@@ -3026,13 +3567,13 @@ pub mod tests {
         for src in &files {
             let mut batch = Batch::new(&p.tier1, &[src.as_bytes()]);
             batch.call(&p.tier1);
-            let mut tape = p.tape(&batch);
-            room += tape.room_nodes();
-            if p.words(&batch, &mut tape).is_ok() {
-                used += tape.counts[0] as usize;
+            room += p.room(&batch);
+            if let Ok(t) = p.words16(&mut writer, &batch, src.as_bytes(), rerail_cpu_stream::native_cpu_stream::Out16 { lang: super::rr::tape::lang(), numbers: &numbers, terminators: super::rr::syntax::TERMINATORS, format: rerail_tape_format::Format::from_env() }) {
+                used += t.len();
+                writer.recycle(t);
             }
         }
-        let retries = rerail_compiler::native_cpu_stream::ROOM_RETRIES.load(std::sync::atomic::Ordering::Relaxed);
+        let retries = rerail_compiler::native_cpu_codegen::options().room_retries.load(std::sync::atomic::Ordering::Relaxed);
         eprintln!("tape nodes: {room} room, {used} written ({:.1}x); {retries} runs again on the bound's tape (all passes)", room as f64 / used.max(1) as f64);
         // Tier 1 alone, every file in one batch.
         let refs: Vec<&[u8]> = files.iter().map(|f| f.as_bytes()).collect();
@@ -3181,5 +3722,443 @@ pub mod tests {
         }
         let load = std::process::Command::new("uptime").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default();
         eprintln!("load: {load}");
+    }
+}
+
+#[cfg(test)]
+mod json_probe {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    /// A grammar's program, as `compile_padded` makes it, without the CPU's code (the
+    /// interpreter's input), its kinds by their own ids.
+    fn program(g: &str) -> Result<rerail_compiler::program::Words, String> {
+        let stmts = ::bitlex::syntax::parse(g)?;
+        let own: RefCell<HashMap<String, u16>> = RefCell::new(HashMap::new());
+        let id = |name: &str| -> u16 {
+            let mut own = own.borrow_mut();
+            let next = 1 + own.len() as u16;
+            *own.entry(name.to_owned()).or_insert(next)
+        };
+        let kind = |n: &str| Some(if n == "ERROR" { u16::MAX } else { id(n) });
+        let field = |n: &str| Some(id(n.trim_start_matches("field ")));
+        let symbols = rerail_bitlex::bitlex_masks::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
+        let compiled = rerail_bitlex::bitlex_masks::compile_shaped(&stmts, &[rerail_bitlex::bitlex_masks::FALLBACK], Some(&symbols), rerail_bitlex::bitlex_masks::Shape::Rules)?;
+        rerail_rir::rir_asm::assemble(&compiled.text())
+    }
+
+    /// A probe (JSON step 1): the token-loop JSON (`json_parser/json.bitlex`) against the ladder's
+    /// step 14, both by the interpreter: the same nodes on each input.
+    #[test]
+    #[ignore = "a probe: run by hand"]
+    fn json_loop_against_step_14() {
+        let new = program(include_str!("../../json_parser/json.bitlex")).unwrap_or_else(|e| panic!("json.bitlex: {e}"));
+        let old = program(include_str!("../../json_parser/json-rfc.bitlex")).unwrap_or_else(|e| panic!("json-rfc: {e}"));
+        let r = new.block_programs[0].records.as_ref().expect("records");
+        eprintln!("rules {:?}\nreaders {:?}", r.rules, r.readers);
+        let inputs: Vec<&[u8]> = vec![
+            br#"{"a": [1, -2.5e3, true, null], "b\n": {"c": "d\u0041x"}}"#,
+            br#""""#,
+            br#""\\""#,
+            br#"["a\"b", "\\\"", "x"]"#,
+            br#"  [ 1 , 2 ]  "#,
+            br#"{"k":"v"}"#,
+            br#""open"#,
+            br#"[01]"#,
+            br#"[1.]"#,
+            br#"tru"#,
+            br#"["\q"]"#,
+        ];
+        // JSONTestSuite's files and the corpus's small ones (`RERAIL_JSON_SUITE`,
+        // `RERAIL_JSON_CORPUS`).
+        let mut owned: Vec<(String, Vec<u8>)> = Vec::new();
+        for var in ["RERAIL_JSON_SUITE", "RERAIL_JSON_CORPUS"] {
+            let Ok(dir) = std::env::var(var) else { continue };
+            let mut paths: Vec<_> = std::fs::read_dir(&dir).expect("the directory").flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+            paths.sort();
+            for p in paths {
+                let b = std::fs::read(&p).expect("reads");
+                if b.len() < 1 << 20 {
+                    owned.push((p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), b));
+                }
+            }
+        }
+        let quiet = !owned.is_empty();
+        let inputs: Vec<(String, &[u8])> = inputs.into_iter().map(|f| (String::from_utf8_lossy(f).into_owned(), f)).chain(owned.iter().map(|(n, b)| (n.clone(), b.as_slice()))).collect();
+        let (mut bad, mut ok, mut refused) = (0, 0, 0);
+        for (name, f) in inputs {
+            let a = rerail_compiler::stream::run(&new, f, &new.block_programs[0].run(f)).map(|n| n.iter().map(|x| (x.kind, x.start, x.end, x.size)).collect::<Vec<_>>());
+            let b = rerail_compiler::stream::run(&old, f, &old.block_programs[0].run(f)).map(|n| n.iter().map(|x| (x.kind, x.start, x.end, x.size)).collect::<Vec<_>>());
+            let same = match (&a, &b) {
+                (Ok(x), Ok(y)) => x == y,
+                (Err(_), Err(_)) => true,
+                _ => false,
+            };
+            if !same {
+                bad += 1;
+            } else if a.is_ok() {
+                ok += 1;
+            } else {
+                refused += 1;
+            }
+            if !same || !quiet {
+                eprintln!("{} {name:?}: new {:?}, step 14 {:?}", if same { "same" } else { "DIFF" }, a.as_ref().map(|n| n.len()).map_err(|e| e.why), b.as_ref().map(|n| n.len()).map_err(|e| e.why));
+            }
+        }
+        eprintln!("{ok} parsed the same, {refused} refused by both, {bad} differ");
+        assert_eq!(bad, 0);
+    }
+
+    /// JSON's files: the probe's, and JSONTestSuite's and the corpus's under 1 MB where
+    /// `RERAIL_JSON_SUITE` and `RERAIL_JSON_CORPUS` name them.
+    fn json_files() -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        for var in ["RERAIL_JSON_SUITE", "RERAIL_JSON_CORPUS"] {
+            let Ok(dir) = std::env::var(var) else { continue };
+            let mut paths: Vec<_> = std::fs::read_dir(&dir).expect("the directory").flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+            paths.sort();
+            out.extend(paths.iter().map(|p| std::fs::read(p).expect("reads")).filter(|b| b.len() < 1 << 20));
+        }
+        out
+    }
+
+    /// JSON's parser with tier 2 a function a grammar rule, as rr's (`by_rules`, optimized).
+    fn json_parser(n: &rerail_compiler::native_ir::Structure) -> rerail_cpu_stream::native_cpu_stream::Parser {
+        let cut = rerail_compiler::native_cpu_clusters::Cut { near: true, unsigned: true, speed: true, ..rerail_compiler::native_cpu_clusters::by_rules(n) };
+        rerail_cpu_stream::native_cpu_stream::Parser::with_cut(n, &cut).expect("JSON's parser")
+    }
+
+    /// Lowering A against B (decision 0323): tier 1 and tier 2 over JSON's corpus
+    /// (`RERAIL_JSON_CORPUS`), each the least of `RR_ROUNDS` rounds, instructions and cycles.
+    #[test]
+    #[ignore = "a benchmark: run by hand"]
+    fn json_a_against_b() {
+        use rerail_compiler::records::Split;
+        let retired = rerail_compiler::native_cpu_codegen::retired;
+        let rounds: usize = std::env::var("RR_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
+        let lower = |at: Split| {
+            let mut n = rerail_compiler::native_ir::lower(&json_split(at), 0, 0).expect("lowers");
+            for p in &mut n.block_programs {
+                p.pad = rerail_cpu_block::native_cpu_block::BACK as u16;
+            }
+            n
+        };
+        let (pa, pb) = (json_parser(&lower(Split::Tier1)), json_parser(&lower(Split::Tier2)));
+        let all = json_files();
+        let refs: Vec<&[u8]> = all.iter().map(Vec::as_slice).collect();
+        let lang = rerail_cpu_stream::ladder::lang_over(&json_split(Split::Tier1), &refs);
+        let numbers = pa.tier2.numbers(&lang);
+        let files: Vec<Vec<u8>> = all.iter().filter(|f| pa.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, rerail_tape_format::Format::from_env()).is_ok()).cloned().collect();
+        let bytes: usize = files.iter().map(Vec::len).sum();
+        let mut rows = Vec::new();
+        for (name, p) in [("A (tier 1 splits)", &pa), ("B (tier 2 splits)", &pb)] {
+            let mut batches: Vec<_> = files.iter().map(|f| rerail_cpu_block::native_cpu_block::Batch::new(&p.tier1, &[f.as_slice()])).collect();
+            for b in &mut batches {
+                b.call(&p.tier1);
+            }
+            let mut writing = rerail_cpu_stream::ladder::Writing::new(p, &lang, rerail_tape_format::newlines::Terminators::Newlines);
+            let mut best = [(u64::MAX, u64::MAX); 2];
+            for _ in 0..rounds {
+                let (i0, c0) = retired();
+                for b in &mut batches {
+                    b.call(&p.tier1);
+                }
+                let (i1, c1) = retired();
+                for (b, f) in batches.iter().zip(&files) {
+                    let _ = writing.words(p, b, f);
+                }
+                let (i2, c2) = retired();
+                best[0] = (best[0].0.min(i1 - i0), best[0].1.min(c1 - c0));
+                best[1] = (best[1].0.min(i2 - i1), best[1].1.min(c2 - c1));
+            }
+            rows.push((name, best));
+        }
+        eprintln!("{} files, {bytes} bytes; least of {rounds} rounds", files.len());
+        for (name, [t1, t2]) in rows {
+            let per = |x: u64| x as f64 / bytes as f64;
+            eprintln!("{name:>18}: tier 1 {:.3} instructions {:.3} cycles a byte; tier 2 {:.3} / {:.3}; both {:.3} cycles a byte ({:.2}M cycles)", per(t1.0), per(t1.1), per(t2.0), per(t2.1), per(t1.1 + t2.1), (t1.1 + t2.1) as f64 / 1e6);
+        }
+    }
+
+    /// The split tier 1 stores a block's word only where a reader reads it from the rows (decision
+    /// 0347): tier 2's masks, the marks, and the newlines the line index is made from (decision 0529). Its totals are its refusals' flags, each one running
+    /// word (simdjson's `error` register), no row: the token loop makes the rest from the bytes.
+    #[test]
+    fn json_split_stores_only_what_rows_are_read_for() {
+        use rerail_compiler::records::Split;
+        let n = rerail_compiler::native_ir::lower(&json_split(Split::Tier2), 0, 0).expect("lowers");
+        let p = &n.block_programs[0];
+        let r = p.records.as_ref().expect("records");
+        let unstored: Vec<usize> = p.records_made().into_iter().chain(p.rowless_totals()).collect();
+        let marks: Vec<usize> = r.marks.iter().filter(|m| m.0 != rerail_compiler::records::WORD_ALONE).map(|m| usize::from(m.0)).collect();
+        let stored: Vec<usize> = (0..p.outputs.len()).filter(|k| !unstored.contains(k)).collect();
+        assert!(!p.totals.is_empty(), "the refusals' totals");
+        for k in &stored {
+            assert!(p.masks.contains(k) || marks.contains(k) || p.newlines.is_some_and(|(o, _)| o == *k), "output {k} stored a block, read by no row's reader");
+        }
+        for t in &p.totals {
+            assert!(!stored.contains(t) || p.masks.contains(t) || marks.contains(t), "total {t} stored a block");
+        }
+        eprintln!("{} outputs; stored a block: {stored:?}; totals {:?}", p.outputs.len(), p.totals);
+    }
+
+    /// JSON's tier 1 by pass (decision 0323's next measure): over JSON's corpus
+    /// (`RERAIL_JSON_CORPUS`) under B, each pass's instructions and cycles a byte, the least of
+    /// `RR_ROUNDS`, against simdjson's stage 1 on the same files. `RERAIL_JSON_ASM=<path>`: its
+    /// machine code. Tier 1 as Rust is `rerail-json-aot`'s `tier1.rs`, written from the grammar (decision 0551).
+    #[test]
+    #[ignore = "a benchmark: run by hand"]
+    fn json_tier1_by_pass() {
+        use rerail_compiler::records::Split;
+        let retired = rerail_compiler::native_cpu_codegen::retired;
+        let rounds: usize = std::env::var("RR_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(9);
+        let mut n = rerail_compiler::native_ir::lower(&json_split(Split::Tier2), 0, 0).expect("lowers");
+        for p in &mut n.block_programs {
+            p.pad = rerail_cpu_block::native_cpu_block::BACK as u16;
+        }
+        let p = json_parser(&n);
+        // `RERAIL_JSON_PROGRAM=<path>`: the block program as text (its operations, outputs and
+        // records), to read what each word of the masks is.
+        if let Ok(path) = std::env::var("RERAIL_JSON_PROGRAM") {
+            let mut text = String::new();
+            rerail_compiler::block::block_rows(&mut text, 0, &json_split(Split::Tier2).block_programs[0]);
+            std::fs::write(&path, text).expect("writes");
+        }
+        // `RERAIL_JSON_ASM=<path>`: tier 1's machine code, as the JIT made it.
+        if let Ok(path) = std::env::var("RERAIL_JSON_ASM") {
+            std::fs::write(&path, &p.tier1.disassembly).expect("writes");
+        }
+        // `RERAIL_JSON_CLIF=<path>`: each pass's Cranelift IR, as the JIT was given it.
+        if let Ok(path) = std::env::var("RERAIL_JSON_CLIF") {
+            std::fs::write(&path, p.tier1.passes.iter().map(|x| x.clif.as_str()).collect::<Vec<_>>().join("\n")).expect("writes");
+        }
+        // `RERAIL_JSON_ONLY=<name>`: that made input alone, no corpus (to trace one input's path).
+        let only = std::env::var("RERAIL_JSON_ONLY").ok();
+        // The tapes in a language of the interpreter's codes over the files and the made inputs.
+        let all = json_files();
+        let refs: Vec<&[u8]> = all.iter().map(Vec::as_slice).collect();
+        let lang = rerail_cpu_stream::ladder::lang_over(&json_split(Split::Tier2), &refs);
+        let numbers = p.tier2.numbers(&lang);
+        let files: Vec<Vec<u8>> = if only.is_some() { Vec::new() } else { all.iter().filter(|f| p.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, rerail_tape_format::Format::from_env()).is_ok()).cloned().collect() };
+        let bytes: usize = files.iter().map(Vec::len).sum::<usize>().max(1);
+        let passes = p.tier1.pass_count();
+        let mut batches: Vec<_> = files.iter().map(|f| rerail_cpu_block::native_cpu_block::Batch::new(&p.tier1, &[f.as_slice()])).collect();
+        for b in &mut batches {
+            b.call(&p.tier1);
+        }
+        let mut best = vec![(u64::MAX, u64::MAX); passes + 1];
+        let kernel = rerail_simdjson_native::Kernel::best().expect("a simdjson kernel");
+        for _ in 0..rounds {
+            for (k, best) in best.iter_mut().take(passes).enumerate() {
+                let (i0, c0) = retired();
+                for b in &mut batches {
+                    b.call_pass(&p.tier1, k);
+                }
+                let (i1, c1) = retired();
+                *best = (best.0.min(i1 - i0), best.1.min(c1 - c0));
+            }
+            let (i0, c0) = retired();
+            let mut n = 0i64;
+            for f in &files {
+                n += kernel.stage1(f, false);
+            }
+            std::hint::black_box(n);
+            let (i1, c1) = retired();
+            best[passes] = (best[passes].0.min(i1 - i0), best[passes].1.min(c1 - c0));
+        }
+        eprintln!("{} files, {bytes} bytes; least of {rounds} rounds; simdjson's kernel {}", files.len(), kernel.name());
+        let per = |x: u64| x as f64 / bytes as f64;
+        for (k, &(i, c)) in best.iter().enumerate() {
+            let name = if k == passes { "simdjson stage 1".to_string() } else { format!("tier 1 pass {k}{}", if k + 1 == passes { " (records)" } else { "" }) };
+            eprintln!("{name:>24}: {:7.3} instructions {:6.3} cycles a byte", per(i), per(c));
+        }
+        // Inputs that part the block's masks from the token loop: strings of 5,000 bytes (a few
+        // tokens: the masks alone), the same of two-byte UTF-8, white space, and dense tokens.
+        // Each input is cut into 16 files of about 60 KB.
+        let n = 60_000;
+        // Numbers of 1, 4 and 12 digits part the token loop's cost a token from its cost a byte.
+        let synth: [(&str, Vec<u8>); 7] = [
+            ("long ASCII strings", [b"[".as_slice(), &format!("\"{}\",", "a".repeat(5_000)).repeat(n / 5_000).into_bytes(), b"0]"].concat()),
+            ("long UTF-8 strings", [b"[".as_slice(), &format!("\"{}\",", "\u{e9}".repeat(2_500)).repeat(n / 5_000).into_bytes(), b"0]"].concat()),
+            ("white space", [b"[".as_slice(), &vec![b' '; n], b"]"].concat()),
+            ("numbers", [b"[".as_slice(), &"1234,".repeat(n / 5).into_bytes(), b"0]"].concat()),
+            ("one-digit numbers", [b"[".as_slice(), &"1,".repeat(n / 2).into_bytes(), b"0]"].concat()),
+            ("12-digit numbers", [b"[".as_slice(), &"123456789012,".repeat(n / 13).into_bytes(), b"0]"].concat()),
+            ("short strings", [b"[".as_slice(), &"\"ab\",".repeat(n / 5).into_bytes(), b"0]"].concat()),
+        ];
+        let w2 = json_split(Split::Tier2);
+        for (name, f) in synth.iter().filter(|(name, _)| only.as_deref().is_none_or(|o| o == *name)) {
+            p.against(f, rerail_compiler::stream::run(&w2, f, &w2.block_programs[0].run(f))).0.unwrap_or_else(|e| panic!("{name}: refused at {e}"));
+            let mut bs: Vec<_> = (0..16).map(|_| rerail_cpu_block::native_cpu_block::Batch::new(&p.tier1, &[f.as_slice()])).collect();
+            for b in &mut bs {
+                b.call(&p.tier1);
+            }
+            let mut best = (u64::MAX, u64::MAX);
+            for _ in 0..rounds {
+                let (i0, c0) = retired();
+                for b in &mut bs {
+                    b.call_pass(&p.tier1, passes - 1);
+                }
+                let (i1, c1) = retired();
+                best = (best.0.min(i1 - i0), best.1.min(c1 - c0));
+            }
+            let mut s = (u64::MAX, u64::MAX);
+            for _ in 0..rounds {
+                let (i0, c0) = retired();
+                for _ in 0..16 {
+                    std::hint::black_box(kernel.stage1(f, false));
+                }
+                let (i1, c1) = retired();
+                s = (s.0.min(i1 - i0), s.1.min(c1 - c0));
+            }
+            let per = |x: u64| x as f64 / (16 * f.len()) as f64;
+            eprintln!("{name:>24}: tier 1 {:7.3} instructions {:6.3} cycles a byte; simdjson {:6.3} {:6.3}", per(best.0), per(best.1), per(s.0), per(s.1));
+        }
+    }
+
+    /// JSON's program with its strings split where `at` says (decision 0323).
+    fn json_split(at: rerail_compiler::records::Split) -> rerail_compiler::program::Words {
+        // `RERAIL_JSON_BITLEX` names another grammar file, for a probe's variants.
+        let text = std::env::var("RERAIL_JSON_BITLEX").map(|p| std::fs::read_to_string(p).expect("the grammar")).unwrap_or_else(|_| include_str!("../../json_parser/json.bitlex").to_owned());
+        let mut w = program(&text).unwrap_or_else(|e| panic!("json.bitlex: {e}"));
+        w.block_programs[0].records.as_mut().expect("records").split_parts_in(at);
+        w
+    }
+
+    /// Lowering B (decision 0323): tier 1 reads a string whole and tier 2's `TOKEN` splits it.
+    /// The nodes are A's: by the interpreter both ways, and by Cranelift's tier 2 over the CPU's
+    /// tier 1 under B, and over A's records (split already, as Metal's masks give them).
+    #[test]
+    fn jsons_tier2_split_is_tier1s() {
+        use rerail_compiler::records::Split;
+        let (a, b) = (json_split(Split::Tier1), json_split(Split::Tier2));
+        let lower = |w: &rerail_compiler::program::Words| {
+            let mut n = rerail_compiler::native_ir::lower(w, 0, 0).expect("lowers");
+            for p in &mut n.block_programs {
+                p.pad = rerail_cpu_block::native_cpu_block::BACK as u16;
+            }
+            n
+        };
+        let (na, nb) = (lower(&a), lower(&b));
+        let (t1a, t1b) = (rerail_cpu_block::native_cpu_block::compile(&na.block_programs[0]).expect("A's tier 1"), rerail_cpu_block::native_cpu_block::compile(&nb.block_programs[0]).expect("B's tier 1"));
+        let t2b = rerail_cpu_stream::native_cpu_stream::compile(&nb).expect("B's tier 2");
+        let t2a = rerail_cpu_stream::native_cpu_stream::compile(&na).expect("A's tier 2");
+        // And tier 2 a function a grammar rule (`by_rules`, rr's), its `TOKEN` a function of
+        // its own (`take_token`): the tapes, A's and B's.
+        let (pa, pb) = (json_parser(&na), json_parser(&nb));
+        let mut inputs: Vec<Vec<u8>> = vec![
+            br#"{"a": [1, -2.5e3, true, null], "b\n": {"c": "dAx"}}"#.to_vec(),
+            br#"["", "\\", "a\"b", "\\\"", "x", "\n\t", "true"]"#.to_vec(),
+            br#""open"#.to_vec(),
+            br#"["\q"]"#.to_vec(),
+        ];
+        for pad in [0usize, 1, 61, 62, 63, 64, 65, 127] {
+            for n in [0usize, 1, 62, 63, 64, 130] {
+                inputs.push(format!("{}[\"{}\\n{}\", \"\\\\\\\"{}\"]", " ".repeat(pad), "s".repeat(n), "t".repeat(n), "u".repeat(n)).into_bytes());
+            }
+        }
+        inputs.extend(json_files());
+        let nodes = |r: Result<Vec<rerail_compiler::stream::Node>, rerail_compiler::stream::Refused>| r.ok().map(|n| n.iter().map(|x| (x.kind, x.start, x.end, x.size)).collect::<Vec<_>>());
+        let (mut parsed, mut strings) = (0usize, 0usize);
+        let se = usize::from(a.block_programs[0].records.as_ref().expect("records").starts);
+        for (k, f) in inputs.iter().enumerate() {
+            let want = nodes(rerail_compiler::stream::run(&a, f, &a.block_programs[0].run(f)));
+            let by_b = nodes(rerail_compiler::stream::run(&b, f, &b.block_programs[0].run(f)));
+            let show = || String::from_utf8_lossy(&f[..f.len().min(100)]).into_owned();
+            assert_eq!(by_b, want, "file {k} ({:?}): the interpreter under B", show());
+            let (ra, rb) = (t1a.run_files(&[f])[0].clone(), t1b.run_files(&[f])[0].clone());
+            let refused = |t: &[u64]| t.iter().any(|&x| x != 0);
+            assert_eq!(refused(&rb.totals), refused(&ra.totals), "file {k}: B's tier 1 refusal");
+            if refused(&ra.totals) {
+                continue;
+            }
+            assert!(rb.positions[se].len() <= ra.positions[se].len(), "file {k}: B's tier 1 has a record a string");
+            strings += ra.positions[se].len() - rb.positions[se].len();
+            // Each tier 2's tape is the interpreter's nodes' (`CompiledStream::against`), or each refuses at its word.
+            let interp = rerail_compiler::stream::run(&a, f, &a.block_programs[0].run(f));
+            fn lens(t: &Result<Vec<u8>, usize>) -> Result<usize, &usize> {
+                t.as_ref().map(Vec::len)
+            }
+            for (what, tier2, run) in [("A's Cranelift tier 2 over A's records", &t2a, &ra), ("Cranelift's tier 2 over B's tier 1", &t2b, &rb), ("Cranelift's tier 2 over A's records", &t2b, &ra)] {
+                let (got, want) = tier2.against(f, run, interp.clone());
+                assert!(got == want && got.is_ok() == interp.is_ok(), "file {k} ({:?}): {what}: {:?} against {:?}", show(), lens(&got), lens(&want));
+            }
+            let (got_a, got_b) = (pa.against(f, interp.clone()), pb.against(f, interp.clone()));
+            assert!(got_a.0 == got_a.1 && got_b.0 == got_b.1, "file {k} ({:?}): the tapes by rules, A's {:?} and B's {:?}, against {:?}", show(), lens(&got_a.0), lens(&got_b.0), lens(&got_a.1));
+            parsed += 1;
+        }
+        eprintln!("{} files, {parsed} parsed by both tier 1s; B's tier 1 wrote {strings} records fewer", inputs.len());
+    }
+
+    /// A region read in parts on the CPU (decision 0323, lowering A): tier 1's token loop
+    /// writes a string's quote, contents, escapes and closer as the interpreter's records
+    /// (`records::read_parts`), with their codes, on strings with escapes at every offset of a
+    /// block's edge, over blocks, open at the file's end, and on JSON's files.
+    #[test]
+    fn jsons_cpu_records_are_the_interpreters() {
+        let program = program(include_str!("../../json_parser/json.bitlex")).unwrap_or_else(|e| panic!("json.bitlex: {e}"));
+        let block = &program.block_programs[0];
+        let r = block.records.as_ref().expect("records");
+        assert!(r.readers.iter().any(|rd| !rd.parts.is_empty()), "a reader in parts");
+        let mut native = rerail_compiler::native_ir::lower(&program, 0, 0).expect("lowers");
+        for b in &mut native.block_programs {
+            b.pad = rerail_cpu_block::native_cpu_block::BACK as u16;
+        }
+        let cpu = rerail_cpu_block::native_cpu_block::compile(&native.block_programs[0]).expect("the token loop compiles");
+        let mut inputs: Vec<Vec<u8>> = [
+            &br#"{"a": [1, -2.5e3, true, null], "b\n": {"c": "dAx"}}"#[..],
+            br#""""#,
+            br#""\\""#,
+            br#"["a\"b", "\\\"", "x"]"#,
+            br#"["\\\\", "\"\"", "a\\", "\\a", "true", "\n\t\r"]"#,
+            br#"{"k":"v"}"#,
+            br#""open"#,
+            br#""open\"#,
+            br#"["\q"]"#,
+        ].iter().map(|x| x.to_vec()).collect();
+        for pad in [0usize, 1, 30, 58, 59, 60, 61, 62, 63, 64, 65, 126, 127] {
+            for t in [r#""\n""#, r#""ab\"cd""#, r#""x\\""#, r#""AB""#, r#""\\\\\\\"""#, r#""true""#, r#"["a",1,"\"",{"b":"c\nd"}]"#] {
+                inputs.push(format!("{}{t}", " ".repeat(pad)).into_bytes());
+                inputs.push(format!("[{}{t}, 1]", "1,".repeat(pad / 2)).into_bytes());
+            }
+            // A string over blocks, its escapes on each side of their edges.
+            for n in [60usize, 63, 64, 65, 130, 200] {
+                inputs.push(format!("{}\"{}\\n{}\"", " ".repeat(pad), "s".repeat(n), "t".repeat(n)).into_bytes());
+                inputs.push(format!("{}[\"{}\", \"{}\\\\\"]", " ".repeat(pad), "s".repeat(n), "\\\"".repeat(n / 2)).into_bytes());
+                inputs.push(format!("{}\"{}", " ".repeat(pad), "s".repeat(n)).into_bytes());
+            }
+        }
+        // A byte order mark, whole or cut, at the start and not (an `early`, decision 0330), in
+        // short files and before a value over a block's edge.
+        for head in [&b"\xef\xbb\xbf"[..], b"\xef\xbb", b"\xef", b" \xef\xbb\xbf", b"\xef\xbb\xbf\xef\xbb\xbf"] {
+            for t in ["", "1", "[1]", "\"a\"", "  {\"k\": 12}", &*format!("[{}0]", "1,".repeat(40))] {
+                inputs.push([head, t.as_bytes()].concat());
+            }
+        }
+        let files = json_files();
+        inputs.extend(files);
+        let refs: Vec<&[u8]> = inputs.iter().map(|f| f.as_slice()).collect();
+        let got = cpu.run_files(&refs);
+        let refusal = |t: &[u64]| t.iter().any(|&x| x != 0);
+        let (mut strings, mut parts) = (0usize, 0usize);
+        for (k, (f, g)) in refs.iter().zip(&got).enumerate() {
+            let want = block.run(f);
+            let refused = refusal(&want.totals);
+            assert_eq!(refusal(&g.totals), refused, "file {k} ({:?}): the refusal", String::from_utf8_lossy(&f[..f.len().min(80)]));
+            let upto = |x: usize, y: usize| if refused { x.min(y) } else { x.max(y) };
+            let (gs, gl) = (&g.positions[usize::from(r.starts)], &g.positions[usize::from(r.lasts)]);
+            let (ws, wl) = (&want.positions[usize::from(r.starts)], &want.positions[usize::from(r.lasts)]);
+            let n = upto(gs.len(), ws.len());
+            if let Some(i) = (0..n).find(|&i| gs.get(i) != ws.get(i) || gl.get(i) != wl.get(i) || g.codes.get(i) != want.codes.get(i)) {
+                let around = |s: &[u32], l: &[u32], c: &[u32]| (i.saturating_sub(2)..(i + 3).min(s.len())).map(|j| (s[j], l.get(j).copied(), c.get(j).map(|x| format!("{x:#x}")))).collect::<Vec<_>>();
+                panic!("file {k} ({:?}): token {i}: the CPU's (start, last, code) {:?}, the interpreter's {:?}", String::from_utf8_lossy(&f[..f.len().min(120)]), around(gs, gl, &g.codes), around(ws, wl, &want.codes));
+            }
+            if !refused {
+                assert_eq!(g.totals, want.totals, "file {k}: the totals");
+                strings += f.iter().filter(|&&b| b == b'"').count();
+                parts += ws.len();
+            }
+        }
+        eprintln!("{} files, {strings} quotes, {parts} tokens the same", refs.len());
     }
 }

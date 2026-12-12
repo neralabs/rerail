@@ -1,4 +1,5 @@
 .policy "sqlfluff-am05-ambiguous-join" revision 2
+.engine "0.3.0"
 .description "Write INNER JOIN instead of a bare JOIN in SQL so the join type is explicit."
 .language sql
 .mode steer

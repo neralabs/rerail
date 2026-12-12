@@ -1,4 +1,5 @@
 .policy "ruff-f522-string-dot-format-extra-named-arguments" revision 2
+.engine "0.3.0"
 .description "Remove keyword arguments to str.format() that no named placeholder in the string uses; they are silently ignored."
 .language python
 .mode steer

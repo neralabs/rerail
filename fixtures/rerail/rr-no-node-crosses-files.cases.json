@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/node-cross.rerail",
+      "content": ".decl used_at(n: node, q: symbol) cross_file\nused_at(n, q) :- kind(n, \"identifier\"), text(n, q).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/name-cross.rerail",
+      "content": ".decl used_name(d: doc, q: symbol) cross_file staged\nused_name(d, q) :- kind(n, \"identifier\"), text(n, q), docof(n, d).\n"
+    }
+  ]
+}

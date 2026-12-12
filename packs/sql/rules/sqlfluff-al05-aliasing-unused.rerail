@@ -1,4 +1,5 @@
 .policy "sqlfluff-al05-aliasing-unused" revision 2
+.engine "0.3.0"
 .description "Remove SQL table aliases the query never uses, unless the alias is required, as for a subquery, a VALUES list or a table joined to itself."
 .language sql
 .mode steer

@@ -1,0 +1,8 @@
+[package]
+name = "rerail-join-forms"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A join class's signature (join class crates, step c): each part's form, the layout it reads as it lies, and the head's write, as plain data. No class crate, and nothing of setfix's."
+
+[dependencies]

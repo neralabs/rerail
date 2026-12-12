@@ -1,4 +1,5 @@
 .policy "phpstan-array-duplicate-key" revision 3
+.engine "0.3.0"
 .description "Remove duplicate keys from PHP array literals, including keys PHP coerces to the same value such as 1 and '1'; the later entry silently overwrites the earlier one."
 .language php
 .mode steer

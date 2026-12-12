@@ -1,4 +1,5 @@
 .policy "ruff-e743-ambiguous-function-name" revision 2
+.engine "0.3.0"
 .description "Avoid naming functions or methods l, I or O; in many fonts they are hard to tell apart from 1 and 0."
 .language python
 .mode steer

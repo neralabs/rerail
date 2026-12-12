@@ -293,9 +293,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.11.2"
+version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33ef9e3e8154a45c7a95cff4c1299702106ad94062d7bb85fdc5d3a5afd91d45"
+checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -1026,9 +1026,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.15"
+version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
 name = "fnv"
@@ -2268,9 +2268,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jiff"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
@@ -2284,18 +2284,18 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "jiff-static"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
 dependencies = [
  "jiff-core",
  "proc-macro2",
@@ -3109,7 +3109,73 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-blocks"
+version = "0.1.0"
+dependencies = [
+ "foldhash 0.2.0",
+ "libc",
+ "rayon",
+ "rerail-context",
+ "rerail-delta-core",
+ "rerail-device",
+ "rerail-registry",
+ "rerail-vector",
+ "rustc-hash",
+ "serde",
+ "sha2 0.11.1",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rerail-clif"
+version = "0.1.0"
+dependencies = [
+ "rerail-reads",
+]
+
+[[package]]
+name = "rerail-context"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "parking_lot 0.12.5",
+ "rayon",
+ "rayon-core",
+ "rustc-hash",
+]
+
+[[package]]
+name = "rerail-delta-core"
+version = "0.1.0"
+dependencies = [
+ "rerail-simd",
+ "rerail-ukl-lanes",
+]
+
+[[package]]
+name = "rerail-device"
+version = "0.1.0"
+dependencies = [
+ "block",
+ "libc",
+ "metal",
+ "objc",
+ "rerail-context",
+ "rerail-ukl-rows",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-reads"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "rerail-simd",
+ "rerail-ukl-lanes",
+]
+
+[[package]]
+name = "rerail-registry"
 version = "0.1.0"
 
 [[package]]
@@ -3150,6 +3216,9 @@ dependencies = [
  "regex",
  "regex-automata",
  "regex-syntax",
+ "rerail-blocks",
+ "rerail-context",
+ "rerail-section",
  "rerail-simd8",
  "rerail-tape-format",
  "ruff_python_ast",
@@ -3174,15 +3243,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-section"
+version = "0.1.0"
+dependencies = [
+ "rerail-section-derive",
+ "rerail-vector",
+]
+
+[[package]]
+name = "rerail-section-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "rerail-simd"
+version = "0.1.0"
+
+[[package]]
 name = "rerail-simd8"
 version = "0.1.0"
+dependencies = [
+ "rerail-simd",
+ "rerail-ukl-lanes",
+]
 
 [[package]]
 name = "rerail-tape-format"
 version = "0.1.0"
 dependencies = [
  "lz4-sys",
+ "memchr",
  "rerail-clif",
+ "rerail-reads",
+ "rerail-simd",
+ "rerail-simd8",
+ "rerail-ukl-lanes",
+ "rerail-vector",
+ "rustc-hash",
  "sha2 0.11.1",
 ]
 
@@ -3201,6 +3302,39 @@ dependencies = [
  "tree-sitter-generate",
  "zstd",
  "zstd-sys",
+]
+
+[[package]]
+name = "rerail-ukl-lanes"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "rerail-simd",
+]
+
+[[package]]
+name = "rerail-ukl-rows"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-ukl-rust"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "rerail-delta-core",
+ "rerail-reads",
+ "rerail-simd",
+ "rerail-ukl-lanes",
+]
+
+[[package]]
+name = "rerail-vector"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "rerail-delta-core",
+ "rerail-registry",
+ "serde",
 ]
 
 [[package]]
@@ -3606,7 +3740,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

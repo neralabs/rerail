@@ -1,4 +1,5 @@
 .policy "ruff-f525-string-dot-format-mixing-automatic" revision 2
+.engine "0.3.0"
 .description "Don't mix automatic and manually numbered fields in one str.format() string; Python raises ValueError at runtime."
 .language python
 .mode steer

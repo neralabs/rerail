@@ -148,7 +148,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    code rules only. Write one only when the person asks for a rule over a command, and only while `rerail rules test`
    accepts the draft: when it answers that conversation rules are experimental and off, tell the person in one line and
    offer a code rule if one would do.
-   - Give it the id `local:<short-kebab-name>` and revision 1 (`.policy "local:<short-kebab-name>" revision 1`). Check
+   - Give it the id `local:<short-kebab-name>` and revision 1 (`.policy "local:<short-kebab-name>" revision 1`), followed
+     by `.engine "0.3.0"`, and write it in 0.3.0's language: never copy a construct from an older rule that
+     [Rules written before 0.3.0](references/code-rules.md#rules-written-before-030) lists as removed. Check
      the id is free: not in `.rerail/rules/`, not in `rules export`, and `rerail rules show <id>` finds no rule.
    - Write its `.description` in the person's own words, as they wrote or said it, cut down to the rule itself: the
      dashboard lists the rule by it, and `rules add` refuses a rule without one. With no words of theirs (a rule from
@@ -184,6 +186,14 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - `refusal`, when the report has one, is why `rules add` would refuse the draft as it is. Fix the draft and test it
      again before the card. `repository.notNarrowed`, when there, means the count may not be what the rule would catch:
      say so on the card.
+   - **`valid: null`** (with `ok: false`): the draft was not checked, so it is neither invalid nor passing. `error` says
+     why: the engine is unavailable, or a feature the draft needs is experimental and off. Do not change the draft for
+     it, and never set an experimental variable yourself. Tell the person the reason in one line; a draft that was never
+     checked does not reach the card. An engine that stays unavailable is for `/rerail-bug-report`.
+   - An `error` that names a relation, a column type or a directive 0.3.0 removed: change it as
+     [Rules written before 0.3.0](references/code-rules.md#rules-written-before-030) says. Where `rerail packs list`
+     lists the `rerail` pack, a steer from one of its `rr-*` rules about a rule file is the same check: fix what it names
+     and test again.
    - **`repository.notCompleted`**: the run stopped past its deadline or memory budget, or failed, and says why. It lists
      no match and is never a pass. Past a budget, the rule costs too much: make it cheaper
      ([Cost](references/rule-quality.md#cost)) and test again.
@@ -277,7 +287,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 A rule the person wrote by hand into `.rerail/rules/` can be checked as it is: `rerail rules test
 .rerail/rules/<name>.rerail --json` runs its tests and the repo pass, and `rerail rules test .rerail/rules/<name>.json
 --json` validates a JSON one and runs the repo pass, with no cases. To prove or tune a JSON one, build a draft with cases
-around it.
+around it. A `.rerail` one written before 0.3.0, which `rules test` refuses or `rerail packs list` leaves out, is
+brought up to 0.3.0 as [Rules written before 0.3.0](references/code-rules.md#rules-written-before-030) says, then read
+back and written over its file as [Tune](#tune) does.
 
 ## Tune
 

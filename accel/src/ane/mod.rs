@@ -32,6 +32,7 @@
 //! (at most [`DEPTH`] in flight); the lane's thread blocks only on a prediction it needs, for at most
 //! [`PREDICT_WAIT`]. `RERAIL_ANE_OVERLAP=off` runs the tiles one after another on the lane's thread.
 
+use rerail_context::CarriedExt;
 pub mod coreml;
 pub mod package;
 
@@ -55,7 +56,9 @@ mod aot {
 }
 
 /// The fewest floating-point operations (dense) a model's prediction must do: below about this, Core ML places a
-/// model on the CPU whatever the Neural Engine supports (the spike's A1), so the lane does not compile one.
+/// model on the CPU whatever the Neural Engine supports (the spike's A1), so the lane does not compile one. A floor,
+/// not the cutoff: above it, the chip's planner decides, and the placement check (`coreml::check_placement`) refuses
+/// a constant it puts elsewhere (the M3 placed 0.46e9 operations on the CPU, Q294).
 pub const MIN_FLOPS: f64 = 0.25e9;
 /// Loaded models kept at once (Core ML holds at most about 119 compiled models per process).
 pub const MAX_LOADED: usize = 64;
@@ -102,14 +105,16 @@ fn hex(k: &[u8; 32]) -> String {
     k.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The process's model store, when its host has one (the engine's content store: compiled models are facts there,
-/// decision 0098 §3); `None` keeps them in memory.
-static STORE: std::sync::RwLock<Option<Arc<dyn ModelStore>>> = std::sync::RwLock::new(None);
+/// The caller's model store, when its host has one (the engine's content store: compiled models are facts there,
+/// decision 0098 §3); `None` keeps them in memory. Its caller's (decision 0442: `rerail_context::Shared`): a store is
+/// a caller's resource.
+#[derive(Default)]
+struct Store(std::sync::RwLock<Option<Arc<dyn ModelStore>>>);
 
 /// Makes `store` where this process's Neural Engine models are kept from now on: JIT-compiled models are written
 /// there and read back by later runs. AOT models are part of the executable and never stored.
 pub fn set_store(store: Arc<dyn ModelStore>) {
-    *STORE.write().unwrap() = Some(store);
+    *rerail_context::shared::<Store>().0.write().unwrap() = Some(store);
 }
 
 /// The host's store when set, else memory.
@@ -118,13 +123,13 @@ struct HostStore(MemoryStore);
 
 impl ModelStore for HostStore {
     fn get(&self, key: &[u8; 32]) -> Option<Arc<[u8]>> {
-        match STORE.read().unwrap().as_ref() {
+        match rerail_context::shared::<Store>().0.read().unwrap().as_ref() {
             Some(s) => s.get(key),
             None => self.0.get(key),
         }
     }
     fn put(&self, key: [u8; 32], archive: Arc<[u8]>) {
-        match STORE.read().unwrap().as_ref() {
+        match rerail_context::shared::<Store>().0.read().unwrap().as_ref() {
             Some(s) => s.put(key, archive),
             None => self.0.put(key, archive),
         }
@@ -197,12 +202,12 @@ struct Model {
     outputs: Vec<String>,
 }
 
-/// A constant's template and model key, or why it has none.
+/// A constant digest's template and model key, or why it has none.
 type Plan = Result<(Template, [u8; 32]), String>;
 
 #[derive(Default)]
 struct State {
-    /// Per constant digest: its plan.
+    /// Per constant digest: its template and model key, or why it has none.
     plans: HashMap<[u8; 32], Plan>,
     loaded: HashMap<[u8; 32], Arc<Model>>,
     order: VecDeque<[u8; 32]>,
@@ -278,7 +283,7 @@ impl Ane {
     }
 
     /// The template and key for `b`.
-    fn plan(&self, st: &mut State, b: &Bits) -> Plan {
+    fn plan(&self, st: &mut State, b: &Bits) -> Result<(Template, [u8; 32]), String> {
         let digest = b.fixed.expect("a fixed constant");
         st.plans
             .entry(digest)
@@ -395,7 +400,7 @@ impl Ane {
         let parts: Vec<(&Bits, &Bits, Option<&[u32]>)> = ks
             .iter()
             .map(|k| match k {
-                Kernel::BitProduct { a, b, min } => (a, b, min.as_deref()),
+                Kernel::BitProduct { a, b, min } => (a, b, min.as_deref().map(|m| &m[..])),
                 _ => unreachable!("grouped as bit products"),
             })
             .collect();
@@ -406,7 +411,7 @@ impl Ane {
             (parts[l].0, g - starts[l])
         };
         let n = t.n;
-        let mut counts = vec![0u32; total * n];
+        let mut counts = rerail_blocks::vector![0u32; total * n];
         let tiles = total.div_ceil(t.m);
         let surfaces = !self.arrays_only.load(Ordering::Relaxed)
             && (0..t.pieces.len()).all(|p| coreml::surface_fits(t.m, t.k(p))) && coreml::surface_fits(t.m, n);
@@ -429,11 +434,11 @@ impl Ane {
             .map(|(&(a, b, min), &s)| {
                 let c = &counts[s * n..(s + a.rows) * n];
                 match min {
-                    None => Output::Counts { rows: a.rows, cols: b.rows, data: c.to_vec() },
+                    None => Output::Counts { rows: a.rows, cols: b.rows, data: c.iter().copied().collect::<rerail_blocks::vector::Vector<_>>() },
                     Some(min) => Output::Pairs(
                         c.chunks(n.max(1))
                             .enumerate()
-                            .flat_map(|(i, row)| row.iter().enumerate().filter(|&(j, &x)| x >= min[j]).map(move |(j, _)| (i as u32, j as u32)))
+                            .flat_map(|(i, row)| row.iter().enumerate().filter(|&(j, &x)| x >= min[j]).map(move |(j, _)| [i as u32, j as u32]))
                             .collect(),
                     ),
                 }
@@ -560,12 +565,14 @@ impl Ane {
                             let (w0, w1) = t.pieces[p];
                             let k = t.k(p);
                             let mut buf = vec![0u16; t.m * k];
-                            buf.par_chunks_mut(k).enumerate().for_each(|(r, out)| {
-                                let g = tile * t.m + r;
-                                if g < total {
-                                    let (a, i) = row_of(g);
-                                    expand(&a.row(i)[w0..w1], out);
-                                }
+                            rerail_context::on_cores(|| {
+                                buf.par_chunks_mut(k).carried().enumerate().for_each(|(r, out)| {
+                                    let g = tile * t.m + r;
+                                    if g < total {
+                                        let (a, i) = row_of(g);
+                                        expand(&a.row(i)[w0..w1], out);
+                                    }
+                                })
                             });
                             buf
                         })
@@ -592,10 +599,12 @@ impl Ane {
                 let tile = first + item;
                 let lo = tile * t.m;
                 let hi = (lo + t.m).min(total);
-                counts[lo * n..hi * n].par_chunks_mut(n).enumerate().for_each(|(r, out)| {
-                    if !add_counts(out, &data[r * stride..r * stride + n]) {
-                        bad.store(true, Ordering::Relaxed);
-                    }
+                rerail_context::on_cores(|| {
+                    counts[lo * n..hi * n].par_chunks_mut(n).carried().enumerate().for_each(|(r, out)| {
+                        if !add_counts(out, &data[r * stride..r * stride + n]) {
+                            bad.store(true, Ordering::Relaxed);
+                        }
+                    })
                 });
                 Ok(())
             })?;
@@ -735,7 +744,7 @@ impl Tiler<'_, '_> {
 
 /// The digest key of an ahead-of-time model from its constant file.
 fn aot_key(constant: &[u8]) -> Option<[u8; 32]> {
-    let (rows, words, data) = package::read_constant(constant).ok()?;
+    let (rows, words, data) = package::read_constant::<rerail_blocks::vector::Vector<u64>>(constant).ok()?;
     let b = Bits::new(rows, words, data).fixed();
     let t = package::plan(rows, words, &b.data, package::TILE_ROWS).ok()?;
     Some(model_key(&t, &b.fixed.unwrap()))
@@ -763,8 +772,8 @@ static EXPAND: [[u16; 8]; 256] = {
 
 /// Bits as fp16 0/1 values, one per bit.
 fn expand(words: &[u64], out: &mut [u16]) {
-    for (w, o) in words.iter().zip(out.chunks_exact_mut(64)) {
-        for (byte, o8) in w.to_le_bytes().iter().zip(o.chunks_exact_mut(8)) {
+    for (w, o) in words.iter().zip(out.as_chunks_mut::<64>().0) {
+        for (byte, o8) in w.to_le_bytes().iter().zip(o.as_chunks_mut::<8>().0) {
             o8.copy_from_slice(&EXPAND[*byte as usize]);
         }
     }
@@ -841,8 +850,8 @@ impl Backend for Ane {
             let Kernel::BitProduct { a, b, min } = k else { unreachable!() };
             if a.rows == 0 {
                 outs[i] = Some(match min {
-                    None => Output::Counts { rows: 0, cols: b.rows, data: Vec::new() },
-                    Some(_) => Output::Pairs(Vec::new()),
+                    None => Output::Counts { rows: 0, cols: b.rows, data: rerail_blocks::vector::Vector::new() },
+                    Some(_) => Output::Pairs(rerail_blocks::vector::Vector::new()),
                 });
                 continue;
             }

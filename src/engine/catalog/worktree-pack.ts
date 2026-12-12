@@ -13,7 +13,8 @@ import { ZodError } from "zod";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import { compareDeterministicStrings, stableJsonText } from "../stable-json.js";
 import type { RrDescription } from "../rr/rr-runner.js";
-import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
+import type { RrPolicySource, RuleCatalog, SkippedRulePack } from "./repository-model.js";
+import { loadNativeBinding } from "../native/native.js";
 import { catalogDigest } from "./rule-catalog.js";
 import {
   entryBudget,
@@ -39,6 +40,8 @@ export const WORKTREE_PACK_ID = "worktree";
  * or a name starting `rerail-pack-` (`rulePackPublisher`).
  */
 export const WORKTREE_PUBLISHER = "worktree";
+/** A rule document larger than this is left out unread, as a dependency manifest that large is when matching packs. */
+export const MAX_RULE_DOCUMENT_BYTES = MAX_RULE_FILE_BYTES;
 
 /** Whether `pack` is a checkout's own rules rather than an installed pack. */
 export function isWorktreePack(pack: Pick<RulePack, "publisher"> | undefined): boolean {
@@ -751,4 +754,104 @@ export function recordedRuleCatalog(installed: RuleCatalog, repositoryKey: strin
   const catalog = withFolderPack(installed, read.loaded, read.skipped, read.ruleOrigins);
   lruSet(recordedCatalogs, repositoryKey, { installed, stamp, catalog });
   return catalog;
+}
+
+export function rrPayloadHash(inputs: RrPolicySource["inputs"]): string {
+  return `sha256:${createHash("sha256").update(JSON.stringify(inputs.map(input => input.sha256))).digest("hex")}`;
+}
+
+/** The worktree catalog including its relational policies for headless scans. */
+export function worktreeScanCatalog(installed: RuleCatalog, root: string, fromRef?: {
+  json: readonly RuleFile[];
+  rr: readonly RuleFile[];
+  readJson(path: string): unknown;
+}, inspect = (path: string) => loadNativeBinding().inspectRrPolicy(path)): RuleCatalog {
+  const base = (() => {
+    if (fromRef === undefined) return worktreeRuleCatalog(installed, root);
+    const skipped: SkippedRulePack[] = [];
+    const leaveOut = (path: string, reason: string): void => {
+      skipped.push({ path, packageName: null, version: null, reason });
+    };
+    if (fromRef.json.length === 0) return withFolderPack(installed, undefined, skipped);
+    const holder = installed.packs.get(WORKTREE_PACK_ID);
+    if (holder !== undefined) {
+      leaveOut(WORKTREE_RULES_FOLDER, `pack id ${WORKTREE_PACK_ID} is taken by ${holder.packageName ?? holder.id}`);
+      return withFolderPack(installed, undefined, skipped);
+    }
+    const documents: RuleDocument[] = [];
+    const sources = new Map<string, unknown>();
+    const fileOf = new Map<string, string>();
+    let compile = true;
+    for (const file of fromRef.json) {
+      const unread = fileProblem(file);
+      if (unread !== undefined) {
+        leaveOut(file.path, unread);
+        continue;
+      }
+      let source: unknown;
+      let document: RuleDocument;
+      try {
+        source = fromRef.readJson(file.path);
+        document = parseRuleDocument(source, file.path);
+      } catch (error) {
+        leaveOut(file.path, documentProblem(error));
+        continue;
+      }
+      const problem = readProblem({ document, source }, installed, fileOf, compile);
+      if (problem === ENGINE_UNAVAILABLE) compile = false;
+      else if (problem !== undefined) {
+        leaveOut(file.path, problem);
+        continue;
+      }
+      fileOf.set(document.rule.id, file.name);
+      documents.push(document);
+      if (document.kind === "code") sources.set(document.rule.id, source);
+    }
+    if (documents.length === 0) return withFolderPack(installed, undefined, skipped);
+    const pack: RulePack = {
+      id: WORKTREE_IDENTITY.id,
+      name: WORKTREE_IDENTITY.name,
+      version: null,
+      packageName: null,
+      publisher: WORKTREE_IDENTITY.publisher,
+      category: "repository",
+      covers: WORKTREE_IDENTITY.covers,
+      reason: WORKTREE_IDENTITY.reason,
+      match: { any: [{ files: [`${WORKTREE_IDENTITY.folder}/*.json`, `${WORKTREE_IDENTITY.folder}/*${RERAIL_DOCUMENT_EXTENSION}`], label: WORKTREE_IDENTITY.folder }] },
+      honourSuppressionComments: true,
+      rules: documents.map(document => packRuleOf(document, WORKTREE_IDENTITY.group)),
+    };
+    const loaded: LoadedRulePack = { pack, packageJson: undefined, documents, sources, packJson: { ...pack, rules: [...pack.rules] } };
+    return withFolderPack(installed, loaded, skipped);
+  })();
+  const dir = rulesFolder(root);
+  const loadedRerailPaths = new Set(
+    [...base.documents.values()].flatMap(document => document.kind === "rerail" ? [document.rule.path] : []),
+  );
+  const files = (fromRef?.rr ?? (dir === undefined ? undefined : ruleFilesIn(dir)?.filter(file => file.name.endsWith(RERAIL_DOCUMENT_EXTENSION))))
+    ?.filter(file => !loadedRerailPaths.has(file.path));
+  if (!files?.length) return base;
+  const rrPolicies: RrPolicySource[] = [];
+  // The checkout's catalog leaves its `.rerail` files out (`leftOutRerailFiles`); a scan runs them, so each is
+  // skipped only for why it could not be read here.
+  const running = new Set(files.map(file => file.path));
+  const skipped = base.skipped.filter(entry => !running.has(entry.path));
+  for (const file of files) {
+    try {
+      if (!file.regular || file.size > MAX_RULE_DOCUMENT_BYTES) throw new Error("expected a regular policy file of at most 1 MiB");
+      const { metadata, programInputs } = JSON.parse(inspect(file.path)) as {
+        metadata: { policies: { id: string }[]; settings: [string, string][] };
+        programInputs: RrPolicySource["inputs"];
+      };
+      const policy = metadata.policies[0];
+      if (metadata.policies.length !== 1 || policy === undefined) throw new Error("expected one .policy declaration");
+      if (base.documents.has(policy.id) || rrPolicies.some(rule => rule.id === policy.id)) throw new Error(`duplicate policy ID ${policy.id}`);
+      const configured = metadata.settings.find(([key]) => key === "mode")?.[1];
+      const mode = configured === "steer" || configured === "block" ? configured : "log";
+      rrPolicies.push({ id: policy.id, path: file.path, payloadHash: rrPayloadHash(programInputs), mode, inputs: programInputs });
+    } catch (error) {
+      skipped.push({ path: file.path, packageName: null, version: null, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { ...base, rrPolicies, skipped };
 }

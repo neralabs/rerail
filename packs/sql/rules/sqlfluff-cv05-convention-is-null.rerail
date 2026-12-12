@@ -1,4 +1,5 @@
 .policy "sqlfluff-cv05-convention-is-null" revision 2
+.engine "0.3.0"
 .description "Use IS NULL or IS NOT NULL instead of comparing to NULL with =, != or <>; such a comparison is never true."
 .language sql
 .mode steer
@@ -10,6 +11,6 @@
 
 #include "sql/syntax.rerail"
 
-.violation CV05(at: loc) code "CV05" "Comparisons with NULL should use IS or IS NOT."
+.violation CV05(at: token) code "CV05" "Comparisons with NULL should use IS or IS NOT."
     suppress sqlfluff "CV05", "L049", "all", "convention", "convention.is_null", "core"
 CV05(t) :- comparison(e, o, t), (o = "=" ; o = "!=" ; o = "<>"), field(e, "right", r), null_lit(r).

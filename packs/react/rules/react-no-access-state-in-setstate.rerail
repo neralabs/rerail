@@ -1,4 +1,5 @@
 .policy "react-no-access-state-in-setstate" revision 2
+.engine "0.3.0"
 .description "Compute class component state updates from the updater callback's previous-state argument instead of this.state; setState batches updates, so this.state may be stale."
 .language typescript
 .mode steer

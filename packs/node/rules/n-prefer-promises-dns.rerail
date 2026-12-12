@@ -1,4 +1,5 @@
 .policy "n-prefer-promises-dns" revision 8
+.engine "0.3.0"
 .description "Use the promise-based dns API instead of the callback-style dns functions and Resolver, for cleaner async code."
 .language typescript
 .mode steer

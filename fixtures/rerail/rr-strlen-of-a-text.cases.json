@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/strlen-bad.rerail",
+      "content": ".decl long_id(n: node, k: number)\nlong_id(n, k) :- kind(n, \"identifier\"), text(n, t), k = strlen(t), k > 40.\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/strlen-good.rerail",
+      "content": ".decl long_id(n: node, k: number)\nlong_id(n, k) :- kind(n, \"identifier\"), k = @text_len(n), k > 40.\n"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -91,6 +91,17 @@ beforeEach(() => {
   removeInstalledPacks();
 });
 
+describe("the shipped packs", () => {
+  // Each pack in this repository reads whole: a pack with one document the catalog refuses is skipped, all its rules
+  // with it (the 18 rules whose token tests carry `stored` once took the JavaScript, Python and TypeScript packs out).
+  it("all read, none skipped", () => {
+    const packs = readdirSync(repositoryPath("packs"), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => repositoryPath("packs", entry.name));
+    const catalog = readRuleCatalog(packs);
+    expect(catalog.skipped.map(skip => [skip.packageName, skip.reason.slice(0, 300)])).toEqual([]);
+    expect(catalog.documents.has("typescript-eslint-explicit-member-accessibility")).toBe(true);
+  }, 120_000);
+});
+
 describe("the installed-pack catalog", () => {
   it("is empty in a fresh home: no packs, no rules, nothing skipped", () => {
     const catalog = loadRuleCatalog();
@@ -157,7 +168,7 @@ describe("the installed-pack catalog", () => {
       },
       {
         name: "a rule document the schema refuses, named with its first issue and not as the schema's JSON",
-        breakPack: directory => editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"kotlin"')) as Record<string, unknown>),
+        breakPack: directory => editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"cobol"')) as Record<string, unknown>),
         reason: new RegExp(`^Rule pack complexity: rules/${PYTHON_RULE}\\.json \\S*language Invalid option: expected one of "python"\\|`, "u"),
       },
       // A pack made for a newer Rerail holds what this one cannot read. Its core range says so, and that is the reason
@@ -174,7 +185,7 @@ describe("the installed-pack catalog", () => {
         name: "a rule document this core cannot read, in a pack whose core range leaves this core out",
         breakPack: directory => {
           editJson(directory, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=9.0.0" } }));
-          editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"kotlin"')) as Record<string, unknown>);
+          editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"cobol"')) as Record<string, unknown>);
         },
         reason: /^it needs a newer Rerail \(>=9\.0\.0\) than this one \(.*\); `rerail update` installs the newest$/u,
       },
@@ -561,6 +572,47 @@ describe("the installed-pack catalog", () => {
     expect(summary(readRuleCatalog([directory], { coreVersion: "0.1.0" })).skipped).toEqual([
       { path: directory, reason: "it needs a newer Rerail (>=9.0.0) than this one (0.1.0); `rerail update` installs the newest" },
     ]);
+  });
+
+  it("refuses a pre-0.3.0 .rerail pack on core 0.3.0+ and keeps JSON-only packs loading", async () => {
+    const jsonOnly = await copyPack(VALID);
+    const rerailPack = await copyPack(COMPLEXITY);
+    editJson(rerailPack, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.2.3-0" } }));
+
+    const at030 = readRuleCatalog([jsonOnly, rerailPack], { coreVersion: "0.3.0" });
+    expect(summary(at030)).toEqual({
+      packs: ["valid"],
+      skipped: [{
+        path: rerailPack,
+        reason: "it was written for an earlier Rerail (>=0.2.3-0) before 0.3.0's rule-language changes; `rerail packs update` installs a 0.3.0+ pack",
+      }],
+    });
+
+    editJson(rerailPack, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.3.0-0" } }));
+    expect(summary(readRuleCatalog([jsonOnly, rerailPack], { coreVersion: "0.3.0" }))).toEqual({
+      packs: ["complexity", "valid"],
+      skipped: [],
+    });
+  });
+
+  it("does not mislabel a describe deadline timeout on a pre-0.3.0-range pack as a rule-language mismatch", async () => {
+    const rerailPack = await copyPack(COMPLEXITY);
+    editJson(rerailPack, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.2.3-0" } }));
+    const timeout = "the engine did not finish reading it within 60000 ms, the limit for reading rule files (RERAIL_RR_DESCRIBE_DEADLINE_MS raises it)";
+
+    const catalog = readRuleCatalog([rerailPack], {
+      coreVersion: "0.2.5",
+      compileChecks: {
+        verdict: () => undefined,
+        record: () => {},
+        save: () => {},
+        describe: paths => paths.map(path => ({ path, ok: false, error: timeout })),
+      },
+    });
+    expect(catalog.packs.size).toBe(0);
+    expect(catalog.skipped).toHaveLength(1);
+    expect(catalog.skipped[0]!.reason).toContain(timeout);
+    expect(catalog.skipped[0]!.reason).not.toContain("earlier Rerail");
   });
 });
 

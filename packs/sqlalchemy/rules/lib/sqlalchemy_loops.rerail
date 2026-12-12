@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/sqlalchemy_loops: loops over ORM rows and the relationships they read on each row, for the lazy-load rules.
 // Include it after lib/sqlalchemy.rerail.
 //
@@ -61,7 +62,7 @@ sl_unpack(r0, 1, 2, r, -1) :- sl_tuple_iter(r0, _), unparen(r0, k), kind(k, "cal
     posarg(k, 0, r).
 sl_unpack(r0, j, n, r0, j) :- sl_tuple_iter(r0, l), sl_tuple_target(l, _, j, n), !sl_enumerate(r0).
 .decl sl_tuple_iter(r0: node, l: node)
-sl_tuple_iter(r0, l) :- (kind(st, "for_statement") ; kind(st, "async_for_statement") ; kind(st, "for_in_clause")),
+sl_tuple_iter(r0, l) :- kind(st, kk_1), ks_7acaab_1(kk_1),
     field(st, "left", l), (kind(l, "pattern_list") ; kind(l, "tuple_pattern")), field(st, "right", r0).
 .decl sl_enumerate(r0: node)
 sl_enumerate(r0) :- unparen(r0, k), kind(k, "call"), call_name(k, "enumerate").
@@ -127,7 +128,7 @@ sl_src_loop_q(ik, sk, mq) :- sl_iterable(r, j), j >= 0, sl_tuple_rows(r, s, j, m
 .decl sl_src_call_q(ik: symbol, g: symbol)
 sl_src_call_q(ik, gq) :- sl_iterable(r, -1), sl_iter_call(r, c), sa_callee_q(c, gq), !sl_streamed(r),
     sl_iter_key(r, -1, ik).
-.decl sl_iterable(r: node, j: number)
+.decl sl_iterable(r: node, j: number) no_inline
 sl_iterable(r, j) :- sl_loop(_, _, r, _, j).
 // sl_rows(e, s, mq): lib's sa_rows, the same shapes over a statement held in a name, and a model's classmethod
 // querying `cls`.
@@ -281,3 +282,7 @@ sl_hit_q(uk, bk, x, rel, mq, sk, src, how) :- sl_reads_q(uk, bk, ik, x, rel), sl
 sl_first_q(uk, rel) :- sl_hit_q(uk, bk, _, rel, _, _, _, _), !sl_beaten_q(uk, bk, rel).
 .decl sl_beaten_q(uk: symbol, bk: symbol, rel: symbol)
 sl_beaten_q(uk, bk, rel) :- sl_hit_q(uk, bk, _, rel, _, _, _, _), sl_before_q(bk, uk2, uk), sl_hit_q(uk2, bk, _, rel, _, _, _, _).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_7acaab_1(k: symbol)
+ks_7acaab_1("for_statement"). ks_7acaab_1("async_for_statement"). ks_7acaab_1("for_in_clause").

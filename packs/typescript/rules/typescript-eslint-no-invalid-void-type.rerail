@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-invalid-void-type" revision 6
+.engine "0.3.0"
 .description "Use void in TypeScript only as a return type or generic type argument, not in parameter, variable or mixed union types; elsewhere it means undefined and confuses readers."
 .language typescript
 .mode steer
@@ -34,7 +35,7 @@ void(v) :- kind(v, "predefined_type"), text(v, "void").
 .decl generic_arg(v: node, g: symbol)
 generic_arg(v, @replace_all(x, " ", "")) :- void(v), type_parent(v, a), kind(a, "type_arguments"), child(r, a, _),
     kind(r, "generic_type"), !heritage(r), field(r, "name", n), text(n, x).
-.decl gen_list()
+.decl gen_list() no_inline
 gen_list() :- option_item("allowInGenericTypeArguments", _, _).
 .decl gen_true()
 gen_true() :- !option("allowInGenericTypeArguments", "false"), !gen_list().
@@ -87,8 +88,7 @@ this_ok(v) :- option("allowAsThisParameter", "true"), type_parent(v, a), kind(a,
 // has the type alone, so that list is no argument list.
 .decl valid_place(v: node)
 valid_place(v) :- type_parent(v, a), kind(a, "type_annotation"), child(p, a, _), !bad_holder(p).
-valid_place(v) :- void(v), type_parent(v, f), (kind(f, "function_type") ; kind(f, "constructor_type") ;
-    kind(f, "type_predicate")), field(f, k, w), (k = "return_type" ; k = "type"), type_child(w, v).
+valid_place(v) :- void(v), type_parent(v, f), kind(f, kk_1), ks_d55908_1(kk_1), (field(f, "return_type", w) ; field(f, "type", w)), type_child(w, v).
 valid_place(v) :- void(v), gen_true(), type_parent(v, a), kind(a, "type_arguments"),
     !assertion_type(a).
 .decl assertion_type(a: node)
@@ -119,6 +119,11 @@ default_message(v, m) :- void(v), option("allowInGenericTypeArguments", "false")
 // ---- tests ------------------------------------------------------------------------------------------------------
 
 // A call's, a `new`'s and a tagged template's type argument may be void; nested in a union or array it may not.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_d55908_1(k: symbol)
+ks_d55908_1("function_type"). ks_d55908_1("constructor_type"). ks_d55908_1("type_predicate").
+
 .test void_is_a_call_s_type_argument exactly
     .fixture "a.ts" ```
         const submission = Promise.withResolvers<void>();

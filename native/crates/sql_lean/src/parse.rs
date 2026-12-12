@@ -24,7 +24,7 @@ use crate::kinds::{self, K, f};
 use crate::{Refusal, Tape, key};
 use rerail_simd8::swar::{first_of2, load8};
 use rerail_tape_format::guard::{self, Guard};
-use rerail_tape_format::{Redo, Widths, Writer};
+use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 mod expr;
 mod stmt;
@@ -36,12 +36,15 @@ const MAX_DEPTH: u32 = 160;
 
 /// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
-    parse_into(src, Guard::new(src.len(), &|| false), &mut Writer::<Widths>::finish_columns)
+    parse_into(src, &mut crate::sink()).map(crate::written)
 }
 
-/// [`parse`] within `guard`, the writer finished by `finish`: format 15's columns, or format 16
-/// (decision 0293).
-pub fn parse_into<Out>(src: &[u8], guard: Guard<'_>, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
+/// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
+pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_into_guarded(src, None, finish)
+}
+
+fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     // Stage 1 once, for every width tried.
     let mut blocks = Blocks::of(src);
     if let Some(at) = blocks.first_nul() {
@@ -54,35 +57,43 @@ pub fn parse_into<Out>(src: &[u8], guard: Guard<'_>, finish: &mut dyn FnMut(Writ
     let start = if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 };
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            b: blocks,
-            at: start,
-            last_end: start,
-            look: None,
-            w: Writer::new(0, widths, src.len() / 3 + 16),
-            frames: Vec::with_capacity(64),
-            held: Vec::with_capacity(64),
-            extras: Vec::with_capacity(16),
-            flushed: 0,
-            kids: Vec::with_capacity(64),
-            is_held: Vec::with_capacity(64),
-            out: Vec::with_capacity(64),
-            keep: Vec::with_capacity(64),
-            depth: 0,
-            memo: (usize::MAX, Tok { t: T::Eof, s: 0, e: 0, w: 0 }),
-            guard,
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+            let mut p = P {
+                src,
+                b: blocks,
+                at: start,
+                last_end: start,
+                look: None,
+                w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()),
+                frames: Vec::with_capacity(64),
+                held: Vec::with_capacity(64),
+                extras: Vec::with_capacity(16),
+                flushed: 0,
+                kids: Vec::with_capacity(64),
+                is_held: Vec::with_capacity(64),
+                out: Vec::with_capacity(64),
+                keep: Vec::with_capacity(64),
+                depth: 0,
+                memo: (usize::MAX, Tok { t: T::Eof, s: 0, e: 0, w: 0 }),
+                guard,
+                no_tx: std::collections::HashSet::new(),
+                no_block: std::collections::HashSet::new(),
+                no_unit_args: std::collections::HashSet::new(),
+            };
+            guard::run(|| p.program()).map_err(Refusal::Stopped)??;
+            blocks = p.b;
+            p.w
         };
-        guard::run(|| p.program()).map_err(Refusal::Stopped)??;
-        match finish(p.w) {
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             // A value past the guessed widths: read again at the wider ones.
             Err(Redo(nw)) => {
-                if nw == widths {
+                if nw == widths && !finish.again() {
                     return Err(Refusal::TooLarge);
                 }
                 widths = nw;
-                blocks = p.b;
             }
         }
     }
@@ -399,7 +410,7 @@ enum Ctx<'a> {
 
 const NONE: Ctx<'static> = Ctx::Sure(&[]);
 
-pub(crate) struct P<'s> {
+pub(crate) struct P<'s, 'b> {
     src: &'s [u8],
     b: Blocks<'s>,
     /// Where the next token's white space starts (after the last token read).
@@ -426,10 +437,13 @@ pub(crate) struct P<'s> {
     /// same token. `restore` clears it (the extras it read may be gone).
     memo: (usize, Tok),
     /// The parse's budget, read as tokens are read (`lex`).
-    guard: Guard<'s>,
+    guard: Guard<'b>,
+    no_tx: std::collections::HashSet<usize>,
+    no_block: std::collections::HashSet<usize>,
+    no_unit_args: std::collections::HashSet<usize>,
 }
 
-impl<'s> P<'s> {
+impl<'s, 'b> P<'s, 'b> {
     #[inline(always)]
     fn byte(&self, at: usize) -> u8 {
         self.src.get(at).copied().unwrap_or(0)
@@ -469,7 +483,14 @@ impl<'s> P<'s> {
         self.extras.truncate(s.extras);
     }
 
+    #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.guard.step();
+        Ok(())
+    }
+
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH { self.refuse() } else { Ok(()) }
     }
@@ -493,6 +514,15 @@ impl<'s> P<'s> {
             let at = self.w.push(key(k, 0, true), s);
             self.w.close(at, e);
         }
+    }
+
+    /// Whether any unflushed comment starts in `from..to` (inside a multi-token literal span).
+    #[inline]
+    pub(super) fn has_extra_in(&self, from: usize, to: usize) -> bool {
+        self.extras[self.flushed..].iter().any(|&(_, s, _)| {
+            let s = s as usize;
+            s >= from && s < to
+        })
     }
 
     /// The program, the root: open before anything is read. Its span is from its first child or
@@ -888,6 +918,7 @@ impl<'s> P<'s> {
     /// The next token.
     #[inline]
     fn peek(&mut self) -> R<Tok> {
+        self.tick()?;
         match self.look {
             Some(t) => Ok(t),
             None => self.lex(),
@@ -1267,7 +1298,7 @@ mod tests {
     use rerail_tape_format::guard::Stop;
 
     fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
-        parse_into(src, guard, &mut Writer::<Widths>::finish_columns).err()
+        parse_into_guarded(src, Some(guard), &mut crate::sink()).err()
     }
 
     /// A file the parser reads is refused where its budget is spent: before the parse, or as it

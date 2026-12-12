@@ -1,6 +1,7 @@
 //! The block programs' native IR: a block program (`block::BlockProgram`) lowered for the code
 //! generators, one straight-line body of mask words per 64-byte block, and its passes.
 
+use rerail_blocks::vector::Vector;
 /// A block program lowered for the code generators: the ephemeral native IR that Cranelift
 /// (`native_cpu_block`) and MSL (`metal_block_program`) both emit, one straight-line body per
 /// 64-byte block. Each instruction is one value, a mask word, built only from bit operations;
@@ -12,16 +13,19 @@ pub struct BlockNative {
     /// The values written as masks. Output `k` is value `outputs[k]` at delay
     /// `output_delays[k]`: every backend writes the stream's mask, bit `p` the value's bit
     /// `p + d`, cut at the stream's end. No host step shifts it.
-    pub outputs: Vec<u16>,
+    pub outputs: Vector<u16>,
     /// The outputs (indexes into `outputs`) whose positions the extract pass writes: each set
     /// bit of the stream's mask as its byte position, in order, at the offset of the bits before
     /// it (a running count, carried from block to block).
-    pub extracts: Vec<usize>,
+    pub extracts: Vector<usize>,
     /// The outputs (indexes into `outputs`) tested: each file's flag, whether the stream's mask
     /// has a bit (`block::BlockProgram::totals`).
-    pub totals: Vec<usize>,
+    pub totals: Vector<usize>,
     /// The outputs (indexes into `outputs`) tier 2 reads as masks (`block::BlockProgram::masks`).
-    pub masks: Vec<usize>,
+    pub masks: Vector<usize>,
+    /// The output (an index into `outputs`) of the stream's line ends, and their terminators
+    /// (`block::BlockProgram::newlines`).
+    pub newlines: Option<(usize, rerail_tape_format::newlines::Terminators)>,
     /// How many bytes past the stream the program runs (`block::BlockProgram::delay`).
     pub delay: u8,
     /// Each output's delay (`block::BlockProgram::output_delay`).
@@ -48,7 +52,7 @@ pub enum BlockInst {
     /// bitmask; on Metal SWAR over the lane's `uint4`s.
     EqByte(u8),
     /// The block's bytes in any class of `bits` of table `table`: on the CPU two table lookups
-    /// per 16 bytes (`tbl`); on Metal, see `metal_block_program::ClassStrategy`.
+    /// per 16 bytes (`tbl`); on Metal the forward carry runs its planes form (`planes_form`).
     Class { table: u16, bits: u8 },
     /// Bit `k` of every byte of the block: one bit-plane (`BlockNative::planes_form`).
     Plane(u8),
@@ -70,6 +74,8 @@ pub enum BlockInst {
     /// The carried operations (`block::carry`): on the CPU the carry passes in a register from
     /// block to block; on Metal by a scan of lane summaries (`metal_block_program`).
     Prev(u16, u8),
+    /// `block::BlockOp::Early`: `a >> k` in the word, no carry; a file's first bytes only.
+    Early(u16, u8),
     Toggle(u16),
     Escaped(u16),
     /// `fill(s, e)` (`block::BlockOp::Fill`): one add per word, its carry a borrow.
@@ -82,6 +88,10 @@ pub enum BlockInst {
     Load(u16),
     /// The bytes inside the stream at a delay (`block::BlockOp::Within`), from its length.
     Within(u8),
+    /// The file's positions before the stream (`block::BlockOp::Prefix`): the low `n` bits of
+    /// the first block where the file starts with `word`'s `n` bytes. From the file's first
+    /// word, compared once (`native_cpu_block::stream_start`).
+    Prefix(u8, u64),
     /// The bytes whose position is `r` mod `k` (`block::BlockOp::Phase`), from the position.
     Phase(u8, u8),
     /// Plane `j` of each byte's position (`block::BlockOp::Position`), from the position.
@@ -109,13 +119,13 @@ impl BlockInst {
     }
 
     /// The values the instruction reads.
-    pub fn operands(&self) -> Vec<usize> {
+    pub fn operands(&self) -> Vector<usize> {
         match *self {
-            BlockInst::Not(a) | BlockInst::Prev(a, _) | BlockInst::Toggle(a) | BlockInst::Escaped(a) | BlockInst::Carry(a) | BlockInst::Walk { args: a, .. } => vec![usize::from(a)],
+            BlockInst::Not(a) | BlockInst::Prev(a, _) | BlockInst::Early(a, _) | BlockInst::Toggle(a) | BlockInst::Escaped(a) | BlockInst::Carry(a) | BlockInst::Walk { args: a, .. } => rerail_blocks::vector![usize::from(a)],
             BlockInst::And(a, b) | BlockInst::Or(a, b) | BlockInst::Xor(a, b) | BlockInst::AndNot(a, b) | BlockInst::Fill(a, b) | BlockInst::BackFill(a, b) | BlockInst::Args(a, b) => {
-                vec![usize::from(a), usize::from(b)]
+                rerail_blocks::vector![usize::from(a), usize::from(b)]
             }
-            _ => vec![],
+            _ => rerail_blocks::vector![],
         }
     }
 }
@@ -137,11 +147,13 @@ impl BlockNative {
                 BlockOp::Xor(a, b) => BlockInst::Xor(a, b),
                 BlockOp::AndNot(a, b) => BlockInst::AndNot(a, b),
                 BlockOp::Prev(a, k) => BlockInst::Prev(a, k),
+                BlockOp::Early(a, k) => BlockInst::Early(a, k),
                 BlockOp::Toggle(a) => BlockInst::Toggle(a),
                 BlockOp::Escaped(a) => BlockInst::Escaped(a),
                 BlockOp::Fill(a, b) => BlockInst::Fill(a, b),
                 BlockOp::BackFill(a, b) => BlockInst::BackFill(a, b),
                 BlockOp::Within(d) => BlockInst::Within(d),
+                BlockOp::Prefix(n, w) => BlockInst::Prefix(n, w),
                 BlockOp::Phase(k, r) => BlockInst::Phase(k, r),
                 BlockOp::Position(j) => BlockInst::Position(j),
                 BlockOp::Carry(a) => BlockInst::Carry(a),
@@ -156,12 +168,13 @@ impl BlockNative {
             extracts: program.extract_outputs(),
             totals: program.total_outputs(),
             masks: program.mask_outputs(),
+            newlines: program.newline_output(),
             delay: program.delay,
             output_delays: (0..program.outputs.len()).map(|k| program.output_delay(k)).collect(),
             groups: crate::block::groups(&program.ops, &program.rounds).expect("a verified program"),
             records: program.records.clone(),
             walks: program.walks.clone(),
-            pad: crate::native_cpu_block::BACK as u16,
+            pad: BACK as u16,
         }
     }
 
@@ -174,6 +187,7 @@ impl BlockNative {
             BlockInst::Xor(a, b) => BlockInst::Xor(m(a), m(b)),
             BlockInst::AndNot(a, b) => BlockInst::AndNot(m(a), m(b)),
             BlockInst::Prev(a, k) => BlockInst::Prev(m(a), k),
+            BlockInst::Early(a, k) => BlockInst::Early(m(a), k),
             BlockInst::Toggle(a) => BlockInst::Toggle(m(a)),
             BlockInst::Escaped(a) => BlockInst::Escaped(m(a)),
             BlockInst::Fill(a, b) => BlockInst::Fill(m(a), m(b)),
@@ -187,8 +201,9 @@ impl BlockNative {
 
     /// A walk with its values renamed by `m`.
     fn walk_renamed(w: &crate::block::Walk, m: impl Fn(u16) -> u16) -> crate::block::Walk {
-        let kinds = w.kinds.iter().map(|k| crate::block::WalkKind { opener: m(k.opener), closer: m(k.closer), open: m(k.open), fill: m(k.fill), empty: k.empty.map(|(e, n)| (m(e), n)), ..*k }).collect();
-        crate::block::Walk { group: w.group, hidden: m(w.hidden), kinds }
+        let kinds = w.kinds.iter().map(|k| crate::block::WalkKind { opener: m(k.opener), closer: m(k.closer), open: m(k.open), fill: m(k.fill), empty: k.empty.map(|(e, n)| (m(e), n)), or: k.or.map(|(c, n)| (m(c), n)), ..*k }).collect();
+        let level = w.level.map(|l| crate::block::Level { opens: m(l.opens), closes: m(l.closes), deep: m(l.deep), depths: l.depths.map(|(a, b)| (m(a), m(b))), ..l });
+        crate::block::Walk { group: w.group, hidden: m(w.hidden), kinds, level }
     }
 
     /// The CPU's form (decision 0139): each walk's group made by the walk, not by rounds. The
@@ -196,7 +211,14 @@ impl BlockNative {
     /// goes, and with it whatever only the rounds read (an `else`'s `back_fill`, and the
     /// backward pass it took). Metal runs the program as it is.
     pub fn cpu_form(&self) -> BlockNative {
-        let made = self.records_made();
+        self.cpu_form_keeping(&[])
+    }
+
+    /// `cpu_form`, with outputs `keep` made by the body though the record pass reads them from
+    /// the bytes elsewhere: the refill's words it reads from the rows (decision 0361).
+    pub fn cpu_form_keeping(&self, keep: &[usize]) -> BlockNative {
+        let mut made = self.records_made();
+        made.retain(|k| !keep.contains(k));
         if self.walks.is_empty() && made.is_empty() {
             return self.clone();
         }
@@ -228,9 +250,9 @@ impl BlockNative {
         // A `Walk` now reads a later `Args`: the program is put back in order with the `Args`
         // where its walk's first value was, then pruned to what the outputs read.
         let n = self.insts.len();
-        let mut order: Vec<usize> = Vec::with_capacity(insts.len());
+        let mut order: Vector<usize> = rerail_blocks::vector::Vector::with_capacity(insts.len());
         let mut placed = vec![false; insts.len()];
-        fn place(x: usize, insts: &[BlockInst], placed: &mut [bool], order: &mut Vec<usize>) {
+        fn place(x: usize, insts: &[BlockInst], placed: &mut [bool], order: &mut Vector<usize>) {
             if placed[x] {
                 return;
             }
@@ -241,7 +263,7 @@ impl BlockNative {
             order.push(x);
         }
         let mut keep = vec![false; insts.len()];
-        let mut todo: Vec<usize> = outputs.iter().map(|&v| usize::from(v)).collect();
+        let mut todo: Vector<usize> = outputs.iter().map(|&v| usize::from(v)).collect();
         for (_, group) in self.groups.iter().enumerate().filter(|(g, _)| !walked[*g]) {
             todo.extend(group.carries.iter().flat_map(|&(c, x)| [c, x]));
         }
@@ -280,7 +302,7 @@ impl BlockNative {
         let place_of = |x: usize| usize::from(number[x]);
         // The walks whose values are kept (none read: the CPU reads no region, decision 0177),
         // renumbered.
-        let kept_walks: Vec<usize> = (0..self.walks.len()).filter(|&w| keep[usize::from(self.walks[w].hidden)]).collect();
+        let kept_walks: Vector<usize> = (0..self.walks.len()).filter(|&w| keep[usize::from(self.walks[w].hidden)]).collect();
         let walk_at = |w: u16| kept_walks.iter().position(|&k| k == usize::from(w)).expect("a kept walk's call") as u16;
         BlockNative {
             tables: self.tables.clone(),
@@ -295,6 +317,7 @@ impl BlockNative {
             extracts: self.extracts.clone(),
             totals: self.totals.clone(),
             masks: self.masks.clone(),
+            newlines: self.newlines,
             delay: self.delay,
             output_delays: self.output_delays.clone(),
             records: self.records.clone(),
@@ -304,7 +327,7 @@ impl BlockNative {
                 .enumerate()
                 .filter(|(g, _)| !walked[*g])
                 .map(|(_, g)| {
-                    let mut members: Vec<usize> = g.members.iter().filter(|&&x| keep[x]).map(|&x| place_of(x)).collect();
+                    let mut members: rerail_blocks::vector::Vector<usize> = g.members.iter().filter(|&&x| keep[x]).map(|&x| place_of(x)).collect();
                     members.sort_unstable();
                     crate::block::Group { members, carries: g.carries.iter().map(|&(c, x)| (place_of(c), place_of(x))).collect() }
                 })
@@ -314,10 +337,13 @@ impl BlockNative {
         }
     }
 
-    /// The output of the records' lasts extract, where their end rules give the lasts instead
-    /// (decision 0177): the CPU makes no last-byte mask for it.
+    /// The output of the records' lasts extract, where their end rules (decision 0177) or
+    /// their gaps (0411) give the lasts instead: the CPU makes no last-byte mask for it.
     pub fn ruled_lasts(&self) -> Option<usize> {
-        let r = self.records.as_ref().filter(|r| !r.rules.is_empty())?;
+        let r = self
+            .records
+            .as_ref()
+            .filter(|r| !r.rules.is_empty() || r.gap.is_some())?;
         self.extracts.get(usize::from(r.lasts)).copied()
     }
 
@@ -330,53 +356,159 @@ impl BlockNative {
 
     /// The extracts' outputs the CPU's record pass makes, not a mask (`ruled_lasts`,
     /// `walked_starts`).
-    pub fn records_made(&self) -> Vec<usize> {
-        self.ruled_lasts().into_iter().chain(self.walked_starts()).chain(self.loops_errors()).chain(self.readers_tags()).chain(self.read_at_tokens()).collect()
+    pub fn records_made(&self) -> Vector<usize> {
+        // The starts the loop walks stay made where a mark reads them from its row (one the loop
+        // does not set itself): a token mark's mask is the starts (`tokens K …`).
+        let stored = self.marks_stored();
+        let walked = self.walked_starts().filter(|o| !stored.contains(o));
+        self.ruled_lasts().into_iter().chain(walked).chain(self.loops_errors()).chain(self.readers_tags()).chain(self.read_at_tokens()).chain(self.blank_masks()).chain(self.loops_line_ends()).collect()
     }
 
-    /// The outputs the CPU's token loop makes from the file's bytes where it reads them
-    /// (`native_cpu_bytes`), and nothing else of the records reads from the rows: the CPU's
-    /// body makes none of them. The skip, the end rules', the readers' and the tests' masks.
-    pub fn read_at_tokens(&self) -> Vec<usize> {
-        use crate::records::EndRule;
+    /// The line ends' output where the CPU's token loop runs (0177): it makes no mask of its own, as the lean lexer
+    /// makes none, and the tape's line index is the scan's (`newlines::index_into`), not a class its body makes.
+    fn loops_line_ends(&self) -> Option<usize> {
+        self.newlines.filter(|_| self.records.as_ref().is_some_and(|r| r.skip.is_some() || r.fetched_in_tier2())).map(|(o, _)| o)
+    }
+
+    /// The masks of the marks the CPU's token loop reads from the blanks (`blank_marks`,
+    /// decision 0430), where no other mark reads them: the loop tests their classes, so the
+    /// body makes none of them.
+    fn blank_masks(&self) -> Vector<usize> {
         let Some(r) = self.records.as_ref().filter(|r| r.skip.is_some()) else {
-            return Vec::new();
+            return rerail_blocks::vector::Vector::new();
         };
-        let bytes = crate::native_cpu_bytes::Bytewise::of(self);
-        let mut read: Vec<u16> = Vec::new();
-        read.extend(r.skip);
-        read.extend(r.rules.iter().filter_map(|x| match *x {
-            EndRule::Run(o) | EndRule::Pair(o) | EndRule::Last(o) => Some(o),
-            EndRule::Read(_) | EndRule::Next(_) => None,
-        }));
-        read.extend(r.readers.iter().flat_map(|rd| rd.arms.iter().flat_map(|a| [a.opener, a.closer])));
-        read.extend(r.checks.iter().map(|c| c.o));
-        // The marks the token loop sets from the bytes (`loop_marks`); an output another mark
-        // still reads from its row stays stored.
-        let (lift, at) = crate::native_cpu_block::loop_marks(r, &|o| bytes.can(o));
-        let looped: u32 = lift.iter().chain(&at).fold(0, |a, &(k, _)| a | 1 << k);
-        read.extend(lift.iter().chain(&at).map(|&(_, o)| o));
-        let stored: Vec<u16> = r.marks.iter().enumerate().filter(|&(k, _)| looped >> k & 1 == 0).map(|(_, m)| m.0).collect();
-        // The masks tier 2's local checks alone read: tier 2 on the CPU reads them from the
-        // bytes (`native_cpu_stream::check_word`). One another mask also names stays stored.
-        let others: Vec<usize> = self.masks.iter().enumerate().filter(|(i, _)| !r.check_masks.contains(&(*i as u16))).map(|(_, &o)| o).collect();
-        read.extend(r.check_masks.iter().filter_map(|&m| self.masks.get(usize::from(m))).filter(|o| !others.contains(o)).map(|&o| o as u16));
-        let mut v: Vec<usize> = read.into_iter().filter(|&o| bytes.can(o) && !stored.contains(&o)).map(usize::from).collect();
+        let bytes = crate::byte_needs::MadeFromBytes::of(self);
+        let blank = crate::records::blank_bits(r, &|o| bytes.can(o));
+        let kept: Vector<u16> = r.marks.iter().enumerate().filter(|&(k, _)| blank >> k & 1 == 0).map(|(_, m)| m.0).collect();
+        let mut v: Vector<usize> = r.marks.iter().enumerate().filter(|&(k, m)| blank >> k & 1 == 1 && !kept.contains(&m.0)).map(|(_, m)| usize::from(m.0)).collect();
         v.sort_unstable();
         v.dedup();
         v
     }
 
+    /// The outputs the marks the token loop does not set read from their rows.
+    fn marks_stored(&self) -> Vector<usize> {
+        let Some(r) = self.records.as_ref().filter(|r| r.skip.is_some()) else {
+            return rerail_blocks::vector::Vector::new();
+        };
+        let bytes = crate::byte_needs::MadeFromBytes::of(self);
+        let (lift, at) = crate::records::loop_marks(r, &|o| bytes.can(o));
+        let looped: u32 = lift.iter().chain(&at).fold(0, |a, &(k, _)| a | 1 << k) | crate::records::blank_bits(r, &|o| bytes.can(o));
+        r.marks.iter().enumerate().filter(|&(k, m)| looped >> k & 1 == 0 && m.0 != crate::records::WORD_ALONE).map(|(_, m)| usize::from(m.0)).collect()
+    }
+
+    /// The outputs whose rows the CPU's tier 1 does not store: those the record pass makes
+    /// (`records_made`), and the totals no one reads by their rows (`rowless_totals`), each its
+    /// file's flag only. Its rows are compared to the interpreter's without them.
+    pub fn cpu_unstored(&self) -> Vector<usize> {
+        let mut v = self.records_made();
+        v.extend(self.rowless_totals());
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The outputs the CPU's token loop makes from the file's bytes where it reads them
+    /// (`native_cpu_bytes`), and nothing else of the records reads from the rows: the CPU's
+    /// body makes none of them. The skip, the end rules', the readers' and the tests' masks.
+    pub fn read_at_tokens(&self) -> Vector<usize> {
+        use crate::records::EndRule;
+        // The token loop's (`skip`), or tier 2's where it makes the records (page 40).
+        let Some(r) = self.records.as_ref().filter(|r| r.skip.is_some() || r.fetched_in_tier2()) else {
+            return rerail_blocks::vector::Vector::new();
+        };
+        let bytes = crate::byte_needs::MadeFromBytes::of(self);
+        let mut read: Vector<u16> = rerail_blocks::vector::Vector::new();
+        read.extend(r.skip);
+        read.extend(r.rules.iter().filter_map(|x| match *x {
+            EndRule::Run(o) | EndRule::Pair(o) | EndRule::Last(o) => Some(o),
+            EndRule::Read(_) | EndRule::Next(_) => None,
+        }));
+        read.extend(r.readers.iter().flat_map(|rd| rd.arms.iter().flat_map(|a| [a.opener, a.closer].into_iter().chain(a.last).chain(a.template))));
+        read.extend(r.readers.iter().flat_map(|rd| rd.parts.iter().flat_map(|p| std::iter::once(p.start).chain(p.last)).chain(rd.open_last)));
+        read.extend(r.checks.iter().map(|c| c.o));
+        // The marks the token loop sets from the bytes (`loop_marks`); an output another mark
+        // still reads from its row stays stored.
+        let (lift, at) = crate::records::loop_marks(r, &|o| bytes.can(o));
+        let blanks = crate::records::blank_marks(r, &|o| bytes.can(o));
+        let looped: u32 = lift.iter().chain(&at).chain(&blanks).fold(0, |a, &(k, _)| a | 1 << k);
+        // An output another mask names too (a `ROW`'s, the row's start a token mark's kind is
+        // told by, `TokenElem::rows`) stays stored: tier 2 reads it from its row.
+        let named = |o: u16| self.masks.iter().filter(|&&x| x == usize::from(o)).count() > 1;
+        read.extend(lift.iter().chain(&at).chain(&blanks).map(|&(_, o)| o).filter(|&o| !named(o)));
+        let stored: Vector<u16> = r.marks.iter().enumerate().filter(|&(k, _)| looped >> k & 1 == 0).map(|(_, m)| m.0).collect();
+        // The masks tier 2's local checks alone read: tier 2 on the CPU reads them from the
+        // bytes (`native_cpu_stream::check_word`). One another mask also names stays stored.
+        let others: Vector<usize> = self.masks.iter().enumerate().filter(|(i, _)| !r.check_masks.contains(&(*i as u16))).map(|(_, &o)| o).collect();
+        read.extend(r.check_masks.iter().filter_map(|&m| self.masks.get(usize::from(m))).filter(|o| !others.contains(o)).map(|&o| o as u16));
+        // A region tier 2 reads as `parse_string` (`native_cpu_stream::sequential`) reads its
+        // part's start from no mask at all.
+        let unread: Vector<u16> = if r.fetched_in_tier2() {
+            r.readers
+                .iter()
+                .filter(|rd| rd.split == crate::records::Split::Tier2 && rd.arms.len() == 1)
+                .filter(|rd| {
+                    let mut parts: Vec<(u16, u8)> = rd.parts.iter().map(|p| (p.start, p.bytes)).collect();
+                    parts.sort_by_key(|&(o, n)| (n, o));
+                    crate::byte_needs::sequential(self, &rd.arms[0], &parts).is_some()
+                })
+                .flat_map(|rd| rd.parts.iter().map(|p| p.start))
+                .collect()
+        } else {
+            rerail_blocks::vector::Vector::new()
+        };
+        // A region tier 2 splits otherwise (`Split::Tier2`): tier 2 reads its masks too, stored.
+        let split_read: Vec<u16> = r
+            .readers
+            .iter()
+            .filter(|rd| rd.split == crate::records::Split::Tier2 && !rd.parts.is_empty() && !rd.parts.iter().any(|p| unread.contains(&p.start)))
+            .flat_map(|rd| rd.arms.iter().flat_map(|a| [a.opener, a.closer].into_iter().chain(a.last).chain(a.template)).chain(rd.parts.iter().flat_map(|p| std::iter::once(p.start).chain(p.last))).chain(rd.open_last))
+            .collect();
+        let mut v: Vector<usize> = read.into_iter().filter(|&o| (bytes.can(o) || unread.contains(&o)) && !stored.contains(&o) && !split_read.contains(&o)).map(usize::from).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The totals whose words no one reads from the rows (decisions 0347, 0406): a total is read
+    /// as one running word, its file's flag (`Batch::results`, tier 2's `totals`), and only
+    /// tier 2 (`masks`), a mark, or the token loop's own reads (the skip, the end rules', the
+    /// readers', the tests') read a row. With no token loop, only tier 2's masks and the marks.
+    /// simdjson keeps its error flags so: one register, never stored a block.
+    pub fn rowless_totals(&self) -> Vector<usize> {
+        use crate::records::EndRule;
+        let mut read: Vector<usize> = self.masks.clone();
+        let Some(r) = self.records.as_ref() else {
+            return self.totals.iter().copied().filter(|t| !read.contains(t)).collect();
+        };
+        read.extend(r.skip.map(usize::from));
+        read.extend(r.marks.iter().filter(|m| m.0 != crate::records::WORD_ALONE).map(|m| usize::from(m.0)));
+        read.extend(r.rules.iter().filter_map(|x| match *x {
+            EndRule::Run(o) | EndRule::Pair(o) | EndRule::Last(o) => Some(usize::from(o)),
+            EndRule::Read(_) | EndRule::Next(_) => None,
+        }));
+        read.extend(r.readers.iter().flat_map(|rd| rd.arms.iter().flat_map(|a| [usize::from(a.opener), usize::from(a.closer)])));
+        read.extend(r.readers.iter().flat_map(|rd| rd.parts.iter().map(|p| usize::from(p.start))));
+        read.extend(r.checks.iter().map(|c| usize::from(c.o)));
+        self.totals.iter().copied().filter(|t| !read.contains(t)).collect()
+    }
+
     /// The outputs of the start masks the CPU's readers say instead (`Records::retags`): where
-    /// its token loop runs, a reader gives its token's kind and marks, so it makes none of them.
-    pub fn readers_tags(&self) -> Vec<usize> {
-        self.records.as_ref().filter(|r| r.skip.is_some()).map_or(Vec::new(), |r| r.retags.iter().map(|t| usize::from(t.o)).collect())
+    /// its token loop runs, a reader gives its token's kind and marks, and the walk a part's, so it
+    /// makes none of them. A token's own kind no reader gives (a `0x`, decision 0509) it reads.
+    /// A start mask a reader's arm reads too (its opener taken, a format spec's `:` beside the
+    /// code's) the loop reads from its row: it stays made.
+    pub fn readers_tags(&self) -> Vector<usize> {
+        self.records.as_ref().filter(|r| r.skip.is_some()).map_or(rerail_blocks::vector::Vector::new(), |r| {
+            let armed: Vec<u16> = r.readers.iter().flat_map(|rd| rd.arms.iter().flat_map(|a| [a.opener, a.closer].into_iter().chain(a.last).chain(a.template))).collect();
+            r.retags.iter().filter(|t| !crate::records::own_retag(r, t) && !armed.contains(&t.o)).map(|t| usize::from(t.o)).collect()
+        })
     }
 
     /// The outputs of the errors the CPU's token loop checks (`Records::untaken`), where it finds
     /// the starts: the CPU makes none of them.
-    pub fn loops_errors(&self) -> Vec<usize> {
-        self.records.as_ref().filter(|r| r.skip.is_some()).map_or(Vec::new(), |r| r.untaken.iter().map(|&o| usize::from(o)).collect())
+    pub fn loops_errors(&self) -> Vector<usize> {
+        self.records.as_ref().filter(|r| r.skip.is_some()).map_or(rerail_blocks::vector::Vector::new(), |r| r.untaken.iter().map(|&o| usize::from(o)).collect())
     }
 
     /// The same program with every `class` written as a boolean formula of the eight bit-planes
@@ -386,7 +518,7 @@ impl BlockNative {
     /// CPU keeps `class`, which is two `tbl`s per 16 bytes there.
     pub fn planes_form(&self) -> BlockNative {
         let mut f = PlaneFormulas::default();
-        let mut at: Vec<u16> = Vec::with_capacity(self.insts.len());
+        let mut at: Vector<u16> = rerail_blocks::vector::Vector::with_capacity(self.insts.len());
         for inst in &self.insts {
             let m = |x: u16| at[usize::from(x)];
             let index = match *inst {
@@ -426,6 +558,7 @@ impl BlockNative {
                 BlockInst::Xor(a, b) => f.push(BlockInst::Xor(m(a), m(b))),
                 BlockInst::AndNot(a, b) => f.push(BlockInst::AndNot(m(a), m(b))),
                 BlockInst::Prev(a, k) => f.push(BlockInst::Prev(m(a), k)),
+                BlockInst::Early(a, k) => f.push(BlockInst::Early(m(a), k)),
                 BlockInst::Toggle(a) => f.push(BlockInst::Toggle(m(a))),
                 BlockInst::Escaped(a) => f.push(BlockInst::Escaped(m(a))),
                 BlockInst::Fill(a, b) => f.push(BlockInst::Fill(m(a), m(b))),
@@ -445,6 +578,7 @@ impl BlockNative {
             extracts: self.extracts.clone(),
             totals: self.totals.clone(),
             masks: self.masks.clone(),
+            newlines: self.newlines,
             delay: self.delay,
             output_delays: self.output_delays.clone(),
             records: self.records.clone(),
@@ -455,7 +589,7 @@ impl BlockNative {
                 .iter()
                 .map(|g| {
                     // Two members alike are one value now: listed once.
-                    let mut members: Vec<usize> = g.members.iter().map(|&x| place(x)).collect();
+                    let mut members: rerail_blocks::vector::Vector<usize> = g.members.iter().map(|&x| place(x)).collect();
                     members.sort_unstable();
                     members.dedup();
                     crate::block::Group { members, carries: g.carries.iter().map(|&(c, x)| (place(c), place(x))).collect() }
@@ -473,7 +607,7 @@ pub enum Pass {
     /// slots of passes before it. Before the last pass, output `k` is stored to slot
     /// `stores[k]`, each block's word as the body made it (no cut, no delay); the last pass's
     /// outputs are the program's.
-    Forward { body: BlockNative, stores: Vec<u16> },
+    Forward { body: BlockNative, stores: Vector<u16> },
     /// Last block to first: each `back_fill` (`block::carry::back_fill`), its start's slot, its
     /// end's, and its own, the carry zero at the file's last block.
     Back(Vec<(u16, u16, u16)>),
@@ -487,7 +621,7 @@ pub struct Passes {
     /// Each pass's instructions' places in the whole program (a `Load`'s, the value it loads):
     /// for the profile's report of what is live where (`native_cpu_pressure`). Empty for a
     /// backward pass.
-    pub origins: Vec<Vec<u32>>,
+    pub origins: Vec<Vector<u32>>,
 }
 
 impl BlockNative {
@@ -502,7 +636,7 @@ impl BlockNative {
     /// stored (`native_cpu_lanes::remade`): simdjson keeps nothing between its phases that it
     /// can cheaply remake from the input, and a later pass's gate can then skip it.
     pub fn passes(&self) -> Passes {
-        self.passes_with(&crate::native_cpu_lanes::remade(self))
+        self.passes_with(&crate::lane_plan::remade(self))
     }
 
     /// The values made from the bytes and positions alone: byte tests, classes, constants,
@@ -512,8 +646,8 @@ impl BlockNative {
         let mut pure = vec![false; n];
         for x in 0..n {
             pure[x] = match self.insts[x] {
-                BlockInst::Const(_) | BlockInst::Within(_) | BlockInst::EqByte(_) | BlockInst::Class { .. } | BlockInst::Plane(_) | BlockInst::PlaneBefore(_) | BlockInst::Pair { .. } => true,
-                BlockInst::Not(_) | BlockInst::And(..) | BlockInst::Or(..) | BlockInst::Xor(..) | BlockInst::AndNot(..) | BlockInst::Prev(..) => self.insts[x].operands().into_iter().all(|o| pure[o]),
+                BlockInst::Const(_) | BlockInst::Within(_) | BlockInst::Prefix(..) | BlockInst::EqByte(_) | BlockInst::Class { .. } | BlockInst::Plane(_) | BlockInst::PlaneBefore(_) | BlockInst::Pair { .. } => true,
+                BlockInst::Not(_) | BlockInst::And(..) | BlockInst::Or(..) | BlockInst::Xor(..) | BlockInst::AndNot(..) | BlockInst::Prev(..) | BlockInst::Early(..) => self.insts[x].operands().into_iter().all(|o| pure[o]),
                 _ => false,
             };
         }
@@ -556,7 +690,7 @@ impl BlockNative {
         }
         let top = level.iter().copied().max().unwrap_or(0);
         if top == 0 {
-            return Passes { passes: vec![Pass::Forward { body: self.clone(), stores: Vec::new() }], slots: 0, origins: vec![(0..n as u32).collect()] };
+            return Passes { passes: vec![Pass::Forward { body: self.clone(), stores: rerail_blocks::vector::Vector::new() }], slots: 0, origins: vec![(0..n as u32).collect()] };
         }
         // Each value's pass: level L's `back_fill`s in pass 2L - 1, its others in pass 2L. A
         // remade value's passes are its readers': `made[p][x]`.
@@ -607,7 +741,7 @@ impl BlockNative {
             }
         }
         let mut passes = Vec::new();
-        let mut origins = Vec::new();
+        let mut origins: Vec<Vector<u32>> = Vec::new();
         for p in 0..=last {
             if p % 2 == 1 {
                 let fills: Vec<(u16, u16, u16)> = (0..n)
@@ -618,12 +752,12 @@ impl BlockNative {
                     })
                     .collect();
                 passes.push(Pass::Back(fills));
-                origins.push(Vec::new());
+                origins.push(rerail_blocks::vector::Vector::new());
                 continue;
             }
-            let mine: Vec<usize> = (0..n).filter(|&x| in_pass(x, p)).collect();
+            let mine: Vector<usize> = (0..n).filter(|&x| in_pass(x, p)).collect();
             // The values of passes before read here, loaded first; then the pass's own, in order.
-            let mut loads: Vec<usize> = mine.iter().flat_map(|&x| self.insts[x].operands()).filter(|&o| !in_pass(o, p)).collect();
+            let mut loads: Vector<usize> = mine.iter().flat_map(|&x| self.insts[x].operands()).filter(|&o| !in_pass(o, p)).collect();
             if p == last {
                 loads.extend(self.outputs.iter().map(|&v| usize::from(v)).filter(|&v| !in_pass(v, p)));
             }
@@ -638,7 +772,7 @@ impl BlockNative {
                     first_member[m] = Some(first);
                 }
             }
-            let mut due: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+            let mut due: std::collections::BTreeMap<usize, Vector<usize>> = Default::default();
             let mut late = Vec::new();
             for &x in &loads {
                 match mine.iter().copied().filter(|&r| self.insts[r].operands().contains(&x)).map(|r| first_member[r].unwrap_or(r)).min() {
@@ -648,14 +782,14 @@ impl BlockNative {
             }
             let mut local: Vec<Option<u16>> = vec![None; n];
             let mut insts = Vec::with_capacity(loads.len() + mine.len());
-            let mut origin: Vec<u32> = Vec::with_capacity(loads.len() + mine.len());
-            let load = |x: usize, local: &mut Vec<Option<u16>>, insts: &mut Vec<BlockInst>, origin: &mut Vec<u32>| {
+            let mut origin: Vector<u32> = rerail_blocks::vector::Vector::with_capacity(loads.len() + mine.len());
+            let load = |x: usize, local: &mut Vec<Option<u16>>, insts: &mut Vec<BlockInst>, origin: &mut Vector<u32>| {
                 local[x] = Some(insts.len() as u16);
                 insts.push(BlockInst::Load(slot[x].expect("read later")));
                 origin.push(x as u32);
             };
             for &x in &mine {
-                for &l in due.get(&x).map(Vec::as_slice).unwrap_or(&[]) {
+                for &l in due.get(&x).map(|v| &v[..]).unwrap_or(&[]) {
                     load(l, &mut local, &mut insts, &mut origin);
                 }
                 local[x] = Some(insts.len() as u16);
@@ -668,6 +802,7 @@ impl BlockNative {
                     BlockInst::Xor(a, b) => BlockInst::Xor(m(a), m(b)),
                     BlockInst::AndNot(a, b) => BlockInst::AndNot(m(a), m(b)),
                     BlockInst::Prev(a, k) => BlockInst::Prev(m(a), k),
+                    BlockInst::Early(a, k) => BlockInst::Early(m(a), k),
                     BlockInst::Toggle(a) => BlockInst::Toggle(m(a)),
                     BlockInst::Escaped(a) => BlockInst::Escaped(m(a)),
                     BlockInst::Fill(a, b) => BlockInst::Fill(m(a), m(b)),
@@ -691,27 +826,28 @@ impl BlockNative {
                 .collect();
             // A walk is made in the pass of its values, all in one (its `Walk`s read one `Args`).
             // In another pass it is a walk of no kinds, of nothing (its `hidden` any value).
-            let walks: Vec<crate::block::Walk> = self.walks.iter().map(|w| if w.made().iter().all(|&v| in_pass(usize::from(v), p)) { Self::walk_renamed(w, |v| place(usize::from(v)) as u16) } else { crate::block::Walk { group: w.group, hidden: 0, kinds: Vec::new() } }).collect();
-            let body = |outputs: Vec<u16>, last: bool| BlockNative {
+            let walks: Vec<crate::block::Walk> = self.walks.iter().map(|w| if w.made().iter().all(|&v| in_pass(usize::from(v), p)) { Self::walk_renamed(w, |v| place(usize::from(v)) as u16) } else { crate::block::Walk { group: w.group, hidden: 0, kinds: Vec::new(), level: None } }).collect();
+            let body = |outputs: Vector<u16>, last: bool| BlockNative {
                 walks: walks.clone(),
                 pad: self.pad,
                 tables: self.tables.clone(),
                 insts: insts.clone(),
                 output_delays: if last { self.output_delays.clone() } else { vec![0; outputs.len()] },
                 outputs,
-                extracts: if last { self.extracts.clone() } else { Vec::new() },
-                totals: if last { self.totals.clone() } else { Vec::new() },
-                masks: if last { self.masks.clone() } else { Vec::new() },
+                extracts: if last { self.extracts.clone() } else { rerail_blocks::vector::Vector::new() },
+                totals: if last { self.totals.clone() } else { rerail_blocks::vector::Vector::new() },
+                masks: if last { self.masks.clone() } else { rerail_blocks::vector::Vector::new() },
+                newlines: if last { self.newlines } else { None },
                 delay: self.delay,
                 groups: groups.clone(),
                 records: if last { self.records.clone() } else { None },
             };
             if p == last {
                 let outputs = self.outputs.iter().map(|&v| local[usize::from(v)].expect("loaded or made")).collect();
-                passes.push(Pass::Forward { body: body(outputs, true), stores: Vec::new() });
+                passes.push(Pass::Forward { body: body(outputs, true), stores: rerail_blocks::vector::Vector::new() });
                 origins.push(origin);
             } else {
-                let stored: Vec<usize> = mine.iter().copied().filter(|&x| slot[x].is_some() && first(x) == Some(p)).collect();
+                let stored: Vector<usize> = mine.iter().copied().filter(|&x| slot[x].is_some() && first(x) == Some(p)).collect();
                 if stored.is_empty() {
                     continue;
                 }
@@ -838,3 +974,22 @@ impl PlaneFormulas {
         }
     }
 }
+
+/// The running counts, as output indexes: each extract's, then one for all the totals (the first
+/// total's index stands for them: `BlockProgram::totals`, one flag). A file's counts are laid out
+/// in this order, so tier 2 reads its totals' flag from the count after the extracts'.
+pub fn counted(native: &BlockNative) -> Vector<usize> {
+    native.extracts.iter().chain(native.totals.first()).copied().collect()
+}
+
+/// Zero bytes before the first block: `pair` and `plane_before` load each block one byte back,
+/// and the byte before the stream is 0x00.
+pub const FRONT: usize = 16;
+
+/// The default padding (`BlockNative::pad`): zero bytes after every file's last byte, at least,
+/// wherever a compiled function reads it (`Batch`, a resident source's slab). As simdjson's
+/// padded input, a window that reads past the end reads zeros, so an output false on a zero
+/// byte has no bits there and needs no cut (`Bytewise::padded`). The widest window: 64 bits a
+/// lane times 32 lanes (Metal's), 256 bytes; a CPU window reaches less (`pad_reach`). An
+/// application may ask for less, its windows cut on a rare branch.
+pub const BACK: usize = 256;

@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/walk.rerail",
+      "content": ".decl reach(s: node, x: symbol)\nreach(f, x) :- reach(s, x), nearest(f, s, fscope), kind(f, \"function_definition\").\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/walk-ok.rerail",
+      "content": ".decl enclosing_fn(s: node, f: node)\nenclosing_fn(s, f) :- nearest(f, s, fscope), kind(f, \"function_definition\").\n.decl reach(s: node, x: symbol)\nreach(f, x) :- reach(s, x), enclosing_fn(s, f).\n"
+    }
+  ]
+}

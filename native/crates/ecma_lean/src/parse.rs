@@ -17,7 +17,7 @@ use crate::kinds::{K, f};
 use crate::lex::{Extra, Lexer, Piece, R, Refusal, T, Tok, w};
 use crate::{Dialect, Tape, key, unkey};
 use rerail_tape_format::guard::{self, Guard};
-use rerail_tape_format::{Checkpoint, Redo, Widths, Writer};
+use rerail_tape_format::{Checkpoint, Redo, Sink, Widths, Writer};
 
 // Supertype sets (`crate::CLASSES`).
 const C_NONE: u8 = 0;
@@ -289,6 +289,8 @@ struct P<'a> {
     /// and the parenthesized type both hold the types nested in it, which were otherwise read
     /// twice for each enclosing `(`.
     no_function_type: std::collections::HashSet<u32>,
+    /// Where `<` in TypeScript was tried as postfix type arguments and is not (by `<`'s byte).
+    no_type_args: std::collections::HashSet<u32>,
     /// Where the first element of the parenthesized expression, array or object (its first
     /// property's value) being read starts. An `as` whose left side starts there keeps a dotted
     /// type whole (`(x as A.B.C)`); elsewhere tree-sitter reads `(x as A.B).C`.
@@ -318,56 +320,86 @@ struct P<'a> {
 
 /// `src` parsed in `dialect`, with no budget.
 pub fn parse(src: &[u8], dialect: Dialect) -> R<Tape> {
-    parse_into(src, dialect, Guard::new(src.len(), &|| false), &mut Writer::<Widths>::finish_columns)
+    parse_into(src, dialect, &mut crate::sink(dialect)).map(crate::written)
 }
 
-/// [`parse`] within `guard`, the writer finished by `finish`: format 15's columns, or format 16
-/// (decision 0293).
-pub fn parse_into<Out>(src: &[u8], dialect: Dialect, guard: Guard<'_>, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
+/// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
+pub fn parse_into<Out>(src: &[u8], dialect: Dialect, finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_from(src, dialect, Start::Program, finish)
+}
+
+/// The node kind a parse starts at (decision 0466): a whole file, or one JSX element alone, its root (a fragment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    Program,
+    /// `<a>…</a>` or `<>…</>`: tree-sitter's `jsx_element`.
+    JsxElement,
+    /// `<a />`.
+    JsxSelfClosingElement,
+}
+
+/// [`parse_into`] from `start`.
+pub fn parse_from<Out>(src: &[u8], dialect: Dialect, start: Start, finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_from_guarded(src, dialect, start, None, finish)
+}
+
+fn parse_from_guarded<Out>(src: &[u8], dialect: Dialect, start: Start, custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     let lx = Lexer::new(src);
     if let Some(at) = lx.first_nul() {
         return Err(Refusal::Lex(at as u32));
     }
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            lx: &lx,
-            dialect,
-            toks: Vec::with_capacity(src.len() / 4 + 4),
-            i: 0,
-            next: 0,
-            relexes: 0,
-            no_arrow: std::collections::HashSet::new(),
-            no_pattern: std::collections::HashSet::new(),
-            awaits: std::collections::HashMap::new(),
-            for_heads: std::collections::HashMap::new(),
-            no_function_type: std::collections::HashSet::new(),
-            cover: u32::MAX,
-            extras: Vec::new(),
-            e: 0,
-            w: Writer::new(0, widths, src.len() / 3 + 16),
-            last_end: 0,
-            depth: 0,
-            after: 0,
-            asi: false,
-            pieces: Vec::new(),
-            far: 0,
-            dropped: &DROP_TABLES[dialect as usize],
-            ts: dialect != Dialect::JavaScript,
-            in_extends: false,
-            guard,
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+            let mut p = P {
+                src,
+                lx: &lx,
+                dialect,
+                toks: Vec::with_capacity(src.len() / 4 + 4),
+                i: 0,
+                next: 0,
+                relexes: 0,
+                no_arrow: std::collections::HashSet::new(),
+                no_pattern: std::collections::HashSet::new(),
+                awaits: std::collections::HashMap::new(),
+                for_heads: std::collections::HashMap::new(),
+                no_function_type: std::collections::HashSet::new(),
+                no_type_args: std::collections::HashSet::new(),
+                cover: u32::MAX,
+                extras: Vec::new(),
+                e: 0,
+                w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()),
+                last_end: 0,
+                depth: 0,
+                after: 0,
+                asi: false,
+                pieces: Vec::new(),
+                far: 0,
+                dropped: &DROP_TABLES[dialect as usize],
+                ts: dialect != Dialect::JavaScript,
+                in_extends: false,
+                guard,
+            };
+            let parsed = guard::run(|| match start {
+                Start::Program => p.program(),
+                Start::JsxElement => p.jsx_fragment(K::JsxElement),
+                Start::JsxSelfClosingElement => p.jsx_fragment(K::JsxSelfClosingElement),
+            })
+            .map_err(Refusal::Stopped)?;
+            if let Err(r) = parsed {
+                return Err(match r {
+                    Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
+                    r => r,
+                });
+            }
+            p.w
         };
-        if let Err(r) = guard::run(|| p.program()).map_err(Refusal::Stopped)? {
-            return Err(match r {
-                Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
-                r => r,
-            });
-        }
-        match finish(p.w) {
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             Err(Redo(w)) => {
-                if w == widths {
+                if w == widths && !finish.again() {
                     return Err(Refusal::TooLarge);
                 }
                 widths = w;
@@ -402,6 +434,9 @@ impl<'a> P<'a> {
     fn fill(&mut self, k: usize) {
         self.guard.step();
         while self.toks.len() <= self.i + k {
+            if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+                return;
+            }
             self.lex_one();
         }
     }
@@ -423,8 +458,10 @@ impl<'a> P<'a> {
         }
         self.toks.reserve(BATCH);
         for _ in 0..BATCH {
+            let prev = self.next;
             let t = match self.lx.token(self.next, &mut self.extras) {
-                Ok(t) => t,
+                Ok(t) if t.kind == T::Eof || t.end as usize > prev => t,
+                Ok(t) => Tok { kind: T::Eof, word: u8::MAX, nl: false, start: t.start, end: t.start },
                 // A token the lexer refuses is refused where the parser reads it: a look ahead past
                 // a regular expression's start may read its text as tokens.
                 Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => Tok { kind: T::Eof, word: u8::MAX, nl: false, start: at, end: at },
@@ -445,7 +482,7 @@ impl<'a> P<'a> {
     #[inline(always)]
     fn tok(&mut self) -> Tok {
         self.fill(0);
-        self.toks[self.i]
+        self.toks[self.i.min(self.toks.len() - 1)]
     }
 
     #[inline(always)]
@@ -455,7 +492,7 @@ impl<'a> P<'a> {
 
     fn peek_at(&mut self, k: usize) -> Tok {
         self.fill(k);
-        self.toks[self.i + k]
+        self.toks[(self.i + k).min(self.toks.len() - 1)]
     }
 
     /// Whether the next token is the word `code`.
@@ -541,7 +578,13 @@ impl<'a> P<'a> {
 
     /// The next token read, its extras before it written.
     #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.guard.step();
+        Ok(())
+    }
+
     fn bump(&mut self) -> R<Tok> {
+        self.tick()?;
         let t = self.tok();
         if t.kind == T::Eof && t.word == u8::MAX {
             return Err(Refusal::Lex(t.start));
@@ -689,6 +732,7 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();
@@ -1107,6 +1151,28 @@ impl<'a> P<'a> {
         Ok(())
     }
 
+    /// One JSX element alone, the root (decision 0466): read as where an expression starts, of kind `want` (an element
+    /// with its closing tag, or a self-closing one). No comment lies outside the root: a fragment's tape has one root.
+    fn jsx_fragment(&mut self, want: K) -> R<()> {
+        let t = self.tok();
+        if t.kind != T::Lt || self.dialect == Dialect::TypeScript || !self.extras.is_empty() {
+            return Err(Refusal::Parse(t.start));
+        }
+        // In an expression's slot: the root's supertypes are an expression's, as in `x = <a/>`.
+        let n = self.jsx(slot(f::NONE, Ctx::Expr))?;
+        if n.kind != want {
+            return Err(Refusal::Parse(t.start));
+        }
+        let e = self.tok();
+        if e.kind != T::Eof || self.e != self.extras.len() {
+            return Err(Refusal::Parse(e.start));
+        }
+        if e.word == u8::MAX {
+            return Err(Refusal::Lex(e.start));
+        }
+        Ok(())
+    }
+
     fn statement(&mut self, s: Slot) -> R<()> {
         self.deeper()?;
         let saved = self.asi;
@@ -1283,7 +1349,7 @@ impl<'a> P<'a> {
 
     fn parenthesized(&mut self, s: Slot) -> R<N> {
         let n = self.open_in(K::ParenthesizedExpression, s);
-        self.bump()?;
+        self.expect(T::LParen)?;
         let saved = self.asi;
         self.asi = false;
         self.expressions(EXPR)?;
@@ -1327,6 +1393,9 @@ impl<'a> P<'a> {
         self.after = 0;
         if self.ts {
             if self.peek() == T::Bang {
+                if self.peek_at(1).kind != T::Colon {
+                    return self.refuse();
+                }
                 self.tk(K::VariableDeclarator, K::TBang, f::NONE)?;
             }
             if self.peek() == T::Colon {
@@ -1464,6 +1533,9 @@ impl<'a> P<'a> {
             self.tk(K::ForInStatement, K::TFor, f::NONE)?;
             if is_await {
                 self.tk(K::ForInStatement, K::TAwait, f::NONE)?;
+            }
+            if self.peek() != T::LParen {
+                return self.refuse();
             }
             // The `(` is stored after `await`, or before a declaration's kind.
             let declares = self.is_word_at(1, w::VAR) || self.is_word_at(1, w::CONST) || (self.is_word_at(1, w::LET) && {
@@ -2039,8 +2111,9 @@ impl<'a> P<'a> {
             }
         }
         // The `}` is stored after a `;` or TypeScript's `,` (the body's last child).
-        let last = self.last_child(b.at);
-        if last > b.at && matches!(kind_of(unkey(self.w.key(last)).0), K::TSemi | K::TComma) {
+        if let Some(last) = self.last_child(b.at)
+            && matches!(kind_of(unkey(self.w.key(last)).0), K::TSemi | K::TComma)
+        {
             self.leaf(K::TRBrace, f::NONE, C_NONE)?;
         } else {
             self.bump()?;
@@ -2105,7 +2178,7 @@ impl<'a> P<'a> {
         }
         self.w.set_key(n.at, key(K::FieldDefinition, f::MEMBER, C_NONE, false));
         // The name's field: `property`.
-        let name_at = self.last_child(n.at);
+        let name_at = self.last_child(n.at).expect("field has a property name");
         self.retag_field(name_at, f::PROPERTY);
         self.after = 0;
         if self.peek() == T::Eq {
@@ -2134,13 +2207,13 @@ impl<'a> P<'a> {
         n <= 2 && (n == 1 || kind_of(unkey(self.w.key(start + 1)).0) == K::TStatic)
     }
 
-    /// The last child of the open node `at`.
-    fn last_child(&self, at: usize) -> usize {
+    /// The last child of the open node `at`, or `None` when it has none.
+    fn last_child(&self, at: usize) -> Option<usize> {
         let end = self.w.len();
         let mut c = at + 1;
-        let mut last = c;
+        let mut last = None;
         while c < end {
-            last = c;
+            last = Some(c);
             c += self.w.size(c).max(1) as usize;
         }
         last
@@ -2893,7 +2966,7 @@ impl<'a> P<'a> {
             match self.peek_at(j).kind {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    depth = depth.checked_sub(1)?;
                     if depth == 0 {
                         return Some(j);
                     }
@@ -2974,7 +3047,21 @@ impl<'a> P<'a> {
             let n = self.open_in(K::UpdateExpression, s);
             let k = if t.kind == T::PlusPlus { K::TPlusPlus } else { K::TMinusMinus };
             self.leaf(k, f::OPERATOR, C_NONE)?;
-            self.unary(slot(f::ARGUMENT, Ctx::Expr), false)?;
+            if self.is_word(w::YIELD) {
+                if !self.yield_ends() {
+                    self.depth -= 1;
+                    return self.refuse();
+                }
+                self.yield_expression(slot(f::ARGUMENT, Ctx::Expr))?;
+            } else {
+                let arg = self.unary(slot(f::ARGUMENT, Ctx::Expr), false)?;
+                // `update_expression` is left-associative in tree-sitter-javascript (`--x--` is
+                // `(--x)--`); refuse stacked updates like `--x--` or `++--x` and fall back.
+                if arg.kind == K::UpdateExpression {
+                    self.depth -= 1;
+                    return self.refuse();
+                }
+            }
             self.close(n);
             self.depth -= 1;
             self.after = V_EXPR;
@@ -3151,7 +3238,7 @@ impl<'a> P<'a> {
                     e = n;
                 }
                 T::Lt if self.ts && !self.in_extends => {
-                    if self.stops() {
+                    if self.stops() || self.no_type_args.contains(&t.start) {
                         break;
                     }
                     // `f<T>(…)`, `f<T>`: type arguments if they read as such and a call or an
@@ -3170,6 +3257,7 @@ impl<'a> P<'a> {
                         if span.is_some() {
                             return self.refuse();
                         }
+                        self.no_type_args.insert(t.start);
                         break;
                     }
                     let next = self.tok();
@@ -3201,6 +3289,7 @@ impl<'a> P<'a> {
                         }
                         _ => {
                             self.restore(m);
+                            self.no_type_args.insert(t.start);
                             break;
                         }
                     }
@@ -3443,6 +3532,7 @@ impl<'a> P<'a> {
                 // tree-sitter's lexer reads `using` as its declarations' keyword where one may
                 // start, and a name `using` can fail to parse: refused.
                 w::USING => self.refuse(),
+                w::INTERFACE if self.ts => self.refuse(),
                 _ => self.leaf_in(K::Identifier, s),
             },
             _ => self.refuse(),
@@ -3932,9 +4022,9 @@ impl<'a> P<'a> {
                     run = end;
                     continue;
                 }
-                // A reference tried and failed (`&` then a letter, a digit or `#`): the `&` is a
+                // A reference tried and failed (`&` then a letter or `#`): the `&` is a
                 // fragment of its own (`x&y`: `x`, `&`, `y`). A `&` no reference starts at is text.
-                if self.at(i + 1).is_ascii_alphanumeric() || self.at(i + 1) == b'#' {
+                if self.at(i + 1).is_ascii_alphabetic() || self.at(i + 1) == b'#' {
                     if run < i {
                         self.leaf_span(K::StringFragment, f::NONE, run as u32, i as u32);
                     }
@@ -4051,7 +4141,7 @@ mod tests {
     use rerail_tape_format::guard::Stop;
 
     fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
-        parse_into(src, Dialect::JavaScript, guard, &mut Writer::<Widths>::finish_columns).err()
+        parse_from_guarded(src, Dialect::JavaScript, Start::Program, Some(guard), &mut crate::sink(Dialect::JavaScript)).err()
     }
 
     /// A file the parser reads is refused where its budget is spent (before the parse, or as it

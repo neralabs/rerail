@@ -1,179 +1,242 @@
-// The phase `py_names` (decisions 0083, 0677): Python module resolution across the workspace's modules, run over the same
-// files as the program that reads it, in its language. It hands on symbols alone, keyed by a module, or by a file's path,
-// so a per-file rule reading them stays per-file, and no node crosses into the cross-file part (0677). As `tsx_names`,
-// it reads the modules' definitions and import statements alone, never a name's use: each file resolves its own names
-// against these rows.
+// The phase `py_names` is asked (decision 0705): a module's exports are answered only where a file asks for them. Each file asks for each qualified name it
+// spells through an import (`qn`, "m.x": `spelled_at`), the cross part follows each ask through the files' own
+// re-exports and star imports (`fwd`, `star_of`) to every module it reaches and sends it to that module's file
+// (`ask_in`), and that file answers it in the next round at its own path (`ans_def`, `ans_pub`). Round 2 finds no new
+// ask, so a cold run takes two rounds, and a run from its last run's asks one.
+//
+// The phase `py_names` (decisions 0083, 0677, 0710): Python module resolution across the workspace's modules, run over
+// the same files as the program that reads it, in its language. It hands on symbols alone, so a per-file rule reading
+// them stays per-file, and no node crosses into the cross-file part (0677). As `tsx_names`, it reads the modules'
+// definitions and import statements alone, never a name's use: each file resolves its own names against these rows. Its
+// own relations below are keyed by the module; python/py-names-handed hands each on by its symbol (`ancestor(q, m, b)`),
+// with a file's asks (`asked_at(p, k)`), what each denotes (`denotes(k, q)`) and what each resolves to through an import
+// (`resolved(k, q)`), so a reader's memo entry is keyed by the answers to its own asks (decision 0705).
+// Django-specific facts live in the separate phase `dj_names` (decision 0710), which reads `py_names`'s exports.
 //   reads_at(p, m)    the file at path p can name something of workspace module m: its own module, each module its
 //                     imports name, each module above one in the package tree, each below one an import binds (`import
 //                     pkg`'s, `from pkg import sub`'s pkg.sub), and the module of each definition one of those exports
-//   exports(m, x, q)  module m exposes x, which denotes q: re-exports and star imports followed (python/imports)
-//   class(m, c)       module m defines class c
-//   defined(m, q)     module m defines q: a def or a class, nested ones too (its qualname)
-//   public(m, x)      x is part of module m's public interface (public_name: `__all__`, else no leading `_`)
-//   ancestor(m, q, b) class q of module m inherits from b, at any depth (0677 fix 3a): each base resolved as
-//                     python/scopes' class_base resolves it, re-exports followed, a library's base by its name
-//   library_ancestor(m, q, b)  the same where no workspace module defines b: a library's class (`django.forms.Form`)
-//   anc_call(m, q, x, f)      a class of the run among class q's ancestors (q of module m) assigns attribute x, in its
-//                             body, a call of f (`name = models.CharField(max_length=10)`: x "name", f
-//                             "django.db.models.CharField"), f resolved as a base is (0677 fix 3b)
-//   anc_kw(m, q, x, k, v)     that call's keyword argument k, its value's text v
-//   anc_ref(m, q, x, s)       the right side of such an ancestor's `x = …` names s, at any depth (python/scopes' sym_of)
-//   anc_method(m, q, x)       such an ancestor defines method x (a def whose nearest scope is the class)
-//   member_call(m, q, x, f), member_kw(m, q, x, k, v), member_method(m, q, x)
-//                             the same of class q's own body: a file naming q (read through reads_at) reads them
-//   plain_def(m, q)           module m defines function q (a def, nested ones too) with no decorator
-//   member_ref(m, q, x, s)    the right side of class q's own `x = …` names s (anc_ref's, of q's own body)
-//   bases(m, q, b)            class q of module m lists base b, resolved as ancestor's are
-//   exported_name(m, x)       module m has the name x (python/imports' exported)
-// An ancestor's members are handed on under the class's own module, not the ancestor's: a file need not read the
-// module an ancestor is defined in (`use.py`'s `Leaf(Mid)`, Mid's base in a module use.py never imports).
-// python/names reads them as `py_names__reads_at`, `py_names__exports`, … . This program includes python/scopes, not
-// python/names, so it never reads its own exports.
+//   class(q, m)       module m defines class q (for attribute objects; class_named for any node; own_class for all)
+//   defined(q, m)     module m defines q: a def or a class, nested ones too (own_def for all)
+//   star_public(p, x) x is public in the module of the file at path p through a star import (python/imports'
+//                     public_name): the one part of a file's own names' being public another file decides
+//   bases(q, m, b)    class q of module m lists direct base b, resolved as ancestor's are
+//   ancestor(q, m, b) class q of module m inherits from b, at any depth (0677 fix 3a)
+//   library_ancestor(q, m, b)  the same where no workspace module defines b: a library's class
+//   anc_call(q, m, x, f), anc_kw(q, m, x, k, v), anc_ref(q, m, x, s), anc_method(q, m, x)
+//                     what class q's ancestors of the run assign and define in their bodies
+//   member_call(q, m, x, f), member_kw(q, m, x, k, v), member_method(q, m, x), member_ref(q, m, x, s)
+//                     the same of class q's own body
+//   plain_def(q, m)   module m defines function q (a def, nested ones too) with no decorator
+//   exported_name(k)  asked qualified name k = m.x is exported by module m (even if unresolved)
+// An ancestor's members are handed on under the class's own symbol, not the ancestor's: a file need not ask for an
+// ancestor (`use.py`'s `Leaf(Mid)`, Mid's base in a module use.py never imports).
+// python/names and dj_names read them as `py_names__asked_at`, `py_names__ancestor`, … . This program includes
+// python/scopes, not python/names, so it never reads its own exports.
 
 #include "core.rerail"
 #include "python/scopes.rerail"
+#include "python/py-names-handed.rerail"
 
 .phase py_names
-.export reads_at, exports, exported_name, class, defined, public, bases, ancestor, library_ancestor, anc_call, anc_kw,
-    anc_ref, anc_method, member_call, member_kw, member_method, member_ref, plain_def
+// Keyed in a reader's memo (decision 0705): a file's modules, its asks and its own classes at its path, each naming a
+// key in column 1; its star-imported public names at its path; each ask's symbols by the ask, naming each symbol in
+// column 1; every fact by the symbol in column 0.
+.rounds ask_in
+.export ask_in by_path, reads_at by_path 1, asks_at as asked_at by_path 1, own_at by_path 1,
+    star_public by_path, denotes_k as denotes by_key 1, resolved_k as resolved by_key,
+    exported_k as exported_name by_key, h_class as class by_key, h_class_named as class_named by_key,
+    h_own_class as own_class by_key, h_own_def as own_def by_key, h_defined as defined by_key,
+    h_bases as bases by_key, h_ancestor as ancestor by_key, h_library_ancestor as library_ancestor by_key,
+    h_anc_call as anc_call by_key, h_anc_kw as anc_kw by_key, h_anc_ref as anc_ref by_key,
+    h_anc_method as anc_method by_key, h_member_call as member_call by_key,
+    h_member_kw as member_kw by_key, h_member_method as member_method by_key,
+    h_member_ref as member_ref by_key, h_plain_def as plain_def by_key
 
-// imported(p, q): an import statement of the file at path p names q: a module (`import a.b`, `from .m import x`'s
+// ---- the asks (decision 0705) ---------------------------------------------------------------------------------------
+// spelled_at(p, k): the file at path p spells the qualified name k ("m.x") through an import: its own rows, no node.
+.decl spelled_at(d: doc, p: symbol, k: symbol) staged
+spelled_at(d, p, k) :- qn(n, k), docof(n, d), doc(d, p, _).
+// py_module_path(m, p): the file at path p is module m's: its own row, read in its own part (the cross part reads no
+// base relation, decision 0727). Declared by python/py-names-handed, whose `star_public` reads it.
+py_module_path(d, m, p) :- doc(d, p, m).
+.decl asked(m: symbol, x: symbol) cross_file staged
+asked(m, x) :- spelled_at(_, _, k), split_dot(k, m, x), py_module_path(_, m, _).
+asked(m2, x) :- asked(m, l), fwd(m, l, m2, x), py_module_path(_, m2, _).
+asked(m2, x) :- asked(m, x), star_of(_, m, m2), py_module_path(_, m2, _).
+// ask_in(p, x): the file at path p, module m's, is asked for x. The rounds hand it back as py_names__ask_in.
+.decl ask_in(p: symbol, x: symbol) cross_file
+ask_in(p, x) :- asked(m, x), py_module_path(_, m, p).
+.decl py_names__ask_in(p: symbol, x: symbol)
+// The asked file's answers, in its own part: read at its own path, so each is per-file.
+.decl ans_def(d: doc, m: symbol, x: symbol, q: symbol) staged
+ans_def(d, m, x, q) :- doc(d, p, m), py_names__ask_in(p, x), def_name(f, x), docof(f, d), nearest(f, s, scope),
+    kind(s, "module"), qualname(f, q).
+// fwd(m, l, m2, x): module m binds l by `from m2 import x [as l]`, run when m is imported (python/imports'
+// import_time).
+.decl fwd_any(d: doc, m: symbol, l: symbol, m2: symbol, x: symbol) staged
+fwd_any(d, m, l, m2, x) :- doc(d, _, m), import_alias(i, _, m2, x, l), docof(i, d), !nearest(i, _, fn_or_lambda), x != "".
+.decl fwd_rt(d: doc, m: symbol, l: symbol, m2: symbol, x: symbol) staged
+fwd_rt(d, m, l, m2, x) :- doc(d, _, m), import_alias(i, _, m2, x, l), docof(i, d), import_time(i), x != "".
+.decl tc_only(d: doc, m: symbol, l: symbol, m2: symbol, x: symbol) staged
+tc_only(d, m, l, m2, x) :- doc(d, _, m), import_alias(i, _, m2, x, l), docof(i, d), !nearest(i, _, fn_or_lambda),
+    x != "", !fwd_rt(_, m, l, m2, x).
+.decl fwd(m: symbol, l: symbol, m2: symbol, x: symbol) cross_file staged
+fwd(m, l, m2, x) :- fwd_any(_, m, l, m2, x), !tc_only(_, m, l, m2, x).
+// star_of(m, m2): module m has `from m2 import *`, each file's own, whatever is asked; fwd_star(m, x, m2): x is
+// asked of m, so of m2 through it.
+.decl star_of(d: doc, m: symbol, m2: symbol) staged
+star_of(d, m, m2) :- doc(d, _, m), kind(i, "import_from_statement"), docof(i, d), child(i, w, _),
+    kind(w, "wildcard_import"), module_text(i, m2).
+.decl fwd_star(m: symbol, x: symbol, m2: symbol) cross_file staged
+fwd_star(m, x, m2) :- asked(m, x), star_of(_, m, m2).
+// all_here(d, x), all_assigned(d): document d's module-level `__all__` lists x; d assigns one, even an empty one.
+.decl all_here(d: doc, x: symbol)
+all_here(d, x) :- kind(a, "assignment"), docof(a, d), field(a, "left", l), text(l, "__all__"), field(a, "right", r),
+    child(r, s, _), value(s, x), nearest(a, sc, scope), kind(sc, "module").
+.decl all_assigned(d: doc)
+all_assigned(d) :- kind(a, "assignment"), docof(a, d), field(a, "left", l), text(l, "__all__"), nearest(a, sc, scope),
+    kind(sc, "module").
+.decl ans_pub(d: doc, m: symbol, x: symbol) staged
+ans_pub(d, m, x) :- doc(d, p, m), py_names__ask_in(p, x), all_here(d, x).
+ans_pub(d, m, x) :- doc(d, p, m), py_names__ask_in(p, x), !prefix("_", x), !all_assigned(d).
+// The cross part: the answers followed through the forwards, as exports and resolve_export follow them.
+.decl asked_exported(m: symbol, x: symbol) cross_file staged
+asked_exported(m, x) :- ans_def(_, m, x, _).
+asked_exported(m, l) :- fwd(m, l, _, _).
+asked_exported(m, x) :- fwd_star(m, x, m2), asked_exported(m2, x), ans_pub(_, m2, x).
+.decl asked_exports(m: symbol, x: symbol, q: symbol) cross_file staged
+asked_exports(m, x, q) :- ans_def(_, m, x, q).
+asked_exports(m, l, q) :- fwd(m, l, m2, x), asked_exports(m2, x, q).
+asked_exports(m, l, q) :- fwd(m, l, m2, x), !asked_exported(m2, x), q = @dot(m2, x).
+asked_exports(m, x, q) :- fwd_star(m, x, m2), asked_exports(m2, x, q), ans_pub(_, m2, x).
+
+// ---- what is handed on (python/py-names-handed) ---------------------------------------------------------------------
+exports_of(m, x, q) :- asked_exports(m, x, q).
+exported_of(m, x) :- asked_exported(m, x).
+handed_sym(q) :- res(_, q), defined(_, _, q).
+handed_obj(q) :- obj_at(_, k), res(k, q).
+handed_attr(q) :- attr_at(_, k), res(k, q).
+
+// imported(d, p, q): an import statement of the file at path p names q: a module (`import a.b`, `from .m import x`'s
 // "pkg.m"), or a name of one ("pkg.m.x").
-.decl imported(p: symbol, q: symbol)
-imported(p, m) :- import_alias(i, _, m, _, _), docof(i, d), doc(d, p, _).
-imported(p, @dot(m, x)) :- import_alias(i, _, m, x, _), x != "", docof(i, d), doc(d, p, _).
+.decl imported(d: doc, p: symbol, q: symbol) staged
+imported(d, p, m) :- import_alias(i, _, m, _, _), docof(i, d), doc(d, p, _).
+imported(d, p, @dot(m, x)) :- import_alias(i, _, m, x, _), x != "", docof(i, d), doc(d, p, _).
 // above(q, m): m is q with one or more of its last segments dropped ("pkg" and "pkg.m" for "pkg.m.x").
-.decl above(q: symbol, m: symbol)
-above(q, m) :- imported(_, q), m = @pkg_up(q, 1), m != "".
+.decl above(q: symbol, m: symbol) cross_file staged
+above(q, m) :- imported(_, _, q), m = @pkg_up(q, 1), m != "".
 above(q, m) :- above(q, m1), m = @pkg_up(m1, 1), m != "".
-// bound(p, q): q is what an import of the file at path p binds a name to: `import a.b`'s a.b, `from m import x`'s
-// m.x. `from m import x` binds x alone, never m.
-.decl bound(p: symbol, q: symbol)
-bound(p, m) :- import_alias(i, _, m, "", _), docof(i, d), doc(d, p, _).
-bound(p, @dot(m, x)) :- import_alias(i, _, m, x, _), x != "", docof(i, d), doc(d, p, _).
-// named_module(p, m): workspace module m is one the file at p names, one above one it names, or one below one it
-// binds: a name through an import (`pkg.core.App` after `import pkg`) is resolved in the module its last dot ends.
-// Below m of `from m import x` is no module the file names: with it, `from rest_framework import serializers` read
-// every module of the package, and an edit of any of them missed the file's memo entry (decision 0728).
-.decl named_module(p: symbol, m: symbol)
-named_module(p, m) :- doc(_, p, m).
-named_module(p, q) :- imported(p, q), workspace_module(q).
-named_module(p, m) :- imported(p, q), above(q, m), workspace_module(m).
-named_module(p, m) :- bound(p, q), pkg_above(m, q).
+// bound(d, p, q): q is what an import of the file at path p binds a name to: `import a.b`'s a.b, `from m import x`'s
+// m.x. `from m import x` binds x alone, never m (decision 0728).
+.decl bound(d: doc, p: symbol, q: symbol) staged
+bound(d, p, m) :- import_alias(i, _, m, "", _), docof(i, d), doc(d, p, _).
+bound(d, p, @dot(m, x)) :- import_alias(i, _, m, x, _), x != "", docof(i, d), doc(d, p, _).
+// named_module(p, m): workspace module m is one the file at p names, one above one it names, or one below one it binds.
+.decl named_module(p: symbol, m: symbol) cross_file
+named_module(p, m) :- py_module_path(_, m, p).
+named_module(p, q) :- imported(_, p, q), workspace_module(_, q).
+named_module(p, m) :- imported(_, p, q), above(q, m), workspace_module(_, m).
+named_module(p, m) :- bound(_, p, q), pkg_above(m, q).
 
-.decl reads_at(p: symbol, m: symbol)
+// exported_mod(k, m): the module defining what exported ask `k` resolves to, computed once on `resolved_k` instead of
+// per `(p, k)` in `spelled_at`.
+.decl exported_mod(k: symbol, m: symbol) cross_file no_inline
+exported_mod(k, m) :- resolved_k(k, r), defined(_, m, r).
+
+.decl reads_at(p: symbol, m: symbol) cross_file
 reads_at(p, m) :- named_module(p, m).
-reads_at(p, m) :- named_module(p, m0), exports(m0, _, r), defined(m, r).
+// The module of each definition the file's own asks resolve to.
+reads_at(p, m) :- spelled_at(_, p, k), exported_mod(k, m).
 
-.decl defined(m: symbol, q: symbol)
-defined(m, q) :- qualname(f, q), module_of(f, m).
+.decl defined(d: doc, m: symbol, q: symbol) staged
+defined(d, m, q) :- qualname(f, q), module_of(f, m), docof(f, d).
 
-.decl class(m: symbol, c: symbol)
-class(m, c) :- class_def(n, c), module_of(n, m).
-
-.decl public(m: symbol, x: symbol)
-public(m, x) :- public_name(m, x).
+.decl class(d: doc, m: symbol, c: symbol) staged
+class(d, m, c) :- class_def(n, c), module_of(n, m), docof(n, d).
 
 // base(q, b): class q lists base b (keyword arguments, `metaclass=M`, are none). A name the class's own file binds is
 // resolved there (python/scopes' sym_of: its definitions, builtins); a name through an import (qn) by the modules'
-// exports (as resolve_export), or itself where no workspace module exports it (`django.db.models.Model`). The same
-// three rules python/scopes' class_base reads through python/names' sym_of, with no node handed on.
+// exports (as resolve_export), or itself where no workspace module exports it (`django.db.models.Model`).
 .decl base_expr(q: symbol, e: node)
 base_expr(q, e) :- class_def(c, q), field(c, "superclasses", al), child(al, e, _), !kind(e, "keyword_argument").
-.decl base_name(q: symbol, q0: symbol)
-base_name(q, q0) :- base_expr(q, e), qn(e, q0).
-// base_here(q, b): a base its class's own file resolves, a relation of its own so the node e is joined in the file's
-// part: read in base's rule, which is cross-file by its others, the join held e in the cross part (0677).
-.decl base_here(q: symbol, b: symbol)
-base_here(q, b) :- base_expr(q, e), sym_of(e, b).
-.decl base(q: symbol, b: symbol)
-base(q, b) :- base_here(q, b).
-// resolve_export's two rules, for a base's name (its `export_query` is python/imports' own, decision 0263).
-base(q, b) :- base_name(q, q0), split_dot(q0, m, x), exports(m, x, b).
-base(q, q0) :- base_name(q, q0), count : { split_dot(q0, m, x), exported(m, x) } = 0.
-// A class of the run read as an attribute of a class (`class Meta(Named.Meta)`), as python/names' sym_of rule 3 reads
-// it: the object resolved by the file's own binding or through an import, the base its qualname where some module
-// defines it. An object that is itself a chain of the file's nested classes (`Outer.Deep` in `Outer.Deep.Deeper`) is
-// followed class by class, as sym_of rule 3 recurses, within the file (base_obj_class).
-.decl base_attr_here(q: symbol, c: symbol, a: symbol)
-base_attr_here(q, c, a) :- base_expr(q, e), attr_of(e, o, a), base_obj_class(o, c).
-// base_obj(o): an object in a base's attribute chain: `Outer.Deep` and `Outer` in `Outer.Deep.Deeper`.
+.decl base_name(d: doc, q: symbol, q0: symbol) staged
+base_name(d, q, q0) :- base_expr(q, e), qn(e, q0), docof(e, d).
+.decl base_here(d: doc, q: symbol, b: symbol) staged
+base_here(d, q, b) :- base_expr(q, e), sym_of(e, b), docof(e, d).
+.decl base(q: symbol, b: symbol) cross_file staged
+base(q, b) :- base_here(_, q, b).
+base(q, b) :- base_name(_, q, q0), split_dot(q0, m, x), asked_exports(m, x, b).
+base(q, q0) :- base_name(_, q, q0), count : { split_dot(q0, m, x), asked_exported(m, x) } = 0.
+// A class of the run read as an attribute of a class (`class Meta(Named.Meta)`), including nested chains
+// (`Outer.Deep.Deeper`) within the file (`base_obj_class`).
+.decl base_attr_here(d: doc, q: symbol, c: symbol, a: symbol) staged
+base_attr_here(d, q, c, a) :- base_expr(q, e), attr_of(e, o, a), base_obj_class(o, c), docof(e, d).
 .decl base_obj(o: node)
 base_obj(o) :- base_expr(_, e), attr_of(e, o, _).
 base_obj(o) :- base_obj(e), attr_of(e, o, _).
-// base_obj_class(o, c): o names c: by the file's own binding, or as a class nested in such a class, of the same file.
 .decl base_obj_class(o: node, c: symbol)
 base_obj_class(o, c) :- base_obj(o), sym_of(o, c).
 base_obj_class(o, c) :- base_obj(o), attr_of(o, o2, a), base_obj_class(o2, c2), c = @dot(c2, a), class_def(k, c),
     docof(k, d), docof(o, d).
-.decl base_attr_name(q: symbol, c0: symbol, a: symbol)
-base_attr_name(q, c0, a) :- base_expr(q, e), attr_of(e, o, a), qn(o, c0).
-base(q, b) :- base_attr_here(q, c, a), b = @dot(c, a), defined(_, b).
-base(q, b) :- base_attr_name(q, c0, a), split_dot(c0, m, x), exports(m, x, c), b = @dot(c, a), defined(_, b).
-// anc(q, b): b is among q's bases, at any depth. Linear (a base's ancestors, not a join of two closures): its rows
-// are each class's ancestors, the depth of the hierarchy, not its square.
-.decl anc(q: symbol, b: symbol)
+.decl base_attr_name(d: doc, q: symbol, c0: symbol, a: symbol) staged
+base_attr_name(d, q, c0, a) :- base_expr(q, e), attr_of(e, o, a), qn(o, c0), docof(e, d).
+base(q, b) :- base_attr_here(_, q, c, a), b = @dot(c, a), defined(_, _, b).
+base(q, b) :- base_attr_name(_, q, c0, a), split_dot(c0, m, x), asked_exports(m, x, c), b = @dot(c, a), defined(_, _, b).
+// bases(m, q, b): class q of module m lists direct base b.
+.decl bases(m: symbol, q: symbol, b: symbol) cross_file
+bases(m, q, b) :- class(_, m, q), base(q, b).
+// anc(q, b): b is among q's bases, at any depth.
+.decl anc(q: symbol, b: symbol) cross_file staged
 anc(q, b) :- base(q, b).
 anc(q, b) :- base(q, m), anc(m, b).
-.decl ancestor(m: symbol, q: symbol, b: symbol)
-ancestor(m, q, b) :- class(m, q), anc(q, b).
-// A library's class has no bases here (no module of the run defines it), so these are where each line of bases
-// leaves the run.
-.decl run_class(q: symbol)
-run_class(q) :- class(_, q).
-.decl library_ancestor(m: symbol, q: symbol, b: symbol)
+.decl ancestor(m: symbol, q: symbol, b: symbol) cross_file
+ancestor(m, q, b) :- class(_, m, q), anc(q, b).
+.decl run_class(q: symbol) no_inline cross_file
+run_class(q) :- class(_, _, q).
+.decl library_ancestor(m: symbol, q: symbol, b: symbol) cross_file
 library_ancestor(m, q, b) :- ancestor(m, q, b), !run_class(b).
 
 // Class members (0677 fix 3b): what each class's body assigns and defines, by symbol, joined to its ancestors by
-// symbol. A class body's statements are its children (python/ast's body_stmt reads python/names, which reads these).
-// A callee resolved by the three rules a base is (`base`): the file's own binding, a name through an import by the
-// modules' exports, else the name itself.
-.decl own_call_here(q: symbol, x: symbol, f: symbol)
-own_call_here(q, x, f) :- class_asg(q, x, r), kind(r, "call"), field(r, "function", e), sym_of(e, f).
-.decl own_call_name(q: symbol, x: symbol, f0: symbol)
-own_call_name(q, x, f0) :- class_asg(q, x, r), kind(r, "call"), field(r, "function", e), qn(e, f0).
-.decl own_call(q: symbol, x: symbol, f: symbol)
-own_call(q, x, f) :- own_call_here(q, x, f).
-own_call(q, x, f) :- own_call_name(q, x, f0), split_dot(f0, m, y), exports(m, y, f).
-own_call(q, x, f0) :- own_call_name(q, x, f0), count : { split_dot(f0, m, y), exported(m, y) } = 0.
-.decl own_kw(q: symbol, x: symbol, k: symbol, v: symbol)
-own_kw(q, x, k, v) :- class_asg(q, x, r), kind(r, "call"), field(r, "arguments", al), child(al, ka, _),
-    kind(ka, "keyword_argument"), field(ka, "name", n), text(n, k), field(ka, "value", w), node_text(w, v).
-.decl own_ref_here(q: symbol, x: symbol, s: symbol)
-own_ref_here(q, x, s) :- class_asg(q, x, r), (e = r ; within(e, r)), sym_of(e, s).
-.decl own_ref_name(q: symbol, x: symbol, s0: symbol)
-own_ref_name(q, x, s0) :- class_asg(q, x, r), (e = r ; within(e, r)), qn(e, s0).
-.decl own_ref(q: symbol, x: symbol, s: symbol)
-own_ref(q, x, s) :- own_ref_here(q, x, s).
-own_ref(q, x, s) :- own_ref_name(q, x, s0), split_dot(s0, m, y), exports(m, y, s).
-own_ref(q, x, s0) :- own_ref_name(q, x, s0), count : { split_dot(s0, m, y), exported(m, y) } = 0.
-.decl own_method(q: symbol, x: symbol)
-own_method(q, x) :- class_def(c, q), kind(f, "function_definition"), nearest(f, c, scope), def_name(f, x).
-.decl member_call(m: symbol, q: symbol, x: symbol, f: symbol)
-member_call(m, q, x, f) :- class(m, q), own_call(q, x, f).
-.decl member_kw(m: symbol, q: symbol, x: symbol, k: symbol, v: symbol)
-member_kw(m, q, x, k, v) :- class(m, q), own_kw(q, x, k, v).
-.decl member_method(m: symbol, q: symbol, x: symbol)
-member_method(m, q, x) :- class(m, q), own_method(q, x).
-.decl member_ref(m: symbol, q: symbol, x: symbol, s: symbol)
-member_ref(m, q, x, s) :- class(m, q), own_ref(q, x, s).
-// bases(m, q, b): class q of module m lists base b, resolved as `base` resolves it.
-.decl bases(m: symbol, q: symbol, b: symbol)
-bases(m, q, b) :- class(m, q), base(q, b).
-// exported_name(m, x): module m has the name x (python/imports' exported), so a name through an import is resolved by
-// the modules' exports, not read as itself.
-.decl exported_name(m: symbol, x: symbol)
-exported_name(m, x) :- exported(m, x).
-.decl anc_call(m: symbol, q: symbol, x: symbol, f: symbol)
-anc_call(m, q, x, f) :- class(m, q), anc(q, o), own_call(o, x, f).
-.decl anc_kw(m: symbol, q: symbol, x: symbol, k: symbol, v: symbol)
-anc_kw(m, q, x, k, v) :- class(m, q), anc(q, o), own_kw(o, x, k, v).
-.decl anc_ref(m: symbol, q: symbol, x: symbol, s: symbol)
-anc_ref(m, q, x, s) :- class(m, q), anc(q, o), own_ref(o, x, s).
-.decl anc_method(m: symbol, q: symbol, x: symbol)
-anc_method(m, q, x) :- class(m, q), anc(q, o), own_method(o, x).
+// symbol.
+.decl own_call_here(d: doc, q: symbol, x: symbol, f: symbol) staged
+own_call_here(d, q, x, f) :- class_asg(q, x, r), kind(r, "call"), field(r, "function", e), sym_of(e, f), docof(r, d).
+.decl own_call_name(d: doc, q: symbol, x: symbol, f0: symbol) staged
+own_call_name(d, q, x, f0) :- class_asg(q, x, r), kind(r, "call"), field(r, "function", e), qn(e, f0), docof(r, d).
+.decl own_call(q: symbol, x: symbol, f: symbol) cross_file
+own_call(q, x, f) :- own_call_here(_, q, x, f).
+own_call(q, x, f) :- own_call_name(_, q, x, f0), split_dot(f0, m, y), asked_exports(m, y, f).
+own_call(q, x, f0) :- own_call_name(_, q, x, f0), count : { split_dot(f0, m, y), asked_exported(m, y) } = 0.
+.decl own_kw(d: doc, q: symbol, x: symbol, k: symbol, v: symbol) staged
+own_kw(d, q, x, k, v) :- class_asg(q, x, r), kind(r, "call"), field(r, "arguments", al), child(al, ka, _),
+    kind(ka, "keyword_argument"), field(ka, "name", n), text(n, k), field(ka, "value", w), node_text(w, v), docof(r, d).
+.decl own_ref_here(d: doc, q: symbol, x: symbol, s: symbol) staged
+own_ref_here(d, q, x, s) :- class_asg(q, x, r), (e = r ; within(e, r)), sym_of(e, s), docof(r, d).
+.decl own_ref_name(d: doc, q: symbol, x: symbol, s0: symbol) staged
+own_ref_name(d, q, x, s0) :- class_asg(q, x, r), (e = r ; within(e, r)), qn(e, s0), docof(r, d).
+.decl own_ref(q: symbol, x: symbol, s: symbol) cross_file staged
+own_ref(q, x, s) :- own_ref_here(_, q, x, s).
+own_ref(q, x, s) :- own_ref_name(_, q, x, s0), split_dot(s0, m, y), asked_exports(m, y, s).
+own_ref(q, x, s0) :- own_ref_name(_, q, x, s0), count : { split_dot(s0, m, y), asked_exported(m, y) } = 0.
+.decl own_method(d: doc, q: symbol, x: symbol) staged
+own_method(d, q, x) :- class_def(c, q), kind(f, "function_definition"), nearest(f, c, scope), def_name(f, x), docof(c, d).
+.decl member_call(m: symbol, q: symbol, x: symbol, f: symbol) cross_file
+member_call(m, q, x, f) :- class(_, m, q), own_call(q, x, f).
+.decl member_kw(m: symbol, q: symbol, x: symbol, k: symbol, v: symbol) cross_file
+member_kw(m, q, x, k, v) :- class(_, m, q), own_kw(_, q, x, k, v).
+.decl member_method(m: symbol, q: symbol, x: symbol) cross_file
+member_method(m, q, x) :- class(_, m, q), own_method(_, q, x).
+.decl member_ref(m: symbol, q: symbol, x: symbol, s: symbol) cross_file
+member_ref(m, q, x, s) :- class(_, m, q), own_ref(q, x, s).
+.decl anc_call(m: symbol, q: symbol, x: symbol, f: symbol) cross_file
+anc_call(m, q, x, f) :- class(_, m, q), anc(q, o), own_call(o, x, f).
+.decl anc_kw(m: symbol, q: symbol, x: symbol, k: symbol, v: symbol) cross_file
+anc_kw(m, q, x, k, v) :- class(_, m, q), anc(q, o), own_kw(_, o, x, k, v).
+.decl anc_ref(m: symbol, q: symbol, x: symbol, s: symbol) cross_file
+anc_ref(m, q, x, s) :- class(_, m, q), anc(q, o), own_ref(o, x, s).
+.decl anc_method(m: symbol, q: symbol, x: symbol) cross_file
+anc_method(m, q, x) :- class(_, m, q), anc(q, o), own_method(_, o, x).
 // plain_def(m, q): each file's undecorated defs, by qualname (plain_here), under the module that defines them.
-.decl plain_here(q: symbol)
-plain_here(q) :- kind(g, "function_definition"), qualname(g, q), !decorator(g, _).
-.decl plain_def(m: symbol, q: symbol)
-plain_def(m, q) :- defined(m, q), plain_here(q).
+.decl plain_here(d: doc, q: symbol) staged
+plain_here(d, q) :- kind(g, "function_definition"), qualname(g, q), !decorator(g, _), docof(g, d).
+.decl plain_def(m: symbol, q: symbol) cross_file
+plain_def(m, q) :- defined(_, m, q), plain_here(_, q).

@@ -1,4 +1,5 @@
 .policy "ruff-up010-unnecessary-future-import" revision 2
+.engine "0.3.0"
 .description "Remove __future__ imports of features that Python 3 always enables; they have no effect on current Python versions."
 .language python
 .mode steer
@@ -27,7 +28,7 @@ UP010(i) :- kind(i, "future_import_statement"), field(i, "name", n), kind(n, "do
 UP010(i) :- kind(i, "import_from_statement"), field(i, "module_name", r), kind(r, "relative_import"),
     child(r, m, _), kind(m, "dotted_name"), text(m, "__future__"), field(i, "name", n), kind(n, "dotted_name"),
     text(n, x), obsolete(x), !rel_read(i, x).
-.decl read(d: number, x: symbol)  // x is read in d, and no binding in the file is what it reads
+.decl read(d: doc, x: symbol)  // x is read in d, and no binding in the file is what it reads
 read(d, x) :- ast_name(n, x), obsolete(x), expr_ctx(n, "load"), !look(n, x, _), docof(n, d).
 .decl rel_read(i: node, x: symbol)  // what relative import i binds as x is read
 rel_read(i, x) :- kind(i, "import_from_statement"), scope_node(i, s), ast_name(n, x), obsolete(x),

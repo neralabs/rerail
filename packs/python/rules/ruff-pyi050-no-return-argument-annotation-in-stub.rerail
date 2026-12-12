@@ -1,4 +1,5 @@
 .policy "ruff-pyi050-no-return-argument-annotation-in-stub" revision 2
+.engine "0.3.0"
 .description "Use Never instead of NoReturn for parameter annotations in stub files; NoReturn describes a function that never returns, which makes little sense for a parameter."
 .language python
 .mode steer

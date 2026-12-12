@@ -1,4 +1,5 @@
 .policy "ruff-ann206-missing-return-type-class-method" revision 3
+.engine "0.3.0"
 .description "Annotate the return type of class methods; the annotation documents what they return and lets a type checker verify it."
 .language python
 .mode steer

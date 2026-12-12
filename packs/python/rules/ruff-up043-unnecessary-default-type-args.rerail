@@ -1,4 +1,5 @@
 .policy "ruff-up043-unnecessary-default-type-args" revision 2
+.engine "0.3.0"
 .description "Omit the trailing None type arguments from Generator and AsyncGenerator annotations; they are the defaults since Python 3.13."
 .language python
 .mode steer
@@ -24,6 +25,9 @@
 .violation UP043(at: node, why: symbol) code "UP043"
     "Omit the trailing `None` type arguments of this generator annotation (`Generator[int]` for `Generator[int, None, None]`); {why}."
     suppress ruff "UP043"
+.violation UP043_str(at: node, why: symbol, guest_host: node) code "UP043"
+    "Omit the trailing `None` type arguments of this generator annotation (`Generator[int]` for `Generator[int, None, None]`); {why}."
+    suppress ruff "UP043"
 UP043(s, w) :- sub_of(s, q), split_dot(q, m, x), generator_module(m), arity(x, k), up_type_nargs(s, k), k > 1,
     type_arg(s, k - 1, a), kind(a, "none"), defaults(s, w), !one_tuple(s).
 // defaults(s, w): the None defaults apply at s, w saying why: in a stub at any target, else from a 3.13 target.
@@ -31,21 +35,23 @@ UP043(s, w) :- sub_of(s, q), split_dot(q, m, x), generator_module(m), arity(x, k
 defaults(s, "they are the defaults") :- stub_sub(s).
 defaults(s, "Python 3.13 made them the defaults") :- (sub_of(s, _) ; s_gen(s, _)), targets(13), !stub_sub(s).
 .decl stub_sub(s: node)  // s, a generic subscript, is in a stub
-stub_sub(s) :- (sub_of(s, _) ; s_gen(s, _)), docof(s, d), stub_file(d).
+stub_sub(s) :- sub_of(s, _), docof(s, d), stub_file(d).
+stub_sub(s) :- s_gen(s, _), parsed_in(s, h), docof(h, d), stub_file(d).
 // one_tuple(s): s has one item and a comma after it: the slice is a tuple of that one item (type_arg unpacks a
 // lone tuple item, `X[(a, b)]`, as Ruff does without the comma). The tape leaves the `,` out, so s's text says
 // it: after the item, a comma, then only blanks and comments before the `]`.
 .decl one_tuple(s: node)
-one_tuple(s) :- sub_of(s, _), count : { sub_item(s, _, _) } = 1, text(s, x),
-    match("[\\s\\S]*,\\s*(#[^\\n]*\\s*)*\\]", x).
+one_tuple(s) :- sub_of(s, _), count : { sub_item(s, _, _) } = 1, match("[\\s\\S]*,\\s*(#[^\\n]*\\s*)*\\]", s).
 
 // In a string annotation's tree. upgrade-typing's subscripts do not read those trees (sub_of's sym_at resolves no
 // name there), so these are its copies that do, each reaching parsed_in: typing's tsub and pyi_sym.
-UP043(s, w) :- s_gen(s, k), k > 1, s_arg(s, k - 1, a), kind(a, "none"), defaults(s, w).
+UP043_str(s, w, h) :- s_gen_at(s, k, h), k > 1, s_arg(s, k - 1, a), kind(a, "none"), defaults(s, w).
 // s_gen(s, k): s is a Generator subscript with k arguments, k an arity of it.
-.decl s_gen(s: node, k: number)
-s_gen(s, k) :- parsed_in(s, h), !complex_str(h), tsub(s, v, 0, _), pyi_sym(v, q), split_dot(q, m, x),
+.decl s_gen_at(s: node, k: number, h: node)
+s_gen_at(s, k, h) :- parsed_in(s, h), !complex_str(h), tsub(s, v, 0, _), pyi_sym(v, q), split_dot(q, m, x),
     generator_module(m), arity(x, k), count : { s_arg(s, _, _) } = k.
+.decl s_gen(s: node, k: number) no_inline
+s_gen(s, k) :- s_gen_at(s, k, _).
 // s_arg(s, i, a): a is s's i-th argument, a lone tuple's elements unpacked as type_arg does.
 .decl s_arg(s: node, i: number, a: node)
 s_arg(s, i, a) :- parsed_in(s, _), tsub(s, _, i, a), !s_lone(s, _).

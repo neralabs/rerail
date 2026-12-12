@@ -1,4 +1,5 @@
 .policy "n-no-missing-require" revision 3
+.engine "0.3.0"
 .description "Require only modules that exist: each require() target must resolve, as Node.js resolves it, to an installed package or a file in the repository."
 .language typescript
 .mode steer

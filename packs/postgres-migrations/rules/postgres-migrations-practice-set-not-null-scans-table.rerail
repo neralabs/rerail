@@ -1,4 +1,5 @@
 .policy "postgres-migrations-practice-set-not-null-scans-table" revision 1
+.engine "0.3.0"
 .description "In a Postgres migration, make an existing table's column NOT NULL only after a validated CHECK (col IS NOT NULL) exists, so SET NOT NULL does not scan the whole table under an ACCESS EXCLUSIVE lock."
 .language sql
 .mode steer
@@ -70,7 +71,7 @@ snn_text("split", t, cs, cat("Split it: first a migration with `ALTER TABLE ", t
 
 // snn_set(a, s, d, x, t, c): action a of ALTER TABLE statement s in document d is `ALTER [COLUMN] c SET NOT NULL`
 // on table x (folded, last name part); t and c are the table and column as written.
-.decl snn_set(a: node, s: node, d: number, x: symbol, t: symbol, c: node)
+.decl snn_set(a: node, s: node, d: doc, x: symbol, t: symbol, c: node)
 snn_set(a, s, d, x, t, cn) :- kind(s, "alter_table"), child(s, o, _), pgm_ref(o, x),
     text(o, t), child(s, a, _), kind(a, "alter_column"), snn_kw_seq(a), snn_col(a, cn), docof(s, d).
 .decl snn_kw_seq(a: node)  // a's keywords include SET NOT NULL in a row
@@ -79,22 +80,22 @@ snn_kw_seq(a) :- child(a, k1, i), kind(k1, "keyword_set"), child(a, k2, i + 1), 
 .decl snn_col(a: node, c: node)  // the column an ALTER COLUMN action names: its first identifier
 snn_col(a, c) :- child(a, c, i), kind(c, "identifier"), count : { child(a, c2, j), kind(c2, "identifier"), j < i } = 0.
 
-// snn_check(x, k, col, valid): some migration adds CHECK (col IS NOT NULL) named k (folded) on table x; valid = 1
+// snn_check(d, x, k, col, valid): some migration adds CHECK (col IS NOT NULL) named k (folded) on table x; valid = 1
 // unless it is NOT VALID.
-.decl snn_check(x: symbol, k: symbol, col: symbol, valid: number)
-snn_check(x, k, col, v) :- kind(s, "alter_table"), child(s, o, _), pgm_ref(o, x),
+.decl snn_check(d: doc, x: symbol, k: symbol, col: symbol, valid: number) cross_file staged
+snn_check(d, x, k, col, v) :- kind(s, "alter_table"), docof(s, d), child(s, o, _), pgm_ref(o, x),
     child(s, ac, _), kind(ac, "add_constraint"), child(ac, kn, _), kind(kn, "identifier"), ident_pg(kn, k),
     child(ac, cons, _), kind(cons, "constraint"), child(cons, ck, _), kind(ck, "keyword_check"),
     child(cons, e, _), kind(e, "binary_expression"), child(e, f, _), kind(f, "field"), field(f, "name", fn),
     ident_pg(fn, col), child(e, isn, _), kind(isn, "is_not"), child(e, nl, _), null_lit(nl),
     (child(ac, kv, _), kind(kv, "keyword_valid"), v = 0 ; count : { child(ac, kv2, _), kind(kv2, "keyword_valid") } = 0, v = 1).
-.decl snn_validated(x: symbol, k: symbol)
-snn_validated(x, k) :- kind(s, "alter_table"), child(s, o, _), pgm_ref(o, x),
+.decl snn_validated(d: doc, x: symbol, k: symbol) cross_file staged
+snn_validated(d, x, k) :- kind(s, "alter_table"), docof(s, d), child(s, o, _), pgm_ref(o, x),
     child(s, vc, _), kind(vc, "validate_constraint"), child(vc, kn, _), kind(kn, "identifier"), ident_pg(kn, k).
 // snn_proved(x, a): a valid CHECK proves column a's values are not NULL, so SET NOT NULL skips the scan.
 .decl snn_proved(x: symbol, a: node)
-snn_proved(x, a) :- snn_set(a, _, _, x, _, cn), ident_pg(cn, col), snn_check(x, k, col, v),
-    (v = 1 ; snn_validated(x, k)).
+snn_proved(x, a) :- snn_set(a, _, _, x, _, cn), ident_pg(cn, col), snn_check(_, x, k, col, v),
+    (v = 1 ; snn_validated(_, x, k)).
 
 // The cases, `upstream/postgres-migrations-practice/authored/set-not-null-scans-table/`,
 // read as one repository: each line ending in `-- caught` is reported, and no other line.

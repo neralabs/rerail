@@ -1,4 +1,5 @@
 .policy "react-no-unsafe" revision 2
+.engine "0.3.0"
 .description "Avoid the UNSAFE_componentWillMount, UNSAFE_componentWillReceiveProps and UNSAFE_componentWillUpdate lifecycle methods in class components; they break under async rendering."
 .language typescript
 .mode steer

@@ -1,4 +1,5 @@
 .policy "phpcs-generic-php-forbidden-functions" revision 2
+.engine "0.3.0"
 .description "Use count() instead of its alias sizeof(), and don't call delete(); stick to the canonical PHP functions."
 .language php
 .mode steer

@@ -206,6 +206,11 @@ impl<'a> P<'a> {
                         // `??`: two `?`s (the scanner's `_double_optional` is not read here).
                         return self.refuse();
                     }
+                    T::Custom if !matches!(self.src.get(self.tok().start as usize + 1), Some(b'>' | b'.')) => {
+                        // Multi-char operator starting with `?` (`?=`, `???`, `?????=?????`, ...):
+                        // tree-sitter-swift lexes this as `custom_operator` / `_double_optional`, not `?`.
+                        return self.refuse();
+                    }
                     _ => self.split_at(0, T::Question, 1),
                 }
                 self.wrap_tok(K::TQuestion, f::NONE, K::TQuestion)?;
@@ -228,6 +233,15 @@ impl<'a> P<'a> {
     pub(super) fn user_type_f(&mut self, field: u8) -> R<()> {
         let n = self.open_field(K::UserType, field);
         loop {
+            if self.peek() == T::Name
+                && !self.tok().tick
+                && matches!(
+                    self.word(),
+                    w::CASE | w::DEFAULT | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT | w::IF | w::SWITCH | w::FOR | w::WHILE | w::DO | w::GUARD | w::BREAK | w::CONTINUE | w::THROW
+                )
+            {
+                return self.refuse();
+            }
             self.ident_as(K::TypeIdentifier, f::NONE)?;
             if self.peek() == T::Lt && self.touching() {
                 self.type_arguments()?;
@@ -312,6 +326,9 @@ impl<'a> P<'a> {
             match self.kind_at(j) {
                 T::LBracket | T::LParen | T::Lt => d += 1,
                 T::RBracket | T::RParen | T::Gt => {
+                    if d <= 0 {
+                        return false;
+                    }
                     d -= 1;
                     if d == 0 {
                         return colon && self.kind_at(j) == T::RBracket && self.kind_at(j + 1) == T::RParen;

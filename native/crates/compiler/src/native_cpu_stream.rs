@@ -4,23 +4,33 @@
 //!
 //! The machine's state (`stream::run`, the reference) is in SSA variables where every token
 //! uses it: the stream's cursors, the token's start, end and limit, the end of the token
-//! before, the node count, and the open and return stacks' depths. What few words touch (the
-//! supertype count, pending extras, wraps, dropped records, a shared arm's target) is in a
-//! stack slot (`Mem`): an SSA variable is carried through every block where paths meet. Its output is the node table, one row per node
-//! in preorder (kind, field, start, end, size), and the supertypes, one row each (node, kind).
+//! before, the node count, and the open and return stacks' depths. What few words touch (pending
+//! extras, wraps, dropped records, a shared arm's target) is in a stack slot (`Mem`): an SSA
+//! variable is carried through every block where paths meet. Its output is the node table, one row
+//! per node in preorder (kind, field and slot, start, end, size; decision 0698).
 //!
 //! The loops are the stream's, as the verifier requires: every cycle passes a `TOKEN`.
 //! `native_cpu_shape` refuses any other loop, and any call.
 //!
 //! Room is sized from the program, not checked per node: between two `TOKEN`s the words write at
-//! most `per_token` nodes, supertypes and returns (the longest path, `Bounds`), so a stream of
+//! most `per_token` nodes and returns (the longest path, `Bounds`), so a stream of
 //! `n` starts needs `per_token * (n + 2)`.
 
 use crate::Error;
+// The front end's: the calls' depth (`stream`), the region reads (`byte_needs`), the JIT's tables and switch trees
+// (`native_cpu_codegen`), under the names this tier's callers read.
+pub use crate::byte_needs::{Seq, sequential};
+pub use crate::native_cpu_codegen::{TABLES, TABLES_DATA, dispatch, table_address};
+pub use crate::stream::DEPTH;
+// The stream program's analyses (`stream_analysis`), the front end's.
+pub use crate::stream_analysis::*;
 
 use crate::native_cpu_shape::Step;
 use crate::native_ir::{FlagOp, On, Structure, StructuralOperation as Op};
-use crate::stream::{ByteSwitch, DEAD, GONE, KEEP, Node, REFUSE, REMEMBERED, Refused, WORD_KIND};
+use crate::stream::{ByteSwitch, DEAD, GONE, KEEP, REFUSE, REMEMBERED, WORD_KIND};
+// A refusal: what the tests' comparisons (`against`) take of the interpreter.
+#[cfg(any(test, feature = "test-hooks"))]
+use crate::stream::Refused;
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::{AbiParam, Block, BlockArg, InstBuilder, MemFlags, Value, condcodes::IntCC, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -33,7 +43,7 @@ pub struct Ctx {
     /// The file's first byte. One readable byte before it and 64 after its end.
     bytes: *const u8,
     len: u64,
-    /// The extract `TOKEN` names, and its count; two readable slots past the count.
+    /// The extract `TOKEN` names, and its count; two entries past the count, each the file's length.
     starts: *const u32,
     nstarts: u64,
     /// The records' other columns (`records`): each token's last byte and its code, zipped
@@ -43,11 +53,9 @@ pub struct Ctx {
     totals: *const u64,
     /// The working rows, 12 bytes a node (`native_cpu_tape`): key, start, end.
     rows: *mut u8,
-    super_node: *mut u32,
-    super_kind: *mut u32,
     open: *mut u32,
     returns: *mut u32,
-    /// Written at `ACCEPT`: the node count, the supertype count.
+    /// Written at `ACCEPT`: the node count, the image's length.
     counts: *mut u64,
     /// The bytes from one of a mask's words to the next.
     lasts_stride: u64,
@@ -74,10 +82,9 @@ pub struct Ctx {
     output_stride: u64,
     totals_stride: u64,
     totals_mask: u64,
-    /// The tape's room: its node, supertype and return slots (`Tape`'s lengths). A token word
-    /// stops the run (`OVERFLOW`) when the path it starts could pass them.
+    /// The tape's room: its node and return slots (`Tape`'s lengths). A token word stops the run
+    /// (`OVERFLOW`) when the path it starts could pass them.
     room_nodes: u64,
-    room_supers: u64,
     room_pushes: u64,
     /// With the calls open counted by the machine's stack (`calls_on_stack`): the stack
     /// pointer where the run's first rule is called, the lowest it may go (`STACK_BYTES` below
@@ -89,37 +96,41 @@ pub struct Ctx {
     /// In clusters (`compile_cut`), the run's state (`Mem`): every cluster reaches it through
     /// `ctx`, its first argument.
     state: [u64; Mem::COUNT as usize],
-    /// The tape (docs/parser-generators/37): its columns at the compiled widths, the bases, the
-    /// image (the header's room, then the code column in place), and the code ids: each key's
-    /// (`NO_CODE`: none), and each code's key and first node.
+    /// The working rows' sizes, which the writer's pass reads (`native_cpu_tape::pass`).
     size_c: *mut u8,
-    off_c: *mut u8,
-    tail_c: *mut u8,
-    base_c: *mut u32,
-    image: *mut u8,
-    id_of: *mut u16,
-    code_kf: *mut u32,
-    code_first: *mut u32,
     /// Tier 1's records' layout (`records::RecordLayout`): the bytes from a token's start,
     /// last or code to the next token's (4 in columns, 12 in rows).
     record_stride: u64,
+    /// The writer's state, its ops' argument (decision 0434 §6, R17); each slot key's number in the language's table
+    /// (`Numbers`).
+    writer: *mut u8,
+    numbers: *const u32,
+    /// Tier 1's feed (decision 0496, `native_cpu_block::Feed`): its `more` and the file's feed, which tier 2 asks
+    /// for the next records where it reaches `nstarts`. Zero where tier 1 made them all.
+    more: u64,
+    feed: u64,
+    /// A statement's mark (decision 0650, `STATEMENT`): whether one is set, whether a refusing token mark held the
+    /// token (`MARK_HELD`), the state as the statement found it, and its open nodes (`MARK_OPEN`).
+    mark: [u64; MARK_WORDS],
 }
 
+/// The mark's words (`Ctx::mark`): set, held, the state's fields (`Mem`), then the open nodes, at most `MARK_LEVELS`
+/// (more: no mark).
+const MARK_LEVELS: usize = 4;
+const MARK_WORDS: usize = 2 + Mem::COUNT as usize + MARK_LEVELS;
+const MARK: i32 = std::mem::offset_of!(Ctx, mark) as i32;
+const MARK_HELD: i32 = MARK + 8;
+const MARK_STATE: i32 = MARK + 16;
+const MARK_OPEN: i32 = MARK_STATE + 8 * Mem::COUNT as i32;
+
+const WRITER: i32 = std::mem::offset_of!(Ctx, writer) as i32;
+const NUMBERS: i32 = std::mem::offset_of!(Ctx, numbers) as i32;
 const RECORD_STRIDE: i32 = std::mem::offset_of!(Ctx, record_stride) as i32;
 const SIZE_C: i32 = std::mem::offset_of!(Ctx, size_c) as i32;
-const OFF_C: i32 = std::mem::offset_of!(Ctx, off_c) as i32;
-const TAIL_C: i32 = std::mem::offset_of!(Ctx, tail_c) as i32;
-const BASE_C: i32 = std::mem::offset_of!(Ctx, base_c) as i32;
-const IMAGE: i32 = std::mem::offset_of!(Ctx, image) as i32;
-const ID_OF: i32 = std::mem::offset_of!(Ctx, id_of) as i32;
-const CODE_KF: i32 = std::mem::offset_of!(Ctx, code_kf) as i32;
-const CODE_FIRST: i32 = std::mem::offset_of!(Ctx, code_first) as i32;
 
 /// The run stopped for the tape's room: the host runs it again with the bound's room.
 pub const OVERFLOW: u64 = u64::MAX;
 
-/// Runs again on the bound's tape (`CompiledStream::call`), for the profile.
-pub static ROOM_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The field offsets of `Ctx`.
 const BYTES: i32 = 0;
@@ -130,33 +141,38 @@ const LASTS: i32 = 32;
 const CODES: i32 = 40;
 const TOTALS: i32 = 48;
 const ROWS: i32 = 56;
-const SUPER_NODE: i32 = 64;
-const SUPER_KIND: i32 = 72;
-const OPEN: i32 = 80;
-const RETURNS: i32 = 88;
-const COUNTS: i32 = 96;
-const LASTS_STRIDE: i32 = 104;
-const OUTPUTS: i32 = 112;
-const FRAME_BASE: i32 = 120;
-const FRAME_LAST: i32 = 128;
-const FRAME_LAST_BASE: i32 = 136;
-const HEAD: i32 = 144;
-const LINK: i32 = 152;
-const PLACE: i32 = 160;
-const OUT_ROWS: i32 = 168;
-const OUTPUT_STRIDE: i32 = 176;
-const TOTALS_STRIDE: i32 = 184;
-const TOTALS_MASK: i32 = 192;
-const ROOM_NODES: i32 = 200;
-const ROOM_SUPERS: i32 = 208;
-const ROOM_PUSHES: i32 = 216;
-const STACK_BASE: i32 = 224;
-const STACK_LIMIT: i32 = 232;
-const FRAME_SHIFT: i32 = 240;
-const STATE: i32 = 248;
+const OPEN: i32 = 64;
+const RETURNS: i32 = 72;
+const COUNTS: i32 = 80;
+const LASTS_STRIDE: i32 = 88;
+const OUTPUTS: i32 = 96;
+const FRAME_BASE: i32 = 104;
+const FRAME_LAST: i32 = 112;
+const FRAME_LAST_BASE: i32 = 120;
+const HEAD: i32 = 128;
+const LINK: i32 = 136;
+const PLACE: i32 = 144;
+const OUT_ROWS: i32 = 152;
+const OUTPUT_STRIDE: i32 = 160;
+const TOTALS_STRIDE: i32 = 168;
+const TOTALS_MASK: i32 = 176;
+const ROOM_NODES: i32 = 184;
+const ROOM_PUSHES: i32 = 192;
+const STACK_BASE: i32 = 200;
+const STACK_LIMIT: i32 = 208;
+const FRAME_SHIFT: i32 = 216;
+const STATE: i32 = 224;
 // The offsets are a 64-bit target's: the JIT that reads them runs on none other (wasm32 has none).
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::offset_of!(Ctx, out_rows) == OUT_ROWS as usize && std::mem::offset_of!(Ctx, stack_base) == STACK_BASE as usize && std::mem::offset_of!(Ctx, state) == STATE as usize);
+const _: () = assert!(
+    std::mem::offset_of!(Ctx, rows) == ROWS as usize
+        && std::mem::offset_of!(Ctx, counts) == COUNTS as usize
+        && std::mem::offset_of!(Ctx, out_rows) == OUT_ROWS as usize
+        && std::mem::offset_of!(Ctx, room_pushes) == ROOM_PUSHES as usize
+        && std::mem::offset_of!(Ctx, stack_base) == STACK_BASE as usize
+        && std::mem::offset_of!(Ctx, frame_shift) == FRAME_SHIFT as usize
+        && std::mem::offset_of!(Ctx, state) == STATE as usize
+);
 
 // The working rows (`native_cpu_tape`): a node's key, start and end, 12 bytes. The tape's columns
 // are apart, at the compiled widths.
@@ -220,28 +236,42 @@ impl NodeCol {
 /// Tier 2's entry: `ctx`, the run's end.
 pub type Entry = unsafe extern "C" fn(*const Ctx) -> u64;
 
-/// Keep each tier 2 function's IR (`CompiledStream::ir`), for an ahead-of-time build of the same
-/// code (`clif_rust`).
-pub static KEEP_IR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The most a program writes between two `TOKEN`s: nodes, supertypes and returns pushed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Bounds {
-    pub nodes: u64,
-    pub supers: u64,
-    pub pushes: u64,
-    /// Returns chain: a cycle passes a `RETURN` and no `TOKEN`.
-    pub chains: bool,
-    /// Where returns chain, the most a call popped writes: a token's path writes at most the
-    /// bound above and this for each call still open (the bound is per token over a file, the
-    /// pops paid by the pushes; a path alone pops the calls open when it starts).
-    pub pop_nodes: u64,
-    pub pop_supers: u64,
+/// What a tier 2 run writes its format 16 tape in: the language's table, tier 2's keys numbered in it, the line
+/// terminators its line index ends lines at, and whether it is 16z.
+#[derive(Clone, Copy)]
+pub struct Out16<'a> {
+    pub lang: &'a rerail_tape_format::f16::Lang,
+    pub numbers: &'a Numbers,
+    pub terminators: rerail_tape_format::newlines::Terminators,
+    pub format: rerail_tape_format::Format,
 }
+
+/// A format 16 run's document (`CompiledStream::write16`): its source, its language, the numbers of its codes, in 16z
+/// where `z`, and what writes its newline index (tier 1's bits, or a scan).
+#[derive(Clone, Copy)]
+struct Doc16<'a> {
+    source: &'a [u8],
+    lang: &'a rerail_tape_format::f16::Lang,
+    numbers: &'a Numbers,
+    format: rerail_tape_format::Format,
+    lines: &'a dyn Fn(&mut rerail_tape_format::Vector<u8>),
+}
+
+/// A language's numbers by tier 2's slot keys (`native_cpu_tape::id_slots`, as `native_cpu_tape::commit` keys a
+/// node): what a format 16 run passes each node's number by (decision 0434 §6, R17). `u32::MAX` where the
+/// language's table has none for the key.
+pub struct Numbers(rerail_tape_format::Vector<u32>);
 
 /// A compiled tier-2 program.
 pub struct CompiledStream {
     _module: JITModule,
+    /// The tables a split region's codes read (`SplitParts`), as long as the code.
+    _split: Option<Box<SplitParts>>,
+    /// The tables `TOKEN`'s records read (`Fetch`), as long as the code.
+    _fetch: Option<Box<Fetch>>,
+    /// The refusals a statement does not recover from (`Recovery::limits`), as long as the code.
+    _limits: Box<[u64]>,
     entry: Entry,
     /// The log of the smallest rule function's frame (`Ctx::frame_shift`).
     frame_shift: u64,
@@ -251,13 +281,29 @@ pub struct CompiledStream {
     pub lasts: Option<usize>,
     /// The marks `MARK` tests: a token can be switched on once per mark and once more.
     marks: u64,
+    /// The `TOKEN`s that hold the scan for a region's next part (`parts_pending`), where it is
+    /// read as simdjson's `parse_string`.
+    pub part_scans: Vec<usize>,
+    /// Those whose scan takes each outcome (the closer, the content, a part) straight to the
+    /// place the switch after takes it to (`Onward`): one branch a part, as `parse_string`'s.
+    pub part_onward: Vec<usize>,
+    /// The `CHECK`s a switch's edge makes in the pass that finds the token's end, from the one
+    /// read of its bytes (`fused_check`), as simdjson's `parse_number` validates while reading.
+    pub fused_checks: Vec<usize>,
+    /// The `CHECK`s a switch's edge decides as it compiles, where it takes a known word (an
+    /// atom): the word's bytes, not read again.
+    pub static_checks: Vec<usize>,
     /// The program has `WRAP`: the tape has the frames, chains and preorder columns.
     pub wraps: bool,
-    /// The widths the tape is written at (docs/parser-generators/37), and the language's tag.
+    /// Tier 2's working widths (`WIDTHS`: its sizes'), and the language's tag.
     pub widths: rerail_tape_format::Widths,
     tag: u8,
-    /// The supertype classes the codes carry (`supertype_classes`).
+    /// The supertype classes the codes carry (`supertype_classes`), and a node's by its slot and kind
+    /// (`Structure::super_classes`).
     classes: Vec<u16>,
+    super_classes: Vec<(u16, u16, Vec<u16>)>,
+    /// The kinds that are extras (a code's flag).
+    extras: Vec<u16>,
     /// The program has context beside each return (`has_context`): two return slots a call.
     context: bool,
     pub clif: String,
@@ -271,6 +317,20 @@ pub struct CompiledStream {
     /// Its calls, each of an outlined function made from the same program (`outline`): the
     /// only calls the machine code may have.
     pub own_calls: usize,
+    /// The record stride compiled in (`Cut::stride`): a call reads records of that stride only. `None`: any.
+    pub stride: Option<u64>,
+    /// Of `own_calls`, the calls of a pass over the table's tail (`TableFns`' `shift` and `drop`, a
+    /// wrap's and a dropped node's): none where nothing wraps or is dropped. The others are the
+    /// tape's rare steps (a block's base, a commit of codes, the image's end) and the words'.
+    pub table_passes: usize,
+    /// Of `own_calls`, the calls of a step on the working rows (`TableFns`' `blocks`, `commit`, `uncode`, `finish`, and a
+    /// format 16 run's `pass` and `retag`): none in a direct format 16 run (`direct`).
+    pub row_calls: usize,
+    /// A format 16 run whose nodes go to the writer's ops at their words, with no row (`stream_facts::direct_keys`).
+    pub direct: bool,
+    /// Its most nodes open (`stream_facts::open_bound`): the writer's stack reserved for them up front, so the Rust's
+    /// run checks the stack's room once, where it starts.
+    pub open_bound: Option<u64>,
     /// Its functions of clusters (`compile_cut`: one, the token loop's alone), and their tail
     /// calls of each other: one where a jump left its cluster.
     pub clusters: usize,
@@ -283,135 +343,6 @@ pub struct CompiledStream {
     pub word_bytes: Vec<u32>,
     /// Each word's machine code's ranges in `code_bytes` (its place, start, end), for the shape.
     pub word_ranges: Vec<(u32, u32, u32)>,
-    /// With `KEEP_IR`: each function's IR as Cranelift was given it (its `FuncId`), and the
-    /// entry's id.
-    pub ir: Vec<(u32, cranelift_codegen::ir::Function)>,
-    pub entry_id: u32,
-}
-
-/// Each word's phases (`stream::phases`), over the lowered words: `TAKEN` after a `SPAN`,
-/// `UNTAKEN` after a `TOKEN`; a return lands on its caller's `TOKEN` with the token taken
-/// (`RETURN m=0`) or past it (`m=1`). The verifier checked them on the program.
-pub(crate) fn phases(native: &Structure, pushes: &[u16]) -> Vec<u8> {
-    use crate::stream::{TAKEN, UNTAKEN};
-    let n = native.structural.len();
-    let mut phase = vec![0u8; n];
-    let mut work = vec![(0usize, TAKEN)];
-    while let Some((pc, ph)) = work.pop() {
-        if pc >= n || phase[pc] & ph != 0 {
-            continue;
-        }
-        phase[pc] |= ph;
-        let after = match native.structural[pc].operation {
-            Op::Span { .. } => TAKEN,
-            Op::Token { .. } => UNTAKEN,
-            _ => ph,
-        };
-        match native.structural[pc].operation {
-            Op::Return { again } => work.extend(pushes.iter().map(|&p| if again { (usize::from(p) + 1, UNTAKEN) } else { (usize::from(p), TAKEN) })),
-            Op::Token { .. } => work.push((pc + 1, after)),
-            _ => work.extend(successors(native, pushes, pc).into_iter().map(|q| (q, after))),
-        }
-    }
-    phase
-}
-
-/// Each word's successors, as `stream::validate` reads them, `TOKEN`'s cut.
-pub(crate) fn successors(native: &Structure, pushes: &[u16], pc: usize) -> Vec<usize> {
-    match native.structural[pc].operation {
-        Op::Stop | Op::Accept | Op::Token { .. } => vec![],
-        Op::Goto { target } => vec![usize::from(target)],
-        Op::Switch { table } => {
-            let s = &native.switches[usize::from(table)];
-            let mut out: Vec<usize> = s.all_targets().filter(|&t| t != REFUSE).map(usize::from).collect();
-            out.sort_unstable();
-            out.dedup();
-            out
-        }
-        Op::Return { again } => pushes.iter().map(|&p| usize::from(p) + usize::from(again)).collect(),
-        Op::Word { test: true, .. } | Op::Mark { .. } | Op::Row { .. } | Op::Flag { op: FlagOp::Test, .. } => vec![pc + 1, pc + 2],
-        _ => vec![pc + 1],
-    }
-    .into_iter()
-    .filter(|&n| n < native.structural.len())
-    .collect()
-}
-
-/// Each word's successors within its rule (`Cut::calls`): a call (`PUSH`) goes on at its
-/// return's place and the one after (`RETURN m=1`), its callee called; `RETURN` leaves the
-/// rule; `TOKEN` goes on to the next word.
-pub fn rule_successors(native: &Structure, pc: usize) -> Vec<usize> {
-    match native.structural[pc].operation {
-        Op::Push { target, .. } => vec![usize::from(target), usize::from(target) + 1],
-        Op::Return { .. } => vec![],
-        Op::Token { .. } => vec![pc + 1],
-        _ => successors(native, &[], pc),
-    }
-    .into_iter()
-    .filter(|&n| n < native.structural.len())
-    .collect()
-}
-
-/// The word `pc` runs as, past `GOTO`s.
-pub fn past_gotos(native: &Structure, mut pc: usize) -> usize {
-    for _ in 0..native.structural.len() {
-        match native.structural.get(pc).map(|w| w.operation) {
-            Some(Op::Goto { target }) => pc = usize::from(target),
-            _ => break,
-        }
-    }
-    pc
-}
-
-/// A call's callee: the word after its `PUSH`, past `GOTO`s.
-pub fn callee(native: &Structure, pc: usize) -> usize {
-    past_gotos(native, pc + 1)
-}
-
-/// A rule's native return (`Cut::calls`): to its call's place, or (`RETURN m=1`) the one after:
-/// 0 or 1, one test each (`cbz`, a compare with 1), as a `Result`'s. Any other value a call gives
-/// back is the run's end (accepted, refused, out of room) with its top bit flipped (`ENDED`),
-/// passed on; the driver flips it back.
-pub const RETURNED: u64 = 0;
-/// The top bit, flipped in the run's end values inside the clusters' functions (`RETURNED`).
-pub const ENDED: u64 = 1 << 63;
-
-/// Native calls nested at most this deep (`Cut::calls`): past it, the file is refused (to the
-/// fallback), as the machine's stack is the calls'. A rule's frame is at most about 350 bytes
-/// on `.rerail`: some 360 KB at the most.
-pub const DEPTH: i64 = 1024;
-
-/// With the calls open counted by the machine's stack (`calls_on_stack`): the most of it a run
-/// takes, about `DEPTH` calls of `.rerail`'s largest frames. Past it, a rule function refuses the
-/// file where it is entered (to the fallback), as a stack check in a prologue does.
-pub const STACK_BYTES: i64 = 384 << 10;
-
-/// Whether the machine's stack can count the calls open (`Cut::calls`), as the lean parser's
-/// has no count: no `RETURN` runs with no call open, and no `ACCEPT` within a call. Each by the
-/// words reached at the same depth (`rule_successors`): from the start, no `RETURN`; from
-/// every callee's entry, no `ACCEPT`. So neither needs a check, and the count serves only the
-/// depth (a check where each rule function is entered) and the room for the nodes returns
-/// write (`TOKEN`'s, bounded by the stack's depth).
-pub fn calls_on_stack(native: &Structure) -> bool {
-    let n = native.structural.len();
-    let reach = |from: Vec<usize>| -> Vec<bool> {
-        let mut seen = vec![false; n];
-        let mut todo = from;
-        while let Some(pc) = todo.pop() {
-            if pc >= n || std::mem::replace(&mut seen[pc], true) {
-                continue;
-            }
-            todo.extend(rule_successors(native, pc));
-        }
-        seen
-    };
-    let top = reach(vec![0]);
-    if (0..n).any(|pc| top[pc] && matches!(native.structural[pc].operation, Op::Return { .. })) {
-        return false;
-    }
-    let callees: Vec<usize> = (0..n).filter(|&pc| matches!(native.structural[pc].operation, Op::Push { .. })).map(|pc| callee(native, pc)).collect();
-    let inner = reach(callees);
-    !(0..n).any(|pc| inner[pc] && matches!(native.structural[pc].operation, Op::Accept))
 }
 
 /// The calls open, at most (`calls_on_stack`): the stack's depth below the run's first call,
@@ -426,358 +357,11 @@ fn calls_open_by_stack(f: &mut FunctionBuilder<'_>, ctx: Value) -> Value {
     f.ins().ushr(depth, shift)
 }
 
-/// The program's `Bounds`: the most written between two `TOKEN`s, weighting `OPEN`, `LEAF` and
-/// `WRAP` (a node), `NODE_SUPER` and `PUSH`.
-///
-/// With `TOKEN`'s edges cut, the graph is acyclic unless returns chain (a level ends, and the
-/// one it returns to ends on the same token). Then it is the longest path from the entry or a
-/// `TOKEN` to the next `TOKEN`, each word's found once. Where returns chain, `RETURN`'s edges are
-/// cut too (the verifier's rule: then the graph is acyclic), and the words between two tokens
-/// are a segment from the entry or a `TOKEN`, segments from a return's landing to a `RETURN`,
-/// one per call popped, and a last segment. A file pops at most the calls it makes, so the
-/// chain's segments are counted once per call: the bound is per token, as the tape sizes it.
-pub fn bounds(native: &Structure) -> Bounds {
-    let n = native.structural.len();
-    let pushes = push_targets(native);
-    let token = |pc: usize| matches!(native.structural[pc].operation, Op::Token { .. });
-    let weight = |pc: usize| match native.structural[pc].operation {
-        Op::Open { .. } | Op::Leaf { .. } | Op::Wrap { .. } => Bounds { nodes: 1, ..Bounds::default() },
-        Op::NodeSuper { .. } => Bounds { supers: 1, ..Bounds::default() },
-        Op::Push { .. } => Bounds { pushes: 1, ..Bounds::default() },
-        _ => Bounds::default(),
-    };
-    let max = |a: Bounds, b: Bounds| Bounds { nodes: a.nodes.max(b.nodes), supers: a.supers.max(b.supers), pushes: a.pushes.max(b.pushes), ..Bounds::default() };
-    let add = |a: Bounds, b: Bounds| Bounds { nodes: a.nodes + b.nodes, supers: a.supers + b.supers, pushes: a.pushes + b.pushes, ..Bounds::default() };
-    let cut = |pc: usize, cut_return: bool| -> Vec<usize> {
-        if cut_return && matches!(native.structural[pc].operation, Op::Return { .. }) {
-            return vec![];
-        }
-        successors(native, &pushes, pc).into_iter().filter(|&s| !token(s)).collect()
-    };
-    // Whether the graph with `TOKEN`'s edges cut has a cycle: 1 on the path, 2 done.
-    let chains = {
-        let mut mark = vec![0u8; n];
-        let mut cyclic = false;
-        for root in 0..n {
-            if mark[root] != 0 || cyclic {
-                continue;
-            }
-            let mut stack: Vec<(usize, Vec<usize>)> = vec![(root, cut(root, false))];
-            mark[root] = 1;
-            while let Some((pc, next)) = stack.last_mut() {
-                match next.pop() {
-                    Some(q) if mark[q] == 1 => {
-                        cyclic = true;
-                        break;
-                    }
-                    Some(q) if mark[q] == 0 => {
-                        mark[q] = 1;
-                        let s = cut(q, false);
-                        stack.push((q, s));
-                    }
-                    Some(_) => {}
-                    None => {
-                        mark[*pc] = 2;
-                        stack.pop();
-                    }
-                }
-            }
-        }
-        cyclic
-    };
-    // Each word's longest path on (`.0`), and its longest on to a `RETURN` (`.1`), the graph
-    // acyclic: memoized, depth first, without recursion.
-    let longest = |cut_return: bool| -> Vec<(Bounds, Option<Bounds>)> {
-        let mut memo: Vec<Option<(Bounds, Option<Bounds>)>> = vec![None; n];
-        for root in 0..n {
-            let mut stack = vec![(root, false)];
-            while let Some((pc, expanded)) = stack.pop() {
-                if memo[pc].is_some() {
-                    continue;
-                }
-                let next = cut(pc, cut_return);
-                if !expanded {
-                    stack.push((pc, true));
-                    stack.extend(next.iter().filter(|&&q| memo[q].is_none()).map(|&q| (q, false)));
-                    continue;
-                }
-                let own = weight(pc);
-                let is_return = matches!(native.structural[pc].operation, Op::Return { .. });
-                let (mut any, mut to_return) = (Bounds::default(), is_return.then(Bounds::default));
-                for q in next {
-                    let (a, r) = memo[q].expect("a successor first");
-                    any = max(any, a);
-                    to_return = match (to_return, r) {
-                        (Some(x), Some(y)) => Some(max(x, y)),
-                        (x, y) => x.or(y),
-                    };
-                }
-                memo[pc] = Some((add(own, any), to_return.map(|r| add(own, r))));
-            }
-        }
-        memo.into_iter().map(|m| m.expect("every word")).collect()
-    };
-    // From the entry, and from the word after each `TOKEN` (whose own edges are cut).
-    let froms: Vec<usize> = (0..n).filter(|&pc| pc == 0 && !token(pc)).chain((0..n).filter(|&pc| token(pc) && pc + 1 < n).map(|pc| pc + 1)).filter(|&pc| !token(pc)).collect();
-    let paths = longest(chains);
-    let over = |at: &[usize], f: &dyn Fn(&(Bounds, Option<Bounds>)) -> Bounds| at.iter().fold(Bounds::default(), |b, &pc| max(b, f(&paths[pc])));
-    let first = over(&froms, &|p| p.0);
-    if !chains {
-        return first;
-    }
-    // Where a return lands: a state's `SWITCH` (`m=1`; `m=0` lands on its `TOKEN`).
-    let landings: Vec<usize> = pushes.iter().map(|&p| usize::from(p) + 1).filter(|&pc| pc < n && !token(pc)).collect();
-    let last = over(&landings, &|p| p.0);
-    let chain = over(&landings, &|p| p.1.unwrap_or_default());
-    let calls = first.pushes + last.pushes;
-    let times = |x: u64, k: u64| x * k;
-    Bounds { nodes: first.nodes + last.nodes + times(chain.nodes, calls), supers: first.supers + last.supers + times(chain.supers, calls), pushes: calls, chains: true, pop_nodes: chain.nodes, pop_supers: chain.supers }
-}
-
-/// The places `PUSH` names, sorted: where a `RETURN` can go.
-pub fn push_targets(native: &Structure) -> Vec<u16> {
-    let mut out: Vec<u16> = native
-        .structural
-        .iter()
-        .filter_map(|b| match b.operation {
-            Op::Push { target, .. } => Some(target),
-            _ => None,
-        })
-        .collect();
-    out.sort_unstable();
-    out.dedup();
-    out
-}
-
-/// The machine's state, as variables.
-/// Tier 2's state, each a slot of the function's stack frame: a word loads what it reads and
-/// stores what it writes. Not SSA variables, which every block where paths meet carries (as
-/// block parameters, moved and spilled at each join): the state in memory is a fifth less code
-/// and no slower (docs/parser-generators/27-tier-2-table-spike.md).
-#[derive(Clone, Copy)]
-enum Mem {
-    /// The supertypes written.
-    Supers,
-    /// The deferred extras' leaves at the table's end.
-    Pending,
-    /// While leaves are pending, the end of the token before them: a node closed then ends there.
-    Keep,
-    /// The node the last wrap moved.
-    Moved,
-    /// A shared arm's target, as an index into its body's (`shared_runs`).
-    Sel,
-    /// A shared arm's words' distance from its body's first place's, for a refusal there.
-    Shift,
-    /// With wraps: the last node made at the innermost open node's level, one more than its
-    /// row (0: none). Only the innermost level's is ever read, and each change of level writes
-    /// the new one's: a field, not a column by depth.
-    LastMade,
-    /// The level's word (`REMEMBER`) and flags (`FLAG`), kept beside each call's return.
-    Word,
-    Flags,
-    /// The next token's index into the extract.
-    Next,
-    /// The mask's word `lw`'s bits not yet taken; before the first word, `lw` is -1 (no bits).
-    Taken,
-    Lw,
-    /// The token's bytes, and the next token's start (or the file's end).
-    Start,
-    End,
-    Limit,
-    /// The end of the token before.
-    LastEnd,
-    /// 1 at the stream's end.
-    AtEnd,
-    /// The nodes made, the nodes open, the calls made and not returned.
-    Nodes,
-    Open,
-    Ret,
-    /// 1 once the token's bytes are taken (`SPAN`): `TOKEN` then takes the next.
-    Need,
-    /// The marks not yet taken or passed at this token, a bit each.
-    Live,
-    /// The count of tokens (`COUNT`).
-    Depth,
-    /// The tape: the last block's base; the nodes committed (their codes written) and the
-    /// codes; the flags of values that did not fit their widths (`native_cpu_tape::WIDE_OFF`).
-    BlockBase,
-    Coded,
-    Codes,
-    Wide,
-}
-
-impl Mem {
-    const COUNT: u32 = 27;
-}
-
-/// `Ctx::state`'s slots (`rust_stream` writes `Ctx` field for field).
-pub(crate) const STATE_SLOTS: usize = Mem::COUNT as usize;
-
-/// The fields a rule's function holds in registers (`Cut::held`) and passes to its calls, given
-/// back with their results (`Cut::pass`): none. The whole state stays in memory, read and
-/// written where used, as the lean parser's `&mut self` fields are: it reloads `self.i` and the
-/// token where it tests them, and keeps nothing live across a rule. Held and passed, the
-/// token's code, start, end and end flag were live through every block and spilled (15,133
-/// stack loads over `.rerail`'s tier 2, against 161 in the lean parser).
-pub const HELD_IN_RULES: [u32; 0] = [];
-
-/// A compare tree over a byte (or a place), as rustc lowers a `match` (LLVM's switch lowering):
-/// `runs` are runs of one target (the first from 0, the last on to `end`, past every value the
-/// switch reads: 256 for a byte). The target with the most runs is the default; the tree is over
-/// the other runs alone (the cases), split at the middle, each side knowing the range its value
-/// is in; a case is one test at its leaf (an equality, a bound, or a range), and a value in no
-/// case goes to the default. A switch that expects one kind is one compare, as `expect(kind)`.
-/// Cases of at most three targets within 64 values are bit tests, as LLVM's: one shift, then a
-/// mask a target.
-fn dispatch(f: &mut FunctionBuilder<'_>, x: Value, runs: &[(u32, Block)], end: u64) {
-    let ends: Vec<u64> = runs.iter().skip(1).map(|r| u64::from(r.0)).chain([end]).collect();
-    let spans: Vec<(u64, u64, Block)> = runs.iter().zip(&ends).enumerate().map(|(i, (r, &e))| (if i == 0 { 0 } else { u64::from(r.0) }, e, r.1)).filter(|&(a, b, _)| a < b).collect();
-    // The default: the target with the most runs (the first such).
-    let mut count: Vec<(Block, usize)> = Vec::new();
-    for &(_, _, b) in &spans {
-        match count.iter_mut().find(|(x, _)| *x == b) {
-            Some(c) => c.1 += 1,
-            None => count.push((b, 1)),
-        }
-    }
-    let default = count.iter().max_by_key(|&&(_, n)| n).map(|&(b, _)| b).expect("a run");
-    let cases: Vec<(u64, u64, Block)> = spans.into_iter().filter(|&(_, _, b)| b != default).collect();
-    let clusters = clusters(&cases);
-    cases_tree(f, x, 0, end, &clusters, default);
-}
-
-/// A leaf of `dispatch`'s tree: the values `a..b`, to one target (`Range`), or tested by bits
-/// (`Bits`: each target with its mask over `x - a`; a value in none goes to the default).
-enum Cluster {
-    Range(u64, u64, Block),
-    Bits(u64, u64, Vec<(Block, u64)>),
-}
-
-impl Cluster {
-    fn start(&self) -> u64 {
-        match *self {
-            Cluster::Range(a, ..) | Cluster::Bits(a, ..) => a,
-        }
-    }
-}
-
-/// `cases` (rising, apart) as clusters: from each case on, the longest run of cases within 64
-/// values and of at most three targets, as bit tests where LLVM finds them worth it (one
-/// target and 3 compares saved, two and 5, three and 6: a range counting two), else the case.
-fn clusters(cases: &[(u64, u64, Block)]) -> Vec<Cluster> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < cases.len() {
-        let mut best = None;
-        let (mut dests, mut cmps): (Vec<Block>, usize) = (Vec::new(), 0);
-        for j in i..cases.len() {
-            let (a, b, t) = cases[j];
-            if b - cases[i].0 > 64 || b == u64::MAX {
-                break;
-            }
-            if !dests.contains(&t) {
-                if dests.len() == 3 {
-                    break;
-                }
-                dests.push(t);
-            }
-            cmps += if b == a + 1 { 1 } else { 2 };
-            let worth = match dests.len() {
-                1 => cmps >= 3,
-                2 => cmps >= 5,
-                _ => cmps >= 6,
-            };
-            if worth {
-                best = Some(j);
-            }
-        }
-        match best {
-            Some(j) => {
-                let base = cases[i].0;
-                let mut masks: Vec<(Block, u64)> = Vec::new();
-                for &(a, b, t) in &cases[i..=j] {
-                    let m = (a..b).fold(0u64, |m, v| m | 1 << (v - base));
-                    match masks.iter_mut().find(|(x, _)| *x == t) {
-                        Some(x) => x.1 |= m,
-                        None => masks.push((t, m)),
-                    }
-                }
-                // The target with the most values first, as LLVM orders them.
-                masks.sort_by_key(|&(_, m)| std::cmp::Reverse(m.count_ones()));
-                out.push(Cluster::Bits(base, cases[j].1, masks));
-                i = j + 1;
-            }
-            None => {
-                let (a, b, t) = cases[i];
-                out.push(Cluster::Range(a, b, t));
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
-/// `dispatch`'s tree over `cases` for a value known to be in `lo..hi`.
-fn cases_tree(f: &mut FunctionBuilder<'_>, x: Value, lo: u64, hi: u64, cases: &[Cluster], default: Block) {
-    match cases {
-        [] => {
-            f.ins().jump(default, &[]);
-        }
-        [Cluster::Range(a, b, to)] => {
-            let (a, b, to) = (*a, *b, *to);
-            let inside = if a <= lo && b >= hi {
-                f.ins().jump(to, &[]);
-                return;
-            } else if a <= lo {
-                f.ins().icmp_imm(IntCC::UnsignedLessThan, x, b as i64)
-            } else if b >= hi {
-                f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, x, a as i64)
-            } else if b == a + 1 {
-                f.ins().icmp_imm(IntCC::Equal, x, a as i64)
-            } else {
-                let d = f.ins().iadd_imm(x, -(a as i64));
-                f.ins().icmp_imm(IntCC::UnsignedLessThan, d, (b - a) as i64)
-            };
-            f.ins().brif(inside, to, &[], default, &[]);
-        }
-        [Cluster::Bits(a, b, masks)] => {
-            let (a, b) = (*a, *b);
-            let d = if a == 0 { x } else { f.ins().iadd_imm(x, -(a as i64)) };
-            if a > lo || b < hi {
-                let tests = f.create_block();
-                let inside = f.ins().icmp_imm(IntCC::UnsignedLessThan, d, (b - a) as i64);
-                f.ins().brif(inside, tests, &[], default, &[]);
-                f.switch_to_block(tests);
-            }
-            let one = f.ins().iconst(types::I64, 1);
-            let bit = f.ins().ishl(one, d);
-            // Every value of the cluster some target's: the last target needs no test.
-            let full = (a.max(lo)..b.min(hi)).all(|v| masks.iter().any(|&(_, m)| m >> (v - a) & 1 != 0));
-            for (k, &(to, m)) in masks.iter().enumerate() {
-                if full && k + 1 == masks.len() {
-                    f.ins().jump(to, &[]);
-                    return;
-                }
-                let next = if k + 1 == masks.len() { default } else { f.create_block() };
-                let t = f.ins().band_imm(bit, m as i64);
-                f.ins().brif(t, to, &[], next, &[]);
-                if next != default {
-                    f.switch_to_block(next);
-                }
-            }
-        }
-        _ => {
-            let mid = cases.len() / 2;
-            let pivot = cases[mid].start();
-            let (low, high) = (f.create_block(), f.create_block());
-            let below = f.ins().icmp_imm(IntCC::UnsignedLessThan, x, pivot as i64);
-            f.ins().brif(below, low, &[], high, &[]);
-            f.switch_to_block(low);
-            cases_tree(f, x, lo, pivot, &cases[..mid], default);
-            f.switch_to_block(high);
-            cases_tree(f, x, pivot, hi, &cases[mid..], default);
-        }
-    }
+/// `TOKEN`, taking a token: clears the once-per-token `Mem::Lost` guard (the lost extra was
+/// already edited in place to zero width at the token's start by `Op::LoseLast`).
+fn lost_leaf(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, _t: Table<'_>, _wrapping: bool) {
+    let zero = f.ins().iconst(types::I64, 0);
+    (e.set)(f, Mem::Lost, zero);
 }
 
 /// `dispatch` weighted by a profile: a run with half the weight or more is tested first (one
@@ -866,6 +450,14 @@ fn outline(module: &mut JITModule, name: &str, params: usize, returns: usize, pi
     for _ in 0..returns {
         signature.returns.push(AbiParam::new(types::I64));
     }
+    // A cold helper preserves the caller's general registers (`preserve_most`, the vendored
+    // Cranelift's): the caller's loop state stays in its registers across the call, where the
+    // platform's convention leaves it 10 (x19 to x28) and spills the rest around every call.
+    // Its returns are in the two registers the convention gives up.
+    #[cfg(cranelift_preserve_most)]
+    if returns <= 2 {
+        signature.call_conv = cranelift_codegen::isa::CallConv::PreserveMost;
+    }
     let id = module.declare_function(name, Linkage::Local, &signature).map_err(|e| {
         if std::env::var_os("RERAIL_DEBUG_STREAM").is_some() {
             eprintln!("tier 2's own function {name}: {e:?}");
@@ -893,6 +485,15 @@ fn outline(module: &mut JITModule, name: &str, params: usize, returns: usize, pi
     Ok((id, signature, func))
 }
 
+/// A leaf word's shape (`leaf_word`, `WordFn::Leaf`): whether its field is deferred, whether the pending extras
+/// follow it, and where it reads its token's end.
+#[derive(Clone, Copy)]
+struct LeafShape {
+    deferred: bool,
+    extra: bool,
+    end: EndAt,
+}
+
 /// Where an outlined word reads its token's end (`Lowering::token_end`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum EndAt {
@@ -911,8 +512,9 @@ enum EndAt {
 enum WordFn {
     /// `by_word`: a keyword's leaf, its kind its token's word's (`WORD_KIND`).
     Leaf { deferred: bool, extra: bool, end: EndAt, by_word: bool },
-    Open,
-    Close { this: bool, end: EndAt },
+    /// `attached`: at the end of the record before the token (`OPEN m=1`).
+    Open { attached: bool },
+    Close { this: bool, end: EndAt, deep: bool },
     Wrap,
     /// `RETAG m=1`: the node the last wrap moved.
     RetagMoved { remembered: bool },
@@ -920,6 +522,10 @@ enum WordFn {
     Made { retag: bool, remembered: bool, dead: bool, unset: bool },
     /// `RETAG`: the innermost open node.
     Here,
+    /// A direct format 16 run's (`Table::direct`): a node's word, its supertypes' key bits; a leaf's, its end.
+    Open16 { classes: u32, attached: bool },
+    Leaf16 { end: EndAt, by_word: bool, classes: u32 },
+    Close16 { this: bool, end: EndAt },
     /// `MERGE m=1`.
     Fold,
     /// `REMEMBER #WORD_KIND`: the level's word, its token's word's kind.
@@ -982,18 +588,48 @@ fn own_word(f: &mut FunctionBuilder<'_>, p: &[Value], refuses: bool, body: &dyn 
     }
 }
 
+/// The token's record (`Next` one past it) and its first byte (`Start`).
+fn token_at(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>) -> (Value, Value) {
+    let next = (e.get)(f, Mem::Next);
+    let s = (e.get)(f, Mem::Start);
+    (f.ins().iadd_imm(next, -1), s)
+}
+
+/// The gap marks tier 2 asks of the bytes (`native_cpu_block::lazy_marks`) where a token mark's element reads one
+/// (`with M`, `without M`): the CPU's tier 1 sets none of their bits. Each its order, its mask's output, its `unless
+/// after` words and its token tests' bit (`lazy_coded`); the extras' mark.
+struct Lazy<'a> {
+    bw: crate::native_cpu_bytes::Bytewise<'a>,
+    marks: Vec<(u8, u16, Vec<u16>, Option<u8>)>,
+    extra: Option<u8>,
+}
+
+impl<'a> Lazy<'a> {
+    fn of(block: &'a crate::block_native::BlockNative) -> Option<Self> {
+        let r = block.records.as_ref()?;
+        let bw = crate::native_cpu_bytes::Bytewise::of(block);
+        let coded = crate::native_cpu_block::lazy_coded(r);
+        let marks = crate::native_cpu_block::lazy_marks(r, &|o| bw.can(o))
+            .into_iter()
+            .map(|(k, o)| (k, o, r.unless.iter().filter(|&&(m, _)| m == k).map(|&(_, w)| w).collect(), (coded >> k & 1 == 1).then_some(k)))
+            .collect();
+        Some(Lazy { bw, marks, extra: r.extra })
+    }
+
+    fn bits(&self) -> u32 {
+        self.marks.iter().fold(0, |a, m| a | 1 << m.0)
+    }
+}
+
 /// Whether gap mark `o`'s mask has a bit from the byte after the grammar token before's first
-/// to the token's (`records::gap_marks`), 1 or 0: the records before past the extras (a stated
+/// to record `here`'s, which starts at `s` (`records::gap_marks`), 1 or 0: the records before past the extras (a stated
 /// loop, `Step::Token`), none where that token's word is an `unless after` one; then the mask's
-/// words from the bytes (`native_cpu_bytes`), a stated loop of words. `next` and `s` are the
-/// state's `Next` and `Start`, its caller's: arguments, as a check's (`Op::Check`), since the
-/// state is in `ctx` only in clusters (one function keeps it in a stack slot, a cut's `held`
-/// fields in registers).
+/// words from the bytes (`native_cpu_bytes`), a stated loop of words. The token's record, or any a token mark reads
+/// (`Lazy`), as the lean parser asks whether a word is on its line.
 #[allow(clippy::too_many_arguments)]
-fn lazy_mark(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, bw: &crate::native_cpu_bytes::Bytewise<'_>, o: u16, extra: Option<u8>, unless: &[u16], coded: Option<u8>, next: Value, s: Value, heads: &mut Vec<(Block, Step)>) -> Value {
+fn lazy_mark(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, bw: &crate::native_cpu_bytes::Bytewise<'_>, o: u16, extra: Option<u8>, unless: &[u16], coded: Option<u8>, here: Value, s: Value, heads: &mut Vec<(Block, Step)>) -> Value {
     let flags = MemFlags::trusted();
     let (codes, starts, bytes, len) = ((e.ctx)(f, CODES), (e.ctx)(f, STARTS), (e.ctx)(f, BYTES), (e.ctx)(f, LEN));
-    let here = f.ins().iadd_imm(next, -1);
     let zero = f.ins().iconst(types::I64, 0);
     let one = f.ins().iconst(types::I64, 1);
     let (back, none, found, done) = (f.create_block(), f.create_block(), f.create_block(), f.create_block());
@@ -1094,7 +730,7 @@ fn lazy_mark(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, bw: &crate::native_cp
 /// at a bit, else 0. No loop over bits or bytes. The token's start and end are passed: the
 /// state may be the caller's variables.
 #[allow(clippy::too_many_arguments)]
-fn check_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, c: &crate::program::LocalCheck, form: &crate::rust_stream::WordForm, output: usize, bytewise: Option<&crate::native_cpu_bytes::Bytewise<'_>>, start: Value, limit: Value, heads: &mut Vec<(Block, Step)>) -> Value {
+fn check_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, c: &crate::program::LocalCheck, form: &crate::stream_facts::WordForm, output: usize, bytewise: Option<&crate::native_cpu_bytes::Bytewise<'_>>, start: Value, limit: Value, heads: &mut Vec<(Block, Step)>) -> Value {
     let (outputs_p, stride, lasts_stride) = ((e.ctx)(f, OUTPUTS), (e.ctx)(f, OUTPUT_STRIDE), (e.ctx)(f, LASTS_STRIDE));
     let (bytes, len) = ((e.ctx)(f, BYTES), (e.ctx)(f, LEN));
     let consts = crate::native_cpu_block::Consts::make(f);
@@ -1163,10 +799,393 @@ fn check_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, c: &crate::program::
     f.block_params(done)[0]
 }
 
+/// A token's check (`LocalCheck::token`, decision 0398) over the token's own bytes, as
+/// simdjson's stage 2 parses a number: a loop over the token's 64-byte windows from its first
+/// byte (a stated loop, `Step::Block`; one turn for a token of 64 bytes or fewer). Each window's
+/// ops are `token_window`'s: a `prev` reads its operand's word from the window before, a `fill`
+/// its carry. 1 where the check holds at a place of the token, else 0. No loop over bits or
+/// bytes. The file is readable 64 bytes past its end (`local_classes`), and the places past the
+/// token are cut from the test; they reach no earlier place. A token of 16 bytes or fewer is
+/// checked in its arm (`token_check_short`); this is the rest.
+#[allow(clippy::too_many_arguments)]
+fn token_check_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, c: &crate::program::LocalCheck, form: &crate::stream_facts::WordForm, start: Value, limit: Value, next: Value, heads: &mut Vec<(Block, Step)>) -> Value {
+    use crate::program::LocalOp as L;
+    let bytes = (e.ctx)(f, BYTES);
+    let consts = crate::native_cpu_block::Consts::make(f);
+    let n = f.ins().isub(limit, start);
+    // The tokens' ends before it, once (decision 0428).
+    let ended = (c.back != 0).then(|| {
+        let (lasts, stride) = ((e.ctx)(f, LASTS), (e.ctx)(f, RECORD_STRIDE));
+        ended_word(f, lasts, stride, next, start, c.back)
+    });
+    // The carried words: each `prev`'s operand, the window before's; each `fill`'s carry.
+    let carried = token_carried(c);
+    let fills: Vec<usize> = (0..c.ops.len()).filter(|&k| matches!(c.ops[k], L::Fill(..))).collect();
+    let (turn, done) = (f.create_block(), f.create_block());
+    f.append_block_param(turn, types::I64);
+    for _ in 0..carried.len() + fills.len() {
+        f.append_block_param(turn, types::I64);
+    }
+    f.append_block_param(done, types::I64);
+    let zero = f.ins().iconst(types::I64, 0);
+    let first: Vec<BlockArg> = std::iter::repeat_n(BlockArg::from(zero), 1 + carried.len() + fills.len()).collect();
+    f.ins().jump(turn, &first);
+    f.switch_to_block(turn);
+    heads.push((turn, Step::Block));
+    let params = f.block_params(turn).to_vec();
+    let (j, before, cin) = (params[0], &params[1..1 + carried.len()], &params[1 + carried.len()..]);
+    let p = f.ins().ishl_imm(j, 6);
+    // The window's first place: `back` bytes before the token in the first (decision 0428).
+    let at = f.ins().iadd(start, p);
+    let (from, pre) = frame_begin(f, at, c.back);
+    let at = f.ins().iadd(bytes, from);
+    let vectors: Vec<Value> = [0, 16, 32, 48].iter().map(|&off| f.ins().load(types::I8X16, MemFlags::trusted(), at, off)).collect();
+    // Places of the window left in the token, and in the frame (`delay` more): 64 or more for
+    // all of them.
+    let left = f.ins().isub(n, p);
+    let left = f.ins().iadd_imm(left, i64::from(c.back));
+    let frame = f.ins().iadd_imm(left, i64::from(c.delay));
+    let is_first = f.ins().icmp_imm(IntCC::Equal, j, 0);
+    let len = (e.ctx)(f, LEN);
+    let file_left = f.ins().isub(len, start);
+    let file_left = f.ins().isub(file_left, p);
+    let file_left = f.ins().iadd_imm(file_left, i64::from(c.back));
+    let back = ended.map(|ended| Back { pre, ended });
+    let v = token_window(f, c, form, &consts, &vectors, Some(is_first), left, file_left, Some((&carried, before)), Some((&fills, cin)), back, None);
+    // The places tested: the frame's, from `delay` on.
+    let (ones, one) = (f.ins().iconst(types::I64, -1), f.ins().iconst(types::I64, 1));
+    let full = f.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, frame, 64);
+    let below = f.ins().ishl(one, frame);
+    let below = f.ins().iadd_imm(below, -1);
+    let valid = f.ins().select(full, ones, below);
+    let from = f.ins().iconst(types::I64, -1i64 << (c.delay + c.back));
+    let from = f.ins().select(is_first, from, ones);
+    let valid = f.ins().band(valid, from);
+    let hit = f.ins().band(v[c.ops.len() - 1], valid);
+    let (next, holds) = (f.create_block(), f.ins().iconst(types::I64, 1));
+    f.ins().brif(hit, done, &[BlockArg::from(holds)], next, &[]);
+    f.switch_to_block(next);
+    let j1 = f.ins().iadd_imm(j, 1);
+    let mut args: Vec<BlockArg> = vec![BlockArg::from(j1)];
+    args.extend(carried.iter().map(|&a| BlockArg::from(v[a])));
+    for &k in &fills {
+        let out = f.ins().ushr_imm(v[k], 63);
+        args.push(BlockArg::from(out));
+    }
+    let more = f.ins().icmp_imm(IntCC::SignedGreaterThan, frame, 64);
+    f.ins().brif(more, turn, &args, done, &[BlockArg::from(zero)]);
+    f.switch_to_block(done);
+    f.block_params(done)[0]
+}
+
+/// A token's check on a token of `n` bytes, 1 to 16, in its arm: one load of its 16 bytes, one
+/// vector a table, its ops on 16 places with nothing carried in (the token's one window). Not 0
+/// where the check holds at a place of the token. Most numbers are this short: the check costs
+/// its classes and ops, with no call and no loop (decision 0398).
+/// A check that reads before its token (decision 0428) loads from `back` bytes before it, and
+/// takes the tokens' ends there (`ended`, `ended_word`).
+#[allow(clippy::too_many_arguments)]
+fn token_check_short(f: &mut FunctionBuilder<'_>, c: &crate::program::LocalCheck, form: &crate::stream_facts::WordForm, bytes: Value, len: Value, start: Value, n: Value, ended: Option<Value>) -> Value {
+    let consts = crate::native_cpu_block::Consts::make(f);
+    let (from, pre) = frame_begin(f, start, c.back);
+    let at = f.ins().iadd(bytes, from);
+    let vector = f.ins().load(types::I8X16, MemFlags::trusted(), at, 0);
+    let begin = f.ins().iadd_imm(start, -i64::from(c.back));
+    let file_left = f.ins().isub(len, begin);
+    let left = f.ins().iadd_imm(n, i64::from(c.back));
+    let back = (c.back != 0).then(|| Back { pre, ended: ended.unwrap_or_else(|| f.ins().iconst(types::I64, 0)) });
+    let v = token_window(f, c, form, &consts, &[vector], None, left, file_left, None, None, back, None);
+    // Places `back + delay` to `back + n + delay`.
+    let one = f.ins().iconst(types::I64, 1);
+    let below = f.ins().ishl(one, n);
+    let valid = f.ins().iadd_imm(below, -1);
+    let shift = i64::from(c.delay) + i64::from(c.back);
+    let valid = if shift == 0 { valid } else { f.ins().ishl_imm(valid, shift) };
+    f.ins().band(v[c.ops.len() - 1], valid)
+}
+
+/// Whether byte `b` (a word) is in `set`: its word of the set, by the byte's top two bits.
+fn byte_in(f: &mut FunctionBuilder<'_>, b: Value, set: [u64; 4]) -> Value {
+    let hi = f.ins().ushr_imm(b, 6);
+    let mut word = f.ins().iconst(types::I64, set[0] as i64);
+    for (q, &w) in set.iter().enumerate().skip(1) {
+        if w == set[0] {
+            continue;
+        }
+        let is = f.ins().icmp_imm(IntCC::Equal, hi, q as i64);
+        let wv = f.ins().iconst(types::I64, w as i64);
+        word = f.ins().select(is, wv, word);
+    }
+    let lo = f.ins().band_imm(b, 63);
+    let bit = f.ins().ushr(word, lo);
+    f.ins().band_imm(bit, 1)
+}
+
+/// A token's check that reads before its token (`LocalCheck::back`, decision 0428), in a window:
+/// `pre`, the window's places before the file (its bytes loaded from the file's first); `ended`,
+/// bit `p` where a token before this one ends at the frame's place `p` (`ended_word`).
+#[derive(Clone, Copy)]
+struct Back {
+    pre: Value,
+    ended: Value,
+}
+
+/// Op `k`'s byte set's bits over the window (`LocalOp::Bytes`), from its table's classes.
+fn token_bytes(f: &mut FunctionBuilder<'_>, form: &crate::stream_facts::WordForm, consts: &crate::native_cpu_block::Consts, vectors: &[Value], tables: &mut std::collections::HashMap<usize, Vec<Value>>, k: usize) -> Value {
+    match form.class_of[&k] {
+        (_, 0) => f.ins().iconst(types::I64, 0),
+        (ti, bits) => {
+            let t = token_classes(f, form, consts, vectors, tables, ti);
+            let mask = {
+                let b = f.ins().iconst(types::I8, i64::from(bits));
+                f.ins().splat(types::I8X16, b)
+            };
+            let zero16 = {
+                let z = f.ins().iconst(types::I8, 0);
+                f.ins().splat(types::I8X16, z)
+            };
+            let parts: Vec<Value> = t
+                .iter()
+                .map(|&x| {
+                    let y = f.ins().band(x, mask);
+                    f.ins().icmp(IntCC::NotEqual, y, zero16)
+                })
+                .collect();
+            crate::native_cpu_block::bitmask(f, &parts, consts.weights)
+        }
+    }
+}
+
+/// Where a token's check's frame begins, `back` bytes before the token at `start`: the place
+/// to load from (the file's first byte, where it begins before the file), and the places before
+/// the file (decision 0428).
+fn frame_begin(f: &mut FunctionBuilder<'_>, start: Value, back: u8) -> (Value, Value) {
+    let zero = f.ins().iconst(types::I64, 0);
+    if back == 0 {
+        return (start, zero);
+    }
+    let from = f.ins().iadd_imm(start, -i64::from(back));
+    let before = f.ins().icmp_imm(IntCC::SignedLessThan, from, 0);
+    let at = f.ins().select(before, zero, from);
+    let neg = f.ins().ineg(from);
+    let pre = f.ins().select(before, neg, zero);
+    (at, pre)
+}
+
+/// A token's check's `Ended` (decision 0428): bit `p` (under `back`) where a token before the
+/// one at `start` has its last byte at `start - back + p`. From the records before it, read
+/// from the last (`next - 1` is the token's own): at most `back` of them end there, each a byte
+/// or more. Unrolled, no branch; a record before the first is none.
+fn ended_word(f: &mut FunctionBuilder<'_>, lasts: Value, stride: Value, next: Value, start: Value, back: u8) -> Value {
+    let (zero, one) = (f.ins().iconst(types::I64, 0), f.ins().iconst(types::I64, 1));
+    let from = f.ins().iadd_imm(start, -i64::from(back));
+    let mut word = zero;
+    for j in 1..=i64::from(back) {
+        let at = f.ins().iadd_imm(next, -1 - j);
+        let some = f.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, at, 0);
+        let at = f.ins().select(some, at, zero);
+        let off = f.ins().imul(at, stride);
+        let addr = f.ins().iadd(lasts, off);
+        let last = f.ins().uload32(MemFlags::trusted(), addr, 0);
+        let p = f.ins().isub(last, from);
+        let inside = f.ins().icmp_imm(IntCC::UnsignedLessThan, p, i64::from(back));
+        let hit = f.ins().band(some, inside);
+        let bit = f.ins().ishl(one, p);
+        let bit = f.ins().select(hit, bit, zero);
+        word = f.ins().bor(word, bit);
+    }
+    word
+}
+
+/// Table `ti`'s classes of the window's bytes, a vector each, made once.
+fn token_classes(f: &mut FunctionBuilder<'_>, form: &crate::stream_facts::WordForm, consts: &crate::native_cpu_block::Consts, vectors: &[Value], tables: &mut std::collections::HashMap<usize, Vec<Value>>, ti: usize) -> Vec<Value> {
+    if let Some(t) = tables.get(&ti) {
+        return t.clone();
+    }
+    let (lo, hi) = &form.tables[ti];
+    let hl = f.func.dfg.constants.insert(cranelift_codegen::ir::ConstantData::from(&lo[..]));
+    let hh = f.func.dfg.constants.insert(cranelift_codegen::ir::ConstantData::from(&hi[..]));
+    let (tlo, thi) = (f.ins().vconst(types::I8X16, hl), f.ins().vconst(types::I8X16, hh));
+    // The bytes' nibbles, split once for every table (kept under `NIBBLES`: low, high a vector).
+    const NIBBLES: usize = usize::MAX;
+    tables.entry(NIBBLES).or_insert_with(|| vectors.iter().flat_map(|&b| [f.ins().band(b, consts.nibble), f.ins().ushr_imm(b, 4)]).collect());
+    let split = tables[&NIBBLES].clone();
+    let t: Vec<Value> = split
+        .chunks(2)
+        .map(|n| {
+            let l = f.ins().swizzle(tlo, n[0]);
+            let h = f.ins().swizzle(thi, n[1]);
+            f.ins().band(l, h)
+        })
+        .collect();
+    tables.insert(ti, t.clone());
+    t
+}
+
+/// The operands a token's check's `prev`s read: carried from window to window.
+fn token_carried(c: &crate::program::LocalCheck) -> Vec<usize> {
+    let mut carried: Vec<usize> = Vec::new();
+    for op in &c.ops {
+        if let crate::program::LocalOp::Prev(a, _) = *op
+            && !carried.contains(&usize::from(a))
+        {
+            carried.push(usize::from(a));
+        }
+    }
+    carried
+}
+
+/// A token's check's ops over one window of its bytes, `vectors` (four for 64 places, one for
+/// 16), each op a word of the window's places. Its bytes are classified on the vectors as tier
+/// 1's (the check's tables, then `bitmask`). `first`: whether the window is the token's first
+/// (`None`: it is). `left`: the token's places from the window's first; `file_left`, the
+/// file's bytes from it (a `within`'s test, decision 0399). `before`: each carried
+/// operand's word in the window before (`None`: no window before); `cin`: each `fill`'s carry in
+/// (`None`: none). `back`: a check that reads before its token (decision 0428): the window's
+/// places before the file, and the tokens' ends before it (`Back`).
+#[allow(clippy::too_many_arguments)]
+/// On one vector, the masks of a check's byte sets (`Bytes` ops, by op), made together
+/// (`bitmasks16`): one split of the bytes into nibbles, each table once, one tree of adds.
+fn token_sets(f: &mut FunctionBuilder<'_>, c: &crate::program::LocalCheck, form: &crate::stream_facts::WordForm, consts: &crate::native_cpu_block::Consts, vector: Value, tables: &mut std::collections::HashMap<usize, Vec<Value>>) -> std::collections::HashMap<usize, Value> {
+    use crate::program::LocalOp as L;
+    let sets: Vec<(usize, usize, u8)> = (0..c.ops.len()).filter(|&k| matches!(c.ops[k], L::Bytes(_))).map(|k| (k, form.class_of[&k].0, form.class_of[&k].1)).filter(|&(_, _, bits)| bits != 0).collect();
+    let zero16 = {
+        let z = f.ins().iconst(types::I8, 0);
+        f.ins().splat(types::I8X16, z)
+    };
+    let mut parts = Vec::with_capacity(sets.len());
+    for &(_, ti, bits) in &sets {
+        let cl = token_classes(f, form, consts, &[vector], tables, ti)[0];
+        let b = f.ins().iconst(types::I8, i64::from(bits));
+        let mask = f.ins().splat(types::I8X16, b);
+        let y = f.ins().band(cl, mask);
+        parts.push(f.ins().icmp(IntCC::NotEqual, y, zero16));
+    }
+    let masks = crate::native_cpu_block::bitmasks16(f, &parts, consts.weights);
+    sets.iter().map(|s| s.0).zip(masks).collect()
+}
+
+/// `made_in`: the byte sets' masks (`token_sets`), where the caller made them.
+#[allow(clippy::too_many_arguments)]
+fn token_window(f: &mut FunctionBuilder<'_>, c: &crate::program::LocalCheck, form: &crate::stream_facts::WordForm, consts: &crate::native_cpu_block::Consts, vectors: &[Value], first: Option<Value>, left: Value, file_left: Value, before: Option<(&[usize], &[Value])>, cin: Option<(&[usize], &[Value])>, back: Option<Back>, made_in: Option<std::collections::HashMap<usize, Value>>) -> Vec<Value> {
+    use crate::program::LocalOp as L;
+    // Each table's classes of the window's bytes, made once.
+    let mut tables: std::collections::HashMap<usize, Vec<Value>> = std::collections::HashMap::new();
+    let zero = f.ins().iconst(types::I64, 0);
+    let one = f.ins().iconst(types::I64, 1);
+    // On one vector, the byte sets' masks are made together (`bitmasks16`): one tree of adds.
+    let made: std::collections::HashMap<usize, Value> = match made_in {
+        Some(m) => m,
+        None if vectors.len() == 1 => token_sets(f, c, form, consts, vectors[0], &mut tables),
+        None => std::collections::HashMap::new(),
+    };
+    let mut v: Vec<Value> = Vec::with_capacity(c.ops.len());
+    for (k, op) in c.ops.iter().enumerate() {
+        let x = match *op {
+            // Loaded from the file's first byte where the window begins before it: the bytes'
+            // bits moved up past the places before the file, which read 0.
+            L::Bytes(_) if back.is_some() => {
+                let b = back.expect("a check that reads back");
+                let x = if made.contains_key(&k) { made[&k] } else { token_bytes(f, form, consts, vectors, &mut tables, k) };
+                f.ins().ishl(x, b.pre)
+            }
+            L::Bytes(_) if made.contains_key(&k) => made[&k],
+            L::Bytes(_) => token_bytes(f, form, consts, vectors, &mut tables, k),
+            L::Const(pat) => f.ins().iconst(types::I64, pat as i64),
+            L::Within(k) => {
+                // Place `b` with `b - k` in the file (below `file_left`), and in the frame (from
+                // `k` on in the first window).
+                let ones = f.ins().iconst(types::I64, -1);
+                let hi = f.ins().iadd_imm(file_left, i64::from(k));
+                let some = f.ins().ishl(one, hi);
+                let some = f.ins().iadd_imm(some, -1);
+                let full = f.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, hi, 64);
+                let none = f.ins().icmp_imm(IntCC::SignedLessThanOrEqual, hi, 0);
+                let upper = f.ins().select(full, ones, some);
+                let upper = f.ins().select(none, zero, upper);
+                // And past the file's start: `pre` places more.
+                let low = match back {
+                    Some(b) => {
+                        let s = f.ins().iadd_imm(b.pre, i64::from(k));
+                        let low = f.ins().ishl(ones, s);
+                        let past = f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, s, 64);
+                        f.ins().select(past, zero, low)
+                    }
+                    None => f.ins().iconst(types::I64, -1i64 << k),
+                };
+                let lower = match first {
+                    Some(is) => f.ins().select(is, low, ones),
+                    None => low,
+                };
+                f.ins().band(upper, lower)
+            }
+            L::Start => {
+                let at = f.ins().iconst(types::I64, 1i64 << c.back);
+                match first {
+                    Some(is) => f.ins().select(is, at, zero),
+                    None => at,
+                }
+            }
+            // The tokens' ends before it, in the first window only (`back` is under 64).
+            L::Ended => {
+                let ended = back.expect("a check that reads back").ended;
+                match first {
+                    Some(is) => f.ins().select(is, ended, zero),
+                    None => ended,
+                }
+            }
+            L::Last => {
+                // Bit `left - 1` where it is in the window.
+                let r = f.ins().iadd_imm(left, -1);
+                let bit = f.ins().ishl(one, r);
+                if vectors.len() == 1 {
+                    bit
+                } else {
+                    let inside = f.ins().icmp_imm(IntCC::UnsignedLessThan, r, 64);
+                    f.ins().select(inside, bit, zero)
+                }
+            }
+            L::Not(a) => f.ins().bnot(v[usize::from(a)]),
+            L::And(a, b) => f.ins().band(v[usize::from(a)], v[usize::from(b)]),
+            L::Or(a, b) => f.ins().bor(v[usize::from(a)], v[usize::from(b)]),
+            L::Xor(a, b) => f.ins().bxor(v[usize::from(a)], v[usize::from(b)]),
+            L::AndNot(a, b) => f.ins().band_not(v[usize::from(a)], v[usize::from(b)]),
+            L::Prev(a, sh) => {
+                let w = f.ins().ishl_imm(v[usize::from(a)], i64::from(sh));
+                match before {
+                    Some((carried, words)) => {
+                        let back = words[carried.iter().position(|&x| x == usize::from(a)).expect("carried")];
+                        let back = f.ins().ushr_imm(back, 64 - i64::from(sh));
+                        f.ins().bor(w, back)
+                    }
+                    None => w,
+                }
+            }
+            L::Fill(a, b) => {
+                // `block::carry::fill`: one add with the carry in.
+                let (s0, e0) = (v[usize::from(a)], v[usize::from(b)]);
+                let ne = f.ins().bnot(e0);
+                let bb = f.ins().bor(ne, s0);
+                let sum = f.ins().iadd(s0, bb);
+                let sum = match cin {
+                    Some((fills, carries)) => f.ins().iadd(sum, carries[fills.iter().position(|&x| x == k).expect("a fill")]),
+                    None => sum,
+                };
+                let into = f.ins().bxor(sum, s0);
+                let into = f.ins().bxor(into, bb);
+                let kept = f.ins().band(ne, into);
+                f.ins().bor(s0, kept)
+            }
+        };
+        v.push(x);
+    }
+    v
+}
+
 /// What `local_word` reads: the check's classes, the file, the mask's word `w`; each op's value
 /// at a word (by its distance from `w`), each word's classes and the tables, made once.
 struct LocalWords<'a> {
-    form: &'a crate::rust_stream::WordForm,
+    form: &'a crate::stream_facts::WordForm,
     bytes: Value,
     len: Value,
     w: Value,
@@ -1271,6 +1290,7 @@ fn local_word(f: &mut FunctionBuilder<'_>, ops: &[crate::program::LocalOp], e: &
             let y = f.ins().select(first, zero, y);
             f.ins().bor(x, y)
         }
+        L::Fill(..) | L::Start | L::Last | L::Ended => unreachable!("a token's check's op in a local check (`validate_local_checks`)"),
     };
     e.values.insert((k, o), v);
     v
@@ -1321,7 +1341,8 @@ fn local_classes(f: &mut FunctionBuilder<'_>, e: &mut LocalWords<'_>, ti: usize,
 /// The token marks that refuse (`TokenMark::refuses`), at a token of code `c`: their bits, one
 /// test; where one is set (cold), each set bit's tokens, to `refused` where they follow. Then
 /// on, in a new block.
-fn refusal_tests(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, c: Value, marks: &[crate::program::TokenMark], extra_bit: u8, refused: Block, heads: &mut Vec<(Block, Step)>) {
+#[allow(clippy::too_many_arguments)]
+fn refusal_tests(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, c: Value, marks: &[crate::program::TokenMark], extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, refused: Block, heads: &mut Vec<(Block, Step)>) {
     let refusing: Vec<&crate::program::TokenMark> = marks.iter().filter(|m| m.refuses).collect();
     if refusing.is_empty() {
         return;
@@ -1340,7 +1361,7 @@ fn refusal_tests(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, c: Value, marks: 
         f.ins().brif(bit, set, &[], next, &[]);
         f.switch_to_block(set);
         f.set_cold_block(set);
-        let holds = token_pattern(f, e, m, extra_bit, heads);
+        let holds = token_pattern(f, e, m, extra_bit, lazy, Some(c), None, None, heads);
         f.ins().brif(holds, refused, &[], next, &[]);
         f.switch_to_block(next);
     }
@@ -1348,111 +1369,374 @@ fn refusal_tests(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, c: Value, marks: 
     f.switch_to_block(on);
 }
 
-fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::program::TokenMark, extra_bit: u8, heads: &mut Vec<(Block, Step)>) -> Value {
+/// A token element's test on a record's code `c` (`TokenElem::holds`): a kind of its set, or a
+/// word of its; a `not` element, none; its `with` and `without` marks. Where it fails, to `fail`;
+/// else on, in a new block.
+fn elem_test(f: &mut FunctionBuilder<'_>, c: Value, el: &crate::program::TokenElem, fail: Block) {
+    // `without M`: a code with one of the marks' bits fails (`TokenElem::without`).
+    if el.without != 0 {
+        let x = f.ins().ushr_imm(c, i64::from(crate::records::MARK_SHIFT));
+        let x = f.ins().band_imm(x, i64::from(el.without));
+        let on = f.create_block();
+        f.ins().brif(x, fail, &[], on, &[]);
+        f.switch_to_block(on);
+    }
+    // `with M`: a code without one of the marks' bits fails (`TokenElem::with`).
+    if el.with != 0 {
+        let x = f.ins().ushr_imm(c, i64::from(crate::records::MARK_SHIFT));
+        let x = f.ins().band_imm(x, i64::from(el.with));
+        let x = f.ins().icmp_imm(IntCC::Equal, x, i64::from(el.with));
+        let on = f.create_block();
+        f.ins().brif(x, on, &[], fail, &[]);
+        f.switch_to_block(on);
+    }
+    let (ok, miss) = (f.create_block(), f.create_block());
+    let ok_to = if el.not { miss } else { ok };
+    if el.kinds != 0 || el.rows != 0 {
+        let kind = f.ins().band_imm(c, 0xff);
+        let small = f.ins().icmp_imm(IntCC::UnsignedLessThan, kind, 64);
+        let set = f.ins().iconst(types::I64, el.kinds as i64);
+        let bit = f.ins().ushr(set, kind);
+        let bit = f.ins().band_imm(bit, 1);
+        let zero = f.ins().iconst(types::I64, 0);
+        let mut bit = f.ins().select(small, bit, zero);
+        // A kind of a shared first byte: its rows' start's mark bit (`TokenElem::rows`).
+        if el.rows != 0 {
+            let r = f.ins().ushr_imm(c, i64::from(crate::records::MARK_SHIFT));
+            let r = f.ins().band_imm(r, i64::from(el.rows));
+            bit = f.ins().bor(bit, r);
+        }
+        let other = f.create_block();
+        if el.except.is_empty() {
+            f.ins().brif(bit, ok_to, &[], other, &[]);
+        } else {
+            // Of the kinds, but not one of their hard keywords (`TokenElem::except`): those
+            // go on to the words.
+            let kind_hit = f.create_block();
+            f.ins().brif(bit, kind_hit, &[], other, &[]);
+            f.switch_to_block(kind_hit);
+            let w = f.ins().ushr_imm(c, i64::from(crate::records::KIND_BITS));
+            let w = f.ins().band_imm(w, 0xff);
+            for &s in &el.except {
+                let same = f.ins().icmp_imm(IntCC::Equal, w, i64::from(s) + 1);
+                let next = f.create_block();
+                f.ins().brif(same, other, &[], next, &[]);
+                f.switch_to_block(next);
+            }
+            f.ins().jump(ok_to, &[]);
+        }
+        f.switch_to_block(other);
+    }
+    // Three words or more within 64 codes of each other: one test of a set's bit, as a match on them compiles.
+    let (lo, hi) = (el.words.iter().min().copied().unwrap_or(0), el.words.iter().max().copied().unwrap_or(0));
+    if el.words.len() > 2 && hi - lo < 64 {
+        let w = f.ins().ushr_imm(c, i64::from(crate::records::KIND_BITS));
+        let w = f.ins().band_imm(w, 0xff);
+        let at = f.ins().iadd_imm(w, -(i64::from(lo) + 1));
+        let near = f.ins().icmp_imm(IntCC::UnsignedLessThan, at, 64);
+        let set = f.ins().iconst(types::I64, el.words.iter().fold(0u64, |a, &s| a | 1 << (s - lo)) as i64);
+        let bit = f.ins().ushr(set, at);
+        let bit = f.ins().band_imm(bit, 1);
+        let zero = f.ins().iconst(types::I64, 0);
+        let bit = f.ins().select(near, bit, zero);
+        let other = f.create_block();
+        f.ins().brif(bit, ok_to, &[], other, &[]);
+        f.switch_to_block(other);
+    } else if !el.words.is_empty() {
+        let w = f.ins().ushr_imm(c, i64::from(crate::records::KIND_BITS));
+        let w = f.ins().band_imm(w, 0xff);
+        for &s in &el.words {
+            let same = f.ins().icmp_imm(IntCC::Equal, w, i64::from(s) + 1);
+            let other = f.create_block();
+            f.ins().brif(same, ok_to, &[], other, &[]);
+            f.switch_to_block(other);
+        }
+    }
+    // None of the choices: a `not` element holds, any other fails.
+    if el.not {
+        f.ins().jump(ok, &[]);
+        f.switch_to_block(miss);
+        f.ins().jump(fail, &[]);
+    } else {
+        f.ins().jump(fail, &[]);
+        f.switch_to_block(miss);
+        f.ins().jump(fail, &[]);
+    }
+    f.switch_to_block(ok);
+}
+
+/// A token mark's records (`token_pattern`): the codes' column, their count, a record's stride,
+/// the extras' bit, and the lazy marks its elements ask of the bytes (`Lazy`), with the records' starts.
+struct Pat<'a, 'b> {
+    e: &'a WordEnv<'b>,
+    codes: Value,
+    n: Value,
+    stride: Value,
+    starts: Value,
+    extra_bit: Option<u8>,
+    lazy: Option<&'a Lazy<'b>>,
+    /// A trial read (`TokenElem::reads`, `Words::trials`): its number plus one and the record of its first token, to
+    /// the record it stopped at, or `u64::MAX` where it refused. None where no element reads.
+    reads: Option<&'a Reads<'a>>,
+    /// The record an element that keeps a mark took, plus one (`TokenElem::keeps`): defined where it is tested, so
+    /// its value where the pattern holds is the path's that held. None where no element keeps.
+    kept: Option<cranelift_frontend::Variable>,
+}
+
+/// A trial read's code (`Pat::reads`).
+type Reads<'a> = dyn Fn(&mut FunctionBuilder<'_>, u16, Value) -> Value + 'a;
+
+/// The code of record `j`.
+fn pat_code(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, j: Value) -> Value {
+    let off = f.ins().imul(j, p.stride);
+    let a = f.ins().iadd(p.codes, off);
+    f.ins().uload32(MemFlags::trusted(), a, 0)
+}
+
+/// The record after `at` that is no extra: a stated loop over the extras. Past the last, to
+/// `past`; else the found record and its code.
+fn pat_after(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, at: Value, past: Block, heads: &mut Vec<(Block, Step)>) -> (Value, Value) {
+    let head = f.create_block();
+    f.append_block_param(head, types::I64);
+    f.ins().jump(head, &[BlockArg::from(at)]);
+    f.switch_to_block(head);
+    heads.push((head, Step::Token));
+    let j = f.block_params(head)[0];
+    let j = f.ins().iadd_imm(j, 1);
+    let beyond = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, j, p.n);
+    let on = f.create_block();
+    f.ins().brif(beyond, past, &[], on, &[]);
+    f.switch_to_block(on);
+    let c = pat_code(f, p, j);
+    let found = f.create_block();
+    match p.extra_bit {
+        Some(b) => {
+            let x = f.ins().ushr_imm(c, i64::from(crate::records::MARK_SHIFT) + i64::from(b));
+            let x = f.ins().band_imm(x, 1);
+            f.ins().brif(x, head, &[BlockArg::from(j)], found, &[]);
+        }
+        None => {
+            f.ins().jump(found, &[]);
+        }
+    }
+    f.switch_to_block(found);
+    (j, c)
+}
+
+/// Element `el`'s test of record `j`, code `c`: a lazy mark it reads (`with M`, `without M`) asked of the bytes there
+/// (`lazy_mark`), the rest of the code (`elem_test`). Fails to `fail`.
+fn pat_test(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, j: Value, c: Value, el: &crate::program::TokenElem, fail: Block, heads: &mut Vec<(Block, Step)>) {
+    let ask = (el.without | el.with) & p.lazy.map_or(0, Lazy::bits);
+    let Some(l) = p.lazy.filter(|_| ask != 0) else {
+        elem_test(f, c, el, fail);
+        return;
+    };
+    let off = f.ins().imul(j, p.stride);
+    let sa = f.ins().iadd(p.starts, off);
+    let s = f.ins().uload32(MemFlags::trusted(), sa, 0);
+    for (k, o, unless, coded) in l.marks.iter().filter(|x| ask >> x.0 & 1 == 1) {
+        let v = lazy_mark(f, p.e, &l.bw, *o, l.extra, unless, *coded, j, s, heads);
+        let on = f.create_block();
+        if el.without >> k & 1 == 1 {
+            f.ins().brif(v, fail, &[], on, &[]);
+        } else {
+            f.ins().brif(v, on, &[], fail, &[]);
+        }
+        f.switch_to_block(on);
+    }
+    let rest = crate::program::TokenElem { without: el.without & !ask, with: el.with & !ask, ..el.clone() };
+    elem_test(f, c, &rest, fail);
+}
+
+/// Whether elements `els` hold from the record after `at` on, as `stream::token_follows`: each at
+/// the next record (past the last, an `end` element holds there); a run (decision 0416) any
+/// number of its records, then the elements after it tried from each of them on, its depths
+/// (Q339) 0 and its `ending` (Q342) held, so a run after it nests its scan in this one's. Holds:
+/// to `yes`; else to `fail`. It ends the block it is in.
+fn pat_follow(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, els: &[&crate::program::TokenElem], at: Value, fail: Block, yes: Block, heads: &mut Vec<(Block, Step)>) {
+    let mut at = at;
+    for (i, el) in els.iter().enumerate() {
+        if !el.run {
+            let past = f.create_block();
+            let (j, c) = pat_after(f, p, at, past, heads);
+            pat_test(f, p, j, c, el, fail, heads);
+            let tested = f.current_block().expect("a block");
+            f.switch_to_block(past);
+            f.ins().jump(if el.end { yes } else { fail }, &[]);
+            f.switch_to_block(tested);
+            // A kept mark's record (`keeps`): this one, plus one, on this path.
+            if let (true, Some(v)) = (el.keeps != 0, p.kept) {
+                let j1 = f.ins().iadd_imm(j, 1);
+                f.def_var(v, j1);
+            }
+            // Its rule read from the token as a trial (`reads`): the rest from the record it stopped at.
+            let j = if el.reads != 0 {
+                let read = p.reads.expect("a mark that reads is compiled with its trial reads (`compile_cut`)");
+                let stop = read(f, el.reads, j);
+                let refused = f.ins().icmp_imm(IntCC::Equal, stop, -1);
+                let on = f.create_block();
+                f.ins().brif(refused, fail, &[], on, &[]);
+                f.switch_to_block(on);
+                f.ins().iadd_imm(stop, -1)
+            } else {
+                j
+            };
+            at = j;
+            continue;
+        }
+        let r = el;
+        // The run's depths (Q339): a block parameter each, from 0.
+        let counters = r.nests.iter().map(|n| usize::from(n.counter) + 1).max().unwrap_or(0);
+        let scan = f.create_block();
+        for _ in 0..=counters {
+            f.append_block_param(scan, types::I64);
+        }
+        let zero = f.ins().iconst(types::I64, 0);
+        let start: Vec<BlockArg> = std::iter::once(at).chain(std::iter::repeat_n(zero, counters)).map(BlockArg::from).collect();
+        f.ins().jump(scan, &start);
+        f.switch_to_block(scan);
+        heads.push((scan, Step::Token));
+        let from = f.block_params(scan)[0];
+        let depth: Vec<Value> = f.block_params(scan)[1..].to_vec();
+        let step = f.create_block();
+        // The rest only where every depth is 0.
+        if counters > 0 {
+            let any = depth[1..].iter().fold(depth[0], |a, &d| f.ins().bor(a, d));
+            let try_rest = f.create_block();
+            f.ins().brif(any, step, &[], try_rest, &[]);
+            f.switch_to_block(try_rest);
+        }
+        // Its `ending` (Q342): the record it took last (`from`, the one before it where it took
+        // none) one the test takes, else one more record.
+        if let Some(x) = &r.ending {
+            let c = pat_code(f, p, from);
+            pat_test(f, p, from, c, x, step, heads);
+        }
+        // The rest from here; where it fails, one more record of the run.
+        pat_follow(f, p, &els[i + 1..], from, step, yes, heads);
+        f.switch_to_block(step);
+        let (j, c) = pat_after(f, p, from, fail, heads);
+        // Its test, but inside a depth it takes whole (decision 0633): there any record.
+        let inside = (0..counters).filter(|&k| r.whole >> k & 1 == 1).map(|k| depth[k]).reduce(|a, d| f.ins().bor(a, d));
+        match inside {
+            Some(x) => {
+                let (tested, taken) = (f.create_block(), f.create_block());
+                f.ins().brif(x, taken, &[], tested, &[]);
+                f.switch_to_block(tested);
+                pat_test(f, p, j, c, r, fail, heads);
+                f.ins().jump(taken, &[]);
+                f.switch_to_block(taken);
+            }
+            None => pat_test(f, p, j, c, r, fail, heads),
+        }
+        // 1 where a side of a depth takes the record, else 0.
+        let hit = |f: &mut FunctionBuilder<'_>, c: Value, el: &crate::program::TokenElem, heads: &mut Vec<(Block, Step)>| -> Value {
+            let (miss, merged) = (f.create_block(), f.create_block());
+            f.append_block_param(merged, types::I64);
+            pat_test(f, p, j, c, el, miss, heads);
+            let one = f.ins().iconst(types::I64, 1);
+            f.ins().jump(merged, &[BlockArg::from(one)]);
+            f.switch_to_block(miss);
+            let zero = f.ins().iconst(types::I64, 0);
+            f.ins().jump(merged, &[BlockArg::from(zero)]);
+            f.switch_to_block(merged);
+            f.block_params(merged)[0]
+        };
+        let mut next: Vec<BlockArg> = vec![BlockArg::from(j)];
+        for (k, &d) in depth.iter().enumerate() {
+            let mut d2 = d;
+            for n in r.nests.iter().filter(|n| usize::from(n.counter) == k) {
+                let h = hit(f, c, &n.test, heads);
+                if n.open {
+                    d2 = f.ins().iadd(d2, h);
+                } else {
+                    // A closer where the depth is 0 ends the run: the rest did not hold.
+                    let at_zero = f.ins().icmp_imm(IntCC::Equal, d2, 0);
+                    let at_zero = f.ins().uextend(types::I64, at_zero);
+                    let bad = f.ins().band(h, at_zero);
+                    let on = f.create_block();
+                    f.ins().brif(bad, fail, &[], on, &[]);
+                    f.switch_to_block(on);
+                    d2 = f.ins().isub(d2, h);
+                }
+            }
+            next.push(BlockArg::from(d2));
+        }
+        f.ins().jump(scan, &next);
+        return;
+    }
+    f.ins().jump(yes, &[]);
+}
+
+/// `code`: the token's code where the caller holds it (`Mem::Taken`, where `TOKEN` keeps it there): the element at
+/// offset 0 is tested on it first, before any record is read, as the lean parser asks the token's kind before it peeks.
+#[allow(clippy::too_many_arguments)]
+fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::program::TokenMark, extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, reads: Option<&Reads<'_>>, kept: Option<cranelift_frontend::Variable>, heads: &mut Vec<(Block, Step)>) -> Value {
     let flags = MemFlags::trusted();
+    let (no, yes) = (f.create_block(), f.create_block());
+    // The token's own element on the code held, where it reads no lazy mark: a token of another kind fails here.
+    let asked = lazy.map_or(0, Lazy::bits);
+    let first = code.and_then(|c| m.elems.iter().position(|el| el.offset == 0 && !el.run && (el.without | el.with) & asked == 0).map(|i| (i, c)));
+    if let Some((i, c)) = first {
+        elem_test(f, c, &m.elems[i], no);
+    }
     let codes = (e.ctx)(f, CODES);
     let n = (e.ctx)(f, NSTARTS);
     let next = (e.get)(f, Mem::Next);
     let here = f.ins().iadd_imm(next, -1);
-    let (no, yes) = (f.create_block(), f.create_block());
     let stride = (e.ctx)(f, RECORD_STRIDE);
     let code_at = |f: &mut FunctionBuilder<'_>, j: Value| {
         let off = f.ins().imul(j, stride);
         let a = f.ins().iadd(codes, off);
         f.ins().uload32(flags, a, 0)
     };
-    let shift = i64::from(crate::records::MARK_SHIFT) + i64::from(extra_bit);
-    // The element's test on a code: a kind of its set, or a word of its; a `not` element, none.
-    let test = |f: &mut FunctionBuilder<'_>, c: Value, el: &crate::program::TokenElem| {
-        let (ok, miss) = (f.create_block(), f.create_block());
-        let ok_to = if el.not { miss } else { ok };
-        if el.kinds != 0 {
-            let kind = f.ins().band_imm(c, 0xff);
-            let small = f.ins().icmp_imm(IntCC::UnsignedLessThan, kind, 64);
-            let set = f.ins().iconst(types::I64, el.kinds as i64);
-            let bit = f.ins().ushr(set, kind);
-            let bit = f.ins().band_imm(bit, 1);
-            let zero = f.ins().iconst(types::I64, 0);
-            let bit = f.ins().select(small, bit, zero);
-            let other = f.create_block();
-            f.ins().brif(bit, ok_to, &[], other, &[]);
-            f.switch_to_block(other);
+    // 1 where a record is an extra (its code has the extra's bit); with no extras, none is.
+    let is_extra = |f: &mut FunctionBuilder<'_>, c: Value| match extra_bit {
+        Some(b) => {
+            let x = f.ins().ushr_imm(c, i64::from(crate::records::MARK_SHIFT) + i64::from(b));
+            f.ins().band_imm(x, 1)
         }
-        if !el.words.is_empty() {
-            let w = f.ins().ushr_imm(c, i64::from(crate::records::KIND_BITS));
-            let w = f.ins().band_imm(w, 0xff);
-            for &s in &el.words {
-                let same = f.ins().icmp_imm(IntCC::Equal, w, i64::from(s) + 1);
-                let other = f.create_block();
-                f.ins().brif(same, ok_to, &[], other, &[]);
-                f.switch_to_block(other);
-            }
-        }
-        // None of the choices: a `not` element holds, any other fails.
-        if el.not {
-            f.ins().jump(ok, &[]);
-            f.switch_to_block(miss);
-            f.ins().jump(no, &[]);
-        } else {
-            f.ins().jump(no, &[]);
-            f.switch_to_block(miss);
-            f.ins().jump(no, &[]);
-        }
-        f.switch_to_block(ok);
+        None => f.ins().iconst(types::I64, 0),
     };
-    // The records after the token, in turn; the one before, for an element at -1.
-    let mut at = here;
-    for el in &m.elems {
-        match el.offset {
-            0 => {
-                let c = code_at(f, here);
-                test(f, c, el);
-            }
-            -1 => {
-                let head = f.create_block();
-                f.append_block_param(head, types::I64);
-                f.ins().jump(head, &[BlockArg::from(here)]);
-                f.switch_to_block(head);
-                heads.push((head, Step::Token));
-                let j = f.block_params(head)[0];
-                let first = f.ins().icmp_imm(IntCC::Equal, j, 0);
-                let on = f.create_block();
-                f.ins().brif(first, no, &[], on, &[]);
-                f.switch_to_block(on);
-                let j = f.ins().iadd_imm(j, -1);
-                let c = code_at(f, j);
-                let x = f.ins().ushr_imm(c, shift);
-                let x = f.ins().band_imm(x, 1);
-                let found = f.create_block();
-                f.ins().brif(x, head, &[BlockArg::from(j)], found, &[]);
-                f.switch_to_block(found);
-                test(f, c, el);
-            }
-            _ => {
-                let head = f.create_block();
-                f.append_block_param(head, types::I64);
-                f.ins().jump(head, &[BlockArg::from(at)]);
-                f.switch_to_block(head);
-                heads.push((head, Step::Token));
-                let j = f.block_params(head)[0];
-                let j = f.ins().iadd_imm(j, 1);
-                let past = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, j, n);
-                let on = f.create_block();
-                // No record left: an `end` element holds there (it is the last), any other fails.
-                f.ins().brif(past, if el.end { yes } else { no }, &[], on, &[]);
-                f.switch_to_block(on);
-                let c = code_at(f, j);
-                let x = f.ins().ushr_imm(c, shift);
-                let x = f.ins().band_imm(x, 1);
-                let found = f.create_block();
-                f.ins().brif(x, head, &[BlockArg::from(j)], found, &[]);
-                f.switch_to_block(found);
-                test(f, c, el);
-                at = j;
-            }
-        }
+    let starts = (e.ctx)(f, STARTS);
+    let p = Pat { e, codes, n, stride, starts, extra_bit, lazy, reads, kept };
+    for el in m.elems.iter().filter(|e| e.offset < 0) {
+        // The record before, past the extras. No record before: an `end` element (`after ~E`)
+        // holds there, any other fails.
+        let head = f.create_block();
+        f.append_block_param(head, types::I64);
+        f.ins().jump(head, &[BlockArg::from(here)]);
+        f.switch_to_block(head);
+        heads.push((head, Step::Token));
+        let j = f.block_params(head)[0];
+        let first = f.ins().icmp_imm(IntCC::Equal, j, 0);
+        let on = f.create_block();
+        let held = f.create_block();
+        f.ins().brif(first, if el.end { held } else { no }, &[], on, &[]);
+        f.switch_to_block(on);
+        let j = f.ins().iadd_imm(j, -1);
+        let c = code_at(f, j);
+        let x = is_extra(f, c);
+        let found = f.create_block();
+        f.ins().brif(x, head, &[BlockArg::from(j)], found, &[]);
+        f.switch_to_block(found);
+        pat_test(f, &p, j, c, el, no, heads);
+        f.ins().jump(held, &[]);
+        f.switch_to_block(held);
     }
-    f.ins().jump(yes, &[]);
+    // The token's own element, then the rest from the record after it (`pat_follow`).
+    let rest: Vec<&crate::program::TokenElem> = m.elems.iter().filter(|e| e.offset >= 0).collect();
+    let tail = match rest.first() {
+        // Tested on the code held (`first`).
+        Some(el) if el.offset == 0 && first.is_some_and(|(i, _)| std::ptr::eq(*el, &m.elems[i])) => &rest[1..],
+        Some(el) if el.offset == 0 => {
+            let c = code_at(f, here);
+            pat_test(f, &p, here, c, el, no, heads);
+            &rest[1..]
+        }
+        _ => &rest[..],
+    };
+    pat_follow(f, &p, tail, here, no, yes, heads);
     let done = f.create_block();
     f.append_block_param(done, types::I64);
     f.switch_to_block(no);
@@ -1465,13 +1749,186 @@ fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::progra
     f.block_params(done)[0]
 }
 
+/// Whether the token marks of one order hold (`program::patterns_hold`), from the first of
+/// `marks` (the program's from that order's first entry): each entry's `token_pattern`, none of
+/// the `unless` ones and, where there are others, one of them. 1 or 0, and where an entry keeps a mark
+/// (`TokenElem::keeps`), the record the last that held kept, plus one (0: none), as `stream::token_mark_holds` keeps it.
+#[allow(clippy::too_many_arguments)]
+fn token_patterns(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, marks: &[crate::program::TokenMark], extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, reads: Option<&Reads<'_>>, heads: &mut Vec<(Block, Step)>) -> (Value, Option<Value>) {
+    let order = marks[0].order;
+    let (mut none_of, mut one_of): (Option<Value>, Option<Value>) = (None, None);
+    let mut kept_acc: Option<Value> = None;
+    for m in marks.iter().take_while(|m| m.order == order) {
+        // An entry that keeps a mark: its record on the path that held, from 0 (`Pat::kept`).
+        let keeping = !m.unless && m.elems.iter().any(|el| el.keeps != 0);
+        let var = keeping.then(|| {
+            let v = f.declare_var(types::I64);
+            let zero = f.ins().iconst(types::I64, 0);
+            f.def_var(v, zero);
+            v
+        });
+        let v = token_pattern(f, e, m, extra_bit, lazy, code, reads, var, heads);
+        if let Some(var) = var {
+            let k = f.use_var(var);
+            let before = kept_acc.unwrap_or_else(|| f.ins().iconst(types::I64, 0));
+            kept_acc = Some(f.ins().select(v, k, before));
+        }
+        if m.unless {
+            none_of = Some(none_of.map_or(v, |a| f.ins().bor(a, v)));
+        } else {
+            one_of = Some(one_of.map_or(v, |a| f.ins().bor(a, v)));
+        }
+    }
+    let one = one_of.unwrap_or_else(|| f.ins().iconst(types::I64, 1));
+    let holds = match none_of {
+        Some(x) => {
+            let not = f.ins().bxor_imm(x, 1);
+            f.ins().band(one, not)
+        }
+        None => one,
+    };
+    (holds, kept_acc)
+}
+
+/// A gap pattern's entry (`Words::gap_patterns`, decision 0451) at the token, record `Next - 1`:
+/// each element the record at its offset, as the lexer wrote them, extras included; past either
+/// end, an element with `end` holds; its `starting`, the record's first byte, as the lean
+/// lexer's `asi` reads it. 1 or 0.
+fn gap_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::program::TokenMark, extra_bit: Option<u8>, heads: &mut Vec<(Block, Step)>) -> Value {
+    let flags = MemFlags::trusted();
+    let (codes, starts, bytes, n) = ((e.ctx)(f, CODES), (e.ctx)(f, STARTS), (e.ctx)(f, BYTES), (e.ctx)(f, NSTARTS));
+    let stride = (e.ctx)(f, RECORD_STRIDE);
+    // The token's record, the one before `Next` (at the stream's end, past the last, since the
+    // end's token sets `Next` one past the count: `refuses` asks there).
+    let next = (e.get)(f, Mem::Next);
+    let here = f.ins().iadd_imm(next, -1);
+    let (no, yes, done) = (f.create_block(), f.create_block(), f.create_block());
+    f.append_block_param(done, types::I64);
+    // `since`: one past the grammar token before (0: none before the file's first), back over
+    // the extras from the token: a stated loop, a few records at most (the comments of a gap).
+    let since = match extra_bit.filter(|_| m.elems.iter().any(|el| el.since)) {
+        Some(b) => {
+            let (head, test, found) = (f.create_block(), f.create_block(), f.create_block());
+            f.append_block_param(head, types::I64);
+            f.append_block_param(found, types::I64);
+            f.ins().jump(head, &[BlockArg::from(here)]);
+            f.switch_to_block(head);
+            heads.push((head, Step::Token));
+            let g = f.block_params(head)[0];
+            let first = f.ins().icmp_imm(IntCC::Equal, g, 0);
+            f.ins().brif(first, found, &[BlockArg::from(g)], test, &[]);
+            f.switch_to_block(test);
+            let j = f.ins().iadd_imm(g, -1);
+            let off = f.ins().imul(j, stride);
+            let a = f.ins().iadd(codes, off);
+            let c = f.ins().uload32(flags, a, 0);
+            let x = f.ins().ushr_imm(c, i64::from(crate::records::MARK_SHIFT) + i64::from(b));
+            let x = f.ins().band_imm(x, 1);
+            f.ins().brif(x, head, &[BlockArg::from(j)], found, &[BlockArg::from(g)]);
+            f.switch_to_block(found);
+            Some(f.block_params(found)[0])
+        }
+        // No extras: the grammar token before is the record before.
+        None => m.elems.iter().any(|el| el.since).then_some(here),
+    };
+    for el in &m.elems {
+        let (on, past) = (f.create_block(), f.create_block());
+        let j = match since.filter(|_| el.since) {
+            Some(g) => {
+                // From the grammar token before, before the token; before the file's first,
+                // an element with `end` holds, and the next element is tested.
+                let j = f.ins().iadd_imm(g, i64::from(el.offset) - 1);
+                let inside = f.ins().icmp(IntCC::UnsignedLessThan, j, here);
+                let out = f.create_block();
+                f.ins().brif(inside, on, &[], out, &[]);
+                f.switch_to_block(out);
+                if el.end {
+                    let none = f.ins().icmp_imm(IntCC::Equal, j, -1);
+                    f.ins().brif(none, past, &[], no, &[]);
+                } else {
+                    f.ins().jump(no, &[]);
+                }
+                j
+            }
+            None => {
+                // Past either end (a negative index is past the last too, unsigned): an
+                // element with `end` holds there, and the next element is tested.
+                let j = f.ins().iadd_imm(here, i64::from(el.offset));
+                let inside = f.ins().icmp(IntCC::UnsignedLessThan, j, n);
+                f.ins().brif(inside, on, &[], if el.end { past } else { no }, &[]);
+                j
+            }
+        };
+        f.switch_to_block(on);
+        let off = f.ins().imul(j, stride);
+        let a = f.ins().iadd(codes, off);
+        let c = f.ins().uload32(flags, a, 0);
+        elem_test(f, c, el, no);
+        if el.first != [0; 4] {
+            let sa = f.ins().iadd(starts, off);
+            let st = f.ins().uload32(flags, sa, 0);
+            let ba = f.ins().iadd(bytes, st);
+            let b = f.ins().uload8(types::I64, flags, ba, 0);
+            // The set's word of the byte, and its bit.
+            let q = f.ins().ushr_imm(b, 6);
+            let mut word = f.ins().iconst(types::I64, el.first[3] as i64);
+            for k in (0..3).rev() {
+                let is = f.ins().icmp_imm(IntCC::Equal, q, k);
+                let w = f.ins().iconst(types::I64, el.first[k as usize] as i64);
+                word = f.ins().select(is, w, word);
+            }
+            let sh = f.ins().band_imm(b, 63);
+            let bit = f.ins().ushr(word, sh);
+            let bit = f.ins().band_imm(bit, 1);
+            let on = f.create_block();
+            f.ins().brif(bit, on, &[], no, &[]);
+            f.switch_to_block(on);
+        }
+        f.ins().jump(past, &[]);
+        f.switch_to_block(past);
+    }
+    f.ins().jump(yes, &[]);
+    f.switch_to_block(yes);
+    let one = f.ins().iconst(types::I64, 1);
+    f.ins().jump(done, &[BlockArg::from(one)]);
+    f.switch_to_block(no);
+    let zero = f.ins().iconst(types::I64, 0);
+    f.ins().jump(done, &[BlockArg::from(zero)]);
+    f.switch_to_block(done);
+    f.block_params(done)[0]
+}
+
+/// A gap pattern's entries together, from `first`: none of the `unless` ones and one of the
+/// others (`program::patterns_hold`).
+fn gap_patterns(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, marks: &[crate::program::TokenMark], first: usize, extra_bit: Option<u8>, heads: &mut Vec<(Block, Step)>) -> Value {
+    let order = marks[first].order;
+    let (mut none_of, mut one_of): (Option<Value>, Option<Value>) = (None, None);
+    for m in marks[first..].iter().take_while(|m| m.order == order) {
+        let v = gap_pattern(f, e, m, extra_bit, heads);
+        if m.unless {
+            none_of = Some(none_of.map_or(v, |a| f.ins().bor(a, v)));
+        } else {
+            one_of = Some(one_of.map_or(v, |a| f.ins().bor(a, v)));
+        }
+    }
+    let one = one_of.unwrap_or_else(|| f.ins().iconst(types::I64, 1));
+    match none_of {
+        Some(x) => {
+            let not = f.ins().bxor_imm(x, 1);
+            f.ins().band(one, not)
+        }
+        None => one,
+    }
+}
+
 /// The token's end, as a word reads it (`EndAt`).
 fn token_end_at(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, end_at: EndAt) -> Value {
     match end_at {
         EndAt::Taken => (e.get)(f, Mem::Limit),
         EndAt::Field => (e.get)(f, Mem::End),
         EndAt::Untaken => {
-            let (at_end, limit, start) = ((e.get)(f, Mem::AtEnd), (e.get)(f, Mem::Limit), (e.get)(f, Mem::Start));
+            let (next, nstarts, limit, start) = ((e.get)(f, Mem::Next), (e.ctx)(f, NSTARTS), (e.get)(f, Mem::Limit), (e.get)(f, Mem::Start));
+            let at_end = f.ins().icmp(IntCC::UnsignedGreaterThan, next, nstarts);
             f.ins().select(at_end, limit, start)
         }
     }
@@ -1549,129 +2006,350 @@ fn word_kind(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, word_kinds: &[(u16, u
 }
 
 /// What the node words need to write the tape as it stands at the end (`TableFns`): whether
-/// rows carry marks (`head`, `rust_stream::marks`: a wrap, `WRAPPED`; a dropped row taken out
+/// rows carry marks (`head`, `stream_facts::marks`: a wrap, `WRAPPED`; a dropped row taken out
 /// from among its children, `DROPPED_IN`), the tape's widths, the functions.
 #[derive(Clone, Copy)]
 struct Table<'a> {
     inner: bool,
     w: rerail_tape_format::Widths,
     fns: &'a TableFns,
+    /// A region read in parts that `TOKEN` splits (`Split::Tier2`), and tier 1's block.
+    split: Option<(&'a SplitParts, &'a crate::block_native::BlockNative)>,
+    /// The records `TOKEN` makes from each token's start (`Fetch`, page 40).
+    fetch: Option<&'a Fetch>,
+    /// A format 16 run whose every node's key is known at its word (`stream_facts::direct_keys`): each node word's key
+    /// bits from the words after it, by its place. Each node then goes to the writer's ops at its word, with no row.
+    direct: Option<&'a [(u32, u32)]>,
+    /// A padded root (`Structure::padded`): its start given at its pass (`pass`).
+    padded: bool,
+    /// Statements recover (decision 0650): a statement's mark takes the nodes back to its own, so `commit` passes none
+    /// from there while one is set.
+    recovers: bool,
+}
+
+/// The first bit of output `o` at or after byte `from`, a word at a time (`records::first_bit`),
+/// and whether there is none in the file (then the byte is the file's length). Bits past the
+/// file's end are zero in every output.
+fn first_bit_from(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, bw: &crate::native_cpu_bytes::Bytewise<'_>, o: u16, from: Value, heads: &mut Vec<(Block, Step)>) -> (Value, Value) {
+    let len = (e.ctx)(f, LEN);
+    let (scan, found, none) = (f.create_block(), f.create_block(), f.create_block());
+    f.append_block_param(scan, types::I64);
+    f.append_block_param(scan, types::I64);
+    let done = f.create_block();
+    f.append_block_param(done, types::I64);
+    f.append_block_param(done, types::I64);
+    let q = f.ins().ushr_imm(from, 6);
+    let sh = f.ins().band_imm(from, 63);
+    let ones = f.ins().iconst(types::I64, -1);
+    let m = f.ins().ishl(ones, sh);
+    f.ins().jump(scan, &[q.into(), m.into()]);
+    f.switch_to_block(scan);
+    heads.push((scan, Step::Word));
+    let (w, m) = (f.block_params(scan)[0], f.block_params(scan)[1]);
+    let x = output_word(f, e, bw, o, w, heads);
+    let x = f.ins().band(x, m);
+    let more = f.create_block();
+    f.ins().brif(x, found, &[], more, &[]);
+    f.switch_to_block(more);
+    let w1 = f.ins().iadd_imm(w, 1);
+    let at = f.ins().ishl_imm(w1, 6);
+    let past = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, len);
+    let all = f.ins().iconst(types::I64, -1);
+    f.ins().brif(past, none, &[], scan, &[w1.into(), all.into()]);
+    f.switch_to_block(found);
+    let tz = f.ins().ctz(x);
+    let w64 = f.ins().ishl_imm(w, 6);
+    let at = f.ins().iadd(w64, tz);
+    let zero = f.ins().iconst(types::I64, 0);
+    f.ins().jump(done, &[at.into(), zero.into()]);
+    f.switch_to_block(none);
+    let one = f.ins().iconst(types::I64, 1);
+    f.ins().jump(done, &[len.into(), one.into()]);
+    f.switch_to_block(done);
+    (f.block_params(done)[0], f.block_params(done)[1])
+}
+
+/// The block of end rule `rule` for a token from `s` (`at` its address, `b` its first byte), its
+/// last and whether it refuses the file, given to `join` (`fetch_last`).
+#[allow(clippy::too_many_arguments)]
+fn emit_rule(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, ft: &Fetch, bw: &crate::native_cpu_bytes::Bytewise<'_>, rule: &crate::records::EndRule, s: Value, at: Value, b: Value, join: Block, heads: &mut Vec<(Block, Step)>) {
+    use crate::records::{EndRule, ReadNone};
+    let zero = f.ins().iconst(types::I64, 0);
+    let one = f.ins().iconst(types::I64, 1);
+    match *rule {
+        // The first byte, and the next where the output holds at the first.
+        EndRule::Pair(o) => {
+            let q = f.ins().ushr_imm(s, 6);
+            let w = output_word(f, e, bw, o, q, heads);
+            let sh = f.ins().band_imm(s, 63);
+            let x = f.ins().ushr(w, sh);
+            let bit = f.ins().band_imm(x, 1);
+            let l = f.ins().iadd(s, bit);
+            f.ins().jump(join, &[l.into(), zero.into()]);
+        }
+        // The first byte, then the output's run after it: the first byte from `s + 1` the
+        // output does not hold, less one.
+        EndRule::Run(o) => {
+            let ones = f.ins().iconst(types::I64, -1);
+            let s1 = f.ins().iadd_imm(s, 1);
+            // From the bytes: the 16 from `s + 1` first, one vector (`short_word`), as a lexer
+            // reads a short token's bytes and no more; past them, 64 at a time below.
+            let from = if bw.can(o) {
+                let consts = crate::native_cpu_block::Consts::make(f);
+                let file = crate::native_cpu_bytes::File { bytes: (e.ctx)(f, BYTES), len: (e.ctx)(f, LEN), nibble: consts.nibble, weights: consts.weights, even: consts.even };
+                let x = bw.short_word(f, &file, o, s1, heads);
+                let stride = i64::from(bw.short_stride(&[o]));
+                let lanes = if 16 * stride >= 64 { -1 } else { ((1u64 << (16 * stride)) - 1) as i64 };
+                let not = f.ins().bnot(x);
+                let not = f.ins().band_imm(not, lanes);
+                let (short, long) = (f.create_block(), f.create_block());
+                f.ins().brif(not, short, &[], long, &[]);
+                f.switch_to_block(short);
+                let tz = f.ins().ctz(not);
+                let k = lane_of(f, tz, stride);
+                let l = f.ins().iadd(s, k);
+                f.ins().jump(join, &[l.into(), zero.into()]);
+                f.switch_to_block(long);
+                f.ins().iadd_imm(s1, 16)
+            } else {
+                s1
+            };
+            // The output's complement's first bit from `from`: a word at a time.
+            let (scan, found) = (f.create_block(), f.create_block());
+            f.append_block_param(scan, types::I64);
+            f.append_block_param(scan, types::I64);
+            let q = f.ins().ushr_imm(from, 6);
+            let sh = f.ins().band_imm(from, 63);
+            let m = f.ins().ishl(ones, sh);
+            f.ins().jump(scan, &[q.into(), m.into()]);
+            f.switch_to_block(scan);
+            heads.push((scan, Step::Word));
+            let (w, m) = (f.block_params(scan)[0], f.block_params(scan)[1]);
+            let x = output_word(f, e, bw, o, w, heads);
+            let not = f.ins().bnot(x);
+            let not = f.ins().band(not, m);
+            let more = f.create_block();
+            f.ins().brif(not, found, &[], more, &[]);
+            f.switch_to_block(more);
+            let w1 = f.ins().iadd_imm(w, 1);
+            f.ins().jump(scan, &[w1.into(), ones.into()]);
+            f.switch_to_block(found);
+            let tz = f.ins().ctz(not);
+            let w64 = f.ins().ishl_imm(w, 6);
+            let past = f.ins().iadd(w64, tz);
+            let l = f.ins().iadd_imm(past, -1);
+            f.ins().jump(join, &[l.into(), zero.into()]);
+        }
+        // The output's first bit at or after the first byte.
+        EndRule::Last(o) => {
+            let (l, none) = first_bit_from(f, e, bw, o, s, heads);
+            f.ins().jump(join, &[l.into(), none.into()]);
+        }
+        // A region's token: its closer's first bit after the opener, its last `off` from it.
+        // At a byte its opener does not hold, the file is refused (`read_last` with no other
+        // rule; `fetch_of` takes no other).
+        EndRule::Read(i) => {
+            let a = ft.readers[usize::from(i)].arms[0];
+            let q = f.ins().ushr_imm(s, 6);
+            let w = output_word(f, e, bw, a.opener, q, heads);
+            let sh = f.ins().band_imm(s, 63);
+            let x = f.ins().ushr(w, sh);
+            let opens = f.ins().band_imm(x, 1);
+            let (read, not) = (f.create_block(), f.create_block());
+            f.ins().brif(opens, read, &[], not, &[]);
+            f.switch_to_block(not);
+            f.set_cold_block(not);
+            f.ins().jump(join, &[s.into(), one.into()]);
+            f.switch_to_block(read);
+            // Read as `parse_string` (`sequential`): the record is the opener alone, its parts
+            // and closer split from it.
+            if ft.seq[usize::from(i)] {
+                f.ins().jump(join, &[s.into(), zero.into()]);
+                return;
+            }
+            let s1 = f.ins().iadd_imm(s, 1);
+            let (c, none) = first_bit_from(f, e, bw, a.closer, s1, heads);
+            let (shut, open) = (f.create_block(), f.create_block());
+            f.ins().brif(none, open, &[], shut, &[]);
+            f.switch_to_block(shut);
+            let l = f.ins().iadd_imm(c, i64::from(a.off));
+            let l = f.ins().smax(l, s);
+            f.ins().jump(join, &[l.into(), zero.into()]);
+            f.switch_to_block(open);
+            f.set_cold_block(open);
+            match a.none {
+                // A region open at the file's end, as a token of its own kind (`ReadNone::Bad`):
+                // where tier 2 makes the records, refused, as no state of tier 2 takes it.
+                ReadNone::Refuse | ReadNone::Bad(_) => {
+                    f.ins().jump(join, &[s.into(), one.into()]);
+                }
+                ReadNone::End => {
+                    let len = (e.ctx)(f, LEN);
+                    let l = f.ins().iadd_imm(len, -1);
+                    f.ins().jump(join, &[l.into(), zero.into()]);
+                }
+                ReadNone::Bytes(m) => {
+                    let l = f.ins().iadd_imm(s, i64::from(m) - 1);
+                    f.ins().jump(join, &[l.into(), zero.into()]);
+                }
+            }
+        }
+        // The first byte, and the next where the pair is one of the table's: the first byte's
+        // row, then the next byte's bit in the row's set (`PairTable::holds`).
+        EndRule::Next(i) => {
+            let (row, sets) = &ft.nexts[usize::from(i)];
+            let ro = MemFlags::trusted().with_readonly();
+            let rows = table_address(f, row.as_ptr());
+            let ra = f.ins().iadd(rows, b);
+            let r = f.ins().uload8(types::I64, ro, ra, 0);
+            let next = f.ins().uload8(types::I64, MemFlags::trusted(), at, 1);
+            let base = table_address(f, sets.as_ptr());
+            let off = f.ins().ishl_imm(r, 5);
+            let set = f.ins().iadd(base, off);
+            let q = f.ins().ushr_imm(next, 6);
+            let q = f.ins().ishl_imm(q, 3);
+            let wa = f.ins().iadd(set, q);
+            let w = f.ins().load(types::I64, ro, wa, 0);
+            let sh = f.ins().band_imm(next, 63);
+            let x = f.ins().ushr(w, sh);
+            let bit = f.ins().band_imm(x, 1);
+            let l = f.ins().iadd(s, bit);
+            f.ins().jump(join, &[l.into(), zero.into()]);
+        }
+    }
+}
+
+/// A token's last byte from its first, `s`, by its first byte's end rule (`records::lasts`, the
+/// rules as `last_by_rule` and `read_last` read them), and whether it refuses the file (a region
+/// with no closer). A byte no rule names is a token alone.
+fn fetch_last(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, ft: &Fetch, bw: &crate::native_cpu_bytes::Bytewise<'_>, s: Value, heads: &mut Vec<(Block, Step)>) -> (Value, Value) {
+    let bytes = (e.ctx)(f, BYTES);
+    let at = f.ins().iadd(bytes, s);
+    let b = f.ins().uload8(types::I64, MemFlags::trusted(), at, 0);
+    let ends = table_address(f, ft.ends.as_ptr());
+    let ka = f.ins().iadd(ends, b);
+    let k = f.ins().uload8(types::I32, MemFlags::trusted().with_readonly(), ka, 0);
+    let join = f.create_block();
+    f.append_block_param(join, types::I64);
+    f.append_block_param(join, types::I64);
+    let zero = f.ins().iconst(types::I64, 0);
+    // A byte no rule names: the byte alone.
+    let alone = f.create_block();
+    let blocks: Vec<Block> = ft.rules.iter().map(|_| f.create_block()).collect();
+    let calls: Vec<_> = blocks.iter().map(|&x| f.func.dfg.block_call(x, &[])).collect();
+    let default = f.func.dfg.block_call(alone, &[]);
+    let jt = f.create_jump_table(cranelift_codegen::ir::JumpTableData::new(default, &calls));
+    f.ins().br_table(k, jt);
+    f.switch_to_block(alone);
+    f.ins().jump(join, &[s.into(), zero.into()]);
+    for (rule, &blk) in ft.rules.iter().zip(&blocks) {
+        f.switch_to_block(blk);
+        emit_rule(f, e, ft, bw, rule, s, at, b, join, heads);
+    }
+    f.switch_to_block(join);
+    (f.block_params(join)[0], f.block_params(join)[1])
+}
+
+/// `fetch_last` where the token's first byte's rule is known (`k`, a `SWITCH` edge's, page 40):
+/// that rule's block alone, no dispatch; a token of one byte by its rule (`one_byte`), none.
+fn fetch_last_by(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, ft: &Fetch, bw: &crate::native_cpu_bytes::Bytewise<'_>, k: u8, s: Value, heads: &mut Vec<(Block, Step)>) -> (Value, Value) {
+    let zero = f.ins().iconst(types::I64, 0);
+    let Some(rule) = ft.rules.get(usize::from(k)).filter(|r| !one_byte(ft, r)) else { return (s, zero) };
+    let bytes = (e.ctx)(f, BYTES);
+    let at = f.ins().iadd(bytes, s);
+    let b = f.ins().uload8(types::I64, MemFlags::trusted(), at, 0);
+    let join = f.create_block();
+    f.append_block_param(join, types::I64);
+    f.append_block_param(join, types::I64);
+    emit_rule(f, e, ft, bw, rule, s, at, b, join, heads);
+    f.switch_to_block(join);
+    (f.block_params(join)[0], f.block_params(join)[1])
 }
 
 const WRAPPED: i64 = 1;
 const DROPPED_IN: i64 = 2;
 
 impl Table<'_> {
-    /// A kind's change on row `at`: its key's kind (16 bits).
-    fn retag(&self, f: &mut FunctionBuilder<'_>, rows: Value, at: Value, kind: Value) {
+    /// Node `at`'s kind made `kind` (its key's kind, 16 bits). Where it is before the commit point, the commit point
+    /// moved back to it (`uncode`); where the ops already took it (the root, which they hold open), retagged there.
+    fn retag(&self, f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, rows: Value, at: Value, kind: Value) {
         let row = NodeCol::row(f, rows, at);
         f.ins().istore16(MemFlags::trusted(), kind, row, AT_KIND);
-    }
-
-    /// Node `node`'s offset, at its push with start `start`: from its block's base, which it sets
-    /// where it starts a block; where it starts before the base or 0x10000 past it, the block's
-    /// base and offsets again (`blocks`). `n`: the nodes, it counted.
-    fn push_off(&self, f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, node: Value, start: Value, n: Value) {
-        let off_c = (e.ctx)(f, OFF_C);
-        let low = f.ins().band_imm(node, rerail_tape_format::CHECKPOINT_STRIDE as i64 - 1);
-        let base = (e.get)(f, Mem::BlockBase);
-        let off = f.ins().isub(start, base);
-        let off = f.ins().band_imm(off, 0xffff_ffff);
-        let far = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, off, 0xffff);
-        let (first, other, near, again, done) = (f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block());
-        f.ins().brif(low, other, &[], first, &[]);
-        // The block's first node: its start is the base.
-        f.switch_to_block(first);
-        let base_c = (e.ctx)(f, BASE_C);
-        let b = f.ins().ushr_imm(node, rerail_tape_format::CHECKPOINT_STRIDE.trailing_zeros() as i64);
-        slot_put(f, base_c, b, start);
-        (e.set)(f, Mem::BlockBase, start);
-        let zero = f.ins().iconst(types::I64, 0);
-        crate::native_cpu_tape::put(f, off_c, node, zero, self.w.off);
-        f.ins().jump(done, &[]);
-        f.switch_to_block(other);
-        f.ins().brif(far, again, &[], near, &[]);
-        f.switch_to_block(near);
-        crate::native_cpu_tape::put(f, off_c, node, off, self.w.off);
-        f.ins().jump(done, &[]);
+        let s = &self.fns.sixteen;
+        let passed = (e.get)(f, Mem::Codes);
+        let before = f.ins().icmp(IntCC::UnsignedLessThan, at, passed);
+        let (again, after, done) = (f.create_block(), f.create_block(), f.create_block());
+        f.ins().brif(before, again, &[], after, &[]);
         f.switch_to_block(again);
         f.set_cold_block(again);
-        let b = f.ins().ushr_imm(node, rerail_tape_format::CHECKPOINT_STRIDE.trailing_zeros() as i64);
-        self.blocks(f, e, b, n);
+        let (desc, numbers) = ((e.ctx)(f, WRITER), (e.ctx)(f, NUMBERS));
+        call_own(f, s.retag.0, &s.retag.1, &[desc, numbers, rows, at]);
+        f.ins().jump(done, &[]);
+        f.switch_to_block(after);
+        self.uncode(f, e, at);
         f.ins().jump(done, &[]);
         f.switch_to_block(done);
     }
 
-    /// Blocks `b` on, of `n` nodes: their bases and offsets again (`native_cpu_tape::blocks_from`),
-    /// the last base kept, a wide offset flagged.
-    fn blocks(&self, f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, b: Value, n: Value) {
-        let (rows, base_c, off_c) = ((e.ctx)(f, ROWS), (e.ctx)(f, BASE_C), (e.ctx)(f, OFF_C));
-        let (id, sig, _) = &self.fns.blocks;
-        let r = call_own(f, *id, sig, &[rows, base_c, off_c, b, n]);
-        (e.set)(f, Mem::BlockBase, r[0]);
-        let wide = (e.get)(f, Mem::Wide);
-        let wide = f.ins().bor(wide, r[1]);
-        (e.set)(f, Mem::Wide, wide);
-    }
-
-    /// The table cut back to `n` nodes (a fold, a merge, a drop): its last block's base again,
-    /// where a block is left part full.
-    fn cut_to(&self, f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, n: Value) {
-        let low = f.ins().band_imm(n, rerail_tape_format::CHECKPOINT_STRIDE as i64 - 1);
-        let (part, done) = (f.create_block(), f.create_block());
-        f.ins().brif(low, part, &[], done, &[]);
-        f.switch_to_block(part);
-        let n1 = f.ins().iadd_imm(n, -1);
-        let b = f.ins().ushr_imm(n1, rerail_tape_format::CHECKPOINT_STRIDE.trailing_zeros() as i64);
-        self.blocks(f, e, b, n);
-        f.ins().jump(done, &[]);
-        f.switch_to_block(done);
-    }
-
-    /// Node `at` closed: its size, and its tail from its last descendant (`last`, a row) to
-    /// `end`; a tail that does not fit 2 bytes (or wraps: an end before its last descendant's
-    /// start) flagged.
-    fn close_cells(&self, f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, at: Value, size: Value, last: Value, end: Value) {
-        let rows = (e.ctx)(f, ROWS);
-        let from = if self.w.from_start { at } else { last };
-        let s = crate::native_cpu_tape::start(f, rows, from);
-        let tail = f.ins().isub(end, s);
-        let tail = f.ins().band_imm(tail, 0xffff_ffff);
-        let (size_c, tail_c) = ((e.ctx)(f, SIZE_C), (e.ctx)(f, TAIL_C));
+    /// Node `at` closed: its size, which the format 16 writer's pass reads (`native_cpu_tape::pass`).
+    fn close_cells(&self, f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, at: Value, size: Value) {
+        let size_c = (e.ctx)(f, SIZE_C);
         crate::native_cpu_tape::put(f, size_c, at, size, self.w.size);
-        crate::native_cpu_tape::put(f, tail_c, at, tail, self.w.tail);
-        let mut odd = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, tail, if self.w.tail == 2 { 0xffff } else { 0x7fff_ffff });
-        if self.w.from_start {
-            let ls = crate::native_cpu_tape::start(f, rows, last);
-            let early = f.ins().icmp(IntCC::UnsignedLessThan, end, ls);
-            odd = f.ins().bor(odd, early);
-        }
-        let (flag, done) = (f.create_block(), f.create_block());
-        f.ins().brif(odd, flag, &[], done, &[]);
-        f.switch_to_block(flag);
-        f.set_cold_block(flag);
-        let wide = (e.get)(f, Mem::Wide);
-        let wide = f.ins().bor_imm(wide, crate::native_cpu_tape::WIDE_TAIL);
-        (e.set)(f, Mem::Wide, wide);
-        f.ins().jump(done, &[]);
-        f.switch_to_block(done);
     }
 
-    /// Nodes `from..to` final: their codes (`native_cpu_tape::commit`).
+    /// Nodes `from..to` final (decision 0434 §6, R17): `to` is the commit point, and the nodes from the last passed up
+    /// to the commit point before it are passed to the ops (`pass`). A commit point is final only where no word reaches before it, and one word does: a
+    /// fold of the root's two leaves retags the first, which is the commit point before the second's
+    /// (`fold_word`). So the ops take nodes one commit point behind. `Mem::Coded` is the commit point and
+    /// `Mem::Codes` the nodes passed.
     fn commit(&self, f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, to: Value) {
-        let from = (e.get)(f, Mem::Coded);
-        let (rows, image, id_of, kf, first) = ((e.ctx)(f, ROWS), (e.ctx)(f, IMAGE), (e.ctx)(f, ID_OF), (e.ctx)(f, CODE_KF), (e.ctx)(f, CODE_FIRST));
-        let code = f.ins().iadd_imm(image, rerail_tape_format::HEADER_BYTES as i64);
-        let codes = (e.get)(f, Mem::Codes);
-        let (id, sig, _) = &self.fns.commit;
-        let (snode, skind, supers) = ((e.ctx)(f, SUPER_NODE), (e.ctx)(f, SUPER_KIND), (e.get)(f, Mem::Supers));
-        let r = call_own(f, *id, sig, &[rows, code, id_of, kf, first, from, to, codes, snode, skind, supers]);
-        (e.set)(f, Mem::Codes, r[0]);
+        let (passed, point) = ((e.get)(f, Mem::Codes), (e.get)(f, Mem::Coded));
+        // A statement's mark set (decision 0650): its recovery takes the nodes back to the mark's (`uncode`), so the ops
+        // take none from there until the statement ends.
+        let point = if self.recovers {
+            let (marked, at) = ((e.ctx)(f, MARK), (e.ctx)(f, MARK_STATE + 8 * Mem::Nodes as i32));
+            let cap = f.ins().select(marked, at, point);
+            f.ins().umin(point, cap)
+        } else {
+            point
+        };
+        self.pass(f, e, passed, point, true);
+        let passed = f.ins().umax(passed, point);
+        (e.set)(f, Mem::Codes, passed);
         (e.set)(f, Mem::Coded, to);
     }
 
-    /// An edit of node `node`: where it is committed, the codes from it taken back
-    /// (`native_cpu_tape::uncode`), numbered again at the next commit.
+    /// Nodes `from..to` passed to the ops (`native_cpu_tape::pass`); the root kept open where `keep`.
+    fn pass(&self, f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, from: Value, to: Value, keep: bool) {
+        let s = &self.fns.sixteen;
+        let (desc, rows, size_c, numbers) = ((e.ctx)(f, WRITER), (e.ctx)(f, ROWS), (e.ctx)(f, SIZE_C), (e.ctx)(f, NUMBERS));
+        // The root passed first: its start the node's after it (none: the file's end), as
+        // tree-sitter's root starts past the file's leading blanks. That node is made: a pass
+        // leaves the last node, and at the end there is none after the root only in a file of
+        // no token or comment.
+        let (root, on) = (f.create_block(), f.create_block());
+        let from_root = if self.padded { from } else { f.ins().iconst(types::I64, 1) };
+        f.ins().brif(from_root, on, &[], root, &[]);
+        f.switch_to_block(root);
+        let nodes = (e.get)(f, Mem::Nodes);
+        let more = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, nodes, 1);
+        let one = f.ins().iconst(types::I64, 1);
+        let zero = f.ins().iconst(types::I64, 0);
+        let after = f.ins().select(more, one, zero);
+        let after_row = NodeCol::row(f, rows, after);
+        let first = NodeCol::of(rows, AT_START).get_row(f, after_row);
+        let len = (e.ctx)(f, LEN);
+        let first = f.ins().select(more, first, len);
+        let root_row = NodeCol::row(f, rows, zero);
+        NodeCol::of(rows, AT_START).put_row(f, root_row, first);
+        f.ins().jump(on, &[]);
+        f.switch_to_block(on);
+        let keep = f.ins().iconst(types::I64, i64::from(keep));
+        call_own(f, s.pass.0, &s.pass.1, &[desc, rows, size_c, numbers, from, to, keep]);
+    }
+
+    /// An edit of node `node`: where it is before the commit point, the commit point moved back to it; an edit of a
+    /// node passed is the ops' failure.
     fn uncode(&self, f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, node: Value) {
         let coded = (e.get)(f, Mem::Coded);
         let before = f.ins().icmp(IntCC::UnsignedLessThan, node, coded);
@@ -1679,11 +2357,17 @@ impl Table<'_> {
         f.ins().brif(before, back, &[], done, &[]);
         f.switch_to_block(back);
         f.set_cold_block(back);
-        let (id_of, kf, first) = ((e.ctx)(f, ID_OF), (e.ctx)(f, CODE_KF), (e.ctx)(f, CODE_FIRST));
-        let codes = (e.get)(f, Mem::Codes);
-        let (id, sig, _) = &self.fns.uncode;
-        let r = call_own(f, *id, sig, &[id_of, kf, first, codes, node]);
-        (e.set)(f, Mem::Codes, r[0]);
+        let s = &self.fns.sixteen;
+        let passed = (e.get)(f, Mem::Codes);
+        let early = f.ins().icmp(IntCC::UnsignedLessThan, node, passed);
+        let (bad, moved) = (f.create_block(), f.create_block());
+        f.ins().brif(early, bad, &[], moved, &[]);
+        f.switch_to_block(bad);
+        f.set_cold_block(bad);
+        let desc = (e.ctx)(f, WRITER);
+        crate::native_cpu_tape::fail_op(f, &s.ops, desc, rerail_clif::writer::fail::PASSED, node);
+        f.ins().jump(moved, &[]);
+        f.switch_to_block(moved);
         (e.set)(f, Mem::Coded, node);
         f.ins().jump(done, &[]);
         f.switch_to_block(done);
@@ -1692,8 +2376,8 @@ impl Table<'_> {
 
 /// `LEAF`: its row (its key, its field above its kind or none; its bytes), its offset, its size
 /// (1) and tail, the pending extras, the level's last node.
-#[allow(clippy::too_many_arguments)]
-fn leaf_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: Value, deferred: bool, extra: bool, end_at: EndAt, wrapping: bool) {
+fn leaf_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: Value, shape: LeafShape, wrapping: bool) {
+    let LeafShape { deferred, extra, end: end_at } = shape;
     let flags = MemFlags::trusted();
     let zero = f.ins().iconst(types::I64, 0);
     let pending = if deferred {
@@ -1713,9 +2397,8 @@ fn leaf_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
     NodeCol::of(rows, AT_START).put_row(f, row, start);
     NodeCol::of(rows, AT_END).put_row(f, row, end);
     let n1 = f.ins().iadd_imm(nodes, 1);
-    t.push_off(f, e, nodes, start, n1);
     let one = f.ins().iconst(types::I64, 1);
-    t.close_cells(f, e, nodes, one, nodes, end);
+    t.close_cells(f, e, nodes, one);
     if t.inner {
         let head = (e.ctx)(f, HEAD);
         slot_put(f, head, nodes, zero);
@@ -1727,17 +2410,78 @@ fn leaf_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
     (e.set)(f, Mem::Nodes, n1);
 }
 
-/// `OPEN`: its row (its key, its field above its kind or none; its start), its offset; open.
-fn open_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: Value, wrapping: bool) {
+/// A node's word in a direct format 16 run (`Table::direct`): its number by
+/// its key `kf` (its kind, its field above it) and its supertypes' bits, then `w_open` at the token's start (and open
+/// on the stack of open nodes) or, a leaf's (`end`), `w_leaf` with the token's bytes; then `w_commit`. No row. A key
+/// with no number is the ops' failure (`fail::NUMBER`); an op's failure is the writer's, which the host reads.
+/// `attached`: a node's start at the end of the record before the token (`OPEN m=1`).
+fn node16_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kf: Value, classes: u32, end: Option<EndAt>, attached: bool) {
+    let s = &t.fns.sixteen;
     let zero = f.ins().iconst(types::I64, 0);
     (e.set)(f, Mem::Pending, zero);
-    let (nodes, start, open) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Start), (e.get)(f, Mem::Open));
+    let (nodes, start) = ((e.get)(f, Mem::Nodes), (e.get)(f, if attached { Mem::LastEnd } else { Mem::Start }));
+    let kind = f.ins().band_imm(kf, 0x3ff);
+    let field = f.ins().ushr_imm(kf, 16);
+    let field = f.ins().band_imm(field, 0x3f);
+    let field = f.ins().ishl_imm(field, i64::from(rerail_tape_format::KIND_BITS));
+    let slot = f.ins().bor(kind, field);
+    let slot = f.ins().bor_imm(slot, i64::from(classes));
+    let (desc, numbers) = ((e.ctx)(f, WRITER), (e.ctx)(f, NUMBERS));
+    let number = crate::native_cpu_tape::number_of(f, numbers, slot);
+    let none = f.ins().icmp_imm(IntCC::Equal, number, i64::from(u32::MAX));
+    let (missing, known, done) = (f.create_block(), f.create_block(), f.create_block());
+    f.ins().brif(none, missing, &[], known, &[]);
+    f.switch_to_block(missing);
+    f.set_cold_block(missing);
+    crate::native_cpu_tape::fail_op(f, &s.ops, desc, rerail_clif::writer::fail::NUMBER, nodes);
+    f.ins().jump(done, &[]);
+    f.switch_to_block(known);
+    match end {
+        Some(end_at) => {
+            let end = token_end_at(f, e, end_at);
+            crate::native_cpu_tape::call_op(f, &s.ops.leaf, desc, &[number, start, end]);
+        }
+        None => {
+            crate::native_cpu_tape::call_op(f, &s.ops.open, desc, &[number, start]);
+        }
+    }
+    crate::native_cpu_tape::call_op(f, &s.ops.commit, desc, &[]);
+    f.ins().jump(done, &[]);
+    f.switch_to_block(done);
+    if end.is_none() {
+        let open = (e.get)(f, Mem::Open);
+        let open = f.ins().iadd_imm(open, 1);
+        (e.set)(f, Mem::Open, open);
+    }
+    let n1 = f.ins().iadd_imm(nodes, 1);
+    (e.set)(f, Mem::Nodes, n1);
+}
+
+/// `CLOSE` in a direct format 16 run (`Table::direct`): the innermost open node's end (`this`: the token's; else the
+/// last taken's: no extra is pending in such a run), `w_close` there; off the stack of open nodes. No row.
+fn close16_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this: bool, end_at: EndAt) {
+    let s = &t.fns.sixteen;
+    let open = (e.get)(f, Mem::Open);
+    let none = f.ins().icmp_imm(IntCC::Equal, open, 0);
+    (e.guard)(f, none);
+    let open = f.ins().iadd_imm(open, -1);
+    (e.set)(f, Mem::Open, open);
+    let end = if this { token_end_at(f, e, end_at) } else { (e.get)(f, Mem::LastEnd) };
+    let desc = (e.ctx)(f, WRITER);
+    crate::native_cpu_tape::call_op(f, &s.ops.close, desc, &[end]);
+}
+
+/// `OPEN`: its row (its key, its field above its kind or none; its start), its offset; open.
+/// `attached` (`OPEN m=1`): its start the end of the record before the token.
+fn open_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: Value, wrapping: bool, attached: bool) {
+    let zero = f.ins().iconst(types::I64, 0);
+    (e.set)(f, Mem::Pending, zero);
+    let (nodes, start, open) = ((e.get)(f, Mem::Nodes), (e.get)(f, if attached { Mem::LastEnd } else { Mem::Start }), (e.get)(f, Mem::Open));
     let rows = (e.ctx)(f, ROWS);
     let row = NodeCol::row(f, rows, nodes);
     f.ins().istore32(MemFlags::trusted(), kind, row, AT_KIND);
     NodeCol::of(rows, AT_START).put_row(f, row, start);
     let n1 = f.ins().iadd_imm(nodes, 1);
-    t.push_off(f, e, nodes, start, n1);
     let open_c = (e.ctx)(f, OPEN);
     slot_put(f, open_c, open, nodes);
     if t.inner {
@@ -1757,7 +2501,7 @@ fn open_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
 /// the one before the pending extras), size and tail; the pending extras its parent's (they
 /// follow its subtree); with wraps, it is the last node made at its parent's level. A node
 /// closed at the top level: the nodes before it are final, their codes committed.
-fn close_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this: bool, end_at: EndAt, wrapping: bool) {
+fn close_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this: bool, deep: bool, end_at: EndAt, wrapping: bool) {
     let open = (e.get)(f, Mem::Open);
     let none = f.ins().icmp_imm(IntCC::Equal, open, 0);
     (e.guard)(f, none);
@@ -1765,6 +2509,9 @@ fn close_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this: 
     (e.set)(f, Mem::Open, open);
     let open_c = (e.ctx)(f, OPEN);
     let at = slot_get(f, open_c, open);
+    if deep {
+        settle_deep(f, e, t);
+    }
     let (nodes, pending) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Pending));
     let end = if this {
         token_end_at(f, e, end_at)
@@ -1781,8 +2528,7 @@ fn close_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this: 
     }
     let kept = f.ins().isub(nodes, pending);
     let size = f.ins().isub(kept, at);
-    let last = f.ins().iadd_imm(kept, -1);
-    t.close_cells(f, e, at, size, last, end);
+    t.close_cells(f, e, at, size);
     let top = f.ins().icmp_imm(IntCC::Equal, open, 1);
     let (commit, done) = (f.create_block(), f.create_block());
     f.ins().brif(top, commit, &[], done, &[]);
@@ -1790,6 +2536,57 @@ fn close_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this: 
     t.commit(f, e, at);
     f.ins().jump(done, &[]);
     f.switch_to_block(done);
+}
+
+/// `CLOSE m=2` (decision 0698): the leading extras pending, each at least as deep as the level's
+/// indent, settled: the node closing keeps them (`Mem::Keep` the last one's end), as the
+/// interpreter's. The count is `settle_rows`'s.
+fn settle_deep(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>) {
+    let (nodes, pending, indent, keep) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Pending), (e.get)(f, Mem::Indent), (e.get)(f, Mem::Keep));
+    let first = f.ins().isub(nodes, pending);
+    let (rows, bytes) = ((e.ctx)(f, ROWS), (e.ctx)(f, BYTES));
+    let (id, sig, _) = t.fns.settle.as_ref().expect("a program with an indented level has its settle");
+    let k = call_own(f, *id, sig, &[rows, bytes, first, pending, indent])[0];
+    // The last settled one's end; with none, the row before the pending ones (the open node's
+    // at least), read and not taken.
+    let any = f.ins().icmp_imm(IntCC::NotEqual, k, 0);
+    let r = f.ins().iadd(first, k);
+    let r = f.ins().iadd_imm(r, -1);
+    let row = NodeCol::row(f, rows, r);
+    let end = f.ins().uload32(MemFlags::trusted(), row, AT_END);
+    let keep = f.ins().select(any, end, keep);
+    (e.set)(f, Mem::Keep, keep);
+    let left = f.ins().isub(pending, k);
+    (e.set)(f, Mem::Pending, left);
+}
+
+/// `settle_deep`'s count, a function of its own (a loop has a head, which a word's body has
+/// not): of the `pending` rows from `first`, how many lead with a column at least `indent`.
+fn settle_rows(f: &mut FunctionBuilder<'_>, p: &[Value], heads: &mut Vec<(Block, Step)>) {
+    let (rows, bytes, first, pending, indent) = (p[0], p[1], p[2], p[3], p[4]);
+    let (head, test, next, out) = (f.create_block(), f.create_block(), f.create_block(), f.create_block());
+    f.append_block_param(head, types::I64);
+    f.append_block_param(out, types::I64);
+    let zero = f.ins().iconst(types::I64, 0);
+    f.ins().jump(head, &[BlockArg::from(zero)]);
+    f.switch_to_block(head);
+    heads.push((head, Step::Node));
+    let k = f.block_params(head)[0];
+    let all = f.ins().icmp(IntCC::Equal, k, pending);
+    f.ins().brif(all, out, &[BlockArg::from(k)], test, &[]);
+    f.switch_to_block(test);
+    let r = f.ins().iadd(first, k);
+    let row = NodeCol::row(f, rows, r);
+    let s = f.ins().uload32(MemFlags::trusted(), row, AT_START);
+    let col = column_of(f, bytes, s, heads);
+    let deep = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, col, indent);
+    f.ins().brif(deep, next, &[], out, &[BlockArg::from(k)]);
+    f.switch_to_block(next);
+    let k1 = f.ins().iadd_imm(k, 1);
+    f.ins().jump(head, &[BlockArg::from(k1)]);
+    f.switch_to_block(out);
+    let k = f.block_params(out)[0];
+    f.ins().return_(&[k]);
 }
 
 /// `WRAP`: a node before the last node made at the innermost open node's level, its field that
@@ -1808,34 +2605,22 @@ fn wrap_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
     (e.guard)(f, no_last);
     let r = f.ins().iadd_imm(last, -1);
     t.uncode(f, e, r);
-    let (nodes, supers) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Supers));
+    let nodes = (e.get)(f, Mem::Nodes);
     let n1 = f.ins().iadd_imm(nodes, 1);
     let rows = (e.ctx)(f, ROWS);
     let head = if t.inner { (e.ctx)(f, HEAD) } else { zero };
-    let snode = (e.ctx)(f, SUPER_NODE);
-    let (size_c, tail_c) = ((e.ctx)(f, SIZE_C), (e.ctx)(f, TAIL_C));
-    // One row: the leaf at the end, no supertype on it.
+    let size_c = (e.ctx)(f, SIZE_C);
+    // One row: the leaf at the end.
     let tail = f.ins().isub(nodes, r);
     let one = f.ins().icmp_imm(IntCC::Equal, tail, 1);
-    let any = f.ins().icmp_imm(IntCC::NotEqual, supers, 0);
-    let s1 = f.ins().iadd_imm(supers, -1);
-    let s1 = f.ins().select(any, s1, zero);
-    let ls = slot_get(f, snode, s1);
-    let named = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, ls, r);
-    let named = f.ins().band(any, named);
     let (swap, long, placed) = (f.create_block(), f.create_block(), f.create_block());
-    let plain = f.ins().band_not(one, named);
-    f.ins().brif(plain, swap, &[], long, &[]);
+    f.ins().brif(one, swap, &[], long, &[]);
     f.switch_to_block(swap);
     let (src, dst) = (NodeCol::row(f, rows, r), NodeCol::row(f, rows, nodes));
     let w = row_words(f, src);
     put_row_words(f, dst, w);
     let size = crate::native_cpu_tape::get(f, size_c, r, t.w.size);
     crate::native_cpu_tape::put(f, size_c, nodes, size, t.w.size);
-    let tl = crate::native_cpu_tape::get(f, tail_c, r, t.w.tail);
-    crate::native_cpu_tape::put(f, tail_c, nodes, tl, t.w.tail);
-    let st = f.ins().uload32(flags, dst, AT_START);
-    t.push_off(f, e, nodes, st, n1);
     if t.inner {
         let h = slot_get(f, head, r);
         slot_put(f, head, nodes, h);
@@ -1844,9 +2629,7 @@ fn wrap_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
     f.switch_to_block(long);
     f.set_cold_block(long);
     let (id, sig, _) = t.fns.shift.as_ref().expect("a program that wraps has its shift");
-    call_own(f, *id, sig, &[rows, head, snode, r, nodes, supers, size_c, tail_c]);
-    let b = f.ins().ushr_imm(r, rerail_tape_format::CHECKPOINT_STRIDE.trailing_zeros() as i64);
-    t.blocks(f, e, b, n1);
+    call_own(f, *id, sig, &[rows, head, r, nodes, size_c]);
     f.ins().jump(placed, &[]);
     f.switch_to_block(placed);
     // The wrap at r (its start the wrapped node's: r's offset holds), the wrapped node after it.
@@ -1879,24 +2662,17 @@ fn drop_from(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, from: V
     let rows = (e.ctx)(f, ROWS);
     let (before, to, stack) = ((e.ctx)(f, FRAME_BASE), (e.ctx)(f, LINK), (e.ctx)(f, PLACE));
     let head = if t.inner { (e.ctx)(f, HEAD) } else { zero };
-    let (snode, skind) = ((e.ctx)(f, SUPER_NODE), (e.ctx)(f, SUPER_KIND));
-    let (size_c, tail_c) = ((e.ctx)(f, SIZE_C), (e.ctx)(f, TAIL_C));
-    let (nodes, supers, moved) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Supers), (e.get)(f, Mem::Moved));
+    let size_c = (e.ctx)(f, SIZE_C);
+    let (nodes, moved) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Moved));
     // The innermost open node: a dropped row's parent where no row of the range holds it.
     let open = (e.get)(f, Mem::Open);
     let o1 = f.ins().iadd_imm(open, -1);
     let open_c = (e.ctx)(f, OPEN);
     let outer = slot_get(f, open_c, o1);
     let (id, sig, _) = t.fns.drop.as_ref().expect("a program that drops has its drop");
-    let r = call_own(f, *id, sig, &[rows, before, to, head, snode, skind, from, nodes, supers, moved, size_c, tail_c, stack, outer]);
+    let r = call_own(f, *id, sig, &[rows, before, to, head, from, nodes, moved, size_c, stack, outer]);
     (e.set)(f, Mem::Nodes, r[0]);
-    (e.set)(f, Mem::Supers, r[1]);
-    (e.set)(f, Mem::Moved, r[2]);
-    let wide = (e.get)(f, Mem::Wide);
-    let wide = f.ins().bor(wide, r[3]);
-    (e.set)(f, Mem::Wide, wide);
-    let b = f.ins().ushr_imm(from, rerail_tape_format::CHECKPOINT_STRIDE.trailing_zeros() as i64);
-    t.blocks(f, e, b, r[0]);
+    (e.set)(f, Mem::Moved, r[1]);
 }
 
 /// `RETAG m=2`, `NODE_FIELD m=2`: the node made last at the innermost open node's level
@@ -1912,16 +2688,15 @@ fn made_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, x: Valu
     let r = f.ins().iadd_imm(last, -1);
     let rows = (e.ctx)(f, ROWS);
     if retag {
-        t.retag(f, rows, r, x);
+        t.retag(f, e, rows, r, x);
     } else {
         let col = NodeCol::of(rows, AT_FIELD);
-        // A call's field (`On::MadeUnset`): the node's own, where it has one.
-        let x = if unset {
-            let had = col.get(f, r);
-            f.ins().select(had, had, x)
-        } else {
-            x
-        };
+        // Its slot kept (`SLOT_SHIFT`). A call's field (`On::MadeUnset`): the node's own, where it has one.
+        let had = col.get(f, r);
+        let own = f.ins().band_imm(had, crate::stream_analysis::FIELD_BITS);
+        let slot = f.ins().band_imm(had, !crate::stream_analysis::FIELD_BITS);
+        let x = if unset { f.ins().select(own, own, x) } else { x };
+        let x = f.ins().bor(x, slot);
         col.put(f, r, x);
     }
     if dead {
@@ -1942,7 +2717,7 @@ fn here_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
     let open_c = (e.ctx)(f, OPEN);
     let at = slot_get(f, open_c, top);
     let rows = (e.ctx)(f, ROWS);
-    t.retag(f, rows, at, kind);
+    t.retag(f, e, rows, at, kind);
 }
 
 /// `MERGE m=1`: the innermost open node holds two leaves and nothing else, no extra pending:
@@ -1971,12 +2746,13 @@ fn fold_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
     (e.guard)(f, na);
     (e.guard)(f, nb);
     let end = end_c.get_row(f, rb);
-    t.retag(f, rows, a, kind);
+    // The first may be committed (the root's two leaves, each closed at the top level): the retag takes its codes
+    // back.
+    t.retag(f, e, rows, a, kind);
     end_c.put_row(f, ra, end);
     let one = f.ins().iconst(types::I64, 1);
-    t.close_cells(f, e, a, one, a, end);
+    t.close_cells(f, e, a, one);
     (e.set)(f, Mem::Nodes, b);
-    t.cut_to(f, e, b);
     if wrapping {
         // The first is the last node made at this level now.
         (e.set)(f, Mem::LastMade, b);
@@ -2008,25 +2784,20 @@ fn merge_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: 
     let bad = f.ins().band(any, inside);
     (e.guard)(f, bad);
     let end = token_end_at(f, e, end_at);
-    t.retag(f, rows, leaf, kind);
+    t.retag(f, e, rows, leaf, kind);
     end_c.put_row(f, leaf_row, end);
     let one = f.ins().iconst(types::I64, 1);
-    t.close_cells(f, e, leaf, one, leaf, end);
+    t.close_cells(f, e, leaf, one);
     (e.set)(f, Mem::Nodes, kept);
     (e.set)(f, Mem::Pending, zero);
-    // The extras taken back: where there were any, the last block's base again.
-    let (cut, done) = (f.create_block(), f.create_block());
-    f.ins().brif(pending, cut, &[], done, &[]);
-    f.switch_to_block(cut);
-    t.cut_to(f, e, kept);
-    f.ins().jump(done, &[]);
-    f.switch_to_block(done);
 }
 
 /// What `TOKEN` reads besides `ctx`: the room each token's path may need, and the marks.
 #[derive(Clone, Copy)]
 struct TokenShape {
     bound: Bounds,
+    /// No room check (`Bounds::unchecked`).
+    unchecked: bool,
     in_code: usize,
     rest_bits: i64,
     end_bits: i64,
@@ -2037,18 +2808,817 @@ struct TokenShape {
     on_stack: bool,
     /// The extra this `TOKEN` takes (`TOKEN_EXTRAS`): its code's mark bit and its leaf's kind.
     extra: Option<(u8, u16)>,
+    /// The extras' later kinds (`stream::extra_kind`), each with its bit.
+    more: MoreExtras,
     /// The program has wraps (`framed`): a leaf's frame slot too.
     wrapping: bool,
+    /// A mark loses an extra (`SETTLE m=2`): the token taken makes it again (`lost_leaf`).
+    lost: bool,
+    /// Statements recover (`Words::recover`, decision 0650): a refusing token mark holds the token
+    /// (`MARK_HELD`), refused where the next token is taken or the next statement starts.
+    recovers: bool,
+}
+
+/// The extras' kinds after the first (`Words::extras`), each with its mark bit: at most
+/// `MORE_EXTRAS`.
+#[derive(Clone, Copy, Default)]
+struct MoreExtras {
+    kinds: [(u8, u16); MORE_EXTRAS],
+    count: usize,
+}
+
+const MORE_EXTRAS: usize = 3;
+
+impl MoreExtras {
+    /// The extras taken (`TOKEN_EXTRAS`): the first, and the later kinds; `None` for none.
+    fn of(extras: &[(u8, u16)], taken: bool) -> Result<(Option<(u8, u16)>, Self), Error> {
+        let Some((&first, rest)) = extras.split_first().filter(|_| taken) else { return Ok((None, Self::default())) };
+        if rest.len() > MORE_EXTRAS {
+            return Err(Error::UnsupportedBackend);
+        }
+        let mut more = Self::default();
+        more.kinds[..rest.len()].copy_from_slice(rest);
+        more.count = rest.len();
+        Ok((Some(first), more))
+    }
+
+    /// The leaf's kind of the extra whose record's code is `c`: `kind`, or the last later kind
+    /// whose bit `c` has (`stream::extra_kind`).
+    fn kind(&self, f: &mut FunctionBuilder<'_>, c: Value, kind: u16) -> Value {
+        let mut k = f.ins().iconst(types::I64, i64::from(kind));
+        for &(bit, later) in &self.kinds[..self.count] {
+            let b = f.ins().ushr_imm(c, i64::from(crate::records::MARK_SHIFT) + i64::from(bit));
+            let b = f.ins().band_imm(b, 1);
+            let l = f.ins().iconst(types::I64, i64::from(later));
+            k = f.ins().select(b, l, k);
+        }
+        k
+    }
+}
+
+/// Output `o`'s word `w` for tier 2 (decision 0323): from the bytes where tier 1 makes it from
+/// them (`native_cpu_bytes`, which the CPU's tier 1 does not store), else its row's word.
+fn output_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, bw: &crate::native_cpu_bytes::Bytewise<'_>, o: u16, w: Value, heads: &mut Vec<(Block, Step)>) -> Value {
+    let load = |f: &mut FunctionBuilder<'_>, at: i32| (e.ctx)(f, at);
+    if bw.can(o) {
+        let consts = crate::native_cpu_block::Consts::make(f);
+        let file = crate::native_cpu_bytes::File { bytes: load(f, BYTES), len: load(f, LEN), nibble: consts.nibble, weights: consts.weights, even: consts.even };
+        let p = f.ins().ishl_imm(w, 6);
+        return bw.word(f, &file, o, p, heads);
+    }
+    let (outputs_p, output_stride, lasts_stride) = (load(f, OUTPUTS), load(f, OUTPUT_STRIDE), load(f, LASTS_STRIDE));
+    let off = f.ins().imul_imm(output_stride, i64::from(o));
+    let base = f.ins().iadd(outputs_p, off);
+    mask_word(f, base, lasts_stride, w)
+}
+
+/// A part of a split region (`SplitParts`) as the token: its bytes `s..=l` and its code
+/// (`plain_code`), then on to `fetched`.
+/// `firsts`: the bytes its first byte can be, where the caller knows them (a sequential region's
+/// closer or content): the kinds read only where one of them has them, and a kind that is
+/// every one's, not read, a constant.
+fn split_token(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, sp: &SplitParts, (s, l): (Value, Value), fetched: Block, read: Option<&[u8]>, firsts: Option<[u64; 4]>) {
+    let bytes = (e.ctx)(f, BYTES);
+    // The kinds its first byte can have (the record tables' first 256 bytes, a byte's kind).
+    let kinds_of = firsts.map(|set| {
+        let mut ks: Vec<u8> = (0..256usize).filter(|&b| set[b / 64] >> (b % 64) & 1 == 1).map(|b| (sp.tables.words[b / 8] >> (8 * (b % 8))) as u8).collect();
+        ks.sort_unstable();
+        ks.dedup();
+        ks
+    });
+    let read: Option<Vec<u8>> = read.map(|r| r.iter().copied().filter(|x| kinds_of.as_ref().is_none_or(|ks| ks.contains(x))).collect());
+    let read = read.as_deref();
+    let whole = |f: &mut FunctionBuilder<'_>| {
+        let k = crate::native_cpu_block::tables_symbols(f, &sp.tables);
+        let n = f.ins().isub(l, s);
+        let len = f.ins().iadd_imm(n, 1);
+        crate::native_cpu_block::plain_code(f, &sp.tables, k, bytes, s, len)
+    };
+    let code = match read {
+        None => whole(f),
+        // The first byte's kind, one load; its word only where a word after reads its kind's
+        // (`words_read`).
+        Some(kinds) => {
+            let kind = match kinds_of.as_deref() {
+                Some(&[k]) => f.ins().iconst(types::I64, i64::from(k)),
+                _ => {
+                    let at = f.ins().iadd(bytes, s);
+                    let b = f.ins().uload8(types::I64, MemFlags::trusted(), at, 0);
+                    let kind_table = crate::native_cpu_block::tables_symbols(f, &sp.tables).0;
+                    let ka = f.ins().iadd(kind_table, b);
+                    f.ins().uload8(types::I64, MemFlags::trusted().with_readonly(), ka, 0)
+                }
+            };
+            if kinds.is_empty() {
+                kind
+            } else {
+                let (worded, done) = (f.create_block(), f.create_block());
+                f.append_block_param(done, types::I64);
+                let mut read_here = f.ins().iconst(types::I64, 0);
+                for &x in kinds {
+                    let same = f.ins().icmp_imm(IntCC::Equal, kind, i64::from(x));
+                    let same = f.ins().uextend(types::I64, same);
+                    read_here = f.ins().bor(read_here, same);
+                }
+                f.ins().brif(read_here, worded, &[], done, &[kind.into()]);
+                f.switch_to_block(worded);
+                let c = whole(f);
+                f.ins().jump(done, &[c.into()]);
+                f.switch_to_block(done);
+                f.block_params(done)[0]
+            }
+        }
+    };
+    let l1 = f.ins().iadd_imm(l, 1);
+    (e.set)(f, Mem::Start, s);
+    (e.set)(f, Mem::Limit, l1);
+    (e.set)(f, Mem::Taken, code);
+    f.ins().jump(fetched, &[]);
+}
+
+/// A split region's next part, where one is pending (`Mem::PartAt`), as `records::read_parts`
+/// gives it: at the closer, the closer; else the nearest part's bit before the closer, a word at
+/// a time; a part there, its bytes; else the bytes before it (or the closer), the content. Then
+/// on to `fetched`; none pending, on in the current block.
+#[allow(clippy::too_many_arguments)]
+fn split_next(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, sp: &SplitParts, bw: &crate::native_cpu_bytes::Bytewise<'_>, fetched: Block, onward: Option<&Onward>, read_word: Option<&[u8]>, heads: &mut Vec<(Block, Step)>) {
+    let (part, record) = (f.create_block(), f.create_block());
+    let at = (e.get)(f, Mem::PartAt);
+    f.ins().brif(at, part, &[], record, &[]);
+    f.switch_to_block(part);
+    if let Some(seq) = &sp.seq {
+        split_next_seq(f, e, sp, seq, bw, at, fetched, onward, read_word, heads);
+        f.switch_to_block(record);
+        return;
+    }
+    // Its reader's walk (`PartRd`), one where there is one.
+    let rdv = (e.get)(f, Mem::PartRd);
+    let n = sp.readers.len();
+    for (k, rd) in sp.readers.iter().enumerate() {
+        let this = f.create_block();
+        let other = (k + 1 < n).then(|| f.create_block());
+        match other {
+            Some(o) => {
+                let is = f.ins().icmp_imm(IntCC::Equal, rdv, k as i64);
+                f.ins().brif(is, this, &[], o, &[]);
+            }
+            None => {
+                f.ins().jump(this, &[]);
+            }
+        }
+        f.switch_to_block(this);
+        split_next_reader(f, e, sp, rd, bw, at, fetched, heads);
+        if let Some(o) = other {
+            f.switch_to_block(o);
+        }
+    }
+    f.switch_to_block(record);
+    split_resume(f, e, sp, bw, fetched, heads);
+}
+
+/// With a string's record open over its template's code (`Mem::Strings`, decision 0600): where
+/// the next opener of a reader that resumes (the template's `}`) comes before the next record,
+/// that reader entered there, with no record, as the lean parser goes back to its string after
+/// the template's code. Else on in the current block, to the next record.
+fn split_resume(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, sp: &SplitParts, bw: &crate::native_cpu_bytes::Bytewise<'_>, fetched: Block, heads: &mut Vec<(Block, Step)>) {
+    let Some((k, rd)) = sp.readers.iter().enumerate().find(|(_, rd)| rd.resumes) else { return };
+    let (open, enter, on) = (f.create_block(), f.create_block(), f.create_block());
+    let n = (e.get)(f, Mem::Strings);
+    f.ins().brif(n, open, &[], on, &[]);
+    f.switch_to_block(open);
+    f.set_cold_block(open);
+    let from = (e.get)(f, Mem::Limit);
+    let (p, _) = first_bit_from(f, e, bw, rd.opener, from, heads);
+    // The next record's start (none: past the file).
+    let next = (e.get)(f, Mem::Next);
+    let count = (e.ctx)(f, NSTARTS);
+    let stride = (e.ctx)(f, RECORD_STRIDE);
+    let starts = (e.ctx)(f, STARTS);
+    let more = f.ins().icmp(IntCC::UnsignedLessThan, next, count);
+    let (read, cmp) = (f.create_block(), f.create_block());
+    f.append_block_param(cmp, types::I64);
+    let len = (e.ctx)(f, LEN);
+    f.ins().brif(more, read, &[], cmp, &[len.into()]);
+    f.switch_to_block(read);
+    let off = f.ins().imul(next, stride);
+    let a = f.ins().iadd(starts, off);
+    let s = f.ins().uload32(MemFlags::trusted(), a, 0);
+    f.ins().jump(cmp, &[s.into()]);
+    f.switch_to_block(cmp);
+    let s = f.block_params(cmp)[0];
+    let first = f.ins().icmp(IntCC::UnsignedLessThan, p, s);
+    f.ins().brif(first, enter, &[], on, &[]);
+    f.switch_to_block(enter);
+    let p1 = f.ins().iadd_imm(p, 1);
+    (e.set)(f, Mem::PartAt, p1);
+    let kv = f.ins().iconst(types::I64, k as i64);
+    (e.set)(f, Mem::PartRd, kv);
+    let (c, _) = first_bit_from(f, e, bw, rd.closer, p1, heads);
+    (e.set)(f, Mem::PartClose, c);
+    let pe = closer_last(f, e, bw, rd, c, heads);
+    (e.set)(f, Mem::PartEnd, pe);
+    let code = match rd.code {
+        Some(x) => f.ins().iconst(types::I64, i64::from(x)),
+        None => {
+            let bytes = (e.ctx)(f, BYTES);
+            let kc = crate::native_cpu_block::tables_consts(f, &sp.tables);
+            let one = f.ins().iconst(types::I64, 1);
+            crate::native_cpu_block::plain_code(f, &sp.tables, kc, bytes, p, one)
+        }
+    };
+    (e.set)(f, Mem::Start, p);
+    (e.set)(f, Mem::Limit, p1);
+    (e.set)(f, Mem::Taken, code);
+    f.ins().jump(fetched, &[]);
+    f.switch_to_block(on);
+}
+
+/// A split reader's closer's last from its first byte `c`: its last's first bit from `c`
+/// (`ReadArm::last`), else `c` and its offset, as `records::read_parts` ends it.
+fn closer_last(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, bw: &crate::native_cpu_bytes::Bytewise<'_>, rd: &SplitReader, c: Value, heads: &mut Vec<(Block, Step)>) -> Value {
+    match rd.last {
+        Some(o) => first_bit_from(f, e, bw, o, c, heads).0,
+        None => f.ins().iadd_imm(c, i64::from(rd.off)),
+    }
+}
+
+/// A split region's next piece by its reader `rd`, as `records::read_parts` and the lean
+/// lexer's string arm read it: at the closer (`PartClose`), the closer to the record's last
+/// (`PartEnd`); else the nearest part's bit before the closer, a word at a time; a part there,
+/// its bytes or to its last; else the bytes before it (or the closer), the content. Each with its
+/// own kind. Then on to `fetched`.
+#[allow(clippy::too_many_arguments)]
+fn split_next_reader(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, sp: &SplitParts, rd: &SplitReader, bw: &crate::native_cpu_bytes::Bytewise<'_>, at: Value, fetched: Block, heads: &mut Vec<(Block, Step)>) {
+    let pe = (e.get)(f, Mem::PartEnd);
+    let c0 = (e.get)(f, Mem::PartClose);
+    let (closer, look) = (f.create_block(), f.create_block());
+    let here = f.ins().icmp(IntCC::Equal, at, c0);
+    f.ins().brif(here, closer, &[], look, &[]);
+    // The closer: the region's last token, its own kind by its byte. At a template's `$`
+    // (decision 0600), the string's record stays open over the code; a read that resumes one
+    // and closes at its quote ends it.
+    f.switch_to_block(closer);
+    let zero = f.ins().iconst(types::I64, 0);
+    (e.set)(f, Mem::PartAt, zero);
+    if let Some(t) = rd.template {
+        let q = f.ins().ushr_imm(c0, 6);
+        let x = output_word(f, e, bw, t, q, heads);
+        let sh = f.ins().band_imm(c0, 63);
+        let x = f.ins().ushr(x, sh);
+        let tb = f.ins().band_imm(x, 1);
+        let n = (e.get)(f, Mem::Strings);
+        let n = f.ins().iadd(n, tb);
+        let n = if rd.resumes { f.ins().iadd_imm(n, -1) } else { n };
+        (e.set)(f, Mem::Strings, n);
+    }
+    split_piece(f, e, sp, c0, pe, Piece::Closer(&rd.closers), fetched);
+    f.switch_to_block(look);
+    if rd.parts.is_empty() {
+        (e.set)(f, Mem::PartAt, c0);
+        let l = f.ins().iadd_imm(c0, -1);
+        split_piece(f, e, sp, at, l, Piece::Kind(rd.content), fetched);
+        return;
+    }
+    // The nearest part's bit from `at`, below the closer's byte: a word at a time.
+    let (scan, found) = (f.create_block(), f.create_block());
+    f.append_block_param(scan, types::I64);
+    f.append_block_param(scan, types::I64);
+    f.append_block_param(found, types::I64);
+    let q = f.ins().ushr_imm(at, 6);
+    let sh = f.ins().band_imm(at, 63);
+    let ones = f.ins().iconst(types::I64, -1);
+    let m = f.ins().ishl(ones, sh);
+    f.ins().jump(scan, &[q.into(), m.into()]);
+    f.switch_to_block(scan);
+    heads.push((scan, Step::Word));
+    let (w, m) = (f.block_params(scan)[0], f.block_params(scan)[1]);
+    let words: Vec<Value> = rd.parts.iter().map(|&(o, ..)| {
+        let x = output_word(f, e, bw, o, w, heads);
+        f.ins().band(x, m)
+    }).collect();
+    let any = words.iter().skip(1).fold(words[0], |a, &x| f.ins().bor(a, x));
+    let w64 = f.ins().ishl_imm(w, 6);
+    let tz = f.ins().ctz(any);
+    let near = f.ins().iadd(w64, tz);
+    // Past the closer's word with none: the closer's byte.
+    let qc = f.ins().ushr_imm(c0, 6);
+    let last = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, w, qc);
+    let (hit, more) = (f.create_block(), f.create_block());
+    f.ins().brif(any, hit, &[], more, &[]);
+    f.switch_to_block(more);
+    let w1 = f.ins().iadd_imm(w, 1);
+    let ones = f.ins().iconst(types::I64, -1);
+    let (next, none) = (f.create_block(), f.create_block());
+    f.ins().brif(last, none, &[], next, &[]);
+    f.switch_to_block(next);
+    f.ins().jump(scan, &[w1.into(), ones.into()]);
+    f.switch_to_block(none);
+    f.ins().jump(found, &[c0.into()]);
+    f.switch_to_block(hit);
+    let near = f.ins().umin(near, c0);
+    f.ins().jump(found, &[near.into()]);
+    f.switch_to_block(found);
+    let near = f.block_params(found)[0];
+    let (content, parted) = (f.create_block(), f.create_block());
+    let at_part = f.ins().icmp(IntCC::Equal, near, at);
+    f.ins().brif(at_part, parted, &[], content, &[]);
+    // The bytes before it: a content token, the next part at it.
+    f.switch_to_block(content);
+    (e.set)(f, Mem::PartAt, near);
+    let l = f.ins().iadd_imm(near, -1);
+    split_piece(f, e, sp, at, l, Piece::Kind(rd.content), fetched);
+    // A part at `at`: the shortest whose bit is there, its bytes or to its last.
+    f.switch_to_block(parted);
+    let low = {
+        let neg = f.ins().ineg(any);
+        f.ins().band(any, neg)
+    };
+    for (j, (&(_, n, to, kind), &x)) in rd.parts.iter().zip(&words).enumerate() {
+        let this = f.create_block();
+        let other = (j + 1 < rd.parts.len()).then(|| f.create_block());
+        match other {
+            Some(o) => {
+                let is = f.ins().band(x, low);
+                f.ins().brif(is, this, &[], o, &[]);
+            }
+            None => {
+                f.ins().jump(this, &[]);
+            }
+        }
+        f.switch_to_block(this);
+        let l = match to {
+            Some(o) => first_bit_from(f, e, bw, o, at, heads).0,
+            None => f.ins().iadd_imm(at, i64::from(n) - 1),
+        };
+        let after = f.ins().iadd_imm(l, 1);
+        (e.set)(f, Mem::PartAt, after);
+        split_piece(f, e, sp, at, l, Piece::Kind(kind), fetched);
+        if let Some(o) = other {
+            f.switch_to_block(o);
+        }
+    }
+}
+
+/// A split region's piece's kind: its own (none: its first byte's), or a closer's by its byte.
+enum Piece<'a> {
+    Kind(Option<u8>),
+    Closer(&'a [(u8, u8)]),
+}
+
+/// A split region's piece `s..=l` as the token: its code `plain_code`'s, its kind its own
+/// (`Piece`). Then on to `fetched`.
+fn split_piece(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, sp: &SplitParts, s: Value, l: Value, kind: Piece<'_>, fetched: Block) {
+    let bytes = (e.ctx)(f, BYTES);
+    let k = crate::native_cpu_block::tables_consts(f, &sp.tables);
+    let n = f.ins().isub(l, s);
+    let len = f.ins().iadd_imm(n, 1);
+    let mut code = crate::native_cpu_block::plain_code(f, &sp.tables, k, bytes, s, len);
+    let own = |f: &mut FunctionBuilder<'_>, code: Value, k: u8| {
+        let rest = f.ins().band_imm(code, !0xff);
+        f.ins().bor_imm(rest, i64::from(k))
+    };
+    match kind {
+        Piece::Kind(None) => {}
+        Piece::Kind(Some(k)) => code = own(f, code, k),
+        Piece::Closer(closers) if !closers.is_empty() => {
+            let a = f.ins().iadd(bytes, s);
+            let b = f.ins().uload8(types::I64, MemFlags::trusted(), a, 0);
+            for &(x, k) in closers {
+                let is = f.ins().icmp_imm(IntCC::Equal, b, i64::from(x));
+                let tagged = own(f, code, k);
+                code = f.ins().select(is, tagged, code);
+            }
+        }
+        Piece::Closer(_) => {}
+    }
+    let l1 = f.ins().iadd_imm(l, 1);
+    (e.set)(f, Mem::Start, s);
+    (e.set)(f, Mem::Limit, l1);
+    (e.set)(f, Mem::Taken, code);
+    f.ins().jump(fetched, &[]);
+}
+
+/// `split_next` where the region reads as simdjson's `parse_string` (`Seq`): from `at`, a clean
+/// place, the first byte of the closer's class or the part's, 16 bytes a vector (as
+/// `backslash_and_quote::copy_and_find`): the closer there, or a part of two bytes, or the
+/// bytes before it, the content. No closer before the file's end refuses it.
+#[allow(clippy::too_many_arguments)]
+fn split_next_seq(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, sp: &SplitParts, seq: &Seq, bw: &crate::native_cpu_bytes::Bytewise<'_>, at: Value, fetched: Block, onward: Option<&Onward>, read_word: Option<&[u8]>, heads: &mut Vec<(Block, Step)>) {
+    let to = |pick: fn(&Onward) -> Option<Block>| onward.and_then(pick).unwrap_or(fetched);
+    let consts = crate::native_cpu_block::Consts::make(f);
+    let file = crate::native_cpu_bytes::File { bytes: (e.ctx)(f, BYTES), len: (e.ctx)(f, LEN), nibble: consts.nibble, weights: consts.weights, even: consts.even };
+    let stride = i64::from(bw.short_stride_x(&[seq.x, seq.e]));
+    let (scan, hit) = (f.create_block(), f.create_block());
+    f.append_block_param(scan, types::I64);
+    f.ins().jump(scan, &[at.into()]);
+    f.switch_to_block(scan);
+    heads.push((scan, Step::Word));
+    let p = f.block_params(scan)[0];
+    let m = bw.short_terms(f, &file, &[(seq.x, 0), (seq.e, 0)], p, heads);
+    let any = f.ins().bor(m[0], m[1]);
+    let more = f.create_block();
+    f.ins().brif(any, hit, &[], more, &[]);
+    // None in these 16: on, unless they reach the file's end (the region open there).
+    f.switch_to_block(more);
+    let p16 = f.ins().iadd_imm(p, 16);
+    let past = f.ins().icmp(IntCC::SignedGreaterThanOrEqual, p16, file.len);
+    (e.guard)(f, past);
+    f.ins().jump(scan, &[p16.into()]);
+    f.switch_to_block(hit);
+    let tz = f.ins().ctz(any);
+    let k = lane_of(f, tz, stride);
+    let i = f.ins().iadd(p, k);
+    let (here, content) = (f.create_block(), f.create_block());
+    let at_it = f.ins().icmp(IntCC::Equal, i, at);
+    f.ins().brif(at_it, here, &[], content, &[]);
+    // The bytes before it: a content token, the next at it.
+    f.switch_to_block(content);
+    (e.set)(f, Mem::PartAt, i);
+    let l = f.ins().iadd_imm(i, -1);
+    split_token(f, e, sp, (at, l), to(|o| o.content), read_word, Some(std::array::from_fn(|k| !seq.stops[k])));
+    // At `at`: the closer, or a part of two bytes.
+    f.switch_to_block(here);
+    let sh = if stride == 1 { tz } else { f.ins().imul_imm(k, stride) };
+    let xbit = f.ins().ushr(m[0], sh);
+    let xbit = f.ins().band_imm(xbit, 1);
+    let (closer, part) = (f.create_block(), f.create_block());
+    f.ins().brif(xbit, closer, &[], part, &[]);
+    f.switch_to_block(closer);
+    let zero = f.ins().iconst(types::I64, 0);
+    (e.set)(f, Mem::PartAt, zero);
+    split_token(f, e, sp, (at, at), to(|o| o.closer), read_word, Some(seq.xs));
+    f.switch_to_block(part);
+    let after = f.ins().iadd_imm(at, 2);
+    (e.set)(f, Mem::PartAt, after);
+    let l = f.ins().iadd_imm(at, 1);
+    match &seq.codes2 {
+        // Its code by its second byte, one load.
+        Some(t) => {
+            let at2 = f.ins().iadd(file.bytes, l);
+            let b = f.ins().uload8(types::I64, MemFlags::trusted(), at2, 0);
+            let base = table_address(f, t.as_ptr());
+            let off = f.ins().ishl_imm(b, 2);
+            let a = f.ins().iadd(base, off);
+            let code = f.ins().uload32(MemFlags::trusted().with_readonly(), a, 0);
+            let l1 = f.ins().iadd_imm(l, 1);
+            (e.set)(f, Mem::Start, at);
+            (e.set)(f, Mem::Limit, l1);
+            (e.set)(f, Mem::Taken, code);
+            f.ins().jump(to(|o| o.part), &[]);
+        }
+        None => split_token(f, e, sp, (at, l), fetched, read_word, None),
+    }
+}
+
+/// Where a sequential region's parts go once read (`split_next_seq`), where the `SWITCH` after
+/// the `TOKEN` takes each outcome to one place: the closer, the content and the part (an
+/// escape), each to the switch's target for its kinds, or to its words' switch. As
+/// `parse_string`'s outcomes, each branch once. None: on through the token's common path.
+#[derive(Clone, Copy, Default)]
+struct Onward {
+    closer: Option<Block>,
+    content: Option<Block>,
+    part: Option<Block>,
+}
+
+/// A mask's lane from its bit (`short_word`'s masks have `stride` bits a lane): a shift where
+/// the stride is a power of two.
+fn lane_of(f: &mut FunctionBuilder<'_>, bit: Value, stride: i64) -> Value {
+    match stride {
+        1 => bit,
+        s if (s as u64).is_power_of_two() => f.ins().ushr_imm(bit, i64::from(s.trailing_zeros())),
+        s => f.ins().udiv_imm(bit, s),
+    }
+}
+
+/// A sequential region's record (`Seq`): its opener alone, the token, its parts pending from
+/// the byte after (`Mem::PartAt`). `opens`: whether the token is the region's (none: it is).
+fn split_enter_seq(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, sp: &SplitParts, s: Value, opens: Option<Value>, words: Option<&[u8]>) {
+    let (enter, on) = (f.create_block(), f.create_block());
+    match opens {
+        Some(o) => {
+            f.ins().brif(o, enter, &[], on, &[]);
+        }
+        None => {
+            f.ins().jump(enter, &[]);
+        }
+    }
+    f.switch_to_block(enter);
+    let s1 = f.ins().iadd_imm(s, 1);
+    (e.set)(f, Mem::PartAt, s1);
+    split_token(f, e, sp, (s, s), on, words, sp.seq.as_ref().map(|q| q.xs));
+    f.switch_to_block(on);
+}
+
+/// A record of a split region (`SplitParts`, `Split::Tier2`): at its opener's bit and past its
+/// byte. Its opener's byte is the token, its parts pending from the byte after (`Mem::PartAt`)
+/// to its closer's last (`Mem::PartEnd`, as `records::read_parts` ends them). The record is the
+/// whole region (the token loop's, the masks'), its last not read. In a grammar with templates
+/// (decision 0600) it is also its opener alone, the masks' of every region, its parts no records;
+/// in another, a record of its opener alone is split already (tier 1's, `Split::Tier1`): a token
+/// as it is.
+fn split_enter(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, sp: &SplitParts, bw: &crate::native_cpu_bytes::Bytewise<'_>, (s, l): (Value, Value), words: Option<&[u8]>, heads: &mut Vec<(Block, Step)>) {
+    let _ = words;
+    let templates = sp.readers.iter().any(|rd| rd.template.is_some());
+    let whole = f.ins().icmp(IntCC::UnsignedGreaterThan, l, s);
+    let whole = f.ins().uextend(types::I64, whole);
+    let on = f.create_block();
+    for (k, rd) in sp.readers.iter().enumerate() {
+        let q = f.ins().ushr_imm(s, 6);
+        let x = output_word(f, e, bw, rd.opener, q, heads);
+        let sh = f.ins().band_imm(s, 63);
+        let x = f.ins().ushr(x, sh);
+        let opens = f.ins().band_imm(x, 1);
+        let opens = if templates { opens } else { f.ins().band(opens, whole) };
+        let (enter, next) = (f.create_block(), f.create_block());
+        f.ins().brif(opens, enter, &[], next, &[]);
+        f.switch_to_block(enter);
+        // Past a prefix (`open_last`): the first piece runs through the opener, the parts after it.
+        let o = match rd.open_last {
+            Some(ol) => first_bit_from(f, e, bw, ol, s, heads).0,
+            None => s,
+        };
+        let s1 = f.ins().iadd_imm(o, 1);
+        (e.set)(f, Mem::PartAt, s1);
+        let kv = f.ins().iconst(types::I64, k as i64);
+        (e.set)(f, Mem::PartRd, kv);
+        // Its closer's first byte, by the closer's bits past the opener, as the record's last
+        // was read (`records::read_last`).
+        let (c, _) = first_bit_from(f, e, bw, rd.closer, s1, heads);
+        (e.set)(f, Mem::PartClose, c);
+        // Its closer piece to the closer's own last: a string's record runs to its last quote
+        // (decision 0600), and the masks' to its opener.
+        let pe = closer_last(f, e, bw, rd, c, heads);
+        (e.set)(f, Mem::PartEnd, pe);
+        // The opener's token: the record's code (its marks), its word its byte's alone where it
+        // has no tag.
+        let taken = (e.get)(f, Mem::Taken);
+        let code = if rd.tagged {
+            taken
+        } else {
+            let bytes = (e.ctx)(f, BYTES);
+            let kc = crate::native_cpu_block::tables_consts(f, &sp.tables);
+            let one = f.ins().iconst(types::I64, 1);
+            let plain = crate::native_cpu_block::plain_code(f, &sp.tables, kc, bytes, s, one);
+            let w = f.ins().band_imm(plain, 0xff00);
+            let rest = f.ins().band_imm(taken, !0xff00);
+            f.ins().bor(rest, w)
+        };
+        (e.set)(f, Mem::Start, s);
+        (e.set)(f, Mem::Limit, s1);
+        (e.set)(f, Mem::Taken, code);
+        f.ins().jump(on, &[]);
+        f.switch_to_block(next);
+    }
+    f.ins().jump(on, &[]);
+    f.switch_to_block(on);
+}
+
+/// What a statement's recovery reads (decision 0650, `recover_statement`): the patterns, the extras' bit, the line
+/// ends' output (stored by tier 1, or made from the bytes) and its block program, the refusals that are limits (a bit
+/// a refusal's value), and whether the program wraps.
+struct Recovery<'a> {
+    recover: &'a [crate::program::Recover],
+    extra_bit: Option<u8>,
+    lines: Option<(u16, bool)>,
+    block: Option<&'a crate::block_native::BlockNative>,
+    limits: &'a [u64],
+    wrapping: bool,
+}
+
+/// 1 where refusal `v` (a word's place plus one, `OVERFLOW`; 0, none) is one a statement recovers from: a statement
+/// is marked, and `v` is no limit (`Recovery::limits`: the depth, a count, a check, tier 1's, the file's end), else 0.
+fn recoverable(f: &mut FunctionBuilder<'_>, ctx: Value, r: &Recovery<'_>, v: Value) -> Value {
+    let flags = MemFlags::trusted();
+    let marked = f.ins().load(types::I64, flags, ctx, MARK);
+    let inside = f.ins().icmp_imm(IntCC::UnsignedLessThan, v, (r.limits.len() * 64) as i64);
+    let (look, done) = (f.create_block(), f.create_block());
+    f.append_block_param(done, types::I64);
+    let zero = f.ins().iconst(types::I64, 0);
+    f.ins().brif(inside, look, &[], done, &[BlockArg::from(zero)]);
+    f.switch_to_block(look);
+    let w = f.ins().ushr_imm(v, 6);
+    let w = f.ins().ishl_imm(w, 3);
+    let base = table_address(f, r.limits.as_ptr());
+    let a = f.ins().iadd(base, w);
+    let word = f.ins().load(types::I64, flags.with_readonly(), a, 0);
+    let sh = f.ins().band_imm(v, 63);
+    let bit = f.ins().ushr(word, sh);
+    let bit = f.ins().band_imm(bit, 1);
+    let free = f.ins().bxor_imm(bit, 1);
+    f.ins().jump(done, &[BlockArg::from(free)]);
+    f.switch_to_block(done);
+    let free = f.block_params(done)[0];
+    f.ins().band(free, marked)
+}
+
+/// 1 where a bit of the line ends' mask is among bytes `from..to` (`Recovery::lines`), else 0: a stated loop of
+/// words.
+fn line_end_among(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, r: &Recovery<'_>, from: Value, to: Value, heads: &mut Vec<(Block, Step)>) -> Value {
+    let zero = f.ins().iconst(types::I64, 0);
+    let Some((o, stored)) = r.lines else { return zero };
+    let one = f.ins().iconst(types::I64, 1);
+    let (go, words, done) = (f.create_block(), f.create_block(), f.create_block());
+    f.append_block_param(words, types::I64);
+    f.append_block_param(done, types::I64);
+    let none = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, from, to);
+    f.ins().brif(none, done, &[BlockArg::from(zero)], go, &[]);
+    f.switch_to_block(go);
+    let q0 = f.ins().ushr_imm(from, 6);
+    let to1 = f.ins().iadd_imm(to, -1);
+    let qe = f.ins().ushr_imm(to1, 6);
+    // Tier 1's words, or the mask's words from the bytes (`native_cpu_bytes`).
+    let made = if stored {
+        let (outputs, stride, lasts_stride) = ((e.ctx)(f, OUTPUTS), (e.ctx)(f, OUTPUT_STRIDE), (e.ctx)(f, LASTS_STRIDE));
+        let off = f.ins().imul_imm(stride, i64::from(o));
+        let base = f.ins().iadd(outputs, off);
+        Err((base, lasts_stride))
+    } else {
+        let consts = crate::native_cpu_block::Consts::make(f);
+        let (bytes, len) = ((e.ctx)(f, BYTES), (e.ctx)(f, LEN));
+        Ok(crate::native_cpu_bytes::File { bytes, len, nibble: consts.nibble, weights: consts.weights, even: consts.even })
+    };
+    f.ins().jump(words, &[BlockArg::from(q0)]);
+    f.switch_to_block(words);
+    heads.push((words, Step::Block));
+    let q = f.block_params(words)[0];
+    let x = match &made {
+        Err((base, lasts_stride)) => mask_word(f, *base, *lasts_stride, q),
+        Ok(file) => {
+            let bw = crate::native_cpu_bytes::Bytewise::of(r.block.expect("a block program"));
+            let p = f.ins().ishl_imm(q, 6);
+            bw.word(f, file, o, p, heads)
+        }
+    };
+    let m = within_word(f, q, from, to);
+    let x = f.ins().band(x, m);
+    let any = f.ins().icmp_imm(IntCC::NotEqual, x, 0);
+    let more = f.create_block();
+    f.ins().brif(any, done, &[BlockArg::from(one)], more, &[]);
+    f.switch_to_block(more);
+    let last = f.ins().icmp(IntCC::Equal, q, qe);
+    let q1 = f.ins().iadd_imm(q, 1);
+    f.ins().brif(last, done, &[BlockArg::from(zero)], words, &[BlockArg::from(q1)]);
+    f.switch_to_block(done);
+    f.block_params(done)[0]
+}
+
+/// A refusal in a marked statement, recovered as the lean parser's `recover` (decision 0650; the interpreter's
+/// `run_seen`): the state back to the mark (the tape's codes taken back, its last block's base again), the
+/// statement before closed at its last token as its `CLOSE` does, then from the record after the statement's first
+/// the first where a pattern holds (`at` it, or `past` it; extras skipped; a stated loop of records), and one ERROR
+/// leaf from the statement's first token to the last before there. Then the root's head takes the next token
+/// (`Need`); the mark is gone. On, in the current block.
+fn recover_statement(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, ctx: Value, t: Table<'_>, r: &Recovery<'_>, heads: &mut Vec<(Block, Step)>) {
+    let flags = MemFlags::trusted();
+    // The state as the statement found it; the tape's own (its codes) as the table's steps leave them.
+    for k in Mem::ALL {
+        if matches!(k, Mem::Coded | Mem::Codes) {
+            continue;
+        }
+        let x = f.ins().load(types::I64, flags, ctx, MARK_STATE + 8 * k as i32);
+        (e.set)(f, k, x);
+    }
+    let zero = f.ins().iconst(types::I64, 0);
+    (e.set)(f, Mem::Shift, zero);
+    let nodes = (e.get)(f, Mem::Nodes);
+    t.uncode(f, e, nodes);
+    let open_c = (e.ctx)(f, OPEN);
+    for d in 0..MARK_LEVELS {
+        let x = f.ins().load(types::I64, flags, ctx, MARK_OPEN + 8 * d as i32);
+        let i = f.ins().iconst(types::I64, d as i64);
+        slot_put(f, open_c, i, x);
+    }
+    // The levels above the root closed, the statement before's.
+    let (head, close, closed) = (f.create_block(), f.create_block(), f.create_block());
+    f.ins().jump(head, &[]);
+    f.switch_to_block(head);
+    heads.push((head, Step::Node));
+    let open = (e.get)(f, Mem::Open);
+    let above = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, open, 1);
+    f.ins().brif(above, close, &[], closed, &[]);
+    f.switch_to_block(close);
+    close_word(f, e, t, false, false, EndAt::Field, r.wrapping);
+    f.ins().jump(head, &[]);
+    f.switch_to_block(closed);
+    // The resume point.
+    let (codes, starts, lasts, stride, n) = ((e.ctx)(f, CODES), (e.ctx)(f, STARTS), (e.ctx)(f, LASTS), (e.ctx)(f, RECORD_STRIDE), (e.ctx)(f, NSTARTS));
+    let column = |f: &mut FunctionBuilder<'_>, c: Value, j: Value| {
+        let off = f.ins().imul(j, stride);
+        let a = f.ins().iadd(c, off);
+        f.ins().uload32(flags, a, 0)
+    };
+    let is_extra = |f: &mut FunctionBuilder<'_>, c: Value| -> Option<Value> {
+        let b = r.extra_bit?;
+        let x = f.ins().ushr_imm(c, i64::from(crate::records::MARK_SHIFT) + i64::from(b));
+        Some(f.ins().band_imm(x, 1))
+    };
+    let next = (e.get)(f, Mem::Next);
+    let first = f.ins().iadd_imm(next, -1);
+    let (scan, test, step, found) = (f.create_block(), f.create_block(), f.create_block(), f.create_block());
+    f.append_block_param(scan, types::I64);
+    f.append_block_param(found, types::I64);
+    f.ins().jump(scan, &[BlockArg::from(next)]);
+    f.switch_to_block(scan);
+    heads.push((scan, Step::Token));
+    let k = f.block_params(scan)[0];
+    let end = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, k, n);
+    let on = f.create_block();
+    f.ins().brif(end, found, &[BlockArg::from(k)], on, &[]);
+    f.switch_to_block(on);
+    let c = column(f, codes, k);
+    match is_extra(f, c) {
+        Some(x) => f.ins().brif(x, step, &[], test, &[]),
+        None => f.ins().jump(test, &[]),
+    };
+    f.switch_to_block(test);
+    let k1 = f.ins().iadd_imm(k, 1);
+    // Each pattern from record `k` on: a token mark's elements, `k` its token (`Next` one past it).
+    let get = |f: &mut FunctionBuilder<'_>, m: Mem| if matches!(m, Mem::Next) { k1 } else { (e.get)(f, m) };
+    let at_k = WordEnv { get: &get, set: e.set, ctx: e.ctx, guard: e.guard };
+    for past in [false, true] {
+        for p in r.recover.iter().filter(|p| p.past == past) {
+            let m = crate::program::TokenMark { order: 0, elems: p.elems.clone(), refuses: false, unless: false };
+            let mut holds = token_pattern(f, &at_k, &m, r.extra_bit, None, None, None, None, heads);
+            if p.first {
+                // First on its line: the record's the file's first, or a line end since the record before.
+                let (lines, other) = (f.create_block(), f.create_block());
+                f.append_block_param(lines, types::I64);
+                let at0 = f.ins().icmp_imm(IntCC::Equal, k, 0);
+                let one = f.ins().iconst(types::I64, 1);
+                f.ins().brif(at0, lines, &[BlockArg::from(one)], other, &[]);
+                f.switch_to_block(other);
+                let before = f.ins().iadd_imm(k, -1);
+                let from = column(f, lasts, before);
+                let from = f.ins().iadd_imm(from, 1);
+                let to = column(f, starts, k);
+                let x = line_end_among(f, e, r, from, to, heads);
+                f.ins().jump(lines, &[BlockArg::from(x)]);
+                f.switch_to_block(lines);
+                let x = f.block_params(lines)[0];
+                holds = f.ins().band(holds, x);
+            }
+            let other = f.create_block();
+            f.ins().brif(holds, found, &[BlockArg::from(if past { k1 } else { k })], other, &[]);
+            f.switch_to_block(other);
+        }
+    }
+    f.ins().jump(step, &[]);
+    f.switch_to_block(step);
+    let k1 = f.ins().iadd_imm(k, 1);
+    f.ins().jump(scan, &[BlockArg::from(k1)]);
+    f.switch_to_block(found);
+    let k = f.block_params(found)[0];
+    // The leaf's last record: the last before the resume point that is no extra (the statement's first, at least).
+    let past_n = f.ins().icmp(IntCC::UnsignedGreaterThan, k, n);
+    let k = f.ins().select(past_n, n, k);
+    let j0 = f.ins().iadd_imm(k, -1);
+    let (back, more, got) = (f.create_block(), f.create_block(), f.create_block());
+    f.append_block_param(back, types::I64);
+    f.append_block_param(got, types::I64);
+    f.ins().jump(back, &[BlockArg::from(j0)]);
+    f.switch_to_block(back);
+    heads.push((back, Step::Token));
+    let j = f.block_params(back)[0];
+    let c = column(f, codes, j);
+    match is_extra(f, c) {
+        Some(x) => f.ins().brif(x, more, &[], got, &[BlockArg::from(j)]),
+        None => f.ins().jump(got, &[BlockArg::from(j)]),
+    };
+    f.switch_to_block(more);
+    let at_first = f.ins().icmp(IntCC::UnsignedLessThanOrEqual, j, first);
+    let j1 = f.ins().iadd_imm(j, -1);
+    f.ins().brif(at_first, got, &[BlockArg::from(first)], back, &[BlockArg::from(j1)]);
+    f.switch_to_block(got);
+    let g = f.block_params(got)[0];
+    // The leaf: the statement's first token's start to the last's end.
+    let s = column(f, starts, first);
+    let l = column(f, lasts, g);
+    let leaf_end = f.ins().iadd_imm(l, 1);
+    (e.set)(f, Mem::Start, s);
+    (e.set)(f, Mem::End, leaf_end);
+    let kind = f.ins().iconst(types::I64, i64::from(crate::native_cpu_tape::ERROR_ROW));
+    leaf_word(f, e, t, kind, LeafShape { deferred: false, extra: false, end: EndAt::Field }, r.wrapping);
+    // The head takes the token after it.
+    let g1 = f.ins().iadd_imm(g, 1);
+    (e.set)(f, Mem::Next, g1);
+    (e.set)(f, Mem::Limit, leaf_end);
+    let one = f.ins().iconst(types::I64, 1);
+    (e.set)(f, Mem::Need, one);
+    (e.set)(f, Mem::Lost, zero);
+    f.ins().store(flags, zero, ctx, MARK);
+    f.ins().store(flags, zero, ctx, MARK_HELD);
 }
 
 /// `TOKEN`'s body (`WordFn::Token`), taking a token: params `ctx`, the calls open. The room for
 /// the path to the next token, then the next record, or the stream's end (its own kind's code). 0, or 1 where the stream had ended
 /// already, or `OVERFLOW` out of room.
-fn take_token(f: &mut FunctionBuilder<'_>, p: &[Value], any_mark: Option<usize>, t: TokenShape, table: Table<'_>, refusals: &[crate::program::TokenMark], heads: &mut Vec<(Block, Step)>) {
+#[allow(clippy::too_many_arguments)]
+fn take_token(f: &mut FunctionBuilder<'_>, p: &[Value], any_mark: Option<usize>, t: TokenShape, table: Table<'_>, refusals: &[crate::program::TokenMark], lazy: Option<&Lazy<'_>>, heads: &mut Vec<(Block, Step)>) {
     let ctx = p[0];
     let flags = MemFlags::trusted();
     let load = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, flags, ctx, at);
-    let pops = t.bound.pop_nodes > 0 || t.bound.pop_supers > 0;
+    let pops = t.bound.pop_nodes > 0;
     let open_calls = if !t.on_stack { p[1] } else if pops { calls_open_by_stack(f, ctx) } else { f.ins().iconst(types::I64, 0) };
     // Each token from here: an extra taken (`TOKEN_EXTRAS`) comes back for the next.
     let top = f.create_block();
@@ -2056,10 +3626,20 @@ fn take_token(f: &mut FunctionBuilder<'_>, p: &[Value], any_mark: Option<usize>,
     f.switch_to_block(top);
     heads.push((top, Step::Token));
     let over = f.create_block();
-    let mut counts = vec![field_get(f, ctx, Mem::Nodes), field_get(f, ctx, Mem::Supers)];
-    let mut rooms = vec![load(f, ROOM_NODES), load(f, ROOM_SUPERS)];
-    let mut most = vec![(t.bound.nodes, t.bound.pop_nodes), (t.bound.supers, t.bound.pop_supers)];
-    if !t.on_stack {
+    // None where the tape is the bound's from the start (`Bounds::unchecked`).
+    let (mut counts, mut rooms, mut most) = (vec![], vec![], vec![]);
+    if !t.unchecked {
+        counts = vec![field_get(f, ctx, Mem::Nodes)];
+        rooms = vec![load(f, ROOM_NODES)];
+        most = vec![(t.bound.nodes, t.bound.pop_nodes)];
+    }
+    if t.unchecked {
+        // The block before is filled before the cold one is entered.
+        let fits = f.create_block();
+        f.ins().jump(fits, &[]);
+        f.switch_to_block(fits);
+    }
+    if !t.on_stack && !t.unchecked {
         counts.push(open_calls);
         rooms.push(load(f, ROOM_PUSHES));
         most.push((t.bound.pushes, 0));
@@ -2083,25 +3663,57 @@ fn take_token(f: &mut FunctionBuilder<'_>, p: &[Value], any_mark: Option<usize>,
     let overflow = f.ins().iconst(types::I64, OVERFLOW as i64);
     f.ins().return_(&[overflow]);
     f.switch_to_block(fits);
-    let (ended, go) = (f.create_block(), f.create_block());
-    let at_end = field_get(f, ctx, Mem::AtEnd);
-    f.ins().brif(at_end, ended, &[], go, &[]);
+    // A token a refusing mark held, taken: its statement refused here (decision 0650).
+    if t.recovers {
+        let held = load(f, MARK_HELD);
+        let (no, on) = (f.create_block(), f.create_block());
+        f.ins().brif(held, no, &[], on, &[]);
+        f.switch_to_block(no);
+        f.set_cold_block(no);
+        let one = f.ins().iconst(types::I64, 1);
+        f.ins().return_(&[one]);
+        f.switch_to_block(on);
+    }
+    let (next, end) = (field_get(f, ctx, Mem::Next), field_get(f, ctx, Mem::Limit));
+    field_set(f, ctx, Mem::LastEnd, end);
+    if t.lost {
+        let get = |f: &mut FunctionBuilder<'_>, k: Mem| field_get(f, ctx, k);
+        let set = |f: &mut FunctionBuilder<'_>, k: Mem, x: Value| field_set(f, ctx, k, x);
+        let at = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, MemFlags::trusted(), ctx, at);
+        let guard = |_: &mut FunctionBuilder<'_>, _: Value| unreachable!("a leaf does not refuse");
+        lost_leaf(f, &WordEnv { get: &get, set: &set, ctx: &at, guard: &guard }, table, t.wrapping);
+    }
+    let zero = f.ins().iconst(types::I64, 0);
+    // A region tier 2 splits (decision 0323): its next part, where one is pending; else the
+    // next record, and a record that is a whole region its opener's byte, its parts pending.
+    let split = table.split.map(|(sp, block)| (sp, crate::native_cpu_bytes::Bytewise::of(block)));
+    let fetched = split.as_ref().map(|_| f.create_block());
+    let get = |f: &mut FunctionBuilder<'_>, k: Mem| field_get(f, ctx, k);
+    let set = |f: &mut FunctionBuilder<'_>, k: Mem, x: Value| field_set(f, ctx, k, x);
+    let at_ctx = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, MemFlags::trusted(), ctx, at);
+    let no_guard = |_: &mut FunctionBuilder<'_>, _: Value| unreachable!("a token's fetch does not refuse");
+    let senv = WordEnv { get: &get, set: &set, ctx: &at_ctx, guard: &no_guard };
+    if let (Some((sp, bw)), Some(fetched)) = (&split, fetched) {
+        split_next(f, &senv, sp, bw, fetched, None, None, heads);
+    }
+    // The stream's end, one compare a token (`Next` is one past the count once the end is
+    // taken): the end's token, or past it.
+    let nstarts = load(f, NSTARTS);
+    let is_end = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, next, nstarts);
+    let (ends, last, ended, token) = (f.create_block(), f.create_block(), f.create_block(), f.create_block());
+    f.ins().brif(is_end, ends, &[], token, &[]);
+    f.switch_to_block(ends);
+    f.set_cold_block(ends);
+    let past = f.ins().icmp(IntCC::UnsignedGreaterThan, next, nstarts);
+    f.ins().brif(past, ended, &[], last, &[]);
     f.switch_to_block(ended);
     f.set_cold_block(ended);
     let one = f.ins().iconst(types::I64, 1);
     f.ins().return_(&[one]);
-    f.switch_to_block(go);
-    let (next, end) = (field_get(f, ctx, Mem::Next), field_get(f, ctx, Mem::Limit));
-    field_set(f, ctx, Mem::LastEnd, end);
-    let zero = f.ins().iconst(types::I64, 0);
-    let nstarts = load(f, NSTARTS);
-    let is_end = f.ins().icmp(IntCC::Equal, next, nstarts);
-    let (last, token) = (f.create_block(), f.create_block());
-    f.ins().brif(is_end, last, &[], token, &[]);
     f.switch_to_block(last);
     f.set_cold_block(last);
-    let one = f.ins().iconst(types::I64, 1);
-    field_set(f, ctx, Mem::AtEnd, one);
+    let past = f.ins().iadd_imm(nstarts, 1);
+    field_set(f, ctx, Mem::Next, past);
     let at_end_live = f.ins().iconst(types::I64, t.end_bits);
     field_set(f, ctx, Mem::Live, at_end_live);
     if let Some(code) = t.end_code {
@@ -2126,6 +3738,15 @@ fn take_token(f: &mut FunctionBuilder<'_>, p: &[Value], any_mark: Option<usize>,
     field_set(f, ctx, Mem::Next, after);
     field_set(f, ctx, Mem::Limit, l1);
     field_set(f, ctx, Mem::Taken, c);
+    let (s, c) = match (&split, fetched) {
+        (Some((sp, bw)), Some(fetched)) => {
+            split_enter(f, &senv, sp, bw, (s, l), None, heads);
+            f.ins().jump(fetched, &[]);
+            f.switch_to_block(fetched);
+            (field_get(f, ctx, Mem::Start), field_get(f, ctx, Mem::Taken))
+        }
+        _ => (s, c),
+    };
     // An extra: its bytes taken and its leaf deferred (`SPAN m=1; LEAF m=1 #K`), then the next
     // token, as the lean parser places a comment where it passes it.
     if let Some((bit, kind)) = t.extra {
@@ -2139,8 +3760,8 @@ fn take_token(f: &mut FunctionBuilder<'_>, p: &[Value], any_mark: Option<usize>,
         let at = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, MemFlags::trusted(), ctx, at);
         let guard = |_: &mut FunctionBuilder<'_>, _: Value| unreachable!("a leaf does not refuse");
         let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &guard };
-        let k = f.ins().iconst(types::I64, i64::from(kind));
-        leaf_word(f, &env, table, k, true, true, EndAt::Taken, t.wrapping);
+        let k = t.more.kind(f, c, kind);
+        leaf_word(f, &env, table, k, LeafShape { deferred: true, extra: true, end: EndAt::Taken }, t.wrapping);
         f.ins().jump(top, &[]);
         f.switch_to_block(on);
     }
@@ -2152,12 +3773,18 @@ fn take_token(f: &mut FunctionBuilder<'_>, p: &[Value], any_mark: Option<usize>,
         let at = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, MemFlags::trusted(), ctx, at);
         let guard = |_: &mut FunctionBuilder<'_>, _: Value| unreachable!("a token mark does not refuse");
         let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &guard };
-        refusal_tests(f, &env, c, refusals, t.extra.map_or(0, |e| e.0), refused, heads);
+        refusal_tests(f, &env, c, refusals, t.extra.map(|e| e.0), lazy, refused, heads);
         let on = f.current_block().expect("in a block");
         f.switch_to_block(refused);
         f.set_cold_block(refused);
         let one = f.ins().iconst(types::I64, 1);
-        f.ins().return_(&[one]);
+        if t.recovers {
+            // Held: the statement that takes it refuses (decision 0650).
+            f.ins().store(flags, one, ctx, MARK_HELD);
+            f.ins().jump(on, &[]);
+        } else {
+            f.ins().return_(&[one]);
+        }
         f.switch_to_block(on);
     }
     let live = match any_mark {
@@ -2183,11 +3810,17 @@ fn take_token(f: &mut FunctionBuilder<'_>, p: &[Value], any_mark: Option<usize>,
 }
 
 /// `TOKEN`'s function (`WordFn::Token`), made where first called.
-fn token_fn<'a>(module: &mut JITModule, fns: &'a mut std::collections::HashMap<WordFn, (cranelift_module::FuncId, cranelift_codegen::ir::Signature, cranelift_codegen::ir::Function)>, any_mark: Option<usize>, shape: TokenShape, table: Table<'_>, refusals: &[crate::program::TokenMark], pinned: bool) -> Result<&'a (cranelift_module::FuncId, cranelift_codegen::ir::Signature, cranelift_codegen::ir::Function), Error> {
+#[allow(clippy::too_many_arguments)]
+fn token_fn<'a>(module: &mut JITModule, fns: &'a mut std::collections::HashMap<WordFn, (cranelift_module::FuncId, cranelift_codegen::ir::Signature, cranelift_codegen::ir::Function)>, any_mark: Option<usize>, shape: TokenShape, table: Table<'_>, refusals: &[crate::program::TokenMark], lazy: Option<&Lazy<'_>>, pinned: bool) -> Result<&'a (cranelift_module::FuncId, cranelift_codegen::ir::Signature, cranelift_codegen::ir::Function), Error> {
     let key = WordFn::Token { any_mark, extras: shape.extra.is_some() };
+    // `TOKEN` as a function of its own reads tier 1's records: it makes none (page 40's `Fetch`
+    // is the inline `TOKEN`'s).
+    if table.fetch.is_some() {
+        return Err(Error::UnsupportedFeature("records made in tier 2, with `TOKEN` a function of its own"));
+    }
     if !fns.contains_key(&key) {
         let name = format!("rerail_word_{}", fns.len());
-        let made = outline(module, &name, if shape.on_stack { 1 } else { 2 }, 1, pinned, &table.fns.names(), |g, q, heads| take_token(g, q, any_mark, shape, table, refusals, heads))?;
+        let made = outline(module, &name, if shape.on_stack { 1 } else { 2 }, 1, pinned, &table.fns.names(), |g, q, heads| take_token(g, q, any_mark, shape, table, refusals, lazy, heads))?;
         fns.insert(key, made);
     }
     Ok(&fns[&key])
@@ -2201,7 +3834,7 @@ fn call_word(f: &mut FunctionBuilder<'_>, id: cranelift_module::FuncId, signatur
 }
 
 /// A call of an outlined function (`outline`), from `f`.
-fn call_own(f: &mut FunctionBuilder<'_>, id: cranelift_module::FuncId, signature: &cranelift_codegen::ir::Signature, args: &[Value]) -> Vec<Value> {
+pub(crate) fn call_own(f: &mut FunctionBuilder<'_>, id: cranelift_module::FuncId, signature: &cranelift_codegen::ir::Signature, args: &[Value]) -> Vec<Value> {
     let name = f.func.declare_imported_user_function(cranelift_codegen::ir::UserExternalName::new(0, id.as_u32()));
     let signature = f.import_signature(signature.clone());
     let callee = f.import_function(cranelift_codegen::ir::ExtFuncData { name: cranelift_codegen::ir::ExternalName::user(name), signature, colocated: true });
@@ -2213,54 +3846,59 @@ fn call_own(f: &mut FunctionBuilder<'_>, id: cranelift_module::FuncId, signature
 type OwnFn = (cranelift_module::FuncId, cranelift_codegen::ir::Signature, cranelift_codegen::ir::Function);
 
 /// The functions the node words call to keep the table as it stands at the end, as the lean
-/// parser keeps its tape (`rust_stream::node_words` has the same in Rust): each rare, each a
+/// parser keeps its tape: each rare, each a
 /// loop over the table's tail. `shift`: a wrap's (where it wraps more than a leaf, or a node a
 /// supertype names); `unpend`: a close the pending extras outlive; `drop`: a dropped node's.
 struct TableFns {
     shift: Option<OwnFn>,
     drop: Option<OwnFn>,
-    /// The tape's (`native_cpu_tape`): a block's base and offsets again, a commit of code ids,
-    /// codes taken back, the image's end.
-    blocks: OwnFn,
-    commit: OwnFn,
-    uncode: OwnFn,
-    finish: OwnFn,
+    /// `CLOSE m=2`'s count (`settle_rows`), where an indented level closes.
+    settle: Option<OwnFn>,
+    /// The format 16 writer's ops, defined in the module, and the passes that call them (decision 0434 §6, R17).
+    sixteen: Sixteen,
 }
 
-/// The supertypes a program's nodes are put in (`NODE_SUPER`'s kinds), ascending: each a bit of
-/// a code's key (`native_cpu_tape::commit`). Past `MAX_CLASSES`, refused.
-pub(crate) fn supertype_classes(native: &Structure) -> Result<Vec<u16>, Error> {
-    let mut c: Vec<u16> = native.structural.iter().filter_map(|b| if let Op::NodeSuper { kind } = b.operation { Some(kind) } else { None }).collect();
-    c.sort_unstable();
-    c.dedup();
-    if c.len() > crate::native_cpu_tape::MAX_CLASSES {
-        return Err(Error::UnsupportedBackend);
-    }
-    Ok(c)
+/// The format 16 writer's ops in tier 2's module, and the functions of tier 2's own that call them
+/// (`native_cpu_tape::pass`, `native_cpu_tape::retag`).
+struct Sixteen {
+    ops: crate::native_cpu_tape::Ops,
+    pass: OwnFn,
+    retag: OwnFn,
 }
 
 impl TableFns {
-    fn make(module: &mut JITModule, words: &[crate::native_ir::StructuralBlock], x: crate::native_cpu_tape::Image<'_>) -> Result<Self, Error> {
+    /// `near`: the module's code in one arena (`Cut::near`), so the writer's ops call each other directly.
+    fn make(module: &mut JITModule, words: &[crate::native_ir::StructuralBlock], x: crate::native_cpu_tape::Image<'_>, near: bool) -> Result<Self, Error> {
         let w = x.widths;
-        let inner = words.iter().any(|b| matches!(b.operation, Op::NodeField { on: On::Inner, .. } | Op::Reread { .. }));
+        let inner = words.iter().any(|b| matches!(b.operation, Op::NodeField { on: On::Inner | On::OpenFirst, .. } | Op::Reread { .. }));
         let wraps = words.iter().any(|b| matches!(b.operation, Op::Wrap { .. }));
         let drops = words.iter().any(|b| matches!(b.operation, Op::Reread { .. } | Op::Retag { kind: DEAD, on: On::Made }));
-        let shift = if wraps { Some(outline(module, "rerail_stream_shift", 8, 0, false, &[], |f, p, heads| shift_rows(f, p, inner, w, heads))?) } else { None };
-        let drop = if drops { Some(outline(module, "rerail_stream_drop", 14, 4, false, &[], |f, p, heads| drop_rows(f, p, inner, w, heads))?) } else { None };
-        let blocks = outline(module, "rerail_tape_blocks", 5, 2, false, &[], |f, p, heads| crate::native_cpu_tape::blocks_from(f, p, w.off, heads))?;
-        let commit = outline(module, "rerail_tape_commit", 11, 1, false, &[], |f, p, heads| crate::native_cpu_tape::commit(f, p, x.classes, heads))?;
-        let uncode = outline(module, "rerail_tape_uncode", 5, 1, false, &[], crate::native_cpu_tape::uncode)?;
-        let finish = outline(module, "rerail_tape_finish", 10, 1, false, &[], |f, p, heads| crate::native_cpu_tape::finish(f, p, x, heads))?;
-        Ok(TableFns { shift, drop, blocks, commit, uncode, finish })
+        let shift = if wraps { Some(outline(module, "rerail_stream_shift", 5, 0, false, &[], |f, p, heads| shift_rows(f, p, inner, w, heads))?) } else { None };
+        let drop = if drops { Some(outline(module, "rerail_stream_drop", 10, 2, false, &[], |f, p, heads| drop_rows(f, p, inner, w, heads))?) } else { None };
+        let settle = if words.iter().any(|b| matches!(b.operation, Op::Close { deep: true, .. })) { Some(outline(module, "rerail_stream_settle", 5, 1, false, &[], settle_rows)?) } else { None };
+        let ids = rerail_clif::writer::define_ops(module, cranelift_module::Linkage::Local, near, cranelift_codegen::isa::CallConv::PreserveMost).map_err(|e| {
+            if std::env::var_os("RERAIL_DEBUG_STREAM").is_some() {
+                eprintln!("the writer's ops: {e}");
+            }
+            Error::BackendFailure
+        })?;
+        let ops = crate::native_cpu_tape::Ops::of(&ids);
+        let names = ops.names();
+        let pass = outline(module, "rerail_tape_pass", 7, 0, false, &names, |f, p, heads| crate::native_cpu_tape::pass(f, p, w.size, &ops, heads))?;
+        let retag = outline(module, "rerail_tape_retag", 4, 0, false, &names, |f, p, heads| crate::native_cpu_tape::retag(f, p, &ops, heads))?;
+        let _ = x;
+        Ok(TableFns { shift, drop, settle, sixteen: Sixteen { ops, pass, retag } })
     }
 
     /// The functions' names: the node words' functions call them.
     fn names(&self) -> Vec<cranelift_codegen::ir::UserExternalName> {
-        self.shift.iter().chain(&self.drop).chain([&self.blocks, &self.commit, &self.uncode, &self.finish]).map(|f| cranelift_codegen::ir::UserExternalName::new(0, f.0.as_u32())).collect()
+        let mut names: Vec<_> = self.shift.iter().chain(&self.drop).chain(&self.settle).chain([&self.sixteen.pass, &self.sixteen.retag]).map(|f| cranelift_codegen::ir::UserExternalName::new(0, f.0.as_u32())).collect();
+        names.extend(self.sixteen.ops.names());
+        names
     }
 
     fn all(self) -> impl Iterator<Item = OwnFn> {
-        self.shift.into_iter().chain(self.drop).chain([self.blocks, self.commit, self.uncode, self.finish])
+        self.shift.into_iter().chain(self.drop).chain(self.settle).chain([self.sixteen.pass, self.sixteen.retag])
     }
 }
 
@@ -2274,79 +3912,56 @@ fn put_row_words(f: &mut FunctionBuilder<'_>, row: Value, w: [Value; 2]) {
     f.ins().istore32(MemFlags::trusted(), w[1], row, 8);
 }
 
-/// `(rows, head, snode, r, n, supers, size, tail)`: a wrap at row `r` of a table of `n`: rows
-/// `r..n` up a row, latest first, with their size and tail cells; `head` (which rows are wraps)
-/// moves with them. The supertypes' nodes from `r` on, the last ones, one more. A step a row
-/// (`Step::Node`). The caller sets the blocks from `r` again.
+/// `(rows, head, r, n, size)`: a wrap at row `r` of a table of `n`: rows `r..n` up a row,
+/// latest first, with their size cells; `head` (which rows are wraps) moves with them.
+/// A step a row (`Step::Node`).
 fn shift_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_tape_format::Widths, heads: &mut Vec<(Block, Step)>) {
-    let (rows, head, snode, r, n, supers, size_c, tail_c) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
-    let (step, body, sups, done) = (f.create_block(), f.create_block(), f.create_block(), f.create_block());
+    let (rows, head, r, n, size_c) = (p[0], p[1], p[2], p[3], p[4]);
+    let (step, body, done) = (f.create_block(), f.create_block(), f.create_block());
     f.append_block_param(step, types::I64);
-    f.append_block_param(sups, types::I64);
-    heads.extend([(step, Step::Node), (sups, Step::Node)]);
+    heads.push((step, Step::Node));
     f.ins().jump(step, &[BlockArg::from(n)]);
     // step(i): row i - 1 to row i.
     f.switch_to_block(step);
     let i = f.block_params(step)[0];
     let at_r = f.ins().icmp(IntCC::Equal, i, r);
-    f.ins().brif(at_r, sups, &[BlockArg::from(supers)], body, &[]);
+    f.ins().brif(at_r, done, &[], body, &[]);
     f.switch_to_block(body);
     let from = f.ins().iadd_imm(i, -1);
     let (src, dst) = (NodeCol::row(f, rows, from), NodeCol::row(f, rows, i));
     let x = row_words(f, src);
     put_row_words(f, dst, x);
-    for (col, width) in [(size_c, w.size), (tail_c, w.tail)] {
-        let v = crate::native_cpu_tape::get(f, col, from, width);
-        crate::native_cpu_tape::put(f, col, i, v, width);
-    }
+    let v = crate::native_cpu_tape::get(f, size_c, from, w.size);
+    crate::native_cpu_tape::put(f, size_c, i, v, w.size);
     if inner {
         let h = slot_get(f, head, from);
         slot_put(f, head, i, h);
     }
     f.ins().jump(step, &[BlockArg::from(from)]);
-    // sups(k): the supertype k - 1, while its node is from r on.
-    f.switch_to_block(sups);
-    let k = f.block_params(sups)[0];
-    let (look, bump) = (f.create_block(), f.create_block());
-    f.ins().brif(k, look, &[], done, &[]);
-    f.switch_to_block(look);
-    let k1 = f.ins().iadd_imm(k, -1);
-    let s = slot_get(f, snode, k1);
-    let moved = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, s, r);
-    f.ins().brif(moved, bump, &[], done, &[]);
-    f.switch_to_block(bump);
-    let s1 = f.ins().iadd_imm(s, 1);
-    slot_put(f, snode, k1, s1);
-    f.ins().jump(sups, &[BlockArg::from(k1)]);
     f.switch_to_block(done);
     f.ins().return_(&[]);
 }
 
-/// `(rows, before, to, head, snode, skind, from, n, supers, moved, size, tail, stack, outer)`: the
+/// `(rows, before, to, head, from, n, moved, size, stack, outer)`: the
 /// dropped rows (`DEAD`) of rows `from..n` taken out, the rest moved down. First each row's
 /// count of dropped before it (`before`); then each kept row to its place, its size less the
 /// dropped in its range (`to`: a kept row's place, a dropped one's parent's). A dropped row's
 /// parent is the innermost of the rows before it whose range holds it: a stack of them
 /// (`stack`, each its row and its range's end), or else `outer`, the innermost open node; it is
-/// marked (`DROPPED_IN`). Then each kept
-/// row's tail again, from its last descendant now; then the supertypes of the tail's nodes on
-/// to their rows, a dropped node's gone. Gives back the rows, the supertypes, the node the last
-/// wrap moved at its place, and `WIDE_TAIL` where a tail does not fit. A step a row.
+/// marked (`DROPPED_IN`). Gives back the rows and the node the last wrap moved at its place. A step a row. The
+/// format 16 writer's pass reads only the sizes.
 fn drop_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_tape_format::Widths, heads: &mut Vec<(Block, Step)>) {
-    let flags = MemFlags::trusted();
-    let (rows, before, to, head, snode, skind, from, n, supers, moved, size_c, tail_c, stack, outer) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13]);
+    let (rows, before, to, head, from, n, moved, size_c, stack, outer) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9]);
     let zero = f.ins().iconst(types::I64, 0);
-    let (count, cbody, place, pbody, pop, popped, kept_row, tails, tbody, back, sback, sstep, sbody, sput, done) = (
-        f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(),
-        f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(),
-    );
-    // count(i, d); place(i, depth); pop(depth); tails(j, wide); back(k); sstep(s, kept); done(kept, wide).
-    for (x, k) in [(count, 2), (place, 2), (pop, 1), (popped, 1), (tails, 2), (back, 2), (sback, 1), (sstep, 3), (sbody, 1), (sput, 1), (done, 2)] {
+    let (count, cbody, place, pbody, pop, popped, kept_row, done) =
+        (f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block());
+    // count(i, d); place(i, depth); pop(depth).
+    for (x, k) in [(count, 2), (place, 2), (pop, 1), (popped, 1)] {
         for _ in 0..k {
             f.append_block_param(x, types::I64);
         }
     }
-    heads.extend([(count, Step::Node), (place, Step::Node), (pop, Step::Node), (tails, Step::Node), (back, Step::Node), (sstep, Step::Node)]);
+    heads.extend([(count, Step::Node), (place, Step::Node), (pop, Step::Node)]);
     f.ins().jump(count, &[BlockArg::from(from), BlockArg::from(zero)]);
     f.switch_to_block(count);
     let (i, d) = (f.block_params(count)[0], f.block_params(count)[1]);
@@ -2364,8 +3979,7 @@ fn drop_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_ta
     f.switch_to_block(place);
     let (i, depth) = (f.block_params(place)[0], f.block_params(place)[1]);
     let end = f.ins().icmp(IntCC::Equal, i, n);
-    let wide0 = zero;
-    f.ins().brif(end, tails, &[BlockArg::from(from), BlockArg::from(wide0)], pbody, &[]);
+    f.ins().brif(end, done, &[], pbody, &[]);
     f.switch_to_block(pbody);
     f.ins().jump(pop, &[BlockArg::from(depth)]);
     // pop(depth): the rows whose ranges end at or before i, off the stack.
@@ -2431,66 +4045,7 @@ fn drop_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_ta
         slot_put(f, head, j, h);
     }
     f.ins().jump(place, &[BlockArg::from(i1), BlockArg::from(depth1)]);
-    // tails(j, wide): each kept row's tail, from its last descendant now.
-    f.switch_to_block(tails);
-    let (j, wide) = (f.block_params(tails)[0], f.block_params(tails)[1]);
-    let dn = slot_get(f, before, n);
-    let kept_n = f.ins().isub(n, dn);
-    let end = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, j, kept_n);
-    f.ins().brif(end, back, &[BlockArg::from(supers), BlockArg::from(wide)], tbody, &[]);
-    f.switch_to_block(tbody);
-    let size = crate::native_cpu_tape::get(f, size_c, j, w.size);
-    let last = f.ins().iadd(j, size);
-    let last = f.ins().iadd_imm(last, -1);
-    let base = if w.from_start { j } else { last };
-    let s = crate::native_cpu_tape::start(f, rows, base);
-    let row_j = NodeCol::row(f, rows, j);
-    let end_j = f.ins().uload32(flags, row_j, AT_END);
-    let tl = f.ins().isub(end_j, s);
-    let tl = f.ins().band_imm(tl, 0xffff_ffff);
-    crate::native_cpu_tape::put(f, tail_c, j, tl, w.tail);
-    let odd = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, tl, if w.tail == 2 { 0xffff } else { 0x7fff_ffff });
-    let odd = f.ins().uextend(types::I64, odd);
-    let odd = f.ins().imul_imm(odd, crate::native_cpu_tape::WIDE_TAIL);
-    let wide = f.ins().bor(wide, odd);
-    let j1 = f.ins().iadd_imm(j, 1);
-    f.ins().jump(tails, &[BlockArg::from(j1), BlockArg::from(wide)]);
-    // back(k, wide): the first supertype of a node from `from` on.
-    f.switch_to_block(back);
-    let (k, wide) = (f.block_params(back)[0], f.block_params(back)[1]);
-    let look = f.create_block();
-    f.ins().brif(k, look, &[], sback, &[BlockArg::from(k)]);
-    f.switch_to_block(look);
-    let k1 = f.ins().iadd_imm(k, -1);
-    let s = slot_get(f, snode, k1);
-    let tail = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, s, from);
-    f.ins().brif(tail, back, &[BlockArg::from(k1), BlockArg::from(wide)], sback, &[BlockArg::from(k)]);
-    f.switch_to_block(sback);
-    let k = f.block_params(sback)[0];
-    f.ins().jump(sstep, &[BlockArg::from(k), BlockArg::from(k), BlockArg::from(wide)]);
-    // sstep(s, kept, wide).
-    f.switch_to_block(sstep);
-    let (s, kept, wide) = (f.block_params(sstep)[0], f.block_params(sstep)[1], f.block_params(sstep)[2]);
-    let end = f.ins().icmp(IntCC::Equal, s, supers);
-    f.ins().brif(end, done, &[BlockArg::from(kept), BlockArg::from(wide)], sbody, &[BlockArg::from(wide)]);
-    f.switch_to_block(sbody);
-    let wide = f.block_params(sbody)[0];
-    let at = slot_get(f, snode, s);
-    let a1 = f.ins().iadd_imm(at, 1);
-    let (b0, b1) = (slot_get(f, before, at), slot_get(f, before, a1));
-    let s1 = f.ins().iadd_imm(s, 1);
-    let lost = f.ins().icmp(IntCC::NotEqual, b0, b1);
-    f.ins().brif(lost, sstep, &[BlockArg::from(s1), BlockArg::from(kept), BlockArg::from(wide)], sput, &[BlockArg::from(wide)]);
-    f.switch_to_block(sput);
-    let wide = f.block_params(sput)[0];
-    let place_at = slot_get(f, to, at);
-    slot_put(f, snode, kept, place_at);
-    let sk = slot_get(f, skind, s);
-    slot_put(f, skind, kept, sk);
-    let kept1 = f.ins().iadd_imm(kept, 1);
-    f.ins().jump(sstep, &[BlockArg::from(s1), BlockArg::from(kept1), BlockArg::from(wide)]);
     f.switch_to_block(done);
-    let (kept, wide) = (f.block_params(done)[0], f.block_params(done)[1]);
     let dn = slot_get(f, before, n);
     let nodes = f.ins().isub(n, dn);
     let lo = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, moved, from);
@@ -2499,183 +4054,22 @@ fn drop_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_ta
     let safe = f.ins().select(inside, moved, from);
     let m = slot_get(f, to, safe);
     let moved = f.ins().select(inside, m, moved);
-    f.ins().return_(&[nodes, kept, moved, wide]);
+    f.ins().return_(&[nodes, moved]);
 }
 
 
-/// A body of shared arms (`shared_runs`): its words, from `start` (its first place) to the
-/// `GOTO` that ends it, and the places its places go on to.
-pub struct SharedBody {
-    pub start: usize,
-    pub end: usize,
-    pub targets: Vec<u16>,
-}
-
-/// Runs of words lowered once for every place that has them (`shared_runs`).
-pub struct SharedRuns {
-    pub bodies: Vec<SharedBody>,
-    /// Each place a run starts at: its body, and its target's index in the body's `targets`.
-    pub at: std::collections::HashMap<usize, (usize, usize)>,
-    /// Each body's last word: its `GOTO`, at the body's first place.
-    pub ends: std::collections::HashMap<usize, usize>,
-    /// The words of a run that is not its body's first place: never lowered.
-    pub skipped: Vec<bool>,
-}
-
-/// A word that only goes on to the next, or refuses: an arm's span, keyword check and acts.
-fn plain(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::Span { .. } | Op::Word { test: false, .. } | Op::Open { .. } | Op::Close { .. } | Op::Leaf { .. } | Op::Settle { .. } | Op::NodeField { .. } | Op::NodeSuper { .. } | Op::Retag { .. } | Op::Wrap { .. } | Op::Merge { .. } | Op::Push { .. } | Op::Remember { .. } | Op::Flag { op: FlagOp::Set | FlagOp::Clear, .. } | Op::Count { .. } | Op::Check { .. }
-    )
-}
-
-/// Arms that differ only in where they go on are one copy of code. A run is the plain words
-/// (`plain`) before a `GOTO`, none of them but the first entered from elsewhere; runs with the
-/// same words that go on to a `TOKEN` are one body, lowered at its first place. Each place enters the body with the
-/// index of its `GOTO`'s target, and the body's end jumps by it (a jump table): an indirect
-/// jump an arm, as simdjson's stage 2 takes one a token, for code the size of the distinct
-/// arms instead of every arm's.
-pub fn shared_runs(native: &Structure, pushes: &[u16]) -> SharedRuns {
-    let words = &native.structural;
-    let n = words.len();
-    // Entered other than by falling from a plain word before it.
-    let mut entered = vec![false; n + 1];
-    entered[0] = true;
-    for (pc, w) in words.iter().enumerate() {
-        let mut next = successors(native, pushes, pc);
-        if matches!(w.operation, Op::Token { .. }) {
-            next.push(pc + 1);
-        }
-        for t in next {
-            if !(t == pc + 1 && plain(&w.operation)) {
-                entered[t] = true;
-            }
-        }
-    }
-    // Each run: its first place, its `GOTO`, the target, and its words.
-    let mut occ: Vec<(usize, usize, u16, Vec<Op>)> = Vec::new();
-    for g in 0..n {
-        let Op::Goto { target } = words[g].operation else { continue };
-        if entered[g] {
-            continue;
-        }
-        let mut s = g;
-        while s > 0 && plain(&words[s - 1].operation) && !entered[s] {
-            s -= 1;
-        }
-        if s < g {
-            occ.push((s, g, target, words[s..g].iter().map(|w| w.operation).collect()));
-        }
-    }
-    // Runs alone: each its own body. Sharing makes a body's jump reach every place's target on
-    // the graph (not at run time: a place's index picks its own), and the shape check reads the
-    // graph: a cycle that passes no `TOKEN` there is refused. So runs share, and where a cycle
-    // appears that a shared jump closes, the run whose jump goes where its own does not is
-    // alone; again, until none is left.
-    let chains = bounds(native).chains;
-    let mut alone = vec![false; occ.len()];
-    let goto_of: std::collections::HashMap<usize, usize> = occ.iter().enumerate().map(|(i, o)| (o.1, i)).collect();
-    loop {
-        let mut keys: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        let mut body_of = vec![0usize; occ.len()];
-        let mut targets: Vec<Vec<u16>> = Vec::new();
-        for (i, (_, _, t, ops)) in occ.iter().enumerate() {
-            let key = if alone[i] { format!("{ops:?} to {t}") } else { format!("{ops:?}") };
-            let b = *keys.entry(key).or_insert_with(|| {
-                targets.push(Vec::new());
-                targets.len() - 1
-            });
-            if !targets[b].contains(t) {
-                targets[b].push(*t);
-            }
-            body_of[i] = b;
-        }
-        // The graph: a word's ways on (`TOKEN` and, where returns chain, `RETURN` cut: the
-        // shape check's loop heads), a run's `GOTO` to each of its body's targets.
-        let next = |pc: usize| -> Vec<usize> {
-            if let Some(&i) = goto_of.get(&pc) {
-                return targets[body_of[i]].iter().map(|&t| usize::from(t)).filter(|&t| t < n).collect();
-            }
-            if chains && matches!(words[pc].operation, Op::Return { .. }) {
-                return Vec::new();
-            }
-            successors(native, pushes, pc)
-        };
-        // A depth-first search for a cycle: 1 on the path, 2 done.
-        let mut mark = vec![0u8; n];
-        let mut found: Option<Vec<usize>> = None;
-        'search: for root in 0..n {
-            if mark[root] != 0 {
-                continue;
-            }
-            let mut stack: Vec<(usize, Vec<usize>)> = vec![(root, next(root))];
-            mark[root] = 1;
-            while let Some((pc, rest)) = stack.last_mut() {
-                let pc = *pc;
-                match rest.pop() {
-                    Some(q) if mark[q] == 1 => {
-                        let from = stack.iter().position(|(w, _)| *w == q).unwrap_or(0);
-                        let mut cycle: Vec<usize> = stack[from..].iter().map(|(w, _)| *w).collect();
-                        cycle.push(q);
-                        found = Some(cycle);
-                        break 'search;
-                    }
-                    Some(q) if mark[q] == 0 => {
-                        mark[q] = 1;
-                        let nq = next(q);
-                        stack.push((q, nq));
-                    }
-                    Some(_) => {}
-                    None => {
-                        mark[pc] = 2;
-                        stack.pop();
-                    }
-                }
-            }
-        }
-        if std::env::var_os("RERAIL_DEBUG_STREAM").is_some() && found.is_none() {
-            let words_in: usize = occ.iter().map(|o| o.1 - o.0 + 1).sum();
-            let kept: usize = (0..targets.len()).map(|b| occ.iter().enumerate().find(|(i, _)| body_of[*i] == b).map_or(0, |(_, o)| o.1 - o.0 + 1)).sum();
-            eprintln!("shared runs: {} runs, {} alone, {} bodies; {words_in} words in runs, {kept} lowered", occ.len(), alone.iter().filter(|a| **a).count(), targets.len());
-        }
-        let Some(cycle) = found else {
-            let mut out = SharedRuns { bodies: Vec::new(), at: std::collections::HashMap::new(), ends: std::collections::HashMap::new(), skipped: vec![false; n] };
-            let mut first: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-            for (i, (s, g, t, _)) in occ.iter().enumerate() {
-                let b = body_of[i];
-                let body = *first.entry(b).or_insert_with(|| {
-                    out.bodies.push(SharedBody { start: *s, end: *g, targets: targets[b].clone() });
-                    out.ends.insert(*g, out.bodies.len() - 1);
-                    out.bodies.len() - 1
-                });
-                let ti = out.bodies[body].targets.iter().position(|x| x == t).expect("a target of its body");
-                out.at.insert(*s, (body, ti));
-                if out.bodies[body].start != *s {
-                    for k in s + 1..=*g {
-                        out.skipped[k] = true;
-                    }
-                }
-            }
-            return out;
-        };
-        // The runs on the cycle whose jump goes on where their own `GOTO` does not: alone.
-        let mut split = false;
-        for w in cycle.windows(2) {
-            if let Some(&i) = goto_of.get(&w[0])
-                && usize::from(occ[i].2) != w[1]
-            {
-                alone[i] = true;
-                split = true;
-            }
-        }
-        assert!(split, "a cycle on the words' own graph: the shape check refuses the program");
-    }
-}
+/// Tier 2's working widths: its rows' sizes at 4 bytes, the one column the writer's pass reads
+/// (`native_cpu_tape::pass`); the tape's own widths are the writer's.
+pub const WIDTHS: rerail_tape_format::Widths = rerail_tape_format::Widths { size: 4, ..rerail_tape_format::Narrow::WIDTHS };
 
 pub fn compile(native: &Structure) -> Result<CompiledStream, Error> {
-    let speed = crate::native_cpu_codegen::OPTIMIZE_TIER2.load(std::sync::atomic::Ordering::Relaxed);
-    compile_cut(native, &crate::native_cpu_clusters::Cut { speed, ..crate::native_cpu_clusters::Cut::one(native.structural.len()) })
+    compile_cut(native, &one_cut(native))
+}
+
+/// `compile`'s cut: every word in one cluster, at the configured speed.
+pub(crate) fn one_cut(native: &Structure) -> crate::native_cpu_clusters::Cut {
+    let speed = crate::native_cpu_codegen::options().optimize_tier2.load(std::sync::atomic::Ordering::Relaxed);
+    crate::native_cpu_clusters::Cut { speed, held: HELD_IN_ONE.to_vec(), reload: true, ..crate::native_cpu_clusters::Cut::one(native.structural.len()) }
 }
 
 /// A cluster's function, lowered: its loop heads, the places it is entered at (each with its
@@ -2695,13 +4089,12 @@ struct Lowered {
 /// to a word of another cluster is a tail call of that cluster (`return_call`, the `tail`
 /// calling convention): no stack grows, and every function returns the run's result to
 /// `rerail_stream`.
+///
+/// The run writes format 16 by the writer's ops (decision 0434 §6, R17): at each commit point it passes the nodes
+/// before the last one to the ops (`native_cpu_tape::pass`), at `ACCEPT` the rest. Its run takes the writer
+/// (`Parser::image16`). Its working sizes are 4 bytes (`WIDTHS`), the pass's only column; its tag is the language's.
 pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) -> Result<CompiledStream, Error> {
-    compile_at(native, cut, rerail_tape_format::Narrow::WIDTHS, native.tag)
-}
-
-/// `compile_cut`, the tape written at `widths` (constants of the code: docs/parser-generators/37)
-/// with the language's tag `tag`.
-pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, widths: rerail_tape_format::Widths, tag: u8) -> Result<CompiledStream, Error> {
+    let (widths, tag) = (WIDTHS, native.tag);
     let widths_tag = (widths, tag);
     if cut.of.len() != native.structural.len() || cut.count == 0 || (native.structural.is_empty() && cut.count > 1) {
         return Err(Error::UnsupportedBackend);
@@ -2730,8 +4123,44 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
     // own. None where the kinds fill a byte.
     let end_kind: Option<u8> = kind_reps.as_ref().and_then(|r| u8::try_from(r.len()).ok());
     let word_kinds: Vec<u8> = starts.and(native.block_programs.first().and_then(|b| b.records.as_ref())).map_or_else(Vec::new, |r| r.words.iter().map(|w| r.kinds[usize::from(w[0])]).collect());
+    // A switch's targets by kind, on the first byte with records (`records`): each kind's
+    // target, its least byte's; the end's, where it is a kind (`end_kind`); a kind whose words
+    // the switch names, `BY_WORD` and the kind, with the kind's own target beside it.
+    let kind_targets = |s: &ByteSwitch, end_in_tree: Option<u8>| -> Option<(ByteSwitch, Vec<(usize, u16)>)> {
+        let reps = kind_reps.as_ref().filter(|_| s.offset == 0)?;
+        let mut by_word = Vec::new();
+        let mut t = vec![REFUSE; 256];
+        for (k, &b) in reps.iter().enumerate() {
+            t[k] = s.targets[usize::from(b)];
+        }
+        if let Some(e) = end_in_tree {
+            t[usize::from(e)] = s.end;
+        }
+        for (k, tk) in t.iter_mut().enumerate().take(reps.len()) {
+            if s.words.iter().any(|&(w, _)| word_kinds.get(usize::from(w)).is_some_and(|&x| usize::from(x) == k)) {
+                by_word.push((k, *tk));
+                *tk = BY_WORD + k as u16;
+            }
+        }
+        Some((ByteSwitch { targets: t, ..s.clone() }, by_word))
+    };
+    // Whether the `TOKEN` at `pc` is taken by a `SWITCH` on its first byte next, by kinds: where
+    // tier 2 makes the records, that switch's edges make them (page 40).
+    let lazy_switch = |pc: usize| -> bool {
+        kind_reps.is_some()
+            && !native.token_marks.iter().any(|m| m.refuses)
+            && match native.structural.get(past_gotos(native, pc + 1)).map(|w| w.operation) {
+                Some(Op::Switch { table }) => native.switches[usize::from(table)].offset == 0,
+                _ => false,
+            }
+    };
 
     let clustered = cut.count > 1 || cut.calls;
+    // A trial read (`TokenElem::reads`) is a call of its rule's function from a mark: rules' functions, and no mark that
+    // refuses (a `TOKEN`'s refusals and a statement's recovery test those, with no call to make).
+    if !native.trials.is_empty() && (!cut.calls || native.token_marks.iter().any(|m| m.unless && m.elems.iter().any(|e| e.reads != 0))) {
+        return Err(Error::UnsupportedFeature("a trial read (`reads`) but in a rule's own function, from a mark that holds"));
+    }
     // `Cut::speed`: Cranelift's optimizer (`opt_level = speed`: value numbering, dead code,
     // redundant loads, invariants out of loops); by default it is off (`none`).
     let mut flags: Vec<(&str, &str)> = Vec::new();
@@ -2744,32 +4173,35 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
     // argument's register (a call passes no `ctx`), which the allocator keeps in one
     // callee-saved register through the function, as rustc keeps the lean parser's `self`.
     let pinned_ctx = clustered && cut.calls && !native.rules.is_empty();
-    if pinned_ctx {
+    // One function (`Cut::one`): `ctx` in the pinned register too, set where it is entered and
+    // the host's given back where it leaves, and read from it at each use. As one value
+    // through the function, the allocator split it around the cold calls and reloaded it from
+    // the stack at each use (486 loads over JSON's, page 40).
+    let pin_one = !clustered;
+    if pinned_ctx || pin_one {
         flags.push(("enable_pinned_reg", "true"));
     }
-    // The passed fields come back with a function's result: more results than registers go
-    // through a return area. So do the table's own functions' (`TableFns`: `drop` gives three)
-    // on x86-64, whose System V convention returns two in registers (aarch64's, eight).
-    if (clustered && !cut.pass.is_empty()) || cfg!(target_arch = "x86_64") {
-        flags.push(("enable_multi_ret_implicit_sret", "true"));
-    }
-    // A crossing between clusters is a tail call (`return_call`), and x86-64's Cranelift makes
-    // one only over a frame pointer (aarch64's needs none).
-    if clustered && cfg!(target_arch = "x86_64") {
-        flags.push(("preserve_frame_pointers", "true"));
-    }
-    // `Cut::unsigned` is an arm64 macOS process's: elsewhere the host's ISA signs no return address already (and
-    // this build has no other target's backend).
-    let mut builder = if cut.unsigned && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    // The host's (`rerail_clif::jit::flags`): more results than registers through a return area (any function's
+    // results past the target's registers, and the passed fields that come back with a function's result), and
+    // x86-64's frame pointers.
+    let flags = rerail_clif::jit::flags(&flags);
+    let mut builder = if cut.unsigned {
         unsigned_builder(&flags)?
     } else {
         JITBuilder::with_flags(&flags, default_libcall_names()).map_err(|_| Error::BackendFailure)?
     };
-    if cut.near {
-        // `Cut::near`: the module's code in one arena, well within a direct branch's 128 MB.
-        builder.memory_provider(Box::new(cranelift_jit::ArenaMemoryProvider::new_with_size(64 << 20).map_err(|_| Error::BackendFailure)?));
+    // The module's code in one arena, well within a direct branch's 128 MB. The tape writer's ops
+    // (`writer::define_ops`) call each other directly, so a module that defines them is one arena, as every module
+    // that compiles the reads is (`rerail_clif::jit::builder`): two chunks of the default provider may lie past a
+    // `bl`'s reach (`compiled_blob`'s `Arm64Call`).
+    {
+        builder.memory_provider(Box::new(cranelift_jit::ArenaMemoryProvider::new_with_size(rerail_clif::jit::CODE_RESERVE).map_err(|_| Error::BackendFailure)?));
     }
+    builder.symbol(TABLES, std::ptr::null());
     let mut module = JITModule::new(builder);
+    if module.declare_data(TABLES, Linkage::Import, false, false).map_err(|_| Error::BackendFailure)?.as_u32() != TABLES_DATA {
+        return Err(Error::BackendFailure);
+    }
     let pointer = module.target_config().pointer_type();
     let mut signature = module.make_signature();
     signature.params.push(AbiParam::new(pointer));
@@ -2807,13 +4239,58 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
     let mut fctx = FunctionBuilderContext::new();
     // The node words' rare loops, outlined (`TableFns`).
     let classes = supertype_classes(native)?;
-    let image = crate::native_cpu_tape::Image { tag: widths_tag.1, widths: widths_tag.0, extras: &native.readings.extras, classes: &classes };
-    let table_fns = TableFns::make(&mut module, &native.structural, image)?;
-    let table = Table { inner: crate::rust_stream::marks(native), w: widths_tag.0, fns: &table_fns };
+    let image = crate::native_cpu_tape::Image { widths: widths_tag.0, classes: &classes, table: &native.super_classes };
+    // The module is one arena (above), so the writer's ops call each other directly.
+    let table_fns = TableFns::make(&mut module, &native.structural, image, true)?;
+    // A region `TOKEN` splits (decision 0323, lowering B).
+    let split = split_parts(native)?;
+    // The records `TOKEN` makes from each start (page 40).
+    let fetch = fetch_of(native)?;
+    let direct = crate::stream_facts::direct_keys(native, widths_tag.0, widths_tag.1);
+    let table = Table { inner: crate::stream_facts::marks(native), w: widths_tag.0, fns: &table_fns, split: split.as_deref().zip(native.block_programs.first()), fetch: fetch.as_deref(), direct: direct.as_deref(), padded: native.padded, recovers: !native.recover.is_empty() };
+    let passes: Vec<u32> = table_fns.shift.iter().chain(&table_fns.drop).map(|f| f.0.as_u32()).collect();
+    let row_fns: Vec<u32> = [&table_fns.sixteen.pass, &table_fns.sixteen.retag].map(|f| f.0.as_u32()).to_vec();
     // The words made as functions of their own (`WordFn`), with a function a grammar rule.
     let outlined = !native.rules.is_empty() && cut.calls;
     // The calls open counted by the machine's stack (`calls_on_stack`), with `ctx` pinned.
     let on_stack = pinned_ctx && outlined && !flagged && calls_on_stack(native);
+    // Statements recover where the grammar says how (`Words::recover`, decision 0650): a refusal of a statement's
+    // syntax, in a marked statement (`STATEMENT`), cut back to the mark and made one ERROR leaf, then the root's head
+    // again (`restart`, the `TOKEN` of its first `STATEMENT`). A limit refuses the file (`limits`, a bit a refusal's
+    // value: none, the depth, a count, a check, tier 1's, the file's end; past the words, out of room).
+    let recovers = !native.recover.is_empty();
+    let restart = words.iter().position(|w| matches!(w.operation, Op::Statement)).map_or(0, |p| p.saturating_sub(1));
+    let mut limits = vec![0u64; if recovers { (words.len() + 2).div_ceil(64) } else { 0 }];
+    if recovers {
+        if table.split.is_some() || table.fetch.is_some() {
+            return Err(Error::UnsupportedFeature("statements that recover, with a region tier 2 splits or records it makes"));
+        }
+        if !matches!(words.get(restart).map(|w| w.operation), Some(Op::Token { .. })) || !flagged && phase_of[restart] != crate::stream::TAKEN {
+            return Err(Error::UnsupportedFeature("statements that recover, with no root head that takes a token"));
+        }
+        if words.iter().any(|w| matches!(w.operation, Op::Leaf { kind, .. } | Op::Open { kind, .. } | Op::Wrap { kind } if kind == crate::native_cpu_tape::ERROR_ROW)) {
+            return Err(Error::UnsupportedFeature("a kind that is the ERROR row's"));
+        }
+        let mut limit = |v: usize| limits[v / 64] |= 1 << (v % 64);
+        limit(0);
+        if on_stack {
+            limit(1);
+        }
+        for (pc, w) in words.iter().enumerate() {
+            if matches!(w.operation, Op::Push { .. } | Op::Count { .. } | Op::Check { .. } | Op::Empty { .. } | Op::Accept) {
+                limit(pc + 1);
+            }
+        }
+    }
+    let limits = limits.into_boxed_slice();
+    let recovery = Recovery {
+        recover: &native.recover,
+        extra_bit: native.extras.first().map(|e| e.0),
+        lines: native.block_programs.first().and_then(|b| b.newlines.filter(|_| recovers).map(|(o, _)| (o as u16, !b.cpu_unstored().contains(&o)))),
+        block: native.block_programs.first(),
+        limits: &limits,
+        wrapping: framed(words),
+    };
     // The callee takes its caller's token (`RETURN m=0`), as the lean parser's callee consumes
     // it and its caller peeks: where every call's place to return to is one `TOKEN`, alike
     // (the same mask, and taking a token there), a `RETURN m=0` takes it and returns as `m=1`
@@ -2901,11 +4378,18 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
     let one_way = |e: usize| -> Option<u16> { if callee_takes { Some(1) } else { entered.binary_search(&e).ok().and_then(|i| one[i]) } };
     let mut word_fns: std::collections::HashMap<WordFn, (cranelift_module::FuncId, cranelift_codegen::ir::Signature, cranelift_codegen::ir::Function)> = std::collections::HashMap::new();
     let mut lowered: Vec<Lowered> = Vec::new();
+    let mut all_scans: Vec<usize> = Vec::new();
+    let mut all_onward: Vec<usize> = Vec::new();
+    let mut all_fused: Vec<usize> = Vec::new();
+    let mut all_static: Vec<usize> = Vec::new();
     let mut word_insts: Vec<u32> = vec![0; words.len()];
     let phase = std::time::Instant::now();
     let times = std::env::var_os("RERAIL_STREAM_TIMES").is_some();
+    // The `TOKEN`s where a string's part may be pending (`parts_pending`); all, where a region
+    // is read in parts with an escape carry.
+    let pending_all = table.fetch.filter(|ft| ft.seq.iter().any(|&x| x) && table.split.is_some_and(|(sp, _)| sp.seq.is_some())).map(|ft| parts_pending(native, &pushes, ft));
     // With native calls, a function a rule: no arms shared across them.
-    let shared_all = if cut.calls { SharedRuns { bodies: Vec::new(), at: Default::default(), ends: Default::default(), skipped: vec![false; words.len()] } } else { shared_runs(native, &pushes) };
+    let shared_all = if cut.calls { SharedRuns { bodies: Vec::new(), at: Default::default(), ends: Default::default(), skipped: vec![false; words.len()] } } else { shared_runs(native, &pushes, pending_all.as_deref(), table.direct) };
     if times {
         eprintln!("tier 2: shared runs {:.2?}", phase.elapsed());
     }
@@ -2931,6 +4415,21 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
     let mut incoming: Vec<std::collections::BTreeSet<usize>> = vec![std::collections::BTreeSet::new(); cut.count as usize];
     if clustered {
         incoming[cut.of[0] as usize].insert(0);
+        // A statement recovered goes on at the root's head (`restart`): the driver calls it.
+        if recovers {
+            if shared_all.skipped[restart] {
+                return Err(Error::UnsupportedFeature("statements that recover, the root's head in a shared run"));
+            }
+            incoming[cut.of[restart] as usize].insert(restart);
+        }
+        // A trial read's entry (`Words::trials`): an entry of its rule's function, which the mark that reads calls.
+        for &t in &native.trials {
+            let t = usize::from(t);
+            if !cut.calls || t >= n_words || shared_all.skipped[t] {
+                return Err(Error::UnsupportedFeature("a trial read (`reads`) but in a rule's own function"));
+            }
+            incoming[cut.of[t] as usize].insert(t);
+        }
         // A call's callee: an entry of its function, wherever it is called from.
         for pc in (0..n_words).filter(|&pc| cut.calls && matches!(words[pc].operation, Op::Push { .. })) {
             let e = callee(native, pc);
@@ -2945,9 +4444,10 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                 }
             }
             if let Some(&(b, _)) = shared_all.at.get(&pc)
-                && cut.of[shared_all.bodies[b].start] != cut.of[pc] {
-                    incoming[cluster_of(n_words + b)].insert(n_words + b);
-                }
+                && cut.of[shared_all.bodies[b].start] != cut.of[pc]
+            {
+                incoming[cluster_of(n_words + b)].insert(n_words + b);
+            }
         }
     }
     let index: Vec<std::collections::HashMap<usize, usize>> = incoming.iter().map(|s| s.iter().enumerate().map(|(i, &g)| (g, i)).collect()).collect();
@@ -2955,7 +4455,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
     // its own words, or in a cluster it goes on to (a tail call); its own calls give them back.
     // A call keeps the caller's only where its callee's may change (`Op::Push`).
     let mut changes_context: Vec<bool> = vec![false; cut.count as usize];
-    for pc in (0..n_words).filter(|&pc| matches!(words[pc].operation, Op::Remember { .. } | Op::Flag { op: FlagOp::Set | FlagOp::Clear, .. })) {
+    for pc in (0..n_words).filter(|&pc| matches!(words[pc].operation, Op::Remember { .. } | Op::Indent | Op::Flag { op: FlagOp::Set | FlagOp::Clear, .. })) {
         changes_context[cut.of[pc] as usize] = true;
     }
     // With a function a grammar rule and `ctx` pinned (every exit through the function's one
@@ -2965,6 +4465,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
     // another rule a function goes into keeps its own.
     let own_changes = changes_context.clone();
     let callee_keeps = pinned_ctx && has_context(words);
+    let indented = has_indent(words);
     loop {
         let mut more = false;
         for pc in (0..n_words).filter(|&pc| !shared_all.skipped[pc]) {
@@ -3040,13 +4541,21 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
         // Where returns chain, each `RETURN` is a loop's head: a turn pops a call.
         let bound = bounds(native);
         let chains = bound.chains;
+        let unchecked = bound.unchecked(marks_of(words));
+        let pending = &pending_all;
         // Programs without `WRAP` or a `relabel` pay nothing for them: no frames, no chains, no
         // reorder (which runs only once a wrap was made).
         let wrapping = framed(words);
+        let loses = words.iter().any(|b| matches!(b.operation, Op::LoseLast { .. }));
 
         f.switch_to_block(entry);
         // `ctx`: read from its register where the function is entered, else its first argument.
         let ctx = if pinned_ctx { f.ins().get_pinned_reg(types::I64) } else { f.block_params(entry)[0] };
+        let host = pin_one.then(|| {
+            let host = f.ins().get_pinned_reg(types::I64);
+            f.ins().set_pinned_reg(ctx);
+            host
+        });
         let first_param = usize::from(!pinned_ctx);
         // `can_move`: a pure value to the optimizer, removed where unused (`Cut::speed`).
         let ro = MemFlags::trusted().with_readonly().with_can_move();
@@ -3060,10 +4569,10 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
         let lasts_stride = load(&mut f, LASTS_STRIDE);
         let totals_p = load(&mut f, TOTALS);
         let (output_stride, totals_stride, totals_mask) = (load(&mut f, OUTPUT_STRIDE), load(&mut f, TOTALS_STRIDE), load(&mut f, TOTALS_MASK));
-        let rooms = [load(&mut f, ROOM_NODES), load(&mut f, ROOM_SUPERS), load(&mut f, ROOM_PUSHES)];
+        let rooms = [load(&mut f, ROOM_NODES), load(&mut f, ROOM_PUSHES)];
         let outputs_p = load(&mut f, OUTPUTS);
-        let cols: Vec<Value> = [ROWS, SUPER_NODE, SUPER_KIND, OPEN, RETURNS, COUNTS].iter().map(|&at| load(&mut f, at)).collect();
-        let (rows_v, snode_c, skind_c, open_c, ret_c, counts_c) = (cols[0], cols[1], cols[2], cols[3], cols[4], cols[5]);
+        let cols: Vec<Value> = [ROWS, OPEN, RETURNS, COUNTS].iter().map(|&at| load(&mut f, at)).collect();
+        let (rows_v, open_c, ret_c, counts_c) = (cols[0], cols[1], cols[2], cols[3]);
         // The table's final pass, shared by every `ACCEPT`: (its rows, records).
         let fin = f.create_block();
         for _ in 0..2 {
@@ -3084,11 +4593,17 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
         let slot = (!clustered).then(|| f.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(cranelift_codegen::ir::StackSlotKind::ExplicitSlot, 8 * Mem::COUNT, 3)));
         // The state's address: `ctx`, every cluster's first argument, as the lean parser's
         // `&mut self` (one register the allocator keeps, no move a block).
-        let pinned = |_: &mut FunctionBuilder<'_>| -> Value { ctx };
+        // In one function, read from the pinned register at each use (`pin_one`).
+        let pinned = |f: &mut FunctionBuilder<'_>| -> Value { if pin_one { f.ins().get_pinned_reg(types::I64) } else { ctx } };
         // The state's fields the cut holds in registers (`Cut::held`): SSA variables within the
         // function, loaded where it is entered and stored where it calls another cluster.
         let vars: Vec<Option<cranelift_frontend::Variable>> = (0..Mem::COUNT).map(|k| cut.held.contains(&k).then(|| f.declare_var(types::I64))).collect();
+        // A field no word can make other than 0, a constant: `Pending` where no leaf is
+        // deferred (no extras), as a program without comments has no comment to keep.
+        let never_pending = native.extras.is_empty() && !words.iter().any(|w| matches!(w.operation, Op::Leaf { deferred: true, .. } | Op::Leaf { extra: true, .. }));
+        let constant = |k: Mem| never_pending && matches!(k, Mem::Pending);
         let mget = |f: &mut FunctionBuilder<'_>, k: Mem| match (vars[k as usize], slot) {
+            _ if constant(k) => f.ins().iconst(types::I64, 0),
             (Some(v), _) => f.use_var(v),
             (None, Some(s)) => f.ins().stack_load(types::I64, s, 8 * k as i32),
             (None, None) => {
@@ -3097,6 +4612,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
             }
         };
         let mset = |f: &mut FunctionBuilder<'_>, k: Mem, x: Value| match (vars[k as usize], slot) {
+            _ if constant(k) => {}
             (Some(v), _) => f.def_var(v, x),
             (None, Some(s)) => {
                 f.ins().stack_store(x, s, 8 * k as i32);
@@ -3105,6 +4621,12 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                 let p = pinned(f);
                 f.ins().store(MemFlags::trusted(), x, p, STATE + 8 * k as i32);
             }
+        };
+        // At the stream's end: `Next` past the count (the end's token sets it one past).
+        let ended_now = |f: &mut FunctionBuilder<'_>, next: Value| -> Value {
+            let b = pinned(f);
+            let n = f.ins().load(types::I64, MemFlags::trusted(), b, NSTARTS);
+            f.ins().icmp(IntCC::UnsignedGreaterThan, next, n)
         };
         // The token's kind and word, read from its code in memory as the lean parser reads a
         // token's (`ldrb` of the kind; the word's bytes after it): no shift or mask a test, which
@@ -3135,8 +4657,12 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
         // the code's top half. At a token, `Live` is those bits (each mark that holds there),
         // the others all set (tested by their masks); at the stream's end, the bits of the
         // marks the end has. A mark the record holds is then one bit test.
-        let in_code = native.block_programs.first().and_then(|b| b.records.as_ref()).map_or(0, |r| r.marks.len());
-        let mut end_bits: i64 = if in_code >= 64 { 0 } else { -1i64 << in_code };
+        let in_code = native.block_programs.first().and_then(|b| b.records.as_ref()).map_or(0, |r| r.mark_bits());
+        // `TOKEN` keeps the token's code in `Taken` (from tier 1's records, not made here): a mark tests its token's
+        // element on it (`token_pattern`).
+        let taken_code = table.fetch.is_none() && native.block_programs.first().is_some_and(|b| b.records.is_some());
+        let alone_bits: i64 = native.block_programs.first().and_then(|b| b.records.as_ref()).map_or(0, |r| i64::from(r.alone));
+        let mut end_bits: i64 = (if in_code >= 64 { 0 } else { -1i64 << in_code }) | alone_bits;
         for b in words {
             if let Op::Mark { order, end: true, .. } = b.operation
                 && usize::from(order) < in_code
@@ -3151,7 +4677,11 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
             crate::native_cpu_block::lazy_marks(r, &|o| bw.can(o))
         });
         let lazy_bits: i64 = lazy.iter().fold(0, |a, &(k, _)| a | 1 << k);
-        let rest_bits: i64 = (if in_code >= 64 { 0 } else { -1i64 << in_code }) | lazy_bits;
+        // The code's token marks with no bit (`Records::alone`): live at every token, as past it.
+        // The kept mark (`program::kept`, one a grammar): live at every token, tested at its record (`Mem::Kept`).
+        let kept_order: Option<u8> = crate::program::kept(&native.token_marks).first().copied();
+        let kept_bits: i64 = kept_order.map_or(0, |k| 1 << k);
+        let rest_bits: i64 = (if in_code >= 64 { 0 } else { -1i64 << in_code }) | lazy_bits | alone_bits | kept_bits;
         let one = f.ins().iconst(types::I64, 1);
         let before_first = f.ins().iconst(types::I64, -1);
         let pick = f.create_block();
@@ -3171,7 +4701,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
         // registers restored).
         let exit = f.create_block();
         // The word and flags this function gives back where it leaves (`callee_keeps`).
-        let mut entry_kept: Option<(Value, Value)> = None;
+        let mut entry_kept: Option<(Value, Value, Option<Value>)> = None;
         for _ in 0..1 + if clustered { cut.pass.len() } else { 0 } {
             f.append_block_param(exit, types::I64);
         }
@@ -3195,7 +4725,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
             // The word and flags the function was entered with, where its own words change them
             // (`callee_keeps`).
             if callee_keeps && own_changes[c as usize] {
-                entry_kept = Some((mget(&mut f, Mem::Word), mget(&mut f, Mem::Flags)));
+                entry_kept = Some((mget(&mut f, Mem::Word), mget(&mut f, Mem::Flags), indented.then(|| mget(&mut f, Mem::Indent))));
             }
             // The calls open on the machine's stack (`on_stack`): its depth checked once, where
             // the function is entered, as a stack check in a prologue (one load, one compare).
@@ -3223,6 +4753,10 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                 mset(&mut f, Mem::Need, one);
             }
             mset(&mut f, Mem::Lw, before_first);
+            if recovers {
+                f.ins().store(MemFlags::trusted(), zero, ctx, MARK);
+                f.ins().store(MemFlags::trusted(), zero, ctx, MARK_HELD);
+            }
             match wb.first().copied().flatten() {
                 Some(b) => f.ins().jump(b, &[]),
                 None => f.ins().jump(off_end, &[]),
@@ -3279,6 +4813,64 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
             }
             entries[b]
         };
+        // The token's check a switch's edge can make itself (`fused_check`'s caller): where its
+        // target is a run's, the target's words a token's `SPAN`s then a `CHECK` over the token's
+        // bytes alone (none back, no gate), the run's class a byte set. Its place, the check,
+        // and the bytes not in the class (the run's end).
+        // Place `t`'s words a token's `SPAN`s then a `CHECK` over its bytes alone (none back, no
+        // gate): the check's place and the check.
+        let check_at = |t: usize| -> Option<(usize, crate::program::LocalCheck)> {
+            if flagged || clustered {
+                return None;
+            }
+            let mut q = t;
+            while matches!(words.get(q).map(|w| w.operation), Some(Op::Span { last: true, .. })) {
+                q += 1;
+            }
+            let Some(Op::Check { check }) = words.get(q).map(|w| w.operation) else { return None };
+            let c = native.local_checks.get(usize::from(check))?.clone();
+            if !c.token || c.back != 0 || token_gate(&c).is_some() || c.delay >= 15 || q + 1 >= words.len() {
+                return None;
+            }
+            Some((q, c))
+        };
+        let fused_check = |t: usize, rule: u8, ft: &Fetch| -> Option<(usize, crate::program::LocalCheck, [u64; 4])> {
+            let class = ft.run_class.get(usize::from(rule)).and_then(Option::as_ref)?;
+            let (q, c) = check_at(t)?;
+            let mut not_c = [0u64; 4];
+            for (b, &x) in class.iter().enumerate() {
+                if x == 0 {
+                    not_c[b / 64] |= 1 << (b % 64);
+                }
+            }
+            Some((q, c, not_c))
+        };
+        // On to place `p`'s word, from the current block: its own, or inside a shared run, the
+        // body's word at the same offset, its place's target index and shift set as its entry
+        // sets them.
+        let jump_to_place = |f: &mut FunctionBuilder<'_>, p: usize| {
+            let run = shared.at.iter().find(|&(&r, &(b, _))| r <= p && p <= r + (shared.bodies[b].end - shared.bodies[b].start)).map(|(&r, &x)| (r, x));
+            match run {
+                Some((r, _)) if r == p => {
+                    f.ins().jump(wb[p].expect("its own place"), &[]);
+                }
+                Some((r, (b, ti))) => {
+                    let body = &shared.bodies[b];
+                    if body.targets.len() > 1 {
+                        let i = f.ins().iconst(types::I64, ti as i64);
+                        mset(f, Mem::Sel, i);
+                    }
+                    if r != body.start {
+                        let sh = f.ins().iconst(types::I64, r as i64 - body.start as i64);
+                        mset(f, Mem::Shift, sh);
+                    }
+                    f.ins().jump(wb[body.start + (p - r)].expect("the body's word"), &[]);
+                }
+                None => {
+                    f.ins().jump(goto(p), &[]);
+                }
+            }
+        };
         let mut marks_at: Vec<(usize, usize)> = Vec::new();
         for (pc, w) in words.iter().enumerate() {
             if shared.skipped[pc] || cut.of[pc] != c {
@@ -3292,10 +4884,16 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
             if let Some(&(body, ti)) = shared.at.get(&pc) {
                 let first = shared.bodies[body].start;
                 f.switch_to_block(wb[pc].expect("its own place"));
-                let i = f.ins().iconst(types::I64, ti as i64);
-                mset(&mut f, Mem::Sel, i);
-                let sh = f.ins().iconst(types::I64, pc as i64 - first as i64);
-                mset(&mut f, Mem::Shift, sh);
+                // The target's index, where the body's end picks among more than one; the
+                // shift, where it is not 0 (outside a shared run it is: every end sets it so).
+                if shared.bodies[body].targets.len() > 1 {
+                    let i = f.ins().iconst(types::I64, ti as i64);
+                    mset(&mut f, Mem::Sel, i);
+                }
+                if pc != first {
+                    let sh = f.ins().iconst(types::I64, pc as i64 - first as i64);
+                    mset(&mut f, Mem::Shift, sh);
+                }
                 f.ins().jump(body_entry(body), &[]);
                 if pc != first {
                     continue;
@@ -3305,9 +4903,12 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                 f.switch_to_block(wb[pc].expect("its own place"));
             }
             if let Some(&body) = shared.ends.get(&pc) {
-                // The run's end: its place's next word, by the index the place gave.
-                let zero = f.ins().iconst(types::I64, 0);
-                mset(&mut f, Mem::Shift, zero);
+                // The run's end: its place's next word, by the index the place gave; the shift
+                // back to 0, where a place other than the first enters.
+                if shared.at.iter().any(|(&p, &(b, _))| b == body && p != shared.bodies[body].start) {
+                    let zero = f.ins().iconst(types::I64, 0);
+                    mset(&mut f, Mem::Shift, zero);
+                }
                 let targets = &shared.bodies[body].targets;
                 if let [t] = targets.as_slice() {
                     f.ins().jump(word(*t), &[]);
@@ -3325,16 +4926,20 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
             // its word (its registers are the word's and the state's).
             let (bytes, len, starts_p, nstarts, lasts_p, codes_p, lasts_stride, totals_p, output_stride, totals_stride, totals_mask, rooms, outputs_p) =
                 (bytes, len, starts_p, nstarts, lasts_p, codes_p, lasts_stride, totals_p, output_stride, totals_stride, totals_mask, rooms, outputs_p);
-            let (rows_v, snode_c, skind_c, open_c, ret_c, counts_c) = (rows_v, snode_c, skind_c, open_c, ret_c, counts_c);
+            let (rows_v, open_c, ret_c, counts_c) = (rows_v, open_c, ret_c, counts_c);
             let wcols_here: Vec<Value>;
-            let (bytes, len, starts_p, nstarts, lasts_p, codes_p, lasts_stride, totals_p, output_stride, totals_stride, totals_mask, rooms, outputs_p, rows_here, snode_c, skind_c, open_c, ret_c, counts_c, wc) = {
-                let reads = ctx_reads(&w.operation, wrapping);
+            let (bytes, len, starts_p, nstarts, lasts_p, codes_p, lasts_stride, totals_p, output_stride, totals_stride, totals_mask, rooms, outputs_p, rows_here, open_c, ret_c, counts_c, wc) = {
+                let mut reads = ctx_reads(&w.operation, wrapping);
+                // No room read where none is checked (`Bounds::unchecked`).
+                if unchecked {
+                    reads.retain(|&at| ![ROOM_NODES, ROOM_PUSHES].contains(&at));
+                }
                 let all = reads.is_empty() && cut.reload && cold_op(&w.operation);
                 let get = |f: &mut FunctionBuilder<'_>, at: i32, old: Value| -> Value {
                     if cut.reload && (all || reads.contains(&at)) {
                         // Not read-only: Cranelift would merge it with the entry's load (one
                         // value again, live everywhere).
-                        let b = if clustered { pinned(f) } else { ctx };
+                        let b = pinned(f);
                         f.ins().load(types::I64, MemFlags::trusted(), b, at)
                     } else {
                         old
@@ -3343,8 +4948,8 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                 let v = (
                     get(&mut f, BYTES, bytes), get(&mut f, LEN, len), get(&mut f, STARTS, starts_p), get(&mut f, NSTARTS, nstarts), get(&mut f, LASTS, lasts_p), get(&mut f, CODES, codes_p),
                     get(&mut f, LASTS_STRIDE, lasts_stride), get(&mut f, TOTALS, totals_p), get(&mut f, OUTPUT_STRIDE, output_stride), get(&mut f, TOTALS_STRIDE, totals_stride), get(&mut f, TOTALS_MASK, totals_mask),
-                    [get(&mut f, ROOM_NODES, rooms[0]), get(&mut f, ROOM_SUPERS, rooms[1]), get(&mut f, ROOM_PUSHES, rooms[2])], get(&mut f, OUTPUTS, outputs_p),
-                    get(&mut f, ROWS, rows_v), get(&mut f, SUPER_NODE, snode_c), get(&mut f, SUPER_KIND, skind_c),
+                    [get(&mut f, ROOM_NODES, rooms[0]), get(&mut f, ROOM_PUSHES, rooms[1])], get(&mut f, OUTPUTS, outputs_p),
+                    get(&mut f, ROWS, rows_v),
                     get(&mut f, OPEN, open_c), get(&mut f, RETURNS, ret_c), get(&mut f, COUNTS, counts_c),
                 );
                 wcols_here = if wrapping {
@@ -3353,7 +4958,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     Vec::new()
                 };
                 let wc = |i: usize| wcols_here[i];
-                (v.0, v.1, v.2, v.3, v.4, v.5, v.6, v.7, v.8, v.9, v.10, v.11, v.12, v.13, v.14, v.15, v.16, v.17, v.18, wc)
+                (v.0, v.1, v.2, v.3, v.4, v.5, v.6, v.7, v.8, v.9, v.10, v.11, v.12, v.13, v.14, v.15, v.16, wc)
             };
             // The node rows' fields.
             let (kind_c, field_c, end_c) = (NodeCol::of(rows_here, AT_KIND), NodeCol::of(rows_here, AT_FIELD), NodeCol::of(rows_here, AT_END));
@@ -3370,7 +4975,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     HEAD if wrapping => wc(head_c),
                     LINK if wrapping => wc(link_c),
                     _ => {
-                        let c = if clustered { pinned(f) } else { ctx };
+                        let c = pinned(f);
                         f.ins().load(types::I64, MemFlags::trusted(), c, at)
                     }
                 }
@@ -3416,12 +5021,8 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
             };
             match w.operation {
                 Op::Token { any, extras, .. } => {
-                    // One kind of extra (`.rerail`'s comments) for now.
-                    let extra: Option<(u8, u16)> = match (extras, native.extras.as_slice()) {
-                        (false, _) => None,
-                        (true, &[one]) => Some(one),
-                        (true, _) => return Err(Error::UnsupportedBackend),
-                    };
+                    // The extras: the first kind, and the later ones by their bits.
+                    let (extra, more) = MoreExtras::of(&native.extras, extras)?;
                     // Any mark's mask (`TOKEN m=1+k`): its output.
                     let any_mark: Option<usize> = match any {
                         Some(k) => Some(native.block_programs.first().and_then(|b| b.masks.get(usize::from(k)).copied()).ok_or(Error::UnsupportedBackend)?),
@@ -3434,8 +5035,8 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                             f.ins().jump(fall, &[]);
                             continue;
                         }
-                        let shape = TokenShape { bound, in_code, rest_bits, end_bits, end_code: end_kind.map(i64::from), on_stack, extra, wrapping };
-                        let (id, sig, _) = token_fn(&mut module, &mut word_fns, any_mark, shape, table, &native.token_marks, pinned_ctx)?;
+                        let shape = TokenShape { bound, unchecked, in_code, rest_bits, end_bits, end_code: end_kind.map(i64::from), on_stack, extra, more, wrapping, lost: loses, recovers };
+                        let (id, sig, _) = token_fn(&mut module, &mut word_fns, any_mark, shape, table, &native.token_marks, native.block_programs.first().and_then(Lazy::of).as_ref(), pinned_ctx)?;
                         let c = pinned(&mut f);
                         let open_calls: Vec<Value> = if on_stack { vec![] } else { vec![mget(&mut f, Mem::Ret)] };
                         let r = call_word(&mut f, *id, sig, pinned_ctx, c, &open_calls)[0];
@@ -3450,14 +5051,21 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         f.ins().jump(refuse, &[BlockArg::from(at)]);
                         continue;
                     }
-                    // The path from here to the next token word writes at most `bound`'s nodes,
-                    // supertypes and returns: past the tape's room, the run stops for a bigger
-                    // tape. Three compares a token, not one a write.
-                    let open_calls = mget(&mut f, Mem::Ret);
+                    // The path from here to the next token word writes at most `bound`'s nodes and
+                    // returns: past the tape's room, the run stops for a bigger tape. Two compares
+                    // a token, not one a write.
+                    // None where the tape is the bound's from the start (`Bounds::unchecked`).
+                    let open_calls = if unchecked { zero } else { mget(&mut f, Mem::Ret) };
                     // Out of room: one cold block, which sets the run's end.
                     let over = f.create_block();
-                    let counts = [mget(&mut f, Mem::Nodes), mget(&mut f, Mem::Supers), mget(&mut f, Mem::Ret)];
-                    for (at, (room, (most, per_call))) in counts.into_iter().zip(rooms.into_iter().zip([(bound.nodes, bound.pop_nodes), (bound.supers, bound.pop_supers), (bound.pushes, 0)])) {
+                    let counts = if unchecked { vec![] } else { vec![mget(&mut f, Mem::Nodes), mget(&mut f, Mem::Ret)] };
+                    if unchecked {
+                        // The block before is filled before the cold one is entered.
+                        let fits = f.create_block();
+                        f.ins().jump(fits, &[]);
+                        f.switch_to_block(fits);
+                    }
+                    for (at, (room, (most, per_call))) in counts.into_iter().zip(rooms.into_iter().zip([(bound.nodes, bound.pop_nodes), (bound.pushes, 0)])) {
                         let at = if per_call > 0 {
                             let popped = f.ins().imul_imm(open_calls, per_call as i64);
                             f.ins().iadd(at, popped)
@@ -3490,22 +5098,116 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         let dead = f.create_block();
                         f.switch_to_block(dead);
                     }
-                    let at_end = mget(&mut f, Mem::AtEnd);
-                    guard(&mut f, at_end, pc);
+                    // A token a refusing mark held, taken: its statement refused here (decision 0650).
+                    if recovers {
+                        let p = pinned(&mut f);
+                        let held = f.ins().load(types::I64, MemFlags::trusted(), p, MARK_HELD);
+                        guard(&mut f, held, pc);
+                    }
                     let next = mget(&mut f, Mem::Next);
                     let end = if flagged { mget(&mut f, Mem::End) } else { mget(&mut f, Mem::Limit) };
                     mset(&mut f, Mem::LastEnd, end);
+                    if loses {
+                        lost_leaf(&mut f, &env, table, wrapping);
+                    }
                     // The stream's end: once a file, a cold block (the lean parser's index past
                     // its tokens). The token's fields stay; every mark is live (a mark the end
                     // has is there).
                     let all = f.ins().iconst(types::I64, -1);
-                    let is_end = f.ins().icmp(IntCC::Equal, next, nstarts);
-                    let (last, token) = (f.create_block(), f.create_block());
-                    f.ins().brif(is_end, last, &[], token, &[]);
+                    // A region tier 2 splits (decision 0323): its next part, where one is
+                    // pending, as `take_token`'s.
+                    let split = table.split.map(|(sp, block)| (sp, crate::native_cpu_bytes::Bytewise::of(block)));
+                    let fetched = split.as_ref().map(|_| f.create_block());
+                    if let (Some((sp, bw)), Some(fetched)) = (&split, fetched) {
+                        if flagged {
+                            return Err(Error::UnsupportedFeature("a region tier 2 splits, with a token's taking flagged"));
+                        }
+                        // Only where a part may be pending (`parts_pending`).
+                        if pending.as_ref().is_none_or(|p| p[pc]) {
+                            all_scans.push(pc);
+                            // Each part's outcome straight to the switch's place for it, where
+                            // the token's path does nothing a part needs (no extra, no refusing
+                            // mark, every mark live), as `parse_string` branches once a part.
+                            let after = match words.get(pc + 1).map(|w| w.operation) {
+                                Some(Op::Switch { table: at }) if extra.is_none() && any_mark.is_none() && in_code == 0 && !native.token_marks.iter().any(|m| m.refuses) => {
+                                    let s = &native.switches[usize::from(at)];
+                                    kind_targets(s, end_kind.filter(|_| kind_reps.is_some() && s.offset == 0)).map(|(byk, by_word)| (s, byk, by_word))
+                                }
+                                _ => None,
+                            };
+                            let mut dests: Vec<(Block, u16)> = Vec::new();
+                            let onward = match (&sp.seq, &after) {
+                                (Some(seq), Some((_, byk, _))) => {
+                                    let kind_of = |b: usize| (sp.tables.words[b / 8] >> (8 * (b % 8))) as u8;
+                                    let of_bytes = |set: [u64; 4]| -> Vec<u8> { (0..256usize).filter(|&b| set[b / 64] >> (b % 64) & 1 == 1).map(kind_of).collect() };
+                                    let mut dest = |kinds: Vec<u8>| -> Option<Block> {
+                                        let mut ts: Vec<u16> = kinds.iter().map(|&k| byk.targets[usize::from(k)]).collect();
+                                        ts.sort_unstable();
+                                        ts.dedup();
+                                        let &[t] = ts.as_slice() else { return None };
+                                        let b = f.create_block();
+                                        dests.push((b, t));
+                                        Some(b)
+                                    };
+                                    let closer = dest(of_bytes(seq.xs));
+                                    let content = dest(of_bytes(std::array::from_fn(|k| !seq.stops[k])));
+                                    let part = seq.codes2.as_ref().and_then(|t| dest(t.iter().map(|&c| c as u8).collect()));
+                                    if closer.is_some() && content.is_some() && part.is_some() {
+                                        all_onward.push(pc);
+                                    }
+                                    Some(Onward { closer, content, part })
+                                }
+                                _ => None,
+                            };
+                            split_next(&mut f, &env, sp, bw, fetched, onward.as_ref(), words_read(native, &pushes, &word_kinds, pc + 1).as_deref(), &mut heads);
+                            // Each outcome's place: the target, or the words' switch of a kind
+                            // whose words the switch names; a refusal at the switch's place.
+                            if let Some((s, _, by_word)) = &after {
+                                let back = f.current_block().expect("in a block");
+                                let no = f.create_block();
+                                for &(b, t) in &dests {
+                                    f.switch_to_block(b);
+                                    mset(&mut f, Mem::Live, all);
+                                    match by_word.iter().find(|&&(k, _)| t != REFUSE && BY_WORD + k as u16 == t) {
+                                        Some(&(k, plain)) => {
+                                            let w = token_word(&mut f);
+                                            let mut ts = vec![plain; word_kinds.len() + 1];
+                                            for &(x, to) in &s.words {
+                                                if word_kinds.get(usize::from(x)).is_some_and(|&y| usize::from(y) == k) {
+                                                    ts[usize::from(x) + 1] = to;
+                                                }
+                                            }
+                                            let sw = ByteSwitch { targets: ts, ..ByteSwitch::refusing(0) };
+                                            let r = runs(&sw, &|t| if t == REFUSE { no } else { word(t) });
+                                            dispatch(&mut f, w, &r, 256);
+                                        }
+                                        None => {
+                                            f.ins().jump(if t == REFUSE { no } else { word(t) }, &[]);
+                                        }
+                                    }
+                                }
+                                f.switch_to_block(no);
+                                f.set_cold_block(no);
+                                let at = f.ins().iconst(types::I64, pc as i64 + 2);
+                                f.ins().jump(refuse, &[BlockArg::from(at)]);
+                                f.switch_to_block(back);
+                            }
+                        }
+                    }
+                    // One compare a token (`Next` is one past the count once the end is
+                    // taken): the end's token, or past it (refused).
+                    let is_end = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, next, nstarts);
+                    let (ends, last, token) = (f.create_block(), f.create_block(), f.create_block());
+                    f.ins().brif(is_end, ends, &[], token, &[]);
+                    f.switch_to_block(ends);
+                    f.set_cold_block(ends);
+                    let past = f.ins().icmp(IntCC::UnsignedGreaterThan, next, nstarts);
+                    guard(&mut f, past, pc);
+                    f.ins().jump(last, &[]);
                     f.switch_to_block(last);
                     f.set_cold_block(last);
-                    let one = f.ins().iconst(types::I64, 1);
-                    mset(&mut f, Mem::AtEnd, one);
+                    let past = f.ins().iadd_imm(nstarts, 1);
+                    mset(&mut f, Mem::Next, past);
                     let at_end_live = f.ins().iconst(types::I64, end_bits);
                     mset(&mut f, Mem::Live, at_end_live);
                     if let Some(k) = end_kind {
@@ -3518,14 +5220,64 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     // the columns (the totals' flag).
                     f.switch_to_block(token);
                     // The records' stride (`records::RecordLayout`): columns or rows, tier 1's.
-                    let rb = if clustered { pinned(&mut f) } else { ctx };
-                    let stride = f.ins().load(types::I64, MemFlags::trusted().with_readonly().with_can_move(), rb, RECORD_STRIDE);
-                    let roff = f.ins().imul(next, stride);
+                    // Where tier 2 makes the records (page 40), the starts alone: a column, as
+                    // simdjson's `structural_indexes` (`call` checks the stride).
+                    let roff = if table.fetch.is_some() {
+                        f.ins().ishl_imm(next, 2)
+                    } else {
+                        let rb = pinned(&mut f);
+                        let stride = f.ins().load(types::I64, MemFlags::trusted().with_readonly().with_can_move(), rb, RECORD_STRIDE);
+                        f.ins().imul(next, stride)
+                    };
                     let load_at = |f: &mut FunctionBuilder<'_>, c: Value| {
                         let at = f.ins().iadd(c, roff);
                         f.ins().uload32(flags, at, 0)
                     };
-                    let (s, l, c) = (load_at(&mut f, starts_p), load_at(&mut f, lasts_p), load_at(&mut f, codes_p));
+                    // A token the `SWITCH` after takes on its first byte (page 40): its start
+                    // alone here, as simdjson's `advance()`; each of the switch's edges makes the
+                    // record of its own bytes (`Limit` 0 until then: unfetched).
+                    let lazy = table.fetch.is_some() && lazy_switch(pc);
+                    let (s, l, c) = match table.fetch {
+                        Some(_) if lazy => {
+                            let s = load_at(&mut f, starts_p);
+                            let early = f.ins().icmp(IntCC::UnsignedLessThan, s, end);
+                            let (no, ok) = (f.create_block(), f.create_block());
+                            f.ins().brif(early, no, &[], ok, &[]);
+                            f.switch_to_block(no);
+                            f.set_cold_block(no);
+                            let at = f.ins().iconst(types::I64, pc as i64 + 1);
+                            f.ins().jump(refuse, &[BlockArg::from(at)]);
+                            f.switch_to_block(ok);
+                            let unfetched = f.ins().iconst(types::I64, -1);
+                            (s, unfetched, zero)
+                        }
+                        // The record made here from its start (page 40): its last by its first
+                        // byte's rule, its code by the record pass's tables; a start before the
+                        // token before's end, or a region with no closer, refuses the file, as
+                        // the record pass's order check.
+                        Some(ft) => {
+                            let s = load_at(&mut f, starts_p);
+                            let bw = crate::native_cpu_bytes::Bytewise::of(native.block_programs.first().expect("a block program"));
+                            let (l, bad) = fetch_last(&mut f, &env, ft, &bw, s, &mut heads);
+                            let early = f.ins().icmp(IntCC::UnsignedLessThan, s, end);
+                            let early = f.ins().uextend(types::I64, early);
+                            let bad = f.ins().bor(bad, early);
+                            let (no, ok) = (f.create_block(), f.create_block());
+                            f.ins().brif(bad, no, &[], ok, &[]);
+                            f.switch_to_block(no);
+                            f.set_cold_block(no);
+                            let at = f.ins().iconst(types::I64, pc as i64 + 1);
+                            f.ins().jump(refuse, &[BlockArg::from(at)]);
+                            f.switch_to_block(ok);
+                            let bytes_v = (env.ctx)(&mut f, BYTES);
+                            let k = crate::native_cpu_block::tables_symbols(&mut f, &ft.tables);
+                            let n = f.ins().isub(l, s);
+                            let len1 = f.ins().iadd_imm(n, 1);
+                            let c = crate::native_cpu_block::plain_code(&mut f, &ft.tables, k, bytes_v, s, len1);
+                            (s, l, c)
+                        }
+                        None => (load_at(&mut f, starts_p), load_at(&mut f, lasts_p), load_at(&mut f, codes_p)),
+                    };
                     let l1 = f.ins().iadd_imm(l, 1);
                     let after = f.ins().iadd_imm(next, 1);
                     mset(&mut f, Mem::Start, s);
@@ -3535,6 +5287,37 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     mset(&mut f, Mem::Next, after);
                     mset(&mut f, Mem::Limit, l1);
                     mset(&mut f, Mem::Taken, c);
+                    let (s, c) = match (&split, fetched) {
+                        (Some((sp, bw)), Some(fetched)) => {
+                            // A lazy token's region is entered at its switch's edge.
+                            if !lazy {
+                                let read = words_read(native, &pushes, &word_kinds, pc + 1);
+                                match (&sp.seq, table.fetch) {
+                                    // The token is the region's where its first byte's rule is
+                                    // its reader's (that rule tested the opener).
+                                    (Some(_), Some(ft)) => {
+                                        let bytes = (env.ctx)(&mut f, BYTES);
+                                        let at = f.ins().iadd(bytes, s);
+                                        let b = f.ins().uload8(types::I64, MemFlags::trusted(), at, 0);
+                                        let q = f.ins().ushr_imm(b, 6);
+                                        let q = f.ins().ishl_imm(q, 3);
+                                        let base = table_address(&mut f, ft.seq_bytes.as_ptr());
+                                        let wa = f.ins().iadd(base, q);
+                                        let w = f.ins().load(types::I64, MemFlags::trusted().with_readonly(), wa, 0);
+                                        let sh = f.ins().band_imm(b, 63);
+                                        let x = f.ins().ushr(w, sh);
+                                        let opens = f.ins().band_imm(x, 1);
+                                        split_enter_seq(&mut f, &env, sp, s, Some(opens), read.as_deref());
+                                    }
+                                    _ => split_enter(&mut f, &env, sp, bw, (s, l), read.as_deref(), &mut heads),
+                                }
+                            }
+                            f.ins().jump(fetched, &[]);
+                            f.switch_to_block(fetched);
+                            (mget(&mut f, Mem::Start), mget(&mut f, Mem::Taken))
+                        }
+                        _ => (s, c),
+                    };
                     // An extra (`TOKEN_EXTRAS`): its bytes taken and its leaf deferred, then this
                     // word again for the next token.
                     if let Some((bit, kind)) = extra {
@@ -3548,20 +5331,29 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                             let one = f.ins().iconst(types::I64, 1);
                             mset(&mut f, Mem::Need, one);
                         }
-                        let k = f.ins().iconst(types::I64, i64::from(kind));
+                        let k = more.kind(&mut f, c, kind);
                         let again = wb[pc].expect("its own place");
-                        word!(WordFn::Leaf { deferred: true, extra: true, end: EndAt::Taken, by_word: false }, &[k], false, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| leaf_word(g, e, table, q[0], true, true, EndAt::Taken, wrapping), again);
+                        word!(WordFn::Leaf { deferred: true, extra: true, end: EndAt::Taken, by_word: false }, &[k], false, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| leaf_word(g, e, table, q[0], LeafShape { deferred: true, extra: true, end: EndAt::Taken }, wrapping), again);
                         f.switch_to_block(on);
                     }
                     // A token mark that refuses, at this token: refused at this word.
                     if native.token_marks.iter().any(|m| m.refuses) {
                         let refused = f.create_block();
-                        refusal_tests(&mut f, &env, c, &native.token_marks, extra.map_or(0, |e| e.0), refused, &mut heads);
+                        let lazy = native.block_programs.first().and_then(Lazy::of);
+                        refusal_tests(&mut f, &env, c, &native.token_marks, native.extras.first().map(|e| e.0), lazy.as_ref(), refused, &mut heads);
                         let on = f.current_block().expect("in a block");
                         f.switch_to_block(refused);
                         f.set_cold_block(refused);
-                        let at = f.ins().iconst(types::I64, pc as i64 + 1);
-                        f.ins().jump(refuse, &[BlockArg::from(at)]);
+                        if recovers {
+                            // Held: the statement that takes it refuses (decision 0650).
+                            let p = pinned(&mut f);
+                            let one = f.ins().iconst(types::I64, 1);
+                            f.ins().store(MemFlags::trusted(), one, p, MARK_HELD);
+                            f.ins().jump(on, &[]);
+                        } else {
+                            let at = f.ins().iconst(types::I64, pc as i64 + 1);
+                            f.ins().jump(refuse, &[BlockArg::from(at)]);
+                        }
                         f.switch_to_block(on);
                     }
                     // The marks live at this token: every one; with any mark's mask
@@ -3587,12 +5379,15 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     mset(&mut f, Mem::Live, live);
                     f.ins().jump(fall, &[]);
                 }
-                Op::Switch { table } => {
-                    let s = &native.switches[usize::from(table)];
+                Op::Switch { table: switch_at } => {
+                    let s = &native.switches[usize::from(switch_at)];
                     // On kinds, the end is a kind (`end_kind`): its target in the tree.
                     let end_in_tree = end_kind.filter(|_| kind_reps.is_some() && s.offset == 0);
                     if end_in_tree.is_none() {
-                        let at_end = mget(&mut f, Mem::AtEnd);
+                        let at_end = {
+                            let next = mget(&mut f, Mem::Next);
+                            ended_now(&mut f, next)
+                        };
                         let (ended, taking) = (f.create_block(), f.create_block());
                         f.ins().brif(at_end, ended, &[], taking, &[]);
                         f.switch_to_block(ended);
@@ -3612,23 +5407,10 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     // A word's kind is its first byte's, so a token of the kind is one of its
                     // words or none. Tokens that are no keyword pay one test, as a parser's
                     // keywords are its identifiers' case.
-                    let mut by_word: Vec<(usize, u16)> = Vec::new();
-                    let by_kind = kind_reps.as_ref().filter(|_| s.offset == 0).map(|reps| {
-                        let mut t = vec![REFUSE; 256];
-                        for (k, &b) in reps.iter().enumerate() {
-                            t[k] = s.targets[usize::from(b)];
-                        }
-                        if let Some(e) = end_in_tree {
-                            t[usize::from(e)] = s.end;
-                        }
-                        for (k, tk) in t.iter_mut().enumerate().take(reps.len()) {
-                            if s.words.iter().any(|&(w, _)| word_kinds.get(usize::from(w)).is_some_and(|&x| usize::from(x) == k)) {
-                                by_word.push((k, *tk));
-                                *tk = BY_WORD + k as u16;
-                            }
-                        }
-                        ByteSwitch { targets: t, ..s.clone() }
-                    });
+                    let (by_kind, by_word) = match kind_targets(s, end_in_tree) {
+                        Some((b, w)) => (Some(b), w),
+                        None => (None, Vec::new()),
+                    };
                     let s = by_kind.as_ref().unwrap_or(s);
                     let kind_blocks: Vec<Block> = by_word.iter().map(|_| f.create_block()).collect();
                     let plain_of = |t: u16| by_word.iter().find(|&&(k, _)| BY_WORD + k as u16 == t).map(|&(_, p)| p);
@@ -3638,6 +5420,253 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                             None => word(t),
                         }
                     };
+                    // Where tier 2 makes the records (page 40): an unfetched token (`Limit` 0, a
+                    // lazy `TOKEN`'s) takes the switch on its first byte, as simdjson's `switch
+                    // (*value)`; each edge, its bytes alike in target, end rule, kind and whether
+                    // a word begins with them, makes the token's record for those bytes alone,
+                    // then goes to its target. A fetched token (a region's part, the stream's
+                    // end) takes the switch on its kind below.
+                    if let (Some(ft), Some(byk)) = (table.fetch, by_kind.as_ref()) {
+                        let limit = mget(&mut f, Mem::Limit);
+                        let (bytepath, kindpath) = (f.create_block(), f.create_block());
+                        f.ins().brif(limit, kindpath, &[], bytepath, &[]);
+                        f.switch_to_block(bytepath);
+                        let start = mget(&mut f, Mem::Start);
+                        let addr = f.ins().iadd(bytes, start);
+                        let b = f.ins().uload8(types::I64, flags, addr, 0);
+                        // The key's last: a one-byte token that is a word, its byte its word (`{`,
+                        // `,`): the word's code and target, taken at once, as simdjson's `case ','`.
+                        let mut keys: Vec<(u16, u8, u8, bool, Option<(u16, u32)>)> = Vec::new();
+                        let mut edge_of = vec![REFUSE; 256];
+                        // A byte only a word the switch names can take (its kind's own target a
+                        // refusal): refused at once where no such word begins with it, as
+                        // simdjson's `array_continue` takes `,` and `]` and refuses the rest.
+                        let named_from = |x: usize| s.words.iter().any(|&(y, _)| ft.words.get(usize::from(y)).is_some_and(|(w, _)| w.first() == Some(&(x as u8))));
+                        for (x, edge) in edge_of.iter_mut().enumerate() {
+                            let k = ft.kinds[x];
+                            let t = byk.targets[usize::from(k)];
+                            if t == REFUSE || (plain_of(t) == Some(REFUSE) && !named_from(x)) {
+                                continue;
+                            }
+                            let one = ft.rules.get(usize::from(ft.ends[x])).is_none_or(|r| one_byte(ft, r));
+                            let direct = plain_of(t).filter(|_| one && ft.worded[x]).and_then(|plain| {
+                                let y = ft.words.iter().position(|(w, _)| w.as_slice() == [x as u8])?;
+                                let to = s.words.iter().find(|&&(w, _)| usize::from(w) == y).map_or(plain, |&(_, to)| to);
+                                Some((to, ft.codes1[x]))
+                            });
+                            let key = (t, ft.ends[x], k, ft.worded[x], direct);
+                            let i = keys.iter().position(|&y| y == key).unwrap_or_else(|| {
+                                keys.push(key);
+                                keys.len() - 1
+                            });
+                            *edge = i as u16;
+                        }
+                        let edges: Vec<Block> = keys.iter().map(|_| f.create_block()).collect();
+                        let no_e = f.create_block();
+                        let sw = ByteSwitch { targets: edge_of.clone(), ..ByteSwitch::refusing(0) };
+                        let r = runs(&sw, &|t| if t == REFUSE { no_e } else { edges[usize::from(t)] });
+                        dispatch(&mut f, b, &r, 256);
+                        f.switch_to_block(no_e);
+                        f.set_cold_block(no_e);
+                        let at = f.ins().iconst(types::I64, pc as i64 + 1);
+                        f.ins().jump(refuse, &[BlockArg::from(at)]);
+                        let bw = crate::native_cpu_bytes::Bytewise::of(native.block_programs.first().expect("a block program"));
+                        let split_bw = table.split.map(|(sp, block)| (sp, crate::native_cpu_bytes::Bytewise::of(block)));
+                        for (&(t, rule, k, worded, direct), &edge) in keys.iter().zip(&edges) {
+                            f.switch_to_block(edge);
+                            let start = mget(&mut f, Mem::Start);
+                            // A run whose bytes begin words, its output a byte class: each word
+                            // as simdjson's atom test (`str4ncmp(value, "true")`, then the byte
+                            // after not in the run's class), the word's target taken at once;
+                            // another token, the rule's run and the word table below.
+                            let class = ft.run_class.get(usize::from(rule)).and_then(Option::as_ref).filter(|_| worded);
+                            if let Some(class) = class {
+                                let bytes_at: Vec<u8> = (0..256usize).filter(|&x| edge_of[x] != REFUSE && keys[usize::from(edge_of[x])] == (t, rule, k, worded, direct)).map(|x| x as u8).collect();
+                                let cands: Vec<(usize, &(Vec<u8>, u32))> = ft
+                                    .words
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, (w, _))| (1..=8).contains(&w.len()) && bytes_at.contains(&w[0]) && w.iter().all(|&b| class[usize::from(b)] == 1))
+                                    // Where the kind's own target refuses, the words the switch names.
+                                    .filter(|&(x, _)| plain_of(t) != Some(REFUSE) || s.words.iter().any(|&(y, _)| usize::from(y) == x))
+                                    .collect();
+                                if !cands.is_empty() {
+                                    let at = f.ins().iadd(bytes, start);
+                                    let raw = f.ins().load(types::I64, flags, at, 0);
+                                    let ctab = table_address(&mut f, class.as_ptr());
+                                    for (x, (w, code)) in cands {
+                                        let n = w.len();
+                                        let mask = if n == 8 { -1i64 } else { ((1u64 << (8 * n)) - 1) as i64 };
+                                        let want = w.iter().rev().fold(0u64, |a, &b| a << 8 | u64::from(b)) as i64;
+                                        let got = f.ins().band_imm(raw, mask);
+                                        let same = f.ins().icmp_imm(IntCC::Equal, got, want);
+                                        let (cand, other) = (f.create_block(), f.create_block());
+                                        f.ins().brif(same, cand, &[], other, &[]);
+                                        f.switch_to_block(cand);
+                                        let after = f.ins().uload8(types::I64, flags, at, n as i32);
+                                        let ca = f.ins().iadd(ctab, after);
+                                        let goes_on = f.ins().uload8(types::I64, MemFlags::trusted().with_readonly(), ca, 0);
+                                        let hit = f.create_block();
+                                        f.ins().brif(goes_on, other, &[], hit, &[]);
+                                        f.switch_to_block(hit);
+                                        let l1 = f.ins().iadd_imm(start, n as i64);
+                                        mset(&mut f, Mem::Limit, l1);
+                                        let c = f.ins().iconst(types::I64, i64::from(*code));
+                                        mset(&mut f, Mem::Taken, c);
+                                        // The word's own target, where the switch names it.
+                                        let to = match plain_of(t) {
+                                            Some(plain) => s.words.iter().find(|&&(y, _)| usize::from(y) == x).map_or(plain, |&(_, to)| to),
+                                            None => t,
+                                        };
+                                        // A check there over the token's bytes alone, of no
+                                        // delay: the word's bytes decide it here, as simdjson
+                                        // tests an atom by its bytes and nothing else.
+                                        match check_at(usize::from(to)).filter(|(_, c)| c.delay == 0) {
+                                            Some((q, c)) if to != REFUSE => {
+                                                if !all_static.contains(&q) {
+                                                    all_static.push(q);
+                                                }
+                                                if crate::program::token_value(&c, w, 0, w.len(), &|_| false) {
+                                                    let at_q = f.ins().iconst(types::I64, q as i64 + 1);
+                                                    f.ins().jump(refuse, &[BlockArg::from(at_q)]);
+                                                } else {
+                                                    jump_to_place(&mut f, q + 1);
+                                                }
+                                            }
+                                            _ => {
+                                                f.ins().jump(if to == REFUSE { no_e } else { word(to) }, &[]);
+                                            }
+                                        }
+                                        f.switch_to_block(other);
+                                    }
+                                }
+                            }
+                            // A run whose target takes the token's check over its bytes next (past
+                            // its `SPAN`s): both from one read of its first 16 bytes, as
+                            // simdjson's `parse_number` validates while it finds the number's end
+                            // (the first byte of no number, then `is_not_structural_or_whitespace`).
+                            // Its end, the first byte past the start not in the run's class; the
+                            // check, over the bytes to it. A token longer than the frame, as before.
+                            let fused = fused_check(usize::from(t), rule, ft);
+                            let (l, bad, checked) = match &fused {
+                                Some((q, c, not_c)) => {
+                                    if !all_fused.contains(q) {
+                                        all_fused.push(*q);
+                                    }
+                                    // The check's ops and the run's end's byte set, one set of
+                                    // classes of the bytes: the end's mask is the last op's.
+                                    let mut both = c.clone();
+                                    both.ops.push(crate::program::LocalOp::Bytes(*not_c));
+                                    let form = crate::stream_facts::word_form(&both.ops).map_err(|_| Error::UnsupportedBackend)?;
+                                    let len_v = (env.ctx)(&mut f, LEN);
+                                    let at = f.ins().iadd(bytes, start);
+                                    let v = f.ins().load(types::I8X16, MemFlags::trusted(), at, 0);
+                                    let consts = crate::native_cpu_block::Consts::make(&mut f);
+                                    let file_left = f.ins().isub(len_v, start);
+                                    let mut tables = std::collections::HashMap::new();
+                                    let made = token_sets(&mut f, &both, &form, &consts, v, &mut tables);
+                                    let Some(&ends) = made.get(&c.ops.len()) else { return Err(Error::UnsupportedFeature("a run's end with no byte set")) };
+                                    // A last byte the frame holds the check at: `n <= 16 - delay`.
+                                    let most = 16 - u32::from(c.delay);
+                                    let ends = f.ins().band_imm(ends, (((1u64 << (most + 1)) - 1) & !1) as i64);
+                                    let (short, long, join) = (f.create_block(), f.create_block(), f.create_block());
+                                    for _ in 0..3 {
+                                        f.append_block_param(join, types::I64);
+                                    }
+                                    f.ins().brif(ends, short, &[], long, &[]);
+                                    f.switch_to_block(short);
+                                    let n = f.ins().ctz(ends);
+                                    let l = f.ins().iadd(start, n);
+                                    let l = f.ins().iadd_imm(l, -1);
+                                    // The check over places 0 to `n - 1` (and its delay), as
+                                    // `token_check_short`'s.
+                                    let vals = token_window(&mut f, &both, &form, &consts, &[v], None, n, file_left, None, None, None, Some(made));
+                                    let one = f.ins().iconst(types::I64, 1);
+                                    let below = f.ins().ishl(one, n);
+                                    let valid = f.ins().iadd_imm(below, -1);
+                                    let valid = if c.delay == 0 { valid } else { f.ins().ishl_imm(valid, i64::from(c.delay)) };
+                                    let hit = f.ins().band(vals[c.ops.len() - 1], valid);
+                                    let (passed, failed) = (f.create_block(), f.create_block());
+                                    f.ins().brif(hit, failed, &[], passed, &[]);
+                                    f.switch_to_block(failed);
+                                    f.set_cold_block(failed);
+                                    let at_q = f.ins().iconst(types::I64, *q as i64 + 1);
+                                    f.ins().jump(refuse, &[BlockArg::from(at_q)]);
+                                    f.switch_to_block(passed);
+                                    let one = f.ins().iconst(types::I64, 1);
+                                    f.ins().jump(join, &[l.into(), zero.into(), one.into()]);
+                                    f.switch_to_block(long);
+                                    let (l, bad) = fetch_last_by(&mut f, &env, ft, &bw, rule, start, &mut heads);
+                                    f.ins().jump(join, &[l.into(), bad.into(), zero.into()]);
+                                    f.switch_to_block(join);
+                                    let p = f.block_params(join).to_vec();
+                                    (p[0], p[1], Some(p[2]))
+                                }
+                                None => {
+                                    let (l, bad) = fetch_last_by(&mut f, &env, ft, &bw, rule, start, &mut heads);
+                                    (l, bad, None)
+                                }
+                            };
+                            let (no, ok) = (f.create_block(), f.create_block());
+                            f.ins().brif(bad, no, &[], ok, &[]);
+                            f.switch_to_block(no);
+                            f.set_cold_block(no);
+                            let at = f.ins().iconst(types::I64, pc as i64 + 1);
+                            f.ins().jump(refuse, &[BlockArg::from(at)]);
+                            f.switch_to_block(ok);
+                            if let Some((to, code)) = direct {
+                                let l1 = f.ins().iadd_imm(l, 1);
+                                mset(&mut f, Mem::Limit, l1);
+                                let c = f.ins().iconst(types::I64, i64::from(code));
+                                mset(&mut f, Mem::Taken, c);
+                                f.ins().jump(if to == REFUSE { no_e } else { word(to) }, &[]);
+                                continue;
+                            }
+                            let one_b = ft.rules.get(usize::from(rule)).is_none_or(|r| one_byte(ft, r));
+                            // Its code: the kind, where no word begins with its bytes; the
+                            // one-byte token's, by its byte; else the record pass's.
+                            let code = if !worded {
+                                f.ins().iconst(types::I64, i64::from(k))
+                            } else if one_b {
+                                let base = table_address(&mut f, ft.codes1.as_ptr());
+                                let at = f.ins().iadd(bytes, start);
+                                let b = f.ins().uload8(types::I64, flags, at, 0);
+                                let o = f.ins().ishl_imm(b, 2);
+                                let a = f.ins().iadd(base, o);
+                                f.ins().uload32(MemFlags::trusted().with_readonly(), a, 0)
+                            } else {
+                                let kc = crate::native_cpu_block::tables_symbols(&mut f, &ft.tables);
+                                let n = f.ins().isub(l, start);
+                                let len1 = f.ins().iadd_imm(n, 1);
+                                crate::native_cpu_block::plain_code(&mut f, &ft.tables, kc, bytes, start, len1)
+                            };
+                            let l1 = f.ins().iadd_imm(l, 1);
+                            mset(&mut f, Mem::Limit, l1);
+                            mset(&mut f, Mem::Taken, code);
+                            // A region read in parts: entered here, its opener the token.
+                            if let (Some(crate::records::EndRule::Read(i)), Some((sp, sbw))) = (ft.rules.get(usize::from(rule)), &split_bw) {
+                                let read = words_read(native, &pushes, &word_kinds, usize::from(t));
+                                if sp.seq.is_some() && ft.seq[usize::from(*i)] {
+                                    split_enter_seq(&mut f, &env, sp, start, None, read.as_deref());
+                                } else {
+                                    split_enter(&mut f, &env, sp, sbw, (start, l), read.as_deref(), &mut heads);
+                                }
+                            }
+                            match (checked, &fused) {
+                                // Checked here: on past the check's word.
+                                (Some(ch), Some((q, _, _))) => {
+                                    let past = f.create_block();
+                                    f.ins().brif(ch, past, &[], word(t), &[]);
+                                    f.switch_to_block(past);
+                                    jump_to_place(&mut f, *q + 1);
+                                }
+                                _ => {
+                                    f.ins().jump(word(t), &[]);
+                                }
+                            }
+                        }
+                        f.switch_to_block(kindpath);
+                    }
                     let b = if by_kind.is_some() {
                         token_kind(&mut f)
                     } else {
@@ -3749,12 +5778,42 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         f.ins().jump(fall, &[]);
                     }
                 }
-                Op::Mark { mask, order, end, keep, word: mark_word, pattern } => {
+                Op::Mark { mask, order, end, keep, word: mark_word, pattern, column } => {
                     // The mark's bit at the token's start, if the mark is live: one load. At the
                     // stream's end, the mark is there when the end has it.
                     let output = native.block_programs.first().and_then(|b| b.masks.get(usize::from(mask)).copied()).ok_or(Error::UnsupportedBackend)?;
                     let skip = goto(pc + 2);
-                    if usize::from(order) < in_code {
+                    let mut pattern_kept: Option<Value> = None;
+                    // A kept mark (`TokenElem::keeps`): live, and at the record its keeper kept (`Mem::Kept`, plus one:
+                    // the token's `Next`); at the stream's end, where the end has it.
+                    if kept_order == Some(order) {
+                        let live = mget(&mut f, Mem::Live);
+                        let lit = f.ins().band_imm(live, 1i64 << order);
+                        let (on, look, taken) = (f.create_block(), f.create_block(), f.create_block());
+                        f.ins().brif(lit, on, &[], skip, &[]);
+                        f.switch_to_block(on);
+                        let next = mget(&mut f, Mem::Next);
+                        let at_end = ended_now(&mut f, next);
+                        f.ins().brif(at_end, if end { taken } else { skip }, &[], look, &[]);
+                        f.switch_to_block(look);
+                        let k = mget(&mut f, Mem::Kept);
+                        let here = f.ins().icmp(IntCC::Equal, k, next);
+                        f.ins().brif(here, taken, &[], skip, &[]);
+                        f.switch_to_block(taken);
+                        if column != 0 {
+                            column_holds(&mut f, &env, column, at_end, skip, &mut heads);
+                        }
+                        if !keep {
+                            let live = mget(&mut f, Mem::Live);
+                            let rest = f.ins().band_imm(live, !(native.taken[usize::from(order)] as i64));
+                            mset(&mut f, Mem::Live, rest);
+                        }
+                        f.ins().jump(fall, &[]);
+                        continue;
+                    }
+                    // A token mark past the code's (decision 0407): its bit in `Live` set at every
+                    // token, as a mark's in the record is where it holds; its tokens tested below.
+                    if usize::from(order) < in_code || pattern.is_some() {
                         // In the record: its bit in `Live`, one test. Taken, it and the marks
                         // before it are done at this token.
                         let live = mget(&mut f, Mem::Live);
@@ -3765,43 +5824,73 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         // A gap mark tier 2 tests itself: at the stream's end, the end's (its
                         // bit in `Live` there); else its mask from the grammar token before.
                         if let Some(&(_, o)) = lazy.iter().find(|&&(k, _)| k == order) {
-                            let at_end = mget(&mut f, Mem::AtEnd);
+                            let at_end = {
+                            let next = mget(&mut f, Mem::Next);
+                            ended_now(&mut f, next)
+                        };
                             let (ask, holds) = (f.create_block(), f.create_block());
                             f.ins().brif(at_end, holds, &[], ask, &[]);
                             f.switch_to_block(ask);
                             let key = WordFn::LazyMark { order };
-                            if !word_fns.contains_key(&key) {
-                                let bn = native.block_programs.first().ok_or(Error::UnsupportedBackend)?;
-                                let r = bn.records.as_ref().ok_or(Error::UnsupportedBackend)?;
-                                let unless: Vec<u16> = r.unless.iter().filter(|&&(k, _)| k == order).map(|&(_, w)| w).collect();
-                                let extra = r.extra;
-                                let coded = (crate::native_cpu_block::lazy_coded(r) >> order & 1 == 1).then_some(order);
-                                let name = format!("rerail_word_{}", word_fns.len());
-                                let made = outline(&mut module, &name, 3, 1, pinned_ctx, &[], |g, q, hs| {
-                                    let ctx = q[0];
-                                    let get = |f: &mut FunctionBuilder<'_>, k: Mem| field_get(f, ctx, k);
-                                    let set = |f: &mut FunctionBuilder<'_>, k: Mem, x: Value| field_set(f, ctx, k, x);
-                                    let at = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, MemFlags::trusted(), ctx, at);
-                                    let guard = |_: &mut FunctionBuilder<'_>, _: Value| unreachable!("a mark does not refuse");
-                                    let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &guard };
-                                    let bw = crate::native_cpu_bytes::Bytewise::of(bn);
-                                    let v = lazy_mark(g, &env, &bw, o, extra, &unless, coded, q[1], q[2], hs);
-                                    g.ins().return_(&[v]);
-                                })?;
-                                word_fns.insert(key, made);
+                            let bn = native.block_programs.first().ok_or(Error::UnsupportedBackend)?;
+                            let r = bn.records.as_ref().ok_or(Error::UnsupportedBackend)?;
+                            let unless: Vec<u16> = r.unless.iter().filter(|&&(k, _)| k == order).map(|&(_, w)| w).collect();
+                            let extra = r.extra;
+                            let coded = (crate::native_cpu_block::lazy_coded(r) >> order & 1 == 1).then_some(order);
+                            // A function of its own where the state is `ctx`'s (`outlined`), as a
+                            // token mark's below; else here, the state in this function's slot or
+                            // registers, which a word's function would not read.
+                            if !outlined {
+                                let bw = crate::native_cpu_bytes::Bytewise::of(bn);
+                                let (here, s) = token_at(&mut f, &env);
+                                let r = lazy_mark(&mut f, &env, &bw, o, extra, &unless, coded, here, s, &mut heads);
+                                f.ins().brif(r, holds, &[], skip, &[]);
+                            } else {
+                                if !word_fns.contains_key(&key) {
+                                    let name = format!("rerail_word_{}", word_fns.len());
+                                    let made = outline(&mut module, &name, 1, 1, pinned_ctx, &[], |g, q, hs| {
+                                        let ctx = q[0];
+                                        let get = |f: &mut FunctionBuilder<'_>, k: Mem| field_get(f, ctx, k);
+                                        let set = |f: &mut FunctionBuilder<'_>, k: Mem, x: Value| field_set(f, ctx, k, x);
+                                        let at = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, MemFlags::trusted(), ctx, at);
+                                        let guard = |_: &mut FunctionBuilder<'_>, _: Value| unreachable!("a mark does not refuse");
+                                        let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &guard };
+                                        let bw = crate::native_cpu_bytes::Bytewise::of(bn);
+                                        let (here, s) = token_at(g, &env);
+                                        let v = lazy_mark(g, &env, &bw, o, extra, &unless, coded, here, s, hs);
+                                        g.ins().return_(&[v]);
+                                    })?;
+                                    word_fns.insert(key, made);
+                                }
+                                let (id, sig, _) = &word_fns[&key];
+                                let c = pinned(&mut f);
+                                let r = call_word(&mut f, *id, sig, pinned_ctx, c, &[])[0];
+                                f.ins().brif(r, holds, &[], skip, &[]);
                             }
-                            let (id, sig, _) = &word_fns[&key];
-                            let c = pinned(&mut f);
-                            let (next, start) = (mget(&mut f, Mem::Next), mget(&mut f, Mem::Start));
-                            let r = call_word(&mut f, *id, sig, pinned_ctx, c, &[next, start])[0];
-                            f.ins().brif(r, holds, &[], skip, &[]);
                             f.switch_to_block(holds);
                         }
-                        // A token mark (decision 0129): its tokens follow, from the records.
+                        // A token mark (decision 0129): its tokens follow, from the records. At the
+                        // stream's end none: a mark the end has (a gap mark's `before`, decision
+                        // 0416) holds there, as its `Live` bit says.
                         if let Some(i) = pattern {
-                            let m = native.token_marks[usize::from(i)].clone();
-                            let bit = native.extras.first().ok_or(Error::UnsupportedBackend)?.0;
-                            let r = if outlined {
+                            let follows = f.create_block();
+                            let ask = f.create_block();
+                            let next = mget(&mut f, Mem::Next);
+                            let at_end = ended_now(&mut f, next);
+                            let ended = if end { follows } else { skip };
+                            f.ins().brif(at_end, ended, &[], ask, &[]);
+                            f.switch_to_block(ask);
+                            // Its entries together: `before`s and `unless before`s (decision 0416).
+                            let marks = native.token_marks.clone();
+                            let first = usize::from(i);
+                            let bit = native.extras.first().map(|e| e.0);
+                            // A mark one of whose elements reads a rule as a trial (`TokenElem::reads`): in the rule's
+                            // function, which calls the rule's.
+                            let reading = marks[first..].iter().take_while(|m| m.order == marks[first].order).any(|m| m.elems.iter().any(|e| e.reads != 0));
+                            // A mark that keeps one (`TokenElem::keeps`): here, where its record goes to `Kept` once taken.
+                            let keeping = marks[first..].iter().take_while(|m| m.order == marks[first].order).any(|m| m.elems.iter().any(|e| e.keeps != 0));
+                            let mut kept_record: Option<Value> = None;
+                            let r = if outlined && !reading && !keeping {
                                 let key = WordFn::TokenMark { index: i };
                                 if !word_fns.contains_key(&key) {
                                     let name = format!("rerail_word_{}", word_fns.len());
@@ -3812,7 +5901,9 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                                         let at = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, MemFlags::trusted(), ctx, at);
                                         let guard = |_: &mut FunctionBuilder<'_>, _: Value| unreachable!("a token mark does not refuse");
                                         let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &guard };
-                                        let v = token_pattern(g, &env, &m, bit, hs);
+                                        let lazy = native.block_programs.first().and_then(Lazy::of);
+                                        let code = taken_code.then(|| (env.get)(g, Mem::Taken));
+                                        let (v, _) = token_patterns(g, &env, &marks[first..], bit, lazy.as_ref(), code, None, hs);
                                         g.ins().return_(&[v]);
                                     })?;
                                     word_fns.insert(key, made);
@@ -3821,25 +5912,131 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                                 let c = pinned(&mut f);
                                 call_word(&mut f, *id, sig, pinned_ctx, c, &[])[0]
                             } else {
-                                token_pattern(&mut f, &env, &m, bit, &mut heads)
+                                let lazy = native.block_programs.first().and_then(Lazy::of);
+                                let code = taken_code.then(|| mget(&mut f, Mem::Taken));
+                                // A trial read, as the lean parser's `split_operand_reads`: the state saved, the trial's
+                                // rule's function called at its entry (`Words::trials`) as a call is, at token `j` as a
+                                // trial run starts (`stream::Trial`: the token's, its end before it, no extra pending,
+                                // no node made at its level, no statement's mark), then the state back as it was (its
+                                // nodes past the table's end, taken back). Held where the rule returned: the record it
+                                // stopped at, the token it returned at (`RETURN m=1`, or a token taken and not spanned)
+                                // or the one after.
+                                let trial = |f: &mut FunctionBuilder<'_>, reads: u16, j: Value| -> Value {
+                                    let t = usize::from(native.trials[usize::from(reads - 1)]);
+                                    let p = pinned(f);
+                                    let saved: Vec<Value> = Mem::ALL.iter().map(|&k| mget(f, k)).collect();
+                                    let marked: Vec<Value> = if recovers { (0..MARK_WORDS as i32).map(|w| f.ins().load(types::I64, MemFlags::trusted(), p, MARK + 8 * w)).collect() } else { Vec::new() };
+                                    let zero = f.ins().iconst(types::I64, 0);
+                                    if recovers {
+                                        f.ins().store(MemFlags::trusted(), zero, p, MARK);
+                                        f.ins().store(MemFlags::trusted(), zero, p, MARK_HELD);
+                                    }
+                                    let one = f.ins().iconst(types::I64, 1);
+                                    let lasts = f.ins().load(types::I64, MemFlags::trusted(), p, LASTS);
+                                    let stride = f.ins().load(types::I64, MemFlags::trusted(), p, RECORD_STRIDE);
+                                    let before = f.ins().iadd_imm(j, -1);
+                                    let off = f.ins().imul(before, stride);
+                                    let a = f.ins().iadd(lasts, off);
+                                    let last = f.ins().uload32(MemFlags::trusted(), a, 0);
+                                    let limit = f.ins().iadd_imm(last, 1);
+                                    for (k, x) in [(Mem::Next, j), (Mem::Limit, limit), (Mem::Need, one), (Mem::Pending, zero), (Mem::Keep, zero), (Mem::LastMade, zero), (Mem::Live, zero), (Mem::Moved, zero), (Mem::Lost, zero), (Mem::Sel, zero), (Mem::Shift, zero), (Mem::Kept, zero)] {
+                                        mset(f, k, x);
+                                    }
+                                    if !on_stack {
+                                        let ret = mget(f, Mem::Ret);
+                                        let ret = f.ins().iadd_imm(ret, 1);
+                                        mset(f, Mem::Ret, ret);
+                                    }
+                                    for (k, v) in vars.iter().enumerate() {
+                                        if let Some(v) = v.filter(|_| !cut.pass.contains(&(k as u32))) {
+                                            let x = f.use_var(v);
+                                            let p = pinned(f);
+                                            f.ins().store(MemFlags::trusted(), x, p, STATE + 8 * k as i32);
+                                        }
+                                    }
+                                    let d = cut.of[t] as usize;
+                                    use cranelift_codegen::ir::{ExtFuncData, ExternalName, UserExternalName};
+                                    let name = f.func.declare_imported_user_function(UserExternalName::new(0, cids[d].as_u32()));
+                                    let signature = f.import_signature(csig.clone());
+                                    let fref = f.import_function(ExtFuncData { name: ExternalName::user(name), signature, colocated: true });
+                                    let iv = f.ins().iconst(types::I64, index[d][&t] as i64);
+                                    let passed: Vec<Value> = cut.pass.iter().map(|&k| f.use_var(vars[k as usize].expect("a passed field is held"))).collect();
+                                    let args: Vec<Value> = (!pinned_ctx).then_some(p).into_iter().chain([iv]).chain(passed).collect();
+                                    let call = f.ins().call(fref, &args);
+                                    let back = f.inst_results(call).to_vec();
+                                    let v = back[0];
+                                    let after = |f: &mut FunctionBuilder<'_>, k: Mem| match cut.pass.iter().position(|&q| q == k as u32) {
+                                        Some(i) => back[1 + i],
+                                        None => {
+                                            let p = pinned(f);
+                                            f.ins().load(types::I64, MemFlags::trusted(), p, STATE + 8 * k as i32)
+                                        }
+                                    };
+                                    let next = after(f, Mem::Next);
+                                    let again = f.ins().icmp_imm(IntCC::Equal, v, RETURNED as i64 + 1);
+                                    let returned = f.ins().icmp_imm(IntCC::Equal, v, RETURNED as i64);
+                                    let held = f.ins().bor(again, returned);
+                                    let back_one = f.ins().iadd_imm(next, -1);
+                                    // Where the callee takes its caller's token (`callee_takes`), every return is at the
+                                    // token taken; else `m=0` is past the token spanned (by the flag, where it has both).
+                                    let stop = if callee_takes {
+                                        back_one
+                                    } else {
+                                        let not_again = f.ins().bxor_imm(again, 1);
+                                        let after_it = if flagged {
+                                            let need = after(f, Mem::Need);
+                                            let spanned = f.ins().icmp_imm(IntCC::NotEqual, need, 0);
+                                            f.ins().band(spanned, not_again)
+                                        } else {
+                                            not_again
+                                        };
+                                        f.ins().select(after_it, next, back_one)
+                                    };
+                                    let refused = f.ins().iconst(types::I64, -1);
+                                    let stop = f.ins().select(held, stop, refused);
+                                    for (&k, &x) in Mem::ALL.iter().zip(&saved) {
+                                        mset(f, k, x);
+                                    }
+                                    let p = pinned(f);
+                                    for (w, &x) in marked.iter().enumerate() {
+                                        f.ins().store(MemFlags::trusted(), x, p, MARK + 8 * w as i32);
+                                    }
+                                    stop
+                                };
+                                let reads: Option<&Reads<'_>> = reading.then_some(&trial);
+                                let (v, k) = token_patterns(&mut f, &env, &marks[first..], bit, lazy.as_ref(), code, reads, &mut heads);
+                                kept_record = k;
+                                v
                             };
-                            let follows = f.create_block();
                             f.ins().brif(r, follows, &[], skip, &[]);
                             f.switch_to_block(follows);
+                            pattern_kept = kept_record;
+                        }
+                        // Its column's question (decision 0698).
+                        if column != 0 {
+                            let next = mget(&mut f, Mem::Next);
+                            let at_end = ended_now(&mut f, next);
+                            column_holds(&mut f, &env, column, at_end, skip, &mut heads);
+                        }
+                        // Taken: the record it keeps is the kept mark's (`Mem::Kept`), as the lean parser's `kw_at`.
+                        if let Some(k) = pattern_kept {
+                            let now = mget(&mut f, Mem::Kept);
+                            let some = f.ins().icmp_imm(IntCC::NotEqual, k, 0);
+                            let x = f.ins().select(some, k, now);
+                            mset(&mut f, Mem::Kept, x);
                         }
                         // Kept: the callee its arm calls takes it.
                         if !keep {
-                            let rest = f.ins().band_imm(live, !((2i64 << order) - 1));
+                            let rest = f.ins().band_imm(live, !(native.taken[usize::from(order)] as i64));
                             mset(&mut f, Mem::Live, rest);
                         }
                         f.ins().jump(fall, &[]);
                         continue;
                     }
-                    // A token mark is in the record (`validate_token_marks`).
-                    if pattern.is_some() {
-                        return Err(Error::UnsupportedBackend);
-                    }
-                    let (at_end, live) = (mget(&mut f, Mem::AtEnd), mget(&mut f, Mem::Live));
+                    let (at_end, live) = ({
+                            let next = mget(&mut f, Mem::Next);
+                            ended_now(&mut f, next)
+                        }, mget(&mut f, Mem::Live));
                     let lit = f.ins().ushr_imm(live, i64::from(order));
                     let lit = f.ins().band_imm(lit, 1);
                     let (look, ended) = (f.create_block(), f.create_block());
@@ -3873,11 +6070,15 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     let bit = f.ins().band_imm(bit, 1);
                     f.ins().brif(bit, taken, &[], skip, &[]);
                     f.switch_to_block(taken);
+                    // Its column's question (decision 0698).
+                    if column != 0 {
+                        column_holds(&mut f, &env, column, at_end, skip, &mut heads);
+                    }
                     // It and the marks before it are done at this token; kept, the callee its arm
                     // calls takes it.
                     if !keep {
                         let live = mget(&mut f, Mem::Live);
-                        let rest = f.ins().band_imm(live, !((2i64 << order) - 1));
+                        let rest = f.ins().band_imm(live, !(native.taken[usize::from(order)] as i64));
                         mset(&mut f, Mem::Live, rest);
                     }
                     f.ins().jump(fall, &[]);
@@ -3896,14 +6097,46 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     let bit = f.ins().band_imm(bit, 1);
                     f.ins().brif(bit, fall, &[], skip, &[]);
                 }
-                Op::Open { kind } => {
+                Op::Open { kind, attached } if table.direct.is_some() => {
+                    let (code, next) = with_field(kind);
+                    let (field, classes) = table.direct.expect("direct")[pc];
+                    let kf = if field != 0 { code & 0xffff | i64::from(field) } else { code };
+                    let k = f.ins().iconst(types::I64, kf);
+                    word!(WordFn::Open16 { classes, attached }, &[k], false, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| node16_word(g, e, table, q[0], classes, None, attached), next);
+                }
+                Op::Open { kind, attached } => {
                     let (code, next) = with_field(kind);
                     let k = f.ins().iconst(types::I64, code);
-                    word!(WordFn::Open, &[k], false, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| open_word(g, e, table, q[0], wrapping), next);
+                    word!(WordFn::Open { attached }, &[k], false, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| open_word(g, e, table, q[0], wrapping, attached), next);
                 }
-                Op::Close { this } => {
+                Op::Close { deep: true, .. } if table.direct.is_some() => return Err(Error::UnsupportedBackend),
+                Op::Close { this, .. } if table.direct.is_some() => {
                     let end = end_at(pc);
-                    word!(WordFn::Close { this, end }, &[], true, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, _: &[Value]| close_word(g, e, table, this, end, wrapping));
+                    word!(WordFn::Close16 { this, end }, &[], true, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, _: &[Value]| close16_word(g, e, table, this, end));
+                }
+                Op::Close { this, deep } => {
+                    let end = end_at(pc);
+                    word!(WordFn::Close { this, end, deep }, &[], true, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, _: &[Value]| close_word(g, e, table, this, deep, end, wrapping));
+                }
+                Op::Leaf { kind, .. } if table.direct.is_some() => {
+                    let end = end_at(pc);
+                    let by_word = kind == WORD_KIND;
+                    let (code, next) = with_field(kind);
+                    let (field, classes) = table.direct.expect("direct")[pc];
+                    let code = if field != 0 { code & 0xffff | i64::from(field) } else { code };
+                    // A keyword's leaf: the field above, the kind from the token's word.
+                    let code = if by_word { code & !0xffff } else { code };
+                    let k = f.ins().iconst(types::I64, code);
+                    let word_kinds = &native.word_kinds;
+                    word!(WordFn::Leaf16 { end, by_word, classes }, &[k], by_word, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| {
+                        let k = if by_word {
+                            let kind = word_kind(g, e, word_kinds);
+                            g.ins().bor(q[0], kind)
+                        } else {
+                            q[0]
+                        };
+                        node16_word(g, e, table, k, classes, Some(end), false)
+                    }, next);
                 }
                 Op::Leaf { kind, deferred, extra } => {
                     let end = end_at(pc);
@@ -3920,12 +6153,223 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         } else {
                             q[0]
                         };
-                        leaf_word(g, e, table, k, deferred, extra, end, wrapping)
+                        leaf_word(g, e, table, k, LeafShape { deferred, extra, end }, wrapping)
                     }, next);
                 }
                 Op::Settle { .. } => {
                     // A token the grammar implies: no node; the extras pending stay where they are.
                     mset(&mut f, Mem::Pending, zero);
+                    f.ins().jump(fall, &[]);
+                }
+                Op::SettleBefore { mark } => {
+                    // The pending extras, from the first, while their codes have no bit of the
+                    // mark (the marks of an extra's own gap, `Records::own`): settled. A few at
+                    // most (the comments on one line). They are the records before the token's,
+                    // the one lost last left out.
+                    let (nodes, pending) = (mget(&mut f, Mem::Nodes), mget(&mut f, Mem::Pending));
+                    let first = f.ins().isub(nodes, pending);
+                    // The token's record is `Next - 1`, at the end too: `Next` is one past the
+                    // count once the end is taken, so the end's token is the count.
+                    let next = mget(&mut f, Mem::Next);
+                    let token = f.ins().iadd_imm(next, -1);
+                    let from = f.ins().isub(token, pending);
+                    // Record `from + (i - first)` for node `i`.
+                    let record_of = f.ins().isub(from, first);
+                    let (codes, stride) = (codes_p, load(&mut f, RECORD_STRIDE));
+                    let (head, test, done) = (f.create_block(), f.create_block(), f.create_block());
+                    f.append_block_param(head, types::I64);
+                    f.append_block_param(test, types::I64);
+                    f.append_block_param(done, types::I64);
+                    f.ins().jump(head, &[first.into()]);
+                    heads.push((head, Step::Node));
+                    f.switch_to_block(head);
+                    let i = f.block_params(head)[0];
+                    let more = f.ins().icmp(IntCC::UnsignedLessThan, i, nodes);
+                    f.ins().brif(more, test, &[i.into()], done, &[i.into()]);
+                    f.switch_to_block(test);
+                    let i = f.block_params(test)[0];
+                    let j = f.ins().iadd(record_of, i);
+                    let off = f.ins().imul(j, stride);
+                    let a = f.ins().iadd(codes, off);
+                    let code = f.ins().uload32(MemFlags::trusted(), a, 0);
+                    let bit = f.ins().ushr_imm(code, i64::from(crate::records::MARK_SHIFT) + i64::from(mark));
+                    let bit = f.ins().band_imm(bit, 1);
+                    let i1 = f.ins().iadd_imm(i, 1);
+                    f.ins().brif(bit, done, &[i.into()], head, &[i1.into()]);
+                    f.switch_to_block(done);
+                    let stop = f.block_params(done)[0];
+                    // An extra a `loses since` moved (of no width: no other pending is) and the
+                    // one after it go with those before: the lean lexer's semicolon is past that
+                    // one.
+                    let (ask, moved, stopped) = (f.create_block(), f.create_block(), f.create_block());
+                    f.append_block_param(stopped, types::I64);
+                    let stop2 = f.ins().iadd_imm(stop, 2);
+                    let two = f.ins().icmp(IntCC::UnsignedLessThanOrEqual, stop2, nodes);
+                    f.ins().brif(two, ask, &[], stopped, &[stop.into()]);
+                    f.switch_to_block(ask);
+                    let (s0, e0) = (NodeCol::of(end_c.rows, AT_START).get(&mut f, stop), end_c.get(&mut f, stop));
+                    let none = f.ins().icmp(IntCC::Equal, s0, e0);
+                    f.ins().brif(none, moved, &[], stopped, &[stop.into()]);
+                    f.switch_to_block(moved);
+                    f.set_cold_block(moved);
+                    f.ins().jump(stopped, &[stop2.into()]);
+                    f.switch_to_block(stopped);
+                    let stop = f.block_params(stopped)[0];
+                    let settled = f.ins().isub(stop, first);
+                    let (some, after) = (f.create_block(), f.create_block());
+                    f.ins().brif(settled, some, &[], after, &[]);
+                    f.switch_to_block(some);
+                    let last = f.ins().iadd_imm(stop, -1);
+                    let e = end_c.get(&mut f, last);
+                    mset(&mut f, Mem::Keep, e);
+                    let left = f.ins().isub(nodes, stop);
+                    mset(&mut f, Mem::Pending, left);
+                    f.ins().jump(after, &[]);
+                    f.switch_to_block(after);
+                    f.ins().jump(fall, &[]);
+                }
+                Op::DropLast { pattern } => {
+                    // `drops`: an extra pending, and the question holding at the token (the lean
+                    // lexer's `asi`): the extra pending last dropped; the next node made takes
+                    // its row and cells.
+                    // A token's question: none at the stream's end.
+                    let start = mget(&mut f, Mem::Start);
+                    let pending = mget(&mut f, Mem::Pending);
+                    let some = f.ins().icmp_imm(IntCC::NotEqual, pending, 0);
+                    let next = mget(&mut f, Mem::Next);
+                    let at_end = ended_now(&mut f, next);
+                    let not_end = f.ins().bxor_imm(at_end, 1);
+                    let some = f.ins().band(some, not_end);
+                    let ask = f.create_block();
+                    f.ins().brif(some, ask, &[], fall, &[]);
+                    f.switch_to_block(ask);
+                    let holds = gap_patterns(&mut f, &env, &native.gap_patterns, usize::from(pattern), native.extras.first().map(|e| e.0), &mut heads);
+                    let drop = f.create_block();
+                    f.ins().brif(holds, drop, &[], fall, &[]);
+                    f.switch_to_block(drop);
+                    let p = f.ins().iadd_imm(pending, -1);
+                    mset(&mut f, Mem::Pending, p);
+                    // None left pending: the nodes closed next end at the token (`Asi::Swallow`).
+                    let le = mget(&mut f, Mem::LastEnd);
+                    let none = f.ins().icmp_imm(IntCC::Equal, p, 0);
+                    let le = f.ins().select(none, start, le);
+                    mset(&mut f, Mem::LastEnd, le);
+                    let n = mget(&mut f, Mem::Nodes);
+                    let n = f.ins().iadd_imm(n, -1);
+                    mset(&mut f, Mem::Nodes, n);
+                    f.ins().jump(fall, &[]);
+                }
+                Op::RefuseIf { pattern, flag } => {
+                    // `refuses`: the question holding at the token, at the mark's level.
+                    let ask = f.create_block();
+                    match flag {
+                        Some(k) => {
+                            let fl = mget(&mut f, Mem::Flags);
+                            let fl = f.ins().ushr_imm(fl, i64::from(k));
+                            let fl = f.ins().band_imm(fl, 1);
+                            f.ins().brif(fl, ask, &[], fall, &[]);
+                        }
+                        None => {
+                            f.ins().jump(ask, &[]);
+                        }
+                    }
+                    f.switch_to_block(ask);
+                    let holds = gap_patterns(&mut f, &env, &native.gap_patterns, usize::from(pattern), native.extras.first().map(|e| e.0), &mut heads);
+                    let at = f.ins().iconst(types::I64, pc as i64 + 1);
+                    f.ins().brif(holds, refuse, &[BlockArg::from(at)], fall, &[]);
+                }
+                Op::LoseLast { pattern, flag } => {
+                    // `loses`: an extra pending, and the question holding at the token (the lean
+                    // lexer's `asi`): the extra pending last taken out, its kind kept: the
+                    // `TOKEN` that takes this token makes it again after the token's leaf
+                    // (`lost_leaf`). One a token: a second test at it (a nested level's) finds
+                    // it taken out.
+                    let pending = mget(&mut f, Mem::Pending);
+                    let some = f.ins().icmp_imm(IntCC::NotEqual, pending, 0);
+                    let lost = mget(&mut f, Mem::Lost);
+                    let none = f.ins().icmp_imm(IntCC::Equal, lost, 0);
+                    let some = f.ins().band(some, none);
+                    // A token's question: none at the stream's end.
+                    let next = mget(&mut f, Mem::Next);
+                    let at_end = ended_now(&mut f, next);
+                    let not_end = f.ins().bxor_imm(at_end, 1);
+                    let some = f.ins().band(some, not_end);
+                    let some = f.ins().uextend(types::I64, some);
+                    // Where a caller's level is the mark's: its flag.
+                    let some = match flag {
+                        Some(k) => {
+                            let fl = mget(&mut f, Mem::Flags);
+                            let fl = f.ins().ushr_imm(fl, i64::from(k));
+                            let fl = f.ins().band_imm(fl, 1);
+                            f.ins().band(some, fl)
+                        }
+                        None => some,
+                    };
+                    let ask = f.create_block();
+                    f.ins().brif(some, ask, &[], fall, &[]);
+                    f.switch_to_block(ask);
+                    let holds = gap_patterns(&mut f, &env, &native.gap_patterns, usize::from(pattern), native.extras.first().map(|e| e.0), &mut heads);
+                    let lose = f.create_block();
+                    f.ins().brif(holds, lose, &[], fall, &[]);
+                    f.switch_to_block(lose);
+                    f.set_cold_block(lose);
+                    let rows = env_ctx(&mut f, ROWS);
+                    let n = mget(&mut f, Mem::Nodes);
+                    let last = f.ins().iadd_imm(n, -1);
+                    table.uncode(&mut f, &env, last);
+                    let row = NodeCol::row(&mut f, rows, last);
+                    let s = mget(&mut f, Mem::Start);
+                    NodeCol::of(rows, AT_START).put_row(&mut f, row, s);
+                    NodeCol::of(rows, AT_END).put_row(&mut f, row, s);
+                    let one = f.ins().iconst(types::I64, 1);
+                    table.close_cells(&mut f, &env, last, one);
+                    mset(&mut f, Mem::Lost, one);
+                    f.ins().jump(fall, &[]);
+                }
+                Op::MoveFirst { pattern, flag } => {
+                    // `loses since`: two extras pending or more, and the question holding at the
+                    // token (the lean lexer's `asi`, which reads a block comment through to
+                    // another comment): the first of no width at the next one's start, in its
+                    // place. Twice at a token (a nested level's test) is once.
+                    let pending = mget(&mut f, Mem::Pending);
+                    let some = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, pending, 1);
+                    let next = mget(&mut f, Mem::Next);
+                    let at_end = ended_now(&mut f, next);
+                    let not_end = f.ins().bxor_imm(at_end, 1);
+                    let some = f.ins().band(some, not_end);
+                    let some = f.ins().uextend(types::I64, some);
+                    let some = match flag {
+                        Some(k) => {
+                            let fl = mget(&mut f, Mem::Flags);
+                            let fl = f.ins().ushr_imm(fl, i64::from(k));
+                            let fl = f.ins().band_imm(fl, 1);
+                            f.ins().band(some, fl)
+                        }
+                        None => some,
+                    };
+                    let ask = f.create_block();
+                    f.ins().brif(some, ask, &[], fall, &[]);
+                    f.switch_to_block(ask);
+                    let holds = gap_patterns(&mut f, &env, &native.gap_patterns, usize::from(pattern), native.extras.first().map(|e| e.0), &mut heads);
+                    let moving = f.create_block();
+                    f.ins().brif(holds, moving, &[], fall, &[]);
+                    f.switch_to_block(moving);
+                    f.set_cold_block(moving);
+                    let rows = env_ctx(&mut f, ROWS);
+                    let (n, p) = (mget(&mut f, Mem::Nodes), mget(&mut f, Mem::Pending));
+                    let first = f.ins().isub(n, p);
+                    let second = f.ins().iadd_imm(first, 1);
+                    // Its row edited: where it is before the commit point (the extras pending can cross
+                    // one), the commit point moved back to it, so the writer's pass reads the edit.
+                    table.uncode(&mut f, &env, first);
+                    let (a, b) = (NodeCol::row(&mut f, rows, first), NodeCol::row(&mut f, rows, second));
+                    let s = NodeCol::of(rows, AT_START).get_row(&mut f, b);
+                    NodeCol::of(rows, AT_START).put_row(&mut f, a, s);
+                    NodeCol::of(rows, AT_END).put_row(&mut f, a, s);
+                    // Its size again (a leaf): the format 16 writer's pass reads its row and size when the
+                    // nodes are passed (`Table::pass`), the extras pending not yet.
+                    let one = f.ins().iconst(types::I64, 1);
+                    table.close_cells(&mut f, &env, first, one);
                     f.ins().jump(fall, &[]);
                 }
                 // A keyword's: its token's word's kind (`WORD_KIND`), in a word of its own.
@@ -3941,16 +6385,59 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     mset(&mut f, Mem::Word, k);
                     f.ins().jump(fall, &[]);
                 }
+                // The level's indent: the token's column, kept in 16 bits beside a call's return
+                // (refused past them).
+                Op::Indent => {
+                    let col = token_column(&mut f, &env, &mut heads);
+                    let wide = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, col, 0xffff);
+                    guard(&mut f, wide, pc);
+                    mset(&mut f, Mem::Indent, col);
+                    f.ins().jump(fall, &[]);
+                }
                 Op::Check { check } => {
                     let c = native.local_checks.get(usize::from(check)).cloned().ok_or(Error::UnsupportedBackend)?;
-                    let form = crate::rust_stream::word_form(&c.ops).map_err(|_| Error::UnsupportedBackend)?;
-                    let output = native.block_programs.first().and_then(|b| b.masks.get(usize::from(c.mask)).copied()).ok_or(Error::UnsupportedBackend)?;
+                    let form = crate::stream_facts::word_form(&c.ops).map_err(|_| Error::UnsupportedBackend)?;
+                    // A token's check reads no mask: its function at every token of the kind.
+                    let output = if c.token { 0 } else { native.block_programs.first().and_then(|b| b.masks.get(usize::from(c.mask)).copied()).ok_or(Error::UnsupportedBackend)? };
                     // The mask from the bytes where they make it: the check's function reads it
                     // there, a call a token of the kind, no row to load first.
-                    let bytewise = native.block_programs.first().map(crate::native_cpu_bytes::Bytewise::of).filter(|b| b.can(output as u16));
+                    let bytewise = native.block_programs.first().map(crate::native_cpu_bytes::Bytewise::of).filter(|b| !c.token && b.can(output as u16));
                     let (start, limit) = (mget(&mut f, Mem::Start), mget(&mut f, Mem::Limit));
+                    // A token whose last byte the check can not hold at: none of it (decision
+                    // 0428), as an escape that is no `\u` skips the `\u`'s checks.
+                    if let Some(set) = token_gate(&c).filter(|_| c.token) {
+                        let at = f.ins().iadd(bytes, limit);
+                        let b = f.ins().uload8(types::I64, MemFlags::trusted(), at, -1);
+                        let can = byte_in(&mut f, b, set);
+                        let go = f.create_block();
+                        f.ins().brif(can, go, &[], fall, &[]);
+                        f.switch_to_block(go);
+                    }
                     let slow = f.create_block();
-                    if bytewise.is_some() {
+                    if c.token && c.back != 0 && table.split.is_some() {
+                        return Err(Error::UnsupportedFeature("a token's check that reads back, in a region tier 2 splits"));
+                    }
+                    if c.token && usize::from(c.delay) + usize::from(c.back) >= 16 {
+                        f.ins().jump(slow, &[]);
+                    } else if c.token {
+                        // A frame of 16 bytes or fewer (the bytes it reads back, the token and
+                        // its delay), here; a longer one, the window loop's.
+                        let n = f.ins().isub(limit, start);
+                        let short = f.create_block();
+                        let long = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, n, 16 - i64::from(c.delay) - i64::from(c.back));
+                        f.ins().brif(long, slow, &[], short, &[]);
+                        f.switch_to_block(short);
+                        // The tokens' ends before it (decision 0428): from the records.
+                        let ended = (c.back != 0).then(|| {
+                            let rb = pinned(&mut f);
+                            let stride = f.ins().load(types::I64, MemFlags::trusted().with_readonly().with_can_move(), rb, RECORD_STRIDE);
+                            let next = mget(&mut f, Mem::Next);
+                            ended_word(&mut f, lasts_p, stride, next, start, c.back)
+                        });
+                        let hit = token_check_short(&mut f, &c, &form, bytes, len, start, n, ended);
+                        guard(&mut f, hit, pc);
+                        f.ins().jump(fall, &[]);
+                    } else if bytewise.is_some() {
                         f.ins().jump(slow, &[]);
                     } else {
                     // Most tokens: no bit of the mask from the start on, in the start's word, and
@@ -3974,21 +6461,24 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         let key = WordFn::Check { index: check };
                         if !word_fns.contains_key(&key) {
                             let name = format!("rerail_word_{}", word_fns.len());
-                            let made = outline(&mut module, &name, 3, 1, pinned_ctx, &[], |g, q, hs| {
+                            let made = outline(&mut module, &name, 4, 1, pinned_ctx, &[], |g, q, hs| {
                                 let ctx = q[0];
                                 let get = |f: &mut FunctionBuilder<'_>, k: Mem| field_get(f, ctx, k);
                                 let set = |f: &mut FunctionBuilder<'_>, k: Mem, x: Value| field_set(f, ctx, k, x);
                                 let at = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, MemFlags::trusted(), ctx, at);
                                 let guard = |_: &mut FunctionBuilder<'_>, _: Value| unreachable!("a check returns whether it holds");
                                 let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &guard };
-                                let v = check_word(g, &env, &c, &form, output, bytewise.as_ref(), q[1], q[2], hs);
+                                let v = if c.token { token_check_word(g, &env, &c, &form, q[1], q[2], q[3], hs) } else { check_word(g, &env, &c, &form, output, bytewise.as_ref(), q[1], q[2], hs) };
                                 g.ins().return_(&[v]);
                             })?;
                             word_fns.insert(key, made);
                         }
                         let (id, sig, _) = &word_fns[&key];
                         let cv = pinned(&mut f);
-                        call_word(&mut f, *id, sig, pinned_ctx, cv, &[start, limit])[0]
+                        // The token's index past it: the state's `Next` is in this function's
+                        // frame, not `ctx`, where it is one function (decision 0428).
+                        let next = mget(&mut f, Mem::Next);
+                        call_word(&mut f, *id, sig, pinned_ctx, cv, &[start, limit, next])[0]
                     };
                     guard(&mut f, r, pc);
                     f.ins().jump(fall, &[]);
@@ -4034,6 +6524,20 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         }
                     }
                 }
+                // The next word where the node made last at the level is of `kind`; else the one
+                // after (`ending`).
+                Op::MadeIs { kind } => {
+                    let skip = goto(pc + 2);
+                    let last = mget(&mut f, Mem::LastMade);
+                    let no_last = f.ins().icmp_imm(IntCC::Equal, last, 0);
+                    let test = f.create_block();
+                    f.ins().brif(no_last, skip, &[], test, &[]);
+                    f.switch_to_block(test);
+                    let r = f.ins().iadd_imm(last, -1);
+                    let k = kind_c.get(&mut f, r);
+                    let is = f.ins().icmp_imm(IntCC::Equal, k, i64::from(kind));
+                    f.ins().brif(is, fall, &[], skip, &[]);
+                }
                 Op::Retag { kind, on: On::Moved } => {
                     let remembered = kind == REMEMBERED;
                     let k = f.ins().iconst(types::I64, i64::from(kind));
@@ -4041,7 +6545,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         let k = if remembered { remembered_kind(g, e) } else { q[0] };
                         let m = (e.get)(g, Mem::Moved);
                         let rows = (e.ctx)(g, ROWS);
-                        table.retag(g, rows, m, k);
+                        table.retag(g, e, rows, m, k);
                     });
                 }
                 Op::Wrap { kind } if wrapping => {
@@ -4069,8 +6573,37 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     let inner_mark = f.ins().band_imm(inner_mark, WRAPPED);
                     let nested = f.ins().icmp_imm(IntCC::NotEqual, inner_mark, 0);
                     guard(&mut f, nested, pc);
-                    let x = f.ins().iconst(types::I64, i64::from(field));
+                    // The node's slot kept (`SLOT_SHIFT`).
+                    let had = field_c.get(&mut f, last);
+                    let in_slot = f.ins().band_imm(had, !crate::stream_analysis::FIELD_BITS);
+                    let x = f.ins().bor_imm(in_slot, i64::from(field));
                     field_c.put(&mut f, last, x);
+                    f.ins().jump(fall, &[]);
+                }
+                Op::NodeField { field, on: On::OpenFirst } => {
+                    // The node the innermost open node, a wrap, holds first: the row after it,
+                    // unless that is a wrap too (`head`).
+                    let open = mget(&mut f, Mem::Open);
+                    let none = f.ins().icmp_imm(IntCC::Equal, open, 0);
+                    guard(&mut f, none, pc);
+                    let top = f.ins().iadd_imm(open, -1);
+                    let at = slot_get(&mut f, open_c, top);
+                    let (mark, inner_mark) = {
+                        let a = slot(&mut f, wc(head_c), at);
+                        (f.ins().uload32(flags, a, 0), f.ins().uload32(flags, a, 4))
+                    };
+                    let mark = f.ins().band_imm(mark, WRAPPED);
+                    let not_wrap = f.ins().icmp_imm(IntCC::Equal, mark, 0);
+                    guard(&mut f, not_wrap, pc);
+                    let inner_mark = f.ins().band_imm(inner_mark, WRAPPED);
+                    let nested = f.ins().icmp_imm(IntCC::NotEqual, inner_mark, 0);
+                    guard(&mut f, nested, pc);
+                    // The node's slot kept (`SLOT_SHIFT`).
+                    let first = f.ins().iadd_imm(at, 1);
+                    let had = field_c.get(&mut f, first);
+                    let in_slot = f.ins().band_imm(had, !crate::stream_analysis::FIELD_BITS);
+                    let x = f.ins().bor_imm(in_slot, i64::from(field));
+                    field_c.put(&mut f, first, x);
                     f.ins().jump(fall, &[]);
                 }
                 Op::Retag { kind, on: On::Made } | Op::NodeField { field: kind, on: On::Made | On::MadeUnset } => {
@@ -4115,7 +6648,10 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     let nrow = NodeCol::row(&mut f, rows_here, i);
                     let k = kind_c.get_row(&mut f, nrow);
                     // Its field, unless it is the node read: the reading's, by a run of selects.
-                    let fld = field_c.get_row(&mut f, nrow);
+                    // The field's own bits; its slot (`SLOT_SHIFT`) kept.
+                    let had = field_c.get_row(&mut f, nrow);
+                    let fld = f.ins().band_imm(had, crate::stream_analysis::FIELD_BITS);
+                    let in_slot = f.ins().band_imm(had, !crate::stream_analysis::FIELD_BITS);
                     let mut to = fld;
                     for &(a, b) in &r.fields {
                         let is = f.ins().icmp_imm(IntCC::Equal, fld, i64::from(a));
@@ -4124,6 +6660,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     }
                     let is_root = f.ins().icmp(IntCC::Equal, i, root);
                     let to = f.ins().select(is_root, fld, to);
+                    let to = f.ins().bor(to, in_slot);
                     field_c.put_row(&mut f, nrow, to);
                     let i1 = f.ins().iadd_imm(i, 1);
                     // Its way: the root's, for the node read, when the reading gives one; else
@@ -4165,7 +6702,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                             }
                             m => {
                                 let m = kind_of(&mut f, m, pc);
-                                table.retag(&mut f, rows_here, i, m);
+                                table.retag(&mut f, &env, rows_here, i, m);
                                 f.ins().jump(scan, &[BlockArg::from(i1), BlockArg::from(gone)]);
                             }
                         }
@@ -4197,6 +6734,10 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     let k = f.ins().iconst(types::I64, i64::from(kind));
                     word!(WordFn::Merge { end }, &[k], true, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| merge_word(g, e, table, q[0], end));
                 }
+                // In a direct format 16 run the node's field and supertypes are in its number, taken at its word.
+                Op::NodeField { on: On::Here, .. } | Op::NodeSuper { .. } if table.direct.is_some() => {
+                    f.ins().jump(fall, &[]);
+                }
                 Op::NodeField { field, on } => {
                     let last = if on == On::Moved {
                         mget(&mut f, Mem::Moved)
@@ -4204,18 +6745,34 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         let nodes = mget(&mut f, Mem::Nodes);
                         f.ins().iadd_imm(nodes, -1)
                     };
+                    // Before the node's slot (`NodeSuper`): a node made, or moved by a wrap, has none yet.
                     let x = f.ins().iconst(types::I64, i64::from(field));
                     field_c.put(&mut f, last, x);
                     f.ins().jump(fall, &[]);
                 }
-                Op::NodeSuper { kind } => {
-                    let (nodes, supers) = (mget(&mut f, Mem::Nodes), mget(&mut f, Mem::Supers));
-                    let last = f.ins().iadd_imm(nodes, -1);
-                    let k = f.ins().iconst(types::I64, i64::from(kind));
-                    put(&mut f, snode_c, supers, last);
-                    put(&mut f, skind_c, supers, k);
-                    let supers = f.ins().iadd_imm(supers, 1);
-                    mset(&mut f, Mem::Supers, supers);
+                Op::NodeSuper { kind, on } => {
+                    // The node's slot, in its field's top bits (decision 0698): the last node's, or the
+                    // node a wrap moved, whose field the wrap cleared.
+                    let last = if on == On::Moved {
+                        mget(&mut f, Mem::Moved)
+                    } else {
+                        let nodes = mget(&mut f, Mem::Nodes);
+                        f.ins().iadd_imm(nodes, -1)
+                    };
+                    // A node a wrap moved: one of the slot's kinds (a row of its table), else the
+                    // file is refused, as by the interpreter.
+                    if on == On::Moved {
+                        let k = kind_c.get(&mut f, last);
+                        let mut not_of = f.ins().iconst(types::I8, 1);
+                        for r in native.super_classes.iter().filter(|r| r.0 == kind) {
+                            let other = f.ins().icmp_imm(IntCC::NotEqual, k, i64::from(r.1));
+                            not_of = f.ins().band(not_of, other);
+                        }
+                        guard(&mut f, not_of, pc);
+                    }
+                    let had = field_c.get(&mut f, last);
+                    let x = f.ins().bor_imm(had, i64::from(crate::stream_analysis::slot_of(&classes, kind)) << crate::stream_analysis::SLOT_SHIFT);
+                    field_c.put(&mut f, last, x);
                     f.ins().jump(fall, &[]);
                 }
                 Op::Push { target, flag } if cut.calls => {
@@ -4236,7 +6793,7 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         let ret = f.ins().iadd_imm(ret, 1);
                         mset(&mut f, Mem::Ret, ret);
                     }
-                    let kept = (two_slots && !callee_keeps && changes_context[cut.of[callee(native, pc)] as usize]).then(|| (mget(&mut f, Mem::Word), mget(&mut f, Mem::Flags)));
+                    let kept = (two_slots && !callee_keeps && changes_context[cut.of[callee(native, pc)] as usize]).then(|| (mget(&mut f, Mem::Word), mget(&mut f, Mem::Flags), indented.then(|| mget(&mut f, Mem::Indent))));
                     // The flag the call runs with, as a parameter: the caller's flags given back
                     // after it (`let f = self.flags; ..; self.call(); self.flags = f`).
                     let flag_back = flag.map(|(k, set)| {
@@ -4277,9 +6834,12 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                             f.def_var(var, x);
                         }
                     }
-                    if let Some((w, fl)) = kept {
+                    if let Some((w, fl, ind)) = kept {
                         mset(&mut f, Mem::Word, w);
                         mset(&mut f, Mem::Flags, fl);
+                        if let Some(ind) = ind {
+                            mset(&mut f, Mem::Indent, ind);
+                        }
                     }
                     if let Some(fl) = flag_back {
                         mset(&mut f, Mem::Flags, fl);
@@ -4326,13 +6886,16 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     }
                     // The caller's token, taken here (`callee_takes`): a refusal is this word's.
                     if let (Some((any, extras)), false) = (landing_token, again) {
-                        let extra: Option<(u8, u16)> = if extras { Some(*native.extras.first().ok_or(Error::UnsupportedBackend)?) } else { None };
+                        if extras && native.extras.is_empty() {
+                            return Err(Error::UnsupportedBackend);
+                        }
+                        let (extra, more) = MoreExtras::of(&native.extras, extras)?;
                         let any_mark: Option<usize> = match any {
                             Some(k) => Some(native.block_programs.first().and_then(|b| b.masks.get(usize::from(k)).copied()).ok_or(Error::UnsupportedBackend)?),
                             None => None,
                         };
-                        let shape = TokenShape { bound, in_code, rest_bits, end_bits, end_code: end_kind.map(i64::from), on_stack, extra, wrapping };
-                        let (id, sig, _) = token_fn(&mut module, &mut word_fns, any_mark, shape, table, &native.token_marks, pinned_ctx)?;
+                        let shape = TokenShape { bound, unchecked, in_code, rest_bits, end_bits, end_code: end_kind.map(i64::from), on_stack, extra, more, wrapping, lost: loses, recovers };
+                        let (id, sig, _) = token_fn(&mut module, &mut word_fns, any_mark, shape, table, &native.token_marks, native.block_programs.first().and_then(Lazy::of).as_ref(), pinned_ctx)?;
                         let c = pinned(&mut f);
                         let r = call_word(&mut f, *id, sig, pinned_ctx, c, &[])[0];
                         let (no, taken) = (f.create_block(), f.create_block());
@@ -4353,12 +6916,23 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     leave(&mut f, &r);
                 }
                 Op::Push { target, flag } => {
+                    // Calls nested at most `DEPTH` deep, as a native call's (above) and the Rust's (0537).
                     let ret = mget(&mut f, Mem::Ret);
+                    let deep = f.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, ret, DEPTH);
+                    guard(&mut f, deep, pc);
                     let t = f.ins().iconst(types::I64, i64::from(target));
                     // With context (`REMEMBER`, `FLAG`), two slots a call: its return, then the
                     // caller's word and flags (`context`).
                     if two_slots {
                         let at = f.ins().ishl_imm(ret, 1);
+                        // The caller's indent in the return's high 16 bits (decision 0698).
+                        let t = if indented {
+                            let ind = mget(&mut f, Mem::Indent);
+                            let ind = f.ins().ishl_imm(ind, 16);
+                            f.ins().bor(t, ind)
+                        } else {
+                            t
+                        };
                         put(&mut f, ret_c, at, t);
                         let (w, fl) = (mget(&mut f, Mem::Word), mget(&mut f, Mem::Flags));
                         let fl = f.ins().ishl_imm(fl, 16);
@@ -4396,7 +6970,14 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         let fl = f.ins().ushr_imm(wf, 16);
                         mset(&mut f, Mem::Word, w);
                         mset(&mut f, Mem::Flags, fl);
-                        f.ins().uload32(flags, a, 0)
+                        let p = f.ins().uload32(flags, a, 0);
+                        if indented {
+                            let ind = f.ins().ushr_imm(p, 16);
+                            mset(&mut f, Mem::Indent, ind);
+                            f.ins().band_imm(p, 0xffff)
+                        } else {
+                            p
+                        }
                     } else {
                         let a = slot(&mut f, ret_c, ret);
                         f.ins().uload32(flags, a, 0)
@@ -4410,8 +6991,9 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                     }
                 }
                 Op::Accept => {
-                    let (at_end, open) = (mget(&mut f, Mem::AtEnd), mget(&mut f, Mem::Open));
-                    let not_end = f.ins().icmp_imm(IntCC::Equal, at_end, 0);
+                    let (next, open) = (mget(&mut f, Mem::Next), mget(&mut f, Mem::Open));
+                    let not_end = ended_now(&mut f, next);
+                    let not_end = f.ins().bxor_imm(not_end, 1);
                     let not_one = f.ins().icmp_imm(IntCC::NotEqual, open, 1);
                     // A branch each, not the tests joined.
                     guard(&mut f, not_end, pc);
@@ -4422,60 +7004,27 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                         let returns = f.ins().icmp_imm(IntCC::NotEqual, ret, 0);
                         guard(&mut f, returns, pc);
                     }
-                    let root = f.ins().uload32(flags, open_c, 0);
-                    let root_row = NodeCol::row(&mut f, rows_here, root);
-                    end_c.put_row(&mut f, root_row, len);
                     let nodes = mget(&mut f, Mem::Nodes);
-                    let size = f.ins().isub(nodes, root);
-                    let last = f.ins().iadd_imm(nodes, -1);
-                    table.close_cells(&mut f, &env, root, size, last, len);
-                    if !native.readings.provisional.is_empty() {
-                        // No node left holds a provisional field (a dropped record aside): a loop
-                        // over the table, a step a record.
-                        let (check, step, after) = (f.create_block(), f.create_block(), f.create_block());
-                        f.append_block_param(check, types::I64);
-                        heads.push((check, Step::Node));
-                        f.ins().jump(check, &[BlockArg::from(zero)]);
-                        f.switch_to_block(check);
-                        let i = f.block_params(check)[0];
-                        let done = f.ins().icmp(IntCC::Equal, i, nodes);
-                        f.ins().brif(done, after, &[], step, &[]);
-                        f.switch_to_block(step);
-                        let (fld, k) = {
-                            let row = NodeCol::row(&mut f, rows_here, i);
-                            (field_c.get_row(&mut f, row), kind_c.get_row(&mut f, row))
-                        };
-                        let mut hit = f.ins().iconst(types::I8, 0);
-                        for &p in &native.readings.provisional {
-                            let is = f.ins().icmp_imm(IntCC::Equal, fld, i64::from(p));
-                            hit = f.ins().bor(hit, is);
-                        }
-                        let _ = k;
-                        guard(&mut f, hit, pc);
-                        let i1 = f.ins().iadd_imm(i, 1);
-                        f.ins().jump(check, &[BlockArg::from(i1)]);
-                        f.switch_to_block(after);
+                    if table.direct.is_some() {
+                        // The root closed in the ops at the file's end; no row.
+                        let desc = env_ctx(&mut f, WRITER);
+                        crate::native_cpu_tape::call_op(&mut f, &table.fns.sixteen.ops.close, desc, &[len]);
+                    } else {
+                        let root = f.ins().uload32(flags, open_c, 0);
+                        let root_row = NodeCol::row(&mut f, rows_here, root);
+                        end_c.put_row(&mut f, root_row, len);
+                        // A padded root's start (past the file's leading blanks, as tree-sitter's) was given
+                        // to its writer when it was passed (`Table::pass`).
+                        let size = f.ins().isub(nodes, root);
+                        table.close_cells(&mut f, &env, root, size);
                     }
-                    // A value past its width (an offset, a tail, the node count): refused at
-                    // these widths (docs/parser-generators/37: parsed again at wider ones).
-                    let wide = mget(&mut f, Mem::Wide);
-                    guard(&mut f, wide, pc);
-                    if table.w.size == 2 {
-                        let many = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, nodes, 0xffff);
-                        guard(&mut f, many, pc);
+                    // The nodes not yet passed, passed, and the root closed (`native_cpu_tape::pass`); its sizes are
+                    // compiled at 4 bytes. A direct run passed each as it went.
+                    if table.direct.is_none() {
+                        let passed = mget(&mut f, Mem::Codes);
+                        table.pass(&mut f, &env, passed, nodes, false);
                     }
-                    // The codes of the nodes not yet committed, then the image's end.
-                    table.commit(&mut f, &env, nodes);
-                    let image_p = env_ctx(&mut f, IMAGE);
-                    let cols = [SIZE_C, BASE_C, OFF_C, TAIL_C, CODE_KF, ID_OF].map(|at| env_ctx(&mut f, at));
-                    let codes = mget(&mut f, Mem::Codes);
-                    let (id, sig, _) = &table.fns.finish;
-                    let total = call_own(&mut f, *id, sig, &[image_p, cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], nodes, codes, len])[0];
                     f.ins().store(flags, nodes, counts_c, 0);
-                    let supers = mget(&mut f, Mem::Supers);
-                    f.ins().store(flags, supers, counts_c, 8);
-                    // The image's length.
-                    f.ins().store(flags, total, counts_c, 16);
                     f.ins().jump(fin, &[BlockArg::from(rows_here), BlockArg::from(nodes)]);
                     fin_used = true;
                 }
@@ -4491,6 +7040,48 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
                 }
                 Op::Goto { target } => {
                     f.ins().jump(word(target), &[]);
+                }
+                // A statement's start (decision 0650): its mark (`Ctx::mark`), where the stream goes on and the levels open are at most
+                // `MARK_LEVELS`; then a token a refusing mark held (`MARK_HELD`) refuses it.
+                Op::Statement if recovers => {
+                    let (save, unmark, marked) = (f.create_block(), f.create_block(), f.create_block());
+                    let next = mget(&mut f, Mem::Next);
+                    let ended = ended_now(&mut f, next);
+                    f.ins().brif(ended, unmark, &[], save, &[]);
+                    f.switch_to_block(save);
+                    let p = pinned(&mut f);
+                    for k in Mem::ALL {
+                        let x = mget(&mut f, k);
+                        f.ins().store(MemFlags::trusted(), x, p, MARK_STATE + 8 * k as i32);
+                    }
+                    let open = mget(&mut f, Mem::Open);
+                    for d in 0..MARK_LEVELS {
+                        let (copy, on) = (f.create_block(), f.create_block());
+                        let has = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, open, d as i64);
+                        f.ins().brif(has, copy, &[], on, &[]);
+                        f.switch_to_block(copy);
+                        let i = f.ins().iconst(types::I64, d as i64);
+                        let x = slot_get(&mut f, open_c, i);
+                        f.ins().store(MemFlags::trusted(), x, p, MARK_OPEN + 8 * d as i32);
+                        f.ins().jump(on, &[]);
+                        f.switch_to_block(on);
+                    }
+                    let few = f.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, open, MARK_LEVELS as i64);
+                    let few = f.ins().uextend(types::I64, few);
+                    f.ins().store(MemFlags::trusted(), few, p, MARK);
+                    f.ins().jump(marked, &[]);
+                    f.switch_to_block(unmark);
+                    let p = pinned(&mut f);
+                    f.ins().store(MemFlags::trusted(), zero, p, MARK);
+                    f.ins().jump(marked, &[]);
+                    f.switch_to_block(marked);
+                    let p = pinned(&mut f);
+                    let held = f.ins().load(types::I64, MemFlags::trusted(), p, MARK_HELD);
+                    guard(&mut f, held, pc);
+                    f.ins().jump(fall, &[]);
+                }
+                Op::Statement => {
+                    f.ins().jump(fall, &[]);
                 }
                 Op::Stop => {
                     let at = f.ins().iconst(types::I64, pc as i64 + 1);
@@ -4618,46 +7209,76 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
         // Inside a shared run, its words are the first place's: the shift makes them this one's.
         let sh = mget(&mut f, Mem::Shift);
         let pc = f.ins().iadd(pc, sh);
+        if recovers && !clustered {
+            // A statement recovered (decision 0650): on at the root's head.
+            let p = pinned(&mut f);
+            let ok = recoverable(&mut f, p, &recovery, pc);
+            let (again, out) = (f.create_block(), f.create_block());
+            f.ins().brif(ok, again, &[], out, &[]);
+            f.switch_to_block(again);
+            f.set_cold_block(again);
+            let get = |f: &mut FunctionBuilder<'_>, k: Mem| mget(f, k);
+            let set = |f: &mut FunctionBuilder<'_>, k: Mem, x: Value| mset(f, k, x);
+            let at = |f: &mut FunctionBuilder<'_>, at: i32| {
+                let b = pinned(f);
+                f.ins().load(types::I64, MemFlags::trusted(), b, at)
+            };
+            // A level to close where none is open: the refusal, as it was (none is: the mark has the root's).
+            let to_out = |f: &mut FunctionBuilder<'_>, bad: Value| {
+                let ok = f.create_block();
+                f.ins().brif(bad, out, &[], ok, &[]);
+                f.switch_to_block(ok);
+            };
+            let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &to_out };
+            let p = pinned(&mut f);
+            recover_statement(&mut f, &env, p, table, &recovery, &mut heads);
+            jump_to_place(&mut f, restart);
+            f.switch_to_block(out);
+            f.set_cold_block(out);
+        } else if recovers {
+            // In clusters the driver recovers (below): the state all in `ctx` for it.
+            for (k, v) in vars.iter().enumerate() {
+                if let Some(v) = v.filter(|_| !cut.pass.contains(&(k as u32))) {
+                    let x = f.use_var(v);
+                    let p = pinned(&mut f);
+                    f.ins().store(MemFlags::trusted(), x, p, STATE + 8 * k as i32);
+                }
+            }
+        }
         let r = results(&mut f, pc, true);
         leave(&mut f, &r);
         f.switch_to_block(exit);
         let r = f.block_params(exit).to_vec();
-        if let Some((w, fl)) = entry_kept {
+        if let Some((w, fl, ind)) = entry_kept {
             mset(&mut f, Mem::Word, w);
             mset(&mut f, Mem::Flags, fl);
+            if let Some(ind) = ind {
+                mset(&mut f, Mem::Indent, ind);
+            }
+        }
+        if let Some(host) = host {
+            f.ins().set_pinned_reg(host);
         }
         f.ins().return_(&r);
         f.seal_all_blocks();
         f.finalize();
         }
         if !pinned_ctx {
-            state_in_registers(&mut func);
+            state_in_registers(&mut func, false);
         }
-        drop_unused_loads(&mut func);
+        drop_dead_params(&mut func);
+        drop_unused(&mut func);
+        drop_dead_slot_stores(&mut func);
+        remat_far(&mut func);
         lowered.push(Lowered { func, heads, targets, exits, tails });
     }
     if times {
         eprintln!("tier 2: lowered {:.2?}", phase.elapsed());
     }
-    let mut word_fns: Vec<_> = word_fns.into_values().collect();
-    word_fns.sort_by_key(|w| w.0.as_u32());
-    let own: Vec<_> = table_fns.all().chain(word_fns).collect();
-    let names: Vec<_> = own.iter().map(|(id, _, _)| cranelift_codegen::ir::UserExternalName::new(0, id.as_u32())).collect();
-    let crossings: usize = lowered.iter().map(|l| l.tails).sum();
-    if clustered {
-        check_across(&lowered)?;
-    }
     let cluster_names: Vec<_> = cids.iter().map(|id| cranelift_codegen::ir::UserExternalName::new(0, id.as_u32())).collect();
-    for l in &lowered {
-        // With native calls, a rule's function calls the others as well as tail-calling them.
-        let callable: Vec<_> = names.iter().chain(if cut.calls { &cluster_names[..] } else { &[] }).cloned().collect();
-        crate::native_cpu_shape::check_tails(&l.func, &l.heads, &callable, if clustered { &cluster_names } else { &[] }).map_err(|r| Error::RefusedShape(format!("{r:?}")))?;
-    }
-    if times {
-        eprintln!("tier 2: joined and checked {:.2?}", phase.elapsed());
-    }
     // `rerail_stream` itself, in clusters: the state, then the first word's cluster.
     let driver = if clustered {
+        let mut heads_d: Vec<(Block, Step)> = Vec::new();
         let mut func = cranelift_codegen::ir::Function::with_name_signature(cranelift_codegen::ir::UserFuncName::user(0, id.as_u32()), signature.clone());
         {
             let mut f = FunctionBuilder::new(&mut func, &mut fctx);
@@ -4674,6 +7295,10 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
             f.ins().store(MemFlags::trusted(), one, ctx, STATE + 8 * Mem::Need as i32);
             let before_first = f.ins().iconst(types::I64, -1);
             f.ins().store(MemFlags::trusted(), before_first, ctx, STATE + 8 * Mem::Lw as i32);
+            if recovers {
+                f.ins().store(MemFlags::trusted(), zero, ctx, MARK);
+                f.ins().store(MemFlags::trusted(), zero, ctx, MARK_HELD);
+            }
             // The first word is its cluster's first entry (`join_clusters`).
             let first = f.ins().iconst(types::I64, 0);
             // The passed fields' first values, as the state's in `ctx`.
@@ -4694,23 +7319,87 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
             }
             let args: Vec<Value> = (!pinned_ctx).then_some(ctx).into_iter().chain([first]).chain(passed).collect();
             let r = call_own(&mut f, cids[cut.of[0] as usize], &csig, &args);
-            if let Some(host) = host {
-                f.ins().set_pinned_reg(host);
+            // The run's end: the first cluster's, or after a statement recovered, the root's head's.
+            let ended = f.create_block();
+            for _ in 0..r.len() {
+                f.append_block_param(ended, types::I64);
             }
+            let rs: Vec<BlockArg> = r.iter().map(|&v| BlockArg::from(v)).collect();
+            f.ins().jump(ended, &rs);
+            f.switch_to_block(ended);
+            let r = f.block_params(ended).to_vec();
             // The passed fields' last values, in the state, as the host reads it.
             for (j, &k) in cut.pass.iter().enumerate() {
                 f.ins().store(MemFlags::trusted(), r[1 + j], ctx, STATE + 8 * k as i32);
             }
             let end = f.ins().bxor_imm(r[0], ENDED as i64);
+            if recovers {
+                // A statement recovered (decision 0650), the state in `ctx`: on at the root's head, a call of its
+                // cluster at its entry. A loop: a turn a statement.
+                heads_d.push((ended, Step::Token));
+                let ok = recoverable(&mut f, ctx, &recovery, end);
+                let (again, out) = (f.create_block(), f.create_block());
+                f.ins().brif(ok, again, &[], out, &[]);
+                f.switch_to_block(again);
+                f.set_cold_block(again);
+                let get = |f: &mut FunctionBuilder<'_>, k: Mem| field_get(f, ctx, k);
+                let set = |f: &mut FunctionBuilder<'_>, k: Mem, x: Value| field_set(f, ctx, k, x);
+                let at = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, MemFlags::trusted(), ctx, at);
+                let to_out = |f: &mut FunctionBuilder<'_>, bad: Value| {
+                    let ok = f.create_block();
+                    f.ins().brif(bad, out, &[], ok, &[]);
+                    f.switch_to_block(ok);
+                };
+                let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &to_out };
+                recover_statement(&mut f, &env, ctx, table, &recovery, &mut heads_d);
+                let d = cut.of[restart] as usize;
+                let iv = f.ins().iconst(types::I64, index[d][&restart] as i64);
+                let passed: Vec<Value> = cut.pass.iter().map(|&k| f.ins().load(types::I64, MemFlags::trusted(), ctx, STATE + 8 * k as i32)).collect();
+                let args: Vec<Value> = (!pinned_ctx).then_some(ctx).into_iter().chain([iv]).chain(passed).collect();
+                let r = call_own(&mut f, cids[d], &csig, &args);
+                let rs: Vec<BlockArg> = r.iter().map(|&v| BlockArg::from(v)).collect();
+                f.ins().jump(ended, &rs);
+                f.switch_to_block(out);
+            }
+            if let Some(host) = host {
+                f.ins().set_pinned_reg(host);
+            }
             f.ins().return_(&[end]);
             f.seal_all_blocks();
             f.finalize();
         }
-        crate::native_cpu_shape::check(&func, &[], &cluster_names).map_err(|r| Error::RefusedShape(format!("{r:?}")))?;
+        let own_d: Vec<_> = cluster_names.iter().cloned().chain(table.fns.names()).collect();
+        crate::native_cpu_shape::check(&func, &heads_d, &own_d).map_err(|r| Error::RefusedShape(format!("{r:?}")))?;
         Some(func)
     } else {
         None
     };
+    // The words' functions are the JIT's hot helpers (decision 0310): every call of one inlined from its one body, in
+    // the pass that inlines the tape's hot reads, as rustc inlines the lean parser's helpers into its rules. A local
+    // check is not: it is a loop over the token's words, and inlined into a loop of its caller's (JSON's string) it
+    // takes the registers that loop's state is held in.
+    let hot_words: Vec<cranelift_module::FuncId> = word_fns.iter().filter(|(k, _)| !matches!(k, WordFn::Check { .. })).map(|(_, w)| w.0).collect();
+    let calls_left = std::cell::Cell::new(0usize);
+    // The record stride, where the cut knows it and `ctx` is the pinned register (every read of it, `ctx`'s).
+    let known_stride = cut.stride.filter(|_| pinned_ctx);
+    let mut word_fns: Vec<_> = word_fns.into_values().collect();
+    word_fns.sort_by_key(|w| w.0.as_u32());
+    // A format 16 run's word code calls the writer's ops too (a failure, `Table::uncode`).
+    let ops = table_fns.sixteen.ops.names();
+    let own: Vec<_> = table_fns.all().chain(word_fns).collect();
+    let names: Vec<_> = own.iter().map(|(id, _, _)| cranelift_codegen::ir::UserExternalName::new(0, id.as_u32())).chain(ops).collect();
+    let crossings: usize = lowered.iter().map(|l| l.tails).sum();
+    if clustered {
+        check_across(&lowered)?;
+    }
+    for l in &lowered {
+        // With native calls, a rule's function calls the others as well as tail-calling them.
+        let callable: Vec<_> = names.iter().chain(if cut.calls { &cluster_names[..] } else { &[] }).cloned().collect();
+        crate::native_cpu_shape::check_tails(&l.func, &l.heads, &callable, if clustered { &cluster_names } else { &[] }).map_err(|r| Error::RefusedShape(format!("{r:?}")))?;
+    }
+    if times {
+        eprintln!("tier 2: joined and checked {:.2?}", phase.elapsed());
+    }
     // The token loop's function first (a driver, in clusters), then the clusters', then the
     // outlined functions: compiled at once (`define_functions`), their IR and machine code
     // appended in that order.
@@ -4742,8 +7431,34 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
     for (_, c) in &items {
         clif.push_str(&c.func.display().to_string());
     }
-    let ir: Vec<(u32, cranelift_codegen::ir::Function)> = if KEEP_IR.load(std::sync::atomic::Ordering::Relaxed) { items.iter().map(|(fid, c)| (fid.as_u32(), c.func.clone())).collect() } else { Vec::new() };
-    let defined = crate::native_cpu_codegen::define_functions(&mut module, items, cut.near).map_err(|e| {
+    let defined = crate::native_cpu_codegen::define_functions_inlining(&mut module, items, cut.near, &hot_words, &|func| {
+        // With `ctx` pinned, the state's fields kept in registers once the words are inlined: a word's body loads
+        // what the word before stored, and no call is left between them.
+        if let Some(stride) = known_stride {
+            stride_known(func, stride);
+        }
+        if pinned_ctx {
+            state_in_registers(func, true);
+        }
+        // The calls left once the words are inlined: tier 2's own calls in its machine code (`own_calls`).
+        let left = func.layout.blocks().flat_map(|b| func.layout.block_insts(b)).filter(|&i| func.dfg.insts[i].opcode() == cranelift_codegen::ir::Opcode::Call).count();
+        calls_left.set(calls_left.get() + left);
+        // An inlined word's instructions carry no place (Cranelift's inliner drops the callee's): each takes the place
+        // of the instruction before it in the layout, the word that called it, for the profile (`word_ranges`).
+        let mut last = cranelift_codegen::ir::SourceLoc::default();
+        let blocks: Vec<Block> = func.layout.blocks().collect();
+        for b in blocks {
+            let insts: Vec<cranelift_codegen::ir::Inst> = func.layout.block_insts(b).collect();
+            for i in insts {
+                let here = func.srcloc(i);
+                if here.is_default() {
+                    func.set_srcloc(i, last);
+                } else {
+                    last = here;
+                }
+            }
+        }
+    }).map_err(|e| {
         if std::env::var_os("RERAIL_DEBUG_STREAM").is_some() {
             eprintln!("tier 2: {e:?}");
         }
@@ -4778,8 +7493,6 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
         disassembly.push_str(&c.compiled_code().and_then(|code| code.vcode.clone()).unwrap_or_default());
         code_bytes.extend_from_slice(c.compiled_code().map_or(&[][..], |code| code.code_buffer()));
     }
-    // A call's line, its source location (`@` and the word's place) before it or not.
-    let calls = clif.lines().filter(|l| l.trim().starts_with("call ") || l.contains(" call ")).count();
     module.finalize_definitions().map_err(|e| {
         if std::env::var_os("RERAIL_DEBUG_STREAM").is_some() {
             eprintln!("tier 2's module: {e:?}");
@@ -4789,11 +7502,14 @@ pub fn compile_at(native: &Structure, cut: &crate::native_cpu_clusters::Cut, wid
     let code = module.get_finalized_function(id);
     // SAFETY: `rerail_stream` was declared and defined with this signature.
     let entry = unsafe { std::mem::transmute::<*const u8, Entry>(code) };
-    let own_calls = calls;
-    let marks = words.iter().filter_map(|b| if let Op::Mark { order, .. } = b.operation { Some(u64::from(order) + 1) } else { None }).max().unwrap_or(0);
+    let own_calls = calls_left.get();
+    let table_passes = crate::clif_text::callees(&clif).iter().filter(|n| passes.contains(n)).count();
+    let row_calls = crate::clif_text::callees(&clif).iter().filter(|n| row_fns.contains(n)).count();
+    let direct = direct.is_some();
+    let marks = marks_of(words);
     let wraps = framed(words);
     let two_slots = has_context(words);
-    Ok(CompiledStream { _module: module, entry, frame_shift, bounds: bounds(native), starts, lasts, marks, wraps, widths, tag, classes: supertype_classes(native)?, context: two_slots, clif, disassembly, code_bytes, heads, own_calls, clusters: cut.count as usize, crossings, word_insts, word_bytes, word_ranges, ir, entry_id: id.as_u32() })
+    Ok(CompiledStream { _module: module, _split: split, _fetch: fetch, _limits: limits, entry, frame_shift, bounds: bounds(native), starts, lasts, marks, part_scans: { all_scans.sort_unstable(); all_scans }, part_onward: { all_onward.sort_unstable(); all_onward }, fused_checks: { all_fused.sort_unstable(); all_fused }, static_checks: { all_static.sort_unstable(); all_static }, wraps, widths, tag, classes: supertype_classes(native)?, super_classes: native.super_classes.clone(), extras: native.readings.extras.clone(), context: two_slots, clif, disassembly, code_bytes, heads, own_calls, stride: known_stride.map(u64::from), table_passes, row_calls, direct, open_bound: if direct { crate::stream_facts::open_bound(native, widths, tag) } else { None }, clusters: cut.count as usize, crossings, word_insts, word_bytes, word_ranges })
 }
 
 /// What an instruction does to `ctx`'s fields (`state_in_registers`).
@@ -4843,53 +7559,76 @@ fn constant_fields(func: &mut cranelift_codegen::ir::Function, access: &dyn Fn(&
     let dom = cranelift_codegen::dominator_tree::DominatorTree::with_function(func, &cfg);
     let order: Vec<Block> = dom.cfg_rpo().copied().collect();
     let Some(entry) = func.layout.entry_block() else { return false };
-    let transfer = |func: &cranelift_codegen::ir::Function, b: Block, mut at: Vec<C>| -> Vec<C> {
-        for inst in func.layout.block_insts(b) {
-            match access(func, inst) {
-                Access::Store(k, v) => at[k] = constant(func, v).map_or(C::Unknown, C::Is),
-                Access::Clobbers(k) => at[k] = C::Unknown,
-                Access::All => at.iter_mut().for_each(|x| *x = C::Unknown),
-                _ => {}
+    // Each block's writes of the fields, in order, read once: the fixed point below goes over them, not the
+    // instructions.
+    let writes: std::collections::HashMap<Block, Vec<Option<(usize, C)>>> = order
+        .iter()
+        .map(|&b| {
+            let w = func
+                .layout
+                .block_insts(b)
+                .filter_map(|inst| match access(func, inst) {
+                    Access::Store(k, v) => Some(Some((k, constant(func, v).map_or(C::Unknown, C::Is)))),
+                    Access::Clobbers(k) => Some(Some((k, C::Unknown))),
+                    Access::All => Some(None),
+                    _ => None,
+                })
+                .collect();
+            (b, w)
+        })
+        .collect();
+    let transfer = |_: &cranelift_codegen::ir::Function, b: Block, mut at: Vec<C>| -> Vec<C> {
+        for w in &writes[&b] {
+            match *w {
+                Some((k, c)) => at[k] = c,
+                None => at.iter_mut().for_each(|x| *x = C::Unknown),
             }
         }
         at
     };
-    let mut start: std::collections::HashMap<Block, Vec<C>> = order.iter().map(|&b| (b, vec![C::Top; n])).collect();
-    start.insert(entry, vec![C::Unknown; n]);
-    let mut end: std::collections::HashMap<Block, Vec<C>> = std::collections::HashMap::new();
-    loop {
-        let mut changed = false;
-        for &b in &order {
-            let at = if b == entry {
-                vec![C::Unknown; n]
-            } else {
-                let mut at = vec![C::Top; n];
-                for p in cfg.pred_iter(b) {
-                    if let Some(e) = end.get(&p.block) {
-                        for k in 0..n {
-                            at[k] = meet(at[k], e[k]);
-                        }
-                    }
+    // To a fixed point over a worklist: a block's start is the meet of its predecessors' ends; a block whose end
+    // changed puts its successors back on the list. Flat, a block's row by its place in `order`.
+    let mut place: cranelift_codegen::entity::SecondaryMap<Block, u32> = cranelift_codegen::entity::SecondaryMap::with_default(u32::MAX);
+    for (i, &b) in order.iter().enumerate() {
+        place[b] = i as u32;
+    }
+    let preds: Vec<Vec<usize>> = order.iter().map(|&b| cfg.pred_iter(b).map(|p| place[p.block] as usize).filter(|&i| i != u32::MAX as usize).collect()).collect();
+    let succs: Vec<Vec<usize>> = order.iter().map(|&b| cfg.succ_iter(b).map(|s| place[s] as usize).filter(|&i| i != u32::MAX as usize).collect()).collect();
+    let mut ends: Vec<C> = vec![C::Top; order.len() * n];
+    let mut starts: Vec<C> = vec![C::Top; order.len() * n];
+    let mut queued = vec![true; order.len()];
+    let mut work: std::collections::VecDeque<usize> = (0..order.len()).collect();
+    while let Some(i) = work.pop_front() {
+        queued[i] = false;
+        let b = order[i];
+        let at = if b == entry {
+            vec![C::Unknown; n]
+        } else {
+            let mut at = vec![C::Top; n];
+            for &p in &preds[i] {
+                for k in 0..n {
+                    at[k] = meet(at[k], ends[p * n + k]);
                 }
-                at
-            };
-            if start.get(&b) != Some(&at) || !end.contains_key(&b) {
-                let e = transfer(func, b, at.clone());
-                start.insert(b, at);
-                if end.get(&b) != Some(&e) {
-                    end.insert(b, e);
+            }
+            at
+        };
+        starts[i * n..(i + 1) * n].copy_from_slice(&at);
+        let e = transfer(func, b, at);
+        if ends[i * n..(i + 1) * n] != e[..] {
+            ends[i * n..(i + 1) * n].copy_from_slice(&e);
+            for &s in &succs[i] {
+                if !queued[s] {
+                    queued[s] = true;
+                    work.push_back(s);
                 }
-                changed = true;
             }
         }
-        if !changed {
-            break;
-        }
     }
+    let start = |b: Block| -> Vec<C> { let i = place[b] as usize; starts[i * n..(i + 1) * n].to_vec() };
     // The loads of known fields, then the branches on constants.
     let mut any = false;
     for &b in &order {
-        let mut at = start[&b].clone();
+        let mut at = start(b);
         let insts: Vec<_> = func.layout.block_insts(b).collect();
         for inst in insts {
             let a = access(func, inst);
@@ -4950,10 +7689,50 @@ fn constant_fields(func: &mut cranelift_codegen::ir::Function, access: &dyn Fn(&
 /// The fields are `ctx`'s, at fixed offsets from its address (the function's first argument);
 /// the tape's buffers are elsewhere. A function where `ctx` goes anywhere but a load's or a
 /// store's address, or a call, is left as it is.
-fn state_in_registers(func: &mut cranelift_codegen::ir::Function) {
+/// Each read of `ctx`'s record stride (`RECORD_STRIDE`, `ctx` in the pinned register) made the constant `stride`: a
+/// token's record is then found by a shift and an add, as the lean parser's `self.recs[i]` is.
+fn stride_known(func: &mut cranelift_codegen::ir::Function, stride: u32) {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use cranelift_codegen::ir::{InstBuilder, InstructionData, Opcode, ValueDef};
+    let blocks: Vec<Block> = func.layout.blocks().collect();
+    for b in blocks {
+        let insts: Vec<cranelift_codegen::ir::Inst> = func.layout.block_insts(b).collect();
+        for i in insts {
+            let InstructionData::Load { opcode: Opcode::Load, offset, arg, .. } = func.dfg.insts[i] else { continue };
+            let on_ctx = matches!(func.dfg.value_def(func.dfg.resolve_aliases(arg)), ValueDef::Result(d, _) if func.dfg.insts[d].opcode() == Opcode::GetPinnedReg);
+            if !on_ctx || i32::from(offset) != RECORD_STRIDE {
+                continue;
+            }
+            let r = func.dfg.first_result(i);
+            let x = FuncCursor::new(func).at_inst(i).ins().iconst(types::I64, i64::from(stride));
+            func.dfg.detach_inst_results(i);
+            func.dfg.change_to_alias(r, x);
+            func.layout.remove_inst(i);
+        }
+    }
+}
+
+fn state_in_registers(func: &mut cranelift_codegen::ir::Function, pinned: bool) {
     use cranelift_codegen::ir::{InstructionData, Opcode};
     let Some(entry) = func.layout.entry_block() else { return };
-    let ctx = func.dfg.block_params(entry)[0];
+    // `ctx`: the entry's first argument; or `pinned`, in the pinned register through the run, any read of it (a word's
+    // body inlined reads it again).
+    let param = func.dfg.block_params(entry).first().copied();
+    // The values that are `ctx`, found once: the entry's parameter, or each read of the pinned register. Values
+    // the passes below make are none of them.
+    let mut ctx_values: cranelift_codegen::entity::SecondaryMap<Value, bool> = cranelift_codegen::entity::SecondaryMap::new();
+    if pinned {
+        for b in func.layout.blocks() {
+            for i in func.layout.block_insts(b) {
+                if func.dfg.insts[i].opcode() == Opcode::GetPinnedReg {
+                    ctx_values[func.dfg.first_result(i)] = true;
+                }
+            }
+        }
+    } else if let Some(p) = param {
+        ctx_values[p] = true;
+    }
+    let is_ctx = |func: &cranelift_codegen::ir::Function, v: Value| -> bool { ctx_values[func.dfg.resolve_aliases(v)] };
     // Field `k` at offset `8k`: a full load or store of it, or another access of it.
     const FIELDS: i32 = STATE / 8 + Mem::COUNT as i32;
     const _: () = assert!(FIELDS <= 64);
@@ -4965,23 +7744,25 @@ fn state_in_registers(func: &mut cranelift_codegen::ir::Function) {
             return Access::All;
         }
         match *data {
-            InstructionData::Load { opcode, arg, offset, .. } if func.dfg.resolve_aliases(arg) == ctx => {
+            InstructionData::Load { opcode, arg, offset, .. } if is_ctx(func, arg) => {
                 let off = i32::from(offset);
-                let Some(k) = field_of(off) else { return Access::All };
+                // A field past the state (a column's address, the mark's words): not the state's.
+                let Some(k) = field_of(off) else { return if off >= 8 * FIELDS { Access::None } else { Access::All } };
                 let full = opcode == Opcode::Load && off % 8 == 0 && func.dfg.value_type(func.dfg.inst_results(inst)[0]) == types::I64;
                 if full { Access::Load(k) } else { Access::Reads(1 << k) }
             }
-            InstructionData::Store { opcode, args, offset, .. } if func.dfg.resolve_aliases(args[1]) == ctx => {
+            InstructionData::Store { opcode, args, offset, .. } if is_ctx(func, args[1]) => {
                 let off = i32::from(offset);
-                let Some(k) = field_of(off) else { return Access::All };
-                if func.dfg.resolve_aliases(args[0]) == ctx {
+                if is_ctx(func, args[0]) {
                     return Access::All;
                 }
+                let Some(k) = field_of(off) else { return if off >= 8 * FIELDS { Access::None } else { Access::All } };
                 let full = opcode == Opcode::Store && off % 8 == 0 && func.dfg.value_type(args[0]) == types::I64;
                 if full { Access::Store(k, args[0]) } else { Access::Clobbers(k) }
             }
+            // A branch's arguments too: a branch that passes `ctx` on leaves the function as it is (below).
             _ => {
-                if func.dfg.inst_values(inst).any(|v| func.dfg.resolve_aliases(v) == ctx) {
+                if func.dfg.inst_args(inst).iter().any(|&v| is_ctx(func, v)) || (op.is_branch() && func.dfg.inst_values(inst).any(|v| is_ctx(func, v))) {
                     Access::All
                 } else {
                     Access::None
@@ -4993,7 +7774,7 @@ fn state_in_registers(func: &mut cranelift_codegen::ir::Function) {
     // `ctx` as a branch's argument: another name for it, which this does not follow.
     for &b in &blocks {
         for inst in func.layout.block_insts(b) {
-            if func.dfg.insts[inst].opcode().is_branch() && func.dfg.inst_values(inst).any(|v| func.dfg.resolve_aliases(v) == ctx) {
+            if func.dfg.insts[inst].opcode().is_branch() && func.dfg.inst_values(inst).any(|v| is_ctx(func, v)) {
                 return;
             }
         }
@@ -5100,7 +7881,175 @@ fn state_in_registers(func: &mut cranelift_codegen::ir::Function) {
 /// read on a path are dead, but Cranelift keeps a load that is not read-only (it orders it with
 /// the stores). A load that can not trap has no effect but its value: removing an unread one
 /// changes nothing, as the lean parser's code loads a field only where it is used.
-fn drop_unused_loads(func: &mut cranelift_codegen::ir::Function) {
+/// Values made again where they are used (rematerialized), not kept live from far away: a
+/// constant used in a block other than its own, and where `ctx` is in the pinned register (the
+/// one function, `pin_one`), a read-only load from it (a `ctx` field) likewise, from the
+/// register. One value through the function held a register (or a spill slot) through all of
+/// it, as the constant zero every word uses did, against the loop's state. Once a block, before
+/// its first use there.
+fn remat_far(func: &mut cranelift_codegen::ir::Function) {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use cranelift_codegen::ir::{InstructionData, Opcode};
+    let entry = func.layout.entry_block().expect("an entry");
+    let param = func.dfg.block_params(entry).first().copied();
+    // `ctx` in the pinned register: the entry sets it from its parameter.
+    let pinned = func.layout.block_insts(entry).any(|i| func.dfg.insts[i].opcode() == Opcode::SetPinnedReg && func.dfg.inst_args(i).first().map(|&v| func.dfg.resolve_aliases(v)) == param);
+    let blocks: Vec<Block> = func.layout.blocks().collect();
+    for b in blocks {
+        let mut made: std::collections::HashMap<Value, Value> = std::collections::HashMap::new();
+        let insts: Vec<cranelift_codegen::ir::Inst> = func.layout.block_insts(b).collect();
+        for inst in insts {
+            let mut vals: Vec<Value> = func.dfg.inst_values(inst).map(|v| func.dfg.resolve_aliases(v)).collect();
+            vals.dedup();
+            for v in vals {
+                if made.contains_key(&v) {
+                    continue;
+                }
+                let Some(d) = func.dfg.value_def(v).inst() else { continue };
+                if func.layout.inst_block(d) == Some(b) {
+                    continue;
+                }
+                let data = func.dfg.insts[d];
+                let ty = func.dfg.value_type(v);
+                let new = match data {
+                    InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => {
+                        let mut pos = FuncCursor::new(func).at_inst(inst);
+                        Some(pos.ins().iconst(ty, imm))
+                    }
+                    InstructionData::Load { opcode: Opcode::Load, arg, flags, offset }
+                        if pinned && flags.readonly() && flags.can_move() && Some(func.dfg.resolve_aliases(arg)) == param =>
+                    {
+                        let mut pos = FuncCursor::new(func).at_inst(inst);
+                        let base = pos.ins().get_pinned_reg(types::I64);
+                        Some(pos.ins().load(ty, flags, base, offset))
+                    }
+                    _ => None,
+                };
+                if let Some(n) = new {
+                    made.insert(v, n);
+                }
+            }
+            let raw: std::collections::HashMap<Value, Value> = func.dfg.inst_values(inst).filter_map(|x| made.get(&func.dfg.resolve_aliases(x)).map(|&n| (x, n))).collect();
+            if !raw.is_empty() {
+                func.dfg.map_inst_values(inst, |x| raw.get(&x).copied().unwrap_or(x));
+            }
+        }
+    }
+}
+
+/// Stores to an explicit stack slot at an offset no `stack_load` of that slot reads, where no
+/// `stack_addr` takes the slot's address, dropped: state a program never reads (the marks'
+/// `Live` in a program with no mark) is not written a token.
+fn drop_dead_slot_stores(func: &mut cranelift_codegen::ir::Function) {
+    use cranelift_codegen::ir::{InstructionData, Opcode};
+    let mut read: std::collections::HashSet<(cranelift_codegen::ir::StackSlot, i64)> = std::collections::HashSet::new();
+    let mut escaped: std::collections::HashSet<cranelift_codegen::ir::StackSlot> = std::collections::HashSet::new();
+    let blocks: Vec<Block> = func.layout.blocks().collect();
+    for &b in &blocks {
+        for inst in func.layout.block_insts(b) {
+            match func.dfg.insts[inst] {
+                InstructionData::StackLoad { opcode: Opcode::StackLoad, stack_slot, offset } => {
+                    read.insert((stack_slot, i64::from(offset)));
+                }
+                InstructionData::StackLoad { stack_slot, .. } => {
+                    escaped.insert(stack_slot);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut dead = Vec::new();
+    for &b in &blocks {
+        for inst in func.layout.block_insts(b) {
+            if let InstructionData::StackStore { opcode: Opcode::StackStore, stack_slot, offset, .. } = func.dfg.insts[inst]
+                && !escaped.contains(&stack_slot)
+                && !read.contains(&(stack_slot, i64::from(offset)))
+            {
+                dead.push(inst);
+            }
+        }
+    }
+    for inst in dead {
+        func.layout.remove_inst(inst);
+    }
+}
+
+/// Block parameters no instruction reads, dropped with their arguments: a parameter is read
+/// where an instruction other than a branch's block call uses it, or where it is passed on to a
+/// parameter that is read. A field held as an SSA value (`HELD_IN_ONE`) is a parameter of every
+/// block it reaches, and a value written and never read before its next write (a part's code
+/// where the word after takes no code) kept its load alive through it (`drop_unused`).
+fn drop_dead_params(func: &mut cranelift_codegen::ir::Function) {
+    use cranelift_codegen::ir::{BlockArg, Opcode};
+    let Some(entry) = func.layout.entry_block() else { return };
+    let blocks: Vec<Block> = func.layout.blocks().collect();
+    let mut live: std::collections::HashSet<Value> = func.dfg.block_params(entry).iter().copied().collect();
+    let mut edges: Vec<(Value, Value)> = Vec::new();
+    for &b in &blocks {
+        for inst in func.layout.block_insts(b) {
+            let d = &func.dfg.insts[inst];
+            if matches!(d.opcode(), Opcode::TryCall | Opcode::TryCallIndirect) {
+                return;
+            }
+            for &v in d.arguments(&func.dfg.value_lists) {
+                live.insert(func.dfg.resolve_aliases(v));
+            }
+            for call in d.branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables) {
+                let params = func.dfg.block_params(call.block(&func.dfg.value_lists));
+                for (a, &p) in call.args(&func.dfg.value_lists).zip(params) {
+                    if let BlockArg::Value(v) = a {
+                        edges.push((p, func.dfg.resolve_aliases(v)));
+                    }
+                }
+            }
+        }
+    }
+    loop {
+        let mut grew = false;
+        for &(p, v) in &edges {
+            if live.contains(&p) && live.insert(v) {
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let dead: std::collections::HashMap<Block, Vec<usize>> = blocks
+        .iter()
+        .filter(|&&b| b != entry)
+        .filter_map(|&b| {
+            let d: Vec<usize> = func.dfg.block_params(b).iter().enumerate().filter(|(_, p)| !live.contains(p)).map(|(i, _)| i).collect();
+            (!d.is_empty()).then_some((b, d))
+        })
+        .collect();
+    if dead.is_empty() {
+        return;
+    }
+    for &b in &blocks {
+        let insts: Vec<cranelift_codegen::ir::Inst> = func.layout.block_insts(b).collect();
+        for inst in insts {
+            let dfg = &mut func.dfg;
+            for call in dfg.insts[inst].branch_destination_mut(&mut dfg.jump_tables, &mut dfg.exception_tables) {
+                if let Some(d) = dead.get(&call.block(&dfg.value_lists)) {
+                    for &i in d.iter().rev() {
+                        call.remove(i, &mut dfg.value_lists);
+                    }
+                }
+            }
+        }
+    }
+    for (b, d) in dead {
+        for &i in d.iter().rev() {
+            let p = func.dfg.block_params(b)[i];
+            func.dfg.remove_block_param(p);
+        }
+    }
+}
+
+/// Instructions whose results nothing uses, dropped: a load that cannot trap, and one with no
+/// effect but its results. To a fixpoint, so a chain of them goes.
+fn drop_unused(func: &mut cranelift_codegen::ir::Function) {
     loop {
         let mut used = std::collections::HashSet::new();
         let blocks: Vec<Block> = func.layout.blocks().collect();
@@ -5117,7 +8066,11 @@ fn drop_unused_loads(func: &mut cranelift_codegen::ir::Function) {
                 let data = &func.dfg.insts[inst];
                 let op = data.opcode();
                 let quiet = data.memflags().is_some_and(|m| m.trap_code().is_none());
-                if op.can_load() && !op.can_store() && !op.is_call() && quiet && func.dfg.inst_results(inst).iter().all(|r| !used.contains(r)) {
+                let unused = !func.dfg.inst_results(inst).is_empty() && func.dfg.inst_results(inst).iter().all(|r| !used.contains(r));
+                // A load that cannot trap, or an instruction with no effect but its results
+                // (whose operands a load gave).
+                let pure = !op.can_load() && !op.can_store() && !op.is_call() && !op.is_branch() && !op.is_terminator() && !op.other_side_effects() && !op.can_trap();
+                if unused && ((op.can_load() && !op.can_store() && !op.is_call() && quiet) || pure) {
                     dead.push(inst);
                 }
             }
@@ -5150,22 +8103,27 @@ fn check_across(lowered: &[Lowered]) -> Result<(), Error> {
 fn ctx_reads(op: &Op, wrapping: bool) -> Vec<i32> {
     let mut r: Vec<i32> = match op {
         // With any mark's mask, `TOKEN` reads it (an output).
-        Op::Token { .. } => vec![STARTS, NSTARTS, LASTS, CODES, ROOM_NODES, ROOM_SUPERS, ROOM_PUSHES, OUTPUTS, OUTPUT_STRIDE, LASTS_STRIDE],
+        Op::Token { .. } => vec![STARTS, NSTARTS, LASTS, CODES, ROOM_NODES, ROOM_PUSHES, OUTPUTS, OUTPUT_STRIDE, LASTS_STRIDE],
         Op::Switch { .. } => vec![BYTES],
         Op::Mark { .. } | Op::Row { .. } => vec![OUTPUTS, OUTPUT_STRIDE, LASTS_STRIDE],
+        Op::SettleBefore { .. } => vec![CODES, RECORD_STRIDE, ROWS],
+        Op::DropLast { .. } => vec![CODES, STARTS, BYTES, NSTARTS, RECORD_STRIDE],
+        Op::LoseLast { .. } => vec![CODES, STARTS, BYTES, NSTARTS, RECORD_STRIDE, ROWS],
+        Op::RefuseIf { .. } => vec![CODES, STARTS, BYTES, NSTARTS, RECORD_STRIDE],
+        Op::MoveFirst { .. } => vec![CODES, STARTS, BYTES, NSTARTS, RECORD_STRIDE, ROWS],
         Op::Open { .. } => vec![ROWS, OPEN],
         Op::Close { .. } => vec![OPEN, ROWS],
         Op::Leaf { .. } => vec![ROWS],
-        Op::Retag { on: On::Moved, .. } => vec![ROWS],
+        Op::Retag { on: On::Moved, .. } | Op::MadeIs { .. } => vec![ROWS],
         Op::Retag { on: On::Here, .. } => vec![OPEN, ROWS],
         Op::Merge { .. } => vec![OPEN, ROWS],
         Op::NodeField { on: On::Moved | On::Here, .. } => vec![ROWS],
-        Op::NodeSuper { .. } => vec![SUPER_NODE, SUPER_KIND],
+        Op::NodeSuper { .. } => vec![ROWS],
         Op::Push { .. } | Op::Return { .. } => vec![RETURNS],
         Op::Empty { .. } => vec![TOTALS, TOTALS_STRIDE, TOTALS_MASK],
         _ => vec![],
     };
-    if wrapping && matches!(op, Op::Open { .. } | Op::Close { .. } | Op::Leaf { .. } | Op::Merge { .. }) {
+    if wrapping && matches!(op, Op::Open { .. } | Op::Close { .. } | Op::Leaf { .. } | Op::Merge { .. } | Op::LoseLast { .. }) {
         r.extend([FRAME_BASE, HEAD, LINK, PLACE]);
     }
     r
@@ -5173,13 +8131,111 @@ fn ctx_reads(op: &Op, wrapping: bool) -> Vec<i32> {
 
 /// The words that read many `ctx` fields and run rarely: each loads them all (`Cut::reload`).
 fn cold_op(op: &Op) -> bool {
-    matches!(op, Op::Accept | Op::Wrap { .. } | Op::Reread { .. } | Op::Retag { on: On::Made | On::Inner, .. } | Op::NodeField { on: On::Made | On::MadeUnset | On::Inner, .. })
+    matches!(op, Op::Accept | Op::Wrap { .. } | Op::Reread { .. } | Op::Retag { on: On::Made | On::Inner, .. } | Op::NodeField { on: On::Made | On::MadeUnset | On::Inner | On::OpenFirst, .. })
 }
 
 /// Whether the program has context beside each call's return (a level's word, its flags): two
 /// return slots a call.
 fn has_context(words: &[crate::native_ir::StructuralBlock]) -> bool {
-    words.iter().any(|b| matches!(b.operation, Op::Remember { .. } | Op::Flag { .. } | Op::Push { flag: Some(_), .. }))
+    words.iter().any(|b| matches!(b.operation, Op::Remember { .. } | Op::Indent | Op::Flag { .. } | Op::Push { flag: Some(_), .. }))
+}
+
+/// Whether the program keeps a level's indent (`INDENT`, decision 0698): kept beside each call's
+/// return with its word and flags, as the return's high 16 bits.
+fn has_indent(words: &[crate::native_ir::StructuralBlock]) -> bool {
+    words.iter().any(|b| matches!(b.operation, Op::Indent))
+}
+
+/// The bytes of `w` that are a line break, as the high bit of each (exact: no borrow from one
+/// byte into the next, as the bit trick of a zero byte has).
+fn line_breaks(f: &mut FunctionBuilder<'_>, w: Value) -> Value {
+    let x = f.ins().bxor_imm(w, 0x0a0a_0a0a_0a0a_0a0a);
+    let low = f.ins().band_imm(x, 0x7f7f_7f7f_7f7f_7f7f);
+    let t = f.ins().iadd_imm(low, 0x7f7f_7f7f_7f7f_7f7f);
+    let t = f.ins().bor(t, x);
+    let t = f.ins().bnot(t);
+    f.ins().band_imm(t, 0x8080_8080_8080_8080u64 as i64)
+}
+
+/// The token's column (decision 0698; the interpreter's `stream::column`): its start less the byte
+/// after the last line break before it, found 8 bytes at a time back from the start. Before the
+/// file's 8th byte, the word at its start with the bytes from the token on cleared (the file is
+/// readable 64 bytes past its end).
+fn token_column(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, heads: &mut Vec<(Block, Step)>) -> Value {
+    let s = (e.get)(f, Mem::Start);
+    column_at(f, e, s, heads)
+}
+
+/// The column of the byte at `s`: `token_column`'s, of any start.
+fn column_at(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, s: Value, heads: &mut Vec<(Block, Step)>) -> Value {
+    let bytes = (e.ctx)(f, BYTES);
+    column_of(f, bytes, s, heads)
+}
+
+/// `column_at`'s, the file's bytes at `bytes`.
+fn column_of(f: &mut FunctionBuilder<'_>, bytes: Value, s: Value, heads: &mut Vec<(Block, Step)>) -> Value {
+    let (back, full, short, step, found, done) = (f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block());
+    f.append_block_param(back, types::I64);
+    f.append_block_param(found, types::I64);
+    f.append_block_param(found, types::I64);
+    f.append_block_param(done, types::I64);
+    f.ins().jump(back, &[BlockArg::from(s)]);
+    f.switch_to_block(back);
+    heads.push((back, Step::Block));
+    let p = f.block_params(back)[0];
+    let ge8 = f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, p, 8);
+    f.ins().brif(ge8, full, &[], short, &[]);
+    f.switch_to_block(full);
+    let from = f.ins().iadd_imm(p, -8);
+    let a = f.ins().iadd(bytes, from);
+    let w = f.ins().load(types::I64, MemFlags::trusted(), a, 0);
+    let m = line_breaks(f, w);
+    f.ins().brif(m, found, &[BlockArg::from(from), BlockArg::from(m)], step, &[]);
+    f.switch_to_block(step);
+    f.ins().jump(back, &[BlockArg::from(from)]);
+    f.switch_to_block(short);
+    let w = f.ins().load(types::I64, MemFlags::trusted(), bytes, 0);
+    let m = line_breaks(f, w);
+    // The bytes before `p` (`p` < 8): `(1 << 8p) - 1`.
+    let sh = f.ins().ishl_imm(p, 3);
+    let one = f.ins().iconst(types::I64, 1);
+    let below = f.ins().ishl(one, sh);
+    let below = f.ins().iadd_imm(below, -1);
+    let m = f.ins().band(m, below);
+    let zero = f.ins().iconst(types::I64, 0);
+    f.ins().brif(m, found, &[BlockArg::from(zero), BlockArg::from(m)], done, &[BlockArg::from(s)]);
+    f.switch_to_block(found);
+    let (from, m) = (f.block_params(found)[0], f.block_params(found)[1]);
+    // The last line break: the highest byte with its bit.
+    let lz = f.ins().clz(m);
+    let hi = f.ins().irsub_imm(lz, 63);
+    let byte = f.ins().ushr_imm(hi, 3);
+    let at = f.ins().iadd(from, byte);
+    let line = f.ins().iadd_imm(at, 1);
+    let col = f.ins().isub(s, line);
+    f.ins().jump(done, &[BlockArg::from(col)]);
+    f.switch_to_block(done);
+    f.block_params(done)[0]
+}
+
+/// Mark `column`'s question of the token's column against the level's indent (decision 0698):
+/// 1, past it; 2, less than it; at the stream's end the column is 0. Goes on in a block of its
+/// own where it holds, else to `skip`.
+fn column_holds(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, column: u8, at_end: Value, skip: Block, heads: &mut Vec<(Block, Step)>) {
+    let (ask, test, holds) = (f.create_block(), f.create_block(), f.create_block());
+    f.append_block_param(test, types::I64);
+    let zero = f.ins().iconst(types::I64, 0);
+    f.ins().brif(at_end, test, &[BlockArg::from(zero)], ask, &[]);
+    f.switch_to_block(ask);
+    let col = token_column(f, e, heads);
+    f.ins().jump(test, &[BlockArg::from(col)]);
+    f.switch_to_block(test);
+    let col = f.block_params(test)[0];
+    let indent = (e.get)(f, Mem::Indent);
+    let cc = if column == 1 { IntCC::UnsignedGreaterThan } else { IntCC::UnsignedLessThan };
+    let ok = f.ins().icmp(cc, col, indent);
+    f.ins().brif(ok, holds, &[], skip, &[]);
+    f.switch_to_block(holds);
 }
 
 /// Whether the program keeps a frame per open node: it wraps, or it relabels the node made last
@@ -5189,7 +8245,8 @@ fn framed(words: &[crate::native_ir::StructuralBlock]) -> bool {
 }
 
 /// Tier 1's buffers as tier 2 reads them, where tier 1 wrote them (the CPU's batch, or the
-/// device's buffers in shared memory): the starts (two readable slots past `nstarts`); the
+/// device's buffers in shared memory): the starts (two entries past `nstarts`, each the file's length, as
+/// simdjson's stage 1 ends its index: `Batch::end_streams`); the
 /// mask's words, word `i` at `lasts + i * lasts_stride` bytes, `nlasts` of them; output `o`'s
 /// words from `outputs + o * output_stride` bytes, a word every `lasts_stride`; total `t` the
 /// bits `totals_mask` of the 8 readable bytes at `totals + t * totals_stride`.
@@ -5208,54 +8265,77 @@ pub struct Tier1View {
     pub totals_mask: u64,
     /// The bytes from a token's record field to the next token's (`records::RecordLayout`).
     pub record_stride: usize,
+    /// Tier 1's feed (`Ctx::more`): zero where tier 1 made every record.
+    pub more: u64,
+    pub feed: u64,
 }
 
-/// The buffers one call writes, sized from the stream and the program's `Bounds`.
+/// The records a call reads at most: tier 1's count, or with a feed (decision 0496) a token a byte and the end.
+fn fed_bound(tier1: &Tier1View, len: usize) -> usize {
+    if tier1.feed != 0 { len + 1 } else { tier1.nstarts }
+}
+
+use rerail_tape_format::Vector;
+
+/// `n` copies of `v`, in the run's room.
+fn filled<T: rerail_blocks::Pod + Copy>(n: usize, v: T) -> Vector<T> {
+    let mut c = Vector::with_capacity(n);
+    c.resize(n, v);
+    c
+}
+
+/// The buffers one call writes, sized from the stream and the program's `Bounds`: tier 2's working state, never
+/// part of the tape, which the writer writes (`Tape::writer`).
 pub struct Tape {
-    /// The working rows, 12 bytes a node (key, start, end): never part of the tape.
-    rows: Vec<u8>,
-    /// The tape's columns at the compiled widths (`SLACK` bytes past each), the bases, and the
-    /// image: the header's room, the code column in place, then room for the columns moved
-    /// after it and the code table (`native_cpu_tape::finish`).
-    size: Vec<u8>,
-    off: Vec<u8>,
-    tail: Vec<u8>,
-    base: Vec<u32>,
-    pub image: Vec<u8>,
-    /// The code ids: each key's (the thread's table, cleared by the image's end), each code's key
-    /// and first node.
-    id_of: Vec<u16>,
-    code_kf: Vec<u32>,
-    code_first: Vec<u32>,
-    pub super_node: Vec<u32>,
-    pub super_kind: Vec<u32>,
-    open: Vec<u32>,
-    returns: Vec<u32>,
-    /// The node count, the supertype count, the image's length.
-    pub counts: [u64; 3],
+    /// The working rows, 12 bytes a node (key, start, end), and their sizes (`SLACK` bytes past them), which the
+    /// writer's pass reads.
+    rows: Vector<u8>,
+    size: Vector<u8>,
+    open: Vector<u32>,
+    returns: Vector<u32>,
+    /// The node count (the second word: none the code writes now, 0698).
+    pub counts: [u64; 2],
     /// A program with `WRAP`'s: frames, chains, places (a drop's stack: two slots a node).
-    frames: [Vec<u32>; 3],
-    chains: [Vec<u32>; 3],
-}
-
-thread_local! {
-    /// The code ids by key, kept between a thread's tapes: each image's end clears what it set.
-    static IDS: std::cell::RefCell<Vec<u16>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-impl Drop for Tape {
-    /// The id table back to the thread. A run that stopped before its end clears what it set.
-    fn drop(&mut self) {
-        let mut ids = std::mem::take(&mut self.id_of);
-        if self.counts[2] == 0 {
-            ids.fill(crate::native_cpu_tape::NO_CODE as u16);
-        }
-        IDS.with(|t| *t.borrow_mut() = ids);
-    }
+    frames: [Vector<u32>; 3],
+    chains: [Vector<u32>; 3],
+    /// The nodes and calls it has room for: the code's room checks (`Ctx::room_nodes`). A direct run
+    /// (`CompiledStream::direct`) holds no working row, so the room is not a buffer's.
+    room: [usize; 2],
+    /// The writer's state and the numbers (`Ctx::writer`, `Ctx::numbers`), set by `write16` before each call.
+    writer: *mut u8,
+    numbers: *const u32,
 }
 
 impl CompiledStream {
-    /// The widths the tape is written at, and the language's tag.
+    /// `lang`'s numbers by this program's keys (`Numbers`): each entry of its table that a key names (no alias, a
+    /// kind and field within a key's bits, its flags the extra's where its kind is one, its classes among the
+    /// program's), at the key.
+    pub fn numbers(&self, lang: &rerail_tape_format::f16::Lang) -> Numbers {
+        Numbers(numbers_by_key(lang, &self.classes, &self.super_classes, &self.extras))
+    }
+
+    /// The numbers by this program's keys as `number` numbers each (`Numbers`): a key's kind, field, classes (the
+    /// program's supertype classes its bits name) and whether its kind is an extra; `None` where the language has no
+    /// code for it. For a grammar whose kinds are a lean parser's ids, numbered as that parser's sink numbers them
+    /// (`rerail_tape_format::Named`, by names, decision 0631).
+    pub fn numbers_by(&self, number: &dyn Fn(u16, u16, &[u16], bool) -> Option<u32>) -> Numbers {
+        use rerail_tape_format::KIND_BITS;
+        let mut by = filled(crate::stream_analysis::id_slots(self.classes.len()), u32::MAX);
+        for (slot, n) in by.iter_mut().enumerate() {
+            let (kind, field, at) = ((slot & ((1 << KIND_BITS) - 1)) as u16, (slot >> KIND_BITS & 0x3f) as u16, (slot >> 16) as u32);
+            // The key's slot (0698): its classes are the slot's for its kind.
+            let bits = crate::stream_analysis::class_bits(&self.super_classes, &self.classes, at, kind);
+            let classes: Vec<u16> = self.classes.iter().enumerate().filter(|&(j, _)| bits >> j & 1 == 1).map(|(_, &c)| c).collect();
+            // A recovered statement's row (`native_cpu_tape::ERROR_ROW`, decision 0650): the ERROR code (`stream::entry_of`).
+            let kind = if kind == crate::native_cpu_tape::ERROR_ROW && field == 0 && bits == 0 { crate::stream_ir::ERROR_LEAF } else { kind };
+            if let Some(got) = number(kind, field, &classes, self.extras.contains(&kind)) {
+                *n = got;
+            }
+        }
+        Numbers(by)
+    }
+
+    /// Tier 2's working widths (`WIDTHS`), and the language's tag.
     pub fn widths_tag(&self) -> (rerail_tape_format::Widths, u8) {
         (self.widths, self.tag)
     }
@@ -5265,16 +8345,31 @@ impl CompiledStream {
     /// token's path past it. A run that could pass it stops at a token word (`OVERFLOW`) and
     /// `call` runs it again on `full_tape`.
     pub fn tape(&self, n: usize) -> Tape {
+        if self.bounds.unchecked(self.marks) {
+            return self.full_tape(n);
+        }
         let b = &self.bounds;
         let tokens = n as u64 + 2;
-        self.sized((tokens + tokens / 2 + b.nodes + 1) as usize, (tokens / 2 + b.supers + 1) as usize, (tokens / 4 + b.pushes + 64) as usize)
+        self.sized((tokens + tokens / 2 + b.nodes + 1) as usize, (tokens / 4 + b.pushes + 64) as usize)
+    }
+
+    /// `TOKEN` checks the tape's room (`Bounds::unchecked`: not where the run's tape is the
+    /// bound's from the start).
+    pub fn room_checked(&self) -> bool {
+        !self.bounds.unchecked(self.marks)
+    }
+
+    /// The most tokens a file of `len` bytes with `records` records gives: its records, or where
+    /// `TOKEN` splits a region (`SplitParts`, decision 0323), each part too, a byte at least.
+    pub fn tokens(&self, records: usize, len: usize) -> usize {
+        if self._split.is_some() { records + len } else { records }
     }
 
     /// A tape with the program's bound's room for `n` starts: no run passes it.
     fn full_tape(&self, n: usize) -> Tape {
         // A token is switched on once, and once more after each mark's arm.
         let paths = (n as u64 + 2) * (1 + self.marks);
-        self.sized((self.bounds.nodes * paths + 1) as usize, (self.bounds.supers * paths + 1) as usize, (self.bounds.pushes * paths + 1) as usize)
+        self.sized((self.bounds.nodes * paths + 1) as usize, (self.bounds.pushes * paths + 1) as usize)
     }
 
     /// The buffers, room only: not zeroed. The code writes every slot before it reads it (a
@@ -5282,83 +8377,71 @@ impl CompiledStream {
     /// table's passes over the records made); the columns' lengths are set to what it wrote
     /// (`Tape::written`). `RERAIL_TAPE_POISON=1` fills them with ones instead, to show a slot
     /// read before it is written.
-    fn sized(&self, nodes: usize, supers: usize, pushes: usize) -> Tape {
+    fn sized(&self, nodes: usize, pushes: usize) -> Tape {
         use crate::native_cpu_tape::SLACK;
         let poison = std::env::var_os("RERAIL_TAPE_POISON").is_some();
-        let room = |n: usize| -> Vec<u32> { if poison { vec![u32::MAX; n] } else { Vec::with_capacity(n) } };
-        let bytes = |n: usize| -> Vec<u8> { if poison { vec![u8::MAX; n] } else { Vec::with_capacity(n) } };
+        // The working rows and their sizes only where the nodes are passed from rows (not `direct`).
+        let rowed = !self.direct;
+        // Each buffer a Vector in the run's room, whose free list gives back the regions a tape before dropped
+        // (0696's reuse, as simdjson's parser keeps its room from one document to the next).
+        let room = |n: usize, used: bool| -> Vector<u32> {
+            match (used, poison) {
+                (false, _) => Vector::new(),
+                (true, true) => filled(n, u32::MAX),
+                (true, false) => Vector::with_capacity(n),
+            }
+        };
+        let bytes = |n: usize, used: bool| -> Vector<u8> {
+            match (used, poison) {
+                (false, _) => Vector::new(),
+                (true, true) => filled(n, u8::MAX),
+                (true, false) => Vector::with_capacity(n),
+            }
+        };
         let wraps = |n: usize| if self.wraps { n } else { 0 };
         let w = self.widths;
-        let pad = rerail_tape_format::padded;
-        let blocks = nodes.div_ceil(rerail_tape_format::CHECKPOINT_STRIDE) + 1;
-        let image = rerail_tape_format::HEADER_BYTES + pad(2 * nodes) + pad(usize::from(w.size) * nodes) + pad(4 * blocks) + pad(usize::from(w.off) * nodes) + pad(usize::from(w.tail) * nodes) + (6 + 2 * self.classes.len()) * nodes + 2 * SLACK;
-        let id_of = IDS.with(|t| {
-            let mut ids = std::mem::take(&mut *t.borrow_mut());
-            let slots = crate::native_cpu_tape::id_slots(self.classes.len());
-            if ids.len() < slots {
-                ids.resize(slots, crate::native_cpu_tape::NO_CODE as u16);
-            }
-            ids
-        });
+        let returns = if self.context { 2 * pushes } else { pushes };
         let mut t = Tape {
-            rows: bytes(ROW as usize * nodes + SLACK),
-            size: bytes(usize::from(w.size) * nodes + SLACK),
-            off: bytes(usize::from(w.off) * nodes + SLACK),
-            tail: bytes(usize::from(w.tail) * nodes + SLACK),
-            base: room(blocks + SLACK),
-            image: bytes(image),
-            id_of,
-            code_kf: Vec::with_capacity(nodes + 1),
-            code_first: room(nodes + 1),
-            super_node: room(supers),
-            super_kind: room(supers),
-            open: room(nodes),
-            returns: room(if self.context { 2 * pushes } else { pushes }),
-            counts: [0; 3],
-            frames: std::array::from_fn(|_| room(wraps(nodes + 1))),
-            chains: std::array::from_fn(|k| room(wraps(if k == 2 { 2 * nodes + 2 } else { nodes }))),
+            rows: bytes(ROW as usize * nodes + SLACK, rowed),
+            size: bytes(usize::from(w.size) * nodes + SLACK, rowed),
+            // The stack of open nodes: the Rust's format 16 run keeps its own here.
+            open: room(nodes, true),
+            returns: room(returns, true),
+            counts: [0; 2],
+            frames: std::array::from_fn(|_| room(wraps(nodes + 1), true)),
+            chains: std::array::from_fn(|k| room(wraps(if k == 2 { 2 * nodes + 2 } else { nodes }), true)),
+            room: [nodes, pushes],
+            writer: std::ptr::null_mut(),
+            numbers: std::ptr::null(),
         };
         t.clear();
         t
-    }
-
-    /// Runs another build of the same code from now on: `entry` for the JIT's, and the log of
-    /// its smallest rule function's frame (`Ctx::frame_shift`; 4, a frame pointer and a return
-    /// address, holds for any).
-    ///
-    /// # Safety
-    /// `entry` must be this program's code (`clif_rust` of `ir`), reading and writing `Ctx` as the
-    /// JIT's does.
-    pub unsafe fn set_entry(&mut self, entry: Entry, frame_shift: u64) {
-        self.entry = entry;
-        self.frame_shift = frame_shift;
     }
 
     /// One call over a file. `bytes` is the file (`len` its length), with 64 readable bytes
     /// after it; `tier1` is tier 1's buffers for it.
     ///
     /// # Safety
-    /// The pointers must be as stated, and `tape` from `self.tape(tier1.nstarts)`.
+    /// The pointers must be as stated, and `tape` from `self.tape(self.tokens(tier1.nstarts, len))`.
     pub unsafe fn call(&self, bytes: *const u8, len: usize, tier1: Tier1View, tape: &mut Tape) -> u64 {
+        assert!(self.stride.is_none_or(|s| s == tier1.record_stride as u64), "records of the stride tier 2 was compiled for");
+        // Where tier 2 makes the records, `TOKEN` reads the starts as a column.
+        assert!(self._fetch.is_none() || tier1.record_stride == crate::records::RecordLayout::Columns.stride() as usize, "the starts as a column where tier 2 makes the records");
+        // With no room check (`Bounds::unchecked`), a tape short of the bound's is replaced first.
+        if self.bounds.unchecked(self.marks) {
+            let n = self.tokens(fed_bound(&tier1, len), len);
+            let paths = n as u64 + 2;
+            let fits = tape.room[0] as u64 > self.bounds.nodes * paths && tape.room[1] as u64 > self.bounds.pushes * paths;
+            if !fits {
+                *tape = self.full_tape(n);
+            }
+        }
         // SAFETY: the caller's contract.
         let r = unsafe { self.call_once(bytes, len, tier1, tape) };
-        if r != OVERFLOW {
-            // SAFETY: the code wrote the image and supertypes it counted.
-            unsafe { tape.written(r == 0) };
-            return r;
-        }
-        ROOM_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *tape = self.full_tape(tier1.nstarts);
-        // SAFETY: as above, on the bound's tape.
-        let r = unsafe { self.call_once(bytes, len, tier1, tape) };
+        // SAFETY: the code wrote the supertypes it counted. The writer took the nodes passed so far: an overflow is
+        // run again by `write16`, on the bound's room.
         unsafe { tape.written(r == 0) };
-        if r == OVERFLOW { self.overflow_pc() } else { r }
-    }
-
-    /// A run that passed even the bound's room (a conservative check where returns chain):
-    /// refused at the program's end, the file goes to the fallback.
-    fn overflow_pc(&self) -> u64 {
-        u64::MAX - 1
+        r
     }
 
     /// `call` on the tape as given.
@@ -5375,8 +8458,6 @@ impl CompiledStream {
             codes: tier1.codes,
             totals: tier1.totals.cast(),
             rows: tape.rows.as_mut_ptr(),
-            super_node: tape.super_node.as_mut_ptr(),
-            super_kind: tape.super_kind.as_mut_ptr(),
             open: tape.open.as_mut_ptr(),
             returns: tape.returns.as_mut_ptr(),
             counts: tape.counts.as_mut_ptr(),
@@ -5392,42 +8473,121 @@ impl CompiledStream {
             output_stride: tier1.output_stride as u64,
             totals_stride: tier1.totals_stride as u64,
             totals_mask: tier1.totals_mask,
-            room_nodes: (tape.code_first.capacity() - 1) as u64,
-            room_supers: tape.super_node.capacity() as u64,
-            room_pushes: (tape.returns.capacity() / if self.context { 2 } else { 1 }) as u64,
+            room_nodes: tape.room[0] as u64,
+            room_pushes: tape.room[1] as u64,
             stack_base: 0,
             stack_limit: 0,
             frame_shift: self.frame_shift,
             state: [0; Mem::COUNT as usize],
             size_c: tape.size.as_mut_ptr(),
-            off_c: tape.off.as_mut_ptr(),
-            tail_c: tape.tail.as_mut_ptr(),
-            base_c: tape.base.as_mut_ptr(),
-            image: tape.image.as_mut_ptr(),
-            id_of: tape.id_of.as_mut_ptr(),
-            code_kf: tape.code_kf.as_mut_ptr(),
-            code_first: tape.code_first.as_mut_ptr(),
             record_stride: tier1.record_stride as u64,
+            writer: tape.writer,
+            numbers: tape.numbers,
+            more: tier1.more,
+            feed: tier1.feed,
+            mark: [0; MARK_WORDS],
         };
         // SAFETY: the caller's contract; the function writes only the tape's buffers and the
         // state in `ctx`.
         unsafe { (self.entry)(&raw mut ctx) }
     }
 
-    /// The words over tier 1's run of `bytes`, as the interpreter's `stream::run` gives them.
-    pub fn run(&self, bytes: &[u8], tier1: &crate::block::BlockRun) -> Result<Vec<Node>, Refused> {
+    /// The records tier 1's run of a file gives the words.
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn records_of(&self, tier1: &crate::block::BlockRun) -> usize {
+        self.starts.map_or(0, |e| tier1.positions[e].len())
+    }
+
+    /// `Parser::image16` over tier 1's run `tier1` (a test's: the interpreter's tier 1, apart from the compiled one).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn image16_on(&self, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, tier1: &crate::block::BlockRun, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, format: rerail_tape_format::Format) -> Result<rerail_tape_format::f16::Written, String> {
+        let scan = |out: &mut rerail_tape_format::Vector<u8>| rerail_tape_format::newlines::index_into(out, bytes, terminators);
+        let doc = Doc16 { source: bytes, lang, numbers, format, lines: &scan };
+        self.write16(&mut rerail_tape_format::f16::Writer::empty(), self.tokens(self.records_of(tier1), bytes.len()), &doc, |tape| self.run_raw(bytes, tier1, tape)).map_err(Fail16::text)
+    }
+
+    /// `Parser::against` over tier 1's run `tier1` (a test's).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn against(&self, bytes: &[u8], tier1: &crate::block::BlockRun, want: Result<Vec<crate::stream::Node>, Refused>) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
+        let lang = crate::stream::lang_of(want.as_deref().unwrap_or(&[]), &self.extras);
+        self.against_in(bytes, tier1, want, &lang, rerail_tape_format::Format::F16)
+    }
+
+    /// `against`, its keys numbered in `lang`, both in format 16z where `z`.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn against_in(&self, bytes: &[u8], tier1: &crate::block::BlockRun, want: Result<Vec<crate::stream::Node>, Refused>, lang: &rerail_tape_format::f16::Lang, format: rerail_tape_format::Format) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
+        let scan = |out: &mut Vector<u8>| rerail_tape_format::newlines::index_into(out, bytes, rerail_tape_format::newlines::Terminators::Newlines);
+        against_by(self, bytes, want, lang, format, |numbers| {
+            let doc = Doc16 { source: bytes, lang, numbers, format, lines: &scan };
+            self.write16(&mut rerail_tape_format::f16::Writer::empty(), self.tokens(self.records_of(tier1), bytes.len()), &doc, |tape| self.run_raw(bytes, tier1, tape))
+        })
+    }
+
+    /// The format 16 tape (16z where `z`) of `source` by this tier 2, compiled to write format 16, where the caller
+    /// gives tier 1's run: `call` runs the words on the tape (`call`, over the caller's `Tier1View`), and `tokens` is
+    /// its room (`tokens`). Its line index is the scan's of `terminators`. What a run over another executor's tier 1
+    /// (the device's buffers, `rerail_cpu_stream::tier2_on`) writes its tapes by.
+    pub fn image16_by(&self, source: &[u8], out: Out16<'_>, tokens: usize, call: impl FnMut(&mut Tape) -> u64) -> Result<rerail_tape_format::f16::Written, String> {
+        let Out16 { lang, numbers, terminators, format } = out;
+        let scan = |out: &mut Vector<u8>| rerail_tape_format::newlines::index_into(out, source, terminators);
+        let doc = Doc16 { source, lang, numbers, format, lines: &scan };
+        self.write16(&mut rerail_tape_format::f16::Writer::empty(), tokens, &doc, call).map_err(Fail16::text)
+    }
+
+    /// A format 16 run of `source` (`Parser::image16`): the writer made and its room reserved for the tape's nodes and
+    /// a guess of the depth, then `call` on the tape that carries it; again with the bound's room where a part was
+    /// full (the open nodes past the guess) or the call overflowed tier 2's own room.
+    fn write16(&self, w: &mut rerail_tape_format::f16::Writer, tokens: usize, doc: &Doc16<'_>, mut call: impl FnMut(&mut Tape) -> u64) -> Result<rerail_tape_format::f16::Written, Fail16> {
+        use rerail_clif::writer::{fail, part};
+        let mut tape = self.tape(tokens);
+        let (mut depth, mut full) = (64, false);
+        loop {
+            let nodes = tape.room_nodes();
+            // With each block's presence, as every other producer's writer (decision 0434 §4, step 6).
+            let Doc16 { source, lang, numbers, format, lines } = *doc;
+            // In `format`: the program's ops write format 17 by the host's Rust ops (`rerail_clif::writer::OPS17`),
+            // its places counting the language's named codes.
+            w.begin_with(&rerail_tape_format::f16::Document { lang, source, tag: self.tag, z: format.z(), blocks: true, nodes, sha256: None, g17: format.g17(), named: None }, lines);
+            // The stack: the program's bound of open nodes where it has one (`open_bound`, which the Rust's run checks
+            // once), else a guess, then the nodes' room.
+            w.reserve_run(nodes, self.open_bound.map_or(depth.min(nodes), |b| b as usize));
+            tape.writer = w.state_address();
+            tape.numbers = numbers.0.as_ptr();
+            match call(&mut tape) {
+                0 => match w.failure() {
+                    None => return w.finish().map(|f| f.tape).map_err(Fail16::Writer),
+                    Some((code, _)) if code == fail::FULL + part::OPEN && depth < nodes => depth = nodes,
+                    Some((code, node)) => return Err(Fail16::Writer(format!("the writer's ops failed: {code:#x} at node {node}"))),
+                },
+                OVERFLOW if !full => {
+                    crate::native_cpu_codegen::options().room_retries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    full = true;
+                    tape = self.full_tape(tokens);
+                }
+                // A run that passed even the bound's room (a conservative check where returns chain): refused at the
+                // program's end, the file goes to the fallback.
+                OVERFLOW => return Err(Fail16::Refused(u64::MAX - 2)),
+                r => return Err(Fail16::Refused(r - 1)),
+            }
+        }
+    }
+
+    /// A call over tier 1's run `tier1` of `bytes`, on `tape`: 0, one more than the word that refused, or `OVERFLOW`.
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn run_raw(&self, bytes: &[u8], tier1: &crate::block::BlockRun, tape: &mut Tape) -> u64 {
         let mut padded = vec![0u8; bytes.len() + 65];
         padded[1..=bytes.len()].copy_from_slice(bytes);
-        let stream = |e: Option<usize>| -> (Vec<u32>, usize) {
-            let mut v = e.map_or_else(Vec::new, |e| tier1.positions[e].clone());
+        // Each stream ended in two entries of the file's length, as the batch's (`Batch::end_streams`).
+        let stream = |e: Option<usize>| -> (rerail_blocks::vector::Vector<u32>, usize) {
+            let mut v = e.map_or_else(rerail_blocks::vector::Vector::new, |e| tier1.positions[e].clone());
             let n = v.len();
-            v.extend([0, 0]);
+            v.extend([bytes.len() as u32; 2]);
             (v, n)
         };
         let starts = stream(self.starts);
         // The outputs interleaved, as a batch holds them: output `o`'s word `w` at `o + w * n`.
         let n = tier1.outputs.len().max(1);
-        let count = tier1.outputs.iter().map(Vec::len).max().unwrap_or(0);
+        let count = tier1.outputs.iter().map(|w| w.len()).max().unwrap_or(0);
         let mut all = vec![0u64; n * count.max(1)];
         for (o, words) in tier1.outputs.iter().enumerate() {
             for (w, &x) in words.iter().enumerate() {
@@ -5437,119 +8597,114 @@ impl CompiledStream {
         let lasts = stream(self.lasts);
         let mut codes = tier1.codes.clone();
         codes.extend([0, 0]);
-        let mut tape = self.tape(starts.1);
-        let totals = if tier1.totals.is_empty() { vec![0] } else { tier1.totals.clone() };
+        let totals = if tier1.totals.is_empty() { rerail_blocks::vector![0] } else { tier1.totals.clone() };
+        // The records in the layout this tier 2 reads (`stride`): the interpreter's columns as they are, or a row a
+        // token (start, last, code), as the CPU's token loop writes them.
+        let layout = if self.stride == Some(crate::records::RecordLayout::Rows.stride()) { crate::records::RecordLayout::Rows } else { crate::records::RecordLayout::Columns };
+        let rows: Vec<u32> = match layout {
+            crate::records::RecordLayout::Rows => {
+                let m = starts.0.len().max(lasts.0.len()).max(codes.len());
+                let end = bytes.len() as u32;
+                let mut r = vec![0u32; 3 * m];
+                for (k, row) in r.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    *row = [starts.0.get(k).copied().unwrap_or(end), lasts.0.get(k).copied().unwrap_or(end), codes.get(k).copied().unwrap_or(0)];
+                }
+                r
+            }
+            crate::records::RecordLayout::Columns => Vec::new(),
+        };
+        let (starts_p, lasts_p, codes_p) = match layout {
+            // As `words_raw`: a stream tier 2 has no extract of is passed as its own column.
+            crate::records::RecordLayout::Rows => (if self.starts.is_some() { rows.as_ptr() } else { starts.0.as_ptr() }, if self.lasts.is_some() { rows[1..].as_ptr() } else { lasts.0.as_ptr() }, rows[2..].as_ptr()),
+            crate::records::RecordLayout::Columns => (starts.0.as_ptr(), lasts.0.as_ptr(), codes.as_ptr()),
+        };
         // SAFETY: `padded` has the byte before and 64 after; each stream two slots past its count;
         // the tape is sized for the stream; every output has `count` words in `all`.
         let view = Tier1View {
-            starts: starts.0.as_ptr(),
-            nstarts: starts.1.min(lasts.1),
-            lasts: lasts.0.as_ptr(),
-            codes: codes.as_ptr(),
+            starts: starts_p,
+            // Where tier 2 makes the records (page 40), tier 1 writes no lasts.
+            nstarts: if self._fetch.is_some() { starts.1 } else { starts.1.min(lasts.1) },
+            lasts: lasts_p,
+            codes: codes_p,
             lasts_stride: 8 * n,
             outputs: all.as_ptr(),
             output_stride: 8,
-            record_stride: crate::records::RecordLayout::Columns.stride() as usize,
+            record_stride: layout.stride() as usize,
             totals: totals.as_ptr().cast(),
             totals_stride: 8,
             totals_mask: u64::MAX,
+            more: 0,
+            feed: 0,
         };
-        let r = unsafe { self.call(padded.as_ptr().wrapping_add(1), bytes.len(), view, &mut tape) };
-        if r != 0 {
-            return Err(Refused { pc: r as usize - 1, why: "the compiled words refuse" });
-        }
-        Ok(tape.nodes())
+        unsafe { self.call(padded.as_ptr().wrapping_add(1), bytes.len(), view, tape) }
     }
 }
 
 impl Tape {
     /// The columns' lengths: none, before a call (the code writes through their room).
     fn clear(&mut self) {
-        for v in [&mut self.super_node, &mut self.super_kind, &mut self.open, &mut self.returns, &mut self.base, &mut self.code_first] {
+        for v in [&mut self.open, &mut self.returns] {
             v.clear();
         }
         for v in self.frames.iter_mut().chain(&mut self.chains) {
             v.clear();
         }
-        for v in [&mut self.rows, &mut self.size, &mut self.off, &mut self.tail, &mut self.image] {
+        for v in [&mut self.rows, &mut self.size] {
             v.clear();
         }
-        self.code_kf.clear();
     }
 
-    /// The lengths after a call: where it accepted, the image's (`counts[2]`) and the
-    /// supertypes; else none.
+    /// The lengths after a call: none to set (the writer wrote the tape; the working rows are read by the passes
+    /// alone).
     ///
     /// # Safety
-    /// The call wrote, where it accepted, the image's `counts[2]` bytes and `counts[1]`
-    /// supertypes.
-    unsafe fn written(&mut self, accepted: bool) {
-        let (len, s) = (self.counts[2] as usize, self.counts[1] as usize);
+    /// None past `clear`'s.
+    unsafe fn written(&mut self, _accepted: bool) {
         self.clear();
-        if !accepted {
-            self.counts[2] = 0;
-            return;
-        }
-        // SAFETY: the caller's contract; each is within its room (the code checks it).
-        unsafe {
-            for v in [&mut self.super_node, &mut self.super_kind] {
-                v.set_len(s);
-            }
-            self.image.set_len(len);
-        }
+    }
+
+    /// The bytes it holds of the working rows (the rows and their sizes): a direct run's (`CompiledStream::direct`)
+    /// none.
+    pub fn held(&self) -> usize {
+        self.rows.capacity() + self.size.capacity()
     }
 
     /// The nodes the tape has room for.
     pub fn room_nodes(&self) -> usize {
-        self.code_first.capacity() - 1
+        self.room[0]
     }
+}
 
-    /// The engine's tape: the image's bytes, as tier 2 wrote them (no copy).
-    pub fn image(mut self) -> Vec<u8> {
-        std::mem::take(&mut self.image)
-    }
+/// Why a format 16 run gave no tape (`CompiledStream::write16`): the word that refused the file, or the writer's
+/// failure (its ops', or a key the language's table lacks).
+enum Fail16 {
+    Refused(u64),
+    Writer(String),
+}
 
-    /// The tape's nodes as `stream::Node`s (the tests' comparisons with the interpreter), read
-    /// back from the image: each node's code's kind and field, its start (its block's base and
-    /// its offset), its size, and its end (its tail from where tails are measured).
-    pub fn nodes(&self) -> Vec<Node> {
-        let b = &self.image;
-        let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes"));
-        let (n, codes) = (u64_at(rerail_tape_format::header::NODES) as usize, u64_at(rerail_tape_format::header::CODES) as usize);
-        let (ws, wo, wt) = (usize::from(b[9]), usize::from(b[10]), usize::from(b[11] & 0x7f));
-        let from_start = b[11] & rerail_tape_format::TAIL_FROM_START != 0;
-        let pad = rerail_tape_format::padded;
-        let code_at = rerail_tape_format::HEADER_BYTES;
-        let size_at = pad(code_at + 2 * n);
-        let base_at = pad(size_at + ws * n);
-        let off_at = pad(base_at + 4 * n.div_ceil(rerail_tape_format::CHECKPOINT_STRIDE));
-        let tail_at = pad(off_at + wo * n);
-        let table_at = pad(tail_at + wt * n);
-        let cell = |at: usize, w: usize, i: usize| -> u32 {
-            let c = &b[at + w * i..at + w * i + w];
-            if w == 2 { u32::from(u16::from_le_bytes([c[0], c[1]])) } else { u32::from_le_bytes([c[0], c[1], c[2], c[3]]) }
-        };
-        // A code's entry: `kf`, flags, alias, its classes' count, the classes.
-        let mut kfs: Vec<u16> = Vec::with_capacity(codes);
-        let mut e = table_at;
-        for _ in 0..codes {
-            kfs.push(u16::from_le_bytes([b[e], b[e + 1]]));
-            e += 6 + 2 * usize::from(b[e + 5]);
+impl Fail16 {
+    fn text(self) -> String {
+        match self {
+            Fail16::Refused(pc) => format!("tier 2 refuses the file at word {pc}"),
+            Fail16::Writer(why) => why,
         }
-        let starts: Vec<u32> = (0..n).map(|i| cell(base_at, 4, i / rerail_tape_format::CHECKPOINT_STRIDE) + cell(off_at, wo, i)).collect();
-        let mut out: Vec<Node> = (0..n)
-            .map(|i| {
-                let kf = kfs[cell(code_at, 2, i) as usize];
-                let size = cell(size_at, ws, i);
-                let from = if from_start { starts[i] } else { starts[i + size as usize - 1] };
-                Node { kind: kf & 0x3ff, field: kf >> rerail_tape_format::KIND_BITS, supers: Vec::new(), start: starts[i], end: from.wrapping_add(cell(tail_at, wt, i)), size }
-            })
-            .collect();
-        for s in 0..self.counts[1] as usize {
-            out[self.super_node[s] as usize].supers.push(self.super_kind[s] as u16);
-        }
-        out
     }
+}
+
+/// `Parser::against`'s comparison, by tier 2 `t2` (its keys numbered in `lang`) whose run is `write`: the tape it
+/// wrote and the interpreter's of `want`, each as its home's bytes, or the word each refused at (a writer's failure:
+/// `usize::MAX`).
+#[cfg(any(test, feature = "test-hooks"))]
+fn against_by(t2: &CompiledStream, bytes: &[u8], want: Result<Vec<crate::stream::Node>, Refused>, lang: &rerail_tape_format::f16::Lang, format: rerail_tape_format::Format, write: impl FnOnce(&Numbers) -> Result<rerail_tape_format::f16::Written, Fail16>) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
+    let home = |w: rerail_tape_format::f16::Written| w.extent().to_vec();
+    let number = |kind: u16, field: u16, classes: &[u16], extra: bool| lang.number(&crate::stream::entry_of(kind, field, classes, extra));
+    let newlines = rerail_tape_format::newlines::Terminators::Newlines;
+    let want = want.map_err(|r| r.pc).map(|nodes| home(crate::stream::image16_by(&nodes, &t2.extras, &number, crate::stream::Form16 { lang, terminators: newlines, tag: t2.tag, format }, bytes).expect("the interpreter's tape")));
+    let got = write(&t2.numbers(lang)).map(home).map_err(|f| match f {
+        Fail16::Refused(pc) => pc as usize,
+        Fail16::Writer(_) => usize::MAX,
+    });
+    (got, want)
 }
 
 /// A language's whole compiled path: tier 1's function, then tier 2's over the buffers tier 1
@@ -5558,39 +8713,102 @@ impl Tape {
 pub struct Parser {
     pub tier1: crate::native_cpu_block::CompiledBlock,
     pub tier2: CompiledStream,
+    /// Tier 2 for another tier 1's records (`tier2_at`, a device's), compiled on first use. `None` for a parser
+    /// made `from_parts`.
+    any: Option<AnyStride>,
+}
+
+/// What a parser compiles a tier 2 that reads the record stride from `ctx` (`Cut::stride` `None`) from, and that tier
+/// 2, compiled on first use (0696).
+struct AnyStride {
+    native: Structure,
+    cut: crate::native_cpu_clusters::Cut,
+    stream: std::sync::OnceLock<Option<CompiledStream>>,
+}
+
+impl AnyStride {
+    fn new(native: &Structure, cut: &crate::native_cpu_clusters::Cut) -> Option<Self> {
+        Some(AnyStride { native: native.clone(), cut: crate::native_cpu_clusters::Cut { stride: None, ..cut.clone() }, stream: Default::default() })
+    }
+
+    /// The tier 2, compiled the first time; `None` where the compiler refuses it.
+    fn get(&self) -> Option<&CompiledStream> {
+        self.stream.get_or_init(|| compile_cut(&self.native, &self.cut).ok()).as_ref()
+    }
+}
+
+/// The record stride of `tier1`'s records as the CPU's batch holds them (`Parser::words`): its layout's, or a
+/// column's where it keeps no records.
+pub fn cpu_stride(tier1: &crate::native_cpu_block::CompiledBlock) -> u32 {
+    tier1.records.as_ref().map_or(crate::records::RecordLayout::Columns, |t| t.layout).stride() as u32
 }
 
 impl Parser {
     pub fn new(native: &Structure) -> Result<Self, Error> {
-        let block = native.block_programs.first().ok_or(Error::UnsupportedBackend)?;
-        Ok(Parser { tier1: crate::native_cpu_block::compile(block)?, tier2: compile(native)? })
+        Self::with_cut(native, &one_cut(native))
     }
 
-    /// `new`, with tier 2 in the clusters of `cut` (`compile_cut`).
+    /// `new`, with tier 2 in the clusters of `cut` (`compile_cut`), at the stride of its own tier 1's records
+    /// (`Cut::stride`).
     pub fn with_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) -> Result<Self, Error> {
         let block = native.block_programs.first().ok_or(Error::UnsupportedBackend)?;
-        Ok(Parser { tier1: crate::native_cpu_block::compile(block)?, tier2: compile_cut(native, cut)? })
+        let tier1 = crate::native_cpu_block::compile(block)?;
+        let cut = crate::native_cpu_clusters::Cut { stride: Some(cpu_stride(&tier1)), ..cut.clone() };
+        Ok(Parser { tier2: compile_cut(native, &cut)?, any: AnyStride::new(native, &cut), tier1 })
     }
 
-    /// The engine's tape of `bytes` as tier 2 wrote it (its bytes), or the word that refused
-    /// it (the file goes to the fallback).
-    pub fn image(&self, bytes: &[u8]) -> Result<Vec<u8>, Refused> {
-        let mut batch = crate::native_cpu_block::Batch::new(&self.tier1, &[bytes]);
-        batch.call(&self.tier1);
-        let mut tape = self.tape(&batch);
-        self.words(&batch, &mut tape)?;
-        Ok(tape.image())
+    /// Tier 2 for records of `stride` (another tier 1's: a device's, `rerail_cpu_stream::tier2_on`): `tier2` where
+    /// it reads that stride, else one that reads the stride from `ctx`, compiled on first use. `None` for a parser
+    /// `from_parts` whose tier 2 reads another.
+    pub fn tier2_at(&self, stride: u64) -> Option<&CompiledStream> {
+        if self.tier2.stride.is_none_or(|s| s == stride) {
+            return Some(&self.tier2);
+        }
+        self.any.as_ref()?.get()
     }
 
+    /// Tiers 1 and 2 of `native` cut by `cut`, compiled by the caller (`native_cpu_block::compile`, `compile_cut`,
+    /// timed apart), with the tier 2 for another stride `with_cut` keeps (`tier2_at`).
+    pub fn with_tiers(native: &Structure, cut: &crate::native_cpu_clusters::Cut, tier1: crate::native_cpu_block::CompiledBlock, tier2: CompiledStream) -> Self {
+        Parser { tier1, tier2, any: AnyStride::new(native, cut) }
+    }
 
-    /// The nodes of `bytes` as `stream::Node`s, for the tests' comparisons with the interpreter.
+    /// Tiers 1 and 2 compiled by the caller (`native_cpu_block::compile`, `compile_cut`, timed apart).
+    pub fn from_parts(tier1: crate::native_cpu_block::CompiledBlock, tier2: CompiledStream) -> Self {
+        Parser { tier1, tier2, any: None }
+    }
+
+    /// The tape of `bytes` by this parser and the interpreter's run `want` of it written (`stream::image16`), each
+    /// as its home's bytes (the tape, then its presence), in a language of `want`'s codes (`stream::lang_of`; of none
+    /// where it refused); or the word each refused at. What the tests compare: the same tape, or the same refusal.
     #[cfg(any(test, feature = "test-hooks"))]
-    pub fn parse(&self, bytes: &[u8]) -> Result<Vec<Node>, Refused> {
-        let mut batch = crate::native_cpu_block::Batch::new(&self.tier1, &[bytes]);
-        batch.call(&self.tier1);
-        let mut tape = self.tape(&batch);
-        self.words(&batch, &mut tape)?;
-        Ok(tape.nodes())
+    pub fn against(&self, bytes: &[u8], want: Result<Vec<crate::stream::Node>, Refused>) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
+        self.against_as(bytes, want, rerail_tape_format::Format::F16)
+    }
+
+    /// `against`, both in `format`.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn against_as(&self, bytes: &[u8], want: Result<Vec<crate::stream::Node>, Refused>, format: rerail_tape_format::Format) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
+        let lang = crate::stream::lang_of(want.as_deref().unwrap_or(&[]), &self.tier2.extras);
+        against_by(&self.tier2, bytes, want, &lang, format, |numbers| self.write(&mut rerail_tape_format::f16::Writer::empty(), bytes, rerail_tape_format::newlines::Terminators::Newlines, &lang, numbers, format))
+    }
+
+    /// The tape of `bytes` in `lang` (a test's: format 16, its lines `Newlines`'), or the word that refused it: what
+    /// the tests compare with the interpreter's tape of its nodes (`stream::image16`, in `stream::lang_of` their
+    /// codes). A writer's failure (a key `lang` lacks) is a refusal at no word (`usize::MAX`).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn parse(&self, bytes: &[u8], lang: &rerail_tape_format::f16::Lang) -> Result<rerail_tape_format::f16::Written, Refused> {
+        let numbers = self.tier2.numbers(lang);
+        self.write(&mut rerail_tape_format::f16::Writer::empty(), bytes, rerail_tape_format::newlines::Terminators::Newlines, lang, &numbers, rerail_tape_format::Format::F16).map_err(|f| match f {
+            Fail16::Refused(pc) => Refused { pc: pc as usize, why: "the compiled words refuse", at: None },
+            Fail16::Writer(_) => Refused { pc: usize::MAX, why: "the writer's ops failed", at: None },
+        })
+    }
+
+    /// The records tier 2 reads in `batch` (its first file): tier 1's count; with a feed (decision 0496), which
+    /// makes them as tier 2 asks, the most a file of its bytes has (a token a byte, and the end).
+    fn records_bound(&self, batch: &crate::native_cpu_block::Batch, e: Option<usize>) -> usize {
+        if batch.feeds.is_empty() { self.stream(batch, e).1 } else { batch.rows[0].len as usize + 1 }
     }
 
     /// Tier 1's stream `e` in `batch` (its first file), as tier 1 wrote it: its positions (room
@@ -5606,24 +8824,26 @@ impl Parser {
         }
     }
 
-    /// A tape for the stream tier 1 wrote in `batch`.
-    pub fn tape(&self, batch: &crate::native_cpu_block::Batch) -> Tape {
-        self.tier2.tape(self.stream(batch, self.tier2.starts).1)
+    /// The nodes tier 2's first tape has room for, for the stream tier 1 wrote in `batch` (one file): the guess a run
+    /// past it makes again on the bound's room (`CompiledStream::tape`).
+    pub fn room(&self, batch: &crate::native_cpu_block::Batch) -> usize {
+        self.tier2.tape(self.tier2.tokens(self.records_bound(batch, self.tier2.starts), batch.rows[0].len as usize)).room_nodes()
     }
 
-    /// Tier 2's function over tier 1's buffers in `batch` (one file), into `tape`; or the word
-    /// that refused the file.
-    pub fn words(&self, batch: &crate::native_cpu_block::Batch, tape: &mut Tape) -> Result<(), Refused> {
+    fn words_raw(&self, t2: &CompiledStream, batch: &crate::native_cpu_block::Batch, tape: &mut Tape) -> u64 {
         let row = batch.rows[0];
+        // Tier 1's feed, where it made the file's (decision 0496): tier 2 reads the records made, so has them all
+        // made first.
+        batch.fed_all();
         let extracts = self.tier1.extracts.len();
-        let starts = self.stream(batch, self.tier2.starts);
+        let starts = self.stream(batch, t2.starts);
         let outputs = batch.out[row.out as usize..].as_ptr();
-        let lasts = self.stream(batch, self.tier2.lasts);
+        let lasts = self.stream(batch, t2.lasts);
         // The records where tier 1's layout has them (`records::RecordLayout`): a token's start,
         // last and code, a column each or a row a token.
         let (layout, cols) = match &self.tier1.records {
             Some(t) => (t.layout, [u64::from(t.starts), u64::from(t.lasts), extracts as u64]),
-            None => (crate::records::RecordLayout::Columns, [self.tier2.starts.unwrap_or(0) as u64, self.tier2.lasts.unwrap_or(0) as u64, extracts as u64]),
+            None => (crate::records::RecordLayout::Columns, [t2.starts.unwrap_or(0) as u64, t2.lasts.unwrap_or(0) as u64, extracts as u64]),
         };
         let field = |k: usize| batch.positions[(row.positions + layout.index(k, 0, cols, row.capacity)) as usize..].as_ptr();
         let (starts_p, lasts_p, codes) = (field(crate::records::FIELD_START), field(crate::records::FIELD_LAST), field(crate::records::FIELD_CODE));
@@ -5632,14 +8852,15 @@ impl Parser {
             Some(t) if !t.is_empty() => t,
             _ => &none[..],
         };
-        debug_assert!(starts.0.len() >= starts.1 + 2 || self.tier2.starts.is_none());
+        debug_assert!(starts.0.len() >= starts.1 + 2 || t2.starts.is_none());
         // SAFETY: the file's bytes in the batch have `FRONT` zero bytes before them and 64 after
         // its blocks; each stream has `capacity` slots, at least two past its count; the tape is
         // sized for the stream.
         let view = Tier1View {
-            starts: if self.tier2.starts.is_some() { starts_p } else { starts.0.as_ptr() },
-            nstarts: starts.1.min(lasts.1),
-            lasts: if self.tier2.lasts.is_some() { lasts_p } else { lasts.0.as_ptr() },
+            starts: if t2.starts.is_some() { starts_p } else { starts.0.as_ptr() },
+            // Where tier 2 makes the records (page 40), tier 1 writes no lasts.
+            nstarts: if t2._fetch.is_some() { starts.1 } else { starts.1.min(lasts.1) },
+            lasts: if t2.lasts.is_some() { lasts_p } else { lasts.0.as_ptr() },
             codes,
             lasts_stride: 8 * self.tier1.outputs,
             outputs,
@@ -5648,12 +8869,61 @@ impl Parser {
             totals_stride: 8,
             totals_mask: u64::MAX,
             record_stride: layout.stride() as usize,
+            more: 0,
+            feed: 0,
         };
-        let r = unsafe { self.tier2.call(batch.bytes.as_ptr().wrapping_add(row.bytes as usize), row.len as usize, view, tape) };
-        if r != 0 {
-            return Err(Refused { pc: r as usize - 1, why: "the compiled words refuse" });
-        }
-        Ok(())
+        unsafe { t2.call(batch.bytes.as_ptr().wrapping_add(row.bytes as usize), row.len as usize, view, tape) }
+    }
+
+    /// The format 16 tape (16z where `z`) of `bytes` in `lang`, written by tier 2 as it parses, through the
+    /// writer's ops (decision 0434 §6, R17). `numbers`: `lang`'s numbers by tier 2's keys
+    /// (`CompiledStream::numbers`). The writer's room is reserved for the bound's nodes and a
+    /// guess of the depth; a run that found a part full (the open nodes past the guess, or tier 2's own room past
+    /// its guess) runs again with the bound's room. `Err` for a file tier 2 refuses, or a failure of the ops.
+    /// Its line index is of the lines `terminators` end (decision 0612).
+    pub fn image16(&self, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, format: rerail_tape_format::Format) -> Result<rerail_tape_format::f16::Written, String> {
+        self.image16_in(&mut rerail_tape_format::f16::Writer::empty(), bytes, terminators, lang, numbers, format)
+    }
+
+    /// `image16` in `w`, a writer the caller keeps from one document to the next (`f16::Writer::begin`), as simdjson's
+    /// caller keeps its parser: no room made or zeroed for a document no larger than one before. A tape given back
+    /// (`f16::Writer::recycle`) is the next one's room.
+    pub fn image16_in(&self, w: &mut rerail_tape_format::f16::Writer, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, format: rerail_tape_format::Format) -> Result<rerail_tape_format::f16::Written, String> {
+        self.write(w, bytes, terminators, lang, numbers, format).map_err(Fail16::text)
+    }
+
+    fn write(&self, w: &mut rerail_tape_format::f16::Writer, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, format: rerail_tape_format::Format) -> Result<rerail_tape_format::f16::Written, Fail16> {
+        let mut batch = crate::native_cpu_block::Batch::new(&self.tier1, &[bytes]);
+        batch.call(&self.tier1);
+        self.write_on(w, &batch, bytes, Out16 { lang, numbers, terminators, format })
+    }
+
+    /// `image16_in`'s second half: tier 2 and the writer over tier 1's buffers in `batch`, one file (`bytes`), which
+    /// tier 1 has run on (`Batch::call`). What a measurement of the two tiers apart times.
+    pub fn words16(&self, w: &mut rerail_tape_format::f16::Writer, batch: &crate::native_cpu_block::Batch, bytes: &[u8], out: Out16<'_>) -> Result<rerail_tape_format::f16::Written, String> {
+        self.write_on(w, batch, bytes, out).map_err(Fail16::text)
+    }
+
+    fn write_on(&self, w: &mut rerail_tape_format::f16::Writer, batch: &crate::native_cpu_block::Batch, bytes: &[u8], out: Out16<'_>) -> Result<rerail_tape_format::f16::Written, Fail16> {
+        let Out16 { lang, numbers, terminators, format } = out;
+        let t2 = &self.tier2;
+        let tokens = t2.tokens(self.records_bound(batch, t2.starts), bytes.len());
+        // The line index from tier 1's line-end bits (`CompiledBlock::newlines`), where it has them for the
+        // document's terminators: no scan of the source. Bit `p` of the output's words is byte `p` of the file: the host puts a stripped prefix's bytes back
+        // (`Batch::call`), and a prefix holds no newline.
+        let row = batch.rows[0];
+        let from_bits = |out: &mut rerail_tape_format::Vector<u8>| {
+            let (o, n) = (self.tier1.newlines.expect("tier 1's line ends").0, self.tier1.outputs);
+            let at = |w: usize| batch.out[row.out as usize + o + w * n];
+            // The candidates kept where they end a terminator: a test of the bytes at each, no scan.
+            let ends = || rerail_tape_format::newlines::bits_of(row.len, 0, row.blocks as usize, at).1.filter(|&o| terminators.ends_at(bytes, o as usize));
+            rerail_tape_format::newlines::index_of(out, bytes.len() as u64, ends().count() as u64, ends());
+            #[cfg(debug_assertions)]
+            debug_assert!(out[..] == rerail_tape_format::newlines::index(bytes, terminators)[..], "the line index from tier 1's bits is the scan's");
+        };
+        let scan = |out: &mut rerail_tape_format::Vector<u8>| rerail_tape_format::newlines::index_into(out, bytes, terminators);
+        let lines: &dyn Fn(&mut rerail_tape_format::Vector<u8>) = if self.tier1.newlines.is_some_and(|(_, set)| set == terminators) { &from_bits } else { &scan };
+        t2.write16(w, tokens, &Doc16 { source: bytes, lang, numbers, format, lines }, |tape| self.words_raw(t2, batch, tape))
     }
 }
 
@@ -5666,7 +8936,9 @@ fn unsigned_builder(flags: &[(&str, &str)]) -> Result<JITBuilder, Error> {
     for (k, v) in flags.iter().copied().chain([("use_colocated_libcalls", "false"), ("is_pic", "false")]) {
         shared.set(k, v).map_err(|_| Error::BackendFailure)?;
     }
-    let isa = cranelift_codegen::isa::lookup_by_name("aarch64-apple-darwin")
+    // The host's ISA with its detected flags, as the JIT's (a toggle's `clmul` needs
+    // `has_pmull`, `native_cpu_block::clmul`).
+    let isa = cranelift_native::builder()
         .map_err(|_| Error::BackendFailure)?
         .finish(cranelift_codegen::settings::Flags::new(shared))
         .map_err(|_| Error::BackendFailure)?;

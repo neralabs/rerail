@@ -1,0 +1,1355 @@
+// Macro expansion on the device (decision 0448): the setup (the definitions, from the tapes in
+// place) and, later, the execution. After `pp_eval.uglykl` (the tape reader, the names, the
+// directives) and `pp_search.uglykl` (the searches); the scans and sorts are `ukl/stages.h`'s (decision 0653).
+
+#include <ukl/pp.h>
+
+// --- Setup: the definitions --------------------------------------------------------------------
+//
+// One definition a directive row (zeros where it is no `#define`), read from its node in place:
+// its `#`, its word, its name, then a `params` node over `(`…`)` where it is function-like, then
+// a `body` node over its replacement list. Its parameters and body tokens are read one thread a
+// leaf (`pd_params`, `pd_items`), placed by scans of the rows' counts. Their stores have the
+// rung's room (decision 0448 §2): a leaf past it sets `room`, and the unit runs again larger.
+
+#define K_DIGRAPH (32u)
+#define K_HASH (33u)
+#define K_HASHHASH (34u)
+#define K_PARAMS (36u)
+#define K_OPERANDS (39u)
+// The tape's fields (`rerail_c_pp::tape::FIELDS`, from 1): `name`, `body`.
+#define F_NAME (1u)
+#define F_BODY (5u)
+
+// `PpDef::flags`.
+#define D_DEFINE (1u)
+#define D_FNLIKE (2u)
+#define D_VARIADIC (4u)
+#define D_BAD (8u)
+// A variadic definition's body holds a `__VA_OPT__` (`pd_va_opt`), one inside another's.
+#define D_VAOPT (16u)
+#define D_VANEST (32u)
+// An item's parameter where it is none.
+#define NO_PARAM (0xffffu)
+// An item's flags (above its parameter's 16 bits): a paste operator, white space before it.
+#define I_PASTE (1u << 16)
+#define I_SPACE (1u << 17)
+// The item is `#` (or `%:`): its body's stringizings and their operands (`lp_is_hash`), the tape
+// not read again.
+#define I_HASH (1u << 18)
+
+// A definition: the unit's nodes of its name, its `params` node (0: none) and its body's first
+// leaf; the leaves of each; its flags; and its first parameter slot and first item (scans).
+typedef struct PpDef { uint32_t name, params, n_params, body, n_body, flags, pfirst, ifirst; } PpDef;
+
+UKL_INLINE uint32_t node_field(Tape t, uint32_t i) { return (node_key(t, i) >> 10) & 63u; }
+
+// Whether the bytes between two tokens are white space or a comment to the lexer (`SPACE`):
+// anything but line splices is.
+UKL_INLINE bool gap_is_space(PpData data, PpFile f, uint32_t end, uint32_t start) {
+    PP_GLOBAL const uint8_t* b = pf_src(data, f);
+    for (uint32_t i = end; i < start;) {
+        if (b[i] != ((uint8_t)('\\'))) return true;
+        uint32_t e = splice_end(b, i, start);
+        if (e == i) return true;
+        i = e;
+    }
+    return false;
+}
+
+// A punctuator leaf spelled `c` (one byte).
+UKL_INLINE bool punct_is(Tape t, PpData data, PpFile f, uint32_t i, uint8_t c) {
+    return node_kind(t, i) == K_PUNCT && node_end(t, i) - node_start(t, i) == 1u && pf_src(data, f)[node_start(t, i)] == c;
+}
+UKL_INLINE bool is_dots(Tape t, PpData data, PpFile f, uint32_t i) {
+    uint32_t s = node_start(t, i);
+    return node_kind(t, i) == K_PUNCT && node_end(t, i) - s == 3u && pf_src(data, f)[s] == ((uint8_t)('.'));
+}
+
+// S1: each row's definition, and the leaves of its parameters and its body (to be scanned).
+UKL_INLINE void pd_defs(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL const PpDir* rows, PP_GLOBAL PpDef* defs, PP_GLOBAL uint32_t* pcount, PP_GLOBAL uint32_t* bcount, uint32_t n_files, uint32_t r) {
+    if (r >= dir_total[0]) return;
+    PpDef d = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    PpDir row = rows[r];
+    if (row.kind == K_DEFINE) {
+        uint32_t f = file_of(dir_bases, n_files, r);
+        Tape t = tape_at(data, files, f);
+        uint32_t g = bases[f];
+        uint32_t end = row.node + node_size(t, row.node);
+        uint32_t j = row.node + 3u;
+        d.flags = D_DEFINE;
+        if (j < end && node_kind(t, j) == K_IDENTIFIER && node_field(t, j) == F_NAME) {
+            d.name = g + j;
+            j++;
+            if (j < end && node_kind(t, j) == K_PARAMS) {
+                d.flags |= D_FNLIKE;
+                d.params = g + j;
+                d.n_params = node_size(t, j) - 1u;
+                j += node_size(t, j);
+            }
+            if (j < end && node_kind(t, j) == K_OPERANDS && node_field(t, j) == F_BODY) {
+                d.body = g + j + 1u;
+                d.n_body = node_size(t, j) - 1u;
+            }
+        } else {
+            d.flags |= D_BAD;
+        }
+    }
+    defs[r] = d;
+    pcount[r] = d.n_params;
+    bcount[r] = d.n_body;
+}
+
+// S2: a parameter list's leaf `k` (one thread a leaf over the rows' scanned counts): the list is
+// `(` then names or `...` between commas, a name's `...` (GNU's) last, then `)`, as
+// `parse_define` reads it; anything else makes the definition bad. Each parameter's key goes to
+// its slot (`pfirst` + its leaf), `__VA_ARGS__`'s for a `...` of its own.
+UKL_INLINE void pd_params(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL PpDef* defs, PP_GLOBAL const uint32_t* pfirst, PP_GLOBAL const uint32_t* ptotal, PP_GLOBAL uint64_t* pkeys, PP_GLOBAL uint32_t* room, uint32_t n_files, uint32_t va_lo, uint32_t va_hi, uint32_t cap, uint32_t s) {
+    if (s >= ptotal[0]) return;
+    if (s >= cap) {
+        ukl_atomic_store(room, 1u);
+        return;
+    }
+    uint32_t r = pb_item_of(pfirst, dir_total[0], s);
+    uint32_t k = s - pfirst[r];
+    uint32_t f = file_of(dir_bases, n_files, r);
+    Tape t = tape_at(data, files, f);
+    PpFile pf = files[f];
+    PpDef d = defs[r];
+    if (k == 0u) defs[r].pfirst = pfirst[r];
+    uint32_t i = d.params - bases[f] + 1u + k;
+    uint32_t last = d.n_params - 1u;
+    bool ok;
+    bool open = punct_is(t, data, pf, i, '('), close = punct_is(t, data, pf, i, ')'), comma = punct_is(t, data, pf, i, ',');
+    bool dots = is_dots(t, data, pf, i), name = node_kind(t, i) == K_IDENTIFIER;
+    uint64_t key = 0ul;
+    if (k == 0u) {
+        ok = open;
+    } else {
+        uint32_t p = i - 1u;
+        bool p_open = k == 1u, p_comma = punct_is(t, data, pf, p, ','), p_dots = is_dots(t, data, pf, p);
+        bool p_name = node_kind(t, p) == K_IDENTIFIER;
+        if (p_open || p_comma) {
+            ok = name || dots || (p_open && close);
+            if (name) key = keys[bases[f] + i];
+            if (dots) key = ((uint64_t)(va_lo)) | (((uint64_t)(va_hi)) << 32);
+            if (dots) ukl_atomic_or((PP_GLOBAL uint32_t*)&defs[r].flags, D_VARIADIC);
+        } else if (p_name) {
+            ok = comma || close || dots;
+            if (dots) ukl_atomic_or((PP_GLOBAL uint32_t*)&defs[r].flags, D_VARIADIC);
+        } else if (p_dots) {
+            ok = close;
+        } else {
+            ok = false;
+        }
+    }
+    // `)` ends the list, and only there.
+    if ((k == last) != close) ok = false;
+    pkeys[s] = key;
+    if (!ok) ukl_atomic_or((PP_GLOBAL uint32_t*)&defs[r].flags, D_BAD);
+}
+
+// The parameter index of the key `key` in definition `d` (`NO_PARAM`: none): its slots are its
+// list's leaves, a parameter at each odd one.
+UKL_INLINE uint32_t param_of(PpDef d, PP_GLOBAL const uint64_t* pkeys, uint64_t key) {
+    if ((d.flags & D_FNLIKE) == 0u || key == 0ul) return NO_PARAM;
+    for (uint32_t k = 1u; k < d.n_params; k += 2u) {
+        if (pkeys[d.pfirst + k] == key) return (k - 1u) / 2u;
+    }
+    return NO_PARAM;
+}
+
+// S4: a body's leaf `k` (one thread a leaf over the rows' scanned counts): its parameter (by
+// its key among its definition's), `##` as the paste operator where it is neither first nor
+// last, and white space before it (none before the first).
+UKL_INLINE void pd_items(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL PpDef* defs, PP_GLOBAL const uint32_t* ifirst, PP_GLOBAL const uint32_t* itotal, PP_GLOBAL const uint64_t* pkeys, PP_GLOBAL uint32_t* items, PP_GLOBAL uint32_t* room, uint32_t n_files, uint32_t cap, uint32_t s) {
+    if (s >= itotal[0]) return;
+    if (s >= cap) {
+        ukl_atomic_store(room, 1u);
+        return;
+    }
+    uint32_t r = pb_item_of(ifirst, dir_total[0], s);
+    uint32_t k = s - ifirst[r];
+    uint32_t f = file_of(dir_bases, n_files, r);
+    Tape t = tape_at(data, files, f);
+    PpDef d = defs[r];
+    if (k == 0u) defs[r].ifirst = ifirst[r];
+    uint32_t i = d.body - bases[f] + k;
+    uint32_t item = param_of(d, pkeys, keys[d.body + k]);
+    uint32_t kind = node_kind(t, i);
+    if (kind == K_HASHHASH && k > 0u && k + 1u < d.n_body) item |= I_PASTE;
+    if (kind == K_HASH || (kind == K_DIGRAPH && node_end(t, i) - node_start(t, i) == 2u && pf_src(data, files[f])[node_start(t, i)] == ((uint8_t)('%'))
+                           && pf_src(data, files[f])[node_start(t, i) + 1u] == ((uint8_t)(':')))) item |= I_HASH;
+    if (k > 0u && gap_is_space(data, files[f], node_end(t, i - 1u), node_start(t, i))) item |= I_SPACE;
+    items[s] = item;
+}
+
+// A body leaf's place in a `__VA_OPT__` (`vai`): its name (with its `)`'s offset from it: none, the
+// name's; unclosed, the body's end), its `(` or `)`, or its content; 0 none.
+#define VA_NAME (1u << 30)
+#define VA_PAREN (2u << 30)
+#define VA_IN (3u << 30)
+#define VA_OFF (0x3fffffffu)
+// S5: a variadic body's `__VA_OPT__` at leaf `k` (a thread a leaf, over the leaves S4 cleared):
+// its `(` (the next leaf, else none and no content), its `)` (the first back at the depth before;
+// none: the body's end), marked with its content; one inside another's marks its definition
+// (`D_VANEST`, refused where it is substituted).
+UKL_INLINE void pd_va_opt(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL PpDef* defs, PP_GLOBAL const uint32_t* ifirst, PP_GLOBAL const uint32_t* itotal, PP_GLOBAL uint32_t* vai, uint32_t n_files, uint64_t va_opt, uint32_t cap, uint32_t s) {
+    if (s >= itotal[0] || s >= cap) return;
+    uint32_t r = pb_item_of(ifirst, dir_total[0], s);
+    uint32_t k = s - ifirst[r];
+    PpDef d = defs[r];
+    if ((d.flags & D_VARIADIC) == 0u || keys[d.body + k] != va_opt) return;
+    uint32_t f = file_of(dir_bases, n_files, r);
+    Tape t = tape_at(data, files, f);
+    PpFile pf = files[f];
+    uint32_t i0 = d.body - bases[f], n = d.n_body;
+    if (node_kind(t, i0 + k) != K_IDENTIFIER) return;
+    ukl_atomic_or(&defs[r].flags, D_VAOPT);
+    uint32_t c = k;
+    if (k + 1u < n && punct_is(t, data, pf, i0 + k + 1u, '(')) {
+        c = n;
+        uint32_t depth = 0u;
+        for (uint32_t q = k + 2u; q < n; q++) {
+            if (punct_is(t, data, pf, i0 + q, '(')) depth++;
+            else if (punct_is(t, data, pf, i0 + q, ')')) {
+                if (depth == 0u) { c = q; break; }
+                depth--;
+            } else if (keys[d.body + q] == va_opt && node_kind(t, i0 + q) == K_IDENTIFIER) ukl_atomic_or(&defs[r].flags, D_VANEST);
+        }
+        vai[s + 1u] = VA_PAREN;
+        for (uint32_t q = k + 2u; q < c; q++) vai[ifirst[r] + q] = VA_IN;
+        if (c < n) vai[ifirst[r] + c] = VA_PAREN;
+    }
+    vai[s] = VA_NAME | ukl_min(c - k, VA_OFF);
+}
+
+// --- The paste relexer ---------------------------------------------------------------------------
+//
+// `l ## r` is one token where the lexer reads the two spellings, joined, as one token from the
+// first byte to the last (`Pp::paste`). This is the lean lexer's `token_at` (`rerail_c_lean::pp`),
+// branch for branch, over ASCII; a spelling with a byte past ASCII, a `\` or a raw string's `R"`
+// sends the unit to the CPU (`RELEX_REFUSED`), as the device reads no Unicode classes.
+
+#define K_NUMBER (29u)
+#define K_LITERAL (30u)
+// The relexer's answer where the spelling is no one token, and where the device refuses it.
+#define RELEX_NONE (0u)
+#define RELEX_REFUSED (0xffffu)
+// The dialect's options (`rerail_c_lean::pp::Options`), as bits.
+#define O_CPP (1u)
+#define O_COLONS (2u)
+#define O_DIGIT_SEP (4u)
+#define O_RAW (8u)
+
+UKL_INLINE bool is_word(uint32_t c) { return (c >= ((uint32_t)('a')) && c <= ((uint32_t)('z'))) || (c >= ((uint32_t)('A')) && c <= ((uint32_t)('Z'))) || (c >= ((uint32_t)('0')) && c <= ((uint32_t)('9'))) || c == ((uint32_t)('_')); }
+UKL_INLINE bool is_alpha(uint32_t c) { return (c >= ((uint32_t)('a')) && c <= ((uint32_t)('z'))) || (c >= ((uint32_t)('A')) && c <= ((uint32_t)('Z'))); }
+UKL_INLINE bool is_digit(uint32_t c) { return c >= ((uint32_t)('0')) && c <= ((uint32_t)('9')); }
+
+// The punctuator's length at the spelling's start (`Lexer::punct`), 0 where none starts.
+UKL_INLINE uint32_t punct_len(PP_GLOBAL const uint8_t* b, uint32_t n, uint32_t o) {
+    uint32_t c = b[0], d = n > 1u ? b[1] : 0u, e = n > 2u ? b[2] : 0u;
+    bool cpp = (o & O_CPP) != 0u;
+    switch (c) {
+        case '(': case ')': case '[': case ']': case '{': case '}': case ';': case ',': case '~': case '?': return 1u;
+        case ':': return (d == ':' && cpp) ? 2u : 1u;
+        case '.': return (d == '.' && e == '.') ? 3u : (d == '*' && cpp) ? 2u : 1u;
+        case '=': case '!': case '*': case '/': case '%': case '^': return d == '=' ? 2u : 1u;
+        case '+': return (d == '+' || d == '=') ? 2u : 1u;
+        case '-': return (d == '-' || d == '=') ? 2u : (d == '>' && e == '*' && cpp) ? 3u : d == '>' ? 2u : 1u;
+        case '&': return (d == '&' || d == '=') ? 2u : 1u;
+        case '|': return (d == '|' || d == '=') ? 2u : 1u;
+        case '<': return (d == '<' && e == '=') ? 3u : d == '<' ? 2u : (d == '=' && e == '>' && cpp) ? 3u : d == '=' ? 2u : 1u;
+        case '>': return (d == '>' && e == '=') ? 3u : (d == '>' || d == '=') ? 2u : 1u;
+        default: return 0u;
+    }
+}
+
+// A pp-number's end from 0 (`pp_number_end`), over ASCII.
+UKL_INLINE uint32_t number_end(PP_GLOBAL const uint8_t* b, uint32_t n, uint32_t o) {
+    uint32_t i = 1u;
+    for (uint32_t k = 0u; k < n && i < n; k++) {
+        uint32_t c = b[i], prev = b[i - 1u];
+        if (is_word(c) || c == ((uint32_t)('.')) || c == ((uint32_t)('$'))) i++;
+        else if ((c == ((uint32_t)('+')) || c == ((uint32_t)('-'))) && (prev == 'e' || prev == 'E' || prev == 'p' || prev == 'P')) i++;
+        else if (c == ((uint32_t)('\'')) && (o & O_DIGIT_SEP) != 0u && i + 1u < n && is_word(b[i + 1u])) i += 2u;
+        else break;
+    }
+    return i;
+}
+
+// A literal's end from its quote at `q` (`quoted`), then its C++ suffix; 0 where it is unclosed.
+UKL_INLINE uint32_t quoted_end(PP_GLOBAL const uint8_t* b, uint32_t n, uint32_t q, uint32_t o) {
+    uint32_t close = b[q];
+    uint32_t i = q + 1u, end = 0u;
+    for (uint32_t k = 0u; k < n && i < n; k++) {
+        if (b[i] == close) { end = i + 1u; break; }
+        if (b[i] == ((uint8_t)('\n'))) break;
+        i += b[i] == ((uint8_t)('\\')) ? 2u : 1u;
+    }
+    if (end == 0u) return 0u;
+    if ((o & O_CPP) != 0u && end < n && (is_alpha(b[end]) || b[end] == ((uint8_t)('_')))) {
+        uint32_t e = end;
+        for (uint32_t k = 0u; k < n && e < n && (is_word(b[e]) || b[e] == ((uint8_t)('$'))); k++) e++;
+        end = e;
+    }
+    return end;
+}
+
+// `b[0..n)` as a name: the identifier's kind where it is one name to its end.
+UKL_INLINE uint32_t ident_whole(PP_GLOBAL const uint8_t* b, uint32_t n) {
+    uint32_t e = 1u;
+    for (uint32_t k = 0u; k < n && e < n && (is_word(b[e]) || b[e] == ((uint8_t)('$'))); k++) e++;
+    return e == n ? K_IDENTIFIER : RELEX_NONE;
+}
+
+// A raw string's end from `i`, after its `"` (`Lexer::raw_end`): its delimiter to `(`, then the
+// first `)` with the delimiter and `"` after it; then its C++ suffix. 0 where it is unclosed.
+UKL_INLINE uint32_t raw_end(PP_GLOBAL const uint8_t* b, uint32_t n, uint32_t i, uint32_t o) {
+    uint32_t k = i;
+    for (; k < n && k - i <= 16u; k++) {
+        uint32_t c = b[k];
+        if (c == '(' || c == ')' || c == '\\' || c == ' ' || c == '\t' || c == '\n' || c == '"') break;
+    }
+    if (k >= n || b[k] != ((uint8_t)('('))) return 0u;
+    uint32_t dl = k - i;
+    for (uint32_t j = k + 1u; j < n; j++) {
+        if (b[j] != ((uint8_t)(')'))) continue;
+        uint32_t after = j + 1u;
+        bool same = after + dl < n;
+        for (uint32_t q = 0u; same && q < dl; q++) same = b[after + q] == b[i + q];
+        if (same && b[after + dl] == ((uint8_t)('"'))) {
+            uint32_t end = after + dl + 1u;
+            if ((o & O_CPP) != 0u && end < n && (is_alpha(b[end]) || b[end] == ((uint8_t)('_')))) {
+                uint32_t e = end;
+                for (uint32_t q = 0u; q < n && e < n && (is_word(b[e]) || b[e] == ((uint8_t)('$'))); q++) e++;
+                end = e;
+            }
+            return end;
+        }
+    }
+    return 0u;
+}
+
+// The tape kind of the one token `b[0..n)` spells, `RELEX_NONE` where it spells none or more than
+// one, `RELEX_REFUSED` where the device does not read it.
+UKL_INLINE uint32_t relex(PP_GLOBAL const uint8_t* b, uint32_t n, uint32_t o) {
+    if (n == 0u) return RELEX_NONE;
+    for (uint32_t k = 0u; k < n; k++) {
+        if (b[k] >= 0x80u || (b[k] == ((uint8_t)('\\')) && k + 1u < n && (b[k + 1u] == ((uint8_t)('u')) || b[k + 1u] == ((uint8_t)('U'))))) return RELEX_REFUSED;
+    }
+    uint32_t c = b[0], d = n > 1u ? b[1] : 0u;
+    // A comment where a token would start: the lexer passes it, so no token starts at 0.
+    if (c == '/' && (d == '/' || d == '*')) return RELEX_NONE;
+    if (is_digit(c) || (c == '.' && is_digit(d))) return number_end(b, n, o) == n ? K_NUMBER : RELEX_NONE;
+    if (c == '#') return (d == '#' ? n == 2u : n == 1u) ? (d == '#' ? K_HASHHASH : K_HASH) : RELEX_NONE;
+    if (c == '%' && d == ':') {
+        bool two = n >= 4u && b[2] == '%' && b[3] == ':';
+        return n == (two ? 4u : 2u) ? (two ? K_HASHHASH : K_HASH) : RELEX_NONE;
+    }
+    if (c == '<' && d == ':') {
+        // C++'s `<::` is `<`, unless `:` or `>` follows.
+        if ((o & O_CPP) != 0u && n > 2u && b[2] == ':' && !(n > 3u && (b[3] == ':' || b[3] == '>'))) return RELEX_NONE;
+        return n == 2u ? K_DIGRAPH : RELEX_NONE;
+    }
+    if ((c == ':' && d == '>') || (c == '<' && d == '%') || (c == '%' && d == '>')) return n == 2u ? K_DIGRAPH : RELEX_NONE;
+    if (c == ':' && d == ':' && (o & O_COLONS) != 0u) return n == 2u ? K_PUNCT : RELEX_NONE;
+    if (c == '"' || c == '\'') return quoted_end(b, n, 0u, o) == n ? K_LITERAL : RELEX_NONE;
+    if (is_alpha(c) || c == '_' || c == '$') {
+        // A literal's prefix: `L`, `U`, `u`, `u8`, then `R` where raw strings are read.
+        uint32_t k = 0u;
+        if (c == 'L' || c == 'U') k = 1u;
+        else if (c == 'u') k = d == '8' ? 2u : 1u;
+        bool raw = (o & O_RAW) != 0u && k < n && b[k] == 'R';
+        uint32_t kq = raw ? k + 1u : k;
+        if (kq > 0u && kq < n && (b[kq] == '"' || (b[kq] == '\'' && !raw))) {
+            uint32_t e = raw ? raw_end(b, n, kq + 1u, o) : quoted_end(b, n, kq, o);
+            // An unclosed raw string's prefix is a name.
+            if (raw && e == 0u) return ident_whole(b, n);
+            // An unclosed literal is an `Other` of its quote: no one token.
+            return e == n ? K_LITERAL : RELEX_NONE;
+        }
+        return ident_whole(b, n);
+    }
+    uint32_t p = punct_len(b, n, o);
+    return p != 0u && p == n ? K_PUNCT : RELEX_NONE;
+}
+
+// --- Setup: the text map -----------------------------------------------------------------------
+//
+// A file's text tokens are the leaves of its `code` nodes, in order. Each node's owner is the
+// nearest node at or before it with leaves (a max scan of their indexes); a text token is a leaf
+// whose owner is a `code` node. A scan of those flags gives each its rank, and the ranks place
+// the unit's text tokens (`text_nodes`), each file's from its root's rank.
+
+// Each text token's node at its rank.
+UKL_INLINE void pe_text_nodes(PP_GLOBAL const uint32_t* flag, PP_GLOBAL const uint32_t* rank, PP_GLOBAL const uint32_t* total, PP_GLOBAL uint32_t* text_nodes, uint32_t g) {
+    if (g < total[0] && flag[g] != 0u) text_nodes[rank[g]] = g;
+}
+
+// --- Setup: the visibility rows (S6, S7) --------------------------------------------------------
+//
+// Each active `#define` (well-formed) and `#undef` (named) of each instance is a row at its
+// directive's slot: its name's key, and its definition (its directive row) or none. A scan
+// places the rows after the built-ins' (at slot 0, given by the configuration); one stable radix
+// sort orders them by (the key's upper 32 bits, slot). A use at slot `p` sees the latest row of
+// its name before `p`: a search, then a walk back past rows of other names whose keys share the
+// upper 32 bits (a collision; the walk is bounded, past it the unit is refused).
+
+// An instance of a file in the unit's layout (test input until P1 runs on the device): its file,
+// its first directive and its first stretch in the layout's per-directive and per-stretch arrays.
+typedef struct PpInst { uint32_t file, dir_first, gap_first; } PpInst;
+// An instance in the include tree (decision 0467 §2): its file, its parent and the directive that
+// includes it, its depth, its unit.
+typedef struct PpNode { uint32_t file, parent, pdir, depth, unit; } PpNode;
+
+// A row's definition where it is an `#undef`, and a lookup's answers that are no row: no name,
+// no definition, a built-in the device refuses, one it expands to one token (`__FILE__`,
+// `__LINE__`, `__DATE__`, `__TIME__`, `__TIMESTAMP__`, `__FILE_NAME__`, `__BASE_FILE__`,
+// `__INCLUDE_LEVEL__`), or one that is a plain name in text
+// (`__has_include`, `__has_include_next`, `__has_embed`: operators of `#if` alone). A built-in's
+// row holds its answer; a definition's row is below `L_DEFS`.
+#define V_UNDEF (0xffffffffu)
+// A row's type (decision 0467 §3): a value (a definition, an undef, a built-in), a push, a pop.
+#define RT_SET (0u)
+#define RT_PUSH (1u)
+#define RT_POP (2u)
+// A text row's type is its two bits; past them, its piece's start plus one (`lp_pragma_text`), so a piece read
+// again voids its first reading's rows (`lp_void`): a void row's type bits are 0.
+// A row that gives no value (a push, a pop with no push): a lookup walks past it.
+#define V_SKIP (0xfffffff0u)
+// The tests' operators, by their names' keys (`IF_OPKEYS`, the dialect's table): the `__has_*`
+// tests, and C++'s alternative tokens (`OPK_ALT` + the operator).
+#define OPK_HAS_INCLUDE (1u)
+#define OPK_HAS_INCLUDE_NEXT (2u)
+#define OPK_HAS_EMBED (3u)
+#define OPK_FEATURE (4u)
+// A test the configuration answers, 1 where it does not (`__is_identifier`).
+#define OPK_IS_IDENTIFIER (5u)
+#define OPK_ALT (64u)
+#define L_NOT_NAME (0xffffffffu)
+#define L_NONE (0xfffffffeu)
+#define L_BUILTIN (0xfffffffdu)
+#define L_FILE (0xfffffffcu)
+#define L_LINE (0xfffffffbu)
+#define L_DATE (0xfffffffau)
+#define L_TIME (0xfffffff9u)
+#define L_TIMESTAMP (0xfffffff8u)
+#define L_FILE_NAME (0xfffffff7u)
+#define L_BASE_FILE (0xfffffff6u)
+#define L_INCLUDE_LEVEL (0xfffffff5u)
+#define L_COUNTER (0xfffffff4u)
+// A test the configuration answers (`__has_feature`, `__is_identifier`…): function-like.
+#define L_FEATURE (0xfffffff3u)
+// `_Pragma`: function-like.
+#define L_PRAGMA (0xfffffff2u)
+#define L_IDENT (0xfffffff1u)
+#define L_DEFS (0xfffffff1u)
+// A built-in that expands to one token, a use of it an object-like call.
+UKL_INLINE bool px_one_token(uint32_t m) { return m >= L_COUNTER && m <= L_FILE; }
+#define WALK (64u)
+
+// Each instance's directive `j`'s row, where it makes one (a flag, then its place by a scan).
+UKL_INLINE void pe_row_flag(PP_GLOBAL const PpInst* insts, PP_GLOBAL const uint32_t* n_insts, PP_GLOBAL const uint32_t* dactive, PP_GLOBAL const uint32_t* n_dirs, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const PpDir* rows, PP_GLOBAL const PpDef* defs, PP_GLOBAL const uint64_t* dir_keys, PP_GLOBAL const uint32_t* acts, PP_GLOBAL uint32_t* flag, PP_GLOBAL uint32_t* n_stack, uint32_t j) {
+    if (j >= n_dirs[0]) return;
+    uint32_t i = 0u, lo = 0u, hi = n_insts[0];
+    for (uint32_t k = 0u; k < 32u && hi - lo > 1u; k++) {
+        uint32_t mid = (lo + hi) / 2u;
+        if (insts[mid].dir_first <= j) lo = mid; else hi = mid;
+    }
+    i = lo;
+    uint32_t r = dir_bases[insts[i].file] + (j - insts[i].dir_first);
+    uint32_t kind = rows[r].kind;
+    // A push or a pop (decision 0467 §3) is a row too; the resolution after the sort gives it its value.
+    bool stack = dactive[j] != 0u && kind == PK_PRAGMA && (acts[r] == A_PUSH || acts[r] == A_POP);
+    bool row = stack || (dactive[j] != 0u && ((kind == K_DEFINE && (defs[r].flags & D_BAD) == 0u) || (kind == K_UNDEF && dir_keys[r] != 0ul)));
+    flag[j] = row ? 1u : 0u;
+    if (stack) ukl_atomic_add(n_stack, 1u);
+}
+
+// The rows at their places (`at`, the flags' scan) after the `n_builtin` built-ins': each its sort
+// key (the name's upper 32 bits, its slot), its name's key, and its definition.
+UKL_INLINE void pe_rows(PP_GLOBAL const PpInst* insts, PP_GLOBAL const uint32_t* n_insts, PP_GLOBAL const uint32_t* dslot, PP_GLOBAL const uint32_t* n_dirs, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const PpDir* rows, PP_GLOBAL const uint64_t* dir_keys, PP_GLOBAL const uint32_t* acts, PP_GLOBAL const uint32_t* flag, PP_GLOBAL const uint32_t* at, PP_GLOBAL uint64_t* sort_keys, PP_GLOBAL uint64_t* name_keys, PP_GLOBAL uint32_t* values, PP_GLOBAL uint32_t* types, uint32_t n_builtin, uint32_t j) {
+    if (j >= n_dirs[0] || flag[j] == 0u) return;
+    uint32_t lo = 0u, hi = n_insts[0];
+    for (uint32_t k = 0u; k < 32u && hi - lo > 1u; k++) {
+        uint32_t mid = (lo + hi) / 2u;
+        if (insts[mid].dir_first <= j) lo = mid; else hi = mid;
+    }
+    uint32_t r = dir_bases[insts[lo].file] + (j - insts[lo].dir_first);
+    uint64_t key = dir_keys[r];
+    uint32_t place = n_builtin + at[j];
+    sort_keys[place] = (key & 0xffffffff00000000ul) | ((uint64_t)(dslot[j]));
+    name_keys[place] = key;
+    values[place] = rows[r].kind == K_DEFINE ? r : V_UNDEF;
+    types[place] = rows[r].kind != PK_PRAGMA ? RT_SET : acts[r] == A_PUSH ? RT_PUSH : RT_POP;
+}
+
+// The rows in all: the built-ins' and the scan's.
+UKL_INLINE void pe_rows_total(PP_GLOBAL const uint32_t* scanned, PP_GLOBAL uint32_t* n_rows, uint32_t n_builtin, uint32_t i) {
+    if (i == 0u) n_rows[0] = scanned[0] + n_builtin;
+}
+
+// The first slot of the unit slot `slot` is in: a batch's units hold disjoint, rising ranges of
+// slots (`floors`, each unit's first, `n_units` of them; decision 0468, batching).
+UKL_INLINE uint32_t unit_floor(PP_GLOBAL const uint32_t* floors, uint32_t n_units, uint32_t slot) {
+    uint32_t lo = 0u, hi = n_units;
+    for (uint32_t k = 0u; k < 32u && hi - lo > 1u; k++) {
+        uint32_t mid = (lo + hi) / 2u;
+        if (floors[mid] <= slot) lo = mid; else hi = mid;
+    }
+    return floors[lo];
+}
+
+// What `key` means at slot `slot`: the latest row of it before the slot and in the slot's unit,
+// else a built-in's (slot 0), in the sorted rows (`sorted`, their places in `perm`). A row of an
+// earlier unit sends the walk to the built-ins' rows at once.
+// `visible` within the rows of `key`'s upper 32 bits (`sorted[lo..hi)`, `name_rows`), the slot's
+// unit's first slot `floor`.
+// The walk past `WALK` rows sets `over` (`visible_at` refuses it).
+UKL_INLINE uint32_t visible_walk(PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint64_t* name_keys, PP_GLOBAL const uint32_t* values,
+                                 uint32_t lo, uint32_t hi, uint64_t key, uint32_t slot, uint32_t floor, UKL_PRIVATE bool* over) {
+    *over = false;
+    uint64_t kh = key & 0xffffffff00000000ul;
+    uint32_t c = pb_lower_bound_in(sorted, lo, hi, kh | ((uint64_t)(slot)));
+    for (uint32_t k = 0u; k < WALK; k++) {
+        if (c == lo) return L_NONE;
+        c--;
+        uint32_t at = ((uint32_t)(sorted[c]));
+        if (at != 0u && at < floor) {
+            c = pb_lower_bound_in(sorted, lo, hi, kh | 1ul);
+            continue;
+        }
+        uint32_t p = perm[c];
+        if (name_keys[p] == key) {
+            uint32_t v = values[p];
+            if (v == V_SKIP) continue;
+            return v == V_UNDEF ? L_NONE : v;
+        }
+    }
+    *over = true;
+    return L_NONE;
+}
+UKL_INLINE uint32_t visible_at(PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint64_t* name_keys, PP_GLOBAL const uint32_t* values,
+                               uint32_t lo, uint32_t hi, uint64_t key, uint32_t slot, uint32_t floor, PP_GLOBAL uint32_t* bad) {
+    bool over = false;
+    uint32_t m = visible_walk(sorted, perm, name_keys, values, lo, hi, key, slot, floor, &over);
+    if (over) ukl_atomic_or(bad, 1u << 29);
+    return m;
+}
+
+// The rows of `key`'s upper 32 bits: `[lo, hi)` of the sorted rows.
+UKL_INLINE uint32_t name_rows_lo(PP_GLOBAL const uint64_t* sorted, uint32_t n, uint64_t key) { return pb_lower_bound(sorted, n, key & 0xffffffff00000000ul); }
+UKL_INLINE uint32_t name_rows_hi(PP_GLOBAL const uint64_t* sorted, uint32_t n, uint64_t key) {
+    uint32_t kh = (uint32_t)(key >> 32);
+    return kh == 0xffffffffu ? n : pb_lower_bound(sorted, n, ((uint64_t)(kh + 1u)) << 32);
+}
+
+UKL_INLINE uint32_t visible(PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, uint32_t n, PP_GLOBAL const uint64_t* name_keys,
+                    PP_GLOBAL const uint32_t* values, PP_GLOBAL const uint32_t* floors, uint32_t n_units, uint64_t key, uint32_t slot, PP_GLOBAL uint32_t* bad) {
+    return visible_at(sorted, perm, name_keys, values, name_rows_lo(sorted, n, key), n, key, slot, unit_floor(floors, n_units, slot), bad);
+}
+
+// No name: a body item that is no identifier (`IROWS`).
+#define IR_NONE (0xffffffffu)
+// A body item's name's rows (decision 0588: the loop reads them, not a search of every row), two
+// words an item: `[lo, hi)` of the sorted rows of its key's upper 32 bits, or `IR_NONE`. A thread an
+// item, after each sort of the rows.
+UKL_INLINE void pd_item_rows(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL const PpDef* defs, PP_GLOBAL const uint32_t* ifirst, PP_GLOBAL const uint32_t* itotal,
+                             PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL uint32_t* irows, uint32_t n_files, uint32_t cap, uint32_t s) {
+    if (s >= itotal[0] || s >= cap) return;
+    uint32_t r = pb_item_of(ifirst, dir_total[0], s);
+    uint32_t k = s - ifirst[r];
+    uint32_t f = file_of(dir_bases, n_files, r);
+    PpDef d = defs[r];
+    uint32_t g = d.body + k;
+    if (node_kind(tape_at(data, files, f), g - bases[f]) != K_IDENTIFIER) { irows[2u * s] = IR_NONE; irows[2u * s + 1u] = IR_NONE; return; }
+    uint32_t n = n_rows[0];
+    irows[2u * s] = name_rows_lo(sorted, n, keys[g]);
+    irows[2u * s + 1u] = name_rows_hi(sorted, n, keys[g]);
+}
+
+// --- Push and pop (decision 0467 §3) --------------------------------------------------------------
+// After the rows' sort by (name, slot), as the spike's `resolve_rows`: a push makes no row; a pop
+// takes the value its name had at its push, the pushes and pops of a name matched as a stack; a
+// pop with no push changes nothing. Three phases over the sorted rows: each pop's push (a walk
+// back counting the pops between), each matched pop's source (the row before its push that gives
+// the name its value there), then the sources jumped until each is a value's row.
+
+#define STK_WALK (256u)
+
+// Whether sorted row `c` is of name `key` (its upper 32 bits are the run's), in the unit above `floor`.
+UKL_INLINE bool stk_same(PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint64_t* name_keys, uint32_t c, uint64_t key) {
+    return name_keys[perm[c]] == key;
+}
+
+// Sorted row `c`'s push, where it is a pop (`PP_NONE` where it has none, or is no pop).
+UKL_INLINE void pe_stack_match(PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL const uint64_t* name_keys, PP_GLOBAL const uint32_t* types,
+                               PP_GLOBAL const uint32_t* floors, uint32_t n_units, PP_GLOBAL uint32_t* match, PP_GLOBAL uint32_t* bad, uint32_t c) {
+    if (c >= n_rows[0]) return;
+    uint32_t p = perm[c], m = PP_NONE;
+    if (types[p] == RT_POP) {
+        uint64_t key = name_keys[p];
+        uint32_t floor = unit_floor(floors, n_units, ((uint32_t)(sorted[c])));
+        uint32_t depth = 0u, k = 0u, x = c;
+        for (; k < STK_WALK; k++) {
+            if (x == 0u || (sorted[x - 1u] >> 32) != (key >> 32)) break;
+            x--;
+            uint32_t at = ((uint32_t)(sorted[x]));
+            if (at < floor) break;
+            if (!stk_same(sorted, perm, name_keys, x, key)) continue;
+            uint32_t t = types[perm[x]];
+            if (t == RT_POP) depth++;
+            else if (t == RT_PUSH) {
+                if (depth == 0u) { m = x; break; }
+                depth--;
+            }
+        }
+        if (k == STK_WALK) ukl_atomic_or(bad, 1u << 29);
+    }
+    match[c] = m;
+}
+
+// A matched pop's source: the latest row before its push, of its name and in its unit (else a
+// built-in's), that gives the name a value: a definition's or an undef's, or a matched pop's.
+UKL_INLINE void pe_stack_src(PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL const uint64_t* name_keys, PP_GLOBAL const uint32_t* types,
+                             PP_GLOBAL const uint32_t* floors, uint32_t n_units, PP_GLOBAL const uint32_t* match, PP_GLOBAL uint32_t* src, PP_GLOBAL uint32_t* bad, uint32_t c) {
+    if (c >= n_rows[0]) return;
+    uint32_t m = match[c], s = PP_NONE;
+    if (m != PP_NONE) {
+        uint64_t key = name_keys[perm[c]];
+        uint32_t floor = unit_floor(floors, n_units, ((uint32_t)(sorted[c])));
+        uint32_t k = 0u, x = m;
+        for (; k < STK_WALK; k++) {
+            if (x == 0u || (sorted[x - 1u] >> 32) != (key >> 32)) break;
+            x--;
+            uint32_t at = ((uint32_t)(sorted[x]));
+            if (at != 0u && at < floor) {
+                x = pb_lower_bound(sorted, n_rows[0], (key & 0xffffffff00000000ul) | 1ul);
+                continue;
+            }
+            if (!stk_same(sorted, perm, name_keys, x, key)) continue;
+            uint32_t t = types[perm[x]];
+            if (t == RT_SET || (t == RT_POP && match[x] != PP_NONE)) { s = x; break; }
+        }
+        if (k == STK_WALK) ukl_atomic_or(bad, 1u << 29);
+    }
+    src[c] = s;
+}
+
+// A round of the jumping: a source that is a pop takes its own source. `changed` is set where one moved.
+UKL_INLINE void pe_stack_jump(PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL const uint32_t* types, PP_GLOBAL uint32_t* src, PP_GLOBAL uint32_t* changed, uint32_t c) {
+    if (c >= n_rows[0]) return;
+    uint32_t s = ukl_atomic_load(&src[c]);
+    if (s == PP_NONE || types[perm[s]] != RT_POP) return;
+    ukl_atomic_store(&src[c], ukl_atomic_load(&src[s]));
+    ukl_atomic_store(changed, 1u);
+}
+
+// Each push's and pop's value: a matched pop its source's (none: the name undefined), the others none.
+UKL_INLINE void pe_stack_values(PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL const uint32_t* types, PP_GLOBAL const uint32_t* match, PP_GLOBAL const uint32_t* src, PP_GLOBAL uint32_t* values, uint32_t c) {
+    if (c >= n_rows[0]) return;
+    uint32_t p = perm[c], t = types[p];
+    if (t == RT_SET) return;
+    uint32_t s = src[c];
+    values[p] = t == RT_PUSH || match[c] == PP_NONE ? V_SKIP : s == PP_NONE ? V_UNDEF : values[perm[s]];
+}
+
+// --- Setup: the stretches (S8) and their names' meanings (R4) ------------------------------------
+
+// Each stretch's sort key: its slot. The unit's order is the slots'.
+UKL_INLINE void pe_gap_keys(PP_GLOBAL const uint32_t* gslot, PP_GLOBAL const uint32_t* n_gaps, PP_GLOBAL uint64_t* gkeys, uint32_t j) {
+    if (j < n_gaps[0]) gkeys[j] = ((uint64_t)(gslot[j]));
+}
+
+// The stretch at place `p` in the unit's order (`order`, the sort's): its tokens (0 where it is
+// not active), from the directive before it to the one after it, by the rows' text counts (the
+// file's text after its last directive), its first text token and its slot.
+UKL_INLINE void pe_gap_counts(PP_GLOBAL const PpInst* insts, PP_GLOBAL const uint32_t* n_insts, PP_GLOBAL const uint32_t* gactive, PP_GLOBAL const uint32_t* n_gaps, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL const PpDir* rows, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL const uint32_t* text_rank, PP_GLOBAL const uint32_t* text_total, PP_GLOBAL uint32_t* counts, PP_GLOBAL uint32_t* firsts, PP_GLOBAL const uint32_t* order, PP_GLOBAL const uint64_t* gkeys, PP_GLOBAL uint32_t* sslot, PP_GLOBAL uint32_t* sinst,
+                              PP_GLOBAL const uint32_t* latest, PP_GLOBAL const uint32_t* latestn, PP_GLOBAL uint32_t* sline, PP_GLOBAL uint32_t* slinen, uint32_t n_files, uint32_t p) {
+    if (p >= n_gaps[0]) return;
+    uint32_t j = order[p];
+    uint32_t lo = 0u, hi = n_insts[0];
+    for (uint32_t k = 0u; k < 32u && hi - lo > 1u; k++) {
+        uint32_t mid = (lo + hi) / 2u;
+        if (insts[mid].gap_first <= j) lo = mid; else hi = mid;
+    }
+    uint32_t f = insts[lo].file, k = j - insts[lo].gap_first;
+    uint32_t d0 = dir_bases[f], d1 = f + 1u < n_files ? dir_bases[f + 1u] : dir_total[0];
+    uint32_t t0 = text_rank[bases[f]], t1 = f + 1u < n_files ? text_rank[bases[f + 1u]] : text_total[0];
+    uint32_t first = k == 0u ? 0u : rows[d0 + k - 1u].text_before;
+    uint32_t end = d0 + k < d1 ? rows[d0 + k].text_before : t1 - t0;
+    counts[p] = gactive[j] != 0u ? end - first : 0u;
+    firsts[p] = t0 + first;
+    sslot[p] = ((uint32_t)(gkeys[p]));
+    sinst[p] = lo;
+    // The latest `#line` rows before the stretch in its instance: after its directive `k - 1`.
+    sline[p] = k > 0u ? latest[insts[lo].dir_first + k - 1u] : 0u;
+    slinen[p] = k > 0u ? latestn[insts[lo].dir_first + k - 1u] : 0u;
+}
+
+// Each stretch's run (decision 0467 §6): whether it starts one (its instance not the one before's).
+UKL_INLINE void pe_run_starts(PP_GLOBAL const uint32_t* sinst, PP_GLOBAL const uint32_t* n_gaps, PP_GLOBAL uint32_t* rstart, uint32_t p) {
+    if (p >= n_gaps[0]) return;
+    rstart[p] = p == 0u || sinst[p] != sinst[p - 1u] ? 1u : 0u;
+}
+// Each run's end: its last stretch's tokens' end.
+UKL_INLINE void pe_run_ends(PP_GLOBAL const uint32_t* gat, PP_GLOBAL const uint32_t* counts, PP_GLOBAL const uint32_t* rstart, PP_GLOBAL const uint32_t* runx, PP_GLOBAL const uint32_t* n_gaps, PP_GLOBAL uint32_t* run_end, uint32_t p) {
+    uint32_t n = n_gaps[0];
+    if (p >= n) return;
+    if (p + 1u == n || rstart[p + 1u] != 0u) run_end[runx[p] + rstart[p] - 1u] = gat[p] + counts[p];
+}
+
+// Each active stretch token's meaning where it stands (R4's test): `L_NOT_NAME` where it is no
+// identifier, else what its key means at its stretch's slot.
+UKL_INLINE void pe_lookups(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* text_nodes, PP_GLOBAL const uint32_t* gap_at, PP_GLOBAL const uint32_t* n_gaps, PP_GLOBAL const uint32_t* firsts, PP_GLOBAL const uint32_t* gslot, PP_GLOBAL const uint32_t* n_toks, PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL const uint64_t* name_keys, PP_GLOBAL const uint32_t* values, PP_GLOBAL const uint32_t* floors, uint32_t n_units, PP_GLOBAL uint32_t* out, PP_GLOBAL uint32_t* tnode, PP_GLOBAL uint32_t* trows, PP_GLOBAL uint32_t* bad, uint32_t n_files, uint32_t s) {
+    if (s >= n_toks[0]) return;
+    uint32_t j = pb_item_of(gap_at, n_gaps[0], s);
+    uint32_t g = text_nodes[firsts[j] + (s - gap_at[j])];
+    tnode[s] = g;
+    uint32_t f = file_of(bases, n_files, g);
+    Tape t = tape_at(data, files, f);
+    if (node_kind(t, g - bases[f]) != K_IDENTIFIER) {
+        out[s] = L_NOT_NAME;
+        trows[2u * s] = IR_NONE; trows[2u * s + 1u] = IR_NONE;
+        return;
+    }
+    uint32_t n = n_rows[0], lo = name_rows_lo(sorted, n, keys[g]), hi = name_rows_hi(sorted, n, keys[g]);
+    trows[2u * s] = lo; trows[2u * s + 1u] = hi;
+    uint32_t slot = gslot[j] + (s - gap_at[j]);
+    out[s] = visible_at(sorted, perm, name_keys, values, lo, hi, keys[g], slot, unit_floor(floors, n_units, slot), bad);
+}
+
+// --- Expansion -----------------------------------------------------------------------------------
+//
+// The top level is the active stretches' tokens, one thread a token (a "top token" `s`, the
+// lookups' index), read in place through `text_nodes`. The expansion is the loop's
+// (`pp_loop.uglykl`, decision 0588): a piece a thread, counted, placed, written.
+
+// Why a unit is refused (`ctl[2]`); `X_ROOM` reruns it at the next rung.
+#define X_BUILTIN (1u)
+#define X_PAST_END (4u)
+#define X_DEPTH (16u)
+#define X_ROOM (32u)
+#define X_QUEUE (64u)
+#define X_ACROSS (256u)
+#define X_VA_OPT (512u)
+#define X_RELEX (1024u)
+#define X_SPLICE (2048u)
+// `#` or `##` of `__COUNTER__`'s value (a macro's argument that expanded to it): its digits are
+// written once the pass's uses are placed, after the pastes read them (decision 0485 §3).
+#define X_COUNTER_SPELLED (8192u)
+// A `_Pragma` row the device cannot place (decision 0485 §2): a name its own invocation pops
+// read in it, two rows of one name from one invocation, a row from a directive's line, a name
+// with an escape.
+#define X_PRAGMA (16384u)
+// A top's items past the work bound (`Ar::work`, `WORDS` 14): an expansion that would hold a
+// launch too long. Not room: no store ran out, so no rung is larger for it (decision 0486 §10).
+#define X_WORK (32768u)
+// A token's flags: painted (never a candidate again); space before it (or a line's start).
+#define T_NOEXP (1u)
+#define T_SPACE (2u)
+// No position.
+#define NO_POS (0xffffffffu)
+// A placemarker (an empty argument beside `##`), before the pastes.
+#define PLACEMARKER (0xffffffffu)
+// A ref to a scratch token (made by `#`, `##`), not a tape node.
+#define SCRATCH (0x80000000u)
+typedef struct PxScratch { uint32_t start, end, kind; } PxScratch;
+
+UKL_INLINE void px_refuse(PP_GLOBAL uint32_t* ctl, uint32_t why) { ukl_atomic_or(&ctl[2], why); }
+
+// Reading a node of the unit: its file's tape and the node in it.
+typedef struct At { Tape t; PpFile f; uint32_t i; } At;
+UKL_INLINE At node_at(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, uint32_t n_files, uint32_t g) {
+    uint32_t f = file_of(bases, n_files, g);
+    At a;
+    a.f = files[f];
+    a.t = tape_at(data, files, f);
+    a.i = g - bases[f];
+    return a;
+}
+
+UKL_INLINE uint32_t top_end(PP_GLOBAL const uint32_t* gat, uint32_t n_gaps, uint32_t n_toks, uint32_t s) {
+    uint32_t j = pb_item_of(gat, n_gaps, s);
+    return j + 1u < n_gaps ? gat[j + 1u] : n_toks;
+}
+
+// How far a top call reads (decision 0467 §6): in the text, a run of its file's stretches with
+// nothing of another file between (a call's arguments go on past a directive, not into an
+// included file nor past their file's end: `lex_raw` while collecting); in a directive's line,
+// the line. `runs` 0 for the lines; else each stretch's run (`rstart`: it starts one; `runx`
+// their scan), each run's end, each stretch's instance, and each stretch's slot.
+typedef struct Scope {
+    uint32_t runs;
+    PP_GLOBAL const uint32_t* rstart; PP_GLOBAL const uint32_t* runx; PP_GLOBAL const uint32_t* run_end;
+    PP_GLOBAL const uint32_t* tinst; PP_GLOBAL const uint32_t* gslot;
+} Scope;
+UKL_INLINE Scope mk_scope(uint32_t runs, PP_GLOBAL const uint32_t* rstart, PP_GLOBAL const uint32_t* runx, PP_GLOBAL const uint32_t* run_end, PP_GLOBAL const uint32_t* tinst, PP_GLOBAL const uint32_t* gslot) {
+    Scope c;
+    c.runs = runs; c.rstart = rstart; c.runx = runx; c.run_end = run_end; c.tinst = tinst; c.gslot = gslot;
+    return c;
+}
+
+// Top token `s`'s slot: in the text its own (its stretch's first and its place in it), in a
+// directive's line its directive's.
+UKL_INLINE uint32_t top_slot(Scope c, PP_GLOBAL const uint32_t* gat, uint32_t n_gaps, uint32_t s) {
+    uint32_t p = pb_item_of(gat, n_gaps, s);
+    return c.gslot[p] + (c.runs != 0u ? s - gat[p] : 0u);
+}
+
+// The text pass's facts (decision 0485): the rows its `_Pragma`s make (`sk` the sort key, `nk` the
+// name's key, `ty` push or pop), its `once` marks (`of` the file, `os` the slot), and the
+// `__COUNTER__` uses' places (`cslot`, `csub`: the sub-place and the rank in its invocation,
+// `cunit`; the text's from 0, the lines' from `cap`). `n`: [0] rows, [1] marks, [2] the text's
+// uses, [3] the lines', [4, 5] the facts' key, [6, 7] the last text pass's, [8] the key changed.
+// `rtypes` the table's rows' types.
+typedef struct Tf {
+    PP_GLOBAL uint64_t* sk; PP_GLOBAL uint64_t* nk; PP_GLOBAL uint32_t* ty;
+    PP_GLOBAL uint32_t* of; PP_GLOBAL uint32_t* os;
+    PP_GLOBAL uint32_t* cslot; PP_GLOBAL uint32_t* csub; PP_GLOBAL uint32_t* cunit;
+    PP_GLOBAL uint32_t* n; uint32_t cap;
+    PP_GLOBAL const uint32_t* rtypes;
+    // Each directive word's line read (an arm after its chain's taken one is not).
+    PP_GLOBAL const uint32_t* lread;
+} Tf;
+UKL_INLINE Tf mk_tf(PP_GLOBAL uint64_t* sk, PP_GLOBAL uint64_t* nk, PP_GLOBAL uint32_t* ty, PP_GLOBAL uint32_t* of, PP_GLOBAL uint32_t* os, PP_GLOBAL uint32_t* cslot,
+                    PP_GLOBAL uint32_t* csub, PP_GLOBAL uint32_t* cunit, PP_GLOBAL uint32_t* n, uint32_t cap, PP_GLOBAL const uint32_t* rtypes,
+                    PP_GLOBAL const uint32_t* lread) {
+    Tf t;
+    t.sk = sk; t.nk = nk; t.ty = ty; t.of = of; t.os = os; t.cslot = cslot; t.csub = csub; t.cunit = cunit; t.n = n; t.cap = cap; t.rtypes = rtypes; t.lread = lread;
+    return t;
+}
+
+// The unit, as every expansion kernel reads it.
+// A key over bytes given a piece at a time (`name_key`'s: the count first, then 8 bytes a word).
+typedef struct KeyAcc { uint64_t h, w; uint32_t m; } KeyAcc;
+UKL_INLINE KeyAcc ka_new(uint32_t len) { KeyAcc a; a.h = 0x9e3779b97f4a7c15ul ^ ((uint64_t)(len)); a.w = 0ul; a.m = 0u; return a; }
+UKL_INLINE void ka_byte(UKL_PRIVATE KeyAcc* a, uint8_t c) {
+    a->w |= ((uint64_t)(c)) << (8u * a->m);
+    if (++a->m == 8u) { a->h = key_mix(a->h, a->w); a->w = 0ul; a->m = 0u; }
+}
+UKL_INLINE uint64_t ka_end(KeyAcc a) {
+    uint64_t h = a.m != 0u ? key_mix(a.h, a.w) : a.h;
+    h *= 0xc4ceb9fe1a85ec53ul;
+    return h ^ (h >> 29);
+}
+
+typedef struct Ux {
+    UKL_GLOBAL const PpFile* files; PpData data; PP_GLOBAL const uint32_t* bases; uint32_t n_files;
+    PP_GLOBAL const uint64_t* keys; PP_GLOBAL const PpDef* defs; PP_GLOBAL const uint32_t* items;
+    // Each body leaf's place in a `__VA_OPT__` (`pd_va_opt`), and its name's rows (`pd_item_rows`).
+    PP_GLOBAL const uint32_t* vai; PP_GLOBAL const uint32_t* irows;
+    // A top token's name's rows (`TROWS`, as `IROWS` a body item's), the text's or the tests' lines'.
+    PP_GLOBAL const uint32_t* trows;
+    // The tokens' store's columns (`Ar`'s, `tok_cap` words each): the leaves of the requests' results that the
+    // output's order names (decision 0613 §6), read where they are (`ov_tok`).
+    PP_GLOBAL const uint32_t* toks; uint32_t tok_cap;
+    // Each top token's node (`TOPNODE`, `pe_lookups`; a line's are `IF_NODES`): `top_ref` without a
+    // search of the stretches.
+    PP_GLOBAL const uint32_t* tnode;
+    PP_GLOBAL const uint64_t* sorted; PP_GLOBAL const uint32_t* perm; uint32_t n_rows; PP_GLOBAL const uint64_t* name_keys; PP_GLOBAL const uint32_t* values;
+    PP_GLOBAL const uint32_t* text_nodes; PP_GLOBAL const uint32_t* gat; uint32_t n_gaps; PP_GLOBAL const uint32_t* firsts; uint32_t n_toks;
+    PP_GLOBAL const uint8_t* sbytes; PP_GLOBAL const PxScratch* stoks; uint32_t relex_options;
+    PP_GLOBAL const uint32_t* floors; uint32_t n_units;
+    // Each top stretch's instance, the include tree, each unit's main file.
+    PP_GLOBAL const uint32_t* tinst; PP_GLOBAL const PpNode* nodes; PP_GLOBAL const uint32_t* unit_file;
+    // The dialect's operators by their names' keys (their kinds), and the configuration's answers.
+    PP_GLOBAL const uint64_t* op_keys; PP_GLOBAL const uint32_t* op_kinds; uint32_t n_ops;
+    PP_GLOBAL const uint64_t* feat_keys; PP_GLOBAL const uint64_t* feat_vals; uint32_t n_feat;
+    // `#line`'s rows: each top stretch's latest before it (its word + 1, 0 none) and latest with a
+    // file, each row's offset, and the rows' first scratch token (two a word: its literals).
+    PP_GLOBAL const uint32_t* tline; PP_GLOBAL const uint32_t* tlinen; PP_GLOBAL const uint32_t* ldelta; uint32_t lt0;
+    Scope sc;
+} Ux;
+
+// Whether `p[0..n)` holds a line splice (`\`, blanks, a newline): its phase-2 spelling differs.
+UKL_INLINE bool has_splice(PP_GLOBAL const uint8_t* p, uint32_t n) {
+    for (uint32_t b = 0u; b < n; b++) {
+        if (p[b] != ((uint8_t)('\\'))) continue;
+        uint32_t k = b + 1u;
+        while (k < n && (p[k] == ((uint8_t)(' ')) || p[k] == ((uint8_t)('\t')) || p[k] == 0x0bu || p[k] == 0x0cu)) k++;
+        if (k < n && (p[k] == ((uint8_t)('\n')) || p[k] == ((uint8_t)('\r')))) return true;
+    }
+    return false;
+}
+
+// A token's bytes and kind: a tape node's in its file's source, a scratch token's in the scratch
+// bytes.
+typedef struct Span { PP_GLOBAL const uint8_t* p; uint32_t len; uint32_t kind; } Span;
+
+// A token's phase-2 bytes into a key (`count` alone: only their count).
+UKL_INLINE uint32_t ka_span(UKL_PRIVATE KeyAcc* a, Span r, bool count) {
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < r.len;) {
+        if (r.p[i] == ((uint8_t)('\\'))) {
+            uint32_t e = splice_end(r.p, i, r.len);
+            if (e != i) { i = e; continue; }
+        }
+        if (!count) ka_byte(a, r.p[i]);
+        n++;
+        i++;
+    }
+    return n;
+}
+UKL_INLINE Span ref_span(Ux u, uint32_t g) {
+    Span r;
+    if ((g & SCRATCH) != 0u) {
+        PxScratch t = u.stoks[g & ~SCRATCH];
+        r.p = u.sbytes + t.start; r.len = t.end - t.start; r.kind = t.kind;
+        return r;
+    }
+    At a = node_at(u.files, u.data, u.bases, u.n_files, g);
+    uint32_t st = node_start(a.t, a.i);
+    r.p = pf_src(u.data, a.f) + st; r.len = node_end(a.t, a.i) - st; r.kind = node_kind(a.t, a.i);
+    return r;
+}
+
+// A name's key: a tape node's, or a scratch token's bytes' (a paste's).
+// Token `g`'s byte if it is a one-byte punctuator, else 0: its key's (`KEY_PUNCT`), no read of the
+// tape; a scratch token's its bytes'.
+UKL_INLINE uint8_t ref_punct(Ux u, uint32_t g) {
+    if ((g & SCRATCH) != 0u) {
+        PxScratch t = u.stoks[g & ~SCRATCH];
+        return t.kind == K_PUNCT && t.end - t.start == 1u ? u.sbytes[t.start] : ((uint8_t)(0));
+    }
+    uint64_t k = u.keys[g];
+    return (k >> 8) == (KEY_PUNCT >> 8) ? (uint8_t)(k & 0xfful) : ((uint8_t)(0));
+}
+UKL_INLINE uint64_t ref_key(Ux u, uint32_t g) {
+    if ((g & SCRATCH) == 0u) return u.keys[g];
+    PxScratch t = u.stoks[g & ~SCRATCH];
+    return name_key((PP_GLOBAL const uint64_t*)u.sbytes, t.start, t.end - t.start);
+}
+
+// Whether a text token of the tape has space before it: a line's first (its `code` node just
+// before it), or a gap of more than line splices after the token before it.
+UKL_INLINE bool top_space(Ux u, uint32_t g) {
+    At a = node_at(u.files, u.data, u.bases, u.n_files, g);
+    if (a.i == 0u) return false;
+    if (node_kind(a.t, a.i - 1u) == K_CODE) return true;
+    return gap_is_space(u.data, a.f, node_end(a.t, a.i - 1u), node_start(a.t, a.i));
+}
+
+UKL_INLINE bool ref_is(Ux u, uint32_t g, uint8_t c) {
+    Span r = ref_span(u, g);
+    return r.kind == K_PUNCT && r.len == 1u && r.p[0] == c;
+}
+UKL_INLINE uint32_t ref_kind(Ux u, uint32_t g) { return ref_span(u, g).kind; }
+// A paren's depth change.
+UKL_INLINE uint32_t paren_delta(Ux u, uint32_t g) {
+    Span r = ref_span(u, g);
+    if (r.kind != K_PUNCT || r.len != 1u) return 0u;
+    return r.p[0] == ((uint8_t)('(')) ? 1u : r.p[0] == ((uint8_t)(')')) ? 0xffffffffu : 0u;
+}
+
+// The arena, as the loop reads it.
+typedef struct Ar {
+    // The pieces' columns (decision 0520): each one's source, length and flags, start, origin.
+    PP_GLOBAL uint32_t* psrc; PP_GLOBAL uint32_t* pn; PP_GLOBAL uint32_t* pst; PP_GLOBAL uint32_t* pexp; PP_GLOBAL uint32_t* pxp;
+    PP_GLOBAL uint32_t* out; PP_GLOBAL uint32_t* ctl;
+    uint32_t tok_cap, out_cap;
+    PP_GLOBAL uint8_t* sbytes; PP_GLOBAL PxScratch* stoks; uint32_t sb_cap, st_cap;
+    // `__COUNTER__`'s uses (`CNT`: whether they are counted, their count, each one's list and
+    // scratch token), and their room.
+    PP_GLOBAL uint32_t* cnt; uint32_t cnt_cap;
+    Tf tf;
+    // The loop's queue and its pieces' words (`LPQ`, decision 0613 §4: `lp_wq`), for tops of `lpq_top` tokens at most.
+    PP_GLOBAL uint32_t* lpq; uint32_t lpq_top;
+} Ar;
+
+// Whether the sorted table has a pop of `key` at exactly `slot`: one a `_Pragma` of the invocation
+// whose lists look names up there made (decision 0485 §2).
+UKL_INLINE bool px_pops_at(Ux u, Tf tf, uint32_t lo, uint32_t hi, uint64_t key, uint32_t slot) {
+    uint64_t q = (key & 0xffffffff00000000ul) | ((uint64_t)(slot));
+    uint32_t c = pb_lower_bound_in(u.sorted, lo, hi, q);
+    for (uint32_t k = 0u; k < 8u && c + k < hi && u.sorted[c + k] == q; k++)
+        if (u.name_keys[u.perm[c + k]] == key && tf.rtypes[u.perm[c + k]] == RT_POP) return true;
+    return false;
+}
+
+// A name's answer at `slot` (`visible_walk`'s) and whether the invocation pops it there (`px_pops_at`'s),
+// from the rows `[lo, hi)` of its key's upper half (`lo` a row of the sort, not `IR_NONE`). A name has a few
+// rows in a unit: at most `PX_LOOK_ROWS`, every row and its permutation are read at once, then every row's
+// name, value and type at once, and the answer is the latest row before `slot` (at or past `floor`, or of
+// slot 0) of the name, past a `V_SKIP`: two reads deep, where the walk and the pops' search each read
+// one after the other. Past them, the walk and the search. `over`: the walk past its bound (`WALK`).
+#define PX_LOOK_ROWS (8u)
+#define PX_LOOK_LOAD(i) \
+    uint32_t r##i = lo + ukl_min(i##u, n - 1u); \
+    uint64_t s##i = u.sorted[r##i]; uint32_t p##i = u.perm[r##i];
+#define PX_LOOK_ROW(i) \
+    { \
+        uint64_t nk = u.name_keys[p##i]; uint32_t v = u.values[p##i]; uint32_t rt = tf.rtypes[p##i]; \
+        uint32_t at = (uint32_t)(s##i); \
+        bool in = i##u < n && nk == key; \
+        if (in && s##i < q && (at == 0u || at >= floor) && v != V_SKIP) { m = v; found = true; } \
+        if (in && s##i == q && rt == RT_POP) *pops = true; \
+    }
+UKL_INLINE uint32_t px_look(Ux u, Tf tf, uint32_t lo, uint32_t hi, uint64_t key, uint32_t slot, uint32_t floor, UKL_PRIVATE bool* over, UKL_PRIVATE bool* pops) {
+    *over = false; *pops = false;
+    uint32_t n = hi - lo;
+    if (n == 0u) return L_NONE;
+    if (n > PX_LOOK_ROWS) {
+        uint32_t w = visible_walk(u.sorted, u.perm, u.name_keys, u.values, lo, hi, key, slot, floor, over);
+        *pops = px_pops_at(u, tf, lo, hi, key, slot);
+        return w;
+    }
+    uint64_t q = (key & 0xffffffff00000000ul) | ((uint64_t)(slot));
+    PX_LOOK_LOAD(0) PX_LOOK_LOAD(1) PX_LOOK_LOAD(2) PX_LOOK_LOAD(3) PX_LOOK_LOAD(4) PX_LOOK_LOAD(5) PX_LOOK_LOAD(6) PX_LOOK_LOAD(7)
+    uint32_t m = 0u;
+    bool found = false;
+    PX_LOOK_ROW(0) PX_LOOK_ROW(1) PX_LOOK_ROW(2) PX_LOOK_ROW(3) PX_LOOK_ROW(4) PX_LOOK_ROW(5) PX_LOOK_ROW(6) PX_LOOK_ROW(7)
+    return !found || m == V_UNDEF ? L_NONE : m;
+}
+
+// --- Pieces (decision 0520) ------------------------------------------------------------------------
+//
+// A list's tokens, an argument's expansion and a join are each an array of pieces: runs of tokens
+// that already exist, read in place, never copied. A piece's source (`psrc`: its kind, and a
+// body's definition), its first token there (`pst`), its length and flags (`pn`), its place (`pat`:
+// the tokens before it in its array) and the origin `__LINE__` reads for its tokens (`pexp`, as a
+// token's `texp` was: 0 each its own). A piece never names a list: a range of a list's pieces is
+// copied as the pieces of the inputs they cover, so a read is one search, and a dead list's pieces
+// go back to the pool whatever reads what it made.
+#define P_TOP (0u << 30)
+#define P_BODY (1u << 30)
+#define P_REF (2u << 30)
+#define P_KIND (3u << 30)
+// All its tokens painted; its first token's space set here (to `PF_SP`), not its source's; a body's
+// `##` (an operator, before the pastes).
+#define PF_NOEXP (1u << 24)
+#define PF_SPSET (1u << 25)
+#define PF_SP (1u << 26)
+
+// A token as a piece array reads it: its ref, its flags (`T_SPACE`, `T_NOEXP`), its origin.
+typedef struct Tk { uint32_t ref, flags, exp; } Tk;
+
+// Token `o` of piece `i` of the output's five columns from `cols`, `cap` words each: every reader
+// of a piece decodes it here.
+UKL_INLINE Tk pc_tok_in(Ux u, PP_GLOBAL const uint32_t* cols, uint32_t cap, uint32_t i, uint32_t o) {
+    uint32_t src = cols[i], n = cols[cap + i], st = cols[2u * cap + i] + o, kind = src & P_KIND;
+    Tk t;
+    t.exp = cols[4u * cap + i];
+    t.flags = (n & PF_NOEXP) != 0u ? T_NOEXP : 0u;
+    bool sp = (n & PF_SP) != 0u;
+    if (kind == P_TOP) {
+        t.ref = u.tnode[st];
+        if (o != 0u || (n & PF_SPSET) == 0u) sp = top_space(u, t.ref);
+    } else if (kind == P_BODY) {
+        PpDef d = u.defs[src & ~P_KIND];
+        t.ref = d.body + st;
+        if (o != 0u || (n & PF_SPSET) == 0u) sp = (u.items[d.ifirst + st] & I_SPACE) != 0u;
+    } else {
+        t.ref = st;
+    }
+    if (sp) t.flags |= T_SPACE;
+    return t;
+}
+
+// The output (decision 0520 §3): its `np` pieces in five columns from `out`, `cap` words each (and
+// their order, the sixth, the loop's chunks, the seventh: `lp_flush`, and by the order, a leaf's shift of the text's
+// tokens, the eighth, and each one's place, the ninth: `lp_roll_place`), the top level's runs and each call's
+// expansion. Token `k` of it: its piece found by its place.
+// `ci`: the piece a reader read last (its number in the order, `OV_NONE` none), its first token's place
+// `cp` and its tokens `cn`: a reader walks forward, so a token is in it or the next, a jump ahead a
+// gallop from it, and only a jump back a search of them all.
+#define OV_NONE (0xffffffffu)
+typedef struct Ov { PP_GLOBAL const uint32_t* cols; uint32_t cap, np, ci, cp, cn; } Ov;
+UKL_INLINE Ov ov_new(PP_GLOBAL const uint32_t* cols, uint32_t cap, uint32_t np) {
+    Ov o; o.cols = cols; o.cap = cap; o.np = ukl_min(np, cap); o.ci = OV_NONE; o.cp = 0u; o.cn = 0u;
+    return o;
+}
+// The pieces are where the loop made them, in its order by `ORDER` (the sixth column, `lp_roll_place`), their
+// places by it (the ninth).
+UKL_INLINE void ov_at(UKL_PRIVATE Ov* o, uint32_t i) {
+    PP_GLOBAL const uint32_t* pat = o->cols + 8u * o->cap;
+    o->ci = i; o->cp = pat[i];
+    o->cn = i + 1u < o->np ? pat[i + 1u] - o->cp : 0xffffffffu - o->cp;
+}
+// Token `k` of a leaf of a request's result (the order's entry `cap` past its own in the tokens' store, decision
+// 0613 §6): a piece of the text or a body (a span: its tokens from its start, its first's space its own where set)
+// or one token; a leaf of the text moved by its occurrence's shift (`shift`, the order's eighth column).
+UKL_INLINE Tk ov_leaf(Ux u, uint32_t x, uint32_t k, uint32_t shift) {
+    uint32_t tc = u.tok_cap;
+    uint32_t src = u.toks[x], fl = u.toks[tc + x], st = u.toks[2u * tc + x];
+    Tk t;
+    t.exp = 0u; t.flags = 0u;
+    uint32_t kind = src & P_KIND, sub = src & ~P_KIND;
+    bool span = kind == (3u << 30);
+    if (span) { kind = sub == 0x3fffffffu ? P_TOP : P_BODY; st += k; fl = k == 0u ? (fl & 15u) : 0u; }
+    else t.flags = fl & T_NOEXP;
+    if (kind == P_TOP) st += shift;
+    // Its space: set (`LT_SPSET`, 4) or its source's.
+    bool sp = (fl & 4u) != 0u ? (fl & T_SPACE) != 0u : false;
+    if (kind == P_TOP) {
+        t.ref = u.tnode[st];
+        if ((fl & 4u) == 0u) sp = top_space(u, t.ref);
+    } else if (kind == P_BODY) {
+        PpDef d = u.defs[(span ? sub : src) & ~P_KIND];
+        t.ref = d.body + st;
+        if ((fl & 4u) == 0u) sp = (u.items[d.ifirst + st] & I_SPACE) != 0u;
+    } else {
+        t.ref = st;
+        if ((fl & 4u) == 0u) sp = (fl & T_SPACE) != 0u;
+    }
+    if (sp) t.flags |= T_SPACE;
+    return t;
+}
+UKL_INLINE bool ov_in(UKL_PRIVATE const Ov* o, uint32_t k) { return o->ci != OV_NONE && k >= o->cp && k - o->cp < o->cn; }
+UKL_INLINE Tk ov_tok(Ux u, UKL_PRIVATE Ov* o, uint32_t k) {
+    if (!ov_in(o, k) && o->ci != OV_NONE && o->ci + 1u < o->np && k >= o->cp) ov_at(o, o->ci + 1u);
+    if (!ov_in(o, k)) {
+        PP_GLOBAL const uint32_t* pat = o->cols + 8u * o->cap;
+        uint32_t lo = 0u, hi = o->np;
+        // Forward of the piece read last (a reader's window ahead): galloped from it, then searched.
+        if (o->ci != OV_NONE && k >= o->cp) {
+            lo = o->ci;
+            for (uint32_t d = 1u; d < 32u && lo + d < o->np; d *= 2u) {
+                if (pat[lo + d] > k) { hi = lo + d; break; }
+                lo += d;
+            }
+        }
+        for (uint32_t step = 0u; step < 32u && hi - lo > 1u; step++) {
+            uint32_t mid = (lo + hi) / 2u;
+            if (pat[mid] <= k) lo = mid; else hi = mid;
+        }
+        ov_at(o, lo);
+    }
+    uint32_t e = o->cols[5u * o->cap + o->ci];
+    if (e >= o->cap) return ov_leaf(u, e - o->cap, k - o->cp, o->cols[7u * o->cap + o->ci]);
+    return pc_tok_in(u, o->cols, o->cap, e, k - o->cp);
+}
+UKL_INLINE uint32_t ov_ref(Ux u, UKL_PRIVATE Ov* o, uint32_t k) { return ov_tok(u, o, k).ref; }
+UKL_INLINE uint32_t ov_flags(Ux u, UKL_PRIVATE Ov* o, uint32_t k) { return ov_tok(u, o, k).flags; }
+
+// A number token in the scratch: its ref.
+UKL_INLINE uint32_t px_number(Ar a, uint32_t value) {
+    uint32_t nd = 1u;
+    for (uint32_t v = value; v >= 10u; v /= 10u) nd++;
+    uint32_t base = ukl_atomic_add(&a.ctl[4], nd), id = ukl_atomic_add(&a.ctl[5], 1u);
+    if (base + nd > a.sb_cap || id >= a.st_cap) {
+        px_refuse(a.ctl, X_ROOM);
+        return SCRATCH;
+    }
+    uint32_t v = value;
+    for (uint32_t q = 0u; q < nd; q++) { a.sbytes[base + nd - 1u - q] = ((uint8_t)('0' + v % 10u)); v /= 10u; }
+    a.stoks[id].start = base; a.stoks[id].end = base + nd; a.stoks[id].kind = K_NUMBER;
+    return SCRATCH | id;
+}
+
+// Whether `p[i..n)` starts with the word of `m` bytes (at most 16) `w0`, `w1` hold (little-endian),
+// not followed by a name's character.
+UKL_INLINE bool px_word_at(PP_GLOBAL const uint8_t* p, uint32_t i, uint32_t n, uint64_t w0, uint64_t w1, uint32_t m) {
+    if (i + m > n) return false;
+    for (uint32_t k = 0u; k < m; k++) {
+        uint8_t c = (uint8_t)((k < 8u ? w0 >> (8u * k) : w1 >> (8u * (k - 8u))) & 0xfful);
+        if (p[i + k] != c) return false;
+    }
+    if (i + m == n) return true;
+    uint8_t c = p[i + m];
+    return !((c >= ((uint8_t)('a')) && c <= ((uint8_t)('z'))) || (c >= ((uint8_t)('A')) && c <= ((uint8_t)('Z'))) || (c >= ((uint8_t)('0')) && c <= ((uint8_t)('9'))) || c == ((uint8_t)('_')));
+}
+
+// Whether `p[i]` is a blank of a pragma's text, and the index past the blanks from `i`.
+UKL_INLINE uint32_t px_blanks(PP_GLOBAL const uint8_t* p, uint32_t i, uint32_t n) {
+    while (i < n && (p[i] == ((uint8_t)(' ')) || p[i] == ((uint8_t)('\t')))) i++;
+    return i;
+}
+
+// Whether `ref` is a `__COUNTER__` use's token of this pass (its digits not yet written).
+UKL_INLINE bool px_is_counter(Ar a, uint32_t ref) {
+    if ((ref & SCRATCH) == 0u || ref == PLACEMARKER) return false;
+    uint32_t id = ref & ~SCRATCH, n = ukl_min(a.cnt[1], a.cnt_cap);
+    if (id >= a.st_cap || a.stoks[id].kind != K_NUMBER) return false;
+    for (uint32_t k = 0u; k < n; k++) if (a.cnt[3u + 2u * k] == id) return true;
+    return false;
+}
+
+// Whether `c` is a byte of an identifier past its first (the relexer's, without `$`).
+UKL_INLINE bool px_ident_byte(uint8_t c) {
+    return (c >= ((uint8_t)('a')) && c <= ((uint8_t)('z'))) || (c >= ((uint8_t)('A')) && c <= ((uint8_t)('Z'))) || (c >= ((uint8_t)('0')) && c <= ((uint8_t)('9'))) || c == ((uint8_t)('_'));
+}
+
+// The paste of an identifier and identifier bytes (no splice, no `$`): an identifier, the
+// relexer's verdict without it. Where a definition visible at `slot` has that name, its name's
+// ref is the paste's, and no scratch bytes are made: Boost's loops paste the same few hundred
+// names tens of thousands of times a line (`BOOST_PP_WHILE_ ## n`), which the scratch bytes,
+// given back by nothing, held (decision 0486 §10). `NO_POS` where not.
+UKL_INLINE uint32_t px_paste_name(Ux u, Span x, Span y, uint32_t slot, PP_GLOBAL uint32_t* bad) {
+    if (x.kind != K_IDENTIFIER || x.len == 0u || y.len == 0u) return NO_POS;
+    KeyAcc k = ka_new(x.len + y.len);
+    for (uint32_t b = 0u; b < x.len; b++) {
+        if (!px_ident_byte(x.p[b])) return NO_POS;
+        ka_byte(&k, x.p[b]);
+    }
+    for (uint32_t b = 0u; b < y.len; b++) {
+        if (!px_ident_byte(y.p[b])) return NO_POS;
+        ka_byte(&k, y.p[b]);
+    }
+    uint32_t m = visible(u.sorted, u.perm, u.n_rows, u.name_keys, u.values, u.floors, u.n_units, ka_end(k), slot, bad);
+    if (m >= L_DEFS) return NO_POS;
+    uint32_t g = u.defs[m].name;
+    Span d = ref_span(u, g);
+    if (d.len != x.len + y.len) return NO_POS;
+    for (uint32_t b = 0u; b < x.len; b++) if (d.p[b] != x.p[b]) return NO_POS;
+    for (uint32_t b = 0u; b < y.len; b++) if (d.p[x.len + b] != y.p[b]) return NO_POS;
+    return g;
+}
+
+// `l ## r` (one thread), in a list at `slot`: a placemarker gives the other (the left's space
+// kept); a definition's name where the two spell one (`px_paste_name`); else the two spellings
+// joined in the scratch bytes, and the relexer's verdict: one token (a scratch token of its
+// kind, with the left's space), or none (`ok` false: both stay).
+UKL_INLINE uint32_t px_paste(Ux u, Ar a, uint32_t l, uint32_t lf, uint32_t r, uint32_t rf, uint32_t slot, UKL_PRIVATE uint32_t* out_f, UKL_PRIVATE bool* ok) {
+    *ok = true;
+    if (r == PLACEMARKER) { *out_f = lf; return l; }
+    if (l == PLACEMARKER) { *out_f = (rf & ~T_SPACE) | (lf & T_SPACE); return r; }
+    if (px_is_counter(a, l) || px_is_counter(a, r)) { px_refuse(a.ctl, X_COUNTER_SPELLED); *ok = false; return l; }
+    Span x = ref_span(u, l), y = ref_span(u, r);
+    uint32_t named = px_paste_name(u, x, y, slot, a.ctl + 2);
+    if (named != NO_POS) { *out_f = lf & T_SPACE; return named; }
+    uint32_t n = x.len + y.len;
+    uint32_t base = ukl_atomic_add(&a.ctl[4], n);
+    if (base + n > a.sb_cap) { px_refuse(a.ctl, X_ROOM); *ok = false; return l; }
+    for (uint32_t b = 0u; b < x.len; b++) a.sbytes[base + b] = x.p[b];
+    for (uint32_t b = 0u; b < y.len; b++) a.sbytes[base + x.len + b] = y.p[b];
+    // A line splice inside: its phase-2 spelling is the CPU's.
+    if (has_splice(a.sbytes + base, n)) { px_refuse(a.ctl, X_SPLICE); *ok = false; return l; }
+    uint32_t kind = relex(a.sbytes + base, n, u.relex_options);
+    if (kind == RELEX_REFUSED) { px_refuse(a.ctl, X_RELEX); *ok = false; return l; }
+    if (kind == RELEX_NONE) { *ok = false; return l; }
+    uint32_t id = ukl_atomic_add(&a.ctl[5], 1u);
+    if (id >= a.st_cap) { px_refuse(a.ctl, X_ROOM); *ok = false; return l; }
+    a.stoks[id].start = base; a.stoks[id].end = base + n; a.stoks[id].kind = kind;
+    *out_f = lf & T_SPACE;
+    return SCRATCH | id;
+}
+
+// --- The built-ins ---------------------------------------------------------------------------------
+
+// The physical line of tape node `g` (from 1): by its file's tape's newline index (decision
+// 0468 §2).
+UKL_INLINE uint32_t px_line(Ux u, uint32_t g) {
+    At at = node_at(u.files, u.data, u.bases, u.n_files, g);
+    return tape_line_of(at.t, node_start(at.t, at.i)) + 1u;
+}
+
+// A `__COUNTER__` use's number token: room for its value's digits (written when the uses are
+// ranked, `px_counter_value`).
+#define CNT_DIGITS (10u)
+
+// The uses of both passes (the other's from its last run) in one order, by their unit, slot
+// and place there: a sort by the place, then a stable one by the unit and slot (`px_cv_*`); each
+// one's rank the uses before its run of equals in its unit's.
+UKL_INLINE uint32_t px_cv_f(Tf tf, uint32_t m0, uint32_t c) { return c < m0 ? c : tf.cap + (c - m0); }
+UKL_INLINE void px_cv_key(Tf tf, uint32_t m0, uint32_t m, PP_GLOBAL uint64_t* keys, uint32_t c) {
+    if (c >= m) return;
+    uint32_t f = px_cv_f(tf, m0, c);
+    keys[c] = tf.cslot[f] == PP_NONE ? 0xfffffffful : (uint64_t)(tf.csub[f]);
+}
+UKL_INLINE void px_cv_key2(Tf tf, uint32_t m0, uint32_t m, PP_GLOBAL uint64_t* keys, PP_GLOBAL const uint32_t* perm, uint32_t p) {
+    if (p >= m) return;
+    uint32_t f = px_cv_f(tf, m0, perm[p]), sl = tf.cslot[f];
+    keys[p] = sl == PP_NONE ? 0xfffffffffffffffful : ((((uint64_t)(tf.cunit[f])) << 32) | (uint64_t)(sl));
+}
+UKL_INLINE void px_cv_heads(Tf tf, uint32_t m0, uint32_t m, PP_GLOBAL const uint32_t* perm, PP_GLOBAL uint32_t* run, PP_GLOBAL uint32_t* unit, PP_GLOBAL uint32_t* heads, uint32_t p) {
+    if (p >= m) return;
+    heads[p] = p == 0u ? 1u : 0u;
+    if (p == 0u) { run[p] = 0u; unit[p] = 0u; return; }
+    uint32_t f = px_cv_f(tf, m0, perm[p]), b = px_cv_f(tf, m0, perm[p - 1u]);
+    bool su = tf.cunit[f] == tf.cunit[b];
+    run[p] = su && tf.cslot[f] == tf.cslot[b] && tf.csub[f] == tf.csub[b] ? 0u : p;
+    unit[p] = su ? 0u : p;
+}
+UKL_INLINE void px_cv_rank(uint32_t m, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* run, PP_GLOBAL const uint32_t* unit, PP_GLOBAL uint32_t* rank, uint32_t p) {
+    if (p < m) rank[perm[p]] = run[p] - unit[p];
+}
+
+// `__COUNTER__`'s use `i` of this pass: its value (its rank, `px_cv_*`), its digits written.
+UKL_INLINE void px_counter_value(Tf tf, PP_GLOBAL const uint32_t* cnt, uint32_t cnt_cap, uint32_t part, PP_GLOBAL PxScratch* stoks, PP_GLOBAL uint8_t* sbytes, PP_GLOBAL const uint32_t* ranks, uint32_t i) {
+    uint32_t n = ukl_min(cnt[1], cnt_cap);
+    if (i >= n) return;
+    uint32_t e = part * tf.cap + i;
+    if (tf.cslot[e] == PP_NONE) return;
+    uint32_t rank = ranks[part == 0u ? i : ukl_min(tf.n[2], tf.cap) + i];
+    PxScratch t = stoks[cnt[3u + 2u * i]];
+    uint32_t nd = 1u;
+    for (uint32_t v = rank; v >= 10u; v /= 10u) nd++;
+    uint32_t v = rank;
+    for (uint32_t q = 0u; q < nd; q++) { sbytes[t.start + nd - 1u - q] = ((uint8_t)('0' + v % 10u)); v /= 10u; }
+    stoks[cnt[3u + 2u * i]].end = t.start + nd;
+}
+
+// The text pass's facts into the next iteration (decision 0485 §1): row `k` into the table, after
+// the directives' (`at` its first place there).
+UKL_INLINE void tf_row(Tf tf, PP_GLOBAL uint64_t* sort_keys, PP_GLOBAL uint64_t* name_keys, PP_GLOBAL uint32_t* values, PP_GLOBAL uint32_t* types, uint32_t at, uint32_t k) {
+    if (k >= ukl_min(tf.n[0], tf.cap)) return;
+    // A void row (`lp_void`): a push of no name, past every key's slots.
+    bool void_ = (tf.ty[k] & 3u) == 0u;
+    sort_keys[at + k] = void_ ? 0xfffffffffffffffful : tf.sk[k];
+    name_keys[at + k] = void_ ? 0ul : tf.nk[k];
+    values[at + k] = V_UNDEF;
+    types[at + k] = void_ ? RT_PUSH : (tf.ty[k] & 3u);
+}
+// Mark `k`, its file not entered again past its slot.
+UKL_INLINE void tf_once(Tf tf, PP_GLOBAL uint32_t* once, uint32_t k) {
+    if (k < ukl_min(tf.n[1], tf.cap)) ukl_atomic_min(&once[tf.of[k]], tf.os[k]);
+}
+// Fact `k`'s part of the facts' key (a sum, so the order they were written in does not count):
+// the rows, the marks, and the text's uses where a line counts (only the lines read them). Two
+// rows of one name at one slot are refused: their order is the rescan's.
+UKL_INLINE void tf_key(Tf tf, PP_GLOBAL uint32_t* ctl, uint32_t k) {
+    uint32_t nr = ukl_min(tf.n[0], tf.cap), no = ukl_min(tf.n[1], tf.cap), nu = tf.n[3] != 0u ? ukl_min(tf.n[2], tf.cap) : 0u;
+    uint64_t h = 0ul;
+    if (k < nr) {
+        // A void row is none (`lp_void`).
+        if ((tf.ty[k] & 3u) == 0u) return;
+        h = key_mix(key_mix(0x51ul, tf.sk[k]), tf.nk[k] ^ ((uint64_t)(tf.ty[k] & 3u)));
+        for (uint32_t j = 0u; j < k; j++) if ((tf.ty[j] & 3u) != 0u && tf.sk[j] == tf.sk[k] && tf.nk[j] == tf.nk[k]) px_refuse(ctl, X_PRAGMA);
+    } else if (k < nr + no) {
+        uint32_t j = k - nr;
+        h = key_mix(0x52ul, (((uint64_t)(tf.of[j])) << 32) | ((uint64_t)(tf.os[j])));
+    } else if (k < nr + no + nu) {
+        uint32_t j = k - nr - no;
+        // A use that counts nothing (a line not read, a piece's first reading voided) is none.
+        if (tf.cslot[j] == PP_NONE) return;
+        h = key_mix(key_mix(0x53ul, (((uint64_t)(tf.cslot[j])) << 32) | ((uint64_t)(tf.csub[j]))), (uint64_t)(tf.cunit[j]));
+    } else {
+        return;
+    }
+    ukl_atomic_add(&tf.n[4], (uint32_t)(h));
+    ukl_atomic_add(&tf.n[5], (uint32_t)(h >> 32));
+}
+
+// The arena and the unit as the loop reads them.
+UKL_INLINE void px_make(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const PpDef* defs, PP_GLOBAL const uint32_t* items, PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL const uint64_t* name_keys, PP_GLOBAL const uint32_t* values, PP_GLOBAL const uint32_t* text_nodes, PP_GLOBAL const uint32_t* gat, PP_GLOBAL const uint32_t* n_gaps, PP_GLOBAL const uint32_t* firsts, PP_GLOBAL const uint32_t* n_toks, PP_GLOBAL const uint32_t* tinst, PP_GLOBAL const PpNode* nodes, PP_GLOBAL const uint32_t* unit_file, PP_GLOBAL const uint32_t* tline, PP_GLOBAL const uint32_t* tlinen, Scope sc, Tf tf, PP_GLOBAL uint32_t* cols, PP_GLOBAL uint32_t* out, PP_GLOBAL uint32_t* ctl, PP_GLOBAL const uint32_t* words, PP_GLOBAL PxScratch* scratch, PP_GLOBAL const uint32_t* floors, uint32_t n_units,
+                          PP_GLOBAL const uint64_t* op_keys, PP_GLOBAL const uint32_t* op_kinds, uint32_t n_ops, PP_GLOBAL const uint64_t* feat_keys, PP_GLOBAL const uint64_t* feat_vals, uint32_t n_feat,
+                          PP_GLOBAL uint32_t* cnt, uint32_t cnt_cap, PP_GLOBAL const uint32_t* ldelta, uint32_t lt0, UKL_PRIVATE Ux* uo, UKL_PRIVATE Ar* ao)  {
+    // words: n_files, tok_cap, out_cap (4), the scratch bytes' and tokens' capacities (8, 9).
+    Ux u;
+    u.files = files; u.data = data; u.bases = bases; u.n_files = words[0]; u.keys = keys; u.defs = defs; u.items = items;
+    u.sorted = sorted; u.perm = perm; u.n_rows = n_rows[0]; u.name_keys = name_keys; u.values = values;
+    u.text_nodes = text_nodes; u.gat = gat; u.n_gaps = n_gaps[0]; u.firsts = firsts; u.n_toks = n_toks[0];
+    u.toks = cols; u.tok_cap = words[1];
+    // The scratch: its tokens (`st_cap`, an even number), then its bytes.
+    PP_GLOBAL PxScratch* stoks = scratch;
+    PP_GLOBAL uint8_t* sbytes = (PP_GLOBAL uint8_t*)(scratch + words[9]);
+    u.sbytes = sbytes; u.stoks = stoks; u.relex_options = words[10];
+    u.floors = floors; u.n_units = n_units;
+    u.tinst = tinst; u.nodes = nodes; u.unit_file = unit_file;
+    u.op_keys = op_keys; u.op_kinds = op_kinds; u.n_ops = n_ops; u.feat_keys = feat_keys; u.feat_vals = feat_vals; u.n_feat = n_feat;
+    u.tline = tline; u.tlinen = tlinen; u.ldelta = ldelta; u.lt0 = lt0; u.sc = sc;
+    Ar a;
+    // The pieces' columns, `tok_cap` words each: the source, the length and flags, the start, the
+    // origin (decision 0520), and its expansion (decision 0613 §6).
+    uint32_t tc = words[1];
+    a.psrc = cols; a.pn = cols + tc; a.pst = cols + 2u * tc; a.pexp = cols + 3u * tc; a.pxp = cols + 4u * tc;
+    a.out = out; a.ctl = ctl;
+    a.tok_cap = words[1]; a.out_cap = words[4];
+    a.sbytes = sbytes; a.stoks = stoks; a.sb_cap = words[8]; a.st_cap = words[9];
+    a.cnt = cnt; a.cnt_cap = cnt_cap; a.tf = tf;
+    *uo = u;
+    *ao = a;
+}
+

@@ -1,4 +1,5 @@
 .policy "ruff-pth103-os-makedirs" revision 2
+.engine "0.3.0"
 .description "Use Path.mkdir(parents=True) instead of os.makedirs(); path objects read better than string-based os calls."
 .language python
 .mode steer

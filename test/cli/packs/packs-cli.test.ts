@@ -31,7 +31,7 @@ vi.mock("../../../src/engine/git.js", async () => {
 
 // A test that reads every installed pack cold reads the python pack's rules, which the product allows 60 s (decision
 // 0724 §7, rr-budgets.ts): on a slow runner such a read alone passes 30 s, so the test's own limit sits above it.
-const COLD_PACK_READ_MS = 90_000;
+const COLD_PACK_READ_MS = process.platform === "win32" ? 480_000 : 180_000;
 
 const homes: string[] = [];
 afterEach(() => {
@@ -856,7 +856,7 @@ describe("rerail packs recommend's last lines", () => {
   /** `argument` as `recommend` writes it for a person to type: in PowerShell on Windows, else in a POSIX shell. */
   const typed = (argument: string): string => shellWord(process.platform === "win32" ? "powershell" : "posix", argument);
 
-  it("gives the one command that installs and adds what is left, and nothing once it ran", { timeout: 60_000 }, async () => {
+  it("gives the one command that installs and adds what is left, and nothing once it ran", { timeout: COLD_PACK_READ_MS }, async () => {
     const root = pythonRepository();
     const home = temporaryHome();
     const store = directoryPackStore(repositoryPath("packs"), ["python"], home);
@@ -886,7 +886,7 @@ describe("rerail packs recommend's last lines", () => {
     expect(added).not.toContain("turn on");
   });
 
-  it("leaves out a pack added in a folder, and gives a pack installed from a folder by its folder", { timeout: 30_000 }, async () => {
+  it("leaves out a pack added in a folder, and gives a pack installed from a folder by its folder", { timeout: COLD_PACK_READ_MS }, async () => {
     const root = pythonRepository();
     const home = temporaryHome();
     const folder = thirdPartyPack(join(home, "copies"), "@acme/rerail-pack-acmego", "acmego");

@@ -1,4 +1,5 @@
 .policy "django-practice-fk-id-not-relation" revision 1
+.engine "0.3.0"
 .description "Read a foreign key's value from <field>_id instead of loading the related object to take its id or pk."
 .language python
 .mode steer

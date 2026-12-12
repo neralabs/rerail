@@ -1,4 +1,5 @@
 .policy "n-prefer-global-console" revision 4
+.engine "0.3.0"
 .description "Use the global console instead of importing or requiring the console module; it is always available in Node.js."
 .language typescript
 .mode steer

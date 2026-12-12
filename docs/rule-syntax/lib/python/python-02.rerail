@@ -31,7 +31,7 @@
 #include "python/typing.rerail"
 
 .decl tstr_in(e: node, h: node)
-tstr_in(e, h) :- type_ctx(h), str_node(h), docof(h, d), doc_role(d, "primary"), parsed(h, "annotation", r),
+tstr_in(e, h) :- type_ctx(h), str_node(h), !host_node(h, _), parsed(h, "annotation", r),
     (e = r ; within(e, r)).
 tstr_in(e, h) :- tstr_in(s, h), type_ctx(s), str_node(s), parsed(s, "annotation", r), (e = r ; within(e, r)).
 .decl tstr_node(e: node, s: node)

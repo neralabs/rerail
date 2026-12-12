@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/substr-bad.rerail",
+      "content": ".decl private_id(n: node)\nprivate_id(n) :- kind(n, \"identifier\"), text(n, t), @substr(t, 1, 1) = \"_\".\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/substr-good.rerail",
+      "content": ".decl private_id(n: node)\nprivate_id(n) :- kind(n, \"identifier\"), text(n, t), @substr(t, 0, 1) = \"_\".\n"
+    }
+  ]
+}

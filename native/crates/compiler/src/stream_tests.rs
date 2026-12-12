@@ -37,7 +37,25 @@ fn tier1(bytes: &[u8], starts: &[u32], lasts: &[u32]) -> crate::block::BlockRun 
     let lasts = if lasts.is_empty() { starts } else { lasts };
     let n = starts.len().min(lasts.len());
     let codes = starts[..n].iter().map(|&s| u32::from(bytes.get(s as usize).copied().unwrap_or(0))).collect();
-    crate::block::BlockRun { outputs: vec![vec![0], vec![0]], positions: vec![starts.to_vec(), lasts.to_vec()], totals: vec![0], codes }
+    crate::block::BlockRun { outputs: vec![rerail_blocks::vector![0], rerail_blocks::vector![0]], positions: vec![rerail_blocks::vector::Vector::from(starts), rerail_blocks::vector::Vector::from(lasts)], totals: rerail_blocks::vector![0], codes }
+}
+
+/// The compiled tier 2's tape of `src` over `t1` and the interpreter's of `p`'s run, in a language of the
+/// interpreter's nodes' codes (`lang_of`); or the word each refused at (`Parser::against`).
+fn tape(c: &crate::native_cpu_stream::CompiledStream, p: &crate::program::Words, src: &[u8], t1: &crate::block::BlockRun) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
+    c.against(src, t1, run(p, src, t1))
+}
+
+/// The compiled tier 2 writes the interpreter's tape of `src`.
+fn assert_same(c: &crate::native_cpu_stream::CompiledStream, p: &crate::program::Words, src: &[u8], t1: &crate::block::BlockRun) {
+    let (got, want) = tape(c, p, src, t1);
+    assert!(want.is_ok() && got == want, "{src:?}: {:?} against {:?}", got.as_ref().map(Vec::len), want.as_ref().map(Vec::len));
+}
+
+/// The compiled tier 2 refuses `src` at a word, as the interpreter does.
+fn assert_refused(c: &crate::native_cpu_stream::CompiledStream, p: &crate::program::Words, src: &[u8], t1: &crate::block::BlockRun) {
+    let (got, want) = tape(c, p, src, t1);
+    assert!(want.is_err() && got.as_ref().is_err_and(|&pc| pc != usize::MAX), "{src:?}: {:?}, the interpreter {:?}", got.as_ref().map(Vec::len), want.as_ref().map(Vec::len));
 }
 
 #[test]
@@ -141,7 +159,9 @@ fn a_wrap_goes_before_the_node_it_wraps() {
     let native = crate::native_ir::lower(&p, 0, 0).expect("lowers");
     let compiled = crate::native_cpu_stream::compile(&native).expect("compiles");
     assert!(compiled.wraps, "the tape has the wrap's columns");
-    assert_eq!(compiled.run(b"a(", &t1).expect("parses"), nodes);
+    // The wrap moves the rows after the node it wraps (`shift_rows`): a pass over the table's tail.
+    assert_eq!(compiled.table_passes, 1, "the wrap's shift, a call");
+    assert_same(&compiled, &p, b"a(", &t1);
     // A wrap with no node made before it at its level: refused.
     let first = WRAPPED.replace("  0004 LEAF #2\n", "  0004 RETAG #1\n");
     assert!(run(&crate::rir_asm::assemble(&first).expect("assembles"), b"a(", &t1).is_err());
@@ -193,12 +213,12 @@ fn a_relabel_acts_on_the_node_made_last() {
     let native = crate::native_ir::lower(&p, 0, 0).expect("lowers");
     let compiled = crate::native_cpu_stream::compile(&native).expect("compiles");
     assert!(compiled.wraps, "the tape has the frames");
-    assert_eq!(compiled.run(b"a(", &t1).expect("parses"), nodes);
+    assert_same(&compiled, &p, b"a(", &t1);
     let first = RELABELLED.replace("  0004 LEAF #2\n", "  0004 RETAG #1\n");
     let first = crate::rir_asm::assemble(&first).expect("assembles");
     assert!(run(&first, b"a(", &t1).is_err());
     let compiled = crate::native_cpu_stream::compile(&crate::native_ir::lower(&first, 0, 0).expect("lowers")).expect("compiles");
-    assert!(compiled.run(b"a(", &t1).is_err());
+    assert_refused(&compiled, &first, b"a(", &t1);
 }
 
 /// `ab(`: the root's two leaves, `a` and `b`, become one at `(` (`MERGE m=1`, `fold`).
@@ -251,13 +271,13 @@ fn a_fold_makes_the_open_nodes_two_leaves_one() {
     assert_eq!(got, [(1, 0, 0, 3, 3), (4, 0, 0, 2, 1), (6, 0, 2, 3, 1)]);
     let compiled = crate::native_cpu_stream::compile(&crate::native_ir::lower(&p, 0, 0).expect("lowers")).expect("compiles");
     assert!(!compiled.wraps);
-    assert_eq!(compiled.run(b"ab(", &t1).expect("parses"), nodes);
+    assert_same(&compiled, &p, b"ab(", &t1);
     // Framed (a relabel elsewhere keeps the frames): the same nodes.
     let framed = FOLDED.replace("  0016 STOP 0\n", "  0016 RETAG m=2 #4\n");
     let framed = crate::rir_asm::assemble(&framed).expect("assembles");
     let compiled = crate::native_cpu_stream::compile(&crate::native_ir::lower(&framed, 0, 0).expect("lowers")).expect("compiles");
     assert!(compiled.wraps, "the tape has the frames");
-    assert_eq!(compiled.run(b"ab(", &t1).expect("parses"), nodes);
+    assert_same(&compiled, &framed, b"ab(", &t1);
     for bad in [
         FOLDED.replace("  0004 LEAF #2\n", "  0004 OPEN #2\n"),
         FOLDED.replace("  0008 LEAF #3\n", "  0008 LEAF m=1 #3\n"),
@@ -266,7 +286,127 @@ fn a_fold_makes_the_open_nodes_two_leaves_one() {
         let bad = crate::rir_asm::assemble(&bad).expect("assembles");
         assert!(run(&bad, b"ab(", &t1).is_err());
         let compiled = crate::native_cpu_stream::compile(&crate::native_ir::lower(&bad, 0, 0).expect("lowers")).expect("compiles");
-        assert!(compiled.run(b"ab(", &t1).is_err());
+        assert_refused(&compiled, &bad, b"ab(", &t1);
+    }
+}
+
+/// `FOLDED` with `a` and `b` each opened and closed: each close is a commit point (a child of the root closed),
+/// and the fold reaches before the second, to `a`.
+const FOLDED_CLOSED: &str = "program -
+  mode set=0 query=0
+  block 0 %0 = eq 0x61
+  block 0 %1 = const 0x0000000000000000
+  block 0 output %0
+  block 0 output %1
+  block 0 extract %0
+  block 0 extract %0
+  block 0 total %1
+  block 0 records 0 1 kinds=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff
+  switch 0 at 0 end refuse
+  switch 0 0x61-0x61 @0002
+  switch 1 at 0 end refuse
+  switch 1 0x62-0x62 @0008
+  switch 2 at 0 end refuse
+  switch 2 0x28-0x28 @0013
+  switch 3 at 0 end @0019
+  0000 TOKEN 0
+  0001 SWITCH T0
+  0002 OPEN #1
+  0003 SPAN 1
+  0004 OPEN #2
+  0005 CLOSE m=1 0
+  0006 TOKEN 0
+  0007 SWITCH T1
+  0008 SPAN 1
+  0009 OPEN #3
+  0010 CLOSE m=1 0
+  0011 TOKEN 0
+  0012 SWITCH T2
+  0013 SPAN 1
+  0014 MERGE m=1 #4
+  0015 LEAF #6
+  0016 TOKEN 0
+  0017 SWITCH T3
+  0018 STOP 0
+  0019 ACCEPT 0
+";
+
+/// `abc`: the root's three children each opened and closed (each close a commit point), then the root retagged
+/// (`RETAG #7`, the innermost open node's kind) at the end: after a format 16 run passed it to the ops.
+const ROOT_RETAGGED: &str = "program -
+  mode set=0 query=0
+  block 0 %0 = eq 0x61
+  block 0 %1 = const 0x0000000000000000
+  block 0 output %0
+  block 0 output %1
+  block 0 extract %0
+  block 0 extract %0
+  block 0 total %1
+  block 0 records 0 1 kinds=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff
+  switch 0 at 0 end refuse
+  switch 0 0x61-0x61 @0002
+  switch 1 at 0 end refuse
+  switch 1 0x62-0x62 @0008
+  switch 2 at 0 end refuse
+  switch 2 0x63-0x63 @0013
+  switch 3 at 0 end @0019
+  0000 TOKEN 0
+  0001 SWITCH T0
+  0002 OPEN #1
+  0003 SPAN 1
+  0004 OPEN #2
+  0005 CLOSE m=1 0
+  0006 TOKEN 0
+  0007 SWITCH T1
+  0008 SPAN 1
+  0009 OPEN #3
+  0010 CLOSE m=1 0
+  0011 TOKEN 0
+  0012 SWITCH T2
+  0013 SPAN 1
+  0014 OPEN #5
+  0015 CLOSE m=1 0
+  0016 TOKEN 0
+  0017 SWITCH T3
+  0018 STOP 0
+  0019 RETAG #7
+  0020 ACCEPT 0
+";
+
+/// A format 16 run (decision 0434 §6, R17) of a program that edits nodes it passed to the ops: `FOLDED_CLOSED`
+/// folds a leaf before the commit point, which the ops take a commit point behind; `ROOT_RETAGGED` retags the
+/// root, which the ops hold open, after they took it. Each tape is the one the writer makes of the interpreter's
+/// nodes, in 16 and 16z.
+#[test]
+fn edits_of_nodes_passed_reach_the_ops() {
+    // Each program, its source, and its nodes' kinds, fields, starts, ends and sizes.
+    type Case<'a> = (&'a str, &'a [u8], &'a [(u16, u16, u32, u32, u32)]);
+    let cases: [Case<'_>; 2] = [
+        (FOLDED_CLOSED, b"ab(", &[(1, 0, 0, 3, 3), (4, 0, 0, 2, 1), (6, 0, 2, 3, 1)]),
+        (ROOT_RETAGGED, b"abc", &[(7, 0, 0, 3, 4), (2, 0, 0, 1, 1), (3, 0, 1, 2, 1), (5, 0, 2, 3, 1)]),
+    ];
+    for (program, src, spans) in cases {
+        let p = crate::rir_asm::assemble(program).unwrap_or_else(|e| panic!("{e}"));
+        let t1 = tier1(src, &[0, 1, 2], &[]);
+        let nodes = run(&p, src, &t1).expect("parses");
+        let got: Vec<(u16, u16, u32, u32, u32)> = nodes.iter().map(|n| (n.kind, n.field, n.start, n.end, n.size)).collect();
+        assert_eq!(got, spans);
+        let native = crate::native_ir::lower(&p, 0, 0).expect("lowers");
+        let compiled = crate::native_cpu_stream::compile(&native).expect("compiles");
+        // The language: the nodes' codes, and the program's other kinds (the root's before its retag, the leaves'
+        // before the fold).
+        let mut entries: Vec<rerail_tape_format::tape::Entry> = lang_of(&nodes, &p.readings.extras).table().entries().map(|e| e.to_owned()).collect();
+        for kind in 1..8 {
+            if !entries.iter().any(|e| e.kind == kind) {
+                entries.push(rerail_tape_format::tape::Entry { kind, field: 0, flags: 0, alias: None, classes: Vec::new() });
+            }
+        }
+        let lang = rerail_tape_format::f16::Lang::new(rerail_tape_format::tape::CodeTable::new(entries), [1, 1, 1], 1).expect("a language");
+        // Every format: 17's retags by the CLIF ops' calls of the host's (`rerail_clif::writer::OPS17`).
+        for format in rerail_tape_format::Format::ALL {
+            let (got, want) = compiled.against_in(src, &t1, Ok(nodes.clone()), &lang, format);
+            assert!(got.is_ok() && got == want, "{src:?} {}: the writer's tape of the interpreter's nodes: {:?}", format.name(), got.as_ref().map(Vec::len));
+        }
     }
 }
 
@@ -323,13 +463,13 @@ fn an_inner_relabel_acts_on_the_node_a_wrap_holds_first() {
     // The root; the wrap, now kind 8; `a`, field 7 (was 5); the `(`; the `b`.
     assert_eq!(got, [(1, 0, 0, 3, 5), (8, 0, 0, 2, 3), (2, 7, 0, 1, 1), (6, 0, 1, 2, 1), (9, 0, 2, 3, 1)]);
     let compiled = crate::native_cpu_stream::compile(&crate::native_ir::lower(&p, 0, 0).expect("lowers")).expect("compiles");
-    assert_eq!(compiled.run(b"a(b", &t1).expect("parses"), nodes);
+    assert_same(&compiled, &p, b"a(b", &t1);
     // No wrap: the leaf `a` is the node made last.
     let plain = RELABELLED_INNER.replace("  0008 WRAP #3\n", "  0008 NODE_SUPER #3\n").replace("  0014 CLOSE 0\n", "  0014 LEAF #6\n");
     let plain = crate::rir_asm::assemble(&plain).expect("assembles");
     assert!(run(&plain, b"a(b", &t1).is_err());
     let compiled = crate::native_cpu_stream::compile(&crate::native_ir::lower(&plain, 0, 0).expect("lowers")).expect("compiles");
-    assert!(compiled.run(b"a(b", &t1).is_err());
+    assert_refused(&compiled, &plain, b"a(b", &t1);
 }
 
 /// A root over `a a a`, each `a` after the first a call into a level that ends on the token
@@ -382,13 +522,13 @@ fn returns_chain_but_a_call_is_never_popped_at_once() {
     let native = crate::native_ir::lower(&p, 0, 0).expect("lowers");
     let compiled = crate::native_cpu_stream::compile(&native).expect("compiles: the return's block is a named loop head");
     assert!(compiled.heads.iter().any(|h| h.1 == crate::native_cpu_shape::Step::Return), "the return is a loop's head");
-    assert_eq!(compiled.run(b"a a a", &t1).expect("parses"), nodes);
+    assert_same(&compiled, &p, b"a a a", &t1);
     // A function a rule (`by_rules`): the calls native, the chain a return after a return.
     let cut = crate::native_cpu_clusters::by_rules(&native);
     assert!(cut.calls && cut.count > 1, "{cut:?}");
     let rules = crate::native_cpu_stream::compile_cut(&native, &cut).expect("compiles a function a rule");
-    assert_eq!(rules.run(b"a a a", &t1).expect("parses"), nodes);
-    assert_eq!(rules.run(b"a a", &tier1(b"a a", &[0, 2], &[])).map_err(|r| r.pc), compiled.run(b"a a", &tier1(b"a a", &[0, 2], &[])).map_err(|r| r.pc));
+    assert_same(&rules, &p, b"a a a", &t1);
+    assert_eq!(tape(&rules, &p, b"a a", &tier1(b"a a", &[0, 2], &[])).0, tape(&compiled, &p, b"a a", &tier1(b"a a", &[0, 2], &[])).0);
     let popped = CHAINED.replace("  0014 GOTO @0009\n", "  0014 GOTO @0015\n");
     let e = crate::rir_asm::assemble(&popped).err().expect("a call popped at once");
     assert!(e.contains("NonProgressingCycle"), "{e}");

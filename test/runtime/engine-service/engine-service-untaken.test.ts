@@ -259,7 +259,7 @@ describe("an engine service beside the events hooks left while its daemon did no
     writeFileSync(join(held.root, "a.py"), "def a():\n    return 2\n");
     await held.leave({ kind: "result", eventId: "edit-1:result", ...tool, output: "ok" }, ran + 60_000);
     await held.send(prompt("next"));
-    const edits = held.batches.flatMap(batch => batch.edits).filter(edit => edit.path === "a.py");
+    const edits = checkedEdits(held, "a.py");
     // A call begun late read its file's "before" from the file as already edited, and found no edit to check. A walk
     // of the session's folder may read the edit once more (seen on Windows); each read is of the edit as made.
     expect(edits.length).toBeGreaterThan(0);

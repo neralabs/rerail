@@ -236,7 +236,9 @@ fn settle(deferred: JsDeferred<Option<ExclusiveFileLock>, Settle>, waited: Resul
 
 /// `flock` takes no bound, so a helper thread blocks in it and this thread waits for the helper up
 /// to `wait`. A wait given up leaves the helper blocked until the holder lets go; the helper then
-/// drops the lock it is handed at once. Only the holder's release or exit ends the helper.
+/// unlocks the lock it is handed at once, before the close, as `release` does: a child another
+/// thread forks shares the open file description until it execs, and keeps a lock only closed held.
+/// Only the holder's release or exit ends the helper.
 #[cfg(unix)]
 fn wait_for_lock(file: File, wait: Duration) -> std::io::Result<Option<File>> {
     use std::sync::Arc;
@@ -247,7 +249,7 @@ fn wait_for_lock(file: File, wait: Duration) -> std::io::Result<Option<File>> {
     }
     let (sender, receiver) = mpsc::channel();
     // `None` once this side has given up: the helper sends while it holds the slot, so a lock it
-    // took before the bound is in the channel, and one it takes after is dropped.
+    // took before the bound is in the channel, and one it takes after is let go of.
     let slot = Arc::new(Mutex::new(Some(sender)));
     let helper_slot = Arc::clone(&slot);
     // A named service thread of the process's one executor, as the wait above: `flock` blocks it.
@@ -255,6 +257,9 @@ fn wait_for_lock(file: File, wait: Duration) -> std::io::Result<Option<File>> {
         let taken = lock_blocking(&file).map(|()| file);
         if let Some(sender) = helper_slot.lock().take() {
             let _ = sender.send(taken);
+        } else if let Ok(file) = taken {
+            // An unlock failure leaves the close, which releases the lock once no copy is left.
+            let _ = file.unlock();
         }
     })?;
     if let Ok(taken) = receiver.recv_timeout(wait) {
@@ -607,6 +612,11 @@ mod tests {
         let file = open_waiting_lock_file(&path).unwrap();
         #[cfg(target_os = "linux")]
         let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+        // A child another thread forks while the wait runs shares the lock file's open description until
+        // it execs, and a flock belongs to the description: a handle the helper only closes leaves the lock
+        // held while that copy lives. This copy stands for it.
+        #[cfg(target_os = "linux")]
+        let forked_childs_copy = file.try_clone().unwrap();
         // On a thread of its own, so a wait whose cancel is lost fails here in seconds instead of hanging.
         // As `wait_for_release` waits: on Windows this thread queues the request first.
         #[cfg(target_os = "linux")]
@@ -639,6 +649,8 @@ mod tests {
             try_lock_exclusive(path.clone()).unwrap().is_some(),
             "a wait given up must leave the lock free once its holder lets go"
         );
+        #[cfg(target_os = "linux")]
+        drop(forked_childs_copy);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

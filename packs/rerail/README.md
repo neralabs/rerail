@@ -1,18 +1,17 @@
-# Rerail rule pack: Rerail repository
+# Rerail rule pack: Rerail
 
 Rules for working in this repository: they steer the coding agent toward the architecture and conventions Rerail has
-written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken before. Set-up offers the pack to a
-repository with a `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
+written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken before. Set-up offers the pack to any
+repository with `.rerail` rule files or `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
 `docs/rule-packs.md`).
 
-The pack ships 38 rules: 18 in Steer mode, which steer the coding agent in the session, and 20 in Log mode, which only
+The pack ships 84 rules: 48 in Steer mode, which steer the coding agent in the session, and 36 in Log mode, which only
 record. A Steer rule matches nothing on `main` today. A rule is in Log when code the maintainers merged still breaks
 it, when the place the code should use does not exist yet, or when it should run a while before it steers. Each Log
 rule's Gaps say which, and what has to land before it can steer. Every rule is a code rule but
 `rerail-pack-data-through-publish`, a conversation rule on the commands the coding agent runs.
 
-The pack is private (`"private": true` in its `package.json`): it is never published, and
-`rerail packs add ./packs/rerail` installs it from this checkout. Each rule was drafted with `rerail rules test` and
+Install it with `rerail packs add rerail` (or `rerail packs add ./packs/rerail` from a checkout) to check `.rerail` rules, help port `0.2.x` packs to `0.3.0`, and enforce Rerail engine and repository invariants. Each rule was drafted with `rerail rules test` and
 checked against the repository's history; legacy drafted cases sit in
 [`fixtures/rerail/<rule id>.cases.json`](../../fixtures/rerail/), newer rules keep their cases and golden evaluation
 corpora in S3 pack test data under [`packs/rerail/upstream/`](upstream/), and `test/cli/rerail-pack/` runs them. The history behind each rule is in [HISTORY.md](HISTORY.md), and the
@@ -57,6 +56,52 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Native engine | `rerail-origin-ranges` | Ranges mapped by `host_range`/`host_span` instead of `Origin` | Log |
 | Native engine | `rerail-store-reads-in-documents` | Content-store source or tape reads outside `workspace/documents.rs` | Log |
 | Native engine | `rerail-walk-limits-native` | A Rust repository walk's skipped folders or limits restated | Log |
+| Native engine | `rerail-no-address-as-integer` | A pointer or device address turned into an integer, arithmetic on a device address, or a hand-written `unsafe impl Pod` (decision 0749) | Log |
+| Native engine | `rerail-no-address-in-kernels` | A pointer in a record a kernel reads from memory, or a kernel cast between a pointer and an integer (decision 0749) | Log |
+| Rule authoring | `rr-removed-guest-relations` | Removed 0.2.x `guest`, `doc_role`, `doc_root` relations and `.guests` directives (decision 0431) | Steer |
+| Rule authoring | `rr-legacy-place-relations` | Removed `src_line_lf`/`tape_line`/`split_line`/`lf_line` and untyped `line`/`col`/`source`/`src_line`/`first_token` reads (decision 0724) | Steer |
+| Rule authoring | `rr-legacy-column-types` | Legacy `loc`/`span` column aliases and document columns declared as `number` instead of `doc` (decisions 0724, 0729) | Steer |
+| Rule authoring | `rr-engine-version` | Missing `.engine` header on a policy file (`RR408`) or an outdated pre-0.3.0 `.engine` header (`RR407`) | Log |
+| Rule authoring | `rr-cross-part-reads-a-base-relation` | A `cross_file` relation's rule reading a base relation directly instead of a per-file derived relation (decision 0727) | Steer |
+| Rule authoring | `rr-document-columns` | Missing `doc` column, place column in `cross_file`, unstaged cross-file read from per-file rule, or multi-document per-file rule (decision 0729) | Steer |
+| Rule authoring | `rr-input-outside-repository` | An `.input` directive reading an absolute path or a path climbing out of the repository | Steer |
+| Rule authoring | `rr-join-by-part-of-a-name` | Joining into a relation through `split_dot`/`prefix`/`suffix`/`contains` without indexing by the part, or calling `split_dot` twice on one variable | Steer |
+| Rule authoring | `rr-no-node-crosses-files` | A node, line, match, or token reaching a `cross_file` relation or a cross-file recursion (decision 0727) | Steer |
+| Rule authoring | `rr-node-span-columns` | A relation column mixing nodes with spans (`RR201`), or placing a node or regex match directly into a `symbol` column without `text(...)` (`RR202`) | Steer |
+| Rule authoring | `rr-recursion-carries-a-column` | A recursive relation carrying a redundantly mapped key (`RR105`) or an unread hop counter across a multi-relation cycle (`RR110`) | Steer |
+| Rule authoring | `rr-strlen-of-a-text` | `text(n, t)` called only to measure `strlen(t)` instead of `@text_len(n)` | Steer |
+| Rule authoring | `rr-substr-sql-numbering` | `@substr` called with SQL's 1-based start, `@length(h) + 1`, two arguments, or `@strlen(h)` prefix cuts instead of `cat(h, rest)` | Steer |
+| Rule authoring | `rr-walk-costs` | A `within` walk joined on a name (`RR301`), an unseeded or catch-all `kind` recursion (`RR302`), or a rare-within-common subtree walk without `.shape` (`RR305`) | Log |
+| Rule authoring | `rr-whole-file-regex` | A regex or substring scan over root `text(n, t)` (`RR105`), a capturing root regex (`RR106`), or `text(n, s)` materialized solely for a non-capturing `match` (`RR108`) | Steer |
+| Rule authoring | `rr-loop-invariant-in-recursion` | A recursive rule repeating a loop-invariant `nearest`/`nearest_in_field`/`within` walk and filter every wave (`RR501`) | Log |
+| Rule authoring | `rr-nearest-in-field` | `nearest` paired with `field`+`within` or `child`+`within` instead of `nearest_in_field` or four-argument `nearest` (`RR502`, `RR503`) | Log |
+| Rule authoring | `rr-unscoped-ast-helper` | A broad AST text/regex helper unscoped to caller demand (`RR504`), or `nearest(t, a, ...)` with unbound `t` forcing `NearestFromAnc` (`RR505`) | Log |
+| Rule authoring | `rr-no-inline-projection` | Shared projection helpers missing `no_inline` (`RR506`), wide multi-wildcard probes on staged/cross-file relations (`RR507`), or repeated `docof`/`doc` path joins (`RR508`) | Log |
+| Rule authoring | `rr-quadratic-self-join` | Quadratic self-joins for argmin (`RR509`), universal negation (`RR510`), duplicate detection (`RR511`), and range-emptiness gap checks (`RR512`) | Log |
+| Rule authoring | `rr-dynamic-regex` | Regex patterns built dynamically with `cat()` or `@concat()` from runtime variables (`RR513`) | Log |
+| Rule authoring | `rr-kind-disjunction-explosion` | Multi-branch `kind()` or kind-name disjunctions multiplying surrounding joins instead of a small constant fact table (`RR514`) | Log |
+| Rule authoring | `rr-stage-and-cross-hygiene` | Redundant `staged` (`RR515`), dual staged/unstaged reads (`RR516`), unused `doc` in `cross_file` (`RR517`), and wide padded tagged unions (`RR518`) | Log |
+| Rule authoring | `rr-value-type-by-text` | `value(n, v), value_type(v, t)` instead of `value_type_of(n, t)` / `static_value_type_of(n, t)` (`RR520`) | Steer |
+| Rule authoring | `rr-violation-template-and-guest-place` | Unescaped/unknown `{...}` placeholders in `.violation` messages (`RR521`), or reporting embedded `parsed()` guest nodes directly (`RR522`) | Steer |
+| Rule authoring | `rr-aggregate-pitfalls` | `min`/`max` over `symbol` columns comparing opaque intern IDs (`RR523`), or two aggregates assigned to the same variable (`RR524`) | Steer |
+| Native engine | `engine-device-addresses` | A GPU/device address stored into a struct field or written to memory instead of a block reference (decision 0740) | Steer |
+| Native engine | `engine-block-copies-kept` | Block rows or projected nodes copied into host `Vec`s or maps instead of read in place | Log |
+| Native engine | `engine-block-layout-fields` | A `Pod` struct in the block/delta crates carrying a `usize`, `isize`, pointer, or reference field | Steer |
+| Native engine | `engine-host-computes-over-blocks` | Host-side loops reading `Runs`/`View` rows in `blocks`/`delta_*` instead of runner-placed operations | Log |
+| Native engine | `engine-host-hashes` | Host-side `BlobId::of`, `Sha256::digest`, or `hash_bytes` calls in `blocks`/`delta_*` | Log |
+| Native engine | `engine-host-never-sorts` | Host-side `.sort()`, `.sort_unstable()`, or `.sort_by_key()` in `delta_*` outside tests | Steer |
+| Native engine | `engine-no-128bit-clif-vectors` | Hardcoded 128-bit Cranelift vector types (`I8X16`, `I32X4`, `I64X2`, etc.) in JIT code | Log |
+| Native engine | `engine-no-128bit-simd-lanes` | Hardcoded 128-bit SIMD types (`Simd<u8, 16>`, `u8x16`, `u32x4`, `i64x2`, `uint8x16_t`, `__m128i`) | Steer |
+| Native engine | `engine-no-device-readback` | `sync_host()` / `sync_host_range()` / `drop_copy()` device-to-host readback in `delta_*` | Steer |
+| Native engine | `engine-no-git-processes` | `Command::new("git")` or `Command::new("/usr/bin/git")` spawned in engine Rust crates | Steer |
+| Native engine | `engine-no-global-state` | Mutable `static`, `Atomic*`, `Once*`, `Mutex`, `RwLock`, or `thread_local!` in `delta_*` | Steer |
+| Native engine | `engine-no-language-labels` | Hardcoded language string literals (`"python"`, `"rust"`, etc.) in `blocks` or `delta_*` | Steer |
+| Native engine | `engine-no-machine-paths` | Hardcoded `/Users/<name>/` or `/home/<name>/` machine paths in `blocks` and `delta_*` (tests included) | Steer |
+| Native engine | `engine-no-opt-out-marks` | `// copy: …`, `// copy (0353 step N)`, `// host point: …`, or `// zeroing: …` opt-out comments in `blocks`/`delta_*` | Steer |
+| Native engine | `engine-no-raw-neon-or-arch-simd` | Raw `core::arch::aarch64`/`x86_64` SIMD intrinsics outside the dedicated SIMD crates | Steer |
+| Native engine | `engine-no-zeroing-on-hand-out` | `write_bytes(..., 0, ...)`, `alloc_zeroed`, or `.fill(0)` on allocator hand-out paths | Steer |
+| GPU kernels | `ukl-join-one-candidate-walk` | Duplicate candidate-walk loops or multi-site inlined candidate walks in `join_stages.uglykl` | Steer |
+| GPU kernels | `ukl-sweep-one-walk` | More than one call site to `run_task` inside the `#ifdef SWEEP` build of `batch_runtime.uglykl` | Steer |
 | Testing | `rerail-test-deterministic-waits` | Fixed wall-clock sleeps or multi-tick real-timer polling in unit tests | Steer |
 | Testing | `rerail-test-no-wall-clock-ratio` | Wall-clock elapsed-time or timing-ratio assertions in tests | Steer |
 | Testing | `rerail-test-use-stub-user-home` | Direct `HOME` or `USERPROFILE` env stubbing in tests instead of `stubUserHome` | Steer |
@@ -335,7 +380,7 @@ budgets with the same number; the message says to leave names not about walking 
 
 Flags Rust in `native/` that reaches the fixtures directory by a relative path (`../fixtures/…`, in `include_str!` and
 the like) or through the oracles variable. It runs on `native/**/*.rs`, leaving out `native/build.rs`,
-`native/src/code_rule_dsl/fixtures.rs` (where the two macros read the variable) and `native/target/**`. Use the
+`native/crates/lang/src/code_rule_dsl/fixtures.rs` (where the two macros read the variable) and `native/target/**`. Use the
 `fixtures_dir!` and `oracle!` macros, which follow the fixtures directory override.
 
 History: Built on #56 and the later breaks it caught in their first drafts (an async oracle, two pre-convention imports
@@ -643,6 +688,182 @@ Gaps: Log because the options do not reach the module graph walk yet, and thread
 matches today, `MAX_GRAPH_BYTES`, `MAX_GRAPH_ENTRIES` and `IGNORED_DIRECTORIES` in `module_graph.rs`. Misses
 dependency checks such as `part == "node_modules" || part.starts_with('.')`, classifier arms, inline test loaders
 written as `==` chains or bare `matches!`, and names in doc comments. The graph's 1 MiB per-file limit is not flagged.
+
+### `rr-removed-guest-relations`
+
+Flags `.rerail` rules that still query the 0.2.x guest-document relations (`guest`, `doc_role`, `doc_root`) or write `.guests off` / `.guests on`, which Rerail 0.3.0 removed (decision 0431). Replace them with `parsed(at, grammar, root)`, `guest_of(n, s)`, `guest_place(n, s, l, c)`, and `doc_grammar(d, g)`.
+
+### `rr-legacy-place-relations`
+
+Flags `.rerail` rules that call removed 0.2.x line-splitting relations (`src_line_lf`, `tape_line`, `split_line`, `lf_line`) or untyped engine-only place reads (`line`, `end_line`, `col`, `source`, `src_line`, `first_token`, `last_token`, `token_before`, `token_after`, `end_point`) refused in Rerail 0.3.0 (decision 0724). Replace them with the typed `document_line`, `document_source`, `node_line_number`, `node_start_column`, `node_to_first_token`, and related conversions.
+
+### `rr-legacy-column-types`
+
+Flags `.decl` and `.violation` columns that use the 0.2.x `loc` or `span` place aliases instead of `place` (or the concrete `node`, `line`, `token`, `match` type), and `.decl` columns typed `number` that a clause binds from a `doc`-typed core relation (`doc`, `docof`, `document_line`, etc.). Change them to `doc` and the specific place type for Rerail 0.3.0.
+
+### `rr-engine-version`
+
+Flags `.rerail` policy files that omit the optional `.engine "0.3.0"` header (`RR408`) or declare an outdated pre-0.3.0 engine version (`RR407`), with quick fixes to add or update `.engine "0.3.0"`.
+
+### `rr-cross-part-reads-a-base-relation`
+
+Flags rules deriving a `cross_file` relation (or a cross-file clause of a `staged` relation) that directly read a document base relation such as `doc`, `kind`, or `text`. Per decision 0727, extract the document's facts in a per-file relation first and join that relation in the cross-file part.
+
+### `rr-document-columns`
+
+Enforces decision 0729 placement declarations on `.rerail` programs: `cross_file` relations cannot declare place columns (`RR321`) or read per-file relations lacking a `doc` column (`RR320`), per-file rules can only read `cross_file` relations marked `staged` (`RR322`) and cannot mix unrelated documents (`RR303`) or run-level facts (`RR323`), and per-file `staged` relations must name their `doc` column (`RR326`).
+
+### `rr-input-outside-repository`
+
+Flags `.input` directives whose `filename=` parameter is an absolute path (`/…`) or climbs out of the repository (`../…`). Keep input files relative to the repository root.
+
+### `rr-join-by-part-of-a-name`
+
+Flags rules that join into another relation only via a part test (`split_dot`, `prefix`, `suffix`, `contains`) without an indexed key (`RR107`), forcing full-relation scans, and clauses that call `split_dot` twice on the same variable (`RR109`). Pre-split the relation once into a helper keyed by the prefix or suffix, and combine duplicate `split_dot` calls.
+
+### `rr-no-node-crosses-files`
+
+Flags `.rerail` declarations and clauses that pass a node, line, match, or token into the cross-file part: declaring a `cross_file` relation with a place column, putting `@place(...)` in a node column, joining located facts with an unlocated input, or recursing through an unlocated relation.
+
+### `rr-node-span-columns`
+
+Flags `.rerail` rules where one clause writes a node into a relation column and another clause writes a line, token, end point, or regex match into the same column (`RR201`), or where a node or match span is written directly into a `symbol`-typed column without `text(...)` (`RR202`). Give each column a single place type and convert explicitly when needed.
+
+### `rr-recursion-carries-a-column`
+
+Flags recursive rules that carry a column whose only use inside the recursive step is looking up a coarser value (`RR105`), and multi-relation recursive cycles carrying an unread bounded hop counter column (`RR110`). Carry the mapped value directly or factor the hop gate into a single demand relation.
+
+### `rr-strlen-of-a-text`
+
+Flags clauses that bind `text(n, t)` and use `t` solely as the argument to `strlen(t)`. Using `@text_len(n)` counts the characters directly in the source without interning a string per node.
+
+### `rr-substr-sql-numbering`
+
+Flags `@substr` calls written with SQLite numbering: starting at `1` (`RR102`), starting at `@length(h) + 1` (`RR103`), omitting the third length argument (`RR104`), or slicing past a prefix with `@substr(t, @strlen(h), ...)` instead of `t = cat(h, rest)` (`RR111`). In `.rerail`, `@substr(s, start, len)` is 0-based and always takes three arguments.
+
+### `rr-walk-costs`
+
+Flags rules that join a `within(u, s)` subtree walk on a symbol name without a `.shape` directive (`RR301`), recursive walks seeded from every row or a catch-all `kind(x, k)` with only `!=` exclusions when readers query a narrow subset (`RR302`), and rare-within-common `within(c, s)` subtree walks (such as `class_definition` inside `function_definition`) without `.shape within bound c` (`RR305`).
+
+### `rr-whole-file-regex`
+
+Flags rules that pull a file's root node (`module`, `program`, `source_file`, etc.) into `text(n, t)` and run a regex or substring scan (`@instr`, `contains`) over `t` (`RR105`), run a capturing regex over the root node (`RR106`), or materialize `text(n, s)` solely to test a non-capturing regex instead of matching the node in place (`RR108`).
+
+### `rr-loop-invariant-in-recursion`
+
+Flags recursive rules that link a wave variable to a non-recursive node through `nearest`, `nearest_in_field`, or `within` and filter that node with non-recursive predicates inside the recursive clause (`RR501`). Precompute the invariant edge relation outside the recursion so the tree walk runs once instead of on every wave.
+
+### `rr-nearest-in-field`
+
+Flags `nearest(n, a, S)` paired with `field(a, "F", p)` and direct `within(n, p)` (or `nearest(n, a, S, p)` with `field(a, "F", p)`) (`RR502`), and `nearest(n, a, S)` paired with `child(a, p, _)` and direct `within(n, p)` (`RR503`). Use `nearest_in_field(n, a, S, "F")` or four-argument `nearest(n, a, S, p)` to avoid redundant subtree checks.
+
+### `rr-unscoped-ast-helper`
+
+Flags non-recursive internal helpers that scan every `identifier`, `attribute`, `type_parameter`, `string`, or `call` with text/regex work when every caller already narrows the node (`RR504`), and `nearest(t, a, ...)` clauses with `t` unbound (`RR505`), which force full `NearestFromAnc` subtree walks instead of O(1) upward climbs.
+
+### `rr-no-inline-projection`
+
+Flags single-clause projection helpers over wide or staged/cross-file relations that are read by multiple clauses without `no_inline` (`RR506`), multi-wildcard probes (`>= 2` wildcards) on `staged`/`cross_file` relations (`RR507`), and node-level clauses joining `docof`/`doc` paths with multiple `staged`/`cross_file` relations (`RR508`).
+
+### `rr-quadratic-self-join`
+
+Flags four O(n^2) self-join idioms that can be rewritten in linear time: negated argmin/shortlex self-joins (`RR509`, use `min` or `.lattice`), universal-negation self-joins (`RR510`, compare `count`s), duplicate-existence self-joins (`RR511`, compare distinct count vs total count), and range-emptiness `count : { ..., m > a, m < j } = 0` checks inside pair loops (`RR512`, precompute `min m > a`).
+
+### `rr-dynamic-regex`
+
+Flags `match`, `match_all`, `match_group`, and `@rx_*` calls whose regex pattern is built dynamically from runtime variables with `cat()` or `@concat()` (`RR513`), defeating the compiled regex cache and risking unescaped metacharacters.
+
+### `rr-kind-disjunction-explosion`
+
+Flags `kind(n, "a") ; kind(n, "b") ; ...` or `kind(n, k), (k = "a" ; k = "b" ; ...)` disjunctions with 3 or more branches inside clauses with surrounding joins (`RR514`), which duplicate every join once per branch. Replace them with a constant fact table and `kind(n, k), table(k)`.
+
+### `rr-stage-and-cross-hygiene`
+
+Flags four staging and cross-file boundary issues: redundant `staged` qualifiers in policy files with no per-file reader (`RR515`), unstaged non-place relations read by both `staged`/`cross_file` and per-file rules (`RR516`), non-staged `cross_file` relations with a `doc` column discarded with `_` by every reader (`RR517`), and wide (`>= 4` column) tagged-union relations padded with `""` (`RR518`).
+
+### `rr-value-type-by-text`
+
+Flags clauses that join `value(n, v)` or `static_value(n, v)` with `value_type(v, t)` (`RR520`). Because `value_type` keys on decoded text, `"12"` and `12` collide and containers have no row; use `value_type_of(n, t)` or `static_value_type_of(n, t)` instead.
+
+### `rr-violation-template-and-guest-place`
+
+Flags unescaped `{...}` placeholders in `.violation` message strings that do not match a declared column, valid accessor (`.line`, `.file`, `.name`), or `{rel(col)}` call (`RR521`), and clauses that report a node from a `parsed(...)` guest tree directly as a `.violation`'s place without mapping back via `guest_of` (`RR522`).
+
+### `rr-aggregate-pitfalls`
+
+Flags `min` and `max` aggregates over `symbol`-typed variables (`RR523`), which compare opaque symbol-table intern IDs instead of lexicographic string order, and clauses that bind two distinct aggregates to the same variable (`RR524`), which should bind two distinct variables and compare them explicitly.
+
+### `engine-device-addresses`
+
+Flags Rust code under `native/` that stores a `device_address()` or pointer-cast address into a record read by a device instead of encoding a block reference (`descriptor::refer`, decision 0740). Comparisons, `is_some()`, tests, and lines explicitly marked `// address (0740): …` pass.
+
+### `engine-block-copies-kept`
+
+Flags code in the `blocks` and `delta_*` engine crates that copies rows out of block views (`Runs`, `View`, `Projected`, etc.) into host collections (`Vec`, `Map`) rather than reading them in place.
+
+### `engine-block-layout-fields`
+
+Flags `unsafe impl Pod` types in `blocks` and `delta_*` that declare architecture-dependent (`usize`, `isize`) or address-bearing (pointer, reference) fields. Use fixed-width integer types (`u32`, `u64`, etc.) for portable on-device and on-disk layouts.
+
+### `engine-host-computes-over-blocks`
+
+Flags host loops in `blocks` and `delta_*` that iterate over block rows or trace layers directly (`r.len()` / `r.get(...)`) rather than running an operation placed by the executor.
+
+### `engine-host-hashes`
+
+Flags host-side hashing calls (`BlobId::of`, `Sha256::digest`, `hash_bytes`) in production code of `blocks` and `delta_*`; blob hashing belongs in a batched runner-placed operation.
+
+### `engine-host-never-sorts`
+
+Flags host-side slice/Vec sorting calls in production code of `delta_core`, `delta_exec`, `delta_device`, and `delta_twins` (outside `#[cfg(test)]` / `test-hooks` and `delta_twins/src/sort.rs`). The executor consumes runs as they lie and delegates sorting to the program.
+
+### `engine-no-128bit-clif-vectors`
+
+Flags hardcoded 128-bit Cranelift IR vector types (`types::I8X16`, `I16X8`, `I32X4`, `I64X2`, `F32X4`, `F64X2`) outside tests so JIT code parameterizes vector width by target (128 / 256 / 512 bits).
+
+### `engine-no-128bit-simd-lanes`
+
+Flags 128-bit SIMD types and aliases (`Simd<u8, 16>`, `u8x16`, `u32x4`, `i64x2`, `uint8x16_t`, `__m128i`) in engine crates outside the dedicated SIMD backend crates. Use wide generic shapes (`Simd<u8, 64>`, `u8x64`, `rerail_ukl_lanes::wide_ops`).
+
+### `engine-no-device-readback`
+
+Flags device-to-host readback calls (`sync_host`, `sync_host_range`, `drop_copy`) in `delta_*` production code outside the directory's explicit host-boundary methods. Leave device output resident in device memory.
+
+### `engine-no-git-processes`
+
+Flags `std::process::Command::new(...)` calls launching `git` inside the `blocks` and `delta_*` crates. Read Git data in-process through `gix`.
+
+### `engine-no-global-state`
+
+Flags mutable process-wide or thread-local state (`static mut`, `Atomic*`, `Once*`, `Cell`, `Mutex`, `thread_local!`) in production code of `delta_core`, `delta_exec`, `delta_device`, and `delta_twins`. Immutable constant `static` tables and `#[cfg(test)]` state pass.
+
+### `engine-no-language-labels`
+
+Flags hardcoded language labels (`"python"`, `"rust"`, `"typescript"`, etc.) in production code of the generic `blocks` and `delta_*` crates so core storage and execution stay language-agnostic.
+
+### `engine-no-machine-paths`
+
+Flags hardcoded `/Users/<user>/...` or `/home/<user>/...` paths in `blocks` and `delta_*` Rust files, including tests. Use `std::env::temp_dir()` or relative fixture paths instead.
+
+### `engine-no-opt-out-marks`
+
+Flags inline opt-out comments (`// copy: …`, `// copy (0353 step N)`, `// host point: …`, `// zeroing: …`) in `blocks` and `delta_*`, including tests. Rules classify code structurally rather than via opt-out comments.
+
+### `engine-no-raw-neon-or-arch-simd`
+
+Flags direct NEON/SSE/AVX arch SIMD imports and intrinsics (`vld1q_u8`, `_mm_loadu_si128`, `vmull_p64`, etc.) outside `rerail_simd`, `rerail_simd8`, and `rerail_ukl_*`. Scalar hints such as `_mm_prefetch` and `_rdtsc` pass.
+
+### `engine-no-zeroing-on-hand-out`
+
+Flags memory zeroing (`std::ptr::write_bytes(..., 0, ...)`, `alloc_zeroed`, `.fill(0)`) in the block allocator, rooms, chunks, regions, flat arena/pool, and slabs. Hand out memory as it lies and initialize only what is written.
+
+### `ukl-join-one-candidate-walk`
+
+Flags `join_stages.uglykl` functions that walk `cand_next` in more than one loop body (`UKL101`) or call a `cand_next`-walking `UKL_INLINE` helper from multiple sites (`UKL102`), preventing M1 GPU backend 8-bit loop-exit numbering overflows.
+
+### `ukl-sweep-one-walk`
+
+Flags `batch_runtime.uglykl` when the `#ifdef SWEEP` build invokes `run_task(...)` from more than one site (`UKL104`). Each call site inlines the interpreter and super-linearly inflates GPU register allocation compile time.
 
 ### `rerail-test-deterministic-waits`
 

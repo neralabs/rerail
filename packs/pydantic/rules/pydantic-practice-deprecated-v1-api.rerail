@@ -1,4 +1,5 @@
 .policy "pydantic-practice-deprecated-v1-api" revision 1
+.engine "0.3.0"
 .description "Move models of a project pinned to Pydantic 2 off the Pydantic 1 methods, validators, nested Config and helpers that Pydantic 2 deprecates and Pydantic 3 removes."
 .language python
 .mode log
@@ -72,14 +73,14 @@ v1d_report(n, nk) :- v1d_at(n), docof(n, d), pd_v2_doc(d), !pd_test_doc(d), !pd_
 // v1d_own(q, m): model q defines m itself, as a method of q or of a run class among its bases (the phase py_names'
 // member_method, anc_method), or as a field of q or of a run base (v1d_field_q, by symbol). It joins the classes'
 // modules by symbol, on purpose, holding no node; the output reads it by the model's qualified name.
-.decl v1d_own(q: symbol, m: symbol) cross_file
-v1d_own(q, m) :- py_names__member_method(_, q, m), v1d_old_method(m, _).
-v1d_own(q, m) :- py_names__anc_method(_, q, m), v1d_old_method(m, _).
-v1d_own(q, m) :- v1d_field_q(q, m).
-v1d_own(q, m) :- pd_ancestor(q, b), v1d_field_q(b, m).
-// v1d_field_q(q, m): model q of this file declares field m, an old method's name.
-.decl v1d_field_q(q: symbol, m: symbol)
-v1d_field_q(q, m) :- pd_field(c, m, _, _), v1d_old_method(m, _), class_def(c, q).
+.decl v1d_own(q: symbol, m: symbol) cross_file staged
+v1d_own(q, m) :- py_names__member_method(q, _, m), v1d_old_method(m, _).
+v1d_own(q, m) :- py_names__anc_method(q, _, m), v1d_old_method(m, _).
+v1d_own(q, m) :- v1d_field_q(_, q, m).
+v1d_own(q, m) :- pd_ancestor(q, b), v1d_field_q(_, b, m).
+// v1d_field_q(d, q, m): model q of this file declares field m, an old method's name.
+.decl v1d_field_q(d: doc, q: symbol, m: symbol) staged
+v1d_field_q(d, q, m) :- pd_field(c, m, _, _), v1d_old_method(m, _), class_def(c, q), docof(c, d).
 // v1d_call(k, m, q): call k is `o.m(...)` on model q (class or instance); whether m is the project's own is the
 // output's question (v1d_own).
 .decl v1d_call(k: node, m: symbol, q: symbol)
@@ -138,7 +139,7 @@ v1d_at(n) :- v1d_old_dunder(n, _, _).
 DeprecatedMethod(n, a, new) :- v1d_old_dunder(n, a, new), v1d_report(n, nk), !pd_shim_elsewhere(nk).
 
 // ---- validators (pydantic's only: the library resolves the decorator to pydantic's own names) ---------------------
-.decl v1d_validator(e: node)
+.decl v1d_validator(e: node) no_inline
 v1d_validator(e) :- pd_validator_deco(_, "validator", e).
 v1d_at(e) :- v1d_validator(e).
 DeprecatedValidator(e) :- v1d_validator(e), v1d_report(e, nk), !pd_shim_elsewhere(nk).

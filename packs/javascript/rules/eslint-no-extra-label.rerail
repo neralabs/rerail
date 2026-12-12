@@ -1,4 +1,5 @@
 .policy "eslint-no-extra-label" revision 3
+.engine "0.3.0"
 .description "Remove labels from break and continue when they target the nearest enclosing loop or switch anyway."
 .language typescript
 .mode steer
@@ -32,7 +33,7 @@ does("break", "leaves the nearest enclosing loop or switch"). does("continue", "
 extra(j, w, x) :- jump(j, w), jump_label(j, x, l), nearest(j, s, breakable_kind), field(l, "body", s).
 
 // `break a;` becomes `break;`, `continue a` (no `;`, ASI) becomes `continue`.
-drop_label(n, _) :- field(j, "label", n), jump(j, w), !has(j, _, comment_kind), text(j, t), match("(?s).*;", t)
+drop_label(n, _) :- field(j, "label", n), jump(j, w), !has(j, _, comment_kind), match("(?s).*;", j)
     => replace(j, `$w;`).
 drop_label(n, _) :- field(j, "label", n), jump(j, w), !has(j, _, comment_kind), text(j, t), !match("(?s).*;", t)
     => replace(j, `$w`).

@@ -1,4 +1,5 @@
 .policy "eslint-no-eq-null" revision 4
+.engine "0.3.0"
 .description "Use strict equality when comparing with null; loose equality also matches undefined."
 .language typescript
 .mode steer

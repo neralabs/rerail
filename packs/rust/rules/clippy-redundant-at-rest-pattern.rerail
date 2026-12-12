@@ -1,4 +1,5 @@
 .policy "clippy-redundant-at-rest-pattern" revision 2
+.engine "0.3.0"
 .description "Bind a whole Rust slice directly instead of through a slice pattern holding only a rest binding."
 .language rust
 .mode steer

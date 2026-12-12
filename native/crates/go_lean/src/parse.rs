@@ -21,7 +21,7 @@ use crate::kinds::{K, f};
 use crate::lex::{Extra, Lexer, NO_NL, R, Refusal, T, Tok, w};
 use crate::{Tape, key, unkey};
 use rerail_tape_format::guard::{self, Guard};
-use rerail_tape_format::{Redo, Widths, Writer};
+use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 mod decl;
 mod expr;
@@ -133,6 +133,14 @@ static DROP_TABLE: [u32; DROP_SLOTS] = {
     t
 };
 
+/// Kind of top-level item in `source_file`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Top {
+    Decl,
+    DeclStmt,
+    Stmt,
+}
+
 /// A node written: its index and kind.
 #[derive(Clone, Copy, Debug)]
 struct N {
@@ -168,44 +176,58 @@ struct P<'a> {
 
 /// `src` parsed within `guard`.
 pub fn parse(src: &[u8], guard: Guard<'_>) -> R<Tape> {
+    parse_into_guarded(src, Some(guard), &mut crate::sink()).map(crate::written)
+}
+
+/// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
+pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_into_guarded(src, None, finish)
+}
+
+fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     let lx = Lexer::new(src);
     if let Some(at) = lx.blocks.first_nul() {
         return Err(Refusal::Lex(at as u32));
     }
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            lx: &lx,
-            toks: Vec::with_capacity(src.len() / 4 + 4),
-            i: 0,
-            // A byte-order mark: tree-sitter's lexer passes it.
-            next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
-            extras: Vec::new(),
-            e: 0,
-            extra_at: u32::MAX,
-            w: Writer::new(0, widths, src.len() / 3 + 16),
-            last_end: 0,
-            depth: 0,
-            far: 0,
-            nl_ends: true,
-            no_literal: false,
-            guard,
-        };
-        let parsed = guard::run(|| {
-            p.ahead();
-            p.program()
-        });
-        if let Err(r) = parsed.map_err(Refusal::Stopped)? {
-            return Err(match r {
-                Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
-                r => r,
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+            let mut p = P {
+                src,
+                lx: &lx,
+                toks: Vec::with_capacity(src.len() / 4 + 4),
+                i: 0,
+                // A byte-order mark: tree-sitter's lexer passes it.
+                next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
+                extras: Vec::new(),
+                e: 0,
+                extra_at: u32::MAX,
+                w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src),
+                last_end: 0,
+                depth: 0,
+                far: 0,
+                nl_ends: true,
+                no_literal: false,
+                guard,
+            };
+            let parsed = guard::run(|| {
+                p.ahead();
+                p.program()
             });
-        }
-        match p.w.finish_columns() {
-            Ok(columns) => return Ok(columns),
+            if let Err(r) = parsed.map_err(Refusal::Stopped)? {
+                return Err(match r {
+                    Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
+                    r => r,
+                });
+            }
+            p.w
+        };
+        match finish.finish(w) {
+            Ok(done) => return Ok(done),
             Err(Redo(w)) => {
-                if w == widths {
+                if w == widths && !finish.again() {
                     return Err(Refusal::TooLarge);
                 }
                 widths = w;
@@ -316,6 +338,9 @@ impl<'a> P<'a> {
     fn fill(&mut self, k: usize) {
         self.guard.step();
         while self.toks.len() <= self.i + k {
+            if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+                return;
+            }
             self.lex_batch();
         }
     }
@@ -343,20 +368,12 @@ impl<'a> P<'a> {
             self.toks.push(t);
             return;
         }
-        self.toks.reserve(BATCH);
-        for _ in 0..BATCH {
-            let t = match self.lx.token(self.next, &mut self.extras) {
-                Ok(t) => t,
-                // A token the lexer refuses is refused where the parser reads it.
-                Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => Tok { kind: T::Eof, word: u8::MAX, start: at, end: at, nl: NO_NL, nl_last: NO_NL },
-                Err(Refusal::TooLarge | Refusal::Stopped(_)) => Tok { kind: T::Eof, word: u8::MAX, start: 0, end: 0, nl: NO_NL, nl_last: NO_NL },
-            };
-            self.next = t.end as usize;
-            self.guard.tokens(self.toks.len());
-            self.toks.push(t);
-            if t.kind == T::Eof {
-                return;
-            }
+        self.guard.tokens(self.toks.len());
+        let prev = self.next;
+        self.next = self.lx.run(self.next, &mut self.extras, &mut self.toks, BATCH);
+        self.guard.tokens(self.toks.len().saturating_sub(1));
+        if self.next <= prev && !self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+            self.toks.push(Tok { kind: T::Eof, word: u8::MAX, start: prev as u32, end: prev as u32, nl: 0, nl_last: 0 });
         }
     }
 
@@ -399,7 +416,7 @@ impl<'a> P<'a> {
             return unsafe { *self.toks.get_unchecked(self.i + k) };
         }
         self.fill(k);
-        self.toks[self.i + k]
+        self.toks[(self.i + k).min(self.toks.len() - 1)]
     }
 
     fn kind_at(&mut self, k: usize) -> T {
@@ -469,7 +486,13 @@ impl<'a> P<'a> {
 
     /// The next token read, its extras before it written.
     #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.guard.step();
+        Ok(())
+    }
+
     fn bump(&mut self) -> R<Tok> {
+        self.tick()?;
         let t = self.tok();
         if t.kind == T::Eof && t.word == u8::MAX {
             return Err(Refusal::Lex(t.start));
@@ -622,6 +645,7 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();
@@ -668,19 +692,20 @@ impl<'a> P<'a> {
         }
     }
 
-    /// A terminator after an item of `parent`'s line list: `;` (a token in the gap), a hidden
-    /// `\n`, or none before `close` (or the end). Whether a `;` was read.
+    /// A terminator after an item of `parent`'s line list: a hidden `\n` (when a line break
+    /// precedes the next token — even if the next line starts with `;`), `;` on the same line, or
+    /// none before `close` (or the end). Whether a `;` was read.
     fn terminator(&mut self, parent: K, close: T) -> R<bool> {
         let t = self.tok();
-        if t.kind == T::Semi {
-            self.tk(parent, K::TSemi)?;
-            return Ok(true);
-        }
         if t.nl != NO_NL {
             // The hidden `\n`: no node, but its list's span takes it, and the comments before it.
             self.flush(t.nl_last);
             self.last_end = t.nl_last + 1;
             return Ok(false);
+        }
+        if t.kind == T::Semi {
+            self.tk(parent, K::TSemi)?;
+            return Ok(true);
         }
         if t.kind == close || t.kind == T::Eof {
             return Ok(false);
@@ -695,17 +720,36 @@ impl<'a> P<'a> {
         // the end in a file of white space alone).
         let first = self.tok().start.min(self.extras.first().map_or(u32::MAX, |x| x.start));
         let root = self.w.push(key(K::SourceFile, f::NONE, C_NONE, false), first);
-        loop {
-            match self.peek() {
-                T::Eof => break,
-                T::Semi => {
-                    self.leaf(K::TSemi, f::NONE, C_NONE)?;
-                    continue;
+        while self.peek() != T::Eof {
+            let top = self.toplevel()?;
+            match top {
+                Top::Decl => {
+                    self.terminator(K::SourceFile, T::Eof)?;
                 }
-                _ => {}
+                Top::DeclStmt => {
+                    let t = self.tok();
+                    if t.nl == NO_NL && t.kind == T::Eof {
+                        // `const`/`var`/`type` at EOF without a newline or semicolon: tree-sitter
+                        // matches the `\0` alternative (`kind 4`, `""`) in `source_file`.
+                        self.flush(u32::MAX);
+                        let eof = self.src.len() as u32;
+                        let n = self.w.push(key(K::TNul, f::NONE, C_NONE, false), eof);
+                        self.w.close(n, eof);
+                        self.last_end = eof;
+                    } else {
+                        self.terminator(K::SourceFile, T::Eof)?;
+                    }
+                }
+                Top::Stmt => {
+                    let t = self.tok();
+                    if t.nl == NO_NL && t.kind != T::Semi {
+                        return self.refuse();
+                    }
+                    self.terminator(K::SourceFile, T::Eof)?;
+                }
             }
-            self.toplevel()?;
-            self.terminator(K::SourceFile, T::Eof)?;
+            // A top-level declaration is final: its nodes are committed (passed to format 16's ops; decision 0434 §2).
+            self.w.commit();
         }
         let t = self.tok();
         if t.word == u8::MAX {

@@ -12,8 +12,8 @@ import {
   type Ask, type DiffRepository, type GitFailure, type GuardedRepository, type Places, type SubmoduleOpener,
 } from "./submodule-state.js";
 
-/** What a Git of a guarded call answered, as `runGit` gives it: its status, output and error. */
-export type GitRun = GitFailure;
+/** What a Git of a guarded call answered, as `runGit` gives it: its status, output and error, and the bytes of its output. */
+export type GitRun = GitFailure & { readonly stdoutBytes?: Buffer };
 
 /** What a Git of a guarded call is started with: the variables it sets, the most it prints to each stream, its limit. */
 export interface StartOptions {
@@ -22,6 +22,8 @@ export interface StartOptions {
   /** The most bytes Git may print to stderr; `maxBuffer` by default. */
   readonly maxErrorBuffer?: number;
   readonly timeout?: number;
+  /** Whether the answer keeps the bytes Git wrote to stdout (`GitRun.stdoutBytes`): the call's own Git, never a question's. */
+  readonly keepBytes?: boolean;
 }
 
 /** Starts `git -C <cwd> <args>`, one Git of a call that does not block, within what is left of the call's time limit. */
@@ -68,7 +70,28 @@ export async function guardedCall(start: StartLater, { cwd, args, options }: Dif
   const outside = await start(cwd, outsideSubmodules(args), { ...options, env: guard.env });
   if (outside.status !== 0 || outside.error !== undefined) return outside;
   const answer = await withChangedSubmodules(outside.stdout, diff, diffRepository(start, cwd, guard), submoduleOpener(start, options.env));
-  return typeof answer === "string" ? { ...outside, stdout: answer } : unanswered(answer);
+  if (typeof answer !== "string") return unanswered(answer);
+  if (answer === outside.stdout) return outside;
+  const { stdoutBytes: _, ...rest } = outside;
+  const bytes = namesKept(outside, answer);
+  return bytes === undefined ? { ...rest, stdout: answer } : { ...rest, stdout: answer, stdoutBytes: bytes };
+}
+
+/**
+ * The bytes of `answer`'s names: each name of `outside` it keeps as Git wrote it, then each it adds (a submodule's path,
+ * as its listing names it) as UTF-8.
+ */
+function namesKept(outside: GitRun, answer: string): Buffer | undefined {
+  if (outside.stdoutBytes === undefined) return undefined;
+  const wanted = new Set(answer.split("\0").filter(name => name !== ""));
+  const kept: Buffer[] = [];
+  const bytes = outside.stdoutBytes;
+  for (let start = 0, end = bytes.indexOf(0); end >= 0; start = end + 1, end = bytes.indexOf(0, start)) {
+    const name = bytes.subarray(start, end);
+    if (wanted.delete(name.toString("utf8"))) kept.push(name, Buffer.alloc(1));
+  }
+  for (const name of wanted) kept.push(Buffer.from(name, "utf8"), Buffer.alloc(1));
+  return Buffer.concat(kept);
 }
 
 /** Stdout of each question `git -C <cwd> <args>` with `env` set, or how it failed. */

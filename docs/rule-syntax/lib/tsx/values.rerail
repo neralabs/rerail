@@ -116,8 +116,7 @@ pass_through(n, p) :- kind(p, "binary_expression"), (op(p, "&&") ; op(p, "||") ;
     (field(p, "left", n) ; field(p, "right", n)).
 pass_through(n, p) :- kind(p, "sequence_expression"), child(p, n, i), !kind(n, "comment"),
     count : { child(p, o, j), j > i, !kind(o, "comment") } = 0.
-pass_through(n, p) :- kind(p, k), (k = "as_expression" ; k = "satisfies_expression" ; k = "non_null_expression" ;
-    k = "type_assertion" ; k = "instantiation_expression"), child(p, n, 0).
+pass_through(n, p) :- kind(p, k), ks_b426e5_1(k), child(p, n, 0).
 pass_through(n, a) :- kind(a, "assignment_expression"), field(a, "right", n).
 // first_arg(c, s): s is call c's first argument; a comment (`require(/* why */ "fs")`) is not one.
 .decl first_arg(c: node, s: node)
@@ -170,7 +169,7 @@ env_global(r, g) :- ref(r, g, "value"), !ref_site(r, _), cjs_global(g), node_glo
 env_global(r, g) :- ref(r, g, "value"), !ref_site(r, _), docof(r, d), directive_global(d, g), !env_written(d, g).
 // env_written(d, g): `g = …`, `(g) += …`, `g++` in document d, with g no file-local declaration binds: a write
 // reference to the global variable g.
-.decl env_written(d: number, g: symbol)
+.decl env_written(d: doc, g: symbol)
 env_written(d, g) :- (kind(a, "assignment_expression") ; kind(a, "augmented_assignment_expression")),
     field(a, "left", w), deparen(w, l), kind(l, "identifier"), text(l, g), !ref_site(l, _), docof(a, d).
 env_written(d, g) :- kind(a, "update_expression"), field(a, "argument", w), deparen(w, l), kind(l, "identifier"),
@@ -178,7 +177,7 @@ env_written(d, g) :- kind(a, "update_expression"), field(a, "argument", w), depa
 // package_type(d, t): the module system eslint-plugin-n's configs give a file, which the policy asks for
 // (moduleSystem "package-type"; not modules.rerail's source_type, which also reads syntax): .mjs/.mts are modules,
 // .cjs/.cts CommonJS, any other file a module only where its package.json's type is "module".
-.decl package_type(d: number, t: symbol)
+.decl package_type(d: doc, t: symbol)
 package_type(d, "module") :- doc(d, f, _), (suffix(".mjs", f) ; suffix(".mts", f)).
 package_type(d, "commonjs") :- doc(d, f, _), (suffix(".cjs", f) ; suffix(".cts", f)).
 package_type(d, "module") :- doc(d, f, _), !fixed_ext(f), package_for(f, dir), package_field(dir, "type", "module").
@@ -216,7 +215,7 @@ export_all(e, m) :- star_export(e, s), node_module(s, m).
 
 // node_runs_on(d, r): the range a rule checks against (getConfiguredNodeVersion): a valid `version` option, else
 // node_range below. A `version` that is no range ("lts") is ignored, as the plugin's schema check leaves it.
-.decl node_runs_on(d: number, r: symbol)
+.decl node_runs_on(d: doc, r: symbol)
 node_runs_on(d, r) :- doc(d, _, _), node_version_opt(r).
 node_runs_on(d, r) :- node_range(d, r), !node_version_opt(_).
 .decl node_version_opt(r: symbol)
@@ -227,21 +226,25 @@ node_version_opt(r) :- option("version", r), @semver_valid(r) = 1.
 //   1. the nearest package.json's engines.node, when it is a string and a valid range;
 //   2. else the first devEngines.runtime entry named "node" that has a string version, when that is valid;
 //   3. else ">=16.0.0", also without a package.json, and when that first entry's version is invalid.
-.decl node_range(d: number, r: symbol)
+.decl node_range(d: doc, r: symbol)
 node_range(d, r) :- engines_node(d, r).
 node_range(d, r) :- !engines_node(d, _), dev_node(d, r), @semver_valid(r) = 1.
 node_range(d, ">=16.0.0") :- doc(d, _, _), !engines_node(d, _), !dev_ok(d).
-.decl engines_node(d: number, r: symbol)
+.decl engines_node(d: doc, r: symbol)
 engines_node(d, r) :- doc(d, f, _), package_for(f, dir), package_field(dir, "engines/node", r), @semver_valid(r) = 1.
 // devEngines.runtime is one {name, version} or a list of them. dev_entry(dir, i, v): entry i (0 for the single
 // object) is named node and has version v.
-.decl dev_entry(dir: symbol, i: number, v: symbol)
+.decl dev_entry(dir: symbol, i: number, v: symbol) staged
 dev_entry(dir, 0, v) :- package_field(dir, "devEngines/runtime/name", "node"),
     package_field(dir, "devEngines/runtime/version", v).
 dev_entry(dir, to_number(i), v) :- package_field(dir, k, "node"), match("devEngines/runtime/(?<i>[0-9]+)/name", k),
     package_field(dir, cat(cat("devEngines/runtime/", i), "/version"), v).
-.decl dev_node(d: number, r: symbol)  // the first such entry's version, valid or not
+.decl dev_node(d: doc, r: symbol)  // the first such entry's version, valid or not
 dev_node(d, r) :- doc(d, f, _), package_for(f, dir), dev_entry(dir, i, r),
     i = min j : { dev_entry(dir, j, _) }.
-.decl dev_ok(d: number)
+.decl dev_ok(d: doc)
 dev_ok(d) :- dev_node(d, r), @semver_valid(r) = 1.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_b426e5_1(k: symbol)
+ks_b426e5_1("as_expression"). ks_b426e5_1("satisfies_expression"). ks_b426e5_1("non_null_expression"). ks_b426e5_1("type_assertion"). ks_b426e5_1("instantiation_expression").

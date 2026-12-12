@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_core/src/sample.rs",
+      "content": "use core::arch::aarch64::*;\n\npub fn bad_neon(p: *const u8) -> uint8x16_t {\n    unsafe { vld1q_u8(p) }\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_core/src/sample.rs",
+      "content": "use rerail_simd::prelude::*;\n\npub fn good_generic(b: &[u8; 64]) -> u64 {\n    u8x64::from_array(*b).simd_eq(u8x64::splat(b'\\n')).to_bitmask()\n}\n"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 .policy "django-practice-exists-for-existence" revision 1
+.engine "0.3.0"
 .description "Use QuerySet.exists() to test whether a queryset has rows, not count(), len() or the queryset's truth."
 .language python
 .mode steer

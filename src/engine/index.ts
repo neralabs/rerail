@@ -38,7 +38,7 @@ export {
   LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
 } from "./audit/audit.js";
 export { loadPackRuleDocuments } from "./catalog/rule-documents.js";
-export { INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, notRunReason, readRuleCatalog } from "./catalog/rule-catalog.js";
+export { admitsPreBreakingCore, INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, notRunReason, readRuleCatalog, RERAIL_PACK_CORE_FLOOR } from "./catalog/rule-catalog.js";
 export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
 export { RULE_PACK_LIST } from "./catalog/pack-list.generated.js";
 export { ConversationRuleRegistry } from "./catalog/registry.js";
@@ -100,7 +100,7 @@ export {
   type RerailDescription,
   type RerailRule,
 } from "./catalog/rerail-rules/rerail-rule.js";
-export { runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcome, type RrToolCall } from "./rr/rr-runner.js";
+export { describeRerailPolicies, runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcome, type RrToolCall } from "./rr/rr-runner.js";
 export { describeRuleFiles, READING_IN_BACKGROUND, readRuleFilesInBackground, withRuleFilesRead } from "./rr/rr-rule-reads.js";
 export { RR_CHILDREN_FOLDER, TEMP_CHILD_FOLDER_PREFIX } from "./rr/rr-child-process.js";
 export { rerailToolCallFindings, type RerailToolCallRule } from "./rr/rr-tool-calls.js";
@@ -122,6 +122,7 @@ export {
   CODE_RULE_DIALECTS,
   CODE_RULE_LANGUAGE_FAMILIES,
   codeRuleLanguageEmbedVias,
+  codeRuleLanguageProgramEmbedVias,
   codeRuleLanguageFamily,
   LANGUAGE_REGISTRY,
 } from "./code-rule/code-rule-languages.js";
@@ -147,6 +148,13 @@ export {
   resolveNativeBindingPath,
 } from "./native/native.js";
 export { LOCKS_DIR } from "./native/file-lock.js";
+export { mainContentStoreDirectory } from "./native/rerail-build.js";
+export {
+  acquireDirectoryAnalysisGeneration, acquireNamedAnalysisRun, analysisScopeHome, collectAnalysisCaches,
+  deleteNamedAnalysisScope, finishNamedAnalysisRegistration, queueAnalysisScopeReleases, readAnalysisScopeGeneration,
+  scanContentStore, settleAnalysisScopeReleases,
+} from "./native/analysis-scope.js";
+export { listAnalysisStores, retireAnalysisStore } from "./native/analysis-store-retirement.js";
 export { NativeSemanticEmbedder, SemanticWorkspace } from "./native/semantic-primitives.js";
 export { type SemanticEmbedder, type Watermark } from "./native/semantic-types.js";
 export { deniedByPathBoundary, sensitiveByName, SENSITIVE_FILE_NAMES } from "./path-boundary.js";
@@ -183,6 +191,9 @@ export { pinnedNodePath } from "./node/node-path.js";
 export { RERAIL_BASELINE_SCHEMA_VERSION, addColumn, type Migration } from "./storage/migrations.js";
 export { AUDIT_HISTORY_TRIGGER_STATEMENTS } from "./storage/audit-history.js";
 export {
+  analysisScopeGeneration,
+  analysisScopeReleaseProbes,
+  analysisScopeReleases,
   auditRequests,
   auditResultPages,
   auditRuleProvenances,

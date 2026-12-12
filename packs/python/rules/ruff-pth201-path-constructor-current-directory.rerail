@@ -1,4 +1,5 @@
 .policy "ruff-pth201-path-constructor-current-directory" revision 3
+.engine "0.3.0"
 .description "Call Path() without arguments instead of passing the current directory explicitly; the constructor already defaults to it."
 .language python
 .mode steer

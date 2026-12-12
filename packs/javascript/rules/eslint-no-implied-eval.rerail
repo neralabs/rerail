@@ -1,4 +1,5 @@
 .policy "eslint-no-implied-eval" revision 2
+.engine "0.3.0"
 .description "Pass a function, not a string, to setTimeout, setInterval or execScript in JavaScript; string code is evaluated like eval()."
 .language typescript
 .mode steer

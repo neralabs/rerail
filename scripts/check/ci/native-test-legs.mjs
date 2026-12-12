@@ -22,7 +22,7 @@
 // NATIVE_TESTS_REPORT_TIME=1 has `run` add libtest's unstable `--report-time` (under RUSTC_BOOTSTRAP=1), each test's
 // time, to rebalance the legs from a run's log.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -115,6 +115,9 @@ const SELECTED = [
   },
   // The rr parser's corpus checks: 4.3 and 1.5 of the last leg's 10 minutes (CI run 44383070532), two tests 2.6 and 2.2.
   { id: "parsers", name: "tests, rr parser corpora", filters: [], skip: [], binaries: ["rerail_parser_tests", "rerail_rr_parser"] },
+  // The delta device and executor tests: 10.7 and 2.8 of the last leg's 21 test-minutes (CI run 48252660225), which
+  // pushed the last leg past the job's 35-minute timeout with artifact unpacking.
+  { id: "delta", name: "tests, delta exec and device", filters: [], skip: [], binaries: ["rerail_delta_device", "rerail_delta_exec"] },
 ];
 
 /** The legs, in order; the last runs every test the others do not select. */
@@ -209,7 +212,7 @@ function hostTriple() {
 
 function list(binary, args) {
   const run = spawnSync(binary.exe, [...args, "--list", "--format", "terse"], {
-    cwd: binary.cwd, env: { ...process.env, ...binary.env }, encoding: "utf8", maxBuffer: 1 << 28,
+    cwd: binary.cwd, env: { ...process.env, ...binary.env, RERAIL_TEST_TIMEOUT: "0" }, encoding: "utf8", maxBuffer: 1 << 28,
   });
   if (run.status !== 0) throw new Error(`${binary.exe} --list failed (${run.status ?? run.signal}):\n${run.stderr}`);
   return new Set(parseList(run.stdout));
@@ -322,7 +325,16 @@ function pack(dir, binaries, all, byLeg) {
     })),
   };
   writeFileSync(join(ROOT, "target", "native-tests.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  const files = ["target/native-tests.json", ...manifest.binaries.map((binary) => relative(ROOT, binary.exe))];
+  // Integration tests that invoke `env!("CARGO_BIN_EXE_rerail-engine")` need the compiled CLI beside the test binaries.
+  const binFiles = new Set();
+  const engineBin = join(ROOT, "target", "debug", process.platform === "win32" ? "rerail-engine.exe" : "rerail-engine");
+  if (existsSync(engineBin)) binFiles.add(relative(ROOT, engineBin));
+  for (const binary of manifest.binaries) {
+    for (const [key, value] of Object.entries(binary.env)) {
+      if (key.startsWith("CARGO_BIN_EXE_") && existsSync(value)) binFiles.add(relative(ROOT, value));
+    }
+  }
+  const files = ["target/native-tests.json", ...manifest.binaries.map((binary) => relative(ROOT, binary.exe)), ...binFiles];
   // The binaries share most of their code (each links the dependencies): a 2 GB window finds it across files, 1.25 GB to
   // 0.79 GB for 44383070532's (level 3; level 9 saves 0.07 GB more at twice the time).
   const tar = spawnSync("tar", ["-I", `zstd -T0 -3 ${LONG}`, "-cf", join(dir, "native-tests.tar.zst"), ...files], { cwd: ROOT, stdio: "inherit" });
@@ -344,8 +356,8 @@ function build(dir) {
   writeLegs(pack(dir, binaries, all, byLeg));
 }
 
-function runBinary(binary, args) {
-  const env = { ...process.env, ...binary.env };
+function runBinary(binary, args, extraEnv) {
+  const env = { ...process.env, ...binary.env, ...extraEnv };
   const extra = [];
   if (process.env.NATIVE_TESTS_REPORT_TIME === "1") {
     env.RUSTC_BOOTSTRAP = "1";
@@ -398,13 +410,21 @@ function binaryFailure(binary, expected, { code, signal, result }) {
 }
 
 /** Runs each binary with a test in `leg`, in turn; returns the failures and the summed counts. */
-async function runLeg(leg, binaries) {
+async function runLeg(leg, binaries, dir) {
   const args = legArgs(leg);
+  const extraEnv = {};
+  if (process.platform !== "win32") {
+    // Give every test binary (including integration targets) a private user-owned TMPDIR (decision 0574).
+    const tmp = join(dir, "tmp");
+    mkdirSync(tmp, { recursive: true, mode: 0o700 });
+    chmodSync(tmp, 0o700);
+    extraEnv.TMPDIR = tmp;
+  }
   const failures = [];
   const totals = { passed: 0, failed: 0, ignored: 0 };
   for (const binary of binaries.filter((candidate) => candidate.tests[leg.id] > 0)) {
     console.log(`     Running ${relative(ROOT, binary.exe)} (${relative(ROOT, binary.cwd) || "."})`);
-    const outcome = await runBinary(binary, args);
+    const outcome = await runBinary(binary, args, extraEnv);
     addTotals(totals, outcome.result);
     const failure = binaryFailure(binary, binary.tests[leg.id], outcome);
     if (failure !== undefined) failures.push(failure);
@@ -414,7 +434,7 @@ async function runLeg(leg, binaries) {
 
 async function run(id, dir) {
   const leg = findLeg(id);
-  const { failures, totals } = await runLeg(leg, unpack(dir));
+  const { failures, totals } = await runLeg(leg, unpack(dir), dir);
   console.log(`\n${leg.name}: ${totals.passed} passed; ${totals.failed} failed; ${totals.ignored} ignored`);
   if (failures.length > 0) {
     console.error(`\nFailed:\n${failures.join("\n")}`);

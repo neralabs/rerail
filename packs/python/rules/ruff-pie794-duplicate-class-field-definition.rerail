@@ -1,4 +1,5 @@
 .policy "ruff-pie794-duplicate-class-field-definition" revision 3
+.engine "0.3.0"
 .description "Define each class field once; a later definition silently replaces the earlier one."
 .language python
 .mode steer

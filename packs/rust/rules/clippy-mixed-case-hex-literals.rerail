@@ -1,4 +1,5 @@
 .policy "clippy-mixed-case-hex-literals" revision 3
+.engine "0.3.0"
 .description "Use one letter case for the digits of a Rust hexadecimal literal, all upper or all lower."
 .language rust
 .mode steer

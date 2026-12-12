@@ -1,4 +1,5 @@
 .policy "ruff-em101-raw-string-in-exception" revision 2
+.engine "0.3.0"
 .description "Assign an exception message to a variable before raising instead of passing a string literal; the traceback otherwise shows the message twice."
 .language python
 .mode steer

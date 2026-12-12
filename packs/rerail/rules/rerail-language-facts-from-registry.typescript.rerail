@@ -1,4 +1,5 @@
 .policy "rerail-language-facts-from-registry" revision 2
+.engine "0.3.0"
 .description "Take file suffixes and language names from the language registry or its generated tables, not a hand-kept list in shared engine or host code; a family's own modules may keep theirs."
 .language typescript
 .mode log

@@ -1,4 +1,5 @@
 .policy "django-practice-middleware-ignores-streaming" revision 1
+.engine "0.3.0"
 .description "In middleware, check response.streaming before reading or writing response.content."
 .language python
 .mode steer

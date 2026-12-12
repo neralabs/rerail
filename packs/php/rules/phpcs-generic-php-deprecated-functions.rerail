@@ -1,4 +1,5 @@
 .policy "phpcs-generic-php-deprecated-functions" revision 2
+.engine "0.3.0"
 .description "Replace calls to deprecated built-in PHP functions, such as strftime(), utf8_encode() and curl_close(); they raise deprecation notices and will be removed."
 .language php
 .mode steer

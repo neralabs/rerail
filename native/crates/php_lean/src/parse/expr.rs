@@ -700,8 +700,21 @@ impl<'a> P<'a> {
                 self.close(n);
                 Ok(n)
             }
-            w::ARRAY if next == T::LParen => self.array_creation(s),
-            w::LIST if next == T::LParen => self.list_literal(s),
+            // Bare `self`/`parent` (not followed by `::`) are keywords (`relative_scope`) in
+            // tree-sitter-php, not standalone `primary_expression` names.
+            w::SELF | w::PARENT => self.refuse(),
+            w::ARRAY => {
+                if next != T::LParen {
+                    return self.refuse();
+                }
+                self.array_creation(s)
+            }
+            w::LIST => {
+                if next != T::LParen {
+                    return self.refuse();
+                }
+                self.list_literal(s)
+            }
             w::NAMESPACE if next == T::Backslash => self.relative_name(s),
             _ if next == T::Backslash => self.qualified_name(s),
             _ => {

@@ -1,4 +1,5 @@
 .policy "rerail-test-no-wall-clock-ratio" revision 1
+.engine "0.3.0"
 .description "Avoid asserting wall-clock durations or timing ratios in tests; guard performance by counting deterministic work instead."
 .language typescript
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-ytt303-sys-version-slice1" revision 3
+.engine "0.3.0"
 .description "Read the major version from sys.version_info instead of slicing the first character of sys.version; the first digit is wrong for a two-digit major version."
 .language python
 .mode steer

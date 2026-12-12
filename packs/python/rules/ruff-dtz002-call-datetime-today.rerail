@@ -1,4 +1,5 @@
 .policy "ruff-dtz002-call-datetime-today" revision 2
+.engine "0.3.0"
 .description "Use datetime.now with a timezone instead of datetime.today; today returns a naive local time with no zone information."
 .language python
 .mode steer

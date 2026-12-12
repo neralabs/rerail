@@ -1,4 +1,5 @@
 .policy "ruff-f702-continue-outside-loop" revision 2
+.engine "0.3.0"
 .description "Keep continue inside a for or while loop body; outside one (including a loop's else block) it is a Python syntax error."
 .language python
 .mode steer

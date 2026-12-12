@@ -1,4 +1,5 @@
 .policy "celery-practice-result-get-in-task" revision 1
+.engine "0.3.0"
 .description "Chain Celery tasks instead of waiting on a result inside a task: a task blocked on .get() holds a worker slot, and when every slot waits the pool deadlocks."
 .language python
 .mode steer
@@ -50,12 +51,12 @@ ResultGetInTask(w, m, cat("in `", cat(x, cat("()` (run by task `", cat(t, "`)"))
 // ---- needs -------------------------------------------------------------------------------------------------------
 // rg_holds(q, k): lib/celery's cel_is, and "rg_returns": a run function (by its symbol) that returns a result. It
 // spans files on purpose (pretix's get_task_result is called from other modules); symbols alone: cross_file.
-.decl rg_holds(q: symbol, k: symbol) cross_file
+.decl rg_holds(q: symbol, k: symbol) cross_file staged
 rg_holds(q, k) :- cel_is(q, k).
-rg_holds(gq, "rg_returns") :- rg_returns_if(gq, nq, nk), rg_holds(nq, nk).
-.decl rg_returns_if(g: symbol, nq: symbol, nk: symbol)
-rg_returns_if(gq, nq, nk) :- kind(r, "return_statement"), child(r, v, 0), rg_result(v, nq, nk), nearest(r, g, fdef),
-    pt_def(g, gq).
+rg_holds(gq, "rg_returns") :- rg_returns_if(_, gq, nq, nk), rg_holds(nq, nk).
+.decl rg_returns_if(d: doc, g: symbol, nq: symbol, nk: symbol)
+rg_returns_if(d, gq, nq, nk) :- kind(r, "return_statement"), child(r, v, 0), rg_result(v, nq, nk), nearest(r, g, fdef),
+    pt_def(g, gq), docof(g, d).
 
 // ---- tasks and what they run --------------------------------------------------------------------------------------
 // rg_task(f, nq, nk): a task outside test files: a cel_task def, or the `run` method of a class deriving from celery's
@@ -66,23 +67,23 @@ rg_task(f, b, "task_cls") :- kind(c, "class_definition"), cel_class_base(c, b), 
     kind(f, "function_definition"), def_name(f, "run"), docof(f, d), !cel_test_doc(d).
 // rg_taskq(f, t): task f, by symbol, named t. A fact of the run: what each file states of its tasks (rg_task_sym),
 // with their needs met.
-.decl rg_task_sym(f: symbol, t: symbol, nq: symbol, nk: symbol)
-rg_task_sym(fq, t, nq, nk) :- rg_task(f, nq, nk), pt_def(f, fq), def_name(f, t).
-.decl rg_taskq(f: symbol, t: symbol)
-rg_taskq(fq, t) :- rg_task_sym(fq, t, nq, nk), rg_holds(nq, nk).
-.decl rg_is_task(f: symbol)
+.decl rg_task_sym(d: doc, f: symbol, t: symbol, nq: symbol, nk: symbol)
+rg_task_sym(d, fq, t, nq, nk) :- rg_task(f, nq, nk), pt_def(f, fq), def_name(f, t), docof(f, d).
+.decl rg_taskq(f: symbol, t: symbol) cross_file staged
+rg_taskq(fq, t) :- rg_task_sym(_, fq, t, nq, nk), rg_holds(nq, nk).
+.decl rg_is_task(f: symbol) no_inline cross_file staged
 rg_is_task(fq) :- rg_taskq(fq, _).
 // rg_reach_q(f, g): task f runs g: g is f, or a call outside `with allow_join_result():` leads from f to g (each
 // file's calls by symbol: rg_calls_q). The call graph spans files: cross_file, symbols alone.
-.decl rg_calls_q(f: symbol, g: symbol)
-rg_calls_q(fq, gq) :- owner(c, f), call_target(c, gq), !rg_allowed(c), pt_def(f, fq).
-.decl rg_reach_q(f: symbol, g: symbol) cross_file
+.decl rg_calls_q(d: doc, f: symbol, g: symbol)
+rg_calls_q(d, fq, gq) :- owner(c, f), call_target(c, gq), !rg_allowed(c), pt_def(f, fq), docof(c, d).
+.decl rg_reach_q(f: symbol, g: symbol) cross_file 
 rg_reach_q(fq, fq) :- rg_is_task(fq).
-rg_reach_q(fq, hq) :- rg_reach_q(fq, gq), rg_calls_q(gq, hq).
+rg_reach_q(fq, hq) :- rg_reach_q(fq, gq), rg_calls_q(_, gq, hq).
 // rg_first(g, t): of the tasks that run g, the least symbol's (one task named for the message), named t.
-.decl rg_first(g: symbol, t: symbol)
+.decl rg_first(g: symbol, t: symbol) cross_file staged
 rg_first(gq, t) :- rg_reach_q(fq, gq), !rg_later(fq, gq), rg_taskq(fq, t).
-.decl rg_later(f: symbol, g: symbol)
+.decl rg_later(f: symbol, g: symbol) cross_file 
 rg_later(fq, gq) :- rg_reach_q(fq, gq), rg_reach_q(eq, gq), eq < fq.
 
 // ---- opt-outs ---------------------------------------------------------------------------------------------------
@@ -151,8 +152,7 @@ rg_result(e, nq, nk) :- unparen(e, u), kind(u, "identifier"), text(u, x), kind(f
 // rg_results(e, nq, nk): e holds a list, set, dict or generator of results: a literal or comprehension of them, or a
 // name whose latest plain assignment is one.
 .decl rg_results(e: node, nq: symbol, nk: symbol)
-rg_results(e, nq, nk) :- unparen(e, u), (kind(u, "list_comprehension") ; kind(u, "set_comprehension") ;
-    kind(u, "generator_expression")), field(u, "body", b), rg_result(b, nq, nk).
+rg_results(e, nq, nk) :- unparen(e, u), kind(u, kk_1), ks_c74b18_1(kk_1), field(u, "body", b), rg_result(b, nq, nk).
 rg_results(e, nq, nk) :- unparen(e, u), kind(u, "dictionary_comprehension"), field(u, "body", p), field(p, "value", v),
     rg_result(v, nq, nk).
 rg_results(e, nq, nk) :- unparen(e, u), (kind(u, "list") ; kind(u, "tuple")), child(u, x, _), rg_result(x, nq, nk).
@@ -171,6 +171,11 @@ rg_wait(w, m, nq, nk) :- kind(w, "call"), field(w, "function", fn), attr_of(fn, 
 
 // The cases, `upstream/celery-practice/authored/celery-practice-result-get-in-task/`, read as one repository: each line
 // ending in `# caught` is reported, and no other line.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_c74b18_1(k: symbol)
+ks_c74b18_1("list_comprehension"). ks_c74b18_1("set_comprehension"). ks_c74b18_1("generator_expression").
+
 .test cases exactly
     .fixture "proj/__init__.py" from "../upstream/celery-practice/authored/celery-practice-result-get-in-task/proj/__init__.py"
     .fixture "proj/celery.py" from "../upstream/celery-practice/authored/celery-practice-result-get-in-task/proj/celery.py"

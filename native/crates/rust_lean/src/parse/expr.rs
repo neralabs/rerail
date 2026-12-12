@@ -135,7 +135,11 @@ impl<'a> P<'a> {
                                 // as a call of the whole expression (`x = a..`). Not read here.
                                 return self.refuse();
                             }
-                            if if t.kind == T::DotDot { self.optional_operand(false) } else { self.starts_operand() } {
+                            if t.kind == T::DotDot {
+                                if self.optional_operand(false) {
+                                    self.expr(EXPR, prec + 1)?;
+                                }
+                            } else {
                                 self.expr(EXPR, prec + 1)?;
                             }
                         }
@@ -274,7 +278,29 @@ impl<'a> P<'a> {
             w::UNSAFE | w::CONST | w::TRY if next.kind == T::LBrace => self.blocklike(s),
             w::ASYNC | w::GEN if next.kind == T::LBrace || next.kind == T::Name && next.word == w::MOVE && self.peek_at(2).kind == T::LBrace => self.blocklike(s),
             w::ASYNC | w::MOVE | w::STATIC if matches!(next.kind, T::Pipe | T::PipePipe) || next.kind == T::Name && matches!(next.word, w::MOVE) => self.closure(s),
-            w::UNSAFE | w::CONST | w::TRY | w::ASYNC | w::MOVE | w::LET => self.refuse(),
+            w::UNSAFE
+            | w::CONST
+            | w::TRY
+            | w::ASYNC
+            | w::MOVE
+            | w::LET
+            | w::EXTERN
+            | w::FN
+            | w::STRUCT
+            | w::ENUM
+            | w::TRAIT
+            | w::IMPL
+            | w::MOD
+            | w::USE
+            | w::PUB
+            | w::TYPE
+            | w::WHERE
+            | w::ELSE
+            | w::IN
+            | w::AS
+            | w::MUT
+            | w::REF
+            | w::STATIC => self.refuse(),
             w::RETURN | w::YIELD => {
                 let kind = if t.word == w::RETURN { K::ReturnExpression } else { K::YieldExpression };
                 let n = self.open_in(kind, s);
@@ -481,7 +507,12 @@ impl<'a> P<'a> {
                 self.close(st);
                 Ok(st)
             }
-            _ => Ok(n),
+            _ => {
+                if matches!(n.kind, K::Crate | K::Super) {
+                    return self.refuse();
+                }
+                Ok(n)
+            }
         }
     }
 
@@ -501,13 +532,14 @@ impl<'a> P<'a> {
             let mut k = 0;
             while p.peek_at(k).kind == T::Hash {
                 // Attributes: `#[…]`.
-                let mut depth = 0;
+                let mut depth = 0usize;
                 loop {
                     k += 1;
                     match p.peek_at(k).kind {
                         T::LBracket => depth += 1,
                         T::RBracket => {
-                            depth -= 1;
+                            let Some(next) = depth.checked_sub(1) else { return p.refuse() };
+                            depth = next;
                             if depth == 0 {
                                 k += 1;
                                 break;

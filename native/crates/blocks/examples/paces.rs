@@ -17,22 +17,26 @@
 //! 2. **A memo-warm cold run.** Every document hits the memo: a hit is a range copied from a journal file
 //!    reopened (and checked) from disk.
 //! 3. **Maintained runs, one edit each.** Each edit makes a delta of every block, carried forward, cumulative.
-//!    The roll-up rule decides when to roll a delta up.
+//!    A delta is never rolled up here: the roll-up is the trace's (decision 0736 O5), geometric, its layers
+//!    merged as they fill and the rest read where they lie (`delta_exec::trace`).
 //!
 //! Every run is checked against a from-scratch run on the same documents: every relation's digest over its
-//! live rows in canonical order must agree. Then the program block's delta and roll-up, the journal's
+//! live rows in canonical order must agree. Then the journal's
 //! refusals, and the costs are checked.
 //!
 //! Usage: `paces [docs] [runs] [dir]`.
 
-#[cfg(target_os = "macos")]
+#![allow(clippy::disallowed_types, clippy::disallowed_methods)]
+
+// The device's joins and residency (macOS, Linux and Windows, decision 0440 step C) are its only readers.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use rerail_blocks::block::Block;
 use rerail_blocks::block::kind;
 use rerail_blocks::chunk::{self, DocIn};
 use rerail_blocks::facts::{Facts, FrozenFacts, RelDef, Schema};
 use rerail_blocks::journal::{self, Journal};
-use rerail_blocks::program::{ModuleIn, Program};
 use rerail_blocks::relation::{Spec, View};
+use rerail_blocks::rows::RowsW;
 use rerail_blocks::{col, packed};
 use rerail_blocks::{footprint, retired};
 use std::collections::{BTreeMap, HashMap};
@@ -66,20 +70,27 @@ fn rng(mut x: u64) -> impl FnMut() -> u64 {
     }
 }
 
+/// A document: its tape's three columns, each in its block where the generator wrote it (the tape's one home).
 struct Src {
     key: u32,
-    kind: Vec<u16>,
-    parent: Vec<u32>,
-    name: Vec<u32>,
+    nodes: u32,
+    tape: rerail_blocks::Frozen,
+    kind: usize,
+    parent: usize,
+    name: usize,
     digest: u64,
 }
+
 
 /// Document `d` at edit `ver`: 1,500 to 3,900 nodes; 2% definitions and 2% imports of names in its package,
 /// 0.5% asserts, 8% calls.
 fn make_doc(d: u32, ver: u32) -> Src {
     let mut r = rng(((d as u64) << 20) ^ ver as u64);
     let n = 1500 + (r() % 2400) as usize;
-    let (mut kind, mut parent, mut name) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+    let tape = rerail_blocks::alloc::host(kind::TAPE, 1 << 20);
+    let (kp, pp, mp): (*mut u16, *mut u32, *mut u32) = (tape.alloc_t(n), tape.alloc_t(n), tape.alloc_t(n));
+    // SAFETY: each column's `n` values were just allocated in the tape's block, written here once.
+    let (kind, parent, name) = unsafe { (std::slice::from_raw_parts_mut(kp, n), std::slice::from_raw_parts_mut(pp, n), std::slice::from_raw_parts_mut(mp, n)) };
     for i in 0..n {
         let x = r() % 1000;
         let k = match x {
@@ -89,19 +100,20 @@ fn make_doc(d: u32, ver: u32) -> Src {
             45..125 => CALL,
             _ => 10 + (x % 90) as u16,
         };
-        kind.push(k);
-        parent.push(if i == 0 { 0 } else { (r() % i as u64) as u32 });
-        name.push(match k {
+        kind[i] = k;
+        parent[i] = if i == 0 { 0 } else { (r() % i as u64) as u32 };
+        name[i] = match k {
             DEF => d * 64 + (r() % 64) as u32,
             IMPORT => (d / PACKAGE * PACKAGE + (r() % PACKAGE as u64) as u32) * 64 + (r() % 64) as u32,
             _ => 0,
-        });
+        };
     }
     let mut h = rerail_blocks::SEED;
     for i in 0..n {
         h = rerail_blocks::mix(h, ((kind[i] as i64) << 40) ^ ((parent[i] as i64) << 8) ^ name[i] as i64);
     }
-    Src { key: d + 1, kind, parent, name, digest: h }
+    let (kind, parent, name) = (tape.offset_of(kp), tape.offset_of(pp), tape.offset_of(mp));
+    Src { key: d + 1, nodes: n as u32, tape: tape.freeze(), kind, parent, name, digest: h }
 }
 
 /// A node's atom: its document's key and its place in it, in 4 bytes (a document has under 4,096 nodes, a run under
@@ -114,7 +126,7 @@ fn nid(doc: u32, i: u32) -> i64 {
 // ---- schemas ----
 
 fn spec(widths: &[u32], indexes: &[&[u16]], min_log: u32) -> Spec {
-    Spec { widths: widths.to_vec(), order: (0..widths.len() as u16).collect(), indexes: indexes.iter().map(|k| k.to_vec()).collect(), min_log }
+    Spec { widths: widths.to_vec(), sort: Some(0), indexes: indexes.iter().map(|k| k.to_vec()).collect(), min_log }
 }
 
 fn schema(rels: &[(&str, usize, Spec)]) -> Arc<Schema> {
@@ -212,7 +224,14 @@ fn flat(v: View, ids: &[u32]) -> Vec<i64> {
 
 // ---- the chunk job ----
 
-fn eval_chunk(sc: &Schemas, srcs: &[&Src], store: Option<&Store>, journal: Option<&Journal>) -> FrozenFacts {
+/// A chunk's block, and the blocks its references name (`chunk::Bound`): its documents' tapes, then the store's
+/// journals its hits lie in.
+struct Chunk {
+    facts: FrozenFacts,
+    bound: Vec<rerail_blocks::Frozen>,
+}
+
+fn eval_chunk(sc: &Schemas, srcs: &[&Src], store: Option<&Store>, journal: Option<&Journal>) -> Chunk {
     let mut hits = Vec::new();
     let mut misses = Vec::new();
     for s in srcs {
@@ -221,11 +240,15 @@ fn eval_chunk(sc: &Schemas, srcs: &[&Src], store: Option<&Store>, journal: Optio
             None => misses.push(*s),
         }
     }
-    let ins: Vec<DocIn> = misses.iter().map(|s| DocIn { key: s.key, kind: &s.kind, parent: &s.parent, name: &s.name }).collect();
+    let ins: Vec<DocIn> =
+        misses.iter().enumerate().map(|(i, s)| DocIn { key: s.key, nodes: s.nodes, block: i as u32, kind: s.kind, parent: s.parent, name: s.name }).collect();
+    let mut bound: Vec<rerail_blocks::Frozen> = misses.iter().map(|s| s.tape.clone()).collect();
     let f = chunk::open(sc.chunk.clone(), reserve(), &ins, hits.len());
     if let Some(st) = store {
-        for (j, start, end, entry) in hits {
-            chunk::add_hit(&f, &st.journals[j], start, end, entry);
+        let first = bound.len() as u32;
+        bound.extend(st.journals.iter().cloned());
+        for (j, _, _, entry) in hits {
+            chunk::add_hit(&f, first + j as u32, entry);
         }
     }
     f.begin(0);
@@ -233,7 +256,7 @@ fn eval_chunk(sc: &Schemas, srcs: &[&Src], store: Option<&Store>, journal: Optio
     {
         let w = f.w(NODE);
         for d in chunk::docs(&f.block) {
-            let (k, p) = (d.kind.as_slice(), d.parent.as_slice());
+            let (k, p) = (d.kind(&bound), d.parent(&bound));
             let mut rows = Vec::with_capacity(d.nodes as usize * 4);
             for i in 0..d.nodes {
                 rows.extend_from_slice(&[d.key as i64, nid(d.key, i), k[i as usize] as i64, nid(d.key, p[i as usize])]);
@@ -251,7 +274,7 @@ fn eval_chunk(sc: &Schemas, srcs: &[&Src], store: Option<&Store>, journal: Optio
         let node = f.view(NODE);
         let (wa, wc, wd, wi, wh) = (f.w(ASSERT_AT), f.w(CALL_IN), f.w(DEFINES), f.w(IMPORTS), f.w(HAS_ASSERT));
         for d in chunk::docs(&f.block) {
-            let (k, p, m) = (d.kind.as_slice(), d.parent.as_slice(), d.name.as_slice());
+            let (k, p, m) = (d.kind(&bound), d.parent(&bound), d.name(&bound));
             let dk = d.key as i64;
             let mut any = false;
             for i in 0..d.nodes as usize {
@@ -283,25 +306,18 @@ fn eval_chunk(sc: &Schemas, srcs: &[&Src], store: Option<&Store>, journal: Optio
     f.end(1);
     if let Some(j) = journal {
         for s in &misses {
-            let rels: Vec<(&Spec, Vec<i64>)> = KEPT
-                .iter()
-                .enumerate()
-                .map(|(e, &r)| {
-                    let v = f.view(r);
-                    (&sc.entry[e], flat(v, &v.probe(0, &[s.key as i64])))
-                })
-                .collect();
-            let (scratch, start, end, off) = chunk::build_entry(s.key, s.digest, &rels);
-            j.add(&scratch, start, end, off, s.key, s.digest);
+            let ids: Vec<Vec<u32>> = KEPT.iter().map(|&r| f.view(r).probe(0, &[s.key as i64])).collect();
+            let rels: Vec<(&Spec, View, &[u32])> = KEPT.iter().enumerate().map(|(e, &r)| (&sc.entry[e], f.view(r), ids[e].as_slice())).collect();
+            j.add_entry(s.key, s.digest, &rels);
         }
     }
-    f.freeze()
+    Chunk { facts: f.freeze(), bound }
 }
 
-fn eval_chunks(sc: &Schemas, srcs: &[&Src], store: Option<&Store>, journal: Option<&Journal>) -> Vec<FrozenFacts> {
+fn eval_chunks(sc: &Schemas, srcs: &[&Src], store: Option<&Store>, journal: Option<&Journal>) -> Vec<Chunk> {
     let groups: Vec<&[&Src]> = srcs.chunks(CHUNK_DOCS).collect();
     let next = AtomicUsize::new(0);
-    let out = Mutex::new((0..groups.len()).map(|_| None).collect::<Vec<Option<FrozenFacts>>>());
+    let out = Mutex::new((0..groups.len()).map(|_| None).collect::<Vec<Option<Chunk>>>());
     std::thread::scope(|t| {
         for _ in 0..AT_ONCE {
             t.spawn(|| {
@@ -320,11 +336,11 @@ fn eval_chunks(sc: &Schemas, srcs: &[&Src], store: Option<&Store>, journal: Opti
 }
 
 /// Chunk relation `r`'s rows, from its evaluated documents and from its hits.
-fn chunk_rows(c: &FrozenFacts, r: usize) -> Vec<i64> {
-    let v = c.view(r);
+fn chunk_rows(c: &Chunk, r: usize) -> Vec<i64> {
+    let v = c.facts.view(r);
     let mut rows = flat(v, &v.ordered());
     let e = KEPT.iter().position(|&k| k == r).unwrap();
-    for h in chunk::hits(&c.block) {
+    for h in chunk::hits(&c.facts.block, &c.bound) {
         let hv = h.rel(e);
         rows.extend(flat(hv, &hv.ordered()));
     }
@@ -412,8 +428,8 @@ struct Kept {
 
 struct Ctx<'a> {
     sc: &'a Schemas,
-    #[cfg(target_os = "macos")]
-    gpu: Option<&'a rerail_blocks::gpu::Gpu>,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    gpu: Option<&'a Gpu>,
     m: Mutex<Meter>,
     checks: Mutex<Vec<String>>,
 }
@@ -436,11 +452,136 @@ impl Ctx<'_> {
     }
 }
 
-/// The GPU's edge join over `imp` and `def` (each a view in `base`/`top`), into a relation of `out`.
-#[cfg(target_os = "macos")]
-#[allow(clippy::too_many_arguments, reason = "a benchmark's helper over `JoinArgs`' parts: the two sides' views and blocks, and the output")]
-fn join_gpu(cx: &Ctx, base: Option<&Block>, top: &Block, imp: View, def: View, out_f: &Facts, out_r: usize, short: bool) -> Option<rerail_blocks::gpu::JoinRun> {
+/// The join kernels (`rerail_blocks::gpu`) on the process's device, whatever its backend (decision 0440 step C).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+struct Gpu {
+    shared: &'static rerail_gpu::shared::Shared,
+    count: &'static rerail_gpu::device::ComputeFunction,
+    write: &'static rerail_gpu::device::ComputeFunction,
+}
+
+/// What one join did on the device: how often its write pass ran again at the exact size.
+#[derive(Debug, Default, Clone, Copy)]
+struct JoinRun {
+    reruns: u32,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl Gpu {
+    /// The kernels on the process's device. A kernel that does not compile is fatal (decision 0382).
+    fn new() -> Result<Gpu, String> {
+        let shared = rerail_gpu::shared::get().ok_or("no device")?;
+        let program = rerail_gpu::kernels::program("join.uglykl", Box::leak(rerail_blocks::gpu::source().into_boxed_str()))
+            .unwrap_or_else(|e| panic!("the join kernels do not compile (decision 0382: fatal): {e}"));
+        Ok(Gpu { shared, count: program.function("join_count")?, write: program.function("join_write")? })
+    }
+
+    /// The block's device buffer: kept by the block, so a dispatch never pays a fresh buffer's mapping. It covers
+    /// what the block has used (rounded to 1 MiB), not its whole reservation: a command buffer's cost grows with the
+    /// length of the buffers it makes resident (measured: 2 GiB wrapped cost 120 ms a join, 256 MiB 17 ms).
+    fn wrap(&self, b: &Block) -> rerail_device::device::Buffer {
+        b.device_buffer(&self.shared.device).expect("a block's device buffer")
+    }
+
+    /// A fresh no-copy wrap of `len` bytes of the block, not kept: for measuring what keeping saves.
+    fn wrap_len(&self, b: &Block, len: usize) -> rerail_device::device::Buffer {
+        let len = (len.div_ceil(1 << 20).max(1) << 20).min(b.reserved());
+        // SAFETY: the block's pages outlive the wrap, which the caller drops before the block.
+        unsafe { rerail_device::device::wrap_host_memory(&self.shared.device, b.base_ptr(), len) }.expect("a wrap of the block")
+    }
+
+    fn dispatch(&self, f: &rerail_gpu::device::ComputeFunction, args: &JoinArgsPod, b: [&rerail_device::device::Buffer; 3], counts: &rerail_device::device::Buffer, write: bool) {
+        let mut q = rerail_gpu::device::ComputeQueue::new(&self.shared.queue);
+        let l = rerail_gpu::kernels::launch(&q, f).value("a", args).buffer("b1", b[0]).buffer("b2", b[1]).buffer("counts", counts);
+        let l = if write { l.buffer("b3", b[2]) } else { l };
+        l.run(&[u64::from(args.0.n.max(1)).div_ceil(256)], &[256]).unwrap_or_else(|e| panic!("{e}"));
+        q.flush().await_().unwrap();
+    }
+
+    /// Runs the join: `left` and `right` read from `base` (if they have one) and `top`, and the rows are written
+    /// into `out`, an open relation of `out_block`. `short` reserves nothing for them, to take the overflow path:
+    /// the write pass is then run again at the exact size.
+    fn join(&self, base: Option<&Block>, top: &Block, out_block: &Block, out: &rerail_blocks::relation::Relation, args: &rerail_blocks::gpu::JoinArgs, short: bool) -> JoinRun {
+        use std::sync::atomic::Ordering::*;
+        let args = &JoinArgsPod::of(args);
+        let bt = self.wrap(top);
+        let bb = base.map(|b| self.wrap(b));
+        let b1 = bb.as_ref().unwrap_or(&bt);
+        let counts = rerail_gpu::kernels::alloc::<u32>(args.0.n as usize).unwrap();
+        self.dispatch(self.count, args, [b1, &bt, &bt], &counts, false);
+        let c: Vec<u32> = rerail_gpu::kernels::read(&counts, args.0.n as usize);
+        let total: u64 = c.iter().map(|&x| x as u64).sum();
+        let len0 = out.rows.len();
+        out.rows.reserve(out_block, len0 as u64 + if short { 0 } else { total });
+        let mut run = JoinRun::default();
+        loop {
+            // The out block is wrapped after its chunks are reserved: its used extent covers them.
+            let bo = self.wrap(out_block);
+            let bt = if std::ptr::eq(out_block.base_ptr(), top.base_ptr()) { self.wrap(out_block) } else { bt.clone() };
+            self.dispatch(self.write, args, [b1, &bt, &bo], &counts, true);
+            let needed = out.rows.needed.load(Acquire);
+            if needed == 0 {
+                break;
+            }
+            // Overflow: nothing past `reserved` was written. Reset the claims, reserve the exact size, rerun.
+            out.rows.needed.store(0, Release);
+            out.rows.len.store(len0, Release);
+            out.rows.reserve(out_block, len0 as u64 + total);
+            run.reruns += 1;
+        }
+        run
+    }
+}
+
+/// A join's arguments as the launch passes them: their bytes (`JoinArgs` is a block's structure, never `Copy`).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct JoinArgsPod(JoinArgsBytes);
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct JoinArgsBytes {
+    lbase: u64,
+    ltop: u64,
+    rbase: u64,
+    rtop: u64,
+    out: u64,
+    n: u32,
+    idx: u32,
+    lkey: u32,
+    lout: u32,
+    rkey: u32,
+    rout: u32,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+rerail_gpu::pod_struct!(JoinArgsBytes { lbase, ltop, rbase, rtop, out, n, idx, lkey, lout, rkey, rout });
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+rerail_gpu::pod_struct!(JoinArgsPod(0));
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl JoinArgsPod {
+    fn of(a: &rerail_blocks::gpu::JoinArgs) -> JoinArgsPod {
+        const _: () = assert!(size_of::<JoinArgsBytes>() == size_of::<rerail_blocks::gpu::JoinArgs>());
+        JoinArgsPod(JoinArgsBytes { lbase: a.lbase, ltop: a.ltop, rbase: a.rbase, rtop: a.rtop, out: a.out, n: a.n, idx: a.idx, lkey: a.lkey, lout: a.lout, rkey: a.rkey, rout: a.rout })
+    }
+}
+
+/// The blocks a view's relations lie in: the base below (none on a first run) and the top.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[derive(Clone, Copy)]
+struct Stack<'a> {
+    base: Option<&'a Block>,
+    top: &'a Block,
+}
+
+/// The GPU's edge join over `imp` and `def` (each a view in `stack`), into a relation of `out`.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn join_gpu(cx: &Ctx, stack: Stack<'_>, imp: View, def: View, out_f: &Facts, out_r: usize, short: bool) -> Option<JoinRun> {
     use rerail_blocks::gpu::{JoinArgs, NONE};
+    let Stack { base, top } = stack;
     let gpu = cx.gpu?;
     let off = |b: Option<&Block>, r: Option<&rerail_blocks::relation::Relation>| match (b, r) {
         (Some(b), Some(r)) => b.offset_of(r) as u64,
@@ -448,9 +589,9 @@ fn join_gpu(cx: &Ctx, base: Option<&Block>, top: &Block, imp: View, def: View, o
     };
     let args = JoinArgs {
         lbase: off(base, imp.base),
-        ltop: top.offset_of(imp.top) as u64,
+        ltop: top.offset_of(imp.rel()) as u64,
         rbase: off(base, def.base),
-        rtop: top.offset_of(def.top) as u64,
+        rtop: top.offset_of(def.rel()) as u64,
         out: out_f.block.offset_of(out_f.rel(out_r).unwrap()) as u64,
         n: imp.total(),
         idx: 1,
@@ -503,10 +644,10 @@ fn cold(cx: &Ctx, srcs: &[Src], store: Option<&Store>, journal: Option<&Journal>
     p1.create(P_EDGE);
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut on_gpu = false;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if gpu_edge && cx.gpu.is_some() {
         let run = cx.time("p1.s1 edge join (gpu, count + reserve + claim + write)", || {
-            join_gpu(cx, None, &p1.block, p1.view(P_IMP), p1.view(P_DEF), &p1, P_EDGE, false)
+            join_gpu(cx, Stack { base: None, top: &p1.block }, p1.view(P_IMP), p1.view(P_DEF), &p1, P_EDGE, false)
         });
         on_gpu = run.is_some();
     }
@@ -591,10 +732,7 @@ fn make(f: &Facts, old: &Option<FrozenFacts>, r: usize) {
     }
 }
 
-/// Charges the delta's own bytes (what readers read besides the base), then freezes it.
 fn seal(f: Facts) -> FrozenFacts {
-    let bytes: usize = (0..f.schema.rels.len()).filter_map(|r| f.rel(r)).map(|r| r.bytes()).sum();
-    f.charge(bytes);
     f.freeze()
 }
 
@@ -658,7 +796,7 @@ fn maintained(cx: &Ctx, kept: &Kept, srcs: &[Src], changed: &[usize], journal: &
         }
     });
     cx.time("freeze p1.s1", || p1.freeze_rel(P_EDGE));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if cx.gpu.is_some() {
         // The GPU joins the merged views (base block + this delta block) whole, into a scratch block; with half
         // the room it needs, to take the overflow path. Its set must be the maintained edge.
@@ -667,7 +805,7 @@ fn maintained(cx: &Ctx, kept: &Kept, srcs: &[Src], changed: &[usize], journal: &
         chk.create(0);
         let base = p1.base.as_ref().unwrap();
         let run = cx.time("gpu edge over base + delta (check)", || {
-            join_gpu(cx, Some(&base.block), &p1.block, p1.view(P_IMP), p1.view(P_DEF), &chk, 0, true)
+            join_gpu(cx, Stack { base: Some(&base.block), top: &p1.block }, p1.view(P_IMP), p1.view(P_DEF), &chk, 0, true)
         });
         chk.freeze_rel(0);
         chk.end(0);
@@ -751,24 +889,6 @@ fn same(cx: &Ctx, what: &str, a: &Kept, b: &Kept) {
     }
 }
 
-/// Rolls a kept delta up when it has cost what a roll-up would (0266 §6), and checks the roll-up reads the same.
-fn maybe_rollup(cx: &Ctx, name: &str, f: &mut FrozenFacts, log: &mut Vec<String>) {
-    if !f.is_delta() {
-        return;
-    }
-    let (cost, base) = f.cost();
-    if cost < base {
-        return;
-    }
-    let rolled = cx.time("rollup", || f.rollup(reserve()));
-    for r in 0..f.schema.rels.len() {
-        cx.check(rolled.view(r).digest() == f.view(r).digest(), format!("rollup of {name}: {} reads the same", f.schema.rels[r].name));
-    }
-    log.push(format!("{name}: rolled up at cost {cost} >= base {base} bytes; new full block {} bytes", rolled.block.used()));
-    *f = rolled;
-}
-
-
 // ---- packing: every relation written again, exactly sized, in the fewest bits ----
 
 #[derive(Default)]
@@ -843,16 +963,16 @@ fn pack_paces(cx: &Ctx, kept: &Kept, srcs: &[Src]) {
     let mut ct = PackTotals::default();
     let (mut doc_plain, mut doc_packed, mut nodes) = (0usize, 0usize, 0usize);
     for (i, c) in chunks.iter().enumerate() {
-        pack_facts(cx, "chunk", c, false, &mut ct);
+        pack_facts(cx, "chunk", &c.facts, false, &mut ct);
         // Documents: kind, parent and name per node, plain (2 + 4 + 4 bytes) and as columns; the parent also as
         // its distance back from the node, which is small.
-        for d in chunk::docs(&c.block) {
+        for d in chunk::docs(&c.facts.block) {
             let n = d.nodes as usize;
             nodes += n;
             doc_plain += n * 10;
-            let kind: Vec<i64> = d.kind.as_slice().iter().map(|&x| x as i64).collect();
-            let back: Vec<i64> = d.parent.as_slice().iter().enumerate().map(|(j, &p)| j as i64 - p as i64).collect();
-            let name: Vec<i64> = d.name.as_slice().iter().map(|&x| x as i64).collect();
+            let kind: Vec<i64> = d.kind(&c.bound).iter().map(|&x| x as i64).collect();
+            let back: Vec<i64> = d.parent(&c.bound).iter().enumerate().map(|(j, &p)| j as i64 - p as i64).collect();
+            let name: Vec<i64> = d.name(&c.bound).iter().map(|&x| x as i64).collect();
             doc_packed += [kind, back, name].iter().map(|v| col::encode(v).bytes() + size_of::<col::IntCol>()).sum::<usize>();
         }
         let _ = i;
@@ -881,16 +1001,13 @@ fn main() {
     let ndocs: u32 = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(300);
     let runs: usize = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(8);
     let dir = PathBuf::from(args.get(3).cloned().unwrap_or_else(|| "tmp/paces".into()));
-    std::fs::create_dir_all(&dir).unwrap();
+    rerail_blocks::mapped::make_folder(&dir).unwrap();
     let sc = schemas();
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let gpu = match if std::env::var_os("PACES_NO_GPU").is_some() { Err("PACES_NO_GPU".to_string()) } else { {
-        // A benchmark of its own process: it makes the device and queue the engine's owner would hand it.
-        metal::Device::system_default().ok_or_else(|| "no Metal device".to_string()).and_then(|d| {
-            let q = d.new_command_queue();
-            rerail_blocks::gpu::Gpu::on(d, q)
-        })
+        // The process's device (`RERAIL_GPU` chooses its backend).
+        Gpu::new()
     } } {
         Ok(g) => Some(g),
         Err(e) => {
@@ -900,7 +1017,7 @@ fn main() {
     };
     let cx = Ctx {
         sc: &sc,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         gpu: gpu.as_ref(),
         m: Mutex::new(Meter::default()),
         checks: Mutex::new(Vec::new()),
@@ -909,7 +1026,7 @@ fn main() {
     let fp0 = footprint();
     println!("footprint at start (GPU device and pipelines made): {} MB", fp0 >> 20);
     let mut srcs: Vec<Src> = (0..ndocs).map(|d| make_doc(d, 0)).collect();
-    let nodes: usize = srcs.iter().map(|s| s.kind.len()).sum();
+    let nodes: usize = srcs.iter().map(|s| s.nodes as usize).sum();
     println!("{ndocs} documents, {nodes} nodes; {runs} maintained runs of one edit each");
 
     // 1. Cold, writing the first journal.
@@ -932,7 +1049,6 @@ fn main() {
 
     // 3. Maintained runs, one edit each, checked against a from-scratch run every time.
     let mut r = rng(7);
-    let mut rolls = Vec::new();
     let mut ver = vec![0u32; ndocs as usize];
     for run in 1..=runs {
         let d = (r() % ndocs as u64) as usize;
@@ -947,20 +1063,7 @@ fn main() {
         same(&cx, &format!("run {run}: maintained = from scratch"), &next, &oracle);
         drop(oracle);
         kept = next;
-        let (c1, b1) = kept.p1.cost();
-        println!("run {run}: edited doc {}; p1 delta {} bytes, cost {c1} of base {b1}", d + 1, kept.p1.block.used());
-        maybe_rollup(&cx, "p1", &mut kept.p1, &mut rolls);
-        maybe_rollup(&cx, "p2", &mut kept.p2, &mut rolls);
-        maybe_rollup(&cx, "outputs", &mut kept.out, &mut rolls);
-    }
-    // A last roll-up of whatever is still a delta, checked.
-    for (n, f) in [("p1", &mut kept.p1), ("p2", &mut kept.p2), ("outputs", &mut kept.out)] {
-        if f.is_delta() {
-            let rolled = f.rollup(reserve());
-            for r in 0..f.schema.rels.len() {
-                cx.check(rolled.view(r).digest() == f.view(r).digest(), format!("final rollup of {n}: {}", f.schema.rels[r].name));
-            }
-        }
+        println!("run {run}: edited doc {}; p1 delta {} bytes", d + 1, kept.p1.block.used());
     }
 
     // A memo-warm run over every journal written: the edited documents hit their latest entries.
@@ -970,9 +1073,8 @@ fn main() {
     same(&cx, "memo-warm after edits = from scratch", &warm, &oracle);
     drop((warm, oracle, store));
 
-    program_paces(&cx);
     journal_paces(&cx, &dir);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     residency(&cx);
 
     let m = cx.m.lock().unwrap();
@@ -980,41 +1082,15 @@ fn main() {
     for (k, (i, t, n)) in &m.rows {
         println!("{k:<58} {n:>7} {i:>14} {:>11.1}", *t as f64 / 1000.0);
     }
-    println!("\nroll-ups:");
-    for l in &rolls {
-        println!("  {l}");
-    }
     let checks = cx.checks.lock().unwrap();
     println!("\n{} checks passed. footprint {} MB (at start {} MB)", checks.len(), footprint() >> 20, fp0 >> 20);
 }
 
-fn program_paces(cx: &Ctx) {
-    let mk = |id: u32, ver: u32| -> (Vec<[u32; 6]>, String) {
-        let mut r = rng(((id as u64) << 8) ^ ver as u64);
-        let rules = (0..20 + r() % 40).map(|_| [r() as u32 % 500, 2, r() as u32 % 500, r() as u32 % 500, 0, 0]).collect();
-        (rules, format!("module {id} version {ver}"))
-    };
-    let mods: Vec<(Vec<[u32; 6]>, String)> = (0..40).map(|i| mk(i, 0)).collect();
-    let ins: Vec<ModuleIn> = mods.iter().enumerate().map(|(i, (r, t))| ModuleIn { id: i as u32, rules: r, text: t }).collect();
-    let full = cx.time("program: build 40 modules", || Program::build(&ins));
-    let (er, et) = mk(7, 1);
-    let edited = cx.time("program: edit one module (delta)", || full.edit(&[(7, ModuleIn { id: 7, rules: &er, text: &et })]));
-    let mut want = mods.clone();
-    want[7] = (er.clone(), et.clone());
-    let wins: Vec<ModuleIn> = want.iter().enumerate().map(|(i, (r, t))| ModuleIn { id: i as u32, rules: r, text: t }).collect();
-    let expect = Program::build(&wins);
-    cx.check(edited.digest() == expect.digest(), "program delta reads as the edited program".into());
-    cx.check(edited.block.used() < full.block.used() / 10, format!("program delta {} bytes of the full {}", edited.block.used(), full.block.used()));
-    let rolled = cx.time("program: rollup (memcpy per module)", || edited.rollup());
-    cx.check(rolled.digest() == expect.digest() && rolled.base.is_none(), "program rollup reads the same, and is full".into());
-}
-
 fn journal_paces(cx: &Ctx, dir: &Path) {
     let p = dir.join("journal-check.rrb");
-    let sc = schemas();
     let j = Journal::create(&p, 64 << 20, 4).unwrap();
-    let (s, a, b, o) = chunk::build_entry(1, 2, &[(&sc.entry[0], vec![1, 5, 1, 6])]);
-    j.add(&s, a, b, o, 1, 2);
+    // An entry of no relations: what is checked here is the journal's own form.
+    j.add_entry(1, 2, &[]);
     drop(j.freeze());
     cx.check(journal::open(&p).is_ok(), "a frozen journal opens".into());
     let bytes = std::fs::read(&p).unwrap();
@@ -1029,7 +1105,7 @@ fn journal_paces(cx: &Ctx, dir: &Path) {
     let crashed = dir.join("journal-crashed.rrb");
     {
         let j = Journal::create(&crashed, 64 << 20, 4).unwrap();
-        j.add(&s, a, b, o, 1, 2);
+        j.add_entry(1, 2, &[]);
         // The process ends here: never frozen, never truncated.
     }
     cx.check(journal::open(&crashed).is_err(), "a journal its writer never froze is refused".into());
@@ -1038,7 +1114,7 @@ fn journal_paces(cx: &Ctx, dir: &Path) {
     cx.check(e.key == 1 && e.digest == 2, "a reopened journal's entry index reads back".into());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn residency(cx: &Ctx) {
     let Some(gpu) = cx.gpu else { return };
     let before = footprint();
@@ -1051,5 +1127,5 @@ fn residency(cx: &Ctx) {
     let buf = gpu.wrap(&fb);
     cx.check(buf.length() == (fb.used().div_ceil(1 << 20) << 20) as u64, "a frozen (read-only) block wraps for the GPU, its used extent only".into());
     let again = gpu.wrap(&fb);
-    cx.check(again.gpu_address() == buf.gpu_address(), "a block's device buffer is kept: the second wrap is the first".into());
+    cx.check(again.same(&buf), "a block's device buffer is kept: the second wrap is the first".into());
 }

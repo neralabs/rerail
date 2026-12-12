@@ -31,11 +31,38 @@ export const LANGUAGE_REGISTRY = /* registry */ [
       "noqa",
       "nosec"
     ],
+    "embeds": [
+      {
+        "language": "html",
+        "via": "call-argument",
+        "places": [
+          {
+            "callee": "markupsafe.Markup",
+            "argument": 0
+          },
+          {
+            "callee": "django.utils.safestring.mark_safe",
+            "argument": 0
+          },
+          {
+            "callee": "django.utils.html.format_html",
+            "argument": 0
+          }
+        ]
+      }
+    ],
     "fragments": [
       {
         "name": "annotation",
         "dialect": "python",
-        "start": "expression"
+        "start": "type",
+        "tapeTag": 30
+      },
+      {
+        "name": "python-pattern",
+        "dialect": "python",
+        "start": "pattern_module",
+        "tapeTag": 34
       }
     ]
   },
@@ -117,6 +144,14 @@ export const LANGUAGE_REGISTRY = /* registry */ [
       "eslint",
       "oxlint",
       "biome"
+    ],
+    "fragments": [
+      {
+        "name": "jsx",
+        "dialect": "javascript",
+        "start": "jsx_element",
+        "tapeTag": 31
+      }
     ]
   },
   {
@@ -272,6 +307,51 @@ export const LANGUAGE_REGISTRY = /* registry */ [
       {
         "language": "javascript",
         "via": "script-block"
+      },
+      {
+        "language": "typescript",
+        "via": "vue-script",
+        "demand": true
+      },
+      {
+        "language": "typescript",
+        "via": "vue-expression",
+        "dialects": [
+          "typescript"
+        ],
+        "demand": true
+      },
+      {
+        "language": "typescript",
+        "via": "vue-statements",
+        "dialects": [
+          "typescript"
+        ],
+        "demand": true
+      },
+      {
+        "language": "typescript",
+        "via": "vue-params",
+        "dialects": [
+          "typescript"
+        ],
+        "demand": true
+      },
+      {
+        "language": "typescript",
+        "via": "vue-for-alias",
+        "dialects": [
+          "typescript"
+        ],
+        "demand": true
+      },
+      {
+        "language": "typescript",
+        "via": "vue-for-source",
+        "dialects": [
+          "typescript"
+        ],
+        "demand": true
       }
     ]
   },
@@ -299,7 +379,21 @@ export const LANGUAGE_REGISTRY = /* registry */ [
       "calls": "refused",
       "formatArgs": "refused"
     },
-    "suppressions": []
+    "suppressions": [],
+    "embeds": [
+      {
+        "language": "json",
+        "via": "json-object"
+      },
+      {
+        "language": "regex",
+        "via": "match-regex"
+      },
+      {
+        "language": "python",
+        "via": "pattern"
+      }
+    ]
   },
   {
     "format": "rerail.language/v1",
@@ -468,7 +562,29 @@ export const LANGUAGE_REGISTRY = /* registry */ [
       "calls": "not-supported-yet",
       "formatArgs": "not-supported-yet"
     },
-    "suppressions": []
+    "suppressions": [],
+    "embeds": [
+      {
+        "language": "javascript",
+        "via": "raw-text"
+      },
+      {
+        "language": "json",
+        "via": "raw-text"
+      },
+      {
+        "language": "css",
+        "via": "raw-text"
+      }
+    ],
+    "fragments": [
+      {
+        "name": "html-element",
+        "dialect": "html",
+        "start": "element",
+        "tapeTag": 32
+      }
+    ]
   },
   {
     "format": "rerail.language/v1",
@@ -520,6 +636,95 @@ export const LANGUAGE_REGISTRY = /* registry */ [
         "parser": "tree-sitter",
         "grammar": "vendored:markdown-inline",
         "tapeTag": 23
+      }
+    ],
+    "capabilities": {
+      "scope": "not-supported-yet",
+      "value": "not-supported-yet",
+      "arguments": "not-supported-yet",
+      "calls": "not-supported-yet",
+      "formatArgs": "not-supported-yet"
+    },
+    "suppressions": [],
+    "embeds": [
+      {
+        "language": "markdown",
+        "via": "inline-content",
+        "dialects": [
+          "markdown-inline"
+        ]
+      }
+    ]
+  },
+  {
+    "format": "rerail.language/v1",
+    "id": "kotlin",
+    "status": "supported",
+    "family": "kotlin",
+    "dialects": [
+      {
+        "label": "kotlin",
+        "variant": "Kotlin",
+        "suffixes": [
+          ".kt",
+          ".kts"
+        ],
+        "parser": "tree-sitter",
+        "grammar": "ast-grep:Kotlin",
+        "tapeTag": 24
+      }
+    ],
+    "capabilities": {
+      "scope": "not-supported-yet",
+      "value": "not-supported-yet",
+      "arguments": "not-supported-yet",
+      "calls": "not-supported-yet",
+      "formatArgs": "not-supported-yet"
+    },
+    "suppressions": []
+  },
+  {
+    "format": "rerail.language/v1",
+    "id": "swift",
+    "status": "supported",
+    "family": "swift",
+    "dialects": [
+      {
+        "label": "swift",
+        "variant": "Swift",
+        "suffixes": [
+          ".swift"
+        ],
+        "parser": "tree-sitter",
+        "grammar": "ast-grep:Swift",
+        "tapeTag": 25
+      }
+    ],
+    "capabilities": {
+      "scope": "not-supported-yet",
+      "value": "not-supported-yet",
+      "arguments": "not-supported-yet",
+      "calls": "not-supported-yet",
+      "formatArgs": "not-supported-yet"
+    },
+    "suppressions": []
+  },
+  {
+    "format": "rerail.language/v1",
+    "id": "scala",
+    "status": "supported",
+    "family": "scala",
+    "dialects": [
+      {
+        "label": "scala",
+        "variant": "Scala",
+        "suffixes": [
+          ".scala",
+          ".sc"
+        ],
+        "parser": "tree-sitter",
+        "grammar": "ast-grep:Scala",
+        "tapeTag": 26
       }
     ],
     "capabilities": {
@@ -616,17 +821,88 @@ export const LANGUAGE_REGISTRY = /* registry */ [
       "formatArgs": "not-supported-yet"
     },
     "suppressions": []
+  },
+  {
+    "format": "rerail.language/v1",
+    "id": "regex",
+    "status": "supported",
+    "family": "format",
+    "dialects": [
+      {
+        "label": "regex",
+        "variant": "Regex",
+        "suffixes": [
+          ".regex"
+        ],
+        "parser": "literal",
+        "grammar": "native:regex",
+        "tapeTag": 33
+      }
+    ],
+    "builtWith": "rr",
+    "capabilities": {
+      "scope": "refused",
+      "value": "refused",
+      "arguments": "refused",
+      "calls": "refused",
+      "formatArgs": "refused"
+    },
+    "suppressions": []
+  },
+  {
+    "format": "rerail.language/v1",
+    "id": "uglykl",
+    "status": "supported",
+    "family": "c",
+    "dialects": [
+      {
+        "label": "uglykl",
+        "variant": "Uglykl",
+        "suffixes": [
+          ".uglykl"
+        ],
+        "parser": "literal",
+        "grammar": "native:c-pp",
+        "tapeTag": 36
+      },
+      {
+        "label": "uglykl-expanded",
+        "variant": "UglyklExpanded",
+        "suffixes": [],
+        "parser": "tree-sitter",
+        "grammar": "ast-grep:C",
+        "tapeTag": 35
+      }
+    ],
+    "builtWith": "c",
+    "capabilities": {
+      "scope": "not-supported-yet",
+      "value": "not-supported-yet",
+      "arguments": "not-supported-yet",
+      "calls": "not-supported-yet",
+      "formatArgs": "not-supported-yet"
+    },
+    "suppressions": [],
+    "embeds": [
+      {
+        "language": "uglykl",
+        "via": "preprocessed",
+        "dialects": [
+          "uglykl-expanded"
+        ]
+      }
+    ]
   }
 ] /* end registry */ as const;
 
 /** Every language a rule may name: supported, then planned. */
-export const CODE_RULE_LANGUAGE_IDS = ["python", "typescript", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "python-format", "eslint-directive", "java", "csharp", "html", "css", "markdown", "go", "c", "cpp"] as const;
+export const CODE_RULE_LANGUAGE_IDS = ["python", "typescript", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "python-format", "eslint-directive", "java", "csharp", "html", "css", "markdown", "kotlin", "swift", "scala", "go", "c", "cpp", "regex", "uglykl"] as const;
 /** The languages the engine reads. */
-export const CODE_RULE_AST_LANGUAGES = ["python", "typescript", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "python-format", "eslint-directive", "java", "csharp", "html", "css", "markdown", "go", "c", "cpp"] as const;
+export const CODE_RULE_AST_LANGUAGES = ["python", "typescript", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "python-format", "eslint-directive", "java", "csharp", "html", "css", "markdown", "kotlin", "swift", "scala", "go", "c", "cpp", "regex", "uglykl"] as const;
 /** The languages a rule may name that the engine does not read yet. */
 export const CODE_RULE_PLANNED_LANGUAGES = [] as const;
 /** The semantic families of the supported languages. */
-export const CODE_RULE_LANGUAGE_FAMILIES = ["python", "ecma", "php", "blade", "rust", "sql", "vue", "rr", "json", "format", "java", "csharp", "html", "css", "markdown", "go", "c"] as const;
+export const CODE_RULE_LANGUAGE_FAMILIES = ["python", "ecma", "php", "blade", "rust", "sql", "vue", "rr", "json", "format", "java", "csharp", "html", "css", "markdown", "kotlin", "swift", "scala", "go", "c"] as const;
 /** The capabilities every entry declares support for. */
 export const CODE_RULE_SEMANTIC_CAPABILITIES = ["scope", "value", "arguments", "calls", "formatArgs"] as const;
 /** The suppression comments the supported languages honour. */

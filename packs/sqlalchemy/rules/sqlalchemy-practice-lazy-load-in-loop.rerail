@@ -1,4 +1,5 @@
 .policy "sqlalchemy-practice-lazy-load-in-loop" revision 1
+.engine "0.3.0"
 .description "Eager-load the collections a loop reads on each ORM row, with a loader option on the statement the rows come from."
 .language python
 .mode steer

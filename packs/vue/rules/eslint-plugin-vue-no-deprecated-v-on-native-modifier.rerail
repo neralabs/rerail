@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-deprecated-v-on-native-modifier" revision 2
+.engine "0.3.0"
 .description "Remove the .native modifier from v-on listeners; Vue 3 dropped it and passes listeners to the component root on its own."
 .language vue
 .mode steer

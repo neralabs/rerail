@@ -1,4 +1,5 @@
 .policy "ruff-n816-mixed-case-variable-in-global-scope" revision 2
+.engine "0.3.0"
 .description "Name module-level variables in lowercase snake_case, not mixedCase, as PEP 8 recommends for variable names."
 .language python
 .mode steer

@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/facts/src/places.rs",
+      "content": "fn place(b: &Buffer, v: &mut View) -> Option<()> {\n    v.dir = b.device_address()?;\n    Some(())\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/device_metal/src/encode.rs",
+      "content": "fn encode(b: &Buffer, rec: &mut Rec, binds: &Binds) -> Result<(), Error> {\n    rec.dir = binds.refer(b.device_address().unwrap())?;\n    Ok(())\n}\n"
+    }
+  ]
+}

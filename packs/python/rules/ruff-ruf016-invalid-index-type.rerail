@@ -1,4 +1,5 @@
 .policy "ruff-ruf016-invalid-index-type" revision 3
+.engine "0.3.0"
 .description "Index list, tuple, string and bytes literals only with integers or slices; any other index type fails at runtime."
 .language python
 .mode steer
@@ -59,7 +60,7 @@ lit_type(e, "bytes") :- unparen(e, m), string_form(m, "bytes").
 lit_type(e, "bytes") :- unparen(e, m), kind(m, "concatenated_string"), child(m, s0, 0), string_form(s0, "bytes").
 lit_type(e, "Template") :- unparen(e, m), string_form(m, "tstr").
 lit_type(e, "int") :- unparen(e, m), kind(m, "integer"), text(m, x), !match("[\\s\\S]*[jJ]", x).
-lit_type(e, "complex") :- unparen(e, m), (kind(m, "integer") ; kind(m, "float")), text(m, x), match("[\\s\\S]*[jJ]", x).
+lit_type(e, "complex") :- unparen(e, m), (kind(m, "integer") ; kind(m, "float")), match("[\\s\\S]*[jJ]", m).
 lit_type(e, "float") :- unparen(e, m), kind(m, "float"), text(m, x), !match("[\\s\\S]*[jJ]", x).
 .decl kind_type(k: symbol, t: symbol)
 kind_type("true", "bool"). kind_type("false", "bool"). kind_type("none", "None"). kind_type("list", "list").

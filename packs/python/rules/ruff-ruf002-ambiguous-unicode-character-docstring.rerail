@@ -1,4 +1,5 @@
 .policy "ruff-ruf002-ambiguous-unicode-character-docstring" revision 1
+.engine "0.3.0"
 .description "Avoid look-alike Unicode characters in docstrings; they read like ASCII letters or punctuation but are different characters."
 .language python
 .mode steer
@@ -12,9 +13,9 @@
 #include "python/python-01.rerail"     // doc_piece
 #include "lib/ruff-ruf001-ambiguous-unicode-character-string.confusables.rerail"
 
-.violation RUF002(at: span, ch: symbol) code "RUF002"
+.violation RUF002(at: match, ch: symbol) code "RUF002"
     "Replace the look-alike character `{ch}` in this docstring with the ASCII character it imitates, unless the text is meant to hold it (for example a word in another language)."
     suppress ruff "RUF002"
-RUF002(c, x) :- confusable_text(p), confusable_char(p, c), text(c, x).
+RUF002(c, x) :- confusable_text(p), confusable_char(p, c), match_text(c, x).
 
 confusable_text(p) :- doc_piece(s), kind(s, "string"), child(s, p, _), kind(p, "string_content").

@@ -1,4 +1,5 @@
 .policy "ruff-pyi045-iter-method-return-iterable" revision 2
+.engine "0.3.0"
 .description "Annotate __iter__ as returning an Iterator and __aiter__ as returning an AsyncIterator, never the Iterable forms; callers must be able to advance the result."
 .language python
 .mode steer
@@ -44,7 +45,7 @@ site_q(a, q) :- (kind(a, "function_definition") ; kind(a, "class_definition")), 
 //   R = list
 .decl chain(n: node, s: node)  // the scopes looked up from n, innermost first by within
 chain(n, c) :- ret_name(n, f), nearest(f, c, scope).
-chain(n, s) :- ret_name(n, f), within(f, s), (kind(s, "module") ; kind(s, "function_definition") ; kind(s, "lambda")).
+chain(n, s) :- ret_name(n, f), within(f, s), kind(s, kk_1), ks_86a4d9_1(kk_1).
 .decl late(n: node, s: node)  // s is read complete from n
 late(n, s) :- chain(n, s), ret_name(n, f), within(n, f), field(f, "return_type", r), deferred_ann(r).
 late(n, s) :- chain(n, s), ret_name(n, f), kind(g, "function_definition"), within(f, g), within(g, s).
@@ -58,6 +59,12 @@ seen_now(n) :- seen(n, _, _, "now").
 seen_in(n, s, w) :- seen(n, s, _, w).
 .decl inner_seen(n: node, s: node, w: symbol)  // a scope inside s has a binding n reads
 inner_seen(n, s, w) :- seen_in(n, s, w), seen_in(n, s2, w), within(s2, s).
+.shape within bound s2
+.shape seen_in bound s, w
 .decl ruff_site(n: node, x: symbol, a: node)
 ruff_site(n, x, a) :- text(n, x), seen(n, s, a, w), (w = "now" ; w = "end", !seen_now(n)), !inner_seen(n, s, w),
     count : { seen(n, s, o, w), o > a } = 0.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_86a4d9_1(k: symbol)
+ks_86a4d9_1("module"). ks_86a4d9_1("function_definition"). ks_86a4d9_1("lambda").

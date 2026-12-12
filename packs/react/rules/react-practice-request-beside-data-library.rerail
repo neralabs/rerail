@@ -1,4 +1,5 @@
 .policy "react-practice-request-beside-data-library" revision 2
+.engine "0.3.0"
 .description "Fetch server data with a query hook in files that already use a data-fetching library, not with a request in useEffect saved to useState; the library handles caching and races."
 .language typescript
 .mode log
@@ -35,12 +36,11 @@ rbl_request(r, f) :- kind(r, "call_expression"), field(r, "function", f), field(
 rbl_chain_member(m) :- kind(m, "member_expression"), field(m, "property", p), text(p, x),
     (x = "then" ; x = "catch" ; x = "finally" ; x = "toPromise").
 .decl rbl_not_request(r: node)
-rbl_not_request(r) :- kind(r, "call_expression"), text(r, t),
-    match("(?:await\\s+)?(?:Promise\\b|import\\b|require\\b|new\\b|super\\b|createImageBitmap\\b|(?:[\\w$]+\\s*\\??\\.\\s*)*(?:refetch\\w*|mutate\\w*|prefetchQuery|fetchInfiniteQuery|ensureQueryData|invalidateQueries|(?:get|refresh)\\w*(?:Token|Session))\\s*[(<]|(?:[\\w$]+\\s*\\??\\.\\s*)+fetchQuery\\s*[(<]|(?:[\\w$]+\\s*\\??\\.\\s*)*(?:sleep|delay|wait|pause)\\s*[(<]|(?:[\\w$]+\\s*\\??\\.\\s*)*(?:save|update|create|delete|remove|post|put|patch|submit|send|upload|write)(?:[A-Z_$]\\w*)?\\s*[(<]|(?:[\\w$]+\\s*\\??\\.\\s*)*(?:\\w*[qQ]ueryClient|utils|trpc|\\w*[aA]uth|(?:local|session)Storage|AsyncStorage|localforage)\\s*\\??\\.|(?:[\\w$]+\\s*\\??\\.\\s*)*[sS]torage\\s*\\.\\s*(?:get|set|remove)Item\\b|(?:window\\s*\\??\\.\\s*)?(?:navigator|crypto|document|caches|Notification|indexedDB)\\s*\\??\\.)[\\s\\S]*", t).
+rbl_not_request(r) :- kind(r, "call_expression"), match("(?:await\\s+)?(?:Promise\\b|import\\b|require\\b|new\\b|super\\b|createImageBitmap\\b|(?:[\\w$]+\\s*\\??\\.\\s*)*(?:refetch\\w*|mutate\\w*|prefetchQuery|fetchInfiniteQuery|ensureQueryData|invalidateQueries|(?:get|refresh)\\w*(?:Token|Session))\\s*[(<]|(?:[\\w$]+\\s*\\??\\.\\s*)+fetchQuery\\s*[(<]|(?:[\\w$]+\\s*\\??\\.\\s*)*(?:sleep|delay|wait|pause)\\s*[(<]|(?:[\\w$]+\\s*\\??\\.\\s*)*(?:save|update|create|delete|remove|post|put|patch|submit|send|upload|write)(?:[A-Z_$]\\w*)?\\s*[(<]|(?:[\\w$]+\\s*\\??\\.\\s*)*(?:\\w*[qQ]ueryClient|utils|trpc|\\w*[aA]uth|(?:local|session)Storage|AsyncStorage|localforage)\\s*\\??\\.|(?:[\\w$]+\\s*\\??\\.\\s*)*[sS]torage\\s*\\.\\s*(?:get|set|remove)Item\\b|(?:window\\s*\\??\\.\\s*)?(?:navigator|crypto|document|caches|Notification|indexedDB)\\s*\\??\\.)[\\s\\S]*", r).
 // res.json(), res.text(), … with no arguments: reading a response, not a request.
 rbl_not_request(r) :- kind(r, "call_expression"), field(r, "function", f), kind(f, "member_expression"), field(f, "property", p),
     text(p, x), (x = "json" ; x = "text" ; x = "blob" ; x = "arrayBuffer" ; x = "formData" ; x = "bytes"),
-    field(r, "arguments", l), text(l, a), match("\\(\\s*\\)", a).
+    field(r, "arguments", l), match("\\(\\s*\\)", l).
 // A native module's API (Expo, React Native): device work.
 rbl_not_request(r) :- kind(r, "call_expression"), field(r, "function", f), rbl_native_root(f).
 .decl rbl_native_root(n: node)
@@ -120,7 +120,7 @@ rbl_setup("ApolloLink"). rbl_setup("SWRConfig"). rbl_setup("RelayEnvironmentProv
 rbl_setup("Network"). rbl_setup("RecordSource"). rbl_setup("Store").
 // rbl_gate(d, m): document d imports library m at the top level for a value (a namespace, a default, or a named
 // import other than setup and types), or requires it into a top-level variable that is not only setup.
-.decl rbl_gate(d: number, m: symbol)
+.decl rbl_gate(d: doc, m: symbol)
 rbl_gate(d, m) :- kind(p, "program"), docof(p, d), child(p, i, _), kind(i, "import_statement"), text(i, t),
     !match("import\\s+type\\b[\\s\\S]*", t), field(i, "source", s), str(s, m), rbl_lib(m), rbl_value_import(i).
 .decl rbl_value_import(i: node)

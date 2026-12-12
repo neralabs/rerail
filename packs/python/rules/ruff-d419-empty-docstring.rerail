@@ -1,4 +1,5 @@
 .policy "ruff-d419-empty-docstring" revision 2
+.engine "0.3.0"
 .description "Write a summary in every Python docstring or remove it; an empty docstring documents nothing."
 .language python
 .mode steer

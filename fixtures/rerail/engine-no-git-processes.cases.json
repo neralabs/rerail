@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_exec/src/a.rs",
+      "content": "fn f() {\n    let _ = std::process::Command::new(\"git\").arg(\"status\").output();\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_exec/src/a.rs",
+      "content": "fn f() {\n    let _ = gix::open(\".\");\n}\n"
+    }
+  ]
+}

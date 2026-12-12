@@ -1,0 +1,71 @@
+.policy "engine-no-128bit-simd-lanes" revision 1
+.engine "0.3.0"
+.description "Use wide generic SIMD shapes (64-byte Simd, Simd8x64, or rerail_ukl_lanes wide_ops) instead of hardcoded 128-bit NEON or SSE lane widths."
+.language rust
+.mode steer
+.scope include "native/crates/*/src/**/*.rs", "native/src/**/*.rs"
+.scope exclude "native/crates/simd/**", "native/crates/simd8/src/lib.rs", "native/crates/ukl_lanes/**", "native/crates/ukl_rust/**", "native/crates/ukl_vec/**", "native/crates/ukl_aot/src/*_w8.rs", "native/crates/ukl_aot/src/*_w32.rs"
+#include "rust/rerail-engine.rerail"
+// Hardcoding 128-bit SIMD types (`Simd<u8, 16>`, `Simd<i8, 16>`, `Simd<u32, 4>`, `Simd<i64, 2>`, `u8x16`, `u32x4`,
+// `i64x2`, `uint8x16_t`, `__m128i`, `v128`) outside the SIMD backend crates locks algorithms to NEON/SSE2 register
+// width and prevents AVX2 (256-bit), AVX-512 / SME2 / AMX (512-bit), and wider SIMD backends from running at full
+// width. Use 64-byte / wide generic SIMD shapes (`Simd<u8, 64>` / `u8x64`, `i8x64`, `u32x8` / `u32x16`, `i64x8`,
+// `rerail_simd8::Simd8x64`, or `rerail_ukl_lanes::wide_ops`) instead.
+//   type L = Simd<u8, 16>;                                       SIMD_128_LANES
+//   let v = u8x16::splat(0);                                     SIMD_128_LANES
+//   struct S { c: [uint8x16_t; 4] }                              SIMD_128_LANES
+//   type L = Simd<u8, 64>;                                       not reported (wide generic shape)
+//   let v = i64x8::from_slice(xs);                               not reported (wide generic shape)
+
+.violation SIMD_128_LANES(at: node) code "SIMD_128_LANES" "Overspecialized 128-bit SIMD lane width outside the SIMD backend crates: use a wide generic SIMD shape (u8x64/i8x64/u32x8/i64x8, Simd<T, 64>, Simd8x64, or rerail_ukl_lanes::wide_ops)."
+
+.decl simd_128(at: node)
+// 1. Generic `Simd<T, N>` or `Mask<T, N>` hardcoded to 128 bits (`u8/i8 x 16`, `u16/i16 x 8`, `u32/i32/f32 x 4`, `u64/i64/f64 x 2`).
+simd_128(t) :- kind(t, "generic_type"), field(t, "type", base),
+    match("(?:[A-Za-z0-9_]+::)*(?:Simd|Mask)", base),
+    field(t, "type_arguments", args),
+    match("<\\s*(?:(?:u8|i8)\\s*,\\s*16|(?:u16|i16)\\s*,\\s*8|(?:u32|i32|f32)\\s*,\\s*4|(?:u64|i64|f64)\\s*,\\s*2)\\s*>", args).
+
+// 2. 128-bit type aliases (`u8x16`, `i8x16`, `u16x8`, `i16x8`, `u32x4`, `i32x4`, `f32x4`, `u64x2`, `i64x2`, `f64x2`, `m8x16`, ...).
+simd_128(n) :- (kind(n, "type_identifier") ; kind(n, "identifier")),
+    match("(?:u8|i8|m8)x16|(?:u16|i16|m16)x8|(?:u32|i32|f32|m32)x4|(?:u64|i64|f64|m64)x2", n).
+
+// 3. Raw 128-bit ISA vector types (`uint8x16_t`, `int32x4_t`, `__m128i`, `v128`) in type positions only
+//    (avoids matching generated SSA locals like `let v128 = ...`).
+simd_128(n) :- kind(n, "type_identifier"),
+    match("(?:u?int(?:8x16|16x8|32x4|64x2)|float(?:32x4|64x2))(?:x[234])?_t|__m128[id]?|v128", n).
+
+SIMD_128_LANES(at) :- simd_128(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at).
+
+.test simd_128_lanes_caught exactly
+    .fixture "native/crates/python_aot/src/sample.rs" ```
+        use rerail_simd::prelude::*;
+
+        type L = Simd<u8, 16>;
+        type D = Simd<i8, 16>;
+        type W = Simd<u8, 64>;
+        type Wide = Simd<i8, 64>;
+
+        pub fn bad_alias(b: &[u8]) -> u64 {
+            u8x16::from_slice(b).simd_eq(u8x16::splat(0)).to_bitmask()
+        }
+        pub fn bad_i64x2(a: i64x2, b: i64x2) -> bool {
+            a.simd_eq(b).all()
+        }
+        pub fn good_wide(b: &[u8; 64]) -> u64 {
+            let v128 = 0u64;
+            u8x64::from_array(*b).simd_eq(u8x64::splat(0)).to_bitmask() ^ v128
+        }
+        pub fn good_i64x8(a: i64x8, b: i64x8) -> u64 {
+            a.simd_ne(b).to_bitmask()
+        }
+        #[cfg(test)]
+        fn test_128(b: &[u8]) -> u8x16 { u8x16::from_slice(b) }
+        ```
+    .expect SIMD_128_LANES at "native/crates/python_aot/src/sample.rs":3
+    .expect SIMD_128_LANES at "native/crates/python_aot/src/sample.rs":4
+    .expect SIMD_128_LANES at "native/crates/python_aot/src/sample.rs":9
+    .expect SIMD_128_LANES at "native/crates/python_aot/src/sample.rs":9
+    .expect SIMD_128_LANES at "native/crates/python_aot/src/sample.rs":11
+    .expect SIMD_128_LANES at "native/crates/python_aot/src/sample.rs":11
+.end

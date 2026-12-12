@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_exec/src/trace.rs",
+      "content": "fn held(r: &Runs) -> Vec<i64> {\n    (0..r.len()).map(|i| r.get(i, 0)).collect()\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_exec/src/trace.rs",
+      "content": "fn first(r: &Runs) -> i64 {\n    r.get(0, 0)\n}\n"
+    }
+  ]
+}

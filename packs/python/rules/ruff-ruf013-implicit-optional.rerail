@@ -1,4 +1,5 @@
 .policy "ruff-ruf013-implicit-optional" revision 3
+.engine "0.3.0"
 .description "Spell out Optional or a union with None in the annotation of a parameter whose default is None; leaving None out of the type is an implicit Optional."
 .language python
 .mode steer
@@ -20,8 +21,13 @@
 .violation RUF013(at: node) code "RUF013"
     "Allow `None` explicitly: write `{at} | None` here (`Optional[{at}]` before Python 3.10), or give the parameter a default other than `None`."
     suppress ruff "RUF013"
+.violation RUF013_str(at: node, guest_host: node) code "RUF013"
+    "Allow `None` explicitly: write `{at} | None` here (`Optional[{at}]` before Python 3.10), or give the parameter a default other than `None`."
+    suppress ruff "RUF013"
 RUF013(at) :- kind(p, "typed_default_parameter"), field(p, "value", v), unparen(v, n), kind(n, "none"),
-    field(p, "type", t), !allows(t), !rt_q(t, "typing.Annotated"), shown(t, at).
+    field(p, "type", t), !allows(t), !rt_q(t, "typing.Annotated"), shown_file(t, at).
+RUF013_str(at, h) :- kind(p, "typed_default_parameter"), field(p, "value", v), unparen(v, n), kind(n, "none"),
+    field(p, "type", t), !allows(t), !rt_q(t, "typing.Annotated"), shown_str(t, at, h).
 
 // allows(t): annotation t admits None, or Ruff cannot tell.
 .decl allows(t: node)
@@ -60,6 +66,12 @@ stdlib_known(m) :- target_minor(t), stdlib_module_in(m, t).
 shown(t, m) :- rt_strip(t, m), !rt_head_q(t, "typing.Annotated"), !ann_parsed(m).
 shown(t, at) :- rt_head_q(t, "typing.Annotated"), rt_app(t, _, 0, a), shown(a, at).
 shown(t, at) :- rt_strip(t, s), typedef_str(s), parsed(s, "annotation", r), shown(r, at).
+.decl shown_file(t: node, at: node)
+shown_file(t, m) :- rt_strip(t, m), !rt_head_q(t, "typing.Annotated"), !ann_parsed(m).
+shown_file(t, at) :- rt_head_q(t, "typing.Annotated"), rt_app(t, _, 0, a), shown_file(a, at).
+.decl shown_str(t: node, at: node, h: node)
+shown_str(t, at, h) :- rt_head_q(t, "typing.Annotated"), rt_app(t, _, 0, a), shown_str(a, at, h).
+shown_str(t, at, s) :- rt_strip(t, s), typedef_str(s), parsed(s, "annotation", r), shown(r, at).
 // ann_parsed(s): s is a string Ruff parses as an annotation (`"  int"` is F722 in Ruff, and admits anything here).
 // `!parsed(m, "annotation", _)` on a node that is not a string never holds in the engine, so the negations go
 // through this guard.

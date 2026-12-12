@@ -1,4 +1,5 @@
 .policy "ruff-pd002-pandas-use-of-inplace-argument" revision 3
+.engine "0.3.0"
 .description "Avoid passing True for the inplace argument of pandas methods; assign the returned object instead, which keeps chaining and avoids hidden mutation."
 .language python
 .mode steer

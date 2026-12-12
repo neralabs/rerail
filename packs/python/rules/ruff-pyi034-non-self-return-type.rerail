@@ -1,4 +1,5 @@
 .policy "ruff-pyi034-non-self-return-type" revision 2
+.engine "0.3.0"
 .description "Annotate methods that return their own instance, such as in-place operators, context-manager entry and an iterator's iter method, with Self instead of the class or a broad iterator type."
 .language python
 .mode steer

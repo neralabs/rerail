@@ -35,7 +35,7 @@ slots_tp_builtin(c, e, x) :- slots_tpb_name(c, e, x), docof(c, d), !slots_tpb_bu
 .decl slots_tpb_name(c: node, e: node, x: symbol)
 slots_tpb_name(c, e, x) :- slots_base(c, b), slots_unsub(b, e), kind(e, "identifier"), text(e, x), builtin(x),
     tp_name(c, x).
-.decl slots_tpb_class(c: node, x: symbol)
+.decl slots_tpb_class(c: node, x: symbol) no_inline
 slots_tpb_class(c, x) :- slots_tpb_name(c, _, x).
 // slots_tpb_scope(c, s): the scopes Ruff's lookup visits from c's statement: the one it sits in, then the enclosing
 // defs and the module (class bodies other than the first are skipped, as python/scopes' walk).
@@ -49,5 +49,5 @@ slots_tpb_bound(c, x) :- slots_tpb_class(c, x), slots_tpb_scope(c, s), binding(s
 slots_tpb_bound(c, x) :- slots_tpb_class(c, x), slots_tpb_scope(c, s), binding(s, x, _, _),
     within(c, f), kind(f, "function_definition"), within(f, s).
 // slots_tpb_builtins(d): document d imports the builtins module, or a name of it.
-.decl slots_tpb_builtins(d: number)
+.decl slots_tpb_builtins(d: doc)
 slots_tpb_builtins(d) :- import_alias(i, _, m, _, _), (m = "builtins" ; prefix("builtins.", m)), docof(i, d).

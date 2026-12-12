@@ -5,7 +5,7 @@
 .scope include "**/*.py"
 // A fixture rule (fixtures/packs/README.md): a call is reported for what another file says of the function it calls.
 
-.decl deprecated_function(name: symbol, d: number)
+.decl deprecated_function(name: symbol, d: doc) staged
 deprecated_function(x, d) :- kind(dd, "decorated_definition"), child(dd, dc, _), kind(dc, "decorator"), text(dc, "@deprecated"),
     field(dd, "definition", f), field(f, "name", n), text(n, x), docof(dd, d).
 

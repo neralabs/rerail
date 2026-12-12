@@ -5,13 +5,10 @@
 //! checkout's edits (decision 0727). `suppressions` is the findings layer's stage every run of `tools` applies: the
 //! linters' comments a finding's `suppress` lines name.
 
-mod describe;
-mod findings;
-mod fixes;
-mod run;
+pub use rerail_boot::code_rule_dsl::rr_host::{describe, run};
+#[cfg(test)]
+pub use rerail_boot::code_rule_dsl::rr_host::spans;
 mod session;
-mod spans;
-pub(crate) mod suppressions;
 #[cfg(test)]
 mod tests;
 

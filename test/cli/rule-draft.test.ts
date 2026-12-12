@@ -901,7 +901,8 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
     expect(text.stdout).toContain("  ✓ print_is_reported (line 7)");
     expect(text.stdout).toContain('  ✗ wrong_line (line 13)\n      line 17: .expect P1 at "a.py":2: reported P1 at "a.py":1');
     expect(text.stdout).toContain("● 1 of 2 .test blocks failed.");
-  });
+    // Two runs of the file's tests in the Engine: 12 s on a debug build, past the 5 s default.
+  }, 60_000);
 
   it("runs the rule over the repository as a JSON draft's pass does: the files it takes, under the same boundary, in the same report", async () => {
     const repo = await repository({

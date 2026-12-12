@@ -1,0 +1,36 @@
+// Narrow values and pointers: bytes read and written in place, a 16-bit table, a word buffer read as bytes, and a
+// function given a null pointer where its caller has nothing to write.
+#include <ukl/backend.h>
+
+typedef struct BytesArgs {
+    uint32_t n;
+    uint32_t shift;
+} BytesArgs;
+UKL_REFLECT_STRUCT(BytesArgs, n, shift)
+
+UKL_INLINE uint32_t classify(uint8_t c, UKL_GLOBAL const uint16_t* table, UKL_GLOBAL uint8_t* seen, uint32_t at)
+{
+    uint16_t k = table[c];
+    if (seen != 0) seen[at] = (uint8_t)k;
+    return k >> 8;
+}
+
+UKL_DEFINE_KERNEL(explorer, bytes,
+                  ARGS,     BytesArgs, args,  ,
+                  ROBUFFER, uint8_t,   text,  "[n]",
+                  ROBUFFER, uint16_t,  table, "[256]",
+                  ROBUFFER, uint32_t,  words, "[n / 4]",
+                  RWBUFFER, uint8_t,   kinds, "[n]",
+                  RWBUFFER, uint32_t,  out,   "[n]",
+                  GID0,     uint32_t,  i,     )
+{
+    if (i >= args.n) return;
+    uint8_t c = text[i];
+    uint32_t k = classify(c, table, kinds, i);
+    uint32_t again = classify((uint8_t)(c + args.shift), table, 0, 0u);
+    UKL_GLOBAL const uint8_t* w = (UKL_GLOBAL const uint8_t*)words;
+    int8_t s = (int8_t)w[i];
+    uint8_t sum = c;
+    sum += 200u;
+    out[i] = k + again + (uint32_t)(s < 0) + sum;
+}

@@ -229,15 +229,16 @@ impl<'a> P<'a> {
         // `friend class X;`, `friend X;`.
         let k = usize::from(self.is_word(w::CLASS) || self.is_word(w::STRUCT) || self.is_word(w::UNION));
         if let Some(e) = self.class_name_end(k)
-            && self.kind_at(e) == T::Semi {
-                if k == 1 {
-                    self.kw_any(K::FriendDeclaration)?;
-                }
-                self.class_name(BARE)?;
-                self.tk(K::FriendDeclaration, K::TSemi)?;
-                self.close(n);
-                return Ok(());
+            && self.kind_at(e) == T::Semi
+        {
+            if k == 1 {
+                self.kw_any(K::FriendDeclaration)?;
             }
+            self.class_name(BARE)?;
+            self.tk(K::FriendDeclaration, K::TSemi)?;
+            self.close(n);
+            return Ok(());
+        }
         let _ = level;
         if self.ctor_ahead(Level::Top) {
             self.ctor(Level::Top)?;
@@ -575,7 +576,9 @@ impl<'a> P<'a> {
                 _ => break,
             }
         }
-        matches!(self.kind_at(a), T::Colon | T::LBrace | T::Semi | T::Eq) || self.is_word_at(a, w::TRY)
+        matches!(self.kind_at(a), T::Colon | T::LBrace | T::Eq)
+            || self.kind_at(a) == T::Semi && (level != Level::Block || self.top)
+            || self.is_word_at(a, w::TRY)
     }
 
     /// Whether `operator` at `k` names a conversion: `operator T(`, `operator T*(`.
@@ -840,25 +843,38 @@ impl<'a> P<'a> {
     /// `angle_end`, and whether its token is a `>>` closing an inner list too (so what follows the
     /// `>>` follows this list).
     pub(super) fn angle_scan(&mut self, k: usize) -> Option<(usize, bool)> {
+        self.angle_scan_depth(k).0
+    }
+
+    /// `angle_scan`, together with the maximum `<` depth reached at bracket depth 0.
+    pub(super) fn angle_scan_depth(&mut self, k: usize) -> (Option<(usize, bool)>, u16) {
         // Open `<`s at each bracket depth: inside brackets, a `>` closes one there or compares.
         let mut angles = [0u16; 16];
+        let mut max_angles = 0u16;
         let mut depth = 0usize;
         let mut j = k;
         loop {
             match self.kind_at(j) {
-                T::Lt => angles[depth] += 1,
+                T::Lt => {
+                    let Some(next) = angles[depth].checked_add(1) else { return (None, max_angles) };
+                    angles[depth] = next;
+                    if depth == 0 && next > max_angles {
+                        max_angles = next;
+                    }
+                }
                 T::Gt
                     if angles[depth] > 0 => {
                         angles[depth] -= 1;
                         if depth == 0 && angles[0] == 0 {
-                            return Some((j, false));
+                            return (Some((j, false)), max_angles);
                         }
                     }
                 T::GtGt => {
                     if depth == 0 {
                         match angles[0] {
-                            1 => return Some((j, false)),
-                            2 => return Some((j, true)),
+                            0 => return (None, max_angles),
+                            1 => return (Some((j, false)), max_angles),
+                            2 => return (Some((j, true)), max_angles),
                             _ => angles[0] -= 2,
                         }
                     } else {
@@ -868,17 +884,17 @@ impl<'a> P<'a> {
                 T::LParen | T::LBracket => {
                     depth += 1;
                     if depth == angles.len() {
-                        return None;
+                        return (None, max_angles);
                     }
                     angles[depth] = 0;
                 }
                 T::RParen | T::RBracket => {
                     if depth == 0 {
-                        return None;
+                        return (None, max_angles);
                     }
                     depth -= 1;
                 }
-                T::Semi | T::LBrace | T::RBrace | T::Eof | T::Directive => return None,
+                T::Semi | T::LBrace | T::RBrace | T::Eof | T::Directive => return (None, max_angles),
                 _ => {}
             }
             j += 1;
@@ -1032,6 +1048,12 @@ impl<'a> P<'a> {
                 Ok(n)
             }
             T::Name if t.word == w::OPERATOR && role != Role::Type => {
+                // tree-sitter-cpp's expressions hold no `operator_name` (a qualified name's `name` does): an operator
+                // function named bare where an expression stands is no tree of the grammar, and its code is in no
+                // table of it (decision 0631). The file is left to tree-sitter.
+                if s.ctx == Ctx::Expr {
+                    return self.refuse();
+                }
                 let n = self.operator_name(s)?;
                 if role == Role::Field && self.peek() == T::Lt && self.template_args_ahead(0) {
                     let m = self.wrap(n, K::TemplateMethod, s, slot(f::NAME, Ctx::Bare));
@@ -1041,7 +1063,21 @@ impl<'a> P<'a> {
                 }
                 Ok(n)
             }
-            T::Name if !self.reserved(t.word) || role == Role::Field || is_primitive(t.word) || super::decl::is_sized_word(t.word) => {
+            T::Name if !self.reserved(t.word) || role == Role::Field || (role != Role::Expr && (is_primitive(t.word) || super::decl::is_sized_word(t.word))) => {
+                if role != Role::Type && self.kind_at(1) == T::Lt {
+                    let (scan, max_angles) = self.angle_scan_depth(1);
+                    if let Some((e, _)) = scan
+                        && matches!(self.kind_at(e), T::Gt | T::GtGt)
+                        && self.kind_at(e + 1) == T::Star
+                    {
+                        return self.refuse();
+                    }
+                    // An unbalanced `<` chain reaching depth >= 3 (`*stcc_ast<A<B<C>*>(p)`)
+                    // overflows tree-sitter-cpp's 6-version GLR stack and prunes the comparison branch.
+                    if scan.is_none() && max_angles >= 3 {
+                        return self.refuse();
+                    }
+                }
                 let templ = self.kind_at(1) == T::Lt && (role == Role::Type && self.angle_end(1).is_some() || self.template_args_ahead(1));
                 let (leaf, kind) = match role {
                     Role::Expr | Role::Decl => (K::Identifier, K::TemplateFunction),
@@ -1344,11 +1380,15 @@ impl<'a> P<'a> {
     /// A function declarator's parts after its parameters: qualifiers, a ref-qualifier,
     /// `noexcept`/`throw(…)`, attributes, a trailing return type, `override`/`final`, `requires`.
     pub(super) fn function_tail(&mut self, parent: K) -> R<()> {
+        let mut has_ref = false;
         loop {
             let t = self.tok();
             match t.kind {
                 T::Name => match t.word {
                     w::CONST | w::VOLATILE | w::RESTRICT | w::U_RESTRICT_U | w::MUTABLE | w::CONSTEXPR | w::CONSTEVAL => {
+                        if has_ref {
+                            return self.refuse();
+                        }
                         let n = self.open(K::TypeQualifier, f::NONE, C_NONE);
                         self.kw_any(K::TypeQualifier)?;
                         self.close(n);
@@ -1393,6 +1433,10 @@ impl<'a> P<'a> {
                     _ => return Ok(()),
                 },
                 T::Amp | T::AmpAmp => {
+                    if has_ref {
+                        return self.refuse();
+                    }
+                    has_ref = true;
                     let n = self.open(K::RefQualifier, f::NONE, C_NONE);
                     let k = punct(t.kind).expect("an operator");
                     self.tk(K::RefQualifier, k)?;
@@ -1433,6 +1477,7 @@ impl<'a> P<'a> {
             // `new (T)`: a parenthesized type.
             return self.refuse();
         }
+        // `new const T`: a cv-qualifier before the type, not taken.
         if self.tok().kind == T::Name && matches!(self.tok().word, w::CONST | w::VOLATILE) {
             return self.refuse();
         }
@@ -1484,7 +1529,7 @@ impl<'a> P<'a> {
             self.leaf(K::TLBracket, f::NONE, C_NONE)?;
             self.leaf(K::TRBracket, f::NONE, C_NONE)?;
         }
-        self.unary(EXPR)?;
+        self.expr(EXPR)?;
         self.close(n);
         Ok(n)
     }
@@ -1609,8 +1654,10 @@ impl<'a> P<'a> {
         if self.peek() == T::Tilde {
             return self.simple_name(Role::Expr, s);
         }
-        // `p->A::~A()`: tree-sitter-cpp's error (a field's qualified name ends in no destructor).
-        if self.peek() == T::Name && self.kind_at(1) == T::ColonColon && self.kind_at(2) == T::Tilde {
+        // `p->A::~A()`, `p->A.::~A()`: tree-sitter-cpp's error (a field's qualified name ends in no destructor).
+        if (self.peek() == T::Name && self.kind_at(1) == T::ColonColon && self.kind_at(2) == T::Tilde)
+            || (self.peek() == T::ColonColon && self.kind_at(1) == T::Tilde)
+        {
             return self.refuse();
         }
         if self.peek() == T::Name && { let c = self.tok().word; self.reserved(c) } && !self.is_word(w::OPERATOR) {
@@ -1646,6 +1693,9 @@ impl<'a> P<'a> {
                 let n = self.strings(BARE)?;
                 let u = self.tok();
                 if u.kind == T::Name && u.start == self.last_end {
+                    if self.src[u.start as usize..u.end as usize].contains(&b'$') {
+                        return self.refuse();
+                    }
                     let l = self.wrap(n, K::UserDefinedLiteral, s, BARE);
                     self.leaf(K::LiteralSuffix, f::NONE, C_NONE)?;
                     self.close(l);
@@ -1726,6 +1776,10 @@ impl<'a> P<'a> {
             _ => {
                 self.string(BARE)?;
             }
+        }
+        let u = self.tok();
+        if self.src[u.start as usize..u.end as usize].contains(&b'$') {
+            return self.refuse();
         }
         self.leaf(K::LiteralSuffix, f::NONE, C_NONE)?;
         self.close(n);

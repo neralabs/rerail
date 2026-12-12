@@ -1,4 +1,5 @@
 .policy "eslint-dot-notation" revision 4
+.engine "0.3.0"
 .description "Use dot notation instead of bracket access with a constant string key that is a valid identifier in JavaScript."
 .language typescript
 .mode steer
@@ -26,7 +27,7 @@
 key(n, i, v, cat("\"", cat(v, "\""))) :- kind(n, "subscript_expression"), field(n, "index", x), deparen(x, i),
     kind(i, "string"), value(i, v).
 key(n, i, v, v) :- kind(n, "subscript_expression"), field(n, "index", x), deparen(x, i),
-    (kind(i, "true") ; kind(i, "false") ; kind(i, "null")), text(i, v).
+    kind(i, kk_1), ks_ab86c0_1(kk_1), text(i, v).
 key(n, i, v, cat("`", cat(v, "`"))) :- kind(n, "subscript_expression"), field(n, "index", x), deparen(x, i),
     kind(i, "template_string"), static_string(i, v).
 // allowed(n): the options keep key n's value in brackets. Keyed by the member expression, and the identifier test
@@ -71,9 +72,13 @@ decimal_object(n) :- field(n, "object", o), kind(o, "number"), match("0|0[0-7]*[
 .stored to_brackets "a member expression's `.` is a choice with `?.`, so the tape keeps it"
 // to_brackets: `.class` becomes `["class"]`; not after `let` (`let["x"]` would declare), nor across a comment.
 to_brackets(p, _) :- dotted_member(n, o, p), text(p, x), !commented(n), !field(n, "optional_chain", _),
-    !text(o, "let"), token_before(p, dot) => delete(dot), replace(p, `["$x"]`).
+    !text(o, "let"), node_to_token_before(p, dot) => delete(dot), replace(p, `["$x"]`).
 to_brackets(p, _) :- dotted_member(n, _, p), text(p, x), !commented(n), field(n, "optional_chain", _)
     => replace(p, `["$x"]`).
 .decl commented(n: node)  // a comment after n's object: between the brackets, or between the dot and the name
 commented(n) :- (kind(n, "subscript_expression") ; kind(n, "member_expression")), kind(c, "comment"), within(c, n),
     field(n, "object", o), !within(c, o).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_ab86c0_1(k: symbol)
+ks_ab86c0_1("true"). ks_ab86c0_1("false"). ks_ab86c0_1("null").

@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "k/join_stages.uglykl",
+      "content": "#include <ukl/backend.h>\nUKL_INLINE uint32_t cand_next(StageP s, uint32_t how, uint32_t q) { return q + 1u; }\nUKL_INLINE void stage_one(StageP s, uint32_t lo, uint32_t hi) {\n    for (uint32_t q = lo; q < hi; q = cand_next(s, 0u, q)) { }\n}\nUKL_INLINE void prog_item(StageP s) {\n    stage_one(s, 0u, 1u);\n    stage_one(s, 1u, 2u);\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "k/join_stages.uglykl",
+      "content": "#include <ukl/backend.h>\nUKL_INLINE uint32_t cand_next(StageP s, uint32_t how, uint32_t q) { return q + 1u; }\nUKL_INLINE void stage_one(StageP s, uint32_t lo, uint32_t hi) {\n    for (uint32_t q = lo; q < hi; q = cand_next(s, 0u, q)) { }\n}\nUKL_INLINE void prog_item(StageP s, uint32_t kind) {\n    switch (kind) { case 1u: case 2u: stage_one(s, 0u, 1u); break; }\n}\n"
+    }
+  ]
+}

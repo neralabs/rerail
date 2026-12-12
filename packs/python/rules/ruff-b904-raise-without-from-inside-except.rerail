@@ -1,4 +1,5 @@
 .policy "ruff-b904-raise-without-from-inside-except" revision 2
+.engine "0.3.0"
 .description "Use raise ... from err (or from None) when raising a new exception inside an except block; it keeps the cause chain clear instead of looking like a bug in the handler."
 .language python
 .mode steer
@@ -29,8 +30,12 @@ reached(x, s) :- reached(x, p), walked(p, b), child(b, s, _).
 walked(p, b) :- kind(p, "if_statement"), field(p, "consequence", b).
 walked(p, b) :- kind(p, "if_statement"), field(p, "alternative", c), kind(c, "elif_clause"), field(c, "consequence", b).
 walked(p, b) :- kind(p, "if_statement"), field(p, "alternative", c), kind(c, "else_clause"), field(c, "body", b).
-walked(p, b) :- kind(p, k), (k = "for_statement" ; k = "while_statement" ; k = "with_statement"), field(p, "body", b).
+walked(p, b) :- kind(p, k), ks_a94719_1(k), field(p, "body", b).
 walked(p, b) :- kind(p, "match_statement"), field(p, "body", mb), child(mb, c, _), field(c, "consequence", b).
 .decl reraise(x: node, e: node)
 reraise(x, e) :- reached(x, r), child(r, e0, 0), unparen(e0, e), kind(e, "identifier"), text(e, a),
     field(x, "value", v), kind(v, "as_pattern"), field(v, "alias", t), child(t, n, 0), text(n, a).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_a94719_1(k: symbol)
+ks_a94719_1("for_statement"). ks_a94719_1("while_statement"). ks_a94719_1("with_statement").

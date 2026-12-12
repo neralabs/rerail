@@ -1,4 +1,5 @@
 .policy "bandit-b401-import-telnetlib" revision 2
+.engine "0.3.0"
 .description "Remove imports of telnetlib; Telnet sends credentials and data unencrypted, so use SSH or another encrypted protocol."
 .language python
 .mode steer

@@ -1,7 +1,7 @@
 # 0101: An edit runs only the strata its deltas reach
 
-Status: draft (2026-11-09), a spec. §1 and §2 are built (2026-11-10, "Built: §1 and §2" below); §3 is built
-(2026-11-12, "Built: §3" below).
+Status: built (audited 2026-11-23). Draft (2026-11-09), a spec. §1 and §2 are built (2026-11-10, "Built: §1 and §2"
+below); §3 is built (2026-11-12, "Built: §3" below).
 
 ## Intro
 
@@ -297,6 +297,9 @@ relation's digest, and one edited file changes it. So each step rebuilds these f
   are one unit, keyed by its content (0104 step 3).
 - **The rows are already per document.** They come one memo entry per file (`plan/corpus.rs`, the memo
   hits), and a node id carries its document (`id >> 32`).
+
+**Superseded (2026-11-17, Q165).** The carry described here is removed. Held rows are one block relation probed by its
+own hashed indexes (0325, "Held rows probed by their own indexes"), so nothing is sorted to carry.
 
 **What was built** (it differs from the first proposal). This run's copy of a base relation is still made
 from every file's rows, as before. What changes is that last run's sorted columns are carried into it,

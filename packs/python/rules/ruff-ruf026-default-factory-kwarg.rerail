@@ -1,4 +1,5 @@
 .policy "ruff-ruf026-default-factory-kwarg" revision 4
+.engine "0.3.0"
 .description "Pass the default factory to defaultdict as the first positional argument; a default_factory keyword is stored as an ordinary dictionary entry."
 .language python
 .mode steer
@@ -20,10 +21,14 @@
 .violation RUF026(at: node) code "RUF026"
     "Pass the factory positionally, as in `defaultdict(list)`; `default_factory=` is stored as a dict entry and leaves the dict without a default. Leave it if that entry is intended."
     suppress ruff "RUF026"
+.violation RUF026_str(at: node, guest_host: node) code "RUF026"
+    "Pass the factory positionally, as in `defaultdict(list)`; `default_factory=` is stored as a dict entry and leaves the dict without a default. Leave it if that entry is intended."
+    suppress ruff "RUF026"
 RUF026(c) :- call_q(c, "collections.defaultdict"), call_nargs(c, 0), call_kwarg(c, "default_factory", v),
     unparen(v, m), kind(m, k), !literal_kind(k), !tstr_in(c, _).
-RUF026(c) :- tstr_node(c, s), tstr_simple(s), kind(c, "call"), child(c, f, 0), tstr_qual(f, "collections.defaultdict"),
-    tstr_nargs(c, 0), tstr_kwarg(c, "default_factory", v), unparen(v, m), kind(m, k), !literal_kind(k).
+RUF026_str(c, h) :- tstr_in(c, h), tstr_simple(h), tstr_node(c, s), tstr_simple(s), kind(c, "call"), child(c, f, 0),
+    tstr_qual(f, "collections.defaultdict"), tstr_nargs(c, 0), tstr_kwarg(c, "default_factory", v), unparen(v, m),
+    kind(m, k), !literal_kind(k).
 // literal_kind(k): values that are never callable.
 .decl literal_kind(k: symbol)
 literal_kind("none"). literal_kind("true"). literal_kind("false"). literal_kind("integer"). literal_kind("float").

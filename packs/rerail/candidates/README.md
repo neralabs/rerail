@@ -1,4 +1,4 @@
-# Rerail rule pack: Rerail repository, candidates
+# Rerail rule pack: Rerail, candidates
 
 The rule documents in `rules/` here were drafted for the pack and not approved, so they don't ship. This file is not
 published; the pack's [README](../README.md) covers the rules it ships, and [HISTORY.md](../HISTORY.md) the study
@@ -9,7 +9,7 @@ behind every rule that was considered.
 | Rule | Why it waits |
 |---|---|
 | `rerail-cli-entry-no-decisions` | It catches none of its six recorded breaks, which were all written inline, and about half its matches are code it should leave alone |
-| `rerail-tape-parse-once` | The compiler enforces it better: route `encode_tape` (`native/src/code_rule_dsl/workspace/evaluate.rs`) through `TapeImage::parse` and make the encoders private |
+| `rerail-tape-parse-once` | The compiler enforces it better: route `encode_tape` (`native/crates/workspace/src/code_rule_dsl/workspace/evaluate.rs`) through `TapeImage::parse` and make the encoders private |
 | `rerail-test-no-duplicate-blocks` | Uses `clone_line` and `@window_key` from #1552 (not yet on `main`); catches exact Type-1 copies today and will expand to Type-2 copies once the 0.3.0 / 0.4.0 engine lands |
 | `rerail-test-no-hand-rolled-log-dedup` | Memory grows faster than linear on large repositories and misses multi-field dedup (`#1327`'s `runtime.ts`); re-evaluate on 0.3.0 / 0.4.0 |
 | `rerail-test-no-duplicate-guard-skeletons` | Needs name- and literal-insensitive Type-2 AST clone primitives in 0.3.0 / 0.4.0; current draft flags small flag- or set-guarded report-once error loggers by shape, any name |

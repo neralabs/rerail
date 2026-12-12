@@ -17,7 +17,8 @@ vi.mock("node:fs", async importOriginal => {
       return original.existsSync(...parameters);
     },
     statSync: ((...parameters: Parameters<typeof original.statSync>) => {
-      if (reads.counting && parameters[1]?.bigint === true) reads.stamps += 1;
+      // Count `kept-remote`'s unread-file stamps (`{ bigint: true }`), not `directoryCloneId` (`{ bigint: true, throwIfNoEntry: false }`).
+      if (reads.counting && parameters[1]?.bigint === true && parameters[1]?.throwIfNoEntry === undefined) reads.stamps += 1;
       return original.statSync(...parameters);
     }) as typeof original.statSync,
     lstatSync: ((...parameters: Parameters<typeof original.lstatSync>) => {

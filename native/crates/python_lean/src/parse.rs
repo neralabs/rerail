@@ -15,7 +15,7 @@
 use crate::lex::{Extra, Lexed, Refusal, T, Tok, soft};
 use crate::{K, f, key, unkey};
 use rerail_tape_format::guard::{self, Guard};
-use rerail_tape_format::{Redo, Widths, Writer};
+use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 type R<X> = Result<X, Refusal>;
 
@@ -141,6 +141,8 @@ struct P<'a> {
     depth: u32,
     /// The text to be lexed again: the parse stops (`Relex`).
     relex: Option<Relex>,
+    /// Set when refusing a valid construct whose trailing NEWLINE must not be joined.
+    no_join: bool,
     /// The line ends joined, in order.
     joins: &'a [u32],
     /// The parse's budget, read as tokens are taken.
@@ -158,36 +160,64 @@ pub enum Relex {
 /// Line ends a text may join before it is refused.
 pub const MAX_JOINS: usize = 64;
 
-/// `src` parsed within `guard`, `joins` joined; `Err(Ok(r))`, the text to be lexed again.
-pub fn parse<Out>(
-    src: &[u8],
-    lexed: &Lexed,
-    joins: &[u32],
-    guard: Guard<'_>,
-    finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>,
-) -> Result<Out, Result<Relex, Refusal>> {
+/// A node kind a parse may start at (decision 0466): a file's `module`, or a `type` (a string annotation's text, read
+/// as if in parentheses).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    Module,
+    Type,
+}
+
+/// `src` parsed, `joins` joined; `Err(Ok(r))`, the text to be lexed again.
+pub fn parse<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], finish: &mut dyn Sink<Out>) -> Result<Out, Result<Relex, Refusal>> {
+    parse_from(src, lexed, joins, Start::Module, finish)
+}
+
+/// [`parse`] within an explicit `guard`.
+#[cfg(test)]
+pub(crate) fn parse_guarded<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], guard: Guard<'_>, finish: &mut dyn Sink<Out>) -> Result<Out, Result<Relex, Refusal>> {
+    parse_from_guarded(src, lexed, joins, Start::Module, Some(guard), finish)
+}
+
+/// [`parse`] from `start`.
+pub fn parse_from<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], start: Start, finish: &mut dyn Sink<Out>) -> Result<Out, Result<Relex, Refusal>> {
+    parse_from_guarded(src, lexed, joins, start, None, finish)
+}
+
+fn parse_from_guarded<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], start: Start, custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> Result<Out, Result<Relex, Refusal>> {
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            toks: &lexed.toks,
-            extras: &lexed.extras,
-            i: 0,
-            e: 0,
-            w: Writer::new(0, widths, lexed.toks.len() + lexed.extras.len() + 1),
-            last_end: 0,
-            depth: 0,
-            relex: None,
-            joins,
-            guard,
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| crate::lex::token_guard(src.len(), &budget));
+            let mut p = P {
+                src,
+                toks: &lexed.toks,
+                extras: &lexed.extras,
+                i: 0,
+                e: 0,
+                w: Writer::new(widths, lexed.toks.len() + lexed.extras.len() + 1).to(finish.target(), src).omitting(finish.omissions()),
+                last_end: 0,
+                depth: 0,
+                relex: None,
+                no_join: false,
+                joins,
+                guard,
+            };
+            let read = guard::run(|| match start {
+                Start::Module => p.module(),
+                Start::Type => p.type_fragment(),
+            })
+            .map_err(|why| Err::<Relex, _>(Refusal::Stopped(why)))?;
+            if let Err(r) = read {
+                return Err(p.relex.ok_or(r));
+            }
+            p.w
         };
-        if let Err(r) = guard::run(|| p.module()).map_err(|why| Err::<Relex, _>(Refusal::Stopped(why)))? {
-            return Err(p.relex.ok_or(r));
-        }
-        match finish(p.w) {
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             Err(Redo(w)) => {
-                if w == widths {
+                if w == widths && !finish.again() {
                     return Err(Err(Refusal::TooLarge));
                 }
                 widths = w;
@@ -394,6 +424,7 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
+        self.guard.step();
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();
@@ -408,9 +439,17 @@ impl<'a> P<'a> {
         let first = self.toks.first().filter(|t| t.kind != T::Eof).map_or(len, |t| t.start);
         let start = self.extras.first().map_or(first, |x| x.start.min(first));
         let m = self.w.push(key(K::Module, f::NONE, C_NONE, false), start);
+        // The statements' nodes are final at each statement's end, and committed once the window holds `BATCH` of them
+        // past the last commit: a run long enough for format 17's passes (the lean `.rerail` parser's, measured there),
+        // and the rest by the finish.
+        const BATCH: usize = 1024;
+        let mut committed = self.w.len();
         while self.peek() != T::Eof {
             self.statement_or_joined()?;
-            self.w.commit();
+            if self.w.len() - committed >= BATCH {
+                self.w.commit();
+                committed = self.w.len();
+            }
         }
         self.flush(u32::MAX);
         self.w.close(m, len);
@@ -436,6 +475,9 @@ impl<'a> P<'a> {
     /// A statement failed at the next token: the line end to join there, if any.
     #[cold]
     fn joinable(&self) -> Option<Relex> {
+        if self.no_join {
+            return None;
+        }
         let t = self.tok();
         let dedent = self.toks.get(self.i + 1).is_some_and(|n| n.kind == T::Dedent);
         (t.kind == T::Newline && !dedent).then_some(Relex::Join(t.start))
@@ -608,7 +650,8 @@ impl<'a> P<'a> {
             match t.kind {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    let Some(next) = depth.checked_sub(1) else { return false };
+                    depth = next;
                     if depth == 0 {
                         return false;
                     }
@@ -801,12 +844,15 @@ impl<'a> P<'a> {
             return Ok(());
         }
         let first = self.list_element(EXPR, false)?;
+        let mut has_splat = first.kind == K::ListSplat;
         let mut count = 1;
         let mut trailing = Option::None;
         while self.peek() == T::Comma {
             let comma = self.bump();
             if can_start_expr(self.peek()) && self.peek() != T::Yield {
-                self.list_element(EXPR, true)?;
+                if self.list_element(EXPR, true)?.kind == K::ListSplat {
+                    has_splat = true;
+                }
                 count += 1;
             } else {
                 trailing = Some(comma);
@@ -857,6 +903,10 @@ impl<'a> P<'a> {
             }
             _ => {
                 if let Some(comma) = trailing {
+                    if has_splat || (self.peek() == T::Newline && !matches!(self.peek_at(1), T::Eof | T::Dedent)) {
+                        self.no_join = true;
+                        return self.refuse();
+                    }
                     self.leaf_of(comma, K::TComma);
                 }
             }
@@ -872,9 +922,9 @@ impl<'a> P<'a> {
         }
         let from = self.i;
         let e = self.exprs(slot(field, Ctx::Expr))?;
-        if e.kind == K::ExpressionList && self.splat_in_collection(from) {
-            // `a, b = [], [c, *d]`: tree-sitter's parse of the list as a `pattern_list` lives on,
-            // and is taken where a statement follows; refused.
+        if e.kind == K::ListSplat || (e.kind == K::ExpressionList && self.splat_in_collection(from)) {
+            // `x = *e` (bare splat RHS) or `a, b = [], [c, *d]`: refuse for exact parity.
+            self.no_join = true;
             return self.refuse();
         }
         let t = self.peek();
@@ -1238,6 +1288,12 @@ impl<'a> P<'a> {
         self.close(p);
         if self.peek() == T::Arrow {
             self.bump();
+            if self.peek() == T::Newline {
+                // `def f() ->\n    x: T`: a missing return type before newline must not join the
+                // next statement's line into the function header.
+                self.no_join = true;
+                return self.refuse();
+            }
             self.ty(f::RETURN_TYPE)?;
         }
         self.colon_suite(f::BODY)?;
@@ -1998,7 +2054,26 @@ impl<'a> P<'a> {
                 self.close(n);
                 Ok(n)
             }
-            T::Name if self.is_soft(0, soft::AWAIT) && matches!(self.peek_at(1), T::Name | T::Int | T::Float | T::StrStart | T::LParen | T::LBracket | T::LBrace | T::True | T::False | T::None | T::Ellipsis) => {
+            T::Name
+                if self.is_soft(0, soft::AWAIT)
+                    && matches!(
+                        self.peek_at(1),
+                        T::Name
+                            | T::Int
+                            | T::Float
+                            | T::StrStart
+                            | T::LParen
+                            | T::LBracket
+                            | T::LBrace
+                            | T::True
+                            | T::False
+                            | T::None
+                            | T::Ellipsis
+                            | T::Plus
+                            | T::Minus
+                            | T::Tilde
+                    ) =>
+            {
                 let n = self.open_in(K::Await, s);
                 self.bump();
                 self.binary(slot(f::NONE, Ctx::Primary), 21)?;
@@ -2364,7 +2439,7 @@ impl<'a> P<'a> {
             match self.toks.get(k).map_or(T::Eof, |t| t.kind) {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    depth = depth.checked_sub(1)?;
                     if depth == 0 {
                         return Some(k + 1);
                     }
@@ -2638,6 +2713,26 @@ impl<'a> P<'a> {
     }
 
     // ---- Types.
+
+    /// A `type` alone, the root (decision 0466): what follows `x:` in an annotated assignment, as tree-sitter reads it
+    /// there (the annotation's rule: a generic's union a `union_type`, any other `|` an expression's). No extra lies
+    /// outside the root: a fragment's tape has one root.
+    fn type_fragment(&mut self) -> R<()> {
+        let (first, _last) = match (self.toks.first(), self.toks.iter().rev().find(|t| t.kind != T::Eof)) {
+            (Some(f), Some(l)) if f.kind != T::Eof => (f.start, l.end),
+            _ => return self.refuse(),
+        };
+        // Leading or trailing comments (e.g. `"""\n list[int] # Comment"""`) sit outside tree-sitter's `type` node;
+        // skip leading extras here and stop before `T::Eof` so trailing extras are never emitted outside the one root.
+        while self.e < self.extras.len() && self.extras[self.e].start < first {
+            self.e += 1;
+        }
+        self.annotation(f::NONE)?;
+        if self.peek() != T::Eof {
+            return self.refuse();
+        }
+        Ok(())
+    }
 
     /// `type`, with unions over its operands (left to right), in `field`.
     fn ty(&mut self, field: u8) -> R<N> {

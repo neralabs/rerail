@@ -31,12 +31,12 @@ all_seq(v) :- kind(a, "augmented_assignment"), op(a, "+="), field(a, "left", l),
 all_seq(v) :- kind(c, "call"), field(c, "function", f), attr_of(f, o, "extend"), text(o, "__all__"),
     call_only(c, v), nearest(c, m, scope), kind(m, "module"), ordered(v).
 .decl ordered(v: node)
-ordered(v) :- unparen(v, m), (kind(m, "list") ; kind(m, "tuple") ; kind(m, "expression_list")).
+ordered(v) :- unparen(v, m), kind(m, kk_1), ks_33f6e6_1(kk_1).
 // slots_seq(v, k): `__slots__ = v` or `__slots__: T = v` in class k's body (in an `if` too), v a display.
 .decl slots_seq(v: node, k: node)
 slots_seq(v, k) :- kind(a, "assignment"), field(a, "left", l), text(l, "__slots__"), field(a, "right", v), one_target(a),
     nearest(a, k, scope), kind(k, "class_definition"), unparen(v, m), kind(m, x),
-    (x = "list" ; x = "tuple" ; x = "expression_list" ; x = "set" ; x = "dictionary").
+    ks_33f6e6_2(x).
 // one_target(a): a is not part of a chain `x = a = …` (tree-sitter nests the chain: `x = (a = …)`).
 .decl one_target(a: node)
 one_target(a) :- kind(a, "assignment"), !chained(a).
@@ -49,13 +49,12 @@ seq_item(v, i, e, s) :- sort_ask(v0, _), unparen(v0, v), seq_child(v, e, j), unp
     i = count : { seq_child(v, e0, j0), j0 < j }.
 // seq_child(v, e, j): element e of v at child index j; a dict's elements are its keys.
 .decl seq_child(v: node, e: node, j: number)
-seq_child(v, e, j) :- sort_ask(v0, _), unparen(v0, v), kind(v, k), (k = "list" ; k = "tuple" ; k = "set" ;
-    k = "expression_list"), child(v, e, j), !kind(e, "comment").
+seq_child(v, e, j) :- sort_ask(v0, _), unparen(v0, v), kind(v, k), ks_33f6e6_3(k), child(v, e, j), !kind(e, "comment").
 seq_child(v, e, j) :- sort_ask(v0, _), unparen(v0, v), kind(v, "dictionary"), child(v, p, j), !kind(p, "comment"),
     (kind(p, "pair"), field(p, "key", e) ; !kind(p, "pair"), e = p).
 .decl seq_strings(v: node)
 seq_strings(v) :- sort_ask(v0, _), unparen(v0, v), n = count : { seq_child(v, _, _) }, n >= 2,
-    n = count : { seq_item(v, _, _, _) }.
+    n_2 = count : { seq_item(v, _, _, _) }, n = n_2.
 .decl unsorted(v: node, style: symbol)
 unsorted(v0, st) :- sort_ask(v0, st), unparen(v0, v), seq_strings(v), seq_item(v, i, a, _), seq_item(v, i + 1, b, _),
     sort_key(a, st, ka), sort_key(b, st, kb), ka > kb.
@@ -77,10 +76,18 @@ constant(e) :- seq_item(_, _, e, s), strlen(s) > 1, @lower(s) != s, !match("[\\s
 // every digit, so a run that stops sorts before one that goes on); each other run its length (as one character,
 // "1" to "9", ":" beyond) and the digits, so a longer number sorts after a shorter one and equal lengths compare
 // digit by digit. A run starting with 0 sorts before any other: natord compares those digit by digit.
-.decl nat_key(e: node, k: symbol)
+.decl nat_key(e: node, k: symbol) no_inline
 nat_key(e, @replace_all(k, "\\s", "")) :- seq_item(_, _, e, s),
     w = @replace_all(@replace_all(s, "([0-9]+)", "<${1}>"), "<(0[0-9]*)>", "0${1}/"),
     k = @replace_all(@replace_all(@replace_all(@replace_all(@replace_all(@replace_all(@replace_all(@replace_all(
         @replace_all(@replace_all(w, "<([0-9])>", "1${1}"), "<([0-9]{2})>", "2${1}"), "<([0-9]{3})>", "3${1}"),
         "<([0-9]{4})>", "4${1}"), "<([0-9]{5})>", "5${1}"), "<([0-9]{6})>", "6${1}"), "<([0-9]{7})>", "7${1}"),
         "<([0-9]{8})>", "8${1}"), "<([0-9]{9})>", "9${1}"), "<([0-9]+)>", ":${1}").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_33f6e6_1(k: symbol)
+ks_33f6e6_1("list"). ks_33f6e6_1("tuple"). ks_33f6e6_1("expression_list").
+.decl ks_33f6e6_2(k: symbol)
+ks_33f6e6_2("list"). ks_33f6e6_2("tuple"). ks_33f6e6_2("expression_list"). ks_33f6e6_2("set"). ks_33f6e6_2("dictionary").
+.decl ks_33f6e6_3(k: symbol)
+ks_33f6e6_3("list"). ks_33f6e6_3("tuple"). ks_33f6e6_3("set"). ks_33f6e6_3("expression_list").

@@ -2,6 +2,7 @@
     Jeremy Barnes, 13 October 2018
     Copyright (c) 2018 mldb.ai inc.  All rights reserved.
     This file is part of MLDB. Copyright 2016 mldb.ai inc. All rights reserved.
+    Used here under the Apache License, Version 2.0: MLDB's license is https://github.com/mldbai/mldb/blob/e3caed6fa44782d08eb640702fd60e9a2576d939/LICENSE
 
     Kernels for random forest algorithm.
 */
@@ -676,7 +677,7 @@ uint32_t, simdgroup_broadcast_first) (uint32_t val, uint16_t simd_lane, __local 
 
 #define GEN_ARG_INFO2(Access, Type, Name, Bounds) CALL2_A(GEN_ARG_INFO_, Access, Access, Type, Name, Bounds)
 
-#define DEFINE_KERNEL2(Library, Name, ...) \
+#define UKL_DEFINE_KERNEL(Library, Name, ...) \
     inline MLDB::kernel_coro Name ## _inner(const MLDB::ThreadExecutionState & __state FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) ); \
     inline MLDB::kernel_coro Name ## _simdgroup(const MLDB::SimdGroupExecutionState & __state FOREACH_QUAD(GEN_SIMDGROUP_PARAMETER2, __VA_ARGS__) ) \
     { \

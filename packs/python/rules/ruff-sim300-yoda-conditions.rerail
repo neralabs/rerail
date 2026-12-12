@@ -1,4 +1,5 @@
 .policy "ruff-sim300-yoda-conditions" revision 3
+.engine "0.3.0"
 .description "Put the variable first and the constant or literal second in comparisons, avoiding Yoda conditions; it reads the way you would say it."
 .language python
 .mode steer
@@ -34,7 +35,7 @@ at_most(e, k + 1) :- at_most(e, k), k < 2.
 at_most(e, k) :- unparen(e, m), part(m, p), at_most(p, k).
 .decl level(m: node, k: number)  // what m is by its own form, before its parts
 level(m, 2) :- ruff_literal(m).
-level(m, 2) :- (kind(m, "tuple") ; kind(m, "list") ; kind(m, "dictionary")), !part(m, _).
+level(m, 2) :- kind(m, kk_1), ks_2de073_1(kk_1), !part(m, _).
 level(m, k) :- kind(m, "identifier"), (upper_name(m), k = 1 ; !upper_name(m), k = 0).
 level(m, k) :- attr_of(m, _, _), (upper_name(m), k = 1 ; !upper_name(m), k = 0).
 level(m, 0) :- kind(m, _), !ruff_literal(m), !kind(m, "identifier"), !kind(m, "attribute"), !kind(m, "tuple"),
@@ -55,3 +56,7 @@ part(m, p) :- signed(m), field(m, "argument", p).
 .decl upper_name(m: node)
 upper_name(m) :- kind(m, "identifier"), text(m, x), match(".*[A-Z].*", x), !match(".*[a-z].*", x).
 upper_name(m) :- attr_of(m, _, x), match(".*[A-Z].*", x), !match(".*[a-z].*", x).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_2de073_1(k: symbol)
+ks_2de073_1("tuple"). ks_2de073_1("list"). ks_2de073_1("dictionary").

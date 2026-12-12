@@ -1160,6 +1160,8 @@ interface SourceDiscovery {
   /** The other worktrees as the shared walk last showed them to the reader. */
   readonly view: WorktreeView;
   readonly versions: Map<string, number>;
+  /** Refcount of in-flight rollback writes (`#whileRewinding`) per reader-relative path so concurrent walks skip them. */
+  readonly rewinding: Map<string, number>;
   /** Subtrees whose first successful observation must still be a baseline. */
   baselineRoots: Set<string>;
   /** The refusals the session folder's walks withdrew (`SourceWalk.withdrawn`): the session's own, gone with it. */
@@ -2525,8 +2527,6 @@ export class CodeRuleBridge {
   readonly #pending = new Map<string, PendingEdit>();
   /** Finished edits kept rewindable by their tool call, from `finish` until `release`. */
   readonly #rewindable = new Map<string, RewindableEdit>();
-  /** The files a rollback is writing (`#rollBack`): Rerail's own writes, which no walk takes as a change. */
-  readonly #rollingBack = new Set<string>();
   /** Command tool calls whose results must reconcile shell writes. */
   readonly #commands = new Set<string>();
   /**
@@ -2920,7 +2920,7 @@ export class CodeRuleBridge {
     return {
       startedAt: from.since, walkedFrom: from.since, root, commonGit: from.commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
       wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#resumedObservations(root, from.commonGit), view: this.#detached.view,
-      versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
+      versions: new Map(), rewinding: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
       heads: new Map(from.gitSeen.heads), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
       readUnmerged: gitUnmergedReader(), toolCalls: this.#unwatched,
       late: new Set(), askingAgain: new Map(), listingsAgain: new Set(), listingSlots: { free: LISTINGS_AGAIN_AT_ONCE, waiting: [] },
@@ -3689,23 +3689,37 @@ export class CodeRuleBridge {
     // edit's text again where putting another file back failed. A walk that took the text a file held in between for
     // another writer's change would audit it at a newer revision, which drops the steer of the edit.
     const paths = targets.map(target => target.location.path);
-    for (const path of paths) this.#rollingBack.add(path);
-    let written: RollbackTarget[] | undefined;
+    return await this.#whileRewinding(discovery, paths, async () => {
+      const written = await this.#writeRollback(toolCallId, targets);
+      if (written === undefined) return undefined;
+      await this.#auditRollback(discovery, toolCallId, root, written);
+      return {
+        revision: this.#revision,
+        restored: written.filter(target => target.preimage.text !== undefined).map(target => this.#folderPaths.toSession(target.location.path)),
+        deleted: written.filter(target => target.preimage.text === undefined).map(target => this.#folderPaths.toSession(target.location.path)),
+      };
+    });
+  }
+
+  /**
+   * Brackets rollback writes (including undo on failure and rollback audit) with `discovery.rewinding` and
+   * `#touchSource` bumps so no concurrent background walk observes transient disk states as uncaptured edits.
+   */
+  async #whileRewinding<T>(discovery: SourceDiscovery, paths: readonly string[], work: () => Promise<T>): Promise<T> {
+    for (const path of paths) {
+      discovery.rewinding.set(path, (discovery.rewinding.get(path) ?? 0) + 1);
+      this.#touchSource(discovery, path);
+    }
     try {
-      written = await this.#writeRollback(toolCallId, targets);
-      if (written !== undefined) await this.#auditRollback(discovery, toolCallId, root, written);
+      return await work();
     } finally {
       for (const path of paths) {
         this.#touchSource(discovery, path);
-        this.#rollingBack.delete(path);
+        const remaining = (discovery.rewinding.get(path) ?? 1) - 1;
+        if (remaining <= 0) discovery.rewinding.delete(path);
+        else discovery.rewinding.set(path, remaining);
       }
     }
-    if (written === undefined) return undefined;
-    return {
-      revision: this.#revision,
-      restored: written.filter(target => target.preimage.text !== undefined).map(target => this.#folderPaths.toSession(target.location.path)),
-      deleted: written.filter(target => target.preimage.text === undefined).map(target => this.#folderPaths.toSession(target.location.path)),
-    };
   }
 
   /** Each file to put back, or undefined when one may not be: unread, no longer what the edit left, or in a folder outside its checkout. */
@@ -5618,12 +5632,13 @@ export class CodeRuleBridge {
     const commandWriting = (current: Source | undefined) =>
       commandSince !== undefined && (current?.modifiedAt === undefined || commandSince <= current.modifiedAt);
     return (path, current) => discovery.versions.get(path) !== walk.versions.get(path) || pendingPaths.has(path)
+      || discovery.rewinding.has(path)
       || (walk.previous.has(path) && commandWriting(current));
   }
 
-  /** The paths a tool call in progress has captured, or a rollback is writing: their finish, not a walk, reports them. */
+  /** The paths a tool call in progress has captured: its finish, not a walk, reports them (a rollback's are `rewinding`). */
   #pendingPaths(): Set<string> {
-    const paths = new Set<string>(this.#rollingBack);
+    const paths = new Set<string>();
     for (const pending of this.#pending.values())
       for (const path of pending.preimages.keys()) paths.add(path);
     return paths;

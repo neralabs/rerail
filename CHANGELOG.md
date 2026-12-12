@@ -4,6 +4,10 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## 0.3.0 (unreleased)
+
+0.3.0 is a breaking update to `.rerail`, requiring declared cross-file placement, typed `doc`/`place`/`line`/`token` columns, and explicit guest relations (`guest_of`, `guest_place`, `doc_grammar`), and pairs with `0.3.0` rule packs. The `rerail` rule pack ships installable rules to help port `0.2.x` `.rerail` rules and packs to `0.3.0`.
+
 ## 0.2.7 (2026-12-11)
 
 0.2.7 makes the rules in `.rerail/rules/` apply to your whole repository, not just the checkout that holds them. After 0.2.6 moved your custom rules there, each ran only in that checkout, and `rerail rules export` skipped them. Now your main checkout's rules, committed or not, run in every checkout of the repository on your computer, and export and import carry them, so export again if you keep a copy. A rule written in a worktree stays there until you merge it.

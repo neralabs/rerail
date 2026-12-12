@@ -1,4 +1,5 @@
 .policy "bandit-b610-django-extra-used" revision 3
+.engine "0.3.0"
 .description "Pass only literal strings to the where, tables and select arguments of Django QuerySet.extra(); dynamic values open the query to SQL injection."
 .language python
 .mode steer
@@ -48,9 +49,9 @@ queryset_receiver(r) :- kind(r, "call"), field(r, "function", f), kind(f, "ident
 queryset_receiver(r) :- kind(r, "call"), field(r, "function", f), kind(f, "attribute"), field(f, "attribute", a),
     text(a, "get_queryset").
 queryset_receiver(r) :- self_or_super(r), within(r, k), kind(k, "class_definition"), field(k, "superclasses", b),
-    text(b, s), match("(?:[\\s\\S]*[(,\\s])?(?:[A-Za-z_][A-Za-z0-9_]*\\.)*(?:[A-Za-z0-9_]*QuerySet|Manager|BaseManager|BaseUserManager)\\b[\\s\\S]*", s).
+    match("(?:[\\s\\S]*[(,\\s])?(?:[A-Za-z_][A-Za-z0-9_]*\\.)*(?:[A-Za-z0-9_]*QuerySet|Manager|BaseManager|BaseUserManager)\\b[\\s\\S]*", b).
 .decl qs_name(n: node)  // identifier n is a QuerySet-like name
-qs_name(n) :- kind(n, "identifier"), text(n, s), match("(?:[A-Za-z0-9_]*_)?(?:qs|QS|querysets?|objects|managers?)", s).
+qs_name(n) :- kind(n, "identifier"), match("(?:[A-Za-z0-9_]*_)?(?:qs|QS|querysets?|objects|managers?)", n).
 .decl self_or_super(r: node)
 self_or_super(r) :- kind(r, "identifier"), text(r, "self").
 self_or_super(r) :- kind(r, "call"), field(r, "function", f), kind(f, "identifier"), text(f, "super"),

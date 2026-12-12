@@ -1,4 +1,5 @@
 .policy "ruff-pth113-os-path-isfile" revision 2
+.engine "0.3.0"
 .description "Use Path.is_file() instead of os.path.isfile(); path objects read better than string-based os.path calls."
 .language python
 .mode steer

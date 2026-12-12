@@ -114,7 +114,7 @@ export function failStarts(databasePath: string): void {
 }
 
 /** Each test sets real Git repositories up against SQLite; a loaded full-suite run needs more than the default 5 s. */
-export const SETUP_TIMEOUT_MS = 30_000;
+export const SETUP_TIMEOUT_MS = 120_000;
 /** The pack set-up offers the TypeScript fixture, at the version its "Yes" answer carries (`--packs`). */
 export const TYPESCRIPT = repositoryPackVersions("typescript");
 

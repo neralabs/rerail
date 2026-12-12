@@ -38,21 +38,22 @@ slice_comma(s) :- tsub_n(s, k), k > 1.
 slice_comma(s) :- slice_arg(s, a), next_code(a, g), match("(?s)\\s*,.*", g).
 .decl slice_one(s: node, a: node)
 slice_one(s, a) :- tsub_n(s, 1), !slice_comma(s), tsub(s, _, 0, a), !kind(a, "tuple").
-.decl lone_tuple(s: node, t: node)  // `X[(a, b)]`: the written tuple is the slice
-lone_tuple(s, t) :- tsub_n(s, 1), !slice_comma(s), tsub(s, _, 0, t), kind(t, "tuple").
+.decl tsub_lone_tuple(s: node, t: node)  // `X[(a, b)]`: the written tuple is the slice
+tsub_lone_tuple(s, t) :- tsub_n(s, 1), !slice_comma(s), tsub(s, _, 0, t), kind(t, "tuple").
 
 .decl lit_elem(l: node, e: node)
 lit_elem(l, e) :- typing_subscript(l, "Literal"), slice_one(l, e).
 lit_elem(l, e) :- typing_subscript(l, "Literal"), slice_comma(l), tsub(l, _, _, e).
-lit_elem(l, e) :- typing_subscript(l, "Literal"), lone_tuple(l, t), child(t, c, _), !kind(c, "comment"),
+lit_elem(l, e) :- typing_subscript(l, "Literal"), tsub_lone_tuple(l, t), child(t, c, _), !kind(c, "comment"),
     unparen(c, e).
 .decl lit_top_ruff(l: node)
 lit_top_ruff(l) :- typing_subscript(l, "Literal"), !lit_nested_ruff(l), !value_guest(l).
+lit_top_ruff(l) :- parsed_in(l, _), typing_subscript(l, "Literal"), !lit_nested_ruff(l), !value_guest(l).
 .decl lit_nested_ruff(l: node)
 lit_nested_ruff(l) :- lit_elem(p, l), typing_subscript(l, "Literal").
 // value_guest(l): l is in the tree of a string that is not in a type context.
 .decl value_guest(l: node)
-value_guest(l) :- docof(l, g), guest(g, _, s, "annotation"), !type_ctx(s).
+value_guest(l) :- guest_of(l, s), !type_ctx(s).
 .decl lit_member(l: node, m: node)
 lit_member(l, m) :- lit_top_ruff(l), lit_down_ruff(l, m).
 .decl lit_down_ruff(l: node, m: node)

@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-use-before-define" revision 3
+.engine "0.3.0"
 .description "Declare TypeScript variables, functions and classes before using them; a use earlier in the file can read an undefined or uninitialized binding."
 .language typescript
 .mode steer

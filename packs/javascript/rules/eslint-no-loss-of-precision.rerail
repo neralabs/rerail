@@ -1,4 +1,5 @@
 .policy "eslint-no-loss-of-precision" revision 6
+.engine "0.3.0"
 .description "Avoid number literals that cannot be stored exactly as a JavaScript number; the value silently changes at runtime."
 .language typescript
 .mode steer

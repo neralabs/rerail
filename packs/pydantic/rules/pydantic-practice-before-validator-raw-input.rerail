@@ -1,4 +1,5 @@
 .policy "pydantic-practice-before-validator-raw-input" revision 1
+.engine "0.3.0"
 .description "Check the type of a before, wrap or plain validator's raw input before calling its methods or indexing it; other input raises a TypeError or AttributeError, not a validation error."
 .language python
 .mode log
@@ -146,6 +147,10 @@ bvr_deco(f, dl, "before") :- bvr_fn(f, _, "raw"), pd_validator(f, _, api, _), (a
 // bvr_ref(f, x, r): identifier r reads f's parameter x (in f or a lambda or comprehension inside it).
 .decl bvr_ref(f: node, x: symbol, r: node)
 bvr_ref(f, x, r) :- bvr_fn(f, x, _), kind(r, "identifier"), text(r, x), within(r, f), look(r, x, f).
+.shape within bound r
+.shape look bound f, x
+.shape within bound r
+.shape bvr_fn bound f, x
 
 // bvr_use(f, x, u, what, exc): node u uses r, a read of x, as one type: what the message calls it, and the
 // exception other input raises.
@@ -219,8 +224,12 @@ bvr_guarded(f, x, u) :- bvr_use(f, x, u, _, _), inside(u, s, "match_statement"),
 bvr_guarded(f, x, u) :- bvr_use(f, x, u, _, e), inside(u, t, "try_statement"), within(t, f), field(t, "body", b),
     within(u, b), child(t, h, _), catches(h, q), bvr_catch(e, q).
 .decl bvr_catch(e: symbol, q: symbol)
-bvr_catch("AttributeError", "builtins.AttributeError"). bvr_catch("TypeError", "builtins.TypeError").
-bvr_catch(e, "builtins.Exception") :- bvr_catch(e, _). bvr_catch(e, "builtins.BaseException") :- bvr_catch(e, _).
+bvr_catch("AttributeError", "builtins.AttributeError").
+bvr_catch("TypeError", "builtins.TypeError").
+bvr_catch("AttributeError", "builtins.Exception").
+bvr_catch("TypeError", "builtins.Exception").
+bvr_catch("AttributeError", "builtins.BaseException").
+bvr_catch("TypeError", "builtins.BaseException").
 bvr_guarded(f, x, u) :- bvr_use(f, x, u, _, _), bvr_ref(f, x, r), cmp(c, op, r, _), (op = "!=" ; op = "not in"),
     kind(s, "if_statement"), field(s, "condition", cd), (c = cd ; within(c, cd)), field(s, "consequence", b),
     child(b, k, _), bvr_exit(k), s < u, !within(u, s).
@@ -250,12 +259,12 @@ bvr_keeps(v, x) :- kind(v, "boolean_operator"), field(v, "left", l), text(l, x).
 // join them across the modules, on purpose, holding no node; the outputs read them by the validator's class or key.
 // bvr_reach_cls(b): a validator of class b gets foreign input: b is a model foreign input reaches, or a base or mixin
 // of one (lib/pydantic's pd_ancestor).
-.decl bvr_reach_cls(b: symbol) cross_file
+.decl bvr_reach_cls(b: symbol) cross_file staged
 bvr_reach_cls(b) :- bvr_exposed(b).
 bvr_reach_cls(b) :- bvr_exposed(c), pd_ancestor(c, b).
 // bvr_fnv_reached(vk): a field of such a model (or of a base of one) attaches function validator vk through
 // `Annotated` (lib/pydantic's pd_fnv_attached).
-.decl bvr_fnv_reached(vk: symbol) cross_file
+.decl bvr_fnv_reached(vk: symbol) cross_file staged
 bvr_fnv_reached(vk) :- pd_fnv_attached(vk, _, c), bvr_reach_cls(c).
 // bvr_exposed(c): model c is validated from foreign data, outside test code, on evidence the code shows:
 //   - a web route (lib/pydantic's pd_route_via and pd_router_obj: a resolved FastAPI or flask-openapi3 router) names
@@ -269,32 +278,32 @@ bvr_fnv_reached(vk) :- pd_fnv_attached(vk, _, c), bvr_reach_cls(c).
 // A model parsed from anything else (an ORM row, another model's dump, the project's settings, a parameter whose
 // origin the function does not show) is not exposed by that call. Evidence a route's raw parameter gives counts when
 // the route's object is a router (bvr_ev_q's o).
-.decl bvr_exposed(c: symbol) cross_file
-bvr_exposed(c) :- bvr_ev_q(c, "").
-bvr_exposed(c) :- bvr_ev_q(c, o), pd_router_obj(o).
-bvr_exposed(c) :- bvr_ev_adapter_q(g, ""), bvr_adapter_q(g, c).
-bvr_exposed(c) :- bvr_ev_adapter_q(g, o), pd_router_obj(o), bvr_adapter_q(g, c).
-bvr_exposed(c) :- bvr_exposed(p), bvr_field_ref_q(p, c).
-bvr_exposed(c) :- bvr_exposed(p), pd_ancestor(p, b), bvr_field_ref_q(b, c).
-// bvr_ev_q(c, o): this file, outside test code, validates model c from foreign data (o "") or from a raw parameter
+.decl bvr_exposed(c: symbol) cross_file 
+bvr_exposed(c) :- bvr_ev_q(_, c, "").
+bvr_exposed(c) :- bvr_ev_q(_, c, o), pd_router_obj(o).
+bvr_exposed(c) :- bvr_ev_adapter_q(_, g, ""), bvr_adapter_q(_, g, c).
+bvr_exposed(c) :- bvr_ev_adapter_q(_, g, o), pd_router_obj(o), bvr_adapter_q(_, g, c).
+bvr_exposed(c) :- bvr_exposed(p), bvr_field_ref_q(_, p, c).
+bvr_exposed(c) :- bvr_exposed(p), pd_ancestor(p, b), bvr_field_ref_q(_, b, c).
+// bvr_ev_q(d, c, o): this file, outside test code, validates model c from foreign data (o "") or from a raw parameter
 // of a def decorated as a route of module-level object o (when o is a router).
-.decl bvr_ev_q(c: symbol, o: symbol)
-bvr_ev_q(c, o) :- pd_route_via(f, o), docof(f, d), !pd_test_doc(d), sig_param(f, p, _, _, _, t, _), !bvr_built_param(p),
+.decl bvr_ev_q(d: doc, c: symbol, o: symbol) 
+bvr_ev_q(d, c, o) :- pd_route_via(f, o), docof(f, d), !pd_test_doc(d), sig_param(f, p, _, _, _, t, _), !bvr_built_param(p),
     pd_class_ref(n, c), (n = t ; within(n, t)).
-bvr_ev_q(c, "") :- bvr_parse_call(k, c, m), docof(k, d), !pd_test_doc(d), bvr_raw_text(m).
-bvr_ev_q(c, o) :- bvr_parse_call(k, c, m), docof(k, d), !pd_test_doc(d), !bvr_raw_text(m), posarg(k, 0, a),
+bvr_ev_q(d, c, "") :- bvr_parse_call(k, c, m), docof(k, d), !pd_test_doc(d), bvr_raw_text(m).
+bvr_ev_q(d, c, o) :- bvr_parse_call(k, c, m), docof(k, d), !pd_test_doc(d), !bvr_raw_text(m), posarg(k, 0, a),
     bvr_foreign(a, o).
-bvr_ev_q(c, o) :- kind(k, "call"), field(k, "function", fn), pd_class_ref(fn, c), field(k, "arguments", al),
+bvr_ev_q(d, c, o) :- kind(k, "call"), field(k, "function", fn), pd_class_ref(fn, c), field(k, "arguments", al),
     child(al, s, _), kind(s, "dictionary_splat"), child(s, a, 0), bvr_foreign(a, o), docof(k, d), !pd_test_doc(d).
-// bvr_ev_adapter_q(g, o): the same through module-level TypeAdapter g (of this module or another): its
+// bvr_ev_adapter_q(d, g, o): the same through module-level TypeAdapter g (of this module or another): its
 // `validate_json(...)`, or its `validate_python(...)` of a foreign value.
-.decl bvr_ev_adapter_q(g: symbol, o: symbol)
-bvr_ev_adapter_q(g, "") :- bvr_parse_global(k, g, "validate_json"), docof(k, d), !pd_test_doc(d).
-bvr_ev_adapter_q(g, o) :- bvr_parse_global(k, g, "validate_python"), docof(k, d), !pd_test_doc(d), posarg(k, 0, a),
+.decl bvr_ev_adapter_q(d: doc, g: symbol, o: symbol)
+bvr_ev_adapter_q(d, g, "") :- bvr_parse_global(k, g, "validate_json"), docof(k, d), !pd_test_doc(d).
+bvr_ev_adapter_q(d, g, o) :- bvr_parse_global(k, g, "validate_python"), docof(k, d), !pd_test_doc(d), posarg(k, 0, a),
     bvr_foreign(a, o).
-// bvr_field_ref_q(b, c): a field of model b of this file names model c in its annotation, at any depth.
-.decl bvr_field_ref_q(b: symbol, c: symbol)
-bvr_field_ref_q(bq, c) :- pd_field(b, _, _, t), (n = t ; within(n, t)), pd_class_ref(n, c), class_def(b, bq).
+// bvr_field_ref_q(d, b, c): a field of model b of this file names model c in its annotation, at any depth.
+.decl bvr_field_ref_q(d: doc, b: symbol, c: symbol)
+bvr_field_ref_q(d, bq, c) :- pd_field(b, _, _, t), (n = t ; within(n, t)), pd_class_ref(n, c), class_def(b, bq), docof(b, d).
 // bvr_built_param(p): FastAPI builds route parameter p from query, path, header or cookie values, each validated as
 // its declared type before the model sees it: `Depends()`, `Query()`, ... as its default or in its Annotated metadata.
 .decl bvr_built_param(p: node)
@@ -330,8 +339,8 @@ bvr_adapter_call(k, c) :- kind(k, "call"), field(k, "function", fn), sym_of(fn, 
 bvr_adapter(o, c) :- bvr_adapter_call(o, c).
 bvr_adapter(o, c) :- kind(o, "identifier"), text(o, x), look(o, x, s), !kind(s, "module"), asg(s, x, v, _),
     unparen(v, k), bvr_adapter_call(k, c).
-.decl bvr_adapter_q(g: symbol, c: symbol)
-bvr_adapter_q(g, c) :- pd_global_value(g, v), unparen(v, k), bvr_adapter_call(k, c).
+.decl bvr_adapter_q(d: doc, g: symbol, c: symbol)
+bvr_adapter_q(d, g, c) :- pd_global_value(g, v), unparen(v, k), bvr_adapter_call(k, c), docof(v, d).
 // bvr_foreign(a, o): expression a holds data from outside the program (o ""): the result of a decoder (`json.loads`,
 // `orjson`, `yaml.safe_load`, `tomllib`, `msgpack`), the body of the request a handler receives (`await
 // request.json()`, `request.form()`, Flask's `request.get_json()`, with the request a parameter annotated with

@@ -263,6 +263,15 @@ impl<'a> P<'a> {
                 }
                 _ => {}
             }
+            let eol = self.lx.blocks.eol(pos).min(limit);
+            let mut k = pos;
+            while k < eol && matches!(self.src[k], b' ' | b'\t' | 0x0b | 0x0c) {
+                k += 1;
+            }
+            if k == eol {
+                pos = eol;
+                continue;
+            }
             let e = self.interpolated_line(K::HeredocBody, pos, limit, word)?;
             last = self.last_end.max(e as u32) as usize;
             pos = e;

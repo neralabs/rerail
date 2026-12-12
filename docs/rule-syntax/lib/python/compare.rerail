@@ -61,7 +61,7 @@ same_leaf(x, "start", @lower(@replace_all(t, "[\"']", ""))) :- same_some(x), kin
 same_leaf(x, "end", "") :- same_some(x), kind(x, "string_end").
 same_leaf(x, k, t) :- same_some(x), kind(x, k), !same_literal(x), count : { child(x, _, _) } = 0, text(x, t).
 .decl same_imaginary(x: node)  // `2j`: tree-sitter calls it an integer or a float
-same_imaginary(x) :- same_some(x), (kind(x, "integer") ; kind(x, "float")), text(x, t), match(".*[jJ]", t).
+same_imaginary(x) :- same_some(x), (kind(x, "integer") ; kind(x, "float")), match(".*[jJ]", x).
 .decl same_literal(x: node)
 same_literal(x) :- same_some(x), (plain_str(x, _) ; string_form(x, "bytes") ; kind(x, "integer") ; kind(x, "float")).
 same_literal(x) :- same_some(x), kind(x, "concatenated_string"), child(x, s0, 0), string_form(s0, "bytes").

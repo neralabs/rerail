@@ -37,7 +37,7 @@
 #include "tsx/values.rerail"
 #include "tsx/eslint-a-common.rerail"
 
-.decl cjs_file(d: number, x: symbol)
+.decl cjs_file(d: doc, x: symbol)
 cjs_file(d, x) :- package_type(d, "commonjs"), cjs_global(x).
 cjs_file(d, x) :- cjs_global(x), directive_global(d, x).
 .decl cjs_ref(r: node, x: symbol)
@@ -77,9 +77,12 @@ node_assign(a) :- kind(a, "assignment_expression").
 node_assign(a) :- kind(a, "augmented_assignment_expression").
 .decl node_left_of(m: node, a: node)  // m is the left side of assignment a
 node_left_of(m, a) :- node_assign(a), field(a, "left", w), deparen(w, m).
+.decl node_assign_ask(a: node)
+node_assign_ask(a) :- top_assign_ask(n), node_obj_top(n, m), node_left_of(m, a).
+node_assign_ask(b) :- node_assign_ask(a), node_assign_in(a, b).
 .decl node_assign_top(a: node, t: node)  // t: the outermost assignment in a's chain of assignments
-node_assign_top(a, a) :- node_assign(a), !node_assign_in(a, _).
-node_assign_top(a, t) :- node_assign_in(a, b), node_assign_top(b, t).
+node_assign_top(a, a) :- node_assign_ask(a), !node_assign_in(a, _).
+node_assign_top(a, t) :- node_assign_ask(a), node_assign_in(a, b), node_assign_top(b, t).
 .decl node_assign_in(a: node, b: node)  // assignment a is a side of assignment b
 node_assign_in(a, b) :- node_assign(b), (field(b, "right", w) ; field(b, "left", w)), deparen(w, a), node_assign(a).
 

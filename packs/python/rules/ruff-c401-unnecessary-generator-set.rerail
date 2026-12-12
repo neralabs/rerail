@@ -1,4 +1,5 @@
 .policy "ruff-c401-unnecessary-generator-set" revision 2
+.engine "0.3.0"
 .description "Use a set comprehension instead of passing a generator expression to set, or pass the iterable itself when the generator yields its items unchanged."
 .language python
 .mode steer
@@ -16,11 +17,21 @@
 
 .violation C401(at: node, id: symbol, msg: symbol) code "C401" "{msg}"
     suppress ruff "C401"
+.violation C401_str(at: node, id: symbol, msg: symbol, guest_host: node) code "C401" "{msg}"
+    suppress ruff "C401"
 C401(c, "generator-set-identity",
     "Replace with `set(<iterable>)`; the generator passes each item through unchanged. Keep it if the target unpacks or assigns to an attribute or subscript, where the rewrite changes behavior.") :-
     gen_set(c, g), c14_passthrough(g).
 C401(c, "generator-set",
     "Rewrite `set(<generator>)` as a set comprehension: `{expr for ...}` instead of `set(expr for ...)`.") :-
     gen_set(c, g), !c14_passthrough(g).
+C401_str(c, "generator-set-identity",
+    "Replace with `set(<iterable>)`; the generator passes each item through unchanged. Keep it if the target unpacks or assigns to an attribute or subscript, where the rewrite changes behavior.", h) :-
+    gen_set_str(c, g, h), c14_passthrough(g).
+C401_str(c, "generator-set",
+    "Rewrite `set(<generator>)` as a set comprehension: `{expr for ...}` instead of `set(expr for ...)`.", h) :-
+    gen_set_str(c, g, h), !c14_passthrough(g).
 .decl gen_set(c: node, g: node)
-gen_set(c, g) :- c14_bname(c, "set"), c14_only(c, g), c4_comp(g, "generator").
+gen_set(c, g) :- c14_bname_file(c, "set"), c14_only(c, g), c4_comp(g, "generator").
+.decl gen_set_str(c: node, g: node, h: node)
+gen_set_str(c, g, h) :- c14_bname_str(c, "set", h), c14_only(c, g), c4_comp(g, "generator").

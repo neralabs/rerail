@@ -1,4 +1,5 @@
 .policy "ruff-ruf048-map-int-version-parsing" revision 1
+.engine "0.3.0"
 .description "Parse a version string with a real version parser, not by mapping int over its dot-separated parts; versions can contain non-numeric parts."
 .language python
 .mode steer
@@ -24,7 +25,7 @@ RUF048(at) :- map_call(c, at), call_nargs(c, 2), call_nkwargs(c, 0), ruff_arg(c,
 RUF048(c) :- type_str_node(c), call_q(c, "builtins.map"), type_nargs(c, 2), type_nkwargs(c, 0), tree_call_arg(c, 0, f),
     ruff_qual(f, "builtins.int"), tree_call_arg(c, 1, s), unparen(s, sc), split_call(sc), type_nargs(sc, a),
     type_nkwargs(sc, k), a + k = 1, (tree_call_arg(sc, 0, d) ; type_kwarg(sc, "sep", d)), unparen(d, ds), kind(ds, "string"),
-    text(ds, t), match("[rRuU]?('\\.'|\"\\.\")", t).
+    match("[rRuU]?('\\.'|\"\\.\")", ds).
 // map_call(c, at): c calls map, reported at at. In a list, set or tuple display tree-sitter reads `*map(…)` as a
 // call of `*map`, where Ruff's parser reads `*` of the call `map(…)`: there the report is at `map`.
 .decl map_call(c: node, at: node)

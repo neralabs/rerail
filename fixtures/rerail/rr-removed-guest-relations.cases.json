@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/old-vue.rerail",
+      "content": ".policy \"old-vue\" revision 1\n.language vue\n.mode steer\n.guests off\n.scope include \"**/*.vue\"\n\n.violation BAD(at: node) \"bad\"\nBAD(n) :- guest(d, h, \"javascript\"), doc_role(d, \"script\"), doc_root(d, r), within(n, r), kind(n, \"call_expression\").\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/new-vue.rerail",
+      "content": ".policy \"new-vue\" revision 1\n.language vue\n.mode steer\n.scope include \"**/*.vue\"\n\n.violation GOOD(at: node) \"good\"\nGOOD(n) :- doc_grammar(d, \"vue\"), kind(h, \"raw_text\"), parsed(h, \"javascript\", r), within(n, r), kind(n, \"call_expression\"), docof(h, d).\n"
+    }
+  ]
+}

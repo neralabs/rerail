@@ -1,4 +1,5 @@
 .policy "react-no-did-mount-set-state" revision 2
+.engine "0.3.0"
 .description "Avoid calling setState directly in componentDidMount; it triggers a second render before the browser paints."
 .language typescript
 .mode steer

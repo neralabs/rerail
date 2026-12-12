@@ -22,7 +22,7 @@ use crate::block::Blocks;
 use crate::kinds::K;
 use crate::{Refusal, Tape, key};
 use rerail_tape_format::guard::{self, Guard};
-use rerail_tape_format::{Redo, Widths, Writer};
+use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 type R<T> = Result<T, Refusal>;
 
@@ -55,12 +55,15 @@ const MAX_DEPTH: u32 = 200;
 
 /// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
-    parse_into(src, Guard::new(src.len(), &|| false), &mut Writer::<Widths>::finish_columns)
+    parse_into(src, &mut crate::sink()).map(crate::written)
 }
 
-/// [`parse`] within `guard`, the writer finished by `finish`: format 15's columns, or format 16
-/// (decision 0293).
-pub fn parse_into<Out>(src: &[u8], guard: Guard<'_>, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
+/// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
+pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_into_guarded(src, None, finish)
+}
+
+fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     if src.contains(&0) {
         return Err(Refusal::Lex(src.iter().position(|&c| c == 0).unwrap_or(0) as u32));
     }
@@ -68,12 +71,17 @@ pub fn parse_into<Out>(src: &[u8], guard: Guard<'_>, finish: &mut dyn FnMut(Writ
     loop {
         // A leading byte order mark is skipped (tree-sitter's lexer skips it): the text starts after.
         let start = if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 };
-        let mut p = P { src, at: start, pending: Vec::new(), seen: 0, w: Writer::new(0, widths, src.len() / 3 + 16), b: Blocks::of(src), last_end: 0, depth: 0, guard };
-        guard::run(|| p.stylesheet()).map_err(Refusal::Stopped)??;
-        match finish(p.w) {
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+            let mut p = P { src, at: start, pending: Vec::new(), seen: 0, w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()), b: Blocks::of(src), last_end: 0, depth: 0, guard };
+            guard::run(|| p.stylesheet()).map_err(Refusal::Stopped)??;
+            p.w
+        };
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             Err(Redo(w)) => {
-                if w == widths {
+                if w == widths && !finish.again() {
                     return Err(Refusal::TooLarge);
                 }
                 widths = w;
@@ -402,6 +410,8 @@ impl<'a> P<'a> {
                 break;
             }
             self.item(false)?;
+            // A top-level rule is final: its nodes are committed (passed to format 16's ops; decision 0434 §2).
+            self.w.commit();
         }
         self.flush(usize::MAX);
         self.w.close(root, self.src.len() as u32);
@@ -1046,9 +1056,18 @@ impl<'a> P<'a> {
         let s = self.at;
         let n = self.open(K::Arguments, s);
         self.tok(kind, K::TLParen, 1)?;
-        if self.peek()? != b')' {
+        let first = self.peek()?;
+        if self.pending.iter().any(|p| p.2) {
+            // A `//` comment where a value may follow: a `plain_value` as long as it wins over it.
+            return self.refuse();
+        }
+        if first != b')' {
             loop {
                 let a = self.skip()?;
+                if self.pending.iter().any(|p| p.2) {
+                    // A `//` comment where a value may follow: a `plain_value` as long as it wins over it.
+                    return Err(Refusal::Parse(a as u32));
+                }
                 let c = self.byte(a);
                 // Both a selector's name and a value may start here: the lexer takes the longer
                 // token, a `plain_value` where it goes on past the name (`cr-button:hover`, `a.b`).
@@ -1062,14 +1081,35 @@ impl<'a> P<'a> {
                     || word.is_some_and(|e| self.byte(e) == b'(');
                 if values {
                     self.value()?;
-                    while !matches!(self.peek()?, b',' | b')') {
+                    loop {
+                        let next = self.peek()?;
+                        if self.pending.iter().any(|p| p.2) {
+                            return self.refuse();
+                        }
+                        if matches!(next, b',' | b')') {
+                            break;
+                        }
                         self.value()?;
                     }
                 } else {
                     self.selector()?;
                 }
-                if self.peek()? == b',' {
-                    self.tok(kind, K::TComma, 1)?;
+                let next = self.peek()?;
+                if self.pending.iter().any(|p| p.2) {
+                    return self.refuse();
+                }
+                if next == b',' {
+                    if values && kind == K::PseudoElementArguments {
+                        // Keeping vs dropping `,` after a value in `pseudo_element_arguments`
+                        // depends on whether the following argument is a value or a selector.
+                        return self.refuse();
+                    }
+                    if values && kind == K::PseudoClassArguments {
+                        // Kept after a value in pseudo_class_arguments: the gap's state decides (just as in `call`).
+                        self.stored(K::TComma, 1)?;
+                    } else {
+                        self.tok(kind, K::TComma, 1)?;
+                    }
                     continue;
                 }
                 break;
@@ -1242,6 +1282,14 @@ impl<'a> P<'a> {
                 self.number(true)
             }
             _ => {
+                // `tree-sitter-css`'s `float_value` regex (`[+-]?\d*(\.\d+)?([eE][+-]?\d+)?`)
+                // matches bare exponents like `e1` / `E-2` with no leading digits.
+                if matches!(c, b'e' | b'E')
+                    && (self.byte(s + 1).is_ascii_digit()
+                        || (matches!(self.byte(s + 1), b'+' | b'-') && self.byte(s + 2).is_ascii_digit()))
+                {
+                    return Err(Refusal::Parse(s as u32));
+                }
                 let ie = self.identifier_end(s)?;
                 let pe = self.plain_value_end(s)?;
                 match (ie, pe) {
@@ -1265,10 +1313,18 @@ impl<'a> P<'a> {
         self.leaf(K::FunctionName, s, e);
         let a = self.open(K::Arguments, e);
         self.tok(K::Arguments, K::TLParen, 1)?;
-        if self.peek()? != b')' {
+        let first = self.peek()?;
+        if self.pending.iter().any(|p| p.2) {
+            return self.refuse();
+        }
+        if first != b')' {
             loop {
                 self.value()?;
-                match self.peek()? {
+                let next = self.peek()?;
+                if self.pending.iter().any(|p| p.2) {
+                    return self.refuse();
+                }
+                match next {
                     b',' => self.stored(K::TComma, 1)?, // kept after a value: the gap's state decides
                     b';' => self.tok(K::Arguments, K::TSemi, 1)?,
                     b')' => break,
@@ -1408,7 +1464,7 @@ mod tests {
     use rerail_tape_format::guard::Stop;
 
     fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
-        parse_into(src, guard, &mut Writer::<Widths>::finish_columns).err()
+        parse_into_guarded(src, Some(guard), &mut crate::sink()).err()
     }
 
     /// A file the parser reads is refused where its budget is spent: before the parse, or as it

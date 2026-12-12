@@ -60,49 +60,84 @@ pub type Spanned<'s> = (Tok<'s>, usize, usize);
 /// A string literal's escapes: `\"`, `\\`, `\n`, `\t`, `\r`, `\u{…}` and JSON's `\uXXXX`. Any other backslash is
 /// kept with the character after it, so a regex reads as written (`"\d+\.py"`).
 pub fn unescape(body: &str) -> Result<String, String> {
-    let mut out = String::new();
-    let mut chars = body.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut out = String::with_capacity(body.len());
+    unescape_each(body, |c| out.push(c)).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Why a string literal's escape is not one (`unescape_each`), naming the escape's hex digits as written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadEscape<'s> {
+    Hex(&'s str),
+    CodePoint(&'s str),
+    Surrogate,
+}
+
+impl core::fmt::Display for BadEscape<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            BadEscape::Hex(h) => write!(f, "bad \\u escape {h:?}"),
+            BadEscape::CodePoint(h) => write!(f, "bad code point {h:?}"),
+            BadEscape::Surrogate => write!(f, "bad surrogate pair"),
+        }
+    }
+}
+
+/// A string literal's body unescaped (`unescape`'s escapes), each character given to `out` in turn, read where the
+/// body lies: nothing gathered.
+pub fn unescape_each<'s>(body: &'s str, mut out: impl FnMut(char)) -> Result<(), BadEscape<'s>> {
+    let mut chars = body.char_indices().peekable();
+    // The byte the next character starts at.
+    let here = |chars: &mut core::iter::Peekable<core::str::CharIndices<'_>>| chars.peek().map_or(body.len(), |x| x.0);
+    while let Some((_, c)) = chars.next() {
         if c != '\\' {
-            out.push(c);
+            out(c);
             continue;
         }
-        match chars.next() {
-            Some('"') => out.push('"'),
-            Some('\\') => out.push('\\'),
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
+        match chars.next().map(|x| x.1) {
+            Some('"') => out('"'),
+            Some('\\') => out('\\'),
+            Some('n') => out('\n'),
+            Some('t') => out('\t'),
+            Some('r') => out('\r'),
             Some('u') => {
-                let hex: String = if chars.peek() == Some(&'{') {
-                    chars.next();
-                    let h: String = chars.by_ref().take_while(|&c| c != '}').collect();
-                    h
+                let at = here(&mut chars);
+                let rest = &body[at..];
+                // `\u{…}`: the digits to its `}` (the rest when it has none), the `}` consumed; else four characters.
+                let (hex, used) = if let Some(r) = rest.strip_prefix('{') {
+                    r.find('}').map_or((r, rest.len()), |e| (&r[..e], e + 2))
                 } else {
-                    chars.by_ref().take(4).collect()
+                    let e = rest.char_indices().nth(4).map_or(rest.len(), |x| x.0);
+                    (&rest[..e], e)
                 };
-                let code = u32::from_str_radix(&hex, 16).map_err(|_| format!("bad \\u escape {hex:?}"))?;
-                // A JSON surrogate pair: a high surrogate, then a low one. Any other `\u` after a high surrogate is
-                // no pair, and the high one alone is no code point.
-                if (0xD800..0xDC00).contains(&code) && chars.peek() == Some(&'\\') {
-                    let rest: String = chars.clone().take(6).collect();
-                    if let Some(low) = rest.strip_prefix("\\u").and_then(|h| u32::from_str_radix(h, 16).ok()).filter(|low| (0xDC00..0xE000).contains(low)) {
-                        chars.by_ref().take(6).for_each(drop);
+                while here(&mut chars) < at + used {
+                    chars.next();
+                }
+                let code = u32::from_str_radix(hex, 16).map_err(|_| BadEscape::Hex(hex))?;
+                // A JSON surrogate pair: a high surrogate, then a low one (another escape is its own character).
+                if (0xD800..0xDC00).contains(&code) && chars.peek().map(|x| x.1) == Some('\\') {
+                    let at = here(&mut chars);
+                    let rest = &body[at..];
+                    let e = rest.char_indices().nth(6).map_or(rest.len(), |x| x.0);
+                    if let Some(low) = rest[..e].strip_prefix("\\u").and_then(|h| u32::from_str_radix(h, 16).ok()).filter(|low| (0xDC00..0xE000).contains(low)) {
+                        for _ in 0..6 {
+                            chars.next();
+                        }
                         let joined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                        out.push(char::from_u32(joined).ok_or("bad surrogate pair")?);
+                        out(char::from_u32(joined).ok_or(BadEscape::Surrogate)?);
                         continue;
                     }
                 }
-                out.push(char::from_u32(code).ok_or_else(|| format!("bad code point {hex:?}"))?);
+                out(char::from_u32(code).ok_or(BadEscape::CodePoint(hex))?);
             }
             Some(other) => {
-                out.push('\\');
-                out.push(other);
+                out('\\');
+                out(other);
             }
-            None => out.push('\\'),
+            None => out('\\'),
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// A string as an `.rerail` literal, read back by `unescape` as the same string.
@@ -260,22 +295,27 @@ pub fn lex(src: &str) -> Lexed<'_> {
     Lexed { toks: out, comments, error }
 }
 
+/// The terminators a rule file's lines end at: the rr language's (its adapter's `TERMINATORS`, decision 0612), so a
+/// parser's line is the line a finding in the file names.
+pub const TERMINATORS: rerail_tape_format::newlines::Terminators = rerail_tape_format::newlines::Terminators::Newlines;
+
+/// The line of byte `pos`, from 1.
 pub fn line_of(src: &str, pos: usize) -> usize {
-    src[..pos.min(src.len())].bytes().filter(|&b| b == b'\n').count() + 1
+    Lines::of(src).line(pos)
 }
 
-/// Where each line of a text starts, so a position's line is a binary search, not a count from the start: a parser
-/// asks the line of every statement, and a count from the start made a long file quadratic.
-pub struct Lines(Vec<usize>);
+/// A rule file's lines (decision 0612): its own line index, in the tape's format, read by the tape's reads, so a
+/// position's line is a search of the index, not a count from the start (which made a long file quadratic).
+pub struct Lines(rerail_tape_format::newlines::Lines);
 
 impl Lines {
     pub fn of(src: &str) -> Self {
-        Lines(src.bytes().enumerate().filter(|&(_, b)| b == b'\n').map(|(i, _)| i).collect())
+        Lines(rerail_tape_format::newlines::Lines::of(src.as_bytes(), TERMINATORS))
     }
 
-    /// The line of byte `pos`, from 1, as `line_of` gives it.
+    /// The line of byte `pos`, from 1.
     pub fn line(&self, pos: usize) -> usize {
-        self.0.partition_point(|&newline| newline < pos) + 1
+        self.0.line(pos) + 1
     }
 }
 
@@ -331,15 +371,17 @@ pub enum Item {
     /// `.lattice L<base> { Op -> term, … }`.
     Lattice { name: String, base: String, ops: Vec<(String, Term)> },
     Pragma(Vec<String>),
-    /// `.violation V(at: loc, …) "message"`, its `fix` lines, its `suppress` lines, and `options { … }`.
+    /// `.violation V(at: place, …) "message"`, its `fix` lines, its `suppress` lines, and `options { … }`.
     /// `code {c}` names the column holding the finding's code (`in "re"`: the codes it may produce), `code "X"` gives
-    /// it, and `tag {t}` names an extra key field.
+    /// it, and `tag {t}` names an extra key field. `cross_file` after the columns makes its findings the run's.
     Violation {
         name: String,
         cols: Vec<(String, String)>,
         code: Option<Code>,
         code_in: Option<String>,
         tag: Option<String>,
+        /// Declared `cross_file` (decision 0729 rule 3): its findings are the run's, as a `.decl`'s qualifier says.
+        cross_file: bool,
         message: String,
         fixes: Vec<Fix>,
         suppress: Vec<Suppress>,
@@ -831,7 +873,7 @@ impl<'s> Parser<'s> {
         }
         let first = save.i;
         self.restore(save);
-        let line_start = |at: usize| self.src[..at].bytes().rev().take_while(|&b| b != b'\n').all(|b| b.is_ascii_whitespace());
+        let line_start = |at: usize| self.src[..at].bytes().rev().take_while(|b| !TERMINATORS.last_bytes().contains(b)).all(|b| b.is_ascii_whitespace());
         let mut k = first + 1;
         while k < self.toks.len() {
             match &self.toks[k].0 {
@@ -1082,6 +1124,11 @@ impl<'s> Parser<'s> {
                 let name = self.id()?;
                 self.field(Field::Name);
                 let cols = self.columns()?;
+                let cross_file = self.is_id("cross_file");
+                if cross_file {
+                    self.bump_as(Kind::Identifier);
+                    self.field(Field::Modifier);
+                }
                 // `code {c}`: the finding's code, from a column (`in "re"` after it: the codes it may produce);
                 // `code "X"`: a constant code; `tag {t}`: an extra key field.
                 let (mut code, mut code_in, mut tag) = (None, None, None);
@@ -1160,7 +1207,7 @@ impl<'s> Parser<'s> {
                         break;
                     }
                 }
-                Item::Violation { name, cols, code, code_in, tag, message, fixes, suppress }
+                Item::Violation { name, cols, code, code_in, tag, cross_file, message, fixes, suppress }
             }
             "policy" if self.is_p("{") => {
                 let text = self.json(Field::Document)?;
@@ -1678,10 +1725,28 @@ mod punct_tests {
 }
 
 #[cfg(test)]
-mod tests {
-    /// `\uXXXX` escapes as JSON writes them: a high surrogate and a low one are one code point; a high surrogate before
-    /// any other `\u` (an edited rule's text, `lean_tape_is_the_engines_on_edited_files`) is no pair and no code point,
-    /// an error, not an overflow.
+mod unescape_tests {
+    /// A high surrogate joins only a low one after it: before another escape (a character, or a second high
+    /// surrogate) it is a code point of its own, which a string cannot hold. Found by the edited corpus
+    /// (`lean_tape_is_the_engines_on_edited_files`): `"\uD800A"` took 0xDC00 from 0x41.
+    #[test]
+    fn a_surrogate_pairs_only_with_a_low_one() {
+        assert_eq!(super::unescape("\\uD83D\\uDE00"), Ok("\u{1F600}".to_owned()));
+        assert!(super::unescape("\\uD800\\u0041").is_err());
+        assert!(super::unescape("\\uD800\\uD800").is_err());
+        assert!(super::unescape("\\uD800\\uE000").is_err());
+    }
+
+    /// A `\u` surrogate pair is one character; a high surrogate before any other `\u` escape is no pair, and a
+    /// lone surrogate is refused, not read past (`low - 0xDC00` took a high surrogate's second half as low).
+    #[test]
+    fn a_surrogate_pair_joins_only_a_low_half() {
+        assert_eq!(super::unescape(r"😀").as_deref(), Ok("\u{1F600}"));
+        assert!(super::unescape(r"\uD83DA").is_err());
+        assert!(super::unescape(r"\uD83D\uD83D").is_err());
+        assert!(super::unescape(r"\uD83D").is_err());
+    }
+
     #[test]
     fn a_surrogate_pair_is_joined_and_a_high_surrogate_before_another_escape_is_an_error() {
         assert_eq!(super::unescape(r"\uD83D\uDE00").as_deref(), Ok("\u{1F600}"));

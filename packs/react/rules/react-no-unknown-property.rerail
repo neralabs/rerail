@@ -1,4 +1,5 @@
 .policy "react-no-unknown-property" revision 2
+.engine "0.3.0"
 .description "Use only attribute names React knows on DOM elements, in its spelling and on elements that support them; React ignores or warns about others."
 .language typescript
 .mode steer
@@ -59,7 +60,6 @@ data_prop(a) :- normal(a, n), match("data-[^:]*", n), !iprefix("data-xml", n).
 .decl standard(a: node, std: symbol)
 standard(a, std) :- normal(a, n), dom_attribute(n, std).
 standard(a, p) :- normal(a, n), !dom_attribute(n, _), dom_property(p), @lower(p) = @lower(n).
-
 // Review (react-04): <this …> in a JavaScript file is a lower-case tag (ESLint reports it).
 .test review_this_tag exactly
     .fixture "src/up-this.jsx" ```

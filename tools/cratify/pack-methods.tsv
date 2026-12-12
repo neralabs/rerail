@@ -12,6 +12,7 @@ Adapter	BODY_KINDS	const	body_kinds
 Adapter	WALK_COMMENT_KINDS	const	walk_comment_kinds
 Adapter	IMPORT_TARGETS	const	import_targets
 Adapter	PARSED_BY_FORTE	const	parsed_by_forte
+Adapter	NODE_PATH	const	node_path
 Adapter	HASH_COMMENTS	const	hash_comments
 Adapter	name	fn	name
 Adapter	parse_input	fn	parse_input
@@ -98,6 +99,7 @@ CallRules	SEED_LANGUAGE	const	calls_seed_language
 CallRules	SUBCLASSES	const	calls_subclasses
 CallRules	feature	fn	calls_feature
 CallRules	summary	free	calls_summary
+CallRules	summarize	free	calls_summarize
 CallRules	unread	fn	calls_unread
 CallRules	tables	free	calls_tables
 CallRules	callee_at	free	calls_callee_at

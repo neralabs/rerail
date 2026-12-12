@@ -8,8 +8,9 @@
 //! - **Shared lookups.** A table's two nibble lookups are made once per chunk, for every class
 //!   taken from it.
 //! - **A `prev` on bytes.** `prev(v, k)` is `v`'s chunk and the chunk before it, shifted by `k`
-//!   bytes (one `ext` on aarch64). The chunk before the block's first is `v` over the 16 bytes
-//!   before the block, which are the previous block's, or zeros before a file. No carried word.
+//!   bytes (one `ext` on aarch64). The chunk before the block's first is chunk 0: `v` over the 16
+//!   bytes before the block, which are the previous block's, or zeros before a file. No carried
+//!   word (simdjson carries that chunk's input as a vector instead).
 //! - **One mask at the edge.** A value becomes a 64-bit mask only where a value outside the
 //!   vectors, an output or a carried field reads it.
 //!
@@ -20,715 +21,27 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::block::ClassTable;
 use crate::native_cpu_block::{Sym, bitmask};
 use crate::block_native::{BlockInst, BlockNative};
 use cranelift_codegen::ir::{ConstantData, InstBuilder, MemFlags, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 
-/// The backend tests a vector's bits against a mask in one instruction (NEON's `vtst`, which
-/// `clif_rust`'s Rust has; Cranelift's aarch64 lowering does not): a class's lane is then the
-/// test itself, not its complement. Set by a build for such a backend (`rr_aot_gen`).
-pub static BIT_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// How far back a byte-local value may look: the bytes before a file (`FRONT`).
-const MAX_LAG: u8 = 16;
-
-/// Which instructions are computed on the byte vectors, and what is known of them.
-#[derive(Clone, Debug)]
-pub struct Plan {
-    /// Computed on the byte vectors.
-    pub lanes: Vec<bool>,
-    /// Made a 64-bit mask too: read outside the vectors, an output, or a carried field's value.
-    pub mask: Vec<bool>,
-    /// May be set on a byte of 0x00 (the zeros before a file), for a shiftable value.
-    at_zero: Vec<bool>,
-    /// Its value on every window of ASCII bytes, when it is the same on all of them.
-    pub ascii: Vec<Option<bool>>,
-    /// Some value reads the 16 bytes before the block.
-    pub before: bool,
-    /// The full-block body has an ASCII twin: some value is known on ASCII windows.
-    pub ascii_branch: bool,
-    /// Each value's word in a full block, when it is the same in every one: made of constants
-    /// and `within` only (all ones there), `prev`s of such values included.
-    pub full: Vec<Option<u64>>,
-    /// The gated regions of the full body (`Region`), in the order they were chosen.
-    pub regions: Vec<Region>,
-    /// Each value's region, if it is in one.
-    pub region_of: Vec<Option<usize>>,
-}
-
-/// A gated region: values that are zero in a block where the gate is zero and their own carried
-/// bits came in zero, and values only they read. The full body computes them behind one branch,
-/// so a block with nothing for them (a block without numbers, for a number check) skips them,
-/// their class masks and their `prev`s included.
-#[derive(Clone, Debug)]
-pub struct Region {
-    pub gate: usize,
-    /// A test before the gate's: the gate's other operand, when the gate's byte class is made a
-    /// mask for the gate alone. A block where it has no bit skips the class's mask too, and one
-    /// where it has bits makes the class and tests the gate (the class and the gate are then
-    /// members). An escape's `u`, say: most blocks have no escape.
-    pub pre: Option<usize>,
-    /// The values provably zero with the gate (the gate itself not among them).
-    pub zero: Vec<usize>,
-    /// Every value the region computes, in order: `zero`, and values only the region reads.
-    pub members: Vec<usize>,
-    /// The values on the vectors only the members read: made on demand inside the branch, and
-    /// never in a block it skips.
-    pub vectors: Vec<usize>,
-}
-
-/// What one operation costs, roughly, in instructions: for choosing the regions worth a branch.
-fn weight(inst: &BlockInst, lane: bool, mask: bool) -> usize {
-    match inst {
-        // On the vectors: one instruction per 16-byte chunk, four a block (a compare, a lookup's
-        // test, an `ext` for a `prev`, a logic op); a `not` and a constant are free (a compare
-        // gives the complement, a known lane folds); a `pair`, two lookups and an `and`. Made a
-        // mask too: four `and`s, three pairwise adds and a move.
-        _ if lane => {
-            let own = match inst {
-                BlockInst::Const(_) | BlockInst::Not(_) => 0,
-                BlockInst::Pair { .. } => 8,
-                _ => 4,
-            };
-            own + if mask { 9 } else { 0 }
-        }
-        BlockInst::Const(_) | BlockInst::Within(_) => 0,
-        BlockInst::Prev(..) => 6,
-        BlockInst::Fill(..) => 9,
-        BlockInst::Toggle(_) => 14,
-        BlockInst::Escaped(_) => 14,
-        _ => 1,
-    }
-}
-
-/// What may be true of a value over windows of ASCII bytes: whether it can be 0, whether 1.
-#[derive(Clone, Copy)]
-struct Can {
-    zero: bool,
-    one: bool,
-}
-
-fn class_byte(t: &ClassTable, b: u8) -> u8 {
-    t.lo[usize::from(b & 15)] & t.hi[usize::from(b >> 4)]
-}
-
-/// The bytes of a class (`bits` of table `t`) as one run `lo..=hi`, where they are one.
-pub fn byte_range(t: &ClassTable, bits: u8) -> Option<(u8, u8)> {
-    let mut set = [0u64; 4];
-    for b in 0..=255u8 {
-        if class_byte(t, b) & bits != 0 {
-            set[usize::from(b) / 64] |= 1 << (b % 64);
-        }
-    }
-    set_range(set)
-}
-
-/// A 256-bit set of bytes as one run `lo..=hi`, where it is one (not empty).
-pub fn set_range(set: [u64; 4]) -> Option<(u8, u8)> {
-    let has = |b: usize| set[b / 64] >> (b % 64) & 1 == 1;
-    let lo = (0..256).find(|&b| has(b))?;
-    let hi = (0..256).rev().find(|&b| has(b))?;
-    (lo..=hi).all(has).then_some((lo as u8, hi as u8))
-}
-
-/// A body's classes packed into shared tables (`class_pack`), as simdjson's one lookup answers
-/// all its classes: each class instruction's `(table, bits)` to its test, and the body's extra
-/// sets' tests after them (from `extra`).
-#[derive(Clone, Debug, Default)]
-pub struct BodyPack {
-    pub packing: crate::class_pack::Packing,
-    pub of: HashMap<(u16, u8), usize>,
-    pub extra: usize,
-}
-
-/// The pack of the classes the values `roots` read, with `extras` (sets the body tests besides
-/// its program's). A class whose table a `pair` reads keeps that table: its lookup is the
-/// pair's. Where the packing would take more lookups than the program's own tables, the
-/// classes keep theirs (the extras are packed alone).
-pub fn body_pack(native: &BlockNative, roots: &[usize], extras: &[crate::class_pack::Need]) -> BodyPack {
-    use crate::class_pack::{Need, pack};
-    let mut seen = vec![false; native.insts.len()];
-    let mut stack: Vec<usize> = roots.to_vec();
-    let (mut classes, mut paired): (Vec<(u16, u8)>, Vec<u16>) = (Vec::new(), Vec::new());
-    while let Some(x) = stack.pop() {
-        if std::mem::replace(&mut seen[x], true) {
-            continue;
-        }
-        match native.insts[x] {
-            BlockInst::Class { table, bits } if !classes.contains(&(table, bits)) => classes.push((table, bits)),
-            BlockInst::Pair { before, table, .. } => paired.extend([before, table]),
-            _ => {}
-        }
-        stack.extend(native.insts[x].operands());
-    }
-    classes.retain(|(t, _)| !paired.contains(t));
-    let set_of = |&(t, bits): &(u16, u8)| -> crate::class_pack::ByteSet {
-        let mut s = [0u64; 4];
-        for b in 0..=255u8 {
-            if native.tables[usize::from(t)].member(b, bits) {
-                s[usize::from(b >> 6)] |= 1 << (b & 63);
-            }
-        }
-        s
-    };
-    let needs: Vec<Need> = classes.iter().map(|c| Need::exact(set_of(c))).chain(extras.iter().copied()).collect();
-    let packing = pack(&needs);
-    // The program's own lookups for these classes: a table each, but a class of one run.
-    let mut own: Vec<u16> = classes.iter().filter(|(t, bits)| byte_range(&native.tables[usize::from(*t)], *bits).is_none()).map(|c| c.0).collect();
-    own.sort_unstable();
-    own.dedup();
-    let extra_alone = pack(extras);
-    if packing.tables.len() > own.len() + extra_alone.tables.len() {
-        return BodyPack { packing: extra_alone, of: HashMap::new(), extra: 0 };
-    }
-    let of = classes.iter().enumerate().map(|(k, &c)| (c, k)).collect();
-    BodyPack { packing, of, extra: classes.len() }
-}
-
-/// The bytes at which value `x` holds, where it is a function of its own byte alone (classes,
-/// byte tests, planes and their logic): `None` for any other.
-pub fn byte_set(native: &BlockNative, x: usize) -> Option<crate::class_pack::ByteSet> {
-    let one = |native: &BlockNative, x: usize, b: u8| -> Option<bool> {
-        fn go(native: &BlockNative, x: usize, b: u8) -> Option<bool> {
-            Some(match native.insts[x] {
-                BlockInst::Const(c) if c == 0 || c == u64::MAX => c != 0,
-                BlockInst::EqByte(e) => b == e,
-                BlockInst::Class { table, bits } => native.tables[usize::from(table)].member(b, bits),
-                BlockInst::Plane(k) => b >> k & 1 == 1,
-                BlockInst::Not(a) => !go(native, usize::from(a), b)?,
-                BlockInst::And(a, c) => go(native, usize::from(a), b)? && go(native, usize::from(c), b)?,
-                BlockInst::Or(a, c) => go(native, usize::from(a), b)? || go(native, usize::from(c), b)?,
-                BlockInst::Xor(a, c) => go(native, usize::from(a), b)? != go(native, usize::from(c), b)?,
-                BlockInst::AndNot(a, c) => go(native, usize::from(a), b)? && !go(native, usize::from(c), b)?,
-                _ => return None,
-            })
-        }
-        go(native, x, b)
-    };
-    let mut s = [0u64; 4];
-    for b in 0..=255u8 {
-        if one(native, x, b)? {
-            s[usize::from(b >> 6)] |= 1 << (b & 63);
-        }
-    }
-    Some(s)
-}
-
-/// Which values are byte-local, on the vectors, and how far back each reads (its leaves' bytes at
-/// most that far before its own: a `prev` adds its shift, a `pair` and a `plane_before` one), and
-/// what may be true of each on ASCII bytes. `deep`: a `prev` of any byte-local value (within
-/// `MAX_LAG`) and `within` are on the vectors too; else only a `prev` of one with no `prev` in
-/// it, simdjson's `prev<N>` of the input's classes.
-fn lane_plan(native: &BlockNative, deep: bool) -> (Vec<bool>, Vec<u8>, Vec<bool>, Vec<Can>) {
-    let n = native.insts.len();
-    let (mut lanes, mut lag, mut at_zero) = (vec![false; n], vec![0u8; n], vec![false; n]);
-    let mut can = vec![Can { zero: true, one: true }; n];
-    for (at, inst) in native.insts.iter().enumerate() {
-        let o = |x: u16| usize::from(x);
-        let (l, s, z, c) = match *inst {
-            BlockInst::Const(0) => (true, 0, false, Can { zero: true, one: false }),
-            BlockInst::Const(u64::MAX) => (true, 0, true, Can { zero: false, one: true }),
-            BlockInst::EqByte(b) => (true, 0, b == 0, Can { zero: true, one: b < 0x80 }),
-            BlockInst::Class { table, bits } => {
-                let t = &native.tables[usize::from(table)];
-                let one = (0..0x80u8).any(|b| class_byte(t, b) & bits != 0);
-                let zero = (0..0x80u8).any(|b| class_byte(t, b) & bits == 0);
-                (true, 0, class_byte(t, 0) & bits != 0, Can { zero, one })
-            }
-            BlockInst::Plane(k) => (true, 0, false, Can { zero: true, one: k < 7 }),
-            BlockInst::PlaneBefore(k) => (true, 1, false, Can { zero: true, one: k < 7 }),
-            BlockInst::Pair { before, table, bits } => {
-                let (p, t) = (&native.tables[usize::from(before)], &native.tables[usize::from(table)]);
-                let ps = (0..0x80u8).fold(0, |a, b| a | class_byte(p, b));
-                let ts = (0..0x80u8).fold(0, |a, b| a | class_byte(t, b));
-                (true, 1, false, Can { zero: true, one: ps & ts & bits != 0 })
-            }
-            BlockInst::Not(a) => (lanes[o(a)], lag[o(a)], !at_zero[o(a)], Can { zero: can[o(a)].one, one: can[o(a)].zero }),
-            BlockInst::And(a, b) | BlockInst::Or(a, b) | BlockInst::Xor(a, b) | BlockInst::AndNot(a, b) => {
-                let (x, y) = (can[o(a)], can[o(b)]);
-                let (zx, zy) = (at_zero[o(a)], at_zero[o(b)]);
-                let (z, c) = match *inst {
-                    BlockInst::And(..) => (zx && zy, Can { zero: x.zero || y.zero, one: x.one && y.one }),
-                    BlockInst::Or(..) => (zx || zy, Can { zero: x.zero && y.zero, one: x.one || y.one }),
-                    BlockInst::Xor(..) => (zx != zy, Can { zero: (x.zero && y.zero) || (x.one && y.one), one: (x.one && y.zero) || (x.zero && y.one) }),
-                    _ => (zx && !zy, Can { zero: x.zero || y.one, one: x.one && y.zero }),
-                };
-                (lanes[o(a)] && lanes[o(b)], lag[o(a)].max(lag[o(b)]), z, c)
-            }
-            // A `prev`: its operand's bytes `k` further back (an `ext` a chunk). Before a file it
-            // reads no bits.
-            BlockInst::Prev(a, k) => {
-                let l = u16::from(lag[o(a)]) + u16::from(k);
-                (lanes[o(a)] && (deep || lag[o(a)] == 0) && l <= u16::from(MAX_LAG), l.min(255) as u8, false, can[o(a)])
-            }
-            // The bytes inside the stream: two compares of the positions, all ones in a full
-            // block (past a delay of 48 not in the 16 bytes before one).
-            BlockInst::Within(d) => (deep && d <= 48, 0, false, Can { zero: true, one: true }),
-            _ => (false, 0, false, Can { zero: true, one: true }),
-        };
-        (lanes[at], lag[at], at_zero[at], can[at]) = (l, s, z, c);
-    }
-    (lanes, lag, at_zero, can)
-}
-
-/// Whether value `x` is false wherever the byte `back` before its position is zero: its bytes
-/// say so (an `eq_byte` of a byte not zero, a class without the zero byte, a plane's bit), a
-/// `prev` further back, either side of an `and`, an `and_not`'s first, both of an `or`.
-pub fn zero_kills(native: &BlockNative, x: usize, back: u32) -> bool {
-    fn go(native: &BlockNative, x: usize, back: u32, depth: u32) -> bool {
-        if depth > 64 {
-            return false;
-        }
-        let o = |a: u16| usize::from(a);
-        match native.insts[x] {
-            BlockInst::EqByte(b) => back == 0 && b != 0,
-            BlockInst::Class { table, bits } => back == 0 && class_byte(&native.tables[usize::from(table)], 0) & bits == 0,
-            BlockInst::Plane(_) => back == 0,
-            BlockInst::PlaneBefore(_) => back == 1,
-            BlockInst::Pair { before, table, bits } => {
-                (back == 0 && class_byte(&native.tables[usize::from(table)], 0) & bits == 0) || (back == 1 && class_byte(&native.tables[usize::from(before)], 0) & bits == 0)
-            }
-            BlockInst::Prev(a, k) => back >= u32::from(k) && go(native, o(a), back - u32::from(k), depth + 1),
-            BlockInst::And(a, b) => go(native, o(a), back, depth + 1) || go(native, o(b), back, depth + 1),
-            // `a` and not `b`: false where `a` is (a closer not escaped).
-            BlockInst::AndNot(a, _) => go(native, o(a), back, depth + 1),
-            BlockInst::Or(a, b) => go(native, o(a), back, depth + 1) && go(native, o(b), back, depth + 1),
-            _ => false,
-        }
-    }
-    go(native, x, back, 0)
-}
-
-/// Of the `and`s from `at`, the conjuncts that alone are the same on a file of the batch's
-/// layout: but each `within(d)` whose byte another conjunct is false on when zero
-/// (`zero_kills`). The bytes off the file are zeros, `native_cpu_block::FRONT` of them before
-/// it (so `d` at most that). None where every conjunct stays.
-pub fn unguarded(native: &BlockNative, at: usize) -> Option<Vec<usize>> {
-    let mut leaves = Vec::new();
-    let mut work = vec![at];
-    while let Some(x) = work.pop() {
-        match native.insts[x] {
-            BlockInst::And(a, b) => work.extend([usize::from(b), usize::from(a)]),
-            _ if !leaves.contains(&x) => leaves.push(x),
-            _ => {}
-        }
-    }
-    let guard = |w: usize| matches!(native.insts[w], BlockInst::Within(d) if usize::from(d) <= crate::native_cpu_block::FRONT && leaves.iter().any(|&y| y != w && zero_kills(native, y, u32::from(d))));
-    let kept: Vec<usize> = leaves.iter().copied().filter(|&w| !guard(w)).collect();
-    (kept.len() < leaves.len()).then_some(kept)
-}
-
-/// A byte-local value is on the vectors only where that saves a mask or a carried field: a
-/// `prev` or logic none of whose readers is on the vectors, and whose operands are masks anyway,
-/// is cheaper as a mask's operation; a `within` no value on the vectors reads, too.
-fn demote(native: &BlockNative, lanes: &mut [bool], users: &[Vec<usize>], output: &[bool]) {
-    let needs_mask = |lanes: &[bool], x: usize| lanes[x] && (output[x] || users[x].iter().any(|&u| !lanes[u]));
-    loop {
-        let mut changed = false;
-        for (at, inst) in native.insts.iter().enumerate() {
-            if !lanes[at] || users[at].iter().any(|&u| lanes[u]) {
-                continue;
-            }
-            let demote = match *inst {
-                // A `prev` read only as a mask: on the vectors it shifts bytes and needs no
-                // carried field, so a gated region can skip it and its operand. Only where the
-                // operand is made a mask anyway, for a reader other than `prev`s, is the mask
-                // shifted instead.
-                BlockInst::Prev(a, _) => {
-                    let a = usize::from(a);
-                    output[a] || users[a].iter().any(|&u| u != at && !lanes[u] && !matches!(native.insts[u], BlockInst::Prev(..)))
-                }
-                BlockInst::Not(_) | BlockInst::And(..) | BlockInst::Or(..) | BlockInst::Xor(..) | BlockInst::AndNot(..) => {
-                    inst.operands().into_iter().all(|x| needs_mask(lanes, x) || matches!(native.insts[x], BlockInst::Const(_)))
-                }
-                BlockInst::Within(_) => true,
-                _ => false,
-            };
-            if demote {
-                lanes[at] = false;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-}
-
-impl Plan {
-    /// The plan: which values are on the vectors, and the gated regions. On the vectors a
-    /// `prev` reads the bytes before the block, so it carries nothing between blocks, and a
-    /// region can skip it; as a mask it carries the block's last bits, and a region cannot. But
-    /// over a `prev`, logic on the vectors costs four times what it does as masks. So the vectors
-    /// go deep (`lane_plan`) only where a gate skips them: the regions are found with them deep,
-    /// the values those regions skip keep them, every other value takes the shallow plan, and the
-    /// regions are found again.
-    pub fn of(native: &BlockNative) -> Plan {
-        let n = native.insts.len();
-        let mut users: Vec<Vec<usize>> = vec![Vec::new(); n];
-        for (at, inst) in native.insts.iter().enumerate() {
-            for x in inst.operands() {
-                users[x].push(at);
-            }
-        }
-        let mut output = vec![false; n];
-        for &v in &native.outputs {
-            output[usize::from(v)] = true;
-        }
-        let (mut deep, lag, at_zero, can) = lane_plan(native, true);
-        demote(native, &mut deep, &users, &output);
-        let (mut lanes, _, _, _) = lane_plan(native, false);
-        demote(native, &mut lanes, &users, &output);
-        let gated = {
-            let (_, regions) = Self::regions_of(native, &deep, &users, &output);
-            let mut gated = vec![false; n];
-            for r in &regions {
-                for &x in r.members.iter().chain(&r.vectors) {
-                    gated[x] = true;
-                }
-            }
-            gated
-        };
-        // Deep where gated, and so are the operands of what is: a value on the vectors reads
-        // them there (made on demand, a mask once for a reader outside).
-        let mut need = vec![false; n];
-        for x in (0..n).rev() {
-            if deep[x] && (gated[x] || need[x]) {
-                need[x] = true;
-                for o in native.insts[x].operands() {
-                    need[o] = need[o] || deep[o];
-                }
-            }
-        }
-        for x in 0..n {
-            lanes[x] = lanes[x] || need[x];
-        }
-        demote(native, &mut lanes, &users, &output);
-        let (mask, regions) = Self::regions_of(native, &lanes, &users, &output);
-        let mut region_of = vec![None; n];
-        for (r, reg) in regions.iter().enumerate() {
-            for &m in &reg.members {
-                region_of[m] = Some(r);
-            }
-        }
-        let ascii: Vec<Option<bool>> = can.iter().map(|c| if !c.one { Some(false) } else if !c.zero { Some(true) } else { None }).collect();
-        let before = (0..n).any(|at| lanes[at] && lag[at] > 0);
-        // Worth a branch: a byte test or class known on ASCII bytes (not a constant).
-        let ascii_branch = native.insts.iter().enumerate().any(|(at, i)| lanes[at] && ascii[at].is_some() && matches!(i, BlockInst::EqByte(_) | BlockInst::Class { .. } | BlockInst::Pair { .. } | BlockInst::Plane(_) | BlockInst::PlaneBefore(_)));
-        let full = full_words(native, &lanes);
-        Plan { lanes, mask, at_zero, ascii, before, ascii_branch, full, regions, region_of }
-    }
-
-    /// The values made masks and the gated regions, for a choice of values on the vectors.
-    fn regions_of(native: &BlockNative, lanes: &[bool], users: &[Vec<usize>], output: &[bool]) -> (Vec<bool>, Vec<Region>) {
-        let n = native.insts.len();
-        let mask: Vec<bool> = (0..n).map(|x| lanes[x] && (output[x] || users[x].iter().any(|&u| !lanes[u]))).collect();
-        let full = full_words(native, lanes);
-        // The values with a carried field: a carry of their own, or a `prev` of them on masks.
-        let field: Vec<bool> = (0..n)
-            .map(|x| matches!(native.insts[x], BlockInst::Toggle(_) | BlockInst::Fill(..) | BlockInst::Escaped(_)) || users[x].iter().any(|&u| matches!(native.insts[u], BlockInst::Prev(..)) && !lanes[u]))
-            .collect();
-        let (regions, _) = regions(native, lanes, &mask, users, output, &field, &full);
-        (mask, regions)
-    }
-
-    /// The plan of a window (`Lanes::window`): every byte-local value on the vectors, deep, none
-    /// demoted; no regions, no ASCII folding.
-    pub fn window(native: &BlockNative) -> Plan {
-        let n = native.insts.len();
-        let (lanes, _, at_zero, _) = lane_plan(native, true);
-        Plan { mask: lanes.clone(), lanes, at_zero, ascii: vec![None; n], before: false, ascii_branch: false, full: vec![None; n], regions: Vec::new(), region_of: vec![None; n] }
-    }
-
-    /// Whether `prev` instruction `at` reads a carried word (it is not on the vectors).
-    pub fn carries(&self, at: usize) -> bool {
-        !self.lanes[at]
-    }
-}
-
-/// Each value's word in a full block when it is the same in every full block. A full block's
-/// `within` is all ones; the block before it is full too, or the file's first, where `within d`
-/// lacks its low `d` bits and a `prev` shifts in zeros. So the bits known of each value are
-/// followed in both kinds of block, and a `prev` in a full block knows the bits it shifts in when
-/// the top bits are known, and the same, in both.
-fn full_words(native: &BlockNative, lanes: &[bool]) -> Vec<Option<u64>> {
-    /// The bits known of a value, and their values.
-    #[derive(Clone, Copy)]
-    struct Known {
-        known: u64,
-        value: u64,
-    }
-    const NONE: Known = Known { known: 0, value: 0 };
-    let all = |c: u64| Known { known: u64::MAX, value: c };
-    let not = |x: Known| Known { known: x.known, value: !x.value & x.known };
-    let and = |x: Known, y: Known| {
-        let ones = x.known & x.value & y.known & y.value;
-        let zeros = (x.known & !x.value) | (y.known & !y.value);
-        Known { known: ones | zeros, value: ones }
-    };
-    let or = |x: Known, y: Known| not(and(not(x), not(y)));
-    let xor = |x: Known, y: Known| Known { known: x.known & y.known, value: (x.value ^ y.value) & x.known & y.known };
-    let n = native.insts.len();
-    // (in a full block, in the first block)
-    let mut w: Vec<(Known, Known)> = vec![(NONE, NONE); n];
-    for (at, inst) in native.insts.iter().enumerate() {
-        let get = |x: u16| w[usize::from(x)];
-        let both = |f: &dyn Fn(Known, Known) -> Known, a: u16, b: u16| {
-            let ((xa, ya), (xb, yb)) = (get(a), get(b));
-            (f(xa, xb), f(ya, yb))
-        };
-        w[at] = match *inst {
-            BlockInst::Const(c) => (all(c), all(c)),
-            BlockInst::Within(d) => (all(u64::MAX), all(if d == 0 { u64::MAX } else { !((1u64 << d) - 1) })),
-            _ if lanes[at] => (NONE, NONE),
-            BlockInst::Not(a) => {
-                let (x, y) = get(a);
-                (not(x), not(y))
-            }
-            BlockInst::And(a, b) => both(&and, a, b),
-            BlockInst::Or(a, b) => both(&or, a, b),
-            BlockInst::Xor(a, b) => both(&xor, a, b),
-            BlockInst::AndNot(a, b) => both(&|x, y| and(x, not(y)), a, b),
-            BlockInst::Prev(a, k) => {
-                let (x, y) = get(a);
-                let low = (1u64 << k) - 1;
-                let top = |c: u64| c >> (64 - u32::from(k));
-                // Shifted in: the last block's top bits, known where both kinds agree on them.
-                let same = top(x.known) & top(y.known) & !(top(x.value) ^ top(y.value));
-                let full = Known { known: (x.known << k) | same, value: (x.value << k) | (top(x.value) & same) };
-                let first = Known { known: (y.known << k) | low, value: y.value << k };
-                (full, first)
-            }
-            _ => (NONE, NONE),
-        };
-    }
-    w.into_iter().map(|(full, _)| (full.known == u64::MAX).then_some(full.value)).collect()
-}
-
-/// The gated regions (`Region`). A gate is an `and` of a mask with a byte class, as a token's
-/// start and the bytes a check takes: sparse. A value is zero with it when, in a block where the
-/// gate is zero and the carried bits of these values came in zero, it must be: an `and` with
-/// one, an `and not` of one, an `or` or `xor` of two, a `prev` of one, a `fill` from one, a
-/// `toggle` or `escaped` of one. The regions worth a branch are chosen greedily, the largest
-/// first, each without the values of those before it.
-fn regions(native: &BlockNative, lanes: &[bool], mask: &[bool], users: &[Vec<usize>], output: &[bool], field: &[bool], full: &[Option<u64>]) -> (Vec<Region>, Vec<Option<usize>>) {
-    const WORTH: usize = 24;
-    const MOST: usize = 8;
-    // The values a region gives the body after it, each held from the region's end to its
-    // reader: simdjson's skipped work gives one error bit. More, and the region costs registers
-    // the work it skips does not.
-    const MOST_OUT: usize = 4;
-    let n = native.insts.len();
-    // A fixed point's members are made in its loop, never behind a gate.
-    let mut grouped = vec![false; n];
-    for g in &native.groups {
-        for &m in &g.members {
-            grouped[m] = true;
-        }
-    }
-    // A gate's conditions: how many tests its bits need at once, and whether one is carried
-    // state (an escape, a fill, a value of a pass before). A byte class, or a run of them, is in
-    // most blocks of text; a class with an escape before it, or inside a string, is rare.
-    // Without measured densities a gate needs two conditions, one of them carried: simdjson's
-    // escapes, a `u` after an escaping backslash.
-    let mut conditions = vec![0usize; n];
-    let mut carried = vec![false; n];
-    for (x, inst) in native.insts.iter().enumerate() {
-        let c = |o: u16| conditions[usize::from(o)];
-        conditions[x] = match *inst {
-            BlockInst::Const(_) | BlockInst::Within(_) => 0,
-            BlockInst::And(a, b) => c(a) + c(b),
-            BlockInst::AndNot(a, _) => c(a) + 1,
-            BlockInst::Prev(a, _) => c(a),
-            _ => 1,
-        };
-        carried[x] = match *inst {
-            BlockInst::And(a, b) => carried[usize::from(a)] || carried[usize::from(b)],
-            BlockInst::AndNot(a, _) | BlockInst::Prev(a, _) => carried[usize::from(a)],
-            _ => !lanes[x] && inst.operands().is_empty() && !matches!(inst, BlockInst::Const(_) | BlockInst::Within(_)) || matches!(inst, BlockInst::Escaped(_) | BlockInst::Toggle(_) | BlockInst::Fill(..) | BlockInst::Carry(_) | BlockInst::Walk { .. }) || grouped[x],
-        };
-    }
-    let mut region_of: Vec<Option<usize>> = vec![None; n];
-    let mut gates = vec![false; n];
-    let mut out: Vec<Region> = Vec::new();
-    let zeros = |g: usize, region_of: &[Option<usize>]| -> Vec<bool> {
-        let mut z = vec![false; n];
-        z[g] = true;
-        for (at, inst) in native.insts.iter().enumerate().skip(g + 1) {
-            if lanes[at] || region_of[at].is_some() || full[at].is_some() || grouped[at] {
-                continue;
-            }
-            let is = |x: u16| z[usize::from(x)] || matches!(native.insts[usize::from(x)], BlockInst::Const(0));
-            z[at] = match *inst {
-                BlockInst::And(a, b) => is(a) || is(b),
-                BlockInst::AndNot(a, _) | BlockInst::Prev(a, _) | BlockInst::Fill(a, _) | BlockInst::Toggle(a) | BlockInst::Escaped(a) => is(a),
-                BlockInst::Or(a, b) | BlockInst::Xor(a, b) => is(a) && is(b),
-                _ => false,
-            };
-        }
-        z[g] = false;
-        z
-    };
-    for _ in 0..MOST {
-        let mut worthy: Vec<(usize, usize, Vec<bool>, Vec<bool>, Vec<bool>)> = Vec::new();
-        for (g, inst) in native.insts.iter().enumerate() {
-            let candidate = !lanes[g]
-                && !grouped[g]
-                && region_of[g].is_none()
-                && !gates[g]
-                // Any mask of two conditions or more, not the same in every full block: what it
-                // skips decides. A gate set in most blocks costs its test and a branch predicted
-                // taken, against at least `WORTH` of work skipped where it is not.
-                && full[g].is_none()
-                && conditions[g] >= 2
-                && carried[g]
-                && !users[g].is_empty()
-                && !matches!(inst, BlockInst::Const(_) | BlockInst::Not(_));
-            if !candidate {
-                continue;
-            }
-            let z = zeros(g, &region_of);
-            // The values only the region reads, with no carried field of their own: made inside it.
-            let mut only = vec![false; n];
-            for x in (0..n).rev() {
-                if z[x] || x == g || gates[x] || region_of[x].is_some() || output[x] || field[x] || users[x].is_empty() || (lanes[x] && !mask[x]) || grouped[x] {
-                    continue;
-                }
-                let inside = |u: usize| z[u] || only[u];
-                only[x] = if lanes[x] { users[x].iter().filter(|&&u| !lanes[u]).all(|&u| inside(u)) } else { users[x].iter().all(|&u| inside(u)) };
-            }
-            // Convex: a value outside that reads the region and is read by it would have to be
-            // made both before and after its branch. The region's values after one go. A value on
-            // the vectors reading another reads its bytes, not its mask: no order between them.
-            let mut member: Vec<bool> = (0..n).map(|x| z[x] || only[x]).collect();
-            let word = |o: usize, x: usize| !(lanes[o] && lanes[x]);
-            loop {
-                let mut reach = vec![false; n];
-                let mut cut = false;
-                for x in 0..n {
-                    let from = native.insts[x].operands().iter().any(|&o| word(o, x) && member[o] || reach[o]);
-                    if !member[x] {
-                        reach[x] = from;
-                    } else if native.insts[x].operands().iter().any(|&o| reach[o]) {
-                        member[x] = false;
-                        reach[x] = true;
-                        cut = true;
-                    }
-                }
-                if !cut {
-                    break;
-                }
-            }
-            let (z, only): (Vec<bool>, Vec<bool>) = ((0..n).map(|x| z[x] && member[x]).collect(), (0..n).map(|x| only[x] && member[x]).collect());
-            let vectors = exclusive_vectors(lanes, users, output, &member);
-            // Read after it: by a value neither a member nor one of its vectors, or an output.
-            let out = (0..n).filter(|&x| member[x] && (output[x] || users[x].iter().any(|&u| !member[u] && !vectors[u]))).count();
-            if out > MOST_OUT {
-                continue;
-            }
-            let w: usize = (0..n).filter(|&x| member[x] || vectors[x]).map(|x| weight(&native.insts[x], lanes[x], mask[x] && member[x])).sum();
-            if w >= WORTH {
-                worthy.push((g, w, z, only, vectors));
-            }
-        }
-        let mut best = worthy.iter().max_by_key(|c| (c.1, std::cmp::Reverse(c.0)));
-        // A gate inside the region that skips nearly as much is sparser: the number check's, say,
-        // a token start with a number's first byte, inside a token start without some other
-        // byte.
-        while let Some(c) = best {
-            // Strictly less, so the walk ends: two gates can each be in the other's region.
-            let inner = worthy.iter().filter(|d| d.0 != c.0 && (c.2[d.0] || c.3[d.0]) && d.1 < c.1 && d.1 * 4 >= c.1 * 3).max_by_key(|d| (d.1, std::cmp::Reverse(d.0)));
-            match inner {
-                Some(d) => best = Some(d),
-                None => break,
-            }
-        }
-        let best = best.cloned();
-        let Some((g, _, z, only, vectors)) = best else { break };
-        let r = out.len();
-        // The gate's class, made a mask only for the gate, and carried by no field.
-        let pre = match native.insts[g] {
-            BlockInst::And(a, b) | BlockInst::AndNot(a, b) => {
-                let (a, b) = (usize::from(a), usize::from(b));
-                let (word, class) = if lanes[a] { (b, a) } else { (a, b) };
-                let alone = lanes[class] && !lanes[word] && !output[class] && !field[class] && region_of[class].is_none() && users[class].iter().all(|&u| lanes[u] || u == g);
-                alone.then_some((word, class))
-            }
-            _ => None,
-        };
-        let mut members: Vec<usize> = (0..n).filter(|&x| z[x] || only[x]).collect();
-        if let Some((_, class)) = pre {
-            members.extend([class, g]);
-            members.sort_unstable();
-        }
-        let pre = pre.map(|(word, _)| word);
-        for &x in &members {
-            region_of[x] = Some(r);
-        }
-        gates[g] = true;
-        let vectors: Vec<usize> = (0..n).filter(|&x| vectors[x] && !members.contains(&x)).collect();
-        out.push(Region { gate: g, pre, zero: (0..n).filter(|&x| z[x]).collect(), members, vectors });
-    }
-    (out, region_of)
-}
-
-/// The pure values (`BlockNative::pure`) remade in each pass that reads them, not stored by the
-/// first and loaded: simdjson's "recompute, do not keep", where it pays.
-/// - Constants and `within`: free in a full block, never worth a slot.
-/// - A value inside a gated region of a later pass, when every pure value is remade: made there,
-///   behind the gate, it costs nothing in a block the gate skips. A region is worth its branch
-///   only with the work it skips inside it, so the regions are found with all of it remade.
-///
-/// Anything else stays stored once and loaded at its reader: remade, a byte check would be held
-/// across the later pass's body, a register cost a load does not have. A remade value's
-/// operands are remade too.
-pub fn remade(native: &BlockNative) -> Vec<bool> {
-    let pure = native.pure();
-    let n = native.insts.len();
-    let mut remade: Vec<bool> = (0..n).map(|x| pure[x] && matches!(native.insts[x], BlockInst::Const(_) | BlockInst::Within(_))).collect();
-    let trial = native.passes_with(&pure);
-    for (k, pass) in trial.passes.iter().enumerate().skip(1) {
-        let crate::block_native::Pass::Forward { body, .. } = pass else { continue };
-        let plan = Plan::of(body);
-        for r in &plan.regions {
-            for &m in r.members.iter().chain(&r.vectors) {
-                let o = trial.origins[k][m] as usize;
-                if pure[o] {
-                    remade[o] = true;
-                }
-            }
-        }
-    }
-    // A remade value's operands are remade with it: one loaded would be a mask, and the value
-    // would leave the vectors, and its region. Made once in the pass, other readers share it.
-    for x in (0..n).rev() {
-        if remade[x] {
-            for o in native.insts[x].operands() {
-                remade[o] = remade[o] || pure[o];
-            }
-        }
-    }
-    remade
-}
-
-/// The values on the vectors that only `member`s read, through other such values: a block that
-/// skips the members makes none of them. A value a mask outside reads, or an output, is not.
-fn exclusive_vectors(lanes: &[bool], users: &[Vec<usize>], output: &[bool], member: &[bool]) -> Vec<bool> {
-    let n = lanes.len();
-    let mut inside = vec![false; n];
-    for x in (0..n).rev() {
-        if !lanes[x] || member[x] || output[x] || users[x].is_empty() {
-            continue;
-        }
-        inside[x] = users[x].iter().all(|&u| member[u] || inside[u]);
-    }
-    inside
-}
+// The plan this lowers (`lane_plan`, the analysis Metal reads too), and the bit test's default, the JIT's options'.
+pub use crate::lane_plan::*;
+pub use crate::native_cpu_codegen::BIT_TEST_DEFAULT;
 
 /// A value's 16 bytes: known (all zero or all ones), or a vector, complemented or not (a
 /// compare gives the complement free; `and` with one is a `bic`).
+/// A value as bytes (`Lanes::as_bytes`): set where `v & bits` is nonzero; `v` is `base` outside
+/// `bits`; `combined`, made of more than one rule.
+#[derive(Clone, Copy)]
+struct Bytes {
+    v: Value,
+    bits: u8,
+    combined: bool,
+    base: Value,
+}
+
 #[derive(Clone, Copy)]
 pub enum Lane {
     Known(bool),
@@ -772,8 +85,6 @@ impl Lane {
 pub struct Lanes<'a> {
     native: &'a BlockNative,
     plan: &'a Plan,
-    /// The ASCII body: values known on ASCII windows are folded.
-    ascii: bool,
     /// The first stream position of chunk 1 and the stream's length outside a full block's
     /// body (`None` there): for `within`, and for a `prev`'s cut before the stream.
     position: Option<(Value, Value)>,
@@ -783,6 +94,14 @@ pub struct Lanes<'a> {
     nibble: Value,
     zero16: Value,
     nibbles: HashMap<(usize, u8), (Value, Value)>,
+    /// Chunks' high nibbles alone, for a table whose low half is all ones (`lookup`).
+    highs: HashMap<(usize, u8), Value>,
+    /// Each pair of tables' AND at (chunk, lag), shared by the pairs of their bits.
+    pairs: HashMap<(u16, u16, usize, u8), Value>,
+    /// Values read by `prev`s of one lag only (`only_prev`).
+    only_prevs: HashMap<usize, bool>,
+    /// Values as bytes (`as_bytes`), at (value, chunk, lag).
+    bytes_of: HashMap<(usize, usize, u8), Option<Bytes>>,
     /// Each table's lookup at (chunk, lag), shared by its classes.
     lookups: HashMap<(usize, usize, u8), Value>,
     /// Each table's two halves, and each splatted byte, made once in the body.
@@ -803,9 +122,9 @@ pub struct Lanes<'a> {
 
 impl<'a> Lanes<'a> {
     /// `bytes`: the block's chunks at lag 0 (index 0: the 16 bytes before it), when already
-    /// loaded. `general`: the body may run on a file's first or last block.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(f: &mut FunctionBuilder<'_>, native: &'a BlockNative, plan: &'a Plan, base: Value, i: Value, len: Value, general: bool, ascii: bool, bytes: Option<[Option<Value>; 5]>, nibble: Value) -> Self {
+    /// loaded. `edge`: where the body may run on a file's first or last block, the block's index
+    /// and the file's length.
+    pub fn new(f: &mut FunctionBuilder<'_>, native: &'a BlockNative, plan: &'a Plan, base: Value, edge: Option<(Value, Value)>, bytes: Option<[Option<Value>; 5]>, nibble: Value) -> Self {
         let c = f.ins().iconst(types::I8, 0);
         let zero16 = f.ins().splat(types::I8X16, c);
         let mut loaded = HashMap::new();
@@ -817,13 +136,16 @@ impl<'a> Lanes<'a> {
         Lanes {
             native,
             plan,
-            ascii,
-            position: general.then(|| (f.ins().ishl_imm(i, 6), len)),
+            position: edge.map(|(i, len)| (f.ins().ishl_imm(i, 6), len)),
             bytes: loaded,
             base,
             nibble,
             zero16,
             nibbles: HashMap::new(),
+            highs: HashMap::new(),
+            pairs: HashMap::new(),
+            bytes_of: HashMap::new(),
+            only_prevs: HashMap::new(),
             lookups: HashMap::new(),
             tables: vec![None; native.tables.len()],
             splats: [None; 256],
@@ -838,6 +160,30 @@ impl<'a> Lanes<'a> {
         }
     }
 
+    /// The lanes of an edge block's part (`native_cpu_block`'s `Emit::edge_part`, 0383): `within`
+    /// and a `prev`'s cut from block `i`'s position, and nothing the body made read again (its
+    /// bytes, lookups, chunks, constants), so that none of it is live to the body's end.
+    pub fn on_edge(&mut self, f: &mut FunctionBuilder<'_>, i: Value, len: Value, nibble: Value) {
+        self.position = Some((f.ins().ishl_imm(i, 6), len));
+        self.nibble = nibble;
+        let c = f.ins().iconst(types::I8, 0);
+        self.zero16 = f.ins().splat(types::I8X16, c);
+        self.bytes.clear();
+        self.nibbles.clear();
+        self.highs.clear();
+        self.lookups.clear();
+        self.pairs.clear();
+        self.bytes_of.clear();
+        self.tables = vec![None; self.native.tables.len()];
+        self.splats = [None; 256];
+        self.index = None;
+        self.memo.clear();
+        self.packed = vec![None; self.packed.len()];
+        self.packed_lookups.clear();
+        self.tests.clear();
+        self.ranges.clear();
+    }
+
     /// A window's values (`native_cpu_bytes`): its 64 bytes from `base`, the stream's position
     /// `start`, anywhere in the file; `within` and a `prev`'s cut from `start`.
     pub fn window(f: &mut FunctionBuilder<'_>, native: &'a BlockNative, plan: &'a Plan, base: Value, start: Value, len: Value, nibble: Value) -> Self {
@@ -846,13 +192,16 @@ impl<'a> Lanes<'a> {
         Lanes {
             native,
             plan,
-            ascii: false,
             position: Some((start, len)),
             bytes: HashMap::new(),
             base,
             nibble,
             zero16,
             nibbles: HashMap::new(),
+            highs: HashMap::new(),
+            pairs: HashMap::new(),
+            bytes_of: HashMap::new(),
+            only_prevs: HashMap::new(),
             lookups: HashMap::new(),
             tables: vec![None; native.tables.len()],
             splats: [None; 256],
@@ -875,7 +224,24 @@ impl<'a> Lanes<'a> {
     /// The bytes `lag` before chunk `c`'s, loaded once (an unaligned load: the window holds
     /// `MAX_LAG` bytes before a block, `FRONT` zeros before a file).
     fn bytes(&mut self, f: &mut FunctionBuilder<'_>, c: usize, lag: u8) -> Value {
+        // Chunk 0 is chunk 1's 16 bytes back: one key, so a carried chunk 0 is read as itself.
+        if c == 0 {
+            return self.bytes(f, 1, lag + 16);
+        }
         if let Some(&v) = self.bytes.get(&(c, lag)) {
+            return v;
+        }
+        // Inside the chunk before and this one, both in registers: an `ext` of the two, as
+        // simdjson's `prev<N>` of its input (chunk 0, the bytes before the block, perhaps the
+        // block before's last chunk, carried: `Lanes::new`).
+        let chunk = |c: usize| if c == 1 { (1, 16) } else { (c - 1, 0) };
+        if (1..16).contains(&lag)
+            && let (Some(&back), Some(&here)) = (self.bytes.get(&chunk(c)), self.bytes.get(&(c, 0)))
+        {
+            let lanes: Vec<u8> = (0..16u8).map(|l| 16 - lag + l).collect();
+            let mask = f.func.dfg.immediates.push(ConstantData::from(&lanes[..]));
+            let v = f.ins().shuffle(back, here, mask);
+            self.bytes.insert((c, lag), v);
             return v;
         }
         let v = f.ins().load(types::I8X16, MemFlags::new().with_notrap(), self.base, 16 * c as i32 - 16 - i32::from(lag));
@@ -886,6 +252,23 @@ impl<'a> Lanes<'a> {
     /// Table `t`'s class bytes at chunk `c`, lag `lag`, shared by its classes.
     fn lookup(&mut self, f: &mut FunctionBuilder<'_>, t: usize, c: usize, lag: u8) -> Value {
         if let Some(&v) = self.lookups.get(&(t, c, lag)) {
+            return v;
+        }
+        // A table of high nibbles only (its low half all ones): one lookup, as simdjson's
+        // `byte_2_high`.
+        if self.native.tables[t].lo == [0xff; 16] {
+            let hi = self.high_at(f, c, lag);
+            let thi = match self.tables[t] {
+                Some((_, thi)) => thi,
+                None => {
+                    let thi = f.func.dfg.constants.insert(ConstantData::from(&self.native.tables[t].hi[..]));
+                    let thi = f.ins().vconst(types::I8X16, thi);
+                    self.tables[t] = Some((thi, thi));
+                    thi
+                }
+            };
+            let v = f.ins().swizzle(thi, hi);
+            self.lookups.insert((t, c, lag), v);
             return v;
         }
         let (lo, hi) = self.nibbles_at(f, c, lag);
@@ -971,7 +354,7 @@ impl<'a> Lanes<'a> {
     }
 
     /// The bytes `lo ..= lo + span` (wrapping) at chunk `c`, lag `lag`: one compare where `lo`
-    /// is zero or `span` is, else a subtract and a compare; made once.
+    /// is zero, `span` is, or the range runs to 0xff, else a subtract and a compare; made once.
     fn range(&mut self, f: &mut FunctionBuilder<'_>, lo: u8, span: u8, c: usize, lag: u8) -> Lane {
         if span == 255 {
             return Lane::Known(true);
@@ -983,6 +366,10 @@ impl<'a> Lanes<'a> {
         let v = if span == 0 {
             let s = self.splat(f, lo);
             f.ins().icmp(IntCC::Equal, b, s)
+        } else if u16::from(lo) + u16::from(span) == 0xff {
+            // Up to 0xff: one compare, as simdjson's `prev2 >= 0xe0` (its saturating subtract).
+            let s = self.splat(f, lo);
+            f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, b, s)
         } else {
             let d = if lo == 0 {
                 b
@@ -1009,11 +396,25 @@ impl<'a> Lanes<'a> {
             Some(&x) => x,
             None => {
                 let b = self.bytes(f, c, lag);
-                let x = (f.ins().band(b, self.nibble), f.ins().ushr_imm(b, 4));
+                let x = (f.ins().band(b, self.nibble), self.high_at(f, c, lag));
                 self.nibbles.insert((c, lag), x);
                 x
             }
         }
+    }
+
+    /// Chunk `c`'s high nibbles at lag `lag`, made once.
+    fn high_at(&mut self, f: &mut FunctionBuilder<'_>, c: usize, lag: u8) -> Value {
+        if let Some(&(_, h)) = self.nibbles.get(&(c, lag)) {
+            return h;
+        }
+        if let Some(&h) = self.highs.get(&(c, lag)) {
+            return h;
+        }
+        let b = self.bytes(f, c, lag);
+        let h = f.ins().ushr_imm(b, 4);
+        self.highs.insert((c, lag), h);
+        h
     }
 
     fn splat(&mut self, f: &mut FunctionBuilder<'_>, byte: u8) -> Value {
@@ -1030,12 +431,109 @@ impl<'a> Lanes<'a> {
     }
 
     /// The bytes with any of `bits` set in `v`. Where the backend tests bits in one instruction
-    /// (`BIT_TEST`: NEON's `vtst`, as the lean lexer's window reads its classes), the test
+    /// (`Options::bit_test`: NEON's `vtst`, as the lean lexer's window reads its classes), the test
     /// itself; else its complement, a compare with zero, the polarity free.
+    /// Whether value `x` is read by `prev(x, k)`s of one `k` only: no other value or output
+    /// reads it (`Prev`'s `lagged_only`).
+    fn only_prev(&mut self, x: usize) -> bool {
+        if let Some(&b) = self.only_prevs.get(&x) {
+            return b;
+        }
+        let mut ks = Vec::new();
+        let mut other = self.native.outputs.contains(&(x as u16));
+        for inst in &self.native.insts {
+            if inst.operands().contains(&x) {
+                match *inst {
+                    BlockInst::Prev(a, k) if usize::from(a) == x => ks.push(k),
+                    _ => other = true,
+                }
+            }
+        }
+        ks.dedup();
+        let b = !other && ks.len() == 1;
+        self.only_prevs.insert(x, b);
+        b
+    }
+
+    /// A pair of tables' AND at chunk `c`, lag `lag`: the byte before's classes and this
+    /// byte's, made once for every pair of their bits.
+    fn pair_and(&mut self, f: &mut FunctionBuilder<'_>, before: u16, table: u16, c: usize, lag: u8) -> Value {
+        if let Some(&v) = self.pairs.get(&(before, table, c, lag)) {
+            return v;
+        }
+        let p = self.lookup(f, usize::from(before), c, lag + 1);
+        let t = self.lookup(f, usize::from(table), c, lag);
+        let v = f.ins().band(p, t);
+        self.pairs.insert((before, table, c, lag), v);
+        v
+    }
+
+    /// Value `at` as bytes (decision 0405, simdjson's `special_cases ^ must_be_2_3_continuation`):
+    /// `(v, bits, combined, base)`, set where `v & bits` is nonzero, and `v` equal to `base`
+    /// outside `bits`.
+    /// - A pair: its tables' AND and its bits.
+    /// - An `xor` of a pair of one bit and any lane: that bit of the AND flipped where the lane
+    ///   is set (an `and`, an `eor`), the rest of the AND as it was.
+    /// - An `or` of two with no bit in common, from one AND: their bytes in one (none made where
+    ///   one is the AND itself, as simdjson's `special_cases`).
+    ///
+    /// `combined`: some `or` or `xor` was made so, its tests saved.
+    fn as_bytes(&mut self, f: &mut FunctionBuilder<'_>, at: usize, c: usize, lag: u8) -> Option<Bytes> {
+        if let Some(&v) = self.bytes_of.get(&(at, c, lag)) {
+            return v;
+        }
+        let o = |x: u16| usize::from(x);
+        let v = match self.native.insts[at] {
+            BlockInst::Pair { before, table, bits } => {
+                let v = self.pair_and(f, before, table, c, lag);
+                Some(Bytes { v, bits, combined: false, base: v })
+            }
+            BlockInst::Const(0) => Some(Bytes { v: self.zero16, bits: 0, combined: false, base: self.zero16 }),
+            BlockInst::Or(a, b) => match (self.as_bytes(f, o(a), c, lag), self.as_bytes(f, o(b), c, lag)) {
+                (Some(x), Some(y)) if x.bits == 0 => Some(y),
+                (Some(x), Some(y)) if y.bits == 0 => Some(x),
+                (Some(x), Some(y)) if x.bits & y.bits == 0 && x.base == y.base => {
+                    // Outside its bits each is the base: the two's XOR with the base is each
+                    // in its bits.
+                    let v = if x.v == x.base {
+                        y.v
+                    } else if y.v == y.base {
+                        x.v
+                    } else {
+                        let both = f.ins().bxor(x.v, y.v);
+                        f.ins().bxor(both, x.base)
+                    };
+                    Some(Bytes { v, bits: x.bits | y.bits, combined: true, base: x.base })
+                }
+                _ => None,
+            },
+            BlockInst::Xor(a, b) => {
+                let one = |r: Option<Bytes>| r.filter(|r| r.bits.count_ones() == 1);
+                let (x, other) = match one(self.as_bytes(f, o(a), c, lag)) {
+                    Some(x) => (Some(x), o(b)),
+                    None => (one(self.as_bytes(f, o(b), c, lag)), o(a)),
+                };
+                match x {
+                    Some(x) => {
+                        let y = self.get_at(f, other, c, lag);
+                        let y = self.polar(f, y, false);
+                        let sel = self.splat(f, x.bits);
+                        let flip = f.ins().band(y, sel);
+                        Some(Bytes { v: f.ins().bxor(x.v, flip), bits: x.bits, combined: true, base: x.base })
+                    }
+                    None => None,
+                }
+            }
+            _ => None,
+        };
+        self.bytes_of.insert((at, c, lag), v);
+        v
+    }
+
     fn none_of(&mut self, f: &mut FunctionBuilder<'_>, v: Value, bits: u8) -> Lane {
         let sel = self.splat(f, bits);
         let picked = f.ins().band(v, sel);
-        if BIT_TEST.load(std::sync::atomic::Ordering::Relaxed) {
+        if crate::native_cpu_codegen::options().bit_test.load(std::sync::atomic::Ordering::Relaxed) {
             return Lane::V(f.ins().icmp(IntCC::NotEqual, picked, self.zero16), false);
         }
         Lane::V(f.ins().icmp(IntCC::Equal, picked, self.zero16), true)
@@ -1072,6 +570,7 @@ impl<'a> Lanes<'a> {
     /// Its loads and lookups made already are kept, the values made from them made again.
     pub fn assuming(mut self, known: Rc<HashMap<usize, bool>>) -> Self {
         self.memo.clear();
+        self.bytes_of.clear();
         self.assume = Some(known);
         self
     }
@@ -1081,6 +580,7 @@ impl<'a> Lanes<'a> {
     pub fn unassuming(mut self, changed: &[bool]) -> Self {
         self.assume = None;
         self.memo.retain(|&(at, _, lag), _| lag != 0 || !changed[at]);
+        self.bytes_of.clear();
         self
     }
 
@@ -1094,10 +594,7 @@ impl<'a> Lanes<'a> {
         if let Some(&l) = self.memo.get(&(at, c, lag)) {
             return l;
         }
-        let lane = match self.plan.ascii[at] {
-            Some(b) if self.ascii => Lane::Known(b),
-            _ => self.make(f, at, c, lag),
-        };
+        let lane = self.make(f, at, c, lag);
         self.memo.insert((at, c, lag), lane);
         lane
     }
@@ -1136,9 +633,7 @@ impl<'a> Lanes<'a> {
                 self.none_of(f, b, 1 << k)
             }
             BlockInst::Pair { before, table, bits } => {
-                let p = self.lookup(f, usize::from(before), c, lag + 1);
-                let t = self.lookup(f, usize::from(table), c, lag);
-                let both = f.ins().band(p, t);
+                let both = self.pair_and(f, before, table, c, lag);
                 self.none_of(f, both, bits)
             }
             BlockInst::Not(a) => self.get_at(f, o(a), c, lag).not(),
@@ -1161,6 +656,8 @@ impl<'a> Lanes<'a> {
                 let (x, y) = (self.get_at(f, o(a), c, lag), self.get_at(f, o(b), c, lag));
                 Lane::and(f, x, y.not())
             }
+            // Pair rules ORed and XORed as bytes, tested once (`as_bytes`).
+            BlockInst::Or(..) | BlockInst::Xor(..) if let Some(Bytes { v, bits, combined: true, .. }) = self.as_bytes(f, at, c, lag) => self.none_of(f, v, bits),
             BlockInst::Or(a, b) => {
                 let (x, y) = (self.get_at(f, o(a), c, lag), self.get_at(f, o(b), c, lag));
                 Lane::and(f, x.not(), y.not()).not()
@@ -1170,14 +667,29 @@ impl<'a> Lanes<'a> {
                 Lane::xor(f, x, y)
             }
             BlockInst::Prev(a, k) => {
-                if c >= 2 {
-                    // simdjson's `prev<N>`: the chunk before's last `k` bytes, then this chunk's
-                    // first `16 - k`, one `ext`. Its positions are all at least `k`.
+                // simdjson's `prev<N>`: the chunk before's last `k` bytes, then this chunk's first
+                // `16 - k`, one `ext`. The first chunk's chunk before is chunk 0, the 16 bytes
+                // before the block (the previous block's last chunk, simdjson's `prev_input`),
+                // made as any chunk is; before a file they are zeros, read as no bits.
+                // A value that only `prev`s of this lag read, made from its own bytes: made from
+                // the bytes `k` back instead (`bytes`, an `ext` of the chunks in registers), as
+                // simdjson makes `prev2 >= 0xe0` from `prev<2>(input)` (decision 0417). An `ext`
+                // of its values would make it on five chunks, chunk 0 the fifth.
+                let lagged_only = lag == 0 && k < 16 && self.only_prev(o(a)) && reads_here(self.native, o(a), 0);
+                if !lagged_only && (c >= 2 || (c == 1 && lag == 0 && reads_here(self.native, o(a), 0))) {
                     let (back, here) = (self.get_at(f, o(a), c - 1, lag), self.get_at(f, o(a), c, lag));
-                    return self.ext(f, back, here, k);
+                    let v = self.ext(f, back, here, k);
+                    if c == 1
+                        && self.plan.at_zero[o(a)]
+                        && let Some(cut) = self.from(f, c, lag, k)
+                    {
+                        return Lane::and(f, v, cut);
+                    }
+                    return v;
                 }
-                // The first chunk: the chunk before it at this lag would need bytes before the
-                // window, so `a` is made `k` bytes further back instead.
+                // The first chunk of a value read `lag` back, or of one that reads bytes back
+                // itself: its chunk before would need bytes before the window, so `a` is made `k`
+                // bytes further back instead.
                 let v = self.get_at(f, o(a), c, lag + k);
                 // Before the stream a `prev` reads no bits: where `a` may hold on the zeros
                 // before a file, cut this value's positions less than `k` (a first block).
@@ -1276,6 +788,47 @@ impl<'a> Lanes<'a> {
         }
     }
 
+    /// Whether any lane of values `xs` in the block's four chunks is set, as a word nonzero
+    /// where one is: the chunks ORed, then the vector's two halves, no reduction to bits. A value made as bytes (`as_bytes`) is ORed as its bytes, untested,
+    /// as simdjson ORs its error bytes into its error register: a nonzero byte is a set lane.
+    pub fn any_of(&mut self, f: &mut FunctionBuilder<'_>, xs: &[usize]) -> Sym {
+        match self.any_bytes(f, xs) {
+            None => Sym::Known(0),
+            Some(v) => {
+                let halves = f.ins().bitcast(types::I64X2, MemFlags::new().with_endianness(cranelift_codegen::ir::Endianness::Little), v);
+                let (lo, hi) = (f.ins().extractlane(halves, 0), f.ins().extractlane(halves, 1));
+                Sym::Value(f.ins().bor(lo, hi), false)
+            }
+        }
+    }
+
+    /// Values `xs` in the block's four chunks ORed on the vectors (`any_of`): a byte nonzero
+    /// where a lane is set, unreduced, for simdjson's error register (decision 0406). `None`:
+    /// no lane can be.
+    pub fn any_bytes(&mut self, f: &mut FunctionBuilder<'_>, xs: &[usize]) -> Option<Value> {
+        let mut parts = Vec::new();
+        for &x in xs {
+            for c in 1..5 {
+                let lane = match self.as_bytes(f, x, c, 0) {
+                    Some(b) if b.bits == 0xff => Lane::V(b.v, false),
+                    Some(b) if b.bits != 0 => {
+                        let sel = self.splat(f, b.bits);
+                        Lane::V(f.ins().band(b.v, sel), false)
+                    }
+                    Some(_) => Lane::Known(false),
+                    None => self.get(f, x, c),
+                };
+                parts.push(lane);
+            }
+        }
+        if parts.iter().any(|p| matches!(p, Lane::Known(true))) {
+            return Some(self.splat(f, 0xff));
+        }
+        let vs: Vec<Value> = parts.iter().filter(|p| matches!(p, Lane::V(..))).map(|&p| self.polar(f, p, false)).collect();
+        let (&first, rest) = vs.split_first()?;
+        Some(rest.iter().fold(first, |acc, &v| f.ins().bor(acc, v)))
+    }
+
     /// The block's four chunks of a value as a 64-bit mask, complemented as they are.
     pub fn mask(&mut self, f: &mut FunctionBuilder<'_>, parts: &[Lane], weights: Value) -> Sym {
         if let Some(Lane::Known(b)) = parts.first().copied()
@@ -1292,12 +845,15 @@ impl<'a> Lanes<'a> {
 
 /// Whether the block's bytes, and the 16 before it when a value reads them, are all ASCII: the
 /// full body's one branch. Gives the test and the chunks it loaded, for the bodies after it.
-pub fn all_ascii(f: &mut FunctionBuilder<'_>, native: &BlockNative, plan: &Plan, base: Value) -> (Value, [Option<Value>; 5]) {
-    let back = plan.before || native.insts.iter().any(|i| matches!(i, BlockInst::Pair { .. } | BlockInst::PlaneBefore(_)));
+pub fn all_ascii(f: &mut FunctionBuilder<'_>, native: &BlockNative, plan: &Plan, base: Value, chunk0: Option<Value>) -> (Value, [Option<Value>; 5]) {
+    let back = reads_before(native, plan);
     let mut bytes = [None; 5];
     let mut any: Option<Value> = None;
     for (c, slot) in bytes.iter_mut().enumerate().skip(if back { 0 } else { 1 }) {
-        let b = f.ins().load(types::I8X16, MemFlags::new().with_notrap(), base, 16 * c as i32 - 16);
+        let b = match chunk0 {
+            Some(v) if c == 0 => v,
+            _ => f.ins().load(types::I8X16, MemFlags::new().with_notrap(), base, 16 * c as i32 - 16),
+        };
         *slot = Some(b);
         any = Some(match any {
             None => b,

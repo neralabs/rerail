@@ -1,4 +1,5 @@
 .policy "next-no-before-interactive-script-outside-document" revision 4
+.engine "0.3.0"
 .description "Use the beforeInteractive strategy of next/script only in pages/_document or the app directory; elsewhere it cannot run before hydration."
 .language typescript
 .mode steer
@@ -18,5 +19,5 @@
     suppress biome "lint/correctness/noBeforeInteractiveScriptOutsideDocument"
 before(o) :- tag_of(o, x), docof(o, d), default_import(d, "next/script", x),
     attr_plain(o, "strategy", "beforeInteractive"), doc(d, p, _), !glob("{app/**,**/app/**}", p), !document_page(d).
-.decl document_page(d: number)  // path.parse(split('pages', 2)[1]).name starts with _document
+.decl document_page(d: doc)  // path.parse(split('pages', 2)[1]).name starts with _document
 document_page(d) :- pages_rest(d, r), document_name(r).

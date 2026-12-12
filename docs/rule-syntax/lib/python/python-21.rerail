@@ -17,18 +17,24 @@
 .decl pth_escape(s: node)
 pth_escape(s) :- child(s, e, _), kind(e, "escape_sequence").
 pth_escape(s) :- kind(s, "string"), contains("\\", s).
-.decl pth_type_source(c: node, f: node)
-pth_type_source(c, f) :- typedef_node(c), parsed_in(c, s), kind(s, "string"), !pth_escape(s),
+.decl pth_type_source_at(c: node, f: node, s: node)
+pth_type_source_at(c, f, s) :- typedef_node(c), parsed_in(c, s), kind(s, "string"), !pth_escape(s),
     field(c, "function", g), unparen(g, f).
-pth_type_source(c, f) :- typedef_node(c), parsed_in(c, s), kind(s, "concatenated_string"),
+pth_type_source_at(c, f, s) :- typedef_node(c), parsed_in(c, s), kind(s, "concatenated_string"),
     field(c, "function", g), unparen(g, f), name(f, n), child(s, p, _), kind(p, "string"), !pth_escape(p),
     str(p, x), contains(n, x), contains("(", x).
+.decl pth_type_source(c: node, f: node)
+pth_type_source(c, f) :- pth_type_source_at(c, f, _).
 
+.decl pth_checked_call_file(c: node, q: symbol, f: node)
+pth_checked_call_file(c, q, f) :- pth_call(c, q, f), !in_string_ann(c).
+.decl pth_checked_call_str(c: node, q: symbol, f: node, s: node)
+pth_checked_call_str(c, q, f, s) :- pth_type_source_at(c, f, s), ruff_qual(f, q).
 .decl pth_checked_call(c: node, q: symbol, f: node)
-pth_checked_call(c, q, f) :- pth_call(c, q, f), !in_string_ann(c).
+pth_checked_call(c, q, f) :- pth_checked_call_file(c, q, f).
 // Relations that range over a file do not enter a parsed string. Keep the typedef_node anchor in the clause that
 // recognizes the call rather than joining it to pth_call afterward.
-pth_checked_call(c, q, f) :- pth_type_source(c, f), ruff_qual(f, q).
+pth_checked_call(c, q, f) :- pth_checked_call_str(c, q, f, _).
 
 // Argument helpers for calls in parsed strings. Aggregates do not range over those trees, so `pth_type_many`
 // detects a second argument explicitly.
@@ -44,7 +50,11 @@ pth_type_arg(al, x, a) :- pth_type_item(al, i), !pth_type_many(al), kind(i, "key
     field(i, "name", n), text(n, x), field(i, "value", v), unparen(v, a).
 pth_type_arg(g, x, g) :- pth_slot(x, 0), typedef_node(g), kind(g, "generator_expression").
 
-.decl pth_checked_single_arg(c: node, q: symbol, x: symbol, f: node, a: node)
-pth_checked_single_arg(c, q, x, f, a) :- single_arg(c, q, x, f, a), !in_string_ann(c).
-pth_checked_single_arg(c, q, x, f, a) :- pth_checked_call(c, q, f), typedef_node(c),
+.decl pth_checked_single_arg_file(c: node, q: symbol, x: symbol, f: node, a: node)
+pth_checked_single_arg_file(c, q, x, f, a) :- single_arg(c, q, x, f, a), !in_string_ann(c).
+.decl pth_checked_single_arg_str(c: node, q: symbol, x: symbol, f: node, a: node, s: node)
+pth_checked_single_arg_str(c, q, x, f, a, s) :- pth_checked_call_str(c, q, f, s), typedef_node(c),
     field(c, "arguments", al), typedef_node(al), pth_type_arg(al, x, a).
+.decl pth_checked_single_arg(c: node, q: symbol, x: symbol, f: node, a: node)
+pth_checked_single_arg(c, q, x, f, a) :- pth_checked_single_arg_file(c, q, x, f, a).
+pth_checked_single_arg(c, q, x, f, a) :- pth_checked_single_arg_str(c, q, x, f, a, _).

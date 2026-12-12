@@ -37,9 +37,18 @@ impl<'a> P<'a> {
     /// An expression whose operators all bind tighter than `min`.
     pub(super) fn expr(&mut self, min: u8) -> R<u32> {
         self.deeper()?;
+        let kw = if self.i == self.kw_at {
+            self.kw_at = usize::MAX;
+            Some(std::mem::replace(&mut self.kw_depth, self.depth))
+        } else {
+            None
+        };
         let m = self.mark();
         let at = self.t.mark_child(m);
         let r = self.expr_in(m, min);
+        if let Some(k) = kw {
+            self.kw_depth = k;
+        }
         self.depth -= 1;
         r?;
         self.t.unmark(m);
@@ -66,7 +75,10 @@ impl<'a> P<'a> {
     }
 
     fn expr_in(&mut self, m: Mark, min: u8) -> R<()> {
-        self.unary(m, min)?;
+        let stmt_expr = std::mem::replace(&mut self.stmt_expr, false);
+        let is_prefix = matches!(self.peek(), T::PlusPlus | T::MinusMinus | T::Minus | T::Plus | T::Bang);
+        self.unary(m, min, stmt_expr)?;
+        let mut wrapped = false;
         loop {
             let t = self.tok();
             if t.nl && self.ends() {
@@ -74,8 +86,25 @@ impl<'a> P<'a> {
             }
             // A generic call or navigation over what is read since `m` (an operand's, deferred to
             // here: see `postfix`).
-            if t.kind == T::Lt && min <= prec::COMPARISON && self.generic_suffix(m)? {
-                self.postfix(m, usize::MAX, true)?;
+            if t.kind == T::Lt && min <= prec::COMPARISON && self.generic_suffix(m, min == prec::COMPARISON)? {
+                let next_postfix = {
+                    let nt = self.tok();
+                    !(nt.nl && self.ends())
+                        && matches!(
+                            nt.kind,
+                            T::LBracket | T::Dot | T::QuestionDot | T::ColonColon | T::PlusPlus | T::MinusMinus | T::BangBang
+                        )
+                };
+                if stmt_expr && (wrapped || is_prefix) && !next_postfix {
+                    return self.refuse();
+                }
+                self.postfix(m, usize::MAX, true, min == prec::COMPARISON)?;
+                if (wrapped || is_prefix) && {
+                    let t = self.tok();
+                    !(t.nl && self.ends()) && t.kind == T::Name && (t.tick || ident_word(t.word) || self.kw_name(t))
+                } {
+                    return self.refuse();
+                }
                 continue;
             }
             let (kind, p) = match t.kind {
@@ -91,12 +120,15 @@ impl<'a> P<'a> {
                 T::Name if !t.tick && (t.word == w::IN || t.word == w::IS) => (K::CheckExpression, prec::CHECK),
                 T::Name if !t.tick && t.word == w::AS => (K::AsExpression, prec::AS),
                 T::Name if t.tick || ident_word(t.word) => (K::InfixExpression, prec::INFIX),
+                // A keyword as an infix name where keywords are names (not `in`, `is`, `as`).
+                T::Name if self.kw_name(t) => (K::InfixExpression, prec::INFIX),
                 _ => return Ok(()),
             };
             if p <= min {
                 return Ok(());
             }
             let n = self.t.wrap(m, kind, f::NONE);
+            wrapped = true;
             match kind {
                 K::CheckExpression => {
                     if self.peek() == T::Bang {
@@ -107,40 +139,186 @@ impl<'a> P<'a> {
                         self.expr(p)?;
                     } else {
                         self.tk(K::TIs)?;
+                        if self.is_word(w::DYNAMIC) && self.kind_at(1) == T::Dot {
+                            self.tk(K::TDynamic)?;
+                            self.close(n);
+                            while self.peek() == T::Dot {
+                                self.navigation(m)?;
+                            }
+                            continue;
+                        }
+                        if self.split_type(m, n)? {
+                            continue;
+                        }
+                        let ty_start = self.i;
                         self.ty()?;
-                        self.type_args_at_line_end()?;
+                        // At bare EOF, a dotted type ending in `.ident` (no trailing `<...>` or `?`)
+                        // resolves to `navigation_expression` over `check_expression` in
+                        // tree-sitter-kotlin's GLR accept (`Oct is cons. ir`, `p is Sik\n.Aa.ereh`).
+                        if self.peek() == T::Eof
+                            && self.i >= ty_start + 3
+                            && self.toks[self.i - 2].kind == T::Dot
+                            && self.toks[self.i - 1].kind == T::Name
+                        {
+                            return self.refuse();
+                        }
                     }
                 }
                 K::AsExpression => {
                     self.as_operator()?;
+                    if self.split_type(m, n)? {
+                        continue;
+                    }
+                    let ty_start = self.i;
                     self.ty()?;
-                    self.type_args_at_line_end()?;
+                    if self.peek() == T::Eof
+                        && self.i >= ty_start + 3
+                        && self.toks[self.i - 2].kind == T::Dot
+                        && self.toks[self.i - 1].kind == T::Name
+                    {
+                        return self.refuse();
+                    }
                 }
                 K::InfixExpression => {
-                    self.simple_identifier()?;
+                    if self.kw_name(t) {
+                        self.leaf(K::SimpleIdentifier, f::NONE)?;
+                    } else {
+                        self.simple_identifier()?;
+                    }
+                    // `a op@b`: `@` touching the infix name lexes as a `label` token (`op@`)
+                    // in tree-sitter-kotlin rather than infix operator + `@b` annotation.
+                    if self.peek() == T::At && self.tok().start == self.t.last_end {
+                        return self.refuse();
+                    }
                     self.expr(p)?;
                 }
                 _ => {
                     let k = punct(t.kind).expect("an operator");
                     self.tk(k)?;
                     self.expr(p)?;
+                    // Chained `<` comparisons (`a > b < c`, `a < b < c`) trigger tree-sitter-kotlin's
+                    // GLR `<` conflict and associate right-to-left there; refuse and fall back.
+                    if kind == K::ComparisonExpression && self.peek() == T::Lt && !(self.tok().nl && self.ends()) {
+                        return self.refuse();
+                    }
                 }
             }
             self.close(n);
         }
     }
 
-    /// Refused: a type closing its type arguments at a line's end, a generic call's name and `<`
-    /// on the next. tree-sitter's GLR parse keeps the reading where the type's `<` and `>` are
-    /// comparisons (the next line their operand), and which reading it takes depends on more than
-    /// this parser follows.
-    fn type_args_at_line_end(&mut self) -> R<()> {
-        let t = self.tok();
-        let closed = self.src[..t.start as usize].iter().rev().find(|c| !c.is_ascii_whitespace()) == Some(&b'>');
-        if closed && t.nl && t.kind == T::Name && self.kind_at(1) == T::Lt {
-            return self.refuse();
+    /// After `as`, `as?` or `is` (node `n` open since `m`): its type, where tree-sitter splits it
+    /// (`as_split`): `x as a`, the rest navigations over it (closing `n`), then a call's type
+    /// arguments where `(` or `{` starts the next line; else the comparisons are the operator
+    /// loop's, over all the operation at their precedence. Whether it split.
+    fn split_type(&mut self, m: Mark, n: crate::tw::Node) -> R<bool> {
+        let Some((split, j)) = self.as_split(0) else { return Ok(false) };
+        let at = self.i + j;
+        if let Split::Compare = split
+            && !self.split_operand_reads(j) {
+                return Ok(false);
+            }
+        let stop = std::mem::replace(&mut self.type_stop, self.i + 1);
+        let r = self.ty();
+        self.type_stop = stop;
+        r?;
+        self.close(n);
+        while self.peek() == T::Dot {
+            self.navigation(m)?;
         }
-        Ok(())
+        if let Split::Compare = split {
+            // The operand's keywords are names when the loop reads it.
+            self.kw_at = at;
+        }
+        if let Split::Call = split {
+            let c = self.t.wrap(m, K::CallExpression, f::NONE);
+            let s = self.open(K::CallSuffix);
+            self.type_arguments()?;
+            if self.peek() == T::LParen {
+                self.value_arguments()?;
+                if !self.no_lambda && self.lambda_ahead() {
+                    self.annotated_lambda()?;
+                }
+            } else {
+                self.annotated_lambda()?;
+            }
+            self.close(s);
+            self.close(c);
+            self.postfix(m, usize::MAX, false, false)?;
+        }
+        Ok(true)
+    }
+
+    /// After `as` (`k` tokens ahead): whether tree-sitter splits the type `a.b.C<T>` (one name or
+    /// path as its argument, `>` at the line's end; probed). A declaration on the next line, a
+    /// token no expression starts with, an argument of more than names, or a name alone keep the
+    /// type.
+    fn as_split(&mut self, k: usize) -> Option<(Split, usize)> {
+        let mut j = k;
+        if !self.is_ident_at(j) {
+            return None;
+        }
+        let mut dots = 0;
+        while self.kind_at(j + 1) == T::Dot && self.is_ident_at(j + 2) && !self.peek_at(j + 1).nl {
+            j += 2;
+            dots += 1;
+        }
+        if dots == 0 || self.kind_at(j + 1) != T::Lt || !self.is_ident_at(j + 2) {
+            return None;
+        }
+        j += 2;
+        while self.kind_at(j + 1) == T::Dot && self.is_ident_at(j + 2) {
+            j += 2;
+        }
+        if self.kind_at(j + 1) != T::Gt {
+            return None;
+        }
+        let nx = self.peek_at(j + 2);
+        if !nx.nl {
+            return None;
+        }
+        match nx.kind {
+            T::LParen | T::LBrace => Some((Split::Call, j + 2)),
+            T::Name | T::Int | T::Hex | T::Bin | T::Real | T::Char | T::Str | T::Minus | T::Plus | T::Bang | T::PlusPlus | T::MinusMinus | T::At => Some((Split::Compare, j + 2)),
+            _ => None,
+        }
+    }
+
+    /// Whether the next line, from `k` tokens ahead, reads as the split's comparison operand to
+    /// the statement's end (tree-sitter's comparison reading survives only then): a trial read,
+    /// rewound. In it, as tree-sitter lexes it where only a name is valid, a keyword no expression
+    /// starts with is a name (`for (…) {}` a call, `class D` an infix that fails).
+    fn split_operand_reads(&mut self, k: usize) -> bool {
+        let key = self.i + k;
+        if let Some(&cached) = self.split_memo.get(&key) {
+            return cached;
+        }
+        let saved = (self.t.save(), self.i, self.depth, self.far, self.stmt, self.cx, self.asi_memo, self.no_lambda, self.type_stop, self.kw_depth);
+        self.i += k;
+        self.kw_at = self.i;
+        let r = self.expr(prec::COMPARISON);
+        self.kw_at = usize::MAX;
+        let ok = r.is_ok() && {
+            let t = self.tok();
+            t.nl || matches!(t.kind, T::Semi | T::RBrace | T::Eof)
+        };
+        let (t, i, depth, far, stmt, cx, asi, nl, ts, kw) = saved;
+        self.t.rewind(t);
+        (self.i, self.depth, self.far, self.stmt, self.cx, self.asi_memo, self.no_lambda, self.type_stop, self.kw_depth) = (i, depth, far, stmt, cx, asi, nl, ts, kw);
+        self.split_memo.insert(key, ok);
+        ok
+    }
+
+    /// Whether a keyword is read as a name here (`kw_depth`): one no expression starts with.
+    #[inline]
+    fn kw_name(&self, t: crate::lex::Tok) -> bool {
+        self.depth == self.kw_depth
+            && t.kind == T::Name
+            && !t.tick
+            && t.word != 0
+            && t.word < w::SOFT
+            && !ident_word(t.word)
+            && !matches!(t.word, w::TRUE | w::FALSE | w::NULL | w::THIS | w::SUPER | w::IF | w::WHEN | w::TRY | w::RETURN | w::THROW | w::BREAK | w::CONTINUE | w::OBJECT | w::FUN)
     }
 
     /// `as` or `as?` (one token where the `?` touches it).
@@ -166,19 +344,39 @@ impl<'a> P<'a> {
 
     /// A prefix operator, an annotation or label before an expression, a spread, or a primary
     /// expression and its suffixes.
-    fn unary(&mut self, m: Mark, min: u8) -> R<()> {
+    fn unary(&mut self, m: Mark, min: u8, stmt_expr: bool) -> R<()> {
         let t = self.tok();
         match t.kind {
             T::PlusPlus | T::MinusMinus | T::Minus | T::Plus | T::Bang => {
                 let n = self.open(K::PrefixExpression);
                 self.tk(punct(t.kind).expect("an operator"))?;
-                self.expr(prec::PREFIX)?;
+                self.prefix_depth += 1;
+                let r = self.expr(prec::PREFIX);
+                let deep = self.prefix_depth >= 4;
+                self.prefix_depth -= 1;
+                r?;
                 self.close(n);
+                // Deep prefix chains before `<` (`+++...+++A<v`) hit tree-sitter-kotlin's GLR
+                // stack/version limit on `<` and keep `<` inside the prefix expression.
+                if deep && self.peek() == T::Lt {
+                    return self.refuse();
+                }
                 Ok(())
             }
             T::At => {
                 let n = self.open(K::PrefixExpression);
                 self.annotation_node()?;
+                // At statement start, chained annotations (`@a @b x`) or an annotation followed
+                // by a modifier keyword (`@cl\rsealed`) reduce through `_statement_annotation`
+                // as flat siblings rather than `prefix_expression` in tree-sitter-kotlin.
+                if stmt_expr {
+                    let next = self.tok();
+                    if next.kind == T::At
+                        || (next.kind == T::Name && !next.tick && super::decl::is_modifier(next.word))
+                    {
+                        return self.refuse();
+                    }
+                }
                 self.expr(0)?;
                 self.close(n);
                 Ok(())
@@ -199,7 +397,7 @@ impl<'a> P<'a> {
             }
             _ => {
                 self.primary()?;
-                self.postfix(m, usize::MAX, min <= prec::COMPARISON)
+                self.postfix(m, usize::MAX, min <= prec::COMPARISON, min == prec::COMPARISON)
             }
         }
     }
@@ -243,11 +441,12 @@ impl<'a> P<'a> {
 
     /// A call or navigation with type arguments (`<` next) over what is read since `m`, where the
     /// type arguments close before what such a suffix continues with: whether it was read.
-    fn generic_suffix(&mut self, m: Mark) -> R<bool> {
+    fn generic_suffix(&mut self, m: Mark, in_comparison: bool) -> R<bool> {
         let Some(e) = self.type_args_end(0) else { return Ok(false) };
         match self.kind_at(e) {
             T::LParen => self.call(m, true)?,
             T::LBrace if !self.no_lambda => self.call(m, true)?,
+            T::ColonColon if in_comparison => return Ok(false),
             T::Dot | T::QuestionDot | T::ColonColon => self.navigation(m)?,
             _ => return Ok(false),
         }
@@ -260,7 +459,7 @@ impl<'a> P<'a> {
     /// comparison, tree-sitter's GLR parse keeps the reading where `<` is a comparison's, the operand
     /// reduced first, and the type arguments end up over the whole operation
     /// (`a ?: f<T>()` is `call(elvis(a, f), <T>())`), its symbol the lower.
-    pub(super) fn postfix(&mut self, m: Mark, limit: usize, generic: bool) -> R<()> {
+    pub(super) fn postfix(&mut self, m: Mark, limit: usize, generic: bool, in_comparison: bool) -> R<()> {
         loop {
             if self.i >= limit {
                 return Ok(());
@@ -274,7 +473,7 @@ impl<'a> P<'a> {
                 T::LBrace if !self.no_lambda => self.call(m, false)?,
                 T::Name if !self.no_lambda && self.label_ahead() && self.kind_at(2) == T::LBrace => self.call(m, false)?,
                 T::Lt if generic => {
-                    if !self.generic_suffix(m)? {
+                    if !self.generic_suffix(m, in_comparison)? {
                         return Ok(());
                     }
                 }
@@ -423,6 +622,7 @@ impl<'a> P<'a> {
                 self.close(n);
                 Ok(())
             }
+            T::Name if self.kw_name(t) => self.leaf(K::SimpleIdentifier, f::NONE).map(|_| ()),
             T::Name if !t.tick => match t.word {
                 w::TRUE | w::FALSE => {
                     let n = self.open(K::BooleanLiteral);
@@ -441,10 +641,22 @@ impl<'a> P<'a> {
                 w::DATA if self.is_word_at(1, w::OBJECT) => self.object_literal(),
                 w::FUN => self.anonymous_function(),
                 w::SUSPEND if self.is_word_at(1, w::FUN) => self.anonymous_function(),
-                _ if self.kind_at(1) == T::ColonColon && ident_word(t.word) => self.callable_reference(),
+                _ if self.kind_at(1) == T::ColonColon && ident_word(t.word) => {
+                    // At bare EOF, tree-sitter-kotlin's GLR accept resolves `ident::member` to
+                    // `navigation_expression` instead of `callable_reference`.
+                    if self.kind_at(3) == T::Eof {
+                        return self.refuse();
+                    }
+                    self.callable_reference()
+                }
                 _ => self.simple_identifier().map(|_| ()),
             },
-            T::Name if self.kind_at(1) == T::ColonColon => self.callable_reference(),
+            T::Name if self.kind_at(1) == T::ColonColon => {
+                if self.kind_at(3) == T::Eof {
+                    return self.refuse();
+                }
+                self.callable_reference()
+            }
             T::Name => self.simple_identifier().map(|_| ()),
             _ => self.refuse(),
         }
@@ -469,11 +681,19 @@ impl<'a> P<'a> {
             _ => K::BinLiteral,
         };
         let s = self.peek_at(1);
-        let suffix = if s.kind == T::Name && s.start == t.end && !s.tick {
-            match &self.src[s.start as usize..s.end as usize] {
-                b"L" => Some(true),
-                b"u" | b"U" | b"uL" | b"UL" => Some(false),
-                _ => return self.refuse(),
+        let suffix = if s.kind == T::Name && !s.tick {
+            if s.start == t.end {
+                match &self.src[s.start as usize..s.end as usize] {
+                    b"L" => Some(true),
+                    b"u" | b"U" | b"uL" | b"UL" => Some(false),
+                    _ => return self.refuse(),
+                }
+            } else if !s.nl && matches!(&self.src[s.start as usize..s.end as usize], b"L" | b"u" | b"U" | b"uL" | b"UL") {
+                // `long_literal` / `unsigned_literal` in tree-sitter-kotlin are plain `seq` (not
+                // `token.immediate`), so `0 u` / `0 L` with spaces parse as suffixed literals; refuse.
+                return self.refuse();
+            } else {
+                None
             }
         } else {
             None
@@ -531,6 +751,7 @@ impl<'a> P<'a> {
         let triple = src[i..].starts_with(b"\"\"\"");
         i += if triple { 3 } else { 1 };
         let at = |k: usize| src.get(k).copied().unwrap_or(0);
+        let mut interpolated = false;
         // One scanner call from `i` a step: a piece, or the end.
         let end = 'string: loop {
             let mut j = i;
@@ -555,7 +776,9 @@ impl<'a> P<'a> {
                     let starts = match at(j) {
                         b'{' | b'_' => true,
                         c if c.is_ascii_alphabetic() => true,
-                        c if c >= 0x80 => crate::lex::decode(src, j).is_some_and(|(ch, _)| ch.is_alphabetic()),
+                        // `tree-sitter-kotlin-sg`'s C scanner uses locale-dependent `iswalpha`;
+                        // refuse non-ASCII bytes after `$` in strings to avoid C-locale drift.
+                        c if c >= 0x80 => return self.refuse(),
                         _ => false,
                     };
                     if total >= prefix && starts {
@@ -570,6 +793,7 @@ impl<'a> P<'a> {
                             }
                             self.t.leaf(K::InterpolationExpressionStart, f::NONE, i as u32, j as u32 + 1);
                             i = self.interpolation(j + 1)?;
+                            interpolated = true;
                         } else {
                             self.t.leaf(K::InterpolationIdentifierStart, f::NONE, i as u32, j as u32);
                             let (e, _) = self.lx.name_end(j)?;
@@ -641,14 +865,18 @@ impl<'a> P<'a> {
                     }
                     break 'string j + 1;
                 }
-                j += char_len(src, j);
+                // Content to the next `"`, `\\` or `$` (the block masks' string stops).
+                j = self.lx.blocks.string_stop(j + 1);
                 has = true;
             }
         };
         // The interpolations' tokens out of the buffer: the string is one token, as the indices
-        // read ahead of it count it.
+        // read ahead of it count it. Without an interpolation's, the tokens read after it are
+        // those lexed from its end already.
         self.i = base;
-        self.relex_at(end);
+        if interpolated || end != t.end as usize {
+            self.relex_at(end);
+        }
         self.t.last_end = end as u32;
         self.t.close_at(n, end as u32);
         Ok(())
@@ -828,6 +1056,8 @@ impl<'a> P<'a> {
                     self.tk(K::TAt)?;
                     self.leaf(K::TypeIdentifier, f::NONE)?;
                 }
+            } else if self.peek() == T::Lt {
+                return self.refuse();
             }
         }
         self.close(n);
@@ -1071,7 +1301,8 @@ impl<'a> P<'a> {
                             match self.peek_at(j).kind {
                                 T::LParen | T::LBrace | T::LBracket => d += 1,
                                 T::RParen | T::RBrace | T::RBracket => {
-                                    d -= 1;
+                                    let Some(next) = d.checked_sub(1) else { return self.refuse() };
+                                    d = next;
                                     if d == 0 {
                                         break;
                                     }
@@ -1108,7 +1339,7 @@ impl<'a> P<'a> {
         let m = self.mark();
         self.primary()?;
         if call_end > 0 {
-            self.postfix(m, limit, true)?;
+            self.postfix(m, limit, true, false)?;
         }
         self.t.unmark(m);
         // The suffixes after it, flat.
@@ -1157,4 +1388,13 @@ fn char_len(src: &[u8], j: usize) -> usize {
         c if c >= 0xe0 => 3,
         _ => 2,
     }
+}
+
+/// How tree-sitter reads `x as a.b.C<T>` at a line's end (`P::as_split`).
+#[derive(Clone, Copy)]
+enum Split {
+    /// `C<T>` and the next line a call (`(…)` or `{ … }`).
+    Call,
+    /// `C < T > next`: two comparisons.
+    Compare,
 }

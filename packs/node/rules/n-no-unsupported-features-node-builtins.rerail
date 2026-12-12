@@ -1,4 +1,5 @@
 .policy "n-no-unsupported-features-node-builtins" revision 4
+.engine "0.3.0"
 .description "Use only the Node.js built-in APIs that every Node.js version in the package's engines.node range provides, or raise that range."
 .language typescript
 .mode steer
@@ -21,7 +22,7 @@
 .decl use(at: node, api: symbol, how: symbol)
 use(at, p, how) :- api_use(at, p, how), tabled(p, how), !ignored(p).
 use(e, p, "read") :- export_all(e, m), tabled(p, "read"), match("(?<pm>[^#]+)#[^.]+", p), pm = m, !ignored(p).
-.decl tabled(api: symbol, how: symbol)
+.decl tabled(api: symbol, how: symbol) staged
 tabled(p, how) :- api_since(p, how, _).
 tabled(p, how) :- api_never(p, how).
 // ignores lists names as the plugin spells them: "fs.promises.readFile", "process.getBuiltinModule"; "fs" covers
@@ -31,18 +32,18 @@ ignored(p) :- tabled(p, _), option("ignores", i), @replace_all(@replace_all(p, "
 
 // range_of(api, how, kind, since, r): kind "supported" or "experimental", since the latest such release, r the
 // range: ("process.getBuiltinModule", "read", "supported", "22.3.0", ">=22.3.0 || ^20.16.0").
-.decl range_of(api: symbol, how: symbol, kind: symbol, since: symbol, r: symbol)
+.decl range_of(api: symbol, how: symbol, kind: symbol, since: symbol, r: symbol) staged
 range_of(p, how, k, s, cat(cat(">=", s), bs)) :- first(p, how, k, s),
     bs = join x by b sep "" : { also(p, how, k, b), x = cat(" || ^", b) }, @semver_valid(cat(cat(">=", s), bs)) = 1.
-.decl first(api: symbol, how: symbol, kind: symbol, v: symbol)
+.decl first(api: symbol, how: symbol, kind: symbol, v: symbol) staged
 first(p, how, "supported", v) :- api_since(p, how, v).
 first(p, how, "experimental", v) :- api_experimental_since(p, how, v).
-.decl also(api: symbol, how: symbol, kind: symbol, v: symbol)
+.decl also(api: symbol, how: symbol, kind: symbol, v: symbol) staged
 also(p, how, "supported", v) :- api_backport(p, how, v).
 also(p, how, "experimental", v) :- api_experimental_backport(p, how, v).
 // basis(api, how, kind): allowExperimental judges an API that has experimental releases by those alone, as the
 // plugin does (it then never looks at the supported ones); every other API by its supported releases.
-.decl basis(api: symbol, how: symbol, kind: symbol)
+.decl basis(api: symbol, how: symbol, kind: symbol) staged
 basis(p, how, "experimental") :- trial(p, how).
 basis(p, how, "supported") :- tabled(p, how), !trial(p, how).
 .decl trial(api: symbol, how: symbol)

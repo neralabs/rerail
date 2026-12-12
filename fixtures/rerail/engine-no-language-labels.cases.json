@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_exec/src/a.rs",
+      "content": "fn f(lang: &str) {\n    if lang == \"python\" { return; }\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_exec/src/a.rs",
+      "content": "fn f() -> &'static str {\n    \"bootstrap-l0\"\n}\n"
+    }
+  ]
+}

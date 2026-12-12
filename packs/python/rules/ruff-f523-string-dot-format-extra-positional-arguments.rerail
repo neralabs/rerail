@@ -1,4 +1,5 @@
 .policy "ruff-f523-string-dot-format-extra-positional-arguments" revision 2
+.engine "0.3.0"
 .description "Remove positional arguments to str.format() that no placeholder in the string uses; they are silently ignored."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "sqlfluff-st02-structure-simple-case" revision 2
+.engine "0.3.0"
 .description "Replace a single-branch SQL CASE that only returns TRUE/FALSE or fills in a NULL with the condition itself or COALESCE."
 .language sql
 .mode steer

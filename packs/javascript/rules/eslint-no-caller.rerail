@@ -1,4 +1,5 @@
 .policy "eslint-no-caller" revision 3
+.engine "0.3.0"
 .description "Don't use arguments.callee or arguments.caller; they are deprecated and throw in strict mode."
 .language typescript
 .mode steer

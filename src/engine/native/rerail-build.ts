@@ -98,10 +98,16 @@ export function contentStoreOverride(): string | undefined {
 
 /**
  * What the engine writes beside a content store, as suffixes of its path: SQLite's `-wal`, `-shm` and `-journal`, the
- * locks its collection and upkeep take (`.collection.lock`, `.runs.lock`), and the folders of segments that hold its
- * frames, its memo and its tapes and sources (`.frames`, `.memo`, `.objects`).
+ * locks its collection and upkeep take (`.collection.lock`, `.runs.lock`), the folders of segments that hold its
+ * frames, its memo, its tapes and sources, its atoms' blocks and its kept facts (`.frames`, `.memo`, `.objects`,
+ * `.atoms`, `.facts`: the engine's `segments::segment_bytes`), and the file observer's own store beside it (`.files`,
+ * with SQLite's files and its journal's cookies, `observe::store_beside`).
  */
-export const CONTENT_STORE_SIDECARS = ["-wal", "-shm", "-journal", ".collection.lock", ".runs.lock", ".frames", ".memo", ".objects"] as const;
+export const CONTENT_STORE_SIDECARS = [
+  "-wal", "-shm", "-journal", ".collection.lock", ".runs.lock",
+  ".frames", ".memo", ".objects", ".atoms", ".facts",
+  ".files", ".files-wal", ".files-shm", ".files-journal", ".files.cookies",
+] as const;
 
 /** The store at `store` and everything the engine writes beside it ({@link CONTENT_STORE_SIDECARS}), store first. */
 export function contentStoreFiles(store: string): string[] {
@@ -111,7 +117,7 @@ export function contentStoreFiles(store: string): string[] {
 /**
  * The content store `build` (default: this process's) opens: the machine-wide one for main, `<checkout>/.rerail/`
  * for dev, so no two checkouts and no checkout and the managed installation share a store. The file name is the
- * native binary's (`content-v5.sqlite` at store floor 5), so a floor raise renames every store at once.
+ * native binary's (`content-v11.sqlite` at store floor 11), so a floor raise renames every store at once.
  * `RERAIL_CONTENT_STORE_PATH` overrides both (tests give each run its own file), and then no build is resolved.
  */
 export function contentStorePath(build?: RerailBuild): string {

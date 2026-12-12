@@ -1,0 +1,175 @@
+// UglyCL's device tests' kernels (decision 0731 §2, `uglycl_tests.rs`): each construct's programs launch these, and
+// the tests compare what they wrote with the gate's reference and Rust's.
+
+#include <ukl/workqueue.h>
+#include <ukl/uglycl.h>
+
+typedef struct FillArgs {
+    uint32_t n;
+    uint32_t v;
+} FillArgs;
+UKL_REFLECT_STRUCT(FillArgs, n, v)
+
+// `out[i]` = v below n: four threads a group, `ceilDiv(n, 4)` groups (fewer where its grid is made over a word).
+UKL_DEFINE_KERNEL(uglycl_tests, fill,
+                  ARGS,     FillArgs, args,    ,
+                  RWBUFFER, uint32_t, out,     "[n]",
+                  GID0,     uint32_t, i,       ,
+                  DOMAIN,   uint32_t, item,    "[n]",
+                  GRID,     uint32_t, groups,  "[ceilDiv(n, 4)]",
+                  GRID,     uint32_t, threads, "[4]")
+{
+    if (i < args.n)
+        out[i] = args.v;
+}
+
+// One more in `b[0]`.
+UKL_DEFINE_KERNEL(uglycl_tests, bump,
+                  RWBUFFER, uint32_t, b,       "[1]",
+                  GID0,     uint32_t, t,       ,
+                  GRID,     uint32_t, groups,  "[1]",
+                  GRID,     uint32_t, threads, "[1]")
+{
+    if (t == 0u)
+        b[0] += 1u;
+}
+
+// One less in the word `c`, to 0.
+UKL_DEFINE_KERNEL(uglycl_tests, countDown,
+                  WORD,     uint32_t, c,       "[1]",
+                  GID0,     uint32_t, t,       ,
+                  GRID,     uint32_t, groups,  "[1]",
+                  GRID,     uint32_t, threads, "[1]")
+{
+    if (t == 0u && c[0] > 0u)
+        c[0] -= 1u;
+}
+
+typedef struct Depth {
+    uint32_t active;
+    uint32_t buckets;
+} Depth;
+UKL_REFLECT_STRUCT(Depth, active, buckets)
+
+typedef struct SetArgs {
+    uint32_t active;
+    uint32_t buckets;
+} SetArgs;
+UKL_REFLECT_STRUCT(SetArgs, active, buckets)
+
+// The word `depth` set from the launch's scalars.
+UKL_DEFINE_KERNEL(uglycl_tests, setDepth,
+                  WORD,     Depth,    depth,   "[1]",
+                  ARGS,     SetArgs,  args,    ,
+                  GID0,     uint32_t, t,       ,
+                  GRID,     uint32_t, groups,  "[1]",
+                  GRID,     uint32_t, threads, "[1]")
+{
+    if (t == 0u) {
+        depth[0].active = args.active;
+        depth[0].buckets = args.buckets;
+    }
+}
+
+typedef struct VisitArgs {
+    uint32_t nodes;
+    uint32_t capacity;
+    uint32_t workers;
+} VisitArgs;
+UKL_REFLECT_STRUCT(VisitArgs, nodes, capacity, workers)
+
+// A worker a group takes one node of a binary tree (a budget of 1), visits it, and pushes its children.
+UKL_DEFINE_KERNEL(uglycl_tests, visit,
+                  ARGS,     VisitArgs, args,    ,
+                  RWBUFFER, uint32_t,  slots,   "[capacity]",
+                  RWBUFFER, uint32_t,  control, "[8]",
+                  RWBUFFER, uint32_t,  visits,  "[nodes]",
+                  GID0,     uint32_t,  t,       ,
+                  GRID,     uint32_t,  groups,  "[workers]",
+                  GRID,     uint32_t,  threads, "[1]")
+{
+    UklWorkQueue q;
+    q.slots = slots;
+    q.control = control;
+    q.capacity = args.capacity;
+    q.ring = 0u;
+    q.budget = 1u;
+    // The takes' reach (read only where plain data is not shared within a launch): a word the control keeps free.
+    q.limit = control + 7u;
+    uint32_t item = 0u;
+    if (!ukl_wq_take(q, &item))
+        return;
+    ukl_atomic_add(&visits[item], 1u);
+    for (uint32_t c = 2u * item + 1u; c <= 2u * item + 2u; c++)
+        if (c < args.nodes)
+            ukl_wq_push(q, c);
+    ukl_wq_done(q);
+}
+
+typedef struct KindArgs {
+    uint32_t n;
+} KindArgs;
+UKL_REFLECT_STRUCT(KindArgs, n)
+
+// An arm of a launch by kind: `out[item]` = its code * 100 + item, for each item of its kind. Two threads a group.
+UKL_INLINE void kind_arm(UKL_GLOBAL const uint32_t* sel, UKL_GLOBAL const uint32_t* info, UKL_GLOBAL uint32_t* out, uint32_t t)
+{
+    uint32_t item = 0u;
+    if (uglycl_kind_item(sel, info, t, &item))
+        out[item] = info[1] * 100u + item;
+}
+
+UKL_DEFINE_KERNEL(uglycl_tests, kindA,
+                  ROBUFFER, uint32_t, kindSel,  "[n]",
+                  ROBUFFER, uint32_t, kindInfo, "[8]",
+                  RWBUFFER, uint32_t, out,      "[n]",
+                  ARGS,     KindArgs, args,     ,
+                  GID0,     uint32_t, t,        ,
+                  DOMAIN,   uint32_t, item,     "[n]",
+                  GRID,     uint32_t, groups,   "[ceilDiv(n, 2)]",
+                  GRID,     uint32_t, threads,  "[2]")
+{
+    kind_arm(kindSel, kindInfo, out, t);
+}
+
+UKL_DEFINE_KERNEL(uglycl_tests, kindB,
+                  ROBUFFER, uint32_t, kindSel,  "[n]",
+                  ROBUFFER, uint32_t, kindInfo, "[8]",
+                  RWBUFFER, uint32_t, out,      "[n]",
+                  ARGS,     KindArgs, args,     ,
+                  GID0,     uint32_t, t,        ,
+                  DOMAIN,   uint32_t, item,     "[n]",
+                  GRID,     uint32_t, groups,   "[ceilDiv(n, 2)]",
+                  GRID,     uint32_t, threads,  "[2]")
+{
+    kind_arm(kindSel, kindInfo, out, t);
+}
+
+typedef struct EmitArgs {
+    uint32_t n;
+} EmitArgs;
+UKL_REFLECT_STRUCT(EmitArgs, n)
+
+// Decision 0731 §3: each item `i` emits `counts[i]` values (`i * 1000 + j`) into the room `out`, taken at its need
+// (`uglycl_room_take`), none where they pass its capacity; its count held in its scratch `tmp` on the way.
+UKL_DEFINE_KERNEL(uglycl_tests, emit,
+                  ARGS,     EmitArgs, args,    ,
+                  ROBUFFER, uint32_t, counts,  "[n]",
+                  ROOM,     uint32_t, out,     "[outRoom[0]]",
+                  RWBUFFER, uint32_t, outRoom, "[2]",
+                  SCRATCH,  uint32_t, tmp,     "[n]",
+                  GID0,     uint32_t, i,       ,
+                  DOMAIN,   uint32_t, item,    "[n]",
+                  GRID,     uint32_t, groups,  "[ceilDiv(n, 64)]",
+                  GRID,     uint32_t, threads, "[64]")
+{
+    if (i >= args.n)
+        return;
+    tmp[i] = counts[i];
+    uint32_t c = tmp[i];
+    uint32_t at = uglycl_room_take(outRoom, c);
+    if (at == UGLYCL_SHORT)
+        return;
+    for (uint32_t j = 0u; j < c; j++)
+        out[at + j] = i * 1000u + j;
+}

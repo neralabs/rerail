@@ -3865,7 +3865,7 @@ The tier 2 ratchets rose: per rule, 371 states and 8,860 words to 380 and 9,348;
 2,590 arms to 271 and 2,621.
 
 **Seen (2026-11-12), decision 0130.** The engine's parser (`syntax.rs`) and the lean parser (`lean.rs`) read a
-`.test` … `.end` block into a `test_block` node. The Bitlex grammar (`rr_syntax/bitlex_ladder/21-named-only.bitlex`,
+`.test` … `.end` block into a `test_block` node. The Bitlex grammar (`rr_syntax/bitlex_ladder/21-named-only.bitlex`, now `rr_parser/rr.bitlex` (0531),
 compiled by `rerail-rr-parser`) does not: it reads each of the block's lines as a setting and does not refuse the
 file, so its tape differs from the engine's on a file with tests. The compiled parser is on no read path yet
 (`transducer/packed.rs`), and its corpus test (`corpus_tapes_are_the_engines`) is ignored and was not run.
@@ -5555,3 +5555,34 @@ benchmark's own steps, started over 2 s after the copy, so there the route was t
 sake whose hashed content is the one the keeper counted is read for its outputs alone too. Quiet cold then edit, M3
 Max, 4 threads: 7.29 s CPU, 6.07 s wall -> 6.46 s, 5.10 s; 299 of 300 files outputs-only; outputs equal a
 from-scratch run (660 relations, 30,453 rows).
+
+## O-json-tier2-own-calls (closed 2026-11-17). JSON's compiled path asserts tier 2 makes no call of its own; it makes 30
+
+Opened 2026-11-17 (found running 0346's checks). `parser_tests`'
+`json_compiled_path_equals_the_interpreters` asserts `tier2.own_calls == 0` ("no pass over the
+table") before it runs a file; tier 2 now has 30. Tier 2's compile reads nothing 0346 changed,
+so the count is older (tier 2's calls by rule, 0322–0323, are the likely source). The test's runs
+of tier 1 and tier 2 against the interpreters are not reached.
+
+**Closure:** decide whether those calls are the "pass over the table" the assertion forbids
+(then remove them) or a call by rule (then the assertion names what it means), and let the
+runs below it run again.
+
+**Closed (2026-11-17, with 0355, `edc03a31f`):** the calls are neither. Since `8a1762be0` ("The
+JIT's tier 2 writes the tape directly too") tier 2 calls the tape's own functions (ids 1–4, the
+tape's writers) instead of returning rows for a pass over them. A pass over the table would be
+a call to any other function. The assertion now says that: every callee in tier 2's IR
+(`fnK = colocated u0:N`) is one of the tape's four. The runs below it run again, and tier 1 and
+tier 2 equal the interpreters on every file.
+
+## O-class-scope-names. The statistics price a class's names as an average scope's (2026-11-26, decision 0137)
+
+Open. `names.rerail`'s `cls_early` and `cls_late` listed, for each (class, name) a definition or binding gives, every
+name read in the class (`wstart($n, $s)` by `$s`), and tested each one's text: 3.3 M and 2.4 M rows for 58 and 13 k on
+`all`. Their directives (`.shape defn after wstart`, `.shape asg after wstart`, `.shape bound_in after wstart`) take
+each class's names once and look their definitions up by (class, name): 1.13 s to 0.50 s and 0.61 s to 0.31 s of CPU.
+The cause is a fanout by a value a constant filter selects (`kind($s, class_definition)`): a class holds about 140
+names its lookups start at, where an average scope holds a few, and `wstart`'s fanout by `$s` is the average.
+Heavy values (0209) or the constant's own fanout would price it; then the directives are reported as no longer
+needed and come out. The same shape priced `tp_ref` (`within($n, $o)` by `$o`, 1.2 M rows for 20 k), where a
+directive made it worse: the names by their text read 1.7 M.

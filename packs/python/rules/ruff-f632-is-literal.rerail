@@ -1,4 +1,5 @@
 .policy "ruff-f632-is-literal" revision 3
+.engine "0.3.0"
 .description "Use == or != instead of is or is not to compare literal values; the identity of such values is unreliable."
 .language python
 .mode steer
@@ -20,10 +21,12 @@
 .violation F632(at: node, msg: symbol) code "F632" "{msg}"
     suppress ruff "F632"
 F632(c, m) :- identity_literal(c, m).
-F632(c, m) :- ann_tree_node(c), identity_literal(c, m).
+F632(c, m) :- ann_identity_literal(c, m).
 .decl identity_literal(c: node, m: symbol)
 identity_literal(c, m) :- cmp_pair(c, _, op, l, r), (op = "is" ; op = "is not"),
     (literal_operand(l) ; literal_operand(r)), msg(op, m).
+.context annotation of python roots ann_tree exports identity_literal
+.from annotation identity_literal as ann_identity_literal
 .decl literal_operand(e: node)
 literal_operand(e) :- const_non_singleton(e).
 literal_operand(e) :- mutable_literal(e).

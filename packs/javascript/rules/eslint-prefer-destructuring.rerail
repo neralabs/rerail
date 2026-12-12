@@ -1,4 +1,5 @@
 .policy "eslint-prefer-destructuring" revision 7
+.engine "0.3.0"
 .description "Use destructuring when assigning an array element at a fixed index, or an object property to a variable of the same name."
 .language typescript
 .mode steer
@@ -50,7 +51,7 @@ same_name(m, x) :- kind(m, "subscript_expression"), field(m, "index", i), depare
 
 // enabled(w, d): the option shapes. ESLint reads the flat form when it has `array` or `object`. Each option is
 // read by its own name, as set-up maps them.
-.decl enabled(w: symbol, d: symbol)
+.decl enabled(w: symbol, d: symbol) staged
 enabled(w, d) :- form(w), form_of(d), !flat(), !nested().
 enabled(w, d) :- form(w), form_of(d), flat(), opt(w, d, "true").
 enabled(w, d) :- form(w), form_of(d), !flat(), nested(), nested_opt(w, d, "true").
@@ -58,14 +59,14 @@ enabled(w, d) :- form(w), form_of(d), !flat(), nested(), nested_opt(w, d, "true"
 form("VariableDeclarator"). form("AssignmentExpression").
 .decl form_of(d: symbol)
 form_of("array"). form_of("object").
-.decl flat()
+.decl flat() no_inline
 flat() :- opt(_, _, _).
-.decl nested()
+.decl nested() no_inline
 nested() :- nested_opt(_, _, _).
-.decl opt(w: symbol, d: symbol, v: symbol)  // the flat form: { array, object }, for both kinds
+.decl opt(w: symbol, d: symbol, v: symbol) staged  // the flat form: { array, object }, for both kinds
 opt(w, "array", v) :- form(w), option("array", v).
 opt(w, "object", v) :- form(w), option("object", v).
-.decl nested_opt(w: symbol, d: symbol, v: symbol)  // the nested form, by its dotted name (rrlab flattens with "/")
+.decl nested_opt(w: symbol, d: symbol, v: symbol) staged  // the nested form, by its dotted name (rrlab flattens with "/")
 nested_opt("VariableDeclarator", "array", v) :- option("VariableDeclarator.array", v) ; option("VariableDeclarator/array", v).
 nested_opt("VariableDeclarator", "object", v) :- option("VariableDeclarator.object", v) ; option("VariableDeclarator/object", v).
 nested_opt("AssignmentExpression", "array", v) :- option("AssignmentExpression.array", v) ;

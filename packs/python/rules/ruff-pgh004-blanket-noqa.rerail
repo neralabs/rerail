@@ -1,4 +1,5 @@
 .policy "ruff-pgh004-blanket-noqa" revision 2
+.engine "0.3.0"
 .description "Name specific rule codes in noqa comments instead of suppressing every check, and put a colon before the codes; a blanket noqa hides unrelated problems."
 .language python
 .mode steer
@@ -15,7 +16,7 @@
 //   x = 2  # noqa : X300         not reported: Ruff allows the space
 #include "python/misc2-noqa.rerail"
 
-.violation PGH004(at: span, msg: symbol) code "PGH004" "{msg}"
+.violation PGH004(at: match, msg: symbol) code "PGH004" "{msg}"
 PGH004(D, "Replace the blanket `noqa` with the codes it should silence, as in `# noqa: F401`, so other problems on this line still surface; delete it if nothing needs silencing.") :-
     noqa_blanket(c, D, "none"), !pgh004_exempt(c).
 PGH004(D, "Add a colon after `noqa` before the codes, as in `# noqa: F401`; without it the comment silences every check on the line, not just those codes.") :-

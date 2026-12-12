@@ -66,7 +66,7 @@ hook_use(c) :- hook_call(c, f), (text(f, "use") ; text(f, "React.use")).
 // require("react"), import("react")). Every rule over these libraries reports at a Hook call, a JSX element, or a
 // React API reached through one of these names in the same file, so a file with none of them can hold no finding;
 // the relations below that every expression or function would otherwise derive are made only in such files.
-.decl react_code(d: number)
+.decl react_code(d: doc)
 react_code(d) :- jsx_el(e), docof(e, d).
 react_code(d) :- hook_call(c, _), docof(c, d).
 react_code(d) :- hook_ident(n), text(n, "React"), docof(n, d).
@@ -93,7 +93,7 @@ hook_fn_name(f, n) :- hook_anon(f), child(p, f, _), (kind(p, "assignment_pattern
 hook_fn_name(f, n) :- kind(f, "method_definition"), child(o, f, _), kind(o, "object"), field(f, "name", n),
     !kind(n, "computed_property_name").
 .decl hook_anon(f: node)  // a function expression or arrow without its own name
-hook_anon(f) :- (kind(f, "function_expression") ; kind(f, "generator_function") ; kind(f, "arrow_function")),
+hook_anon(f) :- kind(f, kk_1), ks_dcf9a7_1(kk_1),
     !field(f, "name", _).
 // isComponentName (an identifier starting upper-case) or isHook. Keys and shorthand patterns are identifiers in
 // ESTree; a string key `"useX": …` is not.
@@ -258,12 +258,12 @@ deps_ref(v, r, site) :- deps_visit(_, v), within(r, v), deps_read(r, x), ref_sit
 .decl deps_read(r: node, x: symbol)
 deps_read(r, x) :- ref(r, x, "value"), !inside(r, _, "type_query"), !deps_js_tag(r).
 .decl deps_tag(r: node)  // r is an element's tag name or its root: <Comp>, </Comp>, <Ns.Comp>
-deps_tag(r) :- (kind(e, "jsx_opening_element") ; kind(e, "jsx_self_closing_element") ; kind(e, "jsx_closing_element")),
+deps_tag(r) :- kind(e, kk_2), ks_dcf9a7_2(kk_2),
     field(e, "name", r).
 deps_tag(r) :- deps_tag(m), kind(m, "member_expression"), field(m, "object", r).
 .decl deps_js_tag(r: node)
 deps_js_tag(r) :- deps_tag(r), docof(r, d), !deps_ts_doc(d).
-.decl deps_ts_doc(d: number)
+.decl deps_ts_doc(d: doc)
 deps_ts_doc(d) :- doc(d, p, _), (suffix(".ts", p) ; suffix(".tsx", p) ; suffix(".mts", p) ; suffix(".cts", p)).
 
 // The key of a read: the plugin's getDependency. A read climbs its member chain, `props.user.id` → "props.user.id",
@@ -394,3 +394,9 @@ deps_duplicate(c, k) :- deps_satisfying(c, k), count : { deps_declared(c, k, _) 
 .decl deps_unnecessary(c: node, k: symbol)
 deps_unnecessary(c, k) :- deps_declared(c, k, _), !deps_satisfying(c, k), deps_hook(c, x, _, _),
     (!deps_effect(x) ; suffix(".current", k) ; deps_external(c, k)).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_dcf9a7_1(k: symbol)
+ks_dcf9a7_1("function_expression"). ks_dcf9a7_1("generator_function"). ks_dcf9a7_1("arrow_function").
+.decl ks_dcf9a7_2(k: symbol)
+ks_dcf9a7_2("jsx_opening_element"). ks_dcf9a7_2("jsx_self_closing_element"). ks_dcf9a7_2("jsx_closing_element").

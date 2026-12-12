@@ -34,7 +34,7 @@ php_fn_written(f, @lower(t)) :- kind(f, "qualified_name"), field(_, "function", 
 // tree-sitter-php puts the `function` keyword on the declaration's first clause only, or on a group's
 // declaration, or on one clause of a mixed group:
 //   use function Foo\bar as baz, Foo\qux;    use function Foo\{a, b};    use Foo\{function a, Bar};
-.decl php_use_fn(d: number, alias: symbol, q: symbol)
+.decl php_use_fn(d: doc, alias: symbol, q: symbol)
 php_use_fn(d, @lower(a), @lower(q)) :- php_fn_clause(u), docof(u, d), php_use_path(u, t), match("\\\\?(?<q>.*)", t),
     (field(u, "alias", al), text(al, a) ; !field(u, "alias", _), match("(.*\\\\)?(?<a>[^\\\\]+)", t)).
 .decl php_fn_clause(u: node)
@@ -72,9 +72,12 @@ php_arg_expr(a, e) :- kind(a, "argument"), child(a, e, _), !field(a, "name", e),
 .decl php_arg(c: node, i: number, e: node)
 php_arg(c, i, e) :- php_arg_node(c, i, a), !field(a, "name", _), php_arg_expr(a, e), !kind(e, "variadic_unpacking"),
     !php_spread_before(c, i).
+.decl php_spread_at(c: node, j: number)
+php_spread_at(c, j) :- php_arg_node(c, j, a), php_arg_expr(a, e), kind(e, "variadic_unpacking").
+.decl php_first_spread(c: node, j0: number)
+php_first_spread(c, j0) :- php_spread_at(c, _), j0 = min j : { php_spread_at(c, j) }.
 .decl php_spread_before(c: node, i: number)
-php_spread_before(c, i) :- php_arg_node(c, i, _), php_arg_node(c, j, a), j < i, php_arg_expr(a, e),
-    kind(e, "variadic_unpacking").
+php_spread_before(c, i) :- php_arg_node(c, i, _), php_first_spread(c, j0), j0 < i.
 .decl php_named_arg(c: node, p: symbol, e: node)
 php_named_arg(c, @lower(p), e) :- php_arg_node(c, _, a), field(a, "name", n), text(n, p), php_arg_expr(a, e).
 .decl php_arg_count(c: node, k: number)

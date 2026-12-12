@@ -42,7 +42,7 @@ async function sessionIn(count: number): Promise<{ readonly root: string; readon
   const folders = Array.from({ length: count }, (_, index) => `d${index}`);
   for (const folder of folders) fs.mkdirSync(join(root, folder));
   const catalogs = new CheckoutCatalogs(databasePath);
-  const owners = new CheckoutOwners(() => catalogs.recordedCheckoutsVersion());
+  const owners = new CheckoutOwners(catalogs.database);
   const router = new CheckoutCodeRuleRouter({
     sessionRoot: root, startingCheckout: startingCheckout(owners, root).checkoutRoot, owners, catalogs,
     steerDelivery: { requestSteer: async () => undefined },

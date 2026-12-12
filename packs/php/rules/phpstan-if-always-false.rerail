@@ -1,4 +1,5 @@
 .policy "phpstan-if-always-false" revision 3
+.engine "0.3.0"
 .description "Remove PHP if statements whose condition is always false, except declaration stubs kept for autoloaders and IDEs; the block is dead code."
 .language php
 .mode steer
@@ -52,8 +53,11 @@ dead_write(v, c) :- php_occ(_, _, c), inside(v, k, "catch_clause"), !within(c, k
 stub(i) :- field(i, "body", b), kind(b, "compound_statement"), child(b, _, _),
     !other_statement(b), declaration(_, b).
 .decl declaration(d: node, b: node)
-declaration(d, b) :- child(b, d, _), (kind(d, "class_declaration") ; kind(d, "interface_declaration") ;
-    kind(d, "trait_declaration") ; kind(d, "enum_declaration") ; kind(d, "function_definition")).
+declaration(d, b) :- child(b, d, _), kind(d, kk_1), ks_8d9167_1(kk_1).
 declaration(d, b) :- child(b, d, _), kind(d, "expression_statement"), child(d, c, 0), php_call_written(c, "class_alias").
 .decl other_statement(b: node)
 other_statement(b) :- child(b, d, _), !kind(d, "comment"), !declaration(d, b).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_8d9167_1(k: symbol)
+ks_8d9167_1("class_declaration"). ks_8d9167_1("interface_declaration"). ks_8d9167_1("trait_declaration"). ks_8d9167_1("enum_declaration"). ks_8d9167_1("function_definition").

@@ -1,4 +1,5 @@
 .policy "ruff-pth109-os-getcwd" revision 3
+.engine "0.3.0"
 .description "Use Path.cwd() instead of os.getcwd() or os.getcwdb(); path objects read better than string-based os calls."
 .language python
 .mode steer

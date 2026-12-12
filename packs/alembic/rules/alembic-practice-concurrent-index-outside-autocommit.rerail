@@ -1,4 +1,5 @@
 .policy "alembic-practice-concurrent-index-outside-autocommit" revision 1
+.engine "0.3.0"
 .description "Run concurrent index builds and drops in Alembic migrations inside an autocommit block; PostgreSQL refuses CONCURRENTLY inside a transaction."
 .language python
 .mode steer
@@ -56,20 +57,22 @@
 // `transactional_ddl=False` (a literal or a constant of env.py; an imported constant through lib/alembic's
 // al_kw_ext), or an AUTOCOMMIT isolation level set in env.py or the module it imports its engine from (al_env_reads,
 // by document: ci_autocommit_doc is each file's own).
-.decl ci_no_tx_env(e: number)
+.decl ci_no_tx_env(e: doc) cross_file 
 ci_no_tx_env(e) :- ci_off_here(e).
-ci_no_tx_env(e) :- ci_configure_at(e, t), al_kw_ext(e, t, "transactional_ddl", "false").
+ci_no_tx_env(e) :- ci_off_ext(e).
 ci_no_tx_env(e) :- al_env_reads(e, d), ci_autocommit_doc(d).
-.decl ci_off_here(e: number)
+.decl ci_off_here(e: doc) 
 ci_off_here(e) :- al_env_configure(k), al_false_kw(k, "transactional_ddl"), docof(k, e).
-.decl ci_configure_at(e: number, t: symbol)
+.decl ci_configure_at(e: doc, t: symbol)
 ci_configure_at(e, t) :- al_env_configure(k), al_term(k, e, t).
-.decl ci_autocommit_doc(d: number)
-ci_autocommit_doc(d) :- call_arg(k, -1, "isolation_level", v), docof(k, d), unparen(v, u), str(u, s), l = @lower(s),
-    l = "autocommit".
+.decl ci_off_ext(e: doc) 
+ci_off_ext(e) :- ci_configure_at(e, t), al_kw_ext(e, t, "transactional_ddl", "false").
+.decl ci_autocommit_doc(d: doc)
+ci_autocommit_doc(d) :- call_arg(k, -1, "isolation_level", v), docof(k, d), unparen(v, u), kind(u, "string"),
+    text(u, s), l = @lower(s), (l = "\"autocommit\"" ; l = "'autocommit'").
 // ci_no_transaction(d): revision d runs without a transaction: its env.py turns transactional DDL off, or it sits
 // under no env.py of the run and one env.py of the run turns it off.
-.decl ci_no_transaction(d: number)
+.decl ci_no_transaction(d: doc) cross_file staged
 // The tree is lib/alembic's al_env_tree (a repository can hold several Alembic trees, as Netflix/dispatch's core and
 // tenant schemas do).
 ci_no_transaction(d) :- al_env_tree(d, e), ci_no_tx_env(e).
@@ -83,7 +86,7 @@ ci_in_transaction(c) :- al_step(f, _), kind(k, "call"), within(k, f), !al_in_aut
     kind(s, "module"), docof(g, d), docof(f, d), g != f, within(c, g), !al_in_autocommit(c).
 // ci_live(c, m, d, t): index operation m (c, of term t) of revision d (outside test code) runs in a step's transaction,
 // in a branch its own file does not rule out for PostgreSQL.
-.decl ci_live(c: node, m: symbol, d: number, t: symbol)
+.decl ci_live(c: node, m: symbol, d: doc, t: symbol)
 ci_live(c, m, d, t) :- al_call(c, m, _), (m = "create_index" ; m = "drop_index"), docof(c, d), al_migration_doc(d),
     !al_test_doc(d), ci_in_transaction(c), !al_non_pg(c), al_term(c, d, t).
 

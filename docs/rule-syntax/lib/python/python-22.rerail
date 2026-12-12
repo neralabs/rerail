@@ -16,69 +16,84 @@
 //   e: "List['os.path.getctime(p)']"            tdef_single_arg(...)
 #include "python/python-01.rerail"   // typedef_node
 
-// Parentheses in a fragment tree cannot use file-tree unparen rows.
-.decl tdef_unparen(e: node, m: node)
-tdef_unparen(e, e) :- typedef_node(e), kind(e, k), k != "parenthesized_expression".
-tdef_unparen(e, m) :- typedef_node(e), kind(e, "parenthesized_expression"), child(e, i, _),
-    !kind(i, "comment"), tdef_unparen(i, m).
+// Parentheses in a fragment tree run in the annotation context (`ann_tree`, decision 0597).
+.decl tdef_unparen_in(e: node, m: node)
+tdef_unparen_in(e, e) :- ann_in(e, _), kind(e, k), k != "parenthesized_expression".
+tdef_unparen_in(e, m) :- ann_in(e, _), kind(e, "parenthesized_expression"), child(e, i, _),
+    !kind(i, "comment"), tdef_unparen_in(i, m).
 
 // Resolve an imported identifier from the scope containing the outermost annotation string, then carry its
 // qualified name through an attribute chain. A non-import binding before the string shadows the import, as it does
 // for an ordinary expression.
-.decl tdef_name(n: node, x: symbol)
-tdef_name(n, x) :- typedef_node(n), kind(n, "identifier"), text(n, x), !field(_, "attribute", n), !field(_, "name", n).
-.decl tdef_start(n: node, s: node)
-tdef_start(n, s) :- tdef_name(n, _), parsed_in(n, h), nearest(h, s, lscope), kind(s, k), scope(k).
-tdef_start(n, c) :- tdef_name(n, _), parsed_in(n, h), nearest(h, c, lscope), kind(c, k), comp_scope(k).
+.decl tdef_start(t: node, s: node)
+tdef_start(t, s) :- ann_tree(_, t), nearest(t, s, lscope).
 .decl tdef_walk(n: node, x: symbol, s: node)
-tdef_walk(n, x, s) :- tdef_name(n, x), tdef_start(n, s).
-tdef_walk(n, x, p) :- tdef_walk(n, x, s), !bound_in(s, x), nearest(s, p, lfscope).
+tdef_walk(n, x, s) :- ann_in(n, t), kind(n, "identifier"), text(n, x), tdef_start(t, s).
+tdef_walk(n, x, p) :- tdef_walk(n, x, s), !bound_in(s, x), scope_up(s, p).
 .decl tdef_look(n: node, x: symbol, s: node)
 tdef_look(n, x, s) :- tdef_walk(n, x, s), bound_in(s, x).
-.decl tdef_qn(n: node, q: symbol)
-tdef_qn(n, q) :- tdef_look(n, x, s), ibind(s, x, q).
-tdef_qn(n, @dot(q, a)) :- typedef_node(n), kind(n, "attribute"), field(n, "object", o),
-    field(n, "attribute", at), text(at, a), tdef_qn(o, q).
-.decl tdef_root(n: node, r: node)
-tdef_root(n, n) :- typedef_node(n), kind(n, "identifier").
-tdef_root(n, r) :- typedef_node(n), kind(n, "attribute"), field(n, "object", o), tdef_root(o, r).
-.decl tdef_rebound(r: node)
-tdef_rebound(r) :- tdef_look(r, x, s), parsed_in(r, h), binding(s, x, b, form), form != "import", b < h,
-    count : { binding(s, x, a, "import"), b < a, a < h } = 0.
-.decl tdef_qual(e: node, q: symbol)
-tdef_qual(e, q) :- tdef_unparen(e, m), tdef_qn(m, q), tdef_root(m, r), !tdef_rebound(r).
+.decl tdef_qn_in(n: node, q: symbol)
+tdef_qn_in(n, q) :- tdef_look(n, x, s), ibind(s, x, q).
+tdef_qn_in(n, @dot(q, a)) :- ann_in(n, _), kind(n, "attribute"), field(n, "object", o),
+    field(n, "attribute", at), text(at, a), tdef_qn_in(o, q).
+.decl tdef_root_in(n: node, r: node)
+tdef_root_in(n, n) :- ann_in(n, _), kind(n, "identifier").
+tdef_root_in(n, r) :- ann_in(n, _), kind(n, "attribute"), field(n, "object", o), tdef_root_in(o, r).
+.decl tdef_last_import_in(r: node, a: node)
+tdef_last_import_in(r, a) :- tdef_look(r, x, s), ann_in(r, h), a = max imp : { binding(s, x, imp, "import"), imp < h }.
+.decl tdef_rebound_in(r: node)
+tdef_rebound_in(r) :- tdef_look(r, x, s), ann_in(r, h), binding(s, x, b, form), form != "import", b < h,
+    !tdef_last_import_in(r, _).
+tdef_rebound_in(r) :- tdef_look(r, x, s), ann_in(r, h), binding(s, x, b, form), form != "import", b < h,
+    tdef_last_import_in(r, a), a <= b.
+.decl tdef_qual_in(e: node, q: symbol)
+tdef_qual_in(e, q) :- tdef_unparen_in(e, m), tdef_qn_in(m, q), tdef_root_in(m, r), !tdef_rebound_in(r).
 
-.decl tdef_call(c: node, q: symbol, f: node)
-tdef_call(c, q, f) :- typedef_node(c), kind(c, "call"), field(c, "function", g), tdef_unparen(g, f), tdef_qual(f, q).
+.decl tdef_call_in(c: node, q: symbol, f: node)
+tdef_call_in(c, q, f) :- ann_in(c, _), kind(c, "call"), field(c, "function", g), tdef_unparen_in(g, f), tdef_qual_in(f, q).
 
 // One written argument. Comments and line continuations do not count. A splat counts toward the length but cannot
 // supply the named parameter, matching Ruff's Arguments::find_argument_value.
-.decl tdef_item(c: node, a: node, j: number)
-tdef_item(c, a, j) :- typedef_node(c), kind(c, "call"), field(c, "arguments", al), child(al, a, j),
-    kind(a, k), k != "comment", k != "line_continuation".
-.decl tdef_one_pos(c: node, a: node)
-tdef_one_pos(c, a) :- tdef_item(c, a, _), kind(a, k), k != "keyword_argument", k != "list_splat",
-    k != "dictionary_splat", count : { tdef_item(c, _, _) } = 1.
-.decl tdef_one_kw(c: node, x: symbol, a: node)
-tdef_one_kw(c, x, a) :- tdef_item(c, k, _), kind(k, "keyword_argument"), field(k, "name", n), text(n, x),
-    field(k, "value", a), count : { tdef_item(c, _, _) } = 1.
-.decl tdef_one_gen(c: node, a: node)
-tdef_one_gen(c, a) :- typedef_node(c), kind(c, "call"), field(c, "arguments", a), kind(a, "generator_expression").
-.decl tdef_call_only(c: node, a: node)
-tdef_call_only(c, a) :- tdef_one_pos(c, a).
-tdef_call_only(c, a) :- tdef_one_gen(c, a).
-.decl tdef_single_arg(c: node, q: symbol, x: symbol, f: node, a: node)
-tdef_single_arg(c, q, x, f, a) :- x = "filename", tdef_call(c, q, f), tdef_one_pos(c, v), tdef_unparen(v, a).
-tdef_single_arg(c, q, x, f, a) :- tdef_call(c, q, f), tdef_one_kw(c, x, v), tdef_unparen(v, a).
-tdef_single_arg(c, q, x, f, a) :- x = "filename", tdef_call(c, q, f), tdef_one_gen(c, a).
+.decl tdef_item_in(c: node, a: node, j: number)
+tdef_item_in(c, a, j) :- ann_in(c, _), kind(c, "call"), field(c, "arguments", al), !kind(al, "generator_expression"),
+    child(al, a, j), kind(a, k), k != "comment", k != "line_continuation".
+.decl tdef_one_pos_in(c: node, a: node)
+tdef_one_pos_in(c, a) :- tdef_item_in(c, a, _), kind(a, k), k != "keyword_argument", k != "list_splat",
+    k != "dictionary_splat", count : { tdef_item_in(c, _, _) } = 1.
+.decl tdef_one_kw_in(c: node, x: symbol, a: node)
+tdef_one_kw_in(c, x, a) :- tdef_item_in(c, k, _), kind(k, "keyword_argument"), field(k, "name", n), text(n, x),
+    field(k, "value", a), count : { tdef_item_in(c, _, _) } = 1.
+.decl tdef_one_gen_in(c: node, a: node)
+tdef_one_gen_in(c, a) :- ann_in(c, _), kind(c, "call"), field(c, "arguments", a), kind(a, "generator_expression").
+.decl tdef_call_only_in(c: node, a: node)
+tdef_call_only_in(c, a) :- tdef_one_pos_in(c, a).
+tdef_call_only_in(c, a) :- tdef_one_gen_in(c, a).
+.decl tdef_single_arg_in(c: node, q: symbol, x: symbol, f: node, a: node)
+tdef_single_arg_in(c, q, x, f, a) :- x = "filename", tdef_call_in(c, q, f), tdef_one_pos_in(c, v), tdef_unparen_in(v, a).
+tdef_single_arg_in(c, q, x, f, a) :- tdef_call_in(c, q, f), tdef_one_kw_in(c, x, v), tdef_unparen_in(v, a).
+tdef_single_arg_in(c, q, x, f, a) :- x = "filename", tdef_call_in(c, q, f), tdef_one_gen_in(c, a).
 
-.decl tdef_str_piece(e: node, v: symbol)
-tdef_str_piece(e, v) :- typedef_node(e), kind(e, "string"), str(e, v), strprefix(e, p),
+.decl tdef_str_piece_in(e: node, v: symbol)
+tdef_str_piece_in(e, v) :- ann_in(e, _), kind(e, "string"), str(e, v), strprefix(e, p),
     (p = "" ; p = "r" ; p = "u" ; p = "ru" ; p = "ur").
-.decl tdef_bad_str_part(e: node)
-tdef_bad_str_part(e) :- typedef_node(e), kind(e, "concatenated_string"), child(e, p, _), !kind(p, "comment"),
-    !tdef_str_piece(p, _).
+.decl tdef_bad_str_part_in(e: node)
+tdef_bad_str_part_in(e) :- ann_in(e, _), kind(e, "concatenated_string"), child(e, p, _), !kind(p, "comment"),
+    !tdef_str_piece_in(p, _).
+.decl tdef_plain_str_in(e: node, v: symbol)
+tdef_plain_str_in(e, v) :- tdef_str_piece_in(e, v).
+tdef_plain_str_in(e, v) :- ann_in(e, _), kind(e, "concatenated_string"), !tdef_bad_str_part_in(e),
+    v = join x by i sep "" : { child(e, s, i), tdef_str_piece_in(s, x) }.
+
+.context annotation of python roots ann_tree exports tdef_call_in, tdef_call_only_in, tdef_single_arg_in, tdef_unparen_in, tdef_plain_str_in
+.from python tdef_start for annotation
+.from annotation tdef_call_in as tdef_q_call, tdef_call_only_in as tdef_q_call_only, tdef_single_arg_in as tdef_q_single_arg, tdef_unparen_in as tdef_q_unparen, tdef_plain_str_in as tdef_q_plain_str
+.decl tdef_call(c: node, q: symbol, f: node)
+tdef_call(c, q, f) :- tdef_q_call(c, q, f).
+.decl tdef_call_only(c: node, a: node)
+tdef_call_only(c, a) :- tdef_q_call_only(c, a).
+.decl tdef_single_arg(c: node, q: symbol, x: symbol, f: node, a: node)
+tdef_single_arg(c, q, x, f, a) :- tdef_q_single_arg(c, q, x, f, a).
+.decl tdef_unparen(e: node, m: node)
+tdef_unparen(e, m) :- tdef_q_unparen(e, m).
 .decl tdef_plain_str(e: node, v: symbol)
-tdef_plain_str(e, v) :- tdef_str_piece(e, v).
-tdef_plain_str(e, v) :- typedef_node(e), kind(e, "concatenated_string"), !tdef_bad_str_part(e),
-    v = join x by i sep "" : { child(e, s, i), tdef_str_piece(s, x) }.
+tdef_plain_str(e, v) :- tdef_q_plain_str(e, v).

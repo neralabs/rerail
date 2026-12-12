@@ -1,4 +1,5 @@
 .policy "rerail-no-todo-comments" revision 1
+.engine "0.3.0"
 .description "Ban TODO, FIXME, XXX and to-do comments in repository code; implement the deferred work or tell the user why it could not be done."
 .language typescript
 .mode steer
@@ -22,12 +23,12 @@
 
 // A follower word that turns a bare (untagged) marker word into prose talking about the marker itself
 // rather than an instruction to defer work.
-.decl prose_follower(w: span)
+.decl prose_follower(w: match)
 prose_follower(w) :- bare_candidate(_, _, _, w),
     match("(?i:and|or|comments?|items?|lines?|lists|markers?|notes?|reports?|tags?|counts?|means?)", w).
 
 // bare_candidate(c, m, k, w): a bare marker word M followed by a word W (filtered through !prose_follower).
-.decl bare_candidate(c: node, m: span, k: number, w: span)
+.decl bare_candidate(c: node, m: match, k: number, w: match)
 // 1. ALL-CAPS marker at the start of any comment line, followed by a word.
 bare_candidate(c, M, 1, W) :- kind(c, "comment"),
     match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
@@ -46,7 +47,7 @@ bare_candidate(c, M, 4, W) :- kind(c, "comment"),
     match("(?s)(?:.*\\n)?[^\\n]*(?:(?:[:,]|@ts-[a-z-]+)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
 
 // todo_comment(c, m, k): confirmed deferred-work marker M inside comment c from clause k.
-.decl todo_comment(c: node, m: span, k: number)
+.decl todo_comment(c: node, m: match, k: number)
 // Clauses 1-4: bare marker word followed by a non-prose word.
 todo_comment(c, M, k) :- bare_candidate(c, M, k, W), !prose_follower(W).
 // 5. ALL-CAPS at line start, or any-case right after a comment opener / new block paragraph,
@@ -75,9 +76,9 @@ todo_comment(c, M, 8) :- kind(c, "comment"),
 
 // Report at the marker word span itself (so a marker inside a multi-line block comment points to its
 // own line), at most once per line per comment.
-.violation TODO_COMMENT(at: span) "Actually implement the thing you've marked as to be done later (or tell the user why you couldn't), then remove this comment. Do not leave deferred-work markers (TODO, FIXME, XXX, to-do) or reword them to slip past the check."
-TODO_COMMENT(M) :- todo_comment(c, M, k), line(M, l),
-    k = min j : { todo_comment(c, M2, j), line(M2, l) }.
+.violation TODO_COMMENT(at: match) "Actually implement the thing you've marked as to be done later (or tell the user why you couldn't), then remove this comment. Do not leave deferred-work markers (TODO, FIXME, XXX, to-do) or reword them to slip past the check."
+TODO_COMMENT(M) :- todo_comment(c, M, k), match_line_number(M, l),
+    k = min j : { todo_comment(c, M2, j), match_line_number(M2, l) }.
 
 .test catches_issue_tagged_and_basic_todos exactly
     .fixture "journeys/support/candidate-features.ts" ```

@@ -1,4 +1,5 @@
 .policy "django-practice-model-init-override" revision 1
+.engine "0.3.0"
 .description "Do not read model fields in, or change the signature of, a Django model's __init__; record loaded values in from_db or a post_init receiver, and build new objects in a classmethod or manager method."
 .language python
 .mode steer
@@ -29,8 +30,7 @@
 ModelInitOverride(n, m, cat("reads ", fs)) :- mio_init(c, f), def_name(c, m), field(f, "name", n),
     fs = join q by x sep ", " : { mio_reads(c, f, x), q = cat("`self.", x, "`") }, fs != "".
 ModelInitOverride(n, m, cat("adds the positional parameter `", x, "` before *args")) :- mio_init(c, f), mio_star(f),
-    def_name(c, m), field(f, "name", n), field(f, "parameters", ps), child(ps, p, 1), (kind(p, "identifier") ;
-    kind(p, "typed_parameter") ; kind(p, "default_parameter") ; kind(p, "typed_default_parameter")), mio_param_name(p, x).
+    def_name(c, m), field(f, "name", n), field(f, "parameters", ps), child(ps, p, 1), kind(p, kk_1), ks_4935f4_1(kk_1), mio_param_name(p, x).
 ModelInitOverride(n, m, "takes no *args, so loading a row, which calls `cls(*values)`, fails") :- mio_init(c, f),
     !mio_star(f), def_name(c, m), field(f, "name", n).
 // mio_star(f): __init__ f takes `*args`, annotated (`*args: Any`, a typed_parameter around the splat) or not.
@@ -49,8 +49,8 @@ mio_param_name(p, x) :- !kind(p, "identifier"), child(p, i, 0), kind(i, "identif
 // non-primary-key field, and f does not call get_deferred_fields(). A load is `ast`'s load context (an assignment
 // target, tuple targets included, is a store), or the target of an augmented assignment, which reads before it writes.
 .decl mio_reads(c: node, f: node, x: symbol)
-mio_reads(c, f, x) :- attr_of(a, o, x), text(o, "self"), nearest(a, f, dj_region_stop), mio_init(c, f),
-    field(f, "body", b), within(a, b), (expr_ctx(a, "load") ; aug_target(a)), mio_field(c, x), !mio_checks_deferred(f).
+mio_reads(c, f, x) :- attr_of(a, o, x), text(o, "self"), nearest_in_field(a, f, dj_region_stop, "body"), mio_init(c, f),
+    (expr_ctx(a, "load") ; aug_target(a)), mio_field(c, x), !mio_checks_deferred(f).
 .decl mio_checks_deferred(f: node)
 mio_checks_deferred(f) :- mio_init(_, f), attr_of(a, _, "get_deferred_fields"), within(a, f).
 // mio_field(c, x): a row of model c holds a field in attribute x (lib/django's dj_attname: a field of c or of a
@@ -63,6 +63,11 @@ mio_pk(c, y) :- dj_field_kw(c, y, "primary_key", "True").
 
 // The cases, `upstream/django-practice/authored/django-practice-model-init-override/`, read as one repository: each
 // line ending in `# caught` is reported, and no other line.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_4935f4_1(k: symbol)
+ks_4935f4_1("identifier"). ks_4935f4_1("typed_parameter"). ks_4935f4_1("default_parameter"). ks_4935f4_1("typed_default_parameter").
+
 .test cases exactly
     .fixture "shop/base.py" from "../upstream/django-practice/authored/django-practice-model-init-override/shop/base.py"
     .fixture "shop/models.py" from "../upstream/django-practice/authored/django-practice-model-init-override/shop/models.py"

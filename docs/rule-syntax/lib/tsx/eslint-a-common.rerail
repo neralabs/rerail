@@ -24,8 +24,8 @@
 //     call_arg(c, a, i)        a is call (or `new`) c's i-th argument as written, from 0; comments are not arguments
 //     call_arg_count(c, k)     c has k arguments
 //   tokens
-//     token_text(n, s)         s is n's tokens joined by one space, comments left out: ESLint's equalTokens and
-//                              getTokens comparisons. Asked for the nodes of token_text_ask(n), which includers fill
+//     node_tokens_text(n, s)         s is n's tokens joined by one space, comments left out: ESLint's equalTokens and
+//                              getTokens comparisons. Asked for the nodes of node_tokens_text_ask(n), which includers fill
 //   this
 //     this_frame(r)            r is a region with its own `this`: a non-arrow function's code, a class field's value,
 //                              a static block, the program
@@ -70,7 +70,7 @@ static_string(s, v) :- kind(s, "string"), value(s, v).
 static_string(s, v) :- kind(s, "template_string"), value(s, v),
     count : { child(s, c, _), kind(c, "template_substitution") } = 0.
 static_string(s, v) :- kind(s, "number"), value(s, v).
-static_string(s, v) :- (kind(s, "true") ; kind(s, "false") ; kind(s, "null") ; kind(s, "regex")), text(s, v).
+static_string(s, v) :- kind(s, kk_1), ks_5f3af7_1(kk_1), text(s, v).
 // key_static(k, x): getStaticPropertyName of a Property, MethodDefinition or PropertyDefinition, from its key node.
 //   ({ a() {}, "a"() {}, ["a"]() {}, [`a`]: 1 })     all four are "a";   { 0x10: 1 } is "16"
 .decl key_static(k: node, x: symbol)
@@ -112,30 +112,31 @@ call_arg_count(c, k) :- (kind(c, "call_expression") ; kind(c, "new_expression"))
 // ---- arrows --------------------------------------------------------------------------------------------------------
 // arrow_op(f, m): arrow function f's `=>`, where ESLint reports an arrow. The tape keeps no `=>` (the kind implies
 // it): it is the last `=>` in f's source before its body, as a regex finds it (`(a = () => 1) => a` at the second).
-.decl arrow_op(f: node, m: span)
+.decl arrow_op(f: node, m: match)
 arrow_op(f, m) :- arrow_arrow(f, _, _, _), l = max x : { arrow_arrow(f, _, x, _) },
     c = max y : { arrow_arrow(f, _, l, y) }, arrow_arrow(f, m, l, c).
-.decl arrow_arrow(f: node, m: span, l: number, c: number)  // a `=>` m in f's source before its body, at line l, col c
-arrow_arrow(f, m, l, c) :- kind(f, "arrow_function"), field(f, "body", b), match_all("=>", f, m), line(m, l),
-    col(m, c), line(b, lb), col(b, cb), (l < lb ; l = lb, c < cb).
+.decl arrow_arrow(f: node, m: match, l: number, c: number)  // a `=>` m in f's source before its body, at line l, col c
+arrow_arrow(f, m, l, c) :- kind(f, "arrow_function"), field(f, "body", b), node_regex_match("=>", f, m),
+    match_line_number(m, l), match_start_column(m, c), node_line_number(b, lb), node_start_column(b, cb),
+    (l < lb ; l = lb, c < cb).
 
 // ---- tokens --------------------------------------------------------------------------------------------------------
-// token_text(n, s): `a  /* x */ + b` and `a+b` both give "a + b": comments and spacing drop out, as when ESLint
-// compares two nodes token by token. `[`${0} `]` and `[`${0}`]` differ. Asked only of the nodes in token_text_ask,
+// node_tokens_text(n, s): `a  /* x */ + b` and `a+b` both give "a + b": comments and spacing drop out, as when ESLint
+// compares two nodes token by token. `[`${0} `]` and `[`${0}`]` differ. Asked only of the nodes in node_tokens_text_ask,
 // which the including library or rule fills: tokens are a walk per node, so only compared nodes take it.
-.decl token_text_ask(n: node) extensible
-.decl token_text(n: node, s: symbol)
+.decl node_tokens_text_ask(n: node) extensible
+.decl node_tokens_text(n: node, s: symbol)
 // The tape keeps no token its grammar implies, so the pieces are the stored leaves and the source between stored
 // children (spacing taken out), in source order: what the tape leaves out is in that source.
-token_text(n, s) :- token_text_ask(n), s = join x by (p, q) sep " " : { tt_piece(n, p, q, x) }.
+node_tokens_text(n, s) :- node_tokens_text_ask(n), s = join x by (p, q) sep " " : { tt_piece(n, p, q, x) }.
 .decl tt_part(n: node, p: node)  // p is n or a node inside it
-tt_part(n, n) :- token_text_ask(n).
-tt_part(n, p) :- token_text_ask(n), within(p, n).
+tt_part(n, n) :- node_tokens_text_ask(n).
+tt_part(n, p) :- node_tokens_text_ask(n), within(p, n).
 .decl tt_piece(n: node, p: number, q: number, x: symbol)
 // A stored child with no stored children of its own: an anonymous token, a leaf. Comments drop out.
 tt_piece(n, 2 * st, 0, x) :- tt_part(n, p), token(p, _, x, st, _), !tt_inner(p, st).
 // A node asked about that is itself a leaf (`1`, `x`) is its one piece; with none, any two leaves were equal.
-tt_piece(n, 2 * st, 0, x) :- token_text_ask(n), !token(n, _, _, _, _), text(n, x), node(_, n, _, st, _).
+tt_piece(n, 2 * st, 0, x) :- node_tokens_text_ask(n), !token(n, _, _, _, _), text(n, x), node(_, n, _, st, _).
 .decl tt_inner(p: node, st: number)  // p's child at st is a comment, or has stored children (it gives their pieces)
 tt_inner(p, st) :- tt_part(_, p), child(p, c, _), node(_, c, _, st, _), (comment(c, _) ; token(c, _, _, _, _)).
 // The source before each stored named child, and after the last one.
@@ -210,3 +211,7 @@ limit(o, d, k) :- limit_rule(o, d), option(o, v), k = to_number(v).
 limit(o, d, k) :- limit_rule(o, d), !option(o, _), option("option", v), k = to_number(v).
 limit(o, d, d) :- limit_rule(o, d), !option(o, _), !option("option", _).
 .decl limit_rule(o: symbol, d: number) extensible  // the including rule's numeric option and default, as facts
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_5f3af7_1(k: symbol)
+ks_5f3af7_1("true"). ks_5f3af7_1("false"). ks_5f3af7_1("null"). ks_5f3af7_1("regex").

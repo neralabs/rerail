@@ -1,4 +1,5 @@
 .policy "ruff-pyi058-generator-return-from-iter-method" revision 3
+.engine "0.3.0"
 .description "Annotate a simple iteration method as returning an iterator, not a generator; the kind of iterator it returns is an implementation detail."
 .language python
 .mode steer
@@ -42,6 +43,8 @@ layout_at(e) :- body_expr(_, _, _, e).
 .decl trailing_comma(e: node)
 trailing_comma(e) :- body_expr(_, _, _, e), next_code(e, t), match("(?s)\\s*,.*", t).
 plain_stmt(b, s, i) :- body_stmt(b, s, i), kind(s, "return_statement"), !value_after_yield(b, s, i).
+.decl first_yield(b: node, j: number)
+first_yield(b, j) :- body_stmt(b, y, _), kind(y, "expression_statement"), child(y, e0, 0), unparen(e0, e), kind(e, "yield"),
+    j = min k : { body_stmt(b, y2, k), kind(y2, "expression_statement"), child(y2, e2, 0), unparen(e2, e3), kind(e3, "yield") }.
 .decl value_after_yield(b: node, s: node, i: number)  // return statement s returns a value, after a yield
-value_after_yield(b, s, i) :- body_stmt(b, s, i), child(s, v0, 0), unparen(v0, v), !kind(v, "none"),
-    body_stmt(b, y, j), j < i, kind(y, "expression_statement"), child(y, e0, 0), unparen(e0, e), kind(e, "yield").
+value_after_yield(b, s, i) :- first_yield(b, j), body_stmt(b, s, i), j < i, child(s, v0, 0), unparen(v0, v), !kind(v, "none").

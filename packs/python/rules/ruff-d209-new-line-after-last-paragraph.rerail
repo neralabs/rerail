@@ -1,4 +1,5 @@
 .policy "ruff-d209-new-line-after-last-paragraph" revision 3
+.engine "0.3.0"
 .description "Put the closing quotes of a multi-line docstring on their own line."
 .language python
 .mode steer

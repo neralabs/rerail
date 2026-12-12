@@ -330,6 +330,15 @@ dependencies = [
 
 [[package]]
 name = "bit-set"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09ec2f926cc3060f09db9ebc5b52823d85268d24bb917e472c0c4bea35780a7d"
+dependencies = [
+ "bit-vec 0.9.1",
+]
+
+[[package]]
+name = "bit-set"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
@@ -342,6 +351,12 @@ name = "bit-vec"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
+name = "bit-vec"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
 
 [[package]]
 name = "bit-vec"
@@ -569,6 +584,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "codespan-reporting"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
 name = "collection_literals"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -719,8 +743,6 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64-meta"
 version = "0.125.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c03f887a763abb9c1dc08f722aa82b69067fda623b6f0273050f45f8b1a6776"
 dependencies = [
  "cranelift-srcgen",
 ]
@@ -743,8 +765,6 @@ checksum = "ac0790c83cfdab95709c5d0105fd888221e3af9049a7d7ec376ec901ab4e4dba"
 [[package]]
 name = "cranelift-codegen"
 version = "0.125.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a98aed2d262eda69310e84bae8e053ee4f17dbdd3347b8d9156aa618ba2de0a"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -759,7 +779,7 @@ dependencies = [
  "hashbrown 0.15.5",
  "log",
  "regalloc2",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "smallvec",
  "target-lexicon",
@@ -769,8 +789,6 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-meta"
 version = "0.125.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6906852826988563e9b0a9232ad951f53a47aa41ffd02f8ac852d3f41aae836a"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -865,8 +883,6 @@ dependencies = [
 [[package]]
 name = "cranelift-native"
 version = "0.125.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56f697bbbe135c655ea1deb7af0bae4a5c4fae2c88fdfc0fa57b34ae58c91040"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -2753,6 +2769,7 @@ checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
  "cfg-if",
  "crunchy",
+ "num-traits",
  "zerocopy",
 ]
 
@@ -3196,6 +3213,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "libsais-sys"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ec495a2918bacd868428951b45b9b3fb9464840e2ac559462c4370d6fa2c404"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libsqlite3-sys"
 version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3449,6 +3475,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "naga"
+version = "30.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd0dd362bf26c0ffdd143df6da66a25d287e196eff482f117771010b207ad163"
+dependencies = [
+ "arrayvec",
+ "bit-set 0.10.0",
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "codespan-reporting",
+ "half",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "libm",
+ "log",
+ "naga-types",
+ "num-traits",
+ "once_cell",
+ "rustc-hash 1.1.0",
+ "thiserror 2.0.21",
+ "unicode-ident",
+]
+
+[[package]]
+name = "naga-types"
+version = "30.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14474170feb673cfb18b3565111a9869797cc1d290fb9ec969c53f5e1e231c6d"
+dependencies = [
+ "hashbrown 0.17.1",
+ "indexmap",
+ "rustc-hash 1.1.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "napi"
 version = "3.16.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3461,7 +3524,7 @@ dependencies = [
  "napi-build",
  "napi-sys",
  "nohash-hasher",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -3584,6 +3647,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+ "libm",
 ]
 
 [[package]]
@@ -3807,6 +3871,28 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "onig"
+version = "6.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cc3cbf698f9438986c11a880c90a6d04b9de27575afd28bbf45b154b6c709e2"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "once_cell",
+ "onig_sys",
+]
+
+[[package]]
+name = "onig_sys"
+version = "69.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e68317604e77e53b85896388e1a803c1d21b74c899ec9e5e1112db90735edd7"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
 
 [[package]]
 name = "ordered-stream"
@@ -4255,7 +4341,7 @@ dependencies = [
  "bumpalo",
  "hashbrown 0.15.5",
  "log",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "smallvec",
 ]
 
@@ -4313,8 +4399,100 @@ dependencies = [
  "parking_lot 0.12.5",
  "rayon",
  "rerail-blocks",
- "rerail-forest",
+ "rerail-context",
+ "rerail-device",
+ "rerail-registry",
+ "rustc-hash 2.1.3",
+ "serde",
  "sha2 0.10.9",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rerail-accel-gpu"
+version = "0.1.0"
+dependencies = [
+ "block",
+ "core-foundation-sys",
+ "libc",
+ "metal",
+ "objc",
+ "rerail-accel",
+ "rerail-accel-gpu",
+ "rerail-blocks",
+ "rerail-context",
+ "rerail-device",
+ "rerail-forest",
+ "rerail-gpu",
+ "rerail-reads",
+ "rerail-ukl",
+ "rustc-hash 2.1.3",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "rerail-adapters"
+version = "0.1.0"
+dependencies = [
+ "ast-grep-core",
+ "ast-grep-language",
+ "foldhash",
+ "libc",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "rerail-adapters",
+ "rerail-facts-base",
+ "rerail-lang",
+ "rerail-observe",
+ "rerail-prof",
+ "rerail-rr-syntax",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tree-sitter",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "rerail-atoms"
+version = "0.1.0"
+dependencies = [
+ "dunce",
+ "foldhash",
+ "libc",
+ "parking_lot 0.12.5",
+ "rerail-accel",
+ "rerail-atoms",
+ "rerail-blocks",
+ "rerail-clif",
+ "rerail-prof",
+ "rerail-store-base",
+ "rusqlite",
+ "serde",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rerail-bitlex"
+version = "0.1.0"
+dependencies = [
+ "bitlex",
+ "foldhash",
+ "libc",
+ "rayon",
+ "rerail-bitlex",
+ "rerail-blocks",
+ "rerail-compiler",
+ "rerail-context",
+ "rerail-tape-format",
+ "rustc-hash 2.1.3",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -4322,19 +4500,203 @@ name = "rerail-blocks"
 version = "0.1.0"
 dependencies = [
  "block",
+ "foldhash",
  "libc",
  "metal",
  "rayon",
+ "rerail-blocks",
+ "rerail-context",
+ "rerail-delta-core",
+ "rerail-device",
+ "rerail-gpu",
+ "rerail-registry",
+ "rerail-vector",
+ "rustc-hash 2.1.3",
+ "serde",
+ "sha2 0.11.1",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rerail-boot"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "flate2",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-accel-gpu",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-lean-tapes",
+ "rerail-logic",
+ "rerail-metal",
+ "rerail-overlay",
+ "rerail-prefilter",
+ "rerail-prof",
+ "rerail-rir",
+ "rerail-rr",
+ "rerail-rr-parser",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-c-directives"
+version = "0.1.0"
+dependencies = [
+ "bitlex",
+ "rerail-bitlex",
+ "rerail-c-directives",
+ "rerail-c-lean",
+ "rerail-c-pp",
+ "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-cpu-pp",
+ "rerail-cpu-stream",
+ "rerail-metal",
+ "rerail-metal-programs",
+ "rerail-rir",
+ "rerail-simd8",
+ "rerail-tape-format",
+ "sha2 0.10.9",
 ]
 
 [[package]]
 name = "rerail-c-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-c-lean",
  "rerail-simd8",
  "rerail-tape-format",
  "unicode-ident",
+]
+
+[[package]]
+name = "rerail-c-pp"
+version = "0.1.0"
+dependencies = [
+ "rerail-c-lean",
+ "rerail-c-pp",
+ "rerail-simd8",
+ "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-class-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "rerail-accel-gpu",
+ "rerail-blocks",
+ "rerail-class-exec",
+ "rerail-clif",
+ "rerail-context",
+ "rerail-delta-device",
+ "rerail-delta-exec",
+ "rerail-delta-twins",
+ "rerail-exec",
+ "rerail-gpu",
+ "rerail-join-chunk",
+ "rerail-join-classes",
+ "rerail-join-forms",
+ "rerail-join-gen",
+ "rerail-join-site",
+ "rerail-jp-rowprog",
+ "rerail-logic-core",
+ "rerail-reads",
+ "rerail-tape-format",
+ "rerail-ukl",
+ "rerail-ukl-vec",
+]
+
+[[package]]
+name = "rerail-class-lab"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rerail-blocks",
+ "rerail-class-lab",
+ "rerail-join-classes",
 ]
 
 [[package]]
@@ -4344,8 +4706,11 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",
+ "cranelift-jit-wasm",
  "cranelift-module",
  "rerail-blocks",
+ "rerail-clif",
+ "rerail-reads",
 ]
 
 [[package]]
@@ -4358,17 +4723,287 @@ dependencies = [
  "cranelift-jit",
  "cranelift-jit-wasm",
  "cranelift-module",
+ "cranelift-native",
  "libc",
  "rayon",
+ "rerail-blocks",
  "rerail-clif",
  "rerail-compiler",
+ "rerail-context",
+ "rerail-error",
+ "rerail-simd",
  "rerail-tape-format",
+ "rerail-ukl-lanes",
+ "rustc-hash 2.1.3",
+]
+
+[[package]]
+name = "rerail-context"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "parking_lot 0.12.5",
+ "rayon",
+ "rayon-core",
+ "rerail-context",
+ "rustc-hash 2.1.3",
+]
+
+[[package]]
+name = "rerail-corpus-memo"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "memmap2 0.9.12",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-corpus-memo",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-logic-core",
+ "rerail-planner",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-registry",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-setfix",
+ "rerail-store",
+ "rerail-typing",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-corpus-prep"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "memmap2 0.9.12",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-corpus-memo",
+ "rerail-corpus-prep",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-logic-core",
+ "rerail-planner",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-registry",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-setfix",
+ "rerail-store",
+ "rerail-typing",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-costs"
+version = "0.1.0"
+dependencies = [
+ "parking_lot 0.12.5",
+ "rayon",
+ "rerail-accel",
+ "rerail-accel-gpu",
+ "rerail-blocks",
+ "rerail-costs",
+ "rerail-observe",
+ "rerail-prof",
+ "rerail-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+]
+
+[[package]]
+name = "rerail-cpu-block"
+version = "0.1.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "libc",
+ "rerail-blocks",
+ "rerail-compiler",
+ "rerail-context",
+ "rerail-cpu-block",
+ "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-cpu-pp"
+version = "0.1.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "rerail-clif",
+ "rerail-compiler",
+ "rerail-cpu-pp",
+ "rerail-rir",
+]
+
+[[package]]
+name = "rerail-cpu-stream"
+version = "0.1.0"
+dependencies = [
+ "bitlex",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "cranelift-native",
+ "rerail-bitlex",
+ "rerail-blocks",
+ "rerail-clif",
+ "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-cpu-stream",
+ "rerail-metal",
+ "rerail-metal-programs",
+ "rerail-rir",
+ "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-cpython"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "rerail-adapters",
+ "rerail-cpython",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_python_trivia",
+ "ruff_text_size",
+ "sha2 0.11.1",
 ]
 
 [[package]]
 name = "rerail-csharp-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-csharp-lean",
  "rerail-simd8",
  "rerail-tape-format",
  "unicode-ident",
@@ -4378,8 +5013,221 @@ dependencies = [
 name = "rerail-css-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-css-lean",
  "rerail-simd8",
  "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-d-anchors"
+version = "0.1.0"
+dependencies = [
+ "ast-grep-core",
+ "ast-grep-language",
+ "fallible-iterator",
+ "foldhash",
+ "napi",
+ "napi-derive",
+ "parking_lot 0.12.5",
+ "regex",
+ "regex-syntax",
+ "rerail-d-anchors",
+ "rerail-d-relational",
+ "rerail-p-anchors",
+ "rerail-prof",
+ "rerail-registry",
+ "rerail-rules-base",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tree-sitter",
+]
+
+[[package]]
+name = "rerail-d-relational"
+version = "0.1.0"
+dependencies = [
+ "ast-grep-core",
+ "ast-grep-language",
+ "fallible-iterator",
+ "foldhash",
+ "napi",
+ "napi-derive",
+ "parking_lot 0.12.5",
+ "regex",
+ "regex-syntax",
+ "rerail-blocks",
+ "rerail-d-relational",
+ "rerail-p-anchors",
+ "rerail-prof",
+ "rerail-registry",
+ "rerail-rules-base",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tree-sitter",
+]
+
+[[package]]
+name = "rerail-delta-core"
+version = "0.1.0"
+dependencies = [
+ "rerail-simd",
+ "rerail-ukl-lanes",
+]
+
+[[package]]
+name = "rerail-delta-device"
+version = "0.1.0"
+dependencies = [
+ "rerail-blocks",
+ "rerail-delta-device",
+ "rerail-delta-exec",
+ "rerail-delta-twins",
+ "rerail-gpu",
+ "rerail-ukl",
+ "rerail-ukl-rust",
+ "rerail-ukl-vec",
+]
+
+[[package]]
+name = "rerail-delta-exec"
+version = "0.1.0"
+dependencies = [
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-context",
+ "rerail-delta-exec",
+ "rerail-delta-twins",
+ "rerail-device",
+ "rerail-observe",
+ "rerail-rr-syntax",
+ "rerail-store",
+ "rerail-store-base",
+ "rerail-uglycl",
+ "rerail-ukl-rows",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "rerail-delta-twins"
+version = "0.1.0"
+dependencies = [
+ "rerail-blocks",
+ "rerail-delta-twins",
+ "rerail-rr-syntax",
+ "rerail-uglycl",
+]
+
+[[package]]
+name = "rerail-demand-catalog"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-demand-catalog",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-logic-core",
+ "rerail-prefilter",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-device"
+version = "0.1.0"
+dependencies = [
+ "block",
+ "libc",
+ "metal",
+ "objc",
+ "rerail-context",
+ "rerail-ukl",
+ "rerail-ukl-rows",
+ "rerail-ukl-rust",
 ]
 
 [[package]]
@@ -4421,26 +5269,40 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
+ "rerail-accel-gpu",
  "rerail-blocks",
+ "rerail-clif",
  "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-device",
  "rerail-device-metal",
  "rerail-facts",
+ "rerail-join-classes",
+ "rerail-join-lab",
+ "rerail-join-shapes",
  "rerail-lang",
  "rerail-lang-python",
  "rerail-logic",
  "rerail-metal",
+ "rerail-metal-programs",
  "rerail-prof",
+ "rerail-reads",
  "rerail-rr",
  "rerail-rr-parser",
+ "rerail-rr-root",
  "rerail-rr-syntax",
+ "rerail-rules",
+ "rerail-section",
  "rerail-store",
+ "rerail-tape-format",
  "rerail-transducer",
- "rerail-w",
+ "rerail-ukl",
+ "rerail-ukl-rust",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4462,6 +5324,7 @@ dependencies = [
 name = "rerail-ecma-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-ecma-lean",
  "rerail-simd8",
  "rerail-tape-format",
 ]
@@ -4509,7 +5372,11 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
  "rerail-c-lean",
+ "rerail-c-pp",
  "rerail-clif",
  "rerail-compiler",
  "rerail-csharp-lean",
@@ -4518,8 +5385,10 @@ dependencies = [
  "rerail-ecma-lean",
  "rerail-facts",
  "rerail-go-lean",
+ "rerail-gpu",
  "rerail-html-lean",
  "rerail-java-lean",
+ "rerail-kotlin-lean",
  "rerail-lang",
  "rerail-lang-ecma",
  "rerail-lang-json",
@@ -4536,24 +5405,26 @@ dependencies = [
  "rerail-prof",
  "rerail-python-lean",
  "rerail-rr",
- "rerail-rr-parser",
  "rerail-rr-syntax",
  "rerail-rust-lean",
+ "rerail-scala-lean",
+ "rerail-section",
  "rerail-sessions",
  "rerail-simdjson",
  "rerail-sql-lean",
  "rerail-store",
+ "rerail-swift-lean",
  "rerail-tape-format",
  "rerail-transducer",
  "rerail-tree-watch",
  "rerail-vue-lean",
- "rerail-w",
+ "rerail-workspace",
  "roaring",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4573,10 +5444,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-error"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rerail-blocks",
+ "rerail-exec",
+ "rerail-join-forms",
+ "rerail-jp-rowprog",
+ "rerail-logic-core",
+ "rerail-prof",
+ "rerail-reads",
+ "rerail-section",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde_json",
+]
+
+[[package]]
 name = "rerail-facts"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "arc-swap",
  "ast-grep-core",
  "ast-grep-language",
  "base64 0.22.1",
@@ -4613,19 +5507,100 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
- "rerail-compiler",
+ "rerail-clif",
+ "rerail-device",
  "rerail-facts",
+ "rerail-facts-base",
  "rerail-lang",
+ "rerail-observe",
  "rerail-prof",
- "rerail-rr-parser",
+ "rerail-registry",
  "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-simd8",
  "rerail-store",
  "rerail-tape-format",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-facts-base"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-clif",
+ "rerail-device",
+ "rerail-facts-base",
+ "rerail-lang",
+ "rerail-observe",
+ "rerail-prof",
+ "rerail-registry",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-ygraph",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4653,22 +5628,67 @@ dependencies = [
  "metal",
  "objc",
  "rayon",
+ "rerail-context",
+ "rerail-gpu",
+ "rerail-uglycl",
+ "rerail-ukl",
+ "rerail-ukl-rust",
+ "rerail-ukl-vec",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "rerail-forte"
+version = "0.1.0"
+dependencies = [
+ "ast-grep-core",
+ "indexmap",
+ "rerail-adapters",
+ "rerail-forte",
+ "rerail-lang",
+ "serde_json",
 ]
 
 [[package]]
 name = "rerail-go-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-go-lean",
  "rerail-simd8",
  "rerail-tape-format",
  "unicode-ident",
 ]
 
 [[package]]
+name = "rerail-gpu"
+version = "0.1.0"
+dependencies = [
+ "block",
+ "libc",
+ "libsais-sys",
+ "lz4-sys",
+ "metal",
+ "objc",
+ "rerail-blocks",
+ "rerail-context",
+ "rerail-device",
+ "rerail-json-aot",
+ "rerail-json-lean",
+ "rerail-simd8",
+ "rerail-simdjson",
+ "rerail-tape-format",
+ "rerail-uglycl",
+ "rerail-ukl",
+ "rerail-ukl-rust",
+ "rerail-ukl-vec",
+ "zstd",
+]
+
+[[package]]
 name = "rerail-html-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-html-lean",
  "rerail-simd8",
  "rerail-tape-format",
 ]
@@ -4677,16 +5697,579 @@ dependencies = [
 name = "rerail-java-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-java-lean",
  "rerail-simd8",
  "rerail-tape-format",
  "unicode-ident",
 ]
 
 [[package]]
+name = "rerail-jc"
+version = "0.1.0"
+dependencies = [
+ "rerail-jc-scan-1",
+ "rerail-jc-scan-agg-1",
+ "rerail-jc-scan-keyed-1",
+ "rerail-jc-scan-keyed-2",
+ "rerail-jc-scan-keyed-3",
+ "rerail-jc-scan-keyed-4",
+ "rerail-jc-scan-keyed-5",
+ "rerail-jc-scan-keyed-6",
+ "rerail-jc-scan-keyed-7",
+ "rerail-jc-scan-keyed-8",
+ "rerail-jc-scan-keyed-agg-1",
+ "rerail-jc-scan-keyed-nodes-1",
+ "rerail-jc-scan-keyed-text-1",
+ "rerail-jc-scan-keyed-text-2",
+ "rerail-jc-scan-keyed-text-3",
+ "rerail-jc-scan-keyed-text-4",
+ "rerail-jc-scan-keyed-text-5",
+ "rerail-jc-scan-keyed-text-nodes-1",
+ "rerail-jc-scan-nodes-1",
+ "rerail-jc-scan-text-1",
+ "rerail-jc-scan-text-2",
+ "rerail-jc-scan-text-nodes-1",
+]
+
+[[package]]
+name = "rerail-jc-scan-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-agg-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-2"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-3"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-4"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-5"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-6"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-7"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-8"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-agg-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-2"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-3"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-4"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-5"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-2"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-join-chunk"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-join-classes"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-accel",
+ "rerail-accel-gpu",
+ "rerail-blocks",
+ "rerail-device",
+ "rerail-jc",
+ "rerail-join-chunk",
+ "rerail-join-classes",
+ "rerail-join-gen",
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-rowprog",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-join-forms"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-join-gen"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-join-lab"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "libc",
+ "regex",
+ "rerail-accel-gpu",
+ "rerail-blocks",
+ "rerail-context",
+ "rerail-device",
+ "rerail-device-metal",
+ "rerail-engine",
+ "rerail-join-classes",
+ "rerail-join-gen",
+ "rerail-join-lab",
+ "rerail-join-shapes",
+ "rerail-reads",
+ "rerail-setfix",
+ "rerail-tape-format",
+ "rerail-ukl-rust",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde_json",
+ "sha2 0.11.1",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-join-shapes"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-join-site"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-agg"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-chain",
+ "rerail-jp-keyed",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-chain"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-chunk",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-emit"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-keyed"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-keyed",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-nodes"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-nodes",
+ "rerail-jp-rowprog",
+ "rerail-jp-text",
+ "rerail-reads",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-part"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-agg",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jp-rowprog"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-chunk",
+]
+
+[[package]]
+name = "rerail-jp-scan"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-jp-scan",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-text"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-jp-text",
+ "rerail-reads",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-json-aot"
+version = "0.1.0"
+dependencies = [
+ "rerail-json-aot",
+ "rerail-simd8",
+ "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-json-lean"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rerail-json-aot",
+ "rerail-simd",
+ "rerail-simdjson",
+ "rerail-simdjson-native",
+ "rerail-tape-format",
+ "rerail-ukl-lanes",
+]
+
+[[package]]
+name = "rerail-json-rules"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex 0.17.0",
+ "indexmap",
+ "regex",
+ "rerail-blocks",
+ "rerail-json-rules",
+ "rerail-rr",
+ "serde_json",
+]
+
+[[package]]
+name = "rerail-kotlin-aot"
+version = "0.1.0"
+dependencies = [
+ "rerail-kotlin-aot",
+ "rerail-simd8",
+ "rerail-tape-format",
+]
+
+[[package]]
 name = "rerail-kotlin-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-kotlin-lean",
  "rerail-simd8",
+ "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-kotlin-parser"
+version = "0.1.0"
+dependencies = [
+ "bitlex",
+ "rerail-bitlex",
+ "rerail-blocks",
+ "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-cpu-stream",
+ "rerail-kotlin-aot",
+ "rerail-kotlin-lean",
+ "rerail-kotlin-parser",
+ "rerail-rir",
  "rerail-tape-format",
 ]
 
@@ -4731,33 +6314,22 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
- "rerail-c-lean",
+ "rerail-blocks",
  "rerail-clif",
- "rerail-compiler",
- "rerail-csharp-lean",
- "rerail-css-lean",
- "rerail-ecma-lean",
- "rerail-go-lean",
- "rerail-html-lean",
- "rerail-java-lean",
+ "rerail-device",
  "rerail-lang",
- "rerail-markdown-inline-lean",
- "rerail-markdown-lean",
- "rerail-php-lean",
+ "rerail-observe",
  "rerail-prof",
- "rerail-python-lean",
- "rerail-rr-parser",
  "rerail-rr-syntax",
- "rerail-rust-lean",
- "rerail-sql-lean",
- "rerail-store",
+ "rerail-section",
+ "rerail-slabs",
+ "rerail-store-base",
  "rerail-tape-format",
- "rerail-vue-lean",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4816,20 +6388,21 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
- "rerail-compiler",
+ "rerail-blocks",
  "rerail-facts",
  "rerail-lang",
  "rerail-lang-ecma",
+ "rerail-lean-tapes",
  "rerail-prof",
- "rerail-rr-parser",
  "rerail-rr-syntax",
+ "rerail-rules",
+ "rerail-section",
  "rerail-store",
- "rerail-w",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4886,22 +6459,29 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
+ "rerail-bitlex",
+ "rerail-blocks",
  "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-cpu-stream",
  "rerail-facts",
+ "rerail-json-aot",
  "rerail-lang",
  "rerail-lang-json",
  "rerail-prof",
+ "rerail-rir",
  "rerail-rr-parser",
  "rerail-rr-syntax",
+ "rerail-rules",
+ "rerail-section",
  "rerail-simdjson",
  "rerail-store",
  "rerail-transducer",
- "rerail-w",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4958,20 +6538,21 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
- "rerail-compiler",
+ "rerail-blocks",
  "rerail-facts",
+ "rerail-forte",
  "rerail-lang",
  "rerail-lang-php",
  "rerail-prof",
- "rerail-rr-parser",
  "rerail-rr-syntax",
+ "rerail-rules",
+ "rerail-section",
  "rerail-store",
- "rerail-w",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5028,21 +6609,22 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
- "rerail-compiler",
+ "rerail-blocks",
+ "rerail-cpython",
  "rerail-facts",
  "rerail-lang",
  "rerail-lang-python",
  "rerail-prof",
- "rerail-rr-parser",
  "rerail-rr-syntax",
+ "rerail-rules",
+ "rerail-section",
  "rerail-store",
- "rerail-w",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_python_trivia",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5099,20 +6681,20 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
- "rerail-compiler",
+ "rerail-blocks",
  "rerail-facts",
  "rerail-lang",
  "rerail-lang-rust",
  "rerail-prof",
- "rerail-rr-parser",
  "rerail-rr-syntax",
+ "rerail-rules",
+ "rerail-section",
  "rerail-store",
- "rerail-w",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5169,20 +6751,20 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
- "rerail-compiler",
+ "rerail-blocks",
  "rerail-facts",
  "rerail-lang",
  "rerail-lang-sql",
  "rerail-prof",
- "rerail-rr-parser",
  "rerail-rr-syntax",
+ "rerail-rules",
+ "rerail-section",
  "rerail-store",
- "rerail-w",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5198,6 +6780,35 @@ dependencies = [
  "unicode-normalization",
  "windows-sys 0.61.2",
  "zstd",
+]
+
+[[package]]
+name = "rerail-lean-tapes"
+version = "0.1.0"
+dependencies = [
+ "ast-grep-language",
+ "rerail-blocks",
+ "rerail-c-lean",
+ "rerail-c-pp",
+ "rerail-csharp-lean",
+ "rerail-css-lean",
+ "rerail-ecma-lean",
+ "rerail-go-lean",
+ "rerail-html-lean",
+ "rerail-java-lean",
+ "rerail-kotlin-lean",
+ "rerail-lang",
+ "rerail-lean-tapes",
+ "rerail-markdown-inline-lean",
+ "rerail-markdown-lean",
+ "rerail-php-lean",
+ "rerail-python-lean",
+ "rerail-rust-lean",
+ "rerail-scala-lean",
+ "rerail-sql-lean",
+ "rerail-swift-lean",
+ "rerail-ukl",
+ "rerail-vue-lean",
 ]
 
 [[package]]
@@ -5243,21 +6854,105 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
- "rerail-compiler",
+ "rerail-corpus-memo",
+ "rerail-corpus-prep",
+ "rerail-costs",
  "rerail-facts",
+ "rerail-json-rules",
  "rerail-lang",
  "rerail-logic",
+ "rerail-logic-core",
+ "rerail-planner",
  "rerail-prof",
+ "rerail-program-image",
  "rerail-rr",
- "rerail-rr-parser",
+ "rerail-rr-root",
  "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-setfix",
  "rerail-store",
+ "rerail-typing",
  "roaring",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "siphasher",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-logic-core"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "memmap2 0.9.12",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-facts-base",
+ "rerail-lang",
+ "rerail-logic-core",
+ "rerail-observe",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5279,6 +6974,7 @@ dependencies = [
 name = "rerail-markdown-inline-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-markdown-inline-lean",
  "rerail-simd8",
  "rerail-tape-format",
 ]
@@ -5287,25 +6983,159 @@ dependencies = [
 name = "rerail-markdown-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-markdown-lean",
  "rerail-simd8",
  "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-matcher"
+version = "0.1.0"
+dependencies = [
+ "ast-grep-core",
+ "ast-grep-language",
+ "foldhash",
+ "libc",
+ "memchr",
+ "napi",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "regex",
+ "regex-syntax",
+ "rerail-adapters",
+ "rerail-blocks",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-matcher",
+ "rerail-observe",
+ "rerail-prof",
+ "rerail-rr-syntax",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tree-sitter",
 ]
 
 [[package]]
 name = "rerail-metal"
 version = "0.1.0"
 dependencies = [
- "block",
  "libc",
  "metal",
  "rerail-accel",
+ "rerail-accel-gpu",
  "rerail-blocks",
- "rerail-clif",
- "rerail-compiler",
+ "rerail-context",
+ "rerail-device",
+ "rerail-error",
+ "rerail-gpu",
  "rerail-metal",
  "rerail-prof",
+ "rerail-slabs",
+ "rerail-tape-format",
+ "rerail-ukl",
  "serde",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "rerail-metal-programs"
+version = "0.1.0"
+dependencies = [
+ "rerail-accel",
+ "rerail-accel-gpu",
+ "rerail-blocks",
+ "rerail-compiler",
+ "rerail-context",
+ "rerail-device",
+ "rerail-metal",
+ "rerail-metal-programs",
+ "rerail-rir",
+]
+
+[[package]]
+name = "rerail-node-space"
+version = "0.1.0"
+dependencies = [
+ "rerail-node-space",
+ "rerail-store-base",
+ "rerail-ukl-lanes",
+]
+
+[[package]]
+name = "rerail-observe"
+version = "0.1.0"
+dependencies = [
+ "clru",
+ "dunce",
+ "foldhash",
+ "gix",
+ "hashbrown 0.16.1",
+ "libc",
+ "onig",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-clif",
+ "rerail-observe",
+ "rerail-prof",
+ "rerail-store",
+ "rerail-store-base",
+ "rerail-tape-format",
+ "rusqlite",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-sys",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-overlay"
+version = "0.1.0"
+dependencies = [
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-facts-base",
+ "rerail-observe",
+ "rerail-overlay",
+ "rerail-store",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+]
+
+[[package]]
+name = "rerail-p-anchors"
+version = "0.1.0"
+dependencies = [
+ "ast-grep-core",
+ "ast-grep-language",
+ "foldhash",
+ "napi",
+ "napi-derive",
+ "parking_lot 0.12.5",
+ "regex",
+ "regex-syntax",
+ "rerail-p-anchors",
+ "rerail-prof",
+ "rerail-registry",
+ "rerail-rules-base",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tree-sitter",
 ]
 
 [[package]]
@@ -5313,10 +7143,20 @@ name = "rerail-parser-tests"
 version = "0.1.0"
 dependencies = [
  "bitlex",
+ "rerail-bitlex",
+ "rerail-blocks",
  "rerail-compiler",
- "rerail-metal",
+ "rerail-context",
+ "rerail-cpu-block",
+ "rerail-cpu-stream",
+ "rerail-json-aot",
+ "rerail-metal-programs",
  "rerail-parser-tests",
+ "rerail-rir",
  "rerail-rr-syntax",
+ "rerail-simdjson-native",
+ "rerail-tape-format",
+ "rerail-uglycl",
  "tree-sitter",
  "tree-sitter-json",
 ]
@@ -5325,8 +7165,320 @@ dependencies = [
 name = "rerail-php-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-php-lean",
  "rerail-simd8",
  "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-plan-base"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "memmap2 0.9.12",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-costs",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-logic-core",
+ "rerail-plan-base",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-registry",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-setfix",
+ "rerail-store",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-plan-search"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "memmap2 0.9.12",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-logic-core",
+ "rerail-plan-base",
+ "rerail-plan-search",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-registry",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-setfix",
+ "rerail-store",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-planner"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "memmap2 0.9.12",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-class-exec",
+ "rerail-context",
+ "rerail-exec",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-logic-core",
+ "rerail-plan-search",
+ "rerail-planner",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-registry",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-setfix",
+ "rerail-store",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-prefilter"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-prefilter",
+ "rerail-prof",
+ "rerail-run",
+ "rerail-tape-format",
+ "rerail-transducer",
+ "rerail-ukl-lanes",
+ "rerail-workspace",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]
@@ -5368,13 +7520,17 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
+ "rerail-blocks",
+ "rerail-context",
  "rerail-prof",
  "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-vector",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5392,12 +7548,84 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-program-image"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-simd",
+ "rustc-hash 2.1.3",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "rerail-python-aot"
+version = "0.1.0"
+dependencies = [
+ "rerail-python-aot",
+ "rerail-simd",
+ "rerail-simd8",
+ "rerail-tape-format",
+]
+
+[[package]]
 name = "rerail-python-lean"
 version = "0.1.0"
 dependencies = [
+ "libsais-sys",
+ "lz4-sys",
+ "rerail-json-aot",
+ "rerail-python-aot",
+ "rerail-python-lean",
+ "rerail-python-parser",
  "rerail-simd8",
  "rerail-tape-format",
  "unicode-ident",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-python-parser"
+version = "0.1.0"
+dependencies = [
+ "bitlex",
+ "rerail-bitlex",
+ "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-cpu-stream",
+ "rerail-python-aot",
+ "rerail-python-lean",
+ "rerail-python-parser",
+ "rerail-rir",
+ "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-reads"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "rerail-simd",
+ "rerail-ukl-lanes",
+]
+
+[[package]]
+name = "rerail-registry"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-rir"
+version = "0.1.0"
+dependencies = [
+ "rerail-blocks",
+ "rerail-compiler",
+ "rerail-rir",
+ "rerail-tape-format",
 ]
 
 [[package]]
@@ -5439,19 +7667,20 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
- "rerail-compiler",
+ "rerail-blocks",
  "rerail-facts",
  "rerail-lang",
+ "rerail-observe",
  "rerail-prof",
+ "rerail-program-image",
  "rerail-rr",
- "rerail-rr-parser",
  "rerail-rr-syntax",
- "rerail-store",
+ "rerail-section",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5473,11 +7702,9 @@ dependencies = [
 name = "rerail-rr-aot"
 version = "0.1.0"
 dependencies = [
- "libc",
- "rerail-compiler",
  "rerail-rr-aot",
- "rerail-rr-parser",
  "rerail-rr-syntax",
+ "rerail-simd8",
  "rerail-tape-format",
 ]
 
@@ -5487,13 +7714,104 @@ version = "0.1.0"
 dependencies = [
  "bitlex",
  "cranelift-codegen",
+ "rerail-bitlex",
+ "rerail-blocks",
  "rerail-compiler",
+ "rerail-context",
+ "rerail-cpu-block",
+ "rerail-cpu-stream",
  "rerail-metal",
+ "rerail-metal-programs",
  "rerail-prof",
+ "rerail-rir",
+ "rerail-rr-aot",
  "rerail-rr-parser",
  "rerail-rr-syntax",
+ "rerail-simdjson-native",
  "rerail-tape-format",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "rerail-rr-root"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "memmap2 0.9.12",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-corpus-memo",
+ "rerail-corpus-prep",
+ "rerail-facts",
+ "rerail-json-rules",
+ "rerail-lang",
+ "rerail-logic-core",
+ "rerail-planner",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-registry",
+ "rerail-rr",
+ "rerail-rr-root",
+ "rerail-rr-syntax",
+ "rerail-setfix",
+ "rerail-store",
+ "rerail-typing",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]
@@ -5534,14 +7852,17 @@ dependencies = [
  "regex",
  "regex-automata",
  "regex-syntax",
+ "rerail-blocks",
+ "rerail-context",
  "rerail-rr-syntax",
+ "rerail-section",
  "rerail-simd8",
  "rerail-tape-format",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5559,9 +7880,163 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-rules"
+version = "0.1.0"
+dependencies = [
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "foldhash",
+ "globset",
+ "indexmap",
+ "libc",
+ "napi",
+ "napi-derive",
+ "parking_lot 0.12.5",
+ "regex",
+ "regex-syntax",
+ "rerail-adapters",
+ "rerail-blocks",
+ "rerail-d-anchors",
+ "rerail-d-relational",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-matcher",
+ "rerail-p-anchors",
+ "rerail-prof",
+ "rerail-rr-syntax",
+ "rerail-rules",
+ "rerail-rules-base",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.11.1",
+ "tempfile",
+ "tree-sitter",
+]
+
+[[package]]
+name = "rerail-rules-base"
+version = "0.1.0"
+dependencies = [
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "foldhash",
+ "globset",
+ "indexmap",
+ "libc",
+ "napi",
+ "napi-derive",
+ "parking_lot 0.12.5",
+ "regex",
+ "regex-syntax",
+ "rerail-adapters",
+ "rerail-blocks",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-matcher",
+ "rerail-prof",
+ "rerail-registry",
+ "rerail-rr-syntax",
+ "rerail-rules-base",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.11.1",
+ "tempfile",
+ "tree-sitter",
+]
+
+[[package]]
+name = "rerail-run"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "memmap2 0.9.12",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-atoms",
+ "rerail-blocks",
+ "rerail-costs",
+ "rerail-facts-base",
+ "rerail-lang",
+ "rerail-observe",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-registry",
+ "rerail-rr-syntax",
+ "rerail-run",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
 name = "rerail-rust-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-rust-lean",
  "rerail-simd8",
  "rerail-tape-format",
  "unicode-ident",
@@ -5571,8 +8046,26 @@ dependencies = [
 name = "rerail-scala-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-scala-lean",
  "rerail-simd8",
  "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-section"
+version = "0.1.0"
+dependencies = [
+ "rerail-section-derive",
+ "rerail-vector",
+]
+
+[[package]]
+name = "rerail-section-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5615,21 +8108,23 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
- "rerail-compiler",
+ "rerail-blocks",
  "rerail-facts",
  "rerail-lang",
- "rerail-logic",
  "rerail-prof",
+ "rerail-registry",
  "rerail-rr",
- "rerail-rr-parser",
+ "rerail-rr-root",
  "rerail-rr-syntax",
+ "rerail-section",
  "rerail-sessions",
+ "rerail-sessions-base",
  "rerail-store",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5648,8 +8143,178 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-sessions-base"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-corpus-memo",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-prof",
+ "rerail-registry",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions-base",
+ "rerail-sql-profile",
+ "rerail-store",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-setfix"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "memmap2 0.9.12",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-atoms",
+ "rerail-blocks",
+ "rerail-compiler",
+ "rerail-context",
+ "rerail-exec",
+ "rerail-facts",
+ "rerail-join-classes",
+ "rerail-join-forms",
+ "rerail-lang",
+ "rerail-logic-core",
+ "rerail-observe",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-reads",
+ "rerail-registry",
+ "rerail-rr-syntax",
+ "rerail-run",
+ "rerail-section",
+ "rerail-setfix",
+ "rerail-simd",
+ "rerail-sql-profile",
+ "rerail-store",
+ "rerail-ukl-lanes",
+ "rerail-ukl-rust",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-simd"
+version = "0.1.0"
+
+[[package]]
 name = "rerail-simd8"
 version = "0.1.0"
+dependencies = [
+ "rerail-simd",
+ "rerail-ukl-lanes",
+]
 
 [[package]]
 name = "rerail-simdjson"
@@ -5658,6 +8323,7 @@ dependencies = [
  "libc",
  "memchr",
  "rerail-simdjson-native",
+ "rerail-vector",
  "sha2 0.11.1",
 ]
 
@@ -5669,31 +8335,105 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-slabs"
+version = "0.1.0"
+dependencies = [
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-clif",
+ "rerail-context",
+ "rerail-device",
+ "rerail-error",
+ "rerail-prof",
+ "rerail-slabs",
+ "rerail-tape-format",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "rerail-sql-lean"
 version = "0.1.0"
 dependencies = [
  "rerail-simd8",
+ "rerail-sql-lean",
  "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-sql-profile"
+version = "0.1.0"
+dependencies = [
+ "parking_lot 0.12.5",
+ "regex",
+ "rerail-prof",
+ "rerail-sql-profile",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
 name = "rerail-store"
 version = "0.1.0"
 dependencies = [
+ "clru",
  "dunce",
  "foldhash",
  "gix",
  "hashbrown 0.16.1",
  "libc",
+ "onig",
  "parking_lot 0.12.5",
  "rayon",
  "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-atoms",
+ "rerail-blocks",
+ "rerail-clif",
+ "rerail-observe",
+ "rerail-prof",
+ "rerail-section",
+ "rerail-store",
+ "rerail-store-base",
+ "rerail-tape-format",
+ "rusqlite",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-sys",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-store-base"
+version = "0.1.0"
+dependencies = [
+ "clru",
+ "dunce",
+ "foldhash",
+ "hashbrown 0.16.1",
+ "libc",
+ "onig",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-clif",
  "rerail-prof",
- "rerail-store",
+ "rerail-registry",
+ "rerail-store-base",
+ "rerail-tape-format",
  "rusqlite",
+ "same-file",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5708,6 +8448,7 @@ name = "rerail-swift-lean"
 version = "0.1.0"
 dependencies = [
  "rerail-simd8",
+ "rerail-swift-lean",
  "rerail-tape-format",
 ]
 
@@ -5715,9 +8456,1882 @@ dependencies = [
 name = "rerail-tape-format"
 version = "0.1.0"
 dependencies = [
+ "ast-grep-core",
  "lz4-sys",
+ "memchr",
  "rerail-clif",
+ "rerail-gpu",
+ "rerail-reads",
+ "rerail-simd",
+ "rerail-simd8",
+ "rerail-tape-format",
+ "rerail-ukl-lanes",
+ "rerail-vector",
+ "rustc-hash 2.1.3",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "rerail-tape-lab"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "rerail-clif",
+ "rerail-reads",
+ "rerail-tape-format",
+ "rerail-tape-lab",
+ "rerail-ukl-lanes",
+ "rustc-hash 2.1.3",
+]
+
+[[package]]
+name = "rerail-tests-admission"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-parser-tests",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-parser",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-admission",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-anchors"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-anchors",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-calls"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-calls",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-compile"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-compile",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-conformance"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-metal",
+ "rerail-parser-tests",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-parser",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-conformance",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-corpus"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-compiler",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-python-lean",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-corpus",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-cpu"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-parser-tests",
+ "rerail-prof",
+ "rerail-rir",
+ "rerail-rr",
+ "rerail-rr-parser",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-cpu",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-demand"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-demand-catalog",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-demand",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-findings"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-findings",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-lang"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-lean",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-csharp-lean",
+ "rerail-css-lean",
+ "rerail-device-metal",
+ "rerail-ecma-lean",
+ "rerail-facts",
+ "rerail-go-lean",
+ "rerail-gpu",
+ "rerail-html-lean",
+ "rerail-java-lean",
+ "rerail-kotlin-lean",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-markdown-inline-lean",
+ "rerail-markdown-lean",
+ "rerail-php-lean",
+ "rerail-prof",
+ "rerail-python-lean",
+ "rerail-reads",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-rust-lean",
+ "rerail-scala-lean",
+ "rerail-section",
+ "rerail-sessions",
+ "rerail-simdjson",
+ "rerail-sql-lean",
+ "rerail-store",
+ "rerail-swift-lean",
+ "rerail-tape-format",
+ "rerail-tests-lang",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-vue-lean",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-logic"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-python-lean",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-logic",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-matcher"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-matcher",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-resolve"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-resolve",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-rr"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-python-lean",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-rr",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-scope"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-scope",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-sql"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-metal",
+ "rerail-prof",
+ "rerail-python-lean",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-sql",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-tape"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-lean",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-compiler",
+ "rerail-csharp-lean",
+ "rerail-css-lean",
+ "rerail-device-metal",
+ "rerail-ecma-lean",
+ "rerail-facts",
+ "rerail-go-lean",
+ "rerail-gpu",
+ "rerail-html-lean",
+ "rerail-java-lean",
+ "rerail-json-aot",
+ "rerail-kotlin-aot",
+ "rerail-kotlin-lean",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-markdown-inline-lean",
+ "rerail-markdown-lean",
+ "rerail-php-lean",
+ "rerail-prof",
+ "rerail-python-aot",
+ "rerail-python-lean",
+ "rerail-rr",
+ "rerail-rr-aot",
+ "rerail-rr-parser",
+ "rerail-rr-syntax",
+ "rerail-rust-lean",
+ "rerail-scala-lean",
+ "rerail-sessions",
+ "rerail-simdjson",
+ "rerail-sql-lean",
+ "rerail-store",
+ "rerail-swift-lean",
+ "rerail-tape-format",
+ "rerail-tests-tape",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-uglycl",
+ "rerail-vue-lean",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-transducer"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-compiler",
+ "rerail-cpu-block",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-parser-tests",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-parser",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-transducer",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-value"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-value",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tests-workspace"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-boot",
+ "rerail-c-directives",
+ "rerail-c-pp",
+ "rerail-clif",
+ "rerail-device-metal",
+ "rerail-facts",
+ "rerail-gpu",
+ "rerail-lang",
+ "rerail-lang-ecma",
+ "rerail-lang-json",
+ "rerail-lang-php",
+ "rerail-lang-python",
+ "rerail-lang-rust",
+ "rerail-lang-sql",
+ "rerail-logic",
+ "rerail-prof",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-sessions",
+ "rerail-store",
+ "rerail-tape-format",
+ "rerail-tests-workspace",
+ "rerail-transducer",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]
@@ -5760,21 +10374,25 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
+ "rerail-blocks",
  "rerail-clif",
  "rerail-compiler",
  "rerail-facts",
  "rerail-lang",
  "rerail-prof",
- "rerail-rr-parser",
+ "rerail-registry",
  "rerail-rr-syntax",
+ "rerail-rules",
+ "rerail-section",
  "rerail-store",
  "rerail-transducer",
- "rerail-w",
+ "rerail-transducer-base",
+ "rerail-transducer-cpu",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5793,44 +10411,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rerail-tray"
-version = "0.1.0"
-dependencies = [
- "ksni",
- "muda",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "png",
- "serde",
- "serde_json",
- "tao",
- "tray-icon",
- "zbus",
-]
-
-[[package]]
-name = "rerail-tree-watch"
-version = "0.1.0"
-dependencies = [
- "indexmap",
- "libc",
- "napi",
- "napi-derive",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rerail-vue-lean"
-version = "0.1.0"
-dependencies = [
- "rerail-html-lean",
- "rerail-simd8",
- "rerail-tape-format",
-]
-
-[[package]]
-name = "rerail-w"
+name = "rerail-transducer-base"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
@@ -5869,20 +10450,25 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
+ "rerail-blocks",
+ "rerail-clif",
  "rerail-compiler",
+ "rerail-cpu-block",
  "rerail-facts",
  "rerail-lang",
+ "rerail-node-space",
+ "rerail-observe",
  "rerail-prof",
- "rerail-rr-parser",
+ "rerail-registry",
+ "rerail-rir",
  "rerail-rr-syntax",
- "rerail-store",
- "rerail-tree-watch",
- "rerail-w",
+ "rerail-section",
+ "rerail-transducer-base",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "rusqlite",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -5898,6 +10484,397 @@ dependencies = [
  "unicode-normalization",
  "windows-sys 0.61.2",
  "zstd",
+]
+
+[[package]]
+name = "rerail-transducer-cpu"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-clif",
+ "rerail-compiler",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-prof",
+ "rerail-registry",
+ "rerail-rr-syntax",
+ "rerail-transducer-base",
+ "rerail-transducer-cpu",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-tray"
+version = "0.1.0"
+dependencies = [
+ "ksni",
+ "muda",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "png",
+ "serde",
+ "serde_json",
+ "tao",
+ "tray-icon",
+ "zbus",
+]
+
+[[package]]
+name = "rerail-tree-watch"
+version = "0.1.0"
+dependencies = [
+ "dunce",
+ "indexmap",
+ "libc",
+ "napi",
+ "napi-derive",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rerail-typing"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "memmap2 0.9.12",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-logic-core",
+ "rerail-plan-search",
+ "rerail-planner",
+ "rerail-prof",
+ "rerail-program-image",
+ "rerail-registry",
+ "rerail-rr",
+ "rerail-rr-syntax",
+ "rerail-section",
+ "rerail-setfix",
+ "rerail-store",
+ "rerail-typing",
+ "roaring",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-uglycl"
+version = "0.1.0"
+dependencies = [
+ "rerail-simd8",
+ "rerail-tape-format",
+ "rerail-uglycl",
+ "rerail-ukl-rows",
+]
+
+[[package]]
+name = "rerail-ukl"
+version = "0.1.0"
+dependencies = [
+ "rerail-c-lean",
+ "rerail-c-pp",
+ "rerail-ukl",
+ "rerail-ukl-rows",
+]
+
+[[package]]
+name = "rerail-ukl-aot"
+version = "0.1.0"
+dependencies = [
+ "rerail-clif",
+ "rerail-gpu",
+ "rerail-json-aot",
+ "rerail-reads",
+ "rerail-simd",
+ "rerail-tape-format",
+ "rerail-ukl-aot",
+ "rerail-ukl-label",
+ "rerail-ukl-lanes",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-ukl-label"
+version = "0.1.0"
+dependencies = [
+ "rerail-clif",
+ "rerail-json-aot",
+ "rerail-tape-format",
+ "rerail-ukl-label",
+ "rerail-ukl-rust",
+ "rerail-ukl-vec",
+]
+
+[[package]]
+name = "rerail-ukl-lanes"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "rerail-simd",
+]
+
+[[package]]
+name = "rerail-ukl-rows"
+version = "0.1.0"
+dependencies = [
+ "rerail-ukl-rows",
+]
+
+[[package]]
+name = "rerail-ukl-rust"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "rerail-blocks",
+ "rerail-clif",
+ "rerail-delta-core",
+ "rerail-reads",
+ "rerail-simd",
+ "rerail-ukl-lanes",
+]
+
+[[package]]
+name = "rerail-ukl-vec"
+version = "0.1.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "cranelift-native",
+ "naga",
+ "rerail-c-lean",
+ "rerail-clif",
+ "rerail-reads",
+ "rerail-simd",
+ "rerail-tape-format",
+ "rerail-ukl",
+ "rerail-ukl-lanes",
+ "rerail-ukl-vec",
+]
+
+[[package]]
+name = "rerail-vector"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "rerail-delta-core",
+ "rerail-registry",
+ "serde",
+]
+
+[[package]]
+name = "rerail-vue-lean"
+version = "0.1.0"
+dependencies = [
+ "rerail-html-lean",
+ "rerail-simd8",
+ "rerail-tape-format",
+ "rerail-vue-lean",
+]
+
+[[package]]
+name = "rerail-workspace"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "ast-grep-core",
+ "ast-grep-language",
+ "base64 0.22.1",
+ "bitlex",
+ "block",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-jit-wasm",
+ "cranelift-module",
+ "dunce",
+ "ed25519-dalek",
+ "fallible-iterator",
+ "fancy-regex 0.17.0",
+ "foldhash",
+ "gix",
+ "globset",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "libc",
+ "memchr",
+ "metal",
+ "mimalloc",
+ "model2vec-rs",
+ "napi",
+ "napi-derive",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "parking_lot 0.12.5",
+ "rayon",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "rerail-accel",
+ "rerail-adapters",
+ "rerail-blocks",
+ "rerail-facts",
+ "rerail-lang",
+ "rerail-matcher",
+ "rerail-prof",
+ "rerail-registry",
+ "rerail-rr-syntax",
+ "rerail-rules",
+ "rerail-store",
+ "rerail-tree-watch",
+ "rerail-workspace",
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
+ "tikv-jemallocator",
+ "tokenizers 0.23.2",
+ "tree-sitter",
+ "tree-sitter-language",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-ygraph"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "hashbrown 0.16.1",
+ "libc",
+ "memchr",
+ "rayon",
+ "regex",
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-prof",
+ "rerail-ygraph",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5939,7 +10916,7 @@ dependencies = [
  "ruff_python_trivia",
  "ruff_source_file",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "thin-vec",
  "thiserror 2.0.21",
 ]
@@ -5958,7 +10935,7 @@ dependencies = [
  "ruff_python_ast",
  "ruff_python_trivia",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "stacker",
  "static_assertions",
  "thin-vec",
@@ -5976,7 +10953,7 @@ dependencies = [
  "itertools 0.15.0",
  "ruff_source_file",
  "ruff_text_size",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "unicode-ident",
 ]
 
@@ -6013,6 +10990,12 @@ dependencies = [
  "smallvec",
  "sqlite-wasm-rs",
 ]
+
+[[package]]
+name = "rustc-hash"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
@@ -6777,7 +11760,7 @@ dependencies = [
  "log",
  "regex",
  "regex-syntax",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

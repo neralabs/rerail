@@ -1,4 +1,5 @@
 .policy "react-jsx-no-script-url" revision 2
+.engine "0.3.0"
 .description "Avoid javascript: URLs in link href attributes; React blocks them as a security precaution, so use an event handler instead."
 .language typescript
 .mode steer

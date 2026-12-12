@@ -10,7 +10,7 @@ A draft goes to the read-back only when it passes all of these.
 
 | Gate | Pass | Otherwise |
 |---|---|---|
-| Valid | `rules test` reads the rule (a JSON draft: `valid: true`) | Fix what the error names. It gives the line, or a JSON draft's field path |
+| Valid | `rules test` reads the rule (a JSON draft: `valid: true`); a `.rerail` rule declares `.engine "0.3.0"` and uses nothing [Rules written before 0.3.0](code-rules.md#rules-written-before-030) lists as removed | Fix what the error names. It gives the line, or a JSON draft's field path. `valid: null` is not checked, not invalid: the engine is unavailable or a feature is off, as `error` says; tell the person, and change nothing |
 | Description | `.description` is the rule in the person's words, plain text, as [Writing the description](code-rules.md#writing-the-description) says (a JSON rule's `title`) | Rewrite it. Without one, `rules test` reports a `refusal` and `rules add` refuses the rule |
 | Tests | Every test passes, each marked `exactly`; at least 2 places reported and 2 let through, one of them a near miss (a JSON draft: every case `ok`, none `notChecked`) | Fix the rule, or the fixture if it does not parse: a file that does not parse is withheld, and reads as let through |
 | Evidence | The code or command the person corrected is a place the rule reports | The rule does not catch what was asked for: rework it |

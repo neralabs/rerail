@@ -91,10 +91,10 @@ mlt_setting(s) :- mlt_value(s, v), !match("['\"]?\\s*0+(\\.0*)?\\s*(us|ms|s|min|
 // mlt_setter(q, w): a function of the run (w "fn"), qualified name q, whose body holds a lock_timeout setting, or a
 // module constant of the run (w "const") bound to one. Each file states its own (mlt_setter_at); the run's setters, by
 // qualified name, span files on purpose (cross_file), no node.
-.decl mlt_setter_at(d: number, q: symbol, w: symbol)
+.decl mlt_setter_at(d: doc, q: symbol, w: symbol) staged
 mlt_setter_at(d, q, "fn") :- kind(g, "function_definition"), mlt_setting(s), within(s, g), qualname(g, q), docof(g, d).
 mlt_setter_at(d, q, "const") :- al_const_def(d, q, v), unparen(v, s), mlt_setting(s).
-.decl mlt_setter(q: symbol, w: symbol) cross_file
+.decl mlt_setter(q: symbol, w: symbol) cross_file staged
 mlt_setter(q, w) :- mlt_setter_at(_, q, w).
 
 // ---- the revision ------------------------------------------------------------------------------------------------

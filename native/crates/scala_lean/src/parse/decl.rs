@@ -385,8 +385,12 @@ impl P<'_> {
         let a = self.open(K::Annotation);
         // Kept: the annotation's automaton (the plain annotation's) drops it.
         self.stored(K::TAt, f::NONE, true)?;
+        if self.tok().nl {
+            return self.refuse();
+        }
         let t = self.simple_type()?;
         self.t.refield(t, f::NAME);
+        let mut had_parens = false;
         if self.peek() == T::LParen && self.touching() {
             if self.kind_at(1) != T::RParen {
                 return self.refuse();
@@ -395,6 +399,10 @@ impl P<'_> {
                 let p = self.bump()?;
                 self.t.leaf(K::Arguments, f::NONE, p.start, p.end);
             }
+            had_parens = true;
+        }
+        if !had_parens {
+            return self.refuse();
         }
         self.close(a);
         Ok(())
@@ -593,6 +601,9 @@ impl P<'_> {
     /// `name`, `return_type`, `body`). Other forms are refused.
     fn given_rest(&mut self) -> R<()> {
         self.tk(K::TGiven)?;
+        if self.tok().nl {
+            return self.refuse();
+        }
         let named = Self::is_name(self.tok()) && !self.tok().nl;
         if named && self.is_op_at(1, op::COLON) {
             self.identifier(f::NAME)?;
@@ -635,15 +646,19 @@ impl P<'_> {
         self.given_type_and_body()
     }
 
-    /// `_given_type_and_body`: the return type, then `= e`, `with` and a body, or none.
+    /// `_given_type_and_body`: the return type (a literal type too), then `= e`, `with` and a body, or none.
     fn given_type_and_body(&mut self) -> R<()> {
-        let t = self.annotated_type()?;
+        let t = self.literal_or_annotated_type()?;
         self.t.refield(t, f::RETURN_TYPE);
         if self.is_op(op::EQ) {
             self.tk(K::TEq)?;
             self.indentable_f(f::BODY)?;
         } else if self.is_word(w::WITH) && !self.tok().nl {
-            // `_structural_instance`: its `with` in the return type's field, then the body.
+            // `_structural_instance`: its `with` in the return type's field, then the body. Its type is a
+            // constructor's: no literal type.
+            if self.t.kind_at(t) == K::LiteralType {
+                return self.refuse();
+            }
             self.tkf(K::TWith, f::RETURN_TYPE)?;
             if self.peek() == T::LBrace && !self.tok().nl {
                 // `with { … }` (`with_template_body`, braced).
@@ -707,11 +722,16 @@ impl P<'_> {
         if self.peek() == T::LBracket {
             self.type_parameters(f::TYPE_PARAMETERS)?;
         }
+        let mut params = false;
         while self.peek() == T::LParen {
             if self.tok().nl {
                 return self.refuse();
             }
             self.parameters()?;
+            params = true;
+        }
+        if !params {
+            return self.refuse();
         }
         if self.tok().nl {
             match self.layout(v::INDENT)? {
@@ -721,6 +741,9 @@ impl P<'_> {
                 _ => return self.refuse(),
             }
             self.statements(Region::Indent, f::BODY)?;
+            if self.count == 0 && self.trailing.is_none() {
+                return self.refuse();
+            }
             match self.layout(v::OUTDENT | v::COMMA_OUTDENT)? {
                 Some(Ext::Outdent | Ext::CommaOutdent) => {
                     let at = self.take();
@@ -784,13 +807,18 @@ impl P<'_> {
             }
             _ => return self.refuse(),
         }
+        let mut had_self = false;
         if self.self_type_ahead() {
             self.self_type()?;
+            had_self = true;
             if self.layout(v::SEMI | v::OUTDENT)? == Some(Ext::Semi) {
                 self.take();
             }
         }
         self.statements(Region::Indent, f::NONE)?;
+        if !had_self && self.count == 0 {
+            return self.refuse();
+        }
         match self.layout(v::OUTDENT | v::COMMA_OUTDENT)? {
             Some(Ext::Outdent | Ext::CommaOutdent) => {
                 let at = self.take();
@@ -813,6 +841,9 @@ impl P<'_> {
         let r = (|| {
             self.tk(K::TLBrace)?;
             let indent = self.braced_indent()?;
+            if self.self_type_ahead() {
+                return self.refuse();
+            }
             self.statements(if indent { Region::Indent } else { Region::Brace }, f::NONE)?;
             if indent {
                 match self.layout(v::OUTDENT)? {
@@ -1043,6 +1074,9 @@ impl P<'_> {
             self.t.refield(b, f::BODY);
         } else {
             // A declaration: the node is retyped when it closes.
+            if self.tok().nl && self.layout(v::INDENT)? == Some(Ext::Indent) {
+                return self.refuse();
+            }
             self.retype = Some(K::FunctionDeclaration);
         }
         Ok(())
@@ -1204,7 +1238,7 @@ impl P<'_> {
             self.tk(K::TUnderscore)?;
             return Ok(self.close(n));
         }
-        self.pattern_f(f::NONE)
+        self.def_pattern_inner()
     }
 
     /// `type T[A] = U` (`type_definition`: `name`, `type_parameters`, `type`).

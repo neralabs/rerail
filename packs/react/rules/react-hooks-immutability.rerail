@@ -1,4 +1,5 @@
 .policy "react-hooks-immutability" revision 2
+.engine "0.3.0"
 .description "Avoid mutating props, state, hook results and outer values in React components and hooks, reassigning their locals after render, or reading variables before they are declared."
 .language typescript
 .mode steer
@@ -167,8 +168,7 @@ write_root(m, r) :- (kind(m, "member_expression") ; kind(m, "subscript_expressio
 .decl write_step(o: node, r: node)
 write_step(o, o) :- kind(o, "identifier").
 write_step(o, r) :- write_root(o, r).
-write_step(o, r) :- kind(o, k), (k = "non_null_expression" ; k = "parenthesized_expression" ; k = "as_expression" ;
-    k = "satisfies_expression"), child(o, x, 0), write_step(x, r).
+write_step(o, r) :- kind(o, k), ks_82adba_1(k), child(o, x, 0), write_step(x, r).
 // frozen(s, f): binding s of compiled f holds a frozen value.
 .decl frozen(s: node, f: node)
 frozen(s, f) :- frozen_param(s, f).
@@ -188,8 +188,10 @@ hook_part(m) :- (kind(m, "member_expression") ; kind(m, "subscript_expression"))
     (rc_hook_call(o), !rc_react_call(o, "useRef") ; hook_part(o)).
 // an alias or a part of one: const { a } = props, const t = state.items. A ref is not frozen, nor what it holds:
 // `const el = ref.current; el.style.height = h` changes the element, not a value React gave the component.
-frozen(s, f) :- frozen(s0, f), !rc_ref_site(s0), kind(d, "variable_declarator"), within(d, f), field(d, "value", v0),
-    deparen(v0, v), (kind(v, "identifier"), r = v ; write_root(v, r)), ref_site(r, s0), bound(d, s).
+.decl frozen_alias_edge(f: node, s0: node, s: node)
+frozen_alias_edge(f, s0, s) :- rc_compiled(f), kind(d, "variable_declarator"), within(d, f), field(d, "value", v0),
+    deparen(v0, v), (kind(v, "identifier"), r = v ; write_root(v, r)), ref_site(r, s0), !rc_ref_site(s0), bound(d, s).
+frozen(s, f) :- frozen(s0, f), frozen_alias_edge(f, s0, s).
 // bound(d, s): declarator d binds s: itself for a plain name, else each name in its pattern but a rest, which
 // is a fresh copy: `const { a, ...rest } = props` freezes a, and rest may be changed.
 .decl bound(d: node, s: node)
@@ -322,6 +324,11 @@ own_let(s, f) :- kind(s, "variable_declarator"), rc_own(s, f), rc_compiled(f), !
 closure_reassigning(f) :- plain_assign(n), rc_own(n, h), ref_site(n, s), own_let(s, f), rc_own(h, f), h != f.
 
 // Review react-01, immutability 1: JSX operands and a hook's arguments are frozen; useRef only captures.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_82adba_1(k: symbol)
+ks_82adba_1("non_null_expression"). ks_82adba_1("parenthesized_expression"). ks_82adba_1("as_expression"). ks_82adba_1("satisfies_expression").
+
 .test a_local_given_to_jsx_or_a_hook_is_frozen exactly
     .fixture "src/i1.jsx" ```
         export function List({ a }) {

@@ -1,0 +1,351 @@
+// `semi_change`, `change_rows` and `replace_rows` (`rerail_delta_twins::semi`): a trace's change, each of its rows with
+// its sign, into a δ runs block, read where its layers lie. Each is one item, a threadgroup: its rows counted (a lane
+// a row of the state, each probing the other trace by its layers' indexes: `state_has`), claimed at once by one
+// thread, then written at their places (an exclusive scan a round of the group's rows). The rows' order in the runs
+// is the states' ids' (a set: the twin's, by meaning).
+#include <ukl/delta/trace.h>
+#include <ukl/delta/runs.h>
+#include <ukl/delta/parts.h>
+
+// A side's two heads (NONE, as the params' u64 `NONE` cut to 32 bits: the empty state).
+UKL_INLINE Bi side_a(UKL_GLOBAL const SemiP* q) { Bi s = {(uint32_t)q->a_before, (uint32_t)q->a_after}; return s; }
+UKL_INLINE Bi side_b(UKL_GLOBAL const SemiP* q) { Bi s = {(uint32_t)q->b_before, (uint32_t)q->b_after}; return s; }
+
+// `A`'s row `id` in the change of `A ⋉ B` on `A.ac = B.bc` (`A ▷ B` with `neg`; no `B`: every key matches): its sign
+// (0: not in it), and the state its values are read from. A row gone that matched before goes; one added that
+// matches after comes; a kept row whose key `B`'s change made held comes (goes from `A ▷ B`), one whose key it made
+// held no more, the reverse.
+UKL_INLINE int32_t semi_row(DT t, UKL_GLOBAL const SemiP* q, bool with_b, uint32_t id, UKL_PRIVATE uint32_t* from) {
+    Bi a = side_a(q), b = side_b(q);
+    bool neg = q->neg != 0u, before = state_live(t, a.before, id), after = state_live(t, a.after, id);
+    if (before && !after) {
+        *from = a.before;
+        return !with_b || state_has(t, b.before, q->b_col, state_get(t, a.before, id, q->a_col)) != neg ? -1 : 0;
+    }
+    if (after && !before) {
+        *from = a.after;
+        return !with_b || state_has(t, b.after, q->b_col, state_get(t, a.after, id, q->a_col)) != neg ? 1 : 0;
+    }
+    if (!before || !with_b) return 0;
+    *from = a.after;
+    int64_t k = state_get(t, a.after, id, q->a_col);
+    bool was = state_has(t, b.before, q->b_col, k), is = state_has(t, b.after, q->b_col, k);
+    if (is == was) return 0;
+    return is != neg ? 1 : -1;
+}
+
+// Whether `B`'s changed row `id` is the first row of a key its change made held (`up`) or no longer held; its key
+// into `k`.
+UKL_INLINE bool semi_flipped(DT t, Bi b, uint32_t c, bool up, uint32_t id, UKL_PRIVATE int64_t* k) {
+    uint32_t to = up ? b.after : b.before, from = up ? b.before : b.after;
+    if (!state_live(t, to, id) || state_live(t, from, id)) return false;
+    *k = state_get(t, to, id, c);
+    return !state_has(t, from, c, *k) && state_first(t, to, c, *k) == id;
+}
+// `B`'s row `id`'s key change: +1 for a key it is the first of that `B` came to hold, −1 for one it no longer holds.
+UKL_INLINE int32_t semi_key(DT t, Bi b, uint32_t c, uint32_t id, UKL_PRIVATE int64_t* k) {
+    if (semi_flipped(t, b, c, true, id, k)) return 1;
+    return semi_flipped(t, b, c, false, id, k) ? -1 : 0;
+}
+
+// A change's candidates (`rerail_delta_core::trace`'s new ranges and flips, the twin's walk): the ids past `before`'s
+// end, which the layers above it own, then each layer above's kills of rows below that end; each row the change holds
+// is one of them, once. Where `before` is no layer of `after`'s state (∅ before, a cold run's, among them), every id
+// of either: then the change is read whole.
+typedef struct Cands {
+    uint32_t before, after, lo, hi, n;
+    bool full;
+} Cands;
+
+UKL_INLINE Cands cands_of(DT t, Bi s) {
+    Cands c;
+    c.before = s.before;
+    c.after = s.after;
+    c.lo = state_end(t, s.before);
+    c.hi = state_end(t, s.after);
+    uint32_t k = s.after, kills = 0u;
+    while (k != NONE && k != s.before) {
+        Layer l = layer_of(t, k);
+        kills += member_kills_n(l);
+        k = l.below;
+    }
+    c.full = s.before == NONE || k != s.before;
+    c.n = c.full ? (c.lo > c.hi ? c.lo : c.hi) : c.hi - c.lo + kills;
+    return c;
+}
+
+// Candidate `i`'s id, or NONE (a kill of a row past `before`'s end, which is a candidate as a new id).
+UKL_INLINE uint32_t cand_id(DT t, Cands c, uint32_t i) {
+    if (c.full) return i;
+    if (i < c.hi - c.lo) return c.lo + i;
+    i -= c.hi - c.lo;
+    for (uint32_t k = c.after; k != c.before && k != NONE;) {
+        Layer l = layer_of(t, k);
+        uint32_t ng = member_kills_n(l);
+        if (i < ng) {
+            uint32_t id = member_kill(t, l, i);
+            return id < c.lo ? id : NONE;
+        }
+        i -= ng;
+        k = l.below;
+    }
+    return NONE;
+}
+
+// `B`'s candidate `i`'s key change (`semi_key`), its key into `k`; 0 for none.
+UKL_INLINE int32_t cand_key(DT t, Cands cb, Bi b, uint32_t c, uint32_t i, UKL_PRIVATE int64_t* k) {
+    uint32_t id = i < cb.n ? cand_id(t, cb, i) : NONE;
+    return id == NONE ? 0 : semi_key(t, b, c, id, k);
+}
+
+// `A`'s kept rows of key `k` (by a probe of its after state on `ac`), which a key `B`'s change made held (`up`) or
+// no longer held come into or go from the change: written from `at` of `r` with their sign when `r` is set, and those
+// of sign `psign` into `ps` from `pat`; how many.
+UKL_INLINE uint32_t kept_of(DT t, Bi a, uint32_t ac, uint32_t arity, int64_t k, int32_t sign, Blk r, uint32_t at, Blk ps, uint32_t pat, uint32_t psign) {
+    Probe p = probe_of(t, a.after, ac, k);
+    uint32_t n = 0u;
+    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
+        if (!bi_kept(t, a, id)) continue;
+        if (r != (Blk)0) {
+            for (uint32_t c = 0u; c < arity; c++) runs_set(r, at + n, c, state_get(t, a.after, id, c));
+            runs_diff(r, at + n, sign);
+        }
+        if (ps != (Blk)0 && (uint32_t)sign == psign) parts_put(ps, pat + n, k);
+        n++;
+    }
+    return n;
+}
+
+// The change's rows into `r` and the keys of those of sign `psign` into the parts block `ps` (sealed); with `with_b`
+// and `ks` set, `B`'s change projected on its key into `ks`. Every thread of the group calls it. The rows walked are
+// the change's candidates (`Cands`): `A`'s gone and added rows, then, with `B`, `A`'s kept rows of each key `B`'s
+// change flipped; a change read whole (`full`) finds its kept rows among its own (`semi_row`).
+UKL_INLINE void semi_group(DT t, UKL_GLOBAL const SemiP* q, bool with_b, Blk r, Blk ps, Blk ks, uint32_t lid, uint32_t lsz,
+                           UKL_LOCAL uint32_t* scratch, UKL_LOCAL uint32_t* sh __UKL_PARAMS) {
+    Bi a = side_a(q), b = side_b(q);
+    bool rows = a.after != NONE && (!with_b || b.after != NONE), keys = ks != (Blk)0 && b.after != NONE;
+    Cands ca = cands_of(t, a), cb = cands_of(t, b);
+    uint32_t na = rows ? ca.n : 0u, nb = with_b && (keys || (rows && !ca.full)) ? cb.n : 0u;
+    // A's kept rows by `B`'s flipped keys: only where `A`'s change is walked by its candidates.
+    bool flips = rows && with_b && !ca.full;
+    uint32_t psign = (uint32_t)q->parts_sign, n = 0u, nk = 0u;
+    for (uint32_t i = lid; i < na; i += lsz) {
+        uint32_t from, id = cand_id(t, ca, i);
+        n += id != NONE && semi_row(t, q, with_b, id, &from) != 0 ? 1u : 0u;
+    }
+    for (uint32_t i = lid; i < nb; i += lsz) {
+        int64_t k;
+        int32_t s = cand_key(t, cb, b, q->b_col, i, &k);
+        if (s == 0) continue;
+        nk += keys ? 1u : 0u;
+        if (flips) n += kept_of(t, a, q->a_col, q->a_arity, k, 0, (Blk)0, 0u, (Blk)0, 0u, psign);
+    }
+    n = ukl_tg_sum(n, lid, lsz, scratch __UKL_ARGS);
+    nk = ukl_tg_sum(nk, lid, lsz, scratch __UKL_ARGS);
+    if (lid == 0u) {
+        sh[0] = rows ? runs_claim(r, n) : NONE;
+        sh[1] = keys ? runs_claim(ks, nk) : NONE;
+    }
+    ukl_tg_barrier();
+    uint32_t at = sh[0], kat = sh[1], run = 0u, prun = 0u, krun = 0u;
+    for (uint32_t base = 0u; base < na; base += lsz) {
+        uint32_t i = base + lid, from = NONE, id = i < na ? cand_id(t, ca, i) : NONE;
+        int32_t s = id != NONE ? semi_row(t, q, with_b, id, &from) : 0;
+        UklScan e = ukl_tg_exclusive_sum(s != 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+        UklScan pe = ukl_tg_exclusive_sum(s != 0 && (uint32_t)s == psign ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+        if (s != 0 && at != NONE) {
+            for (uint32_t c = 0u; c < q->a_arity; c++) runs_set(r, at + run + e.exclusive, c, state_get(t, from, id, c));
+            runs_diff(r, at + run + e.exclusive, s);
+        }
+        if (s != 0 && (uint32_t)s == psign) parts_put(ps, prun + pe.exclusive, state_get(t, from, id, q->a_col));
+        run += e.total;
+        prun += pe.total;
+    }
+    for (uint32_t base = 0u; base < nb; base += lsz) {
+        int64_t k = 0;
+        int32_t s = cand_key(t, cb, b, q->b_col, base + lid, &k);
+        // The kept rows' sign: they come into `A ⋉ B` with a key it came to hold (go from `A ▷ B`), the reverse.
+        int32_t sign = (s == 1) != (q->neg != 0u) ? 1 : -1;
+        uint32_t m = flips && s != 0 ? kept_of(t, a, q->a_col, q->a_arity, k, sign, (Blk)0, 0u, (Blk)0, 0u, psign) : 0u;
+        UklScan e = ukl_tg_exclusive_sum(keys && s != 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+        UklScan re = ukl_tg_exclusive_sum(m, lid, lsz, scratch __UKL_ARGS);
+        UklScan pe = ukl_tg_exclusive_sum((uint32_t)sign == psign ? m : 0u, lid, lsz, scratch __UKL_ARGS);
+        if (keys && s != 0 && kat != NONE) {
+            runs_set(ks, kat + krun + e.exclusive, 0u, k);
+            runs_diff(ks, kat + krun + e.exclusive, s);
+        }
+        if (m != 0u) kept_of(t, a, q->a_col, q->a_arity, k, sign, at != NONE ? r : (Blk)0, at + run + re.exclusive, ps, prun + pe.exclusive, psign);
+        krun += e.total;
+        run += re.total;
+        prun += pe.total;
+    }
+    ukl_tg_barrier_device();
+    parts_seal(ps, prun, lid, lsz, scratch __UKL_ARGS);
+}
+
+DELTA_COUNT(semi_change_semi_items) { return 1u; }
+DELTA_GROUPS(semi_change_semi)
+{
+    DELTA_GROUP_ITEM(one);
+    semi_group(t, &PARAMS(SemiP), true, SLOT(2), SLOT(3), SLOT(4), lid, lsz, scratch, sh __UKL_ARGS);
+}
+
+DELTA_COUNT(change_rows_change_items) { return 1u; }
+DELTA_GROUPS(change_rows_change)
+{
+    DELTA_GROUP_ITEM(one);
+    semi_group(t, &PARAMS(SemiP), false, SLOT(1), SLOT(2), (Blk)0, lid, lsz, scratch, sh __UKL_ARGS);
+}
+
+// Whether the state's row `id` and the given row `k` agree on their first `n` columns.
+UKL_INLINE bool same_cols(DT t, uint32_t s, uint32_t id, CBlk g, uint32_t k, uint32_t n) {
+    for (uint32_t c = 0u; c < n; c++)
+        if (state_get(t, s, id, c) != runs_get(g, k, c)) return false;
+    return true;
+}
+
+// Given row `k`'s change of the state `s`, by key: a row the state holds as it is changes nothing; else the state's
+// rows of its key go (−1) and it comes (+1). Written at `at..` of `r` when set; how many. The state's rows are found
+// by a probe of the key (every row for a key of none).
+UKL_INLINE uint32_t replaced_one(DT t, uint32_t s, CBlk g, uint32_t k, uint32_t arity, uint32_t key, Blk r, uint32_t at) {
+    if (runs_sign(g, k) == 0) return 0u;
+    if (runs_sign(g, k) < 0) {
+        // A key taken out: the state's rows of its key go, and none comes.
+        if (s == NONE || key == 0u) return 0u;
+        uint32_t n = 0u;
+        Probe p = probe_of_key(t, s, g, k, key);
+        for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p))
+            if (same_cols(t, s, id, g, k, key)) {
+                if (r != (Blk)0) {
+                    for (uint32_t c = 0u; c < arity; c++) runs_set(r, at + n, c, state_get(t, s, id, c));
+                    runs_diff(r, at + n, -1);
+                }
+                n++;
+            }
+        return n;
+    }
+    if (s == NONE) {
+        // No state: the given row comes.
+        if (r != (Blk)0) {
+            for (uint32_t c = 0u; c < arity; c++) runs_set(r, at, c, runs_get(g, k, c));
+            runs_diff(r, at, 1);
+        }
+        return 1u;
+    }
+    Probe p = probe_of_key(t, s, g, k, key);
+    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p))
+        if (same_cols(t, s, id, g, k, arity)) return 0u;
+    uint32_t n = 0u;
+    if (key > 0u) {
+        p = probe_of_key(t, s, g, k, key);
+        for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p))
+            if (same_cols(t, s, id, g, k, key)) {
+                if (r != (Blk)0) {
+                    for (uint32_t c = 0u; c < arity; c++) runs_set(r, at + n, c, state_get(t, s, id, c));
+                    runs_diff(r, at + n, -1);
+                }
+                n++;
+            }
+    } else {
+        for (uint32_t id = 0u, end = state_end(t, s); id < end; id++)
+            if (state_live(t, s, id)) {
+                if (r != (Blk)0) {
+                    for (uint32_t c = 0u; c < arity; c++) runs_set(r, at + n, c, state_get(t, s, id, c));
+                    runs_diff(r, at + n, -1);
+                }
+                n++;
+            }
+    }
+    if (r != (Blk)0) {
+        for (uint32_t c = 0u; c < arity; c++) runs_set(r, at + n, c, runs_get(g, k, c));
+        runs_diff(r, at + n, 1);
+    }
+    return n + 1u;
+}
+
+// The whole state given (B6): the state's row `id` goes (−1) when it is live and no given row is it. Written at `at` of
+// `r` when set; how many (0 or 1).
+UKL_INLINE uint32_t ungiven_one(DT t, uint32_t s, uint32_t id, CBlk g, uint32_t arity, Blk r, uint32_t at) {
+    if (!state_live(t, s, id)) return 0u;
+    for (uint32_t k = 0u, len = runs_len(g); k < len; k++)
+        if (runs_sign(g, k) > 0 && same_cols(t, s, id, g, k, arity)) return 0u;
+    if (r != (Blk)0) {
+        for (uint32_t c = 0u; c < arity; c++) runs_set(r, at, c, state_get(t, s, id, c));
+        runs_diff(r, at, -1);
+    }
+    return 1u;
+}
+
+// An anti step (B4): the state's row `id` goes (−1) when it is live and no given key (ascending, column 0) is its value
+// in column `col`, found by a binary search. Written at `at` of `r` when set; how many (0 or 1).
+UKL_INLINE uint32_t unheld_one(DT t, uint32_t s, uint32_t id, CBlk g, uint32_t arity, uint32_t col, Blk r, uint32_t at) {
+    if (!state_live(t, s, id)) return 0u;
+    int64_t v = state_get(t, s, id, col);
+    uint32_t lo = 0u, hi = runs_len(g);
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2u;
+        int64_t k = runs_get(g, mid, 0u);
+        if (k == v) {
+            if (runs_sign(g, mid) > 0) return 0u;
+            break;
+        }
+        if (k < v) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (r != (Blk)0) {
+        for (uint32_t c = 0u; c < arity; c++) runs_set(r, at, c, state_get(t, s, id, c));
+        runs_diff(r, at, -1);
+    }
+    return 1u;
+}
+
+// The state's row `id`'s anti step: by the given keys (`anti`, 1 + the column) or, with the whole state given, by
+// the given rows.
+UKL_INLINE uint32_t gone_one(DT t, uint32_t s, uint32_t id, CBlk g, uint32_t arity, uint32_t anti, Blk r, uint32_t at) {
+    return anti != 0u ? unheld_one(t, s, id, g, arity, anti - 1u, r, at) : ungiven_one(t, s, id, g, arity, r, at);
+}
+
+// One threadgroup: each given row's change counted (a lane a row), claimed at once, then written at its place; with
+// the whole state given, the state's rows no given row is, first; an anti step, the state's rows no given key holds,
+// alone.
+UKL_INLINE void replace_group(DT t, ReplaceP q, CBlk given, Blk r, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch,
+                              UKL_LOCAL uint32_t* sh __UKL_PARAMS) {
+    uint32_t s = (uint32_t)q.head;
+    uint32_t len = q.anti != 0u ? 0u : runs_len(given), n = 0u;
+    uint32_t end = (q.whole != 0u || q.anti != 0u) && s != NONE ? state_end(t, s) : 0u;
+    for (uint32_t id = lid; id < end; id += lsz) n += gone_one(t, s, id, given, q.arity, q.anti, (Blk)0, 0u);
+    for (uint32_t k = lid; k < len; k += lsz) n += replaced_one(t, s, given, k, q.arity, q.key, (Blk)0, 0u);
+    n = ukl_tg_sum(n, lid, lsz, scratch __UKL_ARGS);
+    if (lid == 0u) sh[0] = runs_claim(r, n);
+    ukl_tg_barrier();
+    uint32_t at = sh[0], run = 0u;
+    for (uint32_t base = 0u; base < end; base += lsz) {
+        uint32_t id = base + lid, m = id < end ? gone_one(t, s, id, given, q.arity, q.anti, (Blk)0, 0u) : 0u;
+        UklScan e = ukl_tg_exclusive_sum(m, lid, lsz, scratch __UKL_ARGS);
+        if (m != 0u && at != NONE) gone_one(t, s, id, given, q.arity, q.anti, r, at + run + e.exclusive);
+        run += e.total;
+    }
+    for (uint32_t base = 0u; base < len; base += lsz) {
+        uint32_t k = base + lid, m = k < len ? replaced_one(t, s, given, k, q.arity, q.key, (Blk)0, 0u) : 0u;
+        UklScan e = ukl_tg_exclusive_sum(m, lid, lsz, scratch __UKL_ARGS);
+        if (m != 0u && at != NONE) replaced_one(t, s, given, k, q.arity, q.key, r, at + run + e.exclusive);
+        run += e.total;
+    }
+}
+
+DELTA_COUNT(replace_rows_replace_items) { return 1u; }
+DELTA_GROUPS(replace_rows_replace)
+{
+    DELTA_GROUP_ITEM(one);
+    ReplaceP q = PARAMS(ReplaceP);
+    replace_group(t, q, SLOT(1) + q.given_at, SLOT(2), lid, lsz, scratch, sh __UKL_ARGS);
+}
+
+// `anti_rows` (B4): `replace_rows`' anti step, its runs begun like the state.
+DELTA_COUNT(anti_rows_anti_items) { return 1u; }
+DELTA_GROUPS(anti_rows_anti)
+{
+    DELTA_GROUP_ITEM(one);
+    ReplaceP q = PARAMS(ReplaceP);
+    replace_group(t, q, SLOT(1) + q.given_at, SLOT(2), lid, lsz, scratch, sh __UKL_ARGS);
+}

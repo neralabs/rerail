@@ -1,4 +1,5 @@
 .policy "eslint-arrow-body-style" revision 5
+.engine "0.3.0"
 .description "Drop the braces and return from an arrow function whose body only returns a value; write the value directly after the arrow."
 .language typescript
 .mode steer
@@ -60,7 +61,7 @@ block_id(b, "unexpectedObjectBlock") :- unwanted(b), lone_return(b, r), returns(
 // brace_first(e): e's first token is `{`, as ESLint tests it: an object literal, or `{a: 1}.a`. After the `=>`
 // it would read as a block, so it needs parentheses there.
 .decl brace_first(e: node)
-brace_first(e) :- returns(_, e), text(e, t), match("(?s)\\{.*", t).
+brace_first(e) :- returns(_, e), match("(?s)\\{.*", e).
 .decl says(id: symbol, m: symbol)
 says("unexpectedOtherBlock", "Unexpected block statement surrounding arrow body.").
 says("unexpectedEmptyBlock", "Unexpected block statement surrounding arrow body; put a value of `undefined` immediately after the `=>`.").

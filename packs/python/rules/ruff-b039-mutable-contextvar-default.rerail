@@ -1,4 +1,5 @@
 .policy "ruff-b039-mutable-contextvar-default" revision 2
+.engine "0.3.0"
 .description "Don't give a ContextVar a mutable default such as a list, dict or set; the one default object is shared across every context."
 .language python
 .mode steer

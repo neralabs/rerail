@@ -1,4 +1,5 @@
 .policy "bandit-b505-weak-cryptographic-key" revision 2
+.engine "0.3.0"
 .description "Use RSA and DSA keys of at least 2048 bits and elliptic curves of at least 224 bits; smaller keys can be broken."
 .language python
 .mode steer

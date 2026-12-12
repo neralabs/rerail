@@ -292,6 +292,7 @@ jobs:
               - '.cargo/**'
               - 'scripts/check/check-rustfmt.mjs'
               - 'scripts/check/check-rustfmt/files.txt'
+              - 'scripts/check/check-windows-rust.mjs'
               - 'scripts/check/ci/engine-inputs.mjs'
               - 'scripts/check/ci/job-inputs.mjs'
               - 'scripts/check/ci/native-test-legs.mjs'
@@ -656,12 +657,8 @@ jobs:
           tool: eslint-plugin-vue
           fetch: "true"
 
-      - if: steps.reuse.outputs.hit != 'true'
-        uses: ./.github/actions/pack-test-data
-        with:
-          pack: data-layer
-          tool: lint
-          fetch: "true"
+      # The data-layer packs are disabled (packs/data-layer/DISABLED.md): their tests do not run, so their test data
+      # is not fetched.
 
       - if: steps.reuse.outputs.hit != 'true'
         uses: ./.github/actions/pack-test-data
@@ -670,13 +667,15 @@ jobs:
           tool: next-practice
           fetch: "true"
 
-      - uses: ./.github/actions/pack-test-data
+      - if: steps.reuse.outputs.hit != 'true'
+        uses: ./.github/actions/pack-test-data
         with:
           pack: python
           tool: python-practice
           fetch: "true"
 
-      - uses: ./.github/actions/pack-test-data
+      - if: steps.reuse.outputs.hit != 'true'
+        uses: ./.github/actions/pack-test-data
         with:
           pack: python
           tool: python-security
@@ -751,7 +750,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-latest-16-cores
-    timeout-minutes: 30
+    timeout-minutes: 75
     # actions: main's compile cache, an artifact of another run.
     permissions:
       contents: read
@@ -790,6 +789,7 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
 
       # sccache, starting from main's newest clippy store (an artifact): the dependencies' check builds are fetched.
       - id: compile-cache
@@ -801,7 +801,9 @@ jobs:
 
       - name: Run fmt, clippy
         if: steps.checked.outputs.found != 'true'
-        run: npm run check:native
+        run: |
+          npm run check:native
+          npm run check:native:windows -- --pure-rust
 
       - name: Upload the passed-check marker
         if: steps.checked.outputs.found != 'true'
@@ -819,8 +821,9 @@ jobs:
 
   # The engine's browser build (native/wasm/README.md): no other job builds the engine for wasm32-wasip1, so a change
   # that broke it failed no check. Checks, not builds: the library with its default features, then the shape a page
-  # ships, the rule explorer's (the binary and its library, `headless` and one language, without `tape-cache` or
-  # `dump-cli`), since code gated on those features compiles only there. wasi-sdk brings the clang, llvm-ar, wasi-libc
+  # ships, the rule explorer's (the binary and its library, `headless`, one language and the rules' own (`lang-rr`, which
+  # phase 0 reads the rule files with), without `tape-cache` or `dump-cli`), since code gated on those features
+  # compiles only there. wasi-sdk brings the clang, llvm-ar, wasi-libc
   # and libc++ that native/wasm/env.sh takes from Homebrew on macOS. Gated as rust-windows is, when the change reaches
   # the engine (`rust-engine`). A job of its own with no compile cache: its failure, or a failed download for it, leaves
   # what rust-clippy saves as it was. Cold, at 4 jobs, the check takes 2.5 to 7 minutes. A check that passes uploads a
@@ -896,7 +899,7 @@ jobs:
           export WASI_SDK_PATH="$RUNNER_TEMP/$WASI_SDK"
           . native/wasm/env.sh
           cargo check -p rerail-engine --lib --target wasm32-wasip1
-          cargo check -p rerail-engine --bin rerail-engine --target wasm32-wasip1 --no-default-features --features headless,lang-python
+          cargo check -p rerail-engine --bin rerail-engine --target wasm32-wasip1 --no-default-features --features headless,lang-python,lang-rr
 
       - name: Upload the passed-check marker
         if: steps.checked.outputs.found != 'true'
@@ -925,7 +928,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-latest-16-cores
-    timeout-minutes: 30
+    timeout-minutes: 75
     # actions: main's compile cache, an artifact of another run.
     permissions:
       contents: read
@@ -939,6 +942,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
     steps:
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1033,7 +1039,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04-8-cores
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
       actions: read
@@ -1042,6 +1048,9 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.rust-tests-build.outputs.legs) }}
     steps:
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1071,12 +1080,8 @@ jobs:
           fetch: "false"
           run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
-      - uses: ./.github/actions/pack-test-data
-        with:
-          pack: data-layer
-          tool: lint
-          fetch: "false"
-          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
+      # The data-layer packs are disabled (packs/data-layer/DISABLED.md): their tests do not run, so their test data
+      # is not fetched.
 
       - uses: ./.github/actions/pack-test-data
         with:
@@ -1090,12 +1095,14 @@ jobs:
           pack: python
           tool: python-practice
           fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/pack-test-data
         with:
           pack: python
           tool: python-security
           fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       # The canonical Python AST facts (`value::python_ast`) run CPython 3.13 as `python3.13`; the runner has 3.12.
       - name: Set up uv
@@ -1329,7 +1336,7 @@ jobs:
           if-no-files-found: ignore
           path: native/fuzz/artifacts/
 
-  # The tree watch's FSEvents adapter (native/src/tree_watch/fsevents.rs) is compiled out everywhere but macOS, so its
+  # The tree watch's FSEvents adapter (native/crates/tree_watch/src/tree_watch/fsevents.rs) is compiled out everywhere but macOS, so its
   # tests and the tree watch's shared tests run here, when the change reaches its crate (rerail-tree-watch, which builds
   # without the engine: a minute or two cold, where the engine's test target took 16). They read no pack test data. A
   # debug build, as in the rust job.
@@ -1489,8 +1496,11 @@ jobs:
   build:
     name: Build
     if: github.head_ref != 'changeset-release/main'
-    runs-on: ubuntu-24.04-8-cores
-    timeout-minutes: 30
+    # Stay on standard ubuntu-24.04 (GCC 13, matching package.yml and release-packs.yml): the larger
+    # ubuntu-24.04-8-cores runner provisions Ubuntu 26.04 (GCC 15), whose C/C++ objects linked against
+    # napi-rs's glibc 2.17 / GCC 4.8.5 sysroot crash with SIGSEGV at runtime.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
       actions: read
@@ -1538,7 +1548,10 @@ jobs:
         if: steps.engine.outputs.hit != 'true'
         run: node scripts/build/release-engine.mjs x86_64-unknown-linux-gnu
 
-      # Straight after the build, so a later step's failure keeps it.
+      - name: Check the native engine loads on glibc 2.28
+        run: node scripts/check/check-linux-engine.mjs native/rerail_engine.*.node
+
+      # Straight after the build and link check, so a later step's failure keeps a verified engine.
       - name: Upload the engine for later runs
         if: steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/engine-artifact
@@ -1552,9 +1565,6 @@ jobs:
         with:
           name: cargo-target-x86_64-unknown-linux-gnu
           mode: save
-
-      - name: Check the native engine loads on glibc 2.28
-        run: node scripts/check/check-linux-engine.mjs native/rerail_engine.*.node
 
       - name: Build the package
         run: npm run build:js
@@ -1657,7 +1667,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04-8-cores
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
       actions: read
@@ -1691,6 +1701,7 @@ jobs:
       - name: Unit tests
         env:
           RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1"
+          RERAIL_RR_DESCRIBE_DEADLINE_MS: "180000"
           TESTS: ${{ needs.select-tests.outputs.unit-tests }}
           UNIT: ${{ needs.select-tests.outputs.unit }}
         run: |
@@ -1721,7 +1732,7 @@ jobs:
       }}
     runs-on: windows-2025-8-cores
     # A cold release build took 27 minutes on windows-2025 (44363497802, with rerail-logic and rerail-engine split).
-    timeout-minutes: 45
+    timeout-minutes: 85
     # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
       actions: read
@@ -1834,8 +1845,8 @@ jobs:
       }}
     runs-on: windows-2025-8-cores
     # A cold build of the two crates' tests took 20 to 21 minutes on windows-2025 (44351818975, 44363497802), the tests
-    # seconds.
-    timeout-minutes: 30
+    # seconds; a cold multi-crate rebuild after large engine changes can pass 50 minutes.
+    timeout-minutes: 75
     # actions: read finds and downloads main's compile cache.
     permissions:
       actions: read
@@ -1887,16 +1898,17 @@ jobs:
       - name: Engine Windows tests
         if: steps.checked.outputs.found != 'true'
         run: >-
-          cargo test --manifest-path Cargo.toml -p rerail-engine -p rerail-lang-ecma -p rerail-tree-watch -p rerail-store
+          cargo test --manifest-path Cargo.toml -p rerail-engine -p rerail-tests-rr -p rerail-lang-ecma -p rerail-tree-watch
+          -p rerail-observe -p rerail-store -p rerail-tests-workspace
           --lib -- process:: code_rule_dsl::import_target:: tree_watch:: path_owner:: main_instance:: pipe_server::
           code_rule_dsl::logic::rr::tests::the_canonical_library_joins_with_a_slash_as_bootstrap_joins_it
-          git_workspace:: code_rule_dsl::module_graph::
+          git_workspace code_rule_dsl::module_graph::
           code_rule_dsl::workspace::context_tests::a_warm_index_reads_a_same_size_edit_that_keeps_its_mtime_before_discovery
           code_rule_dsl::workspace::context_tests::a_warm_index_restores_a_clean_file_whose_read_is_denied
           code_rule_dsl::workspace::context_tests::a_warm_index_reads_a_file_whose_change_time_moved_at_every_index
           code_rule_dsl::workspace::context_tests::a_warm_index_restores_a_file_whose_data_is_offline_with_no_read
-          --skip git_workspace::tests::discovers_current_repository_without_a_git_process
-          --skip git_workspace::tests::a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery
+          --skip git_workspace_tests::discovers_current_repository_without_a_git_process
+          --skip git_workspace_tests::a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery
 
       - name: Upload the passed-check marker
         if: steps.checked.outputs.found != 'true'
@@ -1937,7 +1949,7 @@ jobs:
     runs-on: windows-2025-8-cores
     # A shard took 4 to 9 minutes with the engine downloaded (44363497802). With the packs' rules in .rerail, each
     # pack rule's test case starts an engine child, and a shard took 7 to over 15 minutes (46580278473).
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read
@@ -1996,6 +2008,7 @@ jobs:
         if: needs.select-tests.outputs.unit != 'none'
         env:
           RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1"
+          RERAIL_RR_DESCRIBE_DEADLINE_MS: "300000"
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           TESTS: ${{ needs.select-tests.outputs.unit-tests }}
@@ -2026,7 +2039,7 @@ jobs:
     needs: [build, changes]
     if: needs.changes.outputs.e2e != 'false'
     runs-on: ubuntu-24.04-8-cores
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
       actions: read
@@ -2552,8 +2565,9 @@ jobs:
         )
       }}
     runs-on: macos-15
-    # A cold release build took 20 minutes on macos-15 (44363497802, with rerail-logic and rerail-engine split).
-    timeout-minutes: 35
+    # A cold release build took 20 minutes on macos-15 (44363497802, with rerail-logic and rerail-engine split); a cold
+    # multi-crate rebuild after large engine changes can pass 50 minutes.
+    timeout-minutes: 75
     # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
       actions: read

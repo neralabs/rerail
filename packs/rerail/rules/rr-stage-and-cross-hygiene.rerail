@@ -1,0 +1,161 @@
+.policy "rr-stage-and-cross-hygiene" revision 1
+.engine "0.3.0"
+.description "Keep staged and cross-file boundaries clean by avoiding redundant staging, dual staged/unstaged reads, unused doc columns, and wide tagged unions."
+.language rr
+.mode log
+.scope include "**/*.rerail"
+
+// Four cross-file and staging boundary inefficiencies:
+// RR515: an internal `cross_file staged` relation in a policy file read only by other staged/cross_file rules (never by a per-file rule).
+// RR516: an unstaged non-place relation read by both a staged/cross_file rule and a per-file rule (computed twice).
+// RR517: a `cross_file` relation declaring a `doc` column that every reader in the file discards with `_`.
+// RR518: a wide (>=4 column) tagged-union relation populated with >=3 literal tags and `""` padding, filtered by tag literals.
+
+.violation redundant_staged(at: node, rel: symbol) code "RR515"
+    "{rel} is marked `staged` but no per-file rule in this policy reads it: drop `staged` to avoid unnecessary staging overhead"
+    fix safe drop_staged "Remove redundant `staged` modifier"
+.violation dual_staged_read(at: node, rel: symbol) code "RR516"
+    "{rel} is read by both staged/cross_file and per-file rules without `staged`: mark it `staged` (if place-free) so it is computed once"
+    fix add_staged "Add `staged` modifier to `{rel}`"
+.violation unused_doc_in_cross_file(at: node, rel: symbol, i: number) code "RR517"
+    "cross_file relation {rel} declares a `doc` column at position {i} that every reader discards with `_`: drop the `doc` column"
+.violation tagged_union_relation(at: node, rel: symbol, i: number) code "RR518"
+    "Wide relation {rel} uses column {i} as a string tag with empty-string padding: split it into narrower per-form relations"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+.decl has_policy(d: doc)
+has_policy(d) :- kind(s, "setting"), !in_test(s), child(s, k, 0), text(k, "policy"), docof(s, d).
+has_policy(d) :- kind(p, "policy_document"), !in_test(p), docof(p, d).
+
+.decl decl_node(d: doc, r: symbol, dc: node)
+decl_node(d, r, dc) :- kind(dc, "declaration"), !in_test(dc), field(dc, "name", n), text(n, r), docof(dc, d).
+
+.decl decl_mod(d: doc, r: symbol, m: symbol)
+decl_mod(d, r, m) :- decl_node(d, r, dc), field(dc, "modifier", mn), text(mn, m).
+
+.decl decl_col(d: doc, r: symbol, i: number, ty: symbol)
+decl_col(d, r, i, ty) :- decl_node(d, r, dc), field(dc, "columns", cl), child(cl, col, i),
+    field(col, "type", t), field(t, "name", tn), text(tn, ty).
+
+.decl decl_arity(d: doc, r: symbol, n: number)
+decl_arity(d, r, n) :- decl_node(d, r, dc), field(dc, "columns", cl), n = count : { child(cl, _, _) }.
+
+.decl is_cross_or_staged(d: doc, r: symbol)
+is_cross_or_staged(d, r) :- decl_mod(d, r, "staged").
+is_cross_or_staged(d, r) :- decl_mod(d, r, "cross_file").
+is_cross_or_staged(d, r) :- kind(v, "violation_declaration"), !in_test(v), field(v, "name", n), text(n, r),
+    field(v, "modifier", m), text(m, "cross_file"), docof(v, d).
+
+.decl clause_head(c: node, r: symbol, hd: node)
+clause_head(c, r, hd) :- kind(c, "clause"), !in_test(c), field(c, "head", hd), field(hd, "relation", rn), text(rn, r).
+
+.decl any_atom(c: node, a: node, r: symbol)
+any_atom(c, a, r) :- clause_head(c, _, _), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", rn), text(rn, r).
+
+.decl has_rule_body(d: doc, r: symbol)
+has_rule_body(d, r) :- clause_head(c, r, _), field(c, "body", _), docof(c, d).
+
+// ---- RR515: redundant `staged` in a policy file with no per-file reader ----------------------------------------
+
+.decl read_by_per_file(d: doc, r: symbol)
+read_by_per_file(d, r) :- any_atom(c, _, r), clause_head(c, h, _), h != r, docof(c, d), !is_cross_or_staged(d, h).
+
+.decl read_by_cross(d: doc, r: symbol)
+read_by_cross(d, r) :- any_atom(c, _, r), clause_head(c, h, _), h != r, docof(c, d), is_cross_or_staged(d, h).
+
+.decl cross_dep(d: doc, a: symbol, b: symbol)
+cross_dep(d, a, b) :- any_atom(c, _, a), clause_head(c, b, _), a != b, docof(c, d), is_cross_or_staged(d, b).
+.decl reaches_staged_per_file(d: doc, r: symbol)
+reaches_staged_per_file(d, r) :- read_by_per_file(d, r).
+reaches_staged_per_file(d, a) :- cross_dep(d, a, b), decl_mod(d, b, "staged"), reaches_staged_per_file(d, b).
+
+redundant_staged(dc, r) :- has_policy(d), decl_node(d, r, dc), decl_mod(d, r, "cross_file"),
+    decl_mod(d, r, "staged"), read_by_cross(d, r), !reaches_staged_per_file(d, r).
+drop_staged(dc, _) :- field(dc, "modifier", m), text(m, "staged") => delete(m).
+
+// ---- RR516: unstaged non-place relation read by both cross/staged and per-file rules ---------------------------
+
+.decl place_type(t: symbol)
+place_type("node"). place_type("line"). place_type("token"). place_type("match"). place_type("place"). place_type("loc"). place_type("span").
+
+.decl has_place_col(d: doc, r: symbol)
+has_place_col(d, r) :- decl_col(d, r, _, ty), place_type(ty).
+
+.decl has_doc_col(d: doc, r: symbol)
+has_doc_col(d, r) :- decl_col(d, r, _, "doc").
+
+dual_staged_read(dc, r) :- decl_node(d, r, dc), !is_cross_or_staged(d, r), has_rule_body(d, r),
+    !has_place_col(d, r), !has_doc_col(d, r), read_by_cross(d, r), read_by_per_file(d, r).
+add_staged(dc, _) :- field(dc, "columns", cl) => insert_after(cl, ` staged`).
+
+// ---- RR517: cross_file (non-staged) relation with `doc` column discarded by every reader in the file -----------
+
+.decl cross_doc_col(d: doc, r: symbol, i: number, dc: node)
+cross_doc_col(d, r, i, dc) :- decl_node(d, r, dc), decl_mod(d, r, "cross_file"), !decl_mod(d, r, "staged"),
+    decl_col(d, r, i, "doc").
+
+.decl reader_of(d: doc, r: symbol, a: node)
+reader_of(d, r, a) :- any_atom(c, a, r), clause_head(c, h, _), h != r, docof(c, d).
+
+.decl reader_uses_col(d: doc, r: symbol, i: number)
+reader_uses_col(d, r, i) :- reader_of(d, r, a), field(a, "arguments", al), child(al, arg, i), !kind(arg, "wildcard").
+
+unused_doc_in_cross_file(dc, r, i) :- cross_doc_col(d, r, i, dc), reader_of(d, r, _), !reader_uses_col(d, r, i).
+
+// ---- RR518: wide (>=4 col) tagged-union relation with >=3 literal tags and `""` padding ------------------------
+
+.decl head_str_tag(d: doc, r: symbol, i: number, tag: symbol)
+head_str_tag(d, r, i, tag) :- clause_head(c, r, hd), docof(c, d), field(hd, "arguments", al),
+    child(al, s, i), kind(s, "string"), text(s, tag), tag != "\"\"".
+
+.decl head_empty_pad(d: doc, r: symbol, i: number)
+head_empty_pad(d, r, i) :- clause_head(c, r, hd), docof(c, d), field(hd, "arguments", al),
+    child(al, s, i), kind(s, "string"), text(s, "\"\"").
+
+.decl reader_filters_tag(d: doc, r: symbol, i: number)
+reader_filters_tag(d, r, i) :- reader_of(d, r, a), field(a, "arguments", al),
+    child(al, s, i), kind(s, "string"), text(s, tag), tag != "\"\"".
+
+.decl tagged_col_cand(d: doc, r: symbol, i: number, dc: node)
+tagged_col_cand(d, r, i, dc) :- decl_node(d, r, dc), decl_arity(d, r, ar), ar >= 4,
+    head_str_tag(d, r, i, _), n = count : { head_str_tag(d, r, i, _) }, n >= 3,
+    head_empty_pad(d, r, j), j != i, reader_filters_tag(d, r, i).
+
+tagged_union_relation(dc, r, i) :- tagged_col_cand(d, r, i, dc),
+    i = min i0 : { tagged_col_cand(d, r, i0, _) }.
+
+.test stage_and_cross_hygiene_cases exactly
+    .fixture "hygiene.rerail" ```
+        .policy "demo" revision 1
+        .decl only_cross(x: symbol) cross_file staged
+        only_cross(x) :- src(x).
+        .decl cf_out(x: symbol) cross_file
+        cf_out(x) :- only_cross(x).
+
+        .decl shared_sym(x: symbol)
+        shared_sym(x) :- src(x).
+        .decl cf_user(x: symbol) cross_file
+        cf_user(x) :- shared_sym(x).
+        .decl pf_user(n: node, x: symbol)
+        pf_user(n, x) :- kind(n, "identifier"), text(n, x), shared_sym(x).
+
+        .decl cf_doc(d: doc, x: symbol) cross_file
+        cf_doc(d, x) :- doc(d, _, x).
+        .decl cf_use(x: symbol) cross_file
+        cf_use(x) :- cf_doc(_, x).
+
+        .decl wide_ref(k: symbol, a: symbol, b: symbol, c: symbol)
+        wide_ref("call", a, "", "") :- src(a).
+        wide_ref("attr", a, b, "") :- pair(a, b).
+        wide_ref("imp", a, "", c) :- pair(a, c).
+        .decl r_call(a: symbol)
+        r_call(a) :- wide_ref("call", a, _, _).
+        ```
+    .expect RR515 at "hygiene.rerail":2
+    .expect RR516 at "hygiene.rerail":7
+    .expect RR517 at "hygiene.rerail":14
+    .expect RR518 at "hygiene.rerail":19
+.end

@@ -1,0 +1,109 @@
+.policy "rerail-no-address-as-integer" revision 2
+.engine "0.3.0"
+.description "Never store a pointer or device address in a block or buffer, turn one into an integer, or write an unchecked unsafe impl Pod; use block offsets, Refs, and checked Pod macros."
+.language rust
+.mode log
+.scope include "native/crates/**/*.rs", "native/src/**/*.rs", "accel/**/*.rs", "gpu/**/*.rs"
+.scope exclude "gpu/device/src/mldb/builtin/**", "**/target/**"
+// Decision 0749: never store a pointer or device address in a block or buffer, turn one into an integer, do
+// arithmetic on a device address, or write an unchecked `unsafe impl Pod`.
+
+.decl naai_int_type(t: symbol)
+naai_int_type("u8"). naai_int_type("u16"). naai_int_type("u32"). naai_int_type("u64"). naai_int_type("u128"). naai_int_type("usize").
+naai_int_type("i8"). naai_int_type("i16"). naai_int_type("i32"). naai_int_type("i64"). naai_int_type("i128"). naai_int_type("isize").
+
+.decl naai_ptr_method(m: symbol)
+naai_ptr_method("as_ptr"). naai_ptr_method("as_mut_ptr"). naai_ptr_method("base_ptr"). naai_ptr_method("contents").
+naai_ptr_method("cast"). naai_ptr_method("cast_mut"). naai_ptr_method("cast_const"). naai_ptr_method("byte_add").
+naai_ptr_method("byte_sub"). naai_ptr_method("byte_offset"). naai_ptr_method("as_non_null_ptr"). naai_ptr_method("gpu_address").
+
+.decl naai_ptr_value(v: node)
+naai_ptr_value(v) :- kind(v, "type_cast_expression"), field(v, "type", vt), kind(vt, "pointer_type").
+naai_ptr_value(v) :- kind(v, "call_expression"), field(v, "function", f), kind(f, "field_expression"),
+    field(f, "field", fld), text(fld, m), naai_ptr_method(m).
+naai_ptr_value(v) :- kind(v, "macro_invocation"), field(v, "macro", m), text(m, mt),
+    (mt = "addr_of" ; mt = "addr_of_mut" ; suffix("::addr_of", mt) ; suffix("::addr_of_mut", mt)).
+
+.violation POINTER_AS_INTEGER(at: node) "Don't turn a pointer into an integer: an address must never reach a block or a buffer (decision 0749), and no use needs the cast. Refer to data in the same slab by its offset (Ptr, Span, `p.byte_offset_from(base)`) and to another block by its descriptor and an offset (`descriptor::refer`); for a pointer's identity, compare with `std::ptr::eq` or key a map by the pointer itself (`*const T` is Hash and Eq)."
+POINTER_AS_INTEGER(n) :- kind(n, "type_cast_expression"), field(n, "type", ty), text(ty, t), naai_int_type(t),
+    field(n, "value", v), naai_ptr_value(v).
+
+.decl naai_exposed_method(m: symbol)
+naai_exposed_method("addr"). naai_exposed_method("expose_provenance"). naai_exposed_method("expose_addr").
+
+.violation POINTER_ADDRESS_TAKEN(at: node) "Don't take a pointer's address as a number (addr, expose_provenance): an address must never reach a block or a buffer (decision 0749). Use an offset in the same block (`byte_offset_from`), a reference (`descriptor::refer`) for another, or the pointer itself for identity."
+POINTER_ADDRESS_TAKEN(fld) :- kind(fld, "field_identifier"), text(fld, m), naai_exposed_method(m),
+    field(fe, "field", fld), kind(fe, "field_expression"), field(c, "function", fe), kind(c, "call_expression").
+
+.decl naai_in_tests_mod(n: node)
+naai_in_tests_mod(n) :- inside(n, m, "mod_item"), field(m, "name", mn), text(mn, "tests").
+
+.violation DEVICE_ADDRESS_TAKEN(at: node) "Don't read a buffer's raw device address: no address is ever stored in device memory (decision 0749). Bind the block the kernel reads as one of its block slots (<ukl/blocks.h>) and refer to it with a reference (descriptor and offset); `Buffer::same` gives a buffer's identity; the device layer gives no address."
+DEVICE_ADDRESS_TAKEN(fld) :- kind(fld, "field_identifier"), text(fld, "gpu_address"),
+    field(fe, "field", fld), kind(fe, "field_expression"), field(c, "function", fe), kind(c, "call_expression"),
+    !naai_in_tests_mod(fld).
+
+.decl naai_arith_method(m: symbol)
+naai_arith_method("wrapping_add"). naai_arith_method("wrapping_sub").
+naai_arith_method("checked_add"). naai_arith_method("checked_sub").
+naai_arith_method("saturating_add"). naai_arith_method("saturating_sub").
+naai_arith_method("overflowing_add"). naai_arith_method("overflowing_sub").
+naai_arith_method("abs_diff").
+
+.violation DEVICE_ADDRESS_ARITHMETIC(at: node) "Don't do arithmetic on a buffer's device address: a sum or difference of addresses is an address, and written into a view, a kernel's arguments or a buffer it is an address in device memory (decision 0749; a 16z view held the cache's device address less its tape's, `side[0..2]`, which outlived the batch whose cache it named). `Buffer::same` gives a buffer's identity, to compare; the device layer gives no address. Bind the block and refer to data in it by an offset in it, or by its descriptor and an offset (`descriptor::refer`)."
+DEVICE_ADDRESS_ARITHMETIC(n) :- kind(n, "binary_expression"), (op(n, "+") ; op(n, "-")),
+    within(id, n), kind(id, "field_identifier"), text(id, "device_address").
+DEVICE_ADDRESS_ARITHMETIC(n) :- kind(n, "call_expression"), field(n, "function", f), kind(f, "field_expression"),
+    field(f, "field", fld), text(fld, m), naai_arith_method(m),
+    within(id, n), kind(id, "field_identifier"), text(id, "device_address").
+
+.decl naai_exempt_pod_type(n: node)
+naai_exempt_pod_type(n) :- kind(n, "impl_item"), field(n, "type", ty), kind(ty, "array_type").
+naai_exempt_pod_type(n) :- kind(n, "impl_item"), field(n, "type", ty), text(ty, tyt),
+    match("(?:std::marker::|core::marker::)?PhantomData\\b(?s:.*)", tyt).
+
+.violation UNCHECKED_POD(at: node) "Don't write `unsafe impl Pod` by hand: it lets a record holding a pointer or a device address into a buffer (decision 0749). Declare it with `pod_struct!(Name {{ a, b }})` (or `structure!` for a block's record), which checks that every field is Pod."
+UNCHECKED_POD(n) :- kind(n, "impl_item"), match("unsafe\\s+impl\\b(?s:.*)", n),
+    field(n, "trait", tr), text(tr, trt), (trt = "Pod" ; suffix("::Pod", trt)),
+    !naai_exempt_pod_type(n).
+
+.test pointer_casts_and_safe_code exactly
+    .fixture "native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_join.rs" ```
+        fn address(b: &Buffer) -> u64 {
+            b.contents() as u64
+        }
+        ```
+    .fixture "native/crates/slabs/src/lib.rs" ```
+        fn view(d: u32, at: u64) -> Option<Ref> {
+            rerail_blocks::descriptor::refer(d, at)
+        }
+        fn width(n: u32) -> u64 {
+            n as u64
+        }
+        ```
+    .expect POINTER_AS_INTEGER at "native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_join.rs":2
+.end
+
+.test address_exposure_arithmetic_and_pod exactly
+    .fixture "native/crates/slabs/src/bad.rs" ```
+        fn bad(p: *const u8, b: &Buffer) -> u64 {
+            let _ = p.addr();
+            let _ = b.gpu_address();
+            let _ = b.device_address() + 16;
+            b.device_address().wrapping_sub(8)
+        }
+        unsafe impl Pod for RawRec {}
+        unsafe impl<T> Pod for [T; 4] {}
+        unsafe impl<T> Pod for PhantomData<T> {}
+        mod tests {
+            fn ok(b: &Buffer) -> u64 {
+                b.gpu_address()
+            }
+        }
+        ```
+    .expect POINTER_ADDRESS_TAKEN at "native/crates/slabs/src/bad.rs":2
+    .expect DEVICE_ADDRESS_TAKEN at "native/crates/slabs/src/bad.rs":3
+    .expect DEVICE_ADDRESS_ARITHMETIC at "native/crates/slabs/src/bad.rs":4
+    .expect DEVICE_ADDRESS_ARITHMETIC at "native/crates/slabs/src/bad.rs":5
+    .expect UNCHECKED_POD at "native/crates/slabs/src/bad.rs":7
+.end

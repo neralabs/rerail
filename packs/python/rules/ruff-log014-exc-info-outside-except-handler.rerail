@@ -1,4 +1,5 @@
 .policy "ruff-log014-exc-info-outside-except-handler" revision 3
+.engine "0.3.0"
 .description "Remove exc_info from logging calls made outside an except handler; with no active exception it only logs a meaningless None traceback."
 .language python
 .mode steer

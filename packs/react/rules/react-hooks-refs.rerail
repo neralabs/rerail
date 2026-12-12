@@ -1,4 +1,5 @@
 .policy "react-hooks-refs" revision 2
+.engine "0.3.0"
 .description "Read and write refs only in effects and event handlers, never while a component or hook renders, so what it shows never depends on a value React does not track."
 .language typescript
 .mode steer
@@ -163,11 +164,11 @@ alias_phi(x, l) :- alias_of(x, v), rv_fresh(v, l), !rv_direct(v, _).
 .decl alias_chain(x: node)
 alias_chain(x) :- alias_of(x, v), rv(v, _), !rv_fresh(v, _).
 .decl alias_destructured(x: node)  // const { a } = ref.current: a; const { current } = ref: current
-alias_destructured(x) :- named_read(x), ref_site(x, s), nearest(s, d, "variable_declarator"), field(d, "name", n),
-    (kind(n, "object_pattern") ; kind(n, "array_pattern")), within(s, n), at_render(d), field(d, "value", v),
+alias_destructured(x) :- named_read(x), ref_site(x, s), nearest_in_field(s, d, "variable_declarator", "name"), field(d, "name", n),
+    (kind(n, "object_pattern") ; kind(n, "array_pattern")), at_render(d), field(d, "value", v),
     rv(v, _).
-alias_destructured(x) :- named_read(x), ref_site(x, s), nearest(s, d, "variable_declarator"), field(d, "name", n),
-    kind(n, "object_pattern"), within(s, n), at_render(d), field(d, "value", v), deparen(v, o), ref_obj(o),
+alias_destructured(x) :- named_read(x), ref_site(x, s), nearest_in_field(s, d, "variable_declarator", "name"), field(d, "name", n),
+    kind(n, "object_pattern"), at_render(d), field(d, "value", v), deparen(v, o), ref_obj(o),
     current_binding(s).
 .decl current_binding(s: node)  // s binds the `current` a pattern takes: `{ current }`, `{ current: c }`
 current_binding(s) :- kind(s, "shorthand_property_identifier_pattern"), text(s, "current").
@@ -370,7 +371,7 @@ if_condition(b) :- child(p, b, _), kind(p, "parenthesized_expression"), child(i,
 // negation_use(u): !r.current, rendered, passed, returned or tested by ?:.
 .decl negation_use(u: node)
 negation_use(u) :- kind(u, "unary_expression"), op(u, "!"), field(u, "argument", x), rv_direct(x, _), at_render(u),
-    (child(p, u, _), (kind(p, "jsx_expression") ; kind(p, "arguments") ; kind(p, "return_statement")) ;
+    (child(p, u, _), kind(p, kk_1), ks_0a2e69_1(kk_1) ;
      kind(t, "ternary_expression"), field(t, "condition", u)).
 
 // ref_write(a, l): `r.current = v` in render code, unless inside an if that tests r.current for null or falsiness
@@ -416,8 +417,7 @@ reads_refs(g) :- (fn_value(g) ; kind(g, "function_declaration")), rc_own(n, g),
 .decl inner_slot(x: node)
 inner_slot(x) :- read_slot(x).
 inner_slot(x) :- child(b, x, _), kind(b, "binary_expression"), !logical(b).
-inner_slot(x) :- child(u, x, _), (kind(u, "unary_expression") ; kind(u, "template_substitution") ;
-    kind(u, "return_statement") ; kind(u, "array")).
+inner_slot(x) :- child(u, x, _), kind(u, kk_2), ks_0a2e69_2(kk_2).
 inner_slot(x) :- field(f, "body", x), kind(f, "arrow_function").
 inner_slot(x) :- kind(p, "pair"), field(p, "value", x).
 inner_slot(x) :- kind(x, "shorthand_property_identifier"), child(o, x, _), kind(o, "object").
@@ -443,7 +443,7 @@ holds_effect(x) :- kind(x, "identifier"), ref_site(x, s), kind(s, "variable_decl
     kind(n, "identifier"), at_render(s), field(s, "value", v), effect_expr(v).
 .decl in_literal(x: node, y: node)  // y is an element of literal x, through nested arrays, objects and pairs
 in_literal(x, y) :- (kind(x, "array") ; kind(x, "object")), child(x, y, _).
-in_literal(x, y) :- in_literal(x, z), (kind(z, "array") ; kind(z, "object") ; kind(z, "pair")), child(z, y, _).
+in_literal(x, y) :- in_literal(x, z), kind(z, kk_3), ks_0a2e69_3(kk_3), child(z, y, _).
 .decl effect_expr(v: node)
 effect_expr(v) :- (kind(v, "array") ; kind(v, "object")), holds_effect(v).
 effect_expr(v) :- fn_value(v), reads_refs(v).
@@ -462,11 +462,15 @@ may_call_arg(x) :- child(l, x, _), kind(l, "arguments"), child(c, l, _),
 .decl method_of_value(f: node)
 method_of_value(f) :- kind(f, "member_expression"), field(f, "object", o), is_rv(o).
 // fn_handed(x): render code hands on, tests or calls a method of a function that reads refs.
+.decl fn_handed_kind(k: symbol)
+fn_handed_kind("identifier"). fn_handed_kind("array"). fn_handed_kind("object").
+.decl fn_handed_cand(x: node)
+fn_handed_cand(x) :- fn_value(x).
+fn_handed_cand(x) :- kind(x, k), fn_handed_kind(k).
 .decl fn_handed(x: node)
-fn_handed(x) :- may_call_arg(x), at_render(x), (fn_value(x) ; kind(x, "identifier") ; kind(x, "array") ;
-    kind(x, "object")), effect_fn(x).
+fn_handed(x) :- may_call_arg(x), at_render(x), fn_handed_cand(x), effect_fn(x).
 fn_handed(x) :- (fn_value(x) ; kind(x, "identifier")), at_render(x), tested(x), effect_fn(x).
-fn_handed(x) :- (fn_value(x) ; kind(x, "identifier") ; kind(x, "array") ; kind(x, "object")), at_render(x),
+fn_handed(x) :- fn_handed_cand(x), at_render(x),
     field(m, "object", x), kind(m, "member_expression"), !has(m, _, "optional_chain"), field(c, "function", m),
     kind(c, "call_expression"), !rc_hook_ref(m), effect_fn(x).
 .decl tested(x: node)  // a condition, a test of && || ??, or an operand
@@ -493,6 +497,15 @@ holds_reader_pair(x) :- child(x, p, _), kind(p, "pair"), field(p, "value", v), (
     fn_name_reads(v)).
 
 // Review react-01, refs 1: the call in render code is reported.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_0a2e69_1(k: symbol)
+ks_0a2e69_1("jsx_expression"). ks_0a2e69_1("arguments"). ks_0a2e69_1("return_statement").
+.decl ks_0a2e69_2(k: symbol)
+ks_0a2e69_2("unary_expression"). ks_0a2e69_2("template_substitution"). ks_0a2e69_2("return_statement"). ks_0a2e69_2("array").
+.decl ks_0a2e69_3(k: symbol)
+ks_0a2e69_3("array"). ks_0a2e69_3("object"). ks_0a2e69_3("pair").
+
 .test calling_a_function_that_reads_a_ref exactly
     .fixture "src/r1.jsx" ```
         import { useRef } from "react";

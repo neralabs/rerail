@@ -1,4 +1,5 @@
 .policy "ruff-b034-re-sub-positional-args" revision 2
+.engine "0.3.0"
 .description "Pass count, maxsplit and flags as keyword arguments to re.sub(), re.subn() and re.split(); their positional order is easy to get wrong."
 .language python
 .mode steer

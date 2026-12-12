@@ -1,4 +1,5 @@
 .policy "ruff-em103-dot-format-in-exception" revision 2
+.engine "0.3.0"
 .description "Assign a formatted exception message to a variable before raising instead of calling format on a literal inline; the traceback otherwise shows the message twice."
 .language python
 .mode steer

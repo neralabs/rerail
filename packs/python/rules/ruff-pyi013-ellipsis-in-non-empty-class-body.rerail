@@ -1,4 +1,5 @@
 .policy "ruff-pyi013-ellipsis-in-non-empty-class-body" revision 2
+.engine "0.3.0"
 .description "Remove an ellipsis statement from a class body that has other statements; it is only needed when the body would otherwise be empty."
 .language python
 .mode steer

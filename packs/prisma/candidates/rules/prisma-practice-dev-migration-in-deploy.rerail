@@ -58,17 +58,20 @@ DevMigrationInDeploy(@place(p, i), w, c, v, why, fix) :- dmid_src(p, i, w, t, x)
 // dmid_guard_text(t): t's condition names a non-production database (`= "preview"`, `-n "$CI"`) or rules out
 // production (`!= "production"`); a non-production word after `!=`/`!==` is the opposite and does not count.
 .decl dmid_guard_text(t: symbol)
-dmid_guard_text(t) :- dmid_text(t), dmid_guard_cond(t).
-.decl dmid_guard_cond(t: symbol)
-dmid_guard_cond(t) :- dmid_cond_text(t),
+dmid_guard_text(t) :- dmid_text(t),
     match("(?is).*(?:\\bif\\b[^\\n]*|\\[\\[?\\s[^\\]]*)\\b(?:preview|tests?|testing|e2e|ci|dev|development|local)\\b.*", t),
     !match("(?is).*!==?\\s*[\"']?\\$?\\{?(?:preview|tests?|testing|e2e|ci|dev|development|local)\\b.*", t).
-dmid_guard_cond(t) :- dmid_cond_text(t),
+dmid_guard_text(t) :- dmid_text(t),
     match("(?is).*(?:\\bif\\b[^\\n]*|\\[\\[?\\s[^\\]]*)!==?\\s*[\"']?(?:prod|production)\\b.*", t).
-// dmid_cond_text(t): a command, or the `if` line of a script or workflow the rule reads.
-.decl dmid_cond_text(t: symbol)
-dmid_cond_text(t) :- dmid_text(t).
-dmid_cond_text(t) :- dmid_file(p, _), file_line(p, _, t), match("\\s*if\\b.*", t).
+// dmid_if_guard(t): an `if` line of a walked file whose condition guards against production (pure run constant).
+.decl dmid_if_line(t: symbol)
+dmid_if_line(t) :- dmid_file(p, _), file_line(p, _, t), match("\\s*if\\b.*", t).
+.decl dmid_if_guard(t: symbol)
+dmid_if_guard(t) :- dmid_if_line(t),
+    match("(?is).*(?:\\bif\\b[^\\n]*|\\[\\[?\\s[^\\]]*)\\b(?:preview|tests?|testing|e2e|ci|dev|development|local)\\b.*", t),
+    !match("(?is).*!==?\\s*[\"']?\\$?\\{?(?:preview|tests?|testing|e2e|ci|dev|development|local)\\b.*", t).
+dmid_if_guard(t) :- dmid_if_line(t),
+    match("(?is).*(?:\\bif\\b[^\\n]*|\\[\\[?\\s[^\\]]*)!==?\\s*[\"']?(?:prod|production)\\b.*", t).
 
 // ---- the destructive commands -----------------------------------------------------------------------------------
 .decl dmid_danger(t: symbol, cmd: symbol)
@@ -248,7 +251,7 @@ dmid_wf_job(p, i, j, t) :- dmid_line(p, "workflow", i, t),
 // production (dmid_guard_cond).
 .decl dmid_guarded(p: symbol, i: number)
 dmid_guarded(p, i) :- dmid_line(p, _, i, _), file_line(p, j, tj), j < i, match("\\s*if\\b.*", tj), !match(".*\\bfi\\b.*", tj),
-    dmid_guard_cond(tj), dmid_indent(p, j, ind, "if"),
+    dmid_if_guard(tj), dmid_indent(p, j, ind, "if"),
     count : { dmid_indent(p, k, ind, "fi"), k > j, k < i } = 0.
 // dmid_indent(p, k, ind, w): line k of file p opens (`if`) or closes (`fi`) a block at indentation ind.
 .decl dmid_indent(p: symbol, k: number, ind: symbol, w: symbol)

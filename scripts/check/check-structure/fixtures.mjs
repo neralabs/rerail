@@ -37,6 +37,7 @@ export const NON_ENGINE_GROUPS = Object.freeze(["upstream", "licenses"]);
 export const NON_ENGINE_FAMILIES = Object.freeze(["host", "packs"]);
 
 const ENGINE = "native/src/code_rule_dsl/";
+const CRATE_ENGINE = /^native\/crates\/[^/]+\/src\/code_rule_dsl\/(.+)$/;
 /** Files of the engine's root module that are no feature module. */
 const NOT_MODULES = new Set(["mod", "test_support"]);
 const TEST_ROOTS = ["test/", "integration/", "conformance/", "benchmark/"];
@@ -47,12 +48,19 @@ const FIXTURE_NAME = /(?:^|[-_.])fixtures?(?:[-_.]|$)/iu;
 const EXPECTED_DATA = /\.(?:expected|cases)\.json$/u;
 const RULE_FORMAT = "rerail.policy/v1";
 
-/** The engine's top-level modules: `native/src/code_rule_dsl/<name>.rs` and `<name>/` directories holding Rust. */
+/** The engine's top-level modules: `native/(crates/<crate>/)?src/code_rule_dsl/<name>.rs` and `<name>/` directories holding Rust. */
 export function engineModules(repo) {
   const modules = new Set();
   for (const path of repo.files) {
-    if (!path.startsWith(ENGINE) || !path.endsWith(".rs")) continue;
-    const [first, ...rest] = path.slice(ENGINE.length).split("/");
+    if (!path.endsWith(".rs")) continue;
+    let rel = null;
+    if (path.startsWith(ENGINE)) rel = path.slice(ENGINE.length);
+    else {
+      const m = CRATE_ENGINE.exec(path);
+      if (m) rel = m[1];
+    }
+    if (rel === null) continue;
+    const [first, ...rest] = rel.split("/");
     const name = rest.length === 0 ? first.slice(0, -".rs".length) : first;
     if (!NOT_MODULES.has(name)) modules.add(name);
   }
@@ -87,8 +95,16 @@ const KEPT = new Map([
   ["docs/rule-syntax/packs/python-main/source/", "main's 537 Python rules as the workbench translated them: the source of each `.rerail` rule beside it"],
   // engine-layout
   ["accel/src/ane/fixtures/", "the 2 KB coremltools outputs the Neural Engine writer's test embeds (`include_bytes!`), and the script that wrote them"],
-  ["native/src/code_rule_dsl/logic/profile/fixtures/outer-binding.tsv", "the profile analysis's test table, embedded by `include_str!` beside its test"],
+  ["native/crates/prof/src/code_rule_dsl/logic/profile/fixtures/outer-binding.tsv", "the profile analysis's test table, embedded by `include_str!` beside its test"],
   ["benchmark/sql-executor.py", "the SQL execution benchmark's harness (benchmark/README.md): Python code, not data"],
+  ["benchmark/parser-expression-boundaries.json", "recorded parser expression-boundary measurements from the parser-fuzzing campaign"],
+  ["benchmark/parser-fuzzing-findings.zip", "archived verified replay inputs from the parser-fuzzing campaign (scripts/dev/parser_fuzz/README.md)"],
+  ["benchmark/parser-fuzzing-libfuzzer.json", "recorded libFuzzer parser campaign findings"],
+  ["benchmark/parser-fuzzing-results.json", "recorded parser fuzzing survey results (scripts/dev/fuzz-parser-survey)"],
+  ["benchmark/parser-large-trees.json", "recorded million-child and deep-expression parser measurements"],
+  ["benchmark/parser-large-trees.zip", "archived replay inputs for benchmark/parser-large-trees.json"],
+  ["benchmark/parser-scaling-samples.jsonl.gz", "archived malformed-file scaling samples for benchmark/parser-scaling.json"],
+  ["benchmark/parser-scaling.json", "recorded malformed-file parser scaling measurements"],
 ]);
 
 /** Exemptions `kept-records`, `engine-layout` and `translation-originals` (see the header). */

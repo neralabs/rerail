@@ -36,18 +36,34 @@ import {
 } from "../../../../src/engine/catalog/repository-identity.js";
 import { CheckoutCodeRuleRouter } from "../../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CheckoutCatalogs, startingCheckout } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
-import { runGitSync, startGit } from "../../../../src/engine/git-start.js";
-import { gitText, runGit, runGitAsync } from "../../../../src/engine/git.js";
+import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
+import { runGitSync, runGitSyncBytes, startGit } from "../../../../src/engine/git-start.js";
+import { gitText, isRepositoryVariable, runGit, runGitAsync, runGitBytes } from "../../../../src/engine/git.js";
 import { pathsOwnedByCurrentUser } from "../../../../src/engine/native/native.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 import { linkFolder, symlinkOrSkip } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
+/** Every Git process Rerail starts, in order, by either runner (`runGit`, or `runGitBytes` for byte output). */
+const gitStarted = vi.hoisted(() => [] as Array<[string, readonly string[]]>);
+
 vi.mock("../../../../src/engine/git-start.js", { spy: true });
 
 vi.mock("../../../../src/engine/git.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../../../src/engine/git.js")>();
-  return { ...actual, runGit: vi.fn(actual.runGit), gitText: vi.fn(actual.gitText), runGitAsync: vi.fn(actual.runGitAsync) };
+  return {
+    ...actual,
+    runGit: vi.fn((cwd: string, args: readonly string[], options?: Parameters<typeof actual.runGit>[2]) => {
+      gitStarted.push([cwd, args]);
+      return actual.runGit(cwd, args, options);
+    }),
+    runGitBytes: vi.fn((cwd: string, args: readonly string[], options?: Parameters<typeof actual.runGitBytes>[2]) => {
+      gitStarted.push([cwd, args]);
+      return actual.runGitBytes(cwd, args, options);
+    }),
+    gitText: vi.fn(actual.gitText),
+    runGitAsync: vi.fn(actual.runGitAsync),
+  };
 });
 
 vi.mock("../../../../src/engine/catalog/checkout-control.js", async importOriginal => {
@@ -105,12 +121,22 @@ function gitsAnswer(folder: string, env: NodeJS.ProcessEnv = process.env): Repos
 
 /** How many Git processes Rerail started to place `folder`. */
 function locateCalls(folder: string): number {
-  return vi.mocked(runGit).mock.calls.filter(([cwd, args]) => cwd === resolve(folder) && args.includes("--show-toplevel")).length;
+  return gitStarted.filter(([cwd, args]) => cwd === resolve(folder) && args.includes("--show-toplevel")).length;
 }
 
 /** Rerail's answer for each folder, in order, against Git's own; returns how many Git processes Rerail started for them. */
 function expectGitsAnswers(...folders: string[]): number {
   return expectAnswers(folders, folder => gitsAnswer(folder));
+}
+
+/** This process's environment as Rerail's Git gets it: with no repository variable ({@link isRepositoryVariable}). */
+function ownEnvironment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !isRepositoryVariable(name)));
+}
+
+/** {@link expectGitsAnswers} against Git's answers with no repository variable set ({@link ownEnvironment}). */
+function expectOwnAnswers(...folders: string[]): number {
+  return expectAnswers(folders, folder => gitsAnswer(folder, ownEnvironment()));
 }
 
 /** {@link expectGitsAnswers} for linked worktrees whose Git folder is gone, where Rerail's answer also says so, and no main checkout. */
@@ -119,7 +145,8 @@ function expectGoneWorktreesAnswers(...folders: string[]): number {
 }
 
 function expectAnswers(folders: readonly string[], answer: (folder: string) => RepositoryIdentityLocation): number {
-  const starts = (): number => vi.mocked(runGitSync).mock.calls.length + vi.mocked(startGit).mock.calls.length;
+  const starts = (): number =>
+    vi.mocked(runGitSync).mock.calls.length + vi.mocked(runGitSyncBytes).mock.calls.length + vi.mocked(startGit).mock.calls.length;
   const before = starts();
   for (const folder of folders) expect(repositoryIdentityLocation(folder), folder).toEqual(answer(folder));
   return starts() - before;
@@ -286,69 +313,59 @@ describe("every other folder, and every worktree whose files Git might read othe
     expect(expectGitsAnswers(main)).toBe(0);
   });
 
-  it("asks Git each time while GIT_DIR names a repository, or Git is told to take every folder for another user's", async () => {
+  it("answers from the checkout's own files while GIT_DIR names a repository, and asks Git each time it is told to take every folder for another user's", async () => {
     const root = await temporaryRoot();
     const main = repository(join(root, "main"));
     git(main, "worktree", "add", "--quiet", "-b", "linked", join(root, "linked"));
     expectGitsAnswers(main, join(root, "linked"));
 
+    // A Git hook's repository variables never reach Rerail's Git: the answers are the checkout's own, as kept.
     vi.stubEnv("GIT_DIR", join(main, ".git"));
-    expect(expectGitsAnswers(join(root, "linked"), join(root, "linked"))).toBe(2);
+    expect(expectOwnAnswers(join(root, "linked"), join(root, "linked"), main)).toBe(0);
     vi.unstubAllEnvs();
     vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
     expect(expectGitsAnswers(join(root, "linked"), main)).toBe(2);
   });
 
-  it("lists a checkout's worktrees with one placement while a lookup variable is set, as Git lists them", async () => {
+  it("lists a checkout's own worktrees while a repository variable names another repository, or none", async () => {
     const root = await temporaryRoot();
     const main = repository(join(root, "main"));
     const other = repository(join(root, "other"));
     git(main, "worktree", "add", "--quiet", "-b", "linked", join(root, "linked"));
     git(other, "worktree", "add", "--quiet", "-b", "elsewhere", join(root, "elsewhere"));
-    const lists = (): number => vi.mocked(runGit).mock.calls.filter(([cwd, args]) => cwd === main && args[0] === "worktree").length;
-    // Each value names another common folder, so each lists once; the second is Git's answer only under its value.
-    const variables: Array<[string, string]> = [["GIT_OBJECT_DIRECTORY", join(main, ".git", "objects")], ["GIT_DIR", join(other, ".git")]];
+    const lists = (): number => gitStarted.filter(([cwd, args]) => cwd === main && args[0] === "worktree").length;
+    const [placements, listed] = [locateCalls(main), lists()];
+    const variables: Array<[string, string]> = [
+      ["GIT_OBJECT_DIRECTORY", join(main, ".git", "objects")],
+      ["GIT_DIR", join(other, ".git")],
+      ["GIT_DIR", join(root, "later", ".git")],
+    ];
     for (const [name, value] of variables) {
       vi.unstubAllEnvs();
       vi.stubEnv(name, value);
-      const [placements, listed] = [locateCalls(main), lists()];
       for (let use = 0; use < 3; use += 1) {
         const registry = worktreeRegistry(main);
-        expect(registry?.worktrees, `${name}=${value}`).toEqual(gitsRegistry(main));
-        expect(registry?.commonDirectory, `${name}=${value}`).toBe(physicalPath(dirname(gitsAnswer(main).identityPath)));
+        expect(registry?.worktrees, `${name}=${value}`).toEqual(gitsRegistry(main, ownEnvironment()));
+        expect(registry?.commonDirectory, `${name}=${value}`).toBe(physicalPath(dirname(gitsAnswer(main, ownEnvironment()).identityPath)));
       }
-      // Main's registry kept the common folder Git first named; each value of the variables is asked once.
-      expect({ placements: locateCalls(main) - placements, lists: lists() - listed }, `${name}=${value}`).toEqual({ placements: 1, lists: 1 });
     }
-
-    // A refusal is not kept: Git takes the folder once the repository the variable names is there.
-    vi.unstubAllEnvs();
-    vi.stubEnv("GIT_DIR", join(root, "later", ".git"));
-    expect(worktreeRegistry(main)).toBeUndefined();
-    vi.unstubAllEnvs();
-    repository(join(root, "later"));
-    vi.stubEnv("GIT_DIR", join(root, "later", ".git"));
-    expect(worktreeRegistry(main)?.worktrees).toEqual(gitsRegistry(main));
+    // Main is placed and listed once, as with no variable set: none of them moves what Git answers Rerail.
+    expect({ placements: locateCalls(main) - placements, lists: lists() - listed }).toEqual({ placements: 1, lists: 1 });
   });
 
-  it("asks Git again under a lookup variable once Git refused the checkout, when the checkout's files come back as they were", async () => {
+  it("keeps a checkout's own registry while a repository variable names an object store that goes away", async () => {
     const root = await temporaryRoot();
     const main = repository(join(root, "main"));
     git(main, "worktree", "add", "--quiet", "-b", "linked", join(root, "linked"));
-    // An object store outside the files the placement reads: taking it away makes Git refuse every folder.
     const objects = join(root, "objects");
     cpSync(join(main, ".git", "objects"), objects, { recursive: true });
     vi.stubEnv("GIT_OBJECT_DIRECTORY", objects);
-    expect(worktreeRegistry(main)?.worktrees).toEqual(gitsRegistry(main));
+    expect(worktreeRegistry(main)?.worktrees).toEqual(gitsRegistry(main, ownEnvironment()));
 
+    // Git under the variable would now refuse every folder; Rerail's Git never sees it.
     await rename(objects, `${objects}.away`);
-    const config = join(main, ".git", "config");
-    await rename(config, `${config}.away`);
-    expect(worktreeRegistry(main)).toBeUndefined();
-    // Moved back, the config gives the checkout the placement inputs Git accepted it under; Git still refuses it.
-    await rename(`${config}.away`, config);
     expect(gitsRegistry(main)).toEqual([]);
-    expect(worktreeRegistry(main)).toBeUndefined();
+    expect(worktreeRegistry(main)?.worktrees).toEqual(gitsRegistry(main, ownEnvironment()));
   });
 });
 
@@ -514,8 +531,9 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     expect(expectGitsAnswers(web, web)).toBe(2);
   });
 
-  it("asks Git at every ask while a lookup variable is set, under each one Rerail reads", async () => {
+  it("keeps its answer under repository variables Rerail's Git drops, and asks Git at every ask while a lookup variable it reads is set", async () => {
     const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web)).toBe(1);
     const variables: Array<[string, string]> = [
       ["GIT_DIR", join(top, ".git")],
       ["GIT_WORK_TREE", top],
@@ -527,7 +545,8 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     for (const [name, value] of variables) {
       vi.unstubAllEnvs();
       vi.stubEnv(name, value);
-      expect(expectGitsAnswers(web, web), `${name}=${value}`).toBe(2);
+      if (isRepositoryVariable(name)) expect(expectOwnAnswers(web, web), `${name}=${value}`).toBe(0);
+      else expect(expectGitsAnswers(web, web), `${name}=${value}`).toBe(2);
     }
   });
 
@@ -1018,15 +1037,17 @@ describe("a kept answer is placed again once Git's answer can move, whatever fil
     git(main, "worktree", "add", "--quiet", "-b", "w", join(root, "p1", "w"));
     const link = join(root, "L");
     linkFolder(join(root, "p1"), link);
-    let recorded = "1";
-    const owners = new CheckoutOwners(() => recorded);
+    const catalogs = new CheckoutCatalogs(join(root, "rerail.sqlite"));
+    cleanups.push(async () => catalogs.close());
+    const owners = new CheckoutOwners(catalogs.database);
     const file = join(link, "w", "src", "x.ts");
     expectGitsAnswers(main, join(link, "w"));
     expect(owners.ownerOf(file)).toEqual({ checkoutRoot: physicalPath(join(root, "p1", "w")), path: "src/x.ts" });
 
     await rename(join(root, "p1"), join(root, "p2"));
     await relink(link, join(root, "p2"));
-    recorded = "2";
+    // The recorded checkouts change: the owners forget what they kept.
+    recordCheckout(catalogs.database, physicalPath(join(root, "p2", "w")), "person");
     expect(owners.ownerOf(file)).toEqual({ checkoutRoot: physicalPath(join(root, "p2", "w")), path: "src/x.ts" });
     expectGitsRegistries(join(link, "w"));
   });
@@ -1192,17 +1213,20 @@ function takeOwnersAway(): void {
  * `takeown` gave to one, while Rerail's own reads see the environment as it is.
  */
 function gitSeesAnotherOwner(): void {
-  const actual = vi.mocked(runGit).getMockImplementation()!;
-  vi.mocked(runGit).mockImplementation((cwd, args, options) => {
+  const [text, bytes] = [vi.mocked(runGit).getMockImplementation()!, vi.mocked(runGitBytes).getMockImplementation()!];
+  const asAnotherOwner = <T,>(run: () => T): T => {
     process.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1";
     try {
-      return actual(cwd, args, options);
+      return run();
     } finally {
       delete process.env["GIT_TEST_ASSUME_DIFFERENT_OWNER"];
     }
-  });
+  };
+  vi.mocked(runGit).mockImplementation((cwd, args, options) => asAnotherOwner(() => text(cwd, args, options)));
+  vi.mocked(runGitBytes).mockImplementation((cwd, args, options) => asAnotherOwner(() => bytes(cwd, args, options)));
   cleanups.push(async () => {
-    vi.mocked(runGit).mockImplementation(actual);
+    vi.mocked(runGit).mockImplementation(text);
+    vi.mocked(runGitBytes).mockImplementation(bytes);
   });
 }
 
@@ -1260,7 +1284,7 @@ describe("a kept answer follows the folders' owners, and the user's trust in ano
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     takeOwnersAway();
     gitSeesAnotherOwner();
-    const lists = (): number => vi.mocked(runGit).mock.calls.filter(([, args]) => args[0] === "worktree").length;
+    const lists = (): number => gitStarted.filter(([, args]) => args[0] === "worktree").length;
     const [placements, listed] = [locateCalls(main), lists()];
 
     for (let use = 0; use < 3; use += 1) {
@@ -1400,14 +1424,15 @@ function registryPlacements(checkout: string): number {
 }
 
 describe("the worktree registry keeps Git's acceptance of a checkout its files cannot describe while what Git reads there is unchanged", () => {
-  it("places a checkout whose .git is a link once for three lists, under a lookup variable too", async () => {
+  it("places a checkout whose .git is a link once for three lists, and not again under a repository variable", async () => {
     const root = await temporaryRoot();
     const main = await gitFolderLinked(join(root, "main"), join(root, "main.git"));
     git(main, "worktree", "add", "--quiet", "-b", "linked", join(root, "linked"));
     expect(registryPlacements(main)).toBe(1);
 
+    // A repository variable never reaches Rerail's Git ({@link isRepositoryVariable}): the acceptance stands.
     vi.stubEnv("GIT_OBJECT_DIRECTORY", join(root, "main.git", "objects"));
-    expect(registryPlacements(main)).toBe(1);
+    expect(registryPlacements(main)).toBe(0);
   });
 
   it("places such a checkout once for lists around a commit at a detached HEAD and a switch to another branch, and again once Git no longer takes its HEAD", async () => {
@@ -1671,9 +1696,9 @@ describe("the worktree registry keeps Git's acceptance of a checkout its files c
     // The repository above adds a worktree: its lists follow, and the checkouts keep the folder between's with no Git process.
     git(outer, "worktree", "add", "--quiet", "-b", "w", join(root, "w"));
     for (let use = 0; use < 3; use += 1) expect(worktreeRegistry(outer)?.worktrees).toEqual(gitsRegistry(outer));
-    const started = vi.mocked(runGit).mock.calls.length;
+    const started = gitStarted.length;
     for (const checkout of [inner, emptied]) expect(worktreeRegistry(checkout)?.worktrees, checkout).toEqual(gitsRegistry(checkout));
-    expect(vi.mocked(runGit).mock.calls.length).toBe(started);
+    expect(gitStarted.length).toBe(started);
   });
 
   it("lists as Git does once a folder between such a checkout and the repository above becomes a repository while Git places the checkout", async () => {
@@ -1745,9 +1770,9 @@ describe("the worktree registry keeps Git's acceptance of a checkout its files c
 
     await writeFile(join(root, "HEAD"), "ref: refs/heads/main\n");
     mkdirSync(join(root, ".git"));
-    const started = vi.mocked(runGit).mock.calls.length;
+    const started = gitStarted.length;
     for (let use = 0; use < 3; use += 1) expect(worktreeRegistry(inner)?.worktrees).toEqual(gitsRegistry(inner));
-    expect(vi.mocked(runGit).mock.calls.length).toBe(started);
+    expect(gitStarted.length).toBe(started);
   });
 
   it("lists the folder between's list once a folder between such a checkout and the repository above holding an empty .git folder is made a repository in place", async () => {
@@ -1821,7 +1846,7 @@ describe("the worktree registry keeps Git's acceptance of a checkout its files c
     mkdirSync(inner, { recursive: true });
     expect(registryPlacements(inner)).toBe(1);
 
-    const started = vi.mocked(runGit).mock.calls.length;
+    const started = gitStarted.length;
     for (const [work, act] of personsWork(outer, first, second)) {
       act();
       expect(worktreeRegistry(inner)?.worktrees, work).toEqual(gitsRegistry(inner));
@@ -1954,7 +1979,7 @@ describe("the worktree registry keeps Git's acceptance of a checkout its files c
     mkdirSync(inner, { recursive: true });
     expect(registryPlacements(inner)).toBe(1);
 
-    const started = vi.mocked(runGit).mock.calls.length;
+    const started = gitStarted.length;
     for (const [work, act] of personsWork(outer, first, second)) {
       act();
       expect(worktreeRegistry(inner)?.worktrees, work).toEqual(gitsRegistry(inner));
@@ -2152,8 +2177,8 @@ function behindLink(link: string, calls: ReadonlyArray<readonly unknown[]>): str
 }
 
 /** `git worktree list` in `checkout`, read as `worktreeRegistry` reads it. */
-function gitsRegistry(checkout: string): string[] {
-  const result = spawnSync("git", ["-C", checkout, "worktree", "list", "--porcelain"], { encoding: "utf8" });
+function gitsRegistry(checkout: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const result = spawnSync("git", ["-C", checkout, "worktree", "list", "--porcelain"], { encoding: "utf8", env });
   return result.stdout.split("\n").filter(line => line.startsWith("worktree ")).map(line => line.slice("worktree ".length));
 }
 
@@ -2169,14 +2194,14 @@ function expectGitsRegistries(...checkouts: string[]): void {
 
 /** Lists `checkout`'s registry three times, each against Git's list; returns each Git process Rerail started meanwhile. */
 function gitsProcessesForThreeLists(checkout: string): string[] {
-  const started = vi.mocked(runGit).mock.calls.length;
+  const started = gitStarted.length;
   for (let use = 0; use < 3; use += 1) expect(worktreeRegistry(checkout)?.worktrees, checkout).toEqual(gitsRegistry(checkout));
   return gitProcessesSince(started);
 }
 
 /** Each Git process Rerail started since the `started`th, with the folder it ran in. */
 function gitProcessesSince(started: number): string[] {
-  return vi.mocked(runGit).mock.calls.slice(started).map(([cwd, args]) => `${cwd} ${args.join(" ")}`);
+  return gitStarted.slice(started).map(([cwd, args]) => `${cwd} ${args.join(" ")}`);
 }
 
 /**
@@ -2340,7 +2365,7 @@ describe("a repository start", () => {
       return realpathSync.native(join(root, "wt", name));
     });
     const catalogs = new CheckoutCatalogs(databasePath);
-    const owners = new CheckoutOwners(() => catalogs.recordedCheckoutsVersion());
+    const owners = new CheckoutOwners(catalogs.database);
     const auditor = new CheckoutCodeRuleRouter({
       sessionRoot: main,
       startingCheckout: startingCheckout(owners, main).checkoutRoot,
@@ -2354,7 +2379,7 @@ describe("a repository start", () => {
       catalogs.close();
     });
     await auditor.openWorkspace("start");
-    const gitBefore = vi.mocked(runGit).mock.calls.length;
+    const gitBefore = gitStarted.length;
     const textBefore = vi.mocked(gitText).mock.calls.length;
 
     // Each worktree gets recorded on the way, and each record makes every kept answer of the owners go.
@@ -2362,7 +2387,7 @@ describe("a repository start", () => {
       expect(worktrees.map(worktree => auditor.workingCheckout(join(worktree, ".rerail-call-folder")))).toEqual(worktrees);
     }
 
-    const started = vi.mocked(runGit).mock.calls.slice(gitBefore).map(([, args]) => args[0]);
+    const started = gitStarted.slice(gitBefore).map(([, args]) => args[0]);
     expect({ started, configReads: vi.mocked(gitText).mock.calls.length - textBefore }).toEqual({ started: ["worktree"], configReads: 0 });
   });
 
@@ -2370,7 +2395,7 @@ describe("a repository start", () => {
     const root = await temporaryRoot();
     const main = repository(join(root, "main"));
     git(main, "worktree", "add", "--quiet", "-b", "linked", join(root, "linked"));
-    const lists = () => vi.mocked(runGit).mock.calls.filter(([, args]) => args[0] === "worktree").length;
+    const lists = () => gitStarted.filter(([, args]) => args[0] === "worktree").length;
     const before = lists();
 
     expect(worktreeRegistry(main)?.worktrees).toEqual(worktreeRegistry(join(root, "linked"))?.worktrees);
@@ -2400,10 +2425,10 @@ describe("a repository start", () => {
     const main = repository(join(root, "main"));
     const source = repository(join(root, "source"));
     const owners = new CheckoutOwners();
-    const before = vi.mocked(runGit).mock.calls.filter(([, args]) => args.includes(".gitmodules")).length;
+    const before = gitStarted.filter(([, args]) => args.includes(".gitmodules")).length;
 
     expect(owners.declaredSubmodules(main)).toEqual([]);
-    expect(vi.mocked(runGit).mock.calls.filter(([, args]) => args.includes(".gitmodules")).length).toBe(before);
+    expect(gitStarted.filter(([, args]) => args.includes(".gitmodules")).length).toBe(before);
     git(main, "submodule", "add", "--quiet", source, "sub");
     expect(owners.declaredSubmodules(main)).toEqual([realpathSync.native(join(main, "sub"))]);
   });

@@ -83,14 +83,35 @@ mqc_qc_class(c) :- kind(c, "member_expression"), field(c, "property", p), text(p
 mqc_tq_spec(s) :- import_binding(_, _, s, _),
     match("@tanstack/(query-core|[a-z0-9-]+-query(-experimental)?)|react-query", s).
 
+// Local (per-file) factory summary for cross-file resolution (Stage 1): a top-level function x in document d
+// directly returns `new QueryClient()` (through local helpers), or returns a call to imported (s, y).
+.decl mqc_local_fresh(e: node)
+mqc_local_fresh(e) :- kind(e, "new_expression"), field(e, "constructor", c), mqc_qc_class(c).
+mqc_local_fresh(e) :- kind(e, "call_expression"), field(e, "function", f), kind(f, "identifier"),
+    ref_site(f, site), mqc_named_fn(fn, x, site), docof(fn, d), mqc_local_factory(d, x).
+.decl mqc_local_factory(d: doc, x: symbol)
+mqc_local_factory(d, x) :- mqc_ret_val(f, e), mqc_local_fresh(e), mqc_named_fn(f, x, _), docof(f, d).
+.decl mqc_local_calls_imp(fn: node, s: symbol, y: symbol)
+mqc_local_calls_imp(fn, s, y) :- mqc_ret_val(fn, e), kind(e, "call_expression"), field(e, "function", f),
+    kind(f, "identifier"), ref_site(f, sp), import_binding(sp, _, s, y).
+mqc_local_calls_imp(fn, s, y) :- mqc_ret_val(fn, e), kind(e, "call_expression"), field(e, "function", f),
+    kind(f, "identifier"), ref_site(f, site), mqc_named_fn(fn2, _, site), mqc_local_calls_imp(fn2, s, y).
+.decl mqc_factory_imp_edge(d: doc, x: symbol, s: symbol, y: symbol)
+mqc_factory_imp_edge(d, x, s, y) :- mqc_named_fn(fn, x, _), docof(fn, d), mqc_local_calls_imp(fn, s, y).
+.decl mqc_xfactory(d: doc, x: symbol) cross_file
+mqc_xfactory(d, x) :- mqc_local_factory(d, x).
+mqc_xfactory(d, x) :- mqc_factory_imp_edge(d, x, s, y), mqc_target(d, s, t), mqc_xfactory(t, y).
+.decl mqc_imp_factory(d: doc, s: symbol, x: symbol) cross_file staged
+mqc_imp_factory(d, s, x) :- mqc_target(d, s, t), mqc_xfactory(t, x).
+
 // mqc_factory(d, x): document d declares, at its top level, a function x that returns a fresh client.
-.decl mqc_factory(d: number, x: symbol)
+.decl mqc_factory(d: doc, x: symbol)
 mqc_factory(d, x) :- mqc_ret_val(f, e), mqc_fresh(e, _), mqc_named_fn(f, x, _), docof(f, d).
 // mqc_factory_ref(f): identifier f names a factory: one declared in this file, or imported from a file that
-// declares it (mqc_target resolves the import).
+// declares it (mqc_imp_factory resolves the import across files).
 .decl mqc_factory_ref(f: node)
 mqc_factory_ref(f) :- ref_site(f, site), mqc_named_fn(fn, x, site), mqc_factory(d, x), docof(fn, d).
-mqc_factory_ref(f) :- ref_site(f, sp), import_binding(sp, _, s, x), docof(f, d), mqc_target(d, s, t), mqc_factory(t, x).
+mqc_factory_ref(f) :- ref_site(f, sp), import_binding(sp, _, s, x), docof(f, d), mqc_imp_factory(d, s, x).
 // mqc_returns(f, e): function f returns e: an arrow's expression body, or a `return e` of f's own.
 .decl mqc_returns(f: node, e: node)
 mqc_returns(f, e) :- kind(f, "arrow_function"), field(f, "body", b), deparen(b, e).
@@ -161,13 +182,10 @@ mqc_top_stmt(n, st) :- mqc_fresh(n, _), child(p, st, _), kind(p, "program"), wit
 // mqc_ssr_doc(n, fw): n's file belongs to a package (its nearest package.json) that depends on the server-rendering
 // framework fw and fills a query cache on the server.
 .decl mqc_ssr_doc(n: node, fw: symbol)
-mqc_ssr_doc(n, fw) :- docof(n, d), doc(d, f, _), package_for(f, dir), mqc_ssr_dir(dir, fw), mqc_fills(dir).
+mqc_ssr_doc(n, fw) :- docof(n, d), doc(d, f, _), package_for(f, dir), mqc_ssr_dir(dir, fw), mqc_fills(_, dir).
 .decl mqc_ssr_dir(dir: symbol, fw: symbol)
-mqc_ssr_dir(dir, fw) :- mqc_cand(dir), mqc_ssr_pkg(m, fw), mqc_dep_list(l),
+mqc_ssr_dir(dir, fw) :- mqc_ssr_pkg(m, fw), mqc_dep_list(l),
     package_field(dir, cat(l, "/", @replace_all(m, "/", "~1")), _).
-// mqc_cand(dir): a file of the package in dir makes a QueryClient.
-.decl mqc_cand(dir: symbol)
-mqc_cand(dir) :- mqc_fresh(n, _), docof(n, d), doc(d, f, _), package_for(f, dir).
 .decl mqc_dep_list(l: symbol)
 mqc_dep_list("dependencies"). mqc_dep_list("devDependencies"). mqc_dep_list("peerDependencies").
 // mqc_ssr_pkg(m, fw): package m means the app renders on the server with framework fw. Plain `react-router` is not
@@ -195,21 +213,21 @@ mqc_ssr_pkg("waku", "Waku"). mqc_ssr_pkg("vike", "Vike"). mqc_ssr_pkg("vike-reac
 // runs in the browser (an effect, a click), and a package whose queries are plain `useQuery` creates pending entries
 // on the server but no data. Read from the package's lines, so a `.tsx` page counts for a `.ts` client module (the
 // other lane's files are text documents; a comment naming one of these counts too).
-.decl mqc_fills(dir: symbol)
-mqc_fills(dir) :- mqc_ssr_dir(dir, _), mqc_pkg_line(dir, _, t),
+.decl mqc_fills(d: doc, dir: symbol) cross_file staged
+mqc_fills(d, dir) :- mqc_ssr_dir(dir, _), mqc_pkg_line(dir, d, t),
     match("(?s).*(\\b(useSuspenseQuery|useSuspenseQueries|useSuspenseInfiniteQuery|HydrationBoundary|useHydrate|dehydrate|createServerSideHelpers|createSSGHelpers|createHydrationHelpers)\\b|<Hydrate\\b|\\bsuspense\\s*:\\s*true\\b).*", t).
-mqc_fills(dir) :- mqc_ssr_dir(dir, _), mqc_pkg_line(dir, d, t), mqc_entry_doc(d),
+mqc_fills(d, dir) :- mqc_ssr_dir(dir, _), mqc_pkg_line(dir, d, t), mqc_entry_doc(d),
     match("(?s).*\\b(prefetchQuery|prefetchInfiniteQuery|fetchQuery|fetchInfiniteQuery|ensureQueryData|ensureInfiniteQueryData)\\b.*", t).
 // mqc_entry_doc(d): document d holds a server data entry.
-.decl mqc_entry_doc(d: number)
-mqc_entry_doc(d) :- mqc_ssr_dir(dir, _), doc(d, f, _), package_for(f, dir), split_line(d, _, t),
+.decl mqc_entry_doc(d: doc)
+mqc_entry_doc(d) :- mqc_ssr_dir(dir, _), doc(d, f, _), package_for(f, dir), document_line(d, ln), line_text(ln, t),
     (contains("loader", t) ; contains("ServerSideProps", t) ; contains("StaticProps", t) ; contains("beforeLoad", t) ;
     contains("preload", t)),
     match("(?s).*(\\bexport\\s+(async\\s+)?function\\s+(loader|getServerSideProps|getStaticProps)\\b|\\bexport\\s+const\\s+(loader|getServerSideProps|getStaticProps)\\b|\\b(loader|beforeLoad|preload)\\s*:).*", t).
 // mqc_pkg_line(dir, d, t): a line t of document d of the SSR package in dir that holds one of the fill words (a
 // cheap substring test before the regex).
-.decl mqc_pkg_line(dir: symbol, d: number, t: symbol)
-mqc_pkg_line(dir, d, t) :- mqc_ssr_dir(dir, _), doc(d, f, _), package_for(f, dir), split_line(d, _, t),
+.decl mqc_pkg_line(dir: symbol, d: doc, t: symbol)
+mqc_pkg_line(dir, d, t) :- mqc_ssr_dir(dir, _), doc(d, f, _), package_for(f, dir), document_line(d, ln), line_text(ln, t),
     (contains("Query", t) ; contains("ydrat", t) ; contains("uspense", t) ; contains("Helpers", t)).
 
 // ---- library candidate: import resolution -------------------------------------------------------------------------
@@ -218,22 +236,24 @@ mqc_pkg_line(dir, d, t) :- mqc_ssr_dir(dir, _), doc(d, f, _), package_for(f, dir
 // mqc_target(d, s, t): specifier s, imported in document d, names workspace document t: a relative path, or a
 // tsconfig/jsconfig `paths` alias (`"@/*": ["./src/*"]`) of the nearest folder above d that configures one; then the
 // extensions and index files TypeScript tries.
-.decl mqc_target(d: number, s: symbol, t: number)
-mqc_target(d, s, t) :- mqc_spec(d, s), prefix(".", s), doc(d, p, _), b = @join(@dir(p), s), mqc_ext(e),
-    doc(t, cat(b, e), _).
-mqc_target(d, s, t) :- mqc_spec(d, s), !prefix(".", s), mqc_alias(d, dir, a, to), prefix(a, s),
-    b = @join(dir, cat(to, substr(s, strlen(a), strlen(s) - strlen(a)))), mqc_ext(e), doc(t, cat(b, e), _).
-// mqc_spec(d, s): d calls a name it imports from s.
-.decl mqc_spec(d: number, s: symbol)
-mqc_spec(d, s) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"), ref_site(f, sp),
-    import_binding(sp, _, s, _), docof(f, d).
+.decl mqc_doc_path(d: doc, p: symbol)
+mqc_doc_path(d, p) :- doc(d, p, _).
+.decl mqc_target(d: doc, s: symbol, t: doc) cross_file
+mqc_target(d, s, t) :- mqc_spec(d, p, s), prefix(".", s), b = @join(@dir(p), s), mqc_ext(e),
+    mqc_doc_path(t, cat(b, e)).
+mqc_target(d, s, t) :- mqc_spec(d, _, s), !prefix(".", s), mqc_alias(d, dir, a, to), prefix(a, s),
+    b = @join(dir, cat(to, substr(s, strlen(a), strlen(s) - strlen(a)))), mqc_ext(e), mqc_doc_path(t, cat(b, e)).
+// mqc_spec(d, p, s): document d at path p calls a name it imports from s.
+.decl mqc_spec(d: doc, p: symbol, s: symbol)
+mqc_spec(d, p, s) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"), ref_site(f, sp),
+    import_binding(sp, _, s, _), docof(f, d), doc(d, p, _).
 .decl mqc_ext(e: symbol)
 mqc_ext(""). mqc_ext(".ts"). mqc_ext(".tsx"). mqc_ext(".js"). mqc_ext(".jsx"). mqc_ext(".mts"). mqc_ext(".mjs").
 mqc_ext("/index.ts"). mqc_ext("/index.tsx"). mqc_ext("/index.js"). mqc_ext("/index.jsx").
 // mqc_alias(d, dir, a, to): the nearest folder above d whose tsconfig.json or jsconfig.json maps aliases is dir, and
 // it maps `a*` to `to*`.
-.decl mqc_alias(d: number, dir: symbol, a: symbol, to: symbol)
-mqc_alias(d, dir, a, to) :- mqc_spec(d, s), !prefix(".", s), doc(d, p, _), mqc_cfg_alias(dir, a, to),
+.decl mqc_alias(d: doc, dir: symbol, a: symbol, to: symbol)
+mqc_alias(d, dir, a, to) :- mqc_spec(d, p, s), !prefix(".", s), mqc_cfg_alias(dir, a, to),
     (dir = "" ; prefix(cat(dir, "/"), p)),
     strlen(dir) = max k : { mqc_cfg_alias(o, _, _), (o = "" ; prefix(cat(o, "/"), p)), k = strlen(o) }.
 // mqc_cfg_alias(dir, a, to): dir's tsconfig.json or jsconfig.json maps `a*` to `to*` (read as text, one `"a*":

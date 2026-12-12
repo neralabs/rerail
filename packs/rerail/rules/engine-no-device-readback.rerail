@@ -1,0 +1,80 @@
+.policy "engine-no-device-readback" revision 4
+.engine "0.3.0"
+.description "Leave what a device wrote in the device's memory: no flush or launch brings a block back to the host."
+.language rust
+.mode steer
+.scope include "native/crates/delta_exec/src/**/*.rs", "native/crates/delta_device/src/**/*.rs"
+#include "rust/rerail-engine.rerail"
+// The user (2026-11-30): "the memory is already on the GPU so the next step should stay there; getting GPU memory onto
+// the host can be terribly expensive". A block a device wrote stays in its memory; the next operation reads it there.
+// Its bytes move only when the runner places a reader elsewhere (the block's residency and the move's cost), or when
+// they leave the engine, never because a launch or a flush ended. Test code is left out. The runner's moves (a host use
+// of a block a device holds, the range a host read names, an owner's copy written back before a budget evicts it:
+// AD-003's residency) are made in three places, the directory's `to_host`, `read_range` and `reserve_room`
+// (`delta_exec/src/dir.rs`), and each counts what it moves (`count_move`); a readback anywhere else is reported. Which reads meet a device-held block is known only at run time: the device run
+// tests check what moved (`Directory::moves_by_use`). There is no mark that excuses a finding.
+//   rerail_blocks::region::whole(&b).region().sync_host()     DEVICE_READBACK
+//   impl Directory { fn to_host(..) { .. sync_host() .. } }  not reported: the runner's move
+
+.violation DEVICE_READBACK(at: node) code "DEVICE_READBACK" "This brings a device's block back to the host when a launch ends: leave it where it lies; the runner moves bytes only when it places a reader elsewhere or evicts a copy, through Directory::to_host, read_range or reserve_room, which count each move."
+.decl readback(at: node)
+readback(at) :- call_name(_, x, at), (x = "sync_host" ; x = "sync_host_range" ; x = "download" ; x = "read_to_host" ; x = "drop_copy").
+// The directory's three moves: `to_host`, `read_range` and `reserve_room` in `impl Directory`, in delta_exec's dir.rs.
+.decl move_place(at: node)
+move_place(at) :- kind(i, "impl_item"), field(i, "type", t), text(t, "Directory"), !field(i, "trait", _), kind(f, "function_item"),
+    within(f, i), field(f, "name", n), text(n, x), (x = "to_host" ; x = "read_range" ; x = "reserve_room"), within(at, f), docof(at, d), doc(d, p, _),
+    suffix("delta_exec/src/dir.rs", p).
+DEVICE_READBACK(at) :- readback(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at), !in_operation(at), !move_place(at).
+
+.test readbacks exactly
+    .fixture "native/crates/delta_exec/src/op.rs" ```
+        fn flush(b: &Arc<Block>, device: &dyn Kernels) {
+            if device.domain() != 0 {
+                rerail_blocks::region::whole(&b).region().sync_host();
+            }
+            region.sync_device(0);
+        }
+        #[cfg(test)]
+        fn t(b: &Arc<Block>) { whole(&b).region().sync_host(); }
+        impl Directory {
+            fn to_host(&self, b: &Arc<Block>, op: &str) {
+                let n = whole(&b).region().sync_host();
+                self.count_move(op, n);
+            }
+        }
+        ```
+    .expect DEVICE_READBACK at "native/crates/delta_exec/src/op.rs":3
+    .expect DEVICE_READBACK at "native/crates/delta_exec/src/op.rs":11
+.end
+
+.test the_directorys_moves exactly
+    .fixture "native/crates/delta_exec/src/dir.rs" ```
+        impl Directory {
+            fn to_host(&self, op: &'static str, id: BlockId) {
+                let n = w.region().sync_host();
+                self.count_move(op, n);
+            }
+            pub fn read_range(&self, op: &'static str, id: BlockId, at: usize, len: usize) {
+                let n = whole(&b).region().sync_host_range(at, len);
+                self.count_move(op, n);
+            }
+            pub fn reserve_room(&self, domain: u32, len: usize, keep: &[BlockId]) -> Result<(), String> {
+                let Ok(moved) = w.region().drop_copy(domain) else { continue };
+            }
+            fn flush_for(&self, b: &Arc<Block>) {
+                whole(&b).region().drop_copy(1);
+            }
+        }
+        impl Launch {
+            fn to_host(&self, b: &Arc<Block>) {
+                whole(&b).region().sync_host();
+            }
+        }
+        impl Drop for Directory {
+            fn to_host(&mut self) { whole(&b).region().sync_host(); }
+        }
+        ```
+    .expect DEVICE_READBACK at "native/crates/delta_exec/src/dir.rs":14
+    .expect DEVICE_READBACK at "native/crates/delta_exec/src/dir.rs":19
+    .expect DEVICE_READBACK at "native/crates/delta_exec/src/dir.rs":23
+.end

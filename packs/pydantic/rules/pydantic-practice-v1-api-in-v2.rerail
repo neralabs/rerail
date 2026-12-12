@@ -1,4 +1,5 @@
 .policy "pydantic-practice-v1-api-in-v2" revision 1
+.engine "0.3.0"
 .description "Replace the Pydantic 1 Field arguments, Config keys, settings import and calls that Pydantic 2 removed or ignores, on models of a project pinned to Pydantic 2."
 .language python
 .mode steer
@@ -144,14 +145,14 @@ RenamedConfigKey(a, x, new) :- v1i_config_key(_, _, x, a), v1i_renamed_cfg(x, ne
 // modules by symbol, on purpose, holding no node; the outputs read it by the model's qualified name.
 .decl v1i_method(m: symbol)
 v1i_method("json"). v1i_method("from_orm").
-.decl v1i_own(q: symbol, m: symbol) cross_file
-v1i_own(q, m) :- py_names__member_method(_, q, m), v1i_method(m).
-v1i_own(q, m) :- py_names__anc_method(_, q, m), v1i_method(m).
-v1i_own(q, m) :- v1i_field_q(q, m).
-v1i_own(q, m) :- pd_ancestor(q, b), v1i_field_q(b, m).
-// v1i_field_q(q, m): model q of this file declares field m, one of those methods' names.
-.decl v1i_field_q(q: symbol, m: symbol)
-v1i_field_q(q, m) :- pd_field(c, m, _, _), v1i_method(m), class_def(c, q).
+.decl v1i_own(q: symbol, m: symbol) cross_file staged
+v1i_own(q, m) :- py_names__member_method(q, _, m), v1i_method(m).
+v1i_own(q, m) :- py_names__anc_method(q, _, m), v1i_method(m).
+v1i_own(q, m) :- v1i_field_q(_, q, m).
+v1i_own(q, m) :- pd_ancestor(q, b), v1i_field_q(_, b, m).
+// v1i_field_q(d, q, m): model q of this file declares field m, one of those methods' names.
+.decl v1i_field_q(d: doc, q: symbol, m: symbol) staged
+v1i_field_q(d, q, m) :- pd_field(c, m, _, _), v1i_method(m), class_def(c, q), docof(c, d).
 // v1i_call(k, m, q): call k is `o.m(...)` on model q (class or instance); whether m is the project's own is the
 // outputs' question (v1i_own).
 .decl v1i_call(k: node, m: symbol, q: symbol)

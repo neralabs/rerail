@@ -1,4 +1,5 @@
 .policy "ruff-b011-assert-false" revision 2
+.engine "0.3.0"
 .description "Raise AssertionError instead of assert False; assertions are stripped when Python runs with optimizations enabled."
 .language python
 .mode steer

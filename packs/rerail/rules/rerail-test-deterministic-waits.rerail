@@ -1,4 +1,5 @@
 .policy "rerail-test-deterministic-waits" revision 1
+.engine "0.3.0"
 .description "Avoid fixed wall-clock sleeps and multi-tick real-timer polling in unit tests; use fake timers or await an explicit event."
 .language typescript
 .mode steer
@@ -108,7 +109,7 @@ named_function(v, x) :- kind(dl, "variable_declarator"), field(dl, "name", n), k
 named_function(v, x) :- kind(v, "function_declaration"), field(v, "name", n), text(n, x).
 
 // sleep_helper_name(dc, x): document dc defines x as a helper that only sleeps for a delay it is given.
-.decl sleep_helper_name(dc: number, x: symbol)
+.decl sleep_helper_name(dc: doc, x: symbol)
 sleep_helper_name(dc, x) :- named_function(v, x), within(t, v), (callback_timer(t, d) ; promise_timer(t, d)),
     kind(d, "identifier"), single_statement_body(v), !match("(?s).*reject.*", v), docof(v, dc).
 sleep_helper_name(dc, x) :- kind(dl, "variable_declarator"), field(dl, "name", n), kind(n, "identifier"), text(n, x),
@@ -240,7 +241,7 @@ reads_tick_count(x) :- counter_ref(r), within(r, x).
 // A name the file bumps somewhere: `ticks++`, `calls += 1`, or an array a callback pushes to.
 .decl counter_ref(r: node)
 counter_ref(r) :- kind(r, "identifier"), text(r, x), docof(r, dc), bumped_name(dc, x).
-.decl bumped_name(dc: number, x: symbol)
+.decl bumped_name(dc: doc, x: symbol)
 bumped_name(dc, x) :- kind(u, "update_expression"), child(u, id, _), kind(id, "identifier"), text(id, x), docof(u, dc).
 bumped_name(dc, x) :- kind(u, "augmented_assignment_expression"), field(u, "left", id), kind(id, "identifier"),
     text(id, x), docof(u, dc).

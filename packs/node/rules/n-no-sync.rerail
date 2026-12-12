@@ -1,4 +1,5 @@
 .policy "n-no-sync" revision 4
+.engine "0.3.0"
 .description "Avoid calling methods whose name ends in Sync, such as readFileSync; they block the Node.js event loop."
 .language typescript
 .mode steer
@@ -16,7 +17,7 @@
 
 // id(n): an ESTree Identifier named …Sync. A non-computed property is an Identifier there; #x is not.
 .decl id(n: node, x: symbol)
-id(n, x) :- kind(n, k), (k = "identifier" ; k = "property_identifier" ; k = "shorthand_property_identifier"),
+id(n, x) :- kind(n, k), ks_33ed2a_1(k),
     text(n, x), suffix("Sync", x), !option_item("ignores", _, x).
 // hit(n, p): identifier n matches a selector, and p is its ESTree parent.
 .decl hit(n: node, p: node)
@@ -30,3 +31,7 @@ hit(n, c) :- id(n, _), (called(c, n) ; call_arg(c, n, _), kind(c, "call_expressi
     suppress eslint "n/no-sync"
     suppress oxlint "no-sync"
 no_sync(p, x) :- hit(n, p), id(n, x), (!option("allowAtRootLevel", "true") ; inside(n, _, function_node)).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_33ed2a_1(k: symbol)
+ks_33ed2a_1("identifier"). ks_33ed2a_1("property_identifier"). ks_33ed2a_1("shorthand_property_identifier").
