@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "../../engine/node/crypto.js";
 import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
 import { request, type RequestOptions } from "node:http";

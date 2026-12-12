@@ -1,5 +1,5 @@
 import type { SpawnOptions } from "node:child_process";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "../engine/node/crypto.js";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { mkdir, open, readFile, realpath, rm, stat } from "node:fs/promises";
 import { Agent as HttpsAgent, request as httpsRequest, type RequestOptions as HttpsRequestOptions } from "node:https";
@@ -9,11 +9,9 @@ import { isAbsolute, join, resolve } from "node:path";
 import { Readable, type Duplex } from "node:stream";
 import { connect as tlsConnect, type ConnectionOptions } from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
-import semver from "semver";
 import { spawn, spawnShown } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
-import { programOnPath, windowsSystemProgram } from "../engine/system-programs.js";
-import { trustedPathEntries, trustedProgramOnPath } from "../engine/git.js";
+import { programOnPath, trustedPathEntries, trustedProgramOnPath, windowsSystemProgram } from "../engine/system-programs.js";
 import { loadNativeBinding } from "../engine/native/native.js";
 import {
   forgetHomeDaemonHolder,
@@ -1081,15 +1079,16 @@ async function engineVerdict(state: DaemonState, signalable: boolean, machine: D
 }
 
 /** What an engine with no proof to give makes of `state`'s daemon: read on only for a signalable pid's pre-proof record. */
-function noProofVerdict(state: DaemonState, signalable: boolean): ProofVerdict {
-  return signalable && predatesProof(state.version) ? PROOF_VERDICT["no-proof"] : "gone";
+async function noProofVerdict(state: DaemonState, signalable: boolean): Promise<ProofVerdict> {
+  return signalable && await predatesProof(state.version) ? PROOF_VERDICT["no-proof"] : "gone";
 }
 
 /** The first release whose engine gives the proof. */
 const PROOF_RELEASE = "0.1.5";
 
 /** Whether `version`, as a state records it, is of a release before the engine's proof; one that does not parse is not. */
-function predatesProof(version: string): boolean {
+async function predatesProof(version: string): Promise<boolean> {
+  const { default: semver } = await import("semver");
   return semver.valid(version) !== null && semver.lt(version, PROOF_RELEASE);
 }
 
