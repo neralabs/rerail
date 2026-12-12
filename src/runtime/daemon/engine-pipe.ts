@@ -1,13 +1,7 @@
+import { createHash, randomBytes } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { loadNativeBinding, type NativeBinding, type NativeNamedPipeServer } from "../../engine/native/native.js";
-
-const pipeCryptoRequire = createRequire(import.meta.url);
-let pipeCryptoModule: typeof import("node:crypto") | undefined;
-function pipeCrypto(): typeof import("node:crypto") {
-  return (pipeCryptoModule ??= pipeCryptoRequire("node:crypto") as typeof import("node:crypto"));
-}
 
 /**
  * What a Rerail engine pipe is on Windows: the name the engine of one Rerail database listens on, the fallback it moves
@@ -20,7 +14,7 @@ export const PIPE_PREFIX = String.raw`\\.\pipe` + "\\";
 
 /** 24 hex characters that name the engine of the Rerail database at `databasePath`, as a pipe or a Unix socket. */
 export function engineIdentity(databasePath: string): string {
-  return pipeCrypto().createHash("sha256").update(resolve(databasePath)).digest("hex").slice(0, 24);
+  return createHash("sha256").update(resolve(databasePath)).digest("hex").slice(0, 24);
 }
 
 /** The engine pipe of the Rerail database at `databasePath`: `\\.\pipe\rerail-<24 hex>`. */
@@ -29,7 +23,7 @@ export function enginePipeName(databasePath: string): string {
 }
 
 /** The pipe the engine listens on when another process holds `pipe`: `<pipe>-<16 hex>`, from 8 random bytes. */
-export function fallbackPipe(pipe: string, random: () => Buffer = () => pipeCrypto().randomBytes(8)): string {
+export function fallbackPipe(pipe: string, random: () => Buffer = () => randomBytes(8)): string {
   return `${pipe}-${random().toString("hex")}`;
 }
 

@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
+import { z } from "zod/v4";
 import type { AdapterDelivery, CallEffect, ConflictNotice, SteerRule } from "../engine/adapter-contract.js";
 import { VIOLATION_IDENTITY } from "../engine/audit/audit-store.js";
 import { ledgerPreimage, type Preimage } from "../engine/code-rule/code-rule-bridge.js";
@@ -323,94 +324,16 @@ function withValues(record: Readonly<Record<string, unknown>>, values: Readonly<
   return changed.length === 0 ? record : { ...record, ...Object.fromEntries(changed) };
 }
 
-export interface KeptCall {
-  key: string;
-  toolUseId: string;
-}
+export const CursorToolCallsSchema = z.array(z.object({ key: z.string(), toolUseId: z.string() }).strict());
+export type KeptCall = z.infer<typeof CursorToolCallsSchema>[number];
 
-export interface CursorTranscriptState {
-  path: string | null;
-  offset: number;
-  latestAssistantText: string;
-  nativeTextMode: boolean;
-}
-
-type SafeParseResult<T> = { success: true; data: T } | { success: false; data?: undefined; error: Error };
-
-function parseKeptCall(value: unknown): SafeParseResult<KeptCall> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { success: false, error: new Error("Invalid Cursor tool call entry") };
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  if (keys.length !== 2 || typeof obj.key !== "string" || typeof obj.toolUseId !== "string") {
-    return { success: false, error: new Error("Invalid Cursor tool call entry") };
-  }
-  return { success: true, data: { key: obj.key, toolUseId: obj.toolUseId } };
-}
-
-export const CursorToolCallsSchema = {
-  element: {
-    safeParse: parseKeptCall,
-    parse(value: unknown): KeptCall {
-      const result = parseKeptCall(value);
-      if (!result.success) throw result.error;
-      return result.data;
-    },
-  },
-  safeParse(value: unknown): SafeParseResult<KeptCall[]> {
-    if (!Array.isArray(value)) return { success: false, error: new Error("Invalid Cursor tool calls list") };
-    const out: KeptCall[] = [];
-    for (const item of value) {
-      const parsed = parseKeptCall(item);
-      if (!parsed.success) return { success: false, error: parsed.error };
-      out.push(parsed.data);
-    }
-    return { success: true, data: out };
-  },
-  parse(value: unknown): KeptCall[] {
-    const result = this.safeParse(value);
-    if (!result.success) throw result.error;
-    return result.data;
-  },
-};
-
-function parseCursorTranscriptState(value: unknown): SafeParseResult<CursorTranscriptState> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { success: false, error: new Error("Invalid Cursor transcript state") };
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  if (
-    keys.length !== 4
-    || (obj.path !== null && typeof obj.path !== "string")
-    || typeof obj.offset !== "number"
-    || !Number.isInteger(obj.offset)
-    || obj.offset < 0
-    || typeof obj.latestAssistantText !== "string"
-    || typeof obj.nativeTextMode !== "boolean"
-  ) {
-    return { success: false, error: new Error("Invalid Cursor transcript state") };
-  }
-  return {
-    success: true,
-    data: {
-      path: obj.path,
-      offset: obj.offset,
-      latestAssistantText: obj.latestAssistantText,
-      nativeTextMode: obj.nativeTextMode,
-    },
-  };
-}
-
-export const CursorTranscriptStateSchema = {
-  safeParse: parseCursorTranscriptState,
-  parse(value: unknown): CursorTranscriptState {
-    const result = parseCursorTranscriptState(value);
-    if (!result.success) throw result.error;
-    return result.data;
-  },
-};
+export const CursorTranscriptStateSchema = z.object({
+  path: z.string().nullable(),
+  offset: z.number().int().nonnegative(),
+  latestAssistantText: z.string(),
+  nativeTextMode: z.boolean(),
+}).strict();
+export type CursorTranscriptState = z.infer<typeof CursorTranscriptStateSchema>;
 
 /** What Cursor's tool-call file keeps of each call as written: the digest of its tool and input, and Cursor's id for it. */
 const TOOL_CALL_KEPT: ReadonlySet<keyof KeptCall> = new Set(["key", "toolUseId"] satisfies Array<keyof KeptCall>);

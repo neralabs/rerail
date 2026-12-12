@@ -1,17 +1,19 @@
 import type { SpawnOptions } from "node:child_process";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { mkdir, open, readFile, realpath, rm, stat } from "node:fs/promises";
 import { Agent as HttpsAgent, request as httpsRequest, type RequestOptions as HttpsRequestOptions } from "node:https";
-import { createRequire } from "node:module";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { Readable, type Duplex } from "node:stream";
 import { connect as tlsConnect, type ConnectionOptions } from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
+import semver from "semver";
 import { spawn, spawnShown } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
-import { programOnPath, trustedPathEntries, trustedProgramOnPath, windowsSystemProgram } from "../engine/system-programs.js";
+import { programOnPath, windowsSystemProgram } from "../engine/system-programs.js";
+import { trustedPathEntries, trustedProgramOnPath } from "../engine/git.js";
 import { loadNativeBinding } from "../engine/native/native.js";
 import {
   forgetHomeDaemonHolder,
@@ -159,16 +161,9 @@ export function daemonAccessHeaders(state: Pick<DaemonState, "accessToken">): Re
   return state.accessToken === undefined ? {} : { [DAEMON_ACCESS_HEADER]: state.accessToken };
 }
 
-const cryptoRequire = createRequire(import.meta.url);
-let cryptoModule: typeof import("node:crypto") | undefined;
-function nodeCrypto(): typeof import("node:crypto") {
-  return (cryptoModule ??= cryptoRequire("node:crypto") as typeof import("node:crypto"));
-}
-
 /** Whether `presented` is `token`, in time independent of where they differ. */
 export function sameSecret(presented: string | undefined, token: string): boolean {
   if (presented === undefined) return false;
-  const { createHash, timingSafeEqual } = nodeCrypto();
   const digest = (text: string) => createHash("sha256").update(text).digest();
   return timingSafeEqual(digest(presented), digest(token));
 }
@@ -1090,20 +1085,12 @@ function noProofVerdict(state: DaemonState, signalable: boolean): ProofVerdict {
   return signalable && predatesProof(state.version) ? PROOF_VERDICT["no-proof"] : "gone";
 }
 
-/** SemVer 2.0.0 with optional `v` prefix, matching `semver.valid` without pulling the `semver` package into hooks. */
-const SEMVER = /^\s*v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\s*$/u;
+/** The first release whose engine gives the proof. */
+const PROOF_RELEASE = "0.1.5";
 
-/** Whether `version`, as a state records it, is of a release before 0.1.5 (the engine's proof); invalid strings return false. */
-export function predatesProof(version: string): boolean {
-  const match = SEMVER.exec(version);
-  if (match === null) return false;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  if (major !== 0) return false;
-  if (minor !== 1) return minor < 1;
-  if (patch !== 5) return patch < 5;
-  return match[4] !== undefined;
+/** Whether `version`, as a state records it, is of a release before the engine's proof; one that does not parse is not. */
+function predatesProof(version: string): boolean {
+  return semver.valid(version) !== null && semver.lt(version, PROOF_RELEASE);
 }
 
 /**

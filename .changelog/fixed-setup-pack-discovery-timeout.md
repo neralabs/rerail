@@ -1,1 +1,0 @@
-`rerail start` and `rerail setup` no longer hang for minutes during rule pack discovery when offline or on a network that drops responses. Pack discovery now prints progress on stderr, probes npm reachability with a short timeout, bounds each pack fetch, and either falls back to already-installed packs or reports the unreachable registry within seconds.

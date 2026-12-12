@@ -1,11 +1,5 @@
-import { createRequire } from "node:module";
+import { createHash, randomUUID } from "node:crypto";
 import { steers, type RuleMode } from "./catalog/rule-mode.js";
-
-const contractCryptoRequire = createRequire(import.meta.url);
-let contractCryptoModule: typeof import("node:crypto") | undefined;
-function contractCrypto(): typeof import("node:crypto") {
-  return (contractCryptoModule ??= contractCryptoRequire("node:crypto") as typeof import("node:crypto"));
-}
 import type { Shell } from "./command-line.js";
 import type { ReportedPreimage } from "./code-rule/tool-result/reported-preimage.js";
 
@@ -311,7 +305,7 @@ export function hookText(host: string) {
 export function stopContinuation(stopHookActive: unknown, lastAssistantMessage: unknown): string {
   if (stopHookActive !== true) return "";
   const text = typeof lastAssistantMessage === "string" ? lastAssistantMessage : "";
-  return `:continued:${contractCrypto().createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
+  return `:continued:${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
 }
 
 type ContextualAdapterEvent = {
@@ -572,7 +566,7 @@ export async function sendNativeDeliveries(
     // A note that names no rule (a Merge Assist note) shows the person no steer line, so it is not counted as a steer.
     if (delivery.content.trim() === "" || delivery.ruleIds.length === 0) continue;
     try {
-      await record(delivery.sessionId, contractCrypto().randomUUID(), delivery.ruleIds);
+      await record(delivery.sessionId, randomUUID(), delivery.ruleIds);
     } catch (error) {
       // A successful steer stays successful even if bookkeeping cannot persist it.
       console.error("rerail steering receipt:", error);

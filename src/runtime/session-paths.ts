@@ -1,12 +1,6 @@
-import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { bundledModelPath } from "../engine/package-root.js";
-
-const sessionPathsRequire = createRequire(import.meta.url);
-let sessionPathsCrypto: typeof import("node:crypto") | undefined;
-function pathsCrypto(): typeof import("node:crypto") {
-  return (sessionPathsCrypto ??= sessionPathsRequire("node:crypto") as typeof import("node:crypto"));
-}
 
 /** Where a session's records live and which embedding model it loads, resolved once where the session starts. */
 export interface SessionPaths {
@@ -21,7 +15,7 @@ export function defaultStorageRoot(workspaceRoot: string): string {
 
 /** A session's records folder in `storageRoot`, named by its id's SHA-256, so the name tells nothing of the session. */
 export function sessionDirectory(storageRoot: string, sessionId: string): string {
-  return join(storageRoot, pathsCrypto().createHash("sha256").update(sessionId).digest("hex"));
+  return join(storageRoot, createHash("sha256").update(sessionId).digest("hex"));
 }
 
 /**

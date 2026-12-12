@@ -24,6 +24,7 @@ import { RULES_DUMP_FILE } from "../engine/catalog/rule-bootstrap.js";
 import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRulesNotRun } from "../engine/catalog/rule-catalog.js";
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
 import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
+import { BUDGET_STOPS_FILE } from "../engine/rr/rr-over-budget.js";
 import { MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
@@ -497,7 +498,7 @@ const OLD_UPDATER_PACKS_HINT_FILE = "old-updater-packs-hint.json";
 
 /**
  * What Rerail itself writes in its home, by the name its writer gives it: settings, records, locks, `rerail activate`'s
- * profiles and device secrets, `rules export`'s dump, the pack verdicts a catalog read keeps, the remote sink's
+ * profiles and device secrets, `rules export`'s dump, the pack verdicts a catalog read keeps, the `.rerail` rule sets turned off for their budget, the remote sink's
  * configuration, tokens and machine id, and the installation. A name a writer puts in the home and this list lacks is
  * taken for someone else's file, so `--delete-data` keeps it and the home.
  */
@@ -535,6 +536,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   CURSOR_CLOUD_MARKER,
   WAITED_START_FAILED_FILE,
   RR_CHILDREN_FOLDER,
+  BUDGET_STOPS_FILE,
 ];
 
 /** What Rerail writes in its home under these names and longer ones: SQLite's `-wal` and `-shm`, `rerail update`'s `.pre-update` copy. */

@@ -1,1 +1,0 @@
-After an update from 0.1.x, the new version names the rule packs it leaves out and says to run `rerail packs update`: 0.1.x updaters only list them, and 0.1.0 to 0.1.4 suggest `rerail packs add <id>`, which keeps the version installed.

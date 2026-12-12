@@ -143,6 +143,7 @@ declare module "*/ui/derive.js" {
   export function violationOutcomes(a: { violations?: number; distinctViolations?: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number }): { all: number; logged: number; steered: number; unsent: number; declined: number };
   export function isRunning(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): boolean;
   export function notRunningReason(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): string | null;
+  export function isBudgetStopped(stored: { inactive?: { code?: string } | null }): boolean;
   export const RISK_LABELS: ReadonlyArray<readonly [string, string]>;
   export function packSuppressions(rules: readonly object[]): string;
   export function inPack(rule: object, packId: string): boolean;
@@ -526,6 +527,15 @@ declare module "*/ui/render/rule-sheet-model.js" {
 declare module "*/ui/render/panel.js" {
   export function renderPanel(root: unknown): void;
   export function resetPanelScroll(): void;
+}
+
+declare module "*/ui/render/rules.js" {
+  export function renderRuleTable(root: unknown, rules: readonly unknown[]): void;
+}
+
+declare module "*/ui/views/overview.js" {
+  /** The Overview's banner of the `.rerail` rules Rerail turned off for their budget (decision 0796). */
+  export function renderBudgetStops(root: unknown): void;
 }
 
 declare module "*/ui/render/rule-sheet-actions.js" {

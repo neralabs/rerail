@@ -1,12 +1,13 @@
 import { rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailEventLoop, RerailHost } from "../engine/adapter-contract.js";
+import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailHost } from "../engine/adapter-contract.js";
+import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import { readHookRepositoryState } from "../runtime/daemon/hook-presentation.js";
+import { readRepositoryState } from "../presentation/session-presentation.js";
 import { isRerailStarted } from "../runtime/repository-start.js";
 import { RerailRuntime } from "../runtime/runtime.js";
 import { engineLink, engineRequestBody, type EngineLink, type EngineRuntimeConfiguration } from "../runtime/engine-service.js";
-import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/daemon/event-wire.js";
+import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
@@ -29,14 +30,17 @@ import { HOOK_DAEMON_WAIT_MS, WAITED_START_FAILED_FILE, WAITED_START_RETRY_MS } 
 import { recordHookFailure, thrownReason } from "../engine/storage/hook-records/hook-failures.js";
 import {
   bindSteerReceipt,
+  pendingPath,
+  sessionFilesMayExist,
   withSessionLock,
+  type HookEventLoop,
   type HookHost,
   type HookOutput,
   type SessionLock,
 } from "./hook-adapter.js";
 import type { SemanticEmbedder } from "../engine/native/semantic-types.js";
 import { steerReceiptWrite } from "../runtime/session-store.js";
-import type { SteerReceipt } from "../runtime/daemon/event-wire.js";
+import type { SteerReceipt } from "../runtime/event-protocol.js";
 import { openRecordWriter } from "../engine/storage/record-writes.js";
 import { defaultRerailDatabasePath } from "../engine/storage/database.js";
 import { rerailRunsIn } from "../engine/catalog/repository-model.js";
@@ -97,7 +101,7 @@ function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): void {
  */
 export async function hookRerailStarted(host: RerailHost, workspace: string, databasePath?: string): Promise<boolean> {
   if (databasePath === undefined && await daemonLeftEventUntaken() === undefined) {
-    const answered = await readHookRepositoryState(workspace, host);
+    const answered = await readRepositoryState(workspace, host);
     if (answered !== null) return rerailRunsIn(answered);
   }
   return isRerailStarted(workspace, databasePath);
@@ -206,7 +210,7 @@ export async function runHostHook(
   sessionId: string,
   startsSession: boolean,
   options: HookOptions,
-  handle: (runtime: RerailEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>,
+  handle: (runtime: HookEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>,
   event = "unknown",
 ): Promise<HookOutput> {
   try {
@@ -224,7 +228,7 @@ async function runHostHookOnce(
   sessionId: string,
   startsSession: boolean,
   options: HookOptions,
-  handle: (runtime: RerailEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>,
+  handle: (runtime: HookEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>,
   event: string,
 ): Promise<HookOutput> {
   const { storageRoot, modelPath } = resolveSessionPaths(workspace, options);
@@ -275,7 +279,7 @@ interface HookRun {
   configuration: EngineRuntimeConfiguration;
   /** Epoch ms the event arrived ({@link HookOptions.arrivedAt}). */
   arrivedAt: number;
-  handle: (runtime: RerailEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>;
+  handle: (runtime: HookEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>;
 }
 
 /**
@@ -338,7 +342,7 @@ function lostEvent(daemon: Exclude<HookDaemon, { status: "running" | "absent" }>
   return {};
 }
 
-/** Runs the hook's handler under its session's lock with the daemon at `link` as its event loop. */
+/** Runs the hook with the daemon at `link` as its event loop. Only Cursor takes its session lock before handling it. */
 async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutput> {
   const { session, storageRoot, databasePath, configuration } = hook;
   return withSessionLock(storageRoot, hook.host, session.sessionId, async lock => {
@@ -347,7 +351,15 @@ async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutpu
     // subagents, which all carry the parent's session id, do not queue behind each other's checks until one gives up.
     // Each answer's facts are kept for the adapter, which then asks the daemon for none of them again.
     let facts: EventAnswerFacts = {};
-    const ingest = (adapterEvent: AdapterEvent, handover?: EventHandover) => lock.released(() => link.ingest(adapterEvent, configuration, handover?.written))
+    let hasSteer = false;
+    let pending: string | undefined;
+    const needsRouting = ({ deliveries }: Awaited<ReturnType<EngineLink["ingest"]>>): boolean => {
+      // Some hooks ingest several events before routing all of their steers together.
+      hasSteer ||= deliveries.some(delivery => steers(delivery.requested));
+      return hasSteer || sessionFilesMayExist(lock, pending ??= pendingPath(storageRoot, hook.host, session.sessionId));
+    };
+    const ingest = (adapterEvent: AdapterEvent, handover?: EventHandover) =>
+      lock.released(() => link.ingest(adapterEvent, configuration, handover?.written), needsRouting)
       .then(({ eventId: _eventId, deliveries, ...answered }) => {
         facts = { ...facts, ...answered };
         return deliveries;
@@ -355,9 +367,9 @@ async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutpu
       .catch((error: unknown) => {
         throw unreachable(error);
       });
-    const output = await hook.handle({ ingest, answerFacts: () => facts }, storageRoot, lock);
+    const output = await hook.handle({ ingest, answerFacts: () => facts, sessionLock: lock }, storageRoot, lock);
     return bindSteerReceipt(output, (receiptId, ruleIds) => recordReceipt(link, configuration, databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
-  });
+  }, { lazy: hook.host !== "cursor" });
 }
 
 /**
