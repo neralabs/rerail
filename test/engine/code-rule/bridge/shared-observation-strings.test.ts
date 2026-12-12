@@ -1,8 +1,7 @@
-import { type Dir, Dirent, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { rename, unlink, writeFile } from "node:fs/promises";
-import { basename, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, isAbsolute, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { type ObservedSource, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
@@ -11,7 +10,7 @@ import { linkFolder } from "../../../support/platform/links.js";
 import {
   auditor, checkoutsAt, createBridge, git, passes, registerBridgeCleanup, releases, response, withoutSlotWaits, workingIn, workspace,
 } from "./support/bridge-harness.js";
-import { discovery, gitFileReads } from "./support/bridge-mocks.js";
+import { discovery } from "./support/bridge-mocks.js";
 import { CheckedStrings, readHeapStrings } from "./support/heap-strings.js";
 
 vi.mock("node:fs/promises", async importOriginal => (await import("./support/bridge-mocks.js")).mockFsPromises(await importOriginal()));
@@ -21,10 +20,6 @@ vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (aw
 registerBridgeCleanup();
 
 const path = "same_file_in_two_active_checkouts.py";
-
-function resolvedFsPath(file: Parameters<typeof fs.open>[0]): string {
-  return resolve(file instanceof URL ? fileURLToPath(file) : String(file));
-}
 
 function capture(observations: ReadonlyMap<string, ObservedSource> | undefined, strings: CheckedStrings): void {
   const found = [...observations ?? []].find(([key]) => key === path);
@@ -247,24 +242,11 @@ it("shares a resumed reader's held observation with a checkout opened during sus
   }, { ...options, resume: resume! });
   const lookup = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const gitEntry = join(root, ".git");
-  let pending = true;
   releases.push(release.resolve);
-  async function holdLookup(entry: Parameters<typeof fs.lstat>[0]): Promise<void> {
-    if (!pending || resolvedFsPath(entry) !== gitEntry || gitFileReads.reading.includes(root)) return;
-    pending = false;
+  discovery.lstats.set(join(root, ".git"), [async () => {
     lookup.resolve();
     await release.promise;
-  }
-  const { lstat, stat } = fs;
-  using holdLstat = vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-    await holdLookup(args[0]);
-    return lstat(...args);
-  });
-  using holdStat = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
-    await holdLookup(args[0]);
-    return stat(...args);
-  });
+  }]);
   const opening = resumed.openWorkspace("first");
   passes.push(opening.catch(() => undefined));
   await Promise.race([lookup.promise, opening.then(() => { throw new Error("The resume did not look up .git"); })]);
@@ -296,56 +278,38 @@ async function walkLinked(root: string, linked: string) {
   return repository.readers.at(root)?.state;
 }
 
-async function expectSharedWalkStrings(root: string, linked: string): Promise<void> {
-  const state = await walkLinked(root, linked);
+async function expectSharedWalkStrings(state: Awaited<ReturnType<typeof walkLinked>>, linked: string): Promise<void> {
   const strings = new CheckedStrings();
   capture(state?.observed, strings);
   capture(state?.view.snapshot(basename(linked))?.sources, strings);
   expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
 }
 
-function changeListedEntry(dir: Dir, change: (entry: Dirent | null) => void): void {
-  const read = dir.read.bind(dir);
-  const iterate = dir[Symbol.asyncIterator].bind(dir);
-  function next(): Promise<Dirent | null>;
-  function next(callback: Parameters<Dir["read"]>[0]): void;
-  function next(callback?: Parameters<Dir["read"]>[0]): Promise<Dirent | null> | void {
-    if (callback) return read((error, entry) => { change(entry); callback(error, entry); });
-    return read().then(entry => { change(entry); return entry; });
-  }
-  dir.read = next;
-  dir[Symbol.asyncIterator] = async function* () {
-    for await (const entry of { [Symbol.asyncIterator]: iterate }) {
-      change(entry);
-      yield entry;
-    }
-    return undefined;
-  };
-}
-
 it("shares paths and digests from the real .git file when the listing reports a .GIT folder", async () => {
   const root = await workspace();
   const { linked } = await seedCheckouts(root, false);
-  const { opendir, readdir } = fs;
+  const { opendir } = fs;
   let advertised = false;
-  // Change only the Git entry. Its parent path, the rest of the listing and exact-name lookups stay real.
-  const change = (entry: Dirent<string | Buffer> | null): void => {
-    if (entry?.name !== ".git") return;
-    Object.assign(entry, { name: ".GIT", isFile: () => false, isDirectory: () => true });
-    advertised = true;
-  };
-  using openListing = vi.spyOn(fs, "opendir").mockImplementation(async (folder, options) => {
-    const dir = await opendir(folder, options);
-    if (resolvedFsPath(folder) === linked) changeListedEntry(dir, change);
+  using openListing = vi.spyOn(fs, "opendir").mockImplementation(async folder => {
+    const dir = await opendir(folder);
+    if (folder !== linked) return dir;
+    // Change only the listed entry. Looking up .git by name still finds the real file.
+    const entries = dir[Symbol.asyncIterator]();
+    dir[Symbol.asyncIterator] = async function* () {
+      for await (const entry of entries) {
+        if (entry.name === ".git") {
+          Object.assign(entry, { name: ".GIT", isFile: () => false, isDirectory: () => true });
+          advertised = true;
+        }
+        yield entry;
+      }
+      return undefined;
+    };
     return dir;
   });
-  using readListing = vi.spyOn(fs, "readdir").mockImplementation(async (folder, options) => {
-    const entries = await readdir(folder, options);
-    if (resolvedFsPath(folder) === linked) for (const entry of entries) if (entry instanceof Dirent) change(entry);
-    return entries;
-  });
-  await expectSharedWalkStrings(root, linked);
+  const state = await walkLinked(root, linked);
   expect(advertised).toBe(true);
+  await expectSharedWalkStrings(state, linked);
 }, 30_000);
 
 it("shares paths and digests after renaming the real Git file to .GIT", async context => {
@@ -355,7 +319,7 @@ it("shares paths and digests after renaming the real Git file to .GIT", async co
   await rename(lower, join(linked, ".GIT"));
   if (!existsSync(lower)) context.skip("requires case-insensitive lookups");
   expect(await fs.readdir(linked)).toContain(".GIT");
-  await expectSharedWalkStrings(root, linked);
+  await expectSharedWalkStrings(await walkLinked(root, linked), linked);
 }, 30_000);
 
 it("looks up the common Git folder once when a scanned checkout contains a linked checkout", async () => {
@@ -363,39 +327,7 @@ it("looks up the common Git folder once when a scanned checkout contains a linke
   const { linked } = await seedCheckouts(root, false);
   git(root, "worktree", "add", "--quiet", "--detach", join(linked, "nested"));
   const common = join(root, ".git", "worktrees", basename(linked), "commondir");
-  const { open, readFile } = fs;
-  let reads = 0;
-  // A handle that returns contents counts once, even if it reads in chunks and reads again at EOF.
-  const unreadHandles = new WeakSet<fs.FileHandle>();
-  const isScanRead = (file: Parameters<typeof open>[0]) =>
-    resolvedFsPath(file) === common && !gitFileReads.reading.includes(linked);
-  using byPath = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
-    const [file] = args;
-    const fromHandle = typeof file === "object" && "fd" in file;
-    const byName = !fromHandle && isScanRead(file);
-    const contents = await readFile(...args);
-    if (contents.length > 0 && (byName || (fromHandle && unreadHandles.delete(file)))) reads += 1;
-    return contents;
-  });
-  using byHandle = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const tracked = isScanRead(args[0]);
-    const handle = await open(...args);
-    if (!tracked) return handle;
-    unreadHandles.add(handle);
-    const { readFile, read, readv } = handle;
-    const count = <Args extends unknown[], Result extends { bytesRead: number } | string | Buffer>(
-      readContents: (...args: Args) => Promise<Result>,
-    ) => async (...args: Args): Promise<Result> => {
-      const result = await readContents(...args);
-      const length = typeof result === "object" && "bytesRead" in result ? result.bytesRead : result.length;
-      if (length > 0 && unreadHandles.delete(handle)) reads += 1;
-      return result;
-    };
-    vi.spyOn(handle, "readFile").mockImplementation(count(readFile.bind(handle)));
-    vi.spyOn(handle, "read").mockImplementation(count(read.bind(handle)));
-    vi.spyOn(handle, "readv").mockImplementation(count(readv.bind(handle)));
-    return handle;
-  });
+  using readFile = vi.spyOn(fs, "readFile");
   await walkLinked(root, linked);
-  expect(reads).toBe(1);
+  expect(readFile.mock.calls.filter(([file]) => file === common)).toHaveLength(1);
 });
