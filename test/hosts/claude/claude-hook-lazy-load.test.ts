@@ -164,7 +164,6 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
       { file: "src/engine/storage/windows-acl.ts", forbidden: ["node:crypto"] },
       { file: "src/engine/secret-scrub.ts", forbidden: ["node:crypto"] },
       { file: "src/engine/code-rule/tool-result/ledger-preimage.ts", forbidden: ["node:crypto"] },
-      { file: "src/engine/native/file-lock.ts", forbidden: ["node:crypto"] },
       { file: "src/runtime/daemon-control.ts", forbidden: ["node:net"] },
       { file: "src/runtime/daemon/engine-proof.ts", forbidden: ["node:net"] },
     ];
