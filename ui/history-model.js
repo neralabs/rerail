@@ -7,8 +7,7 @@ import { fmt } from "./format.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes, violationsOf } from "./derive.js";
 
 /**
- * History by rule's chips: the `ui.histOutcome` value and its label. Every violation is logged; "logged" keeps its
- * word in the hash (`?outcome=logged`) and reads Log only, since a steered or declined violation was logged too.
+ * History by rule's chips: the `ui.histOutcome` value and its label. The hash keeps `?outcome=logged` for Log only.
  */
 export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log only"], ["steered", "Steered"], ["declined", "Declined"]];
 
@@ -36,8 +35,14 @@ export function unattributedOf(id) {
   return a === undefined || a.measured === false ? 0 : a.unattributedViolations ?? 0;
 }
 
-/** What `data.findings` holds for rule `id` under History's attribution filter: its owner, as the poll writes it. */
-export const findingsOwner = id => (ui.histAttribution === null ? id : `${id}\u0000${ui.histAttribution}`);
+/** All and the separate Unattributed list need no outcome filter. */
+export const findingsOutcome = () => (ui.histOutcome === "all" || ui.histAttribution !== null ? null : ui.histOutcome);
+
+/** The rule and filter of the rows that can be shown in the detail. */
+export function findingsOwner(id) {
+  const filter = ui.histAttribution ?? findingsOutcome();
+  return filter === null ? id : `${id}\u0000${filter}`;
+}
 
 /** A row's title: the stored rule's, else (a rule no longer here) its id. */
 export const historyTitle = id => {
@@ -99,9 +104,9 @@ function sessionsSinceInstall() {
 /**
  * What History shows when no rule has a violation in the range (whatever the chip), or `null` when some does:
  * - `nothingInRange`: violations exist, none in the range, whether or not any rule is on now;
- * - `noRules`: no rule is on, so nothing can be logged;
+ * - `noRules`: no rule is on, so there can be no violations;
  * - `noSessions`: rules are on, but no coding agent session ran yet;
- * - `noViolations` (`sessions`: the sessions started): sessions ran and no rule ever logged one.
+ * - `noViolations` (`sessions`: the sessions started): sessions ran and no rule ever found one.
  */
 export function historyEmpty(ranked = rankedRules("all")) {
   if (ranked.length > 0) return null;

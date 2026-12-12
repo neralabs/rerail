@@ -48,7 +48,7 @@ describe("a mode change's failure toast, from what send throws", () => {
     vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
     vi.stubGlobal("fetch", async () => { throw new TypeError("Failed to fetch"); });
     const error = await sent();
-    expect(modeFailedText("Log", error, 0)).toBe("Couldn’t change to Log. Can’t reach Rerail; check that it’s running.");
+    expect(modeFailedText("Log only", error, 0)).toBe("Couldn’t change to Log only. Can’t reach Rerail; check that it’s running.");
     expect(failed("Couldn’t save", error)).toBe("Couldn’t save. Failed to fetch.");
   });
 

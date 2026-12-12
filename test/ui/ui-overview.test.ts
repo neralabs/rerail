@@ -39,7 +39,7 @@ describe("Steers tile", () => {
   });
 });
 
-describe("Most violations logged", () => {
+describe("Most violations", () => {
   const rule = (id: string, title: string, fires: number) => ({ id, title, fires });
 
   it("lists only rules with violations, most first, at most ten", () => {
@@ -73,7 +73,7 @@ describe("Most violations logged", () => {
 });
 
 // #1426: History by rule lists the violations of a rule taken out since; the table lists the repository's rules.
-describe("violations Most violations logged leaves out", () => {
+describe("violations Most violations leaves out", () => {
   const inRange = {
     kept: { violations: 4 },
     demo: { violations: 1 },

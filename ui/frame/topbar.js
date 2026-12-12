@@ -94,7 +94,7 @@ function repoStatus() {
     return { cls: "warn", text: "Not set up", title: "No rule packs chosen, so no rules run here. Run /rerail-start in a session here." };
   }
   if (stateHere() !== "stopped") return null;
-  return { cls: "warn", text: "Stopped", title: "No rules run here, and nothing is logged. Start it from Overview or Settings, or run /rerail-start." };
+  return { cls: "warn", text: "Stopped", title: "No rules run here. Start it from Overview or Settings, or run /rerail-start." };
 }
 
 /** Live while the page held what the daemon had within two beats, else how old the data is. */

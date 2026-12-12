@@ -40,7 +40,7 @@ code, and after a daemon restart the challenge this browser's key signs.
   what an edited copy was edited from and what changed, and on the original a link to its edited copy. A worktree's
   own rule files and other publishers' packs are not counted.
 - `render/` holds what several views or the sheet share: a pack page's rule table (Rule · Enforcement · Violations ·
-  On/off, as Overview's Most violations logged) and its controls (`rules.js`, `rule-controls.js`), the range control, the repository choices (`repos.js`), the rule sheet (`panel.js`, its
+  On/off, as Overview's Most violations) and its controls (`rules.js`, `rule-controls.js`), the range control, the repository choices (`repos.js`), the rule sheet (`panel.js`, its
   state and clicks in `rule-sheet-actions.js`, its pure text and prompts in `rule-sheet-model.js`), a rule pack in the
   sheet (`pack-panel.js`: why Rerail suggested it, and until it is added its rules under Start on and Start off), the
   session timeline (`timeline.js`), and a command to copy (`command.js`).
@@ -55,8 +55,8 @@ code, and after a daemon restart the challenge this browser's key signs.
   each answers the checkout's status, which replaces the page's unless a later write was sent, and a read sent before
   the write answered is dropped.
 - Pure derivations, without the DOM: `derive.js` (a rule's title, mode, scope and how a pack's rules treat suppression comments),
-  `first-open.js` (the Overview: the repository's first-open state, the Steers tally, the Most violations
-  logged ranking, whether a session is live), `pack-model.js` (a pack page's rules as filtered and sorted, the
+  `first-open.js` (the Overview: the repository's first-open state, the Steers tally, the Most violations ranking,
+  whether a session is live), `pack-model.js` (a pack page's rules as filtered and sorted, the
   whole-pack switch's state, the catalog's kinds, entries and order and the packs suggested for the repository, a pack
   sheet's rules, and what the message after adding a pack says it turns on), `history-model.js` (which rules History by rule lists under
   its All · Log only · Steered · Declined chips, each violation in one outcome, and which one it shows), `sessions-model.js` (a session's events as turns and tool

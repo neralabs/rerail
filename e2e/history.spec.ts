@@ -94,16 +94,49 @@ test.describe("History by rule over a mature repository", () => {
     await expect(declined).toHaveCount(1);
     await expect(declined.locator(".hoc")).toHaveText("Declined");
     await expect(declined.locator(".hsaid .k")).toHaveText("Agent said");
-    await expect(declined.locator(".hsaid .v")).not.toBeEmpty();
-    // Its other violations were steered and not declined.
-    await expect(content(page).locator('.hist .ev[data-outcome="steered"] .hoc').first()).toHaveText("Steered");
+    await expect(declined.getByText(
+      "The cart is checked for null two lines above; the assertion only narrows a type the compiler cannot follow there.",
+      { exact: true },
+    )).toBeVisible();
+    await expect(violationRows(page)).toHaveCount(1);
 
-    // Under Steered, the rule counts its steered violations alone, as its summary line does.
     await chips.filter({ hasText: "Steered" }).click();
     await rule.click();
     await expect(page).toHaveURL(/#history\?outcome=steered&rule=typescript-eslint-no-non-null-assertion$/u);
-    const steered = await content(page).locator(".hsum .tsum span").filter({ hasText: /steered$/u }).textContent();
-    await expect(rule.locator(".c b")).toHaveText(steered!.replace(" steered", ""));
+    // This fixture has five violations with a delivered steer and no decline in the default range.
+    await expect(violationRows(page)).toHaveCount(5);
+    await expect(violationRows(page).locator(".hoc").filter({ hasText: /^Steered$/u })).toHaveCount(5);
+    const summary = content(page).locator(".hsum .tsum");
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText(/\b5 steered violations\b/u);
+
+    await chips.filter({ hasText: "All" }).click();
+    await rule.click();
+    await expect(declined).toHaveCount(1);
+    await expect(content(page).locator('.hist .ev[data-outcome="steered"] .hoc').first()).toHaveText("Steered");
+
+    // The same rule also has five Log only violations in the 30-day range.
+    await rangeButton(page, 30).click();
+    await chips.filter({ hasText: "Log only" }).click();
+    await rule.click();
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText(/\b5 Log only violations\b/u, { useInnerText: true });
+    await expect(summary).toContainText(/\blast 30 days\b/iu, { useInnerText: true });
+  });
+
+  test("keeps the filtered total when matching violations cannot be shown", async ({ page, rerail }) => {
+    const ruleId = "typescript-eslint-no-non-null-assertion";
+    await page.route(url => url.pathname === "/api/violations" && url.searchParams.get("ruleId") === ruleId
+      && url.searchParams.get("outcome") === "declined", route =>
+      route.fulfill({ json: { violations: [], total: 1, nextCursor: null } }));
+    await page.goto(await rerail.dashboard("mature", { hash: `history?outcome=declined&rule=${ruleId}` }));
+
+    const empty = content(page).locator(".hnone h3");
+    await expect(empty).toHaveText("Matching violations could not be shown.");
+    await expect(empty).toBeVisible();
+    const summary = content(page).locator(".hsum .tsum");
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText(/\b1 declined violation\b/u);
   });
 
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {
@@ -113,16 +146,20 @@ test.describe("History by rule over a mature repository", () => {
     await expect(page).toHaveURL(/#history\?rule=eslint-eqeqeq$/);
   });
 
-  test("a violation's session link opens that session", async ({ page, rerail }) => {
-    await page.goto(await rerail.dashboard("mature", { hash: "history" }));
-    const open = violationRows(page).first().locator(".open");
+  test("a Log only violation has the same hover tip in History by rule and by session", async ({ page, rerail }) => {
+    await page.goto(await rerail.dashboard("mature", { hash: "history?outcome=logged&rule=eslint-no-console" }));
+    const row = violationRows(page).first();
+    const tip = "Found on Log only, so the coding agent wasn't told.";
+    await expect.soft(row.locator(".hoc")).toHaveAttribute("title", tip);
+    const open = row.locator(".open");
     const sessionId = await open.getAttribute("data-i");
     expect(sessionId).toBeTruthy();
-
     await open.click();
 
     await expect(page).toHaveURL(/#sessions$/);
     expect(new URL(page.url()).searchParams.get("sessionId")).toBe(sessionId);
+    const card = content(page).locator('.corr[data-outcome="logged"]').filter({ hasText: "eslint-no-console" }).first();
+    await expect.soft(card.locator(".badge.outcome")).toHaveAttribute("title", tip);
   });
 
   test("the search box narrows the rule list by title, id or pack", async ({ page, rerail }) => {
@@ -161,7 +198,7 @@ test.describe("History by rule over a mature repository", () => {
   });
 });
 
-test.describe("History by rule before anything was logged", () => {
+test.describe("History by rule before any violations were found", () => {
   test("no rules on: says to add a rule pack or create a rule", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("no-packs", { hash: "history" }));
 
@@ -170,7 +207,7 @@ test.describe("History by rule before anything was logged", () => {
     await expect(content(page).locator(".hist")).toBeHidden();
   });
 
-  test("rules on, no session yet: says violations show once a session logs one", async ({ page, rerail }) => {
+  test("rules on, no session yet: does not ask for a rule pack", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("packs-no-session", { hash: "history" }));
 
     await expect(content(page).locator(".hempty")).toBeVisible();

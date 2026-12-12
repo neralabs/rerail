@@ -1,7 +1,7 @@
 /**
  * History, by session (`#sessions`, `?sessionId=<id>&host=<agent>` selects one): the repository's coding agent
  * sessions by the day each was last active (All · With violations · Declined steers, `?filter=`), and the selected one's
- * transcript with the violations Rerail logged and steered in it and the steers the coding agent declined with its
+ * transcript with the violations Rerail found and steered in it and the steers the coding agent declined with its
  * reasons, filtered to one rule from its dropdown in either Show all events state.
  */
 import { h, setAttr, setText, setClass, chevron, searchIcon, syncChildren } from "../dom.js";
@@ -188,10 +188,15 @@ function updateListItem(node, item) {
   const shared = s.sharedViolations ?? 0;
   setText(node.querySelector(".m .sh"), shared === 0 ? "" : `${fmt(shared)} shared`);
   setAttr(node.querySelector(".m"), "hidden", node.querySelector(".m").textContent === "");
-  const ofDeclined = declined === 0 ? "" : `, ${fmt(declined)} of them declined by the coding agent`;
-  const ofShared = shared === 0 ? "" : `, ${fmt(shared)} shared with another session`;
-  const bySteers = s.steers === undefined ? "" : ` by ${fmt(s.steers)} ${plural(s.steers, "steer")}`;
-  setAttr(c, "title", `${fmt(logged)} ${plural(logged, "violation")} logged, ${fmt(steered)} steered${bySteers}${ofDeclined}${ofShared}`);
+  setAttr(c, "title", violationCountTip({ logged, steered, declined, shared, steers: s.steers }));
+}
+
+function violationCountTip({ logged, steered, declined, shared, steers }) {
+  let hint = `${fmt(logged)} ${plural(logged, "violation")}, ${fmt(steered)} steered`;
+  if (steers !== undefined) hint += ` by ${fmt(steers)} ${plural(steers, "steer")}`;
+  if (declined !== 0) hint += `, ${fmt(declined)} of them declined by the coding agent`;
+  if (shared !== 0) hint += `, ${fmt(shared)} shared with another session`;
+  return hint;
 }
 
 /** A row's steers ("7 steers"), or from an older daemon's row its steered violations ("3 steered"); empty for neither. */
@@ -380,7 +385,7 @@ function renderResumeBox(rc) {
   setText(v.resumeCopy, rc.cmd ? "Copy command" : "Copy id");
 }
 
-/** The rules that logged in the session's loaded violations, most first, ties by title: `{ id, title, count }`. */
+/** The rules in the session's loaded violations, most first, ties by title: `{ id, title, count }`. */
 function rulesLogged(cs) {
   const counts = new Map();
   for (const c of cs) counts.set(c.finding.ruleId, (counts.get(c.finding.ruleId) ?? 0) + 1);

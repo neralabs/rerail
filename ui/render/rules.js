@@ -39,12 +39,12 @@ function createRow(stored) {
 
 /**
  * A count's hover: `f` violations in the range, and that the agent wasn't told when every one is Log only (one whose
- * steer was declined before the rule went to Log was told).
+ * steer was declined before the rule went to Log only was told).
  */
 export function loggedTip(stored, f) {
+  const count = `${fmt(f)} ${plural(f, "violation")} found ${rangeLabel()}`;
   return isLog(stored) && !stored.mixed && violationOutcomes(activityOf(stored.rule.id)).logged === f
-    ? `${fmt(f)} logged ${rangeLabel()}. Agent not told.`
-    : `${fmt(f)} ${plural(f, "violation")} logged ${rangeLabel()}`;
+    ? `${count}. Agent not told.` : count;
 }
 
 /** The violation count: a number, 0 when audited and clean, a dash when it has never been audited. */
@@ -53,7 +53,7 @@ function countContent(stored) {
   if (!isMeasured(id)) return { text: "–", zero: true, tip: "Not counted in this release." };
   const f = fires(id);
   if (f) return { text: fmt(f), zero: false, tip: loggedTip(stored, f) };
-  if (isAudited(id)) return { text: "0", zero: true, tip: `None logged ${rangeLabel()}` };
+  if (isAudited(id)) return { text: "0", zero: true, tip: `None found ${rangeLabel()}` };
   return { text: "–", zero: true, tip: "Not run yet." };
 }
 
@@ -115,7 +115,7 @@ function updateRow(row, stored) {
   setAttr(r.folder, "hidden", stored.folders.every(f => f === ""));
   updateRisk(r.risk, stored);
   const lastSeen = activityAllOf(id).lastSeenAt;
-  const lastText = allFires(id) && lastSeen ? `last logged ${whenLabel(lastSeen)}` : "";
+  const lastText = allFires(id) && lastSeen ? `last found ${whenLabel(lastSeen)}` : "";
   setText(r.last, lastText);
   setAttr(r.last, "hidden", lastText === "");
 }

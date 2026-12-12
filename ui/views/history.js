@@ -1,8 +1,8 @@
 /**
  * History by rule (`#history`; `#activity` before v8): the rules with violations in the range, most first, and the
  * chosen rule's violations, newest first by day, a page at a time. `?rule=<id>` (a rule's "See all", a steer link)
- * chooses the rule; without one the top rule shows. Every violation is logged, and each counts in one outcome: Log only
- * (recorded on Log, the coding agent not told), Steered (a steer of it reached the agent), Not sent (on Steer, and no
+ * chooses the rule; without one the top rule shows. Each violation counts in one outcome: Log only
+ * (found on Log only, the coding agent not told), Steered (a steer of it reached the agent), Not sent (on Steer, and no
  * steer of it reached the agent), or Declined (a steer of it the agent declined with `rerail feedback`). The All · Log only · Steered · Declined chips (`?outcome=`) rank the list
  * by one outcome's count. Each row is one violation (decision 0793), however many checks found it ("found 3 times"); it
  * shows its outcome, its steers when it had more than one, and the agent's reasons under a declined one.
@@ -14,11 +14,11 @@ import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
 import { checkoutOf, fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel, UNATTRIBUTED_TITLE } from "../format.js";
 import { data, ui, ALL_TIME, rangeLabel, allFires, activityAllOf } from "../state.js";
 import { MODE_LABEL, ruleMode, messageText, violationOutcome } from "../derive.js";
-import { loadMoreFindings, refreshNow } from "../poll.js";
+import { loadMoreFindings, readHistoryRule, refreshNow } from "../poll.js";
 import { invalidate, loadMore } from "../shell.js";
 import { rangeControl, syncRange } from "../render/range.js";
 import {
-  OUTCOME_CHIPS, outcomesOf, rankedRules, filterRanked, historyRuleId, historyTitle, historyOrigin, historyEmpty, unattributedOf, findingsOwner,
+  OUTCOME_CHIPS, outcomesOf, rankedRules, filterRanked, historyRuleId, historyTitle, historyOrigin, historyEmpty, unattributedOf, findingsOutcome, findingsOwner,
   foundLabel, steerOutcome, steerSummary,
 } from "../history-model.js";
 
@@ -166,11 +166,11 @@ function createViolation(item) {
 
 /** A violation's outcome badge: its text, and what it means on hover. */
 const ROW_OUTCOME = {
-  logged: ["Log only", "Logged. Its rule was on Log, so the coding agent wasn’t told."],
-  steered: ["Steered", "Logged and sent to the coding agent."],
-  unsent: ["Not sent", "Logged on Steer, but no steer of it reached a coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it, or the repository's own check found it, with no session and no agent to tell."],
+  logged: ["Log only", "Found on Log only, so the coding agent wasn't told."],
+  steered: ["Steered", "Found and sent to the coding agent."],
+  unsent: ["Not sent", "Found on Steer, but no steer of it reached a coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it, or the repository's own check found it, with no session and no agent to tell."],
   declined: ["Declined", "Sent to the coding agent, which didn’t follow it and recorded why with rerail feedback."],
-  unattributed: ["Unattributed", `Logged. ${UNATTRIBUTED_TITLE}`],
+  unattributed: ["Unattributed", UNATTRIBUTED_TITLE],
 };
 
 /**
@@ -267,16 +267,16 @@ function violationItems(id) {
   return items;
 }
 
-/** A rule with nothing in the range: what it logged before, or that it never has. */
+/** A rule with nothing in the range: what it found before, or that it never has. */
 function renderNothing(nothing, id) {
   const earlier = allFires(id), [body, acts] = nothing.querySelectorAll("p");
-  setText(nothing.querySelector("h3"), earlier === 0 ? "No violations logged yet." : "Nothing in this range.");
+  setText(nothing.querySelector("h3"), earlier === 0 ? "No violations yet." : "Nothing in this range.");
   setAttr(body, "hidden", earlier === 0);
   setAttr(acts, "hidden", earlier === 0);
-  if (earlier > 0) setText(body, `${fmt(earlier)} ${plural(earlier, "violation")} before that, last logged ${whenLabel(activityAllOf(id).lastSeenAt)}.`);
+  if (earlier > 0) setText(body, `${fmt(earlier)} ${plural(earlier, "violation")} before that, last found ${whenLabel(activityAllOf(id).lastSeenAt)}.`);
 }
 
-/** "12 violations this week · 3 log only · 6 steered · 1 not sent · 2 declined · 4 sessions": each violation in one outcome, zeros left out. */
+/** "12 violations this week · 3 Log only · 6 steered · 1 not sent · 2 declined · 4 sessions": each violation in one outcome, zeros left out. */
 function renderSummary(line, id) {
   const label = rangeLabel(), counts = outcomesOf(id);
   const activity = data.activity[id];
@@ -284,7 +284,7 @@ function renderSummary(line, id) {
   const part = (n, text, cls = "span") => (n > 0 ? h(cls, null, `${fmt(n)} ${text}`) : null);
   setContent(line.firstChild, JSON.stringify([counts, label, sessions]), () => [
     h("span", null, h("b", null, fmt(counts.all)), ` ${plural(counts.all, "violation")} ${label}`),
-    part(counts.logged, "log only"), part(counts.steered, "steered"), part(counts.unsent ?? 0, "not sent"),
+    part(counts.logged, "Log only"), part(counts.steered, "steered"), part(counts.unsent ?? 0, "not sent"),
     part(counts.declined, "declined", "span.dc"),
     part(sessions, plural(sessions, "session")),
   ]);
@@ -297,21 +297,45 @@ function renderSummary(line, id) {
  */
 function renderUnattributed(link, n) {
   const only = ui.histAttribution === "unattributed";
+  const back = ui.histOutcome === "all" ? "Show all" : `Show ${OUTCOME_CHIPS.find(([key]) => key === ui.histOutcome)[1]}`;
   setAttr(link, "hidden", n === 0 && !only);
   setAttr(link, "aria-pressed", String(only));
-  setAttr(link, "title", only ? "Show every violation of this rule" : "Show only the violations of changes no agent claimed. No one was steered for them.");
-  setText(link, only ? `Only ${fmt(n)} unattributed · Show all` : `${fmt(n)} unattributed`);
+  setAttr(link, "title", only ? `${back} for this rule` : "Show only the violations of changes no agent claimed. No one was steered for them.");
+  setText(link, only ? `Only ${fmt(n)} unattributed · ${back}` : `${fmt(n)} unattributed`);
+}
+
+/** The filtered count comes from the same query as the rows. */
+function renderFilteredSummary(line, id, outcome, total) {
+  const word = OUTCOME_TEXT[outcome][0], label = rangeLabel();
+  setContent(line.firstChild, JSON.stringify([outcome, total, label]), () => [
+    h("span", null, h("b", null, fmt(total)), ` ${word} ${plural(total, "violation")} ${label}`),
+  ]);
+  renderUnattributed(line.lastChild, unattributedOf(id));
+}
+
+function renderFilteredNothing(nothing, outcome, hasMatches) {
+  setText(nothing.querySelector("h3"), hasMatches
+    ? "Matching violations could not be shown."
+    : `No ${OUTCOME_TEXT[outcome][0]} violations ${rangeLabel()}.`);
+  for (const part of nothing.querySelectorAll("p")) setAttr(part, "hidden", true);
+}
+
+function renderFindingsSummary(a, id, slot) {
+  const outcome = findingsOutcome(), none = slot?.rows.length === 0, total = slot?.total ?? 0;
+  if (outcome === null) renderSummary(a.summaryLine, id);
+  else renderFilteredSummary(a.summaryLine, id, outcome, total);
+  setAttr(a.nothing, "hidden", !none);
+  setAttr(a.summaryLine.firstChild, "hidden", outcome === null ? none : total === 0);
+  if (!none) return;
+  if (outcome === null) renderNothing(a.nothing, id);
+  else renderFilteredNothing(a.nothing, outcome, total > 0);
 }
 
 function renderViolations(a, id, told) {
-  const slot = data.findings, loaded = slot.owner === findingsOwner(id) && slot.pages > 0;
-  renderSummary(a.summaryLine, id);
-  const none = loaded && slot.rows.length === 0;
-  setAttr(a.nothing, "hidden", !none);
-  setAttr(a.summaryLine.firstChild, "hidden", none);
-  if (none) renderNothing(a.nothing, id);
+  const slot = data.findings.owner === findingsOwner(id) && data.findings.pages > 0 ? data.findings : null;
+  renderFindingsSummary(a, id, slot);
   syncChildren(a.violations, violationItems(id), i => i.key, createViolation, (node, item) => updateViolation(node, item, told));
-  renderMore(a.more, loaded ? slot : null);
+  renderMore(a.more, slot);
 }
 
 /** "Load more · N left" while the loaded violations (`slot`, null before its first page) have a page after them. */
@@ -323,16 +347,16 @@ function renderMore(more, slot) {
 
 const EMPTY_TEXT = {
   noRules: ["No history yet.", () => "Add a rule pack or create a rule."],
-  noSessions: ["No history yet.", () => "When a rule logs a violation, it shows here."],
-  noViolations: ["No violations logged yet.", e => `Rerail logged none in ${fmt(e.sessions)} ${plural(e.sessions, "session")} in this repo.`],
+  noSessions: ["No history yet.", () => "When a rule finds a violation, it shows here."],
+  noViolations: ["No violations yet.", e => `Rerail found none in ${fmt(e.sessions)} ${plural(e.sessions, "session")} in this repo.`],
   nothingInRange: ["Nothing in this range.", () => (ui.range === ALL_TIME ? "" : "Widen the range.")],
 };
 
 /** Each chip's outcome as the lead names its violations, and what its empty list says (title, then why). */
 const OUTCOME_TEXT = {
-  logged: ["log-only", label => [`Nothing log only ${label}.`, `No violation ${label} was recorded on Log.`]],
+  logged: ["Log only", label => [`No Log only violations ${label}.`, `No violation was found on Log only ${label}.`]],
   steered: ["steered", label => [`Nothing steered ${label}.`,
-    `Every violation ${label} was log only, not sent, or a steer the coding agent declined.`]],
+    `Every violation ${label} was Log only, Not sent, or Declined.`]],
   declined: ["declined", label => [`Nothing declined ${label}.`,
     `The coding agent recorded no declined steer with rerail feedback ${label}. It can decline one without recording why.`]],
 };
@@ -386,7 +410,7 @@ function renderHistoryBody(a, ranked, id) {
 
 function renderLeadAndRange(a, ranked, empty, showBody) {
   setText(a.lead, empty === null ? leadText(ranked) : "");
-  // The range only matters once something was logged: before, every range reads the same.
+  // The range only matters once a violation was found: before, every range reads the same.
   setAttr(a.range, "hidden", empty !== null && empty.kind !== "nothingInRange" && !showBody);
 }
 
@@ -414,9 +438,16 @@ export function render(root) {
  * the route's chip (`?outcome=`), else All; only the rule's unattributed violations with `?attribution=unattributed`.
  */
 export function enter(route) {
+  const previous = findingsOutcome();
   ui.actRule = route.filterRule ?? null;
   ui.histOutcome = route.outcome ?? "all";
   ui.histAttribution = route.attribution ?? null;
+  // The rule and its first page can be visible before the other dashboard reads finish.
+  if (data.repository !== null && ui.actRule !== null && previous !== findingsOutcome()) readOutcome();
+}
+
+function readOutcome() {
+  void readHistoryRule().then(invalidate, refreshNow);
 }
 
 /** The shown rule follows the ranking (the top one, before any is chosen): fetch its violations once it changes. */
@@ -438,7 +469,13 @@ export const actions = {
   hmore: () => loadMore(loadMoreFindings, "violations"),
   hlisttoggle: () => { listHidden = !listHidden; invalidate(); },
   // A chip starts over at the top of its own list.
-  houtcome: outcome => { ui.histOutcome = outcome; ui.actRule = null; ui.histAttribution = null; invalidate(); refreshNow(); },
+  houtcome: outcome => {
+    ui.histOutcome = outcome;
+    ui.actRule = null;
+    ui.histAttribution = null;
+    invalidate();
+    readOutcome();
+  },
   // The shown rule stays chosen while its list switches between every violation and the unattributed ones.
   hunattributed: () => {
     ui.actRule = historyRuleId();
