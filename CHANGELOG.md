@@ -24,7 +24,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The daemon keeps only a watched file's relative path in memory; it no longer keeps the file's whole path alive behind it.
+- The daemon uses less memory for watched files: it keeps only each file's relative path, not the whole path behind it.
 - The daemon no longer starts Git to locate a removed worktree at its own path when a session ends without notice.
 - A `.rerail` rule whose first run passed its budget was skipped in every checkout until the daemon restarted, while the dashboard showed it as on. Rerail now turns it off openly: the dashboard, status line and agent say why and how to bring it back. It stays off until you raise the budget, change the rule or choose Try again.
 - Starting Rerail from the dashboard while `rerail start` or `rerail setup` waits at "Start Rerail in <repo>?" now finishes set-up with the packs it offered, so rules and the session footer turn on without going back to the terminal. At an earlier question, the prompt closes on its own once the repository is set up and started elsewhere.
@@ -34,7 +34,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On macOS and Linux, the daemon names and refuses a TLS certificate or key pipe with no writer, at start and on a restart, instead of waiting for one while holding the Rerail home. A pipe whose writer has not finished within 10 seconds of the start of the TLS reads is refused by name.
 - The dashboard no longer offers Add pack for a pack that is already added, labels an installed pack Not installed, miscounts Custom rules, or says an edit makes a copy while it is still loading; it waits for the answer and keeps links and the rule editor usable meanwhile.
 - If a hook gave up waiting for a session's rules to open and the tool wrote the file straight away, that edit was sometimes missed. It is now checked and steered at the call that made it.
-- When the daemon answers a Claude Code or Codex tool hook, the hook skips its session lock if the answer and session have no steer work, no other hook of that session may be writing a steer, and no other session state needs updating. It also skips removing a pending-steer file that does not exist.
+- When the daemon answers a Claude Code or Codex tool hook with no new or held steer to deliver, the hook no longer takes its session lock or removes a pending-steer file that does not exist. It takes the lock when another hook of the session may be writing a steer or session state needs updating.
 - An invalid AST kind whose name contains `language-not-supported: ` is now refused as invalid by `rerail rules add` and quarantined as invalid with the full compiler reason by the rule catalog, instead of being stored and skipped as an unsupported language.
 - Overview lists Recent sessions for a range in which no rule logged a violation, under the block that says so, so the sessions active today show even on a day none of them logged one.
 - `rerail packs add <id>` for a pack that stays left out at its pinned version now says why and fails, naming `rerail packs update` and `rerail packs add <id>@<version>`, instead of only listing every installed pack.
