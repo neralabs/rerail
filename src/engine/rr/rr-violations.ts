@@ -8,6 +8,7 @@ import { type AuditFailure, RERAIL_RUN_CLAUSE } from "../audit/audit.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import type { RrUnrun } from "./rr-checkout-session.js";
+import type { BudgetStop } from "./rr-over-budget.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "./rr-runner.js";
 import type { RrWaited } from "./rr-run-slots.js";
 import { modeAt } from "./rr-rule-scope.js";
@@ -88,16 +89,51 @@ function raised(reason: "deadline" | "memory"): string {
 }
 
 /**
- * Why a check of rules whose run over a checkout passed a budget (`reason`, of `budgets`) is not run (decision 0781):
- * a run of them over this checkout did (`elsewhere` undefined), or the first run of them over `elsewhere`, another
- * checkout of the same repository, did. Either way, until the rules change or the daemon starts again.
+ * What brings back rules Rerail turned off for a budget (`reason`), `them` the rule or rules: a bigger budget, which a
+ * restart applies, or fewer folders and Try again; or the person turns them off (decision 0796).
  */
-export function overBudgetMessage(reason: "deadline" | "memory", budgets: RrBudgets, elsewhere: string | undefined): string {
-  const passed = reason === "deadline" ? `passed its deadline of ${budgets.deadlineMs} ms` : `passed its memory cap of ${Math.round(budgets.memoryBytes / 1024 ** 2)} MiB`;
-  const run = elsewhere === undefined
-    ? `a run of these .rerail rules over this checkout ${passed}, so they do not run here again`
-    : `the first run of these .rerail rules over ${elsewhere}, another checkout of this repository, ${passed}, so they do not run here either`;
-  return `Not checked: ${run} until the rules change or the Rerail daemon starts again. ${raised(reason)}`;
+export function budgetStopFixes(reason: "deadline" | "memory", them = "them"): string {
+  const raise = reason === "deadline" ? "raise RERAIL_RR_DEADLINE_MS (milliseconds)" : "raise RERAIL_RR_MEMORY_MB";
+  return `To run ${them} again, ${raise} in the Rerail daemon's environment and restart the daemon, or narrow ${them} to fewer folders and choose Try again on the rule in the dashboard. Or turn ${them} off there.`;
+}
+
+/** Which budget a stopped set's run passed, as `passed its deadline of 600000 ms`. */
+function stopPassed(stop: BudgetStop): string {
+  return stop.reason === "deadline" ? `passed its deadline of ${stop.budgets.deadlineMs} ms` : `passed its memory cap of ${Math.round(stop.budgets.memoryBytes / 1024 ** 2)} MiB`;
+}
+
+/** When a stop began, as the person reads it: `2026-12-11 12:00 UTC`. */
+function stopTime(stop: BudgetStop): string {
+  return `${new Date(stop.since).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/**
+ * What the agent of a session whose edits a stopped set (`stop`) did not check is told, once per stop: which rules
+ * Rerail turned off, why, and that the person decides what to do (decision 0796).
+ */
+export function budgetStopNote(stop: BudgetStop): string {
+  const one = stop.ruleIds.length === 1;
+  const rules = one ? `the .rerail rule ${stop.ruleIds[0]}` : `${stop.ruleIds.length} .rerail rules (${stop.ruleIds.join(", ")})`;
+  const them = one ? "it" : "them";
+  return `Rerail: Rerail turned ${rules} off in every checkout of this repository at ${stopTime(stop)}, because a run of ${them} over ${stop.passedIn} ${stopPassed(stop)}. Your edits are not checked by ${them}. Tell the user, who decides what to do. ${budgetStopFixes(stop.reason, them)}`;
+}
+
+/**
+ * Why a check of a rule set Rerail turned off for its repository (`stop`, decision 0796) is not run in the checkout at
+ * `root`: which checkout's run passed which budget, that the person's setting keeps the rules on, and what to do.
+ */
+export function budgetStopMessage(stop: BudgetStop, root: string): string {
+  const where = stop.passedIn === root ? "this checkout" : `${stop.passedIn}, another checkout of this repository,`;
+  return `Not checked: Rerail turned these .rerail rules off in every checkout of this repository at ${stopTime(stop)}, because a run of them over ${where} ${stopPassed(stop)}. They stay on in your settings. ${budgetStopFixes(stop.reason)}`;
+}
+
+/**
+ * Why a rule of a set Rerail turned off (`stop`) does not run, as the dashboard says it: since when, which run passed
+ * which budget, in which checkouts its checks were skipped, and what to do.
+ */
+export function budgetStopReason(stop: BudgetStop): string {
+  const skipped = stop.checkouts.length === 1 ? stop.checkouts[0] : `${stop.checkouts.length} checkouts (${stop.checkouts.join(", ")})`;
+  return `Rerail turned it off in every checkout of this repository at ${stopTime(stop)}, because a run of it over ${stop.passedIn} ${stopPassed(stop)}. Checks skipped since in ${skipped}. It stays on in your settings. ${budgetStopFixes(stop.reason, "it")}`;
 }
 
 /** Why a run that did not get its turn within its wait (`waited`) gave no findings. */

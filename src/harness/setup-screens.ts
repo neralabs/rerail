@@ -1033,6 +1033,8 @@ export interface AgentsConnection {
   readonly ompPlugin?: boolean;
   /** cmd.exe ran no command at set-up, so Claude Code's hooks start with `node` from its PATH. */
   readonly nodeHookFallback?: boolean;
+  /** At least one coding agent's hooks or commands were written or updated: open sessions need a new session / reload. */
+  readonly restartRequired?: boolean;
   /** Whether any coding agent was found on this computer. */
   readonly anyFound: boolean;
   /** Every coding agent Rerail works with, named when none is connected. */
@@ -1122,9 +1124,18 @@ function nodeHookRows(agents: AgentsConnection): string[] {
     : [];
 }
 
-/** What the person does in a coding agent after set-up connected it: trust Codex's hooks, and the like. */
+/** Coding agents load hooks and commands at session start (Cursor also caches commands per window), so say so once written. */
+function restartRows(agents: AgentsConnection): string[] {
+  if (agents.restartRequired !== true || agents.connected.length === 0) return [];
+  const hasCursor = agents.connected.some(agent => agent.id === "cursor");
+  return summaryRow("Restart", hasCursor
+    ? ["Open a new agent session (in Cursor, reload the window or restart Cursor)", "so newly installed hooks and commands appear."]
+    : ["Open a new agent session so newly installed hooks and commands appear."]);
+}
+
+/** What the person does in a coding agent after set-up connected it: trust Codex's hooks, restart/reload, and the like. */
 function agentStepRows(agents: AgentsConnection): string[] {
-  return [...codexTrustRows(agents), ...ompPluginRows(agents), ...nodeHookRows(agents)];
+  return [...codexTrustRows(agents), ...ompPluginRows(agents), ...nodeHookRows(agents), ...restartRows(agents)];
 }
 
 /**
@@ -1185,7 +1196,7 @@ function summaryLines(input: SummaryInput, style: Style): string[] {
     "",
     // Without a coding agent there is no session to type a command in: the terminal's command instead.
     otherReposLine(repo, input.otherStartedRepos ?? [], connected.length === 0 ? "run rerail start" : `type ${commandIn(connected, "rerail-start")}`),
-    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any session for help and every command.`]),
+    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any new session for help and every command.`]),
     "",
   ];
 }
@@ -1452,7 +1463,7 @@ export function renderSkipped(agents: AgentsConnection, lane: SetupLane, started
   const { connected } = agents;
   const start = connected.length === 0
     ? summaryRow("Start", ["Run rerail start in one of your repos.", "Rerail asks, suggests rule packs, and starts there."])
-    : summaryRow("Start", [`Open a session in one of your repos and type ${commandIn(connected, "rerail-start")}.`, "Rerail asks, suggests rule packs, and starts there.", ...otherFormLines(connected, "rerail-start")]);
+    : summaryRow("Start", [`Open a new session in one of your repos and type ${commandIn(connected, "rerail-start")}.`, "Rerail asks, suggests rule packs, and starts there.", ...otherFormLines(connected, "rerail-start")]);
   const where = startedRepos === undefined ? undefined : onAlready(startedRepos) ?? "not on in any repo yet";
   const summary = [
     bullet(where === undefined ? "Rerail is installed" : `Rerail is installed · ${where}`, style),
@@ -1462,7 +1473,7 @@ export function renderSkipped(agents: AgentsConnection, lane: SetupLane, started
     ...noAgentRows(agents),
     ...start,
     "",
-    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any session for help and every command.`, ""]),
+    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any new session for help and every command.`, ""]),
   ];
   if (lane === "terminal") return lines(["", ...summary]);
   return lines(lane === "agent" ? [AGENT_SUMMARY_INTRO, "", ...summary] : summary);

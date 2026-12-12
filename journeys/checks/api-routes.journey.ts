@@ -4,7 +4,8 @@
  *
  * Called as the dashboard's page calls it (the body and query its own code builds, `ui/poll.js`, `ui/actions.js`,
  * `ui/views/settings.js`): the coding agents Settings lists, the preference to show or hide the status line (set and
- * listed), a session's events, Follow .gitignore, stop and start, and the history reset. The presentation is read as the
+ * listed), a session's events, Follow .gitignore, stop and start, Try again on rules Rerail turned off for their budget,
+ * and the history reset. The presentation is read as the
  * hooks and the status line read it (`src/presentation/session-presentation.ts`), and a session's audit settings are
  * changed by the CLI command, `rerail settings`.
  *
@@ -17,7 +18,7 @@
  */
 import { readFileSync, realpathSync, rmSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { FIRST_CORE_WITH_PUBLISHED_PACKS, FIRST_CORE_WITH_RULE_MIGRATION, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_TURNING_OVER_BUDGET_RULES_OFF, FIRST_CORE_WITH_PUBLISHED_PACKS, FIRST_CORE_WITH_RULE_MIGRATION, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { draftOf, importToLibrary, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -318,6 +319,18 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
     expect(published.checkoutPath).toBe(checkout());
     expect(published.unread, "npm was read").toBeUndefined();
     expect(published.packs.length, "the packs the registry publishes").toBeGreaterThan(0);
+  });
+
+  it("runs again the rules Rerail turned off for their budget, as Try again does, and none is turned off here", async (context) => {
+    if (predatesRelease(candidate.core, FIRST_CORE_TURNING_OVER_BUDGET_RULES_OFF)) context.skip(`the candidate (${candidate.core}) predates POST /api/repository/rules/try-again (first in ${FIRST_CORE_TURNING_OVER_BUDGET_RULES_OFF}, #1616)`);
+    const { repositoryKey } = await repository();
+    const listed = await api().get<{ rules: Array<{ rule: { id: string }; inactive?: { code: string } | null }> }>("/api/repository/rules", { repository: repositoryKey, checkout: checkout() });
+    expect(listed.rules.filter((rule) => rule.inactive?.code === "budget-stop"), "rules Rerail turned off for their budget").toEqual([]);
+    // The dashboard's Try again on one rule, then Try them all again; with nothing turned off, neither ends a stop.
+    const ruleId = listed.rules[0]?.rule.id;
+    expect(ruleId, "a rule of the repository").toBeDefined();
+    expect(await api().post("/api/repository/rules/try-again", { repository: repositoryKey, ruleId })).toEqual({ repositoryKey, cleared: 0 });
+    expect(await api().post("/api/repository/rules/try-again", { repository: repositoryKey })).toEqual({ repositoryKey, cleared: 0 });
   });
 
   it("clears the repository's history once its session has ended, and keeps its rules", async () => {

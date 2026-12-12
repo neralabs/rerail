@@ -9,6 +9,7 @@ import { CURRENT_LINK } from "../engine/storage/rerail-home.js";
 import {
   CODEX_TRUST_NOTE,
   detectHarnesses,
+  HARNESS_RESTART_NOTE,
   HARNESSES,
   isAbsent,
   loadsOmpPluginCopy,
@@ -263,6 +264,8 @@ export interface ConnectResult {
   ompPlugin: boolean;
   /** cmd.exe ran no command, so Claude Code's hooks start with `node` (`NODE_HOOK_FALLBACK_NOTE`). */
   nodeHookFallback: boolean;
+  /** At least one coding agent's hooks or commands changed (`HARNESS_RESTART_NOTE`), so open sessions must restart. */
+  restartRequired: boolean;
 }
 
 /**
@@ -292,6 +295,7 @@ export async function connectCodingAgents(root: string, home: string, agents: re
     codexTrust: notes.includes(CODEX_TRUST_NOTE),
     ompPlugin,
     nodeHookFallback: notes.includes(NODE_HOOK_FALLBACK_NOTE),
+    restartRequired: notes.includes(HARNESS_RESTART_NOTE),
   };
 }
 

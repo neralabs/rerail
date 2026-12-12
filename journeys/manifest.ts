@@ -177,7 +177,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
         "GET /api/library-rules/{id}", "PUT /api/library-rules/{id}", "DELETE /api/library-rules/{id}",
         "POST /api/library-rules/{id}/move", "POST /api/library-rules/{id}/remove-local", "POST /api/repository/aliases",
         "PUT /api/repository/follow-gitignore", "POST /api/repository/start", "POST /api/repository/stop", "POST /api/repository/reset",
-        "GET /api/rule-packs/published",
+        "GET /api/rule-packs/published", "POST /api/repository/rules/try-again",
       ],
       hosts: ["claude-code"],
       situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],

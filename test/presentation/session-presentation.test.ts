@@ -192,6 +192,16 @@ describe("installed session presentation", () => {
     expect((await read()).text).toBe("R E R A I L ● 3 rules · 99 rules over budget in this checkout · 1 rule ran out of work");
   });
 
+  it("names the .rerail rules Rerail turned off in the repository for their budget, linked to the dashboard", async () => {
+    response.context!.session!.hud.steeringCount = 0;
+    response.context!.session!.hud.turnedOffRuleCount = 2;
+    const presented = await read();
+    expect(presented.text).toBe("R E R A I L ● 3 rules · 2 rules turned off by Rerail: over budget");
+    expect(presented.parts.find(part => part.text.includes("turned off"))?.url).toBe(presented.parts.find(part => part.text === "3 rules")?.url);
+    response.context!.session!.hud.turnedOffRuleCount = 1;
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · 1 rule turned off by Rerail: over budget");
+  });
+
   it("says last how many of the session's hook events Rerail never got, starting or not", async () => {
     response.context!.hookFailures = 174;
     expect((await read()).text).toBe("R E R A I L ● 3 rules · steered 2× · 174 hook events not recorded");

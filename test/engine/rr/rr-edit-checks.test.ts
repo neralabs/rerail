@@ -1,13 +1,14 @@
 import { mkdirSync, mkdtempSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditInput, AuditRecorder, AuditResult, AuditScope } from "../../../src/engine/audit/audit.js";
 import type { CodeRulePlacement } from "../../../src/engine/catalog/repository-model.js";
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
+import { clearBudgetStops, forgetBudgetStops, repositoryOf } from "../../../src/engine/rr/rr-over-budget.js";
 import type { Gathered } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
@@ -18,6 +19,12 @@ const BUDGETS: RrBudgets = { deadlineMs: 30_000, threads: 2, memoryBytes: 1024 *
 
 afterAll(async () => {
   await removeFolder(root);
+});
+
+// A stop is the process's, by repository (decision 0796): one test's must not keep the next one's rules from running.
+afterEach(() => {
+  forgetBudgetStops();
+  vi.restoreAllMocks();
 });
 
 /** A Python rule of one document, on at `placement`. */
@@ -115,7 +122,8 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
     fallBack: files => void handedOver.push(...files),
   });
   const check = (revision: number, ...edited: CodeRuleEdit[]) => edits.check(edited, revision, scope, "steer");
-  const lose = (why: string) => {
+  // Undefined: the next child the session starts is a fresh one (the fake hands out one resident throughout).
+  const lose = (why: string | undefined) => {
     lost = why;
   };
   return { runs, children, started, finished, steers, handedOver, edits, check, lose };
@@ -313,8 +321,42 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect([fake.runs.length, fake.handedOver]).toEqual([2, []]);
     expect(fake.finished[1]).toMatchObject({
       status: "completed",
-      failures: [{ ruleId: "assert", code: "budget-exceeded", message: expect.stringMatching(/^Not checked: a run of these \.rerail rules over this checkout passed its deadline of 300000 ms, so they do not run here again until the rules change/u) }],
+      failures: [{ ruleId: "assert", code: "budget-exceeded", message: expect.stringMatching(/^Not checked: Rerail turned these \.rerail rules off in every checkout of this repository at .* UTC, because a run of them over this checkout passed its deadline of 300000 ms\. They stay on in your settings\. To run them again, raise RERAIL_RR_DEADLINE_MS .* Or turn them off there\.$/u) }],
     });
+  });
+
+  it("runs the rules of a check killed at its deadline again after Try again, cold, and as before once that run completes", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert]);
+    await warmed(fake);
+    onDisk("a.py", "x = 1\n");
+    const checked = fake.check(1, written("a.py", "x = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.lose("the .rerail session process was stopped (deadline)");
+    fake.runs[1]!({ status: "killed", reason: "deadline", wallMs: 300_000, peakRssBytes: 2, budgets: { ...BUDGETS, deadlineMs: 300_000 } });
+    await checked;
+    // After Try again, the next check starts the session again, cold.
+    expect(clearBudgetStops(stop => stop.repository === repositoryOf(root))).toBe(1);
+    fake.lose(undefined);
+    onDisk("b.py", "y = 1\nassert y\n");
+    const retried = fake.check(2, written("b.py", "y = 1\nassert y\n", "y = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    // The killed child was closed, and the retry reads the checkout in a child of its own.
+    expect(fake.children).toEqual({ started: 2, closed: 1 });
+    fake.runs[2]!(completed([finding("assert", "b.py", 1, 6, 14)]));
+    await retried;
+    expect(fake.finished[1]).toMatchObject({ status: "completed", failures: [] });
+    expect(fake.finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual([1]);
+    // As after any cold run, a check with nothing changed measures it.
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(4));
+    fake.runs[3]!(completed([finding("assert", "b.py", 1, 6, 14)]));
+    // The rules run as before: the next check runs at once.
+    onDisk("c.py", "z = 1\n");
+    const next = fake.check(3, written("c.py", "z = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(5));
+    fake.runs[4]!(completed([finding("assert", "b.py", 1, 6, 14)]));
+    await next;
+    expect(fake.finished[2]).toMatchObject({ status: "completed", failures: [] });
   });
 
   it("records a check whose turn did not come within its wait as not checked, and reports its lines at the file's next check", async () => {

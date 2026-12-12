@@ -578,7 +578,7 @@ describe("T6 / C6 summary", () => {
     expect(text).toContain("  Try it    Open a new agent session and type /rerail-show-me\n            to watch Rerail catch and fix a broken rule.\n");
     expect(text).toContain("  Manage    http://127.0.0.1:7777/#rules\n            Opening in your browser.\n");
     expect(text).toContain("  Rerail is only on in acme-web. To add another repo, type /rerail-start there.");
-    expect(text).toContain("  Type /rerail in any session for help and every command.");
+    expect(text).toContain("  Type /rerail in any new session for help and every command.");
     expect(text).not.toMatch(/Connected|Rule packs {2}|Your own/);
     expect(text).not.toMatch(/close this/i);
   });
@@ -652,7 +652,7 @@ describe("T6 / C6 summary", () => {
     expect(text).toContain("  Codex     Trust Rerail’s hooks once, or Codex runs none of them:\n            in the Codex app, Settings > Hooks; in the Codex CLI, /hooks.\n");
     expect(text).toContain("  Try it    Open a new agent session and type $rerail-show-me\n");
     expect(text).toContain("To add another repo, type $rerail-start there.");
-    expect(text).toContain("  Type $rerail in any session for help and every command.");
+    expect(text).toContain("  Type $rerail in any new session for help and every command.");
     expect(text).toContain("  $rerail-create   write or change a rule, or get suggestions");
     expect(text).not.toMatch(/ \/rerail/u);
   });
@@ -713,7 +713,17 @@ describe("T6 / C6 summary", () => {
     ].join("\n"));
     expect(text).toContain("To add another repo, run rerail start there.");
     expect(text).not.toContain("rerail-show-me");
-    expect(text).not.toContain("in any session");
+    expect(text).not.toContain("in any new session");
+  });
+
+  it.each([
+    ["with Cursor connected", [CLAUDE, CURSOR], "  Restart   Open a new agent session (in Cursor, reload the window or restart Cursor)\n            so newly installed hooks and commands appear.\n"],
+    ["without Cursor connected", [CLAUDE], "  Restart   Open a new agent session so newly installed hooks and commands appear.\n"],
+  ] as const)("shows the restart step when registration changed (%s)", (_label, connected, row) => {
+    const agents = { ...CONNECTED, connected, restartRequired: true };
+    expect(stripAnsi(renderSummary({ ...SUMMARY, agents }, "agent"))).toContain(row);
+    expect(stripAnsi(renderSkipped(agents, "agent", []))).toContain(row);
+    expect(stripAnsi(renderSummary({ ...SUMMARY, agents: { ...CONNECTED, connected, restartRequired: false } }, "agent"))).not.toContain("Restart");
   });
 
   it("names the coding agents set-up run again connected", () => {
@@ -795,8 +805,8 @@ describe("E5 skip for now", () => {
   it.each(LANES)("says Rerail is on in no repo and how to start it later, as the summary is laid out (%s)", lane => {
     const text = stripAnsi(renderSkipped(CONNECTED, lane, []));
     expect(text).toContain("● Rerail is installed · not on in any repo yet\n\n");
-    expect(text).toContain("  Start     Open a session in one of your repos and type /rerail-start.\n            Rerail asks, suggests rule packs, and starts there.");
-    expect(text).toContain("  Type /rerail in any session for help and every command.");
+    expect(text).toContain("  Start     Open a new session in one of your repos and type /rerail-start.\n            Rerail asks, suggests rule packs, and starts there.");
+    expect(text).toContain("  Type /rerail in any new session for help and every command.");
     expect(text).not.toMatch(/Connected|Next:/);
   });
 

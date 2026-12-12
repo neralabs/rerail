@@ -28,7 +28,7 @@ import { readGitInstallation } from "../../src/engine/native/git-access.js";
 import { loadNativeBinding } from "../../src/engine/native/native.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { blockingRuns, blockingRunsThroughEngine, lacksPrlimit } from "./support/blocking-git-runs.js";
-import { daemonProcess, packageRoot, until, watchedEnvironment } from "../support/processes/daemon-home.js";
+import { daemonProcess, packageRoot, until, useDaemon, watchedEnvironment } from "../support/processes/daemon-home.js";
 
 const LINUX = process.platform === "linux";
 const WINDOWS = process.platform === "win32";
@@ -579,19 +579,16 @@ async function reads() {
   const before = process.threadCpuUsage().system;
   for (let i = 0; i < 20; i += 1) head = await gitHead(${JSON.stringify(root)});
   const mainThreadSystemMs = (process.threadCpuUsage().system - before) / 20000;
-  fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ head, nodeStarts, mainThreadSystemMs }));
+  const out = ${JSON.stringify(out)};
+  fs.writeFileSync(out + ".tmp", JSON.stringify({ head, nodeStarts, mainThreadSystemMs }));
+  fs.renameSync(out + ".tmp", out);
 }
 `);
   const env = watchedEnvironment(home);
   env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(preload)}`;
   const daemon = daemonProcess(home, env);
-  try {
-    await until(() => existsSync(out), 60_000, "the daemon's reads");
-    return JSON.parse(await readFile(out, "utf8")) as Awaited<ReturnType<typeof daemonReads>>;
-  } finally {
-    daemon.kill("SIGKILL");
-    await once(daemon, "close");
-  }
+  const result = await useDaemon(daemon, () => existsSync(out), () => readFile(out, "utf8"), "the daemon's reads");
+  return JSON.parse(result) as Awaited<ReturnType<typeof daemonReads>>;
 }
 
 /** What {@link daemonReadsAfterMoves} read: each read's head and the Git the daemon kept after it. */
@@ -647,20 +644,17 @@ async function reads() {
   const blocking = { head: git.runGit(root, ["rev-parse", "HEAD"]).stdout.trim(), kept: git.gitExecutable() };
   fs.renameSync(second, second + "-gone");
   const streamed = { head: await git.gitHead(root), kept: git.gitExecutable() };
-  fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ before, blocking, streamed, nodeStarts }));
+  const out = ${JSON.stringify(out)};
+  fs.writeFileSync(out + ".tmp", JSON.stringify({ before, blocking, streamed, nodeStarts }));
+  fs.renameSync(out + ".tmp", out);
 }
 `);
   const env = watchedEnvironment(home);
   env.PATH = [...copies, ...(env.PATH === undefined ? [] : [env.PATH])].join(":");
   env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(preload)}`;
   const daemon = daemonProcess(home, env);
-  try {
-    await until(() => existsSync(out), 60_000, "the daemon's reads");
-    return JSON.parse(await readFile(out, "utf8")) as MovedReads;
-  } finally {
-    daemon.kill("SIGKILL");
-    await once(daemon, "close");
-  }
+  const result = await useDaemon(daemon, () => existsSync(out), () => readFile(out, "utf8"), "the daemon's reads");
+  return JSON.parse(result) as MovedReads;
 }
 
 describe.runIf(LINUX)("the daemon's process entry", () => {
