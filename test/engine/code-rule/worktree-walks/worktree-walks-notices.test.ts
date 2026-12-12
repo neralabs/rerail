@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { writeFileSync } from "node:fs";
 import { cp, lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -557,22 +558,27 @@ describe("what a walk looks at in a watched worktree that no notice tells of", (
     expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([3, 3, 3]);
   });
 
-  it("drops both nested index answers when the walk releases a worktree", async () => {
-    const { main, worktrees } = await repository(["outer", "outer/lib"]);
+  it("drops both nested index answers when the walk releases a worktree but keeps its parent", async () => {
+    const { main, worktrees, checkouts } = await repository(["outer", "outer/lib"]);
     const root = worktrees[0]!;
     const nested = worktrees[1]!;
     const looks = new WorktreeLooks();
+    const watching = await session(main, checkouts, noticedWalks(undefined, { looks }));
     const reads = new GitReads();
     const look = async () => {
       const result = await looks.look(reads, looks.begin(), root, [nested]);
-      return [result.nested.get(nested), result.forced.get(nested)];
+      return [Array.from(result.nested.get(nested)!.keys()), result.forced.get(nested)];
     };
-    expect(await look()).toEqual([new Map(), ""]);
-    // The linked checkout's index still exists under main, but the replacement folder has no Git checkout.
-    await removeFolder(root);
-    looks.retain(new Set([main]));
-    await mkdir(nested, { recursive: true });
-    expect(await look()).toEqual([undefined, undefined]);
+    expect(await look()).toEqual([[], ""]);
+    // Moving the checkout leaves its index intact under main. The replacement has a different index.
+    git(main, "worktree", "move", nested, join(dirname(main), "aside"));
+    await turn(watching);
+    expect(watching.checkouts.registered()).toEqual(new Set([main, root]));
+    git(main, "worktree", "add", "--quiet", "--detach", nested);
+    await writeFile(join(nested, ".gitignore"), "src/a.py\n");
+    const blob = execFileSync("git", ["rev-parse", "HEAD:src/a.py"], { cwd: nested, encoding: "utf8" }).trim();
+    execFileSync("git", ["update-index", "--index-info"], { cwd: nested, input: `100644 ${blob} 2\tconflict.py\n` });
+    expect(await look()).toEqual([["conflict.py"], "src/a.py\0"]);
   });
 
   it("asks Git for the ignore files again after it could not name them, so a later change to one counts", async () => {

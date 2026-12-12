@@ -148,14 +148,15 @@ it.each([
   }
 });
 
-it("checks edits in a re-added worktree without carrying over the old file's writer", { timeout: 60_000 }, async () => {
+it("audits an identical shell write in a re-added worktree without carrying over the old writer", { timeout: 60_000 }, async () => {
   const s = open = await scene();
   const opening = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
   const a = await s.session("a", s.main);
   const [root] = s.worktrees;
-  const file = join(root, "src", "app.py");
+  const file = join(root, "src", "generated.py");
   const path = relative(s.main, file).split(sep).join("/");
-  await a.write(file, `${CLEAN}\nvalue = 3\n`);
+  await a.write(file, BREAKS);
+  await s.settle();
   const bridge = opening.mock.contexts.find(context => context instanceof CodeRuleBridge);
   expect(bridge?.agentsOf([path])).toEqual([undefined]);
 
@@ -163,10 +164,13 @@ it("checks edits in a re-added worktree without carrying over the old file's wri
   await a.turnEnd();
   await s.settle();
   git(s.main, "worktree", "add", "--quiet", "--detach", root);
+  await a.turnEnd();
+  await s.settle();
   expect(bridge?.agentsOf([path])).toEqual([]);
-  await a.write(file, BREAKS);
+  await a.run("python3 gen.py", () => writeFile(file, BREAKS), { cwd: root, touches: file });
+  await s.settle();
   await bridge?.settleGeneratedEdits();
-  expect(s.auditsOf(file).flatMap(audit => audit.ruleIds)).toEqual([RULE]);
+  expect(s.auditsOf(file).map(audit => [audit.sessionId, audit.ruleIds])).toEqual([["a", [RULE]], ["a", [RULE]]]);
 });
 
 it("releases the removed worktree's catalog and Git ignore index through the session walk", { timeout: 60_000 }, async () => {
