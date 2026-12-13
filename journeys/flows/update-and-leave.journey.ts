@@ -2,23 +2,25 @@
  * Flow 6, updating Rerail and leaving it. A person who set Rerail up, added a rule of their own and was steered by it:
  *
  * 1. updates to the candidate, with the earlier release's daemon still running, and keeps their rule, history and
- *    steering. Each update starts from a release the registry's `latest` offered, with the packs that fit it, in its
- *    own sandbox:
+ *    steering, without `rerail update` writing any files into the repository. Each update starts from a published
+ *    stable release with the packs that fit it, in its own sandbox, across a rolling window:
  *    - from today's npm `latest` set, the state most users are in now, with `rerail update` on stable once the
  *      registry's `latest` moves to the candidate, as npm's does on promotion (the update the review shows);
- *    - from {@link OLDER_RELEASE}, the oldest release an update is tested from, with `rerail update --channel next`,
- *      the path a release candidate tester takes. It is the first release whose updater installs the candidate as
- *      set-up does, with this machine's engine package alone; its packs are older versions than today's `latest`, the
- *      newest that release loads, and its database predates upgrade steps a later release runs on it. An update from a
- *      release before it is not tested: that updater installs every system's engine package (#1483, a known issue). So
- *      no journey replaces a daemon of 0.1.4 or earlier, which offers no proof of who it is and is found and replaced
- *      another way (PR #975, docs/windows.md). The unit tests cover that path against a stand-in for such a daemon
- *      (`test/runtime/daemon-control.test.ts`, `test/cli/setup-cli.test.ts`), not against the published releases.
+ *    - from the {@link UPGRADE_WINDOW_RELEASES} published stable releases immediately before `latest`, and from
+ *      {@link OLDER_RELEASE} (the oldest supported updater floor when older than the window), with
+ *      `rerail update --channel next`. The window moves forward automatically as new releases publish. An update from a
+ *      release before {@link OLDER_RELEASE} is not tested: that updater installs every system's engine package (#1483,
+ *      a known issue). So no journey replaces a daemon of 0.1.4 or earlier, which offers no proof of who it is and is
+ *      found and replaced another way (PR #975, docs/windows.md). The unit tests cover that path against a stand-in for
+ *      such a daemon (`test/runtime/daemon-control.test.ts`, `test/cli/setup-cli.test.ts`), not against the published
+ *      releases.
  *
  *    Either way the candidate's daemon replaces the one that ran before (the old process is gone, and only the new one
- *    listens on the port), the candidate is what runs, its packs are at their candidate versions, what the dashboard's
- *    API listed before still reads the same (so the candidate upgraded the database it found), and a new session is
- *    steered by the rule;
+ *    listens on the port), the candidate is what runs, its packs are at their candidate versions, `rerail update` leaves
+ *    the repository's files untouched, what the dashboard's API listed before still reads the same (so the candidate
+ *    upgraded the database it found), a new session is steered by the rule, and from
+ *    {@link FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT} an uncommitted rule in the main checkout's
+ *    `.rerail/rules/` also steers a linked worktree after the update;
  * 2. leaves, first keeping the data and then for good, in one sandbox with the Rerail home where a person has it
  *    (`~/.rerail`), the candidate set up in Claude Code, Codex and Cursor, a rule kept on this computer
  *    (`keepOnThisComputer`: from the release that keeps a new rule in the repository's `.rerail/rules/`, one a person
@@ -44,10 +46,15 @@ import { commandLine } from "../../src/engine/index.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertNothingAsksForApproval, predatesApprovalRemoval } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
-import { FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA, FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT, predatesRelease } from "../support/candidate-features.js";
-import { CORE_PACKAGE, resolveLatestSet, resolveSetFittingCore, type CandidateSet } from "../support/candidate-set.js";
+import {
+  FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA,
+  FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT,
+  FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT,
+  predatesRelease,
+} from "../support/candidate-features.js";
+import { CORE_PACKAGE, resolveLatestSet, resolveRollingUpgradeCores, resolveSetFittingCore, type CandidateSet } from "../support/candidate-set.js";
 import { installedInvocations } from "../support/command-files.js";
-import { addDraft, breakingFile, keepOnThisComputer, type CreatedRule, type RuleDraft } from "../support/created-rule.js";
+import { addDraft, breakingFile, keepOnThisComputer, writeRuleFile, type CreatedRule, type RuleDraft } from "../support/created-rule.js";
 import { apiSnapshot, daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail } from "../support/install.js";
 import { candidateSlashCommands, slashCommands } from "../support/inventories.js";
@@ -58,6 +65,7 @@ import { reviewedSetUp } from "../review/setup-steps.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
+import { gitAsPerson } from "../support/situations.js";
 import { withCurrentNames, type EffectiveRule, type RuleActivity } from "../support/state-checks.js";
 
 const PACK_PREFIX = "@neralabs/rerail-pack-";
@@ -132,13 +140,46 @@ const BREAKS_RULE = "console.log('debugging');\n";
  */
 const OLDER_RELEASE = "0.2.1";
 
+/** How many stable releases immediately before `latest` are tested in the rolling upgrade window (plus `OLDER_RELEASE`). */
+const UPGRADE_WINDOW_RELEASES = 2;
+
+let latestSetPromise: Promise<CandidateSet> | undefined;
+const cachedLatestSet = (): Promise<CandidateSet> => (latestSetPromise ??= resolveLatestSet());
+
+let rollingCoresPromise: Promise<string[]> | undefined;
+const cachedRollingCores = (): Promise<string[]> => (
+  rollingCoresPromise ??= cachedLatestSet().then((latest) =>
+    resolveRollingUpgradeCores({ latest: latest.core, count: UPGRADE_WINDOW_RELEASES, floor: OLDER_RELEASE }),
+  )
+);
+
+/** Uncommitted rule written in the main checkout after an update to verify main → linked worktree propagation (#1568). */
+const POST_UPDATE_WORKTREE_RULE: CreatedRule = { id: "local:post-update-worktree-call", marker: "postUpdateWorktreeCall", mode: "steer" };
+
+/** Every file under `<repo>/.rerail/rules/` (relative path → contents), sorted, so an update is proven to touch none. */
+function repositoryRuleSnapshot(repo: string): Array<readonly [string, string]> {
+  const folder = join(repo, ".rerail", "rules");
+  if (!existsSync(folder)) return [];
+  const entries: Array<readonly [string, string]> = [];
+  const visit = (dir: string, prefix: string): void => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      const rel = prefix === "" ? name : `${prefix}/${name}`;
+      if (lstatSync(path).isDirectory()) visit(path, rel);
+      else entries.push([rel, readFileSync(path, "utf8")]);
+    }
+  };
+  visit(folder, "");
+  return entries;
+}
+
 /** One update the flow runs: the release it starts from, and how `rerail update` is run. */
 interface Update {
   name: string;
   /** A short name for the sandbox. */
   label: string;
-  /** The starting release: its core and the packs that fit it, as the registry's `latest` offers them. */
-  set(): Promise<CandidateSet>;
+  /** The starting release: its core and the packs that fit it, or undefined when this rolling slot has no distinct release. */
+  set(): Promise<CandidateSet | undefined>;
   args: string[];
   /** Whether the registry's `latest` moves to the candidate set first, as it does on promotion: `rerail update` on stable. */
   promote: boolean;
@@ -146,10 +187,25 @@ interface Update {
   reviewed: boolean;
 }
 
+/** Resolves the `index`th release from the rolling upgrade window, or undefined when fewer distinct releases exist. */
+async function rollingSlotSet(index: number): Promise<CandidateSet | undefined> {
+  const cores = await cachedRollingCores();
+  const core = cores[index];
+  return core === undefined ? undefined : resolveSetFittingCore(core);
+}
+
 const UPDATES: Update[] = [
-  { name: "from today's latest, with rerail update on stable once the registry's latest moves to the candidate", label: "latest-stable", set: resolveLatestSet, args: ["update"], promote: true, reviewed: true },
-  // Each pack at the newest version that release loads, since today's `latest` of a pack may need a newer core.
-  { name: `from ${OLDER_RELEASE}, with rerail update --channel next`, label: `${OLDER_RELEASE.replaceAll(".", "")}-next`, set: () => resolveSetFittingCore(OLDER_RELEASE), args: ["update", "--channel", "next"], promote: false, reviewed: false },
+  { name: "from today's latest, with rerail update on stable once the registry's latest moves to the candidate", label: "latest-stable", set: cachedLatestSet, args: ["update"], promote: true, reviewed: true },
+  ...Array.from({ length: UPGRADE_WINDOW_RELEASES }, (_, index): Update => ({
+    name: `from rolling window release -${index + 1} before latest, with rerail update --channel next`,
+    label: `rolling-${index + 1}-next`,
+    set: () => rollingSlotSet(index),
+    args: ["update", "--channel", "next"],
+    promote: false,
+    reviewed: false,
+  })),
+  // Floor release when older than the rolling window; skipped automatically if already inside the rolling slots above.
+  { name: `from floor ${OLDER_RELEASE}, with rerail update --channel next`, label: `${OLDER_RELEASE.replaceAll(".", "")}-next`, set: () => rollingSlotSet(UPGRADE_WINDOW_RELEASES), args: ["update", "--channel", "next"], promote: false, reviewed: false },
 ];
 
 /** Whether the process `pid` runs (signal 0 checks without sending one; a process of another user still runs). */
@@ -230,6 +286,7 @@ describe.each(UPDATES)("1. update $name", (update) => {
   let before: Record<string, unknown>;
   /** The daemon that ran before the update. */
   let oldDaemon: { pid: number; port: number };
+  let skippedReason: string | undefined;
   let failed = false;
 
   const installed = (): Sandbox => {
@@ -262,7 +319,13 @@ describe.each(UPDATES)("1. update $name", (update) => {
     failed = true;
     candidate = await journeyCandidate();
     reviewedCore = candidate.core;
-    previous = await update.set();
+    const resolved = await update.set();
+    if (resolved === undefined) {
+      skippedReason = `no distinct release for ${update.label}`;
+      failed = false;
+      return;
+    }
+    previous = resolved;
     // The content store where a person has it: a release whose store format is newer starts its own after the update.
     machines.set(name, await createSandbox({ name, contentStore: "default" }));
     const rerail = installed();
@@ -297,6 +360,13 @@ describe.each(UPDATES)("1. update $name", (update) => {
 
   /** One test for the whole update: each step builds on the one before, so none runs after another failed. */
   it("updates to the candidate and keeps the person's rule, history and steering", async (context) => {
+    if (skippedReason !== undefined) {
+      context.skip(skippedReason);
+      return;
+    }
+    const gitStatusBefore = gitAsPerson(installed(), ["status", "--porcelain"]);
+    const ruleFilesBefore = repositoryRuleSnapshot(installed().repo);
+
     // The update, on the path the case names: `latest`, which npm's `latest` now points at the candidate, or `next`.
     if (update.promote) installed().registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await steps.step("update", async (step) => {
@@ -306,6 +376,10 @@ describe.each(UPDATES)("1. update $name", (update) => {
       writeFileSync(join(installed().root, "artifacts", "update.txt"), `${updated.stdout}\n--- stderr ---\n${updated.stderr}`);
       expect(updated.status, `${updated.stdout}\n${updated.stderr}`).toBe(0);
     });
+
+    // `rerail update` never writes or rewrites files inside any repository.
+    expect(gitAsPerson(installed(), ["status", "--porcelain"]), "rerail update leaves git status untouched").toBe(gitStatusBefore);
+    expect(repositoryRuleSnapshot(installed().repo), "rerail update writes no files in .rerail/rules").toEqual(ruleFilesBefore);
 
     const status = await installed().rerail(["update", "status"]);
     expect(status.status, status.stderr).toBe(0);
@@ -382,6 +456,30 @@ describe.each(UPDATES)("1. update $name", (update) => {
     await session.stop();
     // From the first release without the approval guard, nothing asks for an approval after the update either.
     await assertNothingAsksForApproval(installed(), "update-after", context);
+
+    // From FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT, an uncommitted rule in the main checkout's
+    // `.rerail/rules/` runs in a linked worktree after the update (verified after upgrading the database).
+    if (!predatesRelease(candidate.core, FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT)) {
+      writeRuleFile(installed().repo, POST_UPDATE_WORKTREE_RULE);
+      const worktreePath = join(installed().root, "post-update-worktree");
+      gitAsPerson(installed(), ["worktree", "add", "--quiet", "-b", "post-update-worktree", worktreePath]);
+      const worktreeSession = scriptedSession(personsAgent(installed()), "claude-code", "update-after-worktree", { cwd: worktreePath });
+      await worktreeSession.start();
+      try {
+        const file = breakingFile(POST_UPDATE_WORKTREE_RULE);
+        const broken = await worktreeSession.write(file.path, file.text);
+        const steer = steerFor(file.path, broken);
+        expect(steer, `${POST_UPDATE_WORKTREE_RULE.id} steers linked worktree after update:\n${broken.output}`).toBeDefined();
+        expect(steer!.text).toContain(POST_UPDATE_WORKTREE_RULE.id);
+
+        const repositories = (await daemonClient(installed()).get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories")).repositories;
+        const listed = await daemonClient(installed()).get<{ checkouts: Array<{ main: boolean }> }>("/api/repository/checkouts", { repository: repositories[0]!.repositoryKey });
+        expect(listed.checkouts.some((entry) => entry.main), "main checkout in /api/repository/checkouts").toBe(true);
+        expect(listed.checkouts.some((entry) => !entry.main), "linked worktree in /api/repository/checkouts").toBe(true);
+      } finally {
+        await worktreeSession.stop();
+      }
+    }
   }, UPDATE_TIMEOUT_MS);
 });
 

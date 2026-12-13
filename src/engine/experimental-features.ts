@@ -27,6 +27,7 @@ export const EXPERIMENTAL_FEATURES = {
   REMOTE_SINK: { name: "The remote sink", plural: false },
   ENGINE_TOOLS: { name: "The engine tools", plural: true },
   RELATIONAL_RULES: { name: "Relational rules", plural: true },
+  PERSONAL_RULES: { name: "Personal rules", plural: true },
 } as const satisfies Record<string, { name: string; plural: boolean }>;
 
 export type ExperimentalFeature = keyof typeof EXPERIMENTAL_FEATURES;
@@ -150,4 +151,14 @@ export function remoteSinkEnabled(env: NodeJS.ProcessEnv = process.env): boolean
  */
 export function activationProfilesEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return experimentEnabled("ACTIVATION_PROFILES", env);
+}
+
+/**
+ * Experimental: creating new personal (machine-local library) rules on this computer alongside team rules in
+ * `.rerail/rules/`. Off, `library_rules_upsert` (`409 new-rules-in-repo`) and `rerail rules add` refuse brand-new
+ * library rules; existing library rules and edited copies of By Rerail rules keep working.
+ * `RERAIL_EXPERIMENTAL_PERSONAL_RULES`.
+ */
+export function personalRulesEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return experimentEnabled("PERSONAL_RULES", env);
 }

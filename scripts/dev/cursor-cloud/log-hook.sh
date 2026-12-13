@@ -23,7 +23,7 @@ for artifacts in /opt/cursor/artifacts "$PWD/artifacts"; do
   if mkdir -p "$artifacts/rerail-cloud-ci" 2>/dev/null && [ -w "$artifacts/rerail-cloud-ci" ]; then
     out="$artifacts/rerail-cloud-ci"
     # The small evidence first, the database last: a copy cut short by the turn's end loses the least.
-    for file in "$state/times.txt" "$state/git-status.txt" "$state/git-status-turn-end.txt" /tmp/cursor-hook-payloads.jsonl \
+    for file in "$state/times.txt" "$state/git-status.txt" "$state/git-status-turn-end.txt" "$state/cloud-commands.txt" /tmp/cursor-hook-payloads.jsonl \
       "$HOME/.rerail/hook-failures.jsonl" "$HOME/.rerail/daemon.log" "$HOME"/.rerail/rerail.sqlite*; do
       [ -f "$file" ] && cp "$file" "$out/" 2>/dev/null
     done

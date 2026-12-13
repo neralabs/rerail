@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setImmediate as settle } from "node:timers/promises";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { CheckoutRrSession, type ResidentRrSession, type StartResidentSession } from "../../../src/engine/rr/rr-checkout-session.js";
+import { clearBudgetStops, forgetBudgetStops, repositoryOf } from "../../../src/engine/rr/rr-over-budget.js";
 import { NOTHING_RUN, PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrSessionRun } from "../../../src/engine/rr/rr-session.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
@@ -15,7 +16,14 @@ const MIB = 1024 ** 2;
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  forgetBudgetStops();
 });
+
+/** The message of a check of rules Rerail turned off for the repository (decision 0796): `over` the checkout whose run passed `passed`. */
+const stoppedMessage = (over: string, passed: string, raise: string): RegExp => new RegExp(
+  `^Not checked: Rerail turned these \\.rerail rules off in every checkout of this repository at \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC, because a run of them over ${over.replaceAll(/[.*+?^${}()|[\]\\/]/gu, "\\$&")} ${passed}\\. They stay on in your settings\\. To run them again, raise ${raise} in the Rerail daemon's environment and restart the daemon, or narrow them to fewer folders and choose Try again on the rule in the dashboard\\. Or turn them off there\\.$`,
+  "u",
+);
 
 /** What the daemon's log is told from now on: its `.rerail` lines. */
 function daemonLog(): () => string[] {
@@ -24,8 +32,8 @@ function daemonLog(): () => string[] {
 }
 
 const BUDGETS: RrBudgets = { deadlineMs: 30_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
-const RULES = { policies: ["/packs/a.rerail"], options: {} };
-const OTHER_RULES = { policies: ["/packs/a.rerail", "/packs/b.rerail"], options: {} };
+const RULES = { policies: ["/packs/a.rerail"], options: {}, fingerprints: { a: "a@1" } };
+const OTHER_RULES = { policies: ["/packs/a.rerail", "/packs/b.rerail"], options: {}, fingerprints: { a: "a@1", b: "b@1" } };
 
 /** Where the tests' checkouts are: a session's run in a checkout whose folder is gone starts no child. */
 const folders = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-session-")));
@@ -36,10 +44,7 @@ afterAll(async () => {
 
 let made = 0;
 
-/**
- * A checkout folder named for `name`, made now, its own: a first run past a budget is kept for the checkout's
- * repository for the process's life (`rr-over-budget.ts`), so no two tests share one.
- */
+/** A checkout folder named for `name`, made now, its own. */
 function folder(name: string): string {
   const path = join(folders, `${name}-${made++}`);
   mkdirSync(path, { recursive: true });
@@ -65,7 +70,7 @@ interface FakeSession {
   readonly session: ResidentRrSession;
   readonly runs: FakeRun[];
   readonly forgotten: string[];
-  lose(why: string): void;
+  lose(why: string | undefined): void;
   closed(): boolean;
 }
 
@@ -90,7 +95,7 @@ function fakeSession(): FakeSession {
   };
   return {
     session, runs, forgotten,
-    lose: (why: string) => {
+    lose: (why: string | undefined) => {
       lost = why;
     },
     closed: () => closed,
@@ -110,7 +115,7 @@ function checkout(fake: FakeSession, slots = new RrRunSlots(), root = folder("ch
     return fake.session;
   }, slots);
   shared.hold();
-  return { shared, starts: () => starts, report: (rssBytes: number) => reported!(rssBytes) };
+  return { shared, root, starts: () => starts, report: (rssBytes: number) => reported!(rssBytes) };
 }
 
 /**
@@ -269,7 +274,7 @@ describe("a checkout's resident .rerail session", () => {
   it("starts nothing for a checkout with no .rerail rule", async () => {
     const fake = fakeSession();
     const { shared, starts } = checkout(fake);
-    shared.warm({ policies: [], options: {} });
+    shared.warm({ policies: [], options: {}, fingerprints: {} });
     await settle();
     expect(starts()).toBe(0);
   });
@@ -356,14 +361,40 @@ describe("a checkout's resident .rerail session", () => {
     expect([shared.ready, shared.overBudget, shared.takesChecks, shared.startsAgain]).toEqual([false, true, true, false]);
     const checked = await shared.check(RULES);
     expect(checked.outcome).toEqual({
-      status: "unrun", overBudget: true,
-      message: "Not checked: a run of these .rerail rules over this checkout passed its memory cap of 1024 MiB, so they do not run here again until the rules change or the Rerail daemon starts again. Set RERAIL_RR_MEMORY_MB in the daemon's environment to raise it.",
+      status: "unrun", overBudget: true, message: expect.stringMatching(stoppedMessage("this checkout", "passed its memory cap of 1024 MiB", "RERAIL_RR_MEMORY_MB")),
     });
     expect([starts(), fake.runs.length]).toEqual([1, 1]);
     // Other rules are another program: they start again.
     expect(shared.warm(OTHER_RULES)).toBeDefined();
     await settle();
     expect([starts(), fake.runs.map(entry => entry.run.policies)]).toEqual([2, [RULES.policies, OTHER_RULES.policies]]);
+  });
+
+  it("keeps rules whose first run passed a budget off at every later check, however late, until the person chooses Try again: then the next check reads the checkout cold", async () => {
+    const fake = fakeSession();
+    const { shared, starts, root } = checkout(fake);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    shared.warm(RULES);
+    await settle();
+    fake.lose("the .rerail session process was stopped (deadline)");
+    fake.runs[0]!.end({ status: "killed", reason: "deadline", wallMs: 600_000, peakRssBytes: 2, budgets: { ...BUDGETS, deadlineMs: 600_000 } });
+    await settle();
+    expect(shared.budgetStop).toMatchObject({ since: now, reason: "deadline", passedIn: root });
+    // A day later a check still runs nothing: no time ends the stop.
+    clock.mockReturnValue(now + 24 * 3_600_000);
+    fake.lose(undefined);
+    expect((await shared.check(RULES)).outcome).toMatchObject({ status: "unrun", overBudget: true });
+    expect([starts(), shared.startsAgain]).toEqual([1, false]);
+    // Try again: the next check starts a child of its own and reads the checkout cold; a completed run runs them as before.
+    expect(clearBudgetStops(stop => stop.repository === repositoryOf(root))).toBe(1);
+    expect(shared.startsAgain).toBe(true);
+    const retried = shared.check(RULES);
+    await settle();
+    expect([starts(), fake.runs.map(entry => entry.deadlineMs)]).toEqual([2, [10 * 60_000, 10 * 60_000]]);
+    fake.runs[1]!.end(completed([]));
+    expect((await retried).outcome.status).toBe("completed");
+    expect([shared.budgetStop, shared.overBudget]).toEqual([undefined, false]);
   });
 
   it("closes its process and starts another, reading cold, where the checkout's folder was replaced at its path", async () => {
@@ -627,7 +658,7 @@ describe("a checkout's resident .rerail session", () => {
     expect(told()).toEqual([`rerail: .rerail: ${root}: the checkout was removed: its session's child, which held 4 MiB at most, is let go\n`]);
   });
 
-  it("skips the first run of rules whose first run over another checkout of the repository passed its deadline, queued or asked later, telling the daemon's log once", async () => {
+  it("skips the run of rules whose first run over another checkout of the repository passed its deadline, queued or asked later, telling the daemon's log once", async () => {
     const repository = folder("repository");
     const git = (...args: string[]) => execFileSync("git", ["-C", repository, "-c", "user.name=rerail", "-c", "user.email=rerail@example.com", ...args]);
     git("init", "-q");
@@ -658,14 +689,14 @@ describe("a checkout's resident .rerail session", () => {
     expect(third.starts()).toBe(0);
     expect(checked.outcome).toEqual({
       status: "unrun", overBudget: true,
-      message: `Not checked: the first run of these .rerail rules over ${repository}, another checkout of this repository, passed its deadline of 600000 ms, so they do not run here either until the rules change or the Rerail daemon starts again. Set RERAIL_RR_DEADLINE_MS (milliseconds) in the daemon's environment to raise it.`,
+      message: expect.stringMatching(stoppedMessage(`${repository}, another checkout of this repository,`, "passed its deadline of 600000 ms", "RERAIL_RR_DEADLINE_MS \\(milliseconds\\)")),
     });
     expect(third.shared.overBudget).toBe(true);
     await third.shared.check(RULES);
     expect(told()).toEqual([
-      expect.stringMatching(/^rerail: \.rerail: .*: the session's first run of 1 rule files was stopped after 600 s: it passed its deadline of 600000 ms, holding 2048 MiB at most; .*, and the other checkouts of the repository at .* skip their first run of them/u),
-      expect.stringMatching(/^rerail: \.rerail: .*agent-a: the first run of 1 rule files is not made here, and their checks are recorded as not checked: Not checked: the first run/u),
-      expect.stringMatching(/^rerail: \.rerail: .*agent-b: the first run of 1 rule files is not made here/u),
+      expect.stringMatching(/^rerail: \.rerail: .*: the session's first run of 1 rule files was stopped after 600 s: it passed its deadline of 600000 ms, holding 2048 MiB at most; Rerail turned these rules off in every checkout of the repository at .*, their checks recorded as not checked, until the budget is raised, the rules change or Try again is chosen in the dashboard\n$/u),
+      expect.stringMatching(/^rerail: \.rerail: .*agent-a: the run of 1 rule files is not made here, and their checks are recorded as not checked: Not checked: Rerail turned these/u),
+      expect.stringMatching(/^rerail: \.rerail: .*agent-b: the run of 1 rule files is not made here, /u),
     ]);
   });
 
@@ -921,7 +952,7 @@ describe("a repository's resident .rerail session, shared by its checkouts", () 
     expect(children[2]!.runs.map(run => run.root)).toEqual([main, worktree, main, worktree]);
   });
 
-  it("ends the child for every checkout using it when a run of one passes a budget, which is lost for its rules there alone", async () => {
+  it("ends the child for every checkout using it when a run of one passes a budget, whose rules are turned off for the repository until the person acts", async () => {
     const { main, worktree } = repositoryWithWorktree();
     const { checkouts: [a, b], children } = sharing([main, worktree]);
     a!.warm(RULES);
@@ -935,8 +966,11 @@ describe("a repository's resident .rerail session, shared by its checkouts", () 
     expect((await killed).outcome.status).toBe("killed");
     expect(child.closed()).toBe(true);
     expect([a!.lost, a!.overBudget, a!.startsAgain]).toEqual(["the .rerail session's check passed its memory cap of 1024 MiB", true, false]);
-    expect([b!.lost, b!.overBudget, b!.takesChecks]).toEqual([`the .rerail session was ended: its check over ${main} passed its memory cap of 1024 MiB`, false, true]);
-    // The worktree's check starts another child, which reads it cold.
+    expect([b!.lost, b!.overBudget, b!.takesChecks]).toEqual([`the .rerail session was ended: its check over ${main} passed its memory cap of 1024 MiB`, true, true]);
+    // The worktree's check runs nothing either; after Try again, it starts another child, which reads it cold.
+    expect((await b!.check(RULES)).outcome).toMatchObject({ status: "unrun", overBudget: true });
+    expect(children).toHaveLength(1);
+    clearBudgetStops(stop => stop.repository === repositoryOf(main));
     const checked = b!.check(RULES);
     await settle();
     expect(children).toHaveLength(2);

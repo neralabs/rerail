@@ -143,6 +143,7 @@ declare module "*/ui/derive.js" {
   export function violationOutcomes(a: { violations?: number; distinctViolations?: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number }): { all: number; logged: number; steered: number; unsent: number; declined: number };
   export function isRunning(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): boolean;
   export function notRunningReason(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): string | null;
+  export function isBudgetStopped(stored: { inactive?: { code?: string } | null }): boolean;
   export const RISK_LABELS: ReadonlyArray<readonly [string, string]>;
   export function packSuppressions(rules: readonly object[]): string;
   export function inPack(rule: object, packId: string): boolean;
@@ -246,6 +247,10 @@ declare module "*/ui/state.js" {
   export function hasPendingPackDefinitions(): boolean;
   export function matches(stored: object): boolean;
   export function editIsCopy(stored: object): boolean | null;
+  /** Whether Custom rules lists a rule: no installed pack's, so the repository's own or one kept on this computer. */
+  export function isCustomRule(stored: object): boolean;
+  /** The pack the page's pack read (`GET /api/rule-packs` for the scope) lists with id `id`. */
+  export function packById(id: string): { id: string; publisher: string } | undefined;
   /** The row title: the rule's own title, else its pack's title, else `ruleTitle`'s fallback. */
   export function titleOf(stored: { kind: string; rule: object }): string;
   export interface RuleGroup { name: string; all: Array<{ rule: { id: string }; enabled: boolean }> }
@@ -412,6 +417,17 @@ declare module "*/ui/routes.js" {
   export function bootRoute(search: string, hash: string): Route & { view: ViewName };
   export function urlFor(href: string, route: Partial<Route>, session?: string | null): string;
   export function repositoryUrl(href: string, key: string | null): string;
+  export function checkoutUrl(href: string, key: string, checkoutPath: string): string;
+}
+
+declare module "*/ui/render/repos.js" {
+  /** A checkout as `GET /api/repository/checkouts` lists it. */
+  export interface RepositoryCheckout {
+    checkoutPath: string; main: boolean; branch: string | null; state: "stopped" | "not-set-up" | "started";
+    onlyHere: ReadonlyArray<{ ruleId: string; fileName: string }>;
+  }
+  export interface CheckoutRow { checkoutPath: string; label: string; line: string; selected: boolean }
+  export function checkoutRows(checkouts: readonly RepositoryCheckout[], scopedCheckout: string | null): CheckoutRow[];
 }
 
 declare module "*/ui/views/index.js" {
@@ -511,6 +527,15 @@ declare module "*/ui/render/rule-sheet-model.js" {
 declare module "*/ui/render/panel.js" {
   export function renderPanel(root: unknown): void;
   export function resetPanelScroll(): void;
+}
+
+declare module "*/ui/render/rules.js" {
+  export function renderRuleTable(root: unknown, rules: readonly unknown[]): void;
+}
+
+declare module "*/ui/views/overview.js" {
+  /** The Overview's banner of the `.rerail` rules Rerail turned off for their budget (decision 0796). */
+  export function renderBudgetStops(root: unknown): void;
 }
 
 declare module "*/ui/render/rule-sheet-actions.js" {

@@ -169,6 +169,7 @@ describe("connectCodingAgents", () => {
     expect(result.failures).toEqual([{ agent: "claude-code", file: settings, message: expect.stringContaining("JSON") }]);
     expect(result.changed).toEqual(["cursor"]);
     expect(result.all).toEqual(["cursor"]);
+    expect(result.restartRequired).toBe(true);
     expect(await readFile(settings, "utf8")).toBe(commented);
     expect(await readdir(join(home, ".claude"))).toEqual(expect.not.arrayContaining([expect.stringMatching(/\.bak$/u)]));
     expect(await readFile(join(home, ".cursor", "hooks.json"), "utf8")).toContain(inJson(join(root, "dist", "hosts", "cursor", "cursor-hook.js")));
@@ -186,6 +187,7 @@ describe("connectCodingAgents", () => {
     const result = await connectCodingAgents(root, home, []);
     expect(result.all).toEqual(["claude-code"]);
     expect(result.changed).toEqual([]);
+    expect(result.restartRequired).toBe(false);
     expect(await readFile(settings, "utf8")).toBe(stale);
   });
 

@@ -240,12 +240,12 @@ It must be named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` (`<id>` from 
 
 A repository can carry its own rules in `.rerail/rules/` at its top level, with no pack, install or attachment. New rules from `/rerail-create` go here; run `rerail rules move` to move existing rules kept on this computer into `.rerail/rules/`.
 
-Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads each checkout's folder as pack `worktree`: a file runs in the checkout that holds it, and once committed, in every checkout of the branch. Only the top level's `.rerail/rules/` is read this way: a `.rerail` further down, such as `web/.rerail`, runs only when the top level's `.rerail/packs.json` lists it, as a pack named for its path ([rule packs declared in the repository](repository-packs.md#the-file)). Each rule runs as it is set. A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
+Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads each checkout's folder as pack `worktree`: a file in a clone's own checkout (not a linked worktree) runs in every checkout of the repository on this computer, committed or not; a file in a linked worktree runs in that worktree alone until it reaches a main checkout; and once committed, a file runs in every checkout of the branch on any computer. Only the top level's `.rerail/rules/` is read this way: a `.rerail` further down, such as `web/.rerail`, runs only when the top level's `.rerail/packs.json` lists it, as a pack named for its path ([rule packs declared in the repository](repository-packs.md#the-file)). Each rule runs as it is set. A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
 
 <details>
 <summary>What it reads, settings, edits and file checks</summary>
 
-A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pack.json` or `package.json` is needed. The pack is present for the whole checkout without being added. No other checkout runs or lists a file until it is committed and reaches that checkout. It runs only while the checkout is started and its repository set up ([rule scoping](rule-scoping.md#start-and-stop)).
+A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pack.json` or `package.json` is needed. The pack is present for the whole checkout without being added. Rerail records each rule file it reads in the accepted main checkouts of the repository (a clone's own checkout, persisted from Git when recorded and automatically registered alongside any accepted linked worktree; not a linked worktree), and every other checkout on this computer (its worktrees and other clones) runs the recorded copy, committed or not, unless its own folder names that id or holds a broken file with the same name. A linked worktree's own files, a coding agent's included, run in it alone, as its branch's do, until merged and pulled into a main checkout. Where two clones hold the id, the copy of the one Rerail recorded first runs; that clone is also where `rerail rules import` writes a repository's rules. A recorded copy goes when no main checkout holds a file with its id any more, or when the clone that held it is gone from disk, and stays while its file does not load. It runs only while the checkout is started and its repository set up ([rule scoping](rule-scoping.md#start-and-stop)).
 
 - **Rules.** Each starts on, in its document's mode. Title: its `title`, else its `description`, else its id. Group: "This repository's own rules". Settings name pack `worktree` and its rules by id: a checkout setting on the pack turns the folder off in that checkout; a repository setting applies to every checkout's own rules.
 - **Edits.** Adding, removing or changing a file applies at the running session's next event; nothing else needs touching.
@@ -255,7 +255,7 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
   - have an id unique in the folder (the first by file name keeps it) and absent from installed packs (the pack's rule wins);
   - compile, for a JSON code rule, unless refused only as `language-not-supported`.
 
-  A library rule with the same id wins, as over any pack rule. An installed pack with id `worktree` loads instead of the folder.
+  While the repository's `.rerail/rules/` pack is on, a team rule in `.rerail/rules/` wins over a computer-local library rule with the same id. An installed pack with id `worktree` loads instead of the folder.
 
 </details>
 
@@ -267,9 +267,18 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
   - `rerail packs list`, in the checkout: its rules and left-out files, plus a `Not running:` line while Rerail is off there or the repository is not set up.
   - `rerail rules test <file>`: validates the file and runs the repository pass with no cases.
   - `GET /api/rule-packs?checkout=<path>` (`rule_packs_list`; MCP calls use the calling agent's checkout): the pack with publisher `worktree`, left-out files in `skipped`. `GET /api/repository/rules` for the checkout lists its rules as the pack's.
-  - Dashboard, scoped to the checkout: in **Custom rules**, beside the rules on this computer, which carry the On this computer tag. Never among packs to add, with no Remove pack. Overview names each left-out file with why. Its switches write this checkout's settings, not the repository's.
+  - Dashboard, scoped to the checkout: in **Custom rules**, beside the rules on this computer, which carry the On this computer tag. Never among packs to add, with no Remove pack. Overview names each left-out file with why. In a multi-checkout repository, rows show whether a rule came from the main checkout (`From main`) or this checkout (`This checkout`), and switches write this checkout's settings, not the repository's. The repository menu in the top bar opens each repository's checkouts (main checkouts and worktrees, with their branch and the rules only they hold); picking one scopes the dashboard (rules, settings, violations, sessions and rule activity) to it.
   - Steer note: `From this repository's own rules.`
-- **Trust.** The folder comes from the working tree, so whatever a branch commits there runs in every started checkout of that branch and reaches the coding agent. Rerail has not reviewed it, and an edit applies at once; code review of the branch is the check on what it says ([threat model, T3](threat-model.md#t3-prompt-injection-through-steer-text)). To keep a rule out of the repository's history while you try it, exclude the folder from Git (`.git/info/exclude`).
+- **Trust.** The folder comes from the working tree, so whatever a branch commits there runs in every started checkout of that branch and reaches the coding agent, and whatever a main checkout holds, committed or not, runs in every checkout of the repository on this computer. Rerail has not reviewed it, and an edit applies at once; code review of the branch is the check on what it says ([threat model, T3](threat-model.md#t3-prompt-injection-through-steer-text)). To keep a rule out of the repository's history while you try it, exclude the folder from Git (`.git/info/exclude`): in a main checkout it still runs in the repository's other checkouts here; in a linked worktree it stays there.
+
+</details>
+
+<details>
+<summary>Upgrades and version compatibility</summary>
+
+- **`rerail update` touches no repository files.** Updating Rerail never edits `.rerail/rules/` in any checkout or worktree. Existing rules keep running, and recorded copies in `checkout_rule_files` are recompiled with the active engine on load and never deleted on a version change.
+- **Downgrades and older Rerails.** Adding `checkout_rule_files` does not raise the database schema floor (`PRAGMA user_version`), so an older Rerail can still open the database safely. If a checkout or recorded row holds a rule document written for a newer Rerail, an older Rerail skips that rule under its main checkout's path while the remaining rules keep running and the recorded row stays intact.
+- **Future format changes and `.rerail/rerail.json` (planned).** Breaking rule-format changes are planned to ship with a dual-read release and an explicit per-repository `rerail rules migrate` committed through Git, paired with an optional top-level `.rerail/rerail.json` (`{ "core": ">=X" }`) so teammates on an older Rerail get a clear `rerail update` message instead of a raw schema refusal ([Repository rules and format upgrades](how-setup-works.md#repository-rules-and-format-upgrades)).
 
 </details>
 
@@ -338,7 +347,7 @@ Each fitting pack comes back with its rule count (rules that start on), reason a
 <summary>Which files and manifests count, and how the folder is chosen</summary>
 
 - **Files.** Under Git: `git ls-files --cached --others --exclude-standard`, less files deleted from the worktree and skip-worktree entries a sparse checkout leaves off disk. Outside Git: a walk of at most 200,000 files.
-- **Left out.** Dependency and build-output folders (`node_modules`, `dist`, `.venv`, `vendor`, …) and test-data folders (`fixtures`, `__fixtures__`, `testdata`, `test-fixtures`).
+- **Left out.** Built-in ignored folders (`node_modules`, `dist`, `build`, `target`, `vendor`, `coverage`, `.venv` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth (including source packages with those names, even when Git does not ignore them), and test-data folders (`fixtures`, `__fixtures__`, `testdata`, `test-fixtures`).
 - **Manifests.** Remaining `package.json`, `requirements*.txt`, `pyproject.toml` and `composer.json` files, if regular files inside the repository of at most 1 MiB. Symlinked (Git lists them like any tracked file) or larger ones are skipped unread.
 
 A language or framework pack goes in the folder holding all its matches (`web` when only `web/` has TypeScript; the whole repository when matches are spread). A repository pack goes in the whole repository.

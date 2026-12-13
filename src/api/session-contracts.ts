@@ -22,7 +22,7 @@ export const agentRefSchema = z.object({
 
 /** Shared by HTTP/OpenAPI and passive native readers, without importing server handlers. */
 export const sessionSummarySchema = createSelectSchema(sessions)
-  .omit({ dispatchedBySessionId: true, dispatchedByAgentId: true })
+  .omit({ checkoutPath: true, dispatchedBySessionId: true, dispatchedByAgentId: true })
   .extend({
     eventCount: z.number().int().nonnegative(),
     dispatchedBy: agentRefSchema.nullable().describe("The agent whose command started the session (its lineage); null where none was told."),
