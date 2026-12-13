@@ -62,6 +62,11 @@ export interface RecordedRepositoryRule {
 /** Per database file and checkout: the checkout's own catalog as last recorded, so an unchanged folder writes nothing. */
 const lastRecorded = new Map<string, RuleCatalog>();
 
+/** Whether the recording memo still holds a catalog for this checkout, without reading its folder. */
+export function holdsRecordedCatalog(databasePath: string, checkoutPath: string): boolean {
+  return lastRecorded.has(`${databasePath}\0${checkoutPath}`);
+}
+
 /** Clears the in-process recording memo for `databasePath` (all checkouts when `checkoutPath` is omitted). */
 export function clearRecordedMemo(databasePath: string, checkoutPath?: string): void {
   if (checkoutPath !== undefined) {

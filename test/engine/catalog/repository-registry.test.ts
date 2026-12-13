@@ -27,6 +27,8 @@ import {
 } from "../../../src/engine/catalog/repository-registry.js";
 import { outsideGit, repositoryIdentityLocation } from "../../../src/engine/catalog/repository-identity.js";
 import { setUpRepository } from "../../../src/engine/catalog/rule-configuration.js";
+import { holdsRecordedCatalog, recordCheckoutRules } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
+import { codeRule, testBundle } from "../../support/rule-configuration-builders.js";
 import { shortSpelling } from "../support/short-path.js";
 import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
 import { runProgram } from "../../support/processes/run-program.js";
@@ -892,12 +894,17 @@ describe("the repository registry", () => {
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
     recordCheckout(database, main, "person");
-    recordCheckout(database, worktree, "person");
+    const checkout = recordCheckout(database, worktree, "person");
     checkoutSetting(database, worktree);
     checkoutSetting(database, main);
-    git(main, "worktree", "remove", worktree);
+    mkdirSync(join(worktree, ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(worktree, ".rerail", "rules", "local.json"), JSON.stringify(codeRule("local")));
+    recordCheckoutRules(database, testBundle(), checkout);
+    expect(holdsRecordedCatalog(database.$client.name, worktree)).toBe(true);
+    git(main, "worktree", "remove", "--force", worktree);
 
     expect(await pruneCheckouts(database)).toEqual([worktree]);
+    expect(holdsRecordedCatalog(database.$client.name, worktree)).toBe(false);
     expect(listRepositories(database)[0]?.checkouts.map(row => row.checkoutPath)).toEqual([main]);
     expect(settingOwners(database)).toEqual([{ owner_kind: "checkout", owner_id: main }]);
   });

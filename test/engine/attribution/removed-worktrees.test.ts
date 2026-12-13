@@ -1,6 +1,7 @@
 import { rename, writeFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { holdsRecordedCatalog, SIBLING_READ_INTERVAL_MS } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { heldWorktreeCatalogs } from "../../../src/engine/catalog/worktree-pack.js";
 import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -13,21 +14,31 @@ import { BREAKS, CLEAN, RULE, git, scene, type Scene } from "./support/attributi
 
 const folderLookup = vi.hoisted((): { before?: (path: unknown) => void; denied?: string; refused?: string } => ({}));
 
-function observe<Lookup extends (...args: never[]) => unknown>(lookup: Lookup, operation?: "exists" | "stat"): Lookup {
+/** Count synchronous lookups only. A denied folder refuses both synchronous and awaited attribute reads. */
+function observe<Lookup extends (...args: never[]) => unknown>(lookup: Lookup, operation?: "exists" | "stat" | "async"): Lookup {
   return new Proxy(lookup, {
     apply(target, receiver: unknown, args: unknown[]) {
-      folderLookup.before?.(args[0]);
-      if (folderLookup.denied !== undefined && args[0] === folderLookup.denied) {
-        if (operation === "exists") return false;
-        if (operation === "stat") {
-          folderLookup.refused = folderLookup.denied;
-          throw Object.assign(new Error("access to worktree refused"), { code: "EPERM" });
-        }
+      if (operation !== "async") folderLookup.before?.(args[0]);
+      if (folderLookup.denied === undefined || args[0] !== folderLookup.denied || operation === undefined) {
+        return Reflect.apply(target, receiver, args);
       }
-      return Reflect.apply(target, receiver, args);
+      return refuse(folderLookup.denied, operation);
     },
   });
 }
+
+function refuse(path: string, operation: "exists" | "stat" | "async"): false | Promise<never> {
+  if (operation === "exists") return false;
+  folderLookup.refused = path;
+  const error = Object.assign(new Error("access to worktree refused"), { code: "EPERM" });
+  if (operation === "async") return Promise.reject(error);
+  throw error;
+}
+
+vi.mock("node:fs/promises", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, stat: observe(fs.stat, "async"), lstat: observe(fs.lstat, "async") };
+});
 
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -105,8 +116,10 @@ it("does not refresh a stopped worktree that returned and disappeared again", { 
   expect(roots).not.toContain(root);
 });
 
-it("does not look up reached worktree folders on an idle read-only hook", { timeout: 60_000 }, async () => {
+it("does not look up reached worktree folders on an idle read-only hook", { timeout: 60_000 }, async ({ onTestFinished }) => {
   const s = open = await scene();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => { vi.useRealTimers(); });
   const a = await s.session("a", s.main);
   const [gone, live] = s.worktrees;
   for (const root of [gone, live]) await a.write(join(root, "src", "named.py"), CLEAN);
@@ -117,6 +130,9 @@ it("does not look up reached worktree folders on an idle read-only hook", { time
   roots.length = 0;
   const lookedUp: unknown[] = [];
   folderLookup.before = path => { if (path === gone || path === live) lookedUp.push(path); };
+  await a.next();
+  expect(lookedUp).toEqual([]);
+  vi.setSystemTime(Date.now() + SIBLING_READ_INTERVAL_MS);
   await a.next();
   expect(lookedUp).toEqual([]);
   expect(roots).not.toContain(gone);
@@ -204,12 +220,14 @@ it("releases the removed worktree's catalog and Git ignore index through the ses
   }
   const original = opened.value;
   expect(matcherCount()).toBe(before + 1);
-  expect(heldWorktreeCatalogs(root).recorded).toBe(true);
+  expect(holdsRecordedCatalog(s.databasePath, root)).toBe(true);
+  expect(heldWorktreeCatalogs(root)).toEqual({ own: true, recorded: true });
 
   const moved = join(s.root, "moved");
   await rename(root, moved);
   await a.turnEnd();
   await s.settle();
+  expect(holdsRecordedCatalog(s.databasePath, root)).toBe(false);
   expect([cache.holdsCatalog(root), matcherCount()]).toEqual([false, before]);
   expect(heldWorktreeCatalogs(root)).toEqual({ own: false, recorded: false });
 
