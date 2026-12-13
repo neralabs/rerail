@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { link, mkdir, mkdtemp, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import type * as FileSystem from "node:fs/promises";
@@ -11,6 +12,7 @@ import { LinkedFiles, SessionNotices, type SessionReads, SharedTreeWatch, Worktr
 import { WorktreeLooks } from "../../../../src/engine/code-rule/worktree-look.js";
 import { RepositoryWorktreeWalks, WORKTREE_FULL_WALK_MS, WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
+import { auditor, checkoutsAt, commitAll, git, response, workingIn } from "../bridge/support/bridge-harness.js";
 import { StampTreeWatch } from "./support/stamp-tree-watch.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 
@@ -28,6 +30,14 @@ const looked = vi.hoisted(() => ({ on: false, paths: [] as string[], inFlight: 0
 const held = vi.hoisted(() => new Map<string, number>());
 vi.mock("node:fs/promises", async importOriginal => {
   const actual = await importOriginal<typeof FileSystem>();
+  // Count a listing once and pause only after its last entry, whether Node streams or returns the entries together.
+  const listingStarted = (folder: string) => {
+    listed.folders.push(folder);
+    if (listed.denied.has(folder)) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    const after = listed.after.get(folder);
+    listed.after.delete(folder);
+    return after;
+  };
   return {
     ...actual,
     open: async (...args: Parameters<typeof actual.open>) => {
@@ -39,14 +49,16 @@ vi.mock("node:fs/promises", async importOriginal => {
       }
       return await actual.open(...args);
     },
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      const after = listingStarted(String(args[0]));
+      const entries = await actual.readdir(...args);
+      await after?.();
+      return entries;
+    },
     opendir: async (...args: Parameters<typeof actual.opendir>) => {
-      const folder = String(args[0]);
-      listed.folders.push(folder);
-      if (listed.denied.has(folder)) throw Object.assign(new Error("EACCES: permission denied, opendir"), { code: "EACCES" });
+      const after = listingStarted(String(args[0]));
       const listing = await actual.opendir(...args);
-      const after = listed.after.get(folder);
       if (after === undefined) return listing;
-      listed.after.delete(folder);
       const iterate = listing[Symbol.asyncIterator].bind(listing);
       const read = listing.read.bind(listing);
       let drained: Promise<void> | undefined;
@@ -116,10 +128,19 @@ async function linkedOutside(root: string, files: readonly string[]): Promise<st
   return outside;
 }
 
-type WatchSource = "constructed walk" | "lazy walk" | "session only";
+type SessionCase = "warm" | "lazy walk" | "session only" | "tool-free Stop";
 
-/** Opens the session, leaving its baseline in flight. */
-async function startSession(root: string, watch: StampTreeWatch, source: WatchSource = "constructed walk"): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
+function sessionOptions(shared: SharedTreeWatch, source: SessionCase) {
+  if (source === "session only") return { sessionWatch: () => shared.user() };
+  const worktreeWalks = new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: shared.user() }), sessionWatch: () => shared.user() });
+  if (source === "lazy walk") return { worktreeWalks: () => worktreeWalks };
+  // The late Stop has its event time already, so it asks for its scan before the held listing resumes.
+  if (source === "tool-free Stop") return { worktreeWalks, eventTime: () => 0 };
+  return { worktreeWalks };
+}
+
+/** Wait for watch coverage, except when checking the first command before any turn ends. */
+async function opened(root: string, watch: StampTreeWatch, source: SessionCase = "warm"): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
   const audits: CodeRuleEditBatch[] = [];
   const auditor: CodeRuleAuditor = {
     openWorkspace: async () => undefined,
@@ -133,19 +154,10 @@ async function startSession(root: string, watch: StampTreeWatch, source: WatchSo
   };
   const shared = new SharedTreeWatch(watch);
   watches.push(shared);
-  const worktreeWalks = new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: shared.user() }), sessionWatch: () => shared.user() });
-  const bridge = new CodeRuleBridge(root, auditor, source === "constructed walk"
-    ? { worktreeWalks }
-    : { worktreeWalks: () => worktreeWalks, ...(source === "session only" ? { sessionWatch: () => shared.user() } : {}) });
+  const bridge = new CodeRuleBridge(root, auditor, sessionOptions(shared, source));
   bridges.push(bridge);
   await bridge.openWorkspace("session-1");
-  return { bridge, audits };
-}
-
-/** Waits for the startup walks. Skip the turn checkpoints to test the first turn. */
-async function opened(root: string, watch: StampTreeWatch, warm = true, source?: WatchSource): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
-  const { bridge, audits } = await startSession(root, watch, source);
-  if (warm) {
+  if (source === "warm" || source === "tool-free Stop") {
     for (let pass = 0; pass < 3; pass += 1) await bridge.checkpoint("turn");
   } else {
     await bridge.settleWalk();
@@ -226,7 +238,7 @@ describe("a shell command's result reads the session folder by its change notice
 
   it.each(["lazy walk", "session only"] as const)("reads by notices at the first command result after the baseline: %s", async source => {
     const root = await workspace();
-    const { bridge, audits } = await opened(root, platformWatch(), false, source);
+    const { bridge, audits } = await opened(root, platformWatch(), source);
     const edited = join(root, "src", "pkg_0", "m.py");
     looked.on = true;
 
@@ -239,27 +251,75 @@ describe("a shell command's result reads the session folder by its change notice
     ]);
   });
 
+  it("shares the scan of another checkout when a bridge reopens and the old scanner retires during its baseline", async () => {
+    const parent = join(await workspace(), "src");
+    const main = join(parent, "pkg_0");
+    const second = join(parent, "second");
+    const third = join(parent, "third");
+    commitAll(main);
+    for (const root of [second, third]) git(main, "worktree", "add", "--quiet", "--detach", root);
+    const repository = new RepositoryWorktreeWalks({ gapMs: 0, treeWatch: platformWatch() });
+    const open = async (root: string, id: string) => {
+      const rules = { ...auditor(async (_, batch) => response(batch)), ...checkoutsAt(root, [main]) };
+      const bridge = new CodeRuleBridge(root, rules, {
+        readers: repository.readers, worktreeWalks: () => repository.of(main), checkouts: workingIn(main),
+      });
+      bridges.push(bridge);
+      await bridge.openWorkspace(id);
+      await bridge.awaitWalks();
+      return bridge;
+    };
+    const listedOnce = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      const first = await open(main, "first");
+      const returning = await open(second, "old");
+      await returning.close();
+      listed.after.set(second, () => { listedOnce.resolve(); return release.promise; });
+      await returning.openWorkspace("new");
+      await Promise.race([listedOnce.promise, returning.settleWalk().then(() => { throw new Error("Baseline did not list the checkout"); })]);
+      await first.close();
+      listed.folders.length = 0;
+      await open(third, "third");
+      expect(listed.folders).toContain(main);
+      expect(returning.observedDigest("../pkg_0/m.py")).toBeUndefined();
+
+      listed.folders.length = 0;
+      release.resolve();
+      await returning.settleWalk();
+      await returning.settleWorktreeWalk();
+      expect(listed.folders).not.toContain(main);
+      expect(returning.observedDigest("../pkg_0/m.py")).toBe(createHash("sha256").update("def pkg_0():\n    return 1\n").digest("hex"));
+    } finally {
+      release.resolve();
+      await Promise.all(bridges.map(bridge => bridge.close()));
+      repository.close();
+    }
+  });
+
   it("reports at a tool-free Stop a folder that became unreadable during another Stop's scan", async () => {
     const root = await workspace();
     const locked = join(root, "src", "pkg_0");
     await unlink(join(locked, "m.py"));
-    const { bridge } = await opened(root, platformWatch(), false);
+    const watch = platformWatch();
+    const { bridge } = await opened(root, watch, "tool-free Stop");
+    // Force one whole pass without adding folders to watch or making a tool call.
+    watch.lose(root);
     const drained = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     listed.after.set(locked, async () => {
       drained.resolve();
       await release.promise;
     });
-    const stopping = bridge.checkpoint("turn");
+    const stopping = bridge.awaitWalks();
     try {
       expect(await Promise.race([drained.promise.then(() => "listed"), stopping.then(() => "answered")])).toBe("listed");
       listed.denied.add(locked);
-      // A subagent's Stop asks for both walks before waiting for them.
-      const alsoStopping = bridge.awaitWalks();
+      const late = bridge.checkpoint("turn");
       release.resolve();
-      const [answer] = await Promise.all([stopping, alsoStopping]);
+      const answer = await late;
       expect(answer.failures).toEqual([{
-        clauseId: "source-discovery", code: "source-incomplete", message: "src/pkg_0: EACCES: permission denied, opendir", stage: "scan",
+        clauseId: "source-discovery", code: "source-incomplete", message: "src/pkg_0: EACCES: permission denied", stage: "scan",
       }]);
     } finally {
       release.resolve();

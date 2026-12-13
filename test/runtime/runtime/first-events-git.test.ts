@@ -1,5 +1,4 @@
 import * as childProcess from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -236,95 +235,41 @@ describe("a repository's first events in a daemon", () => {
     const watch = new StampTreeWatch({ byFolder: process.platform === "linux" });
     const worktreeWalks = new RepositoryWorktreeWalks({ gapMs: 0, treeWatch: watch });
     const runtime = new RerailRuntime({ storageRoot: join(root, "sessions"), databasePath, workspaceRoot: cwd, autostart: false, embedder: testEmbedder, worktreeWalks, discoveryWaitMs: Infinity });
-    const sharedWalk = vi.spyOn(worktreeWalks, "of");
-    const opened = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
-    const opendir = vi.mocked(fs.opendir);
-    const { opendir: realOpendir } = await vi.importActual<typeof fs>("node:fs/promises");
-    let lookupsAtBaseline: number | undefined;
-    opendir.mockImplementation(async (...args) => {
-      if (args[0] === cwd) lookupsAtBaseline ??= sharedWalk.mock.calls.length;
-      return await realOpendir(...args);
+    const lookup = worktreeWalks.of.bind(worktreeWalks);
+    const unclaimed: string[] = [];
+    const sharedWalk = vi.spyOn(worktreeWalks, "of").mockImplementation(id => {
+      const walk = lookup(id);
+      const watch = vi.spyOn(walk, "watch");
+      const before = watch.mock.calls.length;
+      // Another session can retire this scanner as soon as the caller yields without registering.
+      queueMicrotask(() => {
+        if (watch.mock.calls.length === before) unclaimed.push(id);
+        watch.mockRestore();
+      });
+      return walk;
     });
+    const opened = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
+    const listings = () => [...vi.mocked(fs.opendir).mock.calls, ...vi.mocked(fs.readdir).mock.calls].filter(([path]) => path === cwd).length;
     try {
       const sessionId = "first-result";
       await runtime.ingest({ kind: "session-start", eventId: "first-start", session: { host: "claude-code", sessionId, cwd } });
       await runtime.codeRulesOpened(sessionId);
       await openedBridge(opened, sessionId).settleWalk();
-      const before = opendir.mock.calls.length;
+      expect(sharedWalk).toHaveBeenCalled();
+      expect(unclaimed).toEqual([]);
+      const before = listings();
       audited.calls.length = 0;
       const tool = { sessionId, toolCallId: "shell", toolName: "Bash", input: { command: "python3 write.py" }, cwd };
       await runtime.ingest({ kind: "call", eventId: "first-call", ...tool, effect: effectOf(tool.toolName, tool.input) });
       writeFileSync(join(cwd, "app.py"), "print(1)\n");
       await runtime.ingest({ kind: "result", eventId: "first-result", ...tool, output: "" });
-      expect({ lookupsAtBaseline, resultListings: opendir.mock.calls.slice(before).filter(([path]) => path === cwd).length }).toEqual({
-        lookupsAtBaseline: 0, resultListings: 0,
-      });
+      expect(listings() - before).toBe(0);
       expect(audited.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).toEqual(["app.py"]);
     } finally {
       opened.mockRestore();
       sharedWalk.mockRestore();
-      opendir.mockReset();
       await runtime.dispose();
       worktreeWalks.close();
-    }
-  });
-
-  it("shares the scan of another checkout when a session closes during a new session's baseline", { timeout: 30_000 }, async () => {
-    const { root, checkouts, databasePath } = startedRepository(2);
-    const [main, second, third] = checkouts as [string, string, string];
-    setUpTestRepository(main, { library: [{ kind: "code", rule: printRule }] }, databasePath);
-    const worktreeWalks = new RepositoryWorktreeWalks({ gapMs: 0, treeWatch: new StampTreeWatch({ byFolder: process.platform === "linux" }) });
-    const runtime = new RerailRuntime({ storageRoot: join(root, "sessions"), databasePath, workspaceRoot: main, autostart: false, embedder: testEmbedder, worktreeWalks, discoveryWaitMs: Infinity });
-    const opens = async (sessionId: string, cwd: string): Promise<void> => {
-      await runtime.ingest({ kind: "session-start", eventId: `${sessionId}-start`, session: { host: "claude-code", sessionId, cwd } });
-      await runtime.codeRulesOpened(sessionId);
-    };
-    const stops = (sessionId: string, eventId: string) => runtime.ingest({ kind: "agent-stop", eventId, sessionId, agentId: "helper" });
-    const visits = async (sessionId: string): Promise<void> => {
-      const call = { sessionId, toolCallId: `${sessionId}-visit`, toolName: "Bash", input: { command: "pwd" }, cwd: main };
-      await runtime.ingest({ kind: "call", eventId: `${sessionId}-call`, ...call, effect: effectOf(call.toolName, call.input) });
-      await runtime.ingest({ kind: "result", eventId: `${sessionId}-result`, ...call, output: "" });
-    };
-    const listing = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const opened = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
-    const opendir = vi.mocked(fs.opendir);
-    const { opendir: realOpendir } = await vi.importActual<typeof fs>("node:fs/promises");
-    const mainListings = (): number => opendir.mock.calls.filter(([path]) => path === main).length;
-    try {
-      await opens("first", main);
-      await stops("first", "first-stop");
-      opendir.mockImplementation(async (...args) => {
-        if (args[0] === second) {
-          listing.resolve();
-          await release.promise;
-        }
-        return await realOpendir(...args);
-      });
-      await opens("second", second);
-      await listing.promise;
-      await runtime.closeSession("first");
-      await opens("third", third);
-      // Both sessions have worked in the first checkout, which no longer has a reader of its own.
-      const before = mainListings();
-      await visits("third");
-      await stops("third", "third-stop");
-      const scannedByThird = mainListings();
-      expect(scannedByThird).toBeGreaterThan(before);
-      const secondBridge = openedBridge(opened, "second");
-      expect(secondBridge.observedDigest("../main/app.py")).toBeUndefined();
-
-      release.resolve();
-      await visits("second");
-      await stops("second", "second-stop");
-      expect(mainListings() - scannedByThird).toBe(0);
-      expect(secondBridge.observedDigest("../main/app.py")).toBe(createHash("sha256").update("def total(value):\n    return value * 2\n").digest("hex"));
-    } finally {
-      release.resolve();
-      opened.mockRestore();
-      await runtime.dispose();
-      worktreeWalks.close();
-      opendir.mockReset();
     }
   });
 
