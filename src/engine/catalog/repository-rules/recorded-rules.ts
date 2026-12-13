@@ -23,7 +23,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { and, asc, desc, eq } from "drizzle-orm";
-import { withinCheckout } from "../checkout-control.js";
+import { checkoutRecords } from "../checkouts/checkout-removal.js";
 import { withoutBusyWait, type RerailDatabase } from "../../storage/database.js";
 import { isBusy } from "../../storage/sqlite-wal.js";
 import { checkoutRuleFiles, checkouts } from "../../storage/schema.js";
@@ -62,6 +62,7 @@ export interface RecordedRepositoryRule {
 
 /** Per database file and checkout: the checkout's own catalog as last recorded, so an unchanged folder writes nothing. */
 const lastRecorded = new Map<string, RuleCatalog>();
+checkoutRecords(lastRecorded, key => key.slice(key.indexOf("\0") + 1));
 
 /** Whether the recording memo still holds a catalog for this checkout, without reading its folder. */
 export function holdsRecordedCatalog(databasePath: string, checkoutPath: string): boolean {
@@ -363,14 +364,6 @@ export class RecordedRuleCache {
       this.#files.set(key, files);
     }
     return files;
-  }
-
-  /** Release the own catalogs under a missing folder without discarding the repository's shared rules. */
-  forgetUnder(root: string): void {
-    const prefix = `${this.#db.$client.name}\0`;
-    for (const key of lastRecorded.keys()) {
-      if (key.startsWith(prefix) && withinCheckout(root, key.slice(prefix.length))) lastRecorded.delete(key);
-    }
   }
 
   forget(repositoryKey: RepositoryKey): void {

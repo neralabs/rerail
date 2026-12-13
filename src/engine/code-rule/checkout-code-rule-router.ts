@@ -328,7 +328,6 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
     for (const [path, lane] of this.#lanes) if (withinCheckout(root, path)) this.#closeLane(lane);
     for (const kept of [this.#eligibility, this.#answeredByOthers]) forgetPathsUnder(kept, root);
     this.#forgetGitIgnoresUnder(root);
-    this.#options.catalogs.forget(root);
     this.#options.owners.forgetCheckout(root);
   }
 

@@ -10,12 +10,11 @@ import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { loadRuleCatalog } from "../catalog/rule-catalog.js";
 import { ruleFilesGeneration, withRuleFilesRead } from "../rr/rr-rule-reads.js";
 import { conversationRulesEnabled } from "../experimental-features.js";
-import { forgetWorktreeCatalog, worktreeRuleCatalog } from "../catalog/worktree-pack.js";
-import { forgetListedPackCatalog, sessionRuleCatalog } from "../catalog/packs-file/checkout-packs.js";
+import { worktreeRuleCatalog } from "../catalog/worktree-pack.js";
+import { sessionRuleCatalog } from "../catalog/packs-file/checkout-packs.js";
 import { RecordedRuleCache } from "../catalog/repository-rules/recorded-rules.js";
-import { forgetWorktreeRuleReadings } from "../catalog/rerail-rules/created-rerail-rule.js";
-import { forgetRecordsFoldersUnder } from "../storage/ledger-paths.js";
-import { forgetPathsUnder, physicalPath } from "../catalog/checkout-control.js";
+import { physicalPath } from "../catalog/checkout-control.js";
+import { checkoutRecords } from "../catalog/checkouts/checkout-removal.js";
 import { CheckoutOwners, type CheckoutOwner } from "../catalog/checkout-owner.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
 import { reportQuarantinedRule, type QuarantinedRule } from "../catalog/rule-quarantine.js";
@@ -823,6 +822,7 @@ export class CheckoutCatalogs {
   readonly #listedPacks: boolean;
   readonly #capabilities: CodeRuleCapabilities;
   readonly #entries = new Map<string, CheckoutEntry>();
+  readonly #stopFollowingRemovals: () => void;
   readonly #recordedCheckoutsVersion: () => string;
   readonly #recorded: RecordedCheckouts;
   readonly #configurationVersion: () => string;
@@ -844,6 +844,7 @@ export class CheckoutCatalogs {
     this.#recorded = recordedCheckoutsReader(this.database);
     this.#configurationVersion = ruleConfigurationVersionReader(this.database);
     this.#recordedRules = new RecordedRuleCache(this.database);
+    this.#stopFollowingRemovals = checkoutRecords(this.#entries);
   }
 
   /**
@@ -942,16 +943,6 @@ export class CheckoutCatalogs {
     return entry.catalog;
   }
 
-  /** Releases cached catalogs and their inputs after a checkout's folder disappears. The recorded checkout stays. */
-  forget(root: string): void {
-    forgetPathsUnder(this.#entries, root);
-    forgetListedPackCatalog(root);
-    forgetWorktreeCatalog(root);
-    this.#recordedRules.forgetUnder(root);
-    forgetWorktreeRuleReadings(root);
-    forgetRecordsFoldersUnder(root);
-  }
-
   /** Whether `root`'s catalog is built and held here, the one `catalog` gives without compiling. */
   holdsCatalog(root: string): boolean {
     return this.#entries.get(root)?.catalog !== undefined;
@@ -1048,6 +1039,7 @@ export class CheckoutCatalogs {
 
   close(): void {
     this.#closed = true;
+    this.#stopFollowingRemovals();
     this.#entries.clear();
     this.database.$client.close();
   }

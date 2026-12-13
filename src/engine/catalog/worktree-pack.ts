@@ -10,7 +10,7 @@ import { lstatSync, type Dirent, type Stats } from "node:fs";
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { ZodError } from "zod";
-import { withinCheckout } from "./checkout-control.js";
+import { checkoutRecords } from "./checkouts/checkout-removal.js";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import { compareDeterministicStrings, stableJsonText } from "../stable-json.js";
 import type { RrDescription } from "../rr/rr-runner.js";
@@ -603,6 +603,7 @@ const worktreeCatalogs = new Map<string, {
   readonly catalog: RuleCatalog;
   readonly snapshot: CheckoutRuleSnapshot;
 }>();
+checkoutRecords(worktreeCatalogs, key => key.split("\0", 1)[0]!);
 
 /** Origin of every `worktree`-pack rule in a catalog built by {@link worktreeRuleCatalog} or {@link recordedRuleCatalog}. */
 const catalogRuleOrigins = new WeakMap<RuleCatalog, ReadonlyMap<string, WorktreeRuleOrigin>>();
@@ -663,13 +664,6 @@ export function readCheckoutRuleSnapshot(
     ownFileIds: new Map(),
     unreadableFolder: directoryExists(worktreeRulesDirectory(checkoutRoot)),
   };
-}
-
-export function forgetWorktreeCatalog(root: string): void {
-  for (const key of worktreeCatalogs.keys()) {
-    const checkout = key.split("\0", 1)[0]!;
-    if (withinCheckout(root, checkout)) worktreeCatalogs.delete(key);
-  }
 }
 
 /**

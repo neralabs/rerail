@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import { forgetPathsUnder } from "../checkout-control.js";
+import { checkoutRecords } from "../checkouts/checkout-removal.js";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
 import { entryBudget, listRulesFolder, TooManyRuleEntriesError } from "../rule-documents.js";
@@ -30,10 +30,7 @@ import {
 
 /** Each checkout's catalog as last built, with the installed catalog and the stamp of the files it was read from. */
 const checkoutCatalogs = new Map<string, { readonly installed: RuleCatalog; readonly stamp: string; readonly catalog: RuleCatalog }>();
-
-export function forgetListedPackCatalog(root: string): void {
-  forgetPathsUnder(checkoutCatalogs, root);
-}
+checkoutRecords(checkoutCatalogs);
 
 /** `path`'s stamp, or `-` when nothing is there. A symbolic link is stamped, never followed. */
 function pathStamp(path: string): string {

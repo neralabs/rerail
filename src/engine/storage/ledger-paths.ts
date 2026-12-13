@@ -5,7 +5,7 @@ import { replaceLedgerFile } from "../file-replace/async.js";
 import { openNoFollow } from "../no-follow.js";
 import { type FoundFolderRepair, keepFolderPrivate, keepFoundFolderPrivate, type PrivateMachine, type RepairEnd, shareLikeParent } from "./private-files.js";
 import { dirname, resolve, sep } from "node:path";
-import { forgetPathsUnder } from "../catalog/checkout-control.js";
+import { checkoutRecords } from "../catalog/checkouts/checkout-removal.js";
 
 /**
  * Session records default to `<checkout>/.rerail/sessions`, a path the repository controls: a committed `.rerail` or
@@ -130,10 +130,7 @@ interface KeptRecordsFolder {
 
 /** The session records folders this process keeps private, each until its repair fails in a way that may pass. */
 const keptRecordsFolders = new Map<string, KeptRecordsFolder>();
-
-export function forgetRecordsFoldersUnder(root: string): void {
-  forgetPathsUnder(keptRecordsFolders, root);
-}
+checkoutRecords(keptRecordsFolders);
 
 /** The session records folder on `directory`, the one just below the innermost `.rerail`; undefined when there is none. */
 function recordsFolderOf(directory: string): string | undefined {

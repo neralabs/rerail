@@ -26,7 +26,7 @@ import {
   recordedCheckoutsVersionReader,
 } from "../../../src/engine/catalog/repository-registry.js";
 import { declaredSubmodulePaths, keptSubmoduleCount } from "../../../src/engine/catalog/checkouts/declared-submodules.js";
-import { keptAnswerCounts, outsideGit, repositoryIdentityLocation } from "../../../src/engine/catalog/repository-identity.js";
+import { keptAnswerCounts, outsideGit, repositoryIdentityLocation, worktreeRegistry } from "../../../src/engine/catalog/repository-identity.js";
 import { setUpRepository } from "../../../src/engine/catalog/rule-configuration.js";
 import { holdsRecordedCatalog, recordCheckoutRules } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -913,12 +913,14 @@ describe("the repository registry", () => {
       declaredSubmodulePaths(worktree);
       expect(keptSubmoduleCount()).toBe(before + 1);
       const held = keptAnswerCounts();
+      worktreeRegistry(join(worktree, ".rerail"));
+      expect(keptAnswerCounts().gitAcceptances).toBe(held.gitAcceptances + 1);
       git(main, "worktree", "remove", "--force", worktree);
 
       expect(await pruneCheckouts(database)).toEqual([worktree]);
       expect.soft(keptSubmoduleCount()).toBe(before);
       expect.soft(keptAnswerCounts().heldTopLevels).toBe(held.heldTopLevels - 1);
-      expect.soft(keptAnswerCounts().gitAcceptances).toBe(held.gitAcceptances - 1);
+      expect.soft(keptAnswerCounts().gitAcceptances).toBe(held.gitAcceptances);
       expect(catalogs.holdsCatalog(worktree)).toBe(false);
       expect(catalogs.catalog(main)).toBe(live);
       expect(holdsRecordedCatalog(database.$client.name, worktree)).toBe(false);

@@ -1,1 +1,1 @@
-When a linked worktree disappears, Rerail releases its rule checks from sessions that reached into it. A session that started there still follows its own lifetime. If you add a worktree back at the same path, Rerail checks new edits there again.
+When you remove a linked worktree, Rerail stops watching it for sessions that worked there from another checkout. Checks in other folders keep running. If you add the worktree back at the same path, Rerail checks new edits there again.

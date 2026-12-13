@@ -14,6 +14,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { linkNewFileSync } from "../file-replace.js";
 import { checkoutRealpath, physicalPath, storedForm, storedPath } from "./checkout-control.js";
+import { checkoutRecords } from "./checkouts/checkout-removal.js";
 import {
   filePlacementInputs,
   forgetGoneConfigs,
@@ -94,6 +95,7 @@ function locatedFrom(requested: string, result: GitResult | undefined, none: "ou
  * in its {@link storedForm} too, read with the placement inputs ({@link forgetGone}).
  */
 const heldTopLevels = new Map<string, HeldTopLevel>();
+checkoutRecords(heldTopLevels);
 
 /** Git's answer for a folder it took for its own checkout's top level, kept under that folder's placement inputs ({@link heldTopLevels}). */
 interface HeldTopLevel {
@@ -751,6 +753,7 @@ function keptUnstamped(requested: string): boolean {
  * is held takes one too ({@link keptBelowTop}), and only reads it.
  */
 const gitAcceptances = new Map<string, GitAcceptance>();
+checkoutRecords(gitAcceptances);
 
 /** Git's acceptance of a folder, kept for the worktree registry ({@link gitAcceptances}). */
 interface GitAcceptance {
