@@ -4419,9 +4419,8 @@ export class CodeRuleBridge {
   }
 
   #sharedWorktreeWalks(): WorktreeWalks {
-    // A walk given as a function is taken now, at the first walk, so the repository's walk this session joins is the one
-    // its other sessions watch then, not one dropped since the session opened.
-    if (typeof this.#worktreeWalks === "function") this.#worktreeWalks = this.#worktreeWalks();
+    // Keep the lookup for each new registration. The last watcher can leave and retire the walk between sessions.
+    if (typeof this.#worktreeWalks === "function") return this.#worktreeWalks();
     this.#worktreeWalks ??= new WorktreeWalks(this.#worktreeWalkGapMs === undefined ? {} : { gapMs: this.#worktreeWalkGapMs });
     return this.#worktreeWalks;
   }
