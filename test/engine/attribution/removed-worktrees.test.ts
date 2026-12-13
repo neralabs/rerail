@@ -5,6 +5,7 @@ import { holdsRecordedCatalog, SIBLING_READ_INTERVAL_MS } from "../../../src/eng
 import { heldWorktreeCatalogs } from "../../../src/engine/catalog/worktree-pack.js";
 import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { WorktreeWalks } from "../../../src/engine/code-rule/worktree-walks.js";
 import { GitIgnoreMatchers } from "../../../src/engine/native/git-ignore-matchers.js";
 import { openRerailDatabase, recordCheckout } from "../../../src/engine/index.js";
 import { setCheckoutStarted } from "../../../src/runtime/index.js";
@@ -277,18 +278,17 @@ it("watches a reached worktree again when its folder returns without a new call 
 
 it("keeps a reached worktree registered when checking its folder returns EPERM", { timeout: 60_000 }, async () => {
   const s = open = await scene();
+  const watching = vi.spyOn(WorktreeWalks.prototype, "watch");
   const a = await s.session("a", s.main);
   const [root] = s.worktrees;
   await a.write(join(root, "src", "app.py"), BREAKS);
   await s.settle();
 
-  // A separate reader owns the walk, so no later folder identity check can stand in for admission.
-  const b = await s.session("b", root);
+  // Ask only for admission. The later source scan and Git owner reads also look up the folder.
+  const watcher = watching.mock.calls[0]![0];
   folderLookup.denied = root;
-  await a.turnEnd();
-  await s.settle();
+  await watcher.prepare?.();
+  expect(watcher.start()?.worktrees).toEqual(new Set());
   expect(folderLookup.refused).toBe(root);
-  delete folderLookup.denied;
-  await b.end();
   expect(s.watched()).toEqual([s.main, root]);
 });
