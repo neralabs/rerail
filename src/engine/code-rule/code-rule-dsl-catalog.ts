@@ -947,6 +947,7 @@ export class CheckoutCatalogs {
     forgetPathsUnder(this.#entries, root);
     forgetListedPackCatalog(root);
     forgetWorktreeCatalog(root);
+    this.#recordedRules.forgetUnder(root);
     forgetWorktreeRuleReadings(root);
     forgetRecordsFoldersUnder(root);
   }

@@ -22,7 +22,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
+import { withinCheckout } from "../checkout-control.js";
 import { withoutBusyWait, type RerailDatabase } from "../../storage/database.js";
 import { isBusy } from "../../storage/sqlite-wal.js";
 import { checkoutRuleFiles, checkouts } from "../../storage/schema.js";
@@ -94,13 +95,17 @@ export interface CheckoutOnDisk {
   readonly main: boolean;
 }
 
+/** Shared rules come only from main checkouts. Select them before looking up any folder on disk. */
+function acceptedOnDisk(db: Pick<RerailDatabase, "select">, repositoryKey: RepositoryKey, scope: "main" | "all"): CheckoutOnDisk[] {
+  return db.select({ checkoutPath: checkouts.checkoutPath, main: checkouts.main }).from(checkouts)
+    .where(and(eq(checkouts.repositoryKey, repositoryKey), eq(checkouts.accepted, true), scope === "main" ? eq(checkouts.main, true) : undefined))
+    .orderBy(desc(checkouts.main), asc(checkouts.createdAt), asc(checkouts.checkoutPath)).all()
+    .filter(row => isDirectory(row.checkoutPath));
+}
+
 /** The accepted checkouts of `repositoryKey` whose folders are on disk, main checkouts first, each by when it was recorded. */
 export function checkoutsOnDisk(db: Pick<RerailDatabase, "select">, repositoryKey: RepositoryKey): CheckoutOnDisk[] {
-  const found = db.select({ checkoutPath: checkouts.checkoutPath, main: checkouts.main }).from(checkouts)
-    .where(and(eq(checkouts.repositoryKey, repositoryKey), eq(checkouts.accepted, true)))
-    .orderBy(asc(checkouts.createdAt), asc(checkouts.checkoutPath)).all()
-    .filter(row => isDirectory(row.checkoutPath));
-  return [...found.filter(each => each.main), ...found.filter(each => !each.main)];
+  return acceptedOnDisk(db, repositoryKey, "all");
 }
 
 /**
@@ -108,7 +113,7 @@ export function checkoutsOnDisk(db: Pick<RerailDatabase, "select">, repositoryKe
  * rows run elsewhere, in that order, and the first is where a rules dump's import writes them (`rule-bootstrap.ts`).
  */
 export function mainCheckoutsOnDisk(db: Pick<RerailDatabase, "select">, repositoryKey: RepositoryKey): string[] {
-  return checkoutsOnDisk(db, repositoryKey).filter(each => each.main).map(each => each.checkoutPath);
+  return acceptedOnDisk(db, repositoryKey, "main").map(each => each.checkoutPath);
 }
 
 function recordedDocumentOf(loaded: LoadedOwnRuleFile): RecordedRuleDocument | undefined {
@@ -358,6 +363,14 @@ export class RecordedRuleCache {
       this.#files.set(key, files);
     }
     return files;
+  }
+
+  /** Release the own catalogs under a missing folder without discarding the repository's shared rules. */
+  forgetUnder(root: string): void {
+    const prefix = `${this.#db.$client.name}\0`;
+    for (const key of lastRecorded.keys()) {
+      if (key.startsWith(prefix) && withinCheckout(root, key.slice(prefix.length))) lastRecorded.delete(key);
+    }
   }
 
   forget(repositoryKey: RepositoryKey): void {
