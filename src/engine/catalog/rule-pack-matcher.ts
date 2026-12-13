@@ -332,6 +332,8 @@ function translateGlob(glob: string): string {
   return pattern;
 }
 
+// Rules share compiled expressions for up to 512 distinct glob lists.
+// When full, the cache drops the oldest entry by insertion order, not by last use.
 const MAX_GLOB_PATTERNS = 512;
 const globPatternCache = new Map<string, RegExp>();
 
