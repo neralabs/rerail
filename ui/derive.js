@@ -86,6 +86,9 @@ export const riskLabel = risk => RISK_LABEL[risk] ?? risk;
  */
 export const isRunning = stored => stored.enabled && !stored.configError && !stored.inactive;
 
+/** Whether Rerail turned the rule off because a run of it passed its budget (decision 0796): the person's setting keeps it on. */
+export const isBudgetStopped = stored => stored.inactive?.code === "budget-stop";
+
 /** Why a rule switched on runs nowhere, in a sentence; null when it runs, or is off. */
 export function notRunningReason(stored) {
   if (!stored.enabled) return null;

@@ -1,1 +1,0 @@
-Rules in a main checkout's `.rerail/rules/` now run in every checkout of that repository on this computer, committed or not (starting in a worktree registers `main` automatically); worktree-only rules stay local until merged. `rerail rules export` and `import [--replace]` carry them. The dashboard's repository menu scopes rules, violations, sessions, and activity by checkout.

@@ -33,7 +33,8 @@ import {
 import { ApiError, invokeOperation, type Operation, type RerailApiStores } from "./operation.js";
 import { eventRecordSchema, auditRecordSchema, presentationPreferenceSchema } from "./operations.js";
 import { deciderSchema, effectiveRuleSchema, libraryRuleRecordSchema, repositorySummarySchema } from "./repository-contracts.js";
-import { checkoutAt, checkoutRuleCatalog, repositoryKeyOf } from "./repository-operations.js";
+import { checkoutAt, checkoutRuleCatalog, repositoryKeyOf, stoppedCheckoutsDigest } from "./repository-operations.js";
+import { budgetStopsVersion } from "../engine/rr/rr-over-budget.js";
 import { mountChangeStream } from "./change-stream.js";
 import { sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
@@ -441,7 +442,10 @@ export function createRerailApi(
           // digest reads after recording them.
           const checkout = typeof input.checkout === "string" ? checkoutAt(stores, input.checkout, false).checkout : undefined;
           const repositoryKey = checkout === undefined && typeof input.repository === "string" ? repositoryKeyOf(stores, input.repository) : undefined;
-          const digest = checkoutRuleCatalog(stores, checkout, repositoryKey).digest;
+          // `.rerail` rules Rerail turned off for their budget (decision 0796) are kept apart from the database.
+          // The repository view also reads, for a rule turned off, each checkout that turned it off as it holds it now.
+          const stopped = repositoryKey === undefined ? "" : stoppedCheckoutsDigest(stores, repositoryKey);
+          const digest = `${checkoutRuleCatalog(stores, checkout, repositoryKey).digest}:${budgetStopsVersion()}:${stopped}`;
           const unchanged = conditional(entityTag(operation.id, instanceSalt, normalizedInput(input), stores.dataVersion(), digest));
           if (unchanged !== undefined) return unchanged;
         }

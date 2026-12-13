@@ -683,7 +683,7 @@ figure{margin:14px 0 0}figcaption{font-size:12px;font-weight:600;color:var(--mut
 .history tbody th.journey{vertical-align:top;min-width:240px;max-width:340px;font-weight:400}.history th.journey .cellnote{display:block;margin-top:2px}
 .history tbody th.os{font-weight:400;font-size:12px;color:var(--muted-foreground);white-space:nowrap;min-width:0;max-width:none;vertical-align:middle}
 .history .strip{display:flex;gap:3px}.history .strip .sq{width:14px;height:14px;border-radius:3px;flex:none}.history .strip .sq .ico{width:10px;height:10px}
-.history td.then{padding:3px 4px 3px 12px}.history td.then .strip{gap:1px}.history td.then .strip .sq{width:6px;border-radius:1.5px}.history td.then .strip .sq .ico{display:none}.history td.then .sq.worse{box-shadow:0 4px 0 -1px var(--stuck)}
+.history td.release,.history th.release{box-shadow:inset -1px 0 0 var(--border);padding-right:12px}.history td.then{padding:3px 4px 3px 12px}.history td.then .strip{gap:1px}.history td.then .strip .sq{width:6px;border-radius:1.5px}.history td.then .strip .sq .ico{display:none}.history td.then .sq.worse{box-shadow:0 4px 0 -1px var(--stuck)}
 .history .frozen{position:sticky;z-index:1;box-sizing:border-box;background:var(--card)}.history thead .frozen{z-index:3;background:var(--background)}
 .history .frozen.journey{left:0;width:250px;min-width:250px;max-width:250px}.history .frozen.os{left:250px;width:96px;min-width:96px;max-width:96px}
 .history .frozen.now{left:346px;background:color-mix(in srgb,var(--brand) 6%,var(--card));box-shadow:inset -1px 0 0 var(--border)}.history thead .frozen.now{background:color-mix(in srgb,var(--brand) 10%,var(--background))}
@@ -795,27 +795,29 @@ export function reviewsOf(specs: readonly JourneySpec[], records: readonly Revie
 interface Column {
   /** This run's column links each square to its step's card; an earlier run's to that run's page. */
   current: boolean;
+  /** The latest release's run, the column right after this run's: what a square is compared with for the regression ring. */
+  release: boolean;
   run: { runUrl?: string; commit?: string; branch?: string; builtAt: string };
   /** The core version its records are of, such as `0.2.7-main.g4d417f3`; each, should they differ; none without records. */
   versions: string[];
   verdicts: Map<string, Map<string, StepVerdict[]>>;
 }
 
-function columnOf(reviews: readonly JourneyReview[], platforms: readonly string[], current: boolean, run: Column["run"]): Column {
+function columnOf(reviews: readonly JourneyReview[], platforms: readonly string[], current: boolean, run: Column["run"], release = false): Column {
   const verdicts = new Map(
     reviews.map((review) => [review.spec.id, new Map(platformViews(review, platforms).flatMap((view) => (view.verdicts === undefined ? [] : [[view.platform, view.verdicts] as const])))] as const),
   );
   const versions = [...new Set(reviews.flatMap((review) => [review.primary, ...review.others].map((record) => record.core)))];
-  return { current, run, versions, verdicts };
+  return { current, release, run, versions, verdicts };
 }
 
 /** A column's heading: when it ran, linking to the run, and the version it tested, with its branch when that is not main. */
 function columnHead(column: Column): string {
-  const when = column.current ? "This run" : shortTime(column.run.builtAt);
+  const when = column.current ? "This run" : column.release ? "Latest release" : shortTime(column.run.builtAt);
   const linked = column.run.runUrl === undefined || column.current ? escapeHtml(when) : `<a href="${escapeHtml(column.run.runUrl)}">${escapeHtml(when)}</a>`;
   const branch = column.run.branch === undefined || column.run.branch === "main" ? "" : column.run.branch;
-  const under = [column.current ? shortTime(column.run.builtAt) : "", ...column.versions, branch].filter((part) => part !== "").map(escapeHtml).join("<br>");
-  return `<th scope="col" class="run${column.current ? " now frozen" : ""}"${branch === "" ? "" : ` title="${escapeHtml(branch)}"`}>${linked}<small>${under}</small></th>`;
+  const under = [column.current || column.release ? shortTime(column.run.builtAt) : "", ...column.versions, branch].filter((part) => part !== "").map(escapeHtml).join("<br>");
+  return `<th scope="col" class="run${column.current ? " now frozen" : column.release ? " release" : ""}"${branch === "" ? "" : ` title="${escapeHtml(branch)}"`}>${linked}<small>${under}</small></th>`;
 }
 
 /** What a square's tooltip says happened at a step. */
@@ -827,18 +829,18 @@ function squareWhat(verdict: StepVerdict): string {
 
 /**
  * A step's square in one run, coloured by its score there, with what happened in its tooltip. It is ringed when the
- * step reads worse than in the nearest earlier run that reached it: a regression.
+ * step reads worse than in the latest release's run (`release`, its verdict and version): a regression.
  */
-function historySquare(spec: JourneySpec, index: number, platform: string, column: Column, verdict: StepVerdict | undefined, earlier: StepVerdict | undefined): string {
+function historySquare(spec: JourneySpec, index: number, platform: string, column: Column, verdict: StepVerdict | undefined, release: { verdict: StepVerdict; version: string } | undefined): string {
   const step = spec.steps[index]!;
-  const where = `${platformName(platform)}${column.current ? "" : `, ${shortTime(column.run.builtAt)}`}`;
+  const where = `${platformName(platform)}${column.current ? "" : column.release ? ", latest release" : `, ${shortTime(column.run.builtAt)}`}`;
   if (verdict === undefined) {
     const name = escapeHtml(`${index + 1}. ${step.title} (${where}): no data`);
     return `<i class="sq none" title="${name}" aria-label="${name}"></i>`;
   }
   const ran = !isBlank(verdict);
-  const worse = ran && earlier !== undefined && verdict.score < earlier.score;
-  const name = escapeHtml(`${index + 1}. ${step.title} (${where}): ${squareWhat(verdict)}${worse ? ", worse than the last run that reached it" : ""}`);
+  const worse = ran && release !== undefined && verdict.score < release.verdict.score;
+  const name = escapeHtml(`${index + 1}. ${step.title} (${where}): ${squareWhat(verdict)}${worse ? `, worse than in ${release.version}, the latest release` : ""}`);
   const glyph = ran ? icon(FEELINGS[verdict.tone].icon) : "";
   const classes = `sq ${ran ? `s${verdict.tone}` : "none"}${worse ? " worse" : ""}`;
   const href = column.current ? `${pageFile(spec.id)}#step-${index + 1}` : column.run.runUrl;
@@ -848,13 +850,14 @@ function historySquare(spec: JourneySpec, index: number, platform: string, colum
 /** The step's verdict on `platform` in `column`, when the column's run has a record of the journey there. */
 const verdictIn = (column: Column, spec: JourneySpec, platform: string, index: number): StepVerdict | undefined => column.verdicts.get(spec.id)?.get(platform)?.[index];
 
-/** The nearest column right of `at` that reached the step on `platform`, for the regression ring. */
-function earlierReached(columns: readonly Column[], at: number, spec: JourneySpec, platform: string, index: number): StepVerdict | undefined {
-  for (const column of columns.slice(at + 1)) {
-    const verdict = verdictIn(column, spec, platform, index);
-    if (verdict?.record !== undefined) return verdict;
-  }
-  return undefined;
+/**
+ * The step on `platform` in the latest release's run, for the regression ring of every other column; none where that
+ * run did not reach it, or there is no such run.
+ */
+function releaseReached(columns: readonly Column[], spec: JourneySpec, platform: string, index: number): { verdict: StepVerdict; version: string } | undefined {
+  const release = columns.find((column) => column.release);
+  const verdict = release === undefined ? undefined : verdictIn(release, spec, platform, index);
+  return release === undefined || verdict?.record === undefined ? undefined : { verdict, version: release.versions.join(", ") };
 }
 
 /** Under a journey's title: how many steps need attention in this run, and how many it never reached. */
@@ -883,9 +886,9 @@ function journeyRows(spec: JourneySpec, platforms: readonly string[], columns: r
   const head = `<th scope="rowgroup" rowspan="${platforms.length}" class="journey frozen">${title}<span class="sub">${spec.steps.length} steps</span><span class="cellnote${note.bad ? " bad" : ""}">${escapeHtml(note.text)}</span></th>`;
   const rows = platforms.map((platform, row) => {
     const cells = columns
-      .map((column, at) => {
-        const squares = spec.steps.map((_, index) => historySquare(spec, index, platform, column, verdictIn(column, spec, platform, index), earlierReached(columns, at, spec, platform, index))).join("");
-        return `<td class="${column.current ? "now frozen" : "then"}"><div class="strip">${squares}</div></td>`;
+      .map((column) => {
+        const squares = spec.steps.map((_, index) => historySquare(spec, index, platform, column, verdictIn(column, spec, platform, index), column.release ? undefined : releaseReached(columns, spec, platform, index))).join("");
+        return `<td class="${column.current ? "now frozen" : column.release ? "then release" : "then"}"><div class="strip">${squares}</div></td>`;
       })
       .join("");
     return `<tr class="${row === 0 ? "first" : ""}">${row === 0 ? head : ""}<th scope="row" class="os frozen">${escapeHtml(platformName(platform))}</th>${cells}</tr>`;
@@ -895,34 +898,39 @@ function journeyRows(spec: JourneySpec, platforms: readonly string[], columns: r
 
 /**
  * The index: one table, a block of rows per reviewed journey in the overall flow's order, a row per platform in it, and
- * a column per run: this run's first, then up to {@link HISTORY_RUNS} earlier runs, newest first, each judged with this
- * run's budgets. A cell is the platform's steps in that run, a square each, so a journey reads as a tight matrix of
+ * a column per run: this run's first, then `release`, the run of the version npm's `latest` points at, which every other
+ * column is compared with for regressions, beside it, then up to {@link HISTORY_RUNS} earlier runs, newest first; each
+ * judged with this run's budgets. A cell is the platform's steps in that run, a square each, so a journey reads as a tight matrix of
  * platforms by steps, run by run. `specs` is every reviewed journey, in that order; one with no review in this run is
  * listed with no data, as is any step an earlier run did not record.
  */
-export function renderIndex(reviews: readonly JourneyReview[], specs: readonly JourneySpec[], run: RunInfo, history: readonly HistoryRun[] = []): string {
+export function renderIndex(reviews: readonly JourneyReview[], specs: readonly JourneySpec[], run: RunInfo, history: readonly HistoryRun[] = [], release?: HistoryRun): string {
   const ordered = [...specs, ...reviews.map((review) => review.spec).filter((spec) => !specs.includes(spec))];
   const reviewed = new Set(reviews.map((review) => review.spec.id));
   const records = reviews.flatMap((review) => [review.primary, ...review.others]);
   const earlier = [...history].sort((a, b) => b.builtAt.localeCompare(a.builtAt)).slice(0, HISTORY_RUNS);
-  const platforms = platformsOf([...records, ...earlier.flatMap((each) => each.records)]);
+  const platforms = platformsOf([...records, ...earlier.flatMap((each) => each.records), ...(release?.records ?? [])]);
   const columns = [
     columnOf(reviews, platforms, true, run),
+    ...(release === undefined ? [] : [columnOf(reviewsOf(ordered, release.records), platforms, false, release, true)]),
     ...earlier.map((each) => columnOf(reviewsOf(ordered, each.records), platforms, false, each)),
   ];
+  // Named from every record of the release's run, so the key names it even where none is of a journey reviewed now.
+  const releaseVersion = release === undefined ? undefined : [...new Set(release.records.map((record) => record.core))].join(", ") || "of no version";
   const shown = platforms.filter((platform) => columns.some((column) => [...column.verdicts.values()].some((byPlatform) => byPlatform.has(platform))));
   const rowsOf = shown.length === 0 ? [REFERENCE_PLATFORM] : shown;
   // Every record of a run is of one candidate; were they not, each is named, so no page passes one off as another.
   const cores = [...new Set(records.map((record) => record.core))];
   const tags = [...new Set(cores.map((core) => releaseCandidate(core).tag))];
-  const rest = earlier.length === 0 ? "" : `, then the ${earlier.length === 1 ? "run" : `${earlier.length} runs`} before it, newest first`;
+  const compared = releaseVersion === undefined ? "" : `, then the run of the latest release, ${escapeHtml(releaseVersion)}, which a square is compared with`;
+  const rest = `${compared}${earlier.length === 0 ? "" : `, then the ${earlier.length === 1 ? "run" : `${earlier.length} runs`} before this one, newest first`}`;
   const candidate =
     cores.length === 0
       ? `<h1>The overall flow, journey by journey</h1>`
       : `<h1>Release candidate ${tags.map(escapeHtml).join(", ")}</h1>
 <p class="lede">${cores.map((core) => escapeHtml(candidateLine(core))).join("<br>")} The journeys in the order a person meets them, a row per platform with a square per step: this run's first${rest}.</p>`;
   const keySquare = (tone: Tone): string => `<i class="sq s${tone}">${icon(FEELINGS[tone].icon)}</i>`;
-  const key = `<div class="key"><span>${keySquare(1)}Optimal</span><span>${keySquare(0)}Within acceptable</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed</span><span><i class="sq none"></i>Not reached, not measured or no data</span><span><i class="sq s-1 worse"></i>Worse than the last run that reached it</span></div><p class="keynote">A square shows the step's least good measure, every platform against the same budgets: optimal when every measure is, within acceptable when one only reaches acceptable (it still passed), over budget when one is over. A step with a measure the run did not record is blank, unless it failed or went over budget. A step's page shows each measure's points and the step's score. Earlier runs are judged with this run's budgets.</p>`;
+  const key = `<div class="key"><span>${keySquare(1)}Optimal</span><span>${keySquare(0)}Within acceptable</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed</span><span><i class="sq none"></i>Not reached, not measured or no data</span><span><i class="sq s-1 worse"></i>${releaseVersion === undefined ? "Worse than the latest release (no run of it to compare with)" : `Worse than the latest release, ${escapeHtml(releaseVersion)}`}</span></div><p class="keynote">A square shows the step's least good measure, every platform against the same budgets: optimal when every measure is, within acceptable when one only reaches acceptable (it still passed), over budget when one is over. A step with a measure the run did not record is blank, unless it failed or went over budget. A step's page shows each measure's points and the step's score. Earlier runs are judged with this run's budgets. A ringed square scored less than the same step on the same platform in the latest release's run: a regression against what people have now.</p>`;
   const body = `${candidate}
 ${key}
 <div class="matrix history"><table><thead><tr><th scope="col" class="journey frozen">Journey</th><th scope="col" class="os frozen"><span class="sr">Platform</span></th>${columns.map(columnHead).join("")}</tr></thead>
