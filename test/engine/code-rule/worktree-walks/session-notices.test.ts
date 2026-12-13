@@ -301,10 +301,9 @@ describe("a shell command's result reads the session folder by its change notice
     const root = await workspace();
     const locked = join(root, "src", "pkg_0");
     await unlink(join(locked, "m.py"));
-    const watch = platformWatch();
-    const { bridge } = await opened(root, watch, "tool-free Stop");
-    // Force one whole pass without adding folders to watch or making a tool call.
-    watch.lose(root);
+    const { bridge } = await opened(root, platformWatch(), "tool-free Stop");
+    // An ignore file asks for one whole pass without losing watch coverage or making a tool call.
+    await writeFile(join(root, ".gitignore"), "build/\n");
     const drained = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     listed.after.set(locked, async () => {
