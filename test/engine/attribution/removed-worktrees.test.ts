@@ -2,6 +2,7 @@ import { rename, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
+import { pruneCheckouts } from "../../../src/engine/catalog/repository-registry.js";
 import { holdsRecordedCatalog, SIBLING_READ_INTERVAL_MS } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { heldWorktreeCatalogs } from "../../../src/engine/catalog/worktree-pack.js";
 import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
@@ -16,7 +17,7 @@ import { codeRule } from "../../support/rule-configuration-builders.js";
 import { BREAKS, CLEAN, RULE, git, scene, type Scene } from "./support/attribution-scene.js";
 
 const folderLookup = vi.hoisted((): {
-  before?: (path: unknown) => void;
+  before?: (path: unknown, operation: string) => void;
   wait?: (path: unknown) => Promise<void> | undefined;
   denied?: string;
   refused?: string;
@@ -26,7 +27,7 @@ const folderLookup = vi.hoisted((): {
 function observe<Lookup extends (...args: never[]) => unknown>(lookup: Lookup, operation?: "exists" | "stat" | "async"): Lookup {
   return new Proxy(lookup, {
     apply(target, receiver: unknown, args: unknown[]) {
-      folderLookup.before?.(args[0]);
+      folderLookup.before?.(args[0], target.name);
       const wait = operation === "async" ? folderLookup.wait?.(args[0]) : undefined;
       if (wait !== undefined) return wait;
       if (folderLookup.denied === undefined || args[0] !== folderLookup.denied || operation === undefined) {
@@ -118,6 +119,7 @@ it("keeps the submodule a shell wrote in when a reached worktree leaves refresh"
   const [root] = s.worktrees;
   await a.write(join(root, "src", "app.py"), CLEAN);
   const file = join(sub, "src", "app.py");
+  const releases = vi.spyOn(GitIgnoreMatchers.prototype, "releaseRoot");
   await a.run("python3 gen.py", () => writeFile(file, BREAKS), { touches: file });
   await a.turnEnd();
   await s.settle();
@@ -130,6 +132,8 @@ it("keeps the submodule a shell wrote in when a reached worktree leaves refresh"
   await a.next();
   expect(roots).toContain(sub);
   expect(roots).not.toContain(root);
+  expect(releases.mock.calls.map(([, path]) => path)).toContain(root);
+  expect(releases.mock.calls.map(([, path]) => path)).not.toContain(sub);
 });
 
 it("leaves a running audit in the starting checkout alone when releasing a reached worktree", { timeout: 60_000 }, async () => {
@@ -192,12 +196,15 @@ it("does not look up reached worktree folders on an idle read-only hook", { time
   await a.turnEnd();
   await s.settle();
   roots.length = 0;
-  const lookedUp = new Set<unknown>();
-  folderLookup.before = path => { if (path === gone || path === live || path === s.main) lookedUp.add(path); };
+  const lookedUp = new Set<string>();
+  folderLookup.before = (path, operation) => {
+    // StampTreeWatch lists watched roots itself. Physical path resolution checks that main exists on both hooks.
+    if (typeof path !== "string" || operation === "readdirSync") return;
+    if (relative(s.main, path) === "" && operation !== "existsSync") lookedUp.add(s.main);
+    for (const root of [gone, live]) if (relative(root, path) === "") lookedUp.add(root);
+  };
   await a.next();
-  expect(lookedUp).not.toContain(gone);
-  expect(lookedUp).not.toContain(live);
-  lookedUp.clear();
+  expect(lookedUp).toEqual(new Set());
   vi.setSystemTime(Date.now() + SIBLING_READ_INTERVAL_MS);
   await a.next();
   expect(lookedUp).toEqual(new Set([s.main]));
@@ -246,8 +253,15 @@ it("audits an identical shell write in a re-added worktree without carrying over
   expect(bridge?.agentsOf([path])).toEqual([undefined]);
 
   git(s.main, "worktree", "remove", "--force", root);
-  await a.turnEnd();
-  await s.settle();
+  // The daemon's pruning pass can see the removal first, even between two walks.
+  const db = openRerailDatabase(s.databasePath);
+  try {
+    expect(await pruneCheckouts(db)).toContain(root);
+    expect(s.watched()).toEqual([s.main]);
+    expect(bridge?.agentsOf([path])).toEqual([]);
+  } finally {
+    db.$client.close();
+  }
   git(s.main, "worktree", "add", "--quiet", "--detach", root);
   await a.turnEnd();
   await s.settle();
@@ -390,4 +404,8 @@ it("keeps a reached worktree registered when checking its folder returns EPERM",
   expect(watcher.start()?.worktrees).toEqual(new Set());
   expect(folderLookup.refused).toBe(root);
   expect(s.watched()).toEqual([s.main, root]);
+  delete folderLookup.denied;
+  await removeFolder(root);
+  watcher.start();
+  expect(s.watched()).toEqual([s.main]);
 });

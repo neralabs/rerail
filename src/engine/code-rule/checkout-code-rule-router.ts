@@ -275,9 +275,14 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
     for (const lane of [...this.#lanes.values()]) this.#lane(lane.root);
   }
 
-  /** A peer may have left since the walk. Drop this router's answers, not the catalogs other readers still use. */
+  /** A walk also answers for nested checkouts, even when no call names them and registers them separately. */
   #retainRegistered(registered: ReadonlySet<string>): void {
-    const held = (root: string) => root === this.#options.startingCheckout || registered.has(root);
+    const held = (root: string): boolean => {
+      for (let path = root; ; path = dirname(path)) {
+        if (path === this.#options.startingCheckout || registered.has(path)) return true;
+        if (dirname(path) === path) return false;
+      }
+    };
     for (const root of this.#gitIgnore.keys()) if (!held(root)) this.#forgetGitIgnore(root);
     for (const root of this.#eligibility.keys()) {
       if (held(root)) continue;
@@ -337,8 +342,9 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
 
   #closeLane(lane: Lane): void {
     this.#lanes.delete(lane.root);
-    lane.enforcer.interrupt();
-    void lane.opening.catch(() => undefined).then(() => lane.enforcer.close()).catch(() => undefined);
+    // Other lanes share the session id. Only session shutdown may interrupt their audits.
+    lane.enforcer.interrupt({ interruptAudits: false });
+    void lane.opening.catch(() => undefined).then(() => lane.enforcer.close({ interruptAudits: false })).catch(() => undefined);
   }
 
   /** Closes each lane whose checkout may no longer run rules, so its last result stops reaching later responses. */
