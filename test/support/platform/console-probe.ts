@@ -3,11 +3,11 @@
  * under Node with tsx that says whether its process has a console, starts two Git processes, and waits until it is told
  * to end. `docs/windows.md` ("The daemon's console") says what the test of it checks.
  */
-import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, win32 } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readProcessListSync } from "../processes/process-list.js";
 
 /** The checkout this file is in, where the probe runs, so that `--import tsx` and the Git module's source resolve. */
 const CHECKOUT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -111,10 +111,10 @@ interface ProcessRow {
 /** Every process on this machine by pid, from one read of the process table. */
 function processTable(): Map<number, ProcessRow> {
   const powershell = win32.join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const rows = execFileSync(powershell, [
+  const rows = readProcessListSync(powershell, [
     "-NoProfile", "-NonInteractive", "-Command",
     "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }), $_.Name }",
-  ], { encoding: "utf8", windowsHide: true });
+  ]);
   const processes = new Map<number, ProcessRow>();
   for (const row of rows.split(/\r?\n/u)) {
     const [pid, parent, started, ...name] = row.trim().split(" ");
