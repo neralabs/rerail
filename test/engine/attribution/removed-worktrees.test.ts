@@ -1,6 +1,7 @@
 import { rename, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import { holdsRecordedCatalog, SIBLING_READ_INTERVAL_MS } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { heldWorktreeCatalogs } from "../../../src/engine/catalog/worktree-pack.js";
 import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
@@ -10,16 +11,24 @@ import { GitIgnoreMatchers } from "../../../src/engine/native/git-ignore-matcher
 import { openRerailDatabase, recordCheckout } from "../../../src/engine/index.js";
 import { setCheckoutStarted } from "../../../src/runtime/index.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { setUpTestRepository } from "../../support/repository-rules.js";
 import { codeRule } from "../../support/rule-configuration-builders.js";
 import { BREAKS, CLEAN, RULE, git, scene, type Scene } from "./support/attribution-scene.js";
 
-const folderLookup = vi.hoisted((): { before?: (path: unknown) => void; denied?: string; refused?: string } => ({}));
+const folderLookup = vi.hoisted((): {
+  before?: (path: unknown) => void;
+  wait?: (path: unknown) => Promise<void> | undefined;
+  denied?: string;
+  refused?: string;
+} => ({}));
 
-/** Count synchronous lookups only. A denied folder refuses both synchronous and awaited attribute reads. */
+/** Observe folder reads at the filesystem, including awaited probes. Only an awaited read can stall. */
 function observe<Lookup extends (...args: never[]) => unknown>(lookup: Lookup, operation?: "exists" | "stat" | "async"): Lookup {
   return new Proxy(lookup, {
     apply(target, receiver: unknown, args: unknown[]) {
-      if (operation !== "async") folderLookup.before?.(args[0]);
+      folderLookup.before?.(args[0]);
+      const wait = operation === "async" ? folderLookup.wait?.(args[0]) : undefined;
+      if (wait !== undefined) return wait;
       if (folderLookup.denied === undefined || args[0] !== folderLookup.denied || operation === undefined) {
         return Reflect.apply(target, receiver, args);
       }
@@ -38,13 +47,17 @@ function refuse(path: string, operation: "exists" | "stat" | "async"): false | P
 
 vi.mock("node:fs/promises", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...fs, stat: observe(fs.stat, "async"), lstat: observe(fs.lstat, "async") };
+  return {
+    ...fs, stat: observe(fs.stat, "async"), lstat: observe(fs.lstat, "async"), access: observe(fs.access, "async"),
+    opendir: observe(fs.opendir, "async"), readdir: observe(fs.readdir, "async"),
+  };
 });
 
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
-    ...fs, accessSync: observe(fs.accessSync), existsSync: observe(fs.existsSync, "exists"),
+    ...fs, accessSync: observe(fs.accessSync, "stat"), existsSync: observe(fs.existsSync, "exists"),
+    opendirSync: observe(fs.opendirSync, "stat"), readdirSync: observe(fs.readdirSync, "stat"),
     lstatSync: observe(fs.lstatSync, "stat"), statSync: observe(fs.statSync, "stat"),
   };
 });
@@ -52,6 +65,7 @@ vi.mock("node:fs", async importOriginal => {
 let open: Scene | undefined;
 afterEach(async () => {
   delete folderLookup.before;
+  delete folderLookup.wait;
   delete folderLookup.denied;
   delete folderLookup.refused;
   await open?.close();
@@ -83,13 +97,62 @@ it("stops refreshing a peer's worktree when the only session working there ends"
   await a.turnEnd();
   await s.settle();
   expect(s.watched()).toContain(root);
+  const roots = refreshedRoots();
+  await a.next();
+  expect(roots).toContain(root);
   await b.end();
+  await a.turnEnd();
+  await s.settle();
+  roots.length = 0;
+  await a.next();
+  expect(roots).toContain(s.main);
+  expect(roots).not.toContain(root);
+});
+
+it("keeps the submodule a shell wrote in when a reached worktree leaves refresh", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const sub = join(s.main, "sub");
+  git(s.main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", s.main, "sub");
+  setUpTestRepository(sub, { library: [{ kind: "code", rule: codeRule("sub:print", { mode: "log" }) }] }, s.databasePath);
+  const a = await s.session("a", s.main);
+  const [root] = s.worktrees;
+  await a.write(join(root, "src", "app.py"), CLEAN);
+  const file = join(sub, "src", "app.py");
+  await a.run("python3 gen.py", () => writeFile(file, BREAKS), { touches: file });
+  await a.turnEnd();
+  await s.settle();
+  expect(s.auditsOf(file).flatMap(audit => audit.ruleIds)).toContain("sub:print");
+
+  await removeFolder(root);
   await a.turnEnd();
   await s.settle();
   const roots = refreshedRoots();
   await a.next();
-  expect(roots).toContain(s.main);
+  expect(roots).toContain(sub);
   expect(roots).not.toContain(root);
+});
+
+it("leaves a running audit in the starting checkout alone when releasing a reached worktree", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const a = await s.session("a", s.main);
+  const [root] = s.worktrees;
+  await a.write(join(root, "src", "app.py"), BREAKS);
+  await s.settle();
+  const store = new SqliteAuditStore(s.databasePath);
+  try {
+    const audit = store.start({
+      sessionId: a.id, workspaceRoot: s.main, scope: "repository", mode: "log",
+      revision: 1, catalogRevision: null, ruleRevisions: [], paths: [],
+    });
+    await removeFolder(root);
+    await a.turnEnd();
+    await s.settle();
+    expect(s.watched()).toEqual([s.main]);
+    store.finish(audit, { status: "completed", violations: [], failures: [] });
+    expect(store.get(audit)?.status).toBe("completed");
+  } finally {
+    store.close();
+  }
 });
 
 it("does not refresh a stopped worktree that returned and disappeared again", { timeout: 60_000 }, async () => {
@@ -129,13 +192,15 @@ it("does not look up reached worktree folders on an idle read-only hook", { time
   await a.turnEnd();
   await s.settle();
   roots.length = 0;
-  const lookedUp: unknown[] = [];
-  folderLookup.before = path => { if (path === gone || path === live) lookedUp.push(path); };
+  const lookedUp = new Set<unknown>();
+  folderLookup.before = path => { if (path === gone || path === live || path === s.main) lookedUp.add(path); };
   await a.next();
-  expect(lookedUp).toEqual([]);
+  expect(lookedUp).not.toContain(gone);
+  expect(lookedUp).not.toContain(live);
+  lookedUp.clear();
   vi.setSystemTime(Date.now() + SIBLING_READ_INTERVAL_MS);
   await a.next();
-  expect(lookedUp).toEqual([]);
+  expect(lookedUp).toEqual(new Set([s.main]));
   expect(roots).not.toContain(gone);
 });
 
@@ -263,6 +328,12 @@ it("watches a reached worktree again when its folder returns without a new call 
   await s.settle();
   expect(s.watched()).toEqual([s.main]);
 
+  const parents: unknown[] = [];
+  folderLookup.before = path => { if (path === dirname(root)) parents.push(path); };
+  await a.turnEnd();
+  await s.settle();
+  expect(parents).toEqual([]);
+  delete folderLookup.before;
   await rename(moved, root);
   await a.turnEnd();
   await s.settle();
@@ -274,6 +345,34 @@ it("watches a reached worktree again when its folder returns without a new call 
   await s.settle();
   expect(s.watched()).toEqual([s.main]);
   await b.end();
+});
+
+it("lets the walk start within one second when a released worktree probe stalls", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const watching = vi.spyOn(WorktreeWalks.prototype, "watch");
+  const a = await s.session("a", s.main);
+  const [root] = s.worktrees;
+  await a.write(join(root, "src", "app.py"), CLEAN);
+  await removeFolder(root);
+  await a.turnEnd();
+  await s.settle();
+  expect(s.watched()).toEqual([s.main]);
+
+  const stalled = Promise.withResolvers<void>();
+  const wait = vi.fn((path: unknown) => path === root || path === dirname(root) ? stalled.promise : undefined);
+  folderLookup.wait = wait;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const done = vi.fn();
+    const preparing = watching.mock.calls[0]![0].prepare?.()?.then(done);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(wait).toHaveReturnedWith(stalled.promise);
+    expect(done).toHaveBeenCalledOnce();
+    await preparing;
+  } finally {
+    vi.useRealTimers();
+    stalled.resolve();
+  }
 });
 
 it("keeps a reached worktree registered when checking its folder returns EPERM", { timeout: 60_000 }, async () => {

@@ -28,6 +28,7 @@ import {
 import { outsideGit, repositoryIdentityLocation } from "../../../src/engine/catalog/repository-identity.js";
 import { setUpRepository } from "../../../src/engine/catalog/rule-configuration.js";
 import { holdsRecordedCatalog, recordCheckoutRules } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
+import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { codeRule, testBundle } from "../../support/rule-configuration-builders.js";
 import { shortSpelling } from "../support/short-path.js";
 import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
@@ -901,10 +902,20 @@ describe("the repository registry", () => {
     writeFileSync(join(worktree, ".rerail", "rules", "local.json"), JSON.stringify(codeRule("local")));
     recordCheckoutRules(database, testBundle(), checkout);
     expect(holdsRecordedCatalog(database.$client.name, worktree)).toBe(true);
-    git(main, "worktree", "remove", "--force", worktree);
+    const catalogs = new CheckoutCatalogs(database.$client.name, { ruleCatalog: testBundle() });
+    try {
+      const live = catalogs.catalog(main);
+      catalogs.catalog(worktree);
+      expect(catalogs.holdsCatalog(worktree)).toBe(true);
+      git(main, "worktree", "remove", "--force", worktree);
 
-    expect(await pruneCheckouts(database)).toEqual([worktree]);
-    expect(holdsRecordedCatalog(database.$client.name, worktree)).toBe(false);
+      expect(await pruneCheckouts(database)).toEqual([worktree]);
+      expect(catalogs.holdsCatalog(worktree)).toBe(false);
+      expect(catalogs.catalog(main)).toBe(live);
+      expect(holdsRecordedCatalog(database.$client.name, worktree)).toBe(false);
+    } finally {
+      catalogs.close();
+    }
     expect(listRepositories(database)[0]?.checkouts.map(row => row.checkoutPath)).toEqual([main]);
     expect(settingOwners(database)).toEqual([{ owner_kind: "checkout", owner_id: main }]);
   });
