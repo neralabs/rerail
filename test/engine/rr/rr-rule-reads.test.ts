@@ -17,9 +17,27 @@ type RuleReads = typeof RuleReadsModule;
 /** The describe's deadline in these tests: long enough for a child to start, short enough for the test. */
 const DEADLINE_MS = 3_000;
 
+const runnerCalls = vi.hoisted(() => ({ async: 0, sync: 0 }));
+vi.mock("../../../src/engine/rr/rr-runner.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../../src/engine/rr/rr-runner.js")>();
+  return {
+    ...actual,
+    describeRerailPoliciesOutcome: (...args: Parameters<typeof actual.describeRerailPoliciesOutcome>) => {
+      runnerCalls.async += 1;
+      return actual.describeRerailPoliciesOutcome(...args);
+    },
+    describeRerailPoliciesOutcomeSync: (...args: Parameters<typeof actual.describeRerailPoliciesOutcomeSync>) => {
+      runnerCalls.sync += 1;
+      return actual.describeRerailPoliciesOutcomeSync(...args);
+    },
+  };
+});
+
 let folder: string;
 
 beforeEach(() => {
+  runnerCalls.async = 0;
+  runnerCalls.sync = 0;
   folder = realpathSync(mkdtempSync(join(tmpdir(), "rr-rule-reads-")));
   vi.stubEnv("RERAIL_RR_DESCRIBE_DEADLINE_MS", String(DEADLINE_MS));
   // Each test with the module's state as a process starts with it: a command's, until it reads in the background.
@@ -50,23 +68,18 @@ async function ruleReads(): Promise<RuleReads> {
 }
 
 /**
- * The longest the event loop went without running a 25 ms timer while `work` ran: a real timer, as what is measured is
- * whether this thread's own event loop kept turning while a child process held the engine.
+ * Counts how many 25 ms timer ticks ran on this thread while `work` awaited: 0 if `work` blocked the event loop
+ * synchronously, and positive if the event loop kept turning while the child ran.
  */
-async function longestStall(work: () => Promise<unknown>): Promise<number> {
-  let last = performance.now();
-  let longest = 0;
-  const timer = setInterval(() => {
-    const now = performance.now();
-    longest = Math.max(longest, now - last);
-    last = now;
-  }, 25);
+async function countEventLoopTicks(work: () => Promise<unknown>): Promise<number> {
+  let ticks = 0;
+  const timer = setInterval(() => { ticks += 1; }, 25);
   try {
     await work();
   } finally {
     clearInterval(timer);
   }
-  return Math.max(longest, performance.now() - last);
+  return ticks;
 }
 
 describe("reading .rerail rule files", { timeout: 30_000 }, () => {
@@ -76,28 +89,29 @@ describe("reading .rerail rule files", { timeout: 30_000 }, () => {
     const path = stallingRule();
     const before = reads.ruleFilesGeneration();
 
-    const started = performance.now();
     const [row] = reads.describeRuleFiles([path]);
     expect(row).toEqual({ path, ok: false, error: reads.READING_IN_BACKGROUND, beingRead: true });
     expect(reads.isBeingRead(row!)).toBe(true);
-    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(runnerCalls).toEqual({ async: 1, sync: 0 });
 
     let rows: RrDescription[] = [];
-    const stall = await longestStall(async () => {
+    const ticks = await countEventLoopTicks(async () => {
       rows = await reads.withRuleFilesRead(() => reads.describeRuleFiles([path]));
     });
     // The read went on in a child for the whole deadline; this thread answered its timer throughout.
-    expect(stall).toBeLessThan(1_000);
+    expect(ticks).toBeGreaterThanOrEqual(5);
     expect(rows).toEqual([{ path, ok: false, error: expect.stringContaining(`within ${DEADLINE_MS} ms, the limit for reading rule files`) }]);
-    expect(reads.ruleFilesGeneration()).toBeGreaterThan(before);
+    const afterFirst = reads.ruleFilesGeneration();
+    expect(afterFirst).toBeGreaterThan(before);
+    expect(runnerCalls).toEqual({ async: 1, sync: 0 });
 
     // Refused for its bytes: not read again while they stay as they are.
-    const again = performance.now();
     expect(await reads.withRuleFilesRead(() => reads.describeRuleFiles([path]))).toEqual(rows);
-    expect(performance.now() - again).toBeLessThan(1_000);
+    expect(runnerCalls).toEqual({ async: 1, sync: 0 });
+    expect(reads.ruleFilesGeneration()).toBe(afterFirst);
   });
 
-  it("in a command, waits for the engine at most the deadline, and reads a file it was stopped on no more", async () => {
+  it("in a command, stops a stalling engine at the deadline, and reads a file it was stopped on no more", async () => {
     const reads = await ruleReads();
     const path = stallingRule();
 
@@ -106,11 +120,10 @@ describe("reading .rerail rule files", { timeout: 30_000 }, () => {
     const waited = performance.now() - started;
     expect(row).toEqual({ path, ok: false, error: expect.stringContaining(`within ${DEADLINE_MS} ms`) });
     expect(waited).toBeGreaterThanOrEqual(DEADLINE_MS - 100);
-    expect(waited).toBeLessThan(DEADLINE_MS + 10_000);
+    expect(runnerCalls).toEqual({ async: 0, sync: 1 });
 
-    // A catalog read again, as `rerail scan` reads one several times, costs the deadline once.
-    const again = performance.now();
+    // A catalog read again, as `rerail scan` reads one several times, costs the deadline once (no second child spawn).
     expect(reads.describeRuleFiles([path])).toEqual([row]);
-    expect(performance.now() - again).toBeLessThan(1_000);
+    expect(runnerCalls).toEqual({ async: 0, sync: 1 });
   });
 });

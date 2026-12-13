@@ -11,6 +11,7 @@ import { standingGitAccess } from "../../../../src/engine/native/git-access.js";
 import { loadNativeBinding, type NativeGitAccess } from "../../../../src/engine/native/native.js";
 import { openRerailDatabase } from "../../../../src/engine/storage/database.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
+import { stubUserHome } from "../../../support/user-home.js";
 
 vi.mock("../../../../src/engine/git.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../../../src/engine/git.js")>();
@@ -162,7 +163,7 @@ const ROWS: readonly Row[] = [
     arrange: at => {
       write(join(at.root, "xdg", "git", "config"), origin(ONE));
       vi.stubEnv("GIT_CONFIG_GLOBAL", undefined);
-      vi.stubEnv("HOME", join(at.root, "home"));
+      stubUserHome(join(at.root, "home"));
       vi.stubEnv("XDG_CONFIG_HOME", join(at.root, "xdg"));
       return at.main;
     },

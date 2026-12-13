@@ -104,6 +104,8 @@ export { runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcom
 export { describeRuleFiles, READING_IN_BACKGROUND, readRuleFilesInBackground, withRuleFilesRead } from "./rr/rr-rule-reads.js";
 export { RR_CHILDREN_FOLDER, TEMP_CHILD_FOLDER_PREFIX } from "./rr/rr-child-process.js";
 export { rerailToolCallFindings, type RerailToolCallRule } from "./rr/rr-tool-calls.js";
+export { budgetStops, forgetBudgetStops, rememberStop, ruleFingerprint, skippedFor, type BudgetStop } from "./rr/rr-over-budget.js";
+export { rerailRuleFiles } from "./catalog/rerail-rules/rerail-rule.js";
 export { CodeRuleBridge } from "./code-rule/code-rule-bridge.js";
 export { RepositoryWorktreeWalks } from "./code-rule/worktree-walks.js";
 export {
@@ -130,7 +132,7 @@ export {
   steerRules, type SteerFinding, type SteerTrigger,
 } from "./code-rule/rerail-steer.js";
 export { steerOrigin, steerTitle, type SteerRuleSource } from "./code-rule/steer-origin.js";
-export { parseJsonWithoutDuplicateKeys } from "./json-duplicate-keys.js";
+export { findDuplicateJsonKeys, parseJsonWithoutDuplicateKeys } from "./json-duplicate-keys.js";
 export {
   encodeCodeRuleWorkspaceRequest,
   RESULT_PAGE_BYTES,
@@ -203,6 +205,7 @@ export {
   presentationPreferences,
   repositories,
   repositoryAudits,
+  checkoutRuleFiles,
   setupReviews,
   ruleAttachments,
   ruleViolationRollup,

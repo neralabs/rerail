@@ -43,7 +43,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
   data.rules = new Map();
   data.attachedPacks = new Map();
+  data.rulesAnswered = false;
   data.packs = [];
+  data.packsAnswered = false;
   data.activity = {};
   Object.assign(ui2, { filter: "all", query: "", sort: "violations" });
 });
@@ -331,12 +333,15 @@ describe("the catalog", () => {
     expect(suggestedSplit(catalogPacks(packs, "language").filter(p => p.id === "blade"), recommendations)?.suggested).toEqual([]);
   });
 
-  it("adds the suggested packs not added yet in one click: Add all, then Add the other N, and none with one left", () => {
+  it("adds the suggested packs not added yet in one click: Add all, then Add the other N, and none with one left or while rules are pending", () => {
     const attached = data.attachedPacks;
     const pack = (id: string, published = false) => ({ id, published });
     const suggested = [pack("javascript"), pack("typescript"), pack("react"), pack("next", true)];
     try {
       data.attachedPacks = new Map();
+      data.rulesAnswered = false;
+      expect(suggestedAddition(suggested)).toBeNull();
+      data.rulesAnswered = true;
       // A pack only published on npm is installed first: not counted, and no reason to say "the other".
       expect(suggestedAddition(suggested)).toEqual({ packs: suggested.slice(0, 3), label: "Add all 3" });
       data.attachedPacks = new Map([["javascript", [""]]]);
@@ -345,6 +350,7 @@ describe("the catalog", () => {
       expect(suggestedAddition(suggested)).toBeNull();
     } finally {
       data.attachedPacks = attached;
+      data.rulesAnswered = false;
     }
   });
 
@@ -401,6 +407,10 @@ describe("the catalog", () => {
     it("lists the installed packs alone while the published ones are not read, or could not be", () => {
       expect(catalogEntries(installed, null)).toEqual(installed);
       expect(catalogEntries(installed, { packs: [], unread: "could not reach the npm registry" })).toEqual(installed);
+    });
+
+    it("lists nothing from published packs while the installed pack list is still pending", () => {
+      expect(catalogEntries(null, npm)).toEqual([]);
     });
 
     it("installs one of Rerail's own packs by its id, and any other by its package, at the version npm has", () => {

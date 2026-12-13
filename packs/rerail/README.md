@@ -5,7 +5,7 @@ written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken be
 repository with a `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
 `docs/rule-packs.md`).
 
-The pack ships 37 rules: 14 in Steer mode, which steer the coding agent in the session, and 23 in Log mode, which only
+The pack ships 38 rules: 18 in Steer mode, which steer the coding agent in the session, and 20 in Log mode, which only
 record. A Steer rule matches nothing on `main` today. A rule is in Log when code the maintainers merged still breaks
 it, when the place the code should use does not exist yet, or when it should run a while before it steers. Each Log
 rule's Gaps say which, and what has to land before it can steer. Every rule is a code rule but
@@ -13,9 +13,9 @@ rule's Gaps say which, and what has to land before it can steer. Every rule is a
 
 The pack is private (`"private": true` in its `package.json`): it is never published, and
 `rerail packs add ./packs/rerail` installs it from this checkout. Each rule was drafted with `rerail rules test` and
-checked against the repository's history; the cases it was drafted with are in
-[`fixtures/rerail/<rule id>.cases.json`](../../fixtures/rerail/), and
-`test/cli/rerail-pack/` runs them. The history behind each rule is in [HISTORY.md](HISTORY.md), and the
+checked against the repository's history; legacy drafted cases sit in
+[`fixtures/rerail/<rule id>.cases.json`](../../fixtures/rerail/), newer rules keep their cases and golden evaluation
+corpora in S3 pack test data under [`packs/rerail/upstream/`](upstream/), and `test/cli/rerail-pack/` runs them. The history behind each rule is in [HISTORY.md](HISTORY.md), and the
 drafts not shipped are in [candidates/README.md](candidates/README.md).
 
 The repository pass of `rerail rules test` does not read hidden folders, so the counts it gives for the two workflow
@@ -57,9 +57,10 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Native engine | `rerail-origin-ranges` | Ranges mapped by `host_range`/`host_span` instead of `Origin` | Log |
 | Native engine | `rerail-store-reads-in-documents` | Content-store source or tape reads outside `workspace/documents.rs` | Log |
 | Native engine | `rerail-walk-limits-native` | A Rust repository walk's skipped folders or limits restated | Log |
-| Testing | `rerail-test-deterministic-waits` | Fixed wall-clock sleeps or multi-tick real-timer polling in unit tests | Log |
-| Testing | `rerail-test-no-wall-clock-ratio` | Wall-clock elapsed-time or timing-ratio assertions in tests | Log |
-| Testing | `rerail-test-use-stub-user-home` | Direct `HOME` or `USERPROFILE` env stubbing in tests instead of `stubUserHome` | Log |
+| Testing | `rerail-test-deterministic-waits` | Fixed wall-clock sleeps or multi-tick real-timer polling in unit tests | Steer |
+| Testing | `rerail-test-no-wall-clock-ratio` | Wall-clock elapsed-time or timing-ratio assertions in tests | Steer |
+| Testing | `rerail-test-use-stub-user-home` | Direct `HOME` or `USERPROFILE` env stubbing in tests instead of `stubUserHome` | Steer |
+| Code hygiene | `rerail-no-todo-comments` | `TODO`, `FIXME`, `XXX`, `TO-DO` and `TO DO` deferred-work comments in TypeScript, JavaScript and Rust | Steer |
 
 ## Rule details
 
@@ -657,8 +658,7 @@ History: Built on #667 (`test/daemon/remote-sink.test.ts` 300 ms / 600 ms sleeps
 and `engine-service-runtimes.test.ts` waiting on five real 250 ms timer ticks), and #1520 (`test/daemon/tray.test.ts`
 fixed `delay()` calls). Verified against the `rerail-test` golden evaluation suite in `packs/rerail/upstream/rerail-test/`.
 
-Gaps: Log while existing legacy sleeps on `main` (46 matches across `test/`) are migrated to deterministic fake timers
-or event signals; switches to Steer once legacy sites are cleaned up.
+Gaps: 0 matches across the repository. Misses sleeps under 100 ms and timers wrapped in helpers imported from another file whose name does not indicate a sleep.
 
 ### `rerail-test-no-wall-clock-ratio`
 
@@ -672,8 +672,7 @@ History: Built on #1050 (`test/engine/secret-scrub.test.ts` linear-time ratio as
 (`test/engine/audit/audit-rule-provenance.test.ts` 20-25 ms SQLite read assertions fixed in #1055), and #1490
 (`test/daemon/daemon-tls.test.ts` 1 s `performance.now()` assertion). Verified against `packs/rerail/upstream/rerail-test/`.
 
-Gaps: Log while existing timing assertions on `main` (53 matches) are replaced with deterministic work counters;
-switches to Steer once legacy sites are migrated.
+Gaps: 0 matches across the repository. Misses a timing returned by a helper imported from another file whose name does not indicate timing.
 
 ### `rerail-test-use-stub-user-home`
 
@@ -686,5 +685,26 @@ child-process `env` objects, and reads of `process.env.HOME` pass.
 History: Built on #1143 (`git-locate.test.ts`), #1221 (`git.test.ts`), #1472 (`setup-json.test.ts`), and #1520
 (`tray.test.ts`). Verified against `packs/rerail/upstream/rerail-test/`.
 
-Gaps: Log while existing direct `HOME`/`USERPROFILE` stubs on `main` (29 matches) are migrated to `stubUserHome`;
-switches to Steer once legacy sites are migrated.
+Gaps: 0 matches across the repository. Misses dynamic property keys computed outside a local constant, loop, or helper call.
+
+### `rerail-no-todo-comments`
+
+Flags deferred-work comment markers (`TODO`, `FIXME`, `XXX`, `TO-DO`, `TO DO`) across repository code in TypeScript,
+JavaScript (`src/`, `journeys/`, `test/`, `integration/`, `scripts/`, `conformance/`, `ui/`, `e2e/`, `benchmark/`,
+`tools/`) and Rust (`native/src/`, `native/crates/`, `native/examples/`, `native/fuzz/`, `native/lab/`,
+`native/wasm/`, `native/build.rs`, `tray/`, `accel/`, `tools/`, `scripts/`), excluding declaration files, generated
+files, fixtures, top-level `packs/`, `native/vendor/` and `node_modules/`. Catches evasion shapes that slip past naive `// TODO:` matching, including bare `//todo`,
+punctuated `// TODO.`, parenthesized issue or author tags (`// TODO(#1568): …`, `// TODO(alice) …`), bracketed tags
+(`// [TODO] …`, `// FIXME [jeff] …`), hyphen/hash tags (`// TODO-1234: …`, `// FIXME-jeff: …`, `// TODO#12 …`), extra
+slashes, stars or bangs (`/// TODO …`, `//! XXX: …`, `/*!todo … */`), `@todo`, hyphenated/spaced forms (`// to-do: …`,
+`// TO DO: …`), mid-line clause markers (`// Works for now, TODO follow …`, `// … (TODO)`), directive-followed markers
+(`// @ts-expect-error TODO: …`), and marker lines inside multi-line block/JSDoc comments.
+Inspects comment AST nodes only, so string literals, template literals, regex literals, identifiers (`todo`, `todos`,
+`todoList`, `it.todo`), marker-word lists (`TODO, FIXME and XXX`), wrapped prose continuations and prose discussing
+marker words (`TODO comments`, `FIXME tags`, `Todo lists …`, `what the model is asked to do:`) pass.
+
+History: Built on the parenthesized `// TODO(PR …)` comments in `journeys/support/candidate-features.ts` (#1045, #1198,
+#1232, #1295, #1298).
+
+Gaps: 0 matches across the repository. Misses a bare marker followed by one of the prose-about-markers nouns used as a
+verb (such as `// TODO comment out this branch`) and non-code files (`packs/`, `forest/`, Markdown).

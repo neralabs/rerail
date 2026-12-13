@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync, type Dirent } from "node:fs";
 import { dirname, join, posix, relative, sep } from "node:path";
 import { checkoutRealpath, withinCheckout } from "./checkout-control.js";
 import { readTomlStringLists } from "./lint-config/formats/lint-config-formats.js";
-import { IGNORED_DIRECTORIES } from "../code-rule/ignored-directories.js";
+import { IGNORED_DIRECTORIES, UNNAMED_IGNORED_DIRECTORIES } from "../code-rule/ignored-directories.js";
 import { GitUnavailableError, runGit } from "../git.js";
 import { compareDeterministicStrings } from "../stable-json.js";
 
@@ -71,8 +71,6 @@ function readableEntries(directory: string): Dirent[] {
 }
 
 const notScannedFolder = (name: string): boolean => IGNORED_DIRECTORIES.has(name) || FIXTURE_DIRECTORIES.has(name);
-/** Version control's and Rerail's own folders hold no project code: skipped like the others, but never named. */
-const UNNAMED_FOLDERS = new Set([".git", ".hg", ".svn", ".rerail"]);
 
 interface Walked {
   readonly files: string[];
@@ -114,17 +112,27 @@ function gitListing(root: string, flags: readonly string[]): string[] | undefine
 const SKIP_WORKTREE_TAG = "S";
 
 /**
- * Files on disk under Git: tracked, less those deleted from the worktree and those a sparse checkout leaves out
- * (skip-worktree entries, which `--cached` lists and `--deleted` does not report), plus untracked-but-not-ignored;
- * a bounded walk elsewhere. Files under a folder the scan does not enter are left out and counted per folder name.
+ * Non-ignored files on disk that Git lists in `root`: tracked, less those deleted from the worktree and those a sparse
+ * checkout leaves out (skip-worktree entries, which `--cached` lists and `--deleted` does not report), plus
+ * untracked-but-not-ignored, deduplicated. Undefined when Git is unavailable or `ls-files` fails.
  */
-export function listRepositoryFiles(root: string): Pick<RepositoryScan, "files" | "notScanned" | "git" | "stoppedEarly"> {
+export function listGitWorktreeFiles(root: string): string[] | undefined {
   // `-t` prefixes each entry with its status tag and a space: `H` tracked, `S` skip-worktree, `?` untracked, ….
   const tagged = gitListing(root, ["-t", "--cached", "--others", "--exclude-standard"]);
-  const listed = tagged?.filter(entry => !entry.startsWith(`${SKIP_WORKTREE_TAG} `)).map(entry => entry.slice(2));
-  const deleted = new Set(listed === undefined ? [] : gitListing(root, ["--deleted"]) ?? []);
+  if (tagged === undefined) return undefined;
+  const listed = tagged.filter(entry => !entry.startsWith(`${SKIP_WORKTREE_TAG} `)).map(entry => entry.slice(2));
+  const deleted = new Set(gitListing(root, ["--deleted"]) ?? []);
+  return [...new Set(listed)].filter(path => !deleted.has(path));
+}
+
+/**
+ * Files on disk under Git ({@link listGitWorktreeFiles}); a bounded walk elsewhere. Files under a folder the scan does
+ * not enter are left out and counted per folder name.
+ */
+export function listRepositoryFiles(root: string): Pick<RepositoryScan, "files" | "notScanned" | "git" | "stoppedEarly"> {
+  const listed = listGitWorktreeFiles(root);
   const walked = listed === undefined ? walk(root) : undefined;
-  const paths = walked?.files ?? listed!.filter(path => !deleted.has(path));
+  const paths = walked?.files ?? listed!;
   const counts = new Map<string, number>();
   const files = [...new Set(paths)]
     .filter(path => {
@@ -140,7 +148,7 @@ export function listRepositoryFiles(root: string): Pick<RepositoryScan, "files" 
     : [...walked.notEntered].sort(compareDeterministicStrings).map(folder => ({ folder }));
   return {
     files,
-    notScanned: notScanned.filter(({ folder }) => !UNNAMED_FOLDERS.has(folder)),
+    notScanned: notScanned.filter(({ folder }) => !UNNAMED_IGNORED_DIRECTORIES.has(folder)),
     git: walked === undefined,
     stoppedEarly: (walked?.pending.length ?? 0) > 0,
   };
@@ -297,7 +305,7 @@ function globTokenLength(glob: string, index: number): number {
   if (glob.startsWith("**", index)) return 2;
   if (glob[index] !== "{") return 1;
   const close = glob.indexOf("}", index);
-  if (close === -1) throw new Error(`Unclosed { in glob ${glob}`);
+  if (close === -1) throw new Error(`Unclosed { in glob ${JSON.stringify(glob)}`);
   const nested = glob.indexOf("{", index + 1);
   if (nested !== -1 && nested < close) throw new Error(`Nested { in glob ${glob}: braces do not nest`);
   return close + 1 - index;

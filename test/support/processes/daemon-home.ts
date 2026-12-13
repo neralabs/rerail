@@ -267,6 +267,27 @@ export async function exitMessage(daemon: ChildProcess): Promise<string> {
   return await (errorsOf.get(daemon) ?? Promise.resolve(""));
 }
 
+/** Call just after spawning: wait for readiness or report an early exit, then run the check and reap the daemon. */
+export async function useDaemon<T>(
+  daemon: ChildProcess, ready: () => boolean | Promise<boolean>, check: () => T | Promise<T>, what: string,
+): Promise<T> {
+  const closed = once(daemon, "close");
+  let waiting = true;
+  try {
+    await Promise.race([
+      closed.then(async ([code, signal]) => {
+        throw new Error(`Daemon exited before readiness (${code}, ${signal}): ${await exitMessage(daemon)}`);
+      }),
+      until(async () => !waiting || await ready(), 60_000, what),
+    ]);
+    return await check();
+  } finally {
+    waiting = false;
+    daemon.kill("SIGKILL");
+    await closed;
+  }
+}
+
 /**
  * A daemon in `home` as every build before the home's daemon lock ran one: its entry point called the daemon straight
  * away (`serveRerailDaemon` now, `runRerailDaemon` before it), so it takes no lock and writes daemon.json once.

@@ -7,7 +7,6 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -141,45 +140,48 @@ describe("WorkerPool's request limit", () => {
     const directory = mkdtempSync(join(tmpdir(), "rerail-pool-"));
     const pidFile = join(directory, "pid");
     vi.stubEnv("SILENT_WORKER_PID", pidFile);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     onTestFinished(() => {
+      vi.useRealTimers();
       vi.unstubAllEnvs();
       removeFolderSync(directory);
     });
-    // Well above a worker's start on a loaded runner, so close() comes before the limit would: the limit starts with
-    // the request, and close() only once the worker has started and said its pid.
-    const limitMs = 8_000;
+    // Far above a worker's start on a loaded runner (and any fake-timer ticks `vi.waitFor` advances while waiting for it).
+    const limitMs = 60_000;
     const pool = new WorkerPool({ size: 1, requestLimitMs: limitMs, worker: SILENT_WORKER });
-    const askedAt = performance.now();
     let settled = false;
     void pool.own(join(tmpdir(), "some-pack")).then(() => { settled = true; }, () => { settled = true; });
     const pid = await vi.waitFor(() => {
       const written = Number(readFileSync(pidFile, "utf8"));
       if (!(written > 0)) throw new Error(`no pid in ${pidFile} yet`);
       return written;
-    }, { timeout: limitMs });
+    }, { timeout: 10_000 });
     onTestFinished(() => { if (alive(pid)) process.kill(pid); });
 
     expect(settled, "the worker started after the limit ended the request").toBe(false);
     pool.close();
+    expect(vi.getTimerCount()).toBe(0);
     await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000 });
     // Past the moment the limit would have ended the request.
-    await sleep(Math.max(0, askedAt + limitMs + 500 - performance.now()));
+    await vi.advanceTimersByTimeAsync(limitMs + 500);
     expect(settled).toBe(false);
   }, 40_000);
 
   it("sends no request waiting and sets no limit once closed, and refuses a request asked after", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
     // close() comes right after the requests, before the limit, which starts with the first of them.
     const limitMs = 1_000;
     const pool = new WorkerPool({ size: 1, requestLimitMs: limitMs, worker: SILENT_WORKER });
-    const askedAt = performance.now();
     const settled: string[] = [];
     for (const pack of ["some-pack", "other-pack"]) {
       void pool.own(join(tmpdir(), pack)).then(() => { settled.push(pack); }, () => { settled.push(pack); });
     }
     pool.close();
+    expect(vi.getTimerCount()).toBe(0);
     await expect(pool.own(join(tmpdir(), "late-pack"))).rejects.toThrow(/^the conformance worker pool is closed$/u);
     // Past the moment the limit would have ended the first request.
-    await sleep(Math.max(0, askedAt + limitMs + 500 - performance.now()));
+    await vi.advanceTimersByTimeAsync(limitMs + 500);
     expect(settled).toEqual([]);
   }, 10_000);
 });

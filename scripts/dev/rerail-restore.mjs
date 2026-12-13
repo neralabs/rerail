@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const BACKUP_PREFIX = ".rerail-clean-";
-/** Where a backup keeps the Rerail home it took; `rerail install --remove` uses the same name. */
+/** Where a backup keeps the Rerail home it took; an uninstall by Rerail 0.2.6 or earlier used the same name. */
 export const BACKUP_RERAIL_HOME = "rerail-home";
 /** The one Rerail database: the rule catalog and every repository's history. harness.sqlite belongs to the fresh install. */
 export const RERAIL_DATABASE = "rerail.sqlite";

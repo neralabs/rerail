@@ -131,32 +131,32 @@ describe("the daemon's sync of the history", () => {
   });
 
   it("runs while the daemon runs, and its close stops it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { path, commit } = store();
     const synced: string[] = [];
     const daemon = await RerailDaemon.start({
       version: "test", databasePath: path, workspaceRoot: dirname(path), port: 0, remoteSink: false, checkoutPruning: false,
-      historySync: { periodMs: 20, sync: async databasePath => void synced.push(databasePath) },
+      historySync: { periodMs: PERIOD_MS, sync: async databasePath => void synced.push(databasePath) },
     });
     let closed = false;
     cleanups.push(async () => { if (!closed) await daemon.close(); });
     commit();
-    for (let waited = 0; synced.length === 0 && waited < 10_000; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
+    await vi.advanceTimersByTimeAsync(PERIOD_MS);
     expect(synced).toEqual([path]);
     await daemon.close();
     closed = true;
     const atClose = synced.length;
     commit();
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await vi.advanceTimersByTimeAsync(10 * PERIOD_MS);
     expect(synced).toHaveLength(atClose);
   });
 
-  it("keeps a commit through a power cut more than one period after it", async () => {
+  it("keeps a commit through a power cut once a sync ends", async () => {
     recordLogSyncs();
     const { path, commit } = store();
     const periodMs = 20;
     started(path, { periodMs });
     commit();
-    const committedAt = Date.now();
     const kept = (): number[] => {
       const copy = cutPowerInCopy(path);
       cleanups.push(() => removeFolderSync(dirname(copy)));
@@ -167,11 +167,8 @@ describe("the daemon's sync of the history", () => {
         database.close();
       }
     };
-    // The power goes more than one period after the commit, once a sync ended or 10 s on: a disk can take a while to
-    // confirm a sync (a Windows lab disk took over 200 ms), and the cut keeps only what a sync that ended put there.
-    const sleep = async (ms: number): Promise<void> => await new Promise(resolve => setTimeout(resolve, ms));
-    while (syncedLength(path) === 0 && Date.now() - committedAt < 10_000) await sleep(periodMs);
-    await sleep(Math.max(0, 2 * periodMs - (Date.now() - committedAt)));
+    // The cut keeps only what a completed sync put on disk: wait until the sync records the WAL's length.
+    await vi.waitFor(() => expect(syncedLength(path)).toBeGreaterThan(0), { timeout: 10_000, interval: periodMs });
     expect(kept()).toEqual([1]);
   }, 30_000);
 });

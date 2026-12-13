@@ -32,7 +32,7 @@ function results(job, file, tests) {
 const FAILED = () => results("scripted-macos", "journeys/flows/upgrade.journey.ts", [
   test("upgrade keeps the created rule", "passed"),
   test("upgrade moves `latest` to the build", "failed", "Error: npx @neralabs/rerail@0.2.4 update exited 1\n    at upgrade.journey.ts:40:3"),
-  test("known bug #731: rule mode has no control", "failed", "Error: known bug #731 no longer holds: its assertion passed. Make the check a plain test, and take the issue out of KNOWN_BUGS."),
+  test("rule mode has a control", "failed", "AssertionError: expected the Steer · Log only choice\n    at upgrade.journey.ts:52:3"),
 ]);
 const PASSED = () => results("scripted-macos", "journeys/flows/upgrade.journey.ts", [test("upgrade keeps the created rule", "passed")]);
 
@@ -110,8 +110,8 @@ describe("nightly-issue track", () => {
       "",
       "- scripted-macos: ``journeys/flows/upgrade.journey.ts › upgrade moves `latest` to the build``",
       "  `Error: npx @neralabs/rerail@0.2.4 update exited 1`",
-      "- scripted-macos: `journeys/flows/upgrade.journey.ts › known bug #731: rule mode has no control`",
-      "  `known bug #731` no longer reproduces: make its check a plain test",
+      "- scripted-macos: `journeys/flows/upgrade.journey.ts › rule mode has a control`",
+      "  `AssertionError: expected the Steer · Log only choice`",
       "",
       "Each night that fails, the nightly run comments here and brings this description up to that night; the first night that passes closes this issue.",
       "",

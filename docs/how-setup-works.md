@@ -499,8 +499,9 @@ rerail reset             # delete this repository's session history, across all 
 rerail scrub             # redact secrets from history earlier versions stored (database, ledgers, held steers, daemon.log), and remove rule child folders a stopped process left
 rerail rules export      # dump your rules and every repository's configuration to ~/.rerail/rules.json
 rerail support-bundle    # write a file of diagnostics to attach to an issue, to ~/rerail-support-bundle.json
-rerail install --remove  # take Rerail out of every coding agent, stop the daemon, back up the database, delete the install
-rerail install --remove --delete-data  # the same, deleting the database, backups, cache, checkouts' session ledgers and the rest of the Rerail home instead
+rerail install --remove  # ask whether to keep your data, then take Rerail out of every coding agent, stop the daemon, delete the install
+rerail install --remove --keep-data    # the same without asking, keeping your data in the Rerail home
+rerail install --remove --delete-data  # the same without asking, deleting your data, cache, checkouts' session ledgers and the rest of the Rerail home too
 ```
 
 In a repository set up before, `rerail start` ends on the dashboard link, with or without `--json`. The link is the
@@ -548,6 +549,40 @@ the npm dist-tag (`latest`, `beta`, or `next`).
 new version starts, switching to it) and says when one runs long enough that npm may be stuck
 ([reference](reference.md#update)). Rule packs update with it: it ends by updating each installed pack to the newest
 version that fits the new core (`rerail packs update`; [rule packs](rule-packs.md#rerail-packs)).
+
+### Repository rules and format upgrades
+
+`rerail update` never writes or rewrites files inside your repositories or worktrees. It updates Rerail core, installed
+packs, connected coding-agent registrations, and the machine's SQLite database (`$RERAIL_HOME/rerail.sqlite`, backed up
+first to `rerail.sqlite.pre-update`). Rules in `.rerail/rules/` and custom rules kept on this computer continue running
+as before with no working-tree changes.
+
+- **Main checkouts and recorded copies:** Rerail stores copies of each main checkout's `.rerail/rules/` in the database
+  (`checkout_rule_files`) so worktrees and sibling clones run them, committed or not
+  ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)). Those stored copies are compiled again with the
+  active Rerail on every catalog load and are never deleted when you change Rerail versions. If an older Rerail cannot
+  load a rule file written for a newer version, that rule is skipped under its main checkout's path while the rest keep
+  running and its recorded row stays intact.
+- **Database backward compatibility:** Additive tables such as `checkout_rule_files` leave `PRAGMA user_version`
+  unchanged, so an older Rerail can still open the database, read and write its own tables, and delete checkouts cleanly
+  ([Database compatibility](#database-compatibility)).
+- **Breaking rule-format changes (`rerail.policy/v1` → `v2`):** When a future release introduces a breaking rule format,
+  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command. One
+  person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule
+  IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git
+  review; teammates and other checkouts pick up the change via `git pull`, never through an automatic rewrite across
+  checkouts.
+- **Personal rules on this computer (`$RERAIL_HOME`, planned):** Unlike team repositories (which `rerail update` never
+  writes), machine-local personal rules are planned to live under `$RERAIL_HOME` using the same `.rerail` folder layout
+  and loader (#1608), with upgrades/migrations running automatically on them once on first run if they have not already
+  been migrated. Until then, personal library rules remain experimental behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
+- **Repository version floor (planned):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=X" }`,
+  beside `.rerail/packs.json`) lets a repository declare the oldest Rerail its `.rerail/` folder needs. When absent, no
+  floor applies; when present and the running Rerail is older than `core`, sessions skip `.rerail/` and `rerail scan`
+  fails with one actionable message naming `rerail update`.
+- **Verification across releases:** Release journeys (`journeys/flows/update-and-leave.journey.ts`) verify `rerail update`
+  across a rolling window of recent published stable releases plus the oldest supported updater release (`0.2.1`),
+  checking that updates never touch repository files and keep rules, history, and worktree steering working.
 
 <details>
 <summary>Registry and credentials</summary>
@@ -800,35 +835,64 @@ version but cannot take a copy removes the old one, which no longer holds the da
 
 ## Removing Rerail in detail
 
-There are two removals, and `/rerail-uninstall` in a coding agent offers both:
+`rerail install --remove` asks one question, and `/rerail-uninstall` in a coding agent asks the same one through the
+agent. Your data is the rules kept on this computer, the history and the settings.
 
-- **`rerail install --remove`** takes Rerail off a machine and keeps your rules and history in a backup.
-- **`rerail install --remove --delete-data`** takes Rerail off and deletes what it kept too. This cannot be undone.
+- **Uninstall and keep my data** takes Rerail off the machine and leaves your data where it is, in the Rerail home.
+- **Remove everything** takes Rerail off and deletes your data too. This cannot be undone.
 
 ```sh
 rerail rules export --output ~/rerail-rules.json   # optional: a portable copy of your rules
-rerail install --remove --dry-run                  # print what would change
-rerail install --remove                            # remove, keeping a backup
-rerail install --remove --delete-data --dry-run    # print what a full deletion would delete
-rerail install --remove --delete-data              # remove and delete everything
+rerail install --remove                            # ask which, then remove
+rerail install --remove --keep-data --dry-run      # print what keeping your data would change
+rerail install --remove --keep-data                # uninstall and keep your data
+rerail install --remove --delete-data --dry-run    # print what removing everything would delete
+rerail install --remove --delete-data              # remove everything
 ```
+
+At a terminal it asks before it changes anything, with keeping your data under the cursor. "Remove everything" lists
+what it deletes and asks once more, with changing nothing under the cursor. Ctrl-C or Ctrl-D at either question, or
+"No, change nothing", leaves Rerail as it was. Where nobody can be asked (stdin or stdout is not a terminal, as in a coding agent's shell, CI or a
+script) and neither flag is given, it keeps your data, which can be taken back, and says so on its first line. A dry
+run asks nothing and shows the uninstall that keeps your data unless `--delete-data` is given.
 
 Restart open harness sessions afterwards: their loaded hooks point at files that are about to go.
 
+### Getting your data back
+
+Set Rerail up again with `npx @neralabs/rerail setup`. Set-up opens the data where the uninstall left it, in the Rerail
+home, so your rules and history are back with no restore step. The uninstall's last lines name the folder, this command
+and the one that deletes the data instead (`npx @neralabs/rerail install --remove --delete-data`, since the `rerail`
+command is gone by then).
+
+An uninstall by Rerail 0.2.6 or earlier moved the database into `~/.rerail-clean-YYYYMMDD/rerail-home/` instead: its
+`rerail.sqlite`, with the `rerail.sqlite-wal` and `rerail.sqlite-shm` files beside it when there were any. To get it
+back:
+
+1. If you have set Rerail up again since, close your coding agents' sessions and run `rerail daemon stop`, so nothing
+   has the database open. Then move every `rerail.sqlite*` file in the Rerail home aside: they hold what Rerail
+   recorded since, and the backup replaces them.
+2. Move every `rerail.sqlite*` file in the backup's `rerail-home` folder into the Rerail home, together.
+3. Set Rerail up again with `npx @neralabs/rerail setup`.
+
+A release refuses a database a newer release wrote. To go back to an older release, remove everything, or move
+`rerail.sqlite` out of the Rerail home before you install it.
+
 ### What each removal leaves behind
 
-`rerail install --remove` leaves your data in place for you to restore or delete:
+Uninstalling and keeping your data leaves:
 
-- **Rerail home** (`~/.rerail`): Rerail's settings, logs and records, such as `consent.json`, `coding-agents.json`,
-  `daemon.log`, `access-token`, `locks`, `profiles` and `device-secrets`. The output names them.
-- **Backups:** `~/.rerail-clean-YYYYMMDD/`, holding your rules and history, and every earlier backup.
-- **Agent config copies:** a `<file>.<timestamp>.bak` beside each agent config file Rerail changed.
+- **Rerail home** (`~/.rerail`): your data. `rerail.sqlite` holds the rules kept on this computer and every
+  repository's history; the rest is Rerail's settings, logs and records, such as `consent.json`, `coding-agents.json`,
+  `daemon.log`, `access-token`, `locks`, `profiles` and `device-secrets`. The output names each.
 - **Session ledgers:** `<checkout>/.rerail/sessions` in every checkout, and ledgers under a custom `RERAIL_STORAGE_ROOT`.
+- **Backups** an uninstall by Rerail 0.2.6 or earlier made: `~/.rerail-clean-*`. The output names each.
+- **Agent config copies:** a `<file>.<timestamp>.bak` beside each agent config file Rerail changed.
 - **Device secrets** of `rerail activate` profiles, in the system credential store.
 - **The content cache**, only while another Rerail home's daemon holds it.
 
-`rerail install --remove --delete-data` leaves nothing Rerail wrote in its home, and deletes the home once it is empty.
-It leaves only what it cannot reach, and names each in its output with the command that deletes it:
+Removing everything leaves nothing Rerail wrote in its home, and deletes the home once it is empty. It leaves only what
+it cannot reach, and names each in its output with the command that deletes it:
 
 - **Agent config copies:** each `<file>.<timestamp>.bak`. They hold your own settings from before Rerail changed them.
 - **Unrecorded checkouts:** `.rerail/sessions` in a checkout the database never recorded.
@@ -849,8 +913,8 @@ It leaves only what it cannot reach, and names each in its output with the comma
   - the Pi package entry (an `npm:@neralabs/rerail` one too, when it removes the managed install);
   - a folder that held only what it removed: each `~/.codex/skills/rerail*` (and `~/.codex/skills` when those were
     all it held), and `~/.omp/agent/extensions` when the link was all it held.
-- **Backs up the database:** stops the daemon and moves `rerail.sqlite` (with its `-wal`/`-shm`) into
-  `~/.rerail-clean-YYYYMMDD/rerail-home/` (`-YYYYMMDD-HHMMSS` when one from today exists).
+- **Stops the daemon**, which closes the database and checkpoints its write-ahead log. Keeping your data, it moves
+  nothing: `rerail.sqlite` stays in the Rerail home.
 - **Removes the `PATH` entry** set-up added from every shell startup file (or the Windows user `Path`).
 - **Deletes the installation**, last: `~/.rerail/current`, the launcher's `~/.rerail/bin`, every version under
   `~/.rerail/versions` with `update-state.json`, the rule packs in `~/.rerail/packs`, and the cache `~/.cache/rerail`
@@ -865,9 +929,9 @@ It leaves only what it cannot reach, and names each in its output with the comma
 In `bin`, `versions` and `packs` it deletes only what Rerail put there. A folder that also holds other files (a Rerail
 home shared with them, as with `RERAIL_HOME=$HOME`) is kept with those files, and named.
 
-It prints each path it removed, and what it kept in the Rerail home (settings such as `consent.json`, logs, records),
-which you can delete if you will not install Rerail again, or delete with `--delete-data`. A home that also holds other
-files is never offered for deletion whole; only Rerail's files in it are named.
+It prints each path it removed and, keeping your data, ends on where it is: the Rerail home, `rerail.sqlite` and
+Rerail's settings, logs and records in it, then the command that brings them back and the one that deletes them. In a
+home that also holds other files, only Rerail's files in it are named.
 
 </details>
 
@@ -885,8 +949,8 @@ finishes the job once that session is closed. The rest of the uninstall has happ
 
 ### Removing everything, data included
 
-`rerail install --remove --delete-data` does all of the above but deletes instead of backing up, then deletes the rest
-of the Rerail home, printing each path it deletes.
+`rerail install --remove --delete-data`, or the answer **Remove everything**, does all of the above but deletes your
+data instead of keeping it, then deletes the rest of the Rerail home, printing each path it deletes.
 
 Nothing it deletes can be restored, so export your rules first if you may want them back.
 `rerail install --remove --delete-data --dry-run` lists what it would delete.
@@ -899,7 +963,7 @@ Nothing it deletes can be restored, so export your rules first if you may want t
   Rerail home, so with `RERAIL_HOME` elsewhere it is deleted from `~/.rerail`, and `~/.rerail` too once it held nothing
   else. When `~/.rerail` is another Rerail home (it holds `rerail.sqlite` or `current`), the records stay for that
   home's own uninstall, and the output says so.
-- **Backups:** every earlier backup, `~/.rerail-clean-*`.
+- **Backups:** every `~/.rerail-clean-*` an uninstall by Rerail 0.2.6 or earlier made.
 - **Session ledgers:** `<checkout>/.rerail/sessions` of every checkout the database recorded (read before the
   database goes), and the checkout's `.rerail` when the ledgers were all it held. A checkout that no longer exists is
   skipped. Links are never followed: a `.rerail` that is a link is left alone, and a `sessions` link is removed as a

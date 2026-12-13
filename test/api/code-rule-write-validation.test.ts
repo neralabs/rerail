@@ -147,7 +147,7 @@ describe("code rule writes compile in the engine", () => {
       } catch (caught) {
         error = caught;
       }
-      expect((error as Error).message).toMatch(/rules\[1\] \(test:unbound-message\)/);
+      expect((error as Error).message).toMatch(/library\[1\] \(test:unbound-message\)/);
       expect((error as Error).message).toMatch(ENGINE_REASON);
       expect(listLibraryRules(destination)).toEqual([]);
     } finally {

@@ -4,6 +4,7 @@ import type { JourneySpec } from "../types.js";
 
 export const team: JourneySpec = {
   id: "team",
+  name: "Team Sharing",
   title: "The team: a teammate's clone runs the rule the team committed",
   who: "A developer joining a team whose repository already has Rerail rules committed.",
   goal: "Clone the repository, set Rerail up, and be steered by the team's rule with the team's settings, never for code from before it.",

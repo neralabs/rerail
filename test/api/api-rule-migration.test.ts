@@ -112,6 +112,49 @@ describe("migrating and cleaning library rules through the API", () => {
     expect(getLibraryRule(stores.database(), freshId)).toBeUndefined();
   });
 
+  it("allows creating brand-new personal rules when RERAIL_EXPERIMENTAL_PERSONAL_RULES=1, while refusing a team rule's id", async () => {
+    const previous = process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+    process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = "1";
+    try {
+      const personalId = "local:my-personal-rule";
+      const personalRule = { ...MOCK_CODE_RULES[0]!, id: personalId, title: "My personal rule", mode: "steer" as const };
+      const created = await app.request(`/api/library-rules/${encodeURIComponent(personalId)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "code", rule: personalRule, attach: true, checkout }),
+      });
+      expect(created.status).toBe(200);
+      expect(getLibraryRule(stores.database(), personalId)).toBeDefined();
+
+      // A personal rule cannot take an existing team rule's id in .rerail/rules/.
+      const teamId = "local:team-only-rule";
+      const teamRule = { ...MOCK_CODE_RULES[0]!, id: teamId, title: "Team rule", mode: "steer" as const };
+      mkdirSync(join(checkout, ".rerail", "rules"), { recursive: true });
+      writeFileSync(join(checkout, ".rerail", "rules", "team-only-rule.json"), `${JSON.stringify(teamRule, null, 2)}\n`);
+      const clash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "code", rule: teamRule, attach: true, checkout }),
+      });
+      expect(clash.status).toBe(409);
+      expect(await clash.json()).toMatchObject({ error: "team-rule-id-taken" });
+      expect(getLibraryRule(stores.database(), teamId)).toBeUndefined();
+
+      // Omitting attach must still refuse taking a team rule's id.
+      const unattachedClash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "code", rule: teamRule }),
+      });
+      expect(unattachedClash.status).toBe(409);
+      expect(await unattachedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
+      expect(getLibraryRule(stores.database(), teamId)).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+      else process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = previous;
+    }
+  });
+
   it("moves a movable library rule into .rerail/rules/, reports checkoutBranch and hasLocalFallback, and removes local copy when forced", async () => {
     // Before migration: library rule has no `hasLocalFallback` property, and checkoutBranch is reported.
     const beforeResp = await rulesResponse();

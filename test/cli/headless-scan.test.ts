@@ -503,8 +503,90 @@ describe("headless rerail scan", () => {
     let output = "";
     const stdout = { write: (text: string) => { output += text; return true; } };
     expect(await runAuditCommand("scan", ["--repo", root, "--json"], { home: root, version: "1.2.3", stdout })).toBe(0);
-    expect(JSON.parse(output)).toMatchObject({ schema: "rerail.scan/1", tool: { version: "1.2.3" } });
+    expect(JSON.parse(output)).toMatchObject({ schema: "rerail.scan/1", tool: { version: "1.2.3" }, skippedFolders: [] });
     expect(await runAuditCommand("scan", ["--repo", root, "--fail-on-violations"], { home: root, stdout })).toBe(SCAN_VIOLATIONS_EXIT);
     await expect(runAuditCommand("scan", ["--repo", root, "--base", "main"], { home: root, stdout })).rejects.toThrow("--base applies only to --scope git-diff");
+  });
+
+  it("reports non-VCS folders skipped by the built-in ignore list, in JSON and text output", async () => {
+    const root = checkout();
+    writeFileSync(join(root, ".gitignore"), "node_modules/\n");
+    mkdirSync(join(root, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(join(root, "node_modules", "pkg", "x.py"), "NEEDLE\n");
+    for (const name of ["plan", "builder", "build", "target", "dist", "vendor", "coverage"]) {
+      mkdirSync(join(root, "src", "pkg", name), { recursive: true });
+      writeFileSync(join(root, "src", "pkg", name, "mod.py"), "NEEDLE\n");
+    }
+    // Nested ignored folders count under the outermost skipped folder the walk never enters.
+    mkdirSync(join(root, "src", "pkg", "build", "nested", "target"), { recursive: true });
+    writeFileSync(join(root, "src", "pkg", "build", "nested", "target", "extra.py"), "NEEDLE\n");
+    git(root, "add", ".gitignore", "src");
+    git(root, "commit", "--quiet", "-m", "add source packages including skipped folder names");
+
+    const report = await scan(root);
+
+    expect(report.status).toBe("completed");
+    expect(report.failures).toEqual([]);
+    expect(report.violations.map(violation => violation.path).sort()).toEqual(["a.py", "src/pkg/builder/mod.py", "src/pkg/plan/mod.py"]);
+    expect(report.skippedFolders).toEqual([
+      { path: "src/pkg/build", fileCount: 2, reason: "Rerail skips folders named build" },
+      { path: "src/pkg/coverage", fileCount: 1, reason: "Rerail skips folders named coverage" },
+      { path: "src/pkg/dist", fileCount: 1, reason: "Rerail skips folders named dist" },
+      { path: "src/pkg/target", fileCount: 1, reason: "Rerail skips folders named target" },
+      { path: "src/pkg/vendor", fileCount: 1, reason: "Rerail skips folders named vendor" },
+    ]);
+    const text = describeScan(report);
+    expect(text).toContain("skipped folder src/pkg/build/ (2 files): Rerail skips folders named build");
+    expect(text).toContain("skipped folder src/pkg/target/ (1 file): Rerail skips folders named target");
+    expect(text).not.toContain(".rerail");
+    expect(text).not.toContain("node_modules");
+
+    // Passing a directory via --path reports skipped folders under it (including ./ and redundant-slash forms);
+    // an explicitly passed ignored subfolder is scanned rather than skipped, and file-only scans do not walk unrelated folders.
+    const dirScan = await scan(root, { paths: ["src/./pkg//"] });
+    expect(dirScan.skippedFolders.map(({ path }) => path)).toEqual(["src/pkg/build", "src/pkg/coverage", "src/pkg/dist", "src/pkg/target", "src/pkg/vendor"]);
+    const overlappingDirScan = await scan(root, { paths: ["src/pkg", "src/pkg/build"] });
+    expect(overlappingDirScan.skippedFolders.map(({ path }) => path)).toEqual([
+      "src/pkg/build/nested/target", "src/pkg/coverage", "src/pkg/dist", "src/pkg/target", "src/pkg/vendor",
+    ]);
+    const fileScan = await scan(root, { paths: ["a.py"] });
+    expect(fileScan.skippedFolders).toEqual([]);
+    expect(describeScan(fileScan)).not.toContain("skipped folder");
+
+    // Text output caps skipped folders at 10 while preserving the full list in the report.
+    const many = Array.from({ length: 12 }, (_, index) => ({
+      path: `pkg-${String(index + 1).padStart(2, "0")}/build`,
+      fileCount: 1,
+      reason: "Rerail skips folders named build",
+    }));
+    const cappedLines = describeScan({ ...report, skippedFolders: many }).split("\n");
+    expect(cappedLines.filter(line => line.startsWith("skipped folder "))).toHaveLength(10);
+    expect(cappedLines).toContain("skipped folders: +2 more (pass --json to list all)");
+  });
+
+  it("reports skipped folders inside untracked nested Git repositories that the scan walks", async () => {
+    const root = checkout();
+    for (const folder of ["tools/lib", "vendor/lib"]) {
+      const nested = join(root, ...folder.split("/"));
+      mkdirSync(join(nested, "build"), { recursive: true });
+      git(nested, "init", "--quiet", "--initial-branch=main");
+      writeFileSync(join(nested, "t.py"), "NEEDLE\n");
+      writeFileSync(join(nested, "build", "z.py"), "NEEDLE\n");
+      git(nested, "add", ".");
+      git(nested, "commit", "--quiet", "-m", "seed nested");
+    }
+
+    const full = await scan(root);
+    expect(full.violations.map(violation => violation.path).sort()).toEqual(["a.py", "tools/lib/t.py"]);
+    expect(full.skippedFolders).toEqual([
+      { path: "tools/lib/build", fileCount: 1, reason: "Rerail skips folders named build" },
+      { path: "vendor", fileCount: 1, reason: "Rerail skips folders named vendor" },
+    ]);
+
+    const explicitNested = await scan(root, { paths: ["vendor/lib"] });
+    expect(explicitNested.violations.map(violation => violation.path)).toEqual(["vendor/lib/t.py"]);
+    expect(explicitNested.skippedFolders).toEqual([
+      { path: "vendor/lib/build", fileCount: 1, reason: "Rerail skips folders named build" },
+    ]);
   });
 });

@@ -258,7 +258,7 @@ describe("/rerail-start in OMP and Pi", { timeout: SETUP_TIMEOUT_MS }, () => {
   it("writes each answer for PowerShell under `--powershell`, with the packs the agent names inside quotes", async () => {
     const setup = await machine();
     const said: string[] = [];
-    vi.stubEnv("HOME", join(setup.root, "user"));
+    stubUserHome(join(setup.root, "user"));
     const io = { lane: "agent" as const, say: (text: string) => { said.push(text); }, close: () => {} };
     mkdirSync(join(setup.context.packageRoot, "dist", "cli"), { recursive: true });
     writeFileSync(join(setup.context.packageRoot, ENTRY_POINTS.cli), "");

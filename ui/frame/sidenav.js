@@ -8,7 +8,7 @@
 import { h, setContent, icon } from "../dom.js";
 import { fmt, plural } from "../format.js";
 import { CUSTOM_RULES, isRunning } from "../derive.js";
-import { data, ui, ruleSections, repoName, onCustomRules } from "../state.js";
+import { data, ui, hasPendingPackDefinitions, ruleSections, repoName, onCustomRules } from "../state.js";
 import { packIcon } from "../render/pack-panel.js";
 import { openConflictCount } from "../merge-model.js";
 
@@ -35,8 +35,10 @@ function repositoryItems() {
   const packs = sections.filter(s => s.kind === "pack")
     .sort((a, b) => packRank(a.pack) - packRank(b.pack) || a.pack.name.localeCompare(b.pack.name, undefined, { sensitivity: "base" }));
   return {
+    // Keep the Custom rules link available, but wait for pending pack definitions before showing its count (a rule
+    // whose pack has not answered yet may be the checkout's own `.rerail/rules`).
     custom: mine !== undefined && mine.groups[0].all.length > 0
-      ? { hash: "created", label: CUSTOM_RULES, n: onCount(mine), current: onCustomRules() } : null,
+      ? { hash: "created", label: CUSTOM_RULES, n: hasPendingPackDefinitions() ? null : onCount(mine), current: onCustomRules() } : null,
     packs: packs.map(s => ({ hash: `pack/${s.pack.id}`, label: s.pack.name, n: onCount(s), pack: s.pack, current: ui.view === "pack" && ui.pack === s.pack.id })),
   };
 }
@@ -75,7 +77,7 @@ function experimentalSection(scoped) {
 function packsNote(scoped, setUp, packs) {
   if (!scoped) return null;
   if (!setUp) return `${repoName()} is not set up.`;
-  return packs.length === 0 && data.loaded ? "No rule packs yet." : null;
+  return packs.length === 0 && data.loaded && !hasPendingPackDefinitions() ? "No rule packs yet." : null;
 }
 
 const isScoped = () => ui.scope !== null && !data.missing && data.repository !== null;

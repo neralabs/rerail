@@ -251,7 +251,6 @@ describe("making rules your own", () => {
         await creatorReview.step("add", async (step) => {
           if (!inRepository) {
             step.text(await step.typed(() => ran(["rules", "add", draft])));
-            if (format === "rerail" && (await listsRerailRulesLate())) step.knownBug(1440);
             return;
           }
           // The rule's file in the repository's `.rerail/rules/`: the draft's `rule` for a JSON rule, the file itself for a

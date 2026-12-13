@@ -283,7 +283,7 @@ function optionDeclarations(defines: Array<[Path, JsonObject]>): Map<string, Cod
     if (!isObject(define.options)) fail([...path, "options"], "must be an object");
     for (const [name, value] of Object.entries(define.options as JsonObject)) {
       const optionPath = [...path, "options", name];
-      if (!isCodeRuleOptionName(name)) fail(optionPath, "an option's name starts with a letter or _ and holds letters, digits, _, - and .");
+      if (!isCodeRuleOptionName(name)) fail(optionPath, "an option's name starts with a letter or `_` and holds letters, digits, `_`, `-` and `.`");
       if (declared.has(name)) fail(optionPath, `option \`${name}\` is already declared by another define`);
       declared.set(name, readDeclaration(value, optionPath));
     }

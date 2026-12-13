@@ -24,6 +24,7 @@ import {
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
+import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { checkouts, events, repositories, ruleAttachments, sessions } from "../engine/storage/schema.js";
 import { holdsTable } from "../engine/storage/table-probe.js";
 import { clearSetupReview } from "../engine/catalog/setup-review.js";
@@ -249,6 +250,71 @@ export function startStateReader(database: RerailDatabase): (workspace: string, 
 }
 
 /**
+ * A lazy read-only reader of one workspace's effective start state (`stateOf(checkoutStatus(...))`) and its SQLite
+ * `data_version`, for watchers that may start before the database exists. Creates nothing before the database exists,
+ * caches Git resolution over the open connection, and returns undefined on transient read errors.
+ */
+export interface WorkspaceStartProbe {
+  /** SQLite's `PRAGMA data_version` once the database exists; undefined before it does or when unreadable. */
+  dataVersion(): string | undefined;
+  /** The workspace's effective start state; `"stopped"` before the database or its tables exist; undefined if unreadable. */
+  state(): RepositoryStartState | undefined;
+  close(): void;
+}
+
+export function createWorkspaceStartProbe(databasePath: string, workspace: string): WorkspaceStartProbe {
+  let database: RerailDatabase | undefined;
+  let versionStmt: { get(): unknown } | undefined;
+  let resolveCheckout: ((path: string) => CheckoutContext | undefined) | undefined;
+
+  const open = (): RerailDatabase | undefined => {
+    if (database !== undefined) return database;
+    if (!existsSync(databasePath)) return undefined;
+    let opened: RerailDatabase | undefined;
+    try {
+      opened = openRerailDatabase(databasePath, { readonly: true });
+      const stmt = opened.$client.prepare<[], number>("PRAGMA data_version").pluck();
+      const resolver = createCheckoutResolver(opened);
+      database = opened;
+      versionStmt = stmt;
+      resolveCheckout = resolver;
+      return opened;
+    } catch {
+      opened?.$client.close();
+      return undefined;
+    }
+  };
+
+  return {
+    dataVersion(): string | undefined {
+      if (open() === undefined || versionStmt === undefined) return undefined;
+      try {
+        return String(versionStmt.get());
+      } catch {
+        return undefined;
+      }
+    },
+    state(): RepositoryStartState | undefined {
+      if (!existsSync(databasePath)) return stateOf(STOPPED);
+      const opened = open();
+      if (opened === undefined || resolveCheckout === undefined) return undefined;
+      try {
+        if (!hasStartTables(opened)) return stateOf(STOPPED);
+        return stateOf(checkoutStatus(opened, resolveCheckout(workspace)));
+      } catch {
+        return undefined;
+      }
+    },
+    close(): void {
+      database?.$client.close();
+      database = undefined;
+      versionStmt = undefined;
+      resolveCheckout = undefined;
+    },
+  };
+}
+
+/**
  * The per-event check of a resident runtime. OMP and Pi sessions outlive a stop issued from another
  * session, the CLI or the dashboard, so they read the state again on every event: a few indexed rows
  * over a connection held for the runtime's life.
@@ -310,13 +376,13 @@ export interface RepositorySetupIo {
    */
   readonly relayed?: boolean;
   say(text: string): void;
-  /** The terminal lane's answer to a question; undefined when input ended. Absent in the other lanes. */
-  ask?(prompt: string): Promise<string | undefined>;
+  /** The terminal lane's answer to a question; undefined when input ended or `signal` aborted. Absent in the other lanes. */
+  ask?(prompt: string, signal?: AbortSignal): Promise<string | undefined>;
   /**
    * The terminal lane at a real terminal: the answer the person moves the cursor to, as its index; undefined when
-   * input ended or they cancelled. Absent where answers are typed as lines, which `ask` reads.
+   * input ended, they cancelled, or `signal` aborted. Absent where answers are typed as lines, which `ask` reads.
    */
-  choose?(menu: ChoiceMenu): Promise<number | undefined>;
+  choose?(menu: ChoiceMenu, signal?: AbortSignal): Promise<number | undefined>;
 }
 
 /** A question's answers as a menu: `frame` draws them with the cursor on one, then the line to answer on. */
@@ -340,8 +406,9 @@ export interface RepositoryStopOptions {
 /** Every rule present in `checkout`, at any folder of its repository, as its own and its parents' settings leave them. */
 function checkoutRules(database: RerailDatabase, checkout: CheckoutContext): readonly EffectiveRule[] {
   const parentCheckoutPaths = parentCheckouts(database, checkout).map(row => row.checkoutPath);
-  return listRepositoryRules(database, sessionRuleCatalog(loadRuleCatalog(), checkout.checkoutPath), checkout.repositoryKey, { checkoutPath: checkout.checkoutPath, parentCheckoutPaths })
-    .rules;
+  const installed = loadRuleCatalog();
+  const catalog = sessionRuleCatalog(installed, checkout.checkoutPath, recordedRuleFiles(database, installed, checkout));
+  return listRepositoryRules(database, catalog, checkout.repositoryKey, { checkoutPath: checkout.checkoutPath, parentCheckoutPaths }).rules;
 }
 
 /**

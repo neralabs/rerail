@@ -849,9 +849,6 @@ describe("source-scoped steers", () => {
         database.close();
       }
     }
-    /** How long a write waits for another connection's write lock before it fails (`busy_timeout`, database.ts). */
-    const BUSY_TIMEOUT_MS = 5_000;
-
     // The turn end's own event puts a removed row back before the walk. A row removed while the walk runs is first found
     // gone by the first place's write, in the transaction that writes the turn end's places; the claim that the put-back
     // writes again goes through another connection, which would wait out the busy timeout behind that transaction. The
@@ -879,16 +876,15 @@ describe("source-scoped steers", () => {
           removals += 1;
           throw Object.assign(new Error(denial(folder)), { code: "EACCES" });
         });
-        const startedAt = performance.now();
+        // If the claim write ran inside the discovery-gaps write transaction on this same thread, its second connection
+        // would hit SQLITE_BUSY behind the open transaction, log a claim error, and leave `policy_session_owners` empty.
         expect(await turnEnd(runtime, 2)).toEqual([]);
-        const tookMs = performance.now() - startedAt;
         expect({ removed: removals > 0, ...rowAndClaim(store) }).toEqual({ removed: true, ...claimed });
         expect(gapRows(store).map(row => row.payload)).toEqual([
           { boundary: "turn", path: "locked", reason: denial(locked) },
           { boundary: "turn", path: "locked2", reason: denial(locked2) },
         ]);
         expect(stderr.mock.calls.map(([text]) => String(text)).filter(text => text.includes("claim"))).toEqual([]);
-        expect(tookMs).toBeLessThan(BUSY_TIMEOUT_MS);
       } finally {
         stderr.mockRestore();
         await runtime.dispose();

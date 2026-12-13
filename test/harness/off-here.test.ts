@@ -8,6 +8,7 @@ import { offHereNote } from "../../src/harness/off-here.js";
 import { hookOptions, temporaryDirectories } from "../support/hook-events.js";
 import { gitRepository } from "../support/repository-setup.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
+import { stubUserHome } from "../support/user-home.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-off-here-");
 afterEach(() => {
@@ -28,31 +29,33 @@ async function scratch(): Promise<{ root: string; databasePath: string }> {
   return { root, databasePath: hookOptions(root).databasePath! };
 }
 
-describe.each(hosts)("the note a $host session shows where Rerail is off", ({ host, line }) => {
-  it("is the host's line, with its own command sigil", () => {
+describe("the note a session shows where Rerail is off", () => {
+  it.each(hosts)("gives $host its own command sigil", ({ host, line }) => {
     expect(offHereLine(host)).toBe(line);
   });
 
-  it("is shown in a Git repository, or a folder of one, nobody ever started Rerail in, and creates no database", async () => {
+  it("is shown for every host in a Git repository, or a folder of one, nobody ever started Rerail in, and creates no database", async () => {
     const { root, databasePath } = await scratch();
     const repository = gitRepository(join(root, "acme-api"));
     const nested = join(repository, "src");
     await mkdir(nested);
 
-    expect(offHereNote(host, repository, databasePath)).toBe(line);
-    expect(offHereNote(host, nested, databasePath)).toBe(line);
+    for (const { host, line } of hosts) {
+      expect(offHereNote(host, repository, databasePath), host).toBe(line);
+      expect(offHereNote(host, nested, databasePath), host).toBe(line);
+    }
     expect(existsSync(databasePath)).toBe(false);
 
     // Another repository started in the same database leaves this one never started.
     startTestRepository(gitRepository(join(root, "acme-web")), databasePath);
-    expect(offHereNote(host, nested, databasePath)).toBe(line);
+    for (const { host, line } of hosts) expect(offHereNote(host, nested, databasePath), host).toBe(line);
   });
 
   it("is not shown in a repository Rerail is started in", async () => {
     const { root, databasePath } = await scratch();
     const repository = gitRepository(join(root, "acme-api"));
     startTestRepository(repository, databasePath);
-    expect(offHereNote(host, repository, databasePath)).toBeUndefined();
+    for (const { host } of hosts) expect(offHereNote(host, repository, databasePath), host).toBeUndefined();
   });
 
   it("is not shown in a repository the person stopped Rerail in", async () => {
@@ -60,28 +63,27 @@ describe.each(hosts)("the note a $host session shows where Rerail is off", ({ ho
     const repository = gitRepository(join(root, "acme-api"));
     startTestRepository(repository, databasePath);
     stopTestRepository(repository, databasePath);
-    expect(offHereNote(host, repository, databasePath)).toBeUndefined();
+    for (const { host } of hosts) expect(offHereNote(host, repository, databasePath), host).toBeUndefined();
   });
 
   it("is not shown in a folder outside Git", async () => {
     const { root, databasePath } = await scratch();
     const folder = join(root, "notes");
     await mkdir(folder);
-    expect(offHereNote(host, folder, databasePath)).toBeUndefined();
+    for (const { host } of hosts) expect(offHereNote(host, folder, databasePath), host).toBeUndefined();
   });
 
   it("is not shown in the home folder, even where it is a Git repository", async () => {
     const { root, databasePath } = await scratch();
     const home = gitRepository(join(root, "me"));
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    expect(offHereNote(host, home, databasePath)).toBeUndefined();
+    stubUserHome(home);
+    for (const { host } of hosts) expect(offHereNote(host, home, databasePath), host).toBeUndefined();
   });
 
   it("is not shown where the database cannot be read", async () => {
     const { root, databasePath } = await scratch();
     const repository = gitRepository(join(root, "acme-api"));
     await writeFile(databasePath, "not a database, but a file someone left here\n".repeat(200));
-    expect(offHereNote(host, repository, databasePath)).toBeUndefined();
+    for (const { host } of hosts) expect(offHereNote(host, repository, databasePath), host).toBeUndefined();
   });
 });

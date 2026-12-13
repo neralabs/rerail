@@ -22,7 +22,7 @@ export function usage(): string {
   return [
     "Usage:",
     "  rerail setup [--answer <answer>] [--allow-sessions] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--repository] [--port <n>] [--json] [--relay] [--database <file>]",
-    "  rerail install [--root <package>] [--agents <list>] [--remove [--delete-data]] [--dry-run]",
+    "  rerail install [--root <package>] [--agents <list>] [--remove [--keep-data | --delete-data]] [--dry-run]",
     "  rerail install --refresh",
     "  rerail start [--repo <dir>] [--repository] [--agents <list>] [--answer <answer>] [--json] [--relay] [--database <file>] [--cursor-cloud]",
     "  rerail stop [<host> [<session-id>]] [--repo <dir>] [--repository] [--database <file>]",
@@ -43,7 +43,7 @@ export function usage(): string {
     "  rerail packs recommend [--repo <dir>]",
     "  rerail packs calibrate [--repo <dir>] [--dry-run] [--json]",
     "  rerail rules export [--output <rules.json>]",
-    "  rerail rules import <rules.json>",
+    "  rerail rules import <rules.json> [--replace]",
     "  rerail rules show <rule id> [--repo <dir>]",
     "  rerail rules test <draft.json | rule.json | rule.rerail> [--repo <dir>] [--json]",
     "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",

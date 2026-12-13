@@ -609,7 +609,7 @@ function readPackRule(directory: string, id: string, rule: RulePackFile["rules"]
   const { document, source } = extname(rule.document) === RERAIL_DOCUMENT_EXTENSION
     ? readRerailPackDocument(id, directory, rule, described)
     : readJsonPackDocument(id, rule.document, join(directory, rule.document));
-  if (document.rule.id !== rule.id) throw new Error(`Rule pack ${id} lists ${rule.id}, but ${rule.document} has id ${document.rule.id}`);
+  if (document.rule.id !== rule.id) throw new Error(`Rule pack ${id} lists ${rule.id}, but ${rule.document} has id ${JSON.stringify(document.rule.id)}`);
   checkExamples(id, rule.id, ruleKindOf(document), rule.examples);
   return { rule: packRuleOf(rule, document), document, source };
 }

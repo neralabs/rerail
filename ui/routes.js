@@ -144,11 +144,25 @@ export function urlFor(href, route, session = null) {
   return url.href;
 }
 
-/** The URL showing repository `key`'s Overview, or with `null` the page that asks for a repository. */
-export function repositoryUrl(href, key) {
+/** `href` without the page's scope and session, on Overview. */
+function overviewUrl(href) {
   const url = new URL(href);
   for (const name of ["repository", "checkout", "sessionId", "host"]) url.searchParams.delete(name);
-  if (key !== null) url.searchParams.set("repository", key);
   url.hash = hashOf({ view: "overview" });
+  return url;
+}
+
+/** The URL showing repository `key`'s Overview, or with `null` the page that asks for a repository. */
+export function repositoryUrl(href, key) {
+  const url = overviewUrl(href);
+  if (key !== null) url.searchParams.set("repository", key);
+  return url.href;
+}
+
+/** The URL showing the Overview of repository `key` scoped to its checkout at `checkoutPath`. */
+export function checkoutUrl(href, key, checkoutPath) {
+  const url = overviewUrl(href);
+  url.searchParams.set("repository", key);
+  url.searchParams.set("checkout", checkoutPath);
   return url.href;
 }

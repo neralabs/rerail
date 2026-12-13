@@ -1,13 +1,13 @@
 /**
- * The journey review's HTML: one page per reviewed journey, with its emotion arc, each step's input beside the product's
+ * The journey review's HTML: one page per reviewed journey, with its score arc, each step's input beside the product's
  * output and its measures on every platform, and an index page that strings the journeys into the overall flow in one
  * table: a block per journey, a row per platform with a square per step, and a column per run, this run's beside
  * earlier runs'. Pure functions of the
  * review data: no file, clock or network is read, every product text is escaped, and images are inlined, so a page has
  * no external asset. The platform switch is CSS alone, so a page read from a downloaded artifact needs no script.
  */
-import { attentionLine, capToReference, formatMs, judgeJourney, needsAttention, overage, type BudgetStatus, type StepVerdict } from "./compare.js";
-import { REFERENCE_PLATFORM, REVIEW_PLATFORMS, type JourneySpec, type ReviewRecord, type Score, type Screenshot, type SteerArrival, type StepInput, type StepRecord, type StepSpec, type Where } from "./types.js";
+import { attentionLine, formatMs, isBlank, judgeJourney, maxPoints, needsAttention, overage, type BudgetStatus, type MeasurePoints, type StepVerdict, type Tone } from "./compare.js";
+import { REFERENCE_PLATFORM, REVIEW_PLATFORMS, type JourneySpec, type ReviewRecord, type Screenshot, type SteerArrival, type StepInput, type StepRecord, type StepSpec, type Where } from "./types.js";
 
 /** Where the pages came from, for each page's footer. */
 export interface RunInfo {
@@ -38,13 +38,13 @@ interface PlatformView {
   verdicts?: StepVerdict[];
 }
 
-/** How a score reads, and its icon: the state carries a shape as well as a colour. */
-const FEELINGS: Record<Score, { icon: keyof typeof ICONS; word: string }> = {
+/** How a score's tone reads, and its icon: the state carries a shape as well as a colour. */
+const FEELINGS: Record<Tone, { icon: keyof typeof ICONS; word: string }> = {
   2: { icon: "star", word: "delighted" },
-  1: { icon: "check", word: "on track" },
-  0: { icon: "dash", word: "neutral" },
-  [-1]: { icon: "alert", word: "frustrated" },
-  [-2]: { icon: "cross", word: "stuck" },
+  1: { icon: "check", word: "optimal" },
+  0: { icon: "dash", word: "within acceptable" },
+  [-1]: { icon: "alert", word: "over budget" },
+  [-2]: { icon: "cross", word: "failed" },
 };
 
 /** A budget status's icon in the measures table. */
@@ -106,7 +106,7 @@ export function reviewJourney(spec: JourneySpec, records: readonly ReviewRecord[
   const sorted = [...records].sort((a, b) => a.platform.localeCompare(b.platform));
   const primary = sorted.find((record) => record.platform === REFERENCE_PLATFORM) ?? sorted[0];
   if (primary === undefined) throw new Error(`no review record of ${spec.id}`);
-  return { spec, primary, others: sorted.filter((record) => record !== primary), verdicts: judgeJourney(spec, primary.steps, { reference: primary.platform === REFERENCE_PLATFORM }) };
+  return { spec, primary, others: sorted.filter((record) => record !== primary), verdicts: judgeJourney(spec, primary.steps) };
 }
 
 /** The platforms the pages show: the journeys' platforms in order, then any other a record is from. */
@@ -115,26 +115,20 @@ function platformsOf(records: readonly ReviewRecord[]): string[] {
   return [...REVIEW_PLATFORMS, ...extra];
 }
 
-/**
- * Each platform's column of `review`: the primary's verdicts as judged; the others' judged on checks, interactions and
- * steers, each score capped at the reference platform's (`capToReference`), since their response times are not judged.
- */
+/** Each platform's column of `review`, every platform's steps judged on their own measures against the same budgets. */
 function platformViews(review: JourneyReview, platforms: readonly string[]): PlatformView[] {
-  const reference = review.primary.platform === REFERENCE_PLATFORM ? review.verdicts : undefined;
   return platforms.map((platform) => {
     if (platform === review.primary.platform) return { platform, record: review.primary, verdicts: review.verdicts };
     const record = review.others.find((each) => each.platform === platform);
-    if (record === undefined) return { platform };
-    const own = judgeJourney(review.spec, record.steps, { reference: false });
-    return { platform, record, verdicts: reference === undefined ? own : capToReference(own, reference) };
+    return record === undefined ? { platform } : { platform, record, verdicts: judgeJourney(review.spec, record.steps) };
   });
 }
 
-/** What hurts most: the steps below zero, lowest score first, then furthest over budget; at most five. */
+/** What hurts most: the steps that failed or went over budget, lowest score first, then furthest over budget; at most five. */
 export function hurtsMost(verdicts: readonly StepVerdict[]): StepVerdict[] {
   return verdicts
     .map((verdict, index) => ({ verdict, index }))
-    .filter(({ verdict }) => verdict.score < 0)
+    .filter(({ verdict }) => verdict.tone < 0)
     .sort((a, b) => a.verdict.score - b.verdict.score || overage(b.verdict) - overage(a.verdict) || a.index - b.index)
     .slice(0, 5)
     .map(({ verdict }) => verdict);
@@ -147,7 +141,6 @@ export function wouldHelp(verdict: StepVerdict): string {
   if (record === undefined) return "No fix proposed yet.";
   const reasons: Array<[boolean, () => string]> = [
     [!record.passed, () => `Make “${spec.expected}” hold.`],
-    [record.knownBug !== undefined, () => `Fix ${record.knownBug}.`],
     [verdict.steer === "over", () => "Steer the agent in the answer to the edit's own result."],
     [verdict.response === "over", () => `Bring the response from ${formatMs(record.responseMs!)} under ${formatMs(spec.budget.responseMs!.optimal)}.`],
     [verdict.interactions === "over", () => `Bring it from ${record.interactions} interactions to ${spec.budget.interactions.optimal}.`],
@@ -302,12 +295,15 @@ const ACTOR: Record<Where, string> = { Terminal: "You, in a terminal", "Coding a
 
 // ---- the arc ----------------------------------------------------------------------------------------------------
 
-/** Where the arc's steps sit in an SVG of `width` by `height`, inside `margin` (left, right, top, bottom). */
-function arcGeometry(count: number, width: number, height: number, margin: [number, number, number, number]) {
+/**
+ * Where the arc's steps sit in an SVG of `width` by `height`, inside `margin` (left, right, top, bottom), for scores
+ * from `low` to `high`.
+ */
+function arcGeometry(count: number, width: number, height: number, margin: [number, number, number, number], [low, high]: [number, number]) {
   const [left, right, top, bottom] = margin;
   const x = (index: number): number => left + (count === 1 ? (width - left - right) / 2 : (index * (width - left - right)) / (count - 1));
-  const y = (score: number): number => top + ((2 - score) * (height - top - bottom)) / 4;
-  const bands = `<rect class="band-good" x="${left}" y="${top}" width="${width - left - right}" height="${y(0) - top}" rx="6"/><rect class="band-bad" x="${left}" y="${y(0)}" width="${width - left - right}" height="${y(-2) - y(0)}" rx="6"/>`;
+  const y = (score: number): number => top + ((high - score) * (height - top - bottom)) / (high - low);
+  const bands = `<rect class="band-good" x="${left}" y="${top}" width="${width - left - right}" height="${y(0) - top}" rx="6"/><rect class="band-bad" x="${left}" y="${y(0)}" width="${width - left - right}" height="${y(low) - y(0)}" rx="6"/>`;
   return { x, y, left, right, bands };
 }
 
@@ -315,18 +311,23 @@ function curve(verdicts: readonly StepVerdict[], x: (index: number) => number, y
   return `<path class="curve" d="${verdicts.map((verdict, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)},${y(verdict.score).toFixed(1)}`).join(" ")}"/>`;
 }
 
-/** The page's emotion arc: a green band above zero, a red band below, a numbered dot per step linking to its card. */
+/**
+ * The page's score arc: a band above zero, a band below, a numbered dot per step linking to its card. It runs from −2,
+ * a failed step, to the most points any of the steps can score.
+ */
 function arcSvg(verdicts: readonly StepVerdict[]): string {
-  const [width, height] = [900, 200];
-  const { x, y, left, right, bands } = arcGeometry(verdicts.length, width, height, [44, 24, 20, 20]);
-  const grid = [2, 1, 0, -1, -2].map((score) => `<line class="grid${score === 0 ? " zero" : ""}" x1="${left}" x2="${width - right}" y1="${y(score)}" y2="${y(score)}"/><text class="axis" x="${left - 12}" y="${y(score) + 4}" text-anchor="end">${sign(score)}</text>`).join("");
+  const low = Math.min(-2, ...verdicts.map((verdict) => verdict.score));
+  const high = Math.max(2, ...verdicts.map((verdict) => Math.max(verdict.score, maxPoints(verdict.spec))));
+  const [width, height] = [900, 60 + 34 * (high - low)];
+  const { x, y, left, right, bands } = arcGeometry(verdicts.length, width, height, [44, 24, 20, 20], [low, high]);
+  const grid = Array.from({ length: high - low + 1 }, (_, at) => high - at).map((score) => `<line class="grid${score === 0 ? " zero" : ""}" x1="${left}" x2="${width - right}" y1="${y(score)}" y2="${y(score)}"/><text class="axis" x="${left - 12}" y="${y(score) + 4}" text-anchor="end">${sign(score)}</text>`).join("");
   const dots = verdicts
     .map((verdict, index) => {
-      const hollow = verdict.record?.responseMs === undefined ? " hollow" : "";
-      return `<a href="#step-${index + 1}" aria-label="Step ${index + 1}: ${escapeHtml(verdict.spec.title)}, ${FEELINGS[verdict.score].word}"><circle class="dot s${verdict.score}${hollow}" cx="${x(index)}" cy="${y(verdict.score)}" r="13"/><text class="dotnum" x="${x(index)}" y="${y(verdict.score) + 4.5}" text-anchor="middle">${index + 1}</text></a>`;
+      const hollow = isBlank(verdict) ? " hollow" : "";
+      return `<a href="#step-${index + 1}" aria-label="Step ${index + 1}: ${escapeHtml(verdict.spec.title)}, scored ${sign(verdict.score)}"><circle class="dot s${verdict.tone}${hollow}" cx="${x(index)}" cy="${y(verdict.score)}" r="13"/><text class="dotnum" x="${x(index)}" y="${y(verdict.score) + 4.5}" text-anchor="middle">${index + 1}</text></a>`;
     })
     .join("");
-  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="How each step felt, from −2 to +2">${bands}${grid}${curve(verdicts, x, y)}${dots}</svg>`;
+  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Each step's score, from ${sign(low)} to ${sign(high)}">${bands}${grid}${curve(verdicts, x, y)}${dots}</svg>`;
 }
 
 // ---- a step -----------------------------------------------------------------------------------------------------
@@ -346,7 +347,6 @@ function whatHappened(verdict: StepVerdict): string {
     [!record.passed, () => `It failed: ${(record.failure ?? "an assertion of the step did not hold").replace(/\.$/u, "")}.`],
     [record.steer !== undefined, () => STEER_HAPPENED[record.steer!]],
     [record.responseMs !== undefined, () => `Answered in ${formatMs(record.responseMs!)}.`],
-    [record.knownBug !== undefined, () => `It runs into open bug ${record.knownBug}.`],
   ];
   const said = parts.filter(([applies]) => applies).map(([, text]) => text());
   return said.length === 0 ? "As expected." : said.join(" ");
@@ -429,13 +429,13 @@ function outcome(verdict: StepVerdict): string {
 }
 
 /**
- * How the step went on a platform: it held, it passed with a measure over budget (strained), it failed or ran into a
- * known bug (broke), or the run never reached it.
+ * How the step went on a platform: it held, it passed with a measure over budget (strained), it failed (broke), or the
+ * run never reached it.
  */
 function outcomeState(verdict: StepVerdict): "held" | "strained" | "broke" | "unrun" {
   const { record } = verdict;
   if (record === undefined) return "unrun";
-  if (!record.passed || record.knownBug !== undefined) return "broke";
+  if (!record.passed) return "broke";
   return needsAttention(verdict) ? "strained" : "held";
 }
 
@@ -450,7 +450,7 @@ function measures(views: readonly PlatformView[], index: number): string {
   const verdictOn = (view: PlatformView): StepVerdict | undefined => view.verdicts?.[index];
   const spec = views.find((view) => view.verdicts !== undefined)!.verdicts![index]!.spec;
   const { responseMs, interactions, steer } = spec.budget;
-  const head = `<tr><th scope="col">Measure</th><th scope="col">Budget<small>optimal / acceptable</small></th>${views.map((view) => `<th scope="col" data-os="${platformKey(view.platform)}">${escapeHtml(platformName(view.platform))}${view.record === undefined ? "<small>not run</small>" : view.platform === REFERENCE_PLATFORM ? "<small>budget reference</small>" : ""}</th>`).join("")}</tr>`;
+  const head = `<tr><th scope="col">Measure</th><th scope="col">Budget<small>optimal / acceptable</small></th>${views.map((view) => `<th scope="col" data-os="${platformKey(view.platform)}">${escapeHtml(platformName(view.platform))}${view.record === undefined ? "<small>not run</small>" : ""}</th>`).join("")}</tr>`;
   const row = (label: string, budget: string, each: (view: PlatformView, verdict: StepVerdict | undefined) => string): string =>
     `<tr><th scope="row">${label}</th><td class="budget">${escapeHtml(budget)}</td>${views.map((view) => each(view, verdictOn(view))).join("")}</tr>`;
   const none = (view: PlatformView): string => cell(view.platform, "—", "neutral", view.record === undefined ? `Not run on ${platformName(view.platform)}` : "The run did not reach this step");
@@ -458,7 +458,7 @@ function measures(views: readonly PlatformView[], index: number): string {
     row("Result", "passes", (view, verdict) => {
       const record = verdict?.record;
       if (record === undefined) return none(view);
-      return record.passed ? cell(view.platform, record.knownBug === undefined ? "Passed" : `Passed, bug ${record.knownBug}`, record.knownBug === undefined ? "optimal" : "over") : cell(view.platform, "Failed", "over", record.failure ?? "", "cross");
+      return record.passed ? cell(view.platform, "Passed", "optimal") : cell(view.platform, "Failed", "over", record.failure ?? "", "cross");
     }),
   ];
   if (responseMs !== undefined)
@@ -467,7 +467,7 @@ function measures(views: readonly PlatformView[], index: number): string {
         const ms = verdict?.record?.responseMs;
         if (verdict?.record === undefined) return none(view);
         if (ms === undefined) return cell(view.platform, "not measured", "not-measured");
-        return verdict.response === "not-compared" ? cell(view.platform, formatMs(ms), "neutral", `Response times are compared with the budget on ${platformName(REFERENCE_PLATFORM)} only`) : cell(view.platform, formatMs(ms), verdict.response, STATUS_WORDS[verdict.response]);
+        return cell(view.platform, formatMs(ms), verdict.response, STATUS_WORDS[verdict.response]);
       }),
     );
   rows.push(row("Interactions", `${interactions.optimal} / ${interactions.acceptable}`, (view, verdict) => (verdict?.record === undefined ? none(view) : cell(view.platform, String(verdict.record.interactions), verdict.interactions, STATUS_WORDS[verdict.interactions]))));
@@ -502,19 +502,39 @@ function fixOnPlatforms(views: readonly PlatformView[], index: number): string {
   return views.map((view) => (view.verdicts?.[index] === undefined ? "" : `<div class="os-view" data-os="${platformKey(view.platform)}">${fixBlock(view.verdicts[index]!)}</div>`)).join("");
 }
 
-/** Where a step's score comes from, for its tooltip: a person, the platform's own measures, or the reference's cap. */
-function scoreSource(verdict: StepVerdict): string {
-  if (verdict.scoredBy === "person") return "Scored by a person";
-  if (verdict.cappedFrom !== undefined) return `Capped by ${platformName(REFERENCE_PLATFORM)}'s response time, as response times are judged there only; on its own this platform scores ${sign(verdict.cappedFrom)}`;
-  return "Derived from the budgets and the step's checks on this platform";
+/** A measure's value and budget, for its badge's tooltip: `19 s; optimal 30 s, acceptable 45 s`. */
+function measureDetail(verdict: StepVerdict, part: MeasurePoints): string {
+  const { record, spec } = verdict;
+  const within = (value: string, optimal: string, acceptable: string): string => `${value}; optimal ${optimal}, acceptable ${acceptable}`;
+  switch (part.measure) {
+    case "result":
+      return record?.passed === false ? `Failed: ${record.failure ?? "an assertion of the step"}. A failed step scores −2, whatever its other measures.` : `Expected: ${spec.expected}`;
+    case "response": {
+      const budget = spec.budget.responseMs!;
+      return record?.responseMs === undefined ? "No response time was recorded" : within(formatMs(record.responseMs), formatMs(budget.optimal), formatMs(budget.acceptable));
+    }
+    case "interactions":
+      return within(`${record?.interactions ?? 0} interactions`, String(spec.budget.interactions.optimal), String(spec.budget.interactions.acceptable));
+    case "steer":
+      return record?.steer === undefined ? "No steer was recorded" : `The steer came ${STEER_VALUE[record.steer] === "none" ? "never" : STEER_VALUE[record.steer]}`;
+  }
+}
+
+/** A step's badges on one platform: one per measure with its points and why, then the step's score. */
+function scoreBadges(verdict: StepVerdict): string {
+  const tone = (points: number): number => (points > 0 ? 1 : points < 0 ? (points <= -2 ? -2 : -1) : 0);
+  const total = `<span class="chip total s${verdict.tone}" title="${escapeHtml(verdict.scoredBy === "person" ? `A person scored it: ${verdict.spec.score!.reason}` : "The sum of the step's measures")}">${verdict.scoredBy === "person" ? "Scored by a person" : "Step score"} <b>${sign(verdict.score)}</b></span>`;
+  if (verdict.record === undefined) return `<span class="chip">${icon("dash")}Not reached</span>`;
+  const parts = verdict.points.map((part) => `<span class="chip feel s${tone(part.points)}" title="${escapeHtml(measureDetail(verdict, part))}">${escapeHtml(part.why)} <b>${sign(part.points)}</b></span>`);
+  return [...parts, total].join("");
 }
 
 function stepCard(views: readonly PlatformView[], verdict: StepVerdict, index: number): string {
   const { spec } = verdict;
   // The badge and the score follow the picked platform; a platform the journey did not run on keeps the primary's.
   const onEach = (render: (each: StepVerdict) => string): string => views.map((view) => `<span class="os-inline" data-os="${platformKey(view.platform)}">${render(view.verdicts?.[index] ?? verdict)}</span>`).join("");
-  const badge = onEach((each) => `<span class="num s${each.score}">${index + 1}</span>`);
-  const chip = onEach((each) => `<span class="chip feel s${each.score}" title="${escapeHtml(scoreSource(each))}">${icon(FEELINGS[each.score].icon)}${FEELINGS[each.score].word}, ${sign(each.score)}${each.scoredBy === "person" ? ", scored by a person" : ""}</span>`);
+  const badge = onEach((each) => `<span class="num ${isBlank(each) ? "blank" : `s${each.tone}`}">${index + 1}</span>`);
+  const chip = onEach(scoreBadges);
   return `<article class="step" id="step-${index + 1}">
 <header>${badge}<div><h3>${escapeHtml(spec.title)}</h3><p class="chips"><span class="chip where">${icon(spec.where)}${escapeHtml(spec.where)}</span>${chip}</p></div></header>
 <div class="exchange">${inputPanel(spec)}<span class="arrow" aria-hidden="true"></span><div class="per-os">${views.map((view) => stepOnPlatform(view, index)).join("")}</div></div>
@@ -555,7 +575,7 @@ function platformSwitch(views: readonly PlatformView[], selected: string, label:
 
 const STYLE = `:root{--background:#F8F9FF;--foreground:#2E2D34;--card:#FDFCFD;--muted:#E8E8ED;--muted-foreground:#646076;--subtle-foreground:#8e8c99;--border:#E6E7EF;--border-strong:#00000021;--subtle:#0000000a;
 --brand:#4D5FDA;--brand-foreground:#4957c7;--brand-subtle:#4d5fda12;--brand-tint:#4d5fda1f;--navy:#232B5F;
---good:#4D5FDA;--good-foreground:#4957c7;--good-subtle:#4d5fda14;--friction:#B5739B;--friction-foreground:#8F4F76;--friction-subtle:#ECDAE48C;--stuck:#7E2A5C;--stuck-foreground:#7E2A5C;--stuck-subtle:#7e2a5c14;--neutral:#8e8c99;
+--good:#4D5FDA;--good-foreground:#4957c7;--good-subtle:#4d5fda14;--friction:#B5739B;--friction-foreground:#8F4F76;--friction-subtle:#ECDAE48C;--stuck:#7E2A5C;--stuck-foreground:#7E2A5C;--stuck-subtle:#7e2a5c14;--neutral:#8e8c99;--acceptable:#A7B0EE;
 --term-bg:#1C2148;--term-fg:#E4E6F7;--term-dim:#9097C4;
 --radius:6px;--radius-xl:10px;--card-shadow:0 1px 4px #e6e7ef99;--lift:0 1px 2px #2e2d3414,0 2px 8px -2px #4d5fda26;
 --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ubuntu,Cantarell,"Helvetica Neue",sans-serif;--font-mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
@@ -583,7 +603,7 @@ h2{font-size:17px;letter-spacing:-.01em;margin:0 0 10px}h3{margin:0;font-size:17
 .persona{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1px;margin:0 0 22px;background:var(--border);border:1px solid var(--border);border-radius:var(--radius-xl);overflow:hidden}
 .persona div{background:var(--card);padding:12px 16px}.persona dt,.k{display:block;font-size:12px;font-weight:600;color:var(--muted-foreground);margin-bottom:2px}.persona dd{margin:0}
 .os-radio{position:absolute;opacity:0;pointer-events:none}
-.switch{position:sticky;top:64px;z-index:10;display:flex;flex-wrap:wrap;gap:4px;padding:4px;margin:0 0 22px;background:color-mix(in srgb,var(--muted) 88%,transparent);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-radius:12px;width:fit-content;max-width:100%;box-shadow:0 6px 18px -10px #232b5f40}
+.switch{position:sticky;top:64px;z-index:10;display:flex;flex-wrap:wrap;justify-content:center;gap:4px;padding:4px;margin:0 auto 22px;background:color-mix(in srgb,var(--muted) 88%,transparent);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-radius:12px;width:fit-content;max-width:100%;box-shadow:0 6px 18px -10px #232b5f40}
 .seg{display:grid;gap:1px;padding:8px 16px;border-radius:9px;cursor:pointer;color:var(--muted-foreground);min-width:170px;transition:background .12s,box-shadow .12s}
 .seg:hover{color:var(--foreground)}.seg b{font-weight:600;font-size:14px}.seg small{font-size:12px;display:inline-flex;align-items:center;gap:6px}
 .seg.off{cursor:default;opacity:.55}
@@ -592,17 +612,19 @@ h2{font-size:17px;letter-spacing:-.01em;margin:0 0 10px}h3{margin:0;font-size:17
 .panel{padding:18px 18px 8px;margin-bottom:28px}svg{display:block}.panel svg,.os-view>svg{width:100%;height:auto}
 .band-good{fill:var(--good-subtle)}.band-bad{fill:var(--stuck-subtle)}.grid{stroke:var(--border);stroke-width:1}.grid.zero{stroke:var(--neutral);stroke-dasharray:4 4}
 .axis{font-size:12px;fill:var(--muted-foreground)}.curve{fill:none;stroke:var(--navy);stroke-width:2.5;stroke-linejoin:round;opacity:.85}
-.dot{stroke:var(--card);stroke-width:2.5}.dot.s1,.dot.s2{fill:var(--good)}.dot.s0{fill:var(--neutral)}.dot.s-1{fill:var(--friction)}.dot.s-2{fill:var(--stuck)}
-.dot.hollow{fill:var(--card);stroke:var(--neutral);stroke-dasharray:3 2}.dot.hollow+.dotnum{fill:var(--muted-foreground)}.dotnum{font-size:12px;font-weight:700;fill:#fff;pointer-events:none}
+.dot{stroke:var(--card);stroke-width:2.5}.dot.s1,.dot.s2{fill:var(--good)}.dot.s0{fill:var(--acceptable)}.dot.s-1{fill:var(--friction)}.dot.s-2{fill:var(--stuck)}
+.dot.hollow{fill:var(--card);stroke:var(--neutral);stroke-dasharray:3 2}.dot.hollow+.dotnum{fill:var(--muted-foreground)}.dot.s0+.dotnum{fill:var(--navy)}.dotnum{font-size:12px;font-weight:700;fill:#fff;pointer-events:none}
 .legend{display:flex;gap:6px 18px;font-size:12px;color:var(--muted-foreground);padding:8px 4px 6px;flex-wrap:wrap}
 .os-view,.os-inline{display:none}
 .step{padding:20px 22px;margin-bottom:18px;scroll-margin-top:136px}
 .step>header{display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center;margin-bottom:16px}
 .num{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;color:#fff;font-weight:700;font-variant-numeric:tabular-nums}
-.num.s1,.num.s2{background:var(--good)}.num.s0{background:var(--neutral)}.num.s-1{background:var(--friction)}.num.s-2{background:var(--stuck)}
+.num.s1,.num.s2{background:var(--good)}.num.s0{background:var(--acceptable);color:var(--navy)}.num.blank{background:transparent;color:var(--muted-foreground);box-shadow:inset 0 0 0 1.5px var(--border)}.num.s-1{background:var(--friction)}.num.s-2{background:var(--stuck)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:5px 0 0}
 .chip{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:999px;font-size:12px;background:var(--subtle);color:var(--muted-foreground)}
 .chip .ico{width:13px;height:13px;vertical-align:0}.chip.feel.s1,.chip.feel.s2{background:var(--good-subtle);color:var(--good-foreground)}.chip.feel.s-1{background:var(--friction-subtle);color:var(--friction-foreground)}.chip.feel.s-2{background:var(--stuck-subtle);color:var(--stuck-foreground)}
+.chip b{font-weight:700;font-variant-numeric:tabular-nums}.chip.feel.s0{background:color-mix(in srgb,var(--acceptable) 22%,transparent);color:#6F7BD3}.chip.total{background:var(--card);color:var(--foreground);box-shadow:inset 0 0 0 1.5px var(--acceptable)}.chip.total.s1,.chip.total.s2{box-shadow:inset 0 0 0 1.5px var(--good)}.chip.total.s-1{box-shadow:inset 0 0 0 1.5px var(--friction)}.chip.total.s-2{box-shadow:inset 0 0 0 1.5px var(--stuck)}
+.scoring{font-size:13px;color:var(--muted-foreground);margin:-4px 0 10px;max-width:100ch}.scoring b{color:var(--foreground);font-variant-numeric:tabular-nums}
 .exchange{display:grid;grid-template-columns:minmax(0,5fr) 22px minmax(0,8fr);align-items:start}
 .arrow{align-self:stretch;position:relative}.arrow::before{content:"";position:absolute;top:34px;left:3px;right:3px;height:2px;background:var(--brand);opacity:.35}.arrow::after{content:"";position:absolute;top:30px;right:1px;border:5px solid transparent;border-left-color:color-mix(in srgb,var(--brand) 45%,var(--card))}
 .io{border-radius:8px;padding:12px 14px}.io h4{margin:0 0 8px;font-size:12.5px;font-weight:600;color:var(--muted-foreground);display:flex;align-items:center;gap:6px}
@@ -631,7 +653,7 @@ h2{font-size:17px;letter-spacing:-.01em;margin:0 0 10px}h3{margin:0;font-size:17
 .measures th,.measures td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
 .measures thead th{font-size:12px;font-weight:600;color:var(--muted-foreground);vertical-align:bottom}.measures th small{display:block;font-weight:400;color:var(--subtle-foreground)}
 .measures tbody th{font-weight:500;color:var(--muted-foreground)}.measures tbody tr:last-child>*{border-bottom:0}.budget{color:var(--muted-foreground)}
-.m-optimal{color:var(--good-foreground);font-weight:600}.m-acceptable{color:var(--friction-foreground);font-weight:600}.m-over{color:var(--stuck-foreground);font-weight:600}.m-not-measured,.m-neutral{color:var(--muted-foreground)}
+.m-optimal{color:var(--good-foreground);font-weight:600}.m-acceptable{color:#6F7BD3;font-weight:600}.m-over{color:var(--stuck-foreground);font-weight:600}.m-not-measured,.m-neutral{color:var(--muted-foreground)}
 .measures td .ico{width:14px;height:14px;margin-right:6px;stroke-width:2.2;vertical-align:-2px}
 figure{margin:14px 0 0}figcaption{font-size:12px;font-weight:600;color:var(--muted-foreground);margin-bottom:6px}
 .frame{position:relative;border:1px solid var(--border);border-radius:8px;overflow:hidden}.frame img{display:block;width:100%;height:auto}
@@ -651,16 +673,20 @@ figure{margin:14px 0 0}figcaption{font-size:12px;font-weight:600;color:var(--mut
 .matrix tbody th{font-weight:400;min-width:260px;max-width:380px}.matrix tbody th a{font-weight:600;font-size:14.5px;text-decoration:none;color:var(--foreground)}.matrix tbody th a:hover{color:var(--brand-foreground);text-decoration:underline}
 .matrix .sub{display:block;font-size:12.5px;color:var(--muted-foreground);margin-top:2px}
 .sq{display:grid;place-items:center;width:16px;height:16px;border-radius:4px;background:var(--neutral);color:#fff}.sq .ico{width:11px;height:11px;stroke-width:2.6}.sq:hover{transform:scale(1.25);box-shadow:var(--lift)}
-.sq.s1,.sq.s2{background:var(--good)}.sq.s-1{background:var(--friction)}.sq.s-2{background:var(--stuck)}.sq.unrun{background:transparent;box-shadow:inset 0 0 0 1.5px var(--neutral)}
+.sq.s1,.sq.s2{background:var(--good)}.sq.s0{background:var(--acceptable);color:var(--navy)}.sq.s-1{background:var(--friction)}.sq.s-2{background:var(--stuck)}
 .cellnote{font-size:12px;color:var(--muted-foreground)}.cellnote.bad{color:var(--stuck-foreground)}
 .na{color:var(--subtle-foreground);font-size:12.5px}
-.sq.none{background:transparent;box-shadow:inset 0 0 0 1.5px var(--border)}.sq.none::after{content:"";width:4px;height:4px;border-radius:50%;background:var(--subtle-foreground)}.sq.worse{box-shadow:0 0 0 2px var(--card),0 0 0 3.5px var(--stuck)}
+.sq.none{background:transparent;box-shadow:inset 0 0 0 1.5px var(--border)}.sq.worse{box-shadow:0 0 0 2px var(--card),0 0 0 3.5px var(--stuck)}
 .history table{width:auto;min-width:100%}.history th,.history td{padding:3px 8px;border-bottom:0}.history tbody tr.first>*{border-top:1px solid var(--border);padding-top:10px}.history tbody tr:last-child>*{padding-bottom:10px}
-.history thead th{white-space:nowrap}.history thead th.run{text-align:left;font-size:12px}.history thead th.run small{display:block;max-width:110px;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--subtle-foreground);font-family:var(--font-mono);font-size:11px}
+.history thead th{white-space:nowrap}.history thead th.run{text-align:left;font-size:12px}.history thead th.run small{display:block;max-width:150px;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--subtle-foreground);font-family:var(--font-mono);font-size:11px}
 .history .now{background:var(--brand-subtle)}.history thead th.now{background:color-mix(in srgb,var(--brand) 10%,var(--background))}
 .history tbody th.journey{vertical-align:top;min-width:240px;max-width:340px;font-weight:400}.history th.journey .cellnote{display:block;margin-top:2px}
 .history tbody th.os{font-weight:400;font-size:12px;color:var(--muted-foreground);white-space:nowrap;min-width:0;max-width:none;vertical-align:middle}
-.history .strip{display:flex;gap:3px}.history .strip .sq{width:14px;height:14px;border-radius:3px;flex:none}.history .strip .sq .ico{width:10px;height:10px}.history td.then{padding-left:14px}
+.history .strip{display:flex;gap:3px}.history .strip .sq{width:14px;height:14px;border-radius:3px;flex:none}.history .strip .sq .ico{width:10px;height:10px}
+.history td.release,.history th.release{box-shadow:inset -1px 0 0 var(--border);padding-right:12px}.history td.then{padding:3px 4px 3px 12px}.history td.then .strip{gap:1px}.history td.then .strip .sq{width:6px;border-radius:1.5px}.history td.then .strip .sq .ico{display:none}.history td.then .sq.worse{box-shadow:0 4px 0 -1px var(--stuck)}
+.history .frozen{position:sticky;z-index:1;box-sizing:border-box;background:var(--card)}.history thead .frozen{z-index:3;background:var(--background)}
+.history .frozen.journey{left:0;width:250px;min-width:250px;max-width:250px}.history .frozen.os{left:250px;width:96px;min-width:96px;max-width:96px}
+.history .frozen.now{left:346px;background:color-mix(in srgb,var(--brand) 6%,var(--card));box-shadow:inset -1px 0 0 var(--border)}.history thead .frozen.now{background:color-mix(in srgb,var(--brand) 10%,var(--background))}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:var(--muted-foreground);margin:0 0 6px}.keynote{font-size:12px;color:var(--muted-foreground);margin:0 0 14px;max-width:90ch}.key span{display:inline-flex;align-items:center;gap:6px}.key .sq{width:14px;height:14px;border-radius:3px}.key .sq .ico{width:10px;height:10px}.key .sq:hover{transform:none;box-shadow:none}
 footer{font-size:12.5px;color:var(--muted-foreground);border-top:1px solid var(--border);padding-top:16px;margin-top:36px;max-width:90ch}
@@ -690,6 +716,7 @@ function page(title: string, core: string | undefined, body: string, extraStyle 
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
 <title>${escapeHtml(title)}</title>
 <link rel="icon" href="${FAVICON}">
 <style>${STYLE}${extraStyle}</style>
@@ -719,17 +746,17 @@ export function renderJourney(review: JourneyReview, run: RunInfo): string {
   const mistake = spec.mistake === undefined ? "" : `<div><dt>The mistake</dt><dd>${escapeHtml(spec.mistake)}</dd></div>`;
   const arcs = views.map((view) => (view.verdicts === undefined ? "" : `<div class="os-view" data-os="${platformKey(view.platform)}">${arcSvg(view.verdicts)}</div>`)).join("");
   const body = `<a class="crumb" href="index.html">${icon("back")}All journeys</a>
-<h1>${escapeHtml(spec.title)}</h1>
-<p class="lede">${escapeHtml(candidateName(primary.core))}. ${verdicts.length} steps, each with its input, Rerail's output and its measures on every platform.</p>
+<h1>${escapeHtml(spec.name)}</h1>
+<p class="lede">${escapeHtml(spec.title)}. ${escapeHtml(candidateName(primary.core))}. ${verdicts.length} steps, each with its input, Rerail's output and its measures on every platform.</p>
 <dl class="persona"><div><dt>Who</dt><dd>${escapeHtml(spec.who)}</dd></div><div><dt>Goal</dt><dd>${escapeHtml(spec.goal)}</dd></div>${mistake}</dl>
 ${platformSwitch(views, primary.platform, "Show the run on")}
-<section class="panel"><h2>How it felt, step by step</h2>${arcs}<div class="legend"><span>Above the line: on track</span><span>Below: friction</span><span>Hollow dot: no response time measured</span><span>Response times count toward a score on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only</span></div></section>
+<section class="panel"><h2>User experience score, step by step</h2><p class="scoring">A step scores a point for each measure: <b>+1</b> for the expected output (a failed step scores <b>−2</b> on its own); a response time <b>+1</b> within optimal, <b>0</b> within acceptable, <b>−1</b> over; interactions <b>+1</b> within optimal, <b>0</b> within acceptable, <b>−1</b> over; a steer <b>+1</b> at the edit's result, <b>0</b> late, <b>−1</b> none. Every platform is held to the same budgets.</p>${arcs}<div class="legend"><span>Above the line: above zero</span><span>Below: below zero</span><span>Hollow dot: not reached, or a measure not recorded</span></div></section>
 ${verdicts.map((verdict, index) => stepCard(views, verdict, index)).join("\n")}
 ${unknown.length === 0 ? "" : `<p class="unknown">The run recorded steps journeys/review/steps/${escapeHtml(spec.id)}.ts has no entry for: ${unknown.map(escapeHtml).join(", ")}.</p>`}
-<div class="tops"><section><h2>What hurts most</h2>${hurts.length === 0 ? "<p>Nothing: no step is below zero.</p>" : `<ol>${hurts.map((verdict) => `<li><a href="#step-${stepNumber(review, verdict)}">${stepNumber(review, verdict)}. ${escapeHtml(verdict.spec.title)}</a>: ${escapeHtml(attentionLine(verdict) || FEELINGS[verdict.score].word)}</li>`).join("")}</ol>`}</section>
+<div class="tops"><section><h2>What hurts most</h2>${hurts.length === 0 ? "<p>Nothing: no step failed or went over budget.</p>" : `<ol>${hurts.map((verdict) => `<li><a href="#step-${stepNumber(review, verdict)}">${stepNumber(review, verdict)}. ${escapeHtml(verdict.spec.title)}</a>: ${escapeHtml(attentionLine(verdict) || `scored ${sign(verdict.score)}`)}</li>`).join("")}</ol>`}</section>
 <section><h2>What would make it happy</h2>${hurts.length === 0 ? "<p>Keeping every step within budget.</p>" : `<ol>${hurts.map((verdict) => `<li>${escapeHtml(wouldHelp(verdict))} <a href="#step-${stepNumber(review, verdict)}">Step ${stepNumber(review, verdict)}</a>.</li>`).join("")}</ol>`}</section></div>
 ${footer(run, primary.platform)}`;
-  return page(`Journey review · ${spec.title}`, primary.core, body, switchStyle(platforms));
+  return page(`Journey review · ${spec.name}`, primary.core, body, switchStyle(platforms));
 }
 
 /** A run whose review data the index shows beside this run's, so a step that got worse stands out. */
@@ -768,50 +795,54 @@ export function reviewsOf(specs: readonly JourneySpec[], records: readonly Revie
 interface Column {
   /** This run's column links each square to its step's card; an earlier run's to that run's page. */
   current: boolean;
+  /** The latest release's run, the column right after this run's: what a square is compared with for the regression ring. */
+  release: boolean;
   run: { runUrl?: string; commit?: string; branch?: string; builtAt: string };
+  /** The core version its records are of, such as `0.2.7-main.g4d417f3`; each, should they differ; none without records. */
+  versions: string[];
   verdicts: Map<string, Map<string, StepVerdict[]>>;
 }
 
-function columnOf(reviews: readonly JourneyReview[], platforms: readonly string[], current: boolean, run: Column["run"]): Column {
+function columnOf(reviews: readonly JourneyReview[], platforms: readonly string[], current: boolean, run: Column["run"], release = false): Column {
   const verdicts = new Map(
     reviews.map((review) => [review.spec.id, new Map(platformViews(review, platforms).flatMap((view) => (view.verdicts === undefined ? [] : [[view.platform, view.verdicts] as const])))] as const),
   );
-  return { current, run, verdicts };
+  const versions = [...new Set(reviews.flatMap((review) => [review.primary, ...review.others].map((record) => record.core)))];
+  return { current, release, run, versions, verdicts };
 }
 
-/** A column's heading: when it ran, linking to the run, and its commit, with its branch when that is not main. */
+/** A column's heading: when it ran, linking to the run, and the version it tested, with its branch when that is not main. */
 function columnHead(column: Column): string {
-  const when = column.current ? "This run" : shortTime(column.run.builtAt);
+  const when = column.current ? "This run" : column.release ? "Latest release" : shortTime(column.run.builtAt);
   const linked = column.run.runUrl === undefined || column.current ? escapeHtml(when) : `<a href="${escapeHtml(column.run.runUrl)}">${escapeHtml(when)}</a>`;
-  const commit = column.run.commit === undefined ? "" : column.run.commit.slice(0, 7);
   const branch = column.run.branch === undefined || column.run.branch === "main" ? "" : column.run.branch;
-  const under = [column.current ? shortTime(column.run.builtAt) : "", commit, branch].filter((part) => part !== "").map(escapeHtml).join("<br>");
-  return `<th scope="col" class="run${column.current ? " now" : ""}"${branch === "" ? "" : ` title="${escapeHtml(branch)}"`}>${linked}<small>${under}</small></th>`;
+  const under = [column.current || column.release ? shortTime(column.run.builtAt) : "", ...column.versions, branch].filter((part) => part !== "").map(escapeHtml).join("<br>");
+  return `<th scope="col" class="run${column.current ? " now frozen" : column.release ? " release" : ""}"${branch === "" ? "" : ` title="${escapeHtml(branch)}"`}>${linked}<small>${under}</small></th>`;
 }
 
 /** What a square's tooltip says happened at a step. */
 function squareWhat(verdict: StepVerdict): string {
   if (verdict.record === undefined) return "not reached";
-  const capped = verdict.cappedFrom === undefined ? "" : `, as on ${platformName(REFERENCE_PLATFORM)}`;
-  return (needsAttention(verdict) ? attentionLine(verdict) : FEELINGS[verdict.score].word) + capped;
+  if (isBlank(verdict)) return `a measure not recorded, scored ${sign(verdict.score)}`;
+  return `${needsAttention(verdict) ? attentionLine(verdict) : FEELINGS[verdict.tone].word}, scored ${sign(verdict.score)}`;
 }
 
 /**
  * A step's square in one run, coloured by its score there, with what happened in its tooltip. It is ringed when the
- * step reads worse than in the nearest earlier run that reached it: a regression.
+ * step reads worse than in the latest release's run (`release`, its verdict and version): a regression.
  */
-function historySquare(spec: JourneySpec, index: number, platform: string, column: Column, verdict: StepVerdict | undefined, earlier: StepVerdict | undefined): string {
+function historySquare(spec: JourneySpec, index: number, platform: string, column: Column, verdict: StepVerdict | undefined, release: { verdict: StepVerdict; version: string } | undefined): string {
   const step = spec.steps[index]!;
-  const where = `${platformName(platform)}${column.current ? "" : `, ${shortTime(column.run.builtAt)}`}`;
+  const where = `${platformName(platform)}${column.current ? "" : column.release ? ", latest release" : `, ${shortTime(column.run.builtAt)}`}`;
   if (verdict === undefined) {
     const name = escapeHtml(`${index + 1}. ${step.title} (${where}): no data`);
     return `<i class="sq none" title="${name}" aria-label="${name}"></i>`;
   }
-  const ran = verdict.record !== undefined;
-  const worse = ran && earlier !== undefined && verdict.score < earlier.score;
-  const name = escapeHtml(`${index + 1}. ${step.title} (${where}): ${squareWhat(verdict)}${worse ? ", worse than the last run that reached it" : ""}`);
-  const glyph = ran && verdict.score !== 0 ? icon(FEELINGS[verdict.score].icon) : "";
-  const classes = `sq ${ran ? `s${verdict.score}` : "unrun"}${worse ? " worse" : ""}`;
+  const ran = !isBlank(verdict);
+  const worse = ran && release !== undefined && verdict.score < release.verdict.score;
+  const name = escapeHtml(`${index + 1}. ${step.title} (${where}): ${squareWhat(verdict)}${worse ? `, worse than in ${release.version}, the latest release` : ""}`);
+  const glyph = ran ? icon(FEELINGS[verdict.tone].icon) : "";
+  const classes = `sq ${ran ? `s${verdict.tone}` : "none"}${worse ? " worse" : ""}`;
   const href = column.current ? `${pageFile(spec.id)}#step-${index + 1}` : column.run.runUrl;
   return href === undefined ? `<i class="${classes}" title="${name}" aria-label="${name}">${glyph}</i>` : `<a class="${classes}" href="${escapeHtml(href)}" title="${name}" aria-label="${name}">${glyph}</a>`;
 }
@@ -819,23 +850,20 @@ function historySquare(spec: JourneySpec, index: number, platform: string, colum
 /** The step's verdict on `platform` in `column`, when the column's run has a record of the journey there. */
 const verdictIn = (column: Column, spec: JourneySpec, platform: string, index: number): StepVerdict | undefined => column.verdicts.get(spec.id)?.get(platform)?.[index];
 
-/** The nearest column right of `at` that reached the step on `platform`, for the regression ring. */
-function earlierReached(columns: readonly Column[], at: number, spec: JourneySpec, platform: string, index: number): StepVerdict | undefined {
-  for (const column of columns.slice(at + 1)) {
-    const verdict = verdictIn(column, spec, platform, index);
-    if (verdict?.record !== undefined) return verdict;
-  }
-  return undefined;
+/**
+ * The step on `platform` in the latest release's run, for the regression ring of every other column; none where that
+ * run did not reach it, or there is no such run.
+ */
+function releaseReached(columns: readonly Column[], spec: JourneySpec, platform: string, index: number): { verdict: StepVerdict; version: string } | undefined {
+  const release = columns.find((column) => column.release);
+  const verdict = release === undefined ? undefined : verdictIn(release, spec, platform, index);
+  return release === undefined || verdict?.record === undefined ? undefined : { verdict, version: release.versions.join(", ") };
 }
 
-/**
- * Under a journey's title: how many steps need attention in this run, and how many it never reached. Off the reference
- * platform response times are not judged, so a clean journey there says no step needs attention, not that all are in budget.
- */
-function cellNote(attention: number, unrun: number, reference: boolean): string {
+/** Under a journey's title: how many steps need attention in this run, and how many it never reached. */
+function cellNote(attention: number, unrun: number): string {
   const parts = [attention === 0 ? "" : `${attention} need${attention === 1 ? "s" : ""} attention`, unrun === 0 ? "" : `${unrun} not run`].filter((part) => part !== "");
-  if (parts.length > 0) return parts.join(", ");
-  return reference ? "Every step within budget" : "No step needs attention";
+  return parts.length > 0 ? parts.join(", ") : "Every step within budget";
 }
 
 /** A journey's note under its title: this run's state on the reference platform, or that it has no data. */
@@ -845,7 +873,7 @@ function journeyNote(spec: JourneySpec, columns: readonly Column[], reviewed: bo
   const [platform, verdicts] = byPlatform.has(REFERENCE_PLATFORM) ? [REFERENCE_PLATFORM, byPlatform.get(REFERENCE_PLATFORM)!] : [...byPlatform.entries()][0]!;
   const attention = verdicts.filter(needsAttention).length;
   const unrun = verdicts.filter((verdict) => verdict.record === undefined).length;
-  return { text: `${cellNote(attention, unrun, platform === REFERENCE_PLATFORM)} on ${platformName(platform)}`, bad: attention > 0 };
+  return { text: `${cellNote(attention, unrun)} on ${platformName(platform)}`, bad: attention > 0 };
 }
 
 /**
@@ -854,53 +882,58 @@ function journeyNote(spec: JourneySpec, columns: readonly Column[], reviewed: bo
  */
 function journeyRows(spec: JourneySpec, platforms: readonly string[], columns: readonly Column[], reviewed: boolean): string {
   const note = journeyNote(spec, columns, reviewed);
-  const title = reviewed ? `<a href="${pageFile(spec.id)}">${escapeHtml(spec.title)}</a>` : `<b>${escapeHtml(spec.title)}</b>`;
-  const head = `<th scope="rowgroup" rowspan="${platforms.length}" class="journey">${title}<span class="sub">${spec.steps.length} steps</span><span class="cellnote${note.bad ? " bad" : ""}">${escapeHtml(note.text)}</span></th>`;
+  const title = reviewed ? `<a href="${pageFile(spec.id)}" title="${escapeHtml(spec.title)}">${escapeHtml(spec.name)}</a>` : `<b title="${escapeHtml(spec.title)}">${escapeHtml(spec.name)}</b>`;
+  const head = `<th scope="rowgroup" rowspan="${platforms.length}" class="journey frozen">${title}<span class="sub">${spec.steps.length} steps</span><span class="cellnote${note.bad ? " bad" : ""}">${escapeHtml(note.text)}</span></th>`;
   const rows = platforms.map((platform, row) => {
     const cells = columns
-      .map((column, at) => {
-        const squares = spec.steps.map((_, index) => historySquare(spec, index, platform, column, verdictIn(column, spec, platform, index), earlierReached(columns, at, spec, platform, index))).join("");
-        return `<td class="${column.current ? "now" : "then"}"><div class="strip">${squares}</div></td>`;
+      .map((column) => {
+        const squares = spec.steps.map((_, index) => historySquare(spec, index, platform, column, verdictIn(column, spec, platform, index), column.release ? undefined : releaseReached(columns, spec, platform, index))).join("");
+        return `<td class="${column.current ? "now frozen" : column.release ? "then release" : "then"}"><div class="strip">${squares}</div></td>`;
       })
       .join("");
-    return `<tr class="${row === 0 ? "first" : ""}">${row === 0 ? head : ""}<th scope="row" class="os">${escapeHtml(platformName(platform))}</th>${cells}</tr>`;
+    return `<tr class="${row === 0 ? "first" : ""}">${row === 0 ? head : ""}<th scope="row" class="os frozen">${escapeHtml(platformName(platform))}</th>${cells}</tr>`;
   });
   return `<tbody>${rows.join("")}</tbody>`;
 }
 
 /**
  * The index: one table, a block of rows per reviewed journey in the overall flow's order, a row per platform in it, and
- * a column per run: this run's first, then up to {@link HISTORY_RUNS} earlier runs, newest first, each judged with this
- * run's budgets. A cell is the platform's steps in that run, a square each, so a journey reads as a tight matrix of
+ * a column per run: this run's first, then `release`, the run of the version npm's `latest` points at, which every other
+ * column is compared with for regressions, beside it, then up to {@link HISTORY_RUNS} earlier runs, newest first; each
+ * judged with this run's budgets. A cell is the platform's steps in that run, a square each, so a journey reads as a tight matrix of
  * platforms by steps, run by run. `specs` is every reviewed journey, in that order; one with no review in this run is
  * listed with no data, as is any step an earlier run did not record.
  */
-export function renderIndex(reviews: readonly JourneyReview[], specs: readonly JourneySpec[], run: RunInfo, history: readonly HistoryRun[] = []): string {
+export function renderIndex(reviews: readonly JourneyReview[], specs: readonly JourneySpec[], run: RunInfo, history: readonly HistoryRun[] = [], release?: HistoryRun): string {
   const ordered = [...specs, ...reviews.map((review) => review.spec).filter((spec) => !specs.includes(spec))];
   const reviewed = new Set(reviews.map((review) => review.spec.id));
   const records = reviews.flatMap((review) => [review.primary, ...review.others]);
   const earlier = [...history].sort((a, b) => b.builtAt.localeCompare(a.builtAt)).slice(0, HISTORY_RUNS);
-  const platforms = platformsOf([...records, ...earlier.flatMap((each) => each.records)]);
+  const platforms = platformsOf([...records, ...earlier.flatMap((each) => each.records), ...(release?.records ?? [])]);
   const columns = [
     columnOf(reviews, platforms, true, run),
+    ...(release === undefined ? [] : [columnOf(reviewsOf(ordered, release.records), platforms, false, release, true)]),
     ...earlier.map((each) => columnOf(reviewsOf(ordered, each.records), platforms, false, each)),
   ];
+  // Named from every record of the release's run, so the key names it even where none is of a journey reviewed now.
+  const releaseVersion = release === undefined ? undefined : [...new Set(release.records.map((record) => record.core))].join(", ") || "of no version";
   const shown = platforms.filter((platform) => columns.some((column) => [...column.verdicts.values()].some((byPlatform) => byPlatform.has(platform))));
   const rowsOf = shown.length === 0 ? [REFERENCE_PLATFORM] : shown;
   // Every record of a run is of one candidate; were they not, each is named, so no page passes one off as another.
   const cores = [...new Set(records.map((record) => record.core))];
   const tags = [...new Set(cores.map((core) => releaseCandidate(core).tag))];
-  const rest = earlier.length === 0 ? "" : `, then the ${earlier.length === 1 ? "run" : `${earlier.length} runs`} before it, newest first`;
+  const compared = releaseVersion === undefined ? "" : `, then the run of the latest release, ${escapeHtml(releaseVersion)}, which a square is compared with`;
+  const rest = `${compared}${earlier.length === 0 ? "" : `, then the ${earlier.length === 1 ? "run" : `${earlier.length} runs`} before this one, newest first`}`;
   const candidate =
     cores.length === 0
       ? `<h1>The overall flow, journey by journey</h1>`
       : `<h1>Release candidate ${tags.map(escapeHtml).join(", ")}</h1>
 <p class="lede">${cores.map((core) => escapeHtml(candidateLine(core))).join("<br>")} The journeys in the order a person meets them, a row per platform with a square per step: this run's first${rest}.</p>`;
-  const keySquare = (score: Score): string => `<i class="sq s${score}">${score === 0 ? "" : icon(FEELINGS[score].icon)}</i>`;
-  const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span><span><i class="sq none"></i>No data</span><span><i class="sq s-1 worse"></i>Worse than the last run that reached it</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and never reads happier than ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s response time for the same step allows. Earlier runs are judged with this run's budgets.</p>`;
+  const keySquare = (tone: Tone): string => `<i class="sq s${tone}">${icon(FEELINGS[tone].icon)}</i>`;
+  const key = `<div class="key"><span>${keySquare(1)}Optimal</span><span>${keySquare(0)}Within acceptable</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed</span><span><i class="sq none"></i>Not reached, not measured or no data</span><span><i class="sq s-1 worse"></i>${releaseVersion === undefined ? "Worse than the latest release (no run of it to compare with)" : `Worse than the latest release, ${escapeHtml(releaseVersion)}`}</span></div><p class="keynote">A square shows the step's least good measure, every platform against the same budgets: optimal when every measure is, within acceptable when one only reaches acceptable (it still passed), over budget when one is over. A step with a measure the run did not record is blank, unless it failed or went over budget. A step's page shows each measure's points and the step's score. Earlier runs are judged with this run's budgets. A ringed square scored less than the same step on the same platform in the latest release's run: a regression against what people have now.</p>`;
   const body = `${candidate}
 ${key}
-<div class="matrix history"><table><thead><tr><th scope="col">Journey</th><th scope="col"><span class="sr">Platform</span></th>${columns.map(columnHead).join("")}</tr></thead>
+<div class="matrix history"><table><thead><tr><th scope="col" class="journey frozen">Journey</th><th scope="col" class="os frozen"><span class="sr">Platform</span></th>${columns.map(columnHead).join("")}</tr></thead>
 ${ordered.map((spec) => journeyRows(spec, rowsOf, columns, reviewed.has(spec.id))).join("\n")}</table></div>
 ${footer(run, reviews[0]?.primary.platform ?? REFERENCE_PLATFORM)}`;
   return page(tags.length === 0 ? "Journey review" : `Journey review · ${tags.join(", ")}`, cores.length === 1 ? cores[0] : undefined, body);
