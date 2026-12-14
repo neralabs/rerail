@@ -1,5 +1,4 @@
 import { realpath } from "node:fs/promises";
-import { request as httpRequest } from "node:http";
 import { join, resolve } from "node:path";
 import type { AdapterDelivery, AdapterSession, EventAnswerFacts, RerailHost } from "../engine/adapter-contract.js";
 import { REPOSITORY_START_STATES, type RepositoryStartState } from "../engine/catalog/repository-model.js";
@@ -14,6 +13,7 @@ import {
   recordedDaemonStatusForEvent,
   type DaemonState,
 } from "../runtime/daemon-control.js";
+import { httpRequestOverNet } from "../runtime/daemon/http-over-net.js";
 
 const READ_TIMEOUT_MS = 2_000;
 const MAX_RESPONSE_BYTES = 1_048_576;
@@ -61,32 +61,19 @@ function parseRepositoryStateBody(text: string): RepositoryStartState | null {
   return value.repositoryState as RepositoryStartState;
 }
 
-function httpGetText(url: URL, headers: Record<string, string>, timeoutMs: number): Promise<{ status: number; text: string }> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const req = httpRequest(
-      url,
-      { method: "GET", headers, agent: false, timeout: timeoutMs },
-      (res) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        res.on("data", (chunk: Buffer) => {
-          size += chunk.byteLength;
-          if (size > MAX_RESPONSE_BYTES) {
-            req.destroy(new Error("Rerail response exceeds read budget"));
-            return;
-          }
-          chunks.push(chunk);
-        });
-        res.on("error", rejectPromise);
-        res.on("end", () => {
-          resolvePromise({ status: res.statusCode ?? 0, text: Buffer.concat(chunks, size).toString("utf8") });
-        });
-      },
-    );
-    req.on("timeout", () => req.destroy(new Error("The Rerail daemon did not answer in time")));
-    req.on("error", rejectPromise);
-    req.end();
+async function httpGetText(url: URL, headers: Record<string, string>, timeoutMs: number): Promise<{ status: number; text: string }> {
+  const host = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
+  const port = url.port === "" ? 80 : Number(url.port);
+  const response = await httpRequestOverNet({
+    target: { host, port },
+    method: "GET",
+    path: `${url.pathname}${url.search}`,
+    headers,
+    timeoutMs,
+    timeoutMessage: "The Rerail daemon did not answer in time",
+    maxBytes: MAX_RESPONSE_BYTES,
   });
+  return { status: response.status, text: response.body.toString("utf8") };
 }
 
 /**

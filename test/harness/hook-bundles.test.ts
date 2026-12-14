@@ -24,6 +24,13 @@ const HEAVY_STARTUP_PREFIXES = [
   "src/runtime/daemon/steer-receipt-fast.ts",
 ] as const;
 
+/** Heavy Node networking/TLS builtins that one-shot hooks must not statically load on startup. */
+const HEAVY_STARTUP_BUILTINS = [
+  "node:http",
+  "node:https",
+  "node:tls",
+] as const;
+
 /** Heavy ORM, migration, and runtime modules that the fast steer-receipt chunk must not pull in. */
 const HEAVY_RECEIPT_PREFIXES = [
   "node_modules/drizzle-orm/",
@@ -74,10 +81,14 @@ describe("the hook bundles", () => {
       }
     }
     const staticInputs = new Set<string>();
+    const staticBuiltins = new Set<string>();
     for (const chunk of visited) {
       const info = result.metafile.outputs[chunk];
       if (info === undefined) continue;
       for (const input of Object.keys(info.inputs)) staticInputs.add(input);
+      for (const imp of info.imports) {
+        if (imp.kind === "import-statement" && imp.external) staticBuiltins.add(imp.path);
+      }
     }
     const leaked = SERVER_ONLY_MODULES.filter(mod => staticInputs.has(mod));
     expect(leaked).toEqual([]);
@@ -85,6 +96,8 @@ describe("the hook bundles", () => {
       [...staticInputs].some(input => input === prefix || input.startsWith(prefix)),
     );
     expect(heavy).toEqual([]);
+    const heavyBuiltins = HEAVY_STARTUP_BUILTINS.filter(builtin => staticBuiltins.has(builtin));
+    expect(heavyBuiltins).toEqual([]);
   }, 60_000);
 
   it.each([

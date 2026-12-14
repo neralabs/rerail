@@ -1,4 +1,3 @@
-import { Agent, request, type ClientRequest } from "node:http";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
 import {
@@ -13,6 +12,7 @@ import {
   validateAdapterEvent,
   validateSteerReceipt,
 } from "./event-protocol-wire.js";
+import { httpRequestOverNet, KeepAliveHttpClient } from "./http-over-net.js";
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
@@ -106,22 +106,28 @@ export async function ingestEngineEvent(
   event: AdapterEvent,
   configuration?: EngineRuntimeConfiguration,
 ): Promise<readonly AdapterDelivery[]> {
-  return (await postEngineEvent(endpoint, event, configuration, { agent: false })).deliveries;
+  return (await postEngineEvent(endpoint, event, configuration, {})).deliveries;
 }
 
 /**
  * The daemon's whole answer to `event`: its deliveries and, from a daemon that has them, the facts a hook builds the
- * session-start note and a steer's link from (`EVENT_ANSWER_HEADER`). Sent over a connection of `agent`'s, or of its own
- * (`false`) that closes after the answer. `written` is called once the request is written.
+ * session-start note and a steer's link from (`EVENT_ANSWER_HEADER`). Sent over `client`'s keep-alive connection, or a
+ * one-shot connection that closes after the answer. `written` is called once the request is written.
  */
 export async function ingestEngineEventAnswer(
   endpoint: EngineEndpoint,
   event: AdapterEvent,
   configuration?: EngineRuntimeConfiguration,
-  agent: Agent | false = false,
+  client?: KeepAliveHttpClient,
   written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
-  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) } }, written);
+  return await postEngineEvent(
+    endpoint,
+    event,
+    configuration,
+    { client, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) } },
+    written,
+  );
 }
 
 async function postEngineEvent(
@@ -132,11 +138,11 @@ async function postEngineEvent(
   written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
   const body = engineRequestBody(event, configuration);
-  const { sent, answer } = postEngine(endpoint, call, EVENTS_PATH, body);
-  // Once the whole body is handed to the connection.
-  if (written !== undefined) sent.once("finish", written);
-  sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
-  const { status, text } = await answer;
+  const { status, text } = await postEngine(endpoint, call, EVENTS_PATH, body, {
+    socketTimeoutMs: answerWaitMs(endpoint),
+    timeoutMessage: "Kernel request timed out",
+    onWritten: written,
+  });
   if (status !== 200) throw failedAnswer(status, text);
   const result = decodeRerailEventResult(text);
   if (result.eventId !== event.eventId) throw new Error("Kernel response event identity mismatch");
@@ -174,44 +180,62 @@ interface EngineAnswer {
 }
 
 /**
- * How a request reaches the engine socket: over a connection of `agent`'s, or of its own (`false`) that closes after the
- * answer, with `headers` beside its capability.
+ * How a request reaches the engine socket: over `client`'s keep-alive connection, or a fresh connection that closes
+ * after the answer, with `headers` beside its capability.
  */
 interface EngineCall {
-  agent: Agent | false;
+  client?: KeepAliveHttpClient | undefined;
   headers?: Record<string, string>;
 }
 
-/** Posts `body` to `path` on the engine socket at `endpoint`, with its capability, as `call` says. The request is the caller's to bound. */
-function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, path: string, body: string): { sent: ClientRequest; answer: Promise<EngineAnswer> } {
-  const answer = Promise.withResolvers<EngineAnswer>();
-  const sent = request(
-    {
-      socketPath: endpoint.socketPath,
+interface PostEngineOptions {
+  socketTimeoutMs?: number | undefined;
+  timeoutMessage?: string | undefined;
+  signal?: AbortSignal | undefined;
+  onWritten?: (() => void) | undefined;
+}
+
+/** Posts `body` to `path` on the engine socket at `endpoint`, with its capability, as `call` says. */
+async function postEngine(
+  endpoint: EngineEndpoint,
+  { client, headers }: EngineCall,
+  path: string,
+  body: string,
+  options: PostEngineOptions = {},
+): Promise<EngineAnswer> {
+  const requestHeaders: Record<string, string | number> = {
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(body),
+    ...headers,
+    ...(endpoint.accessToken === undefined ? {} : { [DAEMON_ACCESS_HEADER]: endpoint.accessToken }),
+  };
+  const response = client !== undefined
+    ? await client.request({
       method: "POST",
       path,
-      agent,
-      headers: {
-        "content-type": "application/json",
-        "content-length": Buffer.byteLength(body),
-        ...headers,
-        ...(endpoint.accessToken === undefined ? {} : { [DAEMON_ACCESS_HEADER]: endpoint.accessToken }),
-      },
-    },
-    (response) => {
-      const chunks: Buffer[] = [];
-      response.on("data", (chunk: Buffer) => chunks.push(chunk));
-      response.on("error", answer.reject);
-      response.on("end", () => answer.resolve({ status: response.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
-    },
-  );
-  sent.on("error", answer.reject);
-  sent.end(body);
-  return { sent, answer: answer.promise };
+      headers: requestHeaders,
+      body,
+      socketTimeoutMs: options.socketTimeoutMs,
+      timeoutMessage: options.timeoutMessage,
+      signal: options.signal,
+      onWritten: options.onWritten,
+    })
+    : await httpRequestOverNet({
+      target: { socketPath: endpoint.socketPath },
+      method: "POST",
+      path,
+      headers: requestHeaders,
+      body,
+      socketTimeoutMs: options.socketTimeoutMs,
+      timeoutMessage: options.timeoutMessage,
+      signal: options.signal,
+      onWritten: options.onWritten,
+    });
+  return { status: response.status, text: response.body.toString("utf8") };
 }
 
 /** A post to the engine socket on a link's connection (`postEngine`). */
-type EnginePost = (path: string, body: string) => ReturnType<typeof postEngine>;
+type EnginePost = (path: string, body: string, signal?: AbortSignal) => Promise<EngineAnswer>;
 
 /**
  * Hands `receipt` to the engine service; true once it took it, recorded or kept until the write lock is given back.
@@ -226,15 +250,11 @@ async function handEngineReceipt(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const validated = parseReceiptRequest({ receipt, configuration });
-  const { sent, answer } = post(RECEIPTS_PATH, JSON.stringify(validated.configuration === undefined ? { receipt: validated.receipt } : validated));
-  const drop = (): void => void sent.destroy(new Error("The hook stopped waiting for the Rerail daemon"));
-  signal?.addEventListener("abort", drop, { once: true });
+  const body = JSON.stringify(validated.configuration === undefined ? { receipt: validated.receipt } : validated);
   try {
-    return (await answer).status === 200;
+    return (await post(RECEIPTS_PATH, body, signal)).status === 200;
   } catch {
     return false;
-  } finally {
-    signal?.removeEventListener("abort", drop);
   }
 }
 
@@ -256,9 +276,10 @@ export interface EngineLink {
 }
 
 export function engineLink(endpoint: EngineEndpoint): EngineLink {
-  const agent = new Agent({ keepAlive: true });
+  const client = new KeepAliveHttpClient({ socketPath: endpoint.socketPath });
   return {
-    ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, agent, written),
-    handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),
+    ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, client, written),
+    handReceipt: (receipt, configuration, signal) =>
+      handEngineReceipt((path, body, abort) => postEngine(endpoint, { client }, path, body, { signal: abort }), receipt, configuration, signal),
   };
 }

@@ -1,10 +1,10 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
-import { request, type RequestOptions } from "node:http";
 import { connect, type Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isNamedPipe, pipeNameOf } from "./engine-pipe.js";
+import { httpRequestOverNet, type NetHttpTarget } from "./http-over-net.js";
 
 /**
  * How a process asks whether the engine on a socket or pipe is this Rerail home's without presenting the home's access
@@ -144,11 +144,13 @@ async function connectPipe(path: string, deadline: number, wait: PipeWait): Prom
  * `deadline` (epoch ms) before the request, a Unix socket by its path. Only Windows has named pipes: on macOS and Linux
  * a path spelled like one is a Unix socket's. A pipe with no connection is the verdict.
  */
-async function proofRoute(socketPath: string, deadline: number, wait: PipeWait = sleep): Promise<RequestOptions | EngineProofAnswer> {
-  if (process.platform !== "win32" || !isNamedPipe(socketPath)) return { socketPath, agent: false };
+async function proofRoute(socketPath: string, deadline: number, wait: PipeWait = sleep): Promise<NetHttpTarget | EngineProofAnswer> {
+  if (process.platform !== "win32" || !isNamedPipe(socketPath)) return { socketPath };
   const socket = await connectPipe(socketPath, deadline, wait);
-  return typeof socket === "string" ? socket : { createConnection: () => socket };
+  return typeof socket === "string" ? socket : { socket };
 }
+
+const PROOF_TIMEOUT_MESSAGE = "Engine proof timed out";
 
 /**
  * What the listener `route` reaches answers `challenge` with, by `answerBy` (epoch ms). The limit is a timer of its own,
@@ -157,44 +159,21 @@ async function proofRoute(socketPath: string, deadline: number, wait: PipeWait =
  * The Host header is the one Node writes for a Unix socket, on a pipe too: a request with a connection of its own and
  * no agent would carry `localhost:80`.
  */
-async function askForProof(route: RequestOptions, accessToken: string, challenge: string, answerBy: number): Promise<EngineProofAnswer> {
+async function askForProof(route: NetHttpTarget, accessToken: string, challenge: string, answerBy: number): Promise<EngineProofAnswer> {
   const expected = engineProof(accessToken, challenge);
-  const { promise, resolve } = Promise.withResolvers<EngineProofAnswer>();
-  let answered = false;
-  const outgoing = request({
-    ...route,
-    method: "POST",
-    path: ENGINE_PROOF_PATH,
-    headers: { [ENGINE_CHALLENGE_HEADER]: challenge, "content-length": 0, Host: "localhost" },
-  }, (response) => {
-    answered = true;
-    const chunks: Buffer[] = [];
-    let size = 0;
-    response.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > MAX_ANSWER_BYTES) outgoing.destroy(new Error("Engine proof too long"));
-      else chunks.push(chunk);
-    });
-    response.on("end", () => resolve(proofAnswer(response.statusCode, Buffer.concat(chunks), expected)));
-    // The first verdict wins: a response cut short ends here without `end`.
-    response.on("close", () => resolve("refused"));
-  });
-  // The silence is the verdict, before the destroy below reports it as an error.
-  const limit = setTimeout(() => {
-    resolve("silent");
-    outgoing.destroy(new Error("Engine proof timed out"));
-  }, Math.max(0, answerBy - Date.now()));
-  outgoing.on("error", () => resolve("refused"));
-  // Node can close the request before the response's `end`; only a request that never got a response is a refusal here.
-  outgoing.on("close", () => {
-    if (!answered) resolve("refused");
-  });
-  outgoing.end();
   try {
-    return await promise;
-  } finally {
-    clearTimeout(limit);
-    outgoing.destroy();
+    const response = await httpRequestOverNet({
+      target: route,
+      method: "POST",
+      path: ENGINE_PROOF_PATH,
+      headers: { [ENGINE_CHALLENGE_HEADER]: challenge, "content-length": 0, Host: "localhost" },
+      timeoutMs: Math.max(0, answerBy - Date.now()),
+      timeoutMessage: PROOF_TIMEOUT_MESSAGE,
+      maxBytes: MAX_ANSWER_BYTES,
+    });
+    return proofAnswer(response.status, response.body, expected);
+  } catch (error) {
+    return error instanceof Error && error.message === PROOF_TIMEOUT_MESSAGE ? "silent" : "refused";
   }
 }
 
