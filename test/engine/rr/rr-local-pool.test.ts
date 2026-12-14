@@ -240,4 +240,37 @@ describe("RrLocalPool", () => {
     }
     expect(pool.measuredWallMs(["/a.rerail"], {})).toBeUndefined();
   });
+
+  it("replaces queued edits of the same file in place while keeping unrelated files in their original turn", async () => {
+    const firstGate = Promise.withResolvers<RrRunOutcome>();
+    const calls: (readonly string[] | undefined)[] = [];
+    const pool = new RrLocalPool(
+      () => makeWorker(async (_root, _policies, inputFiles) => {
+        calls.push(inputFiles);
+        if (calls.length === 1) return await firstGate.promise;
+        return OK;
+      }).session,
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      const owner = {};
+      const edit = () => ({ owner, catalogRevision: "v1", expired: () => async () => undefined });
+      const p0 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["busy.py"] });
+      const p1 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py", "b.py"] }, edit);
+      const p2 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["c.py"] }, edit);
+      const p3 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] }, edit);
+      const p4 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] }, edit);
+      // p3 was replaced in place by p4, while p1 kept b.py in its original turn.
+      expect(await p3).toEqual({ status: "left" });
+      expect(pool.queued).toBe(3);
+      firstGate.resolve(OK);
+      expect(await Promise.all([p0, p1, p2, p4])).toEqual([OK, OK, OK, OK]);
+      expect(calls).toEqual([["busy.py"], ["b.py"], ["c.py"], ["a.py"]]);
+    } finally {
+      await pool.release();
+    }
+  });
 });

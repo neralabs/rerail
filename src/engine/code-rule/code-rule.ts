@@ -1567,6 +1567,11 @@ export interface RuleSteerDelivery {
    */
   undelivered?(sessionId: string, path: string): boolean;
   /**
+   * Whether a steer or held finding for `path` at or after `revision` was dropped before reaching the agent.
+   * Non-consuming, so every check lane for the file can independently observe the drop.
+   */
+  wasUndelivered?(sessionId: string, path: string, revision: number): boolean;
+  /**
    * A note to the session's agent naming no finding: `.rerail` rules Rerail turned off because a run of them passed
    * its budget (decision 0796). It rides the agent's next answer, as a steer does, and is said once.
    */

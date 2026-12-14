@@ -1,7 +1,7 @@
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -311,5 +311,237 @@ describe("RerailLocalChecks", () => {
     await retried;
     expect(ran).toHaveLength(3);
     expect(steers).toHaveLength(2);
+  });
+
+  it("retries an expired file-local queue wait in place and steers without another write", async () => {
+    vi.useFakeTimers();
+    const root = tempDir("rr-local-retry-wait-");
+    const ruleDir = tempDir("rr-local-retry-wait-rules-");
+    const pyRule = makeRule(ruleDir, "no-assert", ["**/*.py"], "python");
+    writeFileSync(join(root, "a.py"), "assert x\n");
+    writeFileSync(join(root, "b.py"), "y = 2\n");
+    writeFileSync(join(root, "blocker.py"), "x = 1\n");
+
+    const blockerGate = Promise.withResolvers<RrLocalOutcome>();
+    const runs: string[][] = [];
+    const worker: ResidentRrSession = {
+      lost: undefined,
+      async run(_root, run) {
+        const files = [...(run.inputFiles ?? [])];
+        runs.push(files);
+        if (files.includes("blocker.py")) return await blockerGate.promise as Exclude<RrLocalOutcome, { status: "left" } | { status: "waited" }>;
+        return {
+          status: "completed",
+          files: 1,
+          wallMs: 12,
+          peakRssBytes: 1024,
+          failures: [],
+          findings: files.includes("a.py") ? [{
+            policy: "no-assert",
+            clause: "Bad",
+            code: "no-assert",
+            message: "avoid assert",
+            path: "a.py",
+            line: 1,
+            tag: null,
+            parameters: {},
+            span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 },
+            fix: null,
+          }] : [],
+        };
+      },
+      forget: () => undefined,
+      async close() { return undefined; },
+    };
+    const pool = new RrLocalPool(() => worker, new PoolMemory(), () => 1, () => 100);
+    pool.hold();
+    try {
+      const results: AuditResult[] = [];
+      const steers: string[] = [];
+      const audits: AuditRecorder = {
+        start: () => `audit-${results.length + 1}`,
+        finish: (_id, result) => { results.push(result); },
+        progress: () => undefined,
+        interrupt: () => undefined,
+      };
+      const delivery: RuleSteerDelivery = {
+        requestSteer: async (_sessionId, _delivery, content) => { steers.push(content); return "queued"; },
+      };
+      const checks = new RerailLocalChecks({
+        sessionId: "s1",
+        workspaceRoot: root,
+        rules: () => [pyRule],
+        catalogRevision: () => "v1",
+        audits,
+        steerTarget: { sessionId: "s1", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+        nestedCheckouts: () => [],
+        pool,
+      });
+
+      const first = checks.check([{ path: "blocker.py", language: "python", generatedText: "x = 1\n", previousText: "" }], 1, "ai-output", "steer", "session");
+      const second = checks.check([{ path: "a.py", language: "python", generatedText: "assert x\n", previousText: "" }], 2, "ai-output", "steer", "session");
+      const third = checks.check([{ path: "b.py", language: "python", generatedText: "y = 2\n", previousText: "" }], 3, "ai-output", "steer", "session");
+      // Advance past multiple deadlines: in-place retry keeps a.py ahead of b.py without losing its slot or starving.
+      await vi.advanceTimersByTimeAsync(250);
+      blockerGate.resolve({ status: "completed", files: 1, wallMs: 250, peakRssBytes: 1024, failures: [], findings: [] });
+      await Promise.all([first, second, third]);
+
+      expect(runs).toEqual([["blocker.py"], ["a.py"], ["b.py"]]);
+      expect(steers).toHaveLength(1);
+      expect(results.some(r => r.status === "completed" && (r.violations?.length ?? 0) === 1)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      await pool.release();
+    }
+  });
+
+  it("retries failed and non-aborted killed file-local checks once on a fresh worker and bounds persistent failures", async () => {
+    const root = tempDir("rr-local-retry-crash-");
+    const ruleDir = tempDir("rr-local-retry-crash-rules-");
+    const pyRule = makeRule(ruleDir, "no-assert", ["**/*.py"], "python");
+    writeFileSync(join(root, "a.py"), "assert x\n");
+    writeFileSync(join(root, "b.py"), "assert y\n");
+    writeFileSync(join(root, "c.py"), "assert z\n");
+
+    const attemptsByFile = new Map<string, number>();
+    const findingFor = (path: string) => ({
+      status: "completed" as const,
+      files: 1,
+      wallMs: 10,
+      peakRssBytes: 1024,
+      failures: [],
+      findings: [{
+        policy: "no-assert",
+        clause: "Bad",
+        code: "no-assert",
+        message: "avoid assert",
+        path,
+        line: 1,
+        tag: null,
+        parameters: {},
+        span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 },
+        fix: null,
+      }],
+    });
+    const pool = {
+      run: async (request: RrLocalRequest): Promise<RrLocalOutcome> => {
+        const path = request.inputFiles[0]!;
+        const attempt = (attemptsByFile.get(path) ?? 0) + 1;
+        attemptsByFile.set(path, attempt);
+        if (path === "a.py" && attempt === 1) return { status: "failed", message: "worker exited" };
+        if (path === "b.py" && attempt === 1) {
+          return { status: "killed", reason: "memory", wallMs: 50, peakRssBytes: 1024, budgets: { deadlineMs: 60_000, threads: 1, memoryBytes: 1024, store: false } };
+        }
+        if (path === "c.py") return { status: "failed", message: "always broken" };
+        return findingFor(path);
+      },
+    } as unknown as RrLocalPool;
+
+    const steers: string[] = [];
+    const results: AuditResult[] = [];
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => [pyRule],
+      catalogRevision: () => "v1",
+      audits: { start: () => `audit-${results.length + 1}`, finish: (_id, r) => { results.push(r); }, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async (_sid, _d, content) => { steers.push(content); return "queued"; } }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool,
+    });
+
+    await checks.check([{ path: "a.py", language: "python", generatedText: "assert x\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    await checks.check([{ path: "b.py", language: "python", generatedText: "assert y\n", previousText: "" }], 2, "ai-output", "steer", "session");
+    await checks.check([{ path: "c.py", language: "python", generatedText: "assert z\n", previousText: "" }], 3, "ai-output", "steer", "session");
+
+    expect(attemptsByFile.get("a.py")).toBe(2);
+    expect(attemptsByFile.get("b.py")).toBe(2);
+    expect(attemptsByFile.get("c.py")).toBe(2);
+    expect(steers).toHaveLength(2);
+  });
+
+  it("recovers an older broken line on append when the first steer was dropped or discarded, avoids duplicates when delivered, and stays quiet when fixed", async () => {
+    const root = tempDir("rr-local-dropped-base-");
+    const ruleDir = tempDir("rr-local-dropped-base-rules-");
+    const pyRule = makeRule(ruleDir, "no-assert", ["**/*.py"], "python");
+
+    const pool = {
+      run: async (request: RrLocalRequest): Promise<RrLocalOutcome> => {
+        const path = request.inputFiles[0]!;
+        const text = (await import("node:fs")).readFileSync(join(root, path), "utf8");
+        const findings = text.includes("assert ")
+          ? [{
+              policy: "no-assert",
+              clause: "Bad",
+              code: "no-assert",
+              message: "avoid assert",
+              path,
+              line: 1,
+              tag: null,
+              parameters: {},
+              span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 },
+              fix: null,
+            }]
+          : [];
+        return { status: "completed", files: 1, wallMs: 10, peakRssBytes: 1024, failures: [], findings };
+      },
+    } as unknown as RrLocalPool;
+
+    const droppedPaths = new Set<string>();
+    let nextSteerResult: "queued" | "discarded" = "queued";
+    const steers: { revision: number | undefined; scope: readonly string[] | undefined }[] = [];
+    const delivery: RuleSteerDelivery = {
+      requestSteer: async (_sid, _d, _content, metadata) => {
+        const result = nextSteerResult;
+        nextSteerResult = "queued";
+        if (result === "queued") steers.push({ revision: metadata?.revision, scope: metadata?.scope });
+        return result;
+      },
+      undelivered: (_sid, path) => droppedPaths.delete(path),
+    };
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => [pyRule],
+      catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool,
+    });
+
+    // Case 1: Steer 1 queued, then dropped by rev 2 before delivery -> Check 2 (clean append) recovers line 1.
+    writeFileSync(join(root, "a.py"), "assert x\n");
+    await checks.check([{ path: "a.py", language: "python", generatedText: "assert x\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    expect(steers).toHaveLength(1);
+    droppedPaths.add("a.py");
+    writeFileSync(join(root, "a.py"), "assert x\ny = 1\n");
+    await checks.check([{ path: "a.py", language: "python", generatedText: "assert x\ny = 1\n", previousText: "assert x\n" }], 2, "ai-output", "steer", "session");
+    expect(steers).toHaveLength(2);
+    expect(steers[1]!.revision).toBe(2);
+
+    // Case 2: Steer 2 WAS delivered (not dropped) -> Check 3 (clean append) must NOT re-steer line 1.
+    writeFileSync(join(root, "a.py"), "assert x\ny = 1\nz = 2\n");
+    await checks.check([{ path: "a.py", language: "python", generatedText: "assert x\ny = 1\nz = 2\n", previousText: "assert x\ny = 1\n" }], 3, "ai-output", "steer", "session");
+    expect(steers).toHaveLength(2);
+
+    // Case 3: Steer returned "discarded" directly -> Check 5 (clean append) still recovers line 1.
+    writeFileSync(join(root, "b.py"), "assert x\n");
+    nextSteerResult = "discarded";
+    await checks.check([{ path: "b.py", language: "python", generatedText: "assert x\n", previousText: "" }], 4, "ai-output", "steer", "session");
+    expect(steers).toHaveLength(2);
+    writeFileSync(join(root, "b.py"), "assert x\ny = 1\n");
+    await checks.check([{ path: "b.py", language: "python", generatedText: "assert x\ny = 1\n", previousText: "assert x\n" }], 5, "ai-output", "steer", "session");
+    expect(steers).toHaveLength(3);
+    expect(steers[2]!.revision).toBe(5);
+
+    // Case 4: Dropped steer followed by a fix -> 0 false steers.
+    writeFileSync(join(root, "c.py"), "assert x\n");
+    await checks.check([{ path: "c.py", language: "python", generatedText: "assert x\n", previousText: "" }], 6, "ai-output", "steer", "session");
+    expect(steers).toHaveLength(4);
+    droppedPaths.add("c.py");
+    writeFileSync(join(root, "c.py"), "if not x: raise ValueError()\n");
+    await checks.check([{ path: "c.py", language: "python", generatedText: "if not x: raise ValueError()\n", previousText: "assert x\n" }], 7, "ai-output", "steer", "session");
+    expect(steers).toHaveLength(4);
   });
 });

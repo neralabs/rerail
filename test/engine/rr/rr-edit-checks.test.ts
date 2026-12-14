@@ -104,10 +104,16 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
     interrupt: () => undefined,
   };
   const steers: { content: string; metadata: SteerMetadata | undefined }[] = [];
+  const dropped = new Set<string>();
+  let nextSteerResult: "queued" | "discarded" = "queued";
   const delivery: RuleSteerDelivery = {
     requestSteer: async (_sessionId, _delivery, content, metadata) => {
-      steers.push({ content, metadata });
+      const outcome = nextSteerResult;
+      nextSteerResult = "queued";
+      if (outcome === "queued") steers.push({ content, metadata });
+      return outcome;
     },
+    undelivered: (_sessionId, path) => dropped.delete(path),
   };
   const handedOver: Gathered[] = [];
   const edits = new RerailEditChecks({
@@ -126,7 +132,7 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
   const lose = (why: string | undefined) => {
     lost = why;
   };
-  return { runs, children, started, finished, steers, handedOver, edits, check, lose };
+  return { runs, children, started, finished, steers, handedOver, edits, check, lose, dropSteer: (path: string) => { dropped.add(path); }, discardNextSteer: () => { nextSteerResult = "discarded"; } };
 }
 
 /**
@@ -460,5 +466,52 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     }]);
     expect(fake.handedOver).toEqual([]);
     expect(fake.steers).toEqual([]);
+  });
+
+  it("recovers an older broken line on append when the first steer was dropped or discarded", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert], "ai-output");
+    await warmed(fake);
+
+    // Case 1: Steer 1 queued then dropped before delivery -> Check 2 (clean append) recovers line 1.
+    onDisk("a.py", "x = 1\nassert y\n");
+    const first = fake.check(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 14)]));
+    await first;
+    expect(fake.steers).toHaveLength(1);
+
+    fake.dropSteer("a.py");
+    onDisk("a.py", "x = 1\nassert y\nz = 2\n");
+    const second = fake.check(2, written("a.py", "x = 1\nassert y\nz = 2\n", "x = 1\nassert y\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(completed([finding("assert", "a.py", 1, 6, 14)]));
+    await second;
+    expect(fake.steers).toHaveLength(2);
+    expect(fake.finished[1]!.violations?.map(v => v.span?.startLine)).toEqual([1]);
+
+    // Case 2: Steer 2 WAS delivered -> Check 3 (clean append) does not re-steer line 1.
+    onDisk("a.py", "x = 1\nassert y\nz = 2\nw = 3\n");
+    const third = fake.check(3, written("a.py", "x = 1\nassert y\nz = 2\nw = 3\n", "x = 1\nassert y\nz = 2\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(4));
+    fake.runs[3]!(completed([finding("assert", "a.py", 1, 6, 14)]));
+    await third;
+    expect(fake.steers).toHaveLength(2);
+
+    // Case 3: Steer returned "discarded" -> next append recovers line 1.
+    fake.discardNextSteer();
+    onDisk("b.py", "assert b\n");
+    const fourth = fake.check(4, written("b.py", "assert b\n", ""));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(5));
+    fake.runs[4]!(completed([finding("assert", "b.py", 0, 0, 8)]));
+    await fourth;
+    expect(fake.steers).toHaveLength(2);
+
+    onDisk("b.py", "assert b\nok = 1\n");
+    const fifth = fake.check(5, written("b.py", "assert b\nok = 1\n", "assert b\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(6));
+    fake.runs[5]!(completed([finding("assert", "b.py", 0, 0, 8)]));
+    await fifth;
+    expect(fake.steers).toHaveLength(3);
   });
 });

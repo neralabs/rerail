@@ -14,6 +14,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type AuditFailure, type AuditMode, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { steers } from "../catalog/rule-mode.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
@@ -128,6 +129,9 @@ export function asWritten(root: string, file: Gathered): boolean {
 export class RerailEditRuns implements RrRunOwner {
   readonly #host: RerailEditRunsHost;
   readonly #gathered = new Map<string, Gathered>();
+  /** Preimage of each file's last queued steering run, kept until delivered or cleared. */
+  readonly #published = new Map<string, { readonly base: ReportBase; readonly revision: number; readonly discarded?: true }>();
+  readonly #newest = new Map<string, number>();
   #flight: Flight | undefined;
   #closed = false;
 
@@ -149,9 +153,27 @@ export class RerailEditRuns implements RrRunOwner {
     const taken = edits.filter(edit => this.takes(edit.path));
     for (const edit of taken) {
       const waiting = this.#gathered.get(edit.path);
-      this.#gathered.set(edit.path, { edit, base: waiting?.base ?? edit, revision, scope, mode });
+      let base: ReportBase;
+      if (waiting !== undefined) {
+        base = waiting.base;
+      } else {
+        const published = this.#published.get(edit.path);
+        base = published !== undefined && (published.discarded === true || this.#wasDropped(edit.path, published.revision))
+          ? published.base
+          : edit;
+        this.#published.delete(edit.path);
+      }
+      this.#newest.set(edit.path, revision);
+      this.#gathered.set(edit.path, { edit, base, revision, scope, mode });
     }
     if (taken.length > 0) this.#host.queue.want(this);
+  }
+
+  #wasDropped(path: string, revision: number): boolean {
+    const { delivery, sessionId, presentPath } = this.#host.steerTarget;
+    const presented = presentPath(path);
+    if (delivery.wasUndelivered !== undefined) return delivery.wasUndelivered(sessionId, presented, revision);
+    return delivery.undelivered?.(sessionId, presented) ?? false;
   }
 
   /**
@@ -190,6 +212,7 @@ export class RerailEditRuns implements RrRunOwner {
   close(): void {
     this.#closed = true;
     this.#gathered.clear();
+    this.#published.clear();
     this.#host.queue.leave(this);
   }
 
@@ -280,7 +303,23 @@ export class RerailEditRuns implements RrRunOwner {
     for (const file of flight.files) if (!reported.includes(file)) this.#regather(file);
     const result = this.#results(flight, reported, outcome);
     this.#finish(flight, result);
-    if (!this.#closed) void this.#steer(flight, reported, result.violations);
+    if (!this.#closed) {
+      const steering = reported.filter(file => file.mode === "steer");
+      const steeringPaths = new Set(steering.map(file => file.edit.path));
+      const steeredPaths = new Set(
+        result.violations
+          .filter(v => v.path !== undefined && steeringPaths.has(v.path) && steers(v.mode))
+          .map(v => v.path!),
+      );
+      for (const file of reported) {
+        if (steeredPaths.has(file.edit.path)) {
+          this.#published.set(file.edit.path, { base: file.base, revision: file.revision });
+        } else {
+          this.#published.delete(file.edit.path);
+        }
+      }
+      void this.#steer(flight, reported, result.violations, steeredPaths);
+    }
   }
 
   /**
@@ -300,16 +339,30 @@ export class RerailEditRuns implements RrRunOwner {
   }
 
   /** The steering findings of `files` whose audit steers, as one background steer at their newest revision. */
-  async #steer(flight: Flight, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
+  async #steer(flight: Flight, files: readonly Gathered[], violations: readonly CodeRuleViolation[], steeredPaths: ReadonlySet<string>): Promise<void> {
     const steering = files.filter(file => file.mode === "steer");
     const paths = new Set(steering.map(file => file.edit.path));
     const own = violations.filter(violation => violation.path !== undefined && paths.has(violation.path));
     if (own.length === 0) return;
     const sourceOf = steerSourceOf(flight.rules.map(rule => rule.provenance));
     const request = { revision: newest(steering), sourceScope: [...paths], violations: own, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
-    await deliverSteer(this.#host.steerTarget, request).catch((error: unknown) => {
+    let delivered: "queued" | "discarded" | "none" | "failed";
+    try {
+      delivered = await deliverSteer(this.#host.steerTarget, request);
+    } catch (error: unknown) {
       process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-    });
+      delivered = "failed";
+    }
+    if (this.#closed || delivered === "queued" || delivered === "none") return;
+    for (const file of steering) {
+      if (!steeredPaths.has(file.edit.path)) continue;
+      const waiting = this.#gathered.get(file.edit.path);
+      if (waiting !== undefined) {
+        this.#gathered.set(file.edit.path, { ...waiting, base: file.base });
+      } else if ((this.#newest.get(file.edit.path) ?? file.revision) === file.revision) {
+        this.#published.set(file.edit.path, { base: file.base, revision: file.revision, discarded: true });
+      }
+    }
   }
 
   /** The audit of a flight, started as it claims its files: the rules it carries and the files it was run for. */

@@ -9,12 +9,13 @@
  * combined lines — never spawning an uncached whole-checkout `rr-edit-runs` fallback.
  */
 import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { steers } from "../catalog/rule-mode.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
-import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
+import type { RrLocalEdit, RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -43,9 +44,13 @@ interface LocalCheck {
   readonly owner: AuditOwner;
   readonly rules: readonly RerailRuleEntry[];
   readonly changed: readonly AuditFailure[];
-  readonly auditId: string | undefined;
+  auditId: string | undefined;
   readonly controller: AbortController;
+  readonly attempt: number;
 }
+
+/** Maximum automatic retries for transient worker failures or non-aborted kills without another write. */
+const MAX_TRANSIENT_RETRIES = 1;
 
 /** How much sooner than a boundary's wait the last check must have ended for the next to be waited for (as `rr-checkout-session.ts`). */
 const QUICK_MARGIN_MS = 150;
@@ -70,13 +75,15 @@ export class RerailLocalChecks {
   readonly #host: RerailLocalChecksHost;
   /** Per file (session edits only), the preimage of the oldest edit whose generated lines no local check has reported yet. */
   readonly #bases = new Map<string, ReportBase>();
+  /** Per file (session edits only), the preimage of the last queued steering check, retained until delivered or superseded cleanly. */
+  readonly #published = new Map<string, { readonly base: ReportBase; readonly revision: number }>();
   /** Per file (session edits only), the revision of the newest local check: an older check reports nothing for it. */
   readonly #newest = new Map<string, number>();
   /** Per file (repository edits only), the revision of the newest local check. */
   readonly #repoNewest = new Map<string, number>();
   /** Per file (session edits only), edits skipped because disk differed (`!asWritten`), retried on `turnEnded()`. */
   readonly #deferred = new Map<string, Gathered>();
-  /** Checks whose audit was started and not yet recorded as ended. */
+  /** Checks still active or waiting in queue for retry. */
   readonly #open = new Set<LocalCheck>();
   /** How long the last completed check's run took here; fallback when `quickWithin` is called without specific edits. */
   #lastWallMs = Infinity;
@@ -112,14 +119,7 @@ export class RerailLocalChecks {
     if (this.#closed) return;
     this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner);
     const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, revision, scope, mode, owner));
-    const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
-    if (owner === "session") {
-      for (const file of files) {
-        if (!written.includes(file)) this.#deferred.set(file.edit.path, file);
-      }
-    }
-    if (written.length === 0) return;
-    await this.#runWritten(written, owner);
+    await this.#checkDisk(files, owner, 0);
   }
 
   /**
@@ -133,7 +133,7 @@ export class RerailLocalChecks {
     );
     if (ready.length === 0) return undefined;
     for (const file of ready) this.#deferred.delete(file.edit.path);
-    return this.#runWritten(ready, "session");
+    return this.#runWritten(ready, "session", 0);
   }
 
   /**
@@ -155,6 +155,7 @@ export class RerailLocalChecks {
   close(): void {
     this.#closed = true;
     this.#bases.clear();
+    this.#published.clear();
     this.#deferred.clear();
     for (const check of [...this.#open]) {
       check.controller.abort();
@@ -162,11 +163,24 @@ export class RerailLocalChecks {
     }
   }
 
-  async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
+  /** At dispatch or retry time, re-check disk text so mismatched session edits stay deferred to `turnEnded`. */
+  async #checkDisk(files: readonly Gathered[], owner: AuditOwner, attempt: number): Promise<void> {
+    if (this.#closed || files.length === 0) return;
+    const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
+    if (owner === "session") {
+      for (const file of files) {
+        if (!written.includes(file)) this.#deferred.set(file.edit.path, file);
+      }
+    }
+    if (written.length > 0) await this.#runWritten(written, owner, attempt);
+  }
+
+  async #runWritten(written: readonly Gathered[], owner: AuditOwner, attempt: number): Promise<void> {
     if (checkoutRemoved(this.#host.workspaceRoot)) {
       if (owner === "session") {
         for (const file of written) {
           this.#bases.delete(file.edit.path);
+          this.#published.delete(file.edit.path);
           this.#deferred.delete(file.edit.path);
         }
       }
@@ -174,7 +188,7 @@ export class RerailLocalChecks {
     }
     const matching = this.#host.rules().filter(rule => isOn(rule) && written.some(file => takes(rule, file.edit.path)));
     if (matching.length === 0) return;
-    const check = this.#begin(written, owner, matching);
+    const check = this.#begin(written, owner, matching, attempt);
     if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
     const outcome = await this.#host.pool.run({
       root: this.#host.workspaceRoot,
@@ -182,8 +196,28 @@ export class RerailLocalChecks {
       options: rrRunOptions(check.rules),
       inputFiles: written.map(file => file.edit.path),
       signal: check.controller.signal,
-    });
+    }, () => this.#queuedEdit(check));
     await this.#settle(check, outcome);
+  }
+
+  #queuedEdit(check: LocalCheck): RrLocalEdit {
+    const owner = check.owner === "session" ? this.#newest : this.#repoNewest;
+    const current = (): Gathered[] => check.files.filter(file => owner.get(file.edit.path) === file.revision);
+    return {
+      owner,
+      catalogRevision: this.#host.catalogRevision(),
+      expired: waited => {
+        this.#endAudit(check, {
+          status: current().length === 0 ? "superseded" : "failed",
+          violations: [],
+          failures: [...check.changed, ...rrStoppedFailures(waited, check.rules)],
+        });
+        return () => {
+          this.#open.delete(check);
+          return this.#checkDisk(current(), check.owner, check.attempt);
+        };
+      },
+    };
   }
 
   #estimatedWallMs(edits?: readonly CodeRuleEdit[]): number {
@@ -204,7 +238,7 @@ export class RerailLocalChecks {
     if (edits.length === 0) return;
     const files = edits.map(edit => ({ edit, base: edit, ...at }));
     const matching = this.#host.rules().filter(rule => isOn(rule) && files.some(file => takes(rule, file.edit.path)));
-    const check = this.#begin(files, owner, matching);
+    const check = this.#begin(files, owner, matching, 0);
     const failures = edits.map(edit => ({ clauseId: "source", code: "source-incomplete" as const, message: edit.readError!, path: edit.path, stage: "read" as const }));
     this.#finish(check, { status: "failed", violations: [], failures });
   }
@@ -214,14 +248,26 @@ export class RerailLocalChecks {
       this.#repoNewest.set(edit.path, revision);
       return { edit, base: edit, revision, scope, mode };
     }
-    const base = this.#bases.get(edit.path) ?? edit;
+    let base = this.#bases.get(edit.path);
+    if (base === undefined) {
+      const published = this.#published.get(edit.path);
+      base = published !== undefined && this.#wasDropped(edit.path, published.revision) ? published.base : edit;
+      this.#published.delete(edit.path);
+    }
     this.#bases.set(edit.path, base);
     this.#newest.set(edit.path, revision);
     this.#deferred.delete(edit.path);
     return { edit, base, revision, scope, mode };
   }
 
-  #begin(files: readonly Gathered[], owner: AuditOwner, matching: readonly RerailRuleEntry[]): LocalCheck {
+  #wasDropped(path: string, revision: number): boolean {
+    const { delivery, sessionId, presentPath } = this.#host.steerTarget;
+    const presented = presentPath(path);
+    if (delivery.wasUndelivered !== undefined) return delivery.wasUndelivered(sessionId, presented, revision);
+    return delivery.undelivered?.(sessionId, presented) ?? false;
+  }
+
+  #begin(files: readonly Gathered[], owner: AuditOwner, matching: readonly RerailRuleEntry[], attempt: number): LocalCheck {
     const { rules, failures } = unchangedRules(matching);
     const check: LocalCheck = {
       files,
@@ -230,6 +276,7 @@ export class RerailLocalChecks {
       changed: failures,
       auditId: this.#startAudit(files, owner, rules),
       controller: new AbortController(),
+      attempt,
     };
     this.#open.add(check);
     return check;
@@ -248,6 +295,7 @@ export class RerailLocalChecks {
         if (check.owner === "session") {
           for (const file of current) {
             this.#bases.delete(file.edit.path);
+            this.#published.delete(file.edit.path);
             this.#deferred.delete(file.edit.path);
           }
         }
@@ -258,38 +306,67 @@ export class RerailLocalChecks {
       const gap = outcome.status === "waited" || (outcome.status === "killed" && outcome.reason !== "aborted");
       const status = current.length === 0 ? "superseded" : gap && failures.every(isCoverageGap) ? "completed" : "failed";
       this.#finish(check, { status, violations: [], failures });
+      const retryable = outcome.status === "failed" || outcome.status === "waited" || (outcome.status === "killed" && outcome.reason !== "aborted");
+      if (retryable && current.length > 0 && check.attempt < MAX_TRANSIENT_RETRIES) {
+        await this.#checkDisk(current, check.owner, check.attempt + 1);
+      }
       return;
     }
     this.#lastWallMs = outcome.wallMs;
     const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
-    if (check.owner === "session") {
-      for (const file of reported) {
-        this.#bases.delete(file.edit.path);
-        this.#deferred.delete(file.edit.path);
-      }
-      for (const file of current) {
-        if (!reported.includes(file)) this.#deferred.set(file.edit.path, file);
-      }
-    }
     const found = rrViolations(outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
     const violations = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
     const failures = [...check.changed, ...rrRunFailures(outcome.failures, check.rules)];
     const status = current.length === 0 ? "superseded" : failures.length > 0 ? "failed" : "completed";
     this.#finish(check, { status, violations, failures });
-    await this.#steer(check, reported, violations);
+
+    const steering = reported.filter(file => file.mode === "steer");
+    const logged = new Set(reported.filter(file => file.mode !== "steer").map(file => file.edit.path));
+    const steeredPaths = new Set(
+      check.owner === "session" && steering.length > 0
+        ? violations.filter(v => v.path !== undefined && !logged.has(v.path) && steers(v.mode)).map(v => v.path!)
+        : [],
+    );
+    if (check.owner === "session") {
+      for (const file of reported) {
+        this.#deferred.delete(file.edit.path);
+        if (!steeredPaths.has(file.edit.path)) {
+          this.#bases.delete(file.edit.path);
+          this.#published.delete(file.edit.path);
+        }
+      }
+      for (const file of current) {
+        if (!reported.includes(file)) this.#deferred.set(file.edit.path, file);
+      }
+    }
+
+    const delivery = await this.#steer(check, reported, violations);
+    if (check.owner === "session" && !this.#closed) {
+      for (const file of steering) {
+        if (!steeredPaths.has(file.edit.path)) continue;
+        if (this.#newest.get(file.edit.path) !== file.revision) continue;
+        if (delivery === "queued") {
+          this.#published.set(file.edit.path, { base: file.base, revision: file.revision });
+          this.#bases.delete(file.edit.path);
+        }
+      }
+    }
   }
 
-  async #steer(check: LocalCheck, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
+  async #steer(check: LocalCheck, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<"queued" | "discarded" | "none" | "failed"> {
     const steering = files.filter(file => file.mode === "steer");
     const logged = new Set(files.filter(file => file.mode !== "steer").map(file => file.edit.path));
     const steered = violations.filter(violation => !logged.has(violation.path!));
-    if (check.owner !== "session" || steering.length === 0 || steered.length === 0) return;
+    if (check.owner !== "session" || steering.length === 0 || steered.length === 0) return "none";
     const sourceOf = steerSourceOf(check.rules.map(rule => rule.provenance));
     const revision = Math.max(...steering.map(file => file.revision));
     const request = { revision, sourceScope: steering.map(file => file.edit.path), violations: steered, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
-    await deliverSteer(this.#host.steerTarget, request).catch((error: unknown) => {
+    try {
+      return await deliverSteer(this.#host.steerTarget, request);
+    } catch (error: unknown) {
       process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-    });
+      return "failed";
+    }
   }
 
   #startAudit(files: readonly Gathered[], owner: AuditOwner, rules: readonly RerailRuleEntry[]): string | undefined {
@@ -309,7 +386,14 @@ export class RerailLocalChecks {
 
   #finish(check: LocalCheck, result: AuditResult): void {
     if (!this.#open.delete(check)) return;
-    if (check.auditId !== undefined) this.#record(() => this.#host.audits.finish(check.auditId!, result));
+    this.#endAudit(check, result);
+  }
+
+  /** Expiry ends the audit while leaving the queue entry abortable until its retry turn or close. */
+  #endAudit(check: LocalCheck, result: AuditResult): void {
+    const auditId = check.auditId;
+    check.auditId = undefined;
+    if (auditId !== undefined) this.#record(() => this.#host.audits.finish(auditId, result));
   }
 
   #record<T>(operation: () => T): T | undefined {

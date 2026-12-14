@@ -74,11 +74,20 @@ class LocalWorker implements PoolMember {
   }
 }
 
+/** Queue ownership and expiry retry hook for an edit check waiting in the local pool. */
+export interface RrLocalEdit {
+  readonly owner: object;
+  readonly catalogRevision: string;
+  expired(waited: RrWaited): () => Promise<void>;
+}
+
 /** A file-local check waiting for a free worker. */
 interface QueuedLocal {
-  readonly request: RrLocalRequest;
+  request: RrLocalRequest;
+  readonly edit: RrLocalEdit | undefined;
+  retry?: () => Promise<void>;
   readonly policyKey: string;
-  readonly resolve: (outcome: RrLocalOutcome) => void;
+  readonly resolve: (outcome: RrLocalOutcome | Promise<RrLocalOutcome>) => void;
   readonly cleanup: () => void;
 }
 
@@ -222,9 +231,9 @@ export class RrLocalPool {
 
   /**
    * Runs `request` on an idle local worker (starting one lazily up to `limit`), or queues it until one frees up,
-   * bounded by its deadline. Never waits on `PROCESS_SLOTS`.
+   * bounded by its deadline. An edit can leave a retry in its place when its wait expires. Never waits on `PROCESS_SLOTS`.
    */
-  run(request: RrLocalRequest): Promise<RrLocalOutcome> {
+  run(request: RrLocalRequest, queuedEdit?: () => RrLocalEdit): Promise<RrLocalOutcome> {
     if (request.signal?.aborted === true) return Promise.resolve(LEFT_RUN);
     const policyKey = policySetKey(request.policies, request.options);
     const acquired = this.#acquireWorker(policyKey);
@@ -255,16 +264,48 @@ export class RrLocalPool {
       clearTimeout(timer);
       request.signal?.removeEventListener("abort", onAbort);
     };
-    const entry: QueuedLocal = { request, policyKey, resolve: outcome => { settled = true; resolve(outcome); }, cleanup };
+    const edit = queuedEdit?.();
+    const entry: QueuedLocal = { request, edit, policyKey, resolve: outcome => { settled = true; resolve(outcome); }, cleanup };
     request.signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(() => {
       const waitedMs = Math.round(performance.now() - askedAt);
       const behind = this.#workers.filter(w => w.busy).length + Math.max(0, this.#queue.indexOf(entry));
-      finish({ status: "waited", waitedMs, waitMs, behind });
+      const waited: RrWaited = { status: "waited", waitedMs, waitMs, behind };
+      if (edit === undefined) finish(waited);
+      else entry.retry = edit.expired(waited);
     }, waitMs);
     timer.unref();
-    this.#queue.push(entry);
+    this.#enqueue(entry);
     return promise;
+  }
+
+  /** Replace pending revisions of the same files in place, keeping unrelated files of a batch in their original turn. */
+  #enqueue(entry: QueuedLocal): void {
+    if (entry.edit === undefined) {
+      this.#queue.push(entry);
+      return;
+    }
+    const paths = new Set(entry.request.inputFiles);
+    let at = this.#queue.length;
+    for (let i = this.#queue.length - 1; i >= 0; i -= 1) {
+      const prior = this.#queue[i]!;
+      if (prior.edit?.owner !== entry.edit.owner) continue;
+      if (!this.#replaced(prior, entry, paths)) continue;
+      prior.cleanup();
+      prior.resolve(LEFT_RUN);
+      this.#queue.splice(i, 1);
+      at = i;
+    }
+    this.#queue.splice(at, 0, entry);
+  }
+
+  #replaced(prior: QueuedLocal, entry: QueuedLocal, paths: ReadonlySet<string>): boolean {
+    if (prior.policyKey !== entry.policyKey || prior.edit?.catalogRevision !== entry.edit?.catalogRevision) return false;
+    if (!prior.request.inputFiles.some(path => paths.has(path))) return false;
+    const inputFiles = prior.request.inputFiles.filter(path => !paths.has(path));
+    if (inputFiles.length === 0) return true;
+    prior.request = { ...prior.request, inputFiles };
+    return false;
   }
 
   /** Returns an idle worker (preferring one warm for `policyKey`), spawns one if under limit, or reports a start error when no busy worker exists. */
@@ -330,16 +371,14 @@ export class RrLocalPool {
     while (this.#queue.length > 0) {
       const next = this.#queue[0]!;
       const acquired = this.#acquireWorker(next.policyKey);
-      if ("failed" in acquired) {
-        this.#queue.shift();
-        next.cleanup();
-        next.resolve({ status: "failed", message: acquired.failed });
-        continue;
-      }
-      if (acquired.worker === undefined) return;
+      const turn = "failed" in acquired ? acquired : acquired.worker;
+      if (turn === undefined) return;
       this.#queue.shift();
       next.cleanup();
-      void this.#execute(acquired.worker, next.request, next.policyKey).then(next.resolve);
+      // A retry re-enters run synchronously. Its new audit owns the result, including any worker start error.
+      if (next.retry !== undefined) next.resolve(next.retry().then(() => LEFT_RUN));
+      else if ("failed" in turn) next.resolve({ status: "failed", message: turn.failed });
+      else next.resolve(this.#execute(turn, next.request, next.policyKey));
     }
   }
 

@@ -77,10 +77,16 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
     interrupt: () => undefined,
   };
   const steers: { content: string; metadata: SteerMetadata | undefined }[] = [];
+  const dropped = new Set<string>();
+  let nextSteerResult: "queued" | "discarded" = "queued";
   const delivery: RuleSteerDelivery = {
     requestSteer: async (_sessionId, _delivery, content, metadata) => {
-      steers.push({ content, metadata });
+      const outcome = nextSteerResult;
+      nextSteerResult = "queued";
+      if (outcome === "queued") steers.push({ content, metadata });
+      return outcome;
     },
+    undelivered: (_sessionId, path) => dropped.delete(path),
   };
   const slots = new RrRunSlots(runner);
   const queue = new RrRunQueue(at, { deadlineMs: 30_000, quietMs: 1 }, slots);
@@ -95,7 +101,7 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
     queue,
   });
   const write = (revision: number, ...written: CodeRuleEdit[]) => edits.gather(written, revision, scope, "steer");
-  return { runs, started, finished, steers, edits, write, slots };
+  return { runs, started, finished, steers, edits, write, slots, dropSteer: (path: string) => { dropped.add(path); }, discardNextSteer: () => { nextSteerResult = "discarded"; } };
 }
 
 const written = (path: string, generatedText = "x = 1\n", previousText?: string): CodeRuleEdit =>
@@ -370,6 +376,51 @@ describe("a session's .rerail runs when the session or its rules change", () => 
     runs[0]!.end(completed([finding("rr-sample-assert", "a.py", 0, 0, 5)]));
     await vi.waitFor(() => expect(finished).toHaveLength(1));
     expect(finished[0]).toMatchObject({ status: "completed", violations: [{ path: "a.py" }] });
+  });
+
+  it("recovers an older broken line on append when the prior steer was dropped or discarded", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, finished, steers, write, dropSteer, discardNextSteer } = session([assert], "ai-output");
+
+    onDisk("a.py", "x = 1\nassert y\n");
+    write(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    runs[0]!.end(completed([finding("rr-sample-assert", "a.py", 1, 6, 14)]));
+    await vi.waitFor(() => expect(steers).toHaveLength(1));
+
+    // Steer 1 dropped before delivery -> append run recovers line 1.
+    dropSteer("a.py");
+    onDisk("a.py", "x = 1\nassert y\nz = 2\n");
+    write(2, written("a.py", "x = 1\nassert y\nz = 2\n", "x = 1\nassert y\n"));
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    runs[1]!.end(completed([finding("rr-sample-assert", "a.py", 1, 6, 14)]));
+    await vi.waitFor(() => expect(finished).toHaveLength(2));
+    await vi.waitFor(() => expect(steers).toHaveLength(2));
+    expect(finished[1]!.violations?.map(v => v.span?.startLine)).toEqual([1]);
+
+    // Steer 2 delivered -> next append does not duplicate line 1.
+    onDisk("a.py", "x = 1\nassert y\nz = 2\nw = 3\n");
+    write(3, written("a.py", "x = 1\nassert y\nz = 2\nw = 3\n", "x = 1\nassert y\nz = 2\n"));
+    await vi.waitFor(() => expect(runs).toHaveLength(3));
+    runs[2]!.end(completed([finding("rr-sample-assert", "a.py", 1, 6, 14)]));
+    await vi.waitFor(() => expect(finished).toHaveLength(3));
+    expect(finished[2]!.violations).toEqual([]);
+    expect(steers).toHaveLength(2);
+
+    // Discarded steer -> next append recovers line 0.
+    discardNextSteer();
+    onDisk("b.py", "assert b\n");
+    write(4, written("b.py", "assert b\n", ""));
+    await vi.waitFor(() => expect(runs).toHaveLength(4));
+    runs[3]!.end(completed([finding("rr-sample-assert", "b.py", 0, 0, 8)]));
+    await vi.waitFor(() => expect(finished).toHaveLength(4));
+    expect(steers).toHaveLength(2);
+
+    onDisk("b.py", "assert b\nmore = 1\n");
+    write(5, written("b.py", "assert b\nmore = 1\n", "assert b\n"));
+    await vi.waitFor(() => expect(runs).toHaveLength(5));
+    runs[4]!.end(completed([finding("rr-sample-assert", "b.py", 0, 0, 8)]));
+    await vi.waitFor(() => expect(steers).toHaveLength(3));
   });
 });
 
