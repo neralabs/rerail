@@ -1,1 +1,1 @@
-On Windows, later checks reuse saved file hashes instead of rereading unchanged files. Rerail notices same-size edits on NTFS even when a tool restores the file's modification time.
+On Windows, Rerail's file observer reuses saved hashes for unchanged files, drops stale entries when Watchman reports paths with forward slashes, and notices same-size edits on NTFS even if a tool restores the modification time. Known limitation: the corpus stat index can still miss those edits.
