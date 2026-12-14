@@ -2055,7 +2055,7 @@ async function wholeListing(walk: SourceWalk, folder: string, listing: AsyncIter
  * common Git folder `common` gives: its `.git` is a file naming a Git folder in that folder's `worktrees` folder, as
  * `git worktree add` writes it. A submodule's names one in `modules`; another repository's worktree is walked as before.
  */
-async function linkedWorktreeOf(absolute: string, entries: readonly Dirent[], common: () => Promise<string | undefined>): Promise<boolean> {
+export async function linkedWorktreeOf(absolute: string, entries: readonly Dirent[], common: () => Promise<string | undefined>): Promise<boolean> {
   if (!entries.some(entry => entry.name === ".git" && entry.isFile())) return false;
   const named = /^gitdir: (.+)/u.exec(await readFile(join(absolute, ".git"), "utf8").catch(() => ""))?.[1]?.trim();
   const gitFolder = named === undefined ? undefined : resolve(absolute, named);
@@ -2070,22 +2070,50 @@ function once<T>(read: () => Promise<T>): () => Promise<T> {
   return () => (kept ??= read());
 }
 
-/** The physical common Git folder, using the root listing's entry type when the walk has already read it. */
-async function gitCommonFolder(top: string, listed?: Dirent): Promise<string | undefined> {
+/**
+ * The physical common Git folder of the checkout at `top`, the one `git rev-parse --git-common-dir` names: the folder
+ * its Git folder's `commondir` names, else that Git folder itself. Undefined where Git finds no repository there, as
+ * when the folder reached holds no `objects` or `refs`. Uses the root listing's entry type when the walk has already
+ * read it.
+ */
+export async function gitCommonFolder(top: string, listed?: Dirent): Promise<string | undefined> {
   try {
-    const entry = join(top, ".git");
-    // A case variant in the listing may be a different entry on a case-sensitive volume.
-    const exact = listed?.name === ".git" ? listed : undefined;
-    const type = exact ?? await lstat(entry);
-    if ((type.isSymbolicLink() ? await stat(entry) : type).isDirectory()) return await realpath(entry);
-    const named = /^gitdir: (.+)/u.exec(await readFile(entry, "utf8"))?.[1]?.trim();
-    if (named === undefined) return undefined;
-    const gitFolder = resolve(top, named);
-    const common = await readFile(join(gitFolder, "commondir"), "utf8").then(text => resolve(gitFolder, text.trim()), () => gitFolder);
-    return await realpath(common);
+    const gitFolder = await gitFolderOf(top, listed);
+    if (gitFolder === undefined) return undefined;
+    const named = await readFile(join(gitFolder, "commondir"), "utf8").then(text => text.trim(), () => ".");
+    const common = await gitResolvedPath(gitFolder, named);
+    await Promise.all(["objects", "refs"].map(async name => { await access(join(common, name), constants.X_OK); }));
+    return common;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The Git folder of the checkout at `top`: its `.git` folder as written, a link to one left unresolved, since Git
+ * resolves a `commondir` from the path it found; else the folder its `.git` file names.
+ */
+async function gitFolderOf(top: string, listed?: Dirent): Promise<string | undefined> {
+  const entry = join(top, ".git");
+  // A case variant in the listing may be a different entry on a case-sensitive volume.
+  const exact = listed?.name === ".git" ? listed : undefined;
+  const type = exact ?? await lstat(entry);
+  return (type.isSymbolicLink() ? await stat(entry) : type).isDirectory() ? entry : await namedGitFolder(top, entry);
+}
+
+/** The real path of the Git folder the `gitdir:` line of the `.git` file `entry` in `top` names, as Git resolves it. */
+async function namedGitFolder(top: string, entry: string): Promise<string | undefined> {
+  const named = /^gitdir: (.+)/u.exec(await readFile(entry, "utf8"))?.[1]?.trim();
+  return named === undefined ? undefined : await gitResolvedPath(top, named);
+}
+
+/**
+ * The real path of the folder a `gitdir:` line or a `commondir` holding `named` leads to from `base`, as Git takes it:
+ * the two joined as text and never cleaned first, so on Linux and macOS a link is followed before the `..` after it.
+ * Windows takes `..` off the joined path as written, as Git for Windows does.
+ */
+async function gitResolvedPath(base: string, named: string): Promise<string> {
+  return await realpath(isAbsolute(named) ? named : `${base}/${named}`);
 }
 
 /**
