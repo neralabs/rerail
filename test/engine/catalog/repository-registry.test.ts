@@ -31,6 +31,7 @@ import { keptAnswerCounts, outsideGit, repositoryIdentityLocation, worktreeRegis
 import { setUpRepository } from "../../../src/engine/catalog/rule-configuration.js";
 import { holdsRecordedCatalog, recordCheckoutRules } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { IgnoreRuleFiles } from "../../../src/engine/code-rule/ignore-rule-files.js";
 import { codeRule, testBundle } from "../../support/rule-configuration-builders.js";
 import { shortSpelling } from "../support/short-path.js";
 import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
@@ -933,6 +934,26 @@ describe("the repository registry", () => {
     expect(settingOwners(database)).toEqual([{ owner_kind: "checkout", owner_id: main }]);
     git(main, "worktree", "add", "-q", "--detach", worktree);
     expect(recentScan(worktree, 0).files).not.toContain(".gitmodules");
+  });
+
+  it("stops comparing a pruned worktree's excludes but keeps the shared exclude file", async ({ onTestFinished }) => {
+    const root = await temporary("rerail-prune-excludes-");
+    const database = open(join(root, "rerail.sqlite"));
+    const main = gitRepository(join(root, "main"));
+    const nested = join(main, "feature");
+    git(main, "worktree", "add", "-q", "--detach", nested);
+    recordCheckout(database, main, "person");
+    recordCheckout(database, nested, "person");
+    git(main, "config", "core.excludesFile", "project.ignore");
+    writeFileSync(join(nested, "project.ignore"), "!keep/\n");
+    const files = await IgnoreRuleFiles.open(main, [main, nested]);
+    onTestFinished(() => files.close());
+    git(main, "worktree", "remove", "--force", nested);
+    expect(await pruneCheckouts(database)).toEqual([nested]);
+    writeFileSync(join(main, ".git", "info", "exclude"), "build/\n");
+    expect(await files.changes({ named: [], observed: [] }, [main])).toEqual([
+      { path: ".git/info/exclude", via: "observed", ignoresMore: ["build/"] },
+    ]);
   });
 
   it("keeps a removed checkout seen again since the prune began, and forgets it at the next one", async () => {

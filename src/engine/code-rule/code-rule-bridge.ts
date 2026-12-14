@@ -3002,6 +3002,8 @@ export class CodeRuleBridge {
 
   /** Forgets what the session itself held: its calls' captures, its texts, and the agents its audits spoke for. */
   #forgetSession(): void {
+    void this.#ignoreRules.then(files => files?.close());
+    this.#ignoreRules = Promise.resolve(undefined);
     this.#pending.clear();
     this.#rewindable.clear();
     this.#commands.clear();
