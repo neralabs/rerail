@@ -348,7 +348,7 @@ function detectEnvironmentShims(tempRoot: string): { extraEnv: Record<string, st
     }
   }
 
-  // 2. Native addon ABI: if the local prebuilt .node lacks RrSession.retireOutput (e.g. a release binary predating #1664),
+  // 2. Native addon ABI: if the local prebuilt .node lacks RrSession.retireOutput (an older release binary),
   // wrap only that missing method so the real native engine runs without altering product code.
   const probe = spawnSync(
     process.execPath,
@@ -929,7 +929,11 @@ async function detectLocalWorkerCount(override: number | undefined): Promise<num
   const budgetsPath = join(ROOT, "dist", "engine", "rr", "rr-budgets.js");
   if (existsSync(budgetsPath)) {
     try {
-      const mod = (await import(pathToFileURL(budgetsPath).href)) as { localWorkerCount?: () => number };
+      const mod = (await import(pathToFileURL(budgetsPath).href)) as {
+        localBurstWorkerCount?: () => number;
+        localWorkerCount?: () => number;
+      };
+      if (typeof mod.localBurstWorkerCount === "function") return mod.localBurstWorkerCount();
       if (typeof mod.localWorkerCount === "function") return mod.localWorkerCount();
     } catch {
       // Fall back to default formula.
@@ -984,14 +988,14 @@ function estimateLocalQueueWaits(localAudits: readonly LocalAuditRow[], workerLi
         assigned.add(other.auditId);
       }
     }
-    const batchStartedAt = Math.min(...batch.map(a => a.startedAt));
+    const batchReadyAt = Math.max(...batch.map(a => a.startedAt));
     const batchFinishedAt = Math.max(...batch.map(a => a.finishedAt!));
     let earliestIdx = 0;
     for (let w = 1; w < workerFreeAt.length; w += 1) {
       if (workerFreeAt[w]! < workerFreeAt[earliestIdx]!) earliestIdx = w;
     }
     const freeAt = workerFreeAt[earliestIdx]!;
-    const execStart = Math.max(batchStartedAt, freeAt);
+    const execStart = Math.max(batchReadyAt, freeAt);
     for (const audit of batch) {
       const total = Math.max(0, audit.finishedAt! - audit.startedAt);
       const waitMs = Math.max(0, Math.min(total, execStart - audit.startedAt));
