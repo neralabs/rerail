@@ -1917,7 +1917,8 @@ pub fn observe<T>(f: impl FnOnce(&mut crate::content_store::observe::Observer) -
     #[cfg(any(test, feature = "test-hooks"))]
     let store = store.map(|p| {
         // An explicit workload cache keeps production observer semantics; a test's own store is its alone.
-        if TEST_TAPE_CACHE.with(|t| t.borrow().is_some())
+        if ThreadStore::with(|s| s.is_some())
+            || TEST_TAPE_CACHE.with(|t| t.borrow().is_some())
             || std::env::var_os("RERAIL_TAPE_CACHE").is_some()
             || tape_cache_path().is_some_and(|own| test_store::is_own(&own))
         {

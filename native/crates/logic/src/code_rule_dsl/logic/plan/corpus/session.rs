@@ -61,6 +61,7 @@ impl Handle {
     /// A worker retires the whole output, including every group, attempt and policy below it: the observer forgets it
     /// as rerail's own (`Observer::retire_output`). The session keeps nothing of its own per output.
     pub fn retire_output(&self, directory: &Path) {
+        let _bound = self.bind();
         super::observe(|o| o.retire_output(directory));
     }
 
