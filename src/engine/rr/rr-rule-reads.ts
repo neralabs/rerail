@@ -86,12 +86,23 @@ let generation = 0;
 /** The reads a read under `withRuleFilesRead` asked for, while it runs. */
 let asked: Set<Promise<void>> | undefined;
 
+/** Optional lookup registered by the watched installed rule catalog so unchanged watched files skip open/read/sha256. */
+let watchedRuleDigestLookup: ((path: string) => string | undefined) | undefined;
+
+export function setWatchedRuleFileDigestLookup(lookup: ((path: string) => string | undefined) | undefined): void {
+  watchedRuleDigestLookup = lookup;
+}
+
 /**
  * The SHA-256 of the file at `path` in hex, or undefined when it cannot be read, is no regular file or is larger than
  * `MAX_RULE_FILE_BYTES`: opened without waiting and checked before it is read, so a named pipe at a rule file's path
  * or an include's never holds the calling thread.
  */
-export function ruleFileSha256(path: string): string | undefined {
+export function ruleFileSha256(path: string, options?: { readonly bypassWatch?: boolean }): string | undefined {
+  if (options?.bypassWatch !== true) {
+    const watched = watchedRuleDigestLookup?.(path);
+    if (watched !== undefined) return watched;
+  }
   let descriptor: number;
   try {
     descriptor = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));

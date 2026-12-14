@@ -11,13 +11,13 @@ import { basename, dirname, join, resolve } from "node:path";
 import semver from "semver";
 import { CodeRuleCompileError, EngineUnavailableError, readsLeftOutToken, relationalRulesOff, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import type { CodeRule } from "../code-rule/code-rule-schema.js";
-import { nativeTreeWatch, type TreeWatch } from "../code-rule/tree-watch.js";
+import { nativeTreeWatch, type TreeNotice, type TreeWatch } from "../code-rule/tree-watch.js";
 import { checkoutRealpath } from "./checkout-control.js";
 import { describeRerailRules, rerailRuleFiles } from "./rerail-rules/rerail-rule.js";
 import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../package-root.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
 import { CURRENT_LINK, defaultRerailHome } from "../storage/rerail-home.js";
-import { ruleFileSha256, ruleFilesGeneration } from "../rr/rr-rule-reads.js";
+import { ruleFileSha256, ruleFilesGeneration, setWatchedRuleFileDigestLookup } from "../rr/rr-rule-reads.js";
 import { packCoreRange, packInstallReason, type RuleCatalog, type SkippedRulePack } from "./repository-model.js";
 import {
   compareRulePacks,
@@ -540,14 +540,16 @@ function installedStamp(home: string, directories: readonly string[], coreVersio
   return [home, coreVersion, fileStamp(lock), fileStamp(join(prefix, "package.json")), ...directories.flatMap(directory => [directory, fileStamp(join(directory, "package.json")), fileStamp(join(directory, "pack.json"))])].join("\0");
 }
 
-/** Distinct file paths of every `.rerail` rule and include in `catalog`, computed once per loaded catalog. */
-function rerailFilePaths(catalog: RuleCatalog): readonly string[] {
-  const paths = new Set<string>();
+/** Distinct file paths and catalog-read SHA-256 digests of every `.rerail` rule and include in `catalog`. */
+function rerailFileDigests(catalog: RuleCatalog): { readonly paths: readonly string[]; readonly digests: ReadonlyMap<string, string> } {
+  const digests = new Map<string, string>();
   for (const document of catalog.documents.values()) {
     if (document.kind !== "rerail") continue;
-    for (const file of rerailRuleFiles(document.rule)) paths.add(file.path);
+    for (const file of rerailRuleFiles(document.rule)) {
+      if (!digests.has(file.path)) digests.set(file.path, file.sha256);
+    }
   }
-  return [...paths];
+  return { paths: [...digests.keys()], digests };
 }
 
 /**
@@ -561,7 +563,9 @@ function rerailFilesStampForPaths(paths: readonly string[]): string {
 
 /** Whether every `.rerail` rule file of `catalog`, and every file it includes, still has the bytes the engine read. */
 function rerailFilesAsRead(catalog: RuleCatalog): boolean {
-  return [...catalog.documents.values()].every(document => document.kind !== "rerail" || rerailRuleFiles(document.rule).every(file => ruleFileSha256(file.path) === file.sha256));
+  return [...catalog.documents.values()].every(
+    document => document.kind !== "rerail" || rerailRuleFiles(document.rule).every(file => ruleFileSha256(file.path, { bypassWatch: true }) === file.sha256),
+  );
 }
 
 /**
@@ -579,6 +583,7 @@ let installed: {
   readonly stamp: string;
   readonly onDisk: readonly string[];
   readonly rerailPaths: readonly string[];
+  readonly rerailDigests: ReadonlyMap<string, string>;
   readonly rerailFiles: string;
   readonly readings: number;
   readonly catalog: RuleCatalog;
@@ -588,30 +593,50 @@ interface CatalogWatch {
   readonly watch: TreeWatch;
   readonly ownsWatch: boolean;
   readonly roots: Set<string>;
+  homeRoot: string | undefined;
   coveringHome: string | undefined;
   coveringDigest: string | undefined;
+  dirty: boolean;
   refCount: number;
 }
 
 /** Active file-system watches per Rerail home so daemon hot paths skip per-file statSync/readdirSync on unchanged catalogs. */
 const catalogWatches = new Map<string, CatalogWatch>();
 
-function physicalCatalogFolders(home: string, onDisk: readonly string[], rerailPaths: readonly string[]): string[] | undefined {
+function physicalCatalogFolders(
+  home: string,
+  onDisk: readonly string[],
+  rerailPaths: readonly string[],
+): { readonly homeRoot: string; readonly roots: readonly string[] } | undefined {
   if (!existsSync(home)) return undefined;
   const folders = new Set<string>();
   try {
-    folders.add(checkoutRealpath(home));
+    const homeRoot = checkoutRealpath(home);
+    folders.add(homeRoot);
     const currentLink = join(home, CURRENT_LINK);
     if (existsSync(currentLink)) folders.add(checkoutRealpath(currentLink));
+    const packsPrefix = installedPacksPrefix(home);
+    if (existsSync(packsPrefix)) {
+      folders.add(checkoutRealpath(packsPrefix));
+      const modules = join(packsPrefix, "node_modules");
+      if (existsSync(modules)) {
+        folders.add(checkoutRealpath(modules));
+        for (const entry of readdirSync(modules, { withFileTypes: true })) {
+          if (entry.name.startsWith("@") && entry.isDirectory()) {
+            folders.add(checkoutRealpath(join(modules, entry.name)));
+          }
+        }
+      }
+    }
     for (const dir of onDisk) folders.add(checkoutRealpath(dir));
     for (const path of rerailPaths) {
       folders.add(checkoutRealpath(dirname(path)));
       folders.add(dirname(checkoutRealpath(path)));
     }
+    return { homeRoot, roots: [...folders] };
   } catch {
     return undefined;
   }
-  return [...folders];
 }
 
 function attachCatalogWatch(
@@ -621,22 +646,24 @@ function attachCatalogWatch(
   onDisk: readonly string[],
   paths: readonly string[],
 ): void {
-  const nextRoots = physicalCatalogFolders(home, onDisk, paths);
-  if (nextRoots === undefined) {
+  const layout = physicalCatalogFolders(home, onDisk, paths);
+  if (layout === undefined) {
+    entry.homeRoot = undefined;
     entry.coveringHome = undefined;
     entry.coveringDigest = undefined;
     return;
   }
-  const nextSet = new Set(nextRoots);
+  const nextSet = new Set(layout.roots);
   for (const existing of [...entry.roots]) {
     if (!nextSet.has(existing)) {
       entry.watch.unwatch(existing);
       entry.roots.delete(existing);
     }
   }
-  for (const root of nextRoots) {
+  for (const root of layout.roots) {
     if (!entry.roots.has(root)) {
       if (!entry.watch.watch(root, [""])) {
+        entry.homeRoot = undefined;
         entry.coveringHome = undefined;
         entry.coveringDigest = undefined;
         return;
@@ -645,14 +672,16 @@ function attachCatalogWatch(
     }
   }
   entry.watch.take();
+  entry.homeRoot = layout.homeRoot;
   entry.coveringHome = home;
   entry.coveringDigest = catalog.digest;
+  entry.dirty = false;
 }
 
 /**
  * Watches the physical folders holding installed packs and `.rerail` rule/library files for `home` using `watch`
  * (or the engine's native `TreeWatch` when omitted). While every folder is watched and `watch.take()` reports
- * no notices, `loadRuleCatalog(home)` returns its cached catalog with zero filesystem reads or stats. Returns a
+ * no catalog notices, `loadRuleCatalog(home)` returns its cached catalog with zero filesystem reads or stats. Returns a
  * disposer that releases the watch once its last caller closes.
  */
 export function watchInstalledRuleCatalog(home: string = defaultRerailHome(), watch?: TreeWatch): () => void {
@@ -677,13 +706,23 @@ export function watchInstalledRuleCatalog(home: string = defaultRerailHome(), wa
     }
   }
   if (resolvedWatch === undefined) return () => undefined;
-  const entry: CatalogWatch = { watch: resolvedWatch, ownsWatch, roots: new Set(), coveringHome: undefined, coveringDigest: undefined, refCount: 1 };
+  const entry: CatalogWatch = {
+    watch: resolvedWatch,
+    ownsWatch,
+    roots: new Set(),
+    homeRoot: undefined,
+    coveringHome: undefined,
+    coveringDigest: undefined,
+    dirty: false,
+    refCount: 1,
+  };
   catalogWatches.set(home, entry);
   if (installed !== undefined && installed.home === home && (installed.rerailPaths.length === 0 || installed.rerailFiles !== "")) {
     attachCatalogWatch(entry, home, installed.catalog, installed.onDisk, installed.rerailPaths);
     const onDiskNow = packDirectoriesOnDisk(home);
     const stampNow = installedStamp(home, onDiskNow, activeCoreVersion(home));
     if (installed.stamp !== stampNow || installed.rerailFiles !== rerailFilesStampForPaths(installed.rerailPaths)) {
+      entry.homeRoot = undefined;
       entry.coveringHome = undefined;
       entry.coveringDigest = undefined;
     }
@@ -709,26 +748,47 @@ function releaseCatalogWatch(home: string, entry: CatalogWatch): void {
 }
 
 /**
- * Returns true when `home`'s catalog watch covers `current` and has no pending filesystem notices.
- * Clears watch coverage if any watched root ended, so the caller re-verifies stamps and re-attaches.
+ * In the Rerail home folder itself, only `packs` and `current` affect the installed catalog; writes to
+ * `rerail.sqlite-wal`, `rerail.sqlite-shm`, or `daemon.json` must not trigger catalog re-stats.
+ */
+function isRelevantCatalogNotice(watched: CatalogWatch, notice: TreeNotice): boolean {
+  if (notice.root !== watched.homeRoot) return true;
+  if (notice.ended || notice.lost) return true;
+  const affectsCatalog = (entry: string): boolean =>
+    entry === CURRENT_LINK || entry.startsWith(`${CURRENT_LINK}/`)
+    || entry === INSTALLED_PACKS_DIR || entry.startsWith(`${INSTALLED_PACKS_DIR}/`);
+  return notice.changed.some(affectsCatalog) || notice.renamed.some(affectsCatalog);
+}
+
+/**
+ * Returns true when `home`'s catalog watch covers `current` and has no pending relevant filesystem notices.
+ * Marks `watched.dirty` on any relevant notice so both `unchangedRules` and the next `loadRuleCatalog` observe it.
  */
 function watchedCatalogUnchanged(home: string, current: NonNullable<typeof installed>): boolean {
   const watched = catalogWatches.get(home);
   if (watched === undefined || watched.coveringHome !== home || watched.coveringDigest !== current.catalog.digest) return false;
   if (current.rerailPaths.length > 0 && current.rerailFiles === "") return false;
+  if (watched.dirty) return false;
   const notices = watched.watch.take();
-  let hit = false;
   for (const notice of notices) {
-    if (!watched.roots.has(notice.root)) continue;
-    hit = true;
+    if (!watched.roots.has(notice.root) || !isRelevantCatalogNotice(watched, notice)) continue;
+    watched.dirty = true;
     if (notice.ended) {
       watched.roots.delete(notice.root);
+      watched.homeRoot = undefined;
       watched.coveringHome = undefined;
       watched.coveringDigest = undefined;
     }
   }
-  return !hit;
+  return !watched.dirty;
 }
+
+setWatchedRuleFileDigestLookup(path => {
+  if (installed === undefined || catalogWatches.size === 0) return undefined;
+  const expected = installed.rerailDigests.get(path);
+  if (expected === undefined) return undefined;
+  return watchedCatalogUnchanged(installed.home, installed) ? expected : undefined;
+});
 
 /**
  * The catalog of the packs installed in the Rerail home `home`, checked against its active core and the engine. It is
@@ -759,11 +819,12 @@ export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog
     const compileChecks = packCompileChecks(home);
     const catalog = readRuleCatalog(directories, { coreVersion, compile: true, compileChecks, localSources: localSources(home, directories) });
     compileChecks.save();
-    const rerailPaths = rerailFilePaths(catalog);
+    const { paths: rerailPaths, digests: rerailDigests } = rerailFileDigests(catalog);
     const watched = catalogWatches.get(home);
     if (watched !== undefined) attachCatalogWatch(watched, home, catalog, onDisk, rerailPaths);
     const rerailFiles = readRerailFilesStamp(catalog, rerailPaths);
     if (watched !== undefined && rerailPaths.length > 0 && rerailFiles === "") {
+      watched.homeRoot = undefined;
       watched.coveringHome = undefined;
       watched.coveringDigest = undefined;
     }
@@ -772,14 +833,19 @@ export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog
       stamp,
       onDisk,
       rerailPaths,
+      rerailDigests,
       rerailFiles,
       readings: readingsNow,
       catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] },
     };
   } else {
     const watched = catalogWatches.get(home);
-    if (watched !== undefined && watched.coveringDigest !== installed.catalog.digest) {
-      attachCatalogWatch(watched, home, installed.catalog, onDisk, installed.rerailPaths);
+    if (watched !== undefined) {
+      if (watched.coveringHome !== home || watched.coveringDigest !== installed.catalog.digest) {
+        attachCatalogWatch(watched, home, installed.catalog, onDisk, installed.rerailPaths);
+      } else {
+        watched.dirty = false;
+      }
     }
   }
   return installed.catalog;

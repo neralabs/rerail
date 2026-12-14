@@ -424,6 +424,22 @@ describe("daemon per-event refresh and start-watch cost", () => {
     expect(hit.stats).toEqual([]);
     expect(hit.readdirs).toEqual([]);
 
+    // Unrelated writes in home (SQLite WAL/SHM, daemon.json) must not invalidate the watched catalog.
+    const homeReal = await realpath(home);
+    const packsReal = await realpath(join(home, "packs"));
+    expect(watchedRoots.has(packsReal)).toBe(true);
+    pending.push({
+      root: homeReal,
+      changed: ["rerail.sqlite-wal", "rerail.sqlite-shm", "daemon.json"],
+      renamed: [],
+      lost: false,
+      ended: false,
+    });
+    const afterWal = trackFs(() => loadRuleCatalog(home));
+    expect(afterWal.result).toBe(first);
+    expect(afterWal.stats).toEqual([]);
+    expect(afterWal.readdirs).toEqual([]);
+
     // Edit one .rerail file and deliver a watcher notice for its directory -> immediate reload.
     const ruleFile = join(installedDir, "rules", "complexity-cyclomatic-typescript.rerail");
     const ruleDir = await realpath(join(installedDir, "rules"));
