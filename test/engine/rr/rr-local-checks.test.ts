@@ -245,8 +245,8 @@ describe("RerailLocalChecks", () => {
     const newest = checks.check([append("a.py"), append("b.py")], 4, "ai-output", "steer");
     release();
     await Promise.all([busy, first, other, batch, newest]);
-    expect(runs.slice(0, 2)).toEqual([["a.py", "b.py"], ["a.py"]]);
-    expect(results[1]?.violations?.map(v => v.path)).toEqual(["a.py", "b.py"]);
+    expect(runs).toEqual([["a.py", "b.py", "c.py"]]);
+    expect(results.map(result => result.violations?.map(v => v.path))).toEqual([[], ["a.py", "b.py"], ["a.py"], ["c.py"]]);
     expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[4, ["a.py", "b.py"]], [3, ["c.py"]]]);
   });
 

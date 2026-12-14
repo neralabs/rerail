@@ -25,7 +25,7 @@ describe("describeBudgets", () => {
     expect(budgets.deadlineMs).toBe(60_000);
     expect(budgets.store).toBe(false);
     expect(localWorkerBudgets({ RERAIL_RR_DEADLINE_MS: "12000" }).deadlineMs).toBe(12_000);
-    expect(localWorkerCount({})).toBe(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 4))));
+    expect(localWorkerCount({})).toBe(Math.min(8, availableParallelism()));
     expect(localWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "3" })).toBe(3);
     expect(() => localWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "0" })).toThrow("RERAIL_RR_LOCAL_WORKERS");
   });

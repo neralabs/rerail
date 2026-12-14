@@ -169,10 +169,13 @@ export class CheckoutRerailRuns {
     const localTaken = edits.filter(edit => this.#local.takes(edit.path));
     if (localTaken.length > 0) {
       // Read before `check` starts, which takes a worker synchronously when one is free.
-      const waitLocal = waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs, localTaken);
+      const free = this.#localPool.hasCapacity;
+      const waitLocal = waitMs !== undefined && free && this.#local.quickWithin(waitMs, localTaken);
       const localCheck = this.#local.check(localTaken, revision, scope, mode, owner);
       if (waitLocal) waited.push(localCheck);
-      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
+      // A turn's end waits only for a check that started at once: one queued behind busy workers steers at the next
+      // event after it ends rather than holding the end of the turn.
+      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log" && free);
     }
 
     const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));

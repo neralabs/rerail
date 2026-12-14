@@ -90,6 +90,30 @@ interface QueuedLocal {
   readonly cleanup: () => void;
 }
 
+/** Workers the pool keeps once started; a surplus idle worker past these closes after `SURPLUS_IDLE_MS`. */
+const KEPT_WORKERS = 2;
+
+/**
+ * How long no worker finishes before the pool closes its surplus idle workers: 60 s. A worker's cold start compiles
+ * the pack's programs again, seconds of work, so a burst's workers outlive the pause between an agent's turns; once a
+ * minute passes with no check ending, the burst is over and their memory goes back.
+ */
+const SURPLUS_IDLE_MS = 60_000;
+
+/** The most queued checks of one checkout and rule set a worker runs together; each adds its files to the run. */
+const BATCH_MOST = 16;
+
+/** A batched run's outcome as one of its checks sees it: the findings in that check's files, paths compared with `/`. */
+function ownFindings(outcome: RrLocalOutcome, inputFiles: readonly string[]): RrLocalOutcome {
+  if (outcome.status !== "completed") return outcome;
+  const own = new Set(inputFiles.map(forwardSlashes));
+  return { ...outcome, files: inputFiles.length, findings: outcome.findings.filter(finding => own.has(forwardSlashes(finding.path))) };
+}
+
+function forwardSlashes(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
 /** Stable key identifying a file-local policy set and its option values. */
 function policySetKey(
   policies: readonly string[],
@@ -110,6 +134,8 @@ export class RrLocalPool {
   readonly #measured = new Map<string, number>();
   /** Checkouts share a warm-up by policy set, but only its starting checkout may run the second pass. */
   readonly #warming = new Map<string, { root: string; promise: Promise<void> }>();
+  /** Closes the surplus idle workers once no worker has finished for `SURPLUS_IDLE_MS`. */
+  #idle: NodeJS.Timeout | undefined;
   #holders = 0;
 
   constructor(
@@ -219,6 +245,7 @@ export class RrLocalPool {
 
   /** Closes all workers and settles any queued requests as `left`. */
   async closeAll(): Promise<void> {
+    clearTimeout(this.#idle);
     this.#warming.clear();
     this.#measured.clear();
     while (this.#queue.length > 0) {
@@ -369,7 +396,21 @@ export class RrLocalPool {
     } finally {
       worker.busy = false;
       this.#drain();
+      this.#armIdle();
     }
+  }
+
+  #armIdle(): void {
+    clearTimeout(this.#idle);
+    if (this.#workers.length <= KEPT_WORKERS) return;
+    this.#idle = setTimeout(() => {
+      const idle = this.#workers.filter(worker => !worker.busy);
+      for (const worker of idle.slice(0, this.#workers.length - KEPT_WORKERS)) {
+        this.#removeWorker(worker);
+        void worker.session.close();
+      }
+    }, SURPLUS_IDLE_MS);
+    this.#idle.unref();
   }
 
   /** Starts queued checks while idle/available workers exist. */
@@ -388,15 +429,31 @@ export class RrLocalPool {
     }
   }
 
+  /** Starts `next` with the queued checks of its checkout and rule set behind it in one worker run, each told its own findings. */
   #startQueued(next: QueuedLocal): boolean {
     const acquired = this.#acquireWorker(next.policyKey);
     const turn = "failed" in acquired ? acquired : acquired.worker;
     if (turn === undefined) return false;
-    this.#queue.shift();
-    next.cleanup();
-    if ("failed" in turn) next.resolve({ status: "failed", message: turn.failed });
-    else next.resolve(this.#execute(turn, next.request, next.policyKey));
+    const batch = this.#takeBatch(next);
+    if ("failed" in turn) {
+      for (const entry of batch) entry.resolve({ status: "failed", message: turn.failed });
+      return true;
+    }
+    const { root, policies, options } = next.request;
+    const ran = this.#execute(turn, { root, policies, options, inputFiles: [...new Set(batch.flatMap(entry => entry.request.inputFiles))] }, next.policyKey);
+    for (const entry of batch) entry.resolve(ran.then(outcome => ownFindings(outcome, entry.request.inputFiles)));
     return true;
+  }
+
+  /** Takes `next` and, behind it, the queued checks of the same checkout and rule set that keep no expired turn. */
+  #takeBatch(next: QueuedLocal): QueuedLocal[] {
+    const batch = this.#queue.filter(entry => entry === next || (entry.retry === undefined && entry.request.root === next.request.root
+      && entry.policyKey === next.policyKey && entry.request.signal?.aborted !== true)).slice(0, BATCH_MOST);
+    for (const entry of batch) {
+      this.#queue.splice(this.#queue.indexOf(entry), 1);
+      entry.cleanup();
+    }
+    return batch;
   }
 
   #removeWorker(worker: LocalWorker): void {
