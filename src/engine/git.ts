@@ -1,12 +1,13 @@
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
-import { access, realpath, stat } from "node:fs/promises";
+import { access, lstat, realpath, stat } from "node:fs/promises";
 import { availableParallelism, homedir, userInfo } from "node:os";
-import { dirname, join, posix, resolve, win32 } from "node:path";
+import { dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 import { getSystemErrorMap, promisify } from "node:util";
 import { MessageChannel, type MessagePort, receiveMessageOnPort, Worker } from "node:worker_threads";
 import { execFile, spawnSync } from "./child-process.js";
 import { endGitTree, runGitSync, startGit, type GitProcess } from "./git-start.js";
 import { fileStamp } from "./file-stamp.js";
+import { openNoFollow } from "./no-follow.js";
 import { CallGuard, OLDER_GIT, READS_NO_WORKTREE, stdoutOrFailure, unanswered, type AskLater, type GitVariables } from "./git-guard/call-guard.js";
 import { guardedCall, inTurn, type StartLater } from "./git-guard/guarded-diff.js";
 
@@ -1578,13 +1579,155 @@ export async function gitHead(cwd: string, options: GitReadOptions = {}): Promis
   return await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], options.signal);
 }
 
+const DIRECT_GIT_OVERRIDE_VARS = [
+  "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+  "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_SYSTEM",
+] as const;
+const MAX_DIRECT_GIT_FILE_BYTES = 1024 * 1024;
+const EXCLUDES_OR_INCLUDE_PATTERN = /excludesfile|^\s*\[\s*include/imu;
+
+function isNullDevicePath(path: string, platform: NodeJS.Platform): boolean {
+  return path === "/dev/null" || (platform === "win32" && /^(?:\\\\\.\\)?nul$/iu.test(path));
+}
+
+async function readSmallNoFollow(path: string, maxBytes: number): Promise<string | "absent" | undefined> {
+  let handle;
+  try {
+    handle = await openNoFollow(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    return code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR" ? "absent" : undefined;
+  }
+  try {
+    const info = await handle.stat();
+    if (info.isDirectory()) return "absent";
+    return info.isFile() && info.size <= maxBytes ? (await handle.readFile()).toString("utf8") : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function resolveGitRelativePath(base: string, target: string, platform: NodeJS.Platform): Promise<string | undefined> {
+  if (platform === "win32") return resolve(base, target);
+  try {
+    return await realpath(isAbsolute(target) ? target : `${base}/${target}`);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves a checkout root's `gitDir` and `commonDir` from `.git` without spawning Git when no Git path/config
+ * override env vars are set. Returns undefined for subdirectories, non-checkouts, symlinks, or unusual layouts
+ * so callers fall back to Git.
+ */
+async function directGitLayout(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): Promise<{ readonly gitDir: string; readonly commonDir: string } | undefined> {
+  for (const name of DIRECT_GIT_OVERRIDE_VARS) {
+    if (env[name] !== undefined && env[name] !== "") return undefined;
+  }
+  const dotGit = join(cwd, ".git");
+  let dotInfo;
+  try {
+    dotInfo = await lstat(dotGit);
+  } catch {
+    return undefined;
+  }
+  if (dotInfo.isSymbolicLink()) return undefined;
+  let gitDir: string;
+  let commonDir: string;
+  if (dotInfo.isDirectory()) {
+    gitDir = dotGit;
+    commonDir = dotGit;
+  } else if (dotInfo.isFile()) {
+    const text = await readSmallNoFollow(dotGit, 64 * 1024);
+    if (text === undefined || text === "absent") return undefined;
+    const named = /^gitdir: (.+?)\r?\n?$/u.exec(text)?.[1];
+    if (named === undefined) return undefined;
+    const resolved = await resolveGitRelativePath(cwd, named, platform);
+    if (resolved === undefined) return undefined;
+    gitDir = resolved;
+    const commonText = await readSmallNoFollow(join(gitDir, "commondir"), 64 * 1024);
+    if (commonText === "absent") {
+      commonDir = gitDir;
+    } else if (commonText === undefined) {
+      return undefined;
+    } else {
+      const commonNamed = commonText.trimEnd();
+      if (commonNamed === "") return undefined;
+      const resolvedCommon = await resolveGitRelativePath(gitDir, commonNamed, platform);
+      if (resolvedCommon === undefined) return undefined;
+      commonDir = resolvedCommon;
+    }
+  } else {
+    return undefined;
+  }
+  try {
+    await access(join(gitDir, "HEAD"));
+    if (!(await stat(join(commonDir, "objects"))).isDirectory()) return undefined;
+  } catch {
+    return undefined;
+  }
+  return { gitDir, commonDir };
+}
+
+/**
+ * True when every Git config file applicable to `layout` is readable (or absent/null device) and contains neither
+ * `excludesfile` nor an `[include` / `[includeIf` section, guaranteeing `core.excludesFile` is unset.
+ */
+async function excludesFileDefinitelyUnset(
+  cwd: string,
+  layout: { readonly gitDir: string; readonly commonDir: string },
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): Promise<boolean> {
+  const noSystem = env.GIT_CONFIG_NOSYSTEM === "1";
+  // On macOS/Windows system gitconfig can live outside /etc/gitconfig (e.g. Homebrew or Git for Windows).
+  if (!noSystem && platform !== "linux") return false;
+  const files = [
+    join(layout.commonDir, "config"),
+    join(layout.gitDir, "config.worktree"),
+    ...gitGlobalConfigFiles(env, platform).map(path => resolve(cwd, path)),
+    ...(noSystem ? [] : ["/etc/gitconfig"]),
+  ];
+  for (const file of files) {
+    if (isNullDevicePath(file, platform)) continue;
+    const text = await readSmallNoFollow(file, MAX_DIRECT_GIT_FILE_BYTES);
+    if (text === undefined) return false;
+    if (text !== "absent" && EXCLUDES_OR_INCLUDE_PATTERN.test(text)) return false;
+  }
+  return true;
+}
+
 /**
  * The exclude files of the Git checkout at `cwd` that no diff shows, absolute: its `info/exclude` (the common Git
  * folder's, which every worktree shares) and the file `core.excludesFile` names, else Git's default, `git/ignore` in
  * `XDG_CONFIG_HOME` or `~/.config`. Undefined when Git does not name them (outside a Git checkout, without Git, or a
  * Git that failed, ran past its time limit or was stopped): none is not its answer.
  */
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
 export async function gitExcludeFiles(cwd: string, options: GitReadOptions = {}): Promise<string[] | undefined> {
+  if (signalAborted(options.signal)) return undefined;
+  const direct = await directGitLayout(cwd, process.env, process.platform);
+  if (direct !== undefined) {
+    const excludePath = join(direct.commonDir, "info", "exclude");
+    if (await excludesFileDefinitelyUnset(cwd, direct, process.env, process.platform)) {
+      if (signalAborted(options.signal)) return undefined;
+      return [excludePath, resolve(cwd, defaultExcludesFile())];
+    }
+    const configured = await readGit(cwd, ["config", "--path", "--get", "core.excludesFile"], options.signal, GIT_OUTPUT_MAX_BYTES);
+    if (configured.ended === "timed-out") return undefined;
+    const named = configured.ended === "printed" ? configured.stdout.trim() : "";
+    return [excludePath, resolve(cwd, named || defaultExcludesFile())];
+  }
   // Git prints the path relative to `cwd` unless it is elsewhere; `--path-format` would need Git 2.31.
   const exclude = await gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude"], options.signal);
   if (exclude === undefined) return undefined;
@@ -1652,7 +1795,17 @@ export async function gitConfigFiles(
   cwd: string,
   options: GitReadOptions & { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
 ): Promise<string[] | undefined> {
+  if (signalAborted(options.signal)) return undefined;
   const { env = process.env, platform = process.platform } = options;
+  const direct = await directGitLayout(cwd, env, platform);
+  if (direct !== undefined) {
+    if (signalAborted(options.signal)) return undefined;
+    return [
+      join(direct.commonDir, "config"),
+      join(direct.gitDir, "config.worktree"),
+      ...gitGlobalConfigFiles(env, platform).map(path => resolve(cwd, path)),
+    ];
+  }
   const local = await gitOutput(cwd, ["rev-parse", "--git-path", "config", "--git-path", "config.worktree"], options.signal);
   if (local === undefined) return undefined;
   if (local === "") return [];

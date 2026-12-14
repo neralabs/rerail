@@ -126,6 +126,19 @@ export class FollowedFolders {
     return added ? "added" : "followed";
   }
 
+  /**
+   * Adds `folders` to the set the Linux watch follows before a whole walk lists them: "added" when at least one was not
+   * followed yet, "refused" when the engine refused the expanded set, undefined when every folder was already followed.
+   */
+  followMore(folders: readonly string[], watch: (folders: readonly string[]) => boolean): "added" | "refused" | undefined {
+    const missing = folders.filter(folder => !this.#folders.has(folder));
+    if (missing.length === 0) return undefined;
+    const next = new Set([...this.#folders, ...missing]);
+    if (!watch([...next])) return "refused";
+    this.#folders = next;
+    return "added";
+  }
+
   /** Lets go of what the engine let go of by `notice`: every folder after lost notices, else each that came or went. */
   noticed(notice: TreeNotice): void {
     if (notice.lost) this.#folders = new Set();
@@ -865,6 +878,16 @@ export class SessionNotices {
   #endedNoticed(linked: LinkedFiles): void {
     for (const path of linked.paths) this.#linked?.add(path);
     this.#whole = false;
+  }
+
+  /**
+   * On Linux, watches `folders` before a whole walk lists them so writes inside them during the walk produce notices
+   * and `ended` sees them already followed instead of forcing a second whole walk.
+   */
+  followBeforeRead(folders: readonly string[]): void {
+    if (!this.#watching || !this.#byFolder || folders.length === 0) return;
+    const followed = this.#followed.followMore(folders, list => this.#watchFolders(list));
+    if (followed === "refused") this.#watching = false;
   }
 
   /**

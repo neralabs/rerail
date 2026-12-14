@@ -1362,6 +1362,8 @@ interface SourceWalk {
   readonly buffers: WalkReadBuffers;
   readonly scan: SourceScan;
   readonly stack: string[];
+  /** Called with newly discovered child folders before `#observeStack` expands them (Linux watch-before-read). */
+  readonly beforeExpand?: (folders: readonly string[]) => void;
   /** Where the walk starts: a folder reached again from another is not walked twice. */
   readonly roots: ReadonlySet<string>;
   /**
@@ -4649,6 +4651,7 @@ export class CodeRuleBridge {
       ...this.#sessionTraversal(discovery, walk, scan),
       previousSources: seed === undefined ? walk.previous : new Map([...seed, ...walk.previous]),
       stack: [discovery.root], roots: new Set([discovery.root, ...worktrees]),
+      beforeExpand: folders => discovery.notices.followBeforeRead(folders),
     });
     // Read off the lane, as the scan is, so tool calls are not held up behind it.
     await this.#readFirstSeenTexts(discovery, walk, scan);
@@ -6130,12 +6133,17 @@ export class CodeRuleBridge {
       return;
     }
     seen?.folders.add(folder);
+    const childFolders: string[] = [];
     for (const entry of entries) {
       if (walk.discovery.cancelled) return;
       if (entry.name === ".git") this.#noteCheckout(walk, join(absolute, entry.name));
-      else if (this.#walksInto(walk, absolute, entry)) walk.stack.push(join(absolute, entry.name));
-      else seen?.leftOut.add(walkPath(walk, join(absolute, entry.name)));
+      else if (this.#walksInto(walk, absolute, entry)) {
+        const child = join(absolute, entry.name);
+        walk.stack.push(child);
+        if (entry.isDirectory()) childFolders.push(walkPath(walk, child));
+      } else seen?.leftOut.add(walkPath(walk, join(absolute, entry.name)));
     }
+    if (childFolders.length > 0) walk.beforeExpand?.(childFolders);
   }
 
   /**

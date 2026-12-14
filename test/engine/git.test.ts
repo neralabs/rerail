@@ -808,6 +808,35 @@ describe("gitExcludeFiles", () => {
       expect((await gitConfigFiles(root, { env: { ...withoutHome, HOMEDRIVE: drive, HOMEPATH: share.slice(2) }, platform: "win32" }))?.slice(2)).toEqual(globals);
     }
   });
+
+  it("resolves config and default exclude files directly without spawning git for clean checkouts and linked worktrees", async () => {
+    const { root, home } = await isolatedRepository();
+    const linked = join(home, "linked-fast");
+    git(root, "worktree", "add", "--quiet", linked);
+    const spawnSpy = vi.mocked(spawn);
+    spawnSpy.mockClear();
+
+    expect(await gitConfigFiles(root)).toEqual([
+      join(root, ".git", "config"), join(root, ".git", "config.worktree"), join(home, "no-gitconfig"),
+    ]);
+    expect(await gitExcludeFiles(root)).toEqual([
+      join(root, ".git", "info", "exclude"), join(home, ".config", "git", "ignore"),
+    ]);
+    expect(await gitConfigFiles(linked)).toEqual([
+      join(root, ".git", "config"), join(root, ".git", "worktrees", "linked-fast", "config.worktree"), join(home, "no-gitconfig"),
+    ]);
+    expect(await gitExcludeFiles(linked)).toEqual([
+      join(root, ".git", "info", "exclude"), join(home, ".config", "git", "ignore"),
+    ]);
+    expect(spawnSpy).not.toHaveBeenCalled();
+
+    // When core.excludesFile is configured, it still falls back to Git and resolves it accurately.
+    git(root, "config", "core.excludesFile", "~/custom-excludes");
+    expect(await gitExcludeFiles(linked)).toEqual([
+      join(root, ".git", "info", "exclude"), join(home, "custom-excludes"),
+    ]);
+    expect(spawnSpy).toHaveBeenCalled();
+  });
 });
 
 describe("gitBehindLauncher", () => {

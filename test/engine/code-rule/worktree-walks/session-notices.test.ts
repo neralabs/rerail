@@ -796,6 +796,41 @@ describe("a shell command's result reads the session folder by its change notice
     await bridge.settleWalk();
     // Watch must already cover the session's walked folders before the first turn's Stop arrives.
     expect(new Set(watch.folders.get(root))).toEqual(new Set(process.platform === "linux" ? ["", "src", "src/pkg_0", "src/pkg_1", "src/pkg_2"] : [""]));
+    // Watching each folder before listing it lets passAfterBaseline run as a noticed pass (5 listings total, not 10).
+    expect(listed.folders).toHaveLength(5);
+  });
+
+  it("audits an external edit made during Pass 1 via passAfterBaseline without re-walking untouched folders", async () => {
+    const root = await workspace();
+    const watch = platformWatch();
+    const audits: CodeRuleEditBatch[] = [];
+    const auditor: CodeRuleAuditor = {
+      openWorkspace: async () => undefined,
+      acceptsPath: () => true,
+      workingCheckout: () => root,
+      auditGeneratedEdits: async (_sessionId, batch) => {
+        audits.push(batch);
+        return { revision: batch.revision, disposition: "continue", violations: [], failures: [] };
+      },
+      close: async () => undefined,
+    };
+    const shared = new SharedTreeWatch(watch);
+    watches.push(shared);
+    const worktreeWalks = new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: shared.user() }), sessionWatch: () => shared.user() });
+    const bridge = new CodeRuleBridge(root, auditor, { worktreeWalks });
+    bridges.push(bridge);
+
+    const target = join(root, "src", "pkg_1", "m.py");
+    listed.after.set(join(root, "src", "pkg_1"), async () => {
+      await writeFile(target, "eval(during_pass1)\n");
+    });
+
+    await bridge.openWorkspace("session-during-pass1");
+    await bridge.settleWalk();
+    await bridge.settle();
+
+    expect(listed.folders).toHaveLength(5);
+    expect(audits.at(-1)?.edits).toEqual([expect.objectContaining({ path: "src/pkg_1/m.py", generatedText: "eval(during_pass1)\n" })]);
   });
 
   it("uses noticed paths at a turn's end when no shell command ran, while still auditing external second-writer edits", async () => {
