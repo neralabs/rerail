@@ -367,6 +367,9 @@ This fix leaves how rule settings are read as it was.
 <summary>Other places that compare Windows paths</summary>
 
 - `physicalPath` and `storedPath` resolve through the same realpath; macOS and Linux keep the JavaScript one.
+- The file observer (`native/src/content_store/observe.rs`) gives `c:/out/./1` and `C:\out\1` one store key. It
+  merges duplicate keys in older stores and uses the same key to register and retire an output folder. Otherwise a
+  later run could still ignore files there. It keeps `..` because crossing a link can change which folder it names.
 - The support bundle replaces recorded Windows paths in any case.
 - Set-up's folder prompt reads `~\` and the double quotes Explorer's "Copy as path" adds.
 
@@ -444,7 +447,10 @@ time, read through the handle the stat opens (`native/src/git_workspace/worktree
 time. A file whose change time moved is read and hashed at every scan: nothing keeps what an earlier hash showed.
 Untouched files are restored unread, as their change time equals their modification time.
 
-The stat decides, as it does for Git, in three cases:
+The file observer also checks NTFS change time before reusing a file's hash. The separate corpus stat index can
+still miss a same-size edit when a tool restores the modification time.
+
+For the Git workspace, the stat decides, as it does for Git, in three cases:
 
 - **No change time to trust.** FAT and exFAT answer a change time of 0. A network share's change time is kept by the
   server's file system: a volume counts as local only where it refuses the protocol query (`FileRemoteProtocolInfo`)
