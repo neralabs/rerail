@@ -17,6 +17,7 @@ import {
   isCleanCompletedAudit,
   type LatencyStats,
   makeTempRoot,
+  normalizeRoot,
   parseTimelinePhases,
   readEditAudits,
   removeDirWithRetry,
@@ -204,7 +205,7 @@ function evaluateBreakOutcome(
   const relPath = toPosix(brk.path);
   const matchingAudits = audits.filter(
     (audit) =>
-      toPosix(audit.workspaceRoot) === toPosix(brk.worktree) &&
+      normalizeRoot(audit.workspaceRoot) === normalizeRoot(brk.worktree) &&
       audit.startedAt >= brk.preStart &&
       audit.paths.some((p) => p === relPath || p.endsWith(`/${relPath}`)) &&
       audit.ruleIds.includes(ruleId),
@@ -449,15 +450,28 @@ export async function runHookLatencyScenario(
 
     await Promise.all(turnsDone.map((d) => d.promise));
 
-    // Wait until every local audit started during the turns has settled (up to drainMs) before the final probe.
+    // Wait until every break has a clean completed audit (or audits stay settled and unchanged for 3 s, so
+    // pending owed retries after failed/expired attempts finish while non-retrying baselines exit promptly).
     const drainDeadline = Date.now() + options.drainMs;
+    let lastSettledSignature = "";
+    let settledSince = 0;
     while (Date.now() < drainDeadline) {
       const currentAudits = readEditAudits(databasePath, since);
       const localAudits = currentAudits.filter((a) => a.ruleIds.includes(options.ruleId));
-      const allBreaksFinished = seededBreakRecords.every((brk) =>
+      const allBreaksClean = seededBreakRecords.every((brk) =>
         localAudits.some(
           (a) =>
-            toPosix(a.workspaceRoot) === toPosix(brk.worktree) &&
+            normalizeRoot(a.workspaceRoot) === normalizeRoot(brk.worktree) &&
+            a.startedAt >= brk.preStart &&
+            isCleanCompletedAudit(a) &&
+            a.finishedAt !== null &&
+            a.paths.some((p) => p === toPosix(brk.path)),
+        ),
+      );
+      const allBreaksSettled = seededBreakRecords.every((brk) =>
+        localAudits.some(
+          (a) =>
+            normalizeRoot(a.workspaceRoot) === normalizeRoot(brk.worktree) &&
             a.startedAt >= brk.preStart &&
             a.finishedAt !== null &&
             a.status !== "superseded" &&
@@ -465,7 +479,19 @@ export async function runHookLatencyScenario(
         ),
       );
       const noneRunning = localAudits.every((a) => a.finishedAt !== null);
-      if (allBreaksFinished && noneRunning && localAudits.length > 0) break;
+      if (allBreaksClean && noneRunning && localAudits.length > 0) break;
+      if (allBreaksSettled && noneRunning && localAudits.length > 0) {
+        const signature = localAudits.map((a) => `${a.auditId}:${a.status}:${a.finishedAt ?? ""}`).join("|");
+        if (signature !== lastSettledSignature) {
+          lastSettledSignature = signature;
+          settledSince = Date.now();
+        } else if (Date.now() - settledSince >= 3_000) {
+          break;
+        }
+      } else {
+        lastSettledSignature = "";
+        settledSince = 0;
+      }
       await delay(200);
     }
 
@@ -477,7 +503,7 @@ export async function runHookLatencyScenario(
     const openRuntimesAfterClose = await closeUnusedRuntimes(daemon);
 
     const audits = readEditAudits(databasePath, since);
-    const workerCount = options.localWorkers ?? (await resolveDefaultLocalWorkerCount());
+    const workerCount = options.localWorkers ?? (await resolveDefaultLocalWorkerCount(launch));
     const queueStats = computeFileLocalQueueStats(audits, options.ruleId, workerCount, runEndAt);
 
     const allHooks = hooksBySession.flat();

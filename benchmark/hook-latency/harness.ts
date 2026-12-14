@@ -86,6 +86,13 @@ export function toPosix(path: string): string {
   return path.replaceAll("\\", "/");
 }
 
+/** Normalizes a checkout root across Windows extended prefixes, slashes, and drive-letter casing. */
+export function normalizeRoot(path: string, platform: NodeJS.Platform = process.platform): string {
+  const stripped = path.replace(/^\\\\\?\\/u, "");
+  const posix = toPosix(stripped).replace(/\/+$/u, "");
+  return platform === "win32" ? posix.toLowerCase() : posix;
+}
+
 export function round(value: number, places = 1): number {
   const factor = 10 ** places;
   return Math.round(value * factor) / factor;
@@ -110,14 +117,17 @@ export function summarizeLatencies(values: readonly number[]): LatencyStats {
 
 /** Caller environment without Rerail/Claude session variables, keeping explicit engine/model overrides if set. */
 export function cleanEnv(extra: Record<string, string> = {}): Record<string, string> {
+  const extraUpper = new Set(Object.keys(extra).map((k) => k.toUpperCase()));
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
-    if (key === "RERAIL_ENGINE_PATH" || key === "RERAIL_MODEL_PATH") {
+    const upper = key.toUpperCase();
+    if (extraUpper.has(upper)) continue;
+    if (upper === "RERAIL_ENGINE_PATH" || upper === "RERAIL_MODEL_PATH") {
       env[key] = value;
       continue;
     }
-    if (!key.startsWith("RERAIL_") && !key.startsWith("SHIPBAR_") && !key.startsWith("CLAUDE_")) {
+    if (!upper.startsWith("RERAIL_") && !upper.startsWith("SHIPBAR_") && !upper.startsWith("CLAUDE_")) {
       env[key] = value;
     }
   }
@@ -637,11 +647,10 @@ export function defaultLocalWorkerCount(): number {
   return Math.max(1, Math.min(8, availableParallelism()));
 }
 
-export async function resolveDefaultLocalWorkerCount(): Promise<number> {
-  const candidates = [
-    join(ROOT, "dist", "engine", "rr", "rr-budgets.js"),
-    join(ROOT, "src", "engine", "rr", "rr-budgets.ts"),
-  ];
+export async function resolveDefaultLocalWorkerCount(launch?: Launch): Promise<number> {
+  const distCandidate = join(ROOT, "dist", "engine", "rr", "rr-budgets.js");
+  const srcCandidate = join(ROOT, "src", "engine", "rr", "rr-budgets.ts");
+  const candidates = launch?.via === "tsx" ? [srcCandidate, distCandidate] : [distCandidate, srcCandidate];
   for (const candidate of candidates) {
     if (!existsSync(candidate)) continue;
     try {
