@@ -1015,8 +1015,8 @@ changesets and bumps each pack, and the Release pull request writes its `CHANGEL
 - **Packs only:** a changeset naming `@neralabs/rerail` is refused. Core, at the repository root, is bumped by the same
   Release pull request when what it ships changes, with notes pending in `.changelog/` ([release](release.md#release)).
 - **New pack:** its first pull request adds it at `0.1.0` with a `patch` changeset for its initial rules, so its first
-  release is `0.1.1`; a pack that needs Rerail 0.2 or newer, such as one with `.rerail` rules, takes a `minor`, so its
-  first release is `0.2.0`.
+  release is `0.1.1`; a pack that needs a newer Rerail line also takes a `minor`, added one minor below that line, so
+  its first release matches it: one with `.rerail` rules for Rerail 0.3 is added at `0.2.0` and first releases `0.3.0`.
 - **Private pack:** never versioned (`privatePackages` in `.changeset/config.json` is pinned to
   `{ "version": false, "tag": false }`), so it needs no changeset and none may name it: one naming only private packs
   stays pending for ever, and one naming a private pack beside a published one makes `changeset version` fail. The
