@@ -2402,6 +2402,40 @@ fn write_package(dir: &Path, package: &rerail_gpu::ukl::target::Package) -> Resu
     Ok(format!("{}: {} targets, {:.1} MB\n", package.name, package.targets.len(), bytes as f64 / 1e6))
 }
 
+#[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
+mod kernels_package_tests {
+    use super::{write_package, KERNELS_PACKAGE_MAX_BYTES};
+
+    /// `kernels ship --package` writes the table's name, `os`, `cpu` and `files` once each of the package's targets
+    /// holds a kernel, and refuses a target with none and a package past the limit.
+    #[test]
+    fn a_package_is_written_once_every_target_holds_kernels_and_it_fits() {
+        let metal = rerail_gpu::ukl::target::package_named("@neralabs/rerail-kernels-metal").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let gpu = dir.path().join("gpu");
+        for target in metal.targets {
+            std::fs::create_dir_all(gpu.join(target)).unwrap();
+        }
+        for target in &metal.targets[..metal.targets.len() - 1] {
+            std::fs::write(gpu.join(target).join("0123.metallib"), [0u8; 10]).unwrap();
+        }
+        let last = metal.targets[metal.targets.len() - 1];
+        let refused = write_package(dir.path(), metal).unwrap_err();
+        assert!(refused.contains(&format!("no kernels shipped for {last}")), "{refused}");
+        assert!(!dir.path().join("package.json").exists());
+
+        std::fs::write(gpu.join(last).join("0123.metallib"), [0u8; 10]).unwrap();
+        let said = write_package(dir.path(), metal).unwrap();
+        assert!(said.starts_with(&format!("{}: {} targets", metal.name, metal.targets.len())), "{said}");
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join("package.json")).unwrap()).unwrap();
+        assert_eq!(json, serde_json::json!({ "name": metal.name, "os": [metal.os], "cpu": metal.cpu, "files": ["gpu"] }));
+
+        std::fs::File::create(gpu.join(last).join("big.metallib")).unwrap().set_len(KERNELS_PACKAGE_MAX_BYTES).unwrap();
+        let refused = write_package(dir.path(), metal).unwrap_err();
+        assert!(refused.contains("over the 50 MB a kernels package holds"), "{refused}");
+    }
+}
+
 /// `upkeep [STORE...] [--cpu PCT] [--jobs LIST]`: runs every upkeep job that has work to its end now, idle machine
 /// or not (decision 0190): each store's collection, search-index backlog and SQLite file, and the cost
 /// statistics' store and model. `--cpu` is the share of one core the jobs average (the setting's default, 25);

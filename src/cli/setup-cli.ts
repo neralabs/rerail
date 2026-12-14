@@ -926,11 +926,12 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // version's engine says of the packs it keeps at their installed versions.
   printLine(installedRulesNotRun(context.home));
   printLine(await packsLeftOutAfterOldUpdater(context));
+  // The GPU kernels package of this version, for the GPU this machine has now (decision 0651). Before the daemon is
+  // replaced: the engine names the package's directory as it loads, so a daemon started first would compile instead.
+  printLine(await activeGpuKernels(context));
   // The version it activated takes over the daemon too, so the dashboard and engine are that version's from now on,
   // not from a coding agent's next hook. The daemon is not the refresh's to fail on: an update goes on to the packs.
   printLine(await replaceOtherPackageDaemon(context).catch(daemonCheckFailed));
-  // The GPU kernels package of this version, for the GPU this machine has now (decision 0651).
-  printLine(await activeGpuKernels(context));
   // Auto-retire merged local copies and print a short non-blocking notice if any custom rules remain on this computer.
   // Migration is never allowed to fail the refresh or block `rerail packs update`.
   await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
