@@ -331,8 +331,9 @@ function mergeBaseOid(commonDir: string, oidA: string, oidB: string): string | n
 /**
  * Separate-clone fallback: when `headM` is not in `commonW`'s object store, checks whether `headW`'s own commit
  * history previously committed `ruleId` at `.rerail/rules/<fileName>` (and has since deleted/renamed it).
+ * Returns `undefined` on transient Git failure (never cached) so the caller fails open without poisoning its cache.
  */
-function wasCommittedBeforeInHistory(commonW: string, headW: string, fileName: string, ruleId: string): boolean {
+function wasCommittedBeforeInHistory(commonW: string, headW: string, fileName: string, ruleId: string): boolean | undefined {
   const key = `${commonW}\0${headW}\0${fileName}\0${ruleId}`;
   const cached = lruGet(historyPriorCache, key);
   if (cached !== undefined) return cached;
@@ -342,15 +343,15 @@ function wasCommittedBeforeInHistory(commonW: string, headW: string, fileName: s
     // the second is the most recent commit where the file existed in `headW`'s ancestry.
     result = runGit(commonW, [`--git-dir=${commonW}`, "rev-list", "-n", "2", headW, "--", `${WORKTREE_RULES_FOLDER}/${fileName}`]);
   } catch (error) {
-    if (error instanceof GitUnavailableError) return false;
+    if (error instanceof GitUnavailableError) return undefined;
     throw error;
   }
-  if (result.status !== 0 || result.error !== undefined) return false;
+  if (result.status !== 0 || result.error !== undefined) return undefined;
   const oids = result.stdout.trim().split("\n").map(line => line.trim()).filter(line => OID_RE.test(line));
   let deleted = false;
   for (const priorOid of oids) {
     const priorIds = committedRuleIds(commonW, priorOid.toLowerCase());
-    if (priorIds === undefined) return false;
+    if (priorIds === undefined) return undefined;
     if (priorIds.has(ruleId)) {
       deleted = true;
       break;
@@ -398,6 +399,7 @@ export function filterRecordedRulesForCheckout(checkoutPath: string, recorded: R
     return targetCommitted;
   };
   let anySuppressed = false;
+  let indeterminate = false;
   const filtered: RuleFile[] = [];
   for (const file of recorded) {
     if (file.recorded === undefined || file.recorded.checkoutPath === checkoutPath || file.recorded.ruleId === undefined) {
@@ -411,13 +413,19 @@ export function filterRecordedRulesForCheckout(checkoutPath: string, recorded: R
       continue;
     }
     const mainCommitted = committedRuleIds(mainHead.commonDir, mainHead.oid);
-    if (mainCommitted === undefined || !mainCommitted.has(ruleId)) {
+    if (mainCommitted === undefined) {
+      indeterminate = true;
+      filtered.push(file);
+      continue;
+    }
+    if (!mainCommitted.has(ruleId)) {
       // Uncommitted in main (untracked, gitignored, staged-only, or newly ID-renamed locally) -> always spreads.
       filtered.push(file);
       continue;
     }
     const inTarget = readTargetCommitted();
     if (inTarget === undefined) {
+      indeterminate = true;
       filtered.push(file);
       continue;
     }
@@ -432,12 +440,18 @@ export function filterRecordedRulesForCheckout(checkoutPath: string, recorded: R
     }
     const baseOid = mergeBaseOid(targetHead.commonDir, mainHead.oid, targetHead.oid);
     if (baseOid === undefined) {
+      indeterminate = true;
       filtered.push(file);
       continue;
     }
     if (baseOid !== null) {
       const baseCommitted = committedRuleIds(targetHead.commonDir, baseOid);
-      if (baseCommitted !== undefined && baseCommitted.has(ruleId)) {
+      if (baseCommitted === undefined) {
+        indeterminate = true;
+        filtered.push(file);
+        continue;
+      }
+      if (baseCommitted.has(ruleId)) {
         // Present at common ancestor B and absent from target HEAD -> deleted or ID-renamed on target's branch.
         anySuppressed = true;
         continue;
@@ -446,13 +460,23 @@ export function filterRecordedRulesForCheckout(checkoutPath: string, recorded: R
       filtered.push(file);
       continue;
     }
-    if (mainHead.commonDir !== targetHead.commonDir && wasCommittedBeforeInHistory(targetHead.commonDir, targetHead.oid, file.name, ruleId)) {
-      anySuppressed = true;
-      continue;
+    if (mainHead.commonDir !== targetHead.commonDir) {
+      const prior = wasCommittedBeforeInHistory(targetHead.commonDir, targetHead.oid, file.name, ruleId);
+      if (prior === undefined) {
+        indeterminate = true;
+        filtered.push(file);
+        continue;
+      }
+      if (prior) {
+        anySuppressed = true;
+        continue;
+      }
     }
     filtered.push(file);
   }
   const result = anySuppressed ? filtered : recorded;
-  lruSet(filteredCheckoutCache, checkoutPath, { baseFiles: recorded, stamp, filtered: result }, MAX_CHECKOUT_FILTER_CACHE);
+  if (!indeterminate) {
+    lruSet(filteredCheckoutCache, checkoutPath, { baseFiles: recorded, stamp, filtered: result }, MAX_CHECKOUT_FILTER_CACHE);
+  }
   return result;
 }

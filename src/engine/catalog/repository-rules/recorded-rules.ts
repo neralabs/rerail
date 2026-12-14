@@ -195,37 +195,76 @@ function rowStands(row: { readonly ruleId: string; readonly fileName: string }, 
 /** What a recording did: changed rows, found nothing to change, or found the database's write lock held and wrote nothing. */
 export type Recording = "wrote" | "unchanged" | "busy";
 
-/**
- * Records what the checkout at `checkoutPath` holds now against its own rows, file by file, from the single-pass
- * bounded snapshot (`readCheckoutRuleSnapshot`). Writes only where a row changes, and never waits for the write lock
- * another process holds: it runs on reads (an event's checks, the dashboard), so it writes nothing then (`busy`) and
- * is tried again.
- */
-function storedRowsSignature(rows: ReadonlyArray<{ readonly fileName: string; readonly ruleId: string; readonly payloadHash: string }>): string {
+interface StoredRuleRow {
+  readonly fileName: string;
+  readonly ruleId: string;
+  readonly payloadHash: string;
+}
+
+interface RecordedCheckStatements {
+  readonly checkoutMeta: (checkoutPath: string) => { readonly repositoryKey: RepositoryKey; readonly main: boolean } | undefined;
+  readonly storedFiles: (checkoutPath: string) => StoredRuleRow[];
+}
+
+const recordedCheckStatements = new WeakMap<object, RecordedCheckStatements>();
+
+/** Cached prepared readers for verifying a checkout's metadata and stored `checkout_rule_files` rows. */
+function checkStatementsFor(db: RerailDatabase): RecordedCheckStatements {
+  let statements = recordedCheckStatements.get(db.$client);
+  if (statements === undefined) {
+    const metaStmt = db.$client.prepare<[string], { repositoryKey: RepositoryKey; main: number }>(
+      "SELECT repository_key AS repositoryKey, main FROM checkouts WHERE checkout_path = ?",
+    );
+    const filesStmt = db.$client.prepare<[string], StoredRuleRow>(
+      "SELECT file_name AS fileName, rule_id AS ruleId, payload_hash AS payloadHash FROM checkout_rule_files WHERE checkout_path = ?",
+    );
+    statements = {
+      checkoutMeta: checkoutPath => {
+        const row = metaStmt.get(checkoutPath);
+        return row === undefined ? undefined : { repositoryKey: row.repositoryKey, main: row.main === 1 };
+      },
+      storedFiles: checkoutPath => filesStmt.all(checkoutPath),
+    };
+    recordedCheckStatements.set(db.$client, statements);
+  }
+  return statements;
+}
+
+/** Deterministic signature of a checkout's stored `checkout_rule_files` rows, for memo validation. */
+function storedRowsSignature(rows: readonly StoredRuleRow[]): string {
   return [...rows]
     .sort((left, right) => compareDeterministicStrings(left.fileName, right.fileName))
     .map(row => `${row.fileName}\0${row.ruleId}\0${row.payloadHash}`)
     .join("\n");
 }
 
-function recordCheckout(db: RerailDatabase, installed: RuleCatalog, checkoutPath: string, now: number): Recording {
+/**
+ * Records what the checkout at `checkoutPath` holds now against its own rows, file by file, from the single-pass
+ * bounded snapshot (`readCheckoutRuleSnapshot`). Writes only where a row changes, and never waits for the write lock
+ * another process holds: it runs on reads (an event's checks, the dashboard), so it writes nothing then (`busy`) and
+ * is tried again. When `verifyStored` is false (the per-event fast path in {@link RecordedRuleCache}), an unchanged
+ * folder short-circuits on the in-process memo without executing any SQL; direct callers and the sibling interval pass
+ * `verifyStored = true` to detect external or cascade row deletions underneath the memo.
+ */
+function recordCheckout(
+  db: RerailDatabase, installed: RuleCatalog, checkoutPath: string, now: number, verifyStored = true,
+): Recording {
   const memoKey = `${db.$client.name}\0${checkoutPath}`;
   const snapshot = readCheckoutRuleSnapshot(installed, checkoutPath);
+  const memo = lastRecorded.get(memoKey);
+  if (!verifyStored && memo !== undefined && memo.catalog === snapshot.catalog) return "unchanged";
   if (snapshot.unreadableFolder) return "unchanged";
   // Skip writing `checkout_rule_files` when no `checkouts` row exists for `checkoutPath` (e.g. an unrecorded worktree
   // or fresh clone placed by clone/remote alone): its own folder is still read directly from disk by `worktreeRuleCatalog`,
   // and inserting without a parent `checkouts` row would fail on the foreign key.
-  const checkoutRow = db.select({ repositoryKey: checkouts.repositoryKey, main: checkouts.main }).from(checkouts)
-    .where(eq(checkouts.checkoutPath, checkoutPath)).get();
+  const statements = checkStatementsFor(db);
+  const checkoutRow = statements.checkoutMeta(checkoutPath);
   if (checkoutRow === undefined) {
     lastRecorded.delete(memoKey);
     return "unchanged";
   }
-  const rows = db.select({
-    fileName: checkoutRuleFiles.fileName, ruleId: checkoutRuleFiles.ruleId, payloadHash: checkoutRuleFiles.payloadHash,
-  }).from(checkoutRuleFiles).where(eq(checkoutRuleFiles.checkoutPath, checkoutPath)).all();
+  const rows = statements.storedFiles(checkoutPath);
   const currentSignature = storedRowsSignature(rows);
-  const memo = lastRecorded.get(memoKey);
   if (
     memo !== undefined
     && memo.catalog === snapshot.catalog
@@ -464,7 +503,7 @@ export class RecordedRuleCache {
     const now = this.#now();
     const readonly = this.#db.$client.readonly;
     let changed = false;
-    if (!readonly && recordCheckoutRules(this.#db, installed, checkout, now) === "wrote") changed = true;
+    if (!readonly && recordCheckout(this.#db, installed, checkout.checkoutPath, now, false) === "wrote") changed = true;
     const siblingsReadAt = this.#siblingsReadAt.get(checkout.repositoryKey);
     if (siblingsReadAt === undefined || now - siblingsReadAt >= SIBLING_READ_INTERVAL_MS) {
       const onDiskMain = mainCheckoutsOnDisk(this.#db, checkout.repositoryKey);

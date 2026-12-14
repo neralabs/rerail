@@ -829,7 +829,11 @@ function sessionConflictFooter(database: RerailDatabase, sessionId: string, owne
   return mergeAssist === undefined ? {} : { mergeAssist };
 }
 
-/** Canonical checkout root holding `cwd` (deepest recorded checkout through symlinks, or `null` when none matches so `sessionInCheckout` can fall back to `cwd` once recorded). */
+/**
+ * Canonical checkout root holding `cwd`: the deepest recorded checkout containing `physicalPath(cwd)` (so a worktree
+ * nested inside an already-recorded parent checkout inherits the parent's path until recorded), or `null` when no
+ * recorded checkout contains `cwd` so `sessionInCheckout`'s read-time `cwd` fallback matches once recorded.
+ */
 function resolveSessionCheckoutPath(database: RerailDatabase, cwd: string): string | null {
   const real = physicalPath(cwd);
   return database.select({ path: checkouts.checkoutPath }).from(checkouts).all()

@@ -150,7 +150,7 @@ describe("migrating and cleaning library rules through the API", () => {
       expect(await unattachedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
       expect(getLibraryRule(stores.database(), teamId)).toBeUndefined();
 
-      // F16: an unattached upsert naming a repository skips resolveTarget (no 404/403) and runs the targetless conflict scan.
+      // An unattached upsert naming a repository skips resolveTarget (no 404/403) and runs the targetless conflict scan.
       const unattachedNamedClash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
         method: "PUT",
         headers: { "content-type": "application/json" },

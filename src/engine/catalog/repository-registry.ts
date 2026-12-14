@@ -40,6 +40,7 @@ import { checkouts, mergeAssistState, repositories, ruleSettings } from "../stor
 import { nameOnce, storedArray, storedItems, type StoredListLog } from "../storage/stored-list.js";
 import { openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
 import { forgetCheckoutCatalog } from "./worktree-pack.js";
+import { clearRecordedMemo } from "./repository-rules/recorded-rules.js";
 
 type Reader = Pick<RerailDatabase, "select">;
 type Writer = Pick<RerailDatabase, "select" | "insert" | "update" | "delete">;
@@ -301,6 +302,7 @@ function recordListedCheckout(
   const barePlan = regularMainPath === undefined ? bareClonePrimaryPlan(db, location, checkoutPath, cloneId, by) : undefined;
   const verifiedMainPath = regularMainPath ?? (barePlan?.kind === "peer" ? barePlan.mainPath : undefined);
   const promoteSelfToMain = barePlan?.kind === "self";
+  const staleMainPaths = barePlan?.staleMainPaths ?? [];
   const seen: SeenAt = {
     location,
     checkoutPath,
@@ -310,6 +312,7 @@ function recordListedCheckout(
     listed: resolvedListed,
     verifiedMainPath,
     promoteSelfToMain,
+    staleMainPaths,
   };
   const repositoryKey = (records === undefined ? undefined : seenCheckout(db, records, seen))
     // `db` itself, not the transaction's handle, so a line `listedRow` writes names the file; both run on its one connection.
@@ -338,21 +341,28 @@ function isDirectoryOnDisk(path: string): boolean {
 /**
  * Primary-checkout plan for a linked worktree of a bare clone (`git clone --bare` + `git worktree add`).
  * Strictly person-authorized (`by === "person"`): an automatic recording from a coding agent never promotes a linked
- * worktree to `main = true` (preserving the F5 threat-model boundary).
+ * worktree to `main = true`.
  *
  * When this bare clone has no accepted on-disk working checkout with `main = true`:
  * - prefers the listed on-disk worktree checked out on `commonDir/HEAD` (returning `self` when that is `checkoutPath`,
  *   or `peer` to auto-register that default-branch worktree, mirroring `verifiedMainCheckout`);
- * - otherwise promotes `checkoutPath` itself (`self`).
- * When `checkoutPath` is already recorded with `main = true`, returns `self` so re-recording keeps it sticky.
+ * - otherwise promotes `checkoutPath` itself (`self`), returning any off-disk `main = true` rows of this clone in
+ *   `staleMainPaths` so the write transaction demotes them cleanly.
+ * When `checkoutPath` is already recorded with `main = true`, returns `self` so re-recording keeps it sticky even if
+ * `worktreeRegistry` temporarily fails to answer.
  */
 function bareClonePrimaryPlan(
   db: FileReader, location: RepositoryIdentityLocation, checkoutPath: string, cloneId: string, by: RecordedBy,
-): { readonly kind: "self" } | { readonly kind: "peer"; readonly mainPath: string } | undefined {
+): { readonly kind: "self"; readonly staleMainPaths: readonly string[] } | { readonly kind: "peer"; readonly mainPath: string; readonly staleMainPaths: readonly string[] } | undefined {
   if (by !== "person" || !location.git || location.main) return undefined;
   const commonDir = physicalPath(dirname(location.identityPath));
+  const existingMains = db.select({ checkoutPath: checkouts.checkoutPath }).from(checkouts)
+    .where(and(eq(checkouts.cloneId, cloneId), eq(checkouts.accepted, true), eq(checkouts.main, true))).all()
+    .filter(row => row.checkoutPath !== commonDir);
+  const selfAlreadyMain = existingMains.some(row => row.checkoutPath === checkoutPath);
   const registry = worktreeRegistry(checkoutPath);
-  if (registry === undefined || !registry.bare || registry.commonDirectory !== commonDir) return undefined;
+  if (registry === undefined) return selfAlreadyMain ? { kind: "self", staleMainPaths: [] } : undefined;
+  if (!registry.bare || registry.commonDirectory !== commonDir) return undefined;
   const listedPaths: string[] = [];
   let listsSelf = false;
   for (const raw of registry.worktrees) {
@@ -365,23 +375,21 @@ function bareClonePrimaryPlan(
     }
   }
   if (!listsSelf) return undefined;
-  const existingMains = db.select({ checkoutPath: checkouts.checkoutPath }).from(checkouts)
-    .where(and(eq(checkouts.cloneId, cloneId), eq(checkouts.accepted, true), eq(checkouts.main, true))).all()
-    .filter(row => row.checkoutPath !== commonDir);
-  if (existingMains.some(row => row.checkoutPath === checkoutPath)) return { kind: "self" };
+  if (selfAlreadyMain) return { kind: "self", staleMainPaths: [] };
   if (existingMains.some(row => isDirectoryOnDisk(row.checkoutPath))) return undefined;
+  const staleMainPaths = existingMains.map(row => row.checkoutPath);
   const bareHead = headFileText(commonDir);
   if (bareHead !== undefined && bareHead.startsWith("ref: ")) {
     const ownInputs = filePlacementInputs(checkoutPath);
-    if (ownInputs !== undefined && headFileText(ownInputs.gitFolder) === bareHead) return { kind: "self" };
+    if (ownInputs !== undefined && headFileText(ownInputs.gitFolder) === bareHead) return { kind: "self", staleMainPaths };
     for (const candidate of listedPaths) {
       if (candidate === checkoutPath || !isDirectoryOnDisk(candidate)) continue;
       const inputs = filePlacementInputs(candidate);
       if (inputs === undefined || inputs.realCommon !== commonDir) continue;
-      if (headFileText(inputs.gitFolder) === bareHead) return { kind: "peer", mainPath: candidate };
+      if (headFileText(inputs.gitFolder) === bareHead) return { kind: "peer", mainPath: candidate, staleMainPaths };
     }
   }
-  return { kind: "self" };
+  return { kind: "self", staleMainPaths };
 }
 
 /**
@@ -493,6 +501,7 @@ interface SeenAt {
   readonly listed: boolean;
   readonly verifiedMainPath: string | undefined;
   readonly promoteSelfToMain: boolean;
+  readonly staleMainPaths: readonly string[];
 }
 
 /**
@@ -504,7 +513,7 @@ interface SeenAt {
  * recorded under another clone id or not at all, which takes the transaction: its repository comes from its write.
  */
 function seenCheckout(db: FileReader, records: RecordWriter, seen: SeenAt): RepositoryKey | undefined {
-  if (seen.verifiedMainPath !== undefined) return undefined;
+  if (seen.verifiedMainPath !== undefined || seen.staleMainPaths.length > 0) return undefined;
   const recorded = db.select({ cloneId: checkouts.cloneId, repositoryKey: checkouts.repositoryKey, main: checkouts.main }).from(checkouts)
     .where(eq(checkouts.checkoutPath, seen.checkoutPath)).get();
   if (recorded?.cloneId !== seen.cloneId) return undefined;
@@ -548,6 +557,15 @@ function refuseUnboundedFolder(located: RepositoryIdentityLocation): void {
  * joins a repository Rerail knew by its remote takes back what recordings no person asked for accepted there
  * ({@link unacceptAutomaticClones}). Its repository; the caller forms the context after the write, outside its lock.
  */
+function demoteStaleBareMains(tx: Writer & FileReader, cloneId: string, staleMainPaths: readonly string[]): void {
+  if (staleMainPaths.length === 0) return;
+  for (const run of statementRuns(staleMainPaths)) {
+    tx.update(checkouts).set({ main: false })
+      .where(and(eq(checkouts.cloneId, cloneId), inArray(checkouts.checkoutPath, run))).run();
+  }
+  for (const stale of staleMainPaths) clearRecordedMemo(tx.$client.name, stale);
+}
+
 function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey {
   const { location, checkoutPath, cloneId, now, by } = seen;
   const person = by === "person";
@@ -564,6 +582,7 @@ function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey
         ? { lastSeenAt: now, accepted: true, acceptedByPerson: true, main: isMain }
         : promoteMain ? { lastSeenAt: now, main: true } : { lastSeenAt: now })
       .where(eq(checkouts.checkoutPath, checkoutPath)).run();
+    if (person) demoteStaleBareMains(tx, cloneId, seen.staleMainPaths);
     if ((person || existing.accepted) && seen.verifiedMainPath !== undefined) {
       ensureMainCheckoutRow(tx, seen.verifiedMainPath, existing.repositoryKey, cloneId, now, person);
     }
@@ -582,6 +601,7 @@ function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey
     if (target !== undefined && target !== existing.repositoryKey) throw new AutomaticRecordingRefused(checkoutPath);
     deleteCheckoutSettings(tx, [checkoutPath]);
     tx.delete(checkouts).where(eq(checkouts.checkoutPath, checkoutPath)).run();
+    clearRecordedMemo(tx.$client.name, checkoutPath);
   }
   // A clone joins its recorded checkouts, else the repository keyed by its clone id, else the one its remote names.
   const byClone = cloneRepository(tx, cloneId);
@@ -594,6 +614,7 @@ function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey
   tx.insert(checkouts).values({
     checkoutPath, repositoryKey, cloneId, started: null, createdAt: now, lastSeenAt: now, accepted, acceptedByPerson, main: isMain,
   }).run();
+  if (person) demoteStaleBareMains(tx, cloneId, seen.staleMainPaths);
   if (accepted && seen.verifiedMainPath !== undefined) {
     ensureMainCheckoutRow(tx, seen.verifiedMainPath, repositoryKey, cloneId, now, person);
   }
@@ -1160,6 +1181,7 @@ export function adoptRemote(db: RerailDatabase, fromKey: RepositoryKey, toKey: R
       .where(eq(repositories.repositoryKey, fromKey)).run();
     moveRepositorySettings(tx, fromKey, toKey);
   }, { behavior: "immediate" });
+  clearRecordedMemo(db.$client.name);
 }
 
 /**
@@ -1179,6 +1201,7 @@ export function linkAlias(db: RerailDatabase, key: RepositoryKey, address: strin
     if (aliases === undefined) throw aliasesRefused(repository);
     tx.update(repositories).set({ aliases, updatedAt: now }).where(eq(repositories.repositoryKey, key)).run();
   }, { behavior: "immediate" });
+  clearRecordedMemo(db.$client.name);
   return alias;
 }
 
@@ -2087,7 +2110,10 @@ export async function pruneCheckouts(
   const looked = await unlessAborted(looking, signal);
   if (looked === undefined || looked.gone.length === 0 || !await seenTimesMade(db.$client.name, signal)) return [];
   const forgotten = db.transaction(tx => forgetCheckouts(tx, looked, now), { behavior: "immediate" });
-  for (const path of forgotten) forgetCheckoutCatalog(path);
+  for (const path of forgotten) {
+    forgetCheckoutCatalog(path);
+    clearRecordedMemo(db.$client.name, path);
+  }
   return forgotten;
 }
 

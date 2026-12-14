@@ -716,7 +716,7 @@ describe("review invariants: security, auto-registered main, single-pass recordi
     expect(worktreeCatalogCacheSize()).toBe(beforeForget - 1);
   });
 
-  it("re-records unchanged .rerail/rules/ when checkout_rule_files rows are deleted or modified underneath the memo (F7)", async () => {
+  it("re-records unchanged .rerail/rules/ when checkout_rule_files rows are deleted or modified underneath the memo", async () => {
     const db = await temporaryDatabase();
     const { main, addWorktree } = await repository(db);
     const linked = addWorktree("f7-linked");
@@ -798,15 +798,17 @@ describe("issue #1613: bare-clone layouts and committed branch deletions/renames
       .where(eq(checkouts.checkoutPath, bwa)).get()).toEqual({ main: true, accepted: true });
     expect(modeIn(dbPeer, bwb, "local:no-console-log")).toBe("steer");
 
-    // Fallback when primary worktree is removed: next person start promotes remaining worktree.
+    // Fallback when primary worktree is removed: next person start promotes remaining worktree and demotes the stale off-disk primary row.
     git(bare, "worktree", "remove", "--force", bwa);
     const bwc = join(parent, "bwc");
     git(bare, "worktree", "add", "--quiet", "-b", "other", bwc);
     const promoted = recordCheckout(db, bwb, "person");
     expect(promoted.main).toBe(true);
+    expect(db.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, bwa)).get()).toEqual({ main: false });
+    expect(db.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, bwb)).get()).toEqual({ main: true });
     expect(modeIn(db, bwc, "local:bwb-only")).toBe("log");
 
-    // Threat-model F5 guard: automatic recording in a bare clone NEVER promotes any worktree to main = true.
+    // Threat-model guard: automatic recording in a bare clone NEVER promotes any worktree to main = true.
     const dbAuto = await temporaryDatabase();
     const autoBase = await bareCloneWithWorktrees();
     const autoA = recordCheckout(dbAuto, autoBase.bwa, "automatic");
