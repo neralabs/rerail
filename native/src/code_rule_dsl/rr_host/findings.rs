@@ -18,11 +18,14 @@ use std::path::{Path, PathBuf};
 /// The findings of the run whose report is `report` and whose outputs are under `out`, over the corpus at `root`; the
 /// guests it made recorded in `made`.
 pub fn of(root: &Path, out: &Path, report: &Value, made: &Recording) -> Result<Vec<Value>, String> {
+    let diagnostics = report["diagnostics"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if diagnostics.is_empty() {
+        return Ok(Vec::new());
+    }
     let dirs = output_dirs(out);
     let (nodes, guests) = at_nodes(&dirs)?;
     let mut located = Located { root, nodes, guests, made, edits: Edits::read(&dirs, made)?, languages: languages(report), files: HashMap::new() };
-    let diagnostics = report["diagnostics"].as_array().into_iter().flatten();
-    Ok(diagnostics.map(|diagnostic| {
+    Ok(diagnostics.iter().map(|diagnostic| {
         let span = at_column(diagnostic, located.span(diagnostic));
         located.finding(diagnostic, span)
     }).collect())
