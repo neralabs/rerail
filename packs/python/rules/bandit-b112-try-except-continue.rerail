@@ -1,4 +1,5 @@
 .policy "bandit-b112-try-except-continue" revision 2
+.engine "0.3.0"
 .description "Don't write a bare or catch-all Exception handler in a loop whose only statement is continue; log or handle the error, or catch the specific exception you expect."
 .language python
 .mode steer

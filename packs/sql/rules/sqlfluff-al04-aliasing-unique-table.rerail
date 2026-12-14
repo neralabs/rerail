@@ -1,4 +1,5 @@
 .policy "sqlfluff-al04-aliasing-unique-table" revision 2
+.engine "0.3.0"
 .description "Give every table in a SQL FROM clause a unique alias; a repeated alias makes column references ambiguous."
 .language sql
 .mode steer

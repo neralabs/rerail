@@ -495,6 +495,31 @@ The rest of the second round, each shipped as its own rule:
 | `sqlite_master` table probes stay in storage | `rerail-table-probes-in-storage`, Log | 6 | 3 at `719a600d0`: `src/engine/catalog/setup-review.ts:30`, `src/engine/audit/audit-store.ts:42`, `src/runtime/repository-start.ts:40`; 6 on `main` now, one more from #413. Reviews asked for local probes as often as central ones |
 | The dashboard's pure modules import no I/O module | `rerail-ui-pure-modules`, Log | 2 | `ui/repo-rules.js:7-8`. The README that lists it as pure came in the same pull request as the import |
 
+## Third round: no address in device memory (decision 0749)
+
+Decisions 0260 §1 and 0266 §3 said a block holds no pointer and a kernel is given the base of each block it reads;
+the engine stored device addresses anyway (the join program's `Job`, the view directories' homes, the fused joins'
+tables, the 16z cache's offset), and Apple's OpenCL read zeros through them under GPU contention. Two rules, drafted
+from the sites decision 0749 lists:
+
+- **`rerail-no-address-as-integer`** (Rust): a pointer cast to an integer (`as u64`, `as usize`, through `as *const`,
+  `as_ptr()`, `contents()`, `addr_of!`), `addr()`/`expose_provenance()`, Metal's raw `gpu_address()`, and a
+  hand-written `unsafe impl Pod`. A type is `Pod` only through `pod_struct!` or `structure!`, which check every field,
+  so a record holding a pointer or a `DeviceAddress` (opaque, never a number) does not compile. No use needs the cast:
+  an offset is `byte_offset_from`, another slab a `SlabRef`, an identity `std::ptr::eq` or the pointer itself as a key.
+  Revision 2 adds arithmetic on a device address (`device_address() + at`, `.wrapping_sub(...)` of one): a sum or
+  difference of addresses is an address. The 16z views held the cache's device address less the tape's in `side`,
+  in a view that outlived its batch (0749 step 3'd removed it). The clause sees one expression: an address bound by
+  a `let` and subtracted later passes it.
+- **`rerail-no-address-in-kernels`** (UKL, OpenCL, Metal): a pointer field in a struct whose size is asserted
+  (`UKL_STATIC_ASSERT(sizeof(...))`: laid out to match memory), a pointer made of an integer (an integer cast, or a
+  value named as an address), and an integer made of a pointer. A struct holding pointers resolved into registers
+  (`ukl_slab_at`) has no size assertion and passes.
+
+Both are Log until 0749's conversion lands: they match the sites it lists (the Rust rule also matches the host's
+pointer-identity keys, which `std::ptr::eq` or a pointer key replaces). `tests_findings`' `rerail_pack_tests` runs
+their cases through the engine.
+
 ## Considered and not proposed
 
 | Rule | Main | Today | Branch | Review | Why not |
@@ -563,6 +588,8 @@ Still open:
 
 ## Still open
 
+- **`rerail-no-address-as-integer` and `rerail-no-address-in-kernels` to Steer** once decision 0749's conversion
+  removes the stored addresses they match.
 - **`rerail-grammar-node-kinds` to Steer.** #400 moved the 3 in `suppress/rerail.rs`; it switches once the 11 shared
   matches in `compile/resolve.rs`, `matcher/arguments.rs`, `matcher/compare.rs` and `matcher/util.rs` move onto the
   adapter.

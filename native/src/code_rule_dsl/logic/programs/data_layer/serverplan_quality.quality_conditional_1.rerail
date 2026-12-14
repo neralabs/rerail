@@ -176,7 +176,7 @@ parameters(f, p, name) :- functions(f, _), field(f, "parameters", ps), child(ps,
 parameters_annotation(p, t) :- parameters(_, p, _), field(p, "type", t).
 
 // ---- module_names, aliases ----
-.decl module_names(d: number, qualified: symbol)
+.decl module_names(d: doc, qualified: symbol)
 module_names(d, q) :- nodes(d, m), kind(m, "module"), doc(d, p), @rx_matches(p, "(?:^|/)(?:impl|l2070_batching|scripts)/") = 1,
     x = @rx_extract(p, "(?:^|/)((?:impl|l2070_batching|scripts)/.*)\\.py$", 1), q = @replace(x, "/", ".").
 module_names(d, q) :- nodes(d, m), kind(m, "module"), doc(d, p), @rx_matches(p, "(?:^|/)(?:impl|l2070_batching|scripts)/") = 0,
@@ -203,9 +203,9 @@ aliases(d, s, t, o) :- alias_item(n, p, d, s), kind(n, "dotted_name"), kind(p, "
     field(p, "module_name", mn), text(mn, m), o = @concat(@trim(m, "."), ".", t).
 
 // ---- conditional_classes: the latest class of a name per file (max(__start)), module.qualified || '.' || name ----
-.decl class_start(d: number, name: symbol, s: number)
+.decl class_start(d: doc, name: symbol, s: number)
 class_start(d, n, s) :- classes(c, n), docof(c, d), start(c, s).
-.decl class_latest(d: number, name: symbol, s: number)
+.decl class_latest(d: doc, name: symbol, s: number)
 class_latest(d, n, s) :- class_start(d, n, _), s = max t : { class_start(d, n, t) }.
 .decl conditional_classes(c: node, name: symbol, qualified_name: symbol)
 conditional_classes(c, n, q) :- classes(c, n), docof(c, d), start(c, s), class_latest(d, n, s), module_names(d, m), q = @dot(m, n).
@@ -248,9 +248,9 @@ conditional_methods(f, n, c) :- method_latest(c, n, s), docof(c, d), functions(f
 has_method(c, n) :- conditional_methods(_, n, c).
 
 // ---- conditional_functions: the latest classless function of a name per file, module.qualified || '.' || name ----
-.decl function_start(d: number, name: symbol, s: number)
+.decl function_start(d: doc, name: symbol, s: number)
 function_start(d, n, s) :- functions(f, n), !ownership_cls(f, _), docof(f, d), start(f, s).
-.decl function_latest(d: number, name: symbol, s: number)
+.decl function_latest(d: doc, name: symbol, s: number)
 function_latest(d, n, s) :- function_start(d, n, _), s = max t : { function_start(d, n, t) }.
 .decl conditional_functions(f: node, qualified_name: symbol)
 conditional_functions(f, q) :- function_latest(d, n, s), functions(f, n), docof(f, d), start(f, s), module_names(d, m), q = @dot(m, n).
@@ -273,7 +273,7 @@ raises_type_error(f) :- function_colors(f), descendants(f, r), nodes(_, r), kind
     @rx_matches(t, "^raise\\s+TypeError(?:\\s*\\(|\\s*$)") = 1.
 
 // ---- contract_blocks: blocks owned by a conditional require_sql_physical_conditional, sequenced by (size, start) ----
-.decl contract_block(b: node, d: number, size: number, s: number)
+.decl contract_block(b: node, d: doc, size: number, s: number)
 contract_block(b, d, z, s) :- nodes(d, b), kind(b, "block"), ownership_fn(b, f), conditional_methods(f, "require_sql_physical_conditional", _),
     node(d, b, _, s, e), z = @sub(e, s).
 .decl contract_block_before(b: node, c: node)

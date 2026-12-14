@@ -1,4 +1,5 @@
 .policy "ruff-pt007-pytest-parametrize-values-wrong-type" revision 2
+.engine "0.3.0"
 .description "Pass pytest.mark.parametrize values as a list, and each row of several parameters as a tuple, not the other way round."
 .language python
 .mode steer

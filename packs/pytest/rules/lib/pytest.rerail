@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/pytest: test code as the pytest-practice rules read it: which functions are tests, fixtures, set-up hooks and
 // the helpers they call, which fixture a test's parameter resolves to through the conftest.py files, what a mock patch
 // replaces, and one definition, shared by the three leak rules, of a change to state and of the code that undoes it.
@@ -139,7 +140,7 @@
 #include "python/calls.rerail"   // call_arg, posarg, callee; calls/call_target over symbols: the call graph to helpers
 
 // ---- files -------------------------------------------------------------------------------------------------------
-.decl pt_test_doc(d: number)
+.decl pt_test_doc(d: doc)
 pt_test_doc(d) :- doc(d, _, _), (path_part(d, "tests") ; path_part(d, "test") ; path_part(d, "testing") ;
     path_part(d, "unittests")).
 pt_test_doc(d) :- file_name(d, s), (glob("test_*.py", s) ; glob("*_tests.py", s) ; glob("*_test.py", s) ;
@@ -184,9 +185,11 @@ pt_auto_sym(gq) :- pt_autouse(g), pt_def(g, gq).
 .decl pt_level(f: node)
 pt_level(f) :- kind(f, "function_definition"), nearest(f, s, scope), (kind(s, "module") ; kind(s, "class_definition")),
     !pt_in_def_class(s).
+.decl pt_nested_class(c: node, o: node)
+pt_nested_class(c, o) :- kind(c, "class_definition"), nearest(c, o, scope), kind(o, "class_definition").
 .decl pt_in_def_class(c: node)  // class c is defined inside a def: a fake or a helper, not a test class
 pt_in_def_class(c) :- kind(c, "class_definition"), nearest(c, f, scope), kind(f, "function_definition").
-pt_in_def_class(c) :- kind(c, "class_definition"), nearest(c, o, scope), kind(o, "class_definition"), pt_in_def_class(o).
+pt_in_def_class(c) :- pt_nested_class(c, o), pt_in_def_class(o).
 .decl pt_test(f: node)
 pt_test(f) :- pt_level(f), def_name(f, x), prefix("test", x), !pt_fixture(f), docof(f, d), pt_test_doc(d).
 .decl pt_setup_name(x: symbol)
@@ -383,7 +386,7 @@ pt_step(n, m, o, cat("[", k, "]")) :- pt_chain(n, m), kind(m, "subscript"), fiel
 .decl pt_loc(n: node, e: node, p: symbol, how: symbol)
 pt_loc(n, e, p, how) :- pt_at(n, e, p, how).
 pt_loc(n, o, cat(s, p), how) :- pt_loc(n, m, p, how), pt_step(n, m, o, s).
-.decl pt_change(n: node)
+.decl pt_change(n: node) no_inline
 pt_change(n) :- pt_at(n, _, _, how), how != "restore".
 // pt_covers(n, e, p, a): restoring a below e puts back n's change of p below e. At the change's own row, a is p, ""
 // (e itself put back), and p's whole-container form; each step up the chain prefixes the segment, and adds the
@@ -429,7 +432,7 @@ pt_cb_self(fq, kq, x) :- pt_cleanup_call(c, f), posarg(c, 0, a), attr_of(a, o, x
     pt_class_of(f, k), class_def(k, kq), pt_def(f, fq).
 .decl pt_cb_sym(f: symbol, g: symbol)
 pt_cb_sym(fq, gq) :- pt_callback(c, g), pt_cleanup_call(c, f), pt_def(f, fq), pt_def(g, gq).
-pt_cb_sym(fq, gq) :- pt_cb_self(fq, kq, x), mro_method_sym(kq, x, gq).
+pt_cb_sym(fq, gq) :- pt_cb_self(fq, kq, x), mro_method_sym(_, kq, x, gq).
 // pt_undo_runs(a, f): the undo code for a (pt_undo_at) runs after f, by symbol. pt_anchor(a): a has such code.
 .decl pt_anchor(a: symbol)
 pt_anchor(aq) :- pt_undo_at(_, aq).

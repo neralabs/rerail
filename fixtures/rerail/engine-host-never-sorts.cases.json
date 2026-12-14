@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_exec/src/op.rs",
+      "content": "fn f(v: &mut Vec<u32>) {\n    v.sort_unstable();\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_exec/src/op.rs",
+      "content": "fn f(v: &mut Vec<u32>) {\n    v.dedup();\n}\n"
+    }
+  ]
+}

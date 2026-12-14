@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/cross-base.rerail",
+      "content": ".policy \"cross-base\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl dep_from(d: doc, m: symbol)\ndep_from(d, m) :- kind(n, \"identifier\"), text(n, m), docof(n, d).\n.decl dep(a: doc, b: doc) cross_file\ndep(a, b) :- dep_from(a, m), doc(b, _, m).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/cross-derived.rerail",
+      "content": ".policy \"cross-derived\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl dep_from(d: doc, m: symbol)\ndep_from(d, m) :- kind(n, \"identifier\"), text(n, m), docof(n, d).\n.decl mod_doc(d: doc, m: symbol)\nmod_doc(d, m) :- doc(d, _, m).\n.decl dep(a: doc, b: doc) cross_file\ndep(a, b) :- dep_from(a, m), mod_doc(b, m).\n"
+    }
+  ]
+}

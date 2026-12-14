@@ -1,4 +1,5 @@
 .policy "ruff-up021-replace-universal-newlines" revision 3
+.engine "0.3.0"
 .description "Pass text instead of universal_newlines to subprocess.run; universal_newlines is the legacy name for the same option."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "sqlfluff-al08-aliasing-unique-column" revision 2
+.engine "0.3.0"
 .description "Keep column names and aliases unique within a SQL SELECT list, ignoring case and quotes; duplicate output columns are ambiguous."
 .language sql
 .mode steer

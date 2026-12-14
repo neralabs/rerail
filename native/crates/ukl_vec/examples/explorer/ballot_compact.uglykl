@@ -1,0 +1,31 @@
+// Stream compaction with a ballot: each SIMD group votes on which of its
+// lanes keep their value, takes room for all of them with one atomic, and
+// each kept lane writes at its rank among the voters below it.
+#include <ukl/simd.h>
+
+typedef struct CompactArgs {
+    uint32_t n;
+    uint32_t threshold;
+} CompactArgs;
+UKL_REFLECT_STRUCT(CompactArgs, n, threshold)
+
+UKL_DEFINE_KERNEL(explorer, ballot_compact,
+                  ARGS,     CompactArgs, args,  ,
+                  ROBUFFER, uint32_t,    in,    "[n]",
+                  RWBUFFER, uint32_t,    out,   "[n]",
+                  RWBUFFER, uint32_t,    count, "[1]",   // zero before the launch
+                  GID0,     uint32_t,    i,     ,
+                  LANE,     uint32_t,    lane,  )
+{
+    uint32_t v = i < args.n ? in[i] : 0u;
+    bool keep = i < args.n && v > args.threshold;
+
+    ukl_mask_t voters = ukl_sg_ballot(keep __UKL_ARGS);       // one bit a lane
+    uint32_t base = 0u;
+    if (lane == 0u)
+        base = ukl_atomic_add(count, ukl_mask_count(voters)); // one atomic a group
+    base = ukl_sg_shuffle(base, 0u __UKL_ARGS);               // lane 0's, to all
+
+    if (keep)
+        out[base + ukl_mask_rank(voters, lane)] = v;
+}

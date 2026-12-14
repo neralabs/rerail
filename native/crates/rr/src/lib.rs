@@ -1,6 +1,6 @@
 //! The .rerail front end: parsing to programs, magic sets, lowering, printing, checking.
 //!
-//! Its sources stay where they were (native/src): this crate mounts them in place, as the engine did.
+//! Its sources are in its own `src/`, at their module paths in the engine's tree (the crate split, step 9).
 // A mounted module re-exports its dependency's by glob, and its sources import the same items
 // under the same names: the glob's name and the private one are one item. The mounts also widen what the crates
 // above read (the split's facades, not a design).
@@ -13,11 +13,11 @@
 #[cfg(target_family = "wasm")]
 extern crate cranelift_jit_wasm as cranelift_jit;
 // cratify: mounts (tools/cratify/mounts.py; generated, do not edit) begin
-pub use rerail_store::content_store;
-pub use rerail_store::git_access;
-pub use rerail_store::git_workspace;
+pub use rerail_observe::content_store;
+pub use rerail_observe::git_access;
+pub use rerail_observe::git_workspace;
 extern crate self as rerail_rr;
-#[path = "../../../src/code_rule_dsl"]
+#[path = "code_rule_dsl"]
 pub mod code_rule_dsl {
     pub use rerail_lang::code_rule_dsl::budget;
     pub use rerail_lang::code_rule_dsl::build_ids;
@@ -32,11 +32,10 @@ pub mod code_rule_dsl {
     #[path = "logic"]
     pub mod logic {
         pub mod front;
-        pub mod magic;
         pub mod plan {
             pub use rerail_facts::code_rule_dsl::logic::plan::sketch;
             #[allow(unused_imports)]
-            use crate::code_rule_dsl::logic::front::{AggOp, Atom, Literal, Program, Rule, Term, Value, cmp_binds, strata};
+            use crate::code_rule_dsl::logic::front::{AggOp, Value};
             #[allow(unused_imports)]
             use std::sync::Arc;
             #[allow(unused_imports)]
@@ -55,11 +54,20 @@ pub mod code_rule_dsl {
             use std::path::Path;
         }
         pub use rerail_prof::code_rule_dsl::logic::profile;
+        pub use rerail_program_image::code_rule_dsl::logic::program_facts;
+        pub use rerail_program_image::code_rule_dsl::logic::program_image;
         #[path = "rr"]
         pub mod rr {
             pub mod aggregate_demand;
             pub mod check;
+            pub mod clause;
+            pub mod document_rules;
+            pub mod from_tape;
+            pub mod library;
+            /// The library `#include` reads from (a function, beside its module of the same name).
+            pub use library::library;
             pub mod lower;
+            pub mod place_type;
             pub mod print;
             pub mod tape_type;
             pub mod translate;
@@ -74,18 +82,14 @@ pub mod code_rule_dsl {
             #[allow(unused_imports)]
             pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::front::Error;
             #[allow(unused_imports)]
-            use crate::code_rule_dsl::logic::front::Program;
-            #[allow(unused_imports)]
             #[cfg(any(test, feature = "test-hooks"))]
             pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::rr::lower::drop_unread_core;
-            #[allow(unused_imports)]
-            pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::rr::aggregate_demand::retype_helpers;
             #[allow(unused_imports)]
             pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::rr::lower::is_core;
             #[allow(unused_imports)]
             pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::rr::lower::WORLD;
             #[allow(unused_imports)]
-            pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::rr::print::print;
+            pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::rr::print::print_version;
             #[allow(unused_imports)]
             pub(in crate::code_rule_dsl) use syntax::quote;
             #[allow(unused_imports)]
@@ -101,8 +105,6 @@ pub mod code_rule_dsl {
     pub use rerail_prof::code_rule_dsl::prof;
     pub use rerail_facts::code_rule_dsl::search_index;
     pub use rerail_lang::code_rule_dsl::semver;
-    pub use rerail_facts::code_rule_dsl::sql_profile;
-    pub use rerail_facts::code_rule_dsl::sql_admission;
     pub mod stats {
         pub use rerail_facts::code_rule_dsl::stats::identity;
     }
@@ -152,3 +154,9 @@ pub mod code_rule_dsl {
     use std::sync::Arc;
 }
 // cratify: mounts end
+
+// The crate's own tests make their folders the user's alone, as the engine's test binaries do (decision 0574): a
+// host's umask of `002` made a fixture's folder `775`, which the mapped files' rules refuse.
+#[cfg(test)]
+#[path = "../../../src/test_private_folders.rs"]
+mod test_private_folders;

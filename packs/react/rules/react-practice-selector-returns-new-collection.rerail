@@ -1,4 +1,5 @@
 .policy "react-practice-selector-returns-new-collection" revision 2
+.engine "0.3.0"
 .description "Avoid selectors on the app's own store hooks that return a new object or array without a shallow comparison; the component may re-render on every store change."
 .language typescript
 .mode steer
@@ -46,17 +47,16 @@ snc_selector_arg(a) :- kind(a, "identifier"), ref_site(a, s), kind(s, "variable_
     (snc_selector(v) ; kind(v, "call_expression"), field(v, "function", g), snc_use_callback(g), call_arg(v, w, 0),
     snc_selector(w)).
 .decl snc_selector(f: node)
-snc_selector(f) :- (kind(f, "arrow_function") ; kind(f, "function_expression") ; kind(f, "function_declaration")),
+snc_selector(f) :- kind(f, kk_1), ks_c92dfb_1(kk_1),
     snc_has_param(f), field(f, "body", b), !kind(b, "statement_block"), snc_collection(b).
-snc_selector(f) :- (kind(f, "arrow_function") ; kind(f, "function_expression") ; kind(f, "function_declaration")),
+snc_selector(f) :- kind(f, kk_1), ks_c92dfb_1(kk_1),
     snc_has_param(f), field(f, "body", b), kind(b, "statement_block"), child(b, r, i), kind(r, "return_statement"),
     count : { child(b, o, j), j > i, !kind(o, "comment") } = 0, child(r, e, k), !kind(e, "comment"),
     count : { child(r, o, j), j < k, !kind(o, "comment") } = 0, snc_collection(e).
 .decl snc_has_param(f: node)
 snc_has_param(f) :- field(f, "parameter", p), kind(p, "identifier").
 snc_has_param(f) :- field(f, "parameters", ps), kind(ps, "formal_parameters"), child(ps, p, _), kind(p, k),
-    (k = "identifier" ; k = "required_parameter" ; k = "optional_parameter" ; k = "object_pattern" ;
-    k = "array_pattern" ; k = "assignment_pattern").
+    ks_c92dfb_2(k).
 // useCallback, React's: undeclared, imported from "react", taken off React, or React.useCallback.
 .decl snc_use_callback(g: node)
 snc_use_callback(g) :- kind(g, "identifier"), rp_undeclared(g, "useCallback").
@@ -78,7 +78,7 @@ snc_react_object(o) :- kind(o, "identifier"), ref_site(o, sp), (kind(sp, "import
 .decl snc_collection(e: node)
 snc_collection(e) :- (kind(e, "object") ; kind(e, "array") ; snc_new_array(e)), docof(e, d), snc_doc(d).
 snc_collection(w) :- rp_inner(w, e), snc_collection(e).
-.decl snc_doc(d: number)
+.decl snc_doc(d: doc)
 snc_doc(d) :- snc_callee(f), docof(f, d).
 .decl snc_new_array(c: node)
 snc_new_array(c) :- snc_method(c, x, _), (x = "map" ; x = "filter" ; x = "flatMap").
@@ -94,6 +94,13 @@ snc_method(c, x, o) :- kind(c, "call_expression"), field(c, "function", m), kind
     field(m, "property", p), kind(p, "property_identifier"), text(p, x), field(m, "object", o).
 
 // The pack's example pair: the caught example is reported, the passing one is not.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_c92dfb_1(k: symbol)
+ks_c92dfb_1("arrow_function"). ks_c92dfb_1("function_expression"). ks_c92dfb_1("function_declaration").
+.decl ks_c92dfb_2(k: symbol)
+ks_c92dfb_2("identifier"). ks_c92dfb_2("required_parameter"). ks_c92dfb_2("optional_parameter"). ks_c92dfb_2("object_pattern"). ks_c92dfb_2("array_pattern"). ks_c92dfb_2("assignment_pattern").
+
 .test the_caught_example_is_reported
     .fixture "src/calendar/NowLine.tsx" ```
         import { useCalendarStore } from "../state/calendar";

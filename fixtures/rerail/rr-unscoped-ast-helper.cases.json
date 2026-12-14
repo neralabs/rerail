@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/unscoped.rerail",
+      "content": ".decl scan_sub(a: node, t: node)\nscan_sub(a, t) :- kind(a, \"function_definition\"), nearest(t, a, fn_k).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/scoped.rerail",
+      "content": ".decl walk_up(a: node, t: node)\nwalk_up(a, t) :- kind(t, \"identifier\"), nearest(t, a, fn_k).\n"
+    }
+  ]
+}

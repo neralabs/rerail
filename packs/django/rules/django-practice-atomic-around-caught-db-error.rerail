@@ -1,4 +1,5 @@
 .policy "django-practice-atomic-around-caught-db-error" revision 1
+.engine "0.3.0"
 .description "Inside transaction.atomic, catch a database error only around a nested atomic block, so the error rolls back that savepoint and not the whole transaction."
 .language python
 .mode steer

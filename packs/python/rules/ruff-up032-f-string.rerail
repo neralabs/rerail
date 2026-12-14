@@ -1,4 +1,5 @@
 .policy "ruff-up032-f-string" revision 2
+.engine "0.3.0"
 .description "Prefer an f-string over a str.format() call on a string literal; it keeps each value next to its placeholder."
 .language python
 .mode steer
@@ -52,7 +53,7 @@ up_args_ok(c) :- format_call(c, _), up_arg_node(c, _), count : { up_arg_node(c, 
 .decl bad_arg(e: node)
 bad_arg(e) :- up_arg_node(_, e), (kind(e, "list_splat") ; kind(e, "dictionary_splat")).
 bad_arg(e) :- up_arg_node(_, e), text(e, t), (contains("'", t) ; contains("\"", t)).
-bad_arg(e) :- up_arg_node(_, e), line(e, l), !end_line(e, l).
+bad_arg(e) :- up_arg_node(_, e), node_line_number(e, l), !node_end_line_number(e, l).
 
 // refers(c, k, e): field k of c's string takes argument e.
 .decl refers(c: node, k: number, e: node)

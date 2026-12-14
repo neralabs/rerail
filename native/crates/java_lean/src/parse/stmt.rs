@@ -159,6 +159,9 @@ impl<'a> P<'a> {
                     let n = self.open_in(K::LabeledStatement, s);
                     self.leaf(K::Identifier, f::NONE, C_NONE)?;
                     self.tk(K::LabeledStatement, K::TColon)?;
+                    if self.declaration_ahead(0).is_some() {
+                        return self.refuse();
+                    }
                     self.statement_in(K::LabeledStatement, STMT)?;
                     self.close(n);
                     n
@@ -193,6 +196,10 @@ impl<'a> P<'a> {
     }
 
     fn expression_statement(&mut self, s: Slot) -> R<N> {
+        let t = self.tok();
+        if t.kind == T::Name && reserved(t.word) && !matches!(t.word, w::THIS | w::SUPER | w::NEW | w::TRUE | w::FALSE | w::NULL | w::SWITCH) && !w::is_primitive(t.word) {
+            return self.refuse();
+        }
         let n = self.open_in(K::ExpressionStatement, s);
         self.expr(EXPR)?;
         self.punct_tk(K::ExpressionStatement, T::Semi, false)?;
@@ -204,6 +211,9 @@ impl<'a> P<'a> {
     pub(super) fn local_variable_declaration(&mut self, s: Slot) -> R<N> {
         let n = self.open_in(K::LocalVariableDeclaration, s);
         self.modifiers()?;
+        if self.is_word(w::SEALED) {
+            return self.refuse();
+        }
         self.unannotated(slot(f::TYPE, Ctx::UType), true)?;
         self.declarators(K::LocalVariableDeclaration)?;
         self.punct_tk(K::LocalVariableDeclaration, T::Semi, false)?;

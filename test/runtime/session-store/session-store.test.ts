@@ -449,7 +449,7 @@ describe("SQLite session persistence", () => {
 
     const database = new Database(databasePath, { readonly: true });
     const events = database.prepare(
-      "SELECT event_id AS eventId, kind FROM events WHERE kind NOT IN ('hud-tracking-start', 'rule-coverage') ORDER BY sequence",
+      "SELECT event_id AS eventId, kind FROM events WHERE kind NOT IN ('hud-tracking-start', 'rule-coverage', 'code-rules-pending') ORDER BY sequence",
     ).all() as Array<{ eventId: string; kind: string }>;
     expect(events.map(event => event.kind)).toEqual([
       "session-start",

@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-unnecessary-type-constraint" revision 5
+.engine "0.3.0"
 .description "Remove extends any and extends unknown constraints from TypeScript type parameters; they constrain nothing."
 .language typescript
 .mode steer

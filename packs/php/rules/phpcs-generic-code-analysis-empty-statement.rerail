@@ -1,4 +1,5 @@
 .policy "phpcs-generic-code-analysis-empty-statement" revision 3
+.engine "0.3.0"
 .description "Remove empty PHP control structure bodies, such as an if, loop, switch, try, catch or match block holding only comments; they hide unfinished or swallowed logic."
 .language php
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-async116-long-sleep-not-forever" revision 2
+.engine "0.3.0"
 .description "Use sleep_forever() instead of trio or anyio sleep calls longer than 24 hours; a sleep that long is almost always meant to never end."
 .language python
 .mode steer

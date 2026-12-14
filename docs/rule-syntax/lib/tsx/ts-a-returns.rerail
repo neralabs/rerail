@@ -52,12 +52,13 @@ typed_object(o) :- kind(o, "object"), estree_parent(o, p), kind(p, "pair"), chil
 // typed_place(e): isTypedParent of e's parent.
 .decl typed_place(e: node)
 typed_place(e) :- (fn_value(e) ; kind(e, "object")), estree_parent(e, p),
-    (kind(p, "as_expression") ; kind(p, "type_assertion") ; kind(p, "jsx_expression")).
+    kind(p, kk_1), ks_3cea01_1(kk_1).
 typed_place(e) :- (fn_value(e) ; kind(e, "object")), estree_parent(e, s), kind(s, "spread_element"), child(j, s, _),
     kind(j, "jsx_expression"), field(_, "attribute", j).
+.decl typed_place_kind(k: symbol)
+typed_place_kind("variable_declarator"). typed_place_kind("required_parameter"). typed_place_kind("optional_parameter").
 typed_place(e) :- (fn_value(e) ; kind(e, "object")), estree_parent(e, p), field(p, "value", v), deparen(v, e),
-    field(p, "type", _), (kind(p, "variable_declarator") ; property_def(p) ;
-    kind(p, "required_parameter") ; kind(p, "optional_parameter")).
+    field(p, "type", _), (kind(p, k), typed_place_kind(k) ; property_def(p)).
 typed_place(e) :- (fn_value(e) ; kind(e, "object")), call_arg_of(e, c), kind(c, "call_expression").
 
 // valid_expr_return(f): isValidFunctionExpressionReturnType. Typed by its place; with allowExpressions, any
@@ -126,7 +127,7 @@ climb_stop(n) :- kind(n, "variable_declarator") ; property_def(n) ; kind(n, "exp
 // (after its decorators); an object property's function from the property; another arrow at its `=>`; anything
 // else at its start.
 //   class A { @d async m() {} }   at `async`        { a: () => 1 }   at `a`        g(x => 1)   at `=>`
-.decl return_head(f: node, at: loc)
+.decl return_head(f: node, at: place)
 return_head(f, f) :- kind(f, "method_definition").
 return_head(f, p) :- fn_value(f), estree_parent(f, p), kind(p, "pair").
 return_head(f, t) :- fn_value(f), estree_parent(f, p), property_def(p), member_head(p, t).
@@ -134,3 +135,7 @@ return_head(f, t) :- kind(f, "arrow_function"), !member_value(f), arrow_op(f, t)
 return_head(f, f) :- function_node(f), !kind(f, "method_definition"), !kind(f, "arrow_function"), !member_value(f).
 .decl member_value(f: node)
 member_value(f) :- fn_value(f), estree_parent(f, p), (kind(p, "pair") ; property_def(p)).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_3cea01_1(k: symbol)
+ks_3cea01_1("as_expression"). ks_3cea01_1("type_assertion"). ks_3cea01_1("jsx_expression").

@@ -1,4 +1,5 @@
 .policy "eslint-no-prototype-builtins" revision 4
+.engine "0.3.0"
 .description "Call hasOwnProperty, isPrototypeOf and propertyIsEnumerable through Object.prototype, not on the object; it may shadow them or have no prototype."
 .language typescript
 .mode steer

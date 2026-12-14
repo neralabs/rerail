@@ -1,4 +1,5 @@
 .policy "ruff-pt012-pytest-raises-with-multiple-statements" revision 2
+.engine "0.3.0"
 .description "Keep a pytest.raises block to a single simple statement; extra statements can raise the expected exception before the code under test runs, so the test passes for the wrong reason."
 .language python
 .mode steer

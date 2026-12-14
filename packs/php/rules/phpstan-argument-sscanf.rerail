@@ -1,4 +1,5 @@
 .policy "phpstan-argument-sscanf" revision 2
+.engine "0.3.0"
 .description "Pass sscanf() exactly as many output variables as its format string assigns, and keep the format valid."
 .language php
 .mode steer

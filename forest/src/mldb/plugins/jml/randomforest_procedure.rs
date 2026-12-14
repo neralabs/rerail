@@ -32,11 +32,12 @@
 //! The RNG is MT19937 as upstream; the shuffles are Fisher-Yates over `rng() % n` and the uniform draws `rng() /
 //! 2^32`, as `std::shuffle` and `uniform_real_distribution` are not the same across C++ libraries.
 
+use rerail_context::CarriedExt;
 use crate::dataset_feature_space::DatasetFeatureSpace;
 use crate::memory_region::MemorySerializer;
 use crate::randomforest::{PartitionData, TrainingScheme};
 use crate::randomforest_types::get_leaf;
-use crate::randomforest::{FeatureSamplingTrainerKernel, FeatureSamplingTrainerPartition, TreeRows};
+use crate::randomforest::FeatureSamplingTrainerKernel;
 use crate::randomforest_predict::{FlatColumns, FlatForest, FlatTree};
 use crate::tree::Tree;
 use std::sync::Arc;
@@ -243,27 +244,29 @@ pub fn bag_counts(num_rows: usize, bag: usize, config: &RandomForestProcedureCon
     use rayon::prelude::*;
     let per = num_rows / num_partitions;
     let stretches: Vec<(usize, usize)> = (0..num_partitions).map(|i| (per * i, if i == num_partitions - 1 { num_rows } else { per * (i + 1) })).collect();
-    let parts: Vec<Vec<u32>> = stretches.par_iter().enumerate().map(|(i, &(first, last))| {
-        let n = last - first;
-        if !config.sample_feature_vectors {
-            return vec![1; n];
-        }
-        let seed = 245 + (bag * num_partitions) as u32 + i as u32;
-        let mut in_training = vec![false; n];
-        let mut order: Vec<usize> = (0..n).collect();
-        Mt19937::new(seed).shuffle(&mut order);
-        // As upstream's `i < numRowsInPartition * trainprop`: ceil(n * prop) rows.
-        let kept = ((n as f64 * config.feature_vector_sampling_prop as f64).ceil() as usize).min(n);
-        for &k in &order[..kept] {
-            in_training[k] = true;
-        }
-        let mut myrng = random_forest_rng(seed ^ 0x9E37_79B9);
-        let mut w = vec![0u32; n];
-        for _ in 0..n {
-            w[myrng.below(n)] += 1;
-        }
-        w.iter().zip(&in_training).map(|(&c, &t)| if t { c } else { 0 }).collect()
-    }).collect();
+    let parts: Vec<Vec<u32>> = rerail_context::on_cores(|| {
+        stretches.par_iter().carried().enumerate().map(|(i, &(first, last))| {
+            let n = last - first;
+            if !config.sample_feature_vectors {
+                return vec![1; n];
+            }
+            let seed = 245 + (bag * num_partitions) as u32 + i as u32;
+            let mut in_training = vec![false; n];
+            let mut order: Vec<usize> = (0..n).collect();
+            Mt19937::new(seed).shuffle(&mut order);
+            // As upstream's `i < numRowsInPartition * trainprop`: ceil(n * prop) rows.
+            let kept = ((n as f64 * config.feature_vector_sampling_prop as f64).ceil() as usize).min(n);
+            for &k in &order[..kept] {
+                in_training[k] = true;
+            }
+            let mut myrng = random_forest_rng(seed ^ 0x9E37_79B9);
+            let mut w = vec![0u32; n];
+            for _ in 0..n {
+                w[myrng.below(n)] += 1;
+            }
+            w.iter().zip(&in_training).map(|(&c, &t)| if t { c } else { 0 }).collect()
+        }).collect()
+    });
     for ((first, _), part) in stretches.iter().zip(parts) {
         counts[*first..*first + part.len()].copy_from_slice(&part);
     }
@@ -334,12 +337,14 @@ pub fn train_regression_forest(fs: Arc<DatasetFeatureSpace>, targets: &[f32], wh
     Ok(forest)
 }
 
-/// Trains the forest over the training rows (`training_data`): the bags in parallel, up to 8 at once.
+/// Trains the forest over the training rows (`training_data`) via UglyCL/UglyKL (`train_forest_weighted`).
+/// Under `#[cfg(test)]`, non-partitioned schemes still dispatch to the legacy recursive host oracle for parity checks.
 pub fn train_forest(all_data: &PartitionData, config: &RandomForestProcedureConfig) -> Result<Forest, String> {
-    if config.training_scheme == TrainingScheme::Partitioned {
-        return train_forest_weighted(all_data, config);
+    #[cfg(test)]
+    if config.training_scheme != TrainingScheme::Partitioned {
+        return train_forest_compacted(all_data, config);
     }
-    train_forest_compacted(all_data, config)
+    train_forest_weighted(all_data, config)
 }
 
 /// Puts the calling thread at `qos` (macOS; `Inherit` leaves it as it is).
@@ -361,6 +366,7 @@ pub fn set_qos(qos: Qos) {
 }
 
 /// The most bags trained at once (threads, each with its device memory for a tree).
+#[cfg(test)]
 const MAX_BAGS_AT_ONCE: usize = 8;
 
 /// The forest from one device trainer over all the rows (`train_forest` on the device): each tree weighs the rows
@@ -377,18 +383,14 @@ pub fn train_forest_weighted(all_data: &PartitionData, config: &RandomForestProc
     Ok(Forest { fs: all_data.fs.clone(), weights: vec![1.0 / total as f32; total], trees, target_scale: None })
 }
 
-/// `train_forest_weighted`, each tree built flat from the device's splits (`FlatTree`): the forest prediction
-/// takes, with no `Tree` made on the way.
+/// `train_forest_weighted`, each tree built flat directly on the device (`buildFlatTreesBatchKernel`):
+/// zero host `Tree`, zero host `FlatBuilder`.
 pub fn train_flat_forest(all_data: &PartitionData, config: &RandomForestProcedureConfig) -> Result<FlatForest, String> {
+    #[cfg(test)]
     if config.training_scheme != TrainingScheme::Partitioned {
         return FlatForest::new(&train_forest(all_data, config)?);
     }
-    let trees: Vec<FlatTree> = train_weighted(all_data, config, true)?.into_iter().map(|t| match t {
-        Trained::Flat(t) => t,
-        Trained::Tree(_) => unreachable!("a tree from a flat training"),
-    }).collect();
-    let total = trees.len();
-    Ok(FlatForest::from_trees(&all_data.fs, trees, vec![1.0 / total as f32; total]))
+    train_flat_weighted(all_data, config)
 }
 
 /// A regression forest as `train_regression_forest` trains it, flat (`train_flat_forest`), and its target scale.
@@ -397,14 +399,162 @@ pub fn train_regression_flat(fs: Arc<DatasetFeatureSpace>, targets: &[f32], wher
     Ok((train_flat_forest(&all, config)?, scale))
 }
 
+/// Trains multiple regression `FlatForest`s over the SAME `DatasetFeatureSpace` in ONE batched UglyCL `train-forest`
+/// dispatch (sharing `bucket_memory`, device `bucket_data`, and `KeptRooms`), with GPU `FlatTree` construction.
+/// Produces bit-exact identical forests to calling `train_regression_flat` once per target slice.
+pub fn train_regression_flat_many(
+    fs: Arc<DatasetFeatureSpace>,
+    targets_list: &[&[f32]],
+    config: &RandomForestProcedureConfig,
+) -> Result<Vec<(FlatForest, TargetScale)>, String> {
+    use crate::randomforest::{DeviceBagSpec, ForestBagSource};
+    use crate::randomforest_types::{row_weights, RowWeights, W};
+    if targets_list.is_empty() {
+        return Ok(Vec::new());
+    }
+    if targets_list.len() == 1 || config.training_scheme != TrainingScheme::Partitioned {
+        return targets_list
+            .iter()
+            .map(|t| train_regression_flat(fs.clone(), t, None, None, config))
+            .collect();
+    }
+    if fs.label_info != crate::dataset_feature_space::FeatureType::Real {
+        return Err(format!("a regression's label must be real, not {:?}", fs.label_info));
+    }
+    let num_forests = targets_list.len();
+    let n = targets_list[0].len();
+    if targets_list.iter().any(|t| t.len() != n) {
+        return Err("target columns differ in length".into());
+    }
+    // Fall back to independent trainings if any target has NaNs (different kept row masks per target).
+    let any_nan = targets_list.iter().any(|ts| ts.iter().any(|t| t.is_nan()));
+    if any_nan {
+        return targets_list
+            .iter()
+            .map(|t| train_regression_flat(fs.clone(), t, None, None, config))
+            .collect();
+    }
+    for ts in targets_list {
+        if ts.iter().any(|t| t.is_infinite()) {
+            return Err("a target is infinite".into());
+        }
+    }
+    if let Some(c) = fs.column_info.values().find(|c| c.buckets.num_entries != n) {
+        return Err(format!("column {} has {} rows, the labels {n}", c.column_name, c.buckets.num_entries));
+    }
+    let scales: Vec<TargetScale> = targets_list
+        .iter()
+        .map(|ts| {
+            let lo = ts.iter().fold(f64::INFINITY, |a, &b| a.min(b as f64));
+            let hi = ts.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b as f64));
+            TargetScale { lo, hi }
+        })
+        .collect();
+
+    // Build PartitionData & bucket_memory ONCE across all forests.
+    let mut data = PartitionData::new(fs.clone()).with_bucket_memory(&mut MemorySerializer);
+    data.set_categorical_subsets(config.categorical_subsets);
+    if config.min_leaf_examples > 1 {
+        data.fs = Arc::new(DatasetFeatureSpace { min_leaf_examples: config.min_leaf_examples, ..(*data.fs).clone() });
+    }
+    // Build minimal Rows for trainer initialization (weights/example count only; actual targets come from bags).
+    let mut s = MemorySerializer;
+    let mut writer = data.rows.get_row_writer(n, n, &mut s, false, (1.0 / n.max(1) as f64) as f32);
+    for (i, &target) in targets_list[0].iter().enumerate().take(n) {
+        writer.add_row_target(scales[0].to_unit(target as f64), 1.0, i as u32)?;
+    }
+    data.rows = writer.freeze(&mut s);
+
+    let trainer = FeatureSamplingTrainerKernel::init_for_tree_rows("forest", config.max_depth, &data.rows, &data.features, data.bucket_memory.clone(), &data.fs)?;
+    let num_examples = trainer.num_rows as usize;
+    let cols = FlatColumns::new(&data.features, &data.fs)?;
+    let bags_per_forest = config.feature_vector_samplings;
+    let total_bags = num_forests * bags_per_forest;
+    let samplings: Vec<Vec<Vec<i32>>> = (0..bags_per_forest).map(|b| bag_feature_samplings(&data, b, config)).collect::<Result<_, _>>()?;
+
+    // Check DeviceBags eligibility (identical across all forests since all weights are 1.0 and all n rows kept).
+    let (prop, sample) = if config.sample_feature_vectors { (config.feature_vector_sampling_prop.clamp(0.0, 1.0) as f64, 1u32) } else { (1.0, 0u32) };
+    let expected = (n as f64) * prop;
+    let use_device_bags = config.bags == BagDraw::Device
+        && n > 0
+        && (sample == 0 || ((n as f64) * prop >= DEVICE_BAG_MIN_ROWS && 8.0 / expected <= 0.25));
+
+    let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
+    let mut device_base_buf = None;
+    let mut host_decoded_buf = None;
+    let mut host_w_all = Vec::new();
+    let keep24 = ((prop * (1u32 << 24) as f64).ceil() as u32).min(1 << 24);
+    let scale = (1.0 / expected) as f32;
+
+    if use_device_bags {
+        let mut base = vec![[0f32; 2]; num_forests * num_examples];
+        for (f_idx, (ts, sc)) in targets_list.iter().zip(&scales).enumerate() {
+            let dst = &mut base[f_idx * num_examples..(f_idx + 1) * num_examples];
+            for (i, &t) in ts.iter().enumerate() {
+                dst[i] = [1.0, sc.to_unit(t as f64)];
+            }
+        }
+        device_base_buf = Some(crate::device::transfer_to_device_immutable(&shared.device, &base));
+    } else {
+        let buf = crate::device::alloc_uninitialized_array_sync::<RowWeights>(&shared.device, total_bags * num_examples);
+        let out = unsafe { std::slice::from_raw_parts_mut(buf.contents().cast::<RowWeights>(), total_bags * num_examples) };
+        let counts_per_bag: Vec<Vec<u32>> = (0..bags_per_forest).map(|b| bag_counts(n, b, config)).collect();
+        for (f_idx, (ts, sc)) in targets_list.iter().zip(&scales).enumerate() {
+            for (b, counts) in counts_per_bag.iter().enumerate() {
+                let total: f64 = counts.iter().map(|&c| c as f64).sum();
+                if total == 0.0 {
+                    return Err(format!("error training bag {b}: No training weight in RandomForest bag"));
+                }
+                let bag_scale = 1.0 / total;
+                let mut w_all = W::default();
+                let dst = &mut out[(f_idx * bags_per_forest + b) * num_examples..(f_idx * bags_per_forest + b + 1) * num_examples];
+                for (i, slot) in dst.iter_mut().enumerate() {
+                    let w = (counts[i] as f64 * bag_scale) as f32;
+                    *slot = if w == 0.0 { [0.0; 2] } else { row_weights(w, sc.to_unit(ts[i] as f64)) };
+                    if w != 0.0 {
+                        w_all.add_weights(*slot);
+                    }
+                }
+                host_w_all.push(w_all);
+            }
+        }
+        host_decoded_buf = Some(buf);
+    }
+
+    let trees_per_forest = bags_per_forest * config.feature_samplings;
+    let mut tree_specs: Vec<(u32, &[i32])> = Vec::with_capacity(num_forests * trees_per_forest);
+    for f_idx in 0..num_forests {
+        for (b, bag_samplings) in samplings.iter().enumerate() {
+            let global_bag = (f_idx * bags_per_forest + b) as u32;
+            for af in bag_samplings {
+                tree_specs.push((global_bag, af.as_slice()));
+            }
+        }
+    }
+    let bag_source = ForestBagSource {
+        num_bags: total_bags as u32,
+        device_draw: device_base_buf.as_ref().map(|base| DeviceBagSpec {
+            base_rows: base,
+            bags_per_forest: bags_per_forest as u32,
+            seed_base: bag_seed(0),
+            keep24,
+            sample,
+            scale,
+        }),
+        host_decoded_rows: host_decoded_buf.as_ref(),
+        host_w_all_per_bag: &host_w_all,
+    };
+
+    let forests = trainer.train_flat_forests_uglycl(&tree_specs, &bag_source, trees_per_forest, &cols)?;
+    Ok(forests.into_iter().zip(scales).collect())
+}
+
 /// A tree as `train_weighted` gives it.
 enum Trained {
     Tree(Tree),
+    #[allow(dead_code)]
     Flat(FlatTree),
 }
-
-/// A bag's trees as `train_weighted` gives them: the bag's number, and its trees in sampling order.
-type BagTrees = (usize, Vec<Trained>);
 
 /// The fewest rows a bag the device draws expects (its proportion of the rows): fewer, and the host draws the bags.
 const DEVICE_BAG_MIN_ROWS: f64 = 256.0;
@@ -413,7 +563,7 @@ const DEVICE_BAG_MIN_ROWS: f64 = 256.0;
 /// on the device, and the draw's settings. `None` when the host should draw: too few rows for a bag's total to stay
 /// near 1 (the fixed-point accumulators hold under 2), or a row heavy enough to push it there alone.
 struct DeviceBags {
-    base: metal::Buffer,
+    base: crate::device::Buffer,
     keep24: u32,
     sample: u32,
     scale: f32,
@@ -438,28 +588,11 @@ impl DeviceBags {
         }
         let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
         Ok(Some(DeviceBags {
-            base: crate::compute_kernel_metal::transfer_to_device_immutable(&shared.device, &base),
+            base: crate::device::transfer_to_device_immutable(&shared.device, &base),
             keep24: ((prop * (1u32 << 24) as f64).ceil() as u32).min(1 << 24),
             sample,
             scale: (1.0 / expected) as f32,
         }))
-    }
-
-    /// Bag `b`'s rows, drawn on `partition`'s queue (ahead of its tree's work).
-    fn draw(&self, partition: &FeatureSamplingTrainerPartition, num_examples: usize, b: usize) -> Result<TreeRows, String> {
-        use crate::compute_kernel_grid::ComputeKernelArgument::{Buffer as B, Float, Int};
-        let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
-        let decoded = crate::compute_kernel_metal::alloc_uninitialized_array_sync::<crate::randomforest_types::RowWeights>(&shared.device, num_examples);
-        partition.launch("bagRows", &[
-            ("numExamples", Int(num_examples as i64)),
-            ("seed", Int(bag_seed(b) as i64)),
-            ("keep24", Int(self.keep24 as i64)),
-            ("sample", Int(self.sample as i64)),
-            ("scale", Float(self.scale as f64)),
-            ("baseRows", B(&self.base)),
-            ("decodedRowsOut", B(&decoded)),
-        ], &[num_examples as u32])?;
-        Ok(TreeRows::on_device(decoded))
     }
 }
 
@@ -490,129 +623,202 @@ pub fn bag_count(seed: u32, e: u32, keep24: u32, sample: u32) -> u32 {
 }
 
 /// The one-trainer forest's trees, bag after bag (each bag's in sampling order), as `Tree`s or flat.
+/// Runs the entire outer training loop (bag drawing, tree batches, depth loop) in UglyCL (`train-forest`).
 fn train_weighted(all_data: &PartitionData, config: &RandomForestProcedureConfig, flat: bool) -> Result<Vec<Trained>, String> {
-    use rayon::prelude::*;
-    const TREES_IN_FLIGHT: usize = 4;
+    use crate::randomforest::{DeviceBagSpec, ForestBagSource, UglyclTree};
+    use crate::randomforest_types::{row_weights, RowWeights, W};
     let n = all_data.rows.row_count();
     let mut data = all_data.with_bucket_memory(&mut MemorySerializer);
     data.set_categorical_subsets(config.categorical_subsets);
     if config.min_leaf_examples > 1 {
         data.fs = Arc::new(DatasetFeatureSpace { min_leaf_examples: config.min_leaf_examples, ..(*data.fs).clone() });
     }
-    // Each row's weight, target and example number: a tree's weights are by example number (its row r is example
-    // r, the examples the rows leave out weighing nothing).
     let rows: Vec<(f32, f32, u32)> = (0..n).map(|i| { let r = data.rows.get_decoded_row(i); (r.weight, r.target, r.example_num) }).collect();
     let trainer = FeatureSamplingTrainerKernel::init_for_tree_rows("forest", config.max_depth, &data.rows, &data.features, data.bucket_memory.clone(), &data.fs)?;
     let num_examples = trainer.num_rows as usize;
     let device_bags = DeviceBags::new(&rows, num_examples, config)?;
     let cols = if flat { Some(FlatColumns::new(&data.features, &data.fs)?) } else { None };
-    let mut row_of_example = vec![u32::MAX; num_examples];
-    for (i, r) in rows.iter().enumerate() {
-        row_of_example[r.2 as usize] = i as u32;
-    }
     let bags = config.feature_vector_samplings;
     let samplings: Vec<Vec<Vec<i32>>> = (0..bags).map(|b| bag_feature_samplings(&data, b, config)).collect::<Result<_, _>>()?;
-    let threads = bags.clamp(1, if config.max_threads > 0 { config.max_threads } else { MAX_BAGS_AT_ONCE });
-    let chunks: Vec<Vec<usize>> = (0..threads).map(|t| (t..bags).step_by(threads).collect()).collect();
-    let qos = config.qos;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .start_handler(move |_| set_qos(qos))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let trained: Vec<Result<Vec<BagTrees>, String>> = pool.install(|| chunks.par_iter().map(|chunk| {
-        let mine: Vec<Vec<i32>> = chunk.iter().flat_map(|&b| samplings[b].iter().cloned()).collect();
-        let mut partition = FeatureSamplingTrainerPartition::allocate(&trainer, &mine, "forest")?;
-        let mut in_flight = std::collections::VecDeque::new();
-        let mut out: Vec<BagTrees> = Vec::new();
-        let finish = |partition: &FeatureSamplingTrainerPartition, (b, i, scheduled, d): (usize, usize, crate::randomforest::ScheduledTree, crate::randomforest::PartitionControlData), out: &mut Vec<BagTrees>| -> Result<(), String> {
-            scheduled.event.await_()?;
-            let err = |e: String| format!("error training bag {b}: {e}");
-            let tree = match &cols {
-                Some(cols) => Trained::Flat(match partition.finish_flat(&d, &scheduled, cols).map_err(err)? {
-                    Some(t) => t,
-                    None => {
-                        let mut tree = Tree::new();
-                        tree.root = get_leaf(&mut tree, &d.root_w_all(&trainer)?);
-                        FlatTree::from_tree(&data.fs, &tree)?
-                    }
-                }),
-                None => {
-                    let mut tree = partition.finish(i as i32, &format!("bag {b}"), &d, &scheduled).map_err(err)?;
-                    if !tree.root.is_some() {
-                        tree.root = get_leaf(&mut tree, &d.root_w_all(&trainer)?);
-                    }
-                    Trained::Tree(tree)
-                }
-            };
-            partition.release(&scheduled);
-            match out.last_mut() {
-                Some((last, trees)) if *last == b => trees.push(tree),
-                _ => out.push((b, vec![tree])),
+
+    let mut host_decoded_buf = None;
+    let mut host_w_all = Vec::new();
+    if device_bags.is_none() {
+        let mut row_of_example = vec![u32::MAX; num_examples];
+        for (i, r) in rows.iter().enumerate() {
+            row_of_example[r.2 as usize] = i as u32;
+        }
+        let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
+        let buf = crate::device::alloc_uninitialized_array_sync::<RowWeights>(&shared.device, bags * num_examples);
+        let out = unsafe { std::slice::from_raw_parts_mut(buf.contents().cast::<RowWeights>(), bags * num_examples) };
+        for b in 0..bags {
+            let counts = bag_counts(n, b, config);
+            let total: f64 = rows.iter().zip(&counts).map(|(r, &c)| r.0 as f64 * c as f64).sum();
+            if total == 0.0 {
+                return Err(format!("error training bag {b}: No training weight in RandomForest bag; try training with more examples"));
             }
-            Ok(())
-        };
-        for &b in chunk {
-            let tree_rows = match &device_bags {
-                Some(bags) => bags.draw(&partition, num_examples, b)?,
-                None => {
-                    let counts = bag_counts(n, b, config);
-                    let total: f64 = rows.iter().zip(&counts).map(|(r, &c)| r.0 as f64 * c as f64).sum();
-                    if total == 0.0 {
-                        return Err(format!("error training bag {b}: No training weight in RandomForest bag; try training with more examples"));
+            let scale = 1.0 / total;
+            let mut w_all = W::default();
+            let dst = &mut out[b * num_examples..(b + 1) * num_examples];
+            for (e, slot) in dst.iter_mut().enumerate() {
+                if row_of_example[e] == u32::MAX {
+                    *slot = [0.0; 2];
+                } else {
+                    let r = row_of_example[e] as usize;
+                    let w = (rows[r].0 as f64 * counts[r] as f64 * scale) as f32;
+                    *slot = if w == 0.0 { [0.0; 2] } else { row_weights(w, rows[r].1) };
+                    if w != 0.0 {
+                        w_all.add_weights(*slot);
                     }
-                    let scale = 1.0 / total;
-                    let row = |e: usize| row_of_example[e] as usize;
-                    TreeRows::new(num_examples, |e| if row_of_example[e] == u32::MAX { 0.0 } else { (rows[row(e)].0 as f64 * counts[row(e)] as f64 * scale) as f32 }, |e| if row_of_example[e] == u32::MAX { 0.0 } else { rows[row(e)].1 })?
-                }
-            };
-            for (i, af) in samplings[b].iter().enumerate() {
-                let d = partition.init_with_rows(i as i32, b as i32, &format!("bag {b}"), af, Some(tree_rows.clone())).map_err(|e| format!("error training bag {b}: {e}"))?;
-                let scheduled = partition.schedule_training(&format!("bag {b}"), &d).map_err(|e| format!("error training bag {b}: {e}"))?;
-                in_flight.push_back((b, i, scheduled, d));
-                if in_flight.len() > TREES_IN_FLIGHT {
-                    finish(&partition, in_flight.pop_front().unwrap(), &mut out)?;
                 }
             }
+            host_w_all.push(w_all);
         }
-        while let Some(t) = in_flight.pop_front() {
-            finish(&partition, t, &mut out)?;
+        host_decoded_buf = Some(buf);
+    }
+
+    let mut tree_specs: Vec<(u32, &[i32])> = Vec::with_capacity(bags * config.feature_samplings);
+    for (b, bag_samplings) in samplings.iter().enumerate() {
+        for af in bag_samplings {
+            tree_specs.push((b as u32, af.as_slice()));
         }
-        Ok(out)
-    }).collect());
-    let mut by_bag: Vec<Vec<Trained>> = (0..bags).map(|_| Vec::new()).collect();
-    for t in trained {
-        for (b, trees) in t? {
-            by_bag[b].extend(trees);
+    }
+    let bag_source = ForestBagSource {
+        num_bags: bags as u32,
+        device_draw: device_bags.as_ref().map(|db| DeviceBagSpec {
+            base_rows: &db.base,
+            bags_per_forest: bags as u32,
+            seed_base: bag_seed(0),
+            keep24: db.keep24,
+            sample: db.sample,
+            scale: db.scale,
+        }),
+        host_decoded_rows: host_decoded_buf.as_ref(),
+        host_w_all_per_bag: &host_w_all,
+    };
+
+    let mut trained = trainer.train_forest_uglycl(&tree_specs, &bag_source, cols.as_ref())?;
+    let mut trees = Vec::with_capacity(trained.len());
+    for (ut, _, root_w) in trained.drain(..) {
+        match ut {
+            UglyclTree::Flat(ft) => trees.push(Trained::Flat(ft)),
+            UglyclTree::Tree(mut tr) => {
+                if !tr.root.is_some() {
+                    tr.root = get_leaf(&mut tr, &root_w);
+                }
+                trees.push(Trained::Tree(tr));
+            }
         }
     }
     let total = bags * config.feature_samplings;
-    let trees: Vec<Trained> = by_bag.into_iter().flatten().collect();
     if trees.len() != total {
         return Err(format!("{} trees for {total} samplings", trees.len()));
     }
     Ok(trees)
 }
 
+/// Same as `train_weighted(..., true)`, returning the GPU-built `FlatForest` directly via `buildFlatTreesBatchKernel`.
+fn train_flat_weighted(all_data: &PartitionData, config: &RandomForestProcedureConfig) -> Result<FlatForest, String> {
+    use crate::randomforest::{DeviceBagSpec, ForestBagSource};
+    use crate::randomforest_types::{row_weights, RowWeights, W};
+    let n = all_data.rows.row_count();
+    let mut data = all_data.with_bucket_memory(&mut MemorySerializer);
+    data.set_categorical_subsets(config.categorical_subsets);
+    if config.min_leaf_examples > 1 {
+        data.fs = Arc::new(DatasetFeatureSpace { min_leaf_examples: config.min_leaf_examples, ..(*data.fs).clone() });
+    }
+    let rows: Vec<(f32, f32, u32)> = (0..n).map(|i| { let r = data.rows.get_decoded_row(i); (r.weight, r.target, r.example_num) }).collect();
+    let trainer = FeatureSamplingTrainerKernel::init_for_tree_rows("forest", config.max_depth, &data.rows, &data.features, data.bucket_memory.clone(), &data.fs)?;
+    let num_examples = trainer.num_rows as usize;
+    let device_bags = DeviceBags::new(&rows, num_examples, config)?;
+    let cols = FlatColumns::new(&data.features, &data.fs)?;
+    let bags = config.feature_vector_samplings;
+    let samplings: Vec<Vec<Vec<i32>>> = (0..bags).map(|b| bag_feature_samplings(&data, b, config)).collect::<Result<_, _>>()?;
+
+    let mut host_decoded_buf = None;
+    let mut host_w_all = Vec::new();
+    if device_bags.is_none() {
+        let mut row_of_example = vec![u32::MAX; num_examples];
+        for (i, r) in rows.iter().enumerate() {
+            row_of_example[r.2 as usize] = i as u32;
+        }
+        let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
+        let buf = crate::device::alloc_uninitialized_array_sync::<RowWeights>(&shared.device, bags * num_examples);
+        let out = unsafe { std::slice::from_raw_parts_mut(buf.contents().cast::<RowWeights>(), bags * num_examples) };
+        for b in 0..bags {
+            let counts = bag_counts(n, b, config);
+            let total: f64 = rows.iter().zip(&counts).map(|(r, &c)| r.0 as f64 * c as f64).sum();
+            if total == 0.0 {
+                return Err(format!("error training bag {b}: No training weight in RandomForest bag; try training with more examples"));
+            }
+            let scale = 1.0 / total;
+            let mut w_all = W::default();
+            let dst = &mut out[b * num_examples..(b + 1) * num_examples];
+            for (e, slot) in dst.iter_mut().enumerate() {
+                if row_of_example[e] == u32::MAX {
+                    *slot = [0.0; 2];
+                } else {
+                    let r = row_of_example[e] as usize;
+                    let w = (rows[r].0 as f64 * counts[r] as f64 * scale) as f32;
+                    *slot = if w == 0.0 { [0.0; 2] } else { row_weights(w, rows[r].1) };
+                    if w != 0.0 {
+                        w_all.add_weights(*slot);
+                    }
+                }
+            }
+            host_w_all.push(w_all);
+        }
+        host_decoded_buf = Some(buf);
+    }
+
+    let total_trees = bags * config.feature_samplings;
+    let mut tree_specs: Vec<(u32, &[i32])> = Vec::with_capacity(total_trees);
+    for (b, bag_samplings) in samplings.iter().enumerate() {
+        for af in bag_samplings {
+            tree_specs.push((b as u32, af.as_slice()));
+        }
+    }
+    let bag_source = ForestBagSource {
+        num_bags: bags as u32,
+        device_draw: device_bags.as_ref().map(|db| DeviceBagSpec {
+            base_rows: &db.base,
+            bags_per_forest: bags as u32,
+            seed_base: bag_seed(0),
+            keep24: db.keep24,
+            sample: db.sample,
+            scale: db.scale,
+        }),
+        host_decoded_rows: host_decoded_buf.as_ref(),
+        host_w_all_per_bag: &host_w_all,
+    };
+
+    let mut forests = trainer.train_flat_forests_uglycl(&tree_specs, &bag_source, total_trees, &cols)?;
+    Ok(forests.remove(0))
+}
+
 /// The forest bag by bag (upstream's): each bag's rows compacted (`bag`), and a trainer per bag.
+/// Retired from production; kept under `#[cfg(test)]` for parity checks against `train_forest_weighted`.
+#[cfg(test)]
 pub fn train_forest_compacted(all_data: &PartitionData, config: &RandomForestProcedureConfig) -> Result<Forest, String> {
     let total = config.feature_vector_samplings * config.feature_samplings;
     let pool = rayon::ThreadPoolBuilder::new().num_threads(config.feature_vector_samplings.clamp(1, MAX_BAGS_AT_ONCE)).build().map_err(|e| e.to_string())?;
     use rayon::prelude::*;
     let bags: Vec<Result<Vec<Tree>, String>> = pool.install(|| {
-        (0..config.feature_vector_samplings).into_par_iter().map(|b| {
-            let debug_name = format!("bag {b}");
-            let (mut data, samplings) = bag(all_data, b, config).map_err(|e| format!("error training {debug_name}: {e}"))?;
-            data.set_categorical_subsets(config.categorical_subsets);
-            if config.min_leaf_examples > 1 {
-                data.fs = Arc::new(DatasetFeatureSpace { min_leaf_examples: config.min_leaf_examples, ..(*data.fs).clone() });
-            }
-            let trees = data.train_multiple_samplings(b as i32, &debug_name, config.max_depth, &samplings, config.training_scheme).map_err(|e| format!("error training {debug_name}: {e}"))?;
-            if trees.len() != samplings.len() {
-                return Err(format!("{debug_name}: {} trees for {} samplings", trees.len(), samplings.len()));
-            }
-            Ok(trees)
-        }).collect()
+        rerail_context::on_cores(|| {
+            (0..config.feature_vector_samplings).into_par_iter().carried().map(|b| {
+                let debug_name = format!("bag {b}");
+                let (mut data, samplings) = bag(all_data, b, config).map_err(|e| format!("error training {debug_name}: {e}"))?;
+                data.set_categorical_subsets(config.categorical_subsets);
+                if config.min_leaf_examples > 1 {
+                    data.fs = Arc::new(DatasetFeatureSpace { min_leaf_examples: config.min_leaf_examples, ..(*data.fs).clone() });
+                }
+                let trees = data.train_multiple_samplings(b as i32, &debug_name, config.max_depth, &samplings, config.training_scheme).map_err(|e| format!("error training {debug_name}: {e}"))?;
+                if trees.len() != samplings.len() {
+                    return Err(format!("{debug_name}: {} trees for {} samplings", trees.len(), samplings.len()));
+                }
+                Ok(trees)
+            }).collect()
+        })
     });
     let mut trees = Vec::with_capacity(total);
     for b in bags {
@@ -624,7 +830,7 @@ pub fn train_forest_compacted(all_data: &PartitionData, config: &RandomForestPro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compute_kernel_metal::transfer_to_host_sync;
+    use crate::device::transfer_to_host_sync;
     use crate::randomforest::tests::deep_dataset;
     use crate::randomforest::{compare_trees, FeatureSamplingTrainerKernel};
     use crate::randomforest_recursive::decode_rows;
@@ -799,17 +1005,17 @@ mod tests {
         let (prop, keep24) = (0.3f64, ((0.3 * (1u32 << 24) as f64).ceil() as u32));
         let sum: f64 = base.iter().map(|b| b[0] as f64).sum();
         let scale = (1.0 / (sum * prop)) as f32;
-        let base_buf = crate::compute_kernel_metal::transfer_to_device_immutable(&shared.device, &base);
-        let out = crate::compute_kernel_metal::alloc_uninitialized_array_sync::<[f32; 2]>(&shared.device, n);
-        let mut q = crate::compute_kernel_metal::MetalComputeQueue::new(&shared.queue);
+        let base_buf = crate::device::transfer_to_device_immutable(&shared.device, &base);
+        let out = crate::device::alloc_uninitialized_array_sync::<[f32; 2]>(&shared.device, n);
+        let mut q = crate::device::ComputeQueue::new(&shared.queue);
         for b in [0usize, 1, 57] {
             use crate::compute_kernel_grid::ComputeKernelArgument::{Buffer as B, Float, Int};
-            let k = crate::randomforest_kernels_grid::kernel("bagRows").unwrap();
+            let k = crate::randomforest_kernels_metal::kernel("bagRowsKernel").unwrap();
             let mut ctx = q.new_bind_context(k.function);
             k.enqueue(&[("numExamples", Int(n as i64)), ("seed", Int(bag_seed(b) as i64)), ("keep24", Int(keep24 as i64)), ("sample", Int(1)), ("scale", Float(scale as f64)), ("baseRows", B(&base_buf)), ("decodedRowsOut", B(&out))], &[n as u32], &mut ctx).unwrap();
             drop(ctx);
             q.flush().await_().unwrap();
-            let got = crate::compute_kernel_metal::transfer_to_host_sync::<[f32; 2]>(&out, n);
+            let got = crate::device::transfer_to_host_sync::<[f32; 2]>(&out, n);
             let (mut kept, mut counted, mut total) = (0usize, 0u64, 0f64);
             for e in 0..n {
                 let c = bag_count(bag_seed(b), e as u32, keep24, 1);

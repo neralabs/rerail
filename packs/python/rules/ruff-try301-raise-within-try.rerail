@@ -1,4 +1,5 @@
 .policy "ruff-try301-raise-within-try" revision 2
+.engine "0.3.0"
 .description "Avoid raising an exception inside a try block that catches it; move the raise into a helper function or restructure so it needs no handler."
 .language python
 .mode steer

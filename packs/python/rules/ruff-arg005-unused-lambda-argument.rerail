@@ -1,4 +1,5 @@
 .policy "ruff-arg005-unused-lambda-argument" revision 3
+.engine "0.3.0"
 .description "Remove lambda parameters the body never reads, or prefix them with an underscore when the caller passes them anyway."
 .language python
 .mode steer

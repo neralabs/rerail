@@ -1,0 +1,114 @@
+.policy "rr-legacy-column-types" revision 1
+.engine "0.3.0"
+.description "Replace 0.2.x loc and span place aliases with place, node, line, token, or match, and declare document columns as doc instead of number."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+.scope exclude "**/lib/core.rerail"
+
+// Rerail 0.3.0 introduces typed place columns (`node`, `line`, `token`, `match`, `place`, decision 0724) and a
+// dedicated `doc` type for document keys (decision 0729):
+//   .decl hit(at: loc)                       -> .decl hit(at: place)  (or node/line/token/match)
+//   .decl src(s: span)                       -> .decl src(s: line)    (or token/match/place)
+//   .decl file_imp(d: number, m: symbol)     -> .decl file_imp(d: doc, m: symbol)  when d is bound from doc/docof/...
+
+.decl lct_tested(x: node)
+lct_tested(x) :- kind(tb, "test_block"), within(x, tb), kind(x, kk_1), ks_6fded0_1(kk_1).
+
+.decl lct_legacy_place(t: symbol)
+lct_legacy_place("loc").
+lct_legacy_place("span").
+
+.violation LEGACY_PLACE_TYPE_ALIAS(at: node, t: symbol) code "RR405"
+    "Column type `{t}` is a 0.2.x alias (decision 0724): declare the specific place type (`node`, `line`, `token`, `match`) or `place`."
+    fix to_place "Replace `{t}` with `place`"
+LEGACY_PLACE_TYPE_ALIAS(tn, t) :- (kind(d, "declaration") ; kind(d, "violation_declaration")), !lct_tested(d),
+    field(d, "columns", cl), child(cl, col, _), field(col, "type", ty), field(ty, "name", tn),
+    text(tn, t), lct_legacy_place(t).
+to_place(tn, _) => replace(tn, `place`).
+
+// Core relations whose column `i` has type `doc` in 0.3.0.
+.decl lct_doc_producer(rel: symbol, i: number)
+lct_doc_producer("doc", 0).
+lct_doc_producer("pkg", 0).
+lct_doc_producer("unpackaged", 0).
+lct_doc_producer("tape_error", 0).
+lct_doc_producer("path_part", 0).
+lct_doc_producer("file_name", 0).
+lct_doc_producer("node", 0).
+lct_doc_producer("docof", 1).
+lct_doc_producer("document_line", 0).
+lct_doc_producer("document_source", 0).
+lct_doc_producer("document_line_by_number", 0).
+lct_doc_producer("line_document", 1).
+lct_doc_producer("token_document", 1).
+lct_doc_producer("match_document", 1).
+lct_doc_producer("place_document", 1).
+lct_doc_producer("line_count", 0).
+lct_doc_producer("syntax_error", 0).
+lct_doc_producer("tape_of", 0).
+lct_doc_producer("doc_grammar", 0).
+
+.decl lct_unbound(a: node)
+lct_unbound(a) :- kind(a, "atom"), kind(g, "negation"), within(a, g).
+lct_unbound(a) :- kind(a, "atom"), kind(g, "aggregate"), within(a, g).
+
+.decl lct_clause_doc_var(c: node, v: symbol)
+lct_clause_doc_var(c, v) :- kind(c, "clause"), !lct_tested(c), field(c, "body", b),
+    kind(a, "atom"), within(a, b), !lct_unbound(a),
+    field(a, "relation", rn), text(rn, rel), lct_doc_producer(rel, i),
+    field(a, "arguments", al), child(al, arg, i), kind(arg, "variable"), text(arg, v).
+
+.decl lct_head_has_doc_col(d: doc, rel: symbol, i: number)
+lct_head_has_doc_col(d, rel, i) :- kind(c, "clause"), !lct_tested(c),
+    field(c, "head", h), field(h, "relation", rn), text(rn, rel),
+    field(h, "arguments", al), child(al, arg, i), kind(arg, "variable"), text(arg, v),
+    lct_clause_doc_var(c, v), docof(c, d).
+
+.violation DOCUMENT_COLUMN_AS_NUMBER(at: node, rel: symbol) code "RR406"
+    "Column of `{rel}` holds a document key but is declared `number`: change its type to `doc` for Rerail 0.3.0 (decision 0729)."
+    fix safe to_doc "Change column type to `doc`"
+DOCUMENT_COLUMN_AS_NUMBER(tn, rel) :- kind(decl, "declaration"), !lct_tested(decl),
+    field(decl, "name", dn), text(dn, rel),
+    field(decl, "columns", cl), child(cl, col, i),
+    field(col, "type", ty), field(ty, "name", tn), text(tn, "number"),
+    docof(decl, d), lct_head_has_doc_col(d, rel, i).
+to_doc(tn, _) => replace(tn, `doc`).
+
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_6fded0_1(k: symbol)
+ks_6fded0_1("declaration"). ks_6fded0_1("violation_declaration"). ks_6fded0_1("clause").
+
+.test legacy_place_types_and_number_doc_columns_are_caught exactly
+    .fixture "packs/example/rules/old-types.rerail" ```
+        .policy "old-types" revision 1
+        .language python
+        .mode steer
+        .scope include "**/*.py"
+
+        .decl file_call(d: number, n: loc)
+        file_call(d, n) :- kind(n, "call"), docof(n, d).
+
+        .violation BAD(at: span) "bad"
+        BAD(n) :- file_call(_, n).
+        ```
+    .expect RR406 at "packs/example/rules/old-types.rerail":6
+    .expect RR405 at "packs/example/rules/old-types.rerail":6
+    .expect RR405 at "packs/example/rules/old-types.rerail":9
+.end
+
+.test v03_typed_columns_pass exactly
+    .fixture "packs/example/rules/new-types.rerail" ```
+        .policy "new-types" revision 1
+        .language python
+        .mode steer
+        .scope include "**/*.py"
+
+        .decl file_call(d: doc, n: node, depth: number)
+        file_call(d, n, 1) :- kind(n, "call"), docof(n, d).
+
+        .violation GOOD(at: place) "good"
+        GOOD(n) :- file_call(_, n, _).
+        ```
+.end

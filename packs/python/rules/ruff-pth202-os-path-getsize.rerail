@@ -1,4 +1,5 @@
 .policy "ruff-pth202-os-path-getsize" revision 3
+.engine "0.3.0"
 .description "Use Path.stat().st_size instead of os.path.getsize(); path objects read better than string-based os.path calls."
 .language python
 .mode steer

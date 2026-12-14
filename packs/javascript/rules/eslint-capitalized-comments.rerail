@@ -1,4 +1,5 @@
 .policy "eslint-capitalized-comments" revision 6
+.engine "0.3.0"
 .description "Start every comment with a capital letter; directive comments and comments starting with a URL are skipped."
 .language typescript
 .mode steer
@@ -35,7 +36,7 @@ first_char(c, @slice(w, 0, 1)) :- js_comment(c, t, _), !tool_comment(c), bare(c,
 // part (decision 0677).
 .decl upper(c: node, u: symbol)
 upper(c, u) :- first_char(c, x), upper_char(x, u).
-.decl bare(c: node, b: symbol)  // the comment's value with its asterisks removed
+.decl bare(c: node, b: symbol) no_inline  // the comment's value with its asterisks removed
 bare(c, @replace_all(v, "\\*", "")) :- js_comment(c, _, v).
 .decl url(c: node)  // starts with something like a URL:  // https://example.com/a
 url(c) :- bare(c, b), match("\\s*[^:/?#\\s]+://[^?#][\\s\\S]*", b).
@@ -54,9 +55,9 @@ pattern(t, p) :- option("ignorePattern", p), (t = "Line", !option("line.ignorePa
 // replaces the comment from that letter to the end of its line (T), so the new letter is not padded apart from the
 // rest of its word nor later lines re-indented. A letter whose case does not change (`// ĸ`) gets no fix.
 recase(c, _) :- match("(?://|/\\*)[\\s*]*(?<T>[^\\s*][^\\r\\n]*)[\\s\\S]*", c), !option("option", "never"),
-    text(T, t), upper(c, u), w = cat(u, @slice(t, 1, strlen(t))) => replace(T, w).
+    match_text(T, t), upper(c, u), w = cat(u, @slice(t, 1, strlen(t))) => replace(T, w).
 recase(c, _) :- match("(?://|/\\*)[\\s*]*(?<T>[^\\s*][^\\r\\n]*)[\\s\\S]*", c), option("option", "never"),
-    text(T, t), x = @slice(t, 0, 1), u = @lower(x), u != x, w = cat(u, @slice(t, 1, strlen(t))) => replace(T, w).
+    match_text(T, t), x = @slice(t, 0, 1), u = @lower(x), u != x, w = cat(u, @slice(t, 1, strlen(t))) => replace(T, w).
 
 // upper_char(x, u): u is JavaScript's x.toLocaleUpperCase() for each lower-case or title-case letter x (Ll, Lt) it
 // changes, generated from Node's ICU data.

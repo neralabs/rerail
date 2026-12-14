@@ -1,0 +1,18 @@
+{
+  "schema": "rerail.v030-equivalence-ledger/v1",
+  "description": "Audited, intentional finding differences between Rerail 0.2.4 (main) and Rerail 0.3.0 (HEAD) across all 26 published rule packs (examples, inline .test fixtures, CRLF copies, pulled upstream/authored corpora, and real-code corpora). Every entry is a verified 0.3.0 bug fix; unexplained diffs must remain 0.",
+  "allowed": [
+    {
+      "pack": "prisma",
+      "rule": "prisma-practice-side-effect-in-transaction",
+      "corpus": "pulled",
+      "reason": "0.3.0 replaced the depth-3 dir_entry walk (ses_walk) with the engine's package(x, n) relation, catching the expected `await sendInvite(...) // caught` finding at src/server/billing.ts:19 inside a 4-level-deep monorepo fixture where 0.2.4 missed @shop/emails."
+    },
+    {
+      "pack": "vue",
+      "rule": "eslint-plugin-vue-no-unused-vars",
+      "corpus": "inline-tests",
+      "reason": "0.3.0 resolves `:key=\"y\"` on `<my-comp v-for=\"x in xs\" v-slot=\"{ x: y }\" :key=\"y\" />` (v2.vue:12) to the element's v-slot variable `y`, eliminating a 0.2.4 false positive."
+    }
+  ]
+}

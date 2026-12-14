@@ -148,7 +148,7 @@ no_call_chain(c) :- link(c, e), kind(e, "call_expression").
 before_matcher(c, x, i) :- chain_member(c, _, x, i), steps(c, n), i < n - 1.
 .decl expect_bad(c: node)
 expect_bad(c) :- before_matcher(c, x, _), chain_root(c, h), text(h, e), !expect_word(e, x).
-expect_bad(c) :- before_matcher(c, x, i), before_matcher(c, x, j), i < j.
+expect_bad(c) :- before_matcher(c, x, _), n = count : { before_matcher(c, x, i) }, n >= 2.
 expect_bad(c) :- before_matcher(c, "resolves", _), before_matcher(c, "rejects", _).
 expect_bad(c) :- before_matcher(c, x, i), (x = "resolves" ; x = "rejects"), before_matcher(c, y, j), j < i, !chai(y).
 // expect_word(e, x): x may come before the matcher of head e: not, resolves, rejects and chai's language

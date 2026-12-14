@@ -113,6 +113,35 @@ Guides:
 - [Writing a command rule](../skills/rerail-create/references/conversation-rules.md)
 - [tool-call-rules.md](tool-call-rules.md): regex technique for command rules
 
+### Engine version header and migrating 0.2.x `.rerail` rules to 0.3.0
+
+From Rerail 0.3.0 on, `.rerail` policy files can declare the Rerail engine version they target:
+
+```rerail
+.policy "local:my-rule" revision 1
+.engine "0.3.0"
+```
+
+Files declaring a newer `.engine` version than the installed Rerail are refused so an older engine never silently
+mis-evaluates newer semantics. Files declaring an older `.engine` version run with a warning during transition, and
+missing or outdated `.engine` headers are flagged by `rr-engine-version` (`RR407`/`RR408`) in `packs/rerail`.
+
+Summary of breaking `.rerail` changes in 0.3.0:
+
+| 0.2.x construct | 0.3.0 replacement |
+|---|---|
+| No `.engine` header | Add `.engine "0.3.0"` below `.policy` (`RR407`/`RR408`). |
+| `loc`, `span` columns; `d: number` document columns | Use typed `node`, `line`, `token`, `match`, or `place`, and `d: doc` (`RR405`/`RR406`). |
+| `src_line_lf`, `tape_line`, `split_line`, `lf_line`; untyped `line`, `end_line`, `col`, `source`, `src_line`, `first_token`, `last_token`, `token_before`, `token_after`, `end_point` | Use typed `document_line`, `document_line_by_number`, `document_source`, `node_line_number`, `node_end_line_number`, `node_start_column`, `node_to_first_token`, `node_to_end_position`, etc. (`RR403`/`RR404`). |
+| Implicit cross-file relations or passing `node` across files | Declare `cross_file` (and `staged` when read from per-file rules), include an explicit `doc` column on per-file relations read cross-file, never read base relations in `cross_file` rules, and pass symbols or `@node_path` instead of `node` (`RR301`, `RR320`–`RR326`). |
+| `guest`, `doc_role`, `doc_root`, `.guests on/off` | Use `parsed(at, grammar, root)`, `guest_of(n, s)`, `guest_place(n, s, l, c)`, `doc_grammar(d, g)`, and `.embedded on` (`RR401`/`RR402`). |
+
+To lint and auto-fix custom `.rerail` rules in your repository, install Rerail's own authoring pack:
+
+```sh
+rerail packs add rerail
+```
+
 ## Testing a draft
 
 A draft is the rule plus the cases it must catch and pass; test it before adding it.
@@ -237,7 +266,8 @@ The repo pass skips, and counts without naming:
 
 - **Cases.** All pass, including a near miss: code that looks like a violation but is not.
 - **Repo matches.** Each is a real violation, and there are a handful, not hundreds. Hundreds mean the repo's
-  convention says otherwise.
+  convention says otherwise, unless you are adopting a new one: then they are the code that has not changed yet, and
+  Log or a scope that leaves that code alone lets the rule start without steering every edit near it.
 - **Message.** Following it cannot break working code.
 
 [Rule quality](../skills/rerail-create/references/rule-quality.md) has the gates, the five kinds of harmful steering, and
@@ -248,7 +278,8 @@ the fix ladder for a misfiring rule.
 A rule's mode decides whether the agent hears about a violation.
 
 - **Steer (`steer`)** tells the agent in the session. Use it when you are sure of the rule.
-- **Log (`log`)** records it and tells no one. Use it on trial, or when existing code breaks it too often.
+- **Log (`log`)** records it and tells no one. Use it on trial, for a convention you are adopting, or when existing code
+  breaks it too often.
 
 A rule from `/rerail-create` is never `block`. New rules go in the repository's own `.rerail/rules/` folder.
 

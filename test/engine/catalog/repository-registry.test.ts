@@ -1,10 +1,10 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, parse, resolve, sep } from "node:path";
 import Database from "better-sqlite3";
 import { and, eq, ne } from "drizzle-orm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openRerailDatabase, type RerailDatabase } from "../../../src/engine/storage/database.js";
 import { openRecordWriter, type RecordWriter } from "../../../src/engine/storage/record-writes.js";
 import { checkouts, mergeAssistState, repositories } from "../../../src/engine/storage/schema.js";
@@ -15,6 +15,7 @@ import {
   checkoutAccepted,
   checkoutAcceptance,
   checkoutStatus,
+  createCheckoutResolver,
   linkAlias,
   listedCheckoutStates,
   listRepositories,
@@ -428,6 +429,43 @@ function unmountedDrive(): string {
 }
 
 describe("the repository registry", () => {
+  it("resolves the current linked checkout through moves, replacement, and restoration", async () => {
+    const root = await temporary("rerail-resolver-replace-"), db = open(join(root, "home.sqlite"));
+    const a = gitRepository(join(root, "a")), b = gitRepository(join(root, "b"));
+    const first = recordCheckout(db, a, "person"), second = recordCheckout(db, b, "person");
+    const path = join(root, "linked"), moved = join(root, "moved");
+    git(a, "worktree", "add", "--detach", path);
+    const lookup = createCheckoutResolver(db);
+    expect(lookup(path)?.repositoryKey).toBe(first.repositoryKey);
+    git(a, "worktree", "move", path, moved);
+    expect(lookup(path)).toBeUndefined();
+    git(b, "worktree", "add", "--detach", path);
+    expect(lookup(path)).toEqual(lookupCheckout(db, path));
+    expect(lookup(path)?.repositoryKey).toBe(second.repositoryKey);
+    git(b, "worktree", "remove", path);
+    git(a, "worktree", "move", moved, path);
+    expect(lookup(path)?.repositoryKey).toBe(first.repositoryKey);
+  });
+
+  it("observes changed, removed, and included origin URLs in a long-lived resolver", async () => {
+    const root = await temporary("rerail-resolver-remote-"), db = open(join(root, "home.sqlite"));
+    const a = "https://example.invalid/team/alpha", b = "https://example.invalid/team/beta";
+    const first = recordCheckout(db, gitRepository(join(root, "a"), a), "person");
+    const second = recordCheckout(db, gitRepository(join(root, "b"), b), "person");
+    const clone = gitRepository(join(root, "clone"), a), lookup = createCheckoutResolver(db);
+    expect(lookup(clone)?.repositoryKey).toBe(first.repositoryKey);
+    git(clone, "remote", "set-url", "origin", b);
+    expect(lookup(clone)?.repositoryKey).toBe(second.repositoryKey);
+    git(clone, "remote", "remove", "origin");
+    expect(lookup(clone)).toBeUndefined();
+    const include = join(root, "remotes.config");
+    git(clone, "config", "include.path", include);
+    for (const [url, key] of [[a, first.repositoryKey], [b, second.repositoryKey]] as const) {
+      writeFileSync(include, `[remote "origin"]\n  url = ${url}\n`);
+      expect(lookup(clone)?.repositoryKey).toBe(key);
+    }
+  });
+
   it("reads the recorded checkouts' version again after a write of its own connection and a commit of another's", async () => {
     const root = await temporary("rerail-registry-version-");
     const database = open(join(root, "rerail.sqlite"));
@@ -447,7 +485,6 @@ describe("the repository registry", () => {
     expect(version()).not.toBe(own);
   });
 
-
   it("puts clones that share a remote and worktrees that share a clone in one repository", async () => {
     const root = await temporary("rerail-registry-join-");
     const database = open(join(root, "rerail.sqlite"));
@@ -465,6 +502,44 @@ describe("the repository registry", () => {
     // A recorded checkout stays where it is when its `origin` changes later.
     git(second, "remote", "set-url", "origin", "https://github.com/acme/other.git");
     expect(recordCheckout(database, second, "person").repositoryKey).toBe("remote:github.com/acme/web");
+  });
+
+  it("uses one clone ID for a bare repository and linked checkout in either discovery order", async () => {
+    const root = await temporary("rerail-registry-bare-");
+    const database = open(join(root, "rerail.sqlite")), source = gitRepository(join(root, "source"));
+    for (const first of ["bare", "linked"] as const) {
+      const bare = join(root, first + ".git"), linked = join(root, first + "-linked");
+      git(root, "clone", "--bare", source, bare);
+      git(bare, "worktree", "add", "--detach", linked, "HEAD");
+      const [a, b] = first === "bare" ? [bare, linked] : [linked, bare];
+      const one = recordCheckout(database, a, "person"), two = recordCheckout(database, b, "person");
+      expect(two.cloneId).toBe(one.cloneId);
+      expect(two.repositoryKey).toBe(one.repositoryKey);
+      // A bare repository is a folder, as Git places it (no top level), and its id is its worktrees' one.
+      expect(repositoryIdentityLocation(bare)).toMatchObject({ workspaceRoot: bare, git: false });
+    }
+  });
+
+  it("adopts the earlier bare ID and preserves bare checkout settings when a linked ID already exists", async () => {
+    const root = await temporary("rerail-registry-older-bare-");
+    const database = open(join(root, "rerail.sqlite")), source = gitRepository(join(root, "source"));
+    for (const existing of [false, true]) {
+      const bare = join(root, String(existing) + ".git"), linked = join(root, "linked-" + existing);
+      // Earlier releases treated the bare path as a non-Git folder.
+      mkdirSync(bare);
+      const old = recordCheckout(database, bare, "person");
+      checkoutSetting(database, bare);
+      git(root, "init", "--bare", bare);
+      git(bare, "fetch", source, "HEAD:refs/heads/main");
+      git(bare, "worktree", "add", "--detach", linked, "refs/heads/main");
+      if (existing) writeFileSync(join(bare, "rerail-repository-id"), "git:previous-linked-id\n");
+      const worktree = recordCheckout(database, linked, "person");
+      expect(worktree.cloneId).toBe(existing ? "git:previous-linked-id" : old.cloneId);
+      const upgraded = recordCheckout(database, bare, "person");
+      expect(upgraded.cloneId).toBe(worktree.cloneId);
+      expect(upgraded.repositoryKey).toBe(worktree.repositoryKey);
+      expect(settingOwners(database)).toContainEqual({ owner_kind: "checkout", owner_id: bare });
+    }
   });
 
   it("keys a clone without an origin and with several remotes by its clone id", async () => {
@@ -849,6 +924,21 @@ describe("the repository registry", () => {
     expect(mergeAssistRows(database)).toEqual({});
   });
 
+  it("adopts a clone's remote in both catalogs and retries a rolled-back adoption", async () => {
+    const root = await temporary("rerail-registry-catalog-adopt-");
+    const first = open(join(root, "first.sqlite")), second = open(join(root, "second.sqlite"));
+    const clone = gitRepository(join(root, "clone"));
+    const { repositoryKey } = recordCheckout(second, clone, "person");
+    expect(recordCheckout(first, clone, "person").repositoryKey).toBe(repositoryKey);
+    git(clone, "remote", "add", "origin", "https://example.com/acme/web.git");
+    first.$client.exec("CREATE TRIGGER refuse_adoption BEFORE UPDATE OF repository_key ON repositories BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+    expect(() => recordCheckout(first, clone, "person")).toThrow(/fixture/u);
+    expect(recordCheckout(second, clone, "person").repositoryKey).toBe("remote:example.com/acme/web");
+    expect(listRepositories(first)[0]?.repositoryKey).toBe(repositoryKey);
+    first.$client.exec("DROP TRIGGER refuse_adoption");
+    expect(recordCheckout(first, clone, "person").repositoryKey).toBe("remote:example.com/acme/web");
+  });
+
   it("gives an unconfigured target the clone repository's configuration, and moves only checkouts to a configured one", async () => {
     const root = await temporary("rerail-registry-adopt-");
     const database = open(join(root, "rerail.sqlite"));
@@ -1045,6 +1135,75 @@ describe("the repository registry", () => {
     expect((await pruneCheckouts(database)).sort()).toEqual([worktree, moved].sort());
     expect(listRepositories(database)[0]?.checkouts.map(row => row.checkoutPath)).toEqual([main]);
     expect(settingOwners(database)).toEqual([]);
+  });
+
+  it("keeps a main checkout with a separate Git directory and its linked worktree", async () => {
+    const root = await temporary("rerail-registry-separate-git-");
+    const database = open(join(root, "rerail.sqlite"));
+    const checkout = gitRepository(join(root, "checkout")), linked = join(root, "linked");
+    git(checkout, "init", "--quiet", "--separate-git-dir", join(root, "metadata"));
+    git(checkout, "worktree", "add", "-q", "--detach", linked);
+    for (const dir of [checkout, linked]) {
+      recordCheckout(database, dir, "person");
+      checkoutSetting(database, dir);
+    }
+    expect(await pruneCheckouts(database)).toEqual([]);
+    expect(settingOwners(database)).toHaveLength(2);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps settings while a checkout parent is inaccessible", async () => {
+    const root = await temporary("rerail-registry-inaccessible-");
+    const database = open(join(root, "rerail.sqlite"));
+    const parent = join(root, "private"), dir = gitRepository(join(parent, "checkout"));
+    recordCheckout(database, dir, "person");
+    checkoutSetting(database, dir);
+    chmodSync(parent, 0);
+    try {
+      expect(await pruneCheckouts(database)).toEqual([]);
+    } finally { chmodSync(parent, 0o700); }
+    expect(await pruneCheckouts(database)).toEqual([]);
+    expect(settingOwners(database)).toHaveLength(1);
+    // Renamed away, the only checkout of its clone is off disk: it stays, as one on a drive that is unplugged does.
+    renameSync(dir, join(root, "moved"));
+    expect(await pruneCheckouts(database)).toEqual([]);
+  });
+
+  it.each(["restored", "replaced"])("keeps a checkout %s between enumeration and pruning", async change => {
+    const root = await temporary("rerail-registry-prune-race-"), path = join(root, "catalog.sqlite");
+    const db = open(path), other = open(path), moved = join(root, "moved");
+    // A pass forgets a checkout only when its clone's Git no longer lists it: a worktree Git moved away, its other
+    // checkout recorded.
+    const main = gitRepository(join(root, "main")), dir = join(root, "checkout");
+    git(main, "worktree", "add", "-q", "-b", "feature", dir);
+    recordCheckout(db, main, "person");
+    const original = recordCheckout(db, dir, "person");
+    checkoutSetting(db, dir);
+    git(main, "worktree", "move", dir, moved);
+    const transaction = db.transaction.bind(db);
+    vi.spyOn(db, "transaction").mockImplementationOnce((run, options) => {
+      if (change === "restored") git(main, "worktree", "move", moved, dir);
+      else {
+        gitRepository(dir);
+        expect(recordCheckout(other, dir, "person").cloneId).not.toBe(original.cloneId);
+        checkoutSetting(other, dir);
+      }
+      return transaction(run, options);
+    });
+    expect(await pruneCheckouts(db)).toEqual([]);
+    expect(lookupCheckout(db, dir)?.cloneId).toBe(recordCheckout(other, dir, "person").cloneId);
+    expect(settingOwners(db)).toEqual([{ owner_kind: "checkout", owner_id: dir }]);
+  });
+
+  it("requires a replacement directory's own identity before using the recorded checkout", async () => {
+    const root = await temporary("rerail-registry-replaced-"), db = open(join(root, "catalog.sqlite"));
+    const dir = gitRepository(join(root, "checkout")), moved = join(root, "moved");
+    const recorded = recordCheckout(db, dir, "person");
+    renameSync(dir, moved);
+    mkdirSync(dir);
+    expect(lookupCheckout(db, dir)).toBeUndefined();
+    removeFolderSync(dir);
+    renameSync(moved, dir);
+    expect(lookupCheckout(db, dir)).toEqual(recorded);
   });
 
   it.skipIf(!caseInsensitiveFilesystem())("keeps a worktree Git registered under a path typed in another case than the folder has", async () => {
@@ -1265,6 +1424,24 @@ describe("the repository registry", () => {
       expect(lookupCheckout(database, spelling), spelling).toEqual(recorded);
     }
     expect(listRepositories(database)[0]?.checkouts.map(row => row.checkoutPath)).toEqual([key]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("recognizes a moved read-only checkout and ignores its unrelated replacement", async () => {
+    const root = await temporary("rerail-registry-readonly-");
+    const database = open(join(root, "rerail.sqlite"));
+    const path = gitRepository(join(root, "checkout")), moved = join(root, "moved");
+    chmodSync(join(path, ".git"), 0o555);
+    try {
+      const recorded = recordCheckout(database, path, "person");
+      expect(existsSync(repositoryIdentityLocation(path).identityPath)).toBe(false);
+      renameSync(path, moved);
+      gitRepository(path);
+      expect(lookupCheckout(database, moved)).toEqual({ ...recorded, checkoutPath: moved });
+      expect(lookupCheckout(database, path)).toBeUndefined();
+      expect(existsSync(repositoryIdentityLocation(path).identityPath)).toBe(false);
+    } finally {
+      chmodSync(join(existsSync(moved) ? moved : path, ".git"), 0o755);
+    }
   });
 
   it("finds a fresh clone without an id file by its remote, with no clone id, and records it under that repository", async () => {

@@ -149,22 +149,25 @@
 #include "python/calls.rerail"
 
 // ---- files -------------------------------------------------------------------------------------------------------
-.decl sec_test_doc(d: number)
+.decl sec_test_doc(d: doc)
 sec_test_doc(d) :- path_part(d, p), (p = "tests" ; p = "test" ; p = "testing" ; p = "unittests").
 sec_test_doc(d) :- file_name(d, f), (glob("test_*.py", f) ; glob("*_tests.py", f) ; glob("*_test.py", f) ;
     f = "tests.py" ; f = "test.py" ; f = "conftest.py").
 
 // ---- calls -------------------------------------------------------------------------------------------------------
+.decl sec_calls_at(d: doc, f: symbol, g: symbol) staged
+sec_calls_at(d, q, g) :- owner(c, f), docof(c, d), pt_scope_tm(f, q), call_target(c, g).
 .decl sec_arg(c: node, i: number, k: symbol, v: node)
 sec_arg(c, i, k, v) :- call_arg(c, i, k, a), unparen(a, v).
 .decl sec_call_q(c: node, q: symbol)
 sec_call_q(c, q) :- kind(c, "call"), field(c, "function", f), sym_of(f, q).
 // sec_run_class(n, q): n names class q of the run, a class some module its file reads defines (the phase py_names).
 .decl sec_run_class(n: node, q: symbol)
-sec_run_class(n, q) :- sym_of(n, q), docof(n, d), doc(d, p, _), py_names__reads_at(p, m), py_names__class(m, q).
-// sec_class_anc(q, b): class q of this file inherits from b, at any depth (python/names' class_anc), by symbol.
-.decl sec_class_anc(q: symbol, b: symbol)
-sec_class_anc(q, b) :- class_def(c, q), class_anc(c, b).
+sec_run_class(n, q) :- sym_of(n, q), docof(n, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__class_named(q, _).
+// sec_class_anc(d, q, b): class q of this file inherits from b, at any depth (python/names' class_anc), by symbol.
+.decl sec_class_anc(d: doc, q: symbol, b: symbol) staged
+sec_class_anc(d, q, b) :- class_def(c, q), class_anc(c, b), docof(c, d).
 
 // ---- requests ----------------------------------------------------------------------------------------------------
 // sec_request_class(q): the classes of an incoming request, for a parameter annotated with one.
@@ -225,7 +228,7 @@ sec_route_verb("get"). sec_route_verb("post"). sec_route_verb("put"). sec_route_
 sec_route_verb("delete"). sec_route_verb("head"). sec_route_verb("options"). sec_route_verb("route").
 sec_route_verb("api_route"). sec_route_verb("websocket").
 // sec_framework_doc(d, fw): document d imports FastAPI/Starlette ("fastapi") or Flask/Quart ("flask").
-.decl sec_framework_doc(d: number, fw: symbol)
+.decl sec_framework_doc(d: doc, fw: symbol)
 sec_framework_doc(d, "fastapi") :- ibind(s, _, q), (prefix("fastapi", q) ; prefix("starlette", q)), docof(s, d).
 sec_framework_doc(d, "flask") :- ibind(s, _, q), (prefix("flask", q) ; prefix("quart", q)), docof(s, d).
 // sec_route_decorator(f, dc, path): f is decorated `@<x>.<verb>(path, …)` with path a string literal.
@@ -257,8 +260,8 @@ sec_model_base("pydantic.BaseModel"). sec_model_base("pydantic.main.BaseModel").
 // sec_model_ref(n, q): n names q, a pydantic model of the run: a class some module n's file reads defines, deriving
 // from a model base at any depth (the phase py_names).
 .decl sec_model_ref(n: node, q: symbol)
-sec_model_ref(n, q) :- sym_of(n, q), docof(n, d), doc(d, p, _), py_names__reads_at(p, m), py_names__class(m, q),
-    py_names__ancestor(m, q, b), sec_model_base(b).
+sec_model_ref(n, q) :- sym_of(n, q), docof(n, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__class_named(q, m), py_names__ancestor(q, m, b), sec_model_base(b).
 // sec_model_class(c): class c of this file is a pydantic model.
 .decl sec_model_class(c: node)
 sec_model_class(c) :- class_anc(c, b), sec_model_base(b).
@@ -330,41 +333,41 @@ sec_digit_group("[-0-9a-f]+)"). sec_digit_group("[0-9a-f]{"). sec_digit_group("[
 // imports) and captures x as text (form "text"); "seg" where it binds x to one path segment (`<x>`, `<str:x>`,
 // `<slug:x>`), "wide" where x may hold `/` or what the rules do not read (`<path:x>`, a `re_path()` group). By the
 // view's qualified name, so the view's own file reads it (sec_xdj_param), with no node.
-.decl sec_url_fn(fq: symbol, x: symbol, form: symbol)
-sec_url_fn(fq, x, "text") :- sec_url_route(r, v, _), sym_of(v, fq), sec_url_text_capture(r, x).
-sec_url_fn(fq, x, "seg") :- sec_url_route(r, v, route), sym_of(v, fq), sec_url_text_capture(r, x),
+.decl sec_url_fn(d: doc, fq: symbol, x: symbol, form: symbol) staged
+sec_url_fn(d, fq, x, "text") :- sec_url_route(r, v, _), sym_of(v, fq), sec_url_text_capture(r, x), docof(r, d).
+sec_url_fn(d, fq, x, "seg") :- sec_url_route(r, v, route), sym_of(v, fq), sec_url_text_capture(r, x), docof(r, d),
     (contains(cat("<", cat(x, ">")), route) ; contains(cat("<str:", cat(x, ">")), route) ;
      contains(cat("<slug:", cat(x, ">")), route)).
-sec_url_fn(fq, x, "wide") :- sec_url_route(r, v, route), sym_of(v, fq), sec_url_text_capture(r, x),
+sec_url_fn(d, fq, x, "wide") :- sec_url_route(r, v, route), sym_of(v, fq), sec_url_text_capture(r, x), docof(r, d),
     (contains(cat("<path:", cat(x, ">")), route) ; contains(cat("(?P<", cat(x, ">")), route)).
 // sec_view_param(g, x, p): parameter p, named x, of function g outside test code: a Django view's parameter, when a
 // route of the run captures it (sec_xdj_param).
 .decl sec_view_param(g: node, x: symbol, p: node)
 sec_view_param(g, x, p) :- kind(g, "function_definition"), sig_param(g, p, nm, _, _, _, _), text(nm, x), docof(g, d),
     !sec_test_doc(d).
-// sec_view_cand(fq, g, x, k): that parameter by its def's qualified name fq (as a route names it) and symbol g (as a
+// sec_view_cand(d, fq, g, x, k): that parameter by its def's qualified name fq (as a route names it) and symbol g (as a
 // call names it), and its key k.
-.decl sec_view_cand(fq: symbol, g: symbol, x: symbol, k: symbol)
-sec_view_cand(fq, gq, x, k) :- sec_view_param(g, x, p), qualname(g, fq), pt_def(g, gq), sec_key(p, k).
+.decl sec_view_cand(d: doc, fq: symbol, g: symbol, x: symbol, k: symbol)
+sec_view_cand(d, fq, gq, x, k) :- sec_view_param(g, x, p), qualname(g, fq), pt_def(g, gq), sec_key(p, k), docof(g, d).
 // sec_xdj_param(g, x, k, sh): parameter x of view g is captured as text by a route of the run, from the view's file
 // (sec_view_cand) and the URLconf's (sec_url_fn): a join of two files by the view's qualified name, so it is declared
 // cross_file, and holds symbols only. Its shape: "seg" when some route binds it to one segment and none lets it hold
 // `/`, else "free".
-.decl sec_xdj_param(g: symbol, x: symbol, k: symbol, sh: symbol) cross_file
-sec_xdj_param(gq, x, k, "seg") :- sec_view_cand(fq, gq, x, k), sec_url_fn(fq, x, "text"), sec_xdj_seg(fq, x).
-sec_xdj_param(gq, x, k, "free") :- sec_view_cand(fq, gq, x, k), sec_url_fn(fq, x, "text"), !sec_xdj_seg(fq, x).
-.decl sec_xdj_seg(fq: symbol, x: symbol) cross_file
-sec_xdj_seg(fq, x) :- sec_url_fn(fq, x, "seg"), !sec_url_fn(fq, x, "wide").
+.decl sec_xdj_param(g: symbol, x: symbol, k: symbol, sh: symbol) cross_file staged
+sec_xdj_param(gq, x, k, "seg") :- sec_view_cand(_, fq, gq, x, k), sec_url_fn(_, fq, x, "text"), sec_xdj_seg(fq, x).
+sec_xdj_param(gq, x, k, "free") :- sec_view_cand(_, fq, gq, x, k), sec_url_fn(_, fq, x, "text"), !sec_xdj_seg(fq, x).
+.decl sec_xdj_seg(fq: symbol, x: symbol) cross_file staged
+sec_xdj_seg(fq, x) :- sec_url_fn(_, fq, x, "seg"), !sec_url_fn(_, fq, x, "wide").
 // sec_url_view_class(r, q): route r maps to class-based view q of the run (`DetailView.as_view(…)`).
 .decl sec_url_view_class(r: node, q: symbol)
 sec_url_view_class(r, q) :- sec_url_route(r, v, _), kind(v, "call"), field(v, "function", fn), attr_of(fn, o, "as_view"),
     sec_run_class(o, q).
-// sec_url_kwclass(q): class q is, or is a base of, a class-based view this URLconf routes with a text capture: its
+// sec_url_kwclass(d, q): class q is, or is a base of, a class-based view this URLconf routes with a text capture: its
 // `self.kwargs` holds client text. By symbol; the view's file reads it through its origin's condition (`kw:`).
-.decl sec_url_kwclass(q: symbol)
-sec_url_kwclass(q) :- sec_url_view_class(r, q), sec_url_text_capture(r, _).
-sec_url_kwclass(b) :- sec_url_view_class(r, q), sec_url_text_capture(r, _), docof(r, d), doc(d, p, _),
-    py_names__reads_at(p, m), py_names__ancestor(m, q, b).
+.decl sec_url_kwclass(d: doc, q: symbol)
+sec_url_kwclass(d, q) :- sec_url_view_class(r, q), sec_url_text_capture(r, _), docof(r, d).
+sec_url_kwclass(d, b) :- sec_url_view_class(r, q), sec_url_text_capture(r, _), docof(r, d), doc(d, p, _),
+    py_names__asked_at(p, k), py_names__denotes(k, q), py_names__ancestor(q, _, b).
 
 // ---- typed values ------------------------------------------------------------------------------------------------
 // sec_typed(e): e reads a value its framework has already reduced to a number, a boolean, a UUID, a date or time, or
@@ -373,8 +376,8 @@ sec_url_kwclass(b) :- sec_url_view_class(r, q), sec_url_text_capture(r, _), doco
 // such a field (the phase py_names: what its body, or an ancestor's, assigns).
 .decl sec_typed(e: node)
 sec_typed(e) :- sec_validated_read(e, o, fld), sec_holder_class(o, q), docof(o, d), doc(d, p, _),
-    py_names__reads_at(p, m), py_names__class(m, q), (py_names__member_call(m, q, fld, fq) ;
-    py_names__anc_call(m, q, fld, fq)), sec_typed_field_q(fq).
+    py_names__asked_at(p, k), py_names__denotes(k, q), py_names__class_named(q, m), (py_names__member_call(q, m, fld, fq) ;
+    py_names__anc_call(q, m, fld, fq)), sec_typed_field_q(fq).
 // sec_typed_at(e, q, fld): e is `body.n` where body is a parameter annotated with a pydantic model q of the run: a
 // typed value when q (or a base of the run) declares field n so (`Literal[...]`, an `Enum`, `int`, `UUID`,
 // `Field(pattern="^(a|b)$")`), which q's file says (sec_xmodel_typed): its taint passes a gate on that (sec_stepq,
@@ -409,17 +412,17 @@ sec_typed_field_name(f) :- (f = "IntegerField" ; f = "FloatField" ; f = "Decimal
     f = "PrimaryKeyRelatedField").
 // sec_model_typed0(q, fld): pydantic model q of this file declares field fld with a typed annotation, or a fixed
 // pattern.
-.decl sec_model_typed0(q: symbol, fld: symbol)
-sec_model_typed0(q, fld) :- class_def(c, q), sec_model_class(c), kind(s, "assignment"), field(s, "left", l),
-    kind(l, "identifier"), text(l, fld), nearest(s, c, scope), field(s, "type", a), sec_typed_ann(a).
-sec_model_typed0(q, fld) :- class_def(c, q), sec_model_class(c), asg(c, fld, v, _), unparen(v, fc),
-    sec_fixed_pattern_call(fc).
+.decl sec_model_typed0(d: doc, q: symbol, fld: symbol) staged
+sec_model_typed0(d, q, fld) :- class_def(c, q), sec_model_class(c), kind(s, "assignment"), field(s, "left", l),
+    kind(l, "identifier"), text(l, fld), nearest(s, c, scope), field(s, "type", a), sec_typed_ann(a), docof(c, d).
+sec_model_typed0(d, q, fld) :- class_def(c, q), sec_model_class(c), asg(c, fld, v, _), unparen(v, fc),
+    sec_fixed_pattern_call(fc), docof(c, d).
 // sec_xmodel_typed(q, fld): model q, or a base of the run, declares fld typed: each model's own fields
 // (sec_model_typed0, in its file) joined to its bases' (sec_class_anc) by the class's qualified name. A model and its
 // bases sit in other files than the routes that read their fields, so it is declared cross_file; symbols only.
-.decl sec_xmodel_typed(q: symbol, fld: symbol) cross_file
-sec_xmodel_typed(q, fld) :- sec_model_typed0(q, fld).
-sec_xmodel_typed(q, fld) :- sec_class_anc(q, b), sec_model_typed0(b, fld).
+.decl sec_xmodel_typed(q: symbol, fld: symbol) cross_file staged
+sec_xmodel_typed(q, fld) :- sec_model_typed0(_, q, fld).
+sec_xmodel_typed(q, fld) :- sec_class_anc(_, q, b), sec_model_typed0(_, b, fld).
 // sec_typed_ann(a): annotation a holds no free text: `Literal[...]`, an Enum class, a number, bool, UUID, date or
 // time, alone or under Optional / `| None` / Annotated, or Annotated with a fixed pattern.
 .decl sec_typed_ann(a: node)
@@ -444,8 +447,8 @@ sec_typed_core(u) :- kind(u, "generic_type"), child(u, h, 0), leaf_name(h, "Lite
 sec_typed_core(u) :- leaf_name(u, n), (n = "int" ; n = "float" ; n = "bool" ; n = "Decimal" ; n = "UUID" ;
     n = "UUID4" ; n = "date" ; n = "datetime" ; n = "time" ; n = "timedelta" ; n = "PositiveInt" ;
     n = "NonNegativeInt" ; n = "conint" ; n = "StrictInt" ; n = "StrictBool").
-sec_typed_core(u) :- sym_of(u, q), docof(u, d), doc(d, p, _), py_names__reads_at(p, m), py_names__ancestor(m, q, b),
-    (b = "enum.Enum" ; b = "enum.IntEnum" ; b = "enum.StrEnum").
+sec_typed_core(u) :- sym_of(u, q), docof(u, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__ancestor(q, _, b), (b = "enum.Enum" ; b = "enum.IntEnum" ; b = "enum.StrEnum").
 
 // ---- taint -------------------------------------------------------------------------------------------------------
 // sec_clean_method(m): methods that answer a bool or a number about their receiver, so their result carries no
@@ -560,9 +563,9 @@ sec_validated_attr("cleaned_data"). sec_validated_attr("validated_data"). sec_va
 // sec_origin(s, what, p, l): source s is `what`, read at line l of file p; a parameter is named for its route. Each
 // function's parameter is one, for a Django view's capture that a URLconf may route to it (sec_xdj_param).
 .decl sec_origin(s: node, what: symbol, p: symbol, l: number)
-sec_origin(s, what, p, l) :- sec_source(s, what), docof(s, d), doc(d, p, _), line(s, l).
-sec_origin(s, "self.kwargs", p, l) :- sec_kwargs_source(s, _), docof(s, d), doc(d, p, _), line(s, l).
-sec_origin(s, cat("route parameter ", x), p, l) :- sec_view_param(_, x, s), docof(s, d), doc(d, p, _), line(s, l).
+sec_origin(s, what, p, l) :- sec_source(s, what), docof(s, d), doc(d, p, _), node_line_number(s, l).
+sec_origin(s, "self.kwargs", p, l) :- sec_kwargs_source(s, _), docof(s, d), doc(d, p, _), node_line_number(s, l).
+sec_origin(s, cat("route parameter ", x), p, l) :- sec_view_param(_, x, s), docof(s, d), doc(d, p, _), node_line_number(s, l).
 // sec_key(s, k): source s's key, `S|<what>|<path>|<s's term>`: what its findings name it by, in every file. By the
 // source's term (pt_tm), never its line: a key is joined and compared across files (sec_xres, sec_xfirst's least key),
 // where a line may not be read (decision 0649); the line reaches a message through sec_src_info only.
@@ -578,12 +581,12 @@ sec_start(e, k) :- sec_source(e, _), sec_key(e, k).
 sec_start(e, g) :- sec_kwargs_source(e, _), sec_kwgate(e, g, _).
 .decl sec_kwgate(e: node, g: symbol, k: symbol)
 sec_kwgate(e, cat("G|kw:", cat(kq, cat("|", k))), k) :- sec_kwargs_source(e, kq), sec_key(e, k).
-sec_gin(g, k) :- sec_kwgate(_, g, k).
-// sec_src_in(k, f): source k sits in the def whose symbol is f (at any depth). sec_src_fn(k, g): g is its nearest.
-.decl sec_src_in(k: symbol, f: symbol)
-sec_src_in(k, fq) :- sec_key(s, k), within(s, g), kind(g, "function_definition"), pt_def(g, fq).
-.decl sec_src_fn(k: symbol, g: symbol)
-sec_src_fn(k, gq) :- sec_key(s, k), nearest(s, g, fdef), pt_def(g, gq).
+sec_gin(d, g, k) :- sec_kwgate(e, g, k), docof(e, d).
+// sec_src_in(d, k, f): source k sits in the def whose symbol is f (at any depth). sec_src_fn(d, k, g): g is its nearest.
+.decl sec_src_in(d: doc, k: symbol, f: symbol)
+sec_src_in(d, k, fq) :- sec_key(s, k), within(s, g), kind(g, "function_definition"), pt_def(g, fq), docof(s, d).
+.decl sec_src_fn(d: doc, k: symbol, g: symbol)
+sec_src_fn(d, k, gq) :- sec_key(s, k), nearest(s, g, fdef), pt_def(g, gq), docof(s, d).
 
 // sec_flavor(fl): the flavors of the including rule (extensible), so sec_porig and sec_rorig name their origins.
 .decl sec_flavor(fl: symbol) extensible
@@ -604,7 +607,7 @@ sec_rorig(c, fl, cat("R|", cat(fl, cat("|", ct)))) :- kind(c, "call"), call_targ
 sec_tainted(e, o) :- sec_start(e, o).
 sec_tainted(e, o) :- sec_stepg(e, a), sec_tainted(a, o).
 sec_tainted(e, g) :- sec_stepq("t", e, a, g), sec_tainted(a, _).
-sec_gin(g, o) :- sec_stepq("t", e, a, g), sec_tainted(a, o).
+sec_gin(d, g, o) :- sec_stepq("t", e, a, g), sec_tainted(a, o), docof(e, d).
 sec_tainted(r, o) :- kind(r, "identifier"), text(r, x), look(r, x, h), sec_bind(h, x, v), sec_tainted(v, o), r != v.
 sec_tainted(r, o) :- sec_porig(r, "t", _, _, o).
 sec_tainted(r, k) :- sec_param_ref(r, g, x), sec_route_param(g, x, p), sec_key(p, k).
@@ -617,7 +620,7 @@ sec_fctx("t", c, o) :- call_arg(c, _, _, a), sec_tainted(a, o).
 // A returned value that its function checked passes nothing out; one a check call of the run may clear, a gate.
 sec_fret("t", g, o) :- sec_tret(g, v), sec_tainted(v, o), !sec_echk_any("sec", v).
 sec_fret("t", g, eg) :- sec_tret(g, v), sec_tainted(v, _), sec_egate("sec", "t", v, eg).
-sec_gin(eg, o) :- sec_tret(g, v), sec_tainted(v, o), sec_egate("sec", "t", v, eg).
+sec_gin(d, eg, o) :- sec_tret(g, v), sec_tainted(v, o), sec_egate("sec", "t", v, eg), docof(v, d).
 .decl sec_tret(g: node, v: node)
 sec_tret(g, v) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fdef), !sec_checked_expr(v).
 
@@ -629,7 +632,7 @@ sec_tret(g, v) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fde
 .decl sec_ffree(fl: symbol) extensible
 .decl sec_froute(fl: symbol, sh: symbol) extensible
 .decl sec_fhit(r: symbol, c: node, o: symbol) extensible
-.decl sec_gin(g: symbol, o: symbol) extensible
+.decl sec_gin(d: doc, g: symbol, o: symbol) extensible staged
 .decl sec_bpass(fl: symbol, c: node, a: node, o: symbol) extensible
 .decl sec_bret(fl: symbol, g: node, o: symbol) extensible
 // sec_call_how(c, how): call c reaches its target through an attribute ("attr": `obj.m(…)`, `self.m(…)`,
@@ -637,121 +640,121 @@ sec_tret(g, v) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fde
 .decl sec_call_how(c: node, how: symbol)
 sec_call_how(c, "attr") :- kind(c, "call"), field(c, "function", f), attr_of(f, _, _).
 sec_call_how(c, "plain") :- kind(c, "call"), field(c, "function", f), !attr_of(f, _, _).
-// sec_pass_at(fl, g, i, k, how, o): a call of this file to the def whose symbol is g passes o, under flavor fl, as
+// sec_pass_at(d, fl, g, i, k, how, o): a call of this file to the def whose symbol is g passes o, under flavor fl, as
 // positional argument i (k "") or keyword argument k (i -1). sec_bpass_at: the same of a yes/no flavor.
-.decl sec_pass_at(fl: symbol, g: symbol, i: number, k: symbol, how: symbol, o: symbol)
-sec_pass_at(fl, gq, i, "", how, o) :- sec_fpass(fl, c, a, o), posarg(c, i, a), call_target(c, gq), sec_call_how(c, how).
-sec_pass_at(fl, gq, -1, k, how, o) :- sec_fpass(fl, c, a, o), call_arg(c, -1, k, a), call_target(c, gq),
-    sec_call_how(c, how).
-.decl sec_bpass_at(fl: symbol, g: symbol, i: number, k: symbol, how: symbol, o: symbol)
-sec_bpass_at(fl, gq, i, "", how, o) :- sec_bpass(fl, c, a, o), posarg(c, i, a), call_target(c, gq), sec_call_how(c, how).
-sec_bpass_at(fl, gq, -1, k, how, o) :- sec_bpass(fl, c, a, o), call_arg(c, -1, k, a), call_target(c, gq),
-    sec_call_how(c, how).
-// sec_ctx_at(fl, c, o), sec_ret_at(fl, g, o), sec_bret_at(fl, g, o): sec_fctx by the call's term, sec_fret and
-// sec_bret by the def's symbol. sec_site(c, g): the call whose term is c may run the def whose symbol is g.
-.decl sec_ctx_at(fl: symbol, c: symbol, o: symbol)
-sec_ctx_at(fl, ct, o) :- sec_fctx(fl, c, o), pt_tm(c, ct).
-.decl sec_ret_at(fl: symbol, g: symbol, o: symbol)
-sec_ret_at(fl, gq, o) :- sec_fret(fl, g, o), pt_def(g, gq).
-.decl sec_bret_at(fl: symbol, g: symbol, o: symbol)
-sec_bret_at(fl, gq, o) :- sec_bret(fl, g, o), pt_def(g, gq).
-.decl sec_site(c: symbol, g: symbol)
-sec_site(ct, gq) :- call_target(c, gq), pt_tm(c, ct).
-// sec_def_param(g, x, i): the def whose symbol is g has parameter x at index i. sec_def_pos(g, how, i, x): a call
+.decl sec_pass_at(d: doc, fl: symbol, g: symbol, i: number, k: symbol, how: symbol, o: symbol) staged
+sec_pass_at(d, fl, gq, i, "", how, o) :- sec_fpass(fl, c, a, o), posarg(c, i, a), call_target(c, gq), sec_call_how(c, how), docof(c, d).
+sec_pass_at(d, fl, gq, -1, k, how, o) :- sec_fpass(fl, c, a, o), call_arg(c, -1, k, a), call_target(c, gq),
+    sec_call_how(c, how), docof(c, d).
+.decl sec_bpass_at(d: doc, fl: symbol, g: symbol, i: number, k: symbol, how: symbol, o: symbol)
+sec_bpass_at(d, fl, gq, i, "", how, o) :- sec_bpass(fl, c, a, o), posarg(c, i, a), call_target(c, gq), sec_call_how(c, how), docof(c, d).
+sec_bpass_at(d, fl, gq, -1, k, how, o) :- sec_bpass(fl, c, a, o), call_arg(c, -1, k, a), call_target(c, gq),
+    sec_call_how(c, how), docof(c, d).
+// sec_ctx_at(d, fl, c, o), sec_ret_at(d, fl, g, o), sec_bret_at(d, fl, g, o): sec_fctx by the call's term, sec_fret and
+// sec_bret by the def's symbol. sec_site(d, c, g): the call whose term is c may run the def whose symbol is g.
+.decl sec_ctx_at(d: doc, fl: symbol, c: symbol, o: symbol) staged
+sec_ctx_at(d, fl, ct, o) :- sec_fctx(fl, c, o), pt_tm(c, ct), docof(c, d).
+.decl sec_ret_at(d: doc, fl: symbol, g: symbol, o: symbol) staged
+sec_ret_at(d, fl, gq, o) :- sec_fret(fl, g, o), pt_def(g, gq), docof(g, d).
+.decl sec_bret_at(d: doc, fl: symbol, g: symbol, o: symbol)
+sec_bret_at(d, fl, gq, o) :- sec_bret(fl, g, o), pt_def(g, gq), docof(g, d).
+.decl sec_site(d: doc, c: symbol, g: symbol) staged
+sec_site(d, ct, gq) :- call_target(c, gq), pt_tm(c, ct), docof(c, d).
+// sec_def_param(d, g, x, i): the def whose symbol is g has parameter x at index i. sec_def_pos(d, g, how, i, x): a call
 // through `how` lands its positional argument i on x: a method's first parameter is the receiver when it is called
 // through an attribute (not a staticmethod), and `__init__`'s when its class is called.
-.decl sec_def_param(g: symbol, x: symbol, i: number)
-sec_def_param(gq, x, i) :- pt_def(g, gq), param(g, x, i).
-.decl sec_def_bound(g: symbol, how: symbol)
-sec_def_bound(gq, "attr") :- pt_def(g, gq), kind(g, "function_definition"), nearest(g, k, scope),
-    kind(k, "class_definition"), !sec_static(g).
-sec_def_bound(gq, "plain") :- pt_def(g, gq), def_name(g, "__init__").
+.decl sec_def_param(d: doc, g: symbol, x: symbol, i: number)
+sec_def_param(d, gq, x, i) :- pt_def(g, gq), param(g, x, i), docof(g, d).
+.decl sec_def_bound(d: doc, g: symbol, how: symbol)
+sec_def_bound(d, gq, "attr") :- pt_def(g, gq), kind(g, "function_definition"), nearest(g, k, scope),
+    kind(k, "class_definition"), !sec_static(g), docof(g, d).
+sec_def_bound(d, gq, "plain") :- pt_def(g, gq), def_name(g, "__init__"), docof(g, d).
 .decl sec_static(g: node)
 sec_static(g) :- decorator(g, e), text(e, "staticmethod").
-.decl sec_def_pos(g: symbol, how: symbol, i: number, x: symbol)
-sec_def_pos(gq, how, i, x) :- sec_def_bound(gq, how), sec_def_param(gq, x, n), i = n - 1, i >= 0.
-sec_def_pos(gq, how, i, x) :- sec_def_param(gq, x, i), (how = "attr" ; how = "plain"), !sec_def_bound(gq, how).
+.decl sec_def_pos(d: doc, g: symbol, how: symbol, i: number, x: symbol)
+sec_def_pos(d, gq, how, i, x) :- sec_def_bound(d, gq, how), sec_def_param(d, gq, x, n), i = n - 1, i >= 0.
+sec_def_pos(d, gq, how, i, x) :- sec_def_param(d, gq, x, i), (how = "attr" ; how = "plain"), !sec_def_bound(d, gq, how).
 
 // The cross-file part: each relation below joins files by symbols alone (a call's term, a def's symbol, a source's
 // key), on purpose, so each is declared cross_file; none holds a node.
 // sec_xres(o, k): origin o stands for source key k.
-.decl sec_xres(o: symbol, k: symbol) cross_file
+.decl sec_xres(o: symbol, k: symbol) cross_file staged
 sec_xres(o, o) :- sec_xorig(o), prefix("S|", o).
 sec_xres(cat("P|", cat(fl, cat("|", cat(gq, cat("|", x))))), k) :- sec_xparam(fl, gq, x, k).
 sec_xres(cat("R|", cat(fl, cat("|", ct))), k) :- sec_xcret(fl, ct, k).
-sec_xres(g, k) :- sec_gin(g, o), match("G\\|(?<c>[^|]*)\\|.*", g), sec_xcond(c), sec_xres(o, k).
+sec_xres(g, k) :- sec_gin(_, g, o), match("G\\|(?<c>[^|]*)\\|.*", g), sec_xcond(c), sec_xres(o, k).
 // sec_xorig(o): the origins each file hands on, so a source's key resolves to itself. Extensible: a rule adds the
 // origins it resolves otherwise.
-.decl sec_xorig(o: symbol) cross_file extensible
-sec_xorig(o) :- sec_pass_at(_, _, _, _, _, o).
-sec_xorig(o) :- sec_ctx_at(_, _, o).
-sec_xorig(o) :- sec_ret_at(_, _, o).
-sec_xorig(o) :- sec_hit_at(_, _, o).
-sec_xorig(o) :- sec_gin(_, o).
+.decl sec_xorig(o: symbol) cross_file staged extensible
+sec_xorig(o) :- sec_pass_at(_, _, _, _, _, _, o).
+sec_xorig(o) :- sec_ctx_at(_, _, _, o).
+sec_xorig(o) :- sec_ret_at(_, _, _, o).
+sec_xorig(o) :- sec_hit_at(_, _, _, o).
+sec_xorig(o) :- sec_gin(_, _, o).
 // sec_xparam(fl, g, x, k): parameter x of def g holds source k under flavor fl: some call passes it, or a Django
 // URLconf captures it (sec_xdj_param) and the flavor takes its shape (sec_froute). Extensible: a rule adds the
 // parameters it reads otherwise.
-.decl sec_xparam(fl: symbol, g: symbol, x: symbol, k: symbol) cross_file extensible
-sec_xparam(fl, gq, x, k) :- sec_pass_at(fl, gq, i, "", how, o), i >= 0, sec_def_pos(gq, how, i, x), sec_xres(o, k).
-sec_xparam(fl, gq, x, k) :- sec_pass_at(fl, gq, -1, x, _, o), sec_def_param(gq, x, _), sec_xres(o, k).
+.decl sec_xparam(fl: symbol, g: symbol, x: symbol, k: symbol) cross_file staged extensible
+sec_xparam(fl, gq, x, k) :- sec_pass_at(_, fl, gq, i, "", how, o), i >= 0, sec_def_pos(_, gq, how, i, x), sec_xres(o, k).
+sec_xparam(fl, gq, x, k) :- sec_pass_at(_, fl, gq, -1, x, _, o), sec_def_param(_, gq, x, _), sec_xres(o, k).
 sec_xparam(fl, gq, x, k) :- sec_xdj_param(gq, x, k, sh), sec_froute(fl, sh).
 // sec_xret(fl, g, k): def g returns source k under flavor fl.
-.decl sec_xret(fl: symbol, g: symbol, k: symbol) cross_file
-sec_xret(fl, gq, k) :- sec_ret_at(fl, gq, o), sec_xres(o, k).
+.decl sec_xret(fl: symbol, g: symbol, k: symbol) cross_file staged
+sec_xret(fl, gq, k) :- sec_ret_at(_, fl, gq, o), sec_xres(o, k).
 // sec_xcret(fl, c, k): call c returns source k under flavor fl: its target returns it, and is no validator
 // (sec_validator_def), and c passed k in (sec_fctx), or the target read k itself (sec_xown), or the flavor's return
 // is every call's (sec_ffree).
-.decl sec_xcret(fl: symbol, c: symbol, k: symbol) cross_file
-sec_xcret(fl, ct, k) :- sec_site(ct, gq), sec_xret(fl, gq, k), !sec_validator_def(gq), sec_ctx_at(fl, ct, o),
+.decl sec_xcret(fl: symbol, c: symbol, k: symbol) cross_file staged
+sec_xcret(fl, ct, k) :- sec_site(_, ct, gq), sec_xret(fl, gq, k), !sec_validator_def(gq), sec_ctx_at(_, fl, ct, o),
     sec_xres(o, k).
-sec_xcret(fl, ct, k) :- sec_site(ct, gq), sec_xret(fl, gq, k), !sec_validator_def(gq), sec_xown(gq, k).
-sec_xcret(fl, ct, k) :- sec_site(ct, gq), sec_xret(fl, gq, k), !sec_validator_def(gq), sec_ffree(fl).
+sec_xcret(fl, ct, k) :- sec_site(_, ct, gq), sec_xret(fl, gq, k), !sec_validator_def(gq), sec_xown(gq, k).
+sec_xcret(fl, ct, k) :- sec_site(_, ct, gq), sec_xret(fl, gq, k), !sec_validator_def(gq), sec_ffree(fl).
 // sec_xown(g, k): source k is read in g, or in a function g calls, not handed to g by a caller.
-.decl sec_xown(g: symbol, k: symbol) cross_file
-sec_xown(gq, k) :- sec_xret(_, gq, k), sec_src_in(k, gq).
-sec_xown(gq, k) :- sec_xret(_, gq, k), sec_xreach(gq, hq), sec_src_in(k, hq).
-// sec_xreach(g, h): g, which returns a tainted value, may call h, directly or not (python/calls' calls).
-.decl sec_xreach(g: symbol, h: symbol) cross_file
-sec_xreach(gq, hq) :- sec_ret_at(_, gq, _), calls(gq, hq).
-sec_xreach(gq, h2) :- sec_xreach(gq, hq), calls(hq, h2).
+.decl sec_xown(g: symbol, k: symbol) cross_file staged
+sec_xown(gq, k) :- sec_xret(_, gq, k), sec_src_in(_, k, gq).
+sec_xown(gq, k) :- sec_xret(_, gq, k), sec_xreach(gq, hq), sec_src_in(_, k, hq).
+// sec_xreach(g, h): g, which returns a tainted value, may call h, directly or not (sec_calls_at).
+.decl sec_xreach(g: symbol, h: symbol) cross_file staged
+sec_xreach(gq, hq) :- sec_ret_at(_, _, gq, _), sec_calls_at(_, gq, hq).
+sec_xreach(gq, h2) :- sec_xreach(gq, hq), sec_calls_at(_, hq, h2).
 // sec_xcond(c): condition c of a gate `G|c|…` holds: `kw:<q>` a URLconf routes class q (or a subclass) with a text
 // capture; `ty:<q>:<f>` model q's field f is no typed one; `n:<r>:<h>:<x>` no check call of the run that rule r reads
 // for name x in scope h (its term) is a check; `e:<r>:<e>` the same for value site e. Extensible: a rule adds its own.
-.decl sec_xcond(c: symbol) cross_file extensible
-sec_xcond(c) :- sec_xcondq(c), match("kw:(?<kq>.*)", c), sec_url_kwclass(kq).
+.decl sec_xcond(c: symbol) cross_file staged extensible
+sec_xcond(c) :- sec_xcondq(c), match("kw:(?<kq>.*)", c), sec_url_kwclass(_, kq).
 sec_xcond(c) :- sec_xcondq(c), match("ty:(?<q>[^:]*):(?<fld>.*)", c), !sec_xmodel_typed(q, fld).
 sec_xcond(c) :- sec_xcondq(c), match("n:(?<r>[^:]*):(?<ht>[^:]*):(?<x>.*)", c), !sec_xnchk(r, ht, x).
 sec_xcond(c) :- sec_xcondq(c), match("e:(?<r>[^:]*):(?<et>.*)", c), !sec_xechk(r, et).
 // sec_xcondq(c): the gates' conditions.
-.decl sec_xcondq(c: symbol) cross_file
-sec_xcondq(c) :- sec_gin(g, _), match("G\\|(?<c>[^|]*)\\|.*", g).
+.decl sec_xcondq(c: symbol) cross_file staged
+sec_xcondq(c) :- sec_gin(_, g, _), match("G\\|(?<c>[^|]*)\\|.*", g).
 
 // Yes/no flavors (a value is an HTTP client, a queryset, True): sec_bres(o) holds for origin o, `T` (yes here), a
 // parameter's `P|…` or a call's `R|…`, by the same mapping as sec_xparam. Extensible: a rule adds origins of its
 // own (a name another file defines).
-.decl sec_bres(o: symbol) cross_file extensible
+.decl sec_bres(o: symbol) cross_file staged extensible
 sec_bres("T").
 sec_bres(cat("P|", cat(fl, cat("|", cat(gq, cat("|", x)))))) :- sec_bxparam(fl, gq, x).
-sec_bres(cat("R|", cat(fl, cat("|", ct)))) :- sec_site(ct, gq), sec_bxret(fl, gq).
+sec_bres(cat("R|", cat(fl, cat("|", ct)))) :- sec_site(_, ct, gq), sec_bxret(fl, gq).
 // Extensible: a rule adds the parameters it fills otherwise (a `**kwargs` given a keyword).
-.decl sec_bxparam(fl: symbol, g: symbol, x: symbol) cross_file extensible
-sec_bxparam(fl, gq, x) :- sec_bpass_at(fl, gq, i, "", how, o), i >= 0, sec_def_pos(gq, how, i, x), sec_bres(o).
-sec_bxparam(fl, gq, x) :- sec_bpass_at(fl, gq, -1, x, _, o), sec_def_param(gq, x, _), sec_bres(o).
-.decl sec_bxret(fl: symbol, g: symbol) cross_file
-sec_bxret(fl, gq) :- sec_bret_at(fl, gq, o), sec_bres(o).
+.decl sec_bxparam(fl: symbol, g: symbol, x: symbol) cross_file staged extensible
+sec_bxparam(fl, gq, x) :- sec_bpass_at(_, fl, gq, i, "", how, o), i >= 0, sec_def_pos(_, gq, how, i, x), sec_bres(o).
+sec_bxparam(fl, gq, x) :- sec_bpass_at(_, fl, gq, -1, x, _, o), sec_def_param(_, gq, x, _), sec_bres(o).
+.decl sec_bxret(fl: symbol, g: symbol) cross_file staged
+sec_bxret(fl, gq) :- sec_bret_at(_, fl, gq, o), sec_bres(o).
 
-// A rule's findings. sec_hit_at(r, c, o): rule r's sink, the node whose term is c, takes origin o. sec_xhit(r, c, k):
+// A rule's findings. sec_hit_at(d, r, c, o): rule r's sink, the node whose term is c, takes origin o. sec_xhit(r, c, k):
 // it takes source k (sec_xdrop: a source the rule leaves alone). sec_xfirst(r, c, k): k is the least such key, so one
 // sink is reported once: by label, path, then the source's term (its scope and place there), not its line, which no
 // cross-file rule compares (sec_key).
-.decl sec_hit_at(r: symbol, c: symbol, o: symbol)
-sec_hit_at(r, ct, o) :- sec_fhit(r, c, o), pt_tm(c, ct).
-.decl sec_xdrop(r: symbol, k: symbol) cross_file extensible
-.decl sec_xhit(r: symbol, c: symbol, k: symbol) cross_file
-sec_xhit(r, ct, k) :- sec_hit_at(r, ct, o), sec_xres(o, k), !sec_xdrop(r, k).
-.decl sec_xfirst(r: symbol, c: symbol, k: symbol) cross_file
+.decl sec_hit_at(d: doc, r: symbol, c: symbol, o: symbol) staged
+sec_hit_at(d, r, ct, o) :- sec_fhit(r, c, o), pt_tm(c, ct), docof(c, d).
+.decl sec_xdrop(r: symbol, k: symbol) cross_file staged extensible
+.decl sec_xhit(r: symbol, c: symbol, k: symbol) cross_file staged
+sec_xhit(r, ct, k) :- sec_hit_at(_, r, ct, o), sec_xres(o, k), !sec_xdrop(r, k).
+.decl sec_xfirst(r: symbol, c: symbol, k: symbol) cross_file staged
 sec_xfirst(r, ct, k) :- sec_xhit(r, ct, k), !sec_xlater(r, ct, k).
-.decl sec_xlater(r: symbol, c: symbol, k: symbol) cross_file
+.decl sec_xlater(r: symbol, c: symbol, k: symbol) cross_file staged
 sec_xlater(r, ct, k) :- sec_xhit(r, ct, k), sec_xhit(r, ct, k2), k2 < k.
 
 // ---- validation --------------------------------------------------------------------------------------------------
@@ -780,16 +783,16 @@ sec_runner_name("check_output"). sec_runner_name("check_call"). sec_runner_name(
 // its own clauses (from its sink calls, never from its taint), so a validator-named function that itself runs the
 // command, opens the file or sends the request (`check_disk(path)` running `df`) is never that rule's check. A sink
 // may wait on what other files say (an HTTP client a helper returns), so it is declared cross_file: by symbol.
-.decl sec_sink_fn(g: symbol) cross_file extensible
-// sec_sink_reach(g): g holds a sink, or calls a function that does (python/calls' calls, by symbol).
-.decl sec_sink_reach(g: symbol) cross_file
+.decl sec_sink_fn(g: symbol) cross_file staged extensible
+// sec_sink_reach(g): g holds a sink, or calls a function that does (sec_calls_at, by symbol).
+.decl sec_sink_reach(g: symbol) cross_file staged
 sec_sink_reach(gq) :- sec_sink_fn(gq).
-sec_sink_reach(gq) :- calls(gq, hq), sec_sink_reach(hq).
+sec_sink_reach(gq) :- sec_calls_at(_, gq, hq), sec_sink_reach(hq).
 // sec_validator_def(g): the def whose symbol is g is named like a check and reaches no sink.
-.decl sec_validator_defq(g: symbol)
-sec_validator_defq(gq) :- sec_validator_named(g), pt_def(g, gq).
-.decl sec_validator_def(g: symbol) cross_file
-sec_validator_def(gq) :- sec_validator_defq(gq), !sec_sink_reach(gq).
+.decl sec_validator_defq(d: doc, g: symbol) staged
+sec_validator_defq(d, gq) :- sec_validator_named(g), pt_def(g, gq), docof(g, d).
+.decl sec_validator_def(g: symbol) cross_file staged
+sec_validator_def(gq) :- sec_validator_defq(_, gq), !sec_sink_reach(gq).
 // sec_format_only(c): call c checks a value's format or type, not where it points: Django's `URLValidator` (built in
 // the call, or a name bound to one), the `validators` package's url/domain checks, pydantic's `TypeAdapter(...)
 // .validate_python/json` (an `HttpUrl` is any URL). A format check is no allow-list, so these never count.
@@ -880,23 +883,23 @@ sec_ngate(r, fl, h, x, cat("G|n:", cat(r, cat(":", cat(ht, cat(":", cat(x, cat("
 sec_egate(r, fl, e, cat("G|e:", cat(r, cat(":", cat(et, cat("|", fl)))))) :- sec_echk_any(r, e), pt_tm(e, et),
     sec_flavor(fl).
 // sec_ntok(r, h, x, t), sec_etok(r, e, t): those checks by the scope's or the site's term.
-.decl sec_ntok(r: symbol, h: symbol, x: symbol, t: symbol)
-sec_ntok(r, ht, x, t) :- sec_nchk_c(r, h, x, t), pt_tm(h, ht).
-.decl sec_etok(r: symbol, e: symbol, t: symbol)
-sec_etok(r, et, t) :- sec_echk_c(r, e, t), pt_tm(e, et).
-// sec_chk_tok(t): the tokens of this file's check calls of the run.
-.decl sec_chk_tok(t: symbol)
-sec_chk_tok(t) :- sec_check_cond(_, t).
+.decl sec_ntok(d: doc, r: symbol, h: symbol, x: symbol, t: symbol)
+sec_ntok(d, r, ht, x, t) :- sec_nchk_c(r, h, x, t), pt_tm(h, ht), docof(h, d).
+.decl sec_etok(d: doc, r: symbol, e: symbol, t: symbol)
+sec_etok(d, r, et, t) :- sec_echk_c(r, e, t), pt_tm(e, et), docof(e, d).
+// sec_chk_tok(d, t): the tokens of this file's check calls of the run.
+.decl sec_chk_tok(d: doc, t: symbol) staged
+sec_chk_tok(d, t) :- sec_check_cond(c, t), docof(c, d).
 // sec_xchk(t): token t is a check: `v:<c>` the check call c reaches no sink of the rule. Extensible: a rule adds its
 // own kinds of tokens.
-.decl sec_xchk(t: symbol) cross_file extensible
-sec_xchk(t) :- sec_chk_tok(t), match("v:(?<ct>.*)", t), !sec_xruns_sink(ct).
-.decl sec_xruns_sink(c: symbol) cross_file
-sec_xruns_sink(ct) :- sec_site(ct, gq), sec_sink_reach(gq).
-.decl sec_xnchk(r: symbol, h: symbol, x: symbol) cross_file
-sec_xnchk(r, ht, x) :- sec_ntok(r, ht, x, t), sec_xchk(t).
-.decl sec_xechk(r: symbol, e: symbol) cross_file
-sec_xechk(r, et) :- sec_etok(r, et, t), sec_xchk(t).
+.decl sec_xchk(t: symbol) cross_file staged extensible
+sec_xchk(t) :- sec_chk_tok(_, t), match("v:(?<ct>.*)", t), !sec_xruns_sink(ct).
+.decl sec_xruns_sink(c: symbol) cross_file staged
+sec_xruns_sink(ct) :- sec_site(_, ct, gq), sec_sink_reach(gq).
+.decl sec_xnchk(r: symbol, h: symbol, x: symbol) cross_file staged
+sec_xnchk(r, ht, x) :- sec_ntok(_, r, ht, x, t), sec_xchk(t).
+.decl sec_xechk(r: symbol, e: symbol) cross_file staged
+sec_xechk(r, et) :- sec_etok(_, r, et, t), sec_xchk(t).
 
 // ---- strings built from client data -----------------------------------------------------------------------------
 // sec_build(e, a): e is a string built with a's value spliced into it.
@@ -1023,8 +1026,8 @@ sec_staff_base("braces.views.StaffuserRequiredMixin"). sec_staff_base("braces.vi
 // `&` with such an operand. Never under `|` or `~`: `IsAdminUser | IsAuthenticated` lets any user in.
 .decl sec_admin_perm(e: node)
 sec_admin_perm(e) :- unparen(e, i), sym_of(i, "rest_framework.permissions.IsAdminUser").
-sec_admin_perm(e) :- unparen(e, i), sym_of(i, q), docof(i, d), doc(d, p, _), py_names__reads_at(p, m),
-    py_names__ancestor(m, q, "rest_framework.permissions.IsAdminUser").
+sec_admin_perm(e) :- unparen(e, i), sym_of(i, q), docof(i, d), doc(d, p, _), py_names__asked_at(p, k),
+    py_names__denotes(k, q), py_names__ancestor(q, _, "rest_framework.permissions.IsAdminUser").
 sec_admin_perm(e) :- unparen(e, b), kind(b, "binary_operator"), op(b, "&"), (field(b, "left", x) ; field(b, "right", x)),
     sec_admin_perm(x).
 .decl sec_admin_decorator(e: node)
@@ -1057,20 +1060,20 @@ sec_admin_dep(e) :- sec_dep(e), (sec_arg(e, 0, _, f) ; sec_arg(e, -1, "dependenc
     (icontains("admin", n) ; icontains("superuser", n) ; icontains("staff", n)).
 // The same by symbol, for the cross-file part: sec_staff_q(q) class q is staff-only by its own body;
 // sec_admin_q(g) def g by its own; sec_method_q(g, q) def g is a method of class q.
-.decl sec_staff_q(q: symbol)
-sec_staff_q(q) :- sec_staff_own(k), class_def(k, q).
-.decl sec_admin_q(g: symbol)
-sec_admin_q(gq) :- sec_admin_own(g), pt_def(g, gq).
-.decl sec_method_q(g: symbol, q: symbol)
-sec_method_q(gq, q) :- kind(g, "function_definition"), nearest(g, k, scope), class_def(k, q), pt_def(g, gq).
+.decl sec_staff_q(d: doc, q: symbol) staged
+sec_staff_q(d, q) :- sec_staff_own(k), class_def(k, q), docof(k, d).
+.decl sec_admin_q(d: doc, g: symbol) staged
+sec_admin_q(d, gq) :- sec_admin_own(g), pt_def(g, gq), docof(g, d).
+.decl sec_method_q(d: doc, g: symbol, q: symbol)
+sec_method_q(d, gq, q) :- kind(g, "function_definition"), nearest(g, k, scope), class_def(k, q), pt_def(g, gq), docof(g, d).
 // sec_xstaff(q): class q is staff-only, by its own body or a base's of the run (sec_class_anc in q's file); a base's
 // body sits in another file, so it is declared cross_file, by class symbol.
-.decl sec_xstaff(q: symbol) cross_file
-sec_xstaff(q) :- sec_staff_q(q).
-sec_xstaff(q) :- sec_class_anc(q, b), sec_staff_q(b).
+.decl sec_xstaff(q: symbol) cross_file staged
+sec_xstaff(q) :- sec_staff_q(_, q).
+sec_xstaff(q) :- sec_class_anc(_, q, b), sec_staff_q(_, b).
 // sec_xadmin_fn(g): the def whose symbol is g serves staff only. sec_xadmin_src(k): source k is read in one.
-.decl sec_xadmin_fn(g: symbol) cross_file
-sec_xadmin_fn(gq) :- sec_admin_q(gq).
-sec_xadmin_fn(gq) :- sec_method_q(gq, q), sec_xstaff(q).
-.decl sec_xadmin_src(k: symbol) cross_file
-sec_xadmin_src(k) :- sec_src_fn(k, gq), sec_xadmin_fn(gq).
+.decl sec_xadmin_fn(g: symbol) cross_file staged
+sec_xadmin_fn(gq) :- sec_admin_q(_, gq).
+sec_xadmin_fn(gq) :- sec_method_q(_, gq, q), sec_xstaff(q).
+.decl sec_xadmin_src(k: symbol) cross_file staged
+sec_xadmin_src(k) :- sec_src_fn(_, k, gq), sec_xadmin_fn(gq).

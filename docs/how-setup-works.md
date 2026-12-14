@@ -93,7 +93,7 @@ pack that fits is shown.
 <summary>What the recommendation shows</summary>
 
 - Each fit shows its rule count, why it matched and the folder it would be added in.
-- The agents to connect ("Will connect to: …"; `--agents` names others).
+- The agents to connect ("Will connect to: …"; `--agents` names others; `--agents none` connects none).
 - Pack rules that start on, start off or take options from the repository's own lint config, so the packs run the
   rules its linters run ([The repository's own lint config](rule-scoping.md#the-repositorys-own-lint-config)).
 - With no match, no pack is offered; the repository can still start and add packs in the dashboard later.
@@ -114,8 +114,9 @@ repository. Other repositories stay off.
 <details>
 <summary>What each coding agent gets</summary>
 
-Set-up connects all agents found, unless `--agents` names others. It starts every checkout of the repository not
-stopped on its own, this one included.
+Set-up connects all agents found, unless `--agents` names others. `--agents none` connects none and leaves every
+agent's config as it is, for a script or a throwaway Rerail home; `rerail install --agents <ids>` connects one later.
+It starts every checkout of the repository not stopped on its own, this one included.
 
 Registrations point at `~/.rerail/current`, so hooks follow an update unchanged. `rerail update` re-registers only
 agents already connected, to bring the new version's commands and skills.
@@ -339,7 +340,8 @@ with one command per answer. Answer flags:
 
 - `--answer <allow|decline|yes|other-folder|pick-myself|start|choose|not-now|folder|skip>`
 - `--repo <folder>`
-- `--agents <ids>` (`omp,pi,claude-code,codex,cursor`): works on its own or with any answer; no question asks for it.
+- `--agents <ids>` (`omp,pi,claude-code,codex,cursor`), or `none`: works on its own or with any answer; no question
+  asks for it.
 - `--packs <id@version,…>`: the exact versions an answer installs; a third party's pack by its package name
   (`@acme/rerail-pack-sql@1.0.0`); `none` for none.
 - `--allow-sessions`: the yes to reading sessions, without using up `--answer`. Never in an answer command: the run
@@ -646,9 +648,9 @@ database before the now-active version, to put back by hand (see [Database compa
 
 Policy evaluation caches parsed files and results in a content store; where the package lives, not a flag, picks which one.
 
-The managed installation uses `~/.cache/rerail/content-v5.sqlite`, and on Windows `%USERPROFILE%\AppData\Local\rerail\content-v5.sqlite`, out of
+The managed installation uses `~/.cache/rerail/content-v11.sqlite`, and on Windows `%USERPROFILE%\AppData\Local\rerail\content-v11.sqlite`, out of
 a roaming profile's reach (earlier releases kept it in `~/.cache/rerail` there too; the uninstall removes that copy); a
-build from a Git checkout uses `<checkout>/.rerail/content-v5.sqlite`. `RERAIL_CONTENT_STORE_PATH` overrides either location.
+build from a Git checkout uses `<checkout>/.rerail/content-v11.sqlite`. `RERAIL_CONTENT_STORE_PATH` overrides either location.
 
 Rerail 0.2.0, first published as 0.2.1, moved the store from `content-v1.sqlite` to `content-v5.sqlite`, so the first run after updating from an
 earlier version rebuilds it. The old file (with its `-wal` and `-shm`) is no longer read and stays beside the new one
@@ -658,9 +660,9 @@ until you delete it; the managed installation's goes when `rerail install --remo
 <summary>Which store a build uses</summary>
 
 - **Managed installation** (a package under `~/.rerail/versions/<version>/` or `$RERAIL_HOME/versions/`, normally
-  loaded through `current`): owns the machine-wide `~/.cache/rerail/content-v5.sqlite`.
+  loaded through `current`): owns the machine-wide `~/.cache/rerail/content-v11.sqlite`.
 - **Any build from a Git checkout** (source, `dist/`, tests, benchmarks, every worktree):
-  `<checkout>/.rerail/content-v5.sqlite` (`.rerail/` is gitignored), so a checkout on a newer store schema never
+  `<checkout>/.rerail/content-v11.sqlite` (`.rerail/` is gitignored), so a checkout on a newer store schema never
   changes the store the installed version reads.
 - **Neither** (say, an `npx` copy, or a package `npm install` put in a folder of its own): no store, so no code rule
   runs. The daemon reports its engine unavailable with the reason: `rerail status` prints it and exits 5, the session

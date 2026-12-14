@@ -203,7 +203,7 @@ fn decode(src: &[u8], at: usize) -> Option<(u32, usize)> {
 
 pub struct Lexer<'s> {
     pub src: &'s [u8],
-    blocks: Blocks<'s>,
+    blocks: Blocks,
 }
 
 impl<'s> Lexer<'s> {
@@ -677,7 +677,7 @@ impl<'s> Lexer<'s> {
                 _ => break,
             }
         }
-        if i == s + 1 || class {
+        if i == s + 1 || class || matches!(self.at(i + 1), b'/' | b'*') {
             return refuse;
         }
         let pattern_end = i;
@@ -751,6 +751,9 @@ impl<'s> Lexer<'s> {
     pub fn jsx_name_end(&self, s: usize) -> R<(usize, bool)> {
         let c = self.at(s);
         if !(c.is_ascii_alphabetic() || c == b'_' || c == b'$') {
+            if c < 0x80 && c != b'\\' {
+                return Ok((s, false));
+            }
             return Ok((self.name_end(s)?, false));
         }
         let w = self.blocks.word_end(s);

@@ -113,10 +113,10 @@ vns_in(p, "math-text") :- vns(p, "math"), vel_name(p, x), vmath_text_point(x).
 vns_in(p, "html") :- vns(p, "math"), vel_name(p, "annotation-xml"), vannotation_html(p).
 vns_in(p, "math-annotation") :- vns(p, "math"), vel_name(p, "annotation-xml"), !vannotation_html(p).
 vns_in(p, "math") :- vns(p, "math"), vel_name(p, x), !vmath_text_point(x), x != "annotation-xml".
-// vns_step(e, c, n): element e, in insertion context c, is in namespace n. Keyed by the element, not by its name over
-// every file's names: a table of those would read every file (decision 0652).
+// vns_step(e, c, n): element e, in insertion context c, is in namespace n. Keyed by the element, not its name
+// (decision 0677).
 .decl vns_step(e: node, c: symbol, n: symbol)
-vns_step(e, c, n) :- vel_name(e, x), (c = "html" ; c = "math-text", x != "mglyph", x != "malignmark"),
+vns_step(e, c, n) :- (c = "html" ; c = "math-text"), vel_name(e, x), (c = "html" ; x != "mglyph", x != "malignmark"),
     (x = "svg", n = "svg" ; x = "math", n = "math" ; x != "svg", x != "math", n = "html").
 vns_step(e, "math-text", "math") :- vel_name(e, x), (x = "mglyph" ; x = "malignmark").
 vns_step(e, "svg", "svg") :- vel_name(e, _).

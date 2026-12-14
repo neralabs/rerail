@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/slow-join.rerail",
+      "content": ".decl names(p: symbol)\n.decl up(q: symbol, p: symbol)\nup(q, p) :- up(q, c), names(p), prefix(cat(c, \".\"), p).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/fast-join.rerail",
+      "content": ".decl names(p: symbol)\n.decl names_by_parent(c: symbol, p: symbol)\nnames_by_parent(c, p) :- names(p), split_dot(p, c, _).\n.decl up(q: symbol, p: symbol)\nup(q, p) :- up(q, c), names_by_parent(c, p).\n"
+    }
+  ]
+}

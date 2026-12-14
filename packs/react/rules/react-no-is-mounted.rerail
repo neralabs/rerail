@@ -1,4 +1,5 @@
 .policy "react-no-is-mounted" revision 2
+.engine "0.3.0"
 .description "Avoid this.isMounted() in components; it is deprecated, so cancel pending work when the component unmounts instead."
 .language typescript
 .mode steer

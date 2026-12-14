@@ -15,26 +15,43 @@
 //! threads), one submission a batch on each other lane. Every lane runs at the same time, and the [`score`] board
 //! counts every job. Every lane's output is the reference's, exactly: the tests compare them.
 
+pub mod blocks;
 pub mod budget;
 pub mod col;
 pub mod cost_model;
 pub mod cpu;
 pub mod exec;
 pub mod forms;
+pub mod join_model;
 pub mod kernel;
 pub mod lanes;
+pub mod models;
+pub mod policy_model;
 pub mod price;
+pub mod program_steps;
 pub mod rows;
 pub mod score;
 pub mod sharded;
 pub mod stream;
 pub mod sql;
 
-#[cfg(all(feature = "sme", target_os = "macos", target_arch = "aarch64"))]
+#[cfg(sme_lane)]
 pub mod sme;
-pub mod upkeep;
 
-#[cfg(all(feature = "gpu", target_os = "macos"))]
+/// The SME lane where this build has it (`sme_lane`: macOS on Apple silicon, with a C compiler that knows the M4)
+/// and the CPU has SME2; else none. Crates above read it here, as they cannot read the build's cfg.
+pub fn sme_backend() -> Option<std::sync::Arc<dyn exec::Backend>> {
+    #[cfg(sme_lane)]
+    return sme::backend();
+    #[cfg(not(sme_lane))]
+    None
+}
+pub mod upkeep;
+/// The kernels' test inputs, shared with the lanes registered above (rerail-accel-gpu's tests).
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod workloads;
+
+#[cfg(gpu_lane)]
 pub mod gpu;
 
 #[cfg(all(feature = "ane", target_os = "macos"))]

@@ -1,4 +1,5 @@
 .policy "eslint-one-var" revision 4
+.engine "0.3.0"
 .description "Combine var, let and const declarations into one statement per kind in each scope, instead of declaring them across several statements."
 .language typescript
 .mode steer
@@ -50,17 +51,17 @@ plain(d) :- declarator(d, v, _), !require_call(v).
 
 // ---- findings ------------------------------------------------------------------------------------------------
 // Each sits on the declaration's keyword, one per declaration whichever classes of declarator it is about.
-.violation COMBINE(at: span, k: symbol) code "one-var"
+.violation COMBINE(at: match, k: symbol) code "one-var"
     "Combine this with the previous '{k}' statement."
     suppress eslint "one-var"
     suppress oxlint "one-var"
     suppress biome "lint/style/useSingleVarDeclarator"
-.violation SPLIT(at: span, k: symbol) code "one-var"
+.violation SPLIT(at: match, k: symbol) code "one-var"
     "Split '{k}' declarations into multiple statements."
     suppress eslint "one-var"
     suppress oxlint "one-var"
     suppress biome "lint/style/useSingleVarDeclarator"
-.violation SPLIT_REQUIRES(at: span, k: symbol) code "one-var"
+.violation SPLIT_REQUIRES(at: match, k: symbol) code "one-var"
     "Move the require() calls into their own '{k}' statement, separate from other variables."
     suppress eslint "one-var"
     suppress oxlint "one-var"
@@ -101,7 +102,7 @@ at(d, o) :- group(d, _, _), node(_, d, _, o, _).
 first1(s, k, e) :- group(_, s, k), o = min j : { group(x, s, k), claims(x, _), at(x, j) }, group(e, s, k), at(e, o).
 .decl claim1(s: node, k: symbol, c: symbol, e: node)
 claim1(s, k, c, e) :- first1(s, k, e), claims(e, c).
-.decl has1(s: node, k: symbol, c: symbol)
+.decl has1(s: node, k: symbol, c: symbol) no_inline
 has1(s, k, c) :- claim1(s, k, c, _).
 .decl hit1(d: node)
 hit1(d) :- group(d, s, k), conflict(d, c), has1(s, k, c).
@@ -112,7 +113,7 @@ first2(s, k, e) :- next2(s, k, _), o = min j : { next2(s, k, x), at(x, j) }, nex
 .decl claim2(s: node, k: symbol, c: symbol, e: node)
 claim2(s, k, c, e) :- claim1(s, k, c, e).
 claim2(s, k, c, e) :- first2(s, k, e), claims(e, c), !has1(s, k, c).
-.decl has2(s: node, k: symbol, c: symbol)
+.decl has2(s: node, k: symbol, c: symbol) no_inline
 has2(s, k, c) :- claim2(s, k, c, _).
 .decl hit2(d: node)
 hit2(d) :- group(d, s, k), conflict(d, c), has2(s, k, c).

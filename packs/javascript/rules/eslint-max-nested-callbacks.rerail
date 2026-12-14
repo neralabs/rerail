@@ -1,4 +1,5 @@
 .policy "eslint-max-nested-callbacks" revision 3
+.engine "0.3.0"
 .description "Avoid nesting callbacks more than 10 deep; flatten them with named functions, promises or async/await."
 .language typescript
 .mode steer

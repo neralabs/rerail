@@ -1,4 +1,5 @@
 .policy "ruff-pyi059-generic-not-last-base-class" revision 2
+.engine "0.3.0"
 .description "Put Generic last in a class's list of base classes; earlier in the list it can give the class an unexpected method resolution order."
 .language python
 .mode steer

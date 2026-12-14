@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/blocks/src/maps.rs",
+      "content": "fn take(base: *mut u8, bytes: usize) {\n    unsafe { std::ptr::write_bytes(base, 0, bytes) };\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/blocks/src/maps.rs",
+      "content": "fn take(room: &mut [u64]) {\n    room.fill(7);\n}\n"
+    }
+  ]
+}

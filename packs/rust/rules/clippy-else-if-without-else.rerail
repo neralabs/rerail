@@ -1,4 +1,5 @@
 .policy "clippy-else-if-without-else" revision 3
+.engine "0.3.0"
 .description "End every Rust if / else if chain with a final else branch; it makes the remaining case explicit."
 .language rust
 .mode steer

@@ -1,4 +1,5 @@
 .policy "react-hooks-exhaustive-deps" revision 2
+.engine "0.3.0"
 .description "List exactly the component values an effect, useCallback, useMemo or useImperativeHandle callback reads in its dependency array; a missing one leaves the callback reading stale values."
 .language typescript
 .mode steer
@@ -58,10 +59,11 @@ report(c, at, cat("Copy `", x, ".current` to a variable inside the effect and us
 cleanup_read(c, r, p) :- deps_hook(c, x, _, _), deps_effect(x), deps_visit(c, v), deps_component(v, _),
     deps_ref(v, r, _), field(m, "object", r), kind(m, "member_expression"), field(m, "property", p), text(p, "current"),
     nearest(r, g, function_kind), outer_fn(v, g, h), child(rs, hp, _), kind(rs, "return_statement"), deparen(hp, h).
+.decl fn_in_visit(v: node, g: node, p: node)
+fn_in_visit(v, g, p) :- deps_visit(_, v), function_node(g), within(g, v), nearest(g, p, function_kind), p != v.
 .decl outer_fn(v: node, g: node, h: node)  // h is the outermost function in v that holds g (or g itself)
-outer_fn(v, g, g) :- deps_visit(_, v), nearest(g, v, function_kind).
-outer_fn(v, g, h) :- deps_visit(_, v), function_node(g), within(g, v), nearest(g, p, function_kind), p != v,
-    outer_fn(v, p, h).
+outer_fn(v, g, g) :- deps_visit(_, v), function_node(g), nearest(g, v, function_kind).
+outer_fn(v, g, h) :- fn_in_visit(v, g, p), outer_fn(v, p, h).
 .decl current_assigned(site: node)
 current_assigned(site) :- (kind(a, "assignment_expression") ; kind(a, "augmented_assignment_expression")),
     field(a, "left", m), field(m, "property", p), text(p, "current"), field(m, "object", o), ref_site(o, site).

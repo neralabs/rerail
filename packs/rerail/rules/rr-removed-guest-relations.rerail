@@ -1,0 +1,71 @@
+.policy "rr-removed-guest-relations" revision 1
+.engine "0.3.0"
+.description "Replace removed 0.2.x guest, doc_role, doc_root relations and guests directives with parsed, guest_of, guest_place, and doc_grammar."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+
+// Rerail 0.3.0 removed the 0.2.x guest-document model (`guest`, `doc_role`, `doc_root`, `.guests off`) in favor of
+// embedded trees and tape values (decision 0431 step 3):
+//   guest(d, h, g) / doc_root(d, r)   -> parsed(h, g, r), within(n, r) / guest_of(n, s) / guest_place(n, s, l, c)
+//   doc_role(d, r)                    -> doc_grammar(d, g)
+//   .guests off                       -> remove; rules read guests only when they ask via `parsed` / `sub_tape`
+
+.decl rgr_tested(x: node)
+rgr_tested(x) :- kind(tb, "test_block"), within(x, tb), kind(x, kk_1), ks_d94bde_1(kk_1).
+
+.decl rgr_local_decl(d: doc, rel: symbol)
+rgr_local_decl(d, rel) :- kind(x, "declaration"), !rgr_tested(x), field(x, "name", n), text(n, rel), docof(x, d).
+
+.decl rgr_removed_name(rel: symbol)
+rgr_removed_name("guest").
+rgr_removed_name("doc_role").
+rgr_removed_name("doc_root").
+
+.violation REMOVED_GUEST_RELATION(at: node, rel: symbol) code "RR401"
+    "`{rel}` was removed in Rerail 0.3.0 (decision 0431): use `parsed(at, grammar, root)` for embedded code, `guest_of(n, s)` / `guest_place(n, s, l, c)` for string-parsed guests, and `doc_grammar(d, g)` for a file's grammar."
+    fix to_doc_grammar "Replace `doc_role` with `doc_grammar`"
+REMOVED_GUEST_RELATION(a, rel) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b),
+    !rgr_tested(a), field(a, "relation", rn), text(rn, rel), rgr_removed_name(rel),
+    docof(a, d), !rgr_local_decl(d, rel).
+to_doc_grammar(a, "doc_role") :- field(a, "relation", rn) => replace(rn, `doc_grammar`).
+
+.violation REMOVED_GUESTS_DIRECTIVE(at: node) code "RR402"
+    "`.guests` was removed in Rerail 0.3.0 (decision 0431): remove this directive; rules only inspect guests when they query `parsed` or `sub_tape`."
+    fix safe remove_guests "Remove retired `.guests` directive"
+REMOVED_GUESTS_DIRECTIVE(s) :- kind(s, "setting"), !rgr_tested(s), match("\\s*\\.guests\\b.*", s).
+remove_guests(s) => delete(s).
+
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_d94bde_1(k: symbol)
+ks_d94bde_1("atom"). ks_d94bde_1("setting"). ks_d94bde_1("declaration").
+
+.test removed_guest_relations_and_directive_are_caught exactly
+    .fixture "packs/example/rules/old-vue.rerail" ```
+        .policy "old-vue" revision 1
+        .language vue
+        .mode steer
+        .guests off
+        .scope include "**/*.vue"
+
+        .violation BAD(at: node) "bad"
+        BAD(n) :- guest(d, h, "javascript"), doc_role(d, "script"), doc_root(d, r), within(n, r), kind(n, "call_expression").
+        ```
+    .expect RR402 at "packs/example/rules/old-vue.rerail":4
+    .expect RR401 at "packs/example/rules/old-vue.rerail":8
+    .expect RR401 at "packs/example/rules/old-vue.rerail":8
+    .expect RR401 at "packs/example/rules/old-vue.rerail":8
+.end
+
+.test v03_parsed_and_doc_grammar_pass exactly
+    .fixture "packs/example/rules/new-vue.rerail" ```
+        .policy "new-vue" revision 1
+        .language vue
+        .mode steer
+        .scope include "**/*.vue"
+
+        .violation GOOD(at: node) "good"
+        GOOD(n) :- doc_grammar(d, "vue"), kind(h, "raw_text"), parsed(h, "javascript", r), within(n, r), kind(n, "call_expression"), docof(h, d).
+        ```
+.end

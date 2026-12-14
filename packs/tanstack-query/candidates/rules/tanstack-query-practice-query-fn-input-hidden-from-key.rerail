@@ -49,17 +49,24 @@
 #include "tsx/names.rerail"
 #include "tsx/eslint-a-functions.rerail"
 
-.violation FactoryDropsArgument(at: node, call: symbol, fname: symbol, path: symbol, f: node, n: number, arg: symbol)
+.violation FactoryDropsArgument(at: node, call: symbol, fname: symbol, path: symbol, f: node_path, n: number, arg: symbol)
     "The queryKey `{call}` comes from `{fname}` ({path}:{f.line}), which ignores its argument {n} (`{arg}`), but the queryFn reads `{arg}`: every value of `{arg}` shares one cache entry, so after `{arg}` changes the UI shows the data fetched for the old value and does not refetch. Make the factory return `{arg}` in the key array. Leave it when `{arg}` cannot change what the queryFn fetches (a credential such as an auth token or a session, an abort signal, request headers: never put those in a key); then stop passing it to the factory."
-FactoryDropsArgument(c, t, fn, p, f, i + 1, at) :- qfh_kcall(c, fe, fv), qfh_fn_of(fe, f), text(fe, fn), text(c, t),
+FactoryDropsArgument(c, t, fn, p, fw, i + 1, at) :- qfh_kcall(c, fe, fv), qfh_local_fn_of(fe, f), text(fe, fn), text(c, t),
     qfh_arg(c, i, a), qfh_varying(a), !qfh_secret_val(a), text(a, at), qfh_fn_uses(fv, a), qfh_ignores_arg(f, i),
-    qfh_path(f, p).
+    docof(f, d), doc(d, p, _), fw = @node_path(f).
+FactoryDropsArgument(c, t, fn, p, fw, i + 1, at) :- qfh_kcall(c, fe, fv), qfh_imp_path(fe, d, src, x, mp),
+    qfh_imp_fn(d, src, x, mp, p, fw), text(fe, fn), text(c, t), qfh_arg(c, i, a), qfh_varying(a), !qfh_secret_val(a),
+    text(a, at), qfh_fn_uses(fv, a),
+    (qfh_imp_unused_param(d, src, x, mp, i) ; !qfh_imp_has_param(d, src, x, mp, i)).
 
-.violation FactoryDropsField(at: node, call: symbol, fname: symbol, path: symbol, f: node, k: symbol)
+.violation FactoryDropsField(at: node, call: symbol, fname: symbol, path: symbol, f: node_path, k: symbol)
     "The queryKey `{call}` comes from `{fname}` ({path}:{f.line}), which keeps no `{k}` from its argument, but the queryFn reads `{k}`: queries that differ only in `{k}` share one cache entry, so after `{k}` changes the UI shows the data fetched for the old value and does not refetch. Make the factory put `{k}` (or the whole argument) into the key array. Leave it when `{k}` cannot change what the queryFn fetches (a credential, an abort signal, request headers: never put those in a key)."
-FactoryDropsField(c, t, fn, p, f, k) :- qfh_kcall(c, fe, fv), qfh_fn_of(fe, f), text(fe, fn), text(c, t),
+FactoryDropsField(c, t, fn, p, fw, k) :- qfh_kcall(c, fe, fv), qfh_local_fn_of(fe, f), text(fe, fn), text(c, t),
     qfh_field_demand(c, fv, i, k), !qfh_secret(k), qfh_param(f, i, _), !qfh_whole(f, i), !qfh_reads(f, i, k),
-    qfh_used(f, i), !qfh_open_fn(f), qfh_path(f, p).
+    qfh_used(f, i), !qfh_open_fn(f), docof(f, d), doc(d, p, _), fw = @node_path(f).
+FactoryDropsField(c, t, fn, p, fw, k) :- qfh_kcall(c, fe, fv), qfh_imp_path(fe, d, src, x, mp),
+    qfh_imp_fn(d, src, x, mp, p, fw), text(fe, fn), text(c, t), qfh_field_demand(c, fv, i, k), !qfh_secret(k),
+    qfh_imp_field_param(d, src, x, mp, i), !qfh_imp_reads_field(d, src, x, mp, i, k).
 
 .violation QueryFnByNameReadsMissing(at: node, q: symbol, g: node, x: symbol)
     "The queryFn `{q}` (line {g.line}) reads `{x}`, which the queryKey does not contain: queries for two values of `{x}` share one cache entry, so after `{x}` changes the UI shows the data fetched for the old value and does not refetch. exhaustive-deps does not check a queryFn passed by name. Add `{x}` to the queryKey. Leave it when `{x}` cannot change what `{q}` fetches (a credential, an abort signal, request headers: never put those in a key)."
@@ -112,7 +119,7 @@ qfh_prop(o, k, m) :- qfh_obj(o), child(o, m, _), kind(m, "method_definition"), f
 // `@tanstack/*query*` package, v3's `react-query`) or tRPC's React Query integration.
 .decl qfh_site(o: node, kv: node, fv: node)
 qfh_site(o, kv, fv) :- qfh_prop(o, "queryKey", kv), qfh_prop(o, "queryFn", fv), docof(o, d), qfh_tq_pkg(d).
-.decl qfh_tq_pkg(d: number)
+.decl qfh_tq_pkg(d: doc)
 qfh_tq_pkg(d) :- doc(d, f, _), package_for(f, dir), qfh_tq_dep(dir).
 .decl qfh_tq_dep(dir: symbol)
 qfh_tq_dep(dir) :- package_field(dir, k, _),
@@ -169,45 +176,87 @@ qfh_callee(m) :- kind(c, "call_expression"), field(c, "function", m).
 qfh_callee(m) :- kind(c, "new_expression"), field(c, "constructor", m).
 
 // ---- the key factory ------------------------------------------------------------------------------------------------
-// qfh_fn_of(fe, f): the callee fe of a key call is the function f: a function, an arrow or a method, declared in
-// this file or imported, directly or as a property path of an object (`keys.list`, `keys.todos.list`).
-.decl qfh_fn_of(fe: node, f: node)
-qfh_fn_of(fe, f) :- qfh_kcall(_, fe, _), qfh_val(fe, f), function_node(f).
+// qfh_local_fn_of(fe, f): the callee fe of a key call is same-file function f: directly or as a property path of an
+// object (`keys.list`, `keys.todos.list`).
+.decl qfh_local_fn_of(fe: node, f: node)
+qfh_local_fn_of(fe, f) :- qfh_kcall(_, fe, _), qfh_val(fe, f), function_node(f).
 .decl qfh_want(e: node)
 qfh_want(fe) :- qfh_kcall(_, fe, _).
 qfh_want(o) :- qfh_want(e), static_prop(e, o, _).
-// qfh_val(e, v): the value expression e has, read statically.
+// qfh_val(e, v): the same-file value expression e has, read statically.
 .decl qfh_val(e: node, v: node)
-qfh_val(e, v) :- qfh_want(e), kind(e, "identifier"), ref_site(e, s), qfh_site_val(s, v).
+qfh_val(e, v) :- qfh_want(e), kind(e, "identifier"), ref_site(e, s), qfh_decl_val(s, v).
 qfh_val(e, v) :- qfh_want(e), static_prop(e, o, x), qfh_val(o, ov), kind(ov, "object"), qfh_prop(ov, x, v).
-// qfh_site_val(s, v): the declaration s holds v: a const's value, a function declaration itself, an import's export.
-.decl qfh_site_val(s: node, v: node)
-qfh_site_val(s, v) :- qfh_want_site(s), qfh_decl_val(s, v).
-qfh_site_val(s, v) :- qfh_want_site(s), import_binding(s, _, src, x), x != "*", docof(s, d), qfh_resolve(d, src, d2),
-    qfh_export_val(d2, x, v).
+// qfh_imp_path(e, d, src, x, mp): callee expression e in document d is member path mp ("" or ".a.b") off imported x
+// from specifier src (up to 4 member steps, no recursive string building).
+.decl qfh_imp_p0(e: node, d: doc, src: symbol, x: symbol)
+qfh_imp_p0(e, d, src, x) :- qfh_want(e), kind(e, "identifier"), ref_site(e, sp), import_binding(sp, _, src, x),
+    x != "*", docof(e, d).
+.decl qfh_imp_p1(e: node, d: doc, src: symbol, x: symbol, mp: symbol)
+qfh_imp_p1(e, d, src, x, cat(".", k)) :- qfh_want(e), static_prop(e, o, k), qfh_imp_p0(o, d, src, x).
+.decl qfh_imp_p2(e: node, d: doc, src: symbol, x: symbol, mp: symbol)
+qfh_imp_p2(e, d, src, x, cat(mp, ".", k)) :- qfh_want(e), static_prop(e, o, k), qfh_imp_p1(o, d, src, x, mp).
+.decl qfh_imp_p3(e: node, d: doc, src: symbol, x: symbol, mp: symbol)
+qfh_imp_p3(e, d, src, x, cat(mp, ".", k)) :- qfh_want(e), static_prop(e, o, k), qfh_imp_p2(o, d, src, x, mp).
+.decl qfh_imp_p4(e: node, d: doc, src: symbol, x: symbol, mp: symbol)
+qfh_imp_p4(e, d, src, x, cat(mp, ".", k)) :- qfh_want(e), static_prop(e, o, k), qfh_imp_p3(o, d, src, x, mp).
+.decl qfh_imp_path(e: node, d: doc, src: symbol, x: symbol, mp: symbol)
+qfh_imp_path(e, d, src, x, "") :- qfh_imp_p0(e, d, src, x).
+qfh_imp_path(e, d, src, x, mp) :- qfh_imp_p1(e, d, src, x, mp).
+qfh_imp_path(e, d, src, x, mp) :- qfh_imp_p2(e, d, src, x, mp).
+qfh_imp_path(e, d, src, x, mp) :- qfh_imp_p3(e, d, src, x, mp).
+qfh_imp_path(e, d, src, x, mp) :- qfh_imp_p4(e, d, src, x, mp).
 .decl qfh_want_site(s: node)
 qfh_want_site(s) :- qfh_want(e), kind(e, "identifier"), ref_site(e, s).
 .decl qfh_decl_val(s: node, v: node)
 qfh_decl_val(s, v) :- qfh_dv(s), kind(s, "variable_declarator"), field(s, "value", v0), qfh_strip(v0, v).
 qfh_decl_val(s, s) :- qfh_dv(s), kind(s, "function_declaration").
 // qfh_dv(s): the declarations whose values are read: a key factory's name, a queryFn's name, a name the queryFn
-// reads, a queryKey's name, and the declarations behind the exports asked for.
+// reads, and a queryKey's name.
 .decl qfh_dv(s: node)
 qfh_dv(s) :- qfh_want_site(s).
 qfh_dv(s) :- qfh_fnref(s).
 qfh_dv(s) :- qfh_dep_site(s).
 qfh_dv(s) :- qfh_site(_, kv, fv), kind(fv, "identifier"), (kind(kv, "identifier") ; kind(kv, "shorthand_property_identifier")),
     ref_site(kv, s).
-qfh_dv(site) :- qfh_need_export(d, x), kind(e, "export_statement"), docof(e, d), exported_local(e, x, y),
-    top_level(site, y), docof(site, d).
-.decl qfh_path(f: node, p: symbol)
-qfh_path(f, p) :- qfh_fn_of(_, f), docof(f, d), doc(d, p, _).
+// qfh_exp_val(d, x, mp, v): document d exports x whose value at member path mp ("" or ".a.b") is node v (up to 4
+// object nesting levels, kept outside qfh_obj/qfh_dv so there is no recursive value cycle).
+.decl qfh_exp_site(d: doc, x: symbol, site: node)
+qfh_exp_site(d, x, site) :- kind(e, "export_statement"), docof(e, d), exported_local(e, x, y), top_level(site, y),
+    docof(site, d).
+.decl qfh_exp_v0(d: doc, x: symbol, v: node)
+qfh_exp_v0(d, x, v) :- qfh_exp_site(d, x, s), kind(s, "variable_declarator"), field(s, "value", v0), qfh_strip(v0, v).
+qfh_exp_v0(d, x, s) :- qfh_exp_site(d, x, s), kind(s, "function_declaration").
+.decl qfh_exp_prop(o: node, k: symbol, v: node)
+qfh_exp_prop(o, k, v) :- kind(o, "object"), child(o, p, _), kind(p, "pair"), field(p, "key", kn), key_static(kn, k),
+    field(p, "value", v0), qfh_strip(v0, v).
+qfh_exp_prop(o, k, p) :- kind(o, "object"), child(o, p, _), kind(p, "shorthand_property_identifier"), text(p, k).
+qfh_exp_prop(o, k, m) :- kind(o, "object"), child(o, m, _), kind(m, "method_definition"), field(m, "name", kn),
+    key_static(kn, k).
+.decl qfh_exp_v1(d: doc, x: symbol, mp: symbol, v: node)
+qfh_exp_v1(d, x, cat(".", k), v) :- qfh_exp_v0(d, x, ov), qfh_exp_prop(ov, k, v).
+.decl qfh_exp_v2(d: doc, x: symbol, mp: symbol, v: node)
+qfh_exp_v2(d, x, cat(mp, ".", k), v) :- qfh_exp_v1(d, x, mp, ov), qfh_exp_prop(ov, k, v).
+.decl qfh_exp_v3(d: doc, x: symbol, mp: symbol, v: node)
+qfh_exp_v3(d, x, cat(mp, ".", k), v) :- qfh_exp_v2(d, x, mp, ov), qfh_exp_prop(ov, k, v).
+.decl qfh_exp_v4(d: doc, x: symbol, mp: symbol, v: node)
+qfh_exp_v4(d, x, cat(mp, ".", k), v) :- qfh_exp_v3(d, x, mp, ov), qfh_exp_prop(ov, k, v).
+.decl qfh_exp_val(d: doc, x: symbol, mp: symbol, v: node)
+qfh_exp_val(d, x, "", v) :- qfh_exp_v0(d, x, v).
+qfh_exp_val(d, x, mp, v) :- qfh_exp_v1(d, x, mp, v).
+qfh_exp_val(d, x, mp, v) :- qfh_exp_v2(d, x, mp, v).
+qfh_exp_val(d, x, mp, v) :- qfh_exp_v3(d, x, mp, v).
+qfh_exp_val(d, x, mp, v) :- qfh_exp_v4(d, x, mp, v).
+// qfh_analyzed_fn(f): any factory function whose parameters are analysed (same-file or exported).
+.decl qfh_analyzed_fn(f: node)
+qfh_analyzed_fn(f) :- qfh_local_fn_of(_, f).
+qfh_analyzed_fn(f) :- qfh_exp_val(_, _, _, f), function_node(f).
 
 // ---- parameters of the factory --------------------------------------------------------------------------------------
 // qfh_param(f, i, pat): f's i-th parameter binds the name or object pattern pat (a TypeScript annotation or a
 // default stripped).
 .decl qfh_param(f: node, i: number, pat: node)
-qfh_param(f, i, pat) :- qfh_fn_of(_, f), fn_param(f, p, i), qfh_param_pat(p, pat).
+qfh_param(f, i, pat) :- qfh_analyzed_fn(f), fn_param(f, p, i), qfh_param_pat(p, pat).
 .decl qfh_param_pat(p: node, pat: node)
 qfh_param_pat(p, p) :- kind(p, "identifier").
 qfh_param_pat(p, p) :- kind(p, "object_pattern").
@@ -216,8 +265,8 @@ qfh_param_pat(p, x) :- (kind(p, "required_parameter") ; kind(p, "optional_parame
 qfh_param_pat(p, x) :- kind(p, "assignment_pattern"), field(p, "left", q), qfh_param_pat(q, x).
 // qfh_open_fn(f): f can see arguments past its parameters: a rest parameter, or `arguments`.
 .decl qfh_open_fn(f: node)
-qfh_open_fn(f) :- qfh_fn_of(_, f), fn_param(f, p, _), rest_param(p).
-qfh_open_fn(f) :- qfh_fn_of(_, f), has(f, a, "identifier"), text(a, "arguments").
+qfh_open_fn(f) :- qfh_analyzed_fn(f), fn_param(f, p, _), rest_param(p).
+qfh_open_fn(f) :- qfh_analyzed_fn(f), has(f, a, "identifier"), text(a, "arguments").
 // qfh_param_ref(f, i, r): r reads the name parameter i binds.
 .decl qfh_param_ref(f: node, i: number, r: node)
 qfh_param_ref(f, i, r) :- qfh_param(f, i, pat), kind(pat, "identifier"), ref_site(r, pat).
@@ -246,12 +295,26 @@ qfh_reads(f, i, k) :- qfh_field(f, i, k, s), kind(s, "object_pattern").
 qfh_used(f, i) :- qfh_param_ref(f, i, _).
 qfh_used(f, i) :- qfh_reads(f, i, _).
 qfh_used(f, i) :- qfh_whole(f, i).
-// qfh_ignores_arg(f, i): f never reads its argument i: no parameter takes it, or the parameter is never read.
+// qfh_ignores_arg(f, i): same-file factory f never reads its argument i: no parameter takes it, or it is never read.
 .decl qfh_ignores_arg(f: node, i: number)
 qfh_ignores_arg(f, i) :- qfh_param(f, i, _), !qfh_used(f, i), !qfh_open_fn(f).
-qfh_ignores_arg(f, i) :- qfh_fn_of(fe, f), qfh_kcall(c, fe, _), qfh_arg(c, i, _), !qfh_has_param(f, i), !qfh_open_fn(f).
+qfh_ignores_arg(f, i) :- qfh_local_fn_of(fe, f), qfh_kcall(c, fe, _), qfh_arg(c, i, _), !qfh_has_param(f, i),
+    !qfh_open_fn(f).
 .decl qfh_has_param(f: node, i: number)
-qfh_has_param(f, i) :- qfh_fn_of(_, f), fn_param(f, _, i).
+qfh_has_param(f, i) :- qfh_analyzed_fn(f), fn_param(f, _, i).
+// Per-file summaries of exported factory functions (read across files by doc, export name and member path).
+.decl qfh_exp_fn(d: doc, x: symbol, mp: symbol, p: symbol, fw: node_path)
+qfh_exp_fn(d, x, mp, p, fw) :- qfh_exp_val(d, x, mp, f), function_node(f), !qfh_open_fn(f), doc(d, p, _), fw = @node_path(f).
+.decl qfh_exp_has_param(d: doc, x: symbol, mp: symbol, i: number)
+qfh_exp_has_param(d, x, mp, i) :- qfh_exp_val(d, x, mp, f), function_node(f), !qfh_open_fn(f), qfh_has_param(f, i).
+.decl qfh_exp_unused_param(d: doc, x: symbol, mp: symbol, i: number)
+qfh_exp_unused_param(d, x, mp, i) :- qfh_exp_val(d, x, mp, f), function_node(f), !qfh_open_fn(f), qfh_param(f, i, _),
+    !qfh_used(f, i).
+.decl qfh_exp_field_param(d: doc, x: symbol, mp: symbol, i: number)
+qfh_exp_field_param(d, x, mp, i) :- qfh_exp_val(d, x, mp, f), function_node(f), !qfh_open_fn(f), qfh_param(f, i, _),
+    !qfh_whole(f, i), qfh_used(f, i).
+.decl qfh_exp_reads_field(d: doc, x: symbol, mp: symbol, i: number, k: symbol)
+qfh_exp_reads_field(d, x, mp, i, k) :- qfh_exp_val(d, x, mp, f), function_node(f), !qfh_open_fn(f), qfh_reads(f, i, k).
 
 // ---- a queryFn passed by name --------------------------------------------------------------------------------------
 // qfh_named_fn(o, fv, g, comp): the queryFn of o is the name fv of the function g, declared in the function comp
@@ -329,46 +392,56 @@ qfh_key_node(kv, v) :- qfh_key_known(kv, _), ref_site(kv, s), qfh_decl_val(s, v)
 // The runner gives no tsconfig or file rows, so names.rerail's `target` has none across files. These resolve a
 // specifier from the documents' paths: relative (`./keys`, `../todos` with its index file), and the `@/`, `~/` and
 // `#/` aliases by layout: `@/lib/keys` names the file `<root>lib/keys.ts` whose root is above the importing file.
-// qfh_resolve(d, s, d2): specifier s in document d names document d2.
-.decl qfh_resolve(d: number, s: symbol, d2: number)
-qfh_resolve(d, s, d2) :- qfh_need_spec(d, s), prefix(".", s), doc(d, p, _), b = @join(@dir(p), s), qfh_ext(e),
-    doc(d2, cat(b, e), _).
-qfh_resolve(d, s, d2) :- qfh_need_spec(d, s), qfh_alias(s, rest), qfh_root(d, root), qfh_ext(e),
-    f = cat(root, cat(rest, e)), doc(d2, f, _).
-// qfh_alias(s, rest): s is `@/rest`, `~/rest` or `#/rest`.
-.decl qfh_alias(s: symbol, rest: symbol)
-qfh_alias(s, substr(s, 2, strlen(s) - 2)) :- qfh_need_spec(_, s), (prefix("@/", s) ; prefix("~/", s) ; prefix("#/", s)).
-// qfh_root(d, root): root is a directory above document d (with its trailing slash), for an alias import in d.
-.decl qfh_root(d: number, root: symbol)
+.decl qfh_doc_path(d: doc, p: symbol)
+qfh_doc_path(d, p) :- doc(d, p, _).
+.decl qfh_reexport(d: doc, x: symbol, s: symbol, y: symbol)
+qfh_reexport(d, x, s, y) :- kind(e, "export_statement"), docof(e, d), export_from(e, s, y, x).
+.decl qfh_reexport_star(d: doc, s: symbol)
+qfh_reexport_star(d, s) :- kind(e, "export_statement"), docof(e, d), star_export(e, s).
+.decl qfh_need_spec(d: doc, p: symbol, s: symbol)
+qfh_need_spec(d, p, s) :- qfh_want_site(site), import_binding(site, _, s, _), docof(site, d), doc(d, p, _).
+qfh_need_spec(d, p, s) :- qfh_reexport(d, _, s, _), doc(d, p, _).
+qfh_need_spec(d, p, s) :- qfh_reexport_star(d, s), doc(d, p, _).
+.decl qfh_alias(d: doc, s: symbol, rest: symbol)
+qfh_alias(d, s, substr(s, 2, strlen(s) - 2)) :- qfh_need_spec(d, _, s),
+    (prefix("@/", s) ; prefix("~/", s) ; prefix("#/", s)).
+.decl qfh_root(d: doc, root: symbol)
 qfh_root(d, cat(x, "/")) :- qfh_dirs(d, x).
-.decl qfh_dirs(d: number, x: symbol)  // x is a directory above document d: src/a/b.ts gives src/a and src
-qfh_dirs(d, @dir(p)) :- qfh_need_spec(d, s), qfh_alias(s, _), doc(d, p, _), contains("/", p).
+.decl qfh_dirs(d: doc, x: symbol)  // x is a directory above document d: src/a/b.ts gives src/a and src
+qfh_dirs(d, @dir(p)) :- qfh_need_spec(d, p, s), qfh_alias(d, s, _), contains("/", p).
 qfh_dirs(d, @dir(x)) :- qfh_dirs(d, x), contains("/", x).
-qfh_resolve(d, s, d2) :- qfh_need_spec(d, s), qfh_alias(s, rest),
-    qfh_ext(e), doc(d2, cat(rest, e), _).
 .decl qfh_ext(e: symbol)
 qfh_ext(".ts"). qfh_ext(".tsx"). qfh_ext(".js"). qfh_ext(".jsx"). qfh_ext(".mts").
 qfh_ext("/index.ts"). qfh_ext("/index.tsx"). qfh_ext("/index.js").
-.decl qfh_need_spec(d: number, s: symbol)
-qfh_need_spec(d, s) :- qfh_want_site(site), import_binding(site, _, s, _), docof(site, d).
-qfh_need_spec(d, s) :- qfh_need_export(d, x), kind(e, "export_statement"), docof(e, d), export_from(e, s, _, x).
-qfh_need_spec(d, s) :- qfh_need_export(d, _), kind(e, "export_statement"), docof(e, d), star_export(e, s).
-.decl qfh_need_export(d: number, x: symbol)
-qfh_need_export(d2, x) :- qfh_want_site(site), import_binding(site, _, s, x), x != "*", docof(site, d),
-    qfh_resolve(d, s, d2).
-qfh_need_export(d3, y) :- qfh_need_export(d, x), kind(e, "export_statement"), docof(e, d), export_from(e, s, y, x),
-    qfh_resolve(d, s, d3).
-qfh_need_export(d3, x) :- qfh_need_export(d, x), kind(e, "export_statement"), docof(e, d), star_export(e, s),
-    qfh_resolve(d, s, d3), x != "default".
-// qfh_export_val(d, x, v): document d exports the name x, whose declaration holds v; through `export { y as x }`,
-// `export { y as x } from "s"` and `export * from "s"`.
-.decl qfh_export_val(d: number, x: symbol, v: node)
-qfh_export_val(d, x, v) :- qfh_need_export(d, x), kind(e, "export_statement"), docof(e, d), exported_local(e, x, y),
-    top_level(site, y), docof(site, d), qfh_decl_val(site, v).
-qfh_export_val(d, x, v) :- qfh_need_export(d, x), kind(e, "export_statement"), docof(e, d), export_from(e, s, y, x),
-    qfh_resolve(d, s, d3), qfh_export_val(d3, y, v).
-qfh_export_val(d, x, v) :- qfh_need_export(d, x), kind(e, "export_statement"), docof(e, d), star_export(e, s),
-    qfh_resolve(d, s, d3), qfh_export_val(d3, x, v).
+// qfh_resolve(d, s, d2): specifier s in document d names document d2.
+.decl qfh_resolve(d: doc, s: symbol, d2: doc) cross_file
+qfh_resolve(d, s, d2) :- qfh_need_spec(d, p, s), prefix(".", s), b = @join(@dir(p), s), qfh_ext(e),
+    qfh_doc_path(d2, cat(b, e)).
+qfh_resolve(d, s, d2) :- qfh_alias(d, s, rest), qfh_root(d, root), qfh_ext(e), f = cat(root, cat(rest, e)),
+    qfh_doc_path(d2, f).
+qfh_resolve(d, s, d2) :- qfh_alias(d, s, rest), qfh_ext(e), qfh_doc_path(d2, cat(rest, e)).
+// qfh_export_origin(d, x, td, tx): document d's export x originates at document td's local export tx.
+.decl qfh_export_origin(d: doc, x: symbol, td: doc, tx: symbol) cross_file
+qfh_export_origin(d, x, d, x) :- qfh_exp_fn(d, x, _, _, _).
+qfh_export_origin(d, x, td, tx) :- qfh_reexport(d, x, s, y), qfh_resolve(d, s, d2), qfh_export_origin(d2, y, td, tx).
+qfh_export_origin(d, x, td, tx) :- qfh_reexport_star(d, s), qfh_resolve(d, s, d2), qfh_export_origin(d2, x, td, tx),
+    x != "default".
+// Staged summaries of imported key factories for document d.
+.decl qfh_imp_fn(d: doc, src: symbol, x: symbol, mp: symbol, p: symbol, fw: node_path) cross_file staged
+qfh_imp_fn(d, src, x, mp, p, fw) :- qfh_resolve(d, src, d2), qfh_export_origin(d2, x, td, tx),
+    qfh_exp_fn(td, tx, mp, p, fw).
+.decl qfh_imp_has_param(d: doc, src: symbol, x: symbol, mp: symbol, i: number) cross_file staged
+qfh_imp_has_param(d, src, x, mp, i) :- qfh_resolve(d, src, d2), qfh_export_origin(d2, x, td, tx),
+    qfh_exp_has_param(td, tx, mp, i).
+.decl qfh_imp_unused_param(d: doc, src: symbol, x: symbol, mp: symbol, i: number) cross_file staged
+qfh_imp_unused_param(d, src, x, mp, i) :- qfh_resolve(d, src, d2), qfh_export_origin(d2, x, td, tx),
+    qfh_exp_unused_param(td, tx, mp, i).
+.decl qfh_imp_field_param(d: doc, src: symbol, x: symbol, mp: symbol, i: number) cross_file staged
+qfh_imp_field_param(d, src, x, mp, i) :- qfh_resolve(d, src, d2), qfh_export_origin(d2, x, td, tx),
+    qfh_exp_field_param(td, tx, mp, i).
+.decl qfh_imp_reads_field(d: doc, src: symbol, x: symbol, mp: symbol, i: number, k: symbol) cross_file staged
+qfh_imp_reads_field(d, src, x, mp, i, k) :- qfh_resolve(d, src, d2), qfh_export_origin(d2, x, td, tx),
+    qfh_exp_reads_field(td, tx, mp, i, k).
 // exported_local(e, x, y): e exports the local y as x: `export const x`, `export function x`, `export { y as x }`.
 .decl exported_local(e: node, x: symbol, y: symbol)
 exported_local(e, x, x) :- kind(e, "export_statement"), field(e, "declaration", dl), def_of(dl, x).

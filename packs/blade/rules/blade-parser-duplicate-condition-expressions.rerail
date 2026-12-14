@@ -1,4 +1,5 @@
 .policy "blade-parser-duplicate-condition-expressions" revision 3
+.engine "0.3.0"
 .description "Avoid repeating an earlier condition of the same chain in a Blade @elseif; that branch can never run."
 .language blade
 .mode steer
