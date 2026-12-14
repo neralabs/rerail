@@ -80,23 +80,23 @@ fn an_edited_rule_body_reads_partial_hits_as_a_full_run_would() {
 /// Only the two edits together produce a call of a defined function.
 #[test]
 fn a_corpus_run_sees_a_same_size_edit_that_restores_mtime() {
-    let dir = tempfile::tempdir().unwrap();
-    let (a, b) = (dir.path().join("a.py"), dir.path().join("b.py"));
-    std::fs::write(&a, "pass\n").unwrap();
-    std::fs::write(&b, "def old(): pass\n").unwrap();
+    let marker = format!("{:?}", std::time::SystemTime::now());
+    let dir = corpus("restored", &marker, &[("a.py", "pass\n"), ("b.py", "def old(): pass\n")]);
+    let b = dir.join("b.py");
     let restore = || std::fs::File::options().write(true).open(&b).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
     restore();
     let program = program("try_statement");
-    assert!(run(dir.path(), &program, OUTPUTS).1[0].is_empty());
+    assert!(run(&dir, &program, OUTPUTS).1[0].is_empty());
     let edited = [("a.py", "new()\n"), ("b.py", "def new(): pass\n")];
     for (path, text) in edited {
-        std::fs::write(dir.path().join(path), text).unwrap();
+        std::fs::write(dir.join(path), format!("# {marker}\n{text}")).unwrap();
     }
     restore();
-    let (_, actual) = run(dir.path(), &program, OUTPUTS);
-    let fresh = corpus("restored", "fresh", &edited);
+    let (_, actual) = run(&dir, &program, OUTPUTS);
+    let fresh = corpus("restored-fresh", &format!("{marker} fresh"), &edited);
     let (_, expected) = run(&fresh, &program, OUTPUTS);
-    let _ = std::fs::remove_dir_all(fresh);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&fresh);
     assert_eq!(expected[0].len(), 1);
     assert_eq!(actual, expected);
 }
