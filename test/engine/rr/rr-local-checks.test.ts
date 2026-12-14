@@ -135,7 +135,11 @@ describe("RerailLocalChecks", () => {
     const pool = new RrLocalPool(start, new PoolMemory(), () => 1, () => 1_000);
     const results: AuditResult[] = [];
     const steers: (SteerMetadata | undefined)[] = [];
-    const delivery: RuleSteerDelivery = { requestSteer: async (_s, _d, _text, meta) => { steers.push(meta); } };
+    const dropped = new Set<string>();
+    const delivery: RuleSteerDelivery = {
+      requestSteer: async (_s, _d, _text, meta) => { steers.push(meta); },
+      wasUndelivered: (_s, path) => dropped.has(path),
+    };
     const checks = new RerailLocalChecks({
       sessionId: "s", workspaceRoot: root, rules: () => [rule], catalogRevision: () => "v1", pool, nestedCheckouts: () => [],
       audits: { start: () => "audit", finish: (_id, result) => { results.push(result); }, progress: () => undefined, interrupt: () => undefined },
@@ -151,7 +155,7 @@ describe("RerailLocalChecks", () => {
       held.resolve();
       await pool.closeAll();
     });
-    return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker };
+    return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker, dropped };
   }
 
   it("steers an edit that outwaited the worker, before later work and without another write to that file", async () => {
@@ -187,6 +191,16 @@ describe("RerailLocalChecks", () => {
     expect(results.map(r => r.status)).toEqual(statuses);
     expect(runs).toHaveLength(retries);
     expect(steers.map(s => [s?.revision, s?.scope])).toEqual(steered);
+  });
+
+  it("reports a line again at the file's next write when the runtime dropped its steer before it reached the agent", async () => {
+    const { checks, edit, busy, release, results, dropped } = busyChecks();
+    release();
+    await busy;
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    dropped.add("a.py");
+    await checks.check([edit("a.py", "assert x\n", "assert x\ny = 1\n")], 2, "ai-output", "steer");
+    expect(results.map(result => result.violations?.length)).toEqual([1, 1]);
   });
 
   it("cancels an expired edit on close without ending its audit twice", async () => {

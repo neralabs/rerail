@@ -841,6 +841,12 @@ interface PendingSteer {
   note?: "merge-assist" | "changed-file" | "budget-stop";
   /** Its delivery is in the ledger already: an answer no client heard took it (`returnUndelivered`). */
   recorded?: true;
+  /** Generated-edit findings that built this steer, kept in memory so revising one file preserves untouched files. */
+  generatedEdit?: NonNullable<SteerMetadata["generatedEdit"]>;
+  /** Check lane that produced this steer, kept in memory to isolate per-lane dropped-steer queries. */
+  lane?: string;
+  /** Whether the steer already carries the late-delivery lead. */
+  late?: true;
 }
 
 /**
@@ -865,6 +871,7 @@ interface MissedFinding {
   sourceOf: SteerSourceOf;
   revision: number;
   scope: string[];
+  lane?: string;
 }
 
 /**
@@ -948,6 +955,10 @@ interface RuntimeSessionState {
   codeRuleSourceVersions: Map<string, number>;
   /** Sources whose queued steer a newer revision of them dropped before delivery, until the auditor asks (`undelivered`). */
   undeliveredSources: Set<string>;
+  /** Highest dropped steer revision per source for untagged steers (restored owed steers or callers without a lane). */
+  undeliveredRevisions: Map<string, number>;
+  /** Highest dropped steer revision per check lane and source, keeping one lane's drop from duplicating another's. */
+  undeliveredByLane: Map<string, Map<string, number>>;
   /** The session's evaluator, opening or open; unset for good once it could not open. */
   codeRuleBridge?: CodeRuleBridge;
   /** Why the evaluator could not open, when it did not: a scan that waited for it reports this. */
@@ -2605,8 +2616,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * `#isCurrentSteer` says. One that does not is dropped as a revision drops it. One read per file it names.
    */
   async #stillOwed(state: RuntimeSessionState, item: Kept<PendingSteer> | Kept<MissedFinding>): Promise<boolean> {
-    const holds = this.#isCurrentSteer(state, item) && (rollsBack(item) || (await changedFiles(state.checkout.cwd, item.digests)).length === 0);
-    if (!holds) this.#recordUndelivered(state, item);
+    const current = this.#isCurrentSteer(state, item);
+    const changed = current && !rollsBack(item) ? await changedFiles(state.checkout.cwd, item.digests) : [];
+    const holds = current && changed.length === 0;
+    if (!holds) this.#recordUndelivered(state, item, changed);
     return holds;
   }
 
@@ -2696,7 +2709,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   async #takeMissedDigest(state: RuntimeSessionState): Promise<AdapterDelivery | undefined> {
     // An evaluator still opening may yet fail, and what it observed with it.
     if (!state.codeRuleReady || this.#stopped()) return undefined;
-    const findings = state.missedFindings.filter(finding => this.#isCurrentSteer(state, finding));
+    const findings: MissedFinding[] = [];
+    for (const finding of state.missedFindings) {
+      if (this.#isCurrentSteer(state, finding)) findings.push(finding);
+      else this.#recordUndelivered(state, finding);
+    }
     state.missedFindings = [];
     const seen = new Set<string>();
     const violations: CodeRuleViolation[] = [];
@@ -3057,6 +3074,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
             },
             revision: metadata?.revision ?? activeState.codeRuleRevision,
             scope: [...(metadata?.scope ?? [])],
+            ...(metadata?.lane === undefined ? {} : { lane: metadata.lane }),
+            ...(metadata?.generatedEdit === undefined ? {} : { generatedEdit: metadata.generatedEdit }),
           };
           const placed = await this.#placeSteer(activeState, pending, content, metadata, () => retired);
           if (placed === "discarded") continue;
@@ -3084,27 +3103,26 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         if (current !== opened || current.closed || paths.length === 0) return [];
         for (const path of paths)
           current.codeRuleSourceVersions.set(path, Math.max(current.codeRuleSourceVersions.get(path) ?? 0, revision));
-        // A dropped steer may speak for other sources too: those no later revision revised are the auditor's to steer
-        // again.
-        const surviving = new Set<string>();
-        current.pendingSteers = current.pendingSteers.filter(pending => {
-          if (this.#isCurrentSteer(current, pending)) return true;
-          this.#recordUndelivered(current, pending);
-          for (const path of pending.scope)
-            if ((current.codeRuleSourceVersions.get(path) ?? 0) <= pending.revision) surviving.add(path);
-          return false;
-        });
-        // A held finding is its source's own, so only the revised sources' findings go.
-        current.missedFindings = current.missedFindings.filter(finding => {
-          if (this.#isCurrentSteer(current, finding)) return true;
-          this.#recordUndelivered(current, finding);
-          return false;
-        });
-        return [...surviving];
+        return this.#pruneStaleSteers(current);
       },
       undelivered: (sessionId, path) => {
         const current = this.#sessions.get(sessionId);
         return current === opened && current.undeliveredSources.delete(path);
+      },
+      wasUndelivered: (sessionId, path, revision, lane) => {
+        const current = this.#sessions.get(sessionId);
+        if (current !== opened) return false;
+        const globalDropped = current.undeliveredRevisions.get(path);
+        if (globalDropped !== undefined && globalDropped >= revision) return true;
+        if (lane !== undefined) {
+          const laneDropped = current.undeliveredByLane.get(lane)?.get(path);
+          return laneDropped !== undefined && laneDropped >= revision;
+        }
+        for (const byPath of current.undeliveredByLane.values()) {
+          const dropped = byPath.get(path);
+          if (dropped !== undefined && dropped >= revision) return true;
+        }
+        return false;
       },
     };
     let auditor: CodeRuleAuditor | undefined;
@@ -3329,17 +3347,9 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         const current = this.#sessions.get(sessionId);
         if (current !== opened || current.closed || paths.length === 0) return;
         current.codeRuleRevision = Math.max(current.codeRuleRevision, revision);
-        for (const path of paths) current.codeRuleSourceVersions.set(path, revision);
-        current.pendingSteers = current.pendingSteers.filter(pending => {
-          if (this.#isCurrentSteer(current, pending)) return true;
-          this.#recordUndelivered(current, pending);
-          return false;
-        });
-        current.missedFindings = current.missedFindings.filter(finding => {
-          if (this.#isCurrentSteer(current, finding)) return true;
-          this.#recordUndelivered(current, finding);
-          return false;
-        });
+        for (const path of paths)
+          current.codeRuleSourceVersions.set(path, Math.max(current.codeRuleSourceVersions.get(path) ?? 0, revision));
+        this.#pruneStaleSteers(current);
       },
     });
   }
@@ -3475,6 +3485,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       codeRuleRevision: 0,
       codeRuleSourceVersions: new Map(),
       undeliveredSources: new Set(),
+      undeliveredRevisions: new Map(),
+      undeliveredByLane: new Map(),
       ownerClaim: undefined,
       controlsVersion: undefined,
       codeRuleWorkspace: Promise.resolve(undefined),
@@ -4239,7 +4251,17 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   ): Promise<"discarded" | "queued" | PlacedSteer> {
     if (!this.#isCurrentSteer(state, pending)) {
       this.#recordUndelivered(state, pending);
-      return "discarded";
+      const trimmed = this.#trimPendingSteer(state, pending);
+      if (trimmed === undefined) return "discarded";
+      pending = trimmed;
+      content = trimmed.delivery.content;
+      if (metadata !== undefined) {
+        metadata = {
+          ...metadata,
+          scope: trimmed.scope,
+          ...(trimmed.generatedEdit === undefined ? {} : { generatedEdit: trimmed.generatedEdit }),
+        };
+      }
     }
     this.#applySubagentStrategy(state, pending, content);
     const window = this.#ownResultWindow(state, pending, metadata);
@@ -4260,6 +4282,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   #leadLateOncePassed(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): void {
     if (metadata?.generatedEdit === undefined || !this.#boundaryPassed(state, pending, metadata)) return;
+    pending.late = true;
     pending.delivery = { ...pending.delivery, content: asLateSteer(pending.delivery.content) };
   }
 
@@ -4301,7 +4324,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       if (state.closed || isRetired()) return "discarded";
       if (!this.#isCurrentSteer(state, pending)) {
         this.#recordUndelivered(state, pending);
-        return "discarded";
+        const trimmed = this.#trimPendingSteer(state, pending);
+        if (trimmed === undefined) return "discarded";
+        pending = trimmed;
+        metadata = {
+          ...metadata,
+          scope: trimmed.scope,
+          ...(trimmed.generatedEdit === undefined ? {} : { generatedEdit: trimmed.generatedEdit }),
+        };
       }
       return this.#pendSteer(state, pending, metadata);
     } finally {
@@ -4340,7 +4370,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     for (const violation of findings.violations) {
       const own = violation.path !== undefined && scope.has(violation.path);
       state.missedFindings.push({
-        violation, sourceOf: findings.sourceOf, revision: pending.revision, scope: own ? [violation.path!] : pending.scope,
+        violation,
+        sourceOf: findings.sourceOf,
+        revision: pending.revision,
+        scope: own ? [violation.path!] : pending.scope,
+        ...(pending.lane === undefined ? {} : { lane: pending.lane }),
       });
     }
   }
@@ -4358,22 +4392,86 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     return waitsForNativeBoundary ? inFlight : undefined;
   }
 
-  /** Marks the sources whose newer revision keeps a steer, or a held finding, from the agent (`undeliveredSources`). */
-  #recordUndelivered(state: RuntimeSessionState, pending: Pick<PendingSteer, "revision" | "scope">): void {
-    for (const path of pending.scope)
-      if ((state.codeRuleSourceVersions.get(path) ?? 0) > pending.revision) state.undeliveredSources.add(path);
+  /** Marks the sources whose newer revision keeps a steer, or a held finding, from the agent (`undeliveredSources`, `undeliveredRevisions`, `undeliveredByLane`). */
+  #recordUndelivered(
+    state: RuntimeSessionState,
+    pending: Pick<PendingSteer, "revision" | "scope" | "lane">,
+    forcedPaths: readonly string[] = [],
+  ): void {
+    const forced = forcedPaths.length > 0 ? new Set(forcedPaths) : undefined;
+    let laneMap: Map<string, number> | undefined;
+    if (pending.lane !== undefined) {
+      laneMap = state.undeliveredByLane.get(pending.lane);
+      if (laneMap === undefined) {
+        laneMap = new Map();
+        state.undeliveredByLane.set(pending.lane, laneMap);
+      }
+    }
+    const targetMap = laneMap ?? state.undeliveredRevisions;
+    for (const path of pending.scope) {
+      if ((state.codeRuleSourceVersions.get(path) ?? 0) > pending.revision || forced?.has(path) === true) {
+        state.undeliveredSources.add(path);
+        const previous = targetMap.get(path);
+        targetMap.set(path, previous === undefined ? pending.revision : Math.max(previous, pending.revision));
+      }
+    }
   }
 
   /**
-   * Whether `pending` goes to the agent no more: a newer revision has overtaken it (its sources are marked, as
-   * `#recordUndelivered` says), or the runtime stops.
+   * Prunes stale steers and held findings after a revision. A multi-file generated-edit steer whose scope includes
+   * untouched files is trimmed in place to those surviving files' own findings; returns any remaining surviving scope
+   * paths from steers that could not be trimmed in place so the auditor can re-steer them.
    */
-  #withheld(state: RuntimeSessionState, pending: PendingSteer): boolean {
-    if (!this.#isCurrentSteer(state, pending)) {
+  #pruneStaleSteers(state: RuntimeSessionState): string[] {
+    const surviving = new Set<string>();
+    const kept: PendingSteer[] = [];
+    for (const pending of state.pendingSteers) {
+      if (this.#isCurrentSteer(state, pending)) {
+        kept.push(pending);
+        continue;
+      }
       this.#recordUndelivered(state, pending);
-      return true;
+      const trimmed = this.#trimPendingSteer(state, pending);
+      if (trimmed !== undefined) {
+        kept.push(trimmed);
+      } else {
+        for (const path of pending.scope)
+          if ((state.codeRuleSourceVersions.get(path) ?? 0) <= pending.revision) surviving.add(path);
+      }
     }
-    return this.#stopped();
+    state.pendingSteers = kept;
+    state.missedFindings = state.missedFindings.filter(finding => {
+      if (this.#isCurrentSteer(state, finding)) return true;
+      this.#recordUndelivered(state, finding);
+      return false;
+    });
+    return [...surviving];
+  }
+
+  /** Rebuilds a multi-file generated-edit steer for the files in its scope that no newer revision overtook. */
+  #trimPendingSteer(state: RuntimeSessionState, pending: PendingSteer): PendingSteer | undefined {
+    if (pending.generatedEdit === undefined || pending.scope.length <= 1) return undefined;
+    const survivingScope = pending.scope.filter(path => (state.codeRuleSourceVersions.get(path) ?? 0) <= pending.revision);
+    if (survivingScope.length === 0) return undefined;
+    const survivingSet = new Set(survivingScope);
+    const violations = pending.generatedEdit.violations.filter(v => v.path !== undefined && survivingSet.has(v.path));
+    if (violations.length === 0) return undefined;
+    const sensitive = checkoutPathBoundary(state.checkout.cwd).sensitive;
+    const steer = buildSteer(violations, { kind: "edit" }, pending.generatedEdit.sourceOf, sensitive, steerShell(state.descriptor.host));
+    let content = steer.content;
+    if (pending.delivery.strategy === "subagent") content = subagentSteer(content, state.descriptor.host);
+    if (pending.late === true) content = asLateSteer(content);
+    return {
+      ...pending,
+      scope: survivingScope,
+      generatedEdit: { violations, sourceOf: pending.generatedEdit.sourceOf },
+      delivery: {
+        ...pending.delivery,
+        content,
+        ruleIds: steer.ruleIds,
+        rules: steer.rules,
+      },
+    };
   }
 
   /** Hands `delivery` to a native host at once (`deliverBackground`); false when that failed, which is reported. */
@@ -4409,12 +4507,29 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state.pendingSteers.splice(index, 1);
     let delivered = false;
     try {
-      if (this.#withheld(state, pending)) return undefined;
+      if (this.#stopped()) return undefined;
+      if (!this.#isCurrentSteer(state, pending)) {
+        this.#recordUndelivered(state, pending);
+        const trimmed = this.#trimPendingSteer(state, pending);
+        if (trimmed === undefined) return undefined;
+        delete trimmed.recorded;
+        pending = trimmed;
+      }
       pending.delivery = this.#currentConflictNotice(state, pending.delivery);
       // One an answer no client heard took is in the ledger already (`returnUndelivered`).
       if (pending.recorded !== true) await this.#recordedDelivery(pending.delivery);
-      // A stop committed elsewhere while the ledger was written withholds the result.
-      if (this.#withheld(state, pending)) return undefined;
+      // A stop committed elsewhere while the ledger was written withholds the result; a mid-write revision trims surviving files back onto the queue.
+      if (this.#stopped()) return undefined;
+      if (!this.#isCurrentSteer(state, pending)) {
+        this.#recordUndelivered(state, pending);
+        const trimmed = this.#trimPendingSteer(state, pending);
+        if (trimmed !== undefined) {
+          delete trimmed.recorded;
+          state.pendingSteers.unshift(trimmed);
+          this.#announceDeliveries(state);
+        }
+        return undefined;
+      }
       if (!native) {
         delivered = true;
         return pending.delivery;

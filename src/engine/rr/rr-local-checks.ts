@@ -12,8 +12,8 @@ import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder,
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations } from "../code-rule/edit-findings/generated-lines.js";
-import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
-import { asWritten, OwedEdits, reportScope, type Gathered } from "./rr-edit-runs.js";
+import { steerByRevision, steerDropped, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import { asWritten, OwedEdits, reportScope, steeringFiles, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalEdit, RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -66,6 +66,9 @@ function sameLanguageGroups(matching: readonly RerailRuleEntry[], active: readon
   return active.every(rule => matchingIds.has(rule.id) || rule.documents.every(document => !languages.has(document.language)));
 }
 
+/** The lane name the runtime keeps the file-local checks' steers' drops under. */
+const LOCAL_LANE = "rr-local";
+
 export class RerailLocalChecks {
   readonly #host: RerailLocalChecksHost;
   readonly #owed: Record<AuditOwner, OwedEdits>;
@@ -79,7 +82,8 @@ export class RerailLocalChecks {
 
   constructor(host: RerailLocalChecksHost) {
     this.#host = host;
-    this.#owed = { session: new OwedEdits(host.workspaceRoot), repository: new OwedEdits(host.workspaceRoot) };
+    const dropped = (path: string, revision: number): boolean => steerDropped(host.steerTarget, path, revision, LOCAL_LANE);
+    this.#owed = { session: new OwedEdits(host.workspaceRoot, dropped), repository: new OwedEdits(host.workspaceRoot) };
   }
 
   /**
@@ -270,27 +274,22 @@ export class RerailLocalChecks {
   async #report(check: LocalCheck, current: Gathered[], outcome: Extract<RrLocalOutcome, { status: "completed" }>): Promise<void> {
     this.#lastWallMs = outcome.wallMs;
     const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
-    this.#forget(check.owner, reported);
-    this.#defer(check.owner, current, reported);
     const found = rrViolations(outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
     const violations = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
+    const steering = check.owner === "session" ? steeringFiles(reported, violations) : [];
+    this.#forget(check.owner, reported.filter(file => !steering.includes(file)));
+    for (const file of steering) this.#deferred.delete(file.edit.path);
+    this.#defer(check.owner, current, reported);
     const failures = [...check.changed, ...rrRunFailures(outcome.failures, check.rules)];
     const status = current.length === 0 ? "superseded" : failures.length > 0 ? "failed" : "completed";
     this.#finish(check, { status, violations, failures });
-    await this.#steer(check, reported, violations);
+    if (steering.length > 0) await this.#steer(check, steering, violations);
   }
 
-  async #steer(check: LocalCheck, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
-    const steering = files.filter(file => file.mode === "steer");
-    const logged = new Set(files.filter(file => file.mode !== "steer").map(file => file.edit.path));
-    const steered = violations.filter(violation => !logged.has(violation.path!));
-    if (check.owner !== "session" || steering.length === 0 || steered.length === 0) return;
+  /** The steering findings of `steering`, one background steer per revision; a queued one's base is set aside. */
+  async #steer(check: LocalCheck, steering: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
     const sourceOf = steerSourceOf(check.rules.map(rule => rule.provenance));
-    const revision = Math.max(...steering.map(file => file.revision));
-    const request = { revision, sourceScope: steering.map(file => file.edit.path), violations: steered, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
-    await deliverSteer(this.#host.steerTarget, request).catch((error: unknown) => {
-      process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-    });
+    this.#owed.session.sent(steering, await steerByRevision(this.#host.steerTarget, steering, violations, { sourceOf, lane: LOCAL_LANE }));
   }
 
   #startAudit(files: readonly Gathered[], owner: AuditOwner, rules: readonly RerailRuleEntry[]): string | undefined {

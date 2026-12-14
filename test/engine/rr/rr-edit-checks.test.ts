@@ -104,6 +104,8 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
     interrupt: () => undefined,
   };
   const steers: { content: string; metadata: SteerMetadata | undefined }[] = [];
+  // The files whose queued steer the runtime dropped before it reached the agent, as the session's record reads them.
+  const dropped = new Set<string>();
   const delivery: RuleSteerDelivery = {
     requestSteer: async (_sessionId, _delivery, content, metadata) => {
       steers.push({ content, metadata });
@@ -120,13 +122,13 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
     nestedCheckouts: () => [],
     session,
     fallBack: files => void handedOver.push(...files),
-  }, new OwedEdits(at));
+  }, new OwedEdits(at, path => dropped.has(path)));
   const check = (revision: number, ...edited: CodeRuleEdit[]) => edits.check(edited, revision, scope, "steer");
   // Undefined: the next child the session starts is a fresh one (the fake hands out one resident throughout).
   const lose = (why: string | undefined) => {
     lost = why;
   };
-  return { runs, children, started, finished, steers, handedOver, edits, check, lose };
+  return { runs, children, started, finished, steers, handedOver, edits, check, lose, dropped };
 }
 
 /**
@@ -162,6 +164,27 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.finished[0]!.violations?.map(({ ruleId, path, mode }) => ({ ruleId, path, mode }))).toEqual([{ ruleId: "complexity", path: "app/a.py", mode: "steer" }]);
     expect(fake.steers).toHaveLength(1);
     expect(fake.steers[0]!.metadata).toMatchObject({ revision: 1, background: true, ruleIds: ["complexity"], scope: ["app/a.py"] });
+  });
+
+  it.each([
+    { steer: "dropped", lines: [1] },
+    { steer: "queued", lines: [] },
+  ])("reports a line again at the file's next check only when its steer was $steer before reaching the agent", async ({ steer, lines }) => {
+    const assert = rule("assert");
+    const fake = checks([assert], "ai-output");
+    await warmed(fake);
+    onDisk("a.py", "x = 1\nassert y\n");
+    const first = fake.check(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 14)]));
+    await first;
+    if (steer === "dropped") fake.dropped.add("a.py");
+    onDisk("a.py", "x = 1\nassert y\nz = 2\n");
+    const next = fake.check(2, written("a.py", "x = 1\nassert y\nz = 2\n", "x = 1\nassert y\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(completed([finding("assert", "a.py", 1, 6, 14)]));
+    await next;
+    expect(fake.finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual(lines);
   });
 
   it("reports a finding the edit caused in a file it did not write, which the run before did not have", async () => {

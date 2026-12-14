@@ -17,7 +17,8 @@ import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder,
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
-import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import { steerByRevision, steerDropped, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import { steers } from "../catalog/rule-mode.js";
 import type { RrClaim, RrRunOwner, RrRunQueue, RrRunTiming } from "./rr-run-queue.js";
 import { rrRunOptions, rrRunPolicies, type RrRunOutcome } from "./rr-runner.js";
 import { leftRun, type RrRunEnd, type RrWaited } from "./rr-run-slots.js";
@@ -127,6 +128,14 @@ export function asWritten(root: string, file: Gathered): boolean {
 
 type Retry = (files: Gathered[]) => Promise<void>;
 
+/** The lane name the runtime keeps a checkout's cross-file steers' drops under: the resident checks' and the runs after edits'. */
+export const CHECKOUT_LANE = "rr-checkout";
+
+/** The files of `files` that steer one of `violations` of their own: each keeps its base until its steer is queued. */
+export function steeringFiles(files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Gathered[] {
+  return files.filter(file => file.mode === "steer" && violations.some(violation => violation.path === file.edit.path && steers(violation.mode)));
+}
+
 /** A session's newest write owns all its unreported lines, even across a handoff to a run after edits.
  * File-local and cross-file rules report independently, as do session and repository audits. */
 export class OwedEdits {
@@ -134,10 +143,15 @@ export class OwedEdits {
   readonly #bases = new Map<string, ReportBase>();
   readonly #recovering = new WeakSet<Gathered>();
   readonly #pending = new Map<string, { file: Gathered; run: Retry }>();
+  /** Per file, the base of its last steer the runtime queued, until the next write asks whether it was dropped. */
+  readonly #sent = new Map<string, { base: ReportBase; revision: number }>();
   readonly #root: string;
+  readonly #dropped: (path: string, revision: number) => boolean;
 
-  constructor(root: string) {
+  /** `dropped` says whether this record's steer of a file at a revision or later was dropped before reaching the agent. */
+  constructor(root: string, dropped: (path: string, revision: number) => boolean = () => false) {
     this.#root = root;
+    this.#dropped = dropped;
   }
 
   note(file: Gathered, owner: AuditOwner = "session"): Gathered {
@@ -145,9 +159,21 @@ export class OwedEdits {
     this.#latest.set(path, file.revision);
     this.#pending.delete(path);
     if (owner !== "session") return file;
-    const base = this.#bases.get(path) ?? file.base;
+    const sent = this.#sent.get(path);
+    this.#sent.delete(path);
+    const base = this.#bases.get(path) ?? (sent !== undefined && this.#dropped(path, sent.revision) ? sent.base : file.base);
     this.#bases.set(path, base);
     return { ...file, base };
+  }
+
+  /** `files` steered and their steer was queued: each still current keeps its base aside for `note`'s question. */
+  sent(files: readonly Gathered[], queued: ReadonlySet<string>): void {
+    for (const file of this.current(files)) {
+      const base = this.#bases.get(file.edit.path);
+      if (!queued.has(file.edit.path) || base === undefined) continue;
+      this.#sent.set(file.edit.path, { base, revision: file.revision });
+      this.#bases.delete(file.edit.path);
+    }
   }
 
   current(files: readonly Gathered[]): Gathered[] {
@@ -196,6 +222,7 @@ export class OwedEdits {
     this.#latest.clear();
     this.#bases.clear();
     this.#pending.clear();
+    this.#sent.clear();
   }
 }
 
@@ -208,7 +235,7 @@ export class RerailEditRuns implements RrRunOwner {
 
   constructor(host: RerailEditRunsHost) {
     this.#host = host;
-    this.owed = new OwedEdits(host.workspaceRoot);
+    this.owed = new OwedEdits(host.workspaceRoot, (path, revision) => steerDropped(host.steerTarget, path, revision, CHECKOUT_LANE));
   }
 
   readonly #retry = async (files: Gathered[]): Promise<void> => {
@@ -362,26 +389,20 @@ export class RerailEditRuns implements RrRunOwner {
     const current = this.owed.current(flight.files);
     if (current.length === 0) return this.#finish(flight, { status: "superseded" });
     const files = this.#asWritten(current);
-    this.owed.forget(files);
     const nested = this.#host.nestedCheckouts();
     const found = rrViolations(outcome.findings, flight.rules, path => !insideAny(nested, path));
     const violations = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
+    const steering = steeringFiles(files, violations);
+    this.owed.forget(files.filter(file => !steering.includes(file)));
     const failures = [...flight.changed, ...rrRunFailures(outcome.failures, flight.rules)];
     this.#finish(flight, { status: failures.length > 0 ? "failed" : "completed", violations, failures });
-    if (!this.#closed) void this.#steer(flight, files, violations);
+    if (!this.#closed && steering.length > 0) void this.#steer(flight, steering, violations);
   }
 
-  /** The steering findings of `files` whose audit steers, as one background steer at their newest revision. */
-  async #steer(flight: Flight, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
-    const steering = files.filter(file => file.mode === "steer");
-    const paths = new Set(steering.map(file => file.edit.path));
-    const own = violations.filter(violation => violation.path !== undefined && paths.has(violation.path));
-    if (own.length === 0) return;
+  /** The steering findings of `steering`, one background steer per revision; a queued one's base is set aside. */
+  async #steer(flight: Flight, steering: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
     const sourceOf = steerSourceOf(flight.rules.map(rule => rule.provenance));
-    const request = { revision: newest(steering), sourceScope: [...paths], violations: own, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
-    await deliverSteer(this.#host.steerTarget, request).catch((error: unknown) => {
-      process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-    });
+    this.owed.sent(steering, await steerByRevision(this.#host.steerTarget, steering, violations, { sourceOf, lane: CHECKOUT_LANE }));
   }
 
   /** The audit of a flight, started as it claims its files: the rules it carries and the files it was run for. */

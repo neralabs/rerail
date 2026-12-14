@@ -77,10 +77,14 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
     interrupt: () => undefined,
   };
   const steers: { content: string; metadata: SteerMetadata | undefined }[] = [];
+  // The runtime's answers: a steer it discards as it arrives, and the files whose queued steer it dropped since.
+  const runtime = { discard: false, dropped: new Set<string>() };
   const delivery: RuleSteerDelivery = {
     requestSteer: async (_sessionId, _delivery, content, metadata) => {
       steers.push({ content, metadata });
+      return runtime.discard ? "discarded" : "queued";
     },
+    wasUndelivered: (_sessionId, path) => runtime.dropped.has(path),
   };
   const slots = new RrRunSlots(runner);
   const queue = new RrRunQueue(at, { deadlineMs: 30_000, quietMs: 1 }, slots);
@@ -95,7 +99,7 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
     queue,
   });
   const write = (revision: number, ...written: CodeRuleEdit[]) => edits.gather(written, revision, scope, "steer");
-  return { runs, started, finished, steers, edits, write, slots };
+  return { runs, started, finished, steers, edits, write, slots, runtime };
 }
 
 const written = (path: string, generatedText = "x = 1\n", previousText?: string): CodeRuleEdit =>
@@ -232,6 +236,41 @@ describe("a session's .rerail runs after its edits", () => {
       edits.close();
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    { steer: "dropped", lines: [1] },
+    { steer: "discarded", lines: [1] },
+    { steer: "queued", lines: [] },
+  ] as const)("reports a line again at the file's next write when its steer was $steer before reaching the agent", async ({ steer, lines }) => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, finished, steers, write, runtime } = session([assert], "ai-output");
+    runtime.discard = steer === "discarded";
+    onDisk("a.py", "x = 1\nassert y\n");
+    write(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    runs[0]!.end(completed([finding("rr-sample-assert", "a.py", 1, 6, 14)]));
+    await vi.waitFor(() => expect(steers).toHaveLength(1));
+    if (steer === "dropped") runtime.dropped.add("a.py");
+    onDisk("a.py", "x = 1\nassert y\nz = 2\n");
+    write(2, written("a.py", "x = 1\nassert y\nz = 2\n", "x = 1\nassert y\n"));
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    runs[1]!.end(completed([finding("rr-sample-assert", "a.py", 1, 6, 14)]));
+    await vi.waitFor(() => expect(finished).toHaveLength(2));
+    expect(finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual(lines);
+  });
+
+  it("steers files of one run written at different revisions as one steer per revision", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, steers, write } = session([assert], "ai-output");
+    onDisk("a.py", "assert a\n");
+    onDisk("b.py", "assert b\n");
+    write(1, written("a.py", "assert a\n", ""));
+    write(3, written("b.py", "assert b\n", ""));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    runs[0]!.end(completed([finding("rr-sample-assert", "a.py", 0, 0, 8), finding("rr-sample-assert", "b.py", 0, 0, 8)]));
+    await vi.waitFor(() => expect(steers).toHaveLength(2));
+    expect(steers.map(s => [s.metadata?.revision, s.metadata?.scope])).toEqual([[1, ["a.py"]], [3, ["b.py"]]]);
   });
 
   it("leaves out a rule whose file changed since the catalog read it, with a failure naming the file, and runs the others", async () => {
