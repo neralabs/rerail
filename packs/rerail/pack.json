@@ -3,7 +3,7 @@
   "id": "rerail",
   "name": "Rerail",
   "category": "repository",
-  "languages": ["typescript", "python", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "java", "csharp", "html", "css", "markdown", "go", "c", "cpp"],
+  "languages": ["typescript", "python", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "java", "csharp", "html", "css", "markdown", "kotlin", "swift", "scala", "go", "c", "cpp"],
   "covers": "Rules for authoring and migrating .rerail rules (including 0.2.x to 0.3.0) and for the Rerail repository, native engine, and UKL kernels.",
   "reason": "holds .rerail rule files or Rerail rule packs",
   "match": {
