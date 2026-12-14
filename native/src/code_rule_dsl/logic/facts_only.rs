@@ -494,7 +494,7 @@ fn files(under: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn rel(p: &Path) -> String {
-    p.strip_prefix(src()).unwrap().to_string_lossy().into_owned()
+    p.strip_prefix(src()).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 /// The source a run's kept state can live in: the content store (every table of the store a run opens) and the
