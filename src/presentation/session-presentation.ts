@@ -7,7 +7,7 @@ import type { PresentationRead, PresentedSession, RulesDashboardScope } from "..
 import { rulesDashboardUrl } from "../api/dashboard-url.js";
 import { withinCheckout } from "../engine/catalog/checkout-control.js";
 import {
-  DAEMON_STATE_FILE, daemonGetText, readDaemonState, recordedDaemonAlive, recordedDaemonStatus, recordedDaemonStatusForEvent,
+  DAEMON_STATE_FILE, daemonGetText, noteAuthenticatedDaemon, readDaemonState, recordedDaemonAlive, recordedDaemonStatus, recordedDaemonStatusForEvent,
   type DaemonState, type RecordedDaemon,
 } from "../runtime/daemon/daemon-read.js";
 import { REPOSITORY_START_STATES, type RepositoryStartState } from "../engine/catalog/repository-model.js";
@@ -701,6 +701,7 @@ async function daemonRepositoryState(cwd: string, host: RerailHost, status: Daem
     const daemon = await verifyDaemon(cwd);
     if (typeof daemon === "string" || !(await readableDaemon(daemon.state, status))) return { state: null };
     const response = await get(daemon, `/api/presentation?${presentationQuery(cwd, daemon, { host })}`, parsePresentationRead);
+    noteAuthenticatedDaemon(daemon.state);
     return { state: response.repositoryState, answer: { daemon, response } };
   } catch (error) {
     return { state: error instanceof NotAnswering ? "not-answering" : null };

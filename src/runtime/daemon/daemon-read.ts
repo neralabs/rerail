@@ -31,6 +31,7 @@ interface ScopedHookContext {
   readonly agent: HttpAgent;
   readonly states: Map<string, DaemonState>;
   readonly untaken: Map<string, DaemonState | undefined>;
+  readonly authenticated: Set<string>;
 }
 
 /** Per-hook-invocation keep-alive HTTP agent and daemon.json / untaken cache via {@link withDaemonHttpAgent}. */
@@ -44,7 +45,7 @@ const scopedHookContext = new AsyncLocalStorage<ScopedHookContext>();
 export async function withDaemonHttpAgent<T>(work: () => Promise<T>): Promise<T> {
   if (scopedHookContext.getStore() !== undefined) return await work();
   const agent = new HttpAgentCtor({ keepAlive: true, maxSockets: 2 });
-  const context: ScopedHookContext = { agent, states: new Map(), untaken: new Map() };
+  const context: ScopedHookContext = { agent, states: new Map(), untaken: new Map(), authenticated: new Set() };
   try {
     return await scopedHookContext.run(context, work);
   } finally {
@@ -57,6 +58,20 @@ function clearScopedDaemonCache(): void {
   if (context === undefined) return;
   context.states.clear();
   context.untaken.clear();
+  context.authenticated.clear();
+}
+
+function authenticatedDaemonKey(state: Pick<DaemonState, "pid" | "url" | "accessToken">): string | undefined {
+  return state.accessToken === undefined ? undefined : `${state.pid}\0${state.url}\0${state.accessToken}`;
+}
+
+/**
+ * Records that `state`'s daemon just answered an authenticated request carrying its capability token inside this hook
+ * invocation, so subsequent endpoint resolution in the same hook skips a redundant `/healthz` round-trip.
+ */
+export function noteAuthenticatedDaemon(state: Pick<DaemonState, "pid" | "url" | "accessToken">): void {
+  const key = authenticatedDaemonKey(state);
+  if (key !== undefined) scopedHookContext.getStore()?.authenticated.add(key);
 }
 
 export { DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE, DAEMON_STATE_FILE };
@@ -744,6 +759,18 @@ async function probeRecordedOnDefaultMachine(deadline: number | undefined): Prom
   return { status: "running", state, health: probe.health };
 }
 
+async function authenticatedHookState(replaceOtherPackage: boolean): Promise<DaemonState | undefined> {
+  const context = scopedHookContext.getStore();
+  if (context === undefined || context.authenticated.size === 0) return undefined;
+  const read = DEFAULT_READ_MACHINE;
+  const state = await readDaemonState(join(defaultRerailHome(read.env), DAEMON_STATE_FILE), read.platform);
+  if (state === undefined) return undefined;
+  const key = authenticatedDaemonKey(state);
+  if (key === undefined || !context.authenticated.has(key)) return undefined;
+  if (replaceOtherPackage && !await daemonUsesPackageRoot(state, PACKAGE_ROOT)) return undefined;
+  return state;
+}
+
 /**
  * The engine endpoint for a hook after a session's start, or why there is none.
  * Resolves the common running-daemon and absent cases without loading start/stop/git modules.
@@ -757,6 +784,8 @@ export async function runningDaemonEngineEndpoint(
     const { runningDaemonEngineEndpointFull } = await import("./daemon-lifecycle.js");
     return await runningDaemonEngineEndpointFull(deadline, machine, replaceOtherPackage);
   }
+  const verified = await authenticatedHookState(true);
+  if (verified !== undefined) return { status: "running", endpoint: engineEndpointOf(verified) };
   const fast = await probeRecordedOnDefaultMachine(deadline);
   if (fast.status === "absent") return { status: "absent" };
   if (fast.status === "running" && await daemonUsesPackageRoot(fast.state, PACKAGE_ROOT)) {
@@ -779,6 +808,8 @@ export async function daemonEngineEndpoint(
     const { daemonEngineEndpointFull } = await import("./daemon-lifecycle.js");
     return await daemonEngineEndpointFull(replaceOtherPackage, deadline, machine);
   }
+  const verified = await authenticatedHookState(replaceOtherPackage);
+  if (verified !== undefined) return engineEndpointOf(verified);
   const fast = await probeRecordedOnDefaultMachine(deadline);
   if (fast.status === "running" && (!replaceOtherPackage || await daemonUsesPackageRoot(fast.state, PACKAGE_ROOT))) {
     return engineEndpointOf(fast.state);

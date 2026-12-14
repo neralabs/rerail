@@ -265,4 +265,104 @@ describe("the hook bundles", () => {
       await removeFolder(root);
     }
   }, 60_000);
+
+  it("skips redundant /healthz HTTP round-trips when /api/presentation already authenticated the recorded daemon capability", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-skip-healthz-"));
+    const token = "hook-capability-token";
+    let healthzCalls = 0;
+    let presentationCalls = 0;
+    const server = createServer((req, res) => {
+      res.setHeader("content-type", "application/json");
+      if (req.headers["x-rerail-access"] !== token) {
+        res.statusCode = 401;
+        res.end();
+        return;
+      }
+      if (req.url === "/healthz") {
+        healthzCalls += 1;
+        res.end(JSON.stringify({ status: "ok", pid: process.pid }));
+        return;
+      }
+      if (req.url?.startsWith("/api/presentation")) {
+        presentationCalls += 1;
+        res.end(JSON.stringify({ repositoryState: "started", presence: "compact" }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    try {
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (address === null || typeof address === "string") throw new Error("unexpected server address");
+      const url = `http://127.0.0.1:${address.port}`;
+      const home = join(root, "home");
+      const probeEntry = join(root, "skip-healthz.ts");
+      const probeOut = join(root, "skip-healthz.mjs");
+      await writeFile(join(root, "package.json"), "{}\n");
+      await writeFile(
+        probeEntry,
+        [
+          `import { mkdirSync, writeFileSync } from "node:fs";`,
+          `import { join } from "node:path";`,
+          `import { daemonEngineEndpoint, runningDaemonEngineEndpoint, withDaemonHttpAgent } from ${JSON.stringify(join(process.cwd(), "src/runtime/daemon/daemon-read.ts"))};`,
+          `import { readRepositoryState } from ${JSON.stringify(join(process.cwd(), "src/presentation/session-presentation.ts"))};`,
+          `mkdirSync(${JSON.stringify(home)}, { recursive: true });`,
+          `const state = {`,
+          `  pid: ${process.pid}, host: "127.0.0.1", port: ${address.port}, url: ${JSON.stringify(url)},`,
+          `  version: "0.2.7", databasePath: join(${JSON.stringify(home)}, "rerail.sqlite"),`,
+          `  kernelSocketPath: join(${JSON.stringify(home)}, "engine.sock"),`,
+          `  accessToken: ${JSON.stringify(token)},`,
+          `  ui: "bundled", startedAt: Date.now() - 1000, packageRoot: ${JSON.stringify(root)},`,
+          `};`,
+          `writeFileSync(join(${JSON.stringify(home)}, "daemon.json"), JSON.stringify(state));`,
+          `const out = await withDaemonHttpAgent(async () => {`,
+          `  const repoState = await readRepositoryState(${JSON.stringify(root)}, "claude-code");`,
+          `  const running = await runningDaemonEngineEndpoint();`,
+          `  const startEp = await daemonEngineEndpoint(true);`,
+          `  return { repoState, running, startEp };`,
+          `});`,
+          `process.stdout.write(JSON.stringify(out));`,
+        ].join("\n"),
+      );
+      await build({
+        entryPoints: [probeEntry],
+        outfile: probeOut,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        external: ["better-sqlite3"],
+        logLevel: "silent",
+      });
+      const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, [probeOut], {
+          env: { ...process.env, RERAIL_HOME: home },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", chunk => { stdout += String(chunk); });
+        child.stderr.on("data", chunk => { stderr += String(chunk); });
+        child.on("error", reject);
+        child.on("close", code => resolve({ code, stdout, stderr }));
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const parsed = JSON.parse(result.stdout) as {
+        repoState: string | null;
+        running: { status: string; endpoint?: { socketPath: string; accessToken?: string } };
+        startEp: { socketPath: string; accessToken?: string };
+      };
+      expect(parsed.repoState).toBe("started");
+      expect(parsed.running).toEqual({
+        status: "running",
+        endpoint: { socketPath: join(home, "engine.sock"), accessToken: token },
+      });
+      expect(parsed.startEp).toEqual({ socketPath: join(home, "engine.sock"), accessToken: token });
+      expect(presentationCalls).toBe(1);
+      expect(healthzCalls).toBe(0);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await removeFolder(root);
+    }
+  }, 60_000);
 });
