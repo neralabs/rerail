@@ -1079,11 +1079,22 @@ interface LibraryEdit {
   readonly edited: unknown;
   /** The edit as your rule `id`, validated as a write validates it; it throws where it is refused. */
   readonly document: () => RuleDocument;
+  /** Where a new rule goes instead of this computer, as the refusal of one says it. */
+  readonly newRuleInstead: string;
+}
+
+/** The repository file a new rule `id` goes in, named for it, with `extension`. */
+function repositoryRuleFile(id: string, extension: string): string {
+  return `.rerail/rules/${ruleFilenameSlug(id)}${extension}`;
 }
 
 /** A draft as an edit `rules add` stores. */
 function draftEdit(draft: RuleDraft): LibraryEdit {
-  return { id: draft.rule.id, folder: draft.folder, edited: draft.rule, document: () => validateLibraryDocument(draft.rule, draft.kind) };
+  // A conversation rule has no `.rerail` form yet, so it stays a JSON file; a code rule is written again in `.rerail`.
+  const newRuleInstead = draft.kind === "conversation"
+    ? `Save this rule as ${repositoryRuleFile(draft.rule.id, ".json")} instead: a conversation rule has no .rerail form yet`
+    : `Write this rule in .rerail as ${repositoryRuleFile(draft.rule.id, RERAIL_DOCUMENT_EXTENSION)} instead`;
+  return { id: draft.rule.id, folder: draft.folder, edited: draft.rule, document: () => validateLibraryDocument(draft.rule, draft.kind), newRuleInstead };
 }
 
 /** `edit`'s document, or the {@link RuleDraftError} that says why it is refused. */
@@ -1198,10 +1209,8 @@ function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, chec
     return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited, changedByAgent);
   }
   if (!inLibrary && !personalRulesEnabled()) {
-    const file = `.rerail/rules/${ruleFilenameSlug(edit.id)}${RERAIL_DOCUMENT_EXTENSION}`;
-    const instead = typeof edit.edited === "function" ? `Save this rule as ${file} instead` : `Write this rule in .rerail as ${file} instead`;
     throw new RuleDraftError(
-      `New custom rules live in .rerail/rules/ inside your repository, not on this computer. ${instead} (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).`,
+      `New custom rules live in .rerail/rules/ inside your repository, not on this computer. ${edit.newRuleInstead} (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).`,
     );
   }
   if (!inLibrary && teamRuleIdConflict(database, ruleCatalog, edit.id, checkout)) {
@@ -1396,7 +1405,8 @@ function rerailEdit(file: RerailFile, base: RuleDocument | undefined, databaseFi
   const notes: string[] = [];
   const documentFor: RerailEdit = id => rerailDocument(file, base, databaseFile, id, notes);
   let own: RuleDocument | undefined;
-  return { edit: { id: file.id, folder: undefined, edited: documentFor, document: () => (own ??= documentFor(file.id)) }, notes };
+  const newRuleInstead = `Save this rule as ${repositoryRuleFile(file.id, RERAIL_DOCUMENT_EXTENSION)} instead`;
+  return { edit: { id: file.id, folder: undefined, edited: documentFor, document: () => (own ??= documentFor(file.id)), newRuleInstead }, notes };
 }
 
 /**

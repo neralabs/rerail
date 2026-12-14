@@ -207,7 +207,7 @@ packs/<id>/
   share, so a person can spot a pack picked only for a stray folder.
 - **`honourSuppressionComments`** is the pack's start for the `suppressions` rule setting. With `false`, no linter's
   comment silences its rules until a repository or checkout sets `suppressions: "honour"`. Rerail's own
-  `rerail-ignore` always does.
+  `rerail-ignore` does not silence a pack's `.rerail` rules yet ([where it applies](rule-scoping.md)).
 - **`rules`:** each rule belongs to exactly one pack. `"rules": []` is allowed while all ports are candidates. Set-up
   recommends only a pack with at least one rule that starts on ([rule packs](rule-packs.md#the-packs)).
   - `document` is relative to the pack and carries the rule's id. Core reads each document from the pack, so a pack

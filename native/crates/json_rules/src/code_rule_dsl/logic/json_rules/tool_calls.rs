@@ -1,4 +1,4 @@
-//! A JSON tool-call rule (a conversation rule whose `sample.boundary` is `tool-call`, `docs/tool-call-rules.md`) as a
+//! A JSON tool-call rule (a conversation rule whose `sample.boundary` is `tool-call`, `docs/reference.md`'s rule documents) as a
 //! `.scope tool_calls` policy (`docs/rule-syntax/tool-calls.md`): its `match` a rule over the run's tool calls, its
 //! finding at the call.
 //!

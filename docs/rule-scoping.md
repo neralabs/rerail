@@ -227,18 +227,24 @@ A null field leaves it to the next owner.
 
 </details>
 
-`suppressions` governs only linters' comments. Rerail's own comment, `rerail-ignore`, is always honoured: `// rerail-ignore complexity-cyclomatic-typescript -- generated`.
+`suppressions` governs only linters' comments. Rerail's own comment, `rerail-ignore`, is always honoured by a rule in
+Rerail's older JSON format: `// rerail-ignore acme:no-print -- generated`. A rule written in `.rerail`, as every rule
+that ships with Rerail and every rule `/rerail-create` writes is, does not answer to it yet: to keep a rule off some
+code, change where it applies (`/rerail-create` does it, for a rule that ships with Rerail too), or set it to Log or
+Off for the repository.
 
 <details>
 <summary>Where <code>rerail-ignore</code> applies</summary>
 
-It is written with `//`, `#`, `/* */` or `{{-- --}}` per language. It silences the code rules it names by id at the node it covers:
+It works in TypeScript, TSX, JavaScript, Python, PHP and Blade files, written with `//`, `#`, `/* */` or `{{-- --}}`
+per language. After `rerail-ignore` come the ids of the rules it silences, separated by commas or spaces, then an
+optional `-- reason`. It silences them at the code it covers:
 
 - the whole file, when it comes before the file's first code;
-- the next node, when it stands on its own line;
+- the next statement or element, when it stands on its own line;
 - otherwise, the code it trails on its line.
 
-Every code rule answers to it, with nothing in its document.
+A rule in the older JSON format answers to it with nothing in its document.
 
 </details>
 

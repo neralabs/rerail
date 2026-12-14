@@ -321,11 +321,14 @@ back and written over its file as [Tune](#tune) does.
      existing rule kept on this computer into `.rerail/rules/`, tell the person to run `rerail rules move`
      in a terminal of their own (never run it from the agent session).
    - **A rule in Rerail's older format,** a `.json` file in `.rerail/rules/` or a rule `rules show` prints as JSON, is
-     rewritten in `.rerail` before any change: the same id with its revision raised by one, the same description,
-     message, mode and scope, and tests from what it catches today. Its repo pass must match the old rule's
+     rewritten in `.rerail` before any change: the same id, the same description, message, mode and scope, and tests
+     from what it catches today. The rewrite and the change it comes before raise the revision once, by one, together. Its repo pass must match the old rule's
      (`rerail rules test` on the file `rules show` printed, or on the `.json` file, lists the old rule's places), and the
      read-back says `Rewritten in .rerail: catches the same <N> places.` A rule in `.rerail/rules/` is rewritten in place:
-     delete its `.json` file and write the `.rerail` one in its place.
+     delete its `.json` file and write the `.rerail` one in its place. One a `.rerail` rule you write cannot be yet, a
+     rule that runs in Block, carries a fix or checks the commands the agent runs, is not rewritten: say so in one line,
+     and offer what still works, which is changing its mode or turning it off in the dashboard (`rerail manage`), or,
+     once the person agrees, the same check without its fix, in Steer or Log.
    - Any other rule ships with Rerail. Its file can't change, but the person can run their own copy of it in this repo:
      `rerail rules show <id>` prints its file, and `rules add` of
      it with its id kept stores the person's copy (`<id>-copy`) where the original is, and turns the original off
@@ -367,7 +370,8 @@ mode, its title and its id stay as they are. Write's review and quality gates ar
 handful of commands, not a new rule. `rules show` gives a rule that ships with Rerail the title its pack lists.
 
 1. **Read the rule:** `rerail rules show <id>`. It prints the rule's file, which you save as `<tmp>/<name>.rerail`.
-   A rule it prints as JSON is in Rerail's older format: rewrite it in `.rerail` first, as [Tune](#tune) step 2 says. A line
+   A rule with no scope (one about commands, not files) has no paths to change: say so, and stop. A rule it prints as
+   JSON is in Rerail's older format: rewrite it in `.rerail` first, as [Tune](#tune) step 2 says. A line
    on stderr says what saving does. Go on after the first three lines below, start again with
    the rule they name after the next two, and after the rest say what the line says, and stop:
    - "is yours, added to <repo>": saving changes the person's rule where it is. If the line says it is also added to
@@ -379,7 +383,6 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
    - "is not added to <repo>": the rule does not run here, so there is no scope to change here.
    - "is off in <repo>": a copy would run where the person has the rule off. Ask whether they want it on first.
 
-   A rule with no scope (one about commands, not files) has no paths to change: say so, and stop.
 2. **Change only the scope:** the rule's `.scope include` and `.scope exclude` lines. Turn the person's words into include and exclude globs (an exclude wins; `**/` matches any folder). Name what this repo really has: one listing of its files shows, for example, where tests live
    (`tests/`, `test_*.py`, `*_test.py`, `conftest.py`, `*.test.ts`, `__tests__/`). If the words can be read two ways, ask
    one question. If the scope already does what they ask, say so with the globs that do it, and stop. Raise the revision

@@ -5,8 +5,7 @@ name: Docs site
 # never from main before then. Each Release run that ends builds the site again, so a promotion or a put-back publishes
 # that version's docs, and a run that moved nothing builds the same site. Every doc reads in a browser.
 # scripts/build/docs-site.mjs (the tag's) renders each Markdown doc to a page, copies the HTML and images as they are, and fails on a relative link to a file that does not exist. For
-# agents it also writes each page's Markdown twin, llms.txt, llms-full.txt and the code rule's JSON Schema, generated
-# from src/engine/code-rule/. The repository's Pages source must be set to GitHub Actions (Settings, Pages); until it
+# agents it also writes each page's Markdown twin, llms.txt and llms-full.txt. The repository's Pages source must be set to GitHub Actions (Settings, Pages); until it
 # is, configure-pages fails the build job. Run it by hand to publish again without a change.
 #
 # It also serves the journey review (journeys/review/README.md) of main's latest nightly run (journeys-nightly.yml) at

@@ -1157,6 +1157,23 @@ describe("rerail rules add", () => {
       expect(scopedResult.exit).toBe(1);
       expect(scopedResult.stderr).toContain("Write this rule in .rerail as .rerail/rules/acme-no-console-log.rerail instead");
 
+      // A conversation rule has no .rerail form yet: its refusal keeps it a JSON file.
+      const conversationDraft = writeDraft(repo, {
+        kind: "conversation",
+        rule: {
+          id: "local:no-force-push",
+          title: "No force push",
+          mode: "steer",
+          match: { field: "input.command", regex: String.raw`\bgit\s+push\b[^\n]*--force\b` },
+          sample: { source: "tool:Bash", boundary: "tool-call" },
+          action: { content: "Do not force-push." },
+          repeat: { mode: "always" },
+        },
+      });
+      const conversationResult = await run("add", [conversationDraft, "--repo", repo]);
+      expect(conversationResult.exit).toBe(1);
+      expect(conversationResult.stderr).toContain("Save this rule as .rerail/rules/no-force-push.json instead: a conversation rule has no .rerail form yet");
+
       expect(rulesOf(repo)).toMatchObject({ library: [], setUp: true, repository: [] });
     } finally {
       vi.unstubAllEnvs();
