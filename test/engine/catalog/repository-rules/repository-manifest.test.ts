@@ -6,6 +6,7 @@ import {
   checkRepositoryManifestRange,
   checkRepositoryManifestText,
   MAX_REPOSITORY_MANIFEST_BYTES,
+  MAX_REPOSITORY_MANIFEST_CORE_LENGTH,
   REPOSITORY_MANIFEST_FILE,
   repositoryManifestStamp,
   repositoryManifestStampAsync,
@@ -105,7 +106,10 @@ describe(".rerail/rerail.json repository version manifest", () => {
     { label: "empty core", text: '{"core":""}', pattern: /valid semver range/u },
     { label: "whitespace-only core", text: '{"core":"   "}', pattern: /valid semver range/u },
     { label: "non-semver core", text: '{"core":"not-a-range"}', pattern: /valid semver range/u },
-    { label: "unknown extra key when core is satisfied", text: '{"core":">=0.1.0","extra":true}', pattern: /^\.rerail\/rerail\.json is invalid:/u },
+    { label: "core with control characters", text: JSON.stringify({ core: ">=0.4.0\n<1.0.0" }), pattern: /valid semver range/u },
+    { label: "oversized core string", text: JSON.stringify({ core: `>=${"0.".repeat(MAX_REPOSITORY_MANIFEST_CORE_LENGTH)}1` }), pattern: /^\.rerail\/rerail\.json is invalid:/u },
+    { label: "oversized core string with extra key", text: JSON.stringify({ core: `${" ".repeat(MAX_REPOSITORY_MANIFEST_CORE_LENGTH + 1)}>=0.4.0`, extra: true }), pattern: /^\.rerail\/rerail\.json is invalid:/u },
+    { label: "unknown extra key when core is satisfied", text: '{"core":">=0.1.0","extra":true}', pattern: /^\.rerail\/rerail\.json is invalid: unrecognized key\(s\): "extra"$/u },
     { label: "non-object JSON", text: '["0.1.0"]', pattern: /^\.rerail\/rerail\.json is invalid:/u },
   ])("rejects malformed manifest: $label", ({ text, pattern, forbid }) => {
     const result = checkRepositoryManifestText(text, "/repo/.rerail/rerail.json", "0.2.7");
@@ -115,6 +119,33 @@ describe(".rerail/rerail.json repository version manifest", () => {
       expect(result.unsatisfiedCore).toBeUndefined();
       if (forbid !== undefined) expect(result.reason).not.toContain(forbid);
     }
+  });
+
+  it("escapes control characters and terminal escapes in unrecognized keys and preserves custom labels", () => {
+    const maliciousKey = "\x1b[31mfake\nline\r";
+    const result = checkRepositoryManifestText(
+      JSON.stringify({ core: ">=0.1.0", [maliciousKey]: true }),
+      "HEAD:.rerail/rerail.json",
+      "0.2.7",
+      "HEAD:.rerail/rerail.json",
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).not.toMatch(/[\x00-\x1f\x7f]/u);
+      expect(result.reason).toContain('HEAD:.rerail/rerail.json is invalid: unrecognized key(s): "\\u001b[31mfake\\nline\\r"');
+    }
+
+    const badRange = checkRepositoryManifestText(
+      JSON.stringify({ core: "not-a-range" }),
+      "HEAD:.rerail/rerail.json",
+      "0.2.7",
+      "HEAD:.rerail/rerail.json",
+    );
+    expect(badRange).toEqual({
+      ok: false,
+      path: "HEAD:.rerail/rerail.json",
+      reason: "HEAD:.rerail/rerail.json core must be a valid semver range",
+    });
   });
 
   it("refuses non-regular files, oversized files, and unreadable files cleanly", async () => {
@@ -127,7 +158,7 @@ describe(".rerail/rerail.json repository version manifest", () => {
     const bigRoot = await tempCheckout();
     const bigPath = writeManifest(bigRoot, `{"core":"${" ".repeat(MAX_REPOSITORY_MANIFEST_BYTES + 16)}"}`);
     const bigResult = checkRepositoryManifest(bigRoot, "0.2.7");
-    expect(bigResult).toEqual({ ok: false, path: bigPath, reason: ".rerail/rerail.json is larger than 1 MiB" });
+    expect(bigResult).toEqual({ ok: false, path: bigPath, reason: ".rerail/rerail.json is larger than 16 KiB" });
 
     if (process.platform !== "win32" && process.getuid?.() !== 0) {
       const unreadableRoot = await tempCheckout();

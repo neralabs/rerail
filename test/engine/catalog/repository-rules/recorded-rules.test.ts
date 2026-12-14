@@ -775,16 +775,50 @@ describe("review invariants: security, auto-registered main, single-pass recordi
     recordedRuleFiles(db, installed, linkedContext, "0.2.7");
     expect(db.select().from(checkoutManifests).where(eq(checkoutManifests.checkoutPath, main)).all()).toEqual([]);
 
-    // Even when a stored checkout_manifests row exists without the file on disk (e.g. read-only DB), ruleFilesRecordedFor honors it.
+    // When main's manifest is deleted on disk while a stale checkout_manifests row remains (e.g. read-only DB),
+    // the live on-disk check is final and immediately lifts the gate instead of staying stuck on the stale row.
     db.insert(checkoutManifests).values({ checkoutPath: main, coreRange: ">=99.0.0", recordedAt: 2 }).run();
-    const fromStoredManifest = ruleFilesRecordedFor(db, mainContext.repositoryKey, "0.2.7");
-    const storedCatalog = worktreeRuleCatalog(installed, linked, undefined, fromStoredManifest, "0.2.7");
-    expect(storedCatalog.packs.has(WORKTREE_PACK_ID)).toBe(false);
-    expect(storedCatalog.skipped).toEqual([
+    const readonlyDb = openRerailDatabase(db.$client.name, { readonly: true });
+    try {
+      const fromLiveDisk = ruleFilesRecordedFor(readonlyDb, mainContext.repositoryKey, "0.2.7");
+      const liveCatalog = worktreeRuleCatalog(installed, linked, undefined, fromLiveDisk, "0.2.7");
+      expect(liveCatalog.packs.get(WORKTREE_PACK_ID)?.rules.map(rule => rule.id)).toEqual(["compat"]);
+      expect(liveCatalog.skipped).toEqual([]);
+    } finally {
+      readonlyDb.$client.close();
+    }
+
+    // RecordedRuleCache.files passes its resolved coreVersion through to ruleFilesRecordedFor.
+    writeFileSync(mainManifestPath, JSON.stringify({ core: ">=0.3.0" }));
+    const cache = new RecordedRuleCache(db);
+    const cachedOld = cache.files(installed, linkedContext, "0.2.7");
+    expect(cachedOld).toEqual([
       expect.objectContaining({
         path: mainManifestPath,
-        reason: "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.",
+        manifestGate: true,
+        problem: "This repository needs Rerail >=0.3.0 (you have 0.2.7). Run rerail update.",
       }),
     ]);
+
+    // Only when disk cannot read main's manifest (OS I/O error such as EACCES) does ruleFilesRecordedFor fall back
+    // to the stored checkout_manifests row so the upgrade message still surfaces.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      db.insert(checkoutManifests).values({ checkoutPath: main, coreRange: ">=99.0.0", recordedAt: 3 })
+        .onConflictDoUpdate({ target: checkoutManifests.checkoutPath, set: { coreRange: ">=99.0.0", recordedAt: 3 } }).run();
+      chmodSync(mainManifestPath, 0o000);
+      try {
+        const fromFallback = ruleFilesRecordedFor(db, mainContext.repositoryKey, "0.2.7");
+        const fallbackCatalog = worktreeRuleCatalog(installed, linked, undefined, fromFallback, "0.2.7");
+        expect(fallbackCatalog.packs.has(WORKTREE_PACK_ID)).toBe(false);
+        expect(fallbackCatalog.skipped).toEqual([
+          expect.objectContaining({
+            path: mainManifestPath,
+            reason: "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.",
+          }),
+        ]);
+      } finally {
+        chmodSync(mainManifestPath, 0o600);
+      }
+    }
   });
 });

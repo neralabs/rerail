@@ -17,7 +17,8 @@ import {
   type PublishedPack,
   type RepositoryPack,
 } from "../engine/catalog/packs-file/packs-file.js";
-import { checkRepositoryManifest } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { activeCoreVersion } from "../engine/catalog/rule-catalog.js";
+import { checkRepositoryManifest, repositoryManifestStamp } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { ruleFilesIn, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 
 /** A pack the repository's `.rerail/packs.json` lists, as set-up shows it. */
@@ -30,8 +31,16 @@ export interface RepositoryConfiguration {
   /** The rule documents in `.rerail/rules/`, read or not. */
   readonly ownRules: number;
   readonly packs: readonly ConfiguredPack[];
-  /** Why `.rerail/packs.json` could not be read: its packs are then not offered. */
+  /** Why `.rerail/rerail.json` or `.rerail/packs.json` could not be used: the repository's configuration is then not offered to use as-is. */
   readonly problem?: string;
+}
+
+/** Options controlling which Rerail core version `.rerail/rerail.json` is checked against during set-up. */
+export interface RepositoryConfigurationOptions {
+  /** The Rerail home set-up is configuring; used to resolve `activeCoreVersion(home)` when `coreVersion` is omitted. */
+  readonly home?: string;
+  /** Explicit core version override (primarily for tests). */
+  readonly coreVersion?: string;
 }
 
 /** The id and rule count of the repository pack `pack` in the checkout at `root`, or why it cannot be read. */
@@ -53,14 +62,21 @@ function repositoryPackSummary(root: string, pack: RepositoryPack): ConfiguredPa
 }
 
 /**
- * The configuration in `.rerail` at the top level `root`; undefined when it has neither a rule document in
- * `.rerail/rules/` nor a `.rerail/packs.json`.
+ * The configuration in `.rerail` at the top level `root`; undefined when it has no `.rerail/rules/` documents, no
+ * `.rerail/packs.json`, and no failing `.rerail/rerail.json`. Checks `.rerail/rerail.json` against
+ * `options.coreVersion` or `activeCoreVersion(options.home)` (the home set-up is configuring).
  */
-export function repositoryConfiguration(root: string): RepositoryConfiguration | undefined {
+export function repositoryConfiguration(
+  root: string,
+  options?: RepositoryConfigurationOptions,
+): RepositoryConfiguration | undefined {
   const ownRules = ruleFilesIn(worktreeRulesDirectory(root))?.length ?? 0;
-  const manifest = checkRepositoryManifest(root);
-  if (!manifest.ok) {
-    return { ownRules, packs: [], problem: manifest.reason };
+  if (repositoryManifestStamp(root) !== "-") {
+    const coreVersion = options?.coreVersion ?? activeCoreVersion(options?.home);
+    const manifest = checkRepositoryManifest(root, coreVersion);
+    if (!manifest.ok) {
+      return { ownRules, packs: [], problem: manifest.reason };
+    }
   }
   let declared: DeclaredPack[] | undefined;
   let problem: string | undefined;

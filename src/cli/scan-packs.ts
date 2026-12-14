@@ -15,6 +15,7 @@ import {
   checkRepositoryManifestText,
   MAX_REPOSITORY_MANIFEST_BYTES,
   REPOSITORY_MANIFEST_FILE,
+  REPOSITORY_MANIFEST_SIZE_LABEL,
   RepositoryManifestError,
 } from "../engine/catalog/repository-rules/repository-manifest.js";
 import {
@@ -105,7 +106,7 @@ const isFolderAt = (source: NativeGitRevisionSource, path: string): boolean => s
 export function checkScanRepositoryManifest(
   root: string,
   at: RulesRefTree | undefined,
-  coreVersion: string = activeCoreVersion(),
+  coreVersion?: string,
 ): void {
   if (at === undefined) {
     const check = checkRepositoryManifest(root, coreVersion);
@@ -122,9 +123,9 @@ export function checkScanRepositoryManifest(
   if (entry === undefined) return;
   if (!isRegularMode(entry.mode)) throw new RepositoryManifestError(`${label} is not a regular file`);
   const read = at.source.readSourceChecked(REPOSITORY_MANIFEST_FILE, MAX_REPOSITORY_MANIFEST_BYTES);
-  if (read.status === "too-large") throw new RepositoryManifestError(`${label} is larger than 1 MiB`);
+  if (read.status === "too-large") throw new RepositoryManifestError(`${label} is larger than ${REPOSITORY_MANIFEST_SIZE_LABEL}`);
   if (read.status === "absent") return;
-  const check = checkRepositoryManifestText(read.bytes.toString("utf8"), label, coreVersion, label);
+  const check = checkRepositoryManifestText(read.bytes.toString("utf8"), label, coreVersion ?? activeCoreVersion(), label);
   if (!check.ok) throw new RepositoryManifestError(check.reason);
 }
 

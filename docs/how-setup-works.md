@@ -569,11 +569,13 @@ as before with no working-tree changes.
   unchanged, so an older Rerail can still open the database, read and write its own tables, and delete checkouts cleanly
   ([Database compatibility](#database-compatibility)).
 - **Repository version manifest (`.rerail/rerail.json`):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=0.4.0" }`,
-  beside `.rerail/packs.json`) lets a repository declare the Rerail core versions its `.rerail/` folder needs. When absent, no
-  floor applies, and `rerail update` never creates or edits it. When present and the running Rerail is outside `core`, sessions
-  skip `.rerail/` (`.rerail/rules/` and `.rerail/packs.json` repository packs), `rerail scan` fails, and `rerail packs list` and
-  the dashboard Overview report `"This repository needs Rerail <range> (you have <current>). Run rerail update."`. Main checkouts'
-  requirements propagate to linked worktrees on older branches via `checkout_manifests` while leaving `checkout_rule_files` rows intact.
+  beside `.rerail/packs.json`) lets a repository declare the semver range of Rerail core versions its `.rerail/` folder needs
+  (a regular file of at most 16 KiB, never following symlinks). When absent, no version constraint applies, and `rerail update`
+  never creates or edits it. When present and the running Rerail is outside `core`, sessions skip `.rerail/` (`.rerail/rules/`
+  and `.rerail/packs.json` repository packs), `rerail scan` fails, and `rerail packs list` and the dashboard Overview report
+  `"This repository needs Rerail <range> (you have <current>)."` — plus `Run rerail update.` when the running version is older
+  than `<range>`; an invalid or unreadable manifest reports why. Main checkouts' requirements propagate to linked worktrees
+  on older branches (recorded in `checkout_manifests`) while leaving `checkout_rule_files` rows intact.
 - **Breaking rule-format changes (`rerail.policy/v1` → `v2`, planned):** When a future release introduces a breaking rule format,
   Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command (planned). One
   person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule

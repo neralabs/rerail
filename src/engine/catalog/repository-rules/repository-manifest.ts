@@ -12,13 +12,19 @@ import { join } from "node:path";
 import semver from "semver";
 import { z } from "zod";
 import { activeCoreVersion, isOlderThanCoreRange, satisfiesCoreRange } from "../rule-catalog.js";
-import { MAX_RULE_FILE_BYTES, readJsonDocument, readRuleFileText } from "../rule-documents.js";
+import { readJsonDocument, readRuleFileText } from "../rule-documents.js";
 
-/** Where a repository declares its minimum Rerail version, relative to its top level. */
+/** Where a repository declares the Rerail core versions its `.rerail/` folder needs, relative to its top level. */
 export const REPOSITORY_MANIFEST_FILE = ".rerail/rerail.json";
 
-/** A repository version manifest larger than this is refused unread, as rule documents and packs files are. */
-export const MAX_REPOSITORY_MANIFEST_BYTES = MAX_RULE_FILE_BYTES;
+/** A repository version manifest larger than this is refused unread. */
+export const MAX_REPOSITORY_MANIFEST_BYTES = 16 * 1024;
+
+/** Human-readable size cap for `.rerail/rerail.json`, matching {@link MAX_REPOSITORY_MANIFEST_BYTES}. */
+export const REPOSITORY_MANIFEST_SIZE_LABEL = "16 KiB";
+
+/** Maximum length of the `core` semver range string in `.rerail/rerail.json`. */
+export const MAX_REPOSITORY_MANIFEST_CORE_LENGTH = 256;
 
 /** Validated contents of `.rerail/rerail.json`. */
 export interface RepositoryManifest {
@@ -38,12 +44,19 @@ export type RepositoryManifestCheck =
     readonly path: string;
     readonly reason: string;
     readonly unsatisfiedCore?: { readonly range: string; readonly current: string };
+    /** True when the manifest could not be read due to an OS I/O error (e.g. EACCES), not a parsed/refused file. */
+    readonly unreadable?: true;
   };
 
 /** Strict schema for `.rerail/rerail.json`: `{ "core": "<semver-range>" }`. */
 const repositoryManifestSchema = z.object({
-  core: z.string(),
+  core: z.string().max(MAX_REPOSITORY_MANIFEST_CORE_LENGTH),
 }).strict();
+
+/** Escapes ASCII and C1 control characters so untrusted manifest content cannot inject newlines or terminal escapes. */
+function sanitizeMessage(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f-\x9f]/gu, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
 
 /** Actionable message when the running Rerail version `current` is outside `.rerail/rerail.json`'s `range`. */
 export function manifestCoreRangeMessage(range: string, current: string): string {
@@ -57,21 +70,29 @@ export function isRepositoryManifestPath(path: string): boolean {
   return slashed === REPOSITORY_MANIFEST_FILE || slashed.endsWith(`/${REPOSITORY_MANIFEST_FILE}`);
 }
 
-/** Checks a previously validated `core` range against `coreVersion` (e.g. a main checkout's recorded manifest). */
+/** Checks a `core` range string against `coreVersion` (e.g. a parsed manifest or a main checkout's recorded manifest). */
 export function checkRepositoryManifestRange(
   range: string,
   path: string,
   coreVersion: string = activeCoreVersion(),
+  label: string = REPOSITORY_MANIFEST_FILE,
 ): RepositoryManifestCheck {
+  if (range.length > MAX_REPOSITORY_MANIFEST_CORE_LENGTH) {
+    return {
+      ok: false,
+      path,
+      reason: sanitizeMessage(`${label} core must be at most ${MAX_REPOSITORY_MANIFEST_CORE_LENGTH} characters`),
+    };
+  }
   const trimmed = range.trim();
-  if (trimmed === "" || semver.validRange(trimmed) === null) {
-    return { ok: false, path, reason: `${REPOSITORY_MANIFEST_FILE} core must be a valid semver range` };
+  if (trimmed === "" || /[\x00-\x1f\x7f-\x9f]/u.test(trimmed) || semver.validRange(trimmed) === null) {
+    return { ok: false, path, reason: sanitizeMessage(`${label} core must be a valid semver range`) };
   }
   if (!satisfiesCoreRange(coreVersion, trimmed)) {
     return {
       ok: false,
       path,
-      reason: manifestCoreRangeMessage(trimmed, coreVersion),
+      reason: sanitizeMessage(manifestCoreRangeMessage(trimmed, coreVersion)),
       unsatisfiedCore: { range: trimmed, current: coreVersion },
     };
   }
@@ -82,7 +103,7 @@ export function checkRepositoryManifestRange(
  * Parses and checks `.rerail/rerail.json` `text` against `coreVersion`.
  *
  * Checks a valid string `core` range before rejecting unrecognized keys so a newer Rerail adding future manifest keys
- * alongside a higher `core` floor produces the clear upgrade message on older Rerails instead of a schema error.
+ * alongside a higher `core` range produces the clear upgrade message on older Rerails instead of a schema error.
  */
 export function checkRepositoryManifestText(
   text: string,
@@ -94,30 +115,24 @@ export function checkRepositoryManifestText(
   try {
     value = readJsonDocument(label, text);
   } catch (error) {
-    return { ok: false, path, reason: error instanceof Error ? error.message : String(error) };
+    return { ok: false, path, reason: sanitizeMessage(error instanceof Error ? error.message : String(error)) };
   }
+  let coreCheck: RepositoryManifestCheck | undefined;
   if (typeof value === "object" && value !== null && !Array.isArray(value) && "core" in value && typeof value.core === "string") {
-    const candidate = value.core.trim();
-    if (candidate !== "" && semver.validRange(candidate) !== null && !satisfiesCoreRange(coreVersion, candidate)) {
-      return {
-        ok: false,
-        path,
-        reason: manifestCoreRangeMessage(candidate, coreVersion),
-        unsatisfiedCore: { range: candidate, current: coreVersion },
-      };
-    }
+    coreCheck = checkRepositoryManifestRange(value.core, path, coreVersion, label);
+    if (!coreCheck.ok && coreCheck.unsatisfiedCore !== undefined) return coreCheck;
   }
   const parsed = repositoryManifestSchema.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
+    if (issue?.code === "unrecognized_keys" && "keys" in issue && Array.isArray(issue.keys)) {
+      const keys = issue.keys.map(key => JSON.stringify(String(key))).join(", ");
+      return { ok: false, path, reason: sanitizeMessage(`${label} is invalid: unrecognized key(s): ${keys}`) };
+    }
     const where = issue === undefined || issue.path.length === 0 ? "" : `${issue.path.map(String).join(".")}: `;
-    return { ok: false, path, reason: `${label} is invalid: ${where}${issue?.message ?? "invalid"}` };
+    return { ok: false, path, reason: sanitizeMessage(`${label} is invalid: ${where}${issue?.message ?? "invalid"}`) };
   }
-  const core = parsed.data.core.trim();
-  if (core === "" || semver.validRange(core) === null) {
-    return { ok: false, path, reason: `${label} core must be a valid semver range` };
-  }
-  return checkRepositoryManifestRange(core, path, coreVersion);
+  return coreCheck ?? checkRepositoryManifestRange(parsed.data.core, path, coreVersion, label);
 }
 
 /** The lstat of `path`, or undefined when nothing is there. */
@@ -131,48 +146,52 @@ function lstatOrMissing(path: string): Stats | undefined {
 }
 
 /** Formats an unreadable/refused manifest error using `label` instead of repeating the full filesystem path. */
-function unreadableReason(path: string, label: string, error: unknown): string {
+function unreadableFailure(path: string, label: string, error: unknown): Extract<RepositoryManifestCheck, { readonly ok: false }> {
   const code = error instanceof Error && "code" in error ? (error as NodeJS.ErrnoException).code : undefined;
-  if (code === "ELOOP") return `${label} is a symbolic link`;
+  if (code === "ELOOP") return { ok: false, path, reason: sanitizeMessage(`${label} is a symbolic link`) };
+  const refused = error instanceof Error && error.name === "RefusedRuleFileError";
   const message = error instanceof Error ? error.message : String(error);
-  if (message.startsWith(`${path} `)) return `${label}${message.slice(path.length)}`;
-  return `${label} cannot be read: ${message}`;
+  const formatted = message.startsWith(`${path} `) ? `${label}${message.slice(path.length)}` : `${label} cannot be read: ${message}`;
+  return refused
+    ? { ok: false, path, reason: sanitizeMessage(formatted) }
+    : { ok: false, path, reason: sanitizeMessage(formatted), unreadable: true };
 }
 
 /**
- * Reads and checks `<checkoutRoot>/.rerail/rerail.json` against `coreVersion` (default: `activeCoreVersion()`).
- * Absent file (or absent/symlinked `.rerail` directory, matching `.rerail/rules` and `.rerail/packs.json`) means no
- * version floor (`{ ok: true, manifest: undefined }`). Refuses symlinks, non-regular files, and files over 1 MiB.
+ * Reads and checks `<checkoutRoot>/.rerail/rerail.json` against `coreVersion` (default: `activeCoreVersion()`, resolved
+ * lazily only when the manifest file is present). Absent file (or absent/symlinked `.rerail` directory, matching
+ * `.rerail/rules` and `.rerail/packs.json`) means no version constraint (`{ ok: true, manifest: undefined }`). Refuses
+ * symlinks, non-regular files, and files over 16 KiB.
  */
 export function checkRepositoryManifest(
   checkoutRoot: string,
-  coreVersion: string = activeCoreVersion(),
+  coreVersion?: string,
 ): RepositoryManifestCheck {
   const path = join(checkoutRoot, REPOSITORY_MANIFEST_FILE);
   let folder: Stats | undefined;
   try {
     folder = lstatOrMissing(join(checkoutRoot, ".rerail"));
   } catch (error) {
-    return { ok: false, path, reason: unreadableReason(path, REPOSITORY_MANIFEST_FILE, error) };
+    return unreadableFailure(path, REPOSITORY_MANIFEST_FILE, error);
   }
   if (folder === undefined || !folder.isDirectory()) return { ok: true, manifest: undefined };
   let file: Stats | undefined;
   try {
     file = lstatOrMissing(path);
   } catch (error) {
-    return { ok: false, path, reason: unreadableReason(path, REPOSITORY_MANIFEST_FILE, error) };
+    return unreadableFailure(path, REPOSITORY_MANIFEST_FILE, error);
   }
   if (file === undefined) return { ok: true, manifest: undefined };
   let text: string;
   try {
-    text = readRuleFileText(path);
+    text = readRuleFileText(path, MAX_REPOSITORY_MANIFEST_BYTES);
   } catch (error) {
     if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
       return { ok: true, manifest: undefined };
     }
-    return { ok: false, path, reason: unreadableReason(path, REPOSITORY_MANIFEST_FILE, error) };
+    return unreadableFailure(path, REPOSITORY_MANIFEST_FILE, error);
   }
-  return checkRepositoryManifestText(text, path, coreVersion, REPOSITORY_MANIFEST_FILE);
+  return checkRepositoryManifestText(text, path, coreVersion ?? activeCoreVersion(), REPOSITORY_MANIFEST_FILE);
 }
 
 /** Cheap sync stamp of `<checkoutRoot>/.rerail/rerail.json` (`-` when absent); never follows symlinks. */

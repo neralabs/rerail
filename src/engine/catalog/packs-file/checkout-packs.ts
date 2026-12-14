@@ -28,8 +28,18 @@ import {
   type RepositoryPack,
 } from "./packs-file.js";
 
-/** Each checkout's catalog as last built, with the installed catalog and the stamp of the files it was read from. */
-const checkoutCatalogs = new Map<string, { readonly installed: RuleCatalog; readonly stamp: string; readonly catalog: RuleCatalog }>();
+/** Each checkout's catalog as last built, with the installed catalog and the stamps of the files it was read from. */
+interface CachedCheckoutCatalog {
+  readonly installed: RuleCatalog;
+  readonly fileStamp: string;
+  readonly coreVersion: string;
+  readonly manifestStamp: string;
+  readonly manifestOk: boolean;
+  readonly stamp: string;
+  readonly catalog: RuleCatalog;
+}
+
+const checkoutCatalogs = new Map<string, CachedCheckoutCatalog>();
 
 /** `path`'s stamp, or `-` when nothing is there. A symbolic link is stamped, never followed. */
 function pathStamp(path: string): string {
@@ -144,61 +154,87 @@ function withListedPacks(installed: RuleCatalog, declared: RuleCatalog, director
  * fails a check is in `skipped`, with why, and the others load. The same object is returned until `installed`, the
  * file or a listed pack's files change.
  */
-export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, coreVersion: string = activeCoreVersion()): RuleCatalog {
+export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, coreVersion?: string): RuleCatalog {
   const fileStampNow = pathStamp(join(checkoutRoot, PACKS_FILE));
   if (fileStampNow === "-") {
     checkoutCatalogs.delete(checkoutRoot);
     return installed;
   }
   const manifestStamp = repositoryManifestStamp(checkoutRoot);
-  const manifest = checkRepositoryManifest(checkoutRoot, coreVersion);
-  if (!manifest.ok) {
-    const stamp = `manifest\0${fileStampNow}\0${coreVersion}\0${manifestStamp}\0${manifest.reason}`;
-    const cached = checkoutCatalogs.get(checkoutRoot);
-    if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) {
-      checkoutCatalogs.delete(checkoutRoot);
-      checkoutCatalogs.set(checkoutRoot, cached);
-      return cached.catalog;
-    }
-    const alreadyReported = installed.skipped.some(entry => entry.path === manifest.path && entry.reason === manifest.reason);
-    const catalog = alreadyReported
-      ? installed
-      : {
-        ...installed,
-        skipped: [
-          ...installed.skipped,
-          {
-            path: manifest.path,
-            packageName: null,
-            version: null,
-            reason: manifest.reason,
-          },
-        ],
-      };
+  const resolvedCore = coreVersion ?? activeCoreVersion();
+  const cached = checkoutCatalogs.get(checkoutRoot);
+  if (
+    cached !== undefined
+    && cached.installed === installed
+    && !cached.manifestOk
+    && cached.fileStamp === fileStampNow
+    && cached.coreVersion === resolvedCore
+    && cached.manifestStamp === manifestStamp
+  ) {
     checkoutCatalogs.delete(checkoutRoot);
-    checkoutCatalogs.set(checkoutRoot, { installed, stamp, catalog });
-    while (checkoutCatalogs.size > MAX_CACHED_CATALOGS) {
-      const oldest = checkoutCatalogs.keys().next().value;
-      if (oldest === undefined) break;
-      checkoutCatalogs.delete(oldest);
+    checkoutCatalogs.set(checkoutRoot, cached);
+    return cached.catalog;
+  }
+  const manifestAlreadyOk = manifestStamp === "-"
+    || (cached !== undefined && cached.manifestOk && cached.coreVersion === resolvedCore && cached.manifestStamp === manifestStamp);
+  if (!manifestAlreadyOk) {
+    const manifest = checkRepositoryManifest(checkoutRoot, resolvedCore);
+    if (!manifest.ok) {
+      const alreadyReported = installed.skipped.some(entry => entry.path === manifest.path && entry.reason === manifest.reason);
+      const catalog = alreadyReported
+        ? installed
+        : {
+          ...installed,
+          skipped: [
+            ...installed.skipped,
+            {
+              path: manifest.path,
+              packageName: null,
+              version: null,
+              reason: manifest.reason,
+            },
+          ],
+        };
+      checkoutCatalogs.delete(checkoutRoot);
+      checkoutCatalogs.set(checkoutRoot, {
+        installed,
+        fileStamp: fileStampNow,
+        coreVersion: resolvedCore,
+        manifestStamp,
+        manifestOk: false,
+        stamp: "",
+        catalog,
+      });
+      while (checkoutCatalogs.size > MAX_CACHED_CATALOGS) {
+        const oldest = checkoutCatalogs.keys().next().value;
+        if (oldest === undefined) break;
+        checkoutCatalogs.delete(oldest);
+      }
+      return catalog;
     }
-    return catalog;
   }
   const { listed, skipped } = listedFolders(checkoutRoot);
   const stamped = stampedFolders(listed, skipped);
-  const stamp = [fileStampNow, coreVersion, manifestStamp, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
-  const cached = checkoutCatalogs.get(checkoutRoot);
-  if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) {
+  const stamp = [fileStampNow, resolvedCore, manifestStamp, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
+  if (cached !== undefined && cached.installed === installed && cached.manifestOk && cached.stamp === stamp) {
     checkoutCatalogs.delete(checkoutRoot);
     checkoutCatalogs.set(checkoutRoot, cached);
     return cached.catalog;
   }
   const directories: DeclaredPackDirectory[] = stamped.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
-  const declared = directories.length === 0 ? undefined : declaredPackCatalog(directories, { coreVersion, compile: true });
+  const declared = directories.length === 0 ? undefined : declaredPackCatalog(directories, { coreVersion: resolvedCore, compile: true });
   const merged = declared === undefined ? installed : withListedPacks(installed, declared, directories);
   const catalog = skipped.length === 0 ? merged : { ...merged, skipped: [...merged.skipped, ...skipped] };
   checkoutCatalogs.delete(checkoutRoot);
-  checkoutCatalogs.set(checkoutRoot, { installed, stamp, catalog });
+  checkoutCatalogs.set(checkoutRoot, {
+    installed,
+    fileStamp: fileStampNow,
+    coreVersion: resolvedCore,
+    manifestStamp,
+    manifestOk: true,
+    stamp,
+    catalog,
+  });
   while (checkoutCatalogs.size > MAX_CACHED_CATALOGS) {
     const oldest = checkoutCatalogs.keys().next().value;
     if (oldest === undefined) break;
@@ -216,7 +252,7 @@ export function sessionRuleCatalog(
   installed: RuleCatalog,
   checkoutRoot: string,
   recorded: readonly RuleFile[],
-  coreVersion: string = activeCoreVersion(),
+  coreVersion?: string,
 ): RuleCatalog {
   return worktreeRuleCatalog(listedPackCatalog(installed, checkoutRoot, coreVersion), checkoutRoot, describeKept, recorded, coreVersion);
 }

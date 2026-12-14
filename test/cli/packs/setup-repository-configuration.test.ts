@@ -10,6 +10,7 @@ vi.mock("../../../src/engine/catalog/rule-pack-matcher.js", async (importOrigina
   return { ...actual, scanRepository: (root: string) => (readsRepository(root), actual.scanRepository(root)) };
 });
 import { openRerailDatabase, ruleAttachments } from "../../../src/engine/index.js";
+import { repositoryConfiguration } from "../../../src/setup/index.js";
 import { runSetup, runSetupStep } from "../../../src/cli/repository-setup.js";
 import { setupStepSchema } from "../../../src/harness/index.js";
 import { workspaceStartState } from "../../../src/runtime/index.js";
@@ -150,5 +151,41 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
     expect(asked.text()).toContain(".rerail/packs.json is not valid JSON");
     expect(asked.text()).not.toContain("--answer use-config");
     expect(asked.text()).toContain("--answer scan");
+  });
+
+  it("checks .rerail/rerail.json against the configured home's core version and blocks use-config when outside range", async () => {
+    const setup = await fixture();
+    writeRule(join(setup.repo, ".rerail", "rules"), "own-rule", "OWN");
+    writeFileSync(join(setup.repo, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.5.0" }));
+
+    // Direct unit check with explicit coreVersion.
+    expect(repositoryConfiguration(setup.repo, { coreVersion: "0.2.7" })).toEqual({
+      ownRules: 1,
+      packs: [],
+      problem: "This repository needs Rerail >=0.5.0 (you have 0.2.7). Run rerail update.",
+    });
+    expect(repositoryConfiguration(setup.repo, { coreVersion: "0.5.0" })).toEqual({
+      ownRules: 1,
+      packs: [],
+    });
+
+    // Set-up resolves the core version of the Rerail home it is configuring (`environment.packs.home`).
+    const environment = fakeSetupEnvironment();
+    mkdirSync(join(environment.packs.home, "current"), { recursive: true });
+    writeFileSync(join(environment.packs.home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.2.7" }));
+
+    const asked = agentIo();
+    await runSetup(asked, request(setup, environment));
+    expect(asked.text()).toContain("It can’t be used as it is:");
+    expect(asked.text()).toContain("This repository needs Rerail >=0.5.0 (you have 0.2.7). Run rerail update.");
+    expect(asked.text()).not.toContain("--answer use-config");
+    expect(asked.text()).toContain("--answer scan");
+
+    // When that home's active version satisfies the manifest, set-up offers use-config normally.
+    writeFileSync(join(environment.packs.home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.6.0" }));
+    const satisfied = agentIo();
+    await runSetup(satisfied, request(setup, environment));
+    expect(satisfied.text()).not.toContain("It can’t be used as it is:");
+    expect(satisfied.text()).toContain("--answer use-config");
   });
 });

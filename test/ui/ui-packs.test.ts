@@ -3,7 +3,7 @@ import { changeScope, toStoredRules, type StoredRule } from "../../ui/poll.js";
 import { data, ui } from "../../ui/state.js";
 import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, packSwitch, pageRiskFilters, pageRules, sheetRules, shownRules, sortPageRules, startGroups, suggestedAddition, suggestedReason, suggestedSplit, switchTurnsOn } from "../../ui/pack-model.js";
 import { packSwitchWrites, settingWrites } from "../../ui/settings-writes.js";
-import { isFromPack, publisherLabel, RISK_LABELS, worktreeLeftOut } from "../../ui/derive.js";
+import { isFromPack, leftOutBanner, publisherLabel, RISK_LABELS, worktreeLeftOut } from "../../ui/derive.js";
 import { RULE_RISKS } from "../../src/engine/index.js";
 import { packKind } from "../../ui/render/pack-panel.js";
 import { changeOwner } from "../../ui/shell.js";
@@ -237,16 +237,61 @@ describe("the worktree's left-out rule files", () => {
     expect(worktreeLeftOut(skipped, "/work/a")).toEqual([{ file: "b.json", reason: "rule x is already in a.json" }]);
   });
 
-  it("surfaces .rerail/rerail.json for the checkout, a linked worktree's main checkout, and repository scope", () => {
+  it("distinguishes the checkout's own .rerail/rerail.json from a propagated main-checkout manifest and repository scope", () => {
     const reason = "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.";
     const skipped = [
       { path: "/home/me/.rerail/packs/node_modules/@acme/rerail-pack-sql", reason: "an installed pack" },
       { path: "/work/main/.rerail/rerail.json", reason },
     ];
-    expect(worktreeLeftOut(skipped, "/work/main")).toEqual([{ file: ".rerail/rerail.json", reason }]);
-    expect(worktreeLeftOut(skipped, "/work/wt")).toEqual([{ file: ".rerail/rerail.json", reason }]);
-    expect(worktreeLeftOut(skipped, null)).toEqual([{ file: ".rerail/rerail.json", reason }]);
-    expect(worktreeLeftOut([{ path: "C:\\work\\main\\.rerail\\rerail.json", reason }], "C:\\work\\wt")).toEqual([{ file: ".rerail/rerail.json", reason }]);
+    expect(worktreeLeftOut(skipped, "/work/main")).toEqual([{ file: ".rerail/rerail.json", reason, manifest: "checkout" }]);
+    expect(worktreeLeftOut(skipped, "/work/wt")).toEqual([{ file: ".rerail/rerail.json", reason, manifest: "main" }]);
+    expect(worktreeLeftOut(skipped, null)).toEqual([{ file: ".rerail/rerail.json", reason, manifest: "repository" }]);
+    expect(worktreeLeftOut([{ path: "C:\\work\\main\\.rerail\\rerail.json", reason }], "C:\\work\\wt"))
+      .toEqual([{ file: ".rerail/rerail.json", reason, manifest: "main" }]);
+    expect(worktreeLeftOut([{ path: "C:\\work\\main\\.rerail\\rerail.json", reason }], "C:\\work\\main"))
+      .toEqual([{ file: ".rerail/rerail.json", reason, manifest: "checkout" }]);
+  });
+
+  it("formats Overview left-out banner headings and Fix-the-file hints accurately for own, propagated, malformed, and mixed entries", () => {
+    const versionReason = "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.";
+    const parseReason = ".rerail/rerail.json is not valid JSON";
+
+    // Own checkout version mismatch: omits "Fix the file" hint.
+    expect(leftOutBanner(worktreeLeftOut([{ path: "/work/main/.rerail/rerail.json", reason: versionReason }], "/work/main"))).toEqual({
+      heading: "This repository's .rerail/ configuration was left out, so its rules do not run.",
+      fixHint: false,
+    });
+
+    // Own checkout malformed manifest: keeps "Fix the file" hint.
+    expect(leftOutBanner(worktreeLeftOut([{ path: "/work/main/.rerail/rerail.json", reason: parseReason }], "/work/main"))).toEqual({
+      heading: "This repository's .rerail/ configuration was left out, so its rules do not run.",
+      fixHint: true,
+    });
+
+    // Propagated main manifest in a linked worktree: does not claim the worktree's own rules do not run.
+    expect(leftOutBanner(worktreeLeftOut([{ path: "/work/main/.rerail/rerail.json", reason: versionReason }], "/work/wt"))).toEqual({
+      heading: "The main checkout's recorded rules were left out, so they do not run in this checkout.",
+      fixHint: false,
+    });
+    expect(leftOutBanner(worktreeLeftOut([{ path: "/work/main/.rerail/rerail.json", reason: parseReason }], "/work/wt"))).toEqual({
+      heading: "The main checkout's recorded rules were left out, so they do not run in this checkout.",
+      fixHint: true,
+    });
+
+    // Mixed: propagated main manifest + 1 broken rule file in linked worktree excludes rerail.json from the .rerail/rules count.
+    expect(leftOutBanner(worktreeLeftOut([
+      { path: "/work/main/.rerail/rerail.json", reason: versionReason },
+      { path: "/work/wt/.rerail/rules/broken.json", reason: "broken JSON" },
+    ], "/work/wt"))).toEqual({
+      heading: "The main checkout's recorded rules and 1 file in this checkout's .rerail/rules were left out, so those rules do not run.",
+      fixHint: true,
+    });
+
+    // Rule files only: keeps original count heading and "Fix the file" hint.
+    expect(leftOutBanner(worktreeLeftOut([{ path: "/work/wt/.rerail/rules/broken.json", reason: "broken JSON" }], "/work/wt"))).toEqual({
+      heading: "1 file in the repo's .rerail/rules was left out, so its rule does not run.",
+      fixHint: true,
+    });
   });
 });
 

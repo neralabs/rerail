@@ -678,7 +678,7 @@ export function readCheckoutRuleSnapshot(
   installed: RuleCatalog,
   checkoutRoot: string,
   describe: RerailDescriber = describeKept,
-  coreVersion: string = activeCoreVersion(),
+  coreVersion?: string,
 ): CheckoutRuleSnapshot {
   worktreeRuleCatalog(installed, checkoutRoot, describe, [], coreVersion);
   const cached = lruGet(worktreeCatalogs, checkoutRoot);
@@ -724,7 +724,7 @@ export function worktreeRuleCatalog(
   checkoutRoot: string,
   describe: RerailDescriber = describeKept,
   recorded: readonly RuleFile[] = [],
-  coreVersion: string = activeCoreVersion(),
+  coreVersion?: string,
 ): RuleCatalog {
   const key = recorded.length === 0 ? checkoutRoot : `${checkoutRoot}\0recorded`;
   const directory = rulesFolder(checkoutRoot);
@@ -733,6 +733,7 @@ export function worktreeRuleCatalog(
     worktreeCatalogs.delete(key);
     return installed;
   }
+  const resolvedCore = manifestStamp === "-" ? "" : (coreVersion ?? activeCoreVersion());
   let folderStamp = "";
   let tooMany: string | undefined;
   if (directory !== undefined) {
@@ -745,25 +746,27 @@ export function worktreeRuleCatalog(
     }
   }
   const recordedStamp = recordedFilesStamp(recorded);
-  const stampOf = (catalog: RuleCatalog): string => `${coreVersion}\0${manifestStamp}\n${folderStamp}\n${recordedStamp}\n${includesStamp(catalog)}`;
+  const stampOf = (catalog: RuleCatalog): string => `${resolvedCore}\0${manifestStamp}\n${folderStamp}\n${recordedStamp}\n${includesStamp(catalog)}`;
   const cached = lruGet(worktreeCatalogs, key);
   if (cached !== undefined && cached.installed === installed && cached.stamp === stampOf(cached.catalog)) return cached.catalog;
-  const manifest = checkRepositoryManifest(checkoutRoot, coreVersion);
-  if (!manifest.ok) {
-    const alreadyReported = installed.skipped.some(entry => entry.path === manifest.path && entry.reason === manifest.reason);
-    const manifestSkipped: SkippedRulePack[] = alreadyReported
-      ? []
-      : [{ path: manifest.path, packageName: null, version: null, reason: manifest.reason }];
-    const catalog = withFolderPack(installed, undefined, manifestSkipped);
-    // Treat the folder as unreadable for recording so `recordCheckout` preserves existing `checkout_rule_files` rows.
-    const snapshot: CheckoutRuleSnapshot = {
-      catalog,
-      loadedOwnFiles: new Map(),
-      ownFileIds: new Map(),
-      unreadableFolder: true,
-    };
-    lruSet(worktreeCatalogs, key, { installed, stamp: stampOf(catalog), catalog, snapshot });
-    return catalog;
+  if (manifestStamp !== "-") {
+    const manifest = checkRepositoryManifest(checkoutRoot, resolvedCore);
+    if (!manifest.ok) {
+      const alreadyReported = installed.skipped.some(entry => entry.path === manifest.path && entry.reason === manifest.reason);
+      const manifestSkipped: SkippedRulePack[] = alreadyReported
+        ? []
+        : [{ path: manifest.path, packageName: null, version: null, reason: manifest.reason }];
+      const catalog = withFolderPack(installed, undefined, manifestSkipped);
+      // Treat the folder as unreadable for recording so `recordCheckout` preserves existing `checkout_rule_files` rows.
+      const snapshot: CheckoutRuleSnapshot = {
+        catalog,
+        loadedOwnFiles: new Map(),
+        ownFileIds: new Map(),
+        unreadableFolder: true,
+      };
+      lruSet(worktreeCatalogs, key, { installed, stamp: stampOf(catalog), catalog, snapshot });
+      return catalog;
+    }
   }
   const ownDirectory = worktreeRulesDirectory(checkoutRoot);
   let unreadableFolder = tooMany !== undefined;
@@ -879,7 +882,7 @@ export function worktreeScanCatalog(installed: RuleCatalog, root: string, fromRe
     const loaded: LoadedRulePack = { pack, packageJson: undefined, documents, sources, packJson: { ...pack, rules: [...pack.rules] } };
     return withFolderPack(installed, loaded, skipped);
   })();
-  if (fromRef === undefined && !checkRepositoryManifest(root).ok) return base;
+  if (fromRef === undefined && repositoryManifestStamp(root) !== "-" && !checkRepositoryManifest(root).ok) return base;
   const dir = rulesFolder(root);
   const loadedRerailPaths = new Set(
     [...base.documents.values()].flatMap(document => document.kind === "rerail" ? [document.rule.path] : []),

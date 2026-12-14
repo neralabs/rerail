@@ -404,7 +404,7 @@ function stepsFor(environment: SetupEnvironment, databasePath: string, repositor
   if (repository === undefined || isHomeFolder(repository.root)) return mainSteps(environment, true);
   const state = setUpState(repository.root, databasePath);
   if (state === "set-up") return mainSteps(environment, false, false);
-  return mainSteps(environment, !chosen && state === "not-set-up", true, repositoryConfiguration(repository.root) !== undefined);
+  return mainSteps(environment, !chosen && state === "not-set-up", true, repositoryConfiguration(repository.root, { home: environment.packs.home }) !== undefined);
 }
 
 /** The Rerail home set-up installs packs into, and so reads them back from: its pack store's. */
@@ -1128,12 +1128,12 @@ async function setUpOneRepository(run: Run, repository: Repository, chosen: bool
   if (answer === "use-config") {
     if (agentsError === undefined) return useConfiguration(run, repository, chosen);
     // A bad list of coding agents asks the configuration question again, with why, as the confirm question does.
-    const configuration = repositoryConfiguration(repository.root);
+    const configuration = repositoryConfiguration(repository.root, { home: packsHome(run) });
     if (configuration !== undefined) return askToUseConfiguration({ ...run, request }, repository, chosen, configuration, agentsError);
   }
   // The repository's own configuration is offered before set-up asks to scan it; "scan" goes on past it.
   if (answer === undefined && agentsError === undefined && !pastConfiguration) {
-    const configuration = repositoryConfiguration(repository.root);
+    const configuration = repositoryConfiguration(repository.root, { home: packsHome(run) });
     if (configuration !== undefined) return askToUseConfiguration(run, repository, chosen, configuration);
   }
   if (answer === "scan") return setUpOneRepository(run, repository, chosen, undefined, true);
@@ -1192,7 +1192,7 @@ async function askToUseConfiguration(run: Run, repository: Repository, chosen: b
  * packs installed in the Rerail home, and the question says so.
  */
 async function useConfiguration(run: Run, repository: Repository, chosen: boolean): Promise<SetupOutcome> {
-  const configuration = repositoryConfiguration(repository.root);
+  const configuration = repositoryConfiguration(repository.root, { home: packsHome(run) });
   if (configuration === undefined) return setUpOneRepository(run, repository, chosen, undefined, true);
   if (configurationProblems(configuration).length > 0) return askToUseConfiguration(run, repository, chosen, configuration);
   const published = configuration.packs.flatMap(configured => configured.kind === "published" ? [configured.pack] : []);

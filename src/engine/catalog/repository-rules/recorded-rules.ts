@@ -150,18 +150,22 @@ function recordCheckout(
   installed: RuleCatalog,
   checkoutPath: string,
   now: number,
-  coreVersion: string = activeCoreVersion(),
+  coreVersion?: string,
 ): Recording {
   const memoKey = `${db.$client.name}\0${checkoutPath}`;
-  const manifest = checkRepositoryManifest(checkoutPath, coreVersion);
+  const manifestStamp = repositoryManifestStamp(checkoutPath);
+  const resolvedCore = manifestStamp === "-" ? "" : (coreVersion ?? activeCoreVersion());
+  const snapshot = readCheckoutRuleSnapshot(installed, checkoutPath, undefined, manifestStamp === "-" ? undefined : resolvedCore);
+  const manifestKey = `${resolvedCore}\0${manifestStamp}`;
+  const memo = lastRecorded.get(memoKey);
+  if (memo !== undefined && memo.catalog === snapshot.catalog && memo.manifestKey === manifestKey) return "unchanged";
+  const manifest = manifestStamp === "-"
+    ? { ok: true as const, manifest: undefined }
+    : checkRepositoryManifest(checkoutPath, resolvedCore);
   // `null` deletes a removed manifest row; a string upserts the declared `core` range (even when unsatisfied on this
   // Rerail); `undefined` leaves an existing row alone while `.rerail/rerail.json` is malformed or unreadable.
   const manifestCore = manifest.ok ? (manifest.manifest?.core ?? null) : manifest.unsatisfiedCore?.range;
-  const manifestKey = manifest.ok ? `ok:${manifest.manifest?.core ?? ""}` : `err:${manifest.unsatisfiedCore?.range ?? ""}:${manifest.reason}`;
-  const snapshot = readCheckoutRuleSnapshot(installed, checkoutPath, undefined, coreVersion);
-  const memo = lastRecorded.get(memoKey);
-  if (memo !== undefined && memo.catalog === snapshot.catalog && memo.manifestKey === manifestKey) return "unchanged";
-  if (manifest.ok && snapshot.unreadableFolder && manifestCore === undefined) return "unchanged";
+  if (snapshot.unreadableFolder && manifestCore === undefined) return "unchanged";
   // Skip writing `checkout_rule_files` / `checkout_manifests` when no `checkouts` row exists for `checkoutPath` (e.g.
   // an unrecorded worktree or fresh clone placed by clone/remote alone): its own folder is still read directly from
   // disk by `worktreeRuleCatalog`, and inserting without a parent `checkouts` row would fail on the foreign key.
@@ -220,7 +224,9 @@ function recordCheckout(
     }
     if (skipped) return "unchanged";
   }
-  lastRecorded.set(memoKey, { catalog: snapshot.catalog, manifestKey });
+  if (!snapshot.unreadableFolder || !manifest.ok) {
+    lastRecorded.set(memoKey, { catalog: snapshot.catalog, manifestKey });
+  }
   return changed ? "wrote" : "unchanged";
 }
 
@@ -239,7 +245,7 @@ export function recordRepositoryRules(
   installed: RuleCatalog,
   repositoryKey: RepositoryKey,
   now: number = Date.now(),
-  coreVersion: string = activeCoreVersion(),
+  coreVersion?: string,
 ): Recording {
   if (db.$client.readonly) return "unchanged";
   return combined(mainCheckoutsOnDisk(db, repositoryKey).map(checkoutPath => recordCheckout(db, installed, checkoutPath, now, coreVersion)));
@@ -251,7 +257,7 @@ export function recordCheckoutRules(
   installed: RuleCatalog,
   checkout: Pick<CheckoutContext, "repositoryKey" | "checkoutPath">,
   now: number = Date.now(),
-  coreVersion: string = activeCoreVersion(),
+  coreVersion?: string,
 ): Recording {
   if (db.$client.readonly) return "unchanged";
   return recordCheckout(db, installed, checkout.checkoutPath, now, coreVersion);
@@ -354,39 +360,48 @@ function ruleFileOf(db: RerailDatabase, rule: RecordedRow): RuleFile {
  * The main checkouts' rules of `repositoryKey` as files of the worktree pack, from the rows alone:
  * {@link recordedRuleFiles} after it records, and {@link RecordedRuleCache} between its recordings.
  *
- * Checks each accepted on-disk main checkout's `.rerail/rerail.json` (on disk first, falling back to its recorded
- * `checkout_manifests` row): a main checkout whose manifest gates this Rerail skips its recorded rule rows and emits a
- * single manifest-gate entry so linked worktrees on older branches receive the clear upgrade message instead of raw
- * schema errors.
+ * Checks each accepted on-disk main checkout's live `.rerail/rerail.json` on disk: when disk reports the manifest is
+ * absent or satisfied, that live check is final (a stale `checkout_manifests` row never keeps gating after deletion on
+ * a read-only or busy DB). Only when disk cannot read `.rerail/rerail.json` (an OS I/O error such as EACCES) does this
+ * fall back to `checkout_manifests` so a previously recorded core-range requirement can still report the upgrade
+ * message. A gated main checkout skips its recorded rule rows and emits a single manifest-gate entry.
  */
 export function ruleFilesRecordedFor(
   db: RerailDatabase,
   repositoryKey: RepositoryKey,
-  coreVersion: string = activeCoreVersion(),
+  coreVersion?: string,
 ): RuleFile[] {
   const onDiskMain = mainCheckoutsOnDisk(db, repositoryKey);
-  const recordedManifestRows = db.select({
-    checkoutPath: checkoutManifests.checkoutPath,
-    coreRange: checkoutManifests.coreRange,
-  }).from(checkoutManifests)
-    .innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutManifests.checkoutPath))
-    .where(and(eq(checkouts.repositoryKey, repositoryKey), eq(checkouts.main, true), eq(checkouts.accepted, true)))
-    .all();
-  const recordedManifests = new Map(recordedManifestRows.map(row => [row.checkoutPath, row.coreRange]));
+  let resolvedCore = coreVersion;
+  let recordedManifests: Map<string, string> | undefined;
+  const loadRecordedManifests = (): Map<string, string> => {
+    if (recordedManifests !== undefined) return recordedManifests;
+    const rows = db.select({
+      checkoutPath: checkoutManifests.checkoutPath,
+      coreRange: checkoutManifests.coreRange,
+    }).from(checkoutManifests)
+      .innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutManifests.checkoutPath))
+      .where(and(eq(checkouts.repositoryKey, repositoryKey), eq(checkouts.main, true), eq(checkouts.accepted, true)))
+      .all();
+    recordedManifests = new Map(rows.map(row => [row.checkoutPath, row.coreRange]));
+    return recordedManifests;
+  };
   const gatedMain = new Set<string>();
   const seenGateReasons = new Set<string>();
   const manifestGates: RuleFile[] = [];
   for (const checkoutPath of onDiskMain) {
-    const diskCheck = checkRepositoryManifest(checkoutPath, coreVersion);
-    let failed = diskCheck.ok ? undefined : diskCheck;
-    if (diskCheck.ok && diskCheck.manifest === undefined) {
-      const storedRange = recordedManifests.get(checkoutPath);
+    if (repositoryManifestStamp(checkoutPath) === "-") continue;
+    resolvedCore ??= activeCoreVersion();
+    const diskCheck = checkRepositoryManifest(checkoutPath, resolvedCore);
+    if (diskCheck.ok) continue;
+    let failed = diskCheck;
+    if (diskCheck.unreadable) {
+      const storedRange = loadRecordedManifests().get(checkoutPath);
       if (storedRange !== undefined) {
-        const storedCheck = checkRepositoryManifestRange(storedRange, join(checkoutPath, REPOSITORY_MANIFEST_FILE), coreVersion);
+        const storedCheck = checkRepositoryManifestRange(storedRange, join(checkoutPath, REPOSITORY_MANIFEST_FILE), resolvedCore);
         if (!storedCheck.ok) failed = storedCheck;
       }
     }
-    if (failed === undefined) continue;
     gatedMain.add(checkoutPath);
     if (seenGateReasons.has(failed.reason)) continue;
     seenGateReasons.add(failed.reason);
@@ -415,7 +430,7 @@ export function recordedRuleFiles(
   db: RerailDatabase,
   installed: RuleCatalog,
   target: { readonly repositoryKey: RepositoryKey; readonly checkoutPath?: string },
-  coreVersion: string = activeCoreVersion(),
+  coreVersion?: string,
 ): RuleFile[] {
   recordRepositoryRules(db, installed, target.repositoryKey, Date.now(), coreVersion);
   if (target.checkoutPath !== undefined) recordCheckoutRules(db, installed, { repositoryKey: target.repositoryKey, checkoutPath: target.checkoutPath }, Date.now(), coreVersion);
@@ -445,12 +460,13 @@ export class RecordedRuleCache {
     this.#now = now;
   }
 
-  files(installed: RuleCatalog, checkout: Pick<CheckoutContext, "repositoryKey" | "checkoutPath">): RuleFile[] {
+  files(installed: RuleCatalog, checkout: Pick<CheckoutContext, "repositoryKey" | "checkoutPath">, coreVersion?: string): RuleFile[] {
     const key = checkout.repositoryKey;
-    if (this.#refresh(installed, checkout)) this.#files.delete(key);
+    const { changed, coreVersion: resolvedCore } = this.#refresh(installed, checkout, coreVersion);
+    if (changed) this.#files.delete(key);
     let files = this.#files.get(key);
     if (files === undefined) {
-      files = ruleFilesRecordedFor(this.#db, key);
+      files = ruleFilesRecordedFor(this.#db, key, resolvedCore);
       this.#files.set(key, files);
     }
     return files;
@@ -464,27 +480,39 @@ export class RecordedRuleCache {
   }
 
   /**
-   * Records what the checkout holds, and checks on-disk main checkouts on the sibling interval; returns true when the
-   * cached file list should be rebuilt (a recording wrote rows, or the set of on-disk main checkouts changed).
+   * Records what the checkout holds, and checks on-disk main checkouts on the sibling interval; returns whether the
+   * cached file list should be rebuilt (a recording wrote rows, or the set of on-disk main checkouts or their manifest
+   * stamps changed) along with any lazily resolved `coreVersion` so `files` reuses it.
    */
-  #refresh(installed: RuleCatalog, checkout: Pick<CheckoutContext, "repositoryKey" | "checkoutPath">): boolean {
+  #refresh(
+    installed: RuleCatalog,
+    checkout: Pick<CheckoutContext, "repositoryKey" | "checkoutPath">,
+    coreVersion?: string,
+  ): { readonly changed: boolean; readonly coreVersion: string | undefined } {
     const now = this.#now();
     const readonly = this.#db.$client.readonly;
-    const coreVersion = activeCoreVersion();
+    let resolvedCore = coreVersion;
+    const ensureCore = (): string => (resolvedCore ??= activeCoreVersion());
     let changed = false;
-    if (!readonly && recordCheckoutRules(this.#db, installed, checkout, now, coreVersion) === "wrote") changed = true;
+    const ownManifestStamp = repositoryManifestStamp(checkout.checkoutPath);
+    if (!readonly && recordCheckoutRules(this.#db, installed, checkout, now, ownManifestStamp === "-" ? resolvedCore : ensureCore()) === "wrote") {
+      changed = true;
+    }
     const siblingsReadAt = this.#siblingsReadAt.get(checkout.repositoryKey);
     if (siblingsReadAt === undefined || now - siblingsReadAt >= SIBLING_READ_INTERVAL_MS) {
       const onDiskMain = mainCheckoutsOnDisk(this.#db, checkout.repositoryKey);
-      const signature = `${coreVersion}\0${onDiskMain.map(path => `${path}\0${repositoryManifestStamp(path)}`).join("\0")}`;
+      const stampedMain = onDiskMain.map(path => ({ path, stamp: repositoryManifestStamp(path) }));
+      const hasAnyManifest = stampedMain.some(entry => entry.stamp !== "-");
+      const signatureCore = hasAnyManifest ? ensureCore() : "";
+      const signature = `${signatureCore}\0${stampedMain.map(entry => `${entry.path}\0${entry.stamp}`).join("\0")}`;
       const previous = this.#contributors.get(checkout.repositoryKey);
       if (previous !== undefined && previous !== signature) changed = true;
       this.#contributors.set(checkout.repositoryKey, signature);
-      const results = readonly ? [] : onDiskMain.map(path => recordCheckout(this.#db, installed, path, now, coreVersion));
+      const results = readonly ? [] : stampedMain.map(entry => recordCheckout(this.#db, installed, entry.path, now, entry.stamp === "-" ? resolvedCore : ensureCore()));
       if (results.includes("wrote")) changed = true;
       if (!results.includes("busy")) this.#siblingsReadAt.set(checkout.repositoryKey, now);
     }
-    return changed;
+    return { changed, coreVersion: resolvedCore };
   }
 }
 
