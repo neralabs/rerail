@@ -20,6 +20,7 @@ import { packCoreRange, type CheckoutContext, type RuleCatalog } from "../engine
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { ruleAttachments } from "../engine/storage/schema.js";
 import { activeCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { isRepositoryManifestPath, REPOSITORY_MANIFEST_FILE } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../engine/catalog/worktree-pack.js";
 import { recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
@@ -189,19 +190,26 @@ function notRunningLine(home: string, checkoutRoot: string, inIt = true): string
  * The rules its repository's other checkouts hold that the checkout at `checkoutRoot` runs as Rerail recorded them
  * (`recorded-rules.ts`), with the checkout each came from by rule id; none where Rerail has no record of it.
  */
-function recordedFor(home: string, checkoutRoot: string, installed: RuleCatalog): { files: RuleFile[]; from: Map<string, string> } {
+function recordedFor(home: string, checkoutRoot: string, installed: RuleCatalog, coreVersion: string): { files: RuleFile[]; from: Map<string, string> } {
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return { files: [], from: new Map() };
   const database = openRerailDatabase(databasePath);
   try {
     const checkout = lookupCheckoutAt(database, repositoryIdentityLocation(checkoutRoot));
     if (checkout === undefined) return { files: [], from: new Map() };
-    const files = recordedRuleFiles(database, installed, checkout);
+    const files = recordedRuleFiles(database, installed, checkout, coreVersion);
     const from = new Map(recordedRepositoryRules(database, checkout.repositoryKey).map(rule => [rule.ruleId, rule.checkoutPath]));
     return { files, from };
   } finally {
     database.$client.close();
   }
+}
+
+/** Label a skipped worktree or manifest path cleanly relative to `checkoutRoot` / `directory`. */
+function worktreeSkippedLabel(checkoutRoot: string, directory: string, skippedPath: string): string {
+  if (skippedPath === join(checkoutRoot, REPOSITORY_MANIFEST_FILE)) return REPOSITORY_MANIFEST_FILE;
+  if (isRepositoryManifestPath(skippedPath)) return skippedPath;
+  return relative(directory, skippedPath) || skippedPath;
 }
 
 /**
@@ -210,13 +218,14 @@ function recordedFor(home: string, checkoutRoot: string, installed: RuleCatalog)
  * such rules.
  */
 function worktreeLines(home: string, checkoutRoot: string): string[] {
+  const coreVersion = activeCoreVersion(home);
   const installed = loadRuleCatalog(home);
-  const recorded = recordedFor(home, checkoutRoot, installed);
-  const catalog = worktreeRuleCatalog(installed, checkoutRoot, undefined, recorded.files);
+  const recorded = recordedFor(home, checkoutRoot, installed, coreVersion);
+  const catalog = worktreeRuleCatalog(installed, checkoutRoot, undefined, recorded.files, coreVersion);
   if (catalog === installed) return [];
   const pack = catalog.packs.get(WORKTREE_PACK_ID);
   const rules = pack !== undefined && isWorktreePack(pack) ? pack.rules : [];
-  const ownPack = worktreeRuleCatalog(installed, checkoutRoot).packs.get(WORKTREE_PACK_ID);
+  const ownPack = worktreeRuleCatalog(installed, checkoutRoot, undefined, [], coreVersion).packs.get(WORKTREE_PACK_ID);
   const own = new Set(isWorktreePack(ownPack) ? ownPack!.rules.map(rule => rule.id) : []);
   const directory = worktreeRulesDirectory(checkoutRoot);
   const notRunning = rules.length === 0 ? undefined : notRunningLine(home, checkoutRoot);
@@ -229,7 +238,7 @@ function worktreeLines(home: string, checkoutRoot: string): string[] {
     ...(notRunning === undefined ? [] : [notRunning]),
     ...rules.map(rule => `  ${clean(rule.id)} (${rule.kind}, ${rule.mode}${fromElsewhere(rule.id)})`),
     ...catalog.skipped.slice(installed.skipped.length)
-      .map(skipped => `  left out: ${clean(relative(directory, skipped.path) || skipped.path)}: ${clean(skipped.reason)}`),
+      .map(skipped => `  left out: ${clean(worktreeSkippedLabel(checkoutRoot, directory, skipped.path))}: ${clean(skipped.reason)}`),
   ];
 }
 
