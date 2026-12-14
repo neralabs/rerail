@@ -776,4 +776,56 @@ describe("a shell command's result reads the session folder by its change notice
     expect(watch.folders.has(root)).toBe(false);
     expect(watch.asked.get(root)).toBe(asked);
   });
+
+  it("attaches the session folder watch during initial discovery before any turn checkpoint runs", async () => {
+    const root = await workspace();
+    const watch = platformWatch();
+    const auditor: CodeRuleAuditor = {
+      openWorkspace: async () => undefined,
+      acceptsPath: () => true,
+      workingCheckout: () => root,
+      auditGeneratedEdits: async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue", violations: [], failures: [] }),
+      close: async () => undefined,
+    };
+    const shared = new SharedTreeWatch(watch);
+    watches.push(shared);
+    const worktreeWalks = new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: shared.user() }), sessionWatch: () => shared.user() });
+    const bridge = new CodeRuleBridge(root, auditor, { worktreeWalks });
+    bridges.push(bridge);
+    await bridge.openWorkspace("session-early-watch");
+    await bridge.settleWalk();
+    // Watch must already cover the session's walked folders before the first turn's Stop arrives.
+    expect(new Set(watch.folders.get(root))).toEqual(new Set(process.platform === "linux" ? ["", "src", "src/pkg_0", "src/pkg_1", "src/pkg_2"] : [""]));
+  });
+
+  it("uses noticed paths at a turn's end when no shell command ran, while still auditing external second-writer edits", async () => {
+    const root = await workspace();
+    const watch = platformWatch();
+    const { bridge, audits } = await opened(root, watch);
+    const edited = join(root, "src", "pkg_2", "m.py");
+    await bridge.begin("edit-1", effectOf("Edit", { file_path: edited }), { file_path: edited });
+    await writeFile(edited, "def pkg_2():\n    return 2\n");
+    await bridge.finish("edit-1");
+    await bridge.begin("read-1", effectOf("Read", { file_path: edited }), { file_path: edited });
+    await bridge.finish("read-1");
+    listed.folders.length = 0;
+
+    await bridge.checkpoint("turn");
+    expect(listed.folders).toEqual([]);
+    expect(checked(audits)).toEqual([["src/pkg_2/m.py"]]);
+
+    // An external second writer edits another file outside any hook: Stop still catches it without a whole walk.
+    const external = join(root, "src", "pkg_1", "m.py");
+    await writeFile(external, "eval(external)\n");
+    await bridge.checkpoint("turn");
+    expect(listed.folders).toEqual([]);
+    expect(audits.at(-1)?.edits).toEqual([expect.objectContaining({ path: "src/pkg_1/m.py", generatedText: "eval(external)\n" })]);
+
+    // Once a shell command runs, Stop still walks whole to catch unnoticed writes.
+    await command(bridge, "shell-1", async () => await watch.unnoticed(root, () => writeFile(join(root, "src", "pkg_0", "m.py"), "eval(unnoticed)\n")));
+    listed.folders.length = 0;
+    await bridge.checkpoint("turn");
+    expect(listed.folders.length).toBeGreaterThan(0);
+    expect(audits.at(-1)?.edits).toEqual([expect.objectContaining({ path: "src/pkg_0/m.py", generatedText: "eval(unnoticed)\n" })]);
+  });
 });

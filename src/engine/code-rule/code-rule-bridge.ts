@@ -1186,6 +1186,10 @@ interface SourceDiscovery {
   readonly toolCalls: ToolCallWindows;
   /** The session folder's change notices: which paths a pass for a command's result reads, when not every file. */
   readonly notices: SessionNotices;
+  /** Whether the shared tree watch has already been attached to `notices`. */
+  noticesAttached: boolean;
+  /** Whether a shell command or unknown-effect tool ran since the last whole walk began. */
+  commandSinceWhole: boolean;
   /** The files that tell Git what to ignore beyond the session folder's `.gitignore` files, read at each pass. */
   readonly ignoreFiles: WorktreeLooks;
   /**
@@ -2600,6 +2604,8 @@ export class CodeRuleBridge {
   readonly #heldTexts = Promise.withResolvers<void>();
   /** The calls the runtime answered while the evaluator opened (`unwatchedCall`), until the workspace opens and takes them. */
   #unwatched = new ToolCallWindows();
+  /** Whether an unwatched command or unknown-effect tool ran before discovery opened. */
+  #unwatchedCommand = false;
   #lastResponse = emptyResponse(0);
   #sessionId: string | undefined;
   /**
@@ -2916,6 +2922,8 @@ export class CodeRuleBridge {
       // A write no notice tells of is found by a whole walk at the first command result ten minutes after the last
       // one began; the other worktrees reread on a timer of the same length.
       notices: new SessionNotices(root, { fullWalkMs: WORKTREE_FULL_WALK_MS }),
+      noticesAttached: false,
+      commandSinceWhole: this.#unwatchedCommand,
       ignoreFiles: new WorktreeLooks(),
       commandDuringPass: false,
       quiet: new Map(),
@@ -3182,6 +3190,7 @@ export class CodeRuleBridge {
     // have run already keeps the last look's, as what they hold now may be what it wrote.
     if (restoredPreimages !== UNSEEN_START) await this.#rememberIgnoreFiles(paths);
     const check = checkAtResult(effect);
+    if (effect.kind !== "read" && effect.kind !== "edit") discovery.commandSinceWhole = true;
     if (check === "command") this.#commands.add(toolCallId);
     if (effect.kind === "command" && effect.background) this.#background.add(toolCallId);
     if (effect.kind === "command") await this.#noteAppliedStashes(discovery, effect, cwd ?? this.#folder ?? discovery.root);
@@ -3228,6 +3237,10 @@ export class CodeRuleBridge {
   ): Promise<void> {
     const at = call.since ?? await this.#toolCallClock();
     const { effect } = call;
+    if (effect === undefined || (effect.kind !== "read" && effect.kind !== "edit")) {
+      this.#unwatchedCommand = true;
+      if (this.#discovery !== undefined) this.#discovery.commandSinceWhole = true;
+    }
     const named = effect === undefined ? [] : await this.#sessionPaths(writtenFiles(effect));
     const root = this.#discovery?.root ?? await this.#readerFolderNow() ?? resolve(this.#cwd);
     const claiming = await this.#claimingCall(root, effect ?? UNKNOWN_EFFECT, call.cwd);
@@ -4142,7 +4155,11 @@ export class CodeRuleBridge {
     const budget = Promise.withResolvers<boolean>();
     const timer = waitTimer(this.#discoveryWaitMs, () => budget.resolve(false));
     const asked = (reader: SourceDiscovery): Promise<void> =>
-      this.#requestDiscovery(reader, checkpoint, checkpoint !== "edit" && !this.#wholeReadSince(reader));
+      this.#requestDiscovery(
+        reader,
+        checkpoint,
+        checkpoint !== "edit" && !this.#wholeReadSince(reader) && (checkpoint === "final" || reader.commandSinceWhole),
+      );
     try {
       const walks = Promise.all([discovery, ...this.#otherReaders(discovery)].map(asked));
       const walked = await Promise.race([walks.then(() => true), budget.promise]);
@@ -4328,6 +4345,7 @@ export class CodeRuleBridge {
     try {
       for (let reading = this.#readingOf(discovery); reading !== undefined && !discovery.cancelled && discovery.requested !== undefined; reading = this.#readingOf(discovery)) {
         try {
+          reading.#attachSessionNotices(discovery);
           await reading.#discoveryPass(discovery);
         } catch (error) {
           await reading.#recordDiscoveryError(discovery, error);
@@ -4439,6 +4457,12 @@ export class CodeRuleBridge {
     discovery.worktrees.watch.request();
   }
 
+  #attachSessionNotices(discovery: SourceDiscovery): void {
+    if (discovery.noticesAttached || discovery.cancelled || this.#auditor.workingCheckout === undefined) return;
+    discovery.noticesAttached = true;
+    discovery.notices.use(this.#sharedWorktreeWalks().sessionWatch());
+  }
+
   /**
    * The session's watch of the shared walk, made at its first walk. From then on the session folder's change notices
    * come through the engine watch the walk takes its notices from (`SessionNotices`), so a command's result reads the
@@ -4446,7 +4470,7 @@ export class CodeRuleBridge {
    */
   #watchWorktrees(discovery: SourceDiscovery): WorktreeWatch {
     const walks = this.#sharedWorktreeWalks();
-    discovery.notices.use(walks.sessionWatch());
+    this.#attachSessionNotices(discovery);
     // Through the session reading the folder as each walk begins: the one that made the watch may have left.
     return walks.watch({
       clock: filesystemClock,
@@ -4560,20 +4584,27 @@ export class CodeRuleBridge {
     };
     // A whole read answers the turns whose calls all ended before it began, running or done (`#wholeReadSince`).
     const wholeBefore = discovery.wholeFrom;
-    if (reads.whole) discovery.wholeFrom = start.observedAt;
+    const commandBefore = discovery.commandSinceWhole;
+    if (reads.whole) {
+      discovery.wholeFrom = start.observedAt;
+      discovery.commandSinceWhole = false;
+    }
     discovery.wholeStarting = false;
     try {
       const { walk, scan, seen } = await this.#scanPass(discovery, start, worktrees, reads);
       if (this.#abandoned(discovery)) {
         discovery.wholeFrom = wholeBefore;
+        if (commandBefore) discovery.commandSinceWhole = true;
         return;
       }
+      if (seen !== undefined) discovery.commandSinceWhole = false;
       await this.#applyWalk(discovery, walk, scan);
       // Only once applied: a pass whose audit failed leaves the next to read whole, which finds its changes again.
       discovery.notices.ended(seen, { linked: reads.linked, files: scan.sources.size }, await ignores);
       passAfterBaseline(discovery, walk, checkpoint, wholeAsked);
     } catch (error) {
       discovery.wholeFrom = wholeBefore;
+      if (commandBefore) discovery.commandSinceWhole = true;
       throw error;
     }
   }
@@ -6090,7 +6121,7 @@ export class CodeRuleBridge {
    * (`CheckoutRegistrations`).
    */
   async #expandDirectory(walk: SourceWalk, absolute: string): Promise<void> {
-    const listing = await opendir(absolute);
+    const listing = await opendir(absolute, { bufferSize: 256 });
     const seen = walk.scan.seen;
     const folder = walkPath(walk, absolute);
     const entries = await wholeListing(walk, folder, listing);
