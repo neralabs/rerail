@@ -1,4 +1,5 @@
 .policy "bandit-b311-random" revision 2
+.engine "0.3.0"
 .description "Avoid the random module's generators for anything security-related; their output is predictable, so use the secrets module for tokens, passwords, and keys."
 .language python
 .mode steer

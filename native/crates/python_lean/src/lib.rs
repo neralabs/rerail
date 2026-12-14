@@ -10,7 +10,7 @@
 //! - **The parser** (`parse`) is recursive descent over the tokens. Each node is written in
 //!   preorder as it opens, with its code (kind, field, supertypes); a node found after its first
 //!   child (an operator after its left operand) is put before it (`Writer::insert`). Only the
-//!   tokens tree-sitter's tape stores are written (format 15: the ones its grammar does not imply).
+//!   tokens tree-sitter's tape stores are written (the ones its grammar does not imply).
 //! - **Extras** are placed as tree-sitter places them: in the lowest node holding the tokens on
 //!   either side, the layout tokens counted. A comment is written when the parse next opens a
 //!   node or reads a token, at the node then open.
@@ -497,32 +497,112 @@ pub const fn unkey(key: u32) -> (u8, u8, u8, bool) {
 
 /// A file's tape as the parser writes it: the columns at their widths (`rerail_tape_format::Columns`),
 /// each code id's key.
-pub use rerail_tape_format::Columns as Tape;
+/// A tape this crate writes (`tape`): format 16 in its language's table, numbered by names (`sink`; decision 0631).
+pub type Tape = rerail_tape_format::f16::Finished;
+
+/// The language's tape tag.
+pub const TAPE_TAG: u8 = 1;
+
+/// The line terminators of the language's ecosystem (decision 0612).
+pub const TERMINATORS: rerail_tape_format::newlines::Terminators = rerail_tape_format::newlines::Terminators::Newlines;
+
+/// Key `key`'s names, as the grammar names them: what its number in its language's table is found by (decision
+/// 0631; `sink`, and the engine's `formats::lean_named`). `None` for a key the parser does not write.
+pub fn names(key: u32) -> Option<rerail_tape_format::KeyNames> {
+    let (kind, field, class, extra) = unkey(key);
+    let (kind, named) = *KINDS.get(usize::from(kind))?;
+    Some(rerail_tape_format::KeyNames {
+        kind,
+        named,
+        field: FIELDS.get(usize::from(field)).copied()?,
+        flags: if extra { rerail_tape_format::CODE_EXTRA } else { 0 },
+        classes: if extra { &[] } else { CLASSES.get(usize::from(class)).copied()? },
+    })
+}
+
+/// The crate's own sink (decision 0631): format 16, each key numbered in the language's table by its names (`names`),
+/// as the engine numbers the parser's keys (its `formats::lean_named`): one numbering, so the tapes are the same.
+pub fn sink() -> rerail_tape_format::Named {
+    rerail_tape_format::Named::new(TAPE_TAG, TERMINATORS, names)
+}
+
+/// `sink`'s tape: its tree is the language's (a code its table lacks is the parser's bug).
+pub(crate) fn written(t: Result<Tape, String>) -> Tape {
+    t.unwrap_or_else(|e| panic!("the parser's tree is no format 16 tape of its language's table: {e}"))
+}
 
 /// The tape of `src`, a Python file: tree-sitter-python's, as the engine encodes it. `Err` where the
 /// parser leaves the file to tree-sitter (a syntax error, a construct it does not read).
 pub fn tape(src: &[u8]) -> Result<Tape, Refusal> {
-    tape_into(src, &|| false, &mut rerail_tape_format::Writer::<rerail_tape_format::Widths>::finish_columns)
+    tape_into(src, &mut sink()).map(written)
 }
 
-/// [`tape`] within `budget` (`true`: spent), the parser's writer finished by `finish`: format 15's columns (`tape`),
-/// or format 16 written in one pass over it (`Writer::finish_16`, decision 0293). A lex or parse past its budget, or
-/// one buffering more tokens than `lex::token_guard` allows, is refused (`Refusal::Stopped`).
-pub fn tape_into<T>(src: &[u8], budget: &dyn Fn() -> bool, finish: &mut dyn FnMut(rerail_tape_format::Writer) -> Result<T, rerail_tape_format::Redo>) -> Result<T, Refusal> {
+/// [`tape`], the parser's writer writing to `finish`'s target and finished by it: format 16 or 16z, written by its ops
+/// as the parse goes (`Writer::finish_16`, decision 0434).
+pub fn tape_into<T>(src: &[u8], finish: &mut dyn rerail_tape_format::Sink<T>) -> Result<T, Refusal> {
+    module_into(src, finish, lex::lex_joined)
+}
+
+type LexFn = fn(&[u8], &[u32], rerail_tape_format::guard::Guard<'_>) -> Result<lex::Lexed, Refusal>;
+
+/// A module's tape, its text lexed by `lex` (a file's, or a pattern's with metavariables as names).
+fn module_into<T>(src: &[u8], finish: &mut dyn rerail_tape_format::Sink<T>, lex: LexFn) -> Result<T, Refusal> {
     if src.len() >= u32::MAX as usize / 2 {
         return Err(Refusal::TooLarge);
     }
-    let guard = lex::token_guard(src.len(), budget);
     // Each line end a statement did not take, joined (as tree-sitter's scanner gives no NEWLINE
     // there), and the text read again.
     let mut joins: Vec<u32> = Vec::new();
     loop {
-        let lexed = lex::lex_joined(src, &joins, guard)?;
-        match parse::parse(src, &lexed, &joins, guard, finish) {
+        let lexed = {
+            let budget = || finish.exhausted();
+            lex(src, &joins, lex::token_guard(src.len(), &budget))?
+        };
+        match parse::parse(src, &lexed, &joins, finish) {
             Ok(t) => return Ok(t),
             Err(Ok(parse::Relex::Join(at))) => joins.insert(joins.partition_point(|&j| j < at), at),
             Err(Err(r)) => return Err(r),
         }
+    }
+}
+
+/// The node kinds a parse may start at (decision 0466), by name: a file's `module`, a `type`, and a rule's pattern
+/// (decision 0495 §3): `pattern_module`, a `module` whose metavariables (`$X`, `$$$X`, `$_`) are names.
+pub const STARTS: &[&str] = &["module", "type", "pattern_module"];
+
+/// The tape of `src` parsed from the node kind `start` (one of [`STARTS`]): its root a node of that kind, with no
+/// node above it. A `type` is read as if in parentheses: its line ends are blanks.
+pub fn tape_from(src: &[u8], start: &str) -> Result<Tape, Refusal> {
+    tape_from_into(src, start, &mut sink()).map(written)
+}
+
+/// [`tape_from`], written to `finish`'s target.
+pub fn tape_from_into<T>(src: &[u8], start: &str, finish: &mut dyn rerail_tape_format::Sink<T>) -> Result<T, Refusal> {
+    let mut kept = rerail_tape_format::Kept::new(finish);
+    tape_from_into_kept(src, start, &mut kept).map(|()| kept.take())
+}
+
+/// `tape_from_into` writing through `Sink<()>` (`rerail_tape_format::Kept`): the parse is one instance, compiled in this
+/// crate (optimized in dev builds), whatever the caller's output.
+#[inline(never)]
+fn tape_from_into_kept(src: &[u8], start: &str, finish: &mut dyn rerail_tape_format::Sink<()>) -> Result<(), Refusal> {
+    match start {
+        "module" => tape_into(src, finish),
+        "pattern_module" => module_into(src, finish, lex::lex_pattern),
+        "type" => {
+            if src.len() >= u32::MAX as usize / 2 {
+                return Err(Refusal::TooLarge);
+            }
+            let lexed = {
+                let budget = || finish.exhausted();
+                lex::lex_inside(src, &[], 1, lex::token_guard(src.len(), &budget))?
+            };
+            parse::parse_from(src, &lexed, &[], parse::Start::Type, finish).map_err(|e| match e {
+                Ok(_) => Refusal::Parse(0),
+                Err(r) => r,
+            })
+        }
+        _ => Err(Refusal::Parse(0)),
     }
 }
 
@@ -538,45 +618,29 @@ pub fn tokens_text(src: &[u8]) -> Result<String, Refusal> {
     Ok(lexed.text(src))
 }
 
+/// The layout `src` lexes to (for the tests, decision 0732): before each grammar token, its start and the INDENT
+/// and DEDENT tokens between it and the grammar token before; then, at the file's end, the DEDENTs before EOF.
+pub fn layout(src: &[u8]) -> Result<Vec<(u32, u32, u32)>, Refusal> {
+    let lexed = lex::lex(src)?;
+    let (mut out, mut opened, mut closed) = (Vec::new(), 0, 0);
+    for t in &lexed.toks {
+        match t.kind {
+            lex::T::Indent => opened += 1,
+            lex::T::Dedent => closed += 1,
+            lex::T::Newline => {}
+            _ => {
+                out.push((t.start, opened, closed));
+                (opened, closed) = (0, 0);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// A tape as text, as the engine's `python_tape_plain` writes tree-sitter's: a node a line,
 /// indented by depth, its kind, field, flags, supertypes and span.
 pub fn tape_text(tape: &Tape) -> String {
-    use rerail_tape_format::TAIL_FROM_START;
-    let cell = |column: &[u8], width: u8, i: usize| -> u32 {
-        let w = usize::from(width & 0x7f);
-        let b = &column[i * w..i * w + w];
-        if w == 2 { u32::from(u16::from_le_bytes([b[0], b[1]])) } else { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) }
-    };
-    let n = tape.code.len() / 2;
-    let start = |i: usize| {
-        let b = i / rerail_tape_format::CHECKPOINT_STRIDE;
-        u32::from_le_bytes(tape.base[4 * b..4 * b + 4].try_into().expect("a base")) + cell(&tape.off, tape.widths[1], i)
-    };
-    let mut out = String::new();
-    let mut open: Vec<usize> = Vec::new();
-    for i in 0..n {
-        while open.last().is_some_and(|&end| end <= i) {
-            open.pop();
-        }
-        let code = u16::from_le_bytes([tape.code[2 * i], tape.code[2 * i + 1]]);
-        let (kind, field, class, extra) = unkey(tape.keys[usize::from(code)]);
-        let size = cell(&tape.size, tape.widths[0], i) as usize;
-        let s = start(i);
-        let from = if tape.widths[2] & TAIL_FROM_START != 0 { s } else { start(i + size - 1) };
-        let end = from + cell(&tape.tail, tape.widths[2], i);
-        let classes = CLASSES[usize::from(class)];
-        let flags = u8::from(extra);
-        out.push_str(&format!(
-            "{}{}{}{}{} [{s}..{end}]\n",
-            "  ".repeat(open.len()),
-            KINDS[usize::from(kind)].0,
-            if field == 0 { String::new() } else { format!(" {}:", FIELDS[usize::from(field)]) },
-            if flags == 0 { String::new() } else { format!(" flags={flags}") },
-            if classes.is_empty() { String::new() } else { format!(" {{{}}}", classes.join(",")) },
-        ));
-        open.push(i + size);
-    }
-    out
+    tape.tape.text().unwrap_or_else(|e| panic!("a tape this crate wrote: {e}"))
 }
 
 #[cfg(test)]
@@ -586,6 +650,63 @@ mod oracle;
 mod tests {
     use super::*;
 
+    /// A fragment's tape, as text.
+    fn fragment(text: &str) -> String {
+        tape_text(&tape_from(text.as_bytes(), "type").unwrap_or_else(|e| panic!("{text:?}: {e:?}")))
+    }
+
+    /// The `type` node of `x: <text>` in a file and what it holds, as a fragment's tape reads: at depth 0, its field
+    /// gone, its spans less the prefix's bytes.
+    fn written(text: &str) -> String {
+        let file = tape_text(&tape(format!("x: {text}\n").as_bytes()).unwrap());
+        let lines: Vec<&str> = file.lines().collect();
+        let at = lines.iter().position(|l| l.trim_start().starts_with("type type:")).expect("the annotation's type");
+        let depth = lines[at].len() - lines[at].trim_start().len();
+        let shift = |l: &str| -> String {
+            let (head, span) = l.rsplit_once(" [").unwrap();
+            let (a, b) = span.trim_end_matches(']').split_once("..").unwrap();
+            let (a, b): (u32, u32) = (a.parse().unwrap(), b.parse().unwrap());
+            format!("{} [{}..{}]", &head[depth..], a - 3, b - 3)
+        };
+        let mut out = vec![shift(lines[at]).replacen("type type:", "type", 1)];
+        out.extend(lines[at + 1..].iter().take_while(|l| l.len() - l.trim_start().len() > depth).map(|l| shift(l)));
+        out.join("\n") + "\n"
+    }
+
+    /// Decision 0466 R1: a `type` fragment's tape has one root, a `type` spanning the text less its blanks, and no
+    /// node above it.
+    #[test]
+    fn a_type_fragment_is_rooted_at_its_type() {
+        let t = fragment(" List[int] ");
+        let first = t.lines().next().unwrap();
+        assert_eq!(first, "type [1..10]", "{t}");
+        assert!(t.lines().skip(1).all(|l| l.starts_with("  ")), "one root: {t}");
+        assert!(!t.contains("module") && !t.contains("parenthesized_expression") && !t.contains("expression_statement"), "{t}");
+    }
+
+    /// R2: a `type` fragment's tree is the parser's tree of the same text written after `x:`.
+    #[test]
+    fn a_type_fragment_is_a_written_annotations_type() {
+        for text in ["int", "List[int]", "Dict[str, List[int]]", "a.b.C", "Optional['A']", "Callable[[int], str]", "int | None", "*Ts", "Literal[1, 'a']", "x: y"] {
+            assert_eq!(fragment(text), written(text), "{text:?}");
+        }
+    }
+
+    /// R3: a `type` fragment is read as if in parentheses: its line ends are blanks, leading or trailing comments
+    /// sit outside its one root (skipped so one `type` root remains), and a stray closer is refused.
+    #[test]
+    fn a_type_fragment_joins_its_lines() {
+        let shape = |t: String| t.lines().map(|l| l.rsplit_once(" [").unwrap().0.to_owned()).collect::<Vec<_>>();
+        let joined = fragment("Dict[\n    str,\n    int]");
+        assert_eq!(shape(joined.clone()), shape(fragment("Dict[str, int]")));
+        assert!(joined.starts_with("type [0..23]\n"), "{joined}");
+        assert!(tape_from(b"int\n| None", "type").is_ok());
+        assert_eq!(shape(fragment("int  # c")), shape(fragment("int")));
+        assert_eq!(shape(fragment("\n    list[int] # Comment")), shape(fragment("list[int]")));
+        assert!(tape_from(b"int)", "type").is_err());
+        assert!(tape_from(b"", "type").is_err());
+    }
+
     #[test]
     fn the_tables_agree() {
         assert_eq!(KINDS.len(), K::TUnderscore as usize + 1);
@@ -594,7 +715,28 @@ mod tests {
     }
 
     fn guarded(src: &[u8], budget: &dyn Fn() -> bool) -> Option<Refusal> {
-        tape_into(src, budget, &mut rerail_tape_format::Writer::<rerail_tape_format::Widths>::finish_columns).err()
+        struct BudgetSink<'a, S> {
+            inner: S,
+            budget: &'a dyn Fn() -> bool,
+        }
+        impl<T, S: rerail_tape_format::Sink<T>> rerail_tape_format::Sink<T> for BudgetSink<'_, S> {
+            fn target(&self) -> rerail_tape_format::Target {
+                self.inner.target()
+            }
+            fn omissions(&self) -> rerail_tape_format::Vector<[u32; 2]> {
+                self.inner.omissions()
+            }
+            fn again(&mut self) -> bool {
+                self.inner.again()
+            }
+            fn exhausted(&self) -> bool {
+                (self.budget)()
+            }
+            fn finish(&mut self, w: rerail_tape_format::Writer) -> Result<T, rerail_tape_format::Redo> {
+                self.inner.finish(w)
+            }
+        }
+        tape_into(src, &mut BudgetSink { inner: sink(), budget }).err()
     }
 
     /// A file the parser reads is refused where its budget is spent (before the lex, as the lex
@@ -608,7 +750,7 @@ mod tests {
         assert_eq!(guarded(one, &|| true), Some(Refusal::Stopped(Stop::Deadline)));
         assert_eq!(lex::lex_joined(one, &[], Guard::with_cap(3, &never)).err(), Some(Refusal::Stopped(Stop::Runaway)));
         let lexed = lex::lex(one).expect("lexed");
-        let parsed = parse::parse(one, &lexed, &[], Guard::new(one.len(), &|| true), &mut rerail_tape_format::Writer::<rerail_tape_format::Widths>::finish_columns);
+        let parsed = parse::parse_guarded(one, &lexed, &[], Guard::new(one.len(), &|| true), &mut sink());
         assert!(matches!(parsed, Err(Err(Refusal::Stopped(Stop::Deadline)))));
         let many = one.repeat(4000);
         let reads = std::cell::Cell::new(0);

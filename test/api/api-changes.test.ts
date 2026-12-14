@@ -15,7 +15,7 @@ import { FakeGithub, mergeAssistWorkspaces } from "../support/merge-assist/works
 import { installPack, installPackDirectory, thirdPartyPack, uninstallPack } from "../support/installed-packs.js";
 import { gitRepository } from "../support/repository-setup.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
-import { startDatabaseWriter } from "../support/processes/database-writer.js";
+import { startDatabaseWriter, type DatabaseWriter } from "../support/processes/database-writer.js";
 import { drivenWatch } from "../support/platform/driven-watch.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
@@ -94,6 +94,8 @@ describe("the daemon's change stream (GET /api/changes)", () => {
   let stores: DatabaseApiStores;
   let app: OpenAPIHono;
   const originalRerailHome = process.env.RERAIL_HOME;
+  /** Another process a case starts; `afterEach` ends it, also when the case ran out of time while it started. */
+  let writer: DatabaseWriter | undefined;
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-changes-"));
@@ -111,6 +113,8 @@ describe("the daemon's change stream (GET /api/changes)", () => {
 
   afterEach(async () => {
     vi.useRealTimers();
+    await writer?.close();
+    writer = undefined;
     stores.close();
     database.$client.close();
     if (originalRerailHome === undefined) delete process.env.RERAIL_HOME;
@@ -124,6 +128,13 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     origin: () => "http://127.0.0.1:4737",
     ...options,
   });
+
+  /** Starts {@link writer} on the case's database and waits for it to open it. */
+  const startWriter = async (): Promise<DatabaseWriter> => {
+    writer = startDatabaseWriter(databasePath);
+    await writer.opened;
+    return writer;
+  };
 
   const open = async (query = ""): Promise<ReturnType<typeof messagesOf>> => {
     const response = await app.request(`/api/changes${query}`);
@@ -156,17 +167,16 @@ describe("the daemon's change stream (GET /api/changes)", () => {
   it("sends a new token when another process commits through Rerail's own opener and closes it, as a CLI command does", async () => {
     // On Linux and macOS the watch hears the commit's write of the write-ahead log; on Windows, where a commit that does
     // not wait for the disk gives no notice, it hears the writer close the log at its end.
-    const writer = await startDatabaseWriter(databasePath);
+    const other = await startWriter();
     const stream = await open();
     try {
       const first = await stream.next();
-      await writer.commit("remote:github.com/acme/web");
-      await writer.close();
+      await other.commit("remote:github.com/acme/web");
+      await other.close();
 
       expect((await stream.next()).data).not.toBe(first.data);
     } finally {
       await stream.stop();
-      await writer.close();
     }
   });
 
@@ -174,19 +184,18 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     // On Windows no notice comes for such a commit: the beat reads the version, which every other connection's commit
     // moves. The folder watches here report nothing, as Windows' does for it, so the case shows the beat on every system:
     // on Linux and macOS the watch hears the commit before the beat.
-    const writer = await startDatabaseWriter(databasePath);
+    const other = await startWriter();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const silent = storesFor({ changeFeed: { beatMs: BEAT_MS, watch: drivenWatch().watch } });
     const stream = messagesOf(await createRerailApi(silent, operations, { version: "0.0.0-test" }).request("/api/changes"));
     try {
       const first = await stream.next();
-      await writer.commit("remote:github.com/acme/web");
+      await other.commit("remote:github.com/acme/web");
       await vi.advanceTimersByTimeAsync(BEAT_MS);
 
       expect(await movedFrom(stream, first.data)).toBeDefined();
     } finally {
       await stream.stop();
-      await writer.close();
       silent.close();
     }
   });

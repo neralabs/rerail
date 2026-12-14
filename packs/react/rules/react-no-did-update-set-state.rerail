@@ -1,4 +1,5 @@
 .policy "react-no-did-update-set-state" revision 2
+.engine "0.3.0"
 .description "Avoid calling setState in componentDidUpdate; it triggers a second render after every update and can loop."
 .language typescript
 .mode steer

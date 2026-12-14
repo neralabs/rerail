@@ -1,4 +1,5 @@
 .policy "eslint-no-setter-return" revision 7
+.engine "0.3.0"
 .description "Don't return a value from a JavaScript setter, including setters in property descriptors; the returned value is always ignored."
 .language typescript
 .mode steer

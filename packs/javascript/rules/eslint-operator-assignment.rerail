@@ -1,4 +1,5 @@
 .policy "eslint-operator-assignment" revision 7
+.engine "0.3.0"
 .description "Use compound assignment operators like += when a variable is assigned the result of an operation on itself."
 .language typescript
 .mode steer
@@ -53,7 +54,7 @@ fixable_ref(x) :- deparen(x, y), kind(y, "identifier").
 fixable_ref(x) :- deparen(x, y), kind(y, "member_expression"), field(y, "object", o), (kind(o, "identifier") ; kind(o, "this")),
     !optional_member(y).
 fixable_ref(x) :- deparen(x, y), kind(y, "subscript_expression"), field(y, "object", o), (kind(o, "identifier") ; kind(o, "this")),
-    field(y, "index", i), (kind(i, "string") ; kind(i, "number") ; kind(i, "true") ; kind(i, "false") ; kind(i, "null") ; kind(i, "regex")),
+    field(y, "index", i), kind(i, kk_1), ks_028174_1(kk_1),
     !optional_member(y).
 .decl optional_member(y: node)
 optional_member(y) :- (kind(y, "member_expression") ; kind(y, "subscript_expression")), child(y, t, _), kind(t, "optional_chain").
@@ -62,3 +63,7 @@ optional_member(y) :- (kind(y, "member_expression") ; kind(y, "subscript_express
 .decl grouped(r: node, s: symbol)
 grouped(r, cat("(", cat(t, ")"))) :- kind(a, "augmented_assignment_expression"), field(a, "right", r), below_unary(r), text(r, t).
 grouped(r, t) :- kind(a, "augmented_assignment_expression"), field(a, "right", r), !below_unary(r), text(r, t).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_028174_1(k: symbol)
+ks_028174_1("string"). ks_028174_1("number"). ks_028174_1("true"). ks_028174_1("false"). ks_028174_1("null"). ks_028174_1("regex").

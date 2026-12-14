@@ -1,4 +1,5 @@
 .policy "clippy-unnested-or-patterns" revision 3
+.engine "0.3.0"
 .description "Nest Rust or-patterns so the shared part is written once and only the differing part alternates."
 .language rust
 .mode steer

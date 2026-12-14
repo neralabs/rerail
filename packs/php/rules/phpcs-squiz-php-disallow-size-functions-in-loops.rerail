@@ -1,4 +1,5 @@
 .policy "phpcs-squiz-php-disallow-size-functions-in-loops" revision 3
+.engine "0.3.0"
 .description "Hoist count(), sizeof() and strlen() out of PHP loop conditions unless the loop changes what they measure; they are recomputed on every pass."
 .language php
 .mode steer
@@ -26,7 +27,7 @@ size_call(c, v) :- php_call_written(c, x), (x = "count" ; x = "sizeof" ; x = "st
 
 // loop_part(l, f, p): p is loop l's condition, update (a for's third clause) or body.
 .decl loop_part(l: node, f: symbol, p: node)
-loop_part(l, f, p) :- (kind(l, "for_statement") ; kind(l, "while_statement") ; kind(l, "do_statement")),
+loop_part(l, f, p) :- kind(l, kk_1), ks_7179b0_1(kk_1),
     (f = "condition" ; f = "update" ; f = "body"), field(l, f, p).
 // in_loop(l, n): n runs as part of loop l: in one of its parts, not inside a function defined there.
 .decl in_loop(l: node, n: node)
@@ -54,3 +55,7 @@ array_mutator("array_splice").
 // v is in l, as its reader's is: without it, every loop of the corpus with every `$this->x` (decision 0652).
 this_changes(l, v) :- size_call(_, v), kind(v, "member_access_expression"), field(v, "object", o), php_this(o),
     within(v, l), in_loop(l, m), kind(m, "member_call_expression"), field(m, "object", o2), php_this(o2).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_7179b0_1(k: symbol)
+ks_7179b0_1("for_statement"). ks_7179b0_1("while_statement"). ks_7179b0_1("do_statement").

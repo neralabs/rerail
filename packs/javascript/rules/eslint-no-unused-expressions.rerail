@@ -1,4 +1,5 @@
 .policy "eslint-no-unused-expressions" revision 3
+.engine "0.3.0"
 .description "Remove JavaScript expression statements that have no effect, such as a bare comparison or property read; they usually mean a missing call or assignment."
 .language typescript
 .mode steer
@@ -27,19 +28,26 @@ no_unused_expressions(s, m) :- kind(s, "expression_statement"), child(s, e, 0), 
     !kept_directive(s), (jsx(x), m = "Return or render this JSX, or remove it; on its own it has no effect." ;
     !jsx(x), m = "Expected an assignment or function call and instead saw an expression.").
 
+// idle_ask(x): expressions actually reachable from an expression_statement root (demand-seeding idle).
+.decl idle_ask(x: node)
+idle_ask(x) :- kind(s, "expression_statement"), child(s, e, 0), deparen(e, x).
+idle_ask(y) :- idle_ask(x), logical(x), option("allowShortCircuit", "true"), field(x, "right", r), deparen(r, y).
+idle_ask(y) :- idle_ask(x), kind(x, "ternary_expression"), option("allowTernary", "true"),
+    (field(x, "consequence", b) ; field(x, "alternative", b)), deparen(b, y).
+
 // idle(x): ESLint's Checker.isDisallowed. Parentheses are not part of ESTree, so each step removes them.
 .decl idle(x: node)
-idle(x) :- kind(x, k), idle_kind(k).
-idle(x) :- kind(x, "unary_expression"), !op(x, "void"), !op(x, "delete").
-idle(x) :- kind(x, "binary_expression"), !logical(x).
-idle(x) :- logical(x), !option("allowShortCircuit", "true").
-idle(x) :- logical(x), option("allowShortCircuit", "true"), field(x, "right", r), deparen(r, y), idle(y).
-idle(x) :- kind(x, "ternary_expression"), !option("allowTernary", "true").
-idle(x) :- kind(x, "ternary_expression"), option("allowTernary", "true"),
+idle(x) :- idle_ask(x), kind(x, k), idle_kind(k).
+idle(x) :- idle_ask(x), kind(x, "unary_expression"), !op(x, "void"), !op(x, "delete").
+idle(x) :- idle_ask(x), kind(x, "binary_expression"), !logical(x).
+idle(x) :- idle_ask(x), logical(x), !option("allowShortCircuit", "true").
+idle(x) :- idle_ask(x), logical(x), option("allowShortCircuit", "true"), field(x, "right", r), deparen(r, y), idle(y).
+idle(x) :- idle_ask(x), kind(x, "ternary_expression"), !option("allowTernary", "true").
+idle(x) :- idle_ask(x), kind(x, "ternary_expression"), option("allowTernary", "true"),
     (field(x, "consequence", b) ; field(x, "alternative", b)), deparen(b, y), idle(y).
-idle(x) :- kind(x, "call_expression"), field(x, "arguments", t), kind(t, "template_string"),
+idle(x) :- idle_ask(x), kind(x, "call_expression"), field(x, "arguments", t), kind(t, "template_string"),
     !option("allowTaggedTemplates", "true").
-idle(x) :- jsx(x), option("enforceForJSX", "true").
+idle(x) :- idle_ask(x), jsx(x), option("enforceForJSX", "true").
 .decl idle_kind(k: symbol)
 idle_kind("array"). idle_kind("arrow_function"). idle_kind("class"). idle_kind("function_expression").
 idle_kind("generator_function"). idle_kind("identifier"). idle_kind("undefined"). idle_kind("string").

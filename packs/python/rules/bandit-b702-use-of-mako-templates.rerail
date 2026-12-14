@@ -1,4 +1,5 @@
 .policy "bandit-b702-use-of-mako-templates" revision 2
+.engine "0.3.0"
 .description "Avoid Mako templates or escape every variable with Mako filters; Mako has no environment-wide escaping, so output is open to XSS."
 .language python
 .mode steer

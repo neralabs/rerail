@@ -1,4 +1,5 @@
 .policy "ruff-f842-unused-annotation" revision 2
+.engine "0.3.0"
 .description "Remove local variables that are annotated but never assigned or read; the annotation alone does nothing."
 .language python
 .mode steer

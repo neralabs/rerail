@@ -1,0 +1,23 @@
+// `uglycl_gate` (`rerail_delta_twins::uglycl`): an UglyCL program's gate (decision 0731) as a delta operation. One
+// item runs the gate's code over the run's control words (`ukl/uglycl/gate.h`, UglyCL's own kernel's interpreter),
+// both read in place from their blocks' bodies: the code's `code` words, and the control block's first `words`. Code
+// that is no gate's program is refused, its fault's kind its why (a block short of its words: a control word past it).
+#include <ukl/delta/op.h>
+#include <ukl/uglycl/gate.h>
+
+#define UG_CODE(i) U32(code, BODY_AT + 4u * (i))
+#define UG_CTL(v) U32(ctl, BODY_AT + 4u * (v))
+
+DELTA_ONE(uglycl_gate_run)
+{
+    DELTA_ITEM(one);
+    uint32_t n = PARAMS(GateP).code, words = PARAMS(GateP).words, why = 0u;
+    if (BODY_AT + 4u * n > meter[G_CODE] || BODY_AT + 4u * words > meter[G_CTL]) {
+        why = 4u;
+    } else {
+        CBlk code = SLOT(G_CODE);
+        Blk ctl = SLOT(G_CTL);
+        UGLYCL_GATE_RUN(UG_CODE, n, UG_CTL, words, why);
+    }
+    if (why != 0u) FAULT(DELTA_REFUSED | why);
+}

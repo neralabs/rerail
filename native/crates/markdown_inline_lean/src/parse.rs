@@ -25,7 +25,7 @@ use crate::scan::{D, Ext, Sc, scan, x};
 use crate::{Refusal, Tape, key};
 use rerail_simd8::swar::{Class, class_end, class_of, run_end};
 use rerail_tape_format::guard::{self, Guard};
-use rerail_tape_format::{Redo, Widths, Writer};
+use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 type R<T> = Result<T, Refusal>;
 
@@ -379,14 +379,20 @@ struct P<'a> {
 
 /// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
-    parse_into(src, Guard::new(src.len(), &|| false), &mut Writer::<Widths>::finish_columns)
+    parse_into(src, &mut crate::sink()).map(crate::written)
 }
 
-/// [`parse`] within `guard`, the writer finished by `finish`: format 15's columns, or format 16
-/// (decision 0293).
-pub fn parse_into<Out>(src: &[u8], guard: Guard<'_>, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
+/// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
+pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_into_guarded(src, None, finish)
+}
+
+fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     if src.is_empty() {
         return Err(Refusal::Parse(0));
+    }
+    if src.starts_with("\u{feff}".as_bytes()) {
+        return Err(Refusal::Lex(0));
     }
     let b = Blocks::of(src);
     if let Some(at) = b.first_nul() {
@@ -395,9 +401,14 @@ pub fn parse_into<Out>(src: &[u8], guard: Guard<'_>, finish: &mut dyn FnMut(Writ
     if let Err(e) = std::str::from_utf8(src) {
         return Err(Refusal::Lex(e.valid_up_to() as u32));
     }
-    let mut p = P { src, b, evs: Vec::new(), groups: 0, done: Vec::new(), merges: 0, merged_at: 0, guard };
-    let best = guard::run(|| p.run()).map_err(Refusal::Stopped)??;
-    p.write_into(&best, finish)
+    let (best, evs) = {
+        let budget = || finish.exhausted();
+        let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+        let mut p = P { src, b, evs: Vec::new(), groups: 0, done: Vec::new(), merges: 0, merged_at: 0, guard };
+        let best = guard::run(|| p.run()).map_err(Refusal::Stopped)??;
+        (best, p.evs)
+    };
+    P::write_into(src, &evs, &best, finish)
 }
 
 impl<'a> P<'a> {
@@ -451,12 +462,19 @@ impl<'a> P<'a> {
                 }
                 if let Some(tok) = tok {
                     if ext & (x::LTW | x::LTP) != 0 {
-                        self.relex_risk(&now[a..z], &tok)?;
+                        let multi = now.len() > 2
+                            || now.iter().any(|v| v.f.iter().any(|f| !matches!(f, F::Seq { .. } | F::LinkText)));
+                        self.relex_risk(&now[a..z], &tok, ext, multi)?;
                     }
                     for v in &now[a..z] {
                         out.clear();
                         self.feed(v, &tok, &mut out);
                         let group = if out.len() > 1 {
+                            if self.merges >= MAX_LINKS {
+                                // A fork after `MAX_LINK_COUNT` merged image readings overflows
+                                // tree-sitter's stack link cap on the next merge.
+                                return Err(Refusal::Parse(pos));
+                            }
                             self.groups += 1;
                             self.groups
                         } else {
@@ -481,14 +499,19 @@ impl<'a> P<'a> {
                 }
                 a = z;
             }
-            let mut groups: Vec<u32> = vs.iter().filter(|v| v.group != 0).map(|v| v.group).collect();
-            groups.sort_unstable();
-            groups.dedup();
+            // Count distinct GLR states (ignoring `group`, which only tracks same-token forks
+            // before merging) against tree-sitter's `MAX_VERSION_COUNT` cap.
+            let mut distinct = 0usize;
+            for (idx, v) in vs.iter().enumerate() {
+                if !vs[..idx].iter().any(|u| u.pos == v.pos && u.sc == v.sc && u.last == v.last && u.f == v.f) {
+                    distinct += 1;
+                }
+            }
             #[cfg(test)]
             let cap = std::env::var("RERAIL_MDI_CAP").ok().and_then(|c| c.parse().ok()).unwrap_or(MAX_VERSIONS);
             #[cfg(not(test))]
             let cap = MAX_VERSIONS;
-            if vs.iter().filter(|v| v.group == 0).count() + groups.len() > cap {
+            if distinct > cap {
                 return Err(Refusal::Parse(pos));
             }
         }
@@ -522,15 +545,29 @@ impl<'a> P<'a> {
     /// and an emphasis delimiter the scanner opened may close instead. Which readings it reduces
     /// apart depends on how its stacks merged, which this parser does not keep: a text where some
     /// version's emphasis would close on such a lexing is refused.
-    fn relex_risk(&self, vs: &[V], tok: &Tok) -> R<()> {
+    fn relex_risk(&self, vs: &[V], tok: &Tok, ext: u16, multi: bool) -> R<()> {
         let at = tok.s;
         if !matches!(self.src.get(at), Some(b'*' | b'_' | b'~')) {
             return Ok(());
         }
-        // After an image's merge with its reading as `!` and a link, the stack holds both
-        // readings, and a reduction across them lexes again: an opener that needs the last
-        // token's white space or punctuation (`*(`, `*.`) is then lone text.
-        if self.merges > 0 && matches!(tok.t, T::X(Ext::Open(_))) {
+        // If versions in the same group disagree on LTW/LTP and an emphasis opener's scan depends
+        // on those flags (e.g. `[_<` where literal `[` sets LTP but `link_text`'s `[` does not),
+        // tree-sitter's per-version lexing diverges from the group union; refuse.
+        if vs.len() > 1 && matches!(tok.t, T::X(Ext::Open(_))) {
+            for v in vs {
+                let (_, vext) = valid(v);
+                if vext & (x::LTW | x::LTP) != ext & (x::LTW | x::LTP) {
+                    let mut sc = v.sc;
+                    if scan(self.src, &self.b, at, vext, &mut sc).ok().flatten().map(|(e, _)| T::X(e)) != Some(tok.t) {
+                        return Err(Refusal::Parse(at as u32));
+                    }
+                }
+            }
+        }
+        // When multiple live versions or a prior merge exist, a GLR reduction across them lexes
+        // again without LTW/LTP: an opener that needs the last token's white space or punctuation
+        // (`*(`, `*.`, `>_[`, ` _!`) is then lone text.
+        if (self.merges > 0 || multi) && matches!(tok.t, T::X(Ext::Open(_))) {
             for v in vs {
                 let (_, ext) = valid(v);
                 let mut sc = v.sc;
@@ -868,9 +905,11 @@ impl<'a> P<'a> {
                     T::P(b'<') => {
                         // Text, or a tag (hidden here).
                         self.leaf(&mut w, K::TLt, t.s, t.e);
-                        let mut tag = w.clone();
-                        tag.f.push(F::Tag { st: Tg::Open0, hidden: true });
-                        out.push(tag);
+                        if self.src.get(t.e).is_some_and(|&c| c == b'/' || word_char(c)) {
+                            let mut tag = w.clone();
+                            tag.f.push(F::Tag { st: Tg::Open0, hidden: true });
+                            out.push(tag);
+                        }
                     }
                     T::P(c) => self.leaf(&mut w, punct(c), t.s, t.e),
                     _ => return,
@@ -937,9 +976,12 @@ impl<'a> P<'a> {
                 self.open(&mut w, s);
                 self.leaf(&mut w, K::EmphasisDelimiter, s, e);
                 if d != D::Tilde {
-                    let mut strong = w.clone();
-                    strong.f.push(F::Strong { d, closing: false, no_link });
-                    out.push(strong);
+                    let delim = if d == D::Star { b'*' } else { b'_' };
+                    if self.src.get(e) == Some(&delim) {
+                        let mut strong = w.clone();
+                        strong.f.push(F::Strong { d, closing: false, no_link });
+                        out.push(strong);
+                    }
                 }
                 w.f.push(F::Emph { d, inner: false, no_link });
                 w.f.push(F::Seq { excl: Some(d), no_link, any: false });
@@ -1004,29 +1046,46 @@ impl<'a> P<'a> {
                     short.score += if image { 30 } else { 10 };
                     out.push(short);
                 }
-                *Self::top(&mut w) = F::After { image };
-                out.push(w);
+                if matches!(self.src.get(e), Some(b'(' | b'[')) {
+                    *Self::top(&mut w) = F::After { image };
+                    out.push(w);
+                } else if image && !any {
+                    // `_image_description_non_empty` uses `_inline`, which can absorb a leading `]`.
+                    let mut keep = Self::next(v, t);
+                    self.elem(&mut keep, s);
+                    self.leaf(&mut keep, K::TRBracket, s, e);
+                    keep.last = x::LTP;
+                    out.push(keep);
+                }
             }
-            T::P(b']')
-                if !no_link => {
+            T::P(b']') => {
+                if !no_link {
                     let mut w = Self::next(v, t);
                     self.elem(&mut w, s);
                     self.leaf(&mut w, K::TRBracket, s, e);
                     w.last = x::LTP;
                     out.push(w);
                 }
+            }
             T::P(c @ (b'!' | b'<')) => {
                 // Text, or an image's or a tag's start.
                 let mut w = Self::next(v, t);
                 self.elem(&mut w, s);
-                let mut start = w.clone();
+                let can_start = if c == b'!' {
+                    self.src.get(e) == Some(&b'[')
+                } else {
+                    self.src.get(e).is_some_and(|&b| b == b'/' || word_char(b))
+                };
+                if can_start {
+                    let mut start = w.clone();
+                    self.open(&mut start, s);
+                    self.leaf(&mut start, punct(c), s, e);
+                    start.f.push(if c == b'!' { F::Bang } else { F::Tag { st: Tg::Open0, hidden: false } });
+                    out.push(start);
+                }
                 self.leaf(&mut w, punct(c), s, e);
                 w.last = x::LTP;
                 out.push(w);
-                self.open(&mut start, s);
-                self.leaf(&mut start, punct(c), s, e);
-                start.f.push(if c == b'!' { F::Bang } else { F::Tag { st: Tg::Open0, hidden: false } });
-                out.push(start);
             }
             T::P(c) => {
                 let mut w = Self::next(v, t);
@@ -1267,21 +1326,21 @@ impl<'a> P<'a> {
     /// store them.
     #[cfg(test)]
     fn write(&self, v: &V) -> R<Tape> {
-        self.write_into(v, &mut Writer::<Widths>::finish_columns)
+        Self::write_into(self.src, &self.evs, v, &mut crate::sink()).map(crate::written)
     }
 
     /// [`write`](Self::write), the writer finished by `finish`.
-    fn write_into<Out>(&self, v: &V, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
+    fn write_into<Out>(src: &[u8], all_evs: &[Ev], v: &V, finish: &mut dyn Sink<Out>) -> R<Out> {
         let mut evs = Vec::new();
         let mut at = v.ev;
         while at != 0 {
-            let ev = self.evs[at as usize - 1];
+            let ev = all_evs[at as usize - 1];
             evs.push(ev);
             at = ev.prev;
         }
         evs.reverse();
         // The nodes in preorder: kind, span, and the number of nodes in each one's subtree.
-        let len = self.src.len() as u32;
+        let len = src.len() as u32;
         let mut nodes: Vec<(K, u32, u32, u32)> = vec![(K::Inline, 0, len, 0)];
         let mut open: Vec<usize> = vec![0];
         for ev in &evs {
@@ -1326,9 +1385,9 @@ impl<'a> P<'a> {
                 dropped[c] = out[j];
             }
         }
-        let mut widths = Widths::guess(self.src.len());
+        let mut widths = Widths::guess(src.len());
         loop {
-            let mut w = Writer::new(0, widths, nodes.len() + 1);
+            let mut w = Writer::new(widths, nodes.len() + 1).to(finish.target(), src).omitting(finish.omissions());
             let mut stack: Vec<(usize, u32, usize)> = Vec::new();
             for (i, &(k, s, e, size)) in nodes.iter().enumerate() {
                 while stack.last().is_some_and(|&(_, _, end)| end <= i) {
@@ -1340,14 +1399,19 @@ impl<'a> P<'a> {
                 }
                 let n = w.push(key(k), s);
                 stack.push((n, e, i + size as usize));
+                // The nodes are written in order and never edited: committed (passed to format 16's ops; decision
+                // 0434 §2) every 256.
+                if n % 256 == 255 {
+                    w.commit();
+                }
             }
             while let Some((n, e, _)) = stack.pop() {
                 w.close(n, e);
             }
-            match finish(w) {
+            match finish.finish(w) {
                 Ok(done) => return Ok(done),
                 Err(Redo(nw)) => {
-                    if nw == widths {
+                    if nw == widths && !finish.again() {
                         return Err(Refusal::TooLarge);
                     }
                     widths = nw;
@@ -1542,7 +1606,7 @@ mod tests {
     use rerail_tape_format::guard::Stop;
 
     fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
-        parse_into(src, guard, &mut Writer::<Widths>::finish_columns).err()
+        parse_into_guarded(src, Some(guard), &mut crate::sink()).err()
     }
 
     /// A text the parser reads is refused where its budget is spent: before the parse, or as it

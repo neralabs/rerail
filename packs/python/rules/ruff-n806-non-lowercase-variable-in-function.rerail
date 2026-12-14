@@ -1,4 +1,5 @@
 .policy "ruff-n806-non-lowercase-variable-in-function" revision 3
+.engine "0.3.0"
 .description "Name local variables inside functions in lowercase snake_case, as PEP 8 recommends, so they read differently from classes and constants."
 .language python
 .mode steer
@@ -32,23 +33,22 @@ n806_store(n, t) :- store_name(n, t, _).
 n806_store(n, t) :- py_capture(n), text(n, t).
 // n806_scope(n, s): the scope Ruff is in when it visits n: n's nearest scope or comprehension, or, when n is in
 // the part of it that runs outside (n806_head), that one's own.
-.decl n806_scope(n: node, s: node)
-n806_scope(n, s) :- n806_ask(n), nearest(n, s, lscope), !n806_head(n, s).
-n806_scope(n, v) :- n806_ask(n), nearest(n, s, lscope), n806_head(n, s), n806_scope(s, v).
-.decl n806_ask(n: node)
-n806_ask(n) :- n806_store(n, _).
-n806_ask(s) :- n806_ask(n), nearest(n, s, lscope), n806_head(n, s).
-// n806_head(n, s): n is in a def's or lambda's parameters, or a comprehension's first iterable.
+.decl n806_lscope_node(s: node)
+n806_lscope_node(s) :- kind(s, k), lscope(k).
+.decl n806_scope_parent(n: node, s: node)
+n806_scope_parent(n, s) :- n806_store(n, _), nearest(n, s, lscope).
+n806_scope_parent(n, s) :- n806_lscope_node(n), nearest(n, s, lscope).
 .decl n806_head(n: node, s: node)
-n806_head(n, s) :- n806_ask(n), nearest(n, s, lscope), field(s, "parameters", r), within(n, r).
-n806_head(n, s) :- n806_ask(n), nearest(n, s, lscope), kind(s, k), comp_scope(k), child(s, c, i), kind(c, "for_in_clause"),
-    count : { child(s, d, j), kind(d, "for_in_clause"), j < i } = 0, field(c, "right", r), within(n, r).
+n806_head(n, s) :- n806_scope_parent(n, s), nearest_in_field(n, s, lscope, "parameters").
+n806_head(n, s) :- n806_scope_parent(n, s), first_for(s, c), field(c, "right", r), within(n, r).
+.decl n806_scope(n: node, s: node)
+n806_scope(n, s) :- n806_scope_parent(n, s), !n806_head(n, s).
+n806_scope(n, v) :- n806_head(n, s), n806_scope(s, v).
 // n806_def_ann(n): n is in a def's parameter or return annotation.
 //   def f():
 //       def g(p: (Aa := int)) -> (Bb := int): ...     not reported
 .decl n806_def_ann(n: node)
-n806_def_ann(n) :- n806_store(n, _), nearest(n, g, lscope), kind(g, "function_definition"), field(g, "return_type", r),
-    within(n, r).
+n806_def_ann(n) :- n806_store(n, _), nearest_in_field(n, g, lscope, "return_type"), kind(g, "function_definition"), field(g, "return_type", r).
 n806_def_ann(n) :- n806_store(n, _), nearest(n, g, lscope), kind(g, "function_definition"), field(g, "parameters", ps),
     child(ps, p, _), field(p, "type", t), within(n, t).
 .decl global_name(f: node, x: symbol)  // `global x` in f (not `nonlocal x`)

@@ -52,23 +52,23 @@
 //   a top-level `import { h } from "preact"` (or createElement) from another JSX library,
 //   or, failing both, a package.json that depends on another JSX library and not on React, react-dom,
 //   react-native or next.
-.decl react_doc(d: number)
+.decl react_doc(d: doc)
 react_doc(d) :- doc(d, _, _), !other_jsx(d).
-.decl other_jsx(d: number)
+.decl other_jsx(d: doc)
 other_jsx(d) :- import_source_names(d, "other").
 other_jsx(d) :- !import_source_names(d, _), factory_import(d).
 other_jsx(d) :- !import_source_names(d, _), !factory_import(d), !jsx_pragma_react(d), doc(d, p, _),
     package_for(p, dir), deps_on(dir, "other"), !deps_on(dir, "react").
 // import_source_names(d, r): d's first @jsxImportSource comment names a library of runtime r.
-.decl import_source_names(d: number, r: symbol)
+.decl import_source_names(d: doc, r: symbol)
 // The library table is joined in the file's own rule: a table of its sources over every file's would read them all
 // (decision 0652).
 import_source_names(d, r) :- jsx_source(d, src), jsx_library(p, r), (src = p ; prefix(cat(p, "/"), src)).
-.decl jsx_source(d: number, src: symbol)  // the first comment's @jsxImportSource
+.decl jsx_source(d: doc, src: symbol)  // the first comment's @jsxImportSource
 jsx_source(d, src) :- first_source_comment(d, c), comment(c, t),
     match("(?s).*?@jsxImportSource\\s+(?<x>\\S+).*", t), src = x.
 // The first comment is the one that starts first: visit_index has no rows under run-policies, offsets always do.
-.decl first_source_comment(d: number, c: node)
+.decl first_source_comment(d: doc, c: node)
 first_source_comment(d, c) :- doc(d, _, _), i = min st : { kind(n, "comment"), docof(n, d), comment(n, t),
     contains("@jsxImportSource", t), node(d, n, _, st, _) }, node(d, c, "comment", i, _).
 .decl jsx_library(p: symbol, r: symbol)  // @jsxImportSource packages, by runtime
@@ -78,10 +78,10 @@ jsx_library("preact", "other"). jsx_library("solid-js", "other"). jsx_library("v
 jsx_library("@stencil/core", "other"). jsx_library("hono", "other"). jsx_library("@builder.io/qwik", "other").
 jsx_library("inferno", "other"). jsx_library("mithril", "other"). jsx_library("hyperapp", "other").
 // jsx_pragma_react(d): a `@jsx React.createElement` comment says React.
-.decl jsx_pragma_react(d: number)
+.decl jsx_pragma_react(d: doc)
 jsx_pragma_react(d) :- pragma_comment(d, f), (f = "React" ; prefix("React.", f)).
 // factory_import(d): import { h } from "@stencil/core", at the top level.
-.decl factory_import(d: number)
+.decl factory_import(d: doc)
 factory_import(d) :- kind(p, "program"), docof(p, d), child(p, i, _), kind(i, "import_statement"), field(i, "source", s), str(s, m),
     factory_source(m), has(i, sp, "import_specifier"), field(sp, "name", n), (text(n, "h") ; text(n, "createElement")).
 .decl factory_source(m: symbol)
@@ -89,9 +89,9 @@ factory_source("@stencil/core"). factory_source("preact"). factory_source("vue")
 factory_source("solid-js/h"). factory_source("hyperapp"). factory_source("mithril").
 // deps_on(dir, r): the package.json in dir lists a package of runtime r ("react", "other", or "compiler": the React
 // Compiler) among any kind of dependency.
-.decl deps_on(dir: symbol, r: symbol)
+.decl deps_on(dir: symbol, r: symbol) staged
 deps_on(dir, r) :- package_dep(dir, _, m), dep_package(m, r).
-.decl package_dep(dir: symbol, l: symbol, m: symbol)  // "dependencies/react": a key of the list l
+.decl package_dep(dir: symbol, l: symbol, m: symbol) staged // "dependencies/react": a key of the list l
 package_dep(dir, l, m) :- dep_list(l), dep_package(m, _), package_field(dir, cat(l, "/", @replace_all(m, "/", "~1")), _).
 .decl dep_list(l: symbol)
 dep_list("dependencies"). dep_list("devDependencies"). dep_list("peerDependencies"). dep_list("optionalDependencies").
@@ -110,15 +110,15 @@ dep_package("babel-plugin-react-compiler", "compiler"). dep_package("react-compi
 // compiler being on: it does not see `compilationMode: "annotation"` (only components marked "use memo" are
 // compiled), a component marked "use no memo", or a compiler declared only in an ancestor package.json (a monorepo's
 // root). eslint-plugin-react does not look for the compiler (divergences.json).
-.decl compiled(d: number)
+.decl compiled(d: doc)
 compiled(d) :- doc(d, p, _), package_for(p, dir), deps_on(dir, "compiler").
 
 // pragma(d, p): eslint-plugin-react's getFromContext. The first comment with `@jsx X.y` gives X.
-.decl pragma(d: number, p: symbol)
+.decl pragma(d: doc, p: symbol)
 pragma(d, p) :- pragma_comment(d, f), match("(?<x>[_$a-zA-Z][_$a-zA-Z0-9]*)(\\..*)?", f), p = x.
 pragma(d, "React") :- doc(d, _, _), !pragma_comment(d, _).
 pragma(d, "React") :- pragma_comment(d, f), !match("[_$a-zA-Z][_$a-zA-Z0-9]*(\\..*)?", f).
-.decl pragma_comment(d: number, f: symbol)  // the first comment with @jsx (not @jsxImportSource, @jsxFrag…)
+.decl pragma_comment(d: doc, f: symbol)  // the first comment with @jsx (not @jsxImportSource, @jsxFrag…)
 pragma_comment(d, f) :- doc(d, _, _), i = min st : { kind(n, "comment"), docof(n, d), comment(n, u),
     match("(?s).*@jsx\\s+\\S.*", u), node(d, n, _, st, _) }, node(d, c, "comment", i, _), comment(c, t),
     match("(?s).*?@jsx\\s+(?<x>\\S+).*", t), f = x.
@@ -205,13 +205,13 @@ create_dom(c) :- create_tag(c, x), glob("[a-z]**", x).
 .decl class_component(k: node)
 class_component(k) :- superclass(k, s), component_base(s).
 class_component(k) :- class_target(k, t), next_sibling(c, t), kind(c, "comment"), jsdoc_extends(c),
-    end_line(c, ce), line(t, ts), ts - ce <= 1.
+    node_end_line_number(c, ce), node_line_number(t, ts), ts - ce <= 1.
 // superclass(k, s): the expression after `extends`, parentheses skipped. TypeScript wraps it in an extends_clause:
 // class A extends React.Component<P> { … }.
 .decl superclass(k: node, s: node)
 superclass(k, s) :- (kind(k, "class_declaration") ; kind(k, "class")), child(k, h, _), kind(h, "class_heritage"),
     child(h, e, _), !not_stmt(e), !kind(e, "extends_clause"), !kind(e, "implements_clause"), deparen(e, s).
-superclass(k, s) :- (kind(k, "class_declaration") ; kind(k, "class") ; kind(k, "abstract_class_declaration")),
+superclass(k, s) :- kind(k, kk_1), ks_76c07c_1(kk_1),
     child(k, h, _), kind(h, "class_heritage"), child(h, e, _), kind(e, "extends_clause"), field(e, "value", v),
     deparen(v, s).
 .decl component_base(s: node)
@@ -233,7 +233,7 @@ pragma_object(w) :- pragma(d, y), text(o, y), kind(o, "identifier"), docof(o, d)
 // a line's start naming React.Component or React.PureComponent and nothing after it up to the next tag.
 //   /** @extends React.Component */ class Legacy { … }
 .decl class_target(k: node, t: node)
-class_target(k, t) :- (kind(k, "class_declaration") ; kind(k, "abstract_class_declaration") ; kind(k, "class")),
+class_target(k, t) :- kind(k, kk_1), ks_76c07c_1(kk_1),
     child(t, k, _), kind(t, "export_statement").
 class_target(k, k) :- (kind(k, "class_declaration") ; kind(k, "abstract_class_declaration")), child(t, k, _),
     !kind(t, "export_statement").
@@ -246,9 +246,8 @@ estree_up(p, g) :- estree_up(x, p), kind(x, "class"), (estree_parent(p, g), !kin
 // jsdoc_extends(c): comment c is a JSDoc block naming React.Component or React.PureComponent with @extends or
 // @augments. Keyed by the comment, in its own file (decision 0677).
 .decl jsdoc_extends(c: node)
-jsdoc_extends(c) :- kind(c, "comment"), text(c, s),
-    match("(?s)/\\*\\*(?:.*\\n)?[ \\t]*\\*?[ \\t]*@(?:extends|augments)\\s+React\\.(?:Pure)?Component[ \\t]*(?:\\*/|(?:\\n[ \\t]*\\*?[ \\t]*)+(?:\\*/|@.*))",
-    s).
+jsdoc_extends(c) :- kind(c, "comment"), match("(?s)/\\*\\*(?:.*\\n)?[ \\t]*\\*?[ \\t]*@(?:extends|augments)\\s+React\\.(?:Pure)?Component[ \\t]*(?:\\*/|(?:\\n[ \\t]*\\*?[ \\t]*)+(?:\\*/|@.*))",
+    c).
 // isES5Component: an object passed to createReactClass or the pragma's React.createReactClass, called or with `new`.
 //   const Hello = createReactClass({ render() { … } });
 .decl create_class(k: node)
@@ -267,3 +266,7 @@ comp_member(k, m, x) :- class_component(k), field(k, "body", b), child(b, m, _),
     kind(n, "string"), str(n, x).
 comp_member(k, m, x) :- create_class(k), child(k, m, _), (kind(m, "pair"), field(m, "key", n) ;
     kind(m, "method_definition"), field(m, "name", n)), (kind(n, "property_identifier"), text(n, x) ; kind(n, "string"), str(n, x)).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_76c07c_1(k: symbol)
+ks_76c07c_1("class_declaration"). ks_76c07c_1("class"). ks_76c07c_1("abstract_class_declaration").

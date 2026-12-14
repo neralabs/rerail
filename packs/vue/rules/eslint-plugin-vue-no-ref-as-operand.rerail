@@ -1,11 +1,11 @@
 .policy "eslint-plugin-vue-no-ref-as-operand" revision 3
+.engine "0.3.0"
 .description "Use .value when reading or writing a Vue ref or computed in script code; using the ref object itself as an operand acts on the wrapper, not its value."
 .language vue
 .mode steer
 .scope include "**/*.vue"
-#include "vue/vue-01.rerail"
+#include "vue/component.rerail"
 //   vvue_import_call(c, x), vmacro(c, x), vsetup(o, f), estree_parent(x, p), static_prop(n, o, x), ref_site(r, s)
-//   vjs(n), vts(n), vin_script(n)
 
 // eslint-plugin-vue's no-ref-as-operand: a variable that holds a ref, used where its value is meant. A ref variable
 // is declared with ref(), computed(), toRef(), customRef(), shallowRef() (imported from Vue, under any local name) or
@@ -19,10 +19,7 @@
 .violation ref_operand(at: node, m: symbol) code "vue/no-ref-as-operand"
     "Must use `.value` to read or write the value wrapped by `{m}()`."
     suppress eslint "vue/no-ref-as-operand"
-// Once per view grammar (vue/vue-01). The view holds the template's code too, whose names resolve to the scripts'
-// (`{{ n + 1 }}` reads n); the plugin reads the scripts alone, and a template unwraps refs.
-ref_operand(r, m) :- ref_read(r, s, m), vjs(r), vin_script(r), operand(r, s).
-ref_operand(r, m) :- ref_read(r, s, m), vts(r), vin_script(r), operand(r, s).
+ref_operand_in(r, m) :- ref_read(r, s, m), operand(r, s).
 
 // ref_var(s, m, decl): declaration site s holds a ref made by m; decl is "const", "let" or "var".
 .decl ref_var(s: node, m: symbol, decl: symbol)
@@ -55,7 +52,7 @@ model_call(c) :- kind(c, "call_expression"), vin_script(c), field(c, "function",
     !ref_site(f, _).
 .decl declared(d: node, k: symbol)
 declared(d, k) :- kind(d, "variable_declarator"), child(v, d, _), (kind(v, "lexical_declaration") ;
-    kind(v, "variable_declaration")), first_token(v, t), text(t, k).
+    kind(v, "variable_declaration")), node_to_first_token(v, t), token_text(t, k).
 // ref_read(r, s, m): identifier r reads the ref variable declared at s.
 .decl ref_read(r: node, s: node, m: symbol)
 ref_read(r, s, m) :- ref_var(s, m, _), !remade(s), ref_site(r, s), kind(r, "identifier").
@@ -109,7 +106,7 @@ emitter(d) :- kind(d, "variable_declarator"), field(d, "value", w), vunwrap(w, c
 emitter(p) :- vsetup(_, f), fn_param(f, q, 1), kind(q, "object_pattern"), child(q, p, _),
     kind(p, "shorthand_property_identifier_pattern"), text(p, "emit").
 emitter(v) :- vsetup(_, f), fn_param(f, q, 1), kind(q, "object_pattern"), child(q, p, _), kind(p, "pair_pattern"),
-    field(p, "key", k), key_static(k, "emit"), field(p, "value", v), kind(v, "identifier").
+    field(p, "key", k), vkey_static(k, "emit"), field(p, "value", v), kind(v, "identifier").
 .decl setup_context(s: node)
 setup_context(p) :- vsetup(_, f), fn_param(f, p, 1), kind(p, "identifier").
 // fn_param(f, p, i): the i-th parameter's pattern, its default skipped (utils.skipDefaultParamValue): TypeScript's
@@ -119,6 +116,13 @@ fn_param(f, p, i) :- field(f, "parameters", ps), child(ps, q, i), field(q, "patt
 fn_param(f, p, i) :- field(f, "parameters", ps), child(ps, q, i), !field(q, "pattern", _),
     !kind(q, "assignment_pattern"), p = q.
 fn_param(f, p, i) :- field(f, "parameters", ps), child(ps, q, i), kind(q, "assignment_pattern"), field(q, "left", p).
+
+// The rules above are the context `script`'s (decision 0597): they read the scripts' nodes. The host reports what
+// they find, at each node's own bytes.
+.decl ref_operand_in(at: node, m: symbol)
+.context script of vue roots vscript_root exports ref_operand_in
+.from script ref_operand_in
+ref_operand(at, m) :- ref_operand_in(at, m).
 
 // Review (vue-01): defect 1, `import { ref as r }`.
 .test review_renamed_ref_import exactly

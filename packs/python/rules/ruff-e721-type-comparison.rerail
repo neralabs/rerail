@@ -1,4 +1,5 @@
 .policy "ruff-e721-type-comparison" revision 2
+.engine "0.3.0"
 .description "Use isinstance(), or is and is not, instead of == or != to compare types; equality on types misses subclasses and can be overridden."
 .language python
 .mode steer

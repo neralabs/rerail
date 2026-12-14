@@ -86,6 +86,9 @@ export const riskLabel = risk => RISK_LABEL[risk] ?? risk;
  */
 export const isRunning = stored => stored.enabled && !stored.configError && !stored.inactive;
 
+/** Whether Rerail turned the rule off because a run of it passed its budget (decision 0796): the person's setting keeps it on. */
+export const isBudgetStopped = stored => stored.inactive?.code === "budget-stop";
+
 /** Why a rule switched on runs nowhere, in a sentence; null when it runs, or is off. */
 export function notRunningReason(stored) {
   if (!stored.enabled) return null;
@@ -125,7 +128,7 @@ export function rulePrefix(id) {
 export const ruleMode = stored => stored.rule.mode;
 
 /** A mode as the dashboard names it. Block steers until blocking ships, so it says so wherever a rule is on it. */
-export const MODE_LABEL = { log: "Log", steer: "Steer", block: "Block (steers for now)" };
+export const MODE_LABEL = { log: "Log only", steer: "Steer", block: "Block (steers for now)" };
 export const modeLabel = stored => MODE_LABEL[ruleMode(stored)] ?? ruleMode(stored);
 export const isLog = stored => ruleMode(stored) === "log";
 /**

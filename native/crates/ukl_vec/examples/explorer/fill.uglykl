@@ -1,0 +1,22 @@
+// The launch's facts in the kernel's own rows: the host
+// reads DOMAIN and GRID to size the launch, and binds ARGS' fields by name.
+// No row here becomes a parameter but `args`, `out` and `i`.
+#include <ukl/backend.h>
+
+typedef struct FillArgs {
+    uint32_t n;
+    uint32_t v;
+} FillArgs;
+UKL_REFLECT_STRUCT(FillArgs, n, v)          // the host learns its layout
+
+UKL_DEFINE_KERNEL(explorer, fill,
+                  ARGS,     FillArgs, args,    ,
+                  RWBUFFER, uint32_t, out,     "[n]",
+                  GID0,     uint32_t, i,       ,
+                  DOMAIN,   uint32_t, item,    "[n]",              // one item a thread
+                  GRID,     uint32_t, groups,  "[ceilDiv(n, 64)]", // the launch's groups
+                  GRID,     uint32_t, threads, "[64]")             // a group's threads
+{
+    if (i < args.n)
+        out[i] = args.v;
+}

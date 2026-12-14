@@ -143,6 +143,7 @@ declare module "*/ui/derive.js" {
   export function violationOutcomes(a: { violations?: number; distinctViolations?: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number }): { all: number; logged: number; steered: number; unsent: number; declined: number };
   export function isRunning(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): boolean;
   export function notRunningReason(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): string | null;
+  export function isBudgetStopped(stored: { inactive?: { code?: string } | null }): boolean;
   export const RISK_LABELS: ReadonlyArray<readonly [string, string]>;
   export function packSuppressions(rules: readonly object[]): string;
   export function inPack(rule: object, packId: string): boolean;
@@ -312,6 +313,9 @@ declare module "*/ui/settings-writes.js" {
 }
 
 declare module "*/ui/shell.js" {
+  export function connectShell(page: { render?: () => void; enter?: (route: import("*/ui/routes.js").Route) => void }): void;
+  export function startRouting(): void;
+  export function syncUrl(): void;
   /** Who a change to pack `packId`'s rules belongs to: this worktree for its own rules, else the repository. */
   export function changeOwner(packId?: string): "repository" | "checkout";
 }
@@ -429,6 +433,10 @@ declare module "*/ui/render/repos.js" {
   export function checkoutRows(checkouts: readonly RepositoryCheckout[], scopedCheckout: string | null): CheckoutRow[];
 }
 
+declare module "*/ui/views/history.js" {
+  export function enter(route: import("*/ui/routes.js").Route): void;
+}
+
 declare module "*/ui/views/index.js" {
   /** The need names a poll loads for the page now: the sidebar's, the open view's and an open sheet's. */
   export function currentNeeds(): string[];
@@ -526,6 +534,15 @@ declare module "*/ui/render/rule-sheet-model.js" {
 declare module "*/ui/render/panel.js" {
   export function renderPanel(root: unknown): void;
   export function resetPanelScroll(): void;
+}
+
+declare module "*/ui/render/rules.js" {
+  export function renderRuleTable(root: unknown, rules: readonly unknown[]): void;
+}
+
+declare module "*/ui/views/overview.js" {
+  /** The Overview's banner of the `.rerail` rules Rerail turned off for their budget (decision 0796). */
+  export function renderBudgetStops(root: unknown): void;
 }
 
 declare module "*/ui/render/rule-sheet-actions.js" {

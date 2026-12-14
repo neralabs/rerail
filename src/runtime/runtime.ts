@@ -76,7 +76,7 @@ import { SessionLanes } from "./session-lanes.js";
 import { asLateSteer, rewoundSteer, steerBlock, steerRules, steerShell, subagentSteer, type SteerShell } from "../engine/code-rule/rerail-steer.js";
 import { steerOrigin, steerTitle } from "../engine/code-rule/steer-origin.js";
 import { checkoutPathBoundary } from "../engine/path-boundary.js";
-import { SqliteSessionStore, type RuleCoverage, type SessionAttribution } from "./session-store.js";
+import { openRuntimeDatabase, SqliteSessionStore, type RuleCoverage, type SessionAttribution } from "./session-store.js";
 import { isDefaultStorageRoot, sessionDirectory } from "./session-paths.js";
 import { appendRecordLine, RECORDS_GITIGNORE, SESSION_LEDGER, WATERMARKS, writeFixedRecord, type JsonlAppendState } from "./session-records.js";
 import type {
@@ -834,9 +834,11 @@ interface PendingSteer {
   /**
    * A note, naming no rule. `merge-assist`: the conflict store keeps it until a delivery takes it, so closing the session
    * loses nothing. `changed-file`: a file the agent wrote was changed by no agent's call (`#queueChangedFileNote`); it
-   * rides only an answer of `NOTE_POINTS`, never a background send.
+   * rides only an answer of `NOTE_POINTS`, never a background send. `budget-stop`: `.rerail` rules Rerail turned off
+   * because a run of them passed its budget (decision 0796, `RuleSteerDelivery.requestNote`); it rides any answer, so
+   * the agent can tell the person, who decides what fixes it.
    */
-  note?: "merge-assist" | "changed-file";
+  note?: "merge-assist" | "changed-file" | "budget-stop";
   /** Its delivery is in the ledger already: an answer no client heard took it (`returnUndelivered`). */
   recorded?: true;
 }
@@ -969,7 +971,7 @@ interface RuntimeSessionState {
    * place reads nothing to find out.
    */
   claimOwed?: true;
-  /** The database's `data_version` this session's settings and audit queue were last read at; undefined to read on the next tick. */
+  /** The version at the last read of this session's settings and audit queue; undefined to read on the next tick. */
   controlsVersion: number | undefined;
   auditRequestWork: Promise<void> | undefined;
   /** The marks of the Merge Assist notes queued for a delivery that has not taken them yet; none is queued twice. */
@@ -1629,6 +1631,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #storageRootIsDefault: boolean;
   readonly #embedder: SemanticEmbedder;
   readonly #modelPath: string | undefined;
+  readonly #releaseDatabase: () => void;
   readonly #sessionStore: SqliteSessionStore;
   readonly #audits: SqliteAuditStore;
   /** The database's record writer, for the seen time of the checkout a session starts in (`#startingCheckout`). */
@@ -1723,7 +1726,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     this.#discoveryWaitMs = options.discoveryWaitMs;
     this.#worktreeWalks = options.worktreeWalks ?? new RepositoryWorktreeWalks();
     this.#gitIgnoreMatchers = options.gitIgnoreMatchers ?? new GitIgnoreMatchers();
-    this.#owners = new CheckoutOwners(() => this.#catalogs.recordedCheckoutsVersion(), this.#worktreeWalks.places);
     this.#timingLog = options.timingLog;
     this.#autostart = options.autostart ?? true;
     this.#createAuditor = options.createAuditor ?? ((auditorOptions) => new CheckoutCodeRuleRouter({
@@ -1742,6 +1744,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     const databasePath = options.databasePath ?? defaultRerailDatabasePath();
     const workspaceRoot = resolve(options.workspaceRoot);
     this.#workspaceRoot = workspaceRoot;
+    const { database, close } = openRuntimeDatabase(databasePath);
+    this.#releaseDatabase = close;
     let catalogs: CheckoutCatalogs | undefined;
     let sessionStore: SqliteSessionStore | undefined;
     let audits: SqliteAuditStore | undefined;
@@ -1749,32 +1753,37 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     let startWatch: RepositoryStartWatch | undefined;
     let checkoutRecords: RecordWriter | undefined;
     try {
-      catalogs = new CheckoutCatalogs(databasePath);
-      startWatch = options.startGate === true ? new RepositoryStartWatch(databasePath, workspaceRoot) : undefined;
-      sessionStore = new SqliteSessionStore(databasePath, { onRowPutBack: sessionId => this.#claimAgain(sessionId) });
+      catalogs = new CheckoutCatalogs(databasePath, { database });
+      startWatch = options.startGate === true ? new RepositoryStartWatch(databasePath, workspaceRoot, database) : undefined;
+      sessionStore = new SqliteSessionStore(databasePath, { onRowPutBack: sessionId => this.#claimAgain(sessionId), database });
       checkoutRecords = openRecordWriter(databasePath);
-      audits = new SqliteAuditStore(databasePath);
-      controls = new SqliteAuditControlStore(databasePath);
+      audits = new SqliteAuditStore(databasePath, database, "borrowed");
+      controls = new SqliteAuditControlStore(databasePath, database, "borrowed");
       this.#catalogs = catalogs;
+      // The recorded checkouts' owners, their places on disk the daemon's (`RepositoryWorktreeWalks.places`).
+      this.#owners = new CheckoutOwners(catalogs.database, undefined, this.#worktreeWalks.places);
       this.#checkoutRecords = checkoutRecords;
       this.#sessionStore = sessionStore;
       this.#audits = audits;
       this.#controls = controls;
       this.#startWatch = startWatch;
     } catch (error) {
-      checkoutRecords?.close();
-      sessionStore?.close();
-      audits?.close();
-      controls?.close();
-      startWatch?.close();
-      catalogs?.close();
+      this.#closeStores([checkoutRecords, sessionStore, audits, controls, startWatch, catalogs], () => { /* Keep the startup error. */ });
       throw error;
     }
   }
 
+  /** A failed close must not strand another store's writer or the runtime's share of the connection. */
+  #closeStores(stores: ({ close(): void } | undefined)[], failed: (error: unknown) => void): void {
+    for (const store of stores) {
+      try { store?.close(); } catch (error) { failed(error); }
+    }
+    try { this.#releaseDatabase(); } catch (error) { failed(error); }
+  }
+
   /**
    * Runs the control timer (`#pollAuditControls`, every 250 ms) while some session is open in this runtime, and stops it
-   * once none is: each tick reads the database's `data_version` to find a session whose settings or scans changed, and a
+   * once none is: each tick reads the database version to find a session whose settings or scans changed, and a
    * runtime with no session, which the engine service keeps open for its checkout's next session, has none to find.
    * Asked each time a session enters or leaves the runtime.
    */
@@ -1790,10 +1799,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * One tick of the control timer. A session's saved settings and its queued audit requests change only through a
-   * commit by another connection (`rerail settings`, `rerail scan`, the daemon's API), so a session read at the
-   * database's current `data_version` is not read again until it moves: an idle daemon then makes one pragma call per
-   * tick, however many sessions it holds open.
+   * One tick of the control timer. Skip sessions read at the current version. One query per runtime detects writes
+   * through its shared connection as well as commits from other connections, however many sessions are open.
    *
    * An error thrown from a timer reaches Node uncaught and ends the daemon, with every session it holds. A read that
    * throws here (a damaged page, say) goes to the daemon's log instead, and the tick goes on with the next session. That
@@ -2989,26 +2996,25 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   async dispose(): Promise<void> {
     this.#disposing = true;
-    this.#pollControlsWhileSessionsOpen();
-    const placingEnded = this.#placing.stop();
+    let first: { error: unknown } | undefined;
+    const failed = (error: unknown): void => { first ??= { error }; };
+    try { this.#pollControlsWhileSessionsOpen(); } catch (error) { failed(error); }
+    const placingEnded = this.#placing.stop().catch(failed);
     // No conflict change is offered to a session that is closing.
-    this.#mergeAssistUnlisten?.();
+    try { this.#mergeAssistUnlisten?.(); } catch (error) { failed(error); }
     // The sessions still open did not end: what each owes its agent waits in its ledger for its next event, as across
     // the daemon's own restart at its heap ceiling.
     for (const state of this.#sessions.values()) state.keepsOwed = true;
-    await Promise.all([...this.#sessions.keys()].map(sessionId => this.closeSession(sessionId)));
+    // Catch each rejection so the other sessions finish using the stores before we close them.
+    await Promise.all([...this.#sessions.keys()].map(sessionId => this.closeSession(sessionId).catch(failed)));
     await Promise.allSettled(this.#evaluatorOpens);
     await Promise.allSettled(this.#steersInFlight);
     await placingEnded;
     // A Merge Assist this runtime made works over its database: its hook's late answers stop before that closes.
-    if (this.#ownsMergeAssist) await this.#mergeAssist?.stop();
-    this.#controls.close();
-    this.#audits.close();
-    this.#checkoutRecords.close();
-    this.#sessionStore.close();
+    if (this.#ownsMergeAssist) await this.#mergeAssist?.stop().catch(failed);
     this.#sessionStoreClosed = true;
-    this.#catalogs.close();
-    this.#startWatch?.close();
+    this.#closeStores([this.#controls, this.#audits, this.#checkoutRecords, this.#sessionStore, this.#catalogs, this.#startWatch], failed);
+    if (first !== undefined) throw first.error;
   }
 
   async openSession(session: AdapterSession): Promise<HostRuntimeSessionState> {
@@ -3071,6 +3077,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
           }
         }
         return queued ? "queued" : "discarded";
+      },
+      requestNote: (sessionId, content) => {
+        const activeState = this.#sessions.get(sessionId);
+        if (activeState !== opened || activeState.closed || retired || this.#stopped()) return;
+        activeState.pendingSteers.push({ delivery: noteDelivery(activeState.descriptor, content), revision: Number.POSITIVE_INFINITY, scope: [], note: "budget-stop" });
       },
       revised: (sessionId, revision, paths) => {
         const current = this.#sessions.get(sessionId);
@@ -3962,7 +3973,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * Hands `settings` to the session and starts its queued audit requests. `version` is the database's `data_version` the
+   * Hands `settings` to the session and starts its queued audit requests. `version` is the database version the
    * control timer read; the session counts as read at it once its queue is claimed from, and a session busy with a
    * request is read again on the next tick.
    */

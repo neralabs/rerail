@@ -5,7 +5,7 @@ import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JOURNEYS } from "./manifest.js";
-import { buildReview, readHistory, readRecords, reviewHeadline, runInfo, summaryLines, writeData } from "./review/build.js";
+import { buildReview, readHistory, readRecords, readRelease, reviewHeadline, runInfo, summaryLines, writeData } from "./review/build.js";
 import { attentionLine, budgetStatus, formatMs, isBlank, judgeStep, maxPoints, overage } from "./review/compare.js";
 import { journeyReview } from "./review/recorder.js";
 import { redactText } from "./review/redact.js";
@@ -231,7 +231,7 @@ describe("the review page", () => {
     expect(renderIndex([], [JOURNEY], RUN)).not.toContain("Release candidate");
   });
 
-  it("puts each journey on the index as a row per platform of a square per step, in a column per run: this run's, then earlier runs newest first", () => {
+  it("puts each journey on the index as a row per platform of a square per step, in a column per run: this run's, then the latest release's, then earlier runs newest first", () => {
     const now = reviewJourney(JOURNEY, [record([ran({ id: "a" }), ran({ id: "b", responseMs: 20_000 })]), record([ran({ id: "a" })], "win32-x64")]);
     const earlier = (builtAt: string, steps: StepRecord[], extra: Partial<HistoryRun> = {}): HistoryRun => ({ builtAt, runUrl: `https://example.test/runs/${builtAt.slice(8, 10)}`, records: [record(steps)], ...extra });
     const history = [
@@ -242,18 +242,30 @@ describe("the review page", () => {
         records: [record([ran({ id: "a" }), ran({ id: "b" })]), { journey: "fresh-install", platform: "linux-x64", core: "0.2.4", steps: [ran({ id: "a" })] }],
       }),
     ];
-    const html = renderIndex([now], [JOURNEY], { ...RUN, commit: "aaaaaaaaaaaa" }, history);
+    // The latest release's run, 0.2.3: step B within budget, step C over it.
+    const release = earlier("2026-12-01T07:20:00.000Z", [], { records: [{ ...record([ran({ id: "a" }), ran({ id: "b" }), ran({ id: "c", responseMs: 20_000 })]), core: "0.2.3" }] });
+    const html = renderIndex([now], [JOURNEY], { ...RUN, commit: "aaaaaaaaaaaa" }, history, release);
     expect(html.match(/<table>/gu), "one table").toHaveLength(1);
     expect(html, "a row or link for a journey the review no longer has").not.toContain("fresh-install");
-    // The columns: this run's, then Dec 6's, then Dec 5's, whatever order the history came in, each under the version it tested.
+    // The columns: this run's, the latest release's, then Dec 6's, then Dec 5's, whatever order the history came in, each under the version it tested.
     const heads = [...html.matchAll(/<th scope="col" class="run[^"]*"[^>]*>(.*?)<small>(.*?)<\/small>/gu)].map(([, when = "", under = ""]) => `${when.replace(/<[^>]+>/gu, "")} | ${under}`);
-    expect(heads).toEqual(["This run | Dec 7, 00:00<br>0.2.4", "Dec 6, 07:20 | 0.2.4", "Dec 5, 07:20 | 0.2.4-main.g0123456<br>a-branch"]);
+    expect(heads).toEqual(["This run | Dec 7, 00:00<br>0.2.4", "Latest release | Dec 1, 07:20<br>0.2.3", "Dec 6, 07:20 | 0.2.4", "Dec 5, 07:20 | 0.2.4-main.g0123456<br>a-branch"]);
     // A row per platform with data in any run, Linux x64 first, each with a square per step in each run.
     const rows = [...html.matchAll(/<th scope="row" class="os frozen">(.*?)<\/th>(.*?)<\/tr>/gu)];
     expect(rows.map(([, os]) => os)).toEqual(["Linux x64", "Windows x64"]);
     for (const [, , cells = ""] of rows) for (const strip of cells.split('<div class="strip">').slice(1)) expect(strip.match(/class="sq /gu), "a square per step").toHaveLength(JOURNEY.steps.length);
-    // Step B went over budget this run after two runs within it: its square is ringed.
-    expect(html).toMatch(/<a class="sq s-1 worse" href="first-day\.html#step-2" title="2\. Step B \(Linux x64\): 20 s \(acceptable 10 s\), scored \+1, worse than the last run that reached it"/u);
+    // Step B went over budget this run, and was within it in the latest release: its square is ringed.
+    expect(html).toMatch(/<a class="sq s-1 worse" href="first-day\.html#step-2" title="2\. Step B \(Linux x64\): 20 s \(acceptable 10 s\), scored \+1, worse than in 0\.2\.3, the latest release"/u);
+    expect(html, "the key names the release compared with").toContain("Worse than the latest release, 0.2.3");
+    // A version from downloaded review data is escaped wherever the index names it.
+    const odd = renderIndex([now], [JOURNEY], RUN, [], { ...release, records: [{ ...release.records[0]!, core: "0.2.3<b>" }] });
+    expect(odd).not.toContain("0.2.3<b>");
+    expect(odd).toContain("the latest release, 0.2.3&lt;b&gt;, which a square is compared with");
+    expect(html, "the release's own squares are never ringed").not.toMatch(/latest release\): [^"]*worse/u);
+    // Without the latest release's run, a step that only got worse than the runs before it is not ringed.
+    const unbased = renderIndex([now], [JOURNEY], RUN, history);
+    expect(unbased).not.toContain('class="sq s-1 worse" href');
+    expect(unbased).toContain("Worse than the latest release (no run of it to compare with)");
     expect(html, "an earlier run's square links to its run").toContain('href="https://example.test/runs/06" title="1. Step A (Linux x64, Dec 6, 07:20): ');
     expect(html, "a step no earlier run recorded is never worse").not.toMatch(/Step C[^"]*worse/u);
     // Windows x64 has no earlier record: no data there.
@@ -471,6 +483,14 @@ describe("building the review", () => {
     warned.mockRestore();
     expect(runs, "a folder without run.json is no run").toEqual([{ ...RUN, runUrl: "https://example.test/runs/7", branch: "main", records: [record([ran({ id: "a" })])] }]);
     expect(readHistory(join(history, "none"))).toEqual([]);
+  });
+
+  it("reads the latest release's run as the newest run in its folder, and none from a folder with none", () => {
+    const releases = scratch();
+    writeData([{ ...record([ran({ id: "a" })]), core: "0.2.6" }], join(releases, "1"), { builtAt: "2026-12-09T22:00:00.000Z" });
+    writeData([{ ...record([ran({ id: "a" })]), core: "0.2.6" }], join(releases, "2"), { builtAt: "2026-12-10T22:00:00.000Z", runUrl: "https://example.test/runs/2" });
+    expect(readRelease(releases)).toMatchObject({ builtAt: "2026-12-10T22:00:00.000Z", runUrl: "https://example.test/runs/2" });
+    expect(readRelease(join(releases, "none"))).toBeUndefined();
   });
 
   it("names the run from GitHub's variables", () => {

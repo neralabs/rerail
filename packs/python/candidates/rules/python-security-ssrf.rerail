@@ -60,8 +60,12 @@ Ssrf(c, what, p, l) :- ss_sink_m(c, _, r), pt_tm(r, rt), ss_xrecv(rt), pt_tm(c, 
 // Data an admin-only function reads was sent by staff (lib/security's sec_xadmin_src).
 sec_xdrop(r, k) :- (r = "ssq" ; r = "ssm"), sec_xadmin_src(k).
 // The functions that send a request are this rule's sinks: a validator-named one is no check.
-sec_sink_fn(gq) :- ss_sink_q(c, _), nearest(c, g, fdef), pt_def(g, gq).
-sec_sink_fn(gq) :- ss_sink_m(c, _, r), pt_tm(r, rt), ss_xrecv(rt), nearest(c, g, fdef), pt_def(g, gq).
+.decl ss_sink_fn_at(d: doc, g: symbol) staged
+ss_sink_fn_at(d, gq) :- ss_sink_q(c, _), nearest(c, g, fdef), pt_def(g, gq), docof(c, d).
+.decl ss_sink_m_fn_at(d: doc, r: symbol, g: symbol) staged
+ss_sink_m_fn_at(d, rt, gq) :- ss_sink_m(c, _, r), pt_tm(r, rt), nearest(c, g, fdef), pt_def(g, gq), docof(c, d).
+sec_sink_fn(gq) :- ss_sink_fn_at(_, gq).
+sec_sink_fn(gq) :- ss_sink_m_fn_at(_, rt, gq), ss_xrecv(rt).
 sec_flavor("ss"). sec_flavor("ssc"). sec_flavor("ssg"). sec_flavor("ssri").
 
 // ---- where the host ends -----------------------------------------------------------------------------------------
@@ -133,13 +137,13 @@ ss_stepq(p, a, g) :- sec_stepq("ss", p, a, g), ss_keeps(p).
 ss_val(e, o) :- sec_start(e, o).
 ss_val(e, o) :- ss_stepg(e, a), ss_val(a, o).
 ss_val(e, g) :- ss_stepq(e, a, g), ss_val(a, _).
-sec_gin(g, o) :- ss_stepq(e, a, g), ss_val(a, o).
+sec_gin(d, g, o) :- ss_stepq(e, a, g), ss_val(a, o), docof(e, d).
 ss_val(s, o) :- ss_slot(s, a), ss_val(a, o).
 // The left of `+` or `%` starts the URL: `("http://" + host) + "/health"`, a client format string `tpl % x`.
 ss_val(b, o) :- kind(b, "binary_operator"), (op(b, "+") ; op(b, "%")), field(b, "left", a), ss_val(a, o).
 ss_val(r, o) :- ss_vin(r, h, x, o), !ss_checked(h, x), !sec_nchk_any("ss", h, x).
 ss_val(r, g) :- ss_vin(r, h, x, _), !ss_checked(h, x), sec_ngate("ss", "ss", h, x, g).
-sec_gin(g, o) :- ss_vin(_, h, x, o), !ss_checked(h, x), sec_ngate("ss", "ss", h, x, g).
+sec_gin(d, g, o) :- ss_vin(_, h, x, o), !ss_checked(h, x), sec_ngate("ss", "ss", h, x, g), docof(h, d).
 ss_val(e, o) :- attr_of(e, b, a), sec_validated_attr(a), kind(b, "identifier"), text(b, x), look(b, x, h),
     sec_holder_call(h, x, c), call_arg(c, _, _, v), ss_val(v, o).
 ss_val(c, o) :- sec_rorig(c, "ss", o).
@@ -154,11 +158,11 @@ ss_vin(r, g, x, k) :- sec_param_ref(r, g, x), sec_route_param(g, x, p), sec_key(
 sec_froute("ss", "seg"). sec_froute("ss", "free").
 sec_fpass("ss", c, a, o) :- call_arg(c, _, _, a), ss_val(a, o), !sec_checked_expr(a), !sec_echk_any("sec", a).
 sec_fpass("ss", c, a, g) :- call_arg(c, _, _, a), ss_val(a, _), !sec_checked_expr(a), sec_egate("sec", "ss", a, g).
-sec_gin(g, o) :- call_arg(_, _, _, a), ss_val(a, o), !sec_checked_expr(a), sec_egate("sec", "ss", a, g).
+sec_gin(d, g, o) :- call_arg(_, _, _, a), ss_val(a, o), !sec_checked_expr(a), sec_egate("sec", "ss", a, g), docof(a, d).
 sec_fctx("ss", c, o) :- call_arg(c, _, _, a), ss_val(a, o).
 sec_fret("ss", g, o) :- ss_ret(g, v), ss_val(v, o), !sec_echk_any("sec", v).
 sec_fret("ss", g, eg) :- ss_ret(g, v), ss_val(v, _), sec_egate("sec", "ss", v, eg).
-sec_gin(eg, o) :- ss_ret(g, v), ss_val(v, o), sec_egate("sec", "ss", v, eg).
+sec_gin(d, eg, o) :- ss_ret(g, v), ss_val(v, o), sec_egate("sec", "ss", v, eg), docof(v, d).
 .decl ss_ret(g: node, v: node)
 ss_ret(g, v) :- kind(r, "return_statement"), child(r, v, 0), nearest(r, g, fdef), !sec_checked_expr(v).
 
@@ -238,10 +242,14 @@ ss_run_instance(r, o) :- kind(r, "identifier"), text(r, x), look(r, x, h), asg(h
 ss_run_instance(t, o) :- unparen(t, c), sec_rorig(c, "ssri", o).
 sec_bret("ssri", g, o) :- kind(rs, "return_statement"), child(rs, v, 0), nearest(rs, g, fdef), ss_run_instance(v, o).
 // ss_xrecv(r): receiver r, by its term, is an HTTP client with no guard (sec_bres answers their origins).
-.decl ss_xrecv(r: symbol) cross_file
-ss_xrecv(rt) :- ss_sink_m(_, _, r), pt_tm(r, rt), ss_client(r, o), sec_bres(o), !ss_xguarded(rt).
-.decl ss_xguarded(r: symbol) cross_file
-ss_xguarded(rt) :- ss_sink_m(_, _, r), ss_guarded(r, o), sec_bres(o), pt_tm(r, rt).
+.decl ss_client_at(d: doc, r: symbol, o: symbol) staged
+ss_client_at(d, rt, o) :- ss_sink_m(_, _, r), pt_tm(r, rt), ss_client(r, o), docof(r, d).
+.decl ss_guarded_at(d: doc, r: symbol, o: symbol) staged
+ss_guarded_at(d, rt, o) :- ss_sink_m(_, _, r), ss_guarded(r, o), pt_tm(r, rt), docof(r, d).
+.decl ss_xrecv(r: symbol) cross_file staged
+ss_xrecv(rt) :- ss_client_at(_, rt, o), sec_bres(o), !ss_xguarded(rt).
+.decl ss_xguarded(r: symbol) cross_file staged
+ss_xguarded(rt) :- ss_guarded_at(_, rt, o), sec_bres(o).
 
 // ss_sink_q(c, e): call c, a module function, sends an HTTP request to URL e. ss_sink_m(c, e, r): call c, a method
 // on receiver r, does, when r is an HTTP client with no guard (ss_xrecv).
@@ -259,7 +267,7 @@ sec_fhit("ssm", c, o) :- ss_sink_m(c, e, _), ss_hit(c, e, o).
 .decl ss_hit(c: node, e: node, o: symbol)
 ss_hit(c, e, o) :- ss_sink_at(c, e), ss_val(e, o), !sec_echk_any("sec", e).
 ss_hit(c, e, g) :- ss_sink_at(c, e), ss_val(e, _), sec_egate("sec", "ss", e, g).
-sec_gin(g, o) :- ss_sink_at(_, e), ss_val(e, o), sec_egate("sec", "ss", e, g).
+sec_gin(d, g, o) :- ss_sink_at(_, e), ss_val(e, o), sec_egate("sec", "ss", e, g), docof(e, d).
 .decl ss_sink_at(c: node, e: node)
 ss_sink_at(c, e) :- (ss_sink_q(c, e) ; ss_sink_m(c, e, _)), !sec_checked_expr(e), docof(c, d), !sec_test_doc(d).
 

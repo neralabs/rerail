@@ -1,4 +1,5 @@
 .policy "ruff-dtz001-call-datetime-without-tzinfo" revision 2
+.engine "0.3.0"
 .description "Pass a real timezone when constructing a datetime; a naive datetime carries no zone information and causes subtle bugs."
 .language python
 .mode steer

@@ -24,6 +24,7 @@ import { RULES_DUMP_FILE } from "../engine/catalog/rule-bootstrap.js";
 import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRulesNotRun } from "../engine/catalog/rule-catalog.js";
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
 import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
+import { BUDGET_STOPS_FILE } from "../engine/rr/rr-over-budget.js";
 import { MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
@@ -91,7 +92,7 @@ import { KEEP_DATA, REMOVE_EVERYTHING, UNINSTALL_ANSWERS } from "../harness/rera
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
 import { npmPackStore, packsLeftOutByCore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
 import { startedRepositories, workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
-import { notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
+import { NO_AGENTS, notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
 import { colourDepth } from "../presentation/rerail-mark.js";
 import { isStatusFileEntry } from "../presentation/claude-status-files.js";
 import type { SetupStep } from "../harness/setup-step.js";
@@ -370,6 +371,7 @@ function contentStoreDeletion(machine: DaemonMachine | undefined): DataDeletion 
   const store = contentStoreOverride();
   if (store === undefined || inMainCache(store)) return { remove: [], notes: [] };
   const holder = cacheHolder(dirname(store), machine);
+  // The store and everything the engine keeps beside it: its segments' folders and its locks too (PR #508's ed1872a09).
   const files = contentStoreFiles(store).filter(pathExists);
   if (holder !== undefined && files.length > 0) {
     return { remove: [], notes: [`Kept ${store} (the content cache): another Rerail daemon, pid ${holder}, still uses it. ${heldCacheCleanup(store)}`] };
@@ -497,7 +499,7 @@ const OLD_UPDATER_PACKS_HINT_FILE = "old-updater-packs-hint.json";
 
 /**
  * What Rerail itself writes in its home, by the name its writer gives it: settings, records, locks, `rerail activate`'s
- * profiles and device secrets, `rules export`'s dump, the pack verdicts a catalog read keeps, the remote sink's
+ * profiles and device secrets, `rules export`'s dump, the pack verdicts a catalog read keeps, the `.rerail` rule sets turned off for their budget, the remote sink's
  * configuration, tokens and machine id, and the installation. A name a writer puts in the home and this list lacks is
  * taken for someone else's file, so `--delete-data` keeps it and the home.
  */
@@ -535,6 +537,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   CURSOR_CLOUD_MARKER,
   WAITED_START_FAILED_FILE,
   RR_CHILDREN_FOLDER,
+  BUDGET_STOPS_FILE,
 ];
 
 /** What Rerail writes in its home under these names and longer ones: SQLite's `-wal` and `-shm`, `rerail update`'s `.pre-update` copy. */
@@ -1375,10 +1378,10 @@ export function setupEnvironment(context: SetupContext, port?: number): SetupEnv
     progress: streamProgress(process.stderr),
     agentsFound: () => detectHarnesses(codingAgentHome()),
     agentsSeen: () => seenCodingAgents(context.home),
-    async connect(agents, repoRoot) {
+    async connect(agents, repoRoot, options) {
       const home = codingAgentHome();
       // Claude Code's project status line lives in the repository: only one the person said yes to.
-      const result = await connectCodingAgents(registrationRoot(context), home, agents, repoRoot);
+      const result = await connectCodingAgents(registrationRoot(context), home, agents, repoRoot, options);
       // A registration Claude Code cannot run records nothing and says nothing: set-up runs the hook as Claude Code
       // will, and one that fails is a failed connection.
       if (agents.includes("claude-code") && !result.failures.some(({ agent }) => agent === "claude-code")) {
@@ -1498,8 +1501,8 @@ function carriedArgs(carry: SetupCarry): string[] {
     ...(carry.port === undefined ? [] : ["--port", String(carry.port)]),
     ...(carry.databasePath === undefined ? [] : ["--database", carry.databasePath]),
     ...carriedFlagArgs(carry),
-    // Ids, as `parseCodingAgents` reads them; an answer's own `--agents` comes later and wins.
-    ...(carry.agents === undefined ? [] : ["--agents", carry.agents.join(",")]),
+    // Ids, or `none`, as `setupAgents` reads them; an answer's own `--agents` comes later and wins.
+    ...(carry.agents === undefined ? [] : ["--agents", carry.agents.length === 0 ? NO_AGENTS : carry.agents.join(",")]),
   ];
 }
 

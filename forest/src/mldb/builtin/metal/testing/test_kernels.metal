@@ -18,12 +18,12 @@ SYNC_FUNCTION(v1, uint32_t, threadgroup_sum) (uint32_t val, uint16_t wg_lane, RW
     SYNC_RETURN(atom_load(&tmp[0]));
 }
 
-DEFINE_KERNEL2(test_kernels,
-               simdGroupBarrierTestKernel,
-               RWBUFFER, uint32_t,           result,              "[32]",
-               RWLOCAL,  atomic_uint,        tmp,                 "[1]",
-               GID0,     uint16_t,           id,,
-               GSZ0,     uint16_t,           n,)
+UKL_DEFINE_KERNEL(test_kernels,
+                  simdGroupBarrierTestKernel,
+                  RWBUFFER, uint32_t,           result,              "[32]",
+                  RWLOCAL,  atomic_uint,        tmp,                 "[1]",
+                  GID0,     uint16_t,           id,,
+                  GSZ0,     uint16_t,           n,)
 {
     uint32_t res = simdgroup_sum(id, id, tmp);
 
@@ -32,12 +32,12 @@ DEFINE_KERNEL2(test_kernels,
     KERNEL_RETURN();
 }
 
-DEFINE_KERNEL2(test_kernels,
-               threadGroupBarrierTestKernel,
-               RWBUFFER, uint32_t,           result,              "[256]",
-               RWLOCAL,  atomic_uint,        tmp,                 "[256/32]",
-               GID0,     uint16_t,           id,,
-               GSZ0,     uint16_t,           n,)
+UKL_DEFINE_KERNEL(test_kernels,
+                  threadGroupBarrierTestKernel,
+                  RWBUFFER, uint32_t,           result,              "[256]",
+                  RWLOCAL,  atomic_uint,        tmp,                 "[256/32]",
+                  GID0,     uint16_t,           id,,
+                  GSZ0,     uint16_t,           n,)
 {
     uint32_t res = SYNC_CALL(threadgroup_sum, id, id, tmp);
 

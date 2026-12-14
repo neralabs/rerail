@@ -1,0 +1,104 @@
+.policy "rr-loop-invariant-in-recursion" revision 1
+.engine "0.3.0"
+.description "Precompute loop-invariant tree walks and filters outside recursive clauses instead of repeating them on every wave."
+.language rr
+.mode log
+.scope include "**/*.rerail"
+
+// A recursive clause re-runs on every new wave of its recursive relation. When the clause links a wave variable `s`
+// to a non-recursive node `f` through a tree walk (`nearest`, `nearest_in_field`, `within`) and filters `f` with
+// non-recursive predicates (`kind`, `field`, `text`, etc.), the engine repeats that walk and filter on every iteration
+// for the same `s`. Factor the invariant `(s, f)` relationship into a non-recursive helper relation outside the cycle.
+
+.violation loop_invariant_walk(at: node, rel: symbol, walk: symbol, v: symbol) code "RR501"
+    "Recursive rule of {rel} repeats loop-invariant {walk} and filter on {v} every wave: precompute a non-recursive relation outside the recursion"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+.decl unbound(a: node)
+unbound(a) :- kind(a, "atom"), (kind(g, "negation") ; kind(g, "aggregate")), within(a, g).
+
+.decl clause_head(c: node, r: symbol)
+clause_head(c, r) :- kind(c, "clause"), !in_test(c), field(c, "head", h), field(h, "relation", rn), text(rn, r).
+
+.decl pos_atom(c: node, a: node, r: symbol)
+pos_atom(c, a, r) :- clause_head(c, _), field(c, "body", b), kind(a, "atom"), within(a, b), !unbound(a),
+    field(a, "relation", rn), text(rn, r).
+
+.decl atom_var(a: node, i: number, x: symbol)
+atom_var(a, i, x) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x), x != "_".
+
+// Recursive SCC within the same file.
+.decl calls(d: doc, a: symbol, b: symbol)
+calls(d, a, b) :- clause_head(c, a), pos_atom(c, _, b), docof(c, d).
+.decl reaches(d: doc, a: symbol, b: symbol)
+reaches(d, a, b) :- calls(d, a, b).
+reaches(d, a, z) :- reaches(d, a, b), calls(d, b, z).
+.decl rec_edge(d: doc, a: symbol, b: symbol)
+rec_edge(d, a, b) :- calls(d, a, b), reaches(d, b, a).
+
+// rec_atom(c, ra): positive atom ra in clause c is a recursive call in c's SCC.
+.decl rec_atom(c: node, ra: node)
+rec_atom(c, ra) :- clause_head(c, h), docof(c, d), pos_atom(c, ra, r), rec_edge(d, h, r).
+
+// Relations implemented by an engine `.form` directive run in Rust, not via the Datalog clause.
+.decl has_form(d: doc, rel: symbol)
+has_form(d, rel) :- kind(st, "setting"), !in_test(st), child(st, k, 0), text(k, "form"),
+    child(st, r, 1), text(r, rel), docof(st, d).
+
+// rec_atom_multi(c, ra): recursive atom ra has arity >= 2 (so the same node s can arrive across multiple waves
+// paired with different values in other columns). For a 1-ary demand set ra(s), semi-naive delivers each s at most
+// once, so an upward `nearest(s, f, ...)` from s is never repeated and hoisting it would scan the whole AST.
+.decl rec_atom_multi(c: node, ra: node)
+rec_atom_multi(c, ra) :- rec_atom(c, ra), field(ra, "arguments", al), child(al, _, 1).
+
+// rec_var(c, x): variable x is bound by a recursive atom of clause c.
+.decl rec_var(c: node, x: symbol)
+rec_var(c, x) :- rec_atom(c, ra), atom_var(ra, _, x).
+.decl rec_var_multi(c: node, x: symbol)
+rec_var_multi(c, x) :- rec_atom_multi(c, ra), atom_var(ra, _, x).
+
+// walk_rel(r): tree-walk relation that is costly to repeat per recursive wave.
+.decl walk_rel(r: symbol)
+walk_rel("nearest"). walk_rel("nearest_in_field"). walk_rel("within").
+
+// inv_walk(c, w, rel, wk, f): in recursive clause c of rel, walk atom w links a recursive variable s to a
+// non-recursive variable f. For upward `nearest(s, f, ...)` / `nearest_in_field(s, f, ...)`, require s to come from
+// an arity >= 2 recursive atom so 1-ary demand-set upward lookups are not penalized.
+.decl inv_walk(c: node, w: node, rel: symbol, wk: symbol, f: symbol)
+inv_walk(c, w, rel, wk, f) :- clause_head(c, rel), docof(c, d), !has_form(d, rel), rec_atom(c, _),
+    pos_atom(c, w, wk), walk_rel(wk),
+    atom_var(w, 0, f), atom_var(w, 1, s), f != s, rec_var(c, s), !rec_var(c, f).
+inv_walk(c, w, rel, wk, f) :- clause_head(c, rel), docof(c, d), !has_form(d, rel), rec_atom(c, _),
+    pos_atom(c, w, wk), walk_rel(wk),
+    atom_var(w, 0, s), atom_var(w, 1, f), f != s, rec_var(c, s), !rec_var(c, f),
+    (wk = "within" ; rec_var_multi(c, s)).
+
+// f_filtered(c, w, f): non-recursive variable f is also filtered by another non-recursive atom in clause c.
+.decl f_filtered(c: node, w: node, f: symbol)
+f_filtered(c, w, f) :- inv_walk(c, w, _, _, f), pos_atom(c, fa, _), fa != w, !rec_atom(c, fa), atom_var(fa, _, f).
+
+loop_invariant_walk(w, rel, wk, f) :- inv_walk(c, w, rel, wk, f), f_filtered(c, w, f).
+
+.test invariant_nearest_inside_recursion_is_reported exactly
+    .fixture "walk.rerail" ```
+        .decl reach(s: node, x: symbol)
+        reach(f, x) :- reach(s, x), nearest(f, s, fscope), kind(f, "function_definition").
+        ```
+    .expect RR501 at "walk.rerail":2
+.end
+
+.test precomputed_edge_outside_recursion_passes exactly
+    .fixture "walk-ok.rerail" ```
+        .decl enclosing_fn(s: node, f: node)
+        enclosing_fn(s, f) :- nearest(f, s, fscope), kind(f, "function_definition").
+        .decl reach(s: node, x: symbol)
+        reach(f, x) :- reach(s, x), enclosing_fn(s, f).
+        .decl demand_up(n: node)
+        demand_up(c) :- demand_up(n), nearest(n, c, fscope), outside(n, c).
+        .decl form_rel(f: node, q: symbol)
+        form_rel(f, q) :- form_rel(s, q), nearest(f, s, scope), kind(f, "function_definition").
+        .form form_rel tape.dotted args module function_definition
+        ```
+.end

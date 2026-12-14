@@ -410,6 +410,60 @@ describe("Rerail API over HTTP", () => {
     expect(await getJson("/api/violations?since=2000")).toMatchObject({ total: 2, violations: [{ firstAt: 4_000, findings: 1 }, { findings: 1 }] });
   });
 
+  it("filters Log only before paging a rule's violations", async () => {
+    const logged = Array.from({ length: 51 }, (_, i) => ({
+      ...flagged, id: `log-${i}`, path: `web/src/log-${i}.ts`, mode: "log" as const,
+    }));
+    seedAudit({ at: 1_000, violations: logged });
+    seedAudit({ at: 2_000, violations: [flagged, { ...logged[0]!, ruleId: "other-rule" }] });
+    const url = `/api/violations?since=0&ruleId=${flagged.ruleId}&outcome=logged&limit=50`;
+
+    type Page = { total: number; violations: Array<{ id: string; logged: boolean }>; nextCursor: string | null };
+    const first = await getJson<Page>(url);
+    expect(first.total).toBe(51);
+    expect(first.violations).toHaveLength(50);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const second = await getJson<Page>(`${url}&cursor=${encodeURIComponent(first.nextCursor!)}`);
+    expect(second).toMatchObject({ total: 51, nextCursor: null });
+    expect(second.violations).toHaveLength(1);
+    const rows = [...first.violations, ...second.violations];
+    expect(rows.map(row => row.id).sort()).toEqual(logged.map(row => row.id).sort());
+    expect(rows.every(row => row.logged === true)).toBe(true);
+  });
+
+  it.each([
+    { outcome: "steered", id: "sent", delivered: true, declinedReasons: [] },
+    { outcome: "declined", id: "answered-again", findings: 2, delivered: true, declinedReasons: ["Already handled"] },
+  ])("filters a rule's violations to $outcome", async ({ outcome, ...expected }) => {
+    const record = (id: string, at: number) => seedAudit({ at, finishedAt: at + 10, violations: [{ ...flagged, id, path: `${id}.ts` }] });
+    record("sent", 1_000);
+    sessionStore.append({ sessionId: SESSION.sessionId, kind: "steering-delivered", observedAt: 1_020, payload: { ruleIds: [flagged.ruleId] } });
+    record("answered", 2_000);
+    sessionStore.append({ sessionId: SESSION.sessionId, kind: "steering-delivered", observedAt: 2_020, payload: { ruleIds: [flagged.ruleId] } });
+    database.insert(steerFeedback).values({
+      id: "answer", ruleId: flagged.ruleId, sessionId: SESSION.sessionId, repositoryId: "repo",
+      reason: "Already handled", rerailVersion: "0", recordedAt: 2_030,
+    }).run();
+    record("not-sent", 3_000);
+    // The newer finding represents the violation. The earlier steer still decides its outcome.
+    seedAudit({ at: 3_500, mode: "log", violations: [{ ...flagged, id: "answered-again", path: "answered.ts" }] });
+    seedAudit({ at: 4_000, mode: "log", violations: [{ ...flagged, id: "logged" }] });
+
+    const url = `/api/violations?since=0&outcome=${outcome}&limit=1`;
+    const page = await getJson(`${url}&ruleId=${flagged.ruleId}`);
+    expect(page).toMatchObject({ total: 1, violations: [expected], nextCursor: null });
+    const session = new URLSearchParams({ ruleId: flagged.ruleId, sessionId: SESSION.sessionId });
+    const padded = new URLSearchParams({ ruleId: ` ${flagged.ruleId} `, sessionId: ` ${SESSION.sessionId} ` });
+    const sessionPage = await getJson(`${url}&${session}`);
+    expect(sessionPage).toMatchObject({ total: 1, violations: [expected], nextCursor: null });
+    expect(await getJson(`${url}&${padded}`)).toEqual(sessionPage);
+  });
+
+  it("refuses an unknown violation outcome as a negative control", async () => {
+    const response = await app.request("/api/violations?since=0&outcome=unknown");
+    expect(response.status).toBe(400);
+  });
+
   it("counts a session's gaps over its whole transcript, however many events follow them", async () => {
     const dropped = { id: "gap-1", count: 7, kinds: { call: 7 }, firstEventId: null, lastEventId: null, firstDroppedAt: 1, lastDroppedAt: 2 };
     sessionStore.recordDroppedEvents(SESSION, dropped);

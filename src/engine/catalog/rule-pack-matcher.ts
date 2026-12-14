@@ -332,13 +332,29 @@ function translateGlob(glob: string): string {
   return pattern;
 }
 
+// Rules share compiled expressions for up to 512 distinct glob lists.
+// When full, the cache drops the oldest entry by insertion order, not by last use.
+const MAX_GLOB_PATTERNS = 512;
+const globPatternCache = new Map<string, RegExp>();
+
 /**
  * One expression matching any of `globs`: `**` spans directories when it is a whole segment (`**\/x` also matches
  * `x`) and acts as `*` otherwise (`**.ts` matches `a.ts`, not `src/a.ts`), as in minimatch; `*` and `?` stay inside
  * one segment; `{a,b}` alternates, without nesting. A malformed glob throws.
+ *
+ * Compilation is a pure function of the pattern text. With only the `u` flag, `.test()` keeps no position between
+ * paths, so rules can share the compiled expression.
  */
 export function globPattern(globs: readonly string[]): RegExp {
-  return new RegExp(`^(?:${globs.map(translateGlob).join("|")})$`, "u");
+  // A glob can contain any separator, so its length marks where the next one starts.
+  let key = "";
+  for (const glob of globs) key += `${glob.length}:${glob}`;
+  const cached = globPatternCache.get(key);
+  if (cached !== undefined) return cached;
+  const compiled = new RegExp(`^(?:${globs.map(translateGlob).join("|")})$`, "u");
+  if (globPatternCache.size === MAX_GLOB_PATTERNS) globPatternCache.delete(globPatternCache.keys().next().value!);
+  globPatternCache.set(key, compiled);
+  return compiled;
 }
 
 function commonDirectory(paths: readonly string[]): string {

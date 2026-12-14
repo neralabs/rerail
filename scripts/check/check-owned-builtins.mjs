@@ -10,7 +10,7 @@
 //                   told otherwise, and a console program (git, node, npm, PowerShell) started by a process with no
 //                   console, as Rerail 0.1.3's daemon was, opens a console window that Windows Terminal brings to the
 //                   front. One missed option opened a window every few seconds while that daemon ran Git.
-//   git-starts      startGit and runGitSync of src/engine/git-start.ts, anywhere in src/. Every Git process Rerail
+//   git-starts      startGit, runGitSync and runGitSyncBytes of src/engine/git-start.ts, anywhere in src/. Every Git process Rerail
 //                   starts goes through src/engine/git.ts so safe config, lazy-fetch protection, the filter-driver
 //                   guard and per-question Git start counting apply to every start.
 //   program-path    With child-process: a call to one of its starters that names the program by a literal that is not
@@ -152,7 +152,7 @@ export const RULES = [
     id: "git-starts",
     owner: "src/engine/git.ts",
     modules: ["src/engine/git-start"],
-    names: ["startGit", "runGitSync"],
+    names: ["startGit", "runGitSync", "runGitSyncBytes"],
     covers: inSrc,
     message: "starts Git through git-start directly; run Git through src/engine/git.ts so safe config, lazy-fetch protection, the filter-driver guard and Git start counting apply",
   },

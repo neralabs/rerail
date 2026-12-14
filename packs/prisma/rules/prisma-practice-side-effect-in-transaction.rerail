@@ -1,4 +1,5 @@
 .policy "prisma-practice-side-effect-in-transaction" revision 1
+.engine "0.3.0"
 .description "Send mail, charge payments, call HTTP APIs and enqueue jobs before or after a Prisma interactive transaction, not inside its callback."
 .language typescript
 .mode log
@@ -55,14 +56,16 @@
 ses_fn("arrow_function"). ses_fn("function_expression"). ses_fn("function_declaration").
 ses_fn("method_definition"). ses_fn("generator_function"). ses_fn("generator_function_declaration").
 
+.decl ses_iter_cb(f: node, g: node)
+ses_iter_cb(f, g) :- kind(k, "call_expression"), callee(k, m), static_prop(m, _, x), ses_iter(x),
+    call_arg(k, a, 0), deparen(a, g), (kind(g, "arrow_function") ; kind(g, "function_expression")),
+    nearest(k, f, ses_fn).
 // ses_runs(g, h): g's body runs while h runs: g is h, or a callback an array method in h calls at once. Asked of the
 // transaction callbacks and of the file's top-level functions (ses_fn_sym), which other files' callbacks may reach.
 .decl ses_runs(g: node, h: node)
 ses_runs(h, h) :- ses_tx_fn(h).
 ses_runs(h, h) :- ses_fn_sym(_, h).
-ses_runs(g, h) :- ses_runs(f, h), kind(k, "call_expression"), nearest(k, f, ses_fn), callee(k, m),
-    static_prop(m, _, x), ses_iter(x), call_arg(k, a, 0), deparen(a, g),
-    (kind(g, "arrow_function") ; kind(g, "function_expression")).
+ses_runs(g, h) :- ses_runs(f, h), ses_iter_cb(f, g).
 .decl ses_iter(x: symbol)
 ses_iter("map"). ses_iter("forEach"). ses_iter("flatMap"). ses_iter("filter"). ses_iter("reduce").
 ses_iter("some"). ses_iter("every"). ses_iter("find").
@@ -116,12 +119,15 @@ ses_client_value(v) :- kind(v, "call_expression"), callee(v, k), static_prop(k, 
 ses_client_value(v) :- kind(v, "binary_expression"), (op(v, "??") ; op(v, "||")), field(v, "right", r), deparen(r, x),
     ses_client_value(x).
 
-// ses_client_sym(q): the binding q holds a client: a top-level binding of a file whose value makes one, read by
-// every file that imports it, or a module that is one.
-.decl ses_client_sym(q: symbol) cross_file
-ses_client_sym(@qname(m, x)) :- kind(d, "variable_declarator"), field(d, "name", n), kind(n, "identifier"),
+// ses_client_own(dd, q): a top-level binding of file dd whose value makes a client, staged for every file.
+.decl ses_client_own(dd: doc, q: symbol) cross_file staged
+ses_client_own(dd, @qname(m, x)) :- kind(d, "variable_declarator"), field(d, "name", n), kind(n, "identifier"),
     text(n, x), top_level(d, x), field(d, "value", v0), deparen(v0, v), ses_client_value(v), docof(d, dd),
     ts_module(dd, m).
+// ses_client_sym(q): the binding q holds a client: a top-level binding of a file whose value makes one, read by
+// every file that imports it, or a module that is one.
+.decl ses_client_sym(q: symbol) staged
+ses_client_sym(q) :- ses_client_own(_, q).
 ses_client_sym(q) :- ses_module_client(q).
 
 // ses_root(e, r): r is the identifier a member chain e starts from.
@@ -141,7 +147,7 @@ ses_direct(c, w) :- ses_call_in(c, _), callee(c, f), kind(f, "identifier"), ses_
     !prefix("next/", q), text(f, w).
 ses_direct(c, w) :- ses_call_in(c, _), callee(c, f), kind(f, "identifier"), ses_sym(f, q), ses_func(q),
     prefix("next/", q), docof(c, d), ses_next_doc(d), text(f, w).
-.decl ses_next_doc(d: number)
+.decl ses_next_doc(d: doc)
 ses_next_doc(d) :- doc(d, p, _), package_for(p, dir), ses_next_pkg(dir).
 ses_next_doc(d) :- doc(d, p, _), !ses_has_pkg(p), ses_next_pkg("").
 .decl ses_has_pkg(p: symbol)
@@ -175,19 +181,21 @@ ses_fn_sym(@qname(m, x), g) :- kind(d0, "variable_declarator"), field(d0, "name"
     (kind(g, "arrow_function") ; kind(g, "function_expression")), docof(d0, d), ts_module(d, m).
 ses_fn_sym(@qname(m, "default"), g) :- kind(e, "export_statement"), field(e, "declaration", g),
     kind(g, "function_declaration"), op(e, "default"), docof(e, d), ts_module(d, m).
-// ses_fn_cand(q, k, q2, w): running the top-level function q makes a call ses_cand(_, k, q2, w): its file's statement,
-// by symbols.
-.decl ses_fn_cand(q: symbol, k: symbol, q2: symbol, w: symbol)
-ses_fn_cand(q, k, q2, w) :- ses_fn_sym(q, g), ses_call_in(c, g), ses_cand(c, k, q2, w).
+// ses_fn_cand(d, q, k, q2, w): running the top-level function q in document d makes a call ses_cand(_, k, q2, w):
+// its file's statement, by symbols.
+.decl ses_fn_cand(d: doc, q: symbol, k: symbol, q2: symbol, w: symbol)
+ses_fn_cand(d, q, k, q2, w) :- ses_fn_sym(q, g), ses_call_in(c, g), ses_cand(c, k, q2, w), docof(c, d).
 // ses_reach(q, w): running the function q runs side effect w, in its own body or through the helpers it calls, at
 // any depth and in any file.
-.decl ses_reach(q: symbol, w: symbol) cross_file
-ses_reach(q, w) :- ses_fn_cand(q, "direct", _, w).
-ses_reach(q, w) :- ses_fn_cand(q, "client", q0, w), ses_canon(q0, q2), ses_client_sym(q2).
-ses_reach(q, w) :- ses_fn_cand(q, "hop", q0, _), ses_canon(q0, q2), q2 != q, ses_reach(q2, w).
+.decl ses_reach_cross(q: symbol, w: symbol) cross_file
+ses_reach_cross(q, w) :- ses_fn_cand(_, q, "direct", _, w).
+ses_reach_cross(q, w) :- ses_fn_cand(d, q, "client", q0, w), ses_canon(d, q0, q2), ses_client_sym(q2).
+ses_reach_cross(q, w) :- ses_fn_cand(d, q, "hop", q0, _), ses_canon(d, q0, q2), q2 != q, ses_reach_cross(q2, w).
+.decl ses_reach(q: symbol, w: symbol) cross_file staged
+ses_reach(q, w) :- ses_reach_cross(q, w).
 
 // ---- the finding -------------------------------------------------------------------------------------------------
-.decl ses_test_doc(d: number)
+.decl ses_test_doc(d: doc)
 ses_test_doc(d) :- doc(d, p, _), (glob("**/*.test.*", p) ; glob("**/*.spec.*", p) ; glob("**/__tests__/**", p) ;
     glob("**/e2e/**", p) ; glob("**/test/**", p) ; glob("**/tests/**", p)).
 // ses_tx_cand(c, k, q, w): ses_cand of a call made while a transaction callback runs, outside test code.
@@ -195,9 +203,9 @@ ses_test_doc(d) :- doc(d, p, _), (glob("**/*.test.*", p) ; glob("**/*.spec.*", p
 ses_tx_cand(c, k, q, w) :- ses_cand(c, k, q, w), ses_call_in(c, h), ses_tx_fn(h), docof(c, d), !ses_test_doc(d).
 
 SideEffectInTransaction(c, w) :- ses_tx_cand(c, "direct", _, w).
-SideEffectInTransaction(c, w) :- ses_tx_cand(c, "client", q0, w), ses_canon(q0, q), ses_client_sym(q).
-SideEffectInTransaction(c, cat(n, " (reaches ", w, ")")) :- ses_tx_cand(c, "hop", q0, n), ses_canon(q0, q),
-    ses_reach(q, w).
+SideEffectInTransaction(c, w) :- ses_tx_cand(c, "client", q0, w), docof(c, d), ses_canon(d, q0, q), ses_client_sym(q).
+SideEffectInTransaction(c, cat(n, " (reaches ", w, ")")) :- ses_tx_cand(c, "hop", q0, n), docof(c, d),
+    ses_canon(d, q0, q), ses_reach(q, w).
 
 // ---- names -------------------------------------------------------------------------------------------------------
 // ses_sym(n, q): identifier n denotes q, by tsx/names' sym_of: "src/lib/email#sendReceipt" for a name declared at
@@ -206,39 +214,47 @@ SideEffectInTransaction(c, cat(n, " (reaches ", w, ")")) :- ses_tx_cand(c, "hop"
 .decl ses_sym(n: node, q: symbol)
 ses_sym(n, q) :- kind(n, "identifier"), sym_of(n, q).
 
-// ses_canon(q0, q): the symbol q0 a file names is q: itself, or, for a name imported from a workspace package by its
+// ses_canon(d, q0, q): the symbol q0 file d names is q: itself, or, for a name imported from a workspace package by its
 // package.json name ("@acme/emails#sendInvite", which tsx/names leaves a package's), that package's export:
 // `@acme/emails` is the package's src/index or index, `@acme/emails/x` its x or src/x.
-.decl ses_key(q0: symbol)
-ses_key(q0) :- ses_cand(_, k, q0, _), k != "direct".
-.decl ses_canon(q0: symbol, q: symbol) cross_file
-ses_canon(q0, q0) :- ses_key(q0).
-ses_canon(q0, q) :- ses_key(q0), match("(?<s>[^.#][^#]*)#(?<x>[^#]+)", q0), ses_pkg_module(s, m),
-    tsx_names__exports(m, x, q).
-// ses_pkg_module(s, m): specifier s names module m of a workspace package: m is some file's module
+.decl ses_exp_def(d: doc, m: symbol, x: symbol)
+ses_exp_def(d, m, x) :- kind(e, "export_statement"), exported_decl(e, x), docof(e, d), ts_module(d, m).
+.decl ses_exp_fwd(d: doc, m: symbol, x: symbol, t: symbol, y: symbol)
+ses_exp_fwd(d, m, x, t, y) :- kind(e, "export_statement"), export_from(e, s, y, x), docof(e, d), ts_module(d, m),
+    target(d, s, t), !package_target(d, t).
+.decl ses_exp_fwd_pkg(d: doc, m: symbol, x: symbol, q: symbol)
+ses_exp_fwd_pkg(d, m, x, @qname(t, y)) :- kind(e, "export_statement"), export_from(e, s, y, x), docof(e, d),
+    ts_module(d, m), target(d, s, t), package_target(d, t).
+.decl ses_exp_star(d: doc, m: symbol, t: symbol)
+ses_exp_star(d, m, t) :- kind(e, "export_statement"), star_export(e, s), docof(e, d), ts_module(d, m), target(d, s, t),
+    !package_target(d, t).
+.decl ses_exports_cross(m: symbol, x: symbol, q: symbol) cross_file
+ses_exports_cross(m, x, @qname(m, x)) :- ses_exp_def(_, m, x).
+ses_exports_cross(m, x, q) :- ses_exp_fwd_pkg(_, m, x, q).
+ses_exports_cross(m, x, q) :- ses_exp_fwd(_, m, x, t, y), ses_exports_cross(t, y, q).
+ses_exports_cross(m, x, q) :- ses_exp_star(_, m, t), ses_exports_cross(t, x, q).
+.decl ses_exports(m: symbol, x: symbol, q: symbol) cross_file staged
+ses_exports(m, x, q) :- ses_exports_cross(m, x, q).
+.decl ses_key(d: doc, q0: symbol)
+ses_key(d, q0) :- ses_cand(c, k, q0, _), k != "direct", docof(c, d).
+.decl ses_canon(d: doc, q0: symbol, q: symbol)
+ses_canon(d, q0, q0) :- ses_key(d, q0).
+ses_canon(d, q0, q) :- ses_key(d, q0), match("(?<s>[^.#][^#]*)#(?<x>[^#]+)", q0), ses_pkg_module(d, s, m),
+    ses_exports(m, x, q).
+// ses_pkg_module(d, s, m): specifier s in file d names module m of a workspace package: m is some file's module
 // (tsx_names__module_at).
-.decl ses_pkg_spec(s: symbol)
-ses_pkg_spec(s) :- ses_key(q0), match("(?<s>[^.#][^#]*)#[^#]+", q0).
-.decl ses_pkg_module(s: symbol, m: symbol)
-ses_pkg_module(s, m) :- ses_pkg_spec(s), ses_pkg_dir(s, dir), (m = @join(dir, "src/index") ; m = @join(dir, "index")),
-    tsx_names__module_at(_, m).
-ses_pkg_module(s, m) :- ses_pkg_spec(s), ses_pkg_dir(n, dir), prefix(cat(n, "/"), s),
+.decl ses_pkg_spec(d: doc, s: symbol)
+ses_pkg_spec(d, s) :- ses_key(d, q0), match("(?<s>[^.#][^#]*)#[^#]+", q0).
+.decl ses_pkg_module(d: doc, s: symbol, m: symbol)
+ses_pkg_module(d, s, m) :- ses_pkg_spec(d, s), ses_pkg_dir(s, dir), (m = @join(dir, "src/index") ; m = @join(dir, "index")).
+ses_pkg_module(d, s, m) :- ses_pkg_spec(d, s), ses_pkg_dir(n, dir), prefix(cat(n, "/"), s),
     rest = substr(s, strlen(n) + 1, strlen(s) - strlen(n) - 1),
     (m = @join(dir, rest) ; m = @join(dir, cat("src/", rest)) ; m = @join(dir, cat(rest, "/index")) ;
-     m = @join(dir, cat("src/", rest, "/index"))), tsx_names__module_at(_, m).
+     m = @join(dir, cat("src/", rest, "/index"))).
 
-// ses_walk(x, k): directory x, k levels below the root (""), up to 3; dot folders and node_modules left out.
-// (dir_entry can only be asked of folders the rule names from constants, not of documents' folders.)
-.decl ses_walk(x: symbol, k: number)
-ses_walk("", 0).
-ses_walk(b, 1) :- dir_entry("", b, 1), !prefix(".", b), b != "node_modules".
-ses_walk(cat(a, "/", b), k + 1) :- ses_walk(a, k), k >= 1, k < 3, dir_entry(a, b, 1), !prefix(".", b),
-    b != "node_modules".
-// ses_pkg_dir(n, dir): dir/package.json is named n (its first "name" line): a workspace package of a monorepo.
+// ses_pkg_dir(n, dir): dir/package.json is named n: a workspace package of a monorepo.
 .decl ses_pkg_dir(n: symbol, dir: symbol)
-ses_pkg_dir(n, x) :- ses_walk(x, k), k > 0, dir_entry(x, "package.json", 0), f = @join(x, "package.json"),
-    file_line(f, i, l), match("\\s*\"name\"\\s*:\\s*\"(?<n>[^\"]+)\".*", l),
-    i = min j : { file_line(f, j, l2), match("\\s*\"name\"\\s*:.*", l2) }.
+ses_pkg_dir(n, x) :- package(x, n), x != "".
 
 // The cases, `upstream/prisma-practice/authored/prisma-practice-side-effect-in-transaction/`, read as one repository:
 // each line ending in `// caught` is reported, and no other line.

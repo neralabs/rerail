@@ -1,9 +1,10 @@
 .policy "rerail-language-facts-from-registry" revision 2
+.engine "0.3.0"
 .description "Take file suffixes and language names from the language registry or its generated tables, not a hand-kept list in shared engine or host code; a family's own modules may keep theirs."
 .language rust
 .mode log
-.scope include "native/src/**/*.rs"
-.scope exclude "native/src/code_rule_dsl/language/**", "native/src/build_languages.rs", "**/*tests.rs", "**/tests/**", "**/test_support.rs", "**/*.generated.rs", "native/src/build_identity.rs", "native/src/code_rule_dsl/tape/corpus_parity.rs", "native/src/code_rule_dsl/value/eslint_rules.rs", "native/src/code_rule_dsl/value/rules.rs", "native/src/code_rule_dsl/compile/parse/ruff.rs", "native/src/code_rule_dsl/compile/binds/ruff.rs", "native/src/code_rule_dsl/compile/binds/eslint.rs", "native/src/code_rule_dsl/compile/format_args/php.rs", "native/src/code_rule_dsl/compile/format_args/ruff.rs", "native/src/code_rule_dsl/suppress/ruff.rs", "native/src/code_rule_dsl/lines/eslint.rs", "native/src/code_rule_dsl/embed/test_script.rs"
+.scope include "native/src/**/*.rs", "native/crates/*/src/code_rule_dsl/**/*.rs", "native/crates/*/src/content_store/**/*.rs", "native/crates/*/src/git_access/**/*.rs", "native/crates/*/src/tree_watch/**/*.rs", "native/crates/*/src/git_*.rs", "native/crates/*/src/source_tree.rs", "native/crates/*/src/threads.rs", "native/crates/*/src/panic_boundary.rs"
+.scope exclude "native/src/code_rule_dsl/language/**", "native/crates/*/src/code_rule_dsl/language/**", "native/src/build_languages.rs", "native/crates/*/src/build_languages.rs", "**/*tests.rs", "**/tests/**", "**/test_support.rs", "**/*.generated.rs", "native/src/build_identity.rs", "native/crates/*/src/build_identity.rs", "native/src/code_rule_dsl/tape/corpus_parity.rs", "native/crates/tests_tape/src/code_rule_dsl/tape/corpus_parity.rs", "native/src/code_rule_dsl/value/eslint_rules.rs", "native/crates/tests_value/src/code_rule_dsl/value/eslint_rules.rs", "native/src/code_rule_dsl/value/rules.rs", "native/crates/tests_value/src/code_rule_dsl/value/rules.rs", "native/src/code_rule_dsl/compile/parse/ruff.rs", "native/crates/tests_resolve/src/code_rule_dsl/compile/parse/ruff.rs", "native/src/code_rule_dsl/compile/binds/ruff.rs", "native/crates/tests_resolve/src/code_rule_dsl/compile/binds/ruff.rs", "native/src/code_rule_dsl/compile/binds/eslint.rs", "native/crates/tests_resolve/src/code_rule_dsl/compile/binds/eslint.rs", "native/src/code_rule_dsl/compile/format_args/php.rs", "native/crates/tests_compile/src/code_rule_dsl/compile/format_args/php.rs", "native/src/code_rule_dsl/compile/format_args/ruff.rs", "native/crates/tests_compile/src/code_rule_dsl/compile/format_args/ruff.rs", "native/src/code_rule_dsl/suppress/ruff.rs", "native/crates/tests_matcher/src/code_rule_dsl/suppress/ruff.rs", "native/src/code_rule_dsl/lines/eslint.rs", "native/crates/tests_scope/src/code_rule_dsl/lines/eslint.rs", "native/src/code_rule_dsl/embed/test_script.rs", "native/crates/lang/src/code_rule_dsl/embed/test_script.rs"
 #include "rust/rerail-native.rerail"
 // File suffixes and language names come from the language registry (label_of_path, the tables language.rs
 // includes); shared engine code that lists them by hand drifts. The Rust half; the host's TypeScript is
@@ -20,7 +21,7 @@
 .decl fact(n: node)
 fact(n) :- kind(n, "string_literal"), match("\"(?:\\.?(?:py|pyi|ts|tsx|mts|cts|js|jsx|mjs|cjs|php|vue|rs|sql|blade\\.php)|python|typescript|javascript|blade|rust|ecma)\"", n).
 .decl facts(n: node, k: number)  // n holds k facts, at any depth
-facts(n, k) :- (kind(n, "array_expression") ; kind(n, "or_pattern") ; kind(n, "macro_invocation")),
+facts(n, k) :- kind(n, kk_1), ks_d8a950_1(kk_1),
     k = count : { has(n, f, "string_literal"), fact(f) }.
 
 // `x.ends_with(".py")`, `x.strip_suffix(".tsx")`.
@@ -64,6 +65,11 @@ SUFFIX_TO_LANGUAGE_ARM(a) :- suffix_arm(a), !in_native_test(a), docof(a, d), doc
     !match("(?s:.*)(?:(?:^|/)(?:(?:python|ecma|php|blade|vue|rust|sql)(?:\\.rs$|/)|embed/[a-z_]+\\.rs$))(?s:.*)", p).
 
 // The pack's example (packs/rerail/pack.json).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_d8a950_1(k: symbol)
+ks_d8a950_1("array_expression"). ks_d8a950_1("or_pattern"). ks_d8a950_1("macro_invocation").
+
 .test a_hand_kept_suffix_list_is_reported exactly
     .fixture "native/src/git_workspace.rs" ```
         /// The extensions of the files the host evaluates (`SOURCE_LANGUAGES` in

@@ -26,7 +26,7 @@ rerail's own files are:
 |---|---|
 | The content store, and every file named after it beside it (`<store>-wal`, `<store>.files`, `<store>.files.cookies/…`, `<store>.runs.lock`, `<store>.upkeep`) | the observer, from its own store's path (`<store>.files`) |
 | The cost statistics' file and the files named after it | `observe::own`, as the statistics start |
-| A directory a run writes its outputs into, and what is under it | `Observer::own_output`, as the run makes it; kept as `own:<dir>` in the observer's store, so the processes after know it |
+| A directory a run writes its outputs into, and what is under it | `Observer::own_output`, as the run makes it; kept as `own:<dir>` in the file observer's store, so the processes after know it. `Observer::retire_output` forgets the name on release. A resident session reuses a retired `out/<number>` path only after it releases the records and removes the directory. |
 | Phase 0's scratch corpus and outputs (`$TMPDIR/rerail-phase-0-…`) | `observe::own`, as phase 0 makes them (decision 0250) |
 
 For these, the observer:

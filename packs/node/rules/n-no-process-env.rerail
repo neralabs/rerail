@@ -1,4 +1,5 @@
 .policy "n-no-process-env" revision 5
+.engine "0.3.0"
 .description "Avoid reading process.env directly; pass configuration in explicitly so dependencies on the environment stay visible and testable."
 .language typescript
 .mode steer

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createRerailApi,
   createRerailMcpHandler,
@@ -270,6 +270,38 @@ describe("globPattern", () => {
     ["{src/**/,}*.py", "b.py", true],
   ])("%s on %s is %s", (glob, path, expected) => {
     expect(globPattern([glob]).test(path)).toBe(expected);
+  });
+
+  it("reuses a compiled pattern only for the same list of globs", () => {
+    using compile = vi.spyOn(globalThis, "RegExp");
+    const pair = globPattern(["a", "b"]);
+    const repeated = globPattern(["a", "b"]);
+    expect(compile).toHaveBeenCalledTimes(1);
+    expect(repeated).toBe(pair);
+    expect(pair.test("a")).toBe(true);
+    for (const literal of ["a,b", "a\0b", "a|b", "ab"]) {
+      const pattern = globPattern([literal]);
+      expect(pattern.test(literal)).toBe(true);
+      expect(pattern.test("a")).toBe(false);
+    }
+  });
+
+  it("keeps compiled patterns up to the limit and gives a malformed glob no slot", () => {
+    const first = globPattern(["file-0"]);
+    expect(globPattern(["file-0"])).toBe(first);
+    const source = readFileSync(repositoryPath("src", "engine", "catalog", "rule-pack-matcher.ts"), "utf8");
+    const limit = Number(source.match(/\bMAX_GLOB_PATTERNS\s*=\s*(\d+)\b/u)?.[1]);
+    if (!limit) throw new Error("Missing glob pattern limit");
+    for (let i = 1; i < limit; i++) globPattern([`file-${i}`]);
+    for (let i = 0; i < 2; i++) {
+      expect(() => globPattern(["{bad"])).toThrow(/unclosed.*\{bad\b/iu);
+    }
+    expect(globPattern(["file-0"])).toBe(first);
+    // Visit the other lists before overflowing so file-0 is oldest by both insertion and use.
+    for (let i = 1; i <= limit; i++) globPattern([`file-${i}`]);
+    const rebuilt = globPattern(["file-0"]);
+    expect(rebuilt).not.toBe(first);
+    expect(rebuilt.test("file-0")).toBe(true);
   });
 });
 
@@ -732,7 +764,7 @@ describe("rule pack API", () => {
         ],
       });
 
-      npm = { unread: "could not reach the npm registry (https://registry.npmjs.org, ENOTFOUND): check your network, proxy, or registry in ~/.npmrc" };
+      npm = { unread: "could not reach the npm registry (https://registry.npmjs.org, ENOTFOUND): its host name did not resolve: check the registry address (`npm config get registry`) and your DNS. `npm ping` checks that npm can reach the registry." };
       expect(await get(published)).toEqual({ repositoryKey, checkoutPath: checkout, readAt: null, unread: npm.unread, packs: [] });
       expect(refreshes).toEqual([true, true]);
 

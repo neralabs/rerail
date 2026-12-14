@@ -1,4 +1,5 @@
 .policy "tlint-space-after-blade-directives" revision 2
+.engine "0.3.0"
 .description "Put a space between Blade control directives (@if, @elseif, @unless, @for, @foreach, @forelse, @while) and their opening parenthesis."
 .language blade
 .mode steer

@@ -19,7 +19,7 @@ use crate::kinds::{K, f};
 use crate::lex::{Extra, Lexer, R, Refusal, T, Tok, w};
 use crate::{Tape, key, unkey};
 use rerail_tape_format::guard::{self, Guard};
-use rerail_tape_format::{Redo, Widths, Writer};
+use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 mod decl;
 mod expr;
@@ -259,46 +259,54 @@ struct P<'a> {
 
 /// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
-    parse_into(src, Guard::new(src.len(), &|| false), &mut Writer::<Widths>::finish_columns)
+    parse_into(src, &mut crate::sink()).map(crate::written)
 }
 
-/// [`parse`] within `guard`, the writer finished by `finish`: format 15's columns, or format 16
-/// (decision 0293).
-pub fn parse_into<Out>(src: &[u8], guard: Guard<'_>, finish: &mut dyn FnMut(Writer) -> Result<Out, Redo>) -> R<Out> {
+/// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
+pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_into_guarded(src, None, finish)
+}
+
+fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     let lx = Lexer::new(src);
     if let Some(at) = lx.blocks.first_nul() {
         return Err(Refusal::Lex(at as u32));
     }
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            lx: &lx,
-            toks: Vec::with_capacity(src.len() / 4 + 4),
-            i: 0,
-            // A byte-order mark: tree-sitter's lexer passes it.
-            next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
-            extras: Vec::new(),
-            e: 0,
-            w: Writer::new(0, widths, src.len() / 3 + 16),
-            last_end: 0,
-            depth: 0,
-            far: 0,
-            no_lambda: false,
-            lone_paren: u32::MAX,
-            additive: usize::MAX,
-            guard,
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+            let mut p = P {
+                src,
+                lx: &lx,
+                toks: Vec::with_capacity(src.len() / 4 + 4),
+                i: 0,
+                // A byte-order mark: tree-sitter's lexer passes it.
+                next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
+                extras: Vec::new(),
+                e: 0,
+                w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()),
+                last_end: 0,
+                depth: 0,
+                far: 0,
+                no_lambda: false,
+                lone_paren: u32::MAX,
+                additive: usize::MAX,
+                guard,
+            };
+            if let Err(r) = guard::run(|| p.program()).map_err(Refusal::Stopped)? {
+                return Err(match r {
+                    Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
+                    r => r,
+                });
+            }
+            p.w
         };
-        if let Err(r) = guard::run(|| p.program()).map_err(Refusal::Stopped)? {
-            return Err(match r {
-                Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
-                r => r,
-            });
-        }
-        match finish(p.w) {
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             Err(Redo(w)) => {
-                if w == widths {
+                if w == widths && !finish.again() {
                     return Err(Refusal::TooLarge);
                 }
                 widths = w;
@@ -495,6 +503,9 @@ impl<'a> P<'a> {
     fn fill(&mut self, k: usize) {
         self.guard.step();
         while self.toks.len() <= self.i + k {
+            if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+                return;
+            }
             self.lex_batch();
         }
     }
@@ -512,8 +523,10 @@ impl<'a> P<'a> {
         }
         self.toks.reserve(BATCH);
         for _ in 0..BATCH {
+            let prev = self.next;
             let t = match self.lx.token(self.next, &mut self.extras) {
-                Ok(t) => t,
+                Ok(t) if t.kind == T::Eof || t.end as usize > prev => t,
+                Ok(t) => Tok { kind: T::Eof, word: u8::MAX, start: t.start, end: t.start },
                 // A token the lexer refuses is refused where the parser reads it.
                 Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => Tok { kind: T::Eof, word: u8::MAX, start: at, end: at },
                 Err(Refusal::TooLarge | Refusal::Stopped(_)) => Tok { kind: T::Eof, word: u8::MAX, start: 0, end: 0 },
@@ -530,7 +543,7 @@ impl<'a> P<'a> {
     #[inline(always)]
     fn tok(&mut self) -> Tok {
         self.fill(0);
-        self.toks[self.i]
+        self.toks[self.i.min(self.toks.len() - 1)]
     }
 
     #[inline(always)]
@@ -540,7 +553,7 @@ impl<'a> P<'a> {
 
     fn peek_at(&mut self, k: usize) -> Tok {
         self.fill(k);
-        self.toks[self.i + k]
+        self.toks[(self.i + k).min(self.toks.len() - 1)]
     }
 
     fn kind_at(&mut self, k: usize) -> T {
@@ -622,7 +635,13 @@ impl<'a> P<'a> {
 
     /// The next token read, its extras before it written.
     #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.guard.step();
+        Ok(())
+    }
+
     fn bump(&mut self) -> R<Tok> {
+        self.tick()?;
         let t = self.tok();
         if t.kind == T::Eof && t.word == u8::MAX {
             return Err(Refusal::Lex(t.start));
@@ -754,6 +773,7 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();
@@ -813,6 +833,8 @@ impl<'a> P<'a> {
         let root = self.w.push(key(K::Program, f::NONE, C_NONE, false), first);
         while self.peek() != T::Eof {
             self.toplevel()?;
+            // A top-level declaration is final: its nodes are committed (passed to format 16's ops; decision 0434 §2).
+            self.w.commit();
         }
         let t = self.tok();
         if t.word == u8::MAX {
@@ -836,7 +858,7 @@ mod tests {
     use rerail_tape_format::guard::Stop;
 
     fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
-        parse_into(src, guard, &mut Writer::<Widths>::finish_columns).err()
+        parse_into_guarded(src, Some(guard), &mut crate::sink()).err()
     }
 
     /// A file the parser reads is refused where its budget is spent (before the parse, or as it

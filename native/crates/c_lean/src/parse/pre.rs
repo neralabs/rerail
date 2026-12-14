@@ -55,6 +55,8 @@ impl<'a> P<'a> {
     /// The tokens from `pos` lexed again, the comments lexed from `from` on dropped (a piece over
     /// `from..pos` holds them).
     fn relex_over(&mut self, from: usize, pos: usize) {
+        // Given tokens hold no directive, so they are never lexed again.
+        debug_assert!(self.given.is_none(), "a relex of given tokens");
         self.relexes += 1;
         self.toks.truncate(self.i);
         self.next = pos;
@@ -99,11 +101,18 @@ impl<'a> P<'a> {
     pub(super) fn directive(&mut self, level: Level) -> R<()> {
         let t = self.tok();
         match t.word {
+            w::INCLUDE if matches!(level, Level::Field | Level::Enum) => self.refuse(),
             w::INCLUDE => self.include(),
             w::DEFINE => self.define(),
             w::IF | w::IFDEF | w::IFNDEF => self.conditional(level),
-            _ if self.is_branch_word(t.word) => self.refuse(),
             _ => {
+                // Tree-sitter's `preproc_directive` requires `#[ \t]*[a-zA-Z0-9]\w*`; a bare `#`
+                // (or `#_…`) is not a `preproc_call` in tree-sitter-c/cpp.
+                let bytes = &self.src[t.start as usize + 1..t.end as usize];
+                let first = bytes.iter().copied().find(|b| !matches!(b, b' ' | b'\t'));
+                if !first.is_some_and(|b| b.is_ascii_alphanumeric()) {
+                    return self.refuse();
+                }
                 // Any other directive: `preproc_call`, its directive and argument.
                 let n = self.open(K::PreprocCall, f::NONE, C_NONE);
                 self.leaf(K::PreprocDirective, f::DIRECTIVE, C_NONE)?;

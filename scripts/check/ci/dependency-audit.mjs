@@ -24,6 +24,10 @@ import { fileURLToPath } from "node:url";
 const CARGO_LOCK_EXEMPT = new Set([
   "native/vendor/ast-grep-core-0.51.0/Cargo.lock", // Copied from upstream; the path patch resolves through the root lockfile.
   "native/vendor/tree-sitter-0.27.1/Cargo.lock", // Copied from upstream; the path patch resolves through the root lockfile.
+  "native/vendor/cranelift-assembler-x64-meta-0.125.4/Cargo.lock", // Copied from upstream; the path patch resolves through the root lockfile.
+  "native/vendor/cranelift-codegen-0.125.4/Cargo.lock", // Copied from upstream; the path patch resolves through the root lockfile.
+  "native/vendor/cranelift-codegen-meta-0.125.4/Cargo.lock", // Copied from upstream; the path patch resolves through the root lockfile.
+  "native/vendor/cranelift-native-0.125.4/Cargo.lock", // Copied from upstream; the path patch resolves through the root lockfile.
 ]);
 const NPM_INPUTS = ["package.json", "package-lock.json"];
 

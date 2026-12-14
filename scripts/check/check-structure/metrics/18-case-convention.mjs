@@ -32,14 +32,26 @@ const KEPT_RECORDS = new Map([
   ["docs/rule-syntax/data-layer/", "each rule's generator is named after the rule (`gen-<rule>.py`), which the rule's header cites"],
   ["docs/rule-syntax/packs/", "each rule's generator and check are named after the rule (`gen-<rule-id>.py`, `check-<rule-id>.py`), which the rule's header cites"],
   ["docs/rule-syntax/site/", "the explorer's vendored WASI shim (@bjorn3/browser_wasi_shim 0.4.2) keeps upstream's file names, and the bench's script is cited by its name"],
+  ["native/crates/ukl_rust/src/forest/", "generated AOT Rust forest kernels are named after their UglyKL kernel identifiers"],
+  ["native/crates/ukl_rust/src/forest_avx2/", "generated AOT Rust forest kernels are named after their UglyKL kernel identifiers"],
+  ["native/crates/ukl_rust/src/forest_avx512/", "generated AOT Rust forest kernels are named after their UglyKL kernel identifiers"],
+  ["native/crates/ukl_rust/src/forest_neon_w16/", "generated AOT Rust forest kernels are named after their UglyKL kernel identifiers"],
+  ["native/crates/ukl_rust/src/forest_scalar/", "generated AOT Rust forest kernels are named after their UglyKL kernel identifiers"],
+  ["native/crates/ukl_rust/src/forest_sve2/", "generated AOT Rust forest kernels are named after their UglyKL kernel identifiers"],
 ]);
 
 /** Exemption `engine-layout`: a file and why its name stays. */
 const ENGINE_LAYOUT = new Map([
   ["native/src/bin/rerail-engine.rs", "the `rerail-engine` binary: Cargo names it after the file"],
+  ["native/crates/delta_exec/src/bin/ukl-sources.rs", "Cargo binary named after the file (`--bin ukl-sources`)"],
+  ["native/crates/rr_aot/src/bin/rr-aot-speed.rs", "Cargo binary named after the file (`--bin rr-aot-speed`)"],
+  ["native/crates/ukl/src/bin/ukl-metal.rs", "Cargo binary named after the file (`--bin ukl-metal`)"],
+  ["native/crates/ukl_vec/src/bin/ukl-delta-rust.rs", "Cargo binary named after the file (`--bin ukl-delta-rust`)"],
+  ["native/crates/ukl_vec/src/bin/ukl-lib-rust.rs", "Cargo binary named after the file (`--bin ukl-lib-rust`)"],
   ["native/examples/sql-executor-bench.rs", "a Cargo example run by its name (`--example sql-executor-bench`)"],
   ["native/examples/sql-work-plan.rs", "a Cargo example run by its name (`--example sql-work-plan`)"],
   ["benchmark/sql-executor.py", "the SQL execution benchmark's harness, run by this path (benchmark/README.md)"],
+  ["scripts/dev/metal/agx-g13-table.py", "cited by path in decision 0672 and gpu/device/src/mldb/builtin/metal/agx_g13_table.rs"],
 ]);
 
 function kept(path) {

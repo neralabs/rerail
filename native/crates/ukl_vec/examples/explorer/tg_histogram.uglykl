@@ -1,0 +1,25 @@
+// A histogram in threadgroup memory: clear the bins, barrier, count with
+// threadgroup atomics, barrier, then one device atomic a bin a group.
+#include <ukl/backend.h>
+
+#define BINS 64u
+
+UKL_DEFINE_KERNEL(explorer, tg_histogram,
+                  ROBUFFER, uint32_t, keys,  "[n]",
+                  RWBUFFER, uint32_t, hist,  "[64]",
+                  SHARED,   uint32_t, bins,  BINS,
+                  GID0,     uint32_t, i,     ,
+                  LID0,     uint32_t, lid,   ,
+                  LSZ0,     uint32_t, lsz,   )
+{
+    for (uint32_t b = lid; b < BINS; b += lsz)
+        bins[b] = 0u;
+    ukl_tg_barrier();
+
+    ukl_atomic_add_local(&bins[keys[i] % BINS], 1u);
+    ukl_tg_barrier();
+
+    for (uint32_t b = lid; b < BINS; b += lsz)
+        if (bins[b] != 0u)
+            ukl_atomic_add(&hist[b], bins[b]);
+}

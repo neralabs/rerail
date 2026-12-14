@@ -1,4 +1,5 @@
 .policy "ruff-up001-useless-metaclass-type" revision 2
+.engine "0.3.0"
 .description "Remove redundant assignments of type to __metaclass__; Python 3 classes already use type as their metaclass."
 .language python
 .mode steer
@@ -27,4 +28,4 @@ UP001(s) :- assign_value(s, v), unparen(v, n), text(n, "type"), kind(n, "identif
 // remove_stmt keeps a `;` after the statement, so `__metaclass__ = type; x = 1` would become `; x = 1`: no fix there.
 remove(s) :- child(st, s, 0), kind(st, "expression_statement"), !semicolon_after(st) => remove_stmt(st).
 .decl semicolon_after(s: node)
-semicolon_after(s) :- token_after(s, u), text(u, ";").
+semicolon_after(s) :- node_to_token_after(s, u), token_text(u, ";").

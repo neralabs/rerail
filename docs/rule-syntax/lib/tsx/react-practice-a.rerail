@@ -48,16 +48,22 @@ pr_destructured(p, o) :- child(pat, p, _), kind(pat, "object_pattern"), field(d,
     kind(d, "variable_declarator"), field(d, "value", o).
 
 .decl pr_fn_name(f: node, n: node)
-pr_fn_name(f, n) :- (kind(f, "function_declaration") ; kind(f, "generator_function_declaration") ;
-    kind(f, "function_expression") ; kind(f, "generator_function")), field(f, "name", n).
-pr_fn_name(f, n) :- (kind(f, "function_expression") ; kind(f, "generator_function") ; kind(f, "arrow_function")),
+pr_fn_name(f, n) :- kind(f, kk_1), ks_6ee06a_1(kk_1), field(f, "name", n).
+pr_fn_name(f, n) :- kind(f, kk_2), ks_6ee06a_2(kk_2),
     !field(f, "name", _), pr_stored_as(f, n).
 pr_fn_name(f, n) :- kind(f, "method_definition"), child(o, f, _), kind(o, "object"), field(f, "name", n),
     !kind(n, "computed_property_name").
 .decl pr_stored_as(f: node, n: node)
 pr_stored_as(f, n) :- field(d, "value", f), kind(d, "variable_declarator"), field(d, "name", n).
-pr_stored_as(f, n) :- field(a, "right", f), (kind(a, "assignment_expression") ; kind(a, "assignment_pattern") ;
-    kind(a, "object_assignment_pattern")), field(a, "left", n).
+pr_stored_as(f, n) :- field(a, "right", f), kind(a, kk_3), ks_6ee06a_3(kk_3), field(a, "left", n).
 pr_stored_as(f, n) :- field(p, "value", f), kind(p, "pair"), field(p, "key", n), !kind(n, "computed_property_name").
 .decl pr_ident(n: node)
 pr_ident(n) :- kind(n, "identifier") ; kind(n, "property_identifier") ; kind(n, "shorthand_property_identifier_pattern").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_6ee06a_1(k: symbol)
+ks_6ee06a_1("function_declaration"). ks_6ee06a_1("generator_function_declaration"). ks_6ee06a_1("function_expression"). ks_6ee06a_1("generator_function").
+.decl ks_6ee06a_2(k: symbol)
+ks_6ee06a_2("function_expression"). ks_6ee06a_2("generator_function"). ks_6ee06a_2("arrow_function").
+.decl ks_6ee06a_3(k: symbol)
+ks_6ee06a_3("assignment_expression"). ks_6ee06a_3("assignment_pattern"). ks_6ee06a_3("object_assignment_pattern").

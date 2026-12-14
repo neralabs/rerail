@@ -15,6 +15,8 @@ import { FolderPlaces } from "../catalog/checkouts/folder-places.js";
 import { WalkFolderOwners } from "../catalog/checkouts/walk-folder-owners.js";
 import { GIT_OPEN_AGAIN_MS, gitReadTimedOut, nativeGitAccess } from "../native/git-access.js";
 import type { NativeGitAccess, NativeGitIgnoreMatcher } from "../native/native.js";
+import type { NativeAnalysisScopeRun, NativeGitRevisionSource } from "../native/native.js";
+import { acquireDirectoryAnalysisRegistration, analysisScopeHome } from "../native/analysis-scope.js";
 import { NativeCodeRuleEnforcer } from "./code-rule-enforcer.js";
 import { GitIgnoreMatchers } from "../native/git-ignore-matchers.js";
 import type { GitIgnoreLook } from "../native/git-ignore-answers.js";
@@ -55,6 +57,9 @@ export interface CheckoutCodeRuleRouterOptions {
   readonly followGitignore?: boolean;
   /** The shell the session's coding agent runs commands in, which every lane's steers are written for (`steerShell`). */
   readonly steerShell?: SteerShell | undefined;
+  readonly revisionSource?: NativeGitRevisionSource;
+  readonly analysisStore?: string;
+  readonly analysisRun?: NativeAnalysisScopeRun;
   /** The daemon's Git ignore matchers, one per checkout for every session (`GitIgnoreMatchers`); the router's own without it. */
   readonly gitIgnoreMatchers?: GitIgnoreMatchers | undefined;
   /**
@@ -309,7 +314,9 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
       if (this.#mayRun(lane.root)) continue;
       this.#lanes.delete(lane.root);
       lane.enforcer.interrupt();
-      void lane.opening.catch(() => undefined).then(() => lane.enforcer.close()).catch(() => undefined);
+      void lane.opening.catch(() => undefined).then(async () => {
+        await lane.enforcer.close();
+      }).catch(error => process.stderr.write(`rerail: cannot close the workspace: ${error instanceof Error ? error.message : String(error)}\n`));
     }
   }
 
@@ -328,11 +335,17 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
 
   /**
    * Has the owners look again at each of `paths`, a tool call's files, and the folders above it
-   * (`CheckoutOwners.lookAgainAt`). `git worktree add`, from any repository, can make a folder this session looked up
-   * while it was plain a checkout, and the answers kept from then would leave the call's edits there unchecked.
+   * (`CheckoutOwners.lookAgainAt`), or without `paths` at every folder kept (`CheckoutOwners.lookAgain`).
+   * `git worktree add`, from any repository, can make a folder this session looked up while it was plain a checkout, a
+   * nested checkout's `.git` can move away, and a gitlink can be staged: the answers kept from before would route a
+   * call's edits to the wrong checkout.
    */
-  refreshOwners(paths: readonly string[]): void {
+  refreshOwners(paths?: readonly string[]): void {
     if (this.#closing) return;
+    if (paths === undefined) {
+      this.#options.owners.lookAgain();
+      return;
+    }
     for (const path of paths) this.#options.owners.lookAgainAt(resolve(this.#sessionRoot, path));
   }
 
@@ -379,7 +392,13 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
       ignoresPath: (path, directory) =>
         (directory ? owners.ignored(path, owner => this.#ignores(owner, true, look)) : this.#ignores(owners.file(path), false, look)),
       sourceRoot: path => owners.file(path)?.checkoutRoot,
-      folderListed: (path, holdsGitEntry) => owners.listed(path, holdsGitEntry),
+      folderListed: (path, holdsGitEntry) => {
+        if (holdsGitEntry) {
+          const absolute = resolve(this.#sessionRoot, path);
+          this.#options.owners.noticeGitEntry(absolute, real(absolute));
+        }
+        owners.listed(path, holdsGitEntry);
+      },
     };
   }
 
@@ -677,6 +696,12 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
   ): Promise<readonly string[]> {
     this.#assertSession(sessionId);
     const auditIds: string[] = [];
+    if (this.#options.revisionSource !== undefined && input.scope === "touched-files") {
+      const lane = this.#lane(this.#options.startingCheckout);
+      if (lane === undefined) return auditIds;
+      await lane.opening;
+      return lane.enforcer.audit(sessionId, input);
+    }
     if (input.scope === "repository") {
       if ((input.paths ?? []).length > 0) throw new Error("Repository scope always covers the full repository");
       await this.#audit(sessionId, this.#options.startingCheckout, input.mode, input.audit, auditIds, new Set());
@@ -859,7 +884,12 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
       steerShell: this.#options.steerShell,
       editCheckWaitMs: this.#options.editCheckWaitMs,
       presentPath: path => relative(this.#sessionRoot, join(root, path)).split(sep).join("/"),
-      nestedCheckouts: () => this.#nestedCheckoutsOf(root),
+      nestedCheckouts: () => this.#options.revisionSource === undefined ? this.#nestedCheckoutsOf(root) : [],
+      ...(this.#options.revisionSource === undefined ? {} : { revisionSource: this.#options.revisionSource }),
+      ...(this.#options.analysisStore === undefined ? {} : { analysisStore: root === this.#options.startingCheckout ? this.#options.analysisStore : ":memory:" }),
+      ...(this.#options.analysisRun === undefined || root !== this.#options.startingCheckout ? {} : { analysisRun: this.#options.analysisRun }),
+      analysisGeneration: store => acquireDirectoryAnalysisRegistration(this.#options.catalogs.databasePath, root, store),
+      analysisHome: analysisScopeHome(this.#options.catalogs.databasePath),
     });
     // The enforcer registers its code rules synchronously, so the new lane answers `acceptsPath` at once.
     const lane: Lane = { root, enforcer, opening: enforcer.openWorkspace(sessionId), refreshed: this.#refreshes };

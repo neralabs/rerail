@@ -104,7 +104,9 @@ mod tests {
 
     #[test]
     fn every_target_has_its_fuzz_target_and_every_seed_passes_its_check() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = std::path::PathBuf::from(
+            std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"),
+        );
         let mut targets: Vec<&str> = TARGETS.iter().map(|&(name, _)| name).collect();
         targets.sort_unstable();
         assert_eq!(names(&root.join("fuzz_targets"), ".rs"), targets);
@@ -125,8 +127,13 @@ mod tests {
     /// work (AGENTS.md).
     #[test]
     fn run_sh_runs_cargo_at_nice_19() {
-        let script =
-            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("run.sh")).unwrap();
+        let script = std::fs::read_to_string(
+            std::path::PathBuf::from(
+                std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"),
+            )
+            .join("run.sh"),
+        )
+        .unwrap();
         let commands: Vec<&str> = script
             .lines()
             .map(str::trim_start)

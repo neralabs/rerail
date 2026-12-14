@@ -1,0 +1,689 @@
+{"dialect": "blade", "file": "fixtures/blade/blade/fixtures/verbatim_comments.blade.php"}
+{"dialect": "blade", "file": "fixtures/blade/blade/fixtures/script_style.blade.php"}
+{"dialect": "blade", "file": "fixtures/blade/blade/fixtures/aware.blade.php"}
+{"dialect": "blade", "file": "fixtures/blade/blade/fixtures/closures.blade.php"}
+{"dialect": "blade", "file": "fixtures/blade/blade/grammar-gaps/repros/section-stop.blade.php"}
+{"dialect": "blade", "file": "fixtures/host/mixed-repository/resources/views/page.blade.php"}
+{"dialect": "blade", "file": "fixtures/blade/blade/grammar-gaps/repros/case-variant-endPush.blade.php"}
+{"dialect": "blade", "file": "fixtures/blade/blade/grammar-gaps/repros/echo-as-tag-name.blade.php"}
+{"dialect": "blade", "file": "fixtures/blade/blade/fixtures/loop_scope.blade.php"}
+{"dialect": "blade", "file": "fixtures/blade/blade/fixtures/conditionals.blade.php"}
+{"dialect": "blade", "file": "fixtures/blade/blade/fixtures/php_blocks.blade.php"}
+{"dialect": "blade", "file": "fixtures/blade/blade/grammar-gaps/repros/statement-directive-with-args-in-element.blade.php"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/1/0", "text": "plain"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/2/0", "text": "{}"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/3/0", "text": "{{}}"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/4/0", "text": "{{"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/5/0", "text": "}}"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/6/0", "text": "{"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/7/0", "text": "}"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/8/0", "text": "a}b"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/9/0", "text": "a{b"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/10/0", "text": "{0}"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/11/0", "text": "{1}{0}"}
+{"dialect": "brace-format", "origin": "fixtures/python/literal/brace.expected.json#/cases/12/0", "text": "{a}"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4769", "text": "// only a comment\n/* block */\n"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4770", "text": "#include <stdio.h>\n#include \"a.h\"\n#define N 10\n#define F(x, y) ((x) + (y))\n#ifdef A\nint a;\n#elif B\nint b;\n#else\nint c;\n#endif\n"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4771", "text": "struct S { int a, *b; unsigned c : 3; struct { char d; } e; };\ntypedef struct S S;\nenum E { A = 1, B, };\nunion U { int i; float f; };\n"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4772", "text": "static const char *s[] = { \"a\" \"b\", [2] = \"c\" };\nint (*fp)(int, char *);\nlong long x = 0x1Fu + 1e-3f + 'a' + L'\\n';\n"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4773", "text": "int f(int a, ...) {\n  for (int i = 0; i < a; i++) {\n    if (a > 1) continue; else break;\n  }\n  while (a--) a += 2;\n  do { a = a ? a : -a; } while (0);\n  switch (a) { case 1: return 1; default: break; }\n  goto end;\nend:\n  return sizeof(int) + sizeof a + (int)a;\n}\n"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4774", "text": "void g(void) { struct S s = { .a = 1 }; s.b->c[1] = &s; int *p = (int *)malloc(4); f(p, *p); }\n"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4777", "text": "int f( {\n"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4778", "text": "int x = (1,\n"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4779", "text": "void f() {\n"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4780", "text": "char *s = \"ab\n"}
+{"dialect": "c", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4781", "text": "int x = 1 +;\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4835", "text": "#include <vector>\nnamespace a::b {\nusing std::vector;\nusing T = vector<int>;\ninline namespace v1 { int x; }\n}\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4836", "text": "template <typename T, int N = 3>\nclass A : public B<T>, virtual C {\npublic:\n  A() : x_(0) {}\n  explicit A(int x) noexcept;\n  virtual ~A() = default;\n  T get() const override { return x_; }\n  static constexpr int n = N;\nprivate:\n  T x_;\n};\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4837", "text": "int A::f(std::unique_ptr<B> p, const std::string& s) const {\n  auto l = [&, this](int y) -> int { return y + x_; };\n  for (auto& [k, v] : m) { std::cout << k << v; }\n  if constexpr (sizeof(T) > 4) { throw std::runtime_error(\"x\"); }\n  try { g(); } catch (const E& e) { } catch (...) { }\n  return static_cast<int>(l(1)) + new int[3]{1, 2, 3}[0];\n}\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4838", "text": "enum class E : unsigned char { A, B };\nstruct S { int a{}; S& operator=(const S&) = delete; operator bool() const; };\nconstexpr auto s = R\"(raw\\n)\"sv;\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4839", "text": "template <class T> concept C = requires(T t) { t.f(); };\ntemplate <C T> void h(T&& t) { std::forward<T>(t).f(); }\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4842", "text": "int f( {\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4843", "text": "class A {\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4844", "text": "auto x = [&] -> int { return 1; };\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4845", "text": "int x = (a = b, c);\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4846", "text": "void f() { p->A::~A(); }\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4854", "text": "[[nodiscard]] std::pair<A, B<C>> f(int);\n"}
+{"dialect": "cpp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4855", "text": "void f() { x = *static_cast<A<B<C<double>>>*>(p); }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4910", "text": "// only a comment\n/// <summary>doc</summary>\nclass A {}\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4911", "text": "using System;\nusing static System.Math;\nusing L = System.Collections.Generic.List<int>;\nnamespace N.M;\n[Serializable] public sealed partial class C<T> : B<T>, I where T : class, new() { }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4912", "text": "class A { private int x = 1, y; public int P { get; private set; } = 2; A() : base(1) { } T F<T>(T t) where T : struct => t; ~A() { } }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4913", "text": "enum E : byte { A, B = 2, }\nrecord R(int A, string B) : S(A);\nstruct S { public static S operator +(S a, S b) => a; public static implicit operator int(S s) => 0; }\ninterface I { void F(); int this[int i] { get; } event System.Action E; }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4914", "text": "class A { void F() { var a = new int[3]; var l = new List<string> { \"a\" }; x = (int)y; Func<int, int> f = x => x + 1; var t = (1, \"b\"); var o = new { A = 1 }; c = typeof(A); s = a?.b ?? c; } }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4915", "text": "class A { void F() { if (o is string s && s.Length > 0) { } else ; for (int i = 0; i < n; i++) { } foreach (var e in m) { } while (x) break; do { } while (y); using (var r = Open()) { } lock (o) { } } }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4916", "text": "class A { int F(object x) => x switch { 1 or 2 => 3, int i when i > 0 => i, { Length: 0 } => 0, [1, .., _] => 1, _ => throw new E() }; }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4917", "text": "class A { async Task F() { switch (x) { case 1: case 2: G(); break; default: return; } try { await H(); } catch (E e) when (e.X) { } finally { } yield return 1; } }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4919", "text": "#region R\n#if DEBUG\nclass A { }\n#elif X\nclass B { }\n#else\nclass C { }\n#endif\n#endregion\n#pragma warning disable CS1591\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4920", "text": "unsafe class A { void F(int* p, delegate*<int, void> g) { int* q = &x; fixed (byte* b = a) { } Span<int> s = stackalloc int[2]; } }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4923", "text": "class A { void F() { a = x is not (\"a\"); b = x is (1) or (A); c = x is (A.B.M()); d = x is (a + 1); e = x is (1 or 2); f = x is (var v); g = x is ((1)); h = x is (this.P); } }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4925", "text": "class A { void F() { a = x is not 1 and not 2; b = x is 1 or not 2 and 3; c = x is A.M(); d = x is global::A.B; } }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4927", "text": "class A { int F() => x switch { (1) => 2, (\"a\") => 3, (A) => 4, _ => 0 }; }\n"}
+{"dialect": "csharp", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4931", "text": "class A { void F() { a = p || b is null || c > 1; b = p || b is X || c; c = p && b is X && c == 1; d = b is X || c > 1; e = b is X ? 1 : 2; f = c is > 0 ? 1 : 2; g = p || b is X || c.d; h = p && b is X && c is Y; i = p || b is X || typeof(T); } }\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5800", "text": "/* a comment */\n@charset \"utf-8\";\n@import url(\"a.css\") screen;\n:root { --x: 1px; }\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5801", "text": "a > b.c:hover, #x .y ~ z + w { color: red !important; margin: 0 auto; }\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5802", "text": "*, *::before { box-sizing: border-box; }\n.row > * { flex: 1 1 0%; }\n> div { a: b; }\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5803", "text": "p { font: 72px/1 Test, 'Segoe UI', \"\", sans-serif; width: calc(100% - 2 * 3px); }\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5804", "text": "@media (min-width: 768px) and (max-width: 1px) { .a { b: rgba(0, 0, 0, .5); } }\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5805", "text": "@keyframes k { from { opacity: 0; } 50% { opacity: .5; } to { opacity: 1; } }\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5806", "text": "li:nth-child(2n + 1):not(.a, .b)::after { content: '\\201C'; }\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5807", "text": "a[href^=\"http\"], input[type=text] { b: c }\n.n { &:hover { d: e; } }\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5809", "text": ":nth-child(2n of a.b) {}\n:nth-child(odd of .a) {}\n:nth-child(2n ) {}\n:nth-child(2n + 1 of a) {}\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5812", "text": "::slotted(cr-button:hover) {}\n::slotted(hr:not([hidden])) {}\n:foo(a.b) {}\n::slotted(button) {}\n:not(a.b) {}\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5815", "text": "a{content:\"/* \"}b{content:\" */\"}\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5816", "text": "a{content:\"\\a/* \"}b{content:\"*/\"}\na{content:\"/* x */ y\"}\na{content:\"/* */\"}\na{content:\"\n\"}\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5844", "text": "a {\n"}
+{"dialect": "css", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5845", "text": "a { b: c; \n"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:2", "text": "/* eslint-disable */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:4", "text": "/* eslint-enable */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:6", "text": "/* eslint-disable test/every-name */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:8", "text": "/* eslint-enable other/rule */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:10", "text": "/* eslint-enable test/every-name */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:12", "text": "/* eslint-disable other/rule */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:14", "text": "/* eslint-disable test/every-name, other/rule -- a reason */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:21", "text": "/* eslint-disable 'test/every-name' */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:23", "text": "/* eslint-enable \"test/every-name\" */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:25", "text": "/*eslint-disable*/"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:27", "text": "/*eslint-enable -- all of them*/"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:29", "text": "/* eslint-disable test/every-name,other/rule */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:31", "text": "/* eslint-enable other/rule, test/every-name */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:33", "text": "/* eslint-disable -- only a description */"}
+{"dialect": "eslint-directive", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:40", "text": "/* eslint-disable undefined/rule */"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4424", "text": "// only a comment\n/* block */\npackage a\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4425", "text": "package main\n\nimport (\n\t\"fmt\"\n\t. \"strings\"\n\t_ \"embed\"\n\tm \"math\"\n)\n\nimport \"os\"\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4426", "text": "package a\n\nconst (\n\tA = iota\n\tB\n\tC, D = 1, 2\n)\n\nvar x, y int = 1, 2\nvar (\n\tz = []int{1, 2,}\n\tw map[string]chan<- *T\n)\n\ntype T struct {\n\tA, B int `json:\"a\"`\n\t*E\n\tpkg.F\n}\n\ntype I interface {\n\tM(a int) (b string, err error)\n\t~int | ~string\n}\n\ntype U = T\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4427", "text": "package a\n\nfunc F[T any, U comparable](x T, ys ...U) (r T) {\n\treturn x\n}\n\nfunc (r *R[T]) M() {}\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4428", "text": "package a\n\nfunc f() {\n\tx := 1\n\tx += 2\n\tx++\n\tc <- x\n\tgo g()\n\tdefer h()\n\tif x := f(); x > 0 {\n\t} else if y {\n\t} else {\n\t}\n\tfor i := 0; i < n; i++ {\n\t}\n\tfor k, v := range m {\n\t}\n\tfor range c {\n\t}\nL:\n\tfor {\n\t\tbreak L\n\t}\n\tgoto L\n}\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4429", "text": "package a\n\nfunc f() {\n\tswitch x := v.(type) {\n\tcase int, nil:\n\tdefault:\n\t}\n\tswitch {\n\tcase a > b:\n\t\tfallthrough\n\tcase c:\n\t}\n\tselect {\n\tcase v := <-c:\n\tcase c <- 1:\n\tdefault:\n\t}\n}\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4431", "text": "package a\n\nvar (\n\ta = F[int](x)\n\tb = pkg.F[T](x)\n\tc = f[i](x, y)\n\td = G[*pkg.T](x, y)\n\te = (*T)(p)\n\tf = (*S[A])(p)\n\tg = *(*[]T)(p)\n\th = T{A: 1, B: {2}}\n\ti = func(x int) int { return x }(1)\n\tj = interface{}(x)\n\tk = new(T)\n\tl = make([]int, 0, n)\n\tm = a[1:2:3]\n\tn = x.(T)\n)\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4459", "text": "package a\nfunc f( {\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4460", "text": "package a\nvar x = (1,\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4461", "text": "package a\nfunc f() {\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4462", "text": "package a\nvar s = \"ab\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4463", "text": "package a\nfunc f() { x := }\n"}
+{"dialect": "go", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4464", "text": "package a\nvar x = 1 +\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5576", "text": "<!DOCTYPE html>\n<html lang=en>\n<head><meta charset=\"utf-8\"><title>T</title>\n<link rel=stylesheet href=a.css>\n</head>\n<body class='x y' hidden>\n<!-- a comment -->\n<p>One &amp; two &#169; &#x1F600;<br>three<p>four\n<ul><li>a<li>b</ul>\n<img src=\"a.png\" alt=\"\"/>\n<my-element data-x=1></my-element>\n</body>\n</html>\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5577", "text": "<script>if (a < b && c > d) { x = '</div>'; }</script>\n<style>p > a { color: red }</style>\n<script type=\"module\"></script>\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5578", "text": "<table><tr><td>a<td>b<tr><td>c</table>\n<dl><dt>t<dd>d<dt>u</dl>\n<select><optgroup label=a><option>1<option>2</optgroup></select>\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5579", "text": "<div><span>a</div>\n<p>x</span></p>\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5580", "text": "<html><body><p>html and body open at the end</p>\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5581", "text": "text alone &lt; &gt;\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5609", "text": "<div>\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5610", "text": "<p a=\"x>\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5611", "text": "a > b\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5612", "text": "<script>x\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5613", "text": "<!DOCTYPE>\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5614", "text": "<p>open at the end\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5615", "text": "</div>\n"}
+{"dialect": "html", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5616", "text": "<%include file=\"a\"/>\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4210", "text": "// only a comment\n/** doc */\nclass A {}\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4211", "text": "package a.b;\nimport java.util.*;\nimport static a.B.c;\n@A(x = 1, y = {2, 3}) public final class C<T extends D & E> extends F<T> implements G {}\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4212", "text": "class A { private int x = 1, y[] = {1, 2,}; A() { this(1); } <T> T f(T t) throws X { return t; } }\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4213", "text": "enum E { A, B(1), C { void f() {} }, ; void g() {} }\nrecord R(int a, String... b) implements I { R { } }\n@interface N { int x() default 1; }\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4214", "text": "class A { void f() { int[] a = new int[3]; var l = new ArrayList<String>(); x = (int) y; r = (a, b) -> a + b; m = List<String>::size; c = A.class; } }\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4215", "text": "class A { void f() { if (o instanceof String s && !s.isEmpty()) {} else ; for (int i = 0; i < n; i++) {} for (var e : m) {} l: while (x) break l; } }\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4216", "text": "class A { int f() { return switch (x) { case 1, 2 -> 3; case P(int a, _) when a > 0 -> { yield a; } default -> throw new E(); }; } }\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4217", "text": "class A { void f() { switch (x) { case 1: case 2: f(); break; default: g(); } try (var r = open()) {} catch (E | F e) {} finally {} } }\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4219", "text": "module m.n { requires transitive a.b; exports c to d, e; opens f; uses g.H; provides i.J with k.L, m.N; }\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4220", "text": "sealed interface S permits A {} non-sealed class A implements S { void f(A this) { a = b & c += 4; } }\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4222", "text": "﻿class A { void f(int i, A this) {} void g(A A.this) {} }\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4223", "text": "x = (byte) i++; y = (T)(Q) v++; z = (short)+ v--; w = (A & B) + c; v = (A & B) (c); u = -(byte) v++;\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4224", "text": "x = (a.b) + c; y = d + (a.b) + c; z = d * (a.b) + c; w = (a) + b + c; v = -(a.b) + c;\n"}
+{"dialect": "java", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4225", "text": "String @A [] @B [] x;\nObject c = new @J String [1] @B(5) [];\nvoid f(String [] @B [] a) {}\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3457", "text": "// only a comment\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3458", "text": "import a, { b as c, d } from \"e\";\nexport { f as default };\nexport * from './g';\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3459", "text": "const x = { a, b: [1, , 2,], ...c, [d]: e, get f() { return 1 }, async *g() {} };\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3460", "text": "function f(a, { b = 1 }, ...c) {\n  if (a) return\n  b++\n  for (const k in o) {}\n  for await (x of y);\n}\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3461", "text": "class A extends B { static #x = 1; get y() { return this.#x } static { z() } }\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3462", "text": "label: while (a) { try { break label } catch { } finally { continue } }\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3463", "text": "x = a ? b : c ?? d || e && f | g ^ h & i == j < k << l + m * n ** o\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3464", "text": "let s = `a${b}c` + tag`d` + /re[/]g/.source; a = b\n(c)\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3465", "text": "x = async (a) => { await a }\ny = a => a?.b?.[c]?.(d)\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3466", "text": "a\n++b\nreturn\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3467", "text": "debugger;\nif (a) debugger\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3469", "text": "var a = 1, undefined;\nlet undefined\nfunction f(undefined) {}\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3470", "text": "function f(yield, b = yield) { void yield; }\nx = function* (yield) {}\n"}
+{"dialect": "javascript", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3472", "text": "class A { ; m() {} }\nx = class { ;; }\n"}
+{"dialect": "javascript", "file": "fixtures/ecma/scope/eslint/es2015-globals.js"}
+{"dialect": "javascript", "file": "fixtures/ecma/scope/eslint-usage/redeclare.js"}
+{"dialect": "javascript", "file": "fixtures/ecma/scope/eslint/es5-directives.js"}
+{"dialect": "javascript", "file": "fixtures/packs/eslint-port/upstream/eslint/fixtures/debugger.js"}
+{"dialect": "javascript", "file": "fixtures/ecma/scope/eslint/es5-blocks.js"}
+{"dialect": "javascript", "file": "fixtures/ecma/scope/eslint-usage/dynamic.js"}
+{"dialect": "javascript", "file": "fixtures/ecma/scope/eslint-usage/undef.js"}
+{"dialect": "javascript", "file": "fixtures/ecma/scope/eslint/es5-globals.js"}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/0", "text": "{\"kkkkkkkkkkkkkkkkkkkk\":[83,6,9],\"e\":\"\"}"}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/1", "text": "\"xxxxxxxxxxxxxxxxxxxxxxxxx\""}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/2", "text": "{\"kkkkkkkk\":[27,4,11,55],\"e\":\"\"}"}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/3", "text": "[[[]],{},\"\",\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"]"}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/4", "text": "0"}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/5", "text": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/6", "text": "\"\\\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\n aa\\n\\\"\\\"\\\"\\\"\\\"\\\"\\\"éééééééa  \""}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/7", "text": "\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\   \\n\\n/////////éaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \""}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/8", "text": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/9", "text": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/10", "text": "{\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":[77,9],\"e\":\"\"}"}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/11", "text": "\"\\n中///\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\\\"\\\"\\\"\\\"\\\"\\\"中中中中中中中中中////////\""}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/12", "text": "\"////////////////////////////////////////\\\"éééééééééééééééééééééééééééééééééééééééé//\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\""}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/13", "text": "{\"kkk\":[45,21,78],\"e\":\"\"}"}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/14", "text": "\"\\\\é   \\n\\n\\n\\\"///é\\n\\n\\n\\n\\n\\n\\n\""}
+{"dialect": "json", "origin": "fixtures/simdjson-stage1/edges.json#/15", "text": "{\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":[87,48],\"e\":\"\"}"}
+{"dialect": "json", "file": "fixtures/host/tool-call-rules/rules.json"}
+{"dialect": "json", "file": "fixtures/host/code-rule-dsl/example-app-inmemory-index.json"}
+{"dialect": "json", "file": "fixtures/host/code-rule-dsl/example-layers-scope-side-effects.json"}
+{"dialect": "json", "file": "fixtures/host/constraint-code-rules/story-hook-call.json"}
+{"dialect": "json", "file": "fixtures/python/matcher/ast-grep/relational.json"}
+{"dialect": "json", "file": "fixtures/packs/config-regex/package.json"}
+{"dialect": "json", "file": "fixtures/host/session-enforcement/claude-code/n4c-late-steer-next-message.json"}
+{"dialect": "json", "file": "fixtures/packs/config-regex/rules/comment-pattern.json"}
+{"dialect": "json", "file": "fixtures/packs/empty/package.json"}
+{"dialect": "json", "file": "fixtures/host/data-layer-port/escape-hatch-allowlist-signature.json"}
+{"dialect": "json", "file": "fixtures/packs/eslint-port/rules/no-debugger.json"}
+{"dialect": "kotlin", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7587", "text": "// only a comment\n/* block */\nclass A\n"}
+{"dialect": "kotlin", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7588", "text": "package a.b\n\nimport c.d.*\n\nfun f(x: Int): Int = x + 1\n"}
+{"dialect": "kotlin", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7589", "text": "class A<T>(val x: T) : B(), C {\n    fun g() {\n        val y = listOf(1, 2).map { it * 2 }\n        println(\"$y ${x}\")\n    }\n}\n"}
+{"dialect": "kotlin", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7590", "text": "fun h(a: Any?) = when (a) {\n    is String -> a.length\n    null -> 0\n    else -> 1\n}\n"}
+{"dialect": "kotlin", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7591", "text": "object O {\n    const val N = 0x1F\n    var s: String? = null\n    fun k() = s?.length ?: -1\n}\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6253", "text": "# Title\n\nSome *text*.\n\n```rust\nfn f() {}\n```\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6254", "text": "Setext\n======\n\n- a\n- [x] b\n  - c\n\n1. d\n2) e\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6255", "text": "> quote\n> more\n>\n> - item\n\n    indented\n    code\n\n***\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6256", "text": "| a | b |\n|:--|--:|\n| c | `d` |\n\n<div>\nhtml\n</div>\n\n<!-- c -->\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6257", "text": "[label]: https://x.y/z \"title\"\n[a-b]: <u>\n\n## Two ##\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6258", "text": "---\ntitle: x\n---\n\n~~~ {.python}\ncode\n~~~\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6259", "text": "[`a`]:\n    https://x/y?a&b=c&amp;d\n[b]: u\n\"t\" x\n\n```c&#38;d\n```\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6260", "text": "> [a]:\n> <u> 'multi\n> line'\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6262", "text": "| a |\n| - |\n| b |\n\n| a | b |\n| - | - |\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6265", "text": "* a\n\n  [b]: u\n  [c]: v\n\n[&amp; b]: u\n\n  [&amp; b](u)\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6267", "text": "> <!X a>\n> b\n\nc\n\n<!DOCTYPE html>\n<html lang=\"en\">\n\npara\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6297", "text": "a\n\n* "}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6298", "text": "* <div>\n\n  y\n"}
+{"dialect": "markdown", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6299", "text": "[\\<b>]\n"}
+{"dialect": "markdown", "file": "fixtures/packs/valid/upstream/examplelint/UPSTREAM.md"}
+{"dialect": "markdown", "file": "fixtures/host/benchmark/steer-strategy/project/SPEC.md"}
+{"dialect": "markdown", "file": "fixtures/ecma/licenses/typescript-eslint/UPSTREAM.md"}
+{"dialect": "markdown", "file": "fixtures/packs/config-regex/README.md"}
+{"dialect": "markdown", "file": "fixtures/blade/licenses/forte/UPSTREAM.md"}
+{"dialect": "markdown", "file": "fixtures/packs/eslint-port/README.md"}
+{"dialect": "markdown", "file": "fixtures/blade/licenses/forte/LICENSE.md"}
+{"dialect": "markdown", "file": "fixtures/packs/eslint-port/upstream/eslint/UPSTREAM.md"}
+{"dialect": "markdown", "file": "fixtures/packs/valid/licenses/examplelint/UPSTREAM.md"}
+{"dialect": "markdown", "file": "fixtures/php/licenses/symfony/UPSTREAM.md"}
+{"dialect": "markdown", "file": "fixtures/host/mixed-repository/README.md"}
+{"dialect": "markdown", "file": "fixtures/ecma/licenses/eslint-utils/UPSTREAM.md"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6787", "text": "*a* _b_ and a*b"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6788", "text": "**c** and ~~e~~"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6789", "text": "`x` *a* _b_"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6790", "text": "[a] [b][] [c][d] [e](f \"t\") [](g) [h](<i j> 'k') [l](\"m\")"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6791", "text": "![a](b) ![c]"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6792", "text": "![d][]"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6793", "text": "[![f](g)](h)"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6794", "text": "`a` ``b ` c`` $x$ and `<a b=c.d>`"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6795", "text": "<a href=\"x.y\" b=c.d> </a> <br/> <x@y.z> <http://a.b>"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6796", "text": "&amp; &#12; &#x1F; \\* a\\\nb  \nc"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6797", "text": "[a *b] c* and *a [b* c]"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6799", "text": "![a](b)\n*c*"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6801", "text": "![a](b)\n![a](b)\n![a](b)\n![a](b)\n![a](b)\n![a](b)\n![a](b)\n![a](b)"}
+{"dialect": "markdown-inline", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6803", "text": "[^_]"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/1/0", "text": "plain"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/2/0", "text": "%s"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/3/0", "text": "%%"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/4/0", "text": "%% %s %%"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/5/0", "text": "%"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/6/0", "text": "abc %"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/7/0", "text": "%s %"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/8/0", "text": "%(a"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/9/0", "text": "%(a)"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/10/0", "text": "%(a)s"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/11/0", "text": "%(a)s %(b)d"}
+{"dialect": "percent-format", "origin": "fixtures/python/literal/percent.expected.json#/cases/12/0", "text": "%(a(b))s"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5090", "text": "<?php\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5091", "text": "<?php\n// a comment\n# another\n/** doc */\nnamespace App\\Models;\nuse Foo\\{Bar, Baz as Q};\nuse function strlen;\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5092", "text": "<?php\ndeclare(strict_types=1);\nfinal class A extends B implements C, D {\n    use T { f as protected g; }\n    public const int X = 1, Y = 2;\n    private static ?array $p = null;\n    public function __construct(private readonly string $s = 'x', int ...$rest) {}\n    abstract protected function f(int|string $a, &$b): static;\n}\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5093", "text": "<?php\nenum Suit: string { case Hearts = 'H'; case Spades = 'S'; public function color(): string { return match ($this) { self::Hearts => 'Red', default => 'Black' }; } }\ninterface I { const C = 1; }\ntrait T { abstract public function t(): void; }\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5094", "text": "<?php\n$a = [1, 'b' => 2, ...$c, &$d];\n[$x, [$y, $z]] = $a;\nlist('k' => $v, , $w) = $b;\n$f = fn($x) => $x * 2;\n$g = static function () use (&$a, $b): int { return $a <=> $b; };\n$o = new class(1) extends B { public $p; };\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5096", "text": "<?php\nif ($a): echo 1; elseif ($b): echo 2; else: echo 3; endif;\nforeach ($xs as $k => [$p, $q]): endforeach;\nwhile (true) { break 2; }\nfor ($i = 0, $j = 1; $i < 10; $i++, --$j);\nswitch ($x) { case 1: case 2: goto end; default: continue; }\nend:\ntry { throw new E(); } catch (A | B $e) { } finally { }\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5097", "text": "<?php\n$x = (int) $y + @f() ?? $z ?: -1 ** 2 instanceof Foo;\n$y = $a?->b?->c() ?? A::$b::C::d();\n$z = !$a = $b and $c or $d xor $e;\nprint clone $o;\nunset($a[1], $b->c);\nglobal $g;\nstatic $s = 1;\nexit(0);\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5098", "text": "<?php\n#[Attr(1, name: 'x')]\nfunction f(#[SensitiveParameter] $p): never { throw new \\Exception(); }\n$r = f(...);\n$v = strlen(string: 'x');\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5099", "text": "<html><?php echo $title; ?></html>\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5100", "text": "<?php\necho 1 ?>\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5103", "text": "<?php\n$a = <<< E\na\nE;\n$b = <<<'E'\n\n\n    a\n\nb\nE;\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5106", "text": "<?php\n$x = <<<EOF\n  q\n  /*\n  */\n  r\n  EOF;\nf(class: 1, echo: 2);\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5143", "text": "<?php\nfunction f( {\n"}
+{"dialect": "php", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5144", "text": "<?php\n$a = [1,\n"}
+{"dialect": "php", "file": "fixtures/php/scope/php/names/property_hooks.php"}
+{"dialect": "php", "file": "fixtures/php/scope/php/variables/switches.php"}
+{"dialect": "php", "file": "fixtures/php/scope/php/names/declarations_case.php"}
+{"dialect": "php", "file": "fixtures/php/calls/php/project/other.php"}
+{"dialect": "php", "file": "fixtures/php/calls/php/project/callables.php"}
+{"dialect": "php", "file": "fixtures/php/scope/php/variables/edges.php"}
+{"dialect": "php", "file": "fixtures/php/scope/php/names/fallback.php"}
+{"dialect": "php", "file": "fixtures/php/scope/php/names/use_groups.php"}
+{"dialect": "php", "file": "fixtures/php/scope/php/variables/straight.php"}
+{"dialect": "php", "file": "fixtures/php/suppress/psalm/leaks.php"}
+{"dialect": "php", "file": "fixtures/php/suppress/phpcs/terminators.php"}
+{"dialect": "php", "file": "fixtures/php/suppress/phpcs/legacy.php"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3138", "text": "# only a comment\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3139", "text": "x = 1  # c\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3140", "text": "import os\nfrom . import (a, b,)\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3141", "text": "def f(a, /, b: int = 1, *c, d, **e) -> None:\n    \"\"\"Doc.\"\"\"\n    return [x async for x in a if x]\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3142", "text": "@dec\nclass A[T](B, metaclass=M):\n    x: list[int] | None = None\n    # c\n\n# d\ny = f'{a!r:>{w}} {b=}'\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3143", "text": "if a:\n    b\nelif c:\n    d\nelse:\n    e\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3144", "text": "try:\n    a\nexcept (A, B) as e:\n    raise C from e\nfinally:\n    pass\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3145", "text": "with (a as b, c as d):\n    pass\nwith x if y else z as w:\n    pass\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3146", "text": "match p:\n    case [1, *rest] if rest:\n        pass\n    case Point(x=0) | {'k': v}:\n        pass\n    case _:\n        pass\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3147", "text": "a, *b = c\nx = *d, e\ny = [*f]\nz = lambda: (yield)\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3148", "text": "x = not a and b or c < d is not e not in f\ny = -a ** -b | c @ d\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3149", "text": "print \"py2\", x\nexec code in ns\nx = `y`\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3151", "text": "x = 1 \\\n    + 2\n"}
+{"dialect": "python", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3154", "text": "with a as _:\n    _ =\n    b = 1\n"}
+{"dialect": "python", "file": "fixtures/python/literal/ruff/F821_26.py"}
+{"dialect": "python", "file": "fixtures/python/literal/ruff/F821_15.py"}
+{"dialect": "python", "file": "fixtures/python/literal/ruff/F524.py"}
+{"dialect": "python", "file": "fixtures/python/calls/project/pkg/asyncs.py"}
+{"dialect": "python", "file": "fixtures/python/scope/usage/F821_global_annotation_py314.py"}
+{"dialect": "python", "file": "fixtures/python/literal/ruff/F821_27.py"}
+{"dialect": "python", "file": "fixtures/python/typing/world_site/venv/lib/python3.13/site-packages/beta/__init__.py"}
+{"dialect": "python", "file": "fixtures/python/value/ruff/F601.py"}
+{"dialect": "python", "file": "fixtures/python/value/ruff/W605-each.py"}
+{"dialect": "python", "file": "fixtures/python/scope/python/except_names.py"}
+{"dialect": "python", "file": "fixtures/python/scope/usage/F821_except_builtin.py"}
+{"dialect": "python", "file": "fixtures/python/scope/python/deletions.py"}
+{"dialect": "regex", "origin": "native/crates/tests_calls/src/code_rule_dsl/regexes/tests.rs:22", "text": "^regexes-held$"}
+{"dialect": "regex", "origin": "native/crates/tests_calls/src/code_rule_dsl/regexes/tests.rs:26", "text": "^regexes-other$"}
+{"dialect": "regex", "origin": "native/crates/tests_calls/src/code_rule_dsl/regexes/tests.rs:29", "text": "("}
+{"dialect": "regex", "origin": "native/crates/tests_calls/src/code_rule_dsl/regexes/tests.rs:45", "text": "^regexes-objects$"}
+{"dialect": "regex", "origin": "native/crates/tests_calls/src/code_rule_dsl/regexes/tests.rs:64", "text": "^regexes-validated$"}
+{"dialect": "rr", "file": "fixtures/python/logic/closure-waves/waves-recursive-calls.rerail"}
+{"dialect": "rr", "file": "fixtures/packs/rr-sample/rules/rr-sample-print-call.rerail"}
+{"dialect": "rr", "file": "fixtures/python/logic/closure-waves/waves-class-ancestors.rerail"}
+{"dialect": "rr", "file": "fixtures/python/logic/closure-waves/waves-flow-returns.rerail"}
+{"dialect": "rr", "file": "fixtures/packs/rr-sample/rules/rr-sample-deprecated-call.rerail"}
+{"dialect": "rr", "file": "fixtures/packs/rr-sample/rules/lib/sample-calls.rerail"}
+{"dialect": "rr", "file": "fixtures/python/logic/closure-waves/waves-class-lambdas.rerail"}
+{"dialect": "rr", "file": "fixtures/python/logic/closure-waves/waves-nested-calls.rerail"}
+{"dialect": "rr", "file": "fixtures/python/logic/closure-waves/waves-function-awaits.rerail"}
+{"dialect": "rr", "file": "fixtures/packs/rr-sample/rules/rr-sample-assert.rerail"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3988", "text": "﻿"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3989", "text": "﻿  #![a]\nfn f() {}\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3990", "text": "// only a comment\n//! inner doc\n/// outer doc\nfn f() {}\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3991", "text": "use a::{b as c, d::*, self};\nuse ::e;\npub(crate) mod m { pub(super) struct S; }\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3992", "text": "#[derive(Debug)]\npub struct P<'a, T: Clone + 'a, const N: usize> where T: Default { pub x: &'a [T; N], y: Option<Box<dyn Fn(u8) -> u8>> }\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3993", "text": "enum E { A, B(u8, String), C { x: i32 } = 3, }\nunion U { a: u32 }\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3994", "text": "impl<T> ::std::fmt::Debug for X<T> { fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) } }\nimpl ! {}\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3995", "text": "trait T: Sized { type A: Iterator<Item = u8>; const C: u8 = 1; fn m(&mut self, _: u8) -> impl '_ + Iterator; }\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3996", "text": "fn f(x: u8) -> u8 {\n    let mut y = x as u16 + 1;\n    y <<= 2;\n    if a && let Some(z) = w { return z; }\n    match y { 0 | 1 => {} n if n > 2 => n, _ => unreachable!(), }\n}\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3997", "text": "fn g() { for c in a..*b {} x(..=100); loop { break (a, b); } let v: Vec<Vec<u8>> = vec![]; }\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3998", "text": "fn h() { let s = r#\" raw \"#; let c = 'c'; let b = b\"bytes\"; let l = |a, b: u8| -> u8 { a + b }; a.b::<T>().await?; }\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3999", "text": "macro_rules! m { ($x:expr, $($y:tt)*) => { $x + m!($($y)*) }; () => {} }\nmacro_rules! set( { $($k:expr),* } => {}; );\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4000", "text": "unsafe extern \"C\" fn v(n: i32, mut args: ...) {}\ntype F = for<'a> fn(&'a str, _) -> &'a str;\nstatic S: Option<&str> = None;\n"}
+{"dialect": "rust", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4001", "text": "#!/usr/bin/env run\nfn f<'r#a>(x: &'r#a u8) -> u8 { return { 1 }; }\n"}
+{"dialect": "rust", "file": "fixtures/rust/scope/crate/src/macros.rs"}
+{"dialect": "rust", "file": "fixtures/rust/suppress/fixtures/forbid.rs"}
+{"dialect": "rust", "file": "fixtures/rust/suppress/fixtures/expect.rs"}
+{"dialect": "rust", "file": "fixtures/rust/calls/crate/src/lib.rs"}
+{"dialect": "rust", "file": "fixtures/rust/scope/crate/src/unused.rs"}
+{"dialect": "rust", "file": "fixtures/rust/suppress/fixtures/argument.rs"}
+{"dialect": "rust", "file": "fixtures/rust/suppress/fixtures/groups.rs"}
+{"dialect": "rust", "file": "fixtures/rust/scope/crate/src/lets.rs"}
+{"dialect": "rust", "file": "fixtures/rust/calls/crate/src/util.rs"}
+{"dialect": "rust", "file": "fixtures/rust/suppress/fixtures/cfg_attr.rs"}
+{"dialect": "rust", "file": "fixtures/rust/suppress/fixtures/expression.rs"}
+{"dialect": "rust", "file": "fixtures/rust/calls/crate/src/net/tcp.rs"}
+{"dialect": "scala", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7625", "text": "// only a comment\nobject A\n"}
+{"dialect": "scala", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7626", "text": "package a.b\n\nimport c.d._\n\nclass C[T](x: T) extends D with E {\n  def f(y: Int): Int = y + 1\n}\n"}
+{"dialect": "scala", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7627", "text": "val xs = List(1, 2).map(_ * 2).filter { x => x > 1 }\n"}
+{"dialect": "scala", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7628", "text": "def g(a: Any) = a match {\n  case s: String => s.length\n  case _ => 0\n}\n"}
+{"dialect": "scala", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7629", "text": "trait T {\n  val s = s\"$x ${y + 1}\"\n  lazy val n = 0x1FL\n}\n"}
+{"dialect": "scala", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7631", "text": "class A @Inject() (x: Int)\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6007", "text": "-- a comment\nSELECT a, b AS c FROM t WHERE a = 1 AND b <> 'x' ORDER BY a DESC LIMIT 10;\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6008", "text": "select count(*), t.* from s.t as t join u on t.id = u.id left join v using (id) group by 1 having count(*) > 2;\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6009", "text": "WITH x AS (SELECT 1) SELECT * FROM x UNION ALL SELECT 2;\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6010", "text": "INSERT INTO t (a, b) VALUES (1, 'a'), (2, NULL);\nUPDATE t SET a = a + 1 WHERE b IS NOT NULL;\nDELETE FROM t WHERE a IN (1, 2);\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6011", "text": "CREATE TABLE t (id serial PRIMARY KEY, name varchar(20) NOT NULL DEFAULT '', u int REFERENCES u (id));\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6012", "text": "CREATE INDEX i ON t (a, b DESC);\nDROP TABLE IF EXISTS t;\nALTER TABLE t ADD COLUMN c text;\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6013", "text": "SELECT CASE WHEN a BETWEEN 1 AND 2 THEN 'x' ELSE 'y' END, a::text, CAST(b AS int) FROM t /* c */;\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6014", "text": "BEGIN;\nGRANT SELECT ON t TO r;\nCOMMIT;\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6015", "text": "CREATE FUNCTION f(a int) RETURNS int AS $$ SELECT a $$ LANGUAGE sql;\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6017", "text": "SET client_encoding = 'UTF8';\nSELECT pg_catalog.set_config('search_path', '', false);\n\n--\n-- Name: users; Type: TABLE\n--\n\nCREATE TABLE public.users (\n    id bigint NOT NULL,\n    email character varying DEFAULT ''::character varying NOT NULL,\n    name character varying(20),\n    created_at timestamp(6) without time zone NOT NULL\n);\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6018", "text": "CREATE SEQUENCE public.users_id_seq\n    START WITH 1\n    INCREMENT BY 1\n    NO MINVALUE\n    NO MAXVALUE\n    CACHE 1;\nALTER SEQUENCE public.users_id_seq OWNED BY public.users.id;\nALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_id_seq'::regclass);\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6019", "text": "ALTER TABLE ONLY public.users\n    ADD CONSTRAINT users_pkey PRIMARY KEY (id);\nCREATE INDEX i ON public.users USING btree (lower((email)::text));\nCREATE TRIGGER t BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.f();\nCREATE MATERIALIZED VIEW v AS SELECT 1 WITH NO DATA;\nREFRESH MATERIALIZED VIEW v;\nTRUNCATE TABLE a, b RESTART IDENTITY CASCADE;\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6021", "text": "SELECT row_number() OVER (PARTITION BY a, b ORDER BY c DESC) AS n, sum(x) OVER w FROM t WINDOW w AS (PARTITION BY z);\nSELECT sum(x) OVER (ORDER BY y ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), count(*) FILTER (WHERE x > 1) FROM t;\n"}
+{"dialect": "sql", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6022", "text": "INSERT INTO t (a, b) VALUES (1, 2) ON CONFLICT (a) DO UPDATE SET b = excluded.b WHERE t.b <> excluded.b RETURNING *;\nINSERT INTO t (a) VALUES (1) ON CONFLICT ON CONSTRAINT t_pkey DO NOTHING;\n"}
+{"dialect": "sql", "file": "fixtures/sql/scope/postgres.sql"}
+{"dialect": "sql", "file": "fixtures/sql/suppress/sqlfluff/range.sql"}
+{"dialect": "sql", "file": "fixtures/sql/suppress/sqlfluff/routine_bodies.sql"}
+{"dialect": "sql", "file": "fixtures/sql/suppress/sqlfluff/inline.sql"}
+{"dialect": "sql", "file": "fixtures/sql/suppress/sqlfluff/postgres_bodies.sql"}
+{"dialect": "sql", "file": "fixtures/sql/matcher/arguments/postgres.sql"}
+{"dialect": "swift", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7606", "text": "// only a comment\nlet x = 1\n"}
+{"dialect": "swift", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7607", "text": "import Foundation\n\nstruct S<T>: P where T: Q {\n    var a: Int = 0\n    func f(_ x: Int) -> Int { return x + 1 }\n}\n"}
+{"dialect": "swift", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7608", "text": "let c = xs.map { $0 * 2 }.filter { x in x > 1 }\n"}
+{"dialect": "swift", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7609", "text": "enum E { case a, b(Int) }\nswitch e {\ncase .a: break\ncase .b(let n): print(\"\\(n)\")\n}\n"}
+{"dialect": "swift", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:7610", "text": "class C {\n    init?() {\n        guard let y = z else { return nil }\n    }\n}\n"}
+{"dialect": "tsx", "file": "fixtures/host/mixed-repository/web/src/View.tsx"}
+{"dialect": "tsx", "file": "fixtures/ecma/scope/typescript/jsx.tsx"}
+{"dialect": "tsx", "file": "fixtures/ecma/suppress/eslint/jsx.tsx"}
+{"dialect": "tsx", "file": "fixtures/ecma/value/eslint/no-script-url.tsx"}
+{"dialect": "tsx", "file": "fixtures/ecma/scope/eslint-usage/jsx.tsx"}
+{"dialect": "typescript", "file": "fixtures/ecma/scope/typescript/undefined_bindings.ts"}
+{"dialect": "typescript", "file": "fixtures/ecma/lines/eslint/max-statements@comments.ts"}
+{"dialect": "typescript", "file": "fixtures/host/mixed-repository/web/src/app.ts"}
+{"dialect": "typescript", "file": "fixtures/ecma/lines/eslint/no-irregular-whitespace@strings.ts"}
+{"dialect": "typescript", "file": "fixtures/ecma/lines/eslint/no-inline-comments.ts"}
+{"dialect": "typescript", "file": "fixtures/ecma/lines/eslint/capitalized-comments@fix.ts"}
+{"dialect": "typescript", "file": "fixtures/ecma/value/eslint/no-self-assign.ts"}
+{"dialect": "typescript", "file": "fixtures/ecma/scope/eslint-usage/types.ts"}
+{"dialect": "typescript", "file": "fixtures/ecma/scope/typescript/parentheses.ts"}
+{"dialect": "typescript", "file": "fixtures/ecma/scope/eslint-usage/ambient.d.ts"}
+{"dialect": "typescript", "file": "fixtures/ecma/scope/typescript/infer_branches.ts"}
+{"dialect": "typescript", "file": "fixtures/ecma/lines/eslint/no-useless-concat.ts"}
+{"dialect": "uglykl", "file": "native/crates/ukl_vec/examples/explorer/block_scan.uglykl"}
+{"dialect": "uglykl", "file": "native/crates/ukl_vec/examples/explorer/fill.uglykl"}
+{"dialect": "uglykl", "file": "native/crates/ukl_vec/examples/explorer/tg_histogram.uglykl"}
+{"dialect": "uglykl", "file": "native/crates/ukl_vec/examples/explorer/group_sum.uglykl"}
+{"dialect": "uglykl", "file": "native/crates/ukl_vec/examples/explorer/tile_mma.uglykl"}
+{"dialect": "uglykl", "file": "native/crates/ukl_vec/examples/explorer/cold.uglykl"}
+{"dialect": "uglykl", "file": "native/crates/ukl_vec/examples/explorer/ballot_compact.uglykl"}
+{"dialect": "uglykl", "file": "native/crates/ukl_vec/examples/explorer/follow.uglykl"}
+{"dialect": "uglykl", "file": "native/crates/ukl_vec/examples/explorer/simd_scan.uglykl"}
+{"dialect": "uglykl", "file": "native/crates/ukl_vec/examples/explorer/count_kinds.uglykl"}
+{"dialect": "uglykl-expanded", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4794", "text": "typedef struct { uint32_t lo; uint32_t hi; uint32_t ncols; uint32_t arith[8][4]; } StageP;\n"}
+{"dialect": "uglykl-expanded", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4795", "text": "uint32_t cand_next(StageP s, uint32_t how, uint32_t q) { return how == 0u ? q + 1u : s.lo; }\n"}
+{"dialect": "uglykl-expanded", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:4796", "text": "void stage_one(StageP s, uint32_t* out) {\n  uint32_t at = 0u;\n  for (uint32_t q = s.lo; q < s.hi && at < 16u; q = cand_next(s, 0u, q)) {\n    switch (q & 3u) { case 1u: case 2u: out[at++] = q; break; default: continue; }\n  }\n}\n"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6462", "text": "<template>\r\n  <div :a :b=\"c\" @d.e.f=\"g\" #h v-on:[i].j=\"k\" v-if='x'>\r\n    x {{ y }} z\r\n  </div>\r\n</template>\r\n"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6463", "text": "﻿<template><p>a<div>b</div><br>c<ul><li>1<li>2</ul></template>\n"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6464", "text": "<template><ElTable.TableColumn :a=\"b\"/><x/><template v-slot:y=\"{ z }\"/></template>\n<script setup lang=\"ts\">\nif (a</b) {} // </scri\nconst y = 1\n</script>\n<style scoped>a{}</style>\n"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6465", "text": "<!DOCTYPE html>\n<!-- c -->\n<template>\n  <a>  x <b>y</b>\n  z\r\n  </a>\n  <p>a < b { c } d}</p>\n  <q>{{}}{{\n}}{{ a }}}</q>\n  <i x=y z = \"w\" u='' v=\"\">&amp;</i>\n</template>\n"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6466", "text": "<template><div></span></div></template>  "}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6467", "text": "<script></script> <style>x</style>"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6503", "text": "<template>\n"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6504", "text": "<div><br>"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6505", "text": "foo"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6506", "text": "<a>x\n  > y</a>"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6507", "text": "<template>{{ a </template>"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6508", "text": "</div>\n"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6509", "text": "<script />"}
+{"dialect": "vue", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:6524", "text": "<template>\n{}{}</template>\n"}
+{"dialect": "vue", "file": "fixtures/vue/language/view/fixtures/options-api.vue"}
+{"dialect": "vue", "file": "fixtures/vue/language/view/fixtures/script-setup-ts.vue"}
+{"dialect": "vue", "file": "fixtures/vue/language/view/fixtures/directives.vue"}
+{"dialect": "vue", "file": "fixtures/vue/language/view/fixtures/tsx-render.vue"}
+{"dialect": "vue", "file": "fixtures/vue/language/view/fixtures/unicode-offsets.vue"}
+{"dialect": "vue", "file": "fixtures/vue/language/view/fixtures/two-scripts.vue"}
+{"dialect": "vue", "file": "fixtures/vue/language/view/fixtures/pug-template.vue"}
+{"dialect": "vue", "file": "fixtures/vue/language/view/fixtures/template-only.vue"}
+{"dialect": "vue", "file": "fixtures/vue/language/view/fixtures/slots-and-scopes.vue"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/0/0", "text": "int"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/3/0", "text": " int"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/6/0", "text": "int "}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/137/0", "text": "x."}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/274/0", "text": "(yield y)"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/412/0", "text": "[[(c := 1) for e in f] for a in b if 1 for c in d]"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/549/0", "text": ",\n"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/687/0", "text": ",*\\async[async"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/824/0", "text": "{str:="}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/962/0", "text": "1,ifstr"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1099/0", "text": "b"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1237/0", "text": ":asyncif{1"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1374/0", "text": "#List("}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1511/0", "text": "*int,(("}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1649/0", "text": "List=ifnotstr"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1786/0", "text": ")str"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1924/0", "text": ",[notintawait "}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/2061/0", "text": "async,strstr"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/2199/0", "text": "*'x'bnot#"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/2336/0", "text": "(a async for a in b)"}
+{"dialect": "fragment-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/2474/0", "text": "lambda c=a: a"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5576", "text": "<!DOCTYPE html>\n<html lang=en>\n<head><meta charset=\"utf-8\"><title>T</title>\n<link rel=stylesheet href=a.css>\n</head>\n<body class='x y' hidden>\n<!-- a comment -->\n<p>One &amp; two &#169; &#x1F600;<br>three<p>four\n<ul><li>a<li>b</ul>\n<img src=\"a.png\" alt=\"\"/>\n<my-element data-x=1></my-element>\n</body>\n</html>\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5577", "text": "<script>if (a < b && c > d) { x = '</div>'; }</script>\n<style>p > a { color: red }</style>\n<script type=\"module\"></script>\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5578", "text": "<table><tr><td>a<td>b<tr><td>c</table>\n<dl><dt>t<dd>d<dt>u</dl>\n<select><optgroup label=a><option>1<option>2</optgroup></select>\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5579", "text": "<div><span>a</div>\n<p>x</span></p>\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5580", "text": "<html><body><p>html and body open at the end</p>\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5581", "text": "text alone &lt; &gt;\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5609", "text": "<div>\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5610", "text": "<p a=\"x>\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5611", "text": "a > b\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5612", "text": "<script>x\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5613", "text": "<!DOCTYPE>\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5614", "text": "<p>open at the end\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5615", "text": "</div>\n"}
+{"dialect": "fragment-html-element", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:5616", "text": "<%include file=\"a\"/>\n"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/scope/eslint-usage/jsx.tsx:11", "text": "<Component value={Local} />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/scope/eslint-usage/jsx.tsx:12", "text": "<div />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/scope/typescript/jsx.tsx:4", "text": "<Component.Part value={prop} other={missingValue} {...spreadMissing}>"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/scope/typescript/jsx.tsx:5", "text": "<div className={local} />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/scope/typescript/jsx.tsx:6", "text": "<MissingComponent></MissingComponent>"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/scope/typescript/jsx.tsx:7", "text": "<Component />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/scope/typescript/jsx.tsx:8", "text": "<lower.case />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/suppress/eslint/jsx.tsx:2", "text": "<div>"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/suppress/eslint/jsx.tsx:10", "text": "<span>{f}</span>"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/suppress/eslint/jsx.tsx:12", "text": "<span>{h}</span>"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/value/eslint/no-script-url.tsx:1", "text": "<a href='\\x6Aavascript:void(0)' />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/value/eslint/no-script-url.tsx:3", "text": "<a href=\"JavaScript:x\" />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/value/eslint/no-script-url.tsx:4", "text": "<a href={'\\x6Aavascript:'} />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/value/eslint/no-script-url.tsx:5", "text": "<a href={`javascript:${x}`} />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/value/eslint/no-script-url.tsx:6", "text": "<a href={`javascript:`} />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/value/eslint/no-script-url.tsx:15", "text": "<a href=\"\\u006Aavascript:\" />"}
+{"dialect": "fragment-jsx", "origin": "fixtures/ecma/value/eslint/no-script-url.tsx:16", "text": "<a href={\"\\u006Aavascript:\"} />"}
+{"dialect": "fragment-python-pattern", "origin": "packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/authored/data-layer-permission-error.rerail:2", "text": "raise PermissionError($$$ARGS)"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3138", "text": "# only a comment\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3139", "text": "x = 1  # c\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3140", "text": "import os\nfrom . import (a, b,)\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3141", "text": "def f(a, /, b: int = 1, *c, d, **e) -> None:\n    \"\"\"Doc.\"\"\"\n    return [x async for x in a if x]\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3142", "text": "@dec\nclass A[T](B, metaclass=M):\n    x: list[int] | None = None\n    # c\n\n# d\ny = f'{a!r:>{w}} {b=}'\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3143", "text": "if a:\n    b\nelif c:\n    d\nelse:\n    e\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3144", "text": "try:\n    a\nexcept (A, B) as e:\n    raise C from e\nfinally:\n    pass\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3145", "text": "with (a as b, c as d):\n    pass\nwith x if y else z as w:\n    pass\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3146", "text": "match p:\n    case [1, *rest] if rest:\n        pass\n    case Point(x=0) | {'k': v}:\n        pass\n    case _:\n        pass\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3147", "text": "a, *b = c\nx = *d, e\ny = [*f]\nz = lambda: (yield)\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3148", "text": "x = not a and b or c < d is not e not in f\ny = -a ** -b | c @ d\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3149", "text": "print \"py2\", x\nexec code in ns\nx = `y`\n"}
+{"dialect": "fragment-python-pattern", "origin": "native/crates/tests_tape/src/code_rule_dsl/tape/tests.rs:3151", "text": "x = 1 \\\n    + 2\n"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/0/0", "text": "int"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/3/0", "text": " int"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/6/0", "text": "int "}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/137/0", "text": "x."}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/274/0", "text": "(yield y)"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/412/0", "text": "[[(c := 1) for e in f] for a in b if 1 for c in d]"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/549/0", "text": ",\n"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/687/0", "text": ",*\\async[async"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/824/0", "text": "{str:="}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/962/0", "text": "1,ifstr"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1099/0", "text": "b"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1237/0", "text": ":asyncif{1"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1374/0", "text": "#List("}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1511/0", "text": "*int,(("}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1649/0", "text": "List=ifnotstr"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1786/0", "text": ")str"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/1924/0", "text": ",[notintawait "}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/2061/0", "text": "async,strstr"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/2199/0", "text": "*'x'bnot#"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/2336/0", "text": "(a async for a in b)"}
+{"dialect": "literal-annotation", "origin": "fixtures/python/literal/annotation.expected.json#/cases/2474/0", "text": "lambda c=a: a"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/1/0", "text": "plain"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/2/0", "text": "{}"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/3/0", "text": "{{}}"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/4/0", "text": "{{"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/5/0", "text": "}}"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/6/0", "text": "{"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/7/0", "text": "}"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/8/0", "text": "a}b"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/9/0", "text": "a{b"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/10/0", "text": "{0}"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/11/0", "text": "{1}{0}"}
+{"dialect": "literal-braceFormat", "origin": "fixtures/python/literal/brace.expected.json#/cases/12/0", "text": "{a}"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:2", "text": "/* eslint-disable */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:4", "text": "/* eslint-enable */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:6", "text": "/* eslint-disable test/every-name */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:8", "text": "/* eslint-enable other/rule */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:10", "text": "/* eslint-enable test/every-name */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:12", "text": "/* eslint-disable other/rule */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:14", "text": "/* eslint-disable test/every-name, other/rule -- a reason */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:21", "text": "/* eslint-disable 'test/every-name' */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:23", "text": "/* eslint-enable \"test/every-name\" */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:25", "text": "/*eslint-disable*/"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:27", "text": "/*eslint-enable -- all of them*/"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:29", "text": "/* eslint-disable test/every-name,other/rule */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:31", "text": "/* eslint-enable other/rule, test/every-name */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:33", "text": "/* eslint-disable -- only a description */"}
+{"dialect": "literal-eslintDirective", "origin": "fixtures/ecma/suppress/eslint/blocks.ts:40", "text": "/* eslint-disable undefined/rule */"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/0/identifiers/0/text", "text": "𝒞"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/0/identifiers/1/text", "text": "print"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/0/identifiers/4/text", "text": "C"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/0/identifiers/11/text", "text": "𝑪"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/0/identifiers/13/text", "text": "𝓒"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/0/identifiers/14/text", "text": "𝕮"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/0/identifiers/16/text", "text": "𝒟"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/1/identifiers/4/text", "text": "Ｃ"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/1/identifiers/5/text", "text": "ﬁle"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/1/identifiers/7/text", "text": "file"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/1/identifiers/8/text", "text": "𝐟𝐨𝐫𝐦𝐚𝐭"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/1/identifiers/10/text", "text": "format"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/1/identifiers/12/text", "text": "𝐥𝐞𝐧"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/2/identifiers/0/text", "text": "𝐨𝐬"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/2/identifiers/2/text", "text": "𝐬𝐞𝐩"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/2/identifiers/3/text", "text": "𝒮"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/2/identifiers/5/text", "text": "os"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/2/identifiers/6/text", "text": "sep"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/2/identifiers/8/text", "text": "𝐩𝐚𝐭𝐡"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/2/identifiers/9/text", "text": "S"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/3/identifiers/0/text", "text": "𝐟"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/3/identifiers/1/text", "text": "𝐤"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/3/identifiers/2/text", "text": "k"}
+{"dialect": "literal-identifierWords", "origin": "fixtures/python/identifier/cpython.expected.json#/modules/3/identifiers/3/text", "text": "𝒜"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/1/0", "text": "plain"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/2/0", "text": "%s"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/3/0", "text": "%%"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/4/0", "text": "%% %s %%"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/5/0", "text": "%"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/6/0", "text": "abc %"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/7/0", "text": "%s %"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/8/0", "text": "%(a"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/9/0", "text": "%(a)"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/10/0", "text": "%(a)s"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/11/0", "text": "%(a)s %(b)d"}
+{"dialect": "literal-percentFormat", "origin": "fixtures/python/literal/percent.expected.json#/cases/12/0", "text": "%(a(b))s"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/0/0", "text": "/** */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/1/0", "text": "/**\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/2/0", "text": "/** @var int */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/3/0", "text": "/** @var int $a */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/4/0", "text": "/** @param int $a */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/5/0", "text": "/**\n * Summary.\n *\n * Description\n * on lines.\n *\n * @param int $a\n * @return void\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/6/0", "text": "/**\r\n * Windows.\r\n * @param int $a\r\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/329/0", "text": "/** @param list{int, string} $list */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/658/0", "text": "/**\n * Summary.\n *\n * @psalm-return T\n * @return void\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/987/0", "text": "/**\n * @property Foo<covariant Foo::*, *>[] $this\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/1316/0", "text": "/**\n * @template T of Foo::BAR[]\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/1645/0", "text": "/**\n * | bar\n * @method static foo(static $a = 1) \n * @phpstan-return Foo<covariant Foo, *>\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/1974/0", "text": "/**\n * @psalm-param 1 ...$rest*/"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/2303/0", "text": "/**\n @return -2.5 {@see x}\n * @inline\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/2632/0", "text": "/**\n * @phpstan-assert object{a: true}[Foo::BAR|'a']&int $value\n * @custom {@see x}\n * @property Foo<covariant true[], *>&list &$ref\n * @throws array{a: ?object{a: static}}\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/2961/0", "text": "/**\n * @Foo(a={1, 2}) Description.\n * @phpstan-assert object{a: (T is not Foo ? Foo : null)|?value-of<T>} $value\n * @template T of ?value-of<T>\n * @param ?array $value \n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/3290/0", "text": "/**\n * @psalm-param -2.5 $a\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/3619/0", "text": "/**\n * @return \"b\"[]|\\Foo\\Bar @inline\n * @throws iterable<object|(T is 'a' ? string : \\Foo\\Bar), \"b\">\n * @phpstan-type Alias $this\n */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/3948/0", "text": "/** ofe.param\r?\t {Zthis0\u000b\u000b */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/4277/0", "text": "/** ofZ![]??!x\u000b&'\n * ofreturn&\"\\_.+ */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/4606/0", "text": "/** )} */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/4935/0", "text": "/** =of|  */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/5264/0", "text": "/** .['\n * \n\u000b */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/5593/0", "text": "/** >!of\\\té>x/1 */"}
+{"dialect": "literal-phpDoc", "origin": "fixtures/php/literal/phpdoc.expected.json#/cases/5922/0", "text": "/** Zevar]?\u000b\t[*\n */"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/1/0", "text": "plain"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/2/0", "text": "%s"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/3/0", "text": "%%"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/4/0", "text": "%% %s %%"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/5/0", "text": "%"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/6/0", "text": "abc %"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/277/0", "text": "xs"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/555/0", "text": "l$zzc"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/833/0", "text": "lX2éa%*e"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/1110/0", "text": " xoX9%%za"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/1388/0", "text": "uc9h.$"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/1666/0", "text": "xb"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/1944/0", "text": "$o2xe%%*fe"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/2221/0", "text": "%hFq12%"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/2499/0", "text": "ui%X"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/2777/0", "text": "%oa*fo"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/3054/0", "text": "-b.%%Ggzx"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/3332/0", "text": "%sc0+%%fs"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/3610/0", "text": "1-bs"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/3888/0", "text": "o%%e*z%c%"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/4165/0", "text": "*e-e-%"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/4443/0", "text": "zX .%edh"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/4721/0", "text": "ihe9io%"}
+{"dialect": "literal-printfFormat", "origin": "fixtures/php/literal/printf.expected.json#/cases/4999/0", "text": "s'i%%2"}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/value/ast-dump/cpython.expected.json#/cases/16/source", "text": "f\"value={a!r}; {b:03d}; {c=}\""}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/value/ast-dump/cpython.expected.json#/cases/16/source", "text": ":03d"}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/value/ast-dump/cpython.expected.json#/cases/28/source", "text": "f\"{self.path}:{self.line}: {self.code} {self.message!r}\""}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/value/ast-dump/cpython.expected.json#/cases/28/source", "text": "f\"call to {name}()\""}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F401_strings.py:43", "text": "f\"{'statistics'}\""}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F50x.py:36", "text": "f\"hello {name}\""}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F50x_parenthesized.py:14", "text": "f\"%(a)s\""}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F50x_parenthesized.py:15", "text": "f\"%s %s\""}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F52x_parenthesized.py:9", "text": "f\"{{}}\""}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F52x_parenthesized.py:10", "text": "f\"{{a}}\""}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F821_0.py:87", "text": "f'{B}'"}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F821_0.py:89", "text": "f'B'"}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F821_0.py:92", "text": "f'{A:{B}}'"}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F821_0.py:93", "text": "f'{A:{f\"{B}\"}}'"}
+{"dialect": "literal-pythonFString", "origin": "fixtures/python/literal/ruff/F821_14.py:7", "text": "f\"i{x}nt\""}
+{"dialect": "literal-regex", "origin": "native/crates/tests_calls/src/code_rule_dsl/regexes/tests.rs:22", "text": "^regexes-held$"}
+{"dialect": "literal-regex", "origin": "native/crates/tests_calls/src/code_rule_dsl/regexes/tests.rs:26", "text": "^regexes-other$"}
+{"dialect": "literal-regex", "origin": "native/crates/tests_calls/src/code_rule_dsl/regexes/tests.rs:29", "text": "("}
+{"dialect": "literal-regex", "origin": "native/crates/tests_calls/src/code_rule_dsl/regexes/tests.rs:45", "text": "^regexes-objects$"}
+{"dialect": "literal-regex", "origin": "native/crates/tests_calls/src/code_rule_dsl/regexes/tests.rs:64", "text": "^regexes-validated$"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/0/src", "text": "{}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/1/src", "text": "{} {}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/2/src", "text": "{1} {0}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/3/src", "text": "{0} {0} {}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/4/src", "text": "{} {1} {}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/5/src", "text": "{a} {b}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/6/src", "text": "{b} {a}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/7/src", "text": "{} {x}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/8/src", "text": "{x} {}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/9/src", "text": "{x}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/10/src", "text": "{x} {y}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/13/src", "text": "{x:?}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/14/src", "text": "{x:>5}|"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/16/src", "text": "{0} {a}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/17/src", "text": "{0} {1}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/18/src", "text": "{1}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/19/src", "text": "{a} {0}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/21/src", "text": "{a}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/23/src", "text": "{:w$}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/24/src", "text": "{:5}|"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/25/src", "text": "{:w$}|"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/26/src", "text": "{:1$}|"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/27/src", "text": "{0:1$}|"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/28/src", "text": "{:>1$}|"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/29/src", "text": "{:w$.p$}|"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/32/src", "text": "{1:1$}|"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/33/src", "text": "{:1$}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/34/src", "text": "{:5$}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/35/src", "text": "{:0$}|"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/36/src", "text": "{:.*}|"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/37/src", "text": "{:.*} {}"}
+{"dialect": "literal-rustFormat", "origin": "fixtures/rust/matcher/format_args/rust.cases.json#/cases/38/src", "text": "{1:.*}|"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/1/0", "text": "plain"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/2/0", "text": "%d"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/3/0", "text": "%%"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/4/0", "text": "%% %d %%"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/5/0", "text": "%"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/6/0", "text": "abc %"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/277/0", "text": "[1x"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/555/0", "text": "ué[s*gc"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/833/0", "text": "1$%ss1"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/1110/0", "text": "1%l"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/1388/0", "text": "%n]n"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/1666/0", "text": "déhzé$"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/1944/0", "text": "c2%**%"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/2221/0", "text": " f2euDsz"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/2499/0", "text": "%^z%oe%1*"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/2777/0", "text": "$%% $$sé%%ns"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/3054/0", "text": "é2xD$xfsu"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/3332/0", "text": "$Ls"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/3610/0", "text": "%]"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/3888/0", "text": "u%h"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/4165/0", "text": "fxdx0%%2%"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/4443/0", "text": "anL2sxuél"}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/4721/0", "text": "un0% fh["}
+{"dialect": "literal-scanfFormat", "origin": "fixtures/php/literal/scanf.expected.json#/cases/4999/0", "text": "%*%e2xuz"}

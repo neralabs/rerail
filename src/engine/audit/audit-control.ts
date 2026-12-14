@@ -340,7 +340,17 @@ function writerEnded(owner: OwnedOpenSession, live: (processId: number) => boole
 export class SqliteAuditControlStore {
   readonly path: string;
   readonly #database: RerailDatabase;
-  constructor(databasePath: string, database?: RerailDatabase) { this.path = databasePath; this.#database = database ?? openRerailDatabase(databasePath); }
+  readonly #ownsDatabase: boolean;
+  readonly #dataVersionQuery: { get(): number | undefined };
+
+  constructor(databasePath: string, database?: RerailDatabase, ownership: "owned" | "borrowed" = "owned") {
+    this.path = databasePath;
+    this.#ownsDatabase = database === undefined || ownership === "owned";
+    this.#database = database ?? openRerailDatabase(databasePath);
+    this.#dataVersionQuery = this.#database.$client
+      .prepare<[], number>("SELECT (SELECT data_version FROM pragma_data_version()) + total_changes()")
+      .pluck();
+  }
 
   /**
    * `work` in one transaction, which no lock wait of this thread's takes the lock during (`apartFromLockWaits`): each
@@ -352,11 +362,11 @@ export class SqliteAuditControlStore {
   }
 
   /**
-   * SQLite's `PRAGMA data_version` on this store's connection: it changes when any other connection commits to the
-   * database, and stays put otherwise, so a poller can tell that nothing it reads here changed without reading it.
+   * SQLite's `data_version` misses writes through this connection. Include its row changes so another store sharing
+   * the connection can wake the poller too. A rolled-back change can cause an extra read.
    */
   dataVersion(): number {
-    return z.number().int().parse(this.#database.$client.pragma("data_version", { simple: true }));
+    return z.number().int().parse(this.#dataVersionQuery.get());
   }
 
   /**
@@ -894,6 +904,6 @@ export class SqliteAuditControlStore {
   }
   close(): void {
     this.#records?.close();
-    this.#database.$client.close();
+    if (this.#ownsDatabase) this.#database.$client.close();
   }
 }

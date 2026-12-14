@@ -43,7 +43,7 @@
 // ---- files -------------------------------------------------------------------------------------------------------
 // definition_file(d): typescript-eslint's isDefinitionFile, on the lower-cased file name.
 //   a.d.ts   a.D.MTS   a.d.css.ts       yes;     a.ts   d.ts       no
-.decl definition_file(d: number)
+.decl definition_file(d: doc)
 definition_file(d) :- file_name(d, f), match("(?i).*\\.d\\.(ts|cts|mts|.*\\.ts)", f).
 
 // ---- namespaces and modules --------------------------------------------------------------------------------------
@@ -131,6 +131,8 @@ heritage_ref(r) :- type_ref(r, _), heritage(r).
 type_global(r, x) :- type_ref(r, x), !ref_site(r, _), !type_bound(r, x).
 .decl type_bound(r: node, x: symbol)  // a type parameter, infer or enum/namespace around r declares x
 type_bound(r, x) :- type_ref(r, x), type_binder(o, x), within(r, o).
+.shape within bound r
+.shape type_binder bound o, x
 .decl type_binder(o: node, x: symbol)  // o is the region where the type name x it declares is visible
 type_binder(o, x) :- kind(p, "type_parameter"), field(p, "name", n), text(n, x), child(tp, p, _), child(o, tp, _).
 type_binder(o, x) :- kind(i, "infer_type"), child(i, n, 0), text(n, x), nearest(i, o, "conditional_type").

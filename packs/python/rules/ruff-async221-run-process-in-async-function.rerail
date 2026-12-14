@@ -1,4 +1,5 @@
 .policy "ruff-async221-run-process-in-async-function" revision 2
+.engine "0.3.0"
 .description "Don't run processes with subprocess.run, os.system or other blocking process calls inside async functions; they block the event loop until the process exits."
 .language python
 .mode steer
@@ -24,14 +25,14 @@ async_api_target(q) :- async_runs(q).
 async_api_target(q) :- async_spawn(q).
 .decl async_argument_demand(c: node)
 async_argument_demand(c) :- async_blocking_demand(c,_,q), async_spawn(q).
-.decl async_argument(c: node,i: number,k: symbol,spread: symbol,v: node)
+.decl async_argument(c: node,i: number,k: symbol,spread: symbol,v: node) no_inline
 async_argument(c,i,k,s,v) :- python_arguments(c,i,k,s,v,async_argument_demand).
 .decl async_mode_arg(c: node,a: node)
 async_mode_arg(c,a) :- async_argument(c,_,"mode","none",a).
 async_mode_arg(c,a) :- async_argument(c,0,"","none",a), !async_argument(c,_,"mode",_,_).
 .decl async_mode_demand(n: node)
 async_mode_demand(n) :- async_mode_arg(_,n).
-.decl async_mode_value(n: node,v: node)
+.decl async_mode_value(n: node,v: node) no_inline
 async_mode_value(n,v) :- python_assigned(n,v,async_mode_demand).
 .decl async_mode_value_demand(v: node)
 async_mode_value_demand(v) :- async_mode_value(_,v).

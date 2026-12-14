@@ -1,4 +1,5 @@
 .policy "next-no-head-element" revision 2
+.engine "0.3.0"
 .description "Use the Head component from next/head instead of a raw head element outside the app directory; Next.js manages the page head itself."
 .language typescript
 .mode steer

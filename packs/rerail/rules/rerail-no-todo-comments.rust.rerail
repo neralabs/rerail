@@ -1,4 +1,5 @@
 .policy "rerail-no-todo-comments" revision 1
+.engine "0.3.0"
 .description "Ban TODO, FIXME, XXX and to-do comments in repository code; implement the deferred work or tell the user why it could not be done."
 .language rust
 .mode steer
@@ -15,11 +16,11 @@
 rust_comment(c) :- kind(c, "line_comment").
 rust_comment(c) :- kind(c, "block_comment").
 
-.decl prose_follower(w: span)
+.decl prose_follower(w: match)
 prose_follower(w) :- bare_candidate(_, _, _, w),
     match("(?i:and|or|comments?|items?|lines?|lists|markers?|notes?|reports?|tags?|counts?|means?)", w).
 
-.decl bare_candidate(c: node, m: span, k: number, w: span)
+.decl bare_candidate(c: node, m: match, k: number, w: match)
 bare_candidate(c, M, 1, W) :- rust_comment(c),
     match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
 bare_candidate(c, M, 2, W) :- rust_comment(c),
@@ -31,7 +32,7 @@ bare_candidate(c, M, 3, W) :- rust_comment(c),
 bare_candidate(c, M, 4, W) :- rust_comment(c),
     match("(?s)(?:.*\\n)?[^\\n]*(?:[:,][ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)[ \\t]+(?<W>[A-Za-z]+)(?:[^A-Za-z].*|\\z)", c).
 
-.decl todo_comment(c: node, m: span, k: number)
+.decl todo_comment(c: node, m: match, k: number)
 todo_comment(c, M, k) :- bare_candidate(c, M, k, W), !prose_follower(W).
 todo_comment(c, M, 5) :- rust_comment(c),
     match("(?s)(?:.*\\n)?[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*(?<M>TODO|FIXME|XXX|TO[- ]DO)(?:[.!]?[ \\t]*(?:\\*+/)?[ \\t]*(?:\\n|$)|[ \\t]+[^A-Za-z \\t\\n].*)", c).
@@ -48,9 +49,9 @@ todo_comment(c, M, 7) :- rust_comment(c),
 todo_comment(c, M, 8) :- rust_comment(c),
     match("(?s)(?:.*\\n)?(?:[ \\t]*(?:/[/*!]*|\\*+)?[ \\t]*(?:[-*][ \\t]+)?[\\[(@]?[ \\t]*|[^\\n]*(?:(?:[.;:!?,]|--|—|–)[ \\t]+[\\[(@]?|[ \\t][(\\[])[ \\t]*)(?<M>(?i:to[- ]do))(?:\\([^)\\n]*\\))?[ \\t]*:.*", c).
 
-.violation TODO_COMMENT(at: span) "Actually implement the thing you've marked as to be done later (or tell the user why you couldn't), then remove this comment. Do not leave deferred-work markers (TODO, FIXME, XXX, to-do) or reword them to slip past the check."
-TODO_COMMENT(M) :- todo_comment(c, M, k), line(M, l),
-    k = min j : { todo_comment(c, M2, j), line(M2, l) }.
+.violation TODO_COMMENT(at: match) "Actually implement the thing you've marked as to be done later (or tell the user why you couldn't), then remove this comment. Do not leave deferred-work markers (TODO, FIXME, XXX, to-do) or reword them to slip past the check."
+TODO_COMMENT(M) :- todo_comment(c, M, k), match_line_number(M, l),
+    k = min j : { todo_comment(c, M2, j), match_line_number(M2, l) }.
 
 .test catches_rust_todo_variants exactly
     .fixture "native/src/example.rs" ```

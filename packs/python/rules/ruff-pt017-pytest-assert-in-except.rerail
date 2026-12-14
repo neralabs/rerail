@@ -1,4 +1,5 @@
 .policy "ruff-pt017-pytest-assert-in-except" revision 2
+.engine "0.3.0"
 .description "Assert on an exception with pytest.raises instead of inside an except block; the test silently passes when nothing is raised."
 .language python
 .mode steer

@@ -14,14 +14,10 @@
 //! The functions the header declares and randomforest_recursive.cc defines are re-exported from
 //! randomforest_recursive.rs as they are translated.
 
-use crate::bucket::BucketListRef;
 use crate::fixed_point_accum::FixedPointAccum32;
-use crate::memory_region::FrozenMemoryRegionT;
-use crate::randomforest_types::{
-    IndexedPartitionSplit, PartitionIndex, PartitionInfo, PartitionSplit, PartitionSplitDirection, RowPartitionInfo, Rows, TreeDepthInfo, TreeTrainingInfo, UpdateWorkEntry, WeightFormat, W, RowWeights, SplitCriterion, in_category_set, FEATURE_KIND_ORDINAL, FEATURE_KIND_SUBSETS,
-};
-use std::ops::Range;
+use crate::randomforest_types::{SplitCriterion, W};
 
+#[cfg(test)]
 pub use crate::randomforest_recursive::{choose_split_kernel, decode_rows, test_feature_kernel, test_feature_kernel_cpu, test_feature_number, BucketSource, RowSource};
 
 pub const SQRT3_MULT_BEFORE: f32 = 65536.0;
@@ -65,6 +61,18 @@ pub fn variance_fixed(w: &W) -> i64 {
     let (f, t) = (w.v[0].rep as i64, w.v[1].rep as i64);
     if f + t <= 0 { 0 } else { f * t / (f + t) }
 }
+
+/// Hand-coded CPU mirrors of the training kernels, retired from production now that UglyKL CPU AOT/JIT runs
+/// every training kernel; kept under `#[cfg(test)]` solely as reference oracles for kernel parity tests.
+#[cfg(test)]
+mod host_oracle {
+use super::*;
+use crate::bucket::BucketListRef;
+use crate::memory_region::FrozenMemoryRegionT;
+use crate::randomforest_types::{
+    IndexedPartitionSplit, PartitionIndex, PartitionInfo, PartitionSplit, PartitionSplitDirection, RowPartitionInfo, Rows, TreeDepthInfo, TreeTrainingInfo, UpdateWorkEntry, WeightFormat, RowWeights, in_category_set, FEATURE_KIND_ORDINAL, FEATURE_KIND_SUBSETS,
+};
+use std::ops::Range;
 
 /// A feature's bucket list, out of all the features' bucket data.
 fn feature_buckets<'a>(f: usize, all_bucket_data: &'a [u32], bucket_data_offsets: &[u32], bucket_numbers: &[u32], bucket_entry_bits: &[u32]) -> BucketListRef<'a> {
@@ -619,10 +627,15 @@ pub const HOST_KERNELS: &[KernelSpec] = &[
         ],
     },
 ];
+}
+
+#[cfg(test)]
+pub use host_oracle::*;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::randomforest_types::*;
     use crate::bucket::WritableBucketList;
     use crate::memory_region::MemorySerializer;
     use crate::randomforest_types::{RowWriter, WeightEncoder};

@@ -16,7 +16,7 @@
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
 import { data, ui, sinceFor, setScope, pagedList, packById, panelRuleId, keepRestoredDates } from "./state.js";
 import { toStoredRules } from "./derive.js";
-import { findingsOwner, historyRuleId } from "./history-model.js";
+import { findingsOutcome, findingsOwner, historyRuleId } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
 import { failed } from "./format.js";
 
@@ -626,6 +626,20 @@ async function loadNextPage(name, field) {
   return true;
 }
 
+function historyPageKey(id, since, outcome, attribution) {
+  const only = attribution === null ? "" : `&attribution=${encodeURIComponent(attribution)}`;
+  const selected = outcome === null ? "" : `&outcome=${encodeURIComponent(outcome)}`;
+  return `/api/violations?since=${since}&ruleId=${encodeURIComponent(id)}${only}${selected}&limit=${FINDINGS_PAGE}${historyFilter()}`;
+}
+
+/** History: the first page for the selected rule and filter, independent of the rest of a poll. */
+export async function readHistoryRule(since = sinceFor()) {
+  const id = historyRuleId();
+  if (id === null) return false;
+  const key = historyPageKey(id, since, findingsOutcome(), ui.histAttribution), owner = findingsOwner(id);
+  return loadFirstPage("findings", "violations", key, owner);
+}
+
 /** History: the next page of the shown rule's violations. */
 export const loadMoreFindings = () => loadNextPage("findings", "violations");
 
@@ -839,12 +853,7 @@ const NEEDS = {
   packs: () => loadPacks(),
   activity: since => [loadActivity(since, "activity"), since === 0 ? false : loadActivity(0, "activityAll")],
   recentSessions: since => loadRecentSessions(since),
-  findings: since => {
-    const ruleId = historyRuleId();
-    const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
-    return ruleId === null ? [] : loadFirstPage("findings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${historyFilter()}`, findingsOwner(ruleId));
-  },
+  findings: readHistoryRule,
   ruleFindings: since => {
     const ruleId = panelRuleId();
     return ruleId === null ? [] : loadFirstPage("ruleFindings", "violations",

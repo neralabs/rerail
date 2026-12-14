@@ -1,4 +1,5 @@
 .policy "celery-practice-dispatch-before-commit" revision 1
+.engine "0.3.0"
 .description "Send Celery tasks after the SQLAlchemy session commits, not between a write and its commit, so the worker never reads rows that are not committed yet."
 .language python
 .mode steer
@@ -76,10 +77,8 @@ DispatchBeforeCommit(at, w, "after a write inside `with ….begin()`, which comm
 // 3. the caller commits (dbc_cc_q, by the send's term).
 DispatchBeforeCommit(at, w, "after a session write its caller commits") :- dbc_send_at(at, _, w, sq, sk),
     dbc_holds(sq, sk), pt_tm(at, att), dbc_cc_q(att), dbc_reported(at).
-// 4. a flush-time event listener, registered by its decorator (dbc_listener) or by `event.listen(...)` in any file
+// 4. a flush-time event listener, registered by its decorator or by `event.listen(...)` in any file
 // (dbc_listener_q, by its symbol). One report per send, however many events the listener is registered for.
-DispatchBeforeCommit(at, w, "in a flush-time SQLAlchemy event listener") :- dbc_listener(f), dbc_send_at(at, f, w, sq, sk),
-    dbc_holds(sq, sk), dbc_reported(at).
 DispatchBeforeCommit(at, w, "in a flush-time SQLAlchemy event listener") :- dbc_send_at(at, f, w, sq, sk),
     dbc_holds(sq, sk), qualname(f, fq), dbc_listener_q(fq), dbc_reported(at).
 .decl dbc_reported(at: node)
@@ -90,7 +89,7 @@ dbc_reported(at) :- docof(at, d), !cel_test_doc(d), !cel_django_doc(d).
 // attribute x to a column: dbc_colq), "dbc_sends" (run function q sends a task when called, and is no task itself:
 // dbc_sends_q). It spans files on purpose (a model's columns are declared in its bases' modules, a helper that
 // sends in another module); symbols alone: cross_file.
-.decl dbc_holds(q: symbol, k: symbol) cross_file
+.decl dbc_holds(q: symbol, k: symbol) cross_file staged
 dbc_holds(q, k) :- cel_is(q, k).
 dbc_holds(q, k) :- dbc_colq(q, x), cel_is(q, "sa_model"), k = cat("dbc_col:", x).
 dbc_holds(gq, "dbc_sends") :- dbc_sends_q(gq), !cel_is(gq, "task").
@@ -114,15 +113,15 @@ dbc_tx_session(b, s, nq, nk) :- dbc_tx_item(b, v), (v0 = v ; (kind(v, "as_patter
     sa_session(u, nq, nk), text(u, s).
 // dbc_tx_known_t(b): the block whose body has term b runs on a session the engine names. A fact over terms, as each
 // file states its blocks' candidates (dbc_tx_cand_t), their needs met.
-.decl dbc_tx_known_t(b: symbol)
-dbc_tx_known_t(bt) :- dbc_tx_cand_t(bt, nq, nk), cel_is(nq, nk).
-.decl dbc_tx_cand_t(b: symbol, nq: symbol, nk: symbol)
-dbc_tx_cand_t(bt, nq, nk) :- dbc_tx_session(b, _, nq, nk), pt_tm(b, bt).
+.decl dbc_tx_known_t(b: symbol) cross_file staged
+dbc_tx_known_t(bt) :- dbc_tx_cand_t(_, bt, nq, nk), cel_is(nq, nk).
+.decl dbc_tx_cand_t(d: doc, b: symbol, nq: symbol, nk: symbol)
+dbc_tx_cand_t(d, bt, nq, nk) :- dbc_tx_session(b, _, nq, nk), pt_tm(b, bt), docof(b, d).
 // dbc_sname(s): s spells a session somewhere in the run (sa_session's candidates, their needs met).
-.decl dbc_sname(s: symbol)
-dbc_sname(s) :- dbc_sname_t(s, nq, nk), cel_is(nq, nk).
-.decl dbc_sname_t(s: symbol, nq: symbol, nk: symbol)
-dbc_sname_t(s, nq, nk) :- sa_session(e, nq, nk), text(e, s).
+.decl dbc_sname(s: symbol) cross_file 
+dbc_sname(s) :- dbc_sname_t(_, s, nq, nk), cel_is(nq, nk).
+.decl dbc_sname_t(d: doc, s: symbol, nq: symbol, nk: symbol)
+dbc_sname_t(d, s, nq, nk) :- sa_session(e, nq, nk), text(e, s), docof(e, d).
 
 // ---- writes ------------------------------------------------------------------------------------------------------
 // A write is what the session sends at its next flush: a session call (sa_write: add, delete, merge, flush, bulk_*,
@@ -140,15 +139,15 @@ dbc_col_fn_q("sqlalchemy.Column"). dbc_col_fn_q("sqlalchemy.schema.Column"). dbc
 dbc_col_fn_q("sqlmodel.Field"). dbc_col_fn_q("sqlmodel.Relationship").
 .decl dbc_col_fn_flask(m: symbol)
 dbc_col_fn_flask("Column"). dbc_col_fn_flask("relationship"). dbc_col_fn_flask("column_property").
-.decl dbc_colq(q: symbol, x: symbol) cross_file
-dbc_colq(q, x) :- dbc_col_here(q, x, nq, nk), cel_is(nq, nk).
-dbc_colq(q, x) :- dbc_col_base(q, b), dbc_colq(b, x).
-.decl dbc_col_here(q: symbol, x: symbol, nq: symbol, nk: symbol)
-dbc_col_here(q, x, nq, nk) :- dbc_class_field(c, x, a), class_def(c, q), dbc_col_value(a, nq, nk).
-dbc_col_here(q, x, "", "") :- dbc_class_field(c, x, a), class_def(c, q), field(a, "type", _),
-    class_base(c, "sqlmodel.SQLModel"), sa_table_kw(c).
-.decl dbc_col_base(q: symbol, b: symbol)
-dbc_col_base(q, b) :- class_def(c, q), cel_class_base(c, b).
+.decl dbc_colq(q: symbol, x: symbol) cross_file 
+dbc_colq(q, x) :- dbc_col_here(_, q, x, nq, nk), cel_is(nq, nk).
+dbc_colq(q, x) :- dbc_col_base(_, q, b), dbc_colq(b, x).
+.decl dbc_col_here(d: doc, q: symbol, x: symbol, nq: symbol, nk: symbol)
+dbc_col_here(d, q, x, nq, nk) :- dbc_class_field(c, x, a), class_def(c, q), dbc_col_value(a, nq, nk), docof(c, d).
+dbc_col_here(d, q, x, "", "") :- dbc_class_field(c, x, a), class_def(c, q), field(a, "type", _),
+    class_base(c, "sqlmodel.SQLModel"), sa_table_kw(c), docof(c, d).
+.decl dbc_col_base(d: doc, q: symbol, b: symbol)
+dbc_col_base(d, q, b) :- class_def(c, q), cel_class_base(c, b), docof(c, d).
 // dbc_class_field(c, x, a): assignment a (annotated or not) in class c's body binds x.
 .decl dbc_class_field(c: node, x: symbol, a: node)
 dbc_class_field(c, x, a) :- kind(c, "class_definition"), field(c, "body", bd), child(bd, st, _),
@@ -209,18 +208,18 @@ dbc_write(w, f, s, nq, nk, "", "") :- sa_write(w, nq, nk), dbc_own(w, f), sa_ses
 dbc_write(a, f, s, nq, nk, q, ck) :- (kind(a, "assignment") ; kind(a, "augmented_assignment")), field(a, "left", l),
     attr_of(l, o, c), unparen(o, u), kind(u, "identifier"), text(u, x), dbc_own(a, f), dbc_bound_row(f, x, s, q, nq, nk),
     ck = cat("dbc_col:", c).
-.decl dbc_write_c(w: node, f: node, s: symbol)
+.decl dbc_write_c(w: node, f: node, s: symbol) no_inline
 dbc_write_c(w, f, s) :- dbc_write(w, f, s, _, _, _, _).
 .decl dbc_commit(k: node, f: node, s: symbol, nq: symbol, nk: symbol)
 dbc_commit(k, f, s, nq, nk) :- sa_commit(k, nq, nk), dbc_own(k, f), sa_session_call(k, o, _, nq, nk), text(o, s).
-.decl dbc_commit_c(k: node, f: node, s: symbol)
+.decl dbc_commit_c(k: node, f: node, s: symbol) no_inline
 dbc_commit_c(k, f, s) :- dbc_commit(k, f, s, _, _).
 // dbc_commits_q(f): def f (by symbol) commits some session. A fact over symbols, from each file's commits
 // (dbc_commit_need), their needs met.
-.decl dbc_commits_q(f: symbol)
-dbc_commits_q(fq) :- dbc_commit_need(fq, nq, nk), cel_is(nq, nk).
-.decl dbc_commit_need(f: symbol, nq: symbol, nk: symbol)
-dbc_commit_need(fq, nq, nk) :- dbc_commit(_, f, _, nq, nk), pt_def(f, fq).
+.decl dbc_commits_q(f: symbol) cross_file 
+dbc_commits_q(fq) :- dbc_commit_need(_, fq, nq, nk), cel_is(nq, nk).
+.decl dbc_commit_need(d: doc, f: symbol, nq: symbol, nk: symbol)
+dbc_commit_need(d, fq, nq, nk) :- dbc_commit(_, f, _, nq, nk), pt_def(f, fq), docof(f, d).
 
 // ---- paths -----------------------------------------------------------------------------------------------------
 // Statement order (`earlier`) is the base; these take out pairs no path runs in that order.
@@ -282,23 +281,23 @@ dbc_send_at(s, f, cat("`", cat(x, "()`")), nq, nk) :- dbc_send(s, nq, nk), dbc_o
     text(e, x).
 dbc_send_at(c, f, cat("`", cat(x, "()` (it sends a task)")), gq, "dbc_sends") :- call_target(c, gq), dbc_own(c, f),
     split_dot(gq, _, x).
-.decl dbc_send_at_c(at: node, f: node)
+.decl dbc_send_at_c(at: node, f: node) no_inline
 dbc_send_at_c(at, f) :- dbc_send_at(at, f, _, _, _).
 // dbc_sends_q(g): calling g (by symbol) sends a task: g's own body sends, or calls a function that does, with no
 // commit of g's on the way (that commit would have committed the caller's writes first). Each file states its
 // functions' sends (dbc_send_own_t) and the commits before them (dbc_cb_cand_t), by the send's term; the walk over
 // the call graph is by symbol (cross_file).
-.decl dbc_sends_q(g: symbol) cross_file
-dbc_sends_q(gq) :- dbc_send_own_t(gq, nt, nq, nk), nk != "dbc_sends", cel_is(nq, nk), !dbc_cb_t(nt).
-dbc_sends_q(gq) :- dbc_send_own_t(gq, nt, hq, "dbc_sends"), dbc_sends_q(hq), !dbc_cb_t(nt).
-.decl dbc_send_own_t(g: symbol, n: symbol, nq: symbol, nk: symbol)
-dbc_send_own_t(gq, nt, nq, nk) :- dbc_send_at(n, g, _, nq, nk), pt_def(g, gq), pt_tm(n, nt).
+.decl dbc_sends_q(g: symbol) cross_file 
+dbc_sends_q(gq) :- dbc_send_own_t(_, gq, nt, nq, nk), nk != "dbc_sends", cel_is(nq, nk), !dbc_cb_t(nt).
+dbc_sends_q(gq) :- dbc_send_own_t(_, gq, nt, hq, "dbc_sends"), dbc_sends_q(hq), !dbc_cb_t(nt).
+.decl dbc_send_own_t(d: doc, g: symbol, n: symbol, nq: symbol, nk: symbol)
+dbc_send_own_t(d, gq, nt, nq, nk) :- dbc_send_at(n, g, _, nq, nk), pt_def(g, gq), pt_tm(n, nt), docof(n, d).
 // dbc_cb_t(n): a commit of the function runs on the way to the send or call with term n.
-.decl dbc_cb_t(n: symbol)
-dbc_cb_t(nt) :- dbc_cb_cand_t(nt, kq, kk), cel_is(kq, kk).
-.decl dbc_cb_cand_t(n: symbol, kq: symbol, kk: symbol)
-dbc_cb_cand_t(nt, kq, kk) :- dbc_commit(k, f, _, kq, kk), dbc_send_at_c(n, f), earlier(k, n), !dbc_unreach(k, n),
-    pt_tm(n, nt).
+.decl dbc_cb_t(n: symbol) cross_file 
+dbc_cb_t(nt) :- dbc_cb_cand_t(_, nt, kq, kk), cel_is(kq, kk).
+.decl dbc_cb_cand_t(d: doc, n: symbol, kq: symbol, kk: symbol)
+dbc_cb_cand_t(d, nt, kq, kk) :- dbc_commit(k, f, _, kq, kk), dbc_send_at_c(n, f), earlier(k, n), !dbc_unreach(k, n),
+    pt_tm(n, nt), docof(n, d).
 
 // ---- 3. the caller commits ---------------------------------------------------------------------------------------
 // The session is followed through each call: a callee's session parameter is the caller's argument for it; a session
@@ -306,78 +305,78 @@ dbc_cb_cand_t(nt, kq, kk) :- dbc_commit(k, f, _, kq, kk), dbc_send_at_c(n, f), e
 // its symbol, a call and the send by their terms. Each file states its functions' pending sends (dbc_pend_t), its
 // calls (dbc_call_q) and their arguments (dbc_kwarg_t, dbc_posarg_t), its defs' parameters (dbc_param_q,
 // dbc_param_pos_q, dbc_method_q), and what follows each call (dbc_commit_after_q, dbc_call_tx_q, dbc_call_in_tx_q).
-// dbc_pend_t(f, at, s, ...): f writes on s, then sends at `at`, outside a begin block; dbc_up_q(g, at, s): calling g
+// dbc_pend_t(d, f, at, s, ...): f writes on s, then sends at `at`, outside a begin block; dbc_up_q(g, at, s): calling g
 // runs that send with the write on g's session s uncommitted (g is f, when f never commits, or a non-committing
 // caller of one).
-.decl dbc_pend_t(f: symbol, at: symbol, s: symbol, sq: symbol, sk: symbol, nq: symbol, nk: symbol, mq: symbol,
+.decl dbc_pend_t(d: doc, f: symbol, at: symbol, s: symbol, sq: symbol, sk: symbol, nq: symbol, nk: symbol, mq: symbol,
     mk: symbol)
-dbc_pend_t(fq, att, s, sq, sk, nq, nk, mq, mk) :- dbc_send_at(at, f, _, sq, sk), dbc_write(x, f, s, nq, nk, mq, mk),
-    earlier(x, at), !dbc_unreach(x, at), !dbc_in_tx(at, _), pt_def(f, fq), pt_tm(at, att).
-.decl dbc_up_q(g: symbol, at: symbol, s: symbol) cross_file
-dbc_up_q(fq, att, s) :- dbc_pend_t(fq, att, s, sq, sk, nq, nk, mq, mk), dbc_holds(sq, sk), dbc_holds(nq, nk),
+dbc_pend_t(d, fq, att, s, sq, sk, nq, nk, mq, mk) :- dbc_send_at(at, f, _, sq, sk), dbc_write(x, f, s, nq, nk, mq, mk),
+    earlier(x, at), !dbc_unreach(x, at), !dbc_in_tx(at, _), pt_def(f, fq), pt_tm(at, att), docof(at, d).
+.decl dbc_up_q(g: symbol, at: symbol, s: symbol) cross_file 
+dbc_up_q(fq, att, s) :- dbc_pend_t(_, fq, att, s, sq, sk, nq, nk, mq, mk), dbc_holds(sq, sk), dbc_holds(nq, nk),
     dbc_holds(mq, mk), !dbc_commits_q(fq).
-dbc_up_q(hq, att, s2) :- dbc_up_q(gq, att, s), dbc_call_q(hq, ct, gq), !dbc_commits_q(hq), dbc_arg_q(ct, gq, s, s2).
-dbc_up_q(hq, att, s) :- dbc_up_q(gq, att, s), dbc_call_q(hq, ct, gq), !dbc_commits_q(hq), !dbc_param_q(gq, s).
+dbc_up_q(hq, att, s2) :- dbc_up_q(gq, att, s), dbc_call_q(_, hq, ct, gq), !dbc_commits_q(hq), dbc_arg_q(ct, gq, s, s2).
+dbc_up_q(hq, att, s) :- dbc_up_q(gq, att, s), dbc_call_q(_, hq, ct, gq), !dbc_commits_q(hq), !dbc_param_q(_, gq, s).
 // dbc_cc_q(at): a caller of a dbc_up_q function commits that session after the call (outside test files), or makes
 // the call in a begin block on it.
-.decl dbc_cc_q(at: symbol) cross_file
-dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, ct, gq), dbc_arg_q(ct, gq, s, s2),
-    dbc_commit_after_q(ct, s2, kq, kk), cel_is(kq, kk).
-dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, ct, gq), !dbc_param_q(gq, s), dbc_commit_after_q(ct, s, kq, kk),
+.decl dbc_cc_q(at: symbol) cross_file staged
+dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, _, ct, gq), dbc_arg_q(ct, gq, s, s2),
+    dbc_commit_after_q(_, ct, s2, kq, kk), cel_is(kq, kk).
+dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, _, ct, gq), !dbc_param_q(_, gq, s), dbc_commit_after_q(_, ct, s, kq, kk),
     cel_is(kq, kk).
-dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, ct, gq), dbc_arg_q(ct, gq, s, s2), dbc_call_tx_q(ct, s2, tq, tk),
+dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, _, ct, gq), dbc_arg_q(ct, gq, s, s2), dbc_call_tx_q(_, ct, s2, tq, tk),
     cel_is(tq, tk).
-dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, ct, gq), !dbc_param_q(gq, s), dbc_call_tx_q(ct, s, tq, tk),
+dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, _, ct, gq), !dbc_param_q(_, gq, s), dbc_call_tx_q(_, ct, s, tq, tk),
     cel_is(tq, tk).
-dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, ct, gq), dbc_arg_q(ct, gq, s, s2), dbc_call_in_tx_q(ct, bt),
+dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, _, ct, gq), dbc_arg_q(ct, gq, s, s2), dbc_call_in_tx_q(_, ct, bt),
     !dbc_tx_known_t(bt), dbc_sname(s2).
-dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, ct, gq), !dbc_param_q(gq, s), dbc_call_in_tx_q(ct, bt),
+dbc_cc_q(att) :- dbc_up_q(gq, att, s), dbc_call_q(_, _, ct, gq), !dbc_param_q(_, gq, s), dbc_call_in_tx_q(_, ct, bt),
     !dbc_tx_known_t(bt), dbc_sname(s).
 // dbc_arg_q(c, g, x, s2): call c passes the argument spelled s2 for g's parameter x: by keyword, or by position
 // (`self.m(x)`, `obj.m(x)` on a method fills `self`/`cls` first).
-.decl dbc_arg_q(c: symbol, g: symbol, x: symbol, s2: symbol)
-dbc_arg_q(ct, gq, x, s2) :- dbc_kwarg_t(ct, gq, x, s2), dbc_param_q(gq, x).
-dbc_arg_q(ct, gq, x, s2) :- dbc_posarg_t(ct, gq, i, s2, "attribute"), dbc_method_q(gq), dbc_param_pos_q(gq, x, i + 1).
-dbc_arg_q(ct, gq, x, s2) :- dbc_posarg_t(ct, gq, i, s2, "attribute"), !dbc_method_q(gq), dbc_param_pos_q(gq, x, i).
-dbc_arg_q(ct, gq, x, s2) :- dbc_posarg_t(ct, gq, i, s2, "plain"), dbc_param_pos_q(gq, x, i).
-// dbc_call_q(h, c, g): call c, in def h's own body, may run def g.
-.decl dbc_call_q(h: symbol, c: symbol, g: symbol)
-dbc_call_q(hq, ct, gq) :- call_target(c, gq), dbc_own(c, h), pt_def(h, hq), pt_tm(c, ct).
-// dbc_kwarg_t(c, g, x, s2), dbc_posarg_t(c, g, i, s2, how): call c of g passes a name or attribute spelled s2 as
+.decl dbc_arg_q(c: symbol, g: symbol, x: symbol, s2: symbol) cross_file 
+dbc_arg_q(ct, gq, x, s2) :- dbc_kwarg_t(_, ct, gq, x, s2), dbc_param_q(_, gq, x).
+dbc_arg_q(ct, gq, x, s2) :- dbc_posarg_t(_, ct, gq, i, s2, "attribute"), dbc_method_q(_, gq), dbc_param_pos_q(_, gq, x, i + 1).
+dbc_arg_q(ct, gq, x, s2) :- dbc_posarg_t(_, ct, gq, i, s2, "attribute"), !dbc_method_q(_, gq), dbc_param_pos_q(_, gq, x, i).
+dbc_arg_q(ct, gq, x, s2) :- dbc_posarg_t(_, ct, gq, i, s2, "plain"), dbc_param_pos_q(_, gq, x, i).
+// dbc_call_q(d, h, c, g): call c, in def h's own body, may run def g.
+.decl dbc_call_q(d: doc, h: symbol, c: symbol, g: symbol)
+dbc_call_q(d, hq, ct, gq) :- call_target(c, gq), dbc_own(c, h), pt_def(h, hq), pt_tm(c, ct), docof(c, d).
+// dbc_kwarg_t(d, c, g, x, s2), dbc_posarg_t(d, c, g, i, s2, how): call c of g passes a name or attribute spelled s2 as
 // keyword x, or as positional argument i, through an attribute (`obj.m(...)`) or a plain name.
-.decl dbc_kwarg_t(c: symbol, g: symbol, x: symbol, s2: symbol)
-dbc_kwarg_t(ct, gq, x, s2) :- call_target(c, gq), call_arg(c, -1, x, a), unparen(a, u),
-    (kind(u, "identifier") ; kind(u, "attribute")), text(u, s2), pt_tm(c, ct).
-.decl dbc_posarg_t(c: symbol, g: symbol, i: number, s2: symbol, how: symbol)
-dbc_posarg_t(ct, gq, i, s2, "attribute") :- call_target(c, gq), field(c, "function", fn), kind(fn, "attribute"),
-    posarg(c, i, a), unparen(a, u), (kind(u, "identifier") ; kind(u, "attribute")), text(u, s2), pt_tm(c, ct).
-dbc_posarg_t(ct, gq, i, s2, "plain") :- call_target(c, gq), field(c, "function", fn), !kind(fn, "attribute"),
-    posarg(c, i, a), unparen(a, u), (kind(u, "identifier") ; kind(u, "attribute")), text(u, s2), pt_tm(c, ct).
-// dbc_param_q(g, x): def g has a parameter x. dbc_param_pos_q(g, x, j): it is g's j-th positional one (from 0,
-// `self` included). dbc_method_q(g): g is a method that takes `self` or `cls` (no staticmethod).
-.decl dbc_param_q(g: symbol, x: symbol)
-dbc_param_q(gq, x) :- param_named(g, x, _), pt_def(g, gq).
-.decl dbc_param_pos_q(g: symbol, x: symbol, j: number)
-dbc_param_pos_q(gq, x, j) :- dbc_param_pos(g, x, j), pt_def(g, gq).
+.decl dbc_kwarg_t(d: doc, c: symbol, g: symbol, x: symbol, s2: symbol) staged
+dbc_kwarg_t(d, ct, gq, x, s2) :- call_target(c, gq), call_arg(c, -1, x, a), unparen(a, u),
+    (kind(u, "identifier") ; kind(u, "attribute")), text(u, s2), pt_tm(c, ct), docof(c, d).
+.decl dbc_posarg_t(d: doc, c: symbol, g: symbol, i: number, s2: symbol, how: symbol) staged
+dbc_posarg_t(d, ct, gq, i, s2, "attribute") :- call_target(c, gq), field(c, "function", fn), kind(fn, "attribute"),
+    posarg(c, i, a), unparen(a, u), (kind(u, "identifier") ; kind(u, "attribute")), text(u, s2), pt_tm(c, ct), docof(c, d).
+dbc_posarg_t(d, ct, gq, i, s2, "plain") :- call_target(c, gq), field(c, "function", fn), !kind(fn, "attribute"),
+    posarg(c, i, a), unparen(a, u), (kind(u, "identifier") ; kind(u, "attribute")), text(u, s2), pt_tm(c, ct), docof(c, d).
+// dbc_param_q(d, g, x): def g has a parameter x. dbc_param_pos_q(d, g, x, j): it is g's j-th positional one (from 0,
+// `self` included). dbc_method_q(d, g): g is a method that takes `self` or `cls` (no staticmethod).
+.decl dbc_param_q(d: doc, g: symbol, x: symbol) staged
+dbc_param_q(d, gq, x) :- param_named(g, x, _), pt_def(g, gq), docof(g, d).
+.decl dbc_param_pos_q(d: doc, g: symbol, x: symbol, j: number) staged
+dbc_param_pos_q(d, gq, x, j) :- dbc_param_pos(g, x, j), pt_def(g, gq), docof(g, d).
 .decl dbc_param_pos(g: node, x: symbol, j: number)
 dbc_param_pos(g, x, j) :- sig_param(g, _, nm, i, k, _, _), (k = "pos" ; k = "posonly"), text(nm, x),
     j = count : { sig_param(g, _, _, i2, _, _, _), i2 < i }.
-.decl dbc_method_q(g: symbol)
-dbc_method_q(gq) :- kind(g, "function_definition"), nearest(g, k, scope), kind(k, "class_definition"),
-    !dbc_staticmethod(g), pt_def(g, gq).
+.decl dbc_method_q(d: doc, g: symbol) staged
+dbc_method_q(d, gq) :- kind(g, "function_definition"), nearest(g, k, scope), kind(k, "class_definition"),
+    !dbc_staticmethod(g), pt_def(g, gq), docof(g, d).
 .decl dbc_staticmethod(g: node)
 dbc_staticmethod(g) :- decorator(g, d0), unparen(d0, d), text(d, "staticmethod").
-// dbc_commit_after_q(c, s2, nq, nk): outside test files, a commit of the session spelled s2 follows call c in its
-// function. dbc_call_tx_q(c, s2, nq, nk): call c is in a begin block on s2; dbc_call_in_tx_q(c, b): in the block
+// dbc_commit_after_q(d, c, s2, nq, nk): outside test files, a commit of the session spelled s2 follows call c in its
+// function. dbc_call_tx_q(d, c, s2, nq, nk): call c is in a begin block on s2; dbc_call_in_tx_q(d, c, b): in the block
 // whose body has term b.
-.decl dbc_commit_after_q(c: symbol, s2: symbol, nq: symbol, nk: symbol)
-dbc_commit_after_q(ct, s2, nq, nk) :- kind(c, "call"), dbc_own(c, h), dbc_commit(k, h, s2, nq, nk), earlier(c, k),
+.decl dbc_commit_after_q(d: doc, c: symbol, s2: symbol, nq: symbol, nk: symbol)
+dbc_commit_after_q(d, ct, s2, nq, nk) :- kind(c, "call"), dbc_own(c, h), dbc_commit(k, h, s2, nq, nk), earlier(c, k),
     !dbc_apart(k, c), docof(c, d), !cel_test_doc(d), pt_tm(c, ct).
-.decl dbc_call_tx_q(c: symbol, s2: symbol, nq: symbol, nk: symbol)
-dbc_call_tx_q(ct, s2, nq, nk) :- kind(c, "call"), call_target(c, _), dbc_in_tx(c, b), dbc_tx_session(b, s2, nq, nk),
+.decl dbc_call_tx_q(d: doc, c: symbol, s2: symbol, nq: symbol, nk: symbol)
+dbc_call_tx_q(d, ct, s2, nq, nk) :- kind(c, "call"), call_target(c, _), dbc_in_tx(c, b), dbc_tx_session(b, s2, nq, nk),
     docof(c, d), !cel_test_doc(d), pt_tm(c, ct).
-.decl dbc_call_in_tx_q(c: symbol, b: symbol)
-dbc_call_in_tx_q(ct, bt) :- kind(c, "call"), call_target(c, _), dbc_in_tx(c, b), docof(c, d), !cel_test_doc(d),
+.decl dbc_call_in_tx_q(d: doc, c: symbol, b: symbol)
+dbc_call_in_tx_q(d, ct, bt) :- kind(c, "call"), call_target(c, _), dbc_in_tx(c, b), docof(c, d), !cel_test_doc(d),
     pt_tm(c, ct), pt_tm(b, bt).
 
 // ---- 4. flush-time listeners -------------------------------------------------------------------------------------
@@ -389,15 +388,16 @@ dbc_flush_event("before_commit").
 .decl dbc_event_fn(q: symbol, how: symbol)
 dbc_event_fn("sqlalchemy.event.listens_for", "decorator"). dbc_event_fn("sqlalchemy.event.api.listens_for", "decorator").
 dbc_event_fn("sqlalchemy.event.listen", "call"). dbc_event_fn("sqlalchemy.event.api.listen", "call").
-// dbc_listener(f): def f listens for a flush-time event, by its decorator. dbc_listener_q(f): def f, by symbol, is
-// registered for one by `event.listen(X, "after_insert", f)`, in its own file or another.
-.decl dbc_listener(f: node)
-dbc_listener(f) :- kind(f, "function_definition"), decorator(f, d0), unparen(d0, d), kind(d, "call"),
-    field(d, "function", fn), sym_of(fn, q), dbc_event_fn(q, "decorator"), posarg(d, 1, a), str(a, e),
-    dbc_flush_event(e).
-.decl dbc_listener_q(f: symbol)
-dbc_listener_q(fq) :- kind(c, "call"), field(c, "function", fn), sym_of(fn, q), dbc_event_fn(q, "call"),
+// dbc_listener_q(f): def f, by symbol, listens for a flush-time event, by its decorator or by
+// `event.listen(X, "after_insert", f)` in its own file or another.
+.decl dbc_listener_at(d: doc, f: symbol) staged
+dbc_listener_at(d, fq) :- kind(f, "function_definition"), docof(f, d), decorator(f, d0), unparen(d0, d1), kind(d1, "call"),
+    field(d1, "function", fn), sym_of(fn, q), dbc_event_fn(q, "decorator"), posarg(d1, 1, a), str(a, e),
+    dbc_flush_event(e), qualname(f, fq).
+dbc_listener_at(d, fq) :- kind(c, "call"), docof(c, d), field(c, "function", fn), sym_of(fn, q), dbc_event_fn(q, "call"),
     posarg(c, 1, a), str(a, e), dbc_flush_event(e), posarg(c, 2, r), sym_of(r, fq).
+.decl dbc_listener_q(f: symbol) no_inline cross_file staged
+dbc_listener_q(fq) :- dbc_listener_at(_, fq).
 
 // The cases, `upstream/celery-practice/authored/celery-practice-dispatch-before-commit/`, read as one repository: each
 // line ending in `# caught` is reported, and no other line.

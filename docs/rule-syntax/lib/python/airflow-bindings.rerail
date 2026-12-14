@@ -73,9 +73,8 @@ air_cur(r, b) :- air_root(_, r, _), parsed_in(r, h), ast_name(r, y), nearest(h, 
 air_chain(r, y, s) :- air_root(_, r, _), !parsed_in(r, _), ast_name(r, y), wstart(r, s).
 air_chain(r, y, p) :- air_chain(r, y, s), nearest(s, p, lfscope).
 .decl air_vis(r: node, s: node, b: node)
-air_vis(r, s, b) :- air_chain(r, y, s), !air_late(r, s), binding(s, y, b, _), b < r,
-    count : { binding(s, y, c, _), b < c, c < r } = 0.
-air_vis(r, s, b) :- air_chain(r, y, s), air_late(r, s), binding(s, y, b, _), count : { binding(s, y, c, _), b < c } = 0.
+air_vis(r, s, b) :- air_chain(r, y, s), !air_late(r, s), b = max c : { binding(s, y, c, _), c < r }.
+air_vis(r, s, b) :- air_chain(r, y, s), air_late(r, s), b = max c : { binding(s, y, c, _) }.
 .decl air_hidden(r: node, s: node)
 air_hidden(r, s) :- air_vis(r, s, _), air_vis(r, s2, _), within(s2, s).
 // air_late(r, s): r is in the body of a function or lambda inside scope s, which Ruff visits once s is done: any such
@@ -107,7 +106,10 @@ air_callq(c, q) :- kind(c, "call"), field(c, "function", f), air_q(f, q), prefix
 air_dag_at(c) :- air_callq(c, q), split_dot(q, m, x), m != "", (x = "DAG" ; x = "dag").
 .decl air_kind_at(c: node, m: symbol, s: symbol)
 air_kind_at(c, m, s) :- air_kind_ask(m, s), air_callq(c, q),
-    match(cat("airflow\\.(providers\\.([^.]+\\.)*)?", cat(m, cat("\\.([^.]+\\.)*[^.]*", s))), q).
+    split_dot(q, mod, cls), suffix(s, cls), moddot = cat(mod, "."),
+    (prefix(cat("airflow.", m, "."), moddot) ;
+     match("airflow\\.providers\\.(?<rest>.*)", moddot),
+     (prefix(cat(m, "."), rest) ; contains(cat(".", m, "."), rest))).
 
 // ---- 3. the compatibility guard -----------------------------------------------------------------------------------
 // A name: the binding Ruff sees is an import in an `except ImportError` (or ModuleNotFoundError) handler, and that

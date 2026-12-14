@@ -1,4 +1,5 @@
 .policy "bandit-b405-import-xml-etree" revision 2
+.engine "0.3.0"
 .description "Avoid importing xml.etree.ElementTree or cElementTree; use defusedxml instead, since the standard parsers are open to XML attacks on untrusted input."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "pydantic-practice-dump-mode-json" revision 1
+.engine "0.3.0"
 .description "Dump a model in JSON mode before handing it to json.dumps, a JSONResponse or an HTTP client's json argument, when the model has a field json cannot encode."
 .language python
 .mode steer
@@ -155,8 +156,8 @@ dmj_json_enum(e) :- kind(e, "class_definition"), class_anc(e, b), dmj_json_enum_
 dmj_enum_base_open(e) :- kind(e, "class_definition"), field(e, "superclasses", al), child(al, b, _),
     !kind(b, "keyword_argument"), !sym_of(b, _).
 // dmj_plain_enum_q(q, x): class q of this file, named x, is a plain enum.
-.decl dmj_plain_enum_q(q: symbol, x: symbol)
-dmj_plain_enum_q(q, x) :- dmj_plain_enum(e), class_def(e, q), def_name(e, x).
+.decl dmj_plain_enum_q(d: doc, q: symbol, x: symbol)
+dmj_plain_enum_q(d, q, x) :- dmj_plain_enum(e), class_def(e, q), def_name(e, x), docof(e, d).
 
 // ---- annotations -------------------------------------------------------------------------------------------------
 // dmj_ann_ref(t, n): name n (a whole Name/Attribute chain) is a type in annotation t, not a Literal value and not in
@@ -194,115 +195,119 @@ dmj_member(b, x, t, "field") :- pd_field(b, x, a, t), !dmj_excluded(a), !dmj_ann
 dmj_member(b, x, t, "computed") :- kind(b, "class_definition"), kind(f, "function_definition"), nearest(f, b, scope),
     decorator(f, e0), unparen(e0, e), (field(e, "function", d) ; d = e), leaf_name(d, "computed_field"), def_name(f, x),
     field(f, "return_type", t), !dmj_ann_serialized(t).
-.decl dmj_member_q(b: symbol, x: symbol, how: symbol)
-dmj_member_q(bq, x, how) :- dmj_member(b, x, _, how), class_def(b, bq).
-// dmj_field_name_q(b, x): model b of this file declares field x (excluded or not): a base's field x is not b's.
-.decl dmj_field_name_q(b: symbol, x: symbol)
-dmj_field_name_q(bq, x) :- pd_field(b, x, _, _), class_def(b, bq).
-// dmj_ref_bad_q(b, x, how, label, u, o): member x of class b names a type json rejects, o bytes into b (the name's
+.decl dmj_member_q(d: doc, b: symbol, x: symbol, how: symbol)
+dmj_member_q(d, bq, x, how) :- dmj_member(b, x, _, how), class_def(b, bq), docof(b, d).
+// dmj_field_name_q(d, b, x): model b of this file declares field x (excluded or not): a base's field x is not b's.
+.decl dmj_field_name_q(d: doc, b: symbol, x: symbol)
+dmj_field_name_q(d, bq, x) :- pd_field(b, x, _, _), class_def(b, bq), docof(b, d).
+// dmj_ref_bad_q(d, b, x, how, label, u, o): member x of class b names a type json rejects, o bytes into b (the name's
 // offset from the class's start: dmj_rel).
-.decl dmj_ref_bad_q(b: symbol, x: symbol, how: symbol, label: symbol, u: number, o: number)
-dmj_ref_bad_q(bq, x, how, l, u, o) :- dmj_member(b, x, t, how), dmj_ann_ref(t, n), dmj_named_bad(n, l, u),
-    class_def(b, bq), dmj_rel(n, b, o).
-// dmj_ref_name_q(b, x, how, q, o): member x of class b names q, o bytes into b (a plain enum when q's own module
+.decl dmj_ref_bad_q(d: doc, b: symbol, x: symbol, how: symbol, label: symbol, u: number, o: number)
+dmj_ref_bad_q(d, bq, x, how, l, u, o) :- dmj_member(b, x, t, how), dmj_ann_ref(t, n), dmj_named_bad(n, l, u),
+    class_def(b, bq), dmj_rel(n, b, o), docof(b, d).
+// dmj_ref_name_q(d, b, x, how, q, o): member x of class b names q, o bytes into b (a plain enum when q's own module
 // says so).
-.decl dmj_ref_name_q(b: symbol, x: symbol, how: symbol, q: symbol, o: number)
-dmj_ref_name_q(bq, x, how, q, o) :- dmj_member(b, x, t, how), dmj_ann_ref(t, n), sym_of(n, q), !dmj_named_bad(n, _, _),
-    class_def(b, bq), dmj_rel(n, b, o).
-// dmj_ref_model_q(b, x, how, c2, o): member x of class b holds model c2, o bytes into b (alone, optional, or in a
+.decl dmj_ref_name_q(d: doc, b: symbol, x: symbol, how: symbol, q: symbol, o: number)
+dmj_ref_name_q(d, bq, x, how, q, o) :- dmj_member(b, x, t, how), dmj_ann_ref(t, n), sym_of(n, q), !dmj_named_bad(n, _, _),
+    class_def(b, bq), dmj_rel(n, b, o), docof(b, d).
+// dmj_ref_model_q(d, b, x, how, c2, o): member x of class b holds model c2, o bytes into b (alone, optional, or in a
 // list or dict).
-.decl dmj_ref_model_q(b: symbol, x: symbol, how: symbol, c2: symbol, o: number)
-dmj_ref_model_q(bq, x, how, c2, o) :- dmj_member(b, x, t, how), dmj_ann_ref(t, n), pd_class_ref(n, c2),
-    class_def(b, bq), dmj_rel(n, b, o).
+.decl dmj_ref_model_q(d: doc, b: symbol, x: symbol, how: symbol, c2: symbol, o: number)
+dmj_ref_model_q(d, bq, x, how, c2, o) :- dmj_member(b, x, t, how), dmj_ann_ref(t, n), pd_class_ref(n, c2),
+    class_def(b, bq), dmj_rel(n, b, o), docof(b, d).
 // dmj_rel(n, b, o): node n starts o bytes after class b does: its place in its class, as python/points-to-file's
 // pt_tm places a node in its scope.
 .decl dmj_rel(n: node, b: node, o: number)
 dmj_rel(n, b, o) :- dmj_member(b, _, t, _), dmj_ann_ref(t, n), node(_, n, _, s, _), node(_, b, _, sb, _), o = s - sb.
-// dmj_open_q(b): class b defines model_dump or dict, has a @model_serializer, or (a model) sets json_encoders.
-.decl dmj_open_q(b: symbol)
-dmj_open_q(bq) :- dmj_own_open(b), class_def(b, bq).
-dmj_open_q(bq) :- pd_config_text(bq, "json_encoders", _).
+// dmj_open_q(d, b): class b defines model_dump or dict, has a @model_serializer, or (a model) sets json_encoders.
+.decl dmj_open_q(d: doc, b: symbol) 
+dmj_open_q(d, bq) :- dmj_own_open(b), class_def(b, bq), docof(b, d).
+dmj_open_q(d, bq) :- pd_config_text(d, bq, "json_encoders", _).
 .decl dmj_own_open(c: node)
 dmj_own_open(c) :- kind(f, "function_definition"), nearest(f, c, scope), kind(c, "class_definition"), def_name(f, x),
     (x = "model_dump" ; x = "dict").
 dmj_own_open(c) :- kind(f, "function_definition"), nearest(f, c, scope), kind(c, "class_definition"), decorator(f, e0),
     unparen(e0, e), (field(e, "function", d) ; d = e), leaf_name(d, "model_serializer").
-// dmj_ser_q(b, x): a @field_serializer of class b names field x (or "*"), outside JSON-only use.
-.decl dmj_ser_q(b: symbol, x: symbol)
-dmj_ser_q(bq, x) :- kind(f, "function_definition"), nearest(f, c, scope), kind(c, "class_definition"),
-    decorator(f, e0), unparen(e0, e), kind(e, "call"), field(e, "function", d), leaf_name(d, "field_serializer"),
-    !dmj_json_only(e), posarg(e, _, s), str(s, x), class_def(c, bq).
-// dmj_rewrite_q(b, x): code of class b can replace field x's value after validation, with a type the rule does not
+// dmj_ser_q(d, b, x): a @field_serializer of class b names field x (or "*"), outside JSON-only use.
+.decl dmj_ser_q(d: doc, b: symbol, x: symbol)
+dmj_ser_q(d, bq, x) :- kind(f, "function_definition"), nearest(f, c, scope), kind(c, "class_definition"),
+    decorator(f, e0), unparen(e0, e), kind(e, "call"), field(e, "function", fn), leaf_name(fn, "field_serializer"),
+    !dmj_json_only(e), posarg(e, _, s), str(s, x), class_def(c, bq), docof(c, d).
+// dmj_rewrite_q(d, b, x): code of class b can replace field x's value after validation, with a type the rule does not
 // follow: a method assigns `self.x = ...` (an after model validator's `self.host = str(self.host)`), or an after,
 // plain or wrap field validator for x returns its own value.
-.decl dmj_rewrite_q(b: symbol, x: symbol)
-dmj_rewrite_q(bq, x) :- kind(b, "class_definition"), kind(f, "function_definition"), nearest(f, b, scope),
-    within(a, f), kind(a, "assignment"), field(a, "left", l), attr_of(l, o, x), text(o, "self"), class_def(b, bq).
-dmj_rewrite_q(bq, x) :- pd_validator(f, b, api, m), (api = "field_validator" ; api = "validator"), m != "before",
-    pd_validator_deco(f, api, e), kind(e, "call"), posarg(e, _, s), str(s, x), class_def(b, bq).
-// dmj_v1_q(c): model c of this file is in a project pinned to Pydantic 1, whose URL types are str.
-.decl dmj_v1_q(c: symbol)
-dmj_v1_q(cq) :- pd_model(c), class_def(c, cq), docof(c, d), pd_v1_doc(d).
+.decl dmj_rewrite_q(d: doc, b: symbol, x: symbol)
+dmj_rewrite_q(d, bq, x) :- kind(b, "class_definition"), kind(f, "function_definition"), nearest(f, b, scope),
+    within(a, f), kind(a, "assignment"), field(a, "left", l), attr_of(l, o, x), text(o, "self"), class_def(b, bq), docof(b, d).
+dmj_rewrite_q(d, bq, x) :- pd_validator(f, b, api, m), (api = "field_validator" ; api = "validator"), m != "before",
+    pd_validator_deco(f, api, e), kind(e, "call"), posarg(e, _, s), str(s, x), class_def(b, bq), docof(b, d).
+// dmj_v1_q(d, c): model c of this file is in a project pinned to Pydantic 1, whose URL types are str.
+.decl dmj_v1_q(d: doc, c: symbol) 
+dmj_v1_q(d, cq) :- pd_model_own(d, cq), pd_v1_doc(d).
 
 // ---- models: which fields the dict keeps as Python objects, over symbols -----------------------------------------
 // Each relation below joins classes of several modules by qualified name, on purpose, and holds no node.
 // dmj_x_src(c, b): b is model c or one of its ancestors (lib/pydantic's pd_ancestor).
-.decl dmj_x_src(c: symbol, b: symbol) cross_file
+.decl dmj_x_src(c: symbol, b: symbol) cross_file 
 dmj_x_src(c, c) :- pd_model_q(c).
 dmj_x_src(c, b) :- pd_model_q(c), pd_ancestor(c, b).
 // dmj_x_open(c): a model whose dump the rule cannot follow: it (or a run base) defines model_dump or dict, has a
 // @model_serializer, or sets json_encoders.
-.decl dmj_x_open(c: symbol) cross_file
-dmj_x_open(c) :- dmj_x_src(c, b), dmj_open_q(b).
+.decl dmj_x_open(c: symbol) cross_file 
+dmj_x_open(c) :- dmj_x_src(c, b), dmj_open_q(_, b).
 // dmj_x_ser(c, x), dmj_x_rewrite(c, x): a serializer, a rewrite of field x by c or a run base.
-.decl dmj_x_ser(c: symbol, x: symbol) cross_file
-dmj_x_ser(c, x) :- dmj_x_src(c, b), dmj_ser_q(b, x).
-.decl dmj_x_rewrite(c: symbol, x: symbol) cross_file
-dmj_x_rewrite(c, x) :- dmj_x_src(c, b), dmj_rewrite_q(b, x).
+.decl dmj_x_ser(c: symbol, x: symbol) cross_file 
+dmj_x_ser(c, x) :- dmj_x_src(c, b), dmj_ser_q(_, b, x).
+.decl dmj_x_rewrite(c: symbol, x: symbol) cross_file 
+dmj_x_rewrite(c, x) :- dmj_x_src(c, b), dmj_rewrite_q(_, b, x).
 // dmj_x_live(c, x, b, how, i): model c's dump keeps member x, declared by class b (i 0: c itself, 1: a base): its
 // own field, a base's field c does not redeclare, or a computed field of c or a base.
-.decl dmj_x_live(c: symbol, x: symbol, b: symbol, how: symbol, i: number) cross_file
-dmj_x_live(c, x, c, "field", 0) :- pd_model_q(c), dmj_member_q(c, x, "field"), !dmj_x_ser(c, x), !dmj_x_ser(c, "*"),
+.decl dmj_x_live(c: symbol, x: symbol, b: symbol, how: symbol, i: number) cross_file 
+dmj_x_live(c, x, c, "field", 0) :- pd_model_q(c), dmj_member_q(_, c, x, "field"), !dmj_x_ser(c, x), !dmj_x_ser(c, "*"),
     !dmj_x_rewrite(c, x), !dmj_x_rewrite(c, "*").
-dmj_x_live(c, x, b, "field", 1) :- pd_model_q(c), pd_ancestor(c, b), dmj_member_q(b, x, "field"),
-    !dmj_field_name_q(c, x), !dmj_x_ser(c, x), !dmj_x_ser(c, "*"), !dmj_x_rewrite(c, x), !dmj_x_rewrite(c, "*").
-dmj_x_live(c, x, c, "computed", 0) :- pd_model_q(c), dmj_member_q(c, x, "computed"), !dmj_x_ser(c, x).
-dmj_x_live(c, x, b, "computed", 1) :- pd_model_q(c), pd_ancestor(c, b), dmj_member_q(b, x, "computed"),
+dmj_x_live(c, x, b, "field", 1) :- pd_model_q(c), pd_ancestor(c, b), dmj_member_q(_, b, x, "field"),
+    !dmj_field_name_q(_, c, x), !dmj_x_ser(c, x), !dmj_x_ser(c, "*"), !dmj_x_rewrite(c, x), !dmj_x_rewrite(c, "*").
+dmj_x_live(c, x, c, "computed", 0) :- pd_model_q(c), dmj_member_q(_, c, x, "computed"), !dmj_x_ser(c, x).
+dmj_x_live(c, x, b, "computed", 1) :- pd_model_q(c), pd_ancestor(c, b), dmj_member_q(_, b, x, "computed"),
     !dmj_x_ser(c, x).
 // dmj_x_kind(c, u): types of kind u (0 always, 1 a URL, 2 a plain enum) stay Python objects in c's dump: a plain
 // enum is its value with use_enum_values=True (c's config or a base's), and a URL type is a str under Pydantic 1.
-.decl dmj_x_kind(c: symbol, u: number) cross_file
+.decl dmj_x_kind(c: symbol, u: number) cross_file 
 dmj_x_kind(c, 0) :- pd_model_q(c).
-dmj_x_kind(c, 1) :- pd_model_q(c), !dmj_v1_q(c).
+dmj_x_kind(c, 1) :- pd_model_q(c), !dmj_v1_q(_, c).
 dmj_x_kind(c, 2) :- pd_model_q(c), !dmj_x_enum_values(c).
-.decl dmj_x_enum_values(c: symbol) cross_file
-dmj_x_enum_values(c) :- dmj_x_src(c, b), pd_config_text(b, "use_enum_values", "True").
+.decl dmj_x_enum_values(c: symbol) cross_file 
+dmj_x_enum_values(c) :- dmj_x_src(c, b), pd_config_text(_, b, "use_enum_values", "True").
 // dmj_x_direct(c, desc, o): model c's live member holds a type json rejects; o orders them: its own members by their
 // place in its body, then its bases' by theirs.
-.decl dmj_x_direct(c: symbol, desc: symbol, o: number) cross_file
-dmj_x_direct(c, desc, o) :- dmj_x_live(c, x, b, how, i), !dmj_x_open(c), dmj_ref_bad_q(b, x, how, l, u, o0),
+.decl dmj_x_direct(c: symbol, desc: symbol, o: number) cross_file 
+dmj_x_direct(c, desc, o) :- dmj_x_live(c, x, b, how, i), !dmj_x_open(c), dmj_ref_bad_q(_, b, x, how, l, u, o0),
     dmj_x_kind(c, u), desc = cat(x, ": ", l), o = o0 + i * 1000000000.
-dmj_x_direct(c, desc, o) :- dmj_x_live(c, x, b, how, i), !dmj_x_open(c), dmj_ref_name_q(b, x, how, q, o0),
-    dmj_plain_enum_q(q, l), dmj_x_kind(c, 2), desc = cat(x, ": ", l), o = o0 + i * 1000000000.
+dmj_x_direct(c, desc, o) :- dmj_x_live(c, x, b, how, i), !dmj_x_open(c), dmj_ref_name_q(_, b, x, how, q, o0),
+    dmj_plain_enum_q(_, q, l), dmj_x_kind(c, 2), desc = cat(x, ": ", l), o = o0 + i * 1000000000.
 // dmj_x_nested(c, x, c2, o): model c's live member x holds model c2.
-.decl dmj_x_nested(c: symbol, x: symbol, c2: symbol, o: number) cross_file
-dmj_x_nested(c, x, c2, o) :- dmj_x_live(c, x, b, how, i), !dmj_x_open(c), dmj_ref_model_q(b, x, how, c2, o0), c2 != c,
+.decl dmj_x_nested(c: symbol, x: symbol, c2: symbol, o: number) cross_file 
+dmj_x_nested(c, x, c2, o) :- dmj_x_live(c, x, b, how, i), !dmj_x_open(c), dmj_ref_model_q(_, b, x, how, c2, o0), c2 != c,
     o = o0 + i * 1000000000.
+.decl dmj_x_has_direct(c: symbol) no_inline cross_file
+dmj_x_has_direct(c) :- dmj_x_direct(c, _, _).
+.decl dmj_x_nested_edge(c: symbol, c2: symbol) no_inline cross_file
+dmj_x_nested_edge(c, c2) :- dmj_x_nested(c, _, c2, _).
 // dmj_x_bad(c): model c's dump holds a value json rejects, in its own fields or a nested model's.
-.decl dmj_x_bad(c: symbol) cross_file
-dmj_x_bad(c) :- dmj_x_direct(c, _, _).
-dmj_x_bad(c) :- dmj_x_nested(c, _, c2, _), dmj_x_bad(c2).
+.decl dmj_x_bad(c: symbol) cross_file staged
+dmj_x_bad(c) :- dmj_x_has_direct(c).
+dmj_x_bad(c) :- dmj_x_nested_edge(c, c2), dmj_x_bad(c2).
 // dmj_x_witness(c, desc): one field to name, the first: a direct one, else a nested model's (by the nested model's
 // own first direct field when it has one).
-.decl dmj_x_witness(c: symbol, desc: symbol) cross_file
+.decl dmj_x_witness(c: symbol, desc: symbol) cross_file staged
 dmj_x_witness(c, desc) :- dmj_x_first(c, desc).
-dmj_x_witness(c, desc) :- dmj_x_bad(c), !dmj_x_direct(c, _, _), o = min p : { dmj_x_nested(c, _, c2, p), dmj_x_bad(c2) },
+dmj_x_witness(c, desc) :- dmj_x_bad(c), !dmj_x_has_direct(c), o = min p : { dmj_x_nested(c, _, c2, p), dmj_x_bad(c2) },
     dmj_x_nested(c, x, c2, o), dmj_x_bad(c2), split_dot(c2, _, y), dmj_x_first(c2, w), desc = cat(x, " (", y, ") -> ", w).
-dmj_x_witness(c, desc) :- dmj_x_bad(c), !dmj_x_direct(c, _, _), o = min p : { dmj_x_nested(c, _, c2, p), dmj_x_bad(c2) },
-    dmj_x_nested(c, x, c2, o), dmj_x_bad(c2), !dmj_x_direct(c2, _, _), split_dot(c2, _, y),
+dmj_x_witness(c, desc) :- dmj_x_bad(c), !dmj_x_has_direct(c), o = min p : { dmj_x_nested(c, _, c2, p), dmj_x_bad(c2) },
+    dmj_x_nested(c, x, c2, o), dmj_x_bad(c2), !dmj_x_has_direct(c2), split_dot(c2, _, y),
     desc = cat(x, " (", y, ", through its nested models)").
-.decl dmj_x_first(c: symbol, desc: symbol) cross_file
-dmj_x_first(c, desc) :- dmj_x_direct(c, _, _), o = min p : { dmj_x_direct(c, _, p) }, dmj_x_direct(c, desc, o).
+.decl dmj_x_first(c: symbol, desc: symbol) cross_file 
+dmj_x_first(c, desc) :- dmj_x_has_direct(c), o = min p : { dmj_x_direct(c, _, p) }, dmj_x_direct(c, desc, o).
 
 // ---- the dump ----------------------------------------------------------------------------------------------------
 // dmj_receiver(o, c): o holds an instance of model c (its qualified name).
@@ -398,13 +403,14 @@ dmj_run_json(s) :- kind(s, "call"), docof(s, d), doc(d, p, _), py_names__reads_a
 dmj_response_lib("starlette.responses.JSONResponse"). dmj_response_lib("fastapi.responses.JSONResponse").
 .decl dmj_response(f: node, q: symbol)
 dmj_response(f, q) :- sym_of(f, q), dmj_response_lib(q).
-dmj_response(f, q) :- sym_of(f, q), docof(f, d), doc(d, p, _), py_names__reads_at(p, m), py_names__class(m, q),
-    py_names__ancestor(m, q, b), dmj_response_lib(b), !dmj_overrides(m, q, "render"), !dmj_overrides(m, q, "__init__").
-// dmj_overrides(m, q, x): class q of module m, or a run class among its ancestors, defines method x (the phase
+dmj_response(f, q) :- sym_of(f, q), docof(f, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__class_named(q, m), py_names__ancestor(q, m, b), dmj_response_lib(b), !dmj_overrides(q, m, "render"),
+    !dmj_overrides(q, m, "__init__").
+// dmj_overrides(q, m, x): class q of module m, or a run class among its ancestors, defines method x (the phase
 // py_names' member_method, anc_method).
-.decl dmj_overrides(m: symbol, q: symbol, x: symbol)
-dmj_overrides(m, q, x) :- py_names__member_method(m, q, x).
-dmj_overrides(m, q, x) :- py_names__anc_method(m, q, x).
+.decl dmj_overrides(q: symbol, m: symbol, x: symbol)
+dmj_overrides(q, m, x) :- py_names__member_method(q, m, x).
+dmj_overrides(q, m, x) :- py_names__anc_method(q, m, x).
 .decl dmj_verb(m: symbol)
 dmj_verb("get"). dmj_verb("post"). dmj_verb("put"). dmj_verb("patch"). dmj_verb("delete"). dmj_verb("head").
 dmj_verb("options"). dmj_verb("request"). dmj_verb("stream").
@@ -422,10 +428,10 @@ dmj_client_lib("aiohttp.client.ClientSession", "aiohttp").
 // request goes through.
 .decl dmj_client_class(f: node, lib: symbol)
 dmj_client_class(f, lib) :- sym_of(f, q), dmj_client_lib(q, lib).
-dmj_client_class(f, lib) :- sym_of(f, q), docof(f, d), doc(d, p, _), py_names__reads_at(p, m), py_names__class(m, q),
-    py_names__ancestor(m, q, b), dmj_client_lib(b, lib), !dmj_client_override(m, q).
-.decl dmj_client_override(m: symbol, q: symbol)
-dmj_client_override(m, q) :- dmj_overrides(m, q, x), (dmj_verb(x) ; x = "__init__" ; x = "send" ;
+dmj_client_class(f, lib) :- sym_of(f, q), docof(f, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
+    py_names__class_named(q, m), py_names__ancestor(q, m, b), dmj_client_lib(b, lib), !dmj_client_override(q, m).
+.decl dmj_client_override(q: symbol, m: symbol)
+dmj_client_override(q, m) :- dmj_overrides(q, m, x), (dmj_verb(x) ; x = "__init__" ; x = "send" ;
     x = "build_request" ; x = "_request").
 // dmj_own_encoder(k, lib): client constructor call k may give lib's client its own JSON encoder.
 .decl dmj_encoder_kw(lib: symbol, kw: symbol)
@@ -451,9 +457,9 @@ dmj_client_self(o, u, x) :- kind(o, "identifier"), text(o, y), look(o, y, s), as
     dmj_client_self(w, u, x).
 // dmj_self_set_q(b, x, lib): a method of class b assigns `self.x` a new client of lib, or (lib "other") anything but
 // such a client or None.
-.decl dmj_self_set_q(b: symbol, x: symbol, lib: symbol)
-dmj_self_set_q(bq, x, lib) :- dmj_self_set(b, x, r), dmj_client_new(r, lib), class_def(b, bq).
-dmj_self_set_q(bq, x, "other") :- dmj_self_set(b, x, r), !dmj_client_new(r, _), !kind(r, "none"), class_def(b, bq).
+.decl dmj_self_set_q(d: doc, b: symbol, x: symbol, lib: symbol) 
+dmj_self_set_q(d, bq, x, lib) :- dmj_self_set(b, x, r), dmj_client_new(r, lib), class_def(b, bq), docof(b, d).
+dmj_self_set_q(d, bq, x, "other") :- dmj_self_set(b, x, r), !dmj_client_new(r, _), !kind(r, "none"), class_def(b, bq), docof(b, d).
 // dmj_self_set(b, x, r): a method of class b assigns `self.x = r`.
 .decl dmj_self_set(b: node, x: symbol, r: node)
 dmj_self_set(b, x, r) :- kind(b, "class_definition"), kind(f, "function_definition"), nearest(f, b, scope),
@@ -461,15 +467,15 @@ dmj_self_set(b, x, r) :- kind(b, "class_definition"), kind(f, "function_definiti
 // dmj_x_self_client(u, x, lib): the methods of class u and of the run classes related to it (bases and subclasses,
 // dmj_x_kin) assign `self.x` a new client of lib, and nothing else but None. Over symbols, joining the classes'
 // modules on purpose, holding no node.
-.decl dmj_x_self_client(u: symbol, x: symbol, lib: symbol) cross_file
-dmj_x_self_client(u, x, lib) :- dmj_x_kin(u, b), dmj_self_set_q(b, x, lib), lib != "other", !dmj_x_self_other(u, x).
-.decl dmj_x_self_other(u: symbol, x: symbol) cross_file
-dmj_x_self_other(u, x) :- dmj_x_kin(u, b), dmj_self_set_q(b, x, "other").
+.decl dmj_x_self_client(u: symbol, x: symbol, lib: symbol) cross_file staged
+dmj_x_self_client(u, x, lib) :- dmj_x_kin(u, b), dmj_self_set_q(_, b, x, lib), lib != "other", !dmj_x_self_other(u, x).
+.decl dmj_x_self_other(u: symbol, x: symbol) cross_file 
+dmj_x_self_other(u, x) :- dmj_x_kin(u, b), dmj_self_set_q(_, b, x, "other").
 // dmj_x_kin(u, b): b is class u, a run base of u, or a run subclass of u, and assigns some `self.x`.
-.decl dmj_x_kin(u: symbol, b: symbol) cross_file
-dmj_x_kin(b, b) :- dmj_self_set_q(b, _, _).
-dmj_x_kin(u, b) :- dmj_self_set_q(b, _, _), pd_ancestor(u, b).
-dmj_x_kin(u, b) :- dmj_self_set_q(b, _, _), pd_ancestor(b, u).
+.decl dmj_x_kin(u: symbol, b: symbol) cross_file 
+dmj_x_kin(b, b) :- dmj_self_set_q(_, b, _, _).
+dmj_x_kin(u, b) :- dmj_self_set_q(_, b, _, _), pd_ancestor(u, b).
+dmj_x_kin(u, b) :- dmj_self_set_q(_, b, _, _), pd_ancestor(b, u).
 
 .test cases exactly
     .fixture "pyproject.toml" from "../upstream/pydantic-practice/authored/pydantic-practice-dump-mode-json/pyproject.toml"

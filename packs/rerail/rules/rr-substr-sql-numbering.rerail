@@ -1,0 +1,77 @@
+.policy "rr-substr-sql-numbering" revision 1
+.engine "0.3.0"
+.description "Avoid SQL-style @substr indexing or arity and prefer cat() prefix decomposition over slicing by prefix length."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+// `@substr(s, i, n)` is SQLite's `substr(s, i + 1, n)`: its start counts from 0, and it takes three arguments. A rule
+// ported from SQL keeps SQL's numbering too easily, and nothing then fails: the call reads one character later.
+//   @substr(n, 0, 1) = "_"              the first character: fine
+//   @substr(n, 1, 1) = "_"              SQL's first character, Rerail's second           RR102
+//   @substr(t, @length(h) + 1, k)       the text after a prefix h starts at @length(h)    RR103
+//   @substr(t, @add(@length(h), 1), k)  the same                                         RR103
+//   @substr(p, 5)                       SQL's two-argument form, refused when lowered    RR104
+// The text after a prefix is best not cut by count at all: `t = cat(h, x)` with t bound binds x, the text after h
+// (and `p = cat(b, "/", q)` the path below directory b). It reads as what it means, and it runs as `str_between`,
+// whose prefix parts are read where they lie, not made; it holds no row where t does not start with h.
+// RR102 also flags a deliberate second character; write it as `@substr(n, 1, 1)` only with a comment saying so, or
+// suppress the finding there.
+.violation substr_from_one(at: node) code "RR102" "@substr counts from 0: a start of 1 is the second character (SQL's substr(s, 1, n) is @substr(s, 0, n))"
+    fix zero_based_start "Change start index from `1` to `0`"
+.violation substr_after_length(at: node) code "RR103" "@substr counts from 0, so this skips one character past the prefix h; for the text after h write t = cat(h, x), and for one after h and a separator t = cat(h, \"/\", x)"
+.violation substr_two_arguments(at: node) code "RR104" "@substr takes three arguments (a text, a start counted from 0, a length)"
+.violation substr_prefix_cut(at: node) code "RR111" "slicing after a prefix with @substr(t, @strlen(h), ...) allocates substrings: write t = cat(h, rest) instead"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+// substr_arg(c, a, i): the i-th argument a (from 0) of an @substr call c.
+.decl substr_call(c: node, l: node)
+substr_call(c, l) :- node(_, c, "functor_call", _, _), !in_test(c), field(c, "function", f), text(f, "substr"), field(c, "arguments", l).
+.decl substr_arg(c: node, a: node, i: number)
+substr_arg(c, a, i) :- substr_call(c, l), field(l, "argument", a), child(l, a, j), i = count : { field(l, "argument", b), child(l, b, k), k < j }.
+
+// A number literal 1.
+.decl one(n: node)
+one(n) :- node(_, n, "number", _, _), text(n, "1").
+// An @length or @strlen call.
+.decl length_call(n: node)
+length_call(n) :- node(_, n, "functor_call", _, _), field(n, "function", f), (text(f, "length") ; text(f, "strlen")).
+
+substr_from_one(c) :- substr_arg(c, a, 1), one(a).
+zero_based_start(c) :- substr_arg(c, a, 1), one(a) => replace(a, `0`).
+
+substr_after_length(c) :- substr_arg(c, a, 1), node(_, a, "binary_expression", _, _), field(a, "left", x), length_call(x),
+    op(a, "+"), field(a, "right", y), one(y).
+substr_after_length(c) :- substr_arg(c, a, 1), node(_, a, "functor_call", _, _), field(a, "function", f), text(f, "add"),
+    field(a, "arguments", l), field(l, "argument", x), length_call(x), field(l, "argument", y), one(y).
+
+substr_prefix_cut(c) :- substr_arg(c, a, 1), length_call(a).
+
+substr_two_arguments(c) :- substr_call(c, _), n = count : { substr_arg(c, _, _) }, n = 2.
+
+.test example_caught_is_reported
+    .fixture "packs/example/rules/substr-bad.rerail" ```
+        .decl private_id(n: node)
+        private_id(n) :- kind(n, "identifier"), text(n, t), @substr(t, 1, 1) = "_".
+        ```
+    .expect RR102 at "packs/example/rules/substr-bad.rerail":2
+.end
+
+.test example_passes_is_clean exactly
+    .fixture "packs/example/rules/substr-good.rerail" ```
+        .decl private_id(n: node)
+        private_id(n) :- kind(n, "identifier"), text(n, t), @substr(t, 0, 1) = "_".
+        ```
+.end
+
+.test prefix_length_slices exactly
+    .fixture "packs/example/rules/prefix-slice.rerail" ```
+        .decl tail1(t: symbol, h: symbol, r: symbol)
+        tail1(t, h, r) :- raw(t, h), r = @substr(t, @length(h) + 1, 10).
+        tail2(t, h, r) :- raw(t, h), r = @substr(t, @strlen(h), 10).
+        tail_ok(t, h, r) :- raw(t, h), t = cat(h, r).
+        ```
+    .expect RR103 at "packs/example/rules/prefix-slice.rerail":2
+    .expect RR111 at "packs/example/rules/prefix-slice.rerail":3
+.end

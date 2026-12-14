@@ -1,4 +1,5 @@
 .policy "react-iframe-missing-sandbox" revision 2
+.engine "0.3.0"
 .description "Give every iframe a sandbox attribute that lists only valid permissions and never pairs script access with same-origin access."
 .language typescript
 .mode steer

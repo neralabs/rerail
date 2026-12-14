@@ -1,4 +1,5 @@
 .policy "ruff-f541-f-string-missing-placeholders" revision 3
+.engine "0.3.0"
 .description "Remove the f prefix from Python f-strings that have no placeholders; it suggests interpolation that never happens."
 .language python
 .mode steer
@@ -20,7 +21,7 @@
     "Remove the `f` prefix and unescape doubled braces to keep this string's runtime value unchanged."
     suppress ruff "F541"
 F541(s) :- kind(s, "string"), fstring(s), !placeholder(s), !concatenated_with_placeholder(s), docof(s, d), !broken(d).
-.decl broken(d: number)  // document d does not parse
+.decl broken(d: doc)  // document d does not parse
 broken(d) :- kind(n, "ERROR"), docof(n, d).
 .decl placeholder(s: node)  // an f-string piece with an interpolation of its own, `{x}`
 placeholder(s) :- kind(s, "string"), child(s, i, _), kind(i, "interpolation").

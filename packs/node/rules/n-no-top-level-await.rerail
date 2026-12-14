@@ -1,4 +1,5 @@
 .policy "n-no-top-level-await" revision 3
+.engine "0.3.0"
 .description "Avoid top-level await in modules npm publishes; require() cannot load an ES module that uses it, so move the await into an async function the module exports or calls."
 .language typescript
 .mode steer
@@ -15,10 +16,9 @@
 #include "tsx/statements.rerail"     // var_decl
 #include "tsx/eslint-a-common.rerail"   // function_node
 
-.decl published(d: number)
-published(d) :- npm01_published(d), !skip_bin(d).
-.decl skip_bin(d: number)
-skip_bin(d) :- option("ignoreBin", "true"), (src_env_shebang(d) ; pkg_bin_file(d)).
+.decl published(d: doc)
+published(d) :- npm01_published(d), !option("ignoreBin", "true").
+published(d) :- npm01_published(d), option("ignoreBin", "true"), !src_env_shebang(d), !pkg_bin_file(d).
 
 .decl awaits(n: node)
 awaits(n) :- kind(n, "await_expression").

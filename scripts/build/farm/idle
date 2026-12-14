@@ -1,0 +1,166 @@
+#!/usr/bin/python3
+"""Idle work (idle.py; the farm's README, "Idle work"): a command run on every host it fits, in
+what the host's other work leaves, from this checkout's commit on GitHub.
+
+    idle register NAME [--os linux|macos|any] [--arch arm64|x86_64] [--memory GB] [--hosts N] [--only HOST,...]
+                       [--dir native] [--env K=V]... [--commit C | --follow] -- COMMAND...
+    idle                   each job, and where it runs: running, frozen, stopped, held, and why
+    idle plan              which host would run which job now, and why not
+    idle place             tell the hosts now (the guests' watcher does it every minute)
+    idle pull NAME         its new results now, into ~/.local/state/rerail-farm/idle/NAME/HOST/
+    idle push NAME DIR     DIR's files into the job's `in/` on every host that has it
+    idle log NAME HOST     the end of the command's output there
+    idle unregister NAME
+
+The command runs from the job's own copy of the commit (`--follow`: the newest commit of this
+checkout's HEAD that GitHub has, at each start), in DIR of it, with a target directory of its own
+(no compile cache: its compiles stay in the job's priority); RERAIL_FARM_IDLE_DIR names its work directory there, kept between
+runs: what it writes under `out/` comes back here every 5 minutes, what `push` sends is in `in/`,
+and a `shutdown` file appears there when the host is about to stop (with SIGTERM; nothing waits).
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import farm  # noqa: E402
+import idle  # noqa: E402
+
+
+def checkout_of_cwd():
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+    if not top:
+        sys.exit("idle: run it from inside the checkout")
+    return top
+
+
+def register(argv):
+    if "--" not in argv:
+        sys.exit(__doc__.strip())
+    i = argv.index("--")
+    opts, command = argv[:i], argv[i + 1:]
+    if not opts or not command:
+        sys.exit(__doc__.strip())
+    name, opts = opts[0], opts[1:]
+    checkout = checkout_of_cwd()
+    url = idle.github_url(checkout)
+    if not url:
+        sys.exit("idle: the checkout's origin is no GitHub repository: a host fetches the job's source from there")
+    j = {"name": name, "checkout": checkout, "url": url, "argv": command, "os": ["linux"], "dir": "",
+         "env": {}, "memory_gb": 2, "registered": time.time()}
+    commit = None
+    while opts:
+        a = opts.pop(0)
+        if a == "--follow":
+            j["follow"] = True
+        elif a in ("--os", "--arch", "--memory", "--hosts", "--only", "--dir", "--env", "--commit") and opts:
+            v = opts.pop(0)
+            if a == "--os":
+                j["os"] = ["linux", "macos"] if v == "any" else [v]
+            elif a == "--arch":
+                j["arch"] = farm.ARCHES.get(v, v)
+            elif a == "--memory":
+                j["memory_gb"] = float(v)
+            elif a == "--hosts":
+                j["hosts"] = int(v)
+            elif a == "--only":
+                j["only"] = v.split(",")
+            elif a == "--dir":
+                j["dir"] = v
+            elif a == "--env":
+                k, _, val = v.partition("=")
+                j["env"][k] = val
+            else:
+                commit = v
+        else:
+            sys.exit(f"idle: what is {a}?\n\n" + __doc__.strip())
+    if not j.get("follow"):
+        commit = commit or idle.pushed_commit(checkout)
+        full = subprocess.run(["git", "-C", checkout, "rev-parse", "--verify", (commit or "") + "^{commit}"],
+                              capture_output=True, text=True).stdout.strip()
+        if not full:
+            sys.exit(f"idle: no commit {commit}")
+        j["commit"] = full
+    head = subprocess.run(["git", "-C", checkout, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    used = idle.commit_of(j)
+    if not used:
+        sys.exit("idle: no commit of this checkout is on GitHub")
+    farm.write_json(idle.job_path(name), j)
+    print(f"idle: {name} registered: {' '.join(shlex.quote(a) for a in command)}")
+    print(f"      from {used[:10]}" + ("" if used == head else f" (HEAD {head[:10]} is not on GitHub: push it for the hosts to run it)")
+          + (", following this checkout's pushed HEAD" if j.get("follow") else ""))
+    print("      the guests' watcher places it within a minute (`idle` shows where)")
+
+
+def show():
+    js = idle.jobs()
+    if not js:
+        print("no idle jobs (idle register)")
+        return
+    known = farm.read_json(idle.states_path(), {})
+    now = time.time()
+    for j in js:
+        c = idle.commit_of(j) or "?"
+        print(f"{j['name']}: {' '.join(j['argv'])}  [{'/'.join(j['os'])}{' ' + j['arch'] if j.get('arch') else ''}, "
+              f"{j.get('memory_gb', 2):g} GB; {c[:10]}{' following' if j.get('follow') else ''}; {j['checkout']}]")
+        for host, k in sorted(known.items()):
+            s = k.get("jobs", {}).get(j["name"])
+            if not s:
+                continue
+            age = round((now - k.get("at", now)) / 60)
+            since = time.strftime("%H:%M", time.localtime(s["since"])) if s.get("since") else ""
+            last = (s.get("exits") or [{}])[-1]
+            print(f"  {host}: {s.get('state', '?')}{': ' + s['why'] if s.get('why') else ''} since {since}"
+                  f"{' (supervisor gone)' if not s.get('alive') and s.get('state') not in ('held', 'stopped') else ''}"
+                  f"{' · last exit ' + str(last.get('code')) + ' (' + str(last.get('why')) + ')' if last else ''}"
+                  f"{f' · told {age} min ago' if age > 2 else ''}")
+
+
+def show_plan():
+    for host, (j, why) in sorted(idle.plan().items()):
+        print(f"  {host}: {j['name'] if j else '-'}{'' if j else ' (' + why + ')'}")
+
+
+def main(argv):
+    if not argv:
+        return show()
+    cmd, rest = argv[0], argv[1:]
+    if cmd in ("-h", "--help"):
+        print(__doc__.strip())
+    elif cmd == "register":
+        register(rest)
+    elif cmd == "plan":
+        show_plan()
+    elif cmd == "place":
+        idle.place_once()
+        show()
+    elif cmd == "pull" and len(rest) == 1:
+        known = farm.read_json(idle.states_path(), {})
+        for host, k in sorted(known.items()):
+            if rest[0] in k.get("jobs", {}):
+                n = idle.pull_one(rest[0], host)
+                print(f"  {host}: {'not reached' if n is None else f'{n} files'}")
+        print(f"into {os.path.join(idle.RESULTS, rest[0])}")
+    elif cmd == "push" and len(rest) == 2:
+        for host, n in idle.push(rest[0], rest[1]):
+            print(f"  {host}: {'not reached' if n is None else f'{n} files'}")
+    elif cmd == "log" and len(rest) == 2:
+        d = f'"${{XDG_CACHE_HOME:-$HOME/.cache}}/rerail-farm/idle.noindex/{rest[0]}"'
+        mac = f'"$HOME/Library/Caches/rerail-farm/idle.noindex/{rest[0]}"'
+        sh = f'if [ "$(uname)" = Darwin ]; then d={mac}; else d={d}; fi; tail -n 15 "$d/log"; echo ----; tail -n 40 "$d/job.log"'
+        subprocess.run(farm.ssh(rest[1], sh, "health"))
+    elif cmd == "unregister" and len(rest) == 1:
+        try:
+            os.remove(idle.job_path(rest[0]))
+        except FileNotFoundError:
+            sys.exit(f"idle: no job {rest[0]}")
+        print(f"idle: {rest[0]} unregistered: its hosts stop it within a minute; their copies go after a week")
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

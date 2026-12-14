@@ -1,4 +1,5 @@
 .policy "ruff-up024-os-error-alias" revision 2
+.engine "0.3.0"
 .description "Use the builtin OSError instead of its legacy aliases such as IOError, EnvironmentError, WindowsError and socket.error; since Python 3.3 they are all the same class."
 .language python
 .mode steer
@@ -27,6 +28,16 @@
     "Replace the OSError aliases in this except tuple (IOError, socket.error, ...) with one builtin `OSError`, keeping the other exceptions; don't add it twice if it is already listed."
     suppress ruff "UP024"
 UP024(e) :- exc_site(e, how), how != "handler", os_alias(e).
+UP024(e) :- str_call_fn(e), os_alias(e).
+UP024(e) :- str_os_call(e).
+// Calls inside string annotations (`def f(x: "IOError(1)") -> "list[socket.error()]":`), read in the
+// annotation context (decision 0597).
+.decl ann_call_fn(f: node)
+ann_call_fn(f) :- ann_tctx(c), kind(c, "call"), field(c, "function", g), unparen(g, f).
+.decl ann_os_call(f: node)
+ann_os_call(f) :- ann_call_fn(f), miss(f, x), (x = "EnvironmentError" ; x = "IOError" ; x = "WindowsError").
+.context annotation of python roots ann_tree exports ann_call_fn, ann_os_call
+.from annotation ann_call_fn as str_call_fn, ann_os_call as str_os_call
 UP024(t) :- up_handler_type(x, t), one_type(x), !kind(t, "tuple"), os_alias(t).
 UP024_tuple(t) :- handler_tuple(t, e), up_handler_type(x, t), one_type(x), os_alias(e).
 UP024(t) :- bare_tuple(t, e), os_alias(e).

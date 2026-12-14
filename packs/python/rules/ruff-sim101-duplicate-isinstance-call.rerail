@@ -1,4 +1,5 @@
 .policy "ruff-sim101-duplicate-isinstance-call" revision 2
+.engine "0.3.0"
 .description "Merge isinstance() checks on the same object joined by or into one call with a tuple of types."
 .language python
 .mode steer

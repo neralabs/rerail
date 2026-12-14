@@ -1784,8 +1784,8 @@ LiteralEnvCall(c, name) :- kind(c, "call_expression"), field(c, "function", f), 
 // literal_env(g): token tree g holds `env = "…"`: the name and the string are its children, the `=` a token between.
 .decl literal_env(g: node)
 .stored literal_env "inside a token_tree every token but the closing bracket is stored: each is one of the grammar's token choices"
-literal_env(g) :- kind(g, "token_tree"), child(g, e, _), kind(e, "identifier"), text(e, "env"), token_after(e, eq),
-    text(eq, "="), next_sibling(e, s), kind(s, "string_literal").
+literal_env(g) :- kind(g, "token_tree"), child(g, e, _), kind(e, "identifier"), text(e, "env"), node_to_token_after(e, eq),
+    token_text(eq, "="), next_sibling(e, s), kind(s, "string_literal").
 
 // A clap `#[arg(…)]` or `#[clap(…)]` attribute, its `env = "…"` at any depth of its arguments.
 .violation LiteralClapEnv(at: node) "Write this argument's env as an EnvVars constant (env = EnvVars::UV_...), adding one in uv-static if it's missing, so the variable is declared and documented once."
@@ -1943,12 +1943,11 @@ reported.
 #include "php/names.rerail"   // php_use_fn: the file's `use function` aliases
 
 .violation PrivateServerClass(at: node, name: symbol) "{name} is private server code (the OC namespace) that can change in any release: use the OCP equivalent, injected in classes, e.g. IFilenameValidator for Filesystem, OCP\\Util for OC_Util."
-PrivateServerClass(n, t) :- resolved(n, q), private_api(q), text(n, t).
+PrivateServerClass(n, t) :- resolved(n, q), (prefix("oc\\", q) ; legacy_oc(q)), text(n, t).
 
-.decl private_api(q: symbol)  // OC\… and the legacy global OC_ classes, lowercase
-private_api(q) :- resolved(_, q), prefix("oc\\", q).
-private_api("oc"). private_api("oc_app"). private_api("oc_defaults"). private_api("oc_helper").
-private_api("oc_hook"). private_api("oc_template"). private_api("oc_user"). private_api("oc_util").
+.decl legacy_oc(q: symbol)  // the legacy global OC_ classes, lowercase
+legacy_oc("oc"). legacy_oc("oc_app"). legacy_oc("oc_defaults"). legacy_oc("oc_helper").
+legacy_oc("oc_hook"). legacy_oc("oc_template"). legacy_oc("oc_user"). legacy_oc("oc_util").
 
 // ref(n, k): n is a name in a class, function or constant position (PHP-Parser's NameResolver), not a name
 // a declaration, a member access, a `use` statement or a namespace declares.
@@ -1992,7 +1991,7 @@ local(n, l) :- ref(n, k), kind(n, "name"), text(n, t), l = @lower(t), docof(n, d
 
 // use_alias(d, k, alias, q): `use A\B as C;` imports class A\B as c (k "class"; "function" and "const" for
 // `use function` and `use const`), a group's prefix joined on: `use A\{B\C, D as E};`.
-.decl use_alias(d: number, k: symbol, alias: symbol, q: symbol)
+.decl use_alias(d: doc, k: symbol, alias: symbol, q: symbol)
 use_alias(d, "function", a, q) :- php_use_fn(d, a, q).
 use_alias(d, k, @lower(a), @lower(q)) :- kind(u, "namespace_use_clause"), use_kind(u, k), k != "function",
     docof(u, d), use_path(u, t), match("\\\\?(?<q>.*)", t),

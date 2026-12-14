@@ -1,4 +1,5 @@
 .policy "ruff-pth107-os-remove" revision 3
+.engine "0.3.0"
 .description "Use Path.unlink() instead of os.remove(); path objects read better than string-based os calls."
 .language python
 .mode steer
@@ -17,4 +18,8 @@
 .violation PTH107(at: node, s: node) code "PTH107"
     "Use `Path({s}).unlink()` from pathlib instead of `os.remove({s})`; leave it where the argument is a bytes path."
     suppress ruff "PTH107"
-PTH107(f, a) :- pth_checked_single_arg(_, "os.remove", "path", f, a).
+.violation PTH107_str(at: node, s: node, guest_host: node) code "PTH107"
+    "Use `Path({s}).unlink()` from pathlib instead of `os.remove({s})`; leave it where the argument is a bytes path."
+    suppress ruff "PTH107"
+PTH107(f, a) :- pth_checked_single_arg_file(_, "os.remove", "path", f, a).
+PTH107_str(f, a, h) :- pth_checked_single_arg_str(_, "os.remove", "path", f, a, h).

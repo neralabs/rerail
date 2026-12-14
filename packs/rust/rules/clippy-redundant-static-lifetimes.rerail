@@ -1,4 +1,5 @@
 .policy "clippy-redundant-static-lifetimes" revision 2
+.engine "0.3.0"
 .description "Drop explicit 'static lifetimes from the types of Rust const and static items; they are already implied there."
 .language rust
 .mode steer

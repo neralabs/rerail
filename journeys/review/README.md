@@ -53,11 +53,14 @@ did not record. The regression ring compares scores, so a square can be ringed w
 ## Reading a page
 
 The index is one table: a block of rows per journey in the overall flow's order, a row per platform in it (Linux x64,
-macOS arm64, Windows x64), and a column per run: this run's first, then up to ten earlier runs, newest first. A cell is
+macOS arm64, Windows x64), and a column per run: this run's first, then the latest release's run, of the version npm's
+`latest` points at, so the two compare side by side, then up to ten earlier runs, newest first. A cell is
 the platform's steps in that run, a square each coloured as above, so the steps line up from platform to platform
 and from run to run. A square links to its step's card in this run's column and to the run's page in the others.
-Earlier runs are judged with this run's budgets, so a column reads alike whenever its run was, and a square that reads
-worse than the nearest earlier run that reached the step is ringed: a regression. Earlier runs show each step as a
+Earlier runs are judged with this run's budgets, so a column reads alike whenever its run was, and a square that
+scores less than the same step on the same platform in the latest release's run is ringed: a regression against what
+people have installed, not against last night. With no run of the latest release, nothing is ringed, and the key says
+so. Earlier runs show each step as a
 narrow bar without its icon, and a regression as a mark under the bar, so ten runs fit beside this one; the journey,
 platform and this run's columns stay put while the earlier runs scroll. A run with no record of a journey on
 a platform shows its steps there blank, as it does a step the run never reached. A journey is listed by its short
@@ -80,6 +83,9 @@ Linux x64 data, so it never reads clean without it.
 The history comes from main's nightly runs (`journeys-nightly.yml`). Each run's `summary` job uploads its review data
 as the artifact `journeys-review-data` (`build.ts --data`: which run it is, and its records without screenshots or
 output, kept 90 days), and downloads the data of main's latest nightly runs before it builds the pages (`--history`).
+The latest release's run (`--release`) is the newest run of `release.yml` on that version's tag, or of `journeys.yml`
+dispatched by hand, whose review data is of that core version; release runs from before the review data existed
+(0.2.6 and earlier) have none.
 Listing those runs needs `actions: read`, which every caller of `journeys.yml` grants. A run whose data is gone, or a
 download that fails, only leaves that run out.
 

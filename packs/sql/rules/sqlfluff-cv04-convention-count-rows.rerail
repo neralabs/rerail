@@ -1,4 +1,5 @@
 .policy "sqlfluff-cv04-convention-count-rows" revision 2
+.engine "0.3.0"
 .description "Use COUNT(*) instead of COUNT(1) or COUNT(0) to count rows in SQL; it states the intent directly."
 .language sql
 .mode steer

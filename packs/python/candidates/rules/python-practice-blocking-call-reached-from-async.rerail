@@ -95,7 +95,7 @@ pbr_site(c, ct, fq) :- kind(c, "call"), pp_frame(c, f), pp_async_def(f), pp_live
 // subclass overrides the async def too, the base's async def never runs the override.
 .decl pbr_start(ct: symbol, g: symbol)
 pbr_start(ct, g) :- pp_async_start(ct, _, g), !pbr_self_call_at(ct, _, _).
-pbr_start(ct, g) :- pp_async_start(ct, _, g), pbr_self_call_at(ct, kq, m), mro_method_sym(kq, m, g).
+pbr_start(ct, g) :- pp_async_start(ct, _, g), pbr_self_call_at(ct, kq, m), mro_method_sym(_, kq, m, g).
 // pbr_self_call_at(ct, kq, m): the call ct is `self.m(...)` in a method of class kq. Stated in its file.
 .decl pbr_self_call_at(ct: symbol, kq: symbol, m: symbol)
 pbr_self_call_at(ct, kq, m) :- kind(c, "call"), field(c, "function", fn), attr_of(fn, r, m), kind(r, "identifier"),

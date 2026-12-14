@@ -8,6 +8,8 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e",
   outputDir: ".rerail/e2e/test-results",
+  // The first test in a worker lazily seeds a scenario and describes its installed packs before serving the page.
+  timeout: 120_000,
   fullyParallel: true,
   forbidOnly: process.env.CI !== undefined,
   retries: process.env.CI === undefined ? 0 : 1,

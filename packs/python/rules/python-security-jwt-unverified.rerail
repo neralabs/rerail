@@ -1,4 +1,5 @@
 .policy "python-security-jwt-unverified" revision 1
+.engine "0.3.0"
 .description "Verify a JSON Web Token's signature against a fixed list of algorithms before trusting its claims, and never let the token's own header choose the algorithm."
 .language python
 .mode steer
@@ -130,26 +131,26 @@ ju_returned(c, g) :- ju_val(v, c), child(r, v, 0), kind(r, "return_statement"), 
 // and line for a message, ju_sinfo: no line crosses files to be compared, decision 0649); ju_site_cand(c, g)
 // candidate call c may run def g; ju_returned_at(c, g) def g returns c's claims.
 .decl ju_sinfo(s: symbol, p: symbol, l: number)
-ju_sinfo(st, p, l) :- ju_nosig(c), pt_tm(c, st), docof(c, d), doc(d, p, _), line(c, l).
-.decl ju_nosig_at(c: symbol)
-ju_nosig_at(ct) :- ju_nosig(c), pt_tm(c, ct).
-.decl ju_site_cand(c: symbol, g: symbol)
-ju_site_cand(kt, gq) :- ju_cand(k), call_target(k, gq), pt_tm(k, kt).
-.decl ju_returned_at(c: symbol, g: symbol)
-ju_returned_at(ct, gq) :- ju_returned(c, g), pt_tm(c, ct), pt_def(g, gq).
+ju_sinfo(st, p, l) :- ju_nosig(c), pt_tm(c, st), docof(c, d), doc(d, p, _), node_line_number(c, l).
+.decl ju_nosig_at(d: doc, c: symbol) staged
+ju_nosig_at(d, ct) :- ju_nosig(c), pt_tm(c, ct), docof(c, d).
+.decl ju_site_cand(d: doc, c: symbol, g: symbol)
+ju_site_cand(d, kt, gq) :- ju_cand(k), call_target(k, gq), pt_tm(k, kt), docof(k, d).
+.decl ju_returned_at(d: doc, c: symbol, g: symbol)
+ju_returned_at(d, ct, gq) :- ju_returned(c, g), pt_tm(c, ct), pt_def(g, gq), docof(c, d).
 // ju_xsrc(c, s): call c returns claims of the unverified decode s: s itself, or a call of the run's function that
 // returns them (followed through any number of such functions, across files by symbol). ju_xret(g, s): def g
 // returns the unverified claims of s and does not verify the token itself. Both span files on purpose (a helper
 // in one module, its callers in others), keyed by symbols and terms only: declared cross_file.
-.decl ju_xsrc(c: symbol, s: symbol) cross_file
-ju_xsrc(ct, ct) :- ju_nosig_at(ct).
-ju_xsrc(ct, s) :- ju_site_cand(ct, gq), ju_xret(gq, s).
-.decl ju_xret(g: symbol, s: symbol) cross_file
-ju_xret(gq, s) :- ju_returned_at(ct, gq), ju_xsrc(ct, s), !ju_xreverified(ct).
+.decl ju_xsrc(c: symbol, s: symbol) cross_file 
+ju_xsrc(ct, ct) :- ju_nosig_at(_, ct).
+ju_xsrc(ct, s) :- ju_site_cand(_, ct, gq), ju_xret(gq, s).
+.decl ju_xret(g: symbol, s: symbol) cross_file 
+ju_xret(gq, s) :- ju_returned_at(_, ct, gq), ju_xsrc(ct, s), !ju_xreverified(ct).
 // ju_xsfirst(c, s): s is the least source call c returns claims of, by term (its file's path, then its place there).
-.decl ju_xsfirst(c: symbol, s: symbol) cross_file
+.decl ju_xsfirst(c: symbol, s: symbol) cross_file staged
 ju_xsfirst(ct, s) :- ju_xsrc(ct, s), !ju_xslater(ct, s).
-.decl ju_xslater(c: symbol, s: symbol) cross_file
+.decl ju_xslater(c: symbol, s: symbol) cross_file 
 ju_xslater(ct, s) :- ju_xsrc(ct, s), ju_xsrc(ct, s2), s2 < s.
 
 // ju_val(e, c): expression e holds the claims c returned, or a part of them: through parentheses, await,
@@ -158,8 +159,7 @@ ju_xslater(ct, s) :- ju_xsrc(ct, s), ju_xsrc(ct, s2), s2 < s.
 // and the names bound to them. Each step starts from a value already found.
 .decl ju_val(e: node, c: node)
 ju_val(c, c) :- ju_cand(c).
-ju_val(e, c) :- ju_val(a, c), child(e, a, _), (kind(e, "parenthesized_expression") ; kind(e, "await") ;
-    kind(e, "tuple") ; kind(e, "list") ; kind(e, "set") ; kind(e, "expression_list")).
+ju_val(e, c) :- ju_val(a, c), child(e, a, _), kind(e, kk_1), ks_9c97ce_1(kk_1).
 ju_val(e, c) :- ju_val(a, c), field(e, "value", a), kind(e, "subscript").
 ju_val(e, c) :- ju_val(a, c), field(e, "object", a), kind(e, "attribute").
 ju_val(e, c) :- ju_val(a, c), field(e, "function", a), kind(e, "call"), kind(a, "attribute").
@@ -187,7 +187,7 @@ ju_bind(v, h, x) :- ju_val(v, _), field(a, "right", v), kind(a, "assignment"), f
     (kind(l, "pattern_list") ; kind(l, "tuple_pattern")), child(l, i, _), kind(i, "identifier"), text(i, x),
     nearest(a, h, scope).
 ju_bind(v, h, x) :- ju_val(v, _), field(s, "right", v), kind(s, "for_statement"), field(s, "left", l),
-    (kind(l, "identifier") ; kind(l, "pattern_list") ; kind(l, "tuple_pattern")), (i = l ; child(l, i, _)),
+    kind(l, kk_2), ks_9c97ce_2(kk_2), (i = l ; child(l, i, _)),
     kind(i, "identifier"), text(i, x), nearest(s, h, scope).
 
 // ju_in_args(u, k): claim value u sits in an argument of call k.
@@ -209,23 +209,21 @@ ju_read(c, c) :- ju_cand(c), child(r, c, _), (kind(r, "return_statement") ; kind
 // hook by its name), 2 it looks a user up with them, 3 it sets the caller's identity to them. ju_xtrust adds what
 // another file decides: 1 the function is a hook a FastAPI `Depends(...)` names (ju_hook_dep_at, ju_dep_name), 4 it
 // returns them and no call of the run calls it. ju_xbest(c, rank): the least rank.
-.decl ju_trust_at(c: symbol, rank: number)
-ju_trust_at(ct, 1) :- ju_src_fn(c, g), ju_hook_name(g), ju_read(_, c), pt_tm(c, ct).
-ju_trust_at(ct, 2) :- ju_val(u, c), ju_in_args(u, k), ju_lookup_call(k), !ju_claims_method(k), pt_tm(c, ct).
-ju_trust_at(ct, 3) :- ju_val(rt, c), field(a, "right", rt), kind(a, "assignment"), field(a, "left", lt),
-    ju_identity_target(lt), pt_tm(c, ct).
-.decl ju_hook_dep_at(c: symbol, x: symbol)
-ju_hook_dep_at(ct, x) :- ju_src_fn(c, g), def_name(g, x), ju_read(_, c), pt_tm(c, ct).
-.decl ju_xtrust(c: symbol, rank: number) cross_file
-ju_xtrust(ct, r) :- ju_xsrc(ct, _), ju_trust_at(ct, r).
-ju_xtrust(ct, 1) :- ju_xsrc(ct, _), ju_hook_dep_at(ct, x), ju_dep_name(x).
-ju_xtrust(ct, 4) :- ju_xsrc(ct, _), ju_returned_at(ct, gq), !ju_xcalled(gq).
-.decl ju_xcalled(g: symbol) cross_file
-ju_xcalled(gq) :- sec_site(_, gq).
-.decl ju_xbest(c: symbol, rank: number) cross_file
-ju_xbest(ct, r) :- ju_xtrust(ct, r), !ju_xworse(ct, r).
-.decl ju_xworse(c: symbol, rank: number) cross_file
-ju_xworse(ct, r) :- ju_xtrust(ct, r), ju_xtrust(ct, r2), r2 < r.
+.decl ju_trust_at(d: doc, c: symbol, rank: number)
+ju_trust_at(d, ct, 1) :- ju_src_fn(c, g), ju_hook_name(g), ju_read(_, c), pt_tm(c, ct), docof(c, d).
+ju_trust_at(d, ct, 2) :- ju_val(u, c), ju_in_args(u, k), ju_lookup_call(k), !ju_claims_method(k), pt_tm(c, ct), docof(c, d).
+ju_trust_at(d, ct, 3) :- ju_val(rt, c), field(a, "right", rt), kind(a, "assignment"), field(a, "left", lt),
+    ju_identity_target(lt), pt_tm(c, ct), docof(c, d).
+.decl ju_hook_dep_at(d: doc, c: symbol, x: symbol)
+ju_hook_dep_at(d, ct, x) :- ju_src_fn(c, g), def_name(g, x), ju_read(_, c), pt_tm(c, ct), docof(c, d).
+.decl ju_xtrust(c: symbol, rank: number) cross_file 
+ju_xtrust(ct, r) :- ju_xsrc(ct, _), ju_trust_at(_, ct, r).
+ju_xtrust(ct, 1) :- ju_xsrc(ct, _), ju_hook_dep_at(_, ct, x), ju_dep_name(_, x).
+ju_xtrust(ct, 4) :- ju_xsrc(ct, _), ju_returned_at(_, ct, gq), !ju_xcalled(gq).
+.decl ju_xcalled(g: symbol) no_inline cross_file 
+ju_xcalled(gq) :- sec_site(_, _, gq).
+.decl ju_xbest(c: symbol, rank: number) cross_file staged
+ju_xbest(ct, r) :- ju_xtrust(ct, _), r = min r2 : { ju_xtrust(ct, r2) }.
 .decl ju_how(rank: number, how: symbol)
 ju_how(1, "authenticate the caller"). ju_how(2, "pick the user"). ju_how(3, "set the caller's identity").
 ju_how(4, "are returned as trusted").
@@ -236,9 +234,9 @@ ju_how(4, "are returned as trusted").
 .decl ju_hook_name(g: node)
 ju_hook_name(g) :- ju_src_fn(_, g), def_name(g, x),
     match("(?i).*(authenticat|current_user|get_current|user_from|from_token|login_required|requires_auth|(verify|validate)_(access_|id_|auth_|bearer_)?(token|jwt)).*", x).
-// ju_dep_name(x): a FastAPI `Depends(x)`/`Security(x)` (or `dependency=x`) of this file names a function x.
-.decl ju_dep_name(x: symbol)
-ju_dep_name(x) :- ju_dep(e), (sec_arg(e, 0, "", a) ; sec_arg(e, -1, "dependency", a)), leaf_name(a, x).
+// ju_dep_name(d, x): a FastAPI `Depends(x)`/`Security(x)` (or `dependency=x`) of this file names a function x.
+.decl ju_dep_name(d: doc, x: symbol)
+ju_dep_name(d, x) :- ju_dep(e), (sec_arg(e, 0, "", a) ; sec_arg(e, -1, "dependency", a)), leaf_name(a, x), docof(e, d).
 .decl ju_dep(e: node)
 ju_dep(e) :- call_name(e, n), (n = "Depends" ; n = "Security"), sec_call_q(e, q),
     (q = "fastapi.Depends" ; q = "fastapi.Security" ; q = "fastapi.params.Depends" ; q = "fastapi.params.Security").
@@ -277,16 +275,16 @@ ju_asg_left(l) :- ju_val(rt, _), field(a, "right", rt), kind(a, "assignment"), f
 // ju_xreverified(c): the function around candidate call c also verifies the token (ju_rv_local_at), or passes it to
 // a function of the run that does (ju_rv_call_at, ju_xverify_fn). Reading `iss` or `kid` to pick the key, or to
 // route a foreign issuer away, is then fine.
-.decl ju_xreverified(c: symbol) cross_file
-ju_xreverified(ct) :- ju_rv_local_at(ct).
-ju_xreverified(ct) :- ju_rv_call_at(ct, hq), ju_xverify_fn(hq).
-.decl ju_rv_local_at(c: symbol)
-ju_rv_local_at(ct) :- ju_src_fn(c, g), ju_verifies(g), pt_tm(c, ct).
-ju_rv_local_at(ct) :- ju_src_fn(c, g), ju_tok(c, tt), ju_verify_call(g, tt), pt_tm(c, ct).
-// ju_rv_call_at(c, h): the function around c calls the def whose symbol is h, passing c's token.
-.decl ju_rv_call_at(c: symbol, h: symbol)
-ju_rv_call_at(ct, hq) :- ju_src_fn(c, g), ju_tok(c, tt), ju_call_in(g, k), call_target(k, hq), sec_arg(k, _, _, t),
-    text(t, tt), pt_tm(c, ct).
+.decl ju_xreverified(c: symbol) cross_file staged
+ju_xreverified(ct) :- ju_rv_local_at(_, ct).
+ju_xreverified(ct) :- ju_rv_call_at(_, ct, hq), ju_xverify_fn(hq).
+.decl ju_rv_local_at(d: doc, c: symbol) staged
+ju_rv_local_at(d, ct) :- ju_src_fn(c, g), ju_verifies(g), pt_tm(c, ct), docof(c, d).
+ju_rv_local_at(d, ct) :- ju_src_fn(c, g), ju_tok(c, tt), ju_verify_call(g, tt), pt_tm(c, ct), docof(c, d).
+// ju_rv_call_at(d, c, h): the function around c calls the def whose symbol is h, passing c's token.
+.decl ju_rv_call_at(d: doc, c: symbol, h: symbol)
+ju_rv_call_at(d, ct, hq) :- ju_src_fn(c, g), ju_tok(c, tt), ju_call_in(g, k), call_target(k, hq), sec_arg(k, _, _, t),
+    text(t, tt), pt_tm(c, ct), docof(c, d).
 // ju_verifies(g): function g, around a claims source, verifies a token whatever expression holds it: a decode with
 // the signature on, the parent's authentication (`super().authenticate(request)`, `Base.authenticate(self, …)`,
 // simplejwt's `get_validated_token`), or the issuer's userinfo/introspection endpoint, which rejects a forged token.
@@ -311,11 +309,11 @@ ju_verify_call(g, tt) :- ju_call_in(g, k), call_name(k, n), (icontains("verif", 
     !icontains("unverif", n), sec_arg(k, _, _, t), text(t, tt).
 // ju_xverify_fn(h): the def whose symbol is h verifies a token: it decodes one with the signature on
 // (ju_verify_fn_at), or calls a function that does (python/calls' calls, by symbol, across files).
-.decl ju_verify_fn_at(h: symbol)
-ju_verify_fn_at(hq) :- ju_decode(c, _), !ju_nosig(c), nearest(c, h, fdef), pt_def(h, hq).
-.decl ju_xverify_fn(h: symbol) cross_file
-ju_xverify_fn(hq) :- ju_verify_fn_at(hq).
-ju_xverify_fn(hq) :- calls(hq, iq), ju_xverify_fn(iq).
+.decl ju_verify_fn_at(d: doc, h: symbol) staged
+ju_verify_fn_at(d, hq) :- ju_decode(c, _), !ju_nosig(c), nearest(c, h, fdef), pt_def(h, hq), docof(c, d).
+.decl ju_xverify_fn(h: symbol) cross_file 
+ju_xverify_fn(hq) :- ju_verify_fn_at(_, hq).
+ju_xverify_fn(hq) :- sec_calls_at(_, hq, iq), ju_xverify_fn(iq).
 // ju_tok(c, tt): tt is the text of the token c decodes (or passes to a helper that does): the argument itself, what
 // a name given there was bound to, or a name bound to the argument's expression (`token = creds.credentials`).
 .decl ju_tok(c: node, tt: symbol)
@@ -343,22 +341,22 @@ ju_hdrv(p, o) :- ju_hdrv(a, o), child(p, a, _), (kind(p, "parenthesized_expressi
 ju_hdrv(r, o) :- ju_hdrv(v, o), asg(h, x, v, _), look(r, x, h), kind(r, "identifier"), r != v.
 // By term, for the cross-file part: ju_hdr_sure_at(o) header read o; ju_hdr_call_at(o, g) call o of def g;
 // ju_hdr_ret_at(g, o) def g returns the header read at o. ju_hinfo(o, p, l): o's file and line.
-.decl ju_hdr_sure_at(o: symbol)
-ju_hdr_sure_at(ot) :- ju_hdr_sure(o), pt_tm(o, ot).
-.decl ju_hdr_call_at(o: symbol, g: symbol)
-ju_hdr_call_at(ot, gq) :- ju_hdr(o), !ju_hdr_sure(o), call_target(o, gq), pt_tm(o, ot).
-.decl ju_hdr_ret_at(g: symbol, o: symbol)
-ju_hdr_ret_at(gq, ot) :- ju_hdrv(v, o), child(r, v, 0), kind(r, "return_statement"), nearest(r, g, fdef), pt_def(g, gq),
-    pt_tm(o, ot).
+.decl ju_hdr_sure_at(d: doc, o: symbol) staged
+ju_hdr_sure_at(d, ot) :- ju_hdr_sure(o), pt_tm(o, ot), docof(o, d).
+.decl ju_hdr_call_at(d: doc, o: symbol, g: symbol)
+ju_hdr_call_at(d, ot, gq) :- ju_hdr(o), !ju_hdr_sure(o), call_target(o, gq), pt_tm(o, ot), docof(o, d).
+.decl ju_hdr_ret_at(d: doc, g: symbol, o: symbol)
+ju_hdr_ret_at(d, gq, ot) :- ju_hdrv(v, o), child(r, v, 0), kind(r, "return_statement"), nearest(r, g, fdef), pt_def(g, gq),
+    pt_tm(o, ot), docof(o, d).
 .decl ju_hinfo(o: symbol, p: symbol, l: number)
-ju_hinfo(ot, p, l) :- ju_hdr(o), pt_tm(o, ot), docof(o, d), doc(d, p, _), line(o, l).
+ju_hinfo(ot, p, l) :- ju_hdr(o), pt_tm(o, ot), docof(o, d), doc(d, p, _), node_line_number(o, l).
 // ju_xhdr(o): o, by its term, reads an unverified header: a header read, or a call of a def that returns one
 // (ju_xhdr_ret, across files by symbol).
-.decl ju_xhdr(o: symbol) cross_file
-ju_xhdr(ot) :- ju_hdr_sure_at(ot).
-ju_xhdr(ot) :- ju_hdr_call_at(ot, gq), ju_xhdr_ret(gq).
-.decl ju_xhdr_ret(g: symbol) cross_file
-ju_xhdr_ret(gq) :- ju_hdr_ret_at(gq, ot), ju_xhdr(ot).
+.decl ju_xhdr(o: symbol) cross_file 
+ju_xhdr(ot) :- ju_hdr_sure_at(_, ot).
+ju_xhdr(ot) :- ju_hdr_call_at(_, ot, gq), ju_xhdr_ret(gq).
+.decl ju_xhdr_ret(g: symbol) cross_file 
+ju_xhdr_ret(gq) :- ju_hdr_ret_at(_, gq, ot), ju_xhdr(ot).
 // ju_algv(e, o): e holds the `alg` of the header read at o, unchecked: `header["alg"]`, `header.get("alg")`, a list
 // of one, a name bound to one, a parameter a caller passes one to. o is the header's origin `S|hdr|<its term>`, or
 // a parameter's (`P|jua|…`, lib/security's sec_xres: what the callers pass). A value tested with `in`/`==`/`!=` or
@@ -368,8 +366,7 @@ ju_algv(e, cat("S|hdr|", ot)) :- ju_hdrv(v, ho), field(e, "value", v), kind(e, "
     str(k, "alg"), !ju_alg_checked(e), pt_tm(ho, ot).
 ju_algv(e, cat("S|hdr|", ot)) :- ju_hdrv(v, ho), field(f, "object", v), attr_of(f, v, "get"), field(e, "function", f),
     kind(e, "call"), sec_arg(e, 0, "", k), str(k, "alg"), !ju_alg_checked(e), pt_tm(ho, ot).
-ju_algv(p, o) :- ju_algv(a, o), child(p, a, _), (kind(p, "parenthesized_expression") ; kind(p, "tuple") ;
-    kind(p, "list") ; kind(p, "set") ; kind(p, "expression_list")).
+ju_algv(p, o) :- ju_algv(a, o), child(p, a, _), kind(p, kk_3), ks_9c97ce_3(kk_3).
 ju_algv(r, o) :- ju_algv(v, o), asg(h, x, v, _), !ju_name_checked(h, x), look(r, x, h), kind(r, "identifier"), r != v.
 ju_algv(r, o) :- sec_porig(r, "jua", _, _, o).
 sec_fpass("jua", c, a, o) :- call_arg(c, _, _, a), ju_algv(a, o).
@@ -402,14 +399,16 @@ ju_alg_kind("identifier"). ju_alg_kind("subscript"). ju_alg_kind("call").
 .decl ju_header_alg(c: node, o: symbol)
 ju_header_alg(c, o) :- ju_alg_arg(c, a), ju_algv(a, o).
 ju_header_alg(c, o) :- ju_alg_arg(c, a), has(a, u, ju_alg_kind), ju_algv(u, o).
-sec_xorig(o) :- ju_header_alg(_, o).
+.decl ju_header_alg_at(d: doc, c: symbol, o: symbol) staged
+ju_header_alg_at(d, ct, o) :- ju_header_alg(c, o), pt_tm(c, ct), docof(c, d).
+sec_xorig(o) :- ju_header_alg_at(_, _, o).
 // ju_xhalg(c, o): decode c, by its term, takes its algorithms from header read o (its term); ju_xhfirst(c, o): the
 // least such o. ju_inline_at(c, o): o is read inside decode c's own call.
-.decl ju_xhalg(c: symbol, o: symbol) cross_file
-ju_xhalg(ct, ot) :- ju_header_alg(c, o), pt_tm(c, ct), sec_xres(o, k), match("S\\|hdr\\|(?<ot>.*)", k), ju_xhdr(ot).
-.decl ju_xhfirst(c: symbol, o: symbol) cross_file
+.decl ju_xhalg(c: symbol, o: symbol) cross_file 
+ju_xhalg(ct, ot) :- ju_header_alg_at(_, ct, o), sec_xres(o, k), match("S\\|hdr\\|(?<ot>.*)", k), ju_xhdr(ot).
+.decl ju_xhfirst(c: symbol, o: symbol) cross_file staged
 ju_xhfirst(ct, ot) :- ju_xhalg(ct, ot), !ju_xhlater(ct, ot).
-.decl ju_xhlater(c: symbol, o: symbol) cross_file
+.decl ju_xhlater(c: symbol, o: symbol) cross_file 
 ju_xhlater(ct, ot) :- ju_xhalg(ct, ot), ju_xhalg(ct, o2), o2 < ot.
 .decl ju_inline_at(c: symbol, o: symbol)
 ju_inline_at(ct, ot) :- ju_decode(c, _), ju_hdr(o), within(o, c), pt_tm(c, ct), pt_tm(o, ot).
@@ -426,8 +425,10 @@ ju_pyjwt1_open(c) :- ju_decode(c, "pyjwt"), !ju_nosig(c), !ju_alg_arg(c, _), !ju
 ju_pyjwt1_open(c) :- ju_decode(c, "pyjwt"), !ju_nosig(c), sec_arg(c, -1, "algorithms", v), kind(v, "none").
 // ju_xpyjwt1(1): the run is on PyJWT 1, by any of its files (ju_pyjwt1): a fact of the whole run, so declared
 // cross_file; it holds no node.
-.decl ju_xpyjwt1(f: number) cross_file
-ju_xpyjwt1(1) :- ju_pyjwt1(_).
+.decl ju_pyjwt1_at(d: doc) staged
+ju_pyjwt1_at(d) :- ju_pyjwt1(e), docof(e, d).
+.decl ju_xpyjwt1(f: number) no_inline cross_file staged
+ju_xpyjwt1(1) :- ju_pyjwt1_at(_).
 // ju_pyjwt1(e): e calls `.decode()` on what `jwt.encode` returns (bytes in PyJWT 1, a str that has no decode in
 // PyJWT 2), directly or through a name; or e, a string in a setup.py, pins PyJWT below 2.
 .decl ju_pyjwt1(e: node)
@@ -451,10 +452,21 @@ ju_alg_value(c, a) :- ju_alg_arg(c, a).
 ju_alg_value(c, v) :- ju_alg_arg(c, a), kind(a, "identifier"), text(a, x), look(a, x, h), asg(h, x, v0, _), unparen(v0, v).
 // ju_alg_str(c, v): the algorithms of decode c name v (a string item of a list, tuple or set).
 .decl ju_alg_str(c: node, v: symbol)
-ju_alg_str(c, v) :- ju_alg_value(c, a), (kind(a, "list") ; kind(a, "tuple") ; kind(a, "set")), child(a, s, _), str(s, v).
+ju_alg_str(c, v) :- ju_alg_value(c, a), kind(a, kk_4), ks_9c97ce_4(kk_4), child(a, s, _), str_const(s, v).
 
 // The cases, `upstream/python-security/authored/python-security-jwt-unverified/` (pack test data in S3, not in git),
 // read as one repository: each line ending in `# caught` is reported, and no other line.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_9c97ce_1(k: symbol)
+ks_9c97ce_1("parenthesized_expression"). ks_9c97ce_1("await"). ks_9c97ce_1("tuple"). ks_9c97ce_1("list"). ks_9c97ce_1("set"). ks_9c97ce_1("expression_list").
+.decl ks_9c97ce_2(k: symbol)
+ks_9c97ce_2("identifier"). ks_9c97ce_2("pattern_list"). ks_9c97ce_2("tuple_pattern").
+.decl ks_9c97ce_3(k: symbol)
+ks_9c97ce_3("parenthesized_expression"). ks_9c97ce_3("tuple"). ks_9c97ce_3("list"). ks_9c97ce_3("set"). ks_9c97ce_3("expression_list").
+.decl ks_9c97ce_4(k: symbol)
+ks_9c97ce_4("list"). ks_9c97ce_4("tuple"). ks_9c97ce_4("set").
+
 .test cases exactly
     .fixture "app/__init__.py" from "../upstream/python-security/authored/python-security-jwt-unverified/app/__init__.py"
     .fixture "app/algorithms.py" from "../upstream/python-security/authored/python-security-jwt-unverified/app/algorithms.py"

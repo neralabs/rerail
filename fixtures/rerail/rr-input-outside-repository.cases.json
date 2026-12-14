@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/bad-input.rerail",
+      "content": ".decl secret(x: symbol)\n.input secret(IO=file, filename=\"/etc/passwd\")\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/good-input.rerail",
+      "content": ".decl facts(x: symbol)\n.input facts(IO=file, filename=\"facts.csv\")\n"
+    }
+  ]
+}

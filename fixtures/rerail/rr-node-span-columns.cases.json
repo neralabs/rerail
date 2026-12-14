@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/mixed-col.rerail",
+      "content": ".decl fn_holder(f: node, h: node)\n.decl fn_head(f: node, h: node)\nfn_head(f, h) :- fn_holder(f, h).\nfn_head(f, t) :- kind(f, \"function_definition\"), first_token(f, t).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/typed-col.rerail",
+      "content": ".decl fn_holder(f: node, h: node)\n.decl fn_head(f: node, h: node)\nfn_head(f, h) :- fn_holder(f, h).\nfn_head(f, h) :- kind(f, \"function_definition\"), child(f, h, 0).\n"
+    }
+  ]
+}

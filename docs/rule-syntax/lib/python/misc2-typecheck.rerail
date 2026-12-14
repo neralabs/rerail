@@ -127,7 +127,7 @@ tc_nested(u) :- tc_bitor(u), ast_up(u, p), kind(p, "type"), ast_up(p, q), tc_bit
 tc_nested(u) :- tc_bitor(u), tc_up_wrap(u, s), up_typing_sub(s, "Union").
 .decl tc_up_wrap(u: node, s: node)  // s holds u through the `type`, type_parameter and tuple wrappers only
 tc_up_wrap(u, p) :- tc_bitor(u), ast_up(u, p).
-tc_up_wrap(u, q) :- tc_up_wrap(u, p), (kind(p, "type") ; kind(p, "type_parameter") ; kind(p, "tuple")), ast_up(p, q).
+tc_up_wrap(u, q) :- tc_up_wrap(u, p), kind(p, kk_1), ks_217cb9_1(kk_1), ast_up(p, q).
 .decl tc_union_member(u: node, m: node)
 tc_union_member(u, m) :- tc_union(u), tc_side(u, m).
 tc_union_member(u, m) :- tc_union_member(u, v), tc_bitor(v), tc_side(v, m).
@@ -136,3 +136,7 @@ tc_side(u, m) :- tc_bitor(u), child(u, c, _), tc_strip(c, m).
 .decl tc_strip(c: node, m: node)
 tc_strip(c, m) :- unparen(c, m), !kind(m, "type").
 tc_strip(c, m) :- unparen(c, t), kind(t, "type"), child(t, i, 0), tc_strip(i, m).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_217cb9_1(k: symbol)
+ks_217cb9_1("type"). ks_217cb9_1("type_parameter"). ks_217cb9_1("tuple").

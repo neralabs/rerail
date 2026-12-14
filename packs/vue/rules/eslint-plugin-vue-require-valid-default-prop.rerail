@@ -1,10 +1,11 @@
 .policy "eslint-plugin-vue-require-valid-default-prop" revision 3
+.engine "0.3.0"
 .description "Make a Vue prop's default value match its declared type, and return object and array defaults from a factory function."
 .language vue
 .mode steer
 .scope include "**/*.vue"
-#include "vue/vue-01.rerail"
-//   vopt(o, x, h, v), vprops_call(c), vmacro(c, x), vunwrap(e, x), key_static(k, x), call_arg(c, a, i), vjs(n), vts(n)
+#include "vue/component.rerail"
+//   vopt(o, x, h, v), vprops_call(c), vmacro(c, x), vunwrap(e, x), key_static(k, x), call_arg(c, a, i)
 
 // eslint-plugin-vue's require-valid-default-prop. No options. A prop is checked when its type names one of the
 // native constructors (String, Number, Boolean, Function, Object, Array, Symbol, BigInt) and it has a default:
@@ -15,23 +16,18 @@
 // second argument and from destructuring, `const { n = 1 } = defineProps(…)`, where a factory is reported too),
 // and defineModel's options. Props declared only by a TypeScript type (defineProps<T>(), defineModel<T>()) are not
 // read: their runtime types need type inference.
-// The component's code is its view (vue/vue-01): a relation read with a seeded node is copied for the view's grammar,
-// with every relation it reads, so the search is seeded once per grammar, here; bad(at, x, t) is the rule.
 .violation invalid(at: node, x: symbol, t: symbol) code "vue/require-valid-default-prop"
     "Type of the default value for '{x}' prop must be a {t}." suppress eslint "vue/require-valid-default-prop"
-invalid(at, x, t) :- vjs(at), bad(at, x, t).
-invalid(at, x, t) :- vts(at), bad(at, x, t).
-.decl bad(at: node, x: symbol, t: symbol)
-bad(e, x, t) :- dflt(p, e, src), fn_type(e, _), !native(p, _, "Function"), src = "assignment", says(p, "plain", x, t).
-bad(b, x, t) :- dflt(p, e, _), fn_type(e, "expression"), !native(p, _, "Function"), field(e, "body", w),
+invalid_in(e, x, t) :- dflt(p, e, src), fn_type(e, _), !native(p, _, "Function"), src = "assignment", says(p, "plain", x, t).
+invalid_in(b, x, t) :- dflt(p, e, _), fn_type(e, "expression"), !native(p, _, "Function"), field(e, "body", w),
     deparen(w, b), default_type(b, y), !native(p, _, y), src_not_assignment(p, e), says(p, "plain", x, t).
-bad(a, x, t) :- dflt(p, e, _), fn_type(e, "block"), !native(p, _, "Function"), src_not_assignment(p, e),
+invalid_in(a, x, t) :- dflt(p, e, _), fn_type(e, "block"), !native(p, _, "Function"), src_not_assignment(p, e),
     returns(e, a), default_type(a, y), !native(p, _, y), says(p, "plain", x, t).
-bad(e, x, t) :- dflt(p, e, src), default_type(e, y), !fn_type(e, _), !native(p, _, y), mode(src, m),
+invalid_in(e, x, t) :- dflt(p, e, src), default_type(e, y), !fn_type(e, _), !native(p, _, y), mode(src, m),
     says(p, m, x, t).
-bad(e, x, t) :- dflt(p, e, src), default_type(e, y), !fn_type(e, _), native(p, _, y), src != "assignment",
+invalid_in(e, x, t) :- dflt(p, e, src), default_type(e, y), !fn_type(e, _), native(p, _, y), src != "assignment",
     factory_type(y), says(p, "factory", x, t).
-.decl src_not_assignment(p: node, e: node)
+.decl src_not_assignment(p: node, e: node) no_inline
 src_not_assignment(p, e) :- dflt(p, e, src), src != "assignment".
 .decl mode(src: symbol, m: symbol)
 mode("assignment", "plain"). mode("withDefaults", "factory"). mode("defaultProperty", "factory").
@@ -87,14 +83,13 @@ default_type(e, y) :- vt_ask(e), kind(e, "call_expression"), field(e, "function"
     native_type(y).
 default_type(e, "String") :- vt_ask(e), (kind(e, "template_string") ; kind(e, "string")).
 default_type(e, "Number") :- vt_ask(e), kind(e, "number"), text(e, s), !match("[\\s\\S]*n", s).
-default_type(e, "BigInt") :- vt_ask(e), kind(e, "number"), text(e, s), match("[\\s\\S]*n", s).
+default_type(e, "BigInt") :- vt_ask(e), kind(e, "number"), match("[\\s\\S]*n", e).
 default_type(e, "Boolean") :- vt_ask(e), (kind(e, "true") ; kind(e, "false")).
 default_type(e, "Object") :- vt_ask(e), (kind(e, "object") ; kind(e, "regex")).
 default_type(e, "Array") :- vt_ask(e), kind(e, "array").
 default_type(e, "Function") :- vt_ask(e), fn_type(e, _).
 .decl fn_type(e: node, how: symbol)
-fn_type(e, "block") :- vt_ask(e), (kind(e, "function_expression") ; kind(e, "generator_function") ;
-    kind(e, "method_definition")).
+fn_type(e, "block") :- vt_ask(e), kind(e, kk_1), ks_77c7d3_1(kk_1).
 fn_type(e, "block") :- vt_ask(e), kind(e, "arrow_function"), field(e, "body", b), kind(b, "statement_block").
 fn_type(e, "expression") :- vt_ask(e), kind(e, "arrow_function"), field(e, "body", b), !kind(b, "statement_block").
 .decl vt_ask(e: node)
@@ -106,29 +101,30 @@ vt_ask(a) :- returns(_, a).
 returns(f, a) :- dflt(_, f, _), kind(r, "return_statement"), nearest(r, f, vfn_kind), child(r, w, 0), deparen(w, a).
 
 // ---- the message: the native types, joined by " or ", lower-cased; "factory" names Object and Array "function" ----
-.decl says(p: node, m: symbol, x: symbol, t: symbol)
-says(p, m, x, t) :- joined(p, m, i, t), !later(p, i), prop(p, x, _, _).
 .decl once(p: node, i: number, y: symbol)
-once(p, i, y) :- native(p, i, y), !repeated(p, i, y).
-.decl repeated(p: node, i: number, y: symbol)  // a Set keeps the first
-repeated(p, i, y) :- native(p, i, y), native(p, j, y), j < i.
-.decl later(p: node, i: number)
-later(p, i) :- once(p, i, _), once(p, j, _), j > i.
-.decl preceded(p: node, i: number)
-preceded(p, i) :- once(p, i, _), once(p, j, _), j < i.
-.decl between(p: node, i: number, j: number)
-between(p, i, j) :- once(p, i, _), once(p, j, _), once(p, k, _), i < k, k < j.
-.decl joined(p: node, m: symbol, i: number, t: symbol)
-joined(p, m, i, t) :- once(p, i, y), !preceded(p, i), mode(_, m), shown(m, y, t).
-joined(p, m, j, cat(t, " or ", u)) :- joined(p, m, i, t), once(p, j, y), j > i, !between(p, i, j),
-    shown(m, y, u).
+once(p, i, y) :- native(p, _, y), i = min j : { native(p, j, y) }.
+.decl says(p: node, m: symbol, x: symbol, t: symbol)
+says(p, m, x, t) :- prop(p, x, _, _), mode(_, m), once(p, _, _),
+    t = join u by i sep " or " : { once(p, i, y), shown(m, y, u) }.
 .decl shown(m: symbol, y: symbol, t: symbol)
 shown("plain", y, @lower(y)) :- native_type(y).
 shown("factory", y, "function") :- factory_type(y).
 shown("factory", y, @lower(y)) :- native_type(y), !factory_type(y).
 
+// The rules above are the context `script`'s (decision 0597): they read the scripts' nodes. The host reports what
+// they find, at each node's own bytes.
+.decl invalid_in(at: node, x: symbol, t: symbol)
+.context script of vue roots vscript_root exports invalid_in
+.from script invalid_in
+invalid(at, x, t) :- invalid_in(at, x, t).
+
 // ESLint 9.39.5, eslint-plugin-vue 10.11.1: each expected finding is ESLint's, one per default (two
-// on d2's line 2: n and s; three on d3's: a, b and c). Every source of a default, in JavaScript and TypeScript views.
+// on d2's line 2: n and s; three on d3's: a, b and c). Every source of a default, in JavaScript and TypeScript.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_77c7d3_1(k: symbol)
+ks_77c7d3_1("function_expression"). ks_77c7d3_1("generator_function"). ks_77c7d3_1("method_definition").
+
 .test defaults_by_source exactly
     .fixture "d1.vue" ```
         <script setup lang="ts">

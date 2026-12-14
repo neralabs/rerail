@@ -1,4 +1,5 @@
 .policy "ruff-d402-signature-in-docstring" revision 2
+.engine "0.3.0"
 .description "Describe what a function does in its docstring's first line instead of repeating its signature."
 .language python
 .mode steer
@@ -15,4 +16,6 @@
     "Reword this docstring's first line so it no longer spells `{x}(...)`; say what the function does, since the signature already shows its parameters."
     suppress ruff "D402"
 D402(s, x) :- doc_of(f, s), kind(f, "function_definition"), doc_checked(s), doc_summary(s, t), doc_name(f, _, x),
-    match(cat("([\\s\\S]*[ \\t;,])?", x, "\\([\\s\\S]*"), t).
+    sig = cat(x, "("),
+    (prefix(sig, t) ; contains(cat(" ", sig), t) ; contains(cat("\t", sig), t) ;
+     contains(cat(";", sig), t) ; contains(cat(",", sig), t)).

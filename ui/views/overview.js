@@ -1,11 +1,11 @@
 /**
  * Overview (`#overview`, the default; `#rules` before v8): the banner the repository's first-open state calls for
- * (`first-open.js`), what changed in the rules created by you, a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations logged and the newest sessions,
+ * (`first-open.js`), what changed in the rules created by you, a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations and the newest sessions,
  * or the empty block that says what to do next.
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME, SHARED_COUNT_TITLE } from "../format.js";
-import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
+import { isBudgetStopped, isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
 import { data, ui, ALL_TIME, activityAllOf, fires, hasPendingPackDefinitions, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
@@ -66,7 +66,7 @@ function dismissWelcome() {
 function stoppedBanner(repo) {
   return h("div.welcome.warn", { role: "status" }, icon("melting", 22), h("div", null,
     h("b", null, `Rerail is stopped in ${repo}.`),
-    h("p", null, "No rules run here and nothing is logged, but your rules and history are safe. Start it again whenever you’re ready."),
+    h("p", null, "No rules run here. Your rules and history are safe. Start it again whenever you’re ready."),
     h("p.acts", null, h("button.btn.sm.solid", { "data-act": "repostart", "data-i": data.repository.repositoryKey, title: `Starts Rerail in every checkout and worktree of ${repo}.` }, "Start Rerail"))));
 }
 
@@ -153,6 +153,38 @@ function renderLeftOut(root) {
     h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the repo says the same.")))));
 }
 
+/**
+ * The rules Rerail turned off because a run of them passed their budget (decision 0796), each opening its panel, which
+ * says why and what to do, and Try again for all of them. Not dismissible: it goes once they run or are turned off.
+ */
+export function renderBudgetStops(root) {
+  const stopped = rulesArray().filter(stored => stored.enabled && isBudgetStopped(stored));
+  setContent(root, JSON.stringify(stopped.map(stored => stored.rule.id)), () => (stopped.length === 0 ? null : budgetStopsBanner(stopped)));
+}
+
+/** The words of the budget-stops banner for one rule or several. */
+const STOP_WORDS = {
+  one: { them: "it", their: "its", stay: "It stays", do: "does", open: "it", again: "Try again" },
+  many: { them: "them", their: "their", stay: "They stay", do: "do", open: "one", again: "Try them all again" },
+};
+
+/** The budget-stops banner naming `stopped`, each a button that opens its panel. */
+function budgetStopsBanner(stopped) {
+  const n = stopped.length;
+  const w = n === 1 ? STOP_WORDS.one : STOP_WORDS.many;
+  return h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
+    h("b", null, `Rerail turned ${fmt(n)} ${plural(n, "rule")} off in every checkout of this repo: a run of ${w.them} passed ${w.their} budget.`),
+    h("p", null, `${w.stay} on in your settings, but ${w.do} not check any edit until you act. Open ${w.open} for why and what to do: `,
+      ...stopped.flatMap((stored, i) => [listSeparator(i, n),
+        h("button.btn.sm.ghost.link", { "data-act": "detail", "data-i": stored.rule.id }, titleOf(stored))]), "."),
+    h("p.acts", null, h("button.btn.sm.solid", { "data-act": "tryagainall" }, w.again))));
+}
+
+/** What goes before item `i` of `n` in a list read as a sentence: "a", "a and b", "a, b and c". */
+function listSeparator(i, n) {
+  if (i === 0) return "";
+  return i === n - 1 ? " and " : ", ";
+}
 
 /**
  * What changed in the rules created by you since this notice was last dismissed. A rule added or edited from a coding
@@ -168,8 +200,8 @@ function renderChanges(root) {
 /** Each tile lands on the list that produced its number; Rules on opens the first rule pack (`rulesOnHash`). */
 const TILES = [
   { key: "steered", label: "Steers", title: "Open History by rule" },
-  { key: "sessions", label: "Sessions with violations logged", title: "Open History by session, with violations" },
-  { key: "fired", label: "Rules with violations logged", title: "Open History by rule" },
+  { key: "sessions", label: "Sessions with violations", title: "Open History by session, with violations" },
+  { key: "fired", label: "Rules with violations", title: "Open History by rule" },
   { key: "on", label: "Rules on", title: "Open your rule packs" },
 ];
 
@@ -196,7 +228,7 @@ const NO_SESSIONS = "no sessions yet";
 
 /**
  * Sessions active in range, however long ago they started, so a session still running counts with the violations it
- * logged in range; an older daemon's answer has only those that started in range.
+ * found in range; an older daemon's answer has only those that started in range.
  */
 const activeInRange = () => data.activitySessions?.active ?? data.activitySessions?.started ?? 0;
 
@@ -224,7 +256,7 @@ function renderTiles(tiles, sources, ruleCount, sessionsEver) {
   setTile(tiles[3], rulesOnHash(sources), on, rules.length, sourceLine);
 }
 
-/* ---------- Most violations logged ---------- */
+/* ---------- Most violations ---------- */
 
 const colhead = ruleTableHead;
 
@@ -250,10 +282,10 @@ function updateRuleRow(row, item) {
   const sw = row.querySelector(".sw");
   setAttr(sw, "aria-checked", String(item.stored.enabled));
   setAttr(sw, "aria-label", `Toggle ${item.title}`);
-  // Every listed rule logged a violation in range, so it has a last sighting; since install it is the newest one.
+  // Every listed rule found a violation in range, so it has a last sighting; since install it is the newest one.
   const last = activityAllOf(item.id).lastSeenAt;
   const lastEl = row.querySelector(".last");
-  setText(lastEl, last === null ? "" : `last logged ${whenLabel(last)}`);
+  setText(lastEl, last === null ? "" : `last found ${whenLabel(last)}`);
   lastEl.hidden = last === null;
 }
 
@@ -287,7 +319,7 @@ function updateSessionRow(row, s) {
   const shared = s.sharedViolations ?? 0;
   setText(cell.querySelector(".sh"), shared === 0 ? "" : `${fmt(shared)} shared`);
   const ofShared = shared === 0 ? "" : `. ${fmt(shared)} ${plural(shared, "is", "are")} shared. ${SHARED_COUNT_TITLE}`;
-  setAttr(cell, "title", `${fmt(s.violationCount)} ${plural(s.violationCount, "violation")} logged${ofShared}`);
+  setAttr(cell, "title", `${fmt(s.violationCount)} ${plural(s.violationCount, "violation")}${ofShared}`);
 }
 
 /* ---------- empty blocks ---------- */
@@ -298,7 +330,6 @@ const rulesOffCard = () => h("div.list", null, h("div.empty", null,
   h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": rulesOnHash(ruleSources()) }, "Turn rules on"))));
 
 function emptyBlock(body) {
-  const label = rangeLabel();
   if (body === "no-rules") {
     return h("div.list", null, h("div.empty", null,
       h("h3", null, "No rules added yet."),
@@ -313,20 +344,23 @@ function emptyBlock(body) {
     if (on > 0) {
       return h("div.list", null, h("div.empty", null,
         h("h3", null, "No sessions yet."),
-        h("p", null, "The rules that log the most violations, and your recent sessions, show here.")));
+        h("p", null, "The rules with the most violations and your recent sessions show here.")));
     }
     return rulesOffCard();
   }
   if (!rulesArray().some(isRunning)) return rulesOffCard();
-  const withViolations = data.activitySessions?.withViolations ?? 0, active = activeInRange();
-  // Violations from rules taken out of the repository: the sessions tile counts them, and the list of rules can't.
-  const title = withViolations > 0 ? `No current rule logged violations ${label}.` : `No violations logged ${label}.`;
-  const line = withViolations > 0 ? null
-    : active > 0 ? `Rerail logged none in ${fmt(active)} ${plural(active, "session")} ${label}.` : `No sessions ${label}.`;
   return h("div.list", null, h("div.empty", null,
-    h("h3", null, title),
-    line === null ? null : h("p", null, line),
+    ...noCurrentViolations(),
     ui.range === ALL_TIME ? null : h("p.acts", null, h("button.btn.sm", { "data-act": "range", "data-i": ALL_TIME }, "Show since install"))));
+}
+
+function noCurrentViolations() {
+  const label = rangeLabel();
+  // The sessions tile includes violations of removed rules, but the list has only current rules.
+  if ((data.activitySessions?.withViolations ?? 0) > 0) return [h("h3", null, `No current rule found violations ${label}.`)];
+  const sessions = activeInRange();
+  const note = sessions > 0 ? `Rerail found none in ${fmt(sessions)} ${plural(sessions, "session")} ${label}.` : `No sessions ${label}.`;
+  return [h("h3", null, `No violations found ${label}.`), h("p", null, note)];
 }
 
 /* ---------- the view ---------- */
@@ -336,6 +370,7 @@ let page = null;
 function build() {
   const banner = h("div.banners");
   const leftOut = h("div.banners");
+  const budgetStops = h("div.banners");
   const changes = h("div.banners");
   const update = h("div.banners");
   const range = rangeControl();
@@ -344,7 +379,7 @@ function build() {
   const topList = h("div.list");
   const topNote = h("p");
   const top = h("section.ovtop", null,
-    h("div.ghead", null, h("h2", null, "Most violations logged"), topNote,
+    h("div.ghead", null, h("h2", null, "Most violations"), topNote,
       h("div.act", null, h("button.btn.sm.ghost.link", { "data-act": "nav", "data-i": "history" }, "View all"))),
     colhead(), topList);
   const recentNote = h("p");
@@ -355,15 +390,15 @@ function build() {
     h("div.colhead.srhead", { "aria-hidden": "true" }, h("span", null, "Session"), h("span", null, "Violations")),
     recentList);
   const lists = h("div.ovlists", null, top, recent);
-  const root = h("div.ov", null, banner, leftOut, changes, update,
+  const root = h("div.ov", null, banner, budgetStops, leftOut, changes, update,
     h("div.rollup", null, h("div.rollhead", null, h("h2", null, "Overview"), range), h("div.tiles", null, tiles)),
     empty, lists);
-  page = { root, banner, leftOut, changes, update, range, tiles, empty, lists, top, topList, topNote, recent, recentNote, recentAll, recentList };
+  page = { root, banner, budgetStops, leftOut, changes, update, range, tiles, empty, lists, top, topList, topNote, recent, recentNote, recentAll, recentList };
 }
 
 function renderTop(top) {
   const removed = removedRulesNote(removedRuleTally(data.activity, id => data.rules.has(id)));
-  setText(page.topNote, `Rules ranked by violations logged, ${rangeLabel()}.${removed === "" ? "" : ` ${removed}`}`);
+  setText(page.topNote, `Rules ranked by violations found, ${rangeLabel()}.${removed === "" ? "" : ` ${removed}`}`);
   syncChildren(page.topList, top, item => item.id, ruleRow, updateRuleRow);
 }
 
@@ -393,6 +428,7 @@ export function render(root) {
   const sources = ruleSources();
   const repo = repoName();
   renderBanner(page.banner, state);
+  renderBudgetStops(page.budgetStops);
   renderLeftOut(page.leftOut);
   renderChanges(page.changes);
   renderUpdate(page.update);
@@ -401,10 +437,7 @@ export function render(root) {
   renderBody({ ruleCount, sessionsEver }, sources, repo);
 }
 
-/**
- * Below the tiles: the most violations logged and the most recently active sessions, or the empty block that says what
- * to do next. A range without violations still lists the sessions active in it, under the block that says so.
- */
+/** A range without violations still lists the sessions active in it, below the empty-state message. */
 function renderBody({ ruleCount, sessionsEver }, sources, repo) {
   const top = topRules(rulesArray().map(stored => ({ id: stored.rule.id, title: titleOf(stored), fires: fires(stored.rule.id), stored })));
   const body = data.loaded ? overviewBody({ ruleCount, sessionsEver, topCount: top.length }) : "loading";

@@ -104,7 +104,7 @@ dataclasses(c, n) :- classes(c, n), child(w, c, _), nodes(w), kind(w, "decorated
 .decl dataclass_static(c: node)
 dataclass_static(c) :- dataclasses(c, n), child(w, c, _), text(w, wt), @rx_matches(wt, "(?s)@(?:[\\w.]*\\.)?dataclass\\s*\\([^)]*\\bfrozen\\s*=\\s*True") = 1,
     @rx_matches(n, "(?:Config|Payload)$") = 1.
-.decl dataclass_named(d: number, name: symbol)
+.decl dataclass_named(d: doc, name: symbol)
 dataclass_named(d, n) :- dataclasses(c, n), docof(c, d).
 
 // ---- signature_methods ----
@@ -163,17 +163,17 @@ annotation_basic(n) :- annotations(n, t, _), !annotation_union_type(n),
     @rx_matches(t, "^\\s*(?:(?:[A-Za-z_]\\w*\\.)*frozenset\\s*\\[\\s*)+(?:[A-Za-z_]\\w*\\.)*(?:BackendType|BranchTipMaterialization|CommitBranchContextRefId|ScopedCleanupMode|ServerPlanRefId|SessionId|SqlIndexName|SqlTableName|SysId|VectorBackendKind|VectorIndexMaintenanceOperation)\\s*(?:\\]\\s*)+$") = 1.
 
 // ---- config_fields: a typed assignment statement in a dataclass body (row = the assignment) ----
-.decl config_fields(a: node, d: number, cls: symbol)
+.decl config_fields(a: node, d: doc, cls: symbol)
 config_fields(a, d, cn) :- assignments(a, _, _, _), field(a, "type", _), child(stmt, a, _), nodes(stmt), child(b, stmt, _), dataclasses(c, cn),
     field(c, "body", b), docof(a, d).
 // annotation (LEFT JOIN annotations t ON t.id = a.type_id).
 .decl config_field_annotation(a: node, annotation: node)
 config_field_annotation(a, t) :- config_fields(a, _, _), field(a, "type", t), annotations(t, _, _).
-.decl has_config_field(d: number, cls: symbol)
+.decl has_config_field(d: doc, cls: symbol)
 has_config_field(d, cn) :- config_fields(_, d, cn).
 
 // ---- bad_configs: a set recursion over the dataclass field-type graph (E0 row 30) ----
-.decl bad_configs(d: number, name: symbol)
+.decl bad_configs(d: doc, name: symbol)
 bad_configs(d, n) :- dataclasses(c, n), !dataclass_static(c), docof(c, d), !has_config_field(d, n).
 // A field with no annotation contract (a NULL: other.__path = NULL never holds).
 bad_configs(d, n) :- dataclasses(c, n), !dataclass_static(c), docof(c, d), config_fields(f, d, n), !config_field_annotation(f, _).

@@ -1,6 +1,7 @@
 # 0781. `.rerail` checks end in bounded time with a true status, and a ready checkout's check goes before cold runs
 
-Status: built. Builds on 0727 (a checkout's `.rerail` rules check each edit in a resident session, its runs taking
+Status: built; §3 superseded and §5 revised by 0796 (Rerail turns an over-budget rule set off for the repository until
+the person acts, keeps that across restarts, and shows it on every surface). Builds on 0727 (a checkout's `.rerail` rules check each edit in a resident session, its runs taking
 turns in the process's pool, with runs after edits as the fallback), 0729 (a check is waited for where its last one
 ended within the boundary's wait) and 0780 (a removed checkout's work starts no child).
 
@@ -48,7 +49,9 @@ was read, and that lane's answer counted its JSON code rules only, not its `.rer
    when the check was asked, its own session's run before it included, and settles `waited` at once when it passes. A
    check's audit so ends within its wait and its deadline; a run after edits that waited out records its gathered
    files as not checked (`RrRunOwner.missed`); an audit's run records each of its rules so.
-3. **A run killed at its deadline or memory loses the session for its rules** (`#overBudget`). The session does not
+3. *(Superseded by [0796](0796-rerail-turns-an-over-budget-rerail-rule-off-until-the-person-acts.md) §1–2: a stop holds for the repository,
+   across restarts, until the budget is raised, the rules change or the person chooses Try again.)* **A run killed at its deadline or
+   memory loses the session for its rules** (`#overBudget`). The session does not
    start again for those rules until they change or the daemon starts again; each later check of them ends at once,
    with no turn, as `unrun` over budget; no run after edits is made for them (`CheckoutRerailRuns.gather` routes by
    `takesChecks`, and a check's files go to no run after edits while `overBudget`). A first run that did so is kept
@@ -60,7 +63,9 @@ was read, and that lane's answer counted its JSON code rules only, not its `.rer
    failing its rules with `The .rerail check did not run: …` and handing its files to the runs after edits as before.
    `RrSession` reports each run's own deadline in a killed outcome, and a run asked of it once lost fails with `the run
    did not start: …` instead of passing on another run's budgets.
-5. **Budget stops are coverage gaps.** A killed run, a wait past the bound and an over-budget check give each rule a
+5. *(Revised by [0796](0796-rerail-turns-an-over-budget-rerail-rule-off-until-the-person-acts.md) §3–6: the status line also says `N rules
+   turned off by Rerail: over budget`, and the stop is shown in the dashboard and told to the agent.)* **Budget
+   stops are coverage gaps.** A killed run, a wait past the bound and an over-budget check give each rule a
    `budget-exceeded` failure of clause `run` at stage `evaluate` with no path, which `isCoverageGap` counts: the check
    or run completes unless another failure fails it. The session summary counts these rules apart
    (`outOfBudgetRuleCount`, of `outOfWorkRuleCount`), and the status line says `N rules over budget in this checkout`.

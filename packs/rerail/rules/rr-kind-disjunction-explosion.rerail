@@ -1,0 +1,74 @@
+.policy "rr-kind-disjunction-explosion" revision 1
+.engine "0.3.0"
+.description "Replace multi-branch kind() or kind-name disjunctions with a small constant fact table to avoid multiplying surrounding joins."
+.language rr
+.mode log
+.scope include "**/*.rerail"
+
+// A disjunction of 3 or more AST node kinds inside a rule body — either `(kind(n, "a") ; kind(n, "b") ; kind(n, "c"))`
+// or `kind(n, k), (k = "a" ; k = "b" ; k = "c")` — expands the enclosing clause into one rule per branch, duplicating
+// every surrounding join and lookup. Declare a small constant fact table (`.decl my_kind(k: symbol)`) and write
+// `kind(n, k), my_kind(k)` so the engine probes the kind table once.
+
+.violation kind_disjunction_explosion(at: node, branches: number) code "RR514"
+    "Disjunction over {branches} AST node kinds duplicates every surrounding join: replace it with a constant fact table and `kind(n, k), table(k)`"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+.decl clause_node(c: node)
+clause_node(c) :- kind(c, "clause"), !in_test(c), field(c, "body", _).
+
+// Form 1: `(kind(n, "a") ; kind(n, "b") ; kind(n, "c") ; ...)` — each alternative is a `kind(n, "...")` atom.
+.decl kind_alt(dj: node, alt: node, n: symbol)
+kind_alt(dj, alt, n) :- clause_node(c), field(c, "body", b), kind(dj, "disjunction"), within(dj, b),
+    field(dj, "alternative", alt), child(alt, a, 0), !child(alt, _, 1),
+    kind(a, "atom"), field(a, "relation", rn), text(rn, "kind"),
+    field(a, "arguments", al), child(al, vn, 0), kind(vn, "variable"), text(vn, n),
+    child(al, ks, 1), kind(ks, "string").
+
+.decl kind_dj_count(dj: node, n: symbol, cnt: number)
+kind_dj_count(dj, n, cnt) :- kind_alt(dj, _, n), cnt = count : { kind_alt(dj, _, n) }, cnt >= 3.
+
+// Form 2: `kind(n, k), (k = "a" ; k = "b" ; k = "c" ; ...)` — each alternative compares k = "...".
+.decl clause_kind_var(c: node, k: symbol)
+clause_kind_var(c, k) :- clause_node(c), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", rn), text(rn, "kind"),
+    field(a, "arguments", al), child(al, kv, 1), kind(kv, "variable"), text(kv, k).
+
+.decl eq_str_alt(dj: node, alt: node, k: symbol)
+eq_str_alt(dj, alt, k) :- clause_kind_var(c, k), field(c, "body", b), kind(dj, "disjunction"), within(dj, b),
+    field(dj, "alternative", alt), child(alt, q, 0), !child(alt, _, 1),
+    kind(q, "comparison"), op(q, "="),
+    ((field(q, "left", v), field(q, "right", s)) ; (field(q, "right", v), field(q, "left", s))),
+    kind(v, "variable"), text(v, k), kind(s, "string").
+
+.decl eq_dj_count(dj: node, k: symbol, cnt: number)
+eq_dj_count(dj, k, cnt) :- eq_str_alt(dj, _, k), cnt = count : { eq_str_alt(dj, _, k) }, cnt >= 3.
+
+// Exclude tiny clauses whose body has no other atoms besides the kind check itself (pure helper classifying kinds).
+.decl body_has_other_atom(c: node, dj: node)
+body_has_other_atom(c, dj) :- clause_node(c), field(c, "body", b), kind(dj, "disjunction"), within(dj, b),
+    kind(a, "atom"), within(a, b), !within(a, dj), field(a, "relation", rn), !text(rn, "kind").
+
+kind_disjunction_explosion(dj, cnt) :- kind_dj_count(dj, _, cnt), clause_node(c), field(c, "body", b),
+    within(dj, b), body_has_other_atom(c, dj).
+kind_disjunction_explosion(dj, cnt) :- eq_dj_count(dj, _, cnt), clause_node(c), field(c, "body", b),
+    within(dj, b), body_has_other_atom(c, dj).
+
+.test kind_disjunction_with_other_joins_is_reported exactly
+    .fixture "kdisj.rerail" ```
+        .decl bad1(n: node, f: node)
+        bad1(n, f) :- field(f, "body", b), within(n, b), (kind(n, "for_statement") ; kind(n, "while_statement") ; kind(n, "with_statement")).
+        .decl bad2(n: node, f: node)
+        bad2(n, f) :- field(f, "body", b), within(n, b), kind(n, k), (k = "for_statement" ; k = "while_statement" ; k = "with_statement").
+        .decl ok_helper(n: node)
+        ok_helper(n) :- kind(n, "for_statement") ; kind(n, "while_statement") ; kind(n, "with_statement").
+        .decl loop_k(k: symbol)
+        loop_k("for_statement"). loop_k("while_statement"). loop_k("with_statement").
+        .decl ok_table(n: node, f: node)
+        ok_table(n, f) :- field(f, "body", b), within(n, b), kind(n, k), loop_k(k).
+        ```
+    .expect RR514 at "kdisj.rerail":2
+    .expect RR514 at "kdisj.rerail":4
+.end

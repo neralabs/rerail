@@ -8,6 +8,7 @@ import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MOD
 import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import { checkoutAcceptance, placedCheckout } from "../engine/catalog/repository-registry.js";
+import { budgetStops } from "../engine/rr/rr-over-budget.js";
 import { RERAIL_HOSTS, type AgentRef } from "../engine/adapter-contract.js";
 import { internalTesting } from "../engine/internal-testing.js";
 import { agentTranscriptPayload } from "../engine/transcript-boundary.js";
@@ -24,12 +25,14 @@ import {
 } from "../engine/audit/audit-control-schema.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import { rulePackListSchema } from "./rule-pack-contracts.js";
-import { SESSION_EVENT_PAGE_LIMIT, type DeclineNote, type DeliveredViolations, type StoredSessionSummary } from "../runtime/session-store.js";
+import { SESSION_EVENT_PAGE_LIMIT, type DeclineNote, type DeliveredViolations, type SessionHud, type StoredSessionSummary } from "../runtime/session-store.js";
 import type { ApiCaller } from "../engine/catalog/repository-model.js";
 import { ApiError, defineOperation, experimentalSummary, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
 import { mergeAssistOperations } from "./merge-assist-operations.js";
-import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyCheckout, historyScope, repositoryOperations, resolveTarget, within } from "./repository-operations.js";
+import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyCheckout, historyScope, repositoryOperations, resolveTarget, turnedOffRuleCount, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
+import { VIOLATION_OUTCOMES } from "../engine/audit/audit-store.js";
+import { violationOutcomeQuery } from "../runtime/session-store.js";
 import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
 /** How many of a session's `source-discovery-gap` places `sessions_get` lists: what the dashboard shows of them. */
@@ -388,7 +391,22 @@ function guardClaimedPaths(stores: RerailApiStores, caller: ApiCaller, paths: re
 function sessionResponse(stores: RerailApiStores, caller: ApiCaller, sessionId: string): z.infer<typeof sessionResponseSchema> | null {
   const session = readableSession(stores, caller, sessionId);
   return session === undefined ? null
-    : { session, hud: stores.reader.hud(sessionId), audit: stores.audits.latestSummary(sessionId) ?? null };
+    : { session, hud: withTurnedOff(stores, session, stores.reader.hud(sessionId)), audit: stores.audits.latestSummary(sessionId) ?? null };
+}
+
+/**
+ * `hud` with the rules Rerail turned off for their budget (decision 0796) in `session`'s repository, as its checkout
+ * holds them: counted apart, and out of the rules on, since on means running.
+ */
+function withTurnedOff(stores: RerailApiStores, session: StoredSessionSummary, hud: SessionHud): SessionHud {
+  const repositoryId = session.repositoryId;
+  // Nothing turned off, the common case: the session's checkout is not looked up.
+  if (repositoryId === null || budgetStops().length === 0) return hud;
+  const checkout = stores.checkouts()(session.cwd);
+  const turnedOff = turnedOffRuleCount(stores, repositoryId, checkout?.repositoryKey === repositoryId ? checkout : undefined);
+  if (turnedOff === 0) return hud;
+  const activeRuleCount = hud.activeRuleCount === null ? null : Math.max(0, hud.activeRuleCount - turnedOff);
+  return { ...hud, activeRuleCount, turnedOffRuleCount: turnedOff };
 }
 
 /**
@@ -967,19 +985,21 @@ export const operations: readonly Operation[] = [
       ruleId: z.string().min(1).optional().describe("Restrict to one rule id."),
       sessionId: z.string().min(1).optional().describe("Restrict to one session: its own audits, and the ties it is a claimant of."),
       attribution: z.enum(AUDIT_ATTRIBUTIONS).optional().describe("Restrict to audits of this attribution; unattributed lists what the rules' figures leave out."),
+      outcome: z.enum(VIOLATION_OUTCOMES).optional().describe("Restrict to Log only, Steered but not declined, or Declined. Omit for every outcome."),
       ...checkoutHistoryFilter,
     }).strict(),
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
     handler: (stores, input, caller) => {
       const scope = historyScope(stores, caller, input.repository);
       const checkout = historyCheckout(stores, caller, input.checkout);
-      const page = stores.audits.listViolationHistory(violationHistoryQuery({ ...input, checkout }), scope);
+      const sessionId = input.sessionId?.trim() || undefined;
+      const page = stores.audits.listViolationHistory({ ...violationHistoryQuery({ ...input, sessionId, checkout }), ...violationOutcomeQuery(input) }, scope);
       const findings = page.violations.flatMap(entry => entry.findings);
       const shown = [...new Set(page.violations.map(entry => entry.auditId))];
       const { hostOf, inScope } = scopedSessions(stores, scope);
       const { claimants, elsewhere } = scopedClaimants(stores, [...new Set(findings.map(finding => finding.auditId))], inScope);
       // A session of another repository marks nothing here either, when the read names it.
-      const sessionIds = input.sessionId !== undefined && !inScope(input.sessionId) ? [] : steeredSessions(findings, claimants, input.sessionId);
+      const sessionIds = sessionId !== undefined && !inScope(sessionId) ? [] : steeredSessions(findings, claimants, sessionId);
       const record = violationRecord({
         view: violationView(caller),
         roots: stores.audits.workspaceRoots(shown),

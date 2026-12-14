@@ -1,4 +1,5 @@
 .policy "eslint-no-empty-function" revision 6
+.engine "0.3.0"
 .description "Avoid empty function, method and arrow function bodies in JavaScript; add a comment when a body is intentionally empty."
 .language typescript
 .mode steer

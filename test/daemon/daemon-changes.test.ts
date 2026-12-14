@@ -63,8 +63,9 @@ describe("the dashboard against a running daemon", () => {
     });
     // Another process committing through Rerail's own opener, as the CLI's writes do. It opens first: opening creates
     // the database, a commit of its own that the page's stream must already hold.
-    const writer = await startDatabaseWriter(databasePath);
+    const writer = startDatabaseWriter(databasePath);
     try {
+      await writer.opened;
       // The page's streams: a stall reopens one after two missed beats (12 s), and its first message reads.
       const realFetch = globalThis.fetch;
       let streams = 0;
