@@ -429,6 +429,11 @@ impl Vocabulary {
         Compiled { searchers: crate::code_rule_dsl::text::vocabulary::Searchers::new(&plans, cache, dense), owner }
     }
 
+    /// Whether every test's plans and automata were compiled already in this process.
+    pub fn is_compiled(&self) -> bool {
+        self.compiled.get().is_some()
+    }
+
     /// Compiles every test's plans now, its groups of automata read from `cache` or kept in it (decision 0075), and
     /// says what it did; `None` when they were compiled before (in this process). `dense`: a group neither kept nor
     /// cached is determinized; otherwise it runs on the lazy DFA (`Searchers::new`).

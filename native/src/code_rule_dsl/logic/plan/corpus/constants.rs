@@ -111,10 +111,12 @@ pub(super) fn as_outputs(prog: &mut Program, wanted: &[String]) {
 }
 
 /// Derives `prog`'s foldable relations (`foldable`) by a run over no documents, and puts their rows in as facts,
-/// their rules (and those of the relations only they read) dropped. The run's consulted reads, for the record.
+/// their rules (and those of the relations only they read) dropped. Reuses `cached_foldable` when provided so
+/// repeat runs of the same combined program skip the fixed-point scan and avoid cloning `prog` when empty.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn fold(
-    prog: &mut Program,
+pub(super) fn fold_shared(
+    prog: &mut std::sync::Arc<Program>,
+    cached_foldable: Option<&std::sync::OnceLock<BTreeSet<String>>>,
     programs: &[&str],
     read: Option<&Program>,
     added: &super::added::Added,
@@ -129,12 +131,43 @@ pub(super) fn fold(
     if options.get(OWN).is_some() {
         return Ok(Default::default());
     }
-    let wanted = foldable(prog);
+    let computed: BTreeSet<String>;
+    let wanted: &BTreeSet<String> = match cached_foldable {
+        Some(slot) => slot.get_or_init(|| {
+            #[cfg(any(test, feature = "test-hooks"))]
+            super::session::note_hot_path(|w| { w.foldable_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+            foldable(prog)
+        }),
+        None => {
+            #[cfg(any(test, feature = "test-hooks"))]
+            super::session::note_hot_path(|w| { w.foldable_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+            computed = foldable(prog);
+            &computed
+        }
+    };
     if wanted.is_empty() {
         return Ok(Default::default());
     }
+    fold_wanted(std::sync::Arc::make_mut(prog), wanted, programs, read, added, root, scratch, modes, binding, chunk_nodes, typing, options)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fold_wanted(
+    prog: &mut Program,
+    wanted: &BTreeSet<String>,
+    programs: &[&str],
+    read: Option<&Program>,
+    added: &super::added::Added,
+    root: &Path,
+    scratch: &Path,
+    modes: &str,
+    binding: crate::code_rule_dsl::typing::file_local::Binding,
+    chunk_nodes: usize,
+    typing: &Typing,
+    options: &serde_json::Value,
+) -> Result<(Vec<(String, String, String)>, Vec<[u8; 32]>)> {
     let _span = crate::code_rule_dsl::logic::profile::span(|| "fold the run's constants".into());
-    let key = key(programs, added, root, options, &wanted);
+    let key = key(programs, added, root, options, wanted);
     let was_kept = kept(&key, root, prog)?;
     let reused = was_kept.is_some();
     // The plans the constants' run used, for the outer run's record (`Report::plans`): kept with the constants, so a
@@ -142,14 +175,14 @@ pub(super) fn fold(
     let ((image, consulted), plans) = match was_kept {
         Some(kept) => kept,
         None => {
-            let (derived, plans) = derive(programs, read, root, scratch, modes, binding, chunk_nodes, typing, options, &wanted)?;
+            let (derived, plans) = derive(programs, read, root, scratch, modes, binding, chunk_nodes, typing, options, wanted)?;
             keep(&key, &derived.0, &derived.1, &plans)?;
             (derived, plans)
         }
     };
     // Each relation's rows from the image, typed as its columns are declared: nothing parsed.
     let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::of(&image).map_err(|e| super::super::Error::Plan(format!("the run's constants: {e}")))?;
-    for rel in &wanted {
+    for rel in wanted {
         let types: Vec<String> = prog.decls.get(rel.as_str()).map(|d| d.iter().map(|(_, t)| t.clone()).map(String::from).collect()).unwrap_or_default();
         let mut rows = Vec::new();
         for row in outputs.rows(&copy(rel)) {

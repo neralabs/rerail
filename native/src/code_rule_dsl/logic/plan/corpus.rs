@@ -423,7 +423,7 @@ fn combined_with_settings(programs: &[&str], graphs: &[Option<[u8; 32]>], read: 
     let flags: Vec<String> = options.get("env").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     let settings = crate::code_rule_dsl::logic::settings::settings(root, &flags).map_err(Error::Plan)?;
     let masked = masked(programs);
-    Ok(combine_keyed(programs, &masked.iter().map(|t| t.as_ref()).collect::<Vec<_>>(), graphs, &added::Added::of(&settings, options), read, &front::Lists::default())?.0)
+    Ok((*combine_keyed(programs, &masked.iter().map(|t| t.as_ref()).collect::<Vec<_>>(), graphs, &added::Added::of(&settings, options), read, &front::Lists::default())?.0.program).clone())
 }
 
 /// The workspace documents whose bytes changed since a run that consulted `consulted`, when nothing else it
@@ -620,7 +620,7 @@ pub fn run_all(programs: &[&str], root: &Path, out: &Path, modes: &str, binding:
 pub fn combine(programs: &[&str]) -> Result<front::Program> {
     let graphs: Vec<Option<[u8; 32]>> = programs.iter().map(|t| crate::code_rule_dsl::logic::rr::graph_digest(t).ok().flatten()).collect();
     let masked = masked(programs);
-    combine_keyed(programs, &masked.iter().map(|t| t.as_ref()).collect::<Vec<_>>(), &graphs, &added::Added::default(), None, &front::Lists::default()).map(|(program, _)| program)
+    combine_keyed(programs, &masked.iter().map(|t| t.as_ref()).collect::<Vec<_>>(), &graphs, &added::Added::default(), None, &front::Lists::default()).map(|(entry, _)| (*entry.program).clone())
 }
 
 /// The run's program texts, each read once (`rr::read_seed`, in `run_with_options`): their include graphs' digests,
@@ -679,28 +679,43 @@ impl<'a> Texts<'a> {
 /// (`session::ProgramsKept`, decision 0786).
 pub(in crate::code_rule_dsl) const PROGRAMS_KEPT: usize = 256;
 
+/// A cached combined program together with pure analyses derived once from its immutable rule set.
+struct CombinedEntry {
+    program: Arc<front::Program>,
+    foldable: std::sync::OnceLock<BTreeSet<String>>,
+    needs_external_inputs: bool,
+    guest_world: std::sync::OnceLock<(bool, Vec<String>)>,
+}
+
 /// `combine`, the texts' include graphs' digests given (`Texts::graphs`), each program given the rows `extra` adds
 /// (`added::Added`), with the digest of its texts, messages masked (`masked`, decision 0225 §3), and those rows
 /// (`texts_digest`) it is kept by: a run keys what it prepares by the same digest. `read` is the program the one text
 /// prints from, already lowered (`Texts::read`): the program itself, not its text lowered again.
-fn combine_keyed(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>], extra: &added::Added, read: Option<&front::Program>, lists: &front::Lists) -> Result<(front::Program, [u8; 32])> {
+fn combine_keyed(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>], extra: &added::Added, read: Option<&front::Program>, lists: &front::Lists) -> Result<(Arc<CombinedEntry>, [u8; 32])> {
     use std::sync::{LazyLock, Mutex};
     // A function of the texts alone (`rr::parse` reads no file), so kept for the process by their digest: a session or
     // a test that runs one program over many roots parses and hides it once.
-    static COMBINED: LazyLock<Mutex<session::ProgramsKept<front::Program>>> = LazyLock::new(|| Mutex::new(session::ProgramsKept::new(PROGRAMS_KEPT)));
+    static COMBINED: LazyLock<Mutex<session::ProgramsKept<Arc<CombinedEntry>>>> = LazyLock::new(|| Mutex::new(session::ProgramsKept::new(PROGRAMS_KEPT)));
     let key = texts_digest(masked, graphs, extra);
     let cache = &*COMBINED;
-    if let Some(program) = cache.lock().expect("the combined programs").used(&key) {
+    if let Some(entry) = cache.lock().expect("the combined programs").used(&key) {
         crate::code_rule_dsl::prof::count("corpus.combined_reused", 1);
-        return Ok((program.clone(), key));
+        return Ok((Arc::clone(entry), key));
     }
     // The one text a run was handed the program of: its hidden program kept under the texts' digest too, as a pack's
     // is (decision 0275): the lowered program is the key, and hiding it again is the step a hit saves. The rows the
     // run adds (decision 0249) are in the key.
     let one = read.filter(|_| programs.len() == 1);
     let program = combine_stored(programs, extra, &key, lists, one)?;
-    cache.lock().expect("the combined programs").keep(key, program.clone());
-    Ok((program, key))
+    let needs_external_inputs = inputs::needs_populate(&program) || !NOT_MADE.is_empty();
+    let entry = Arc::new(CombinedEntry {
+        program: Arc::new(program),
+        foldable: std::sync::OnceLock::new(),
+        needs_external_inputs,
+        guest_world: std::sync::OnceLock::new(),
+    });
+    cache.lock().expect("the combined programs").keep(key, Arc::clone(&entry));
+    Ok((entry, key))
 }
 
 /// One program handed to its run (`run_read`), combined as `combine_keyed` combines it, past the process's own kept
@@ -3213,7 +3228,8 @@ fn run_observed(
         tracking.set(true);
     }
     let combining = crate::code_rule_dsl::logic::profile::span(|| "parse the program".into());
-    let (mut prog, mut texts) = combine_keyed(programs, masked, &given.graphs, &added, read, &lists)?;
+    let (mut combined, mut texts) = combine_keyed(programs, masked, &given.graphs, &added, read, &lists)?;
+    let mut prog = Arc::clone(&combined.program);
     drop(combining);
     // Earlier phases' exports it reads (`phases`, decision 0083 §1): each phase runs first, in its own fact space.
     // The constants' own run runs no phase: a constant reads no input (`constants::foldable`), and a phase export is
@@ -3285,10 +3301,13 @@ fn run_observed(
     // A phase's exports are the run's inputs, not its facts: their rows are bound as relations once the program is
     // prepared, so an edit that changes them leaves the program, its prepared plans and its keys as they were.
     // The split takes them as constants of the run (`file_local::run_constant`).
-    let add_phased = |prog: &mut front::Program| {
-        for rel in phased.keys() {
-            if !prog.inputs.contains(rel) {
-                prog.inputs.push(rel.clone());
+    let add_phased = |prog: &mut Arc<front::Program>| {
+        if phased.keys().any(|rel| !prog.inputs.contains(rel)) {
+            let p = Arc::make_mut(prog);
+            for rel in phased.keys() {
+                if !p.inputs.contains(rel) {
+                    p.inputs.push(rel.clone());
+                }
             }
         }
     };
@@ -3297,17 +3316,20 @@ fn run_observed(
     let _git = crate::code_rule_dsl::logic::strings::git::scope(root);
     // The run's constants (`constants`): derived first, over no documents, and given as facts. In the constants' own
     // run, its outputs are those relations.
-    let fold_constants = |prog: &mut front::Program, added: &added::Added| -> Result<(Vec<(String, String, String)>, Vec<[u8; 32]>)> {
+    let fold_constants = |prog: &mut Arc<front::Program>, combined: &CombinedEntry, added: &added::Added| -> Result<(Vec<(String, String, String)>, Vec<[u8; 32]>)> {
         match options.get(constants::OWN).and_then(|v| v.as_array()) {
             Some(wanted) => {
-                constants::as_outputs(prog, &wanted.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>());
+                constants::as_outputs(Arc::make_mut(prog), &wanted.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>());
                 Ok(Default::default())
             }
-            None => constants::fold(prog, programs, read, added, root, out, modes, binding, chunk_nodes, typing, options),
+            None => {
+                let cached_foldable = Arc::ptr_eq(prog, &combined.program).then_some(&combined.foldable);
+                constants::fold_shared(prog, cached_foldable, programs, read, added, root, out, modes, binding, chunk_nodes, typing, options)
+            }
         }
     };
     phase("combine", 0);
-    let (mut folded, mut constants_plans) = fold_constants(&mut prog, &added)?;
+    let (mut folded, mut constants_plans) = fold_constants(&mut prog, &combined, &added)?;
     phase("constants", 0);
     let t = t_facts.map(|t_facts| Connection::open_with_flags(t_facts, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)).transpose()?;
     // The program's `.language` (above) picks the corpus's files: `.rerail` files only when it names `rr` (decision 0061).
@@ -3400,9 +3422,10 @@ fn run_observed(
         let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
         if !facts.is_empty() {
             added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
-            (prog, texts) = combine_keyed(programs, masked, &given.graphs, &added, read, &lists)?;
+            (combined, texts) = combine_keyed(programs, masked, &given.graphs, &added, read, &lists)?;
+            prog = Arc::clone(&combined.program);
             add_phased(&mut prog);
-            (folded, constants_plans) = fold_constants(&mut prog, &added)?;
+            (folded, constants_plans) = fold_constants(&mut prog, &combined, &added)?;
         }
         declared = d;
     }
@@ -3418,7 +3441,9 @@ fn run_observed(
         p
     };
     // Typing may rebuild the combined program. Publish external facts after that rebuild.
-    external_inputs(&mut prog, root, options)?;
+    if combined.needs_external_inputs || !Arc::ptr_eq(&prog, &combined.program) {
+        external_inputs(Arc::make_mut(&mut prog), root, options)?;
+    }
     // The repository files, artifacts and base revision the readers read are consulted too (`inputs::still`).
     let read = inputs::take_consulted();
     if t.is_none() {
@@ -3426,20 +3451,36 @@ fn run_observed(
     }
     // Guest requests (decision 0055) and the file system's (decision 0065 §2a) are outputs, so the program keeps the
     // rules that make them.
-    let world_requests: Vec<&str> = WORLD.iter().map(|(_, req)| *req).chain([world::LOAD]).collect();
-    // Only when a rule the outputs need reads a guest: a library's `parsed(…)` in rules nothing reads asks for no
-    // parse (lazy-architecture's included name rules asked for every string annotation of the corpus).
-    let roots: Vec<String> = prog.outputs.iter().filter(|o| !guests::REQUESTS.contains(&o.as_str())).cloned().collect();
-    let reads_guests = front::needed(&prog, roots).iter().any(|rel| {
-        prog.rules.iter().filter(|r| &r.head.rel == rel).any(|r| r.body.iter().filter_map(front::Literal::atom).any(|a| guests::READS.contains(&a.rel.as_str())))
-    });
+    let compute_guest_world = |p: &front::Program| -> (bool, Vec<String>) {
+        let world_requests: Vec<&str> = WORLD.iter().map(|(_, req)| *req).chain([world::LOAD]).collect();
+        // Only when a rule the outputs need reads a guest: a library's `parsed(…)` in rules nothing reads asks for no
+        // parse (lazy-architecture's included name rules asked for every string annotation of the corpus).
+        let roots: Vec<String> = p.outputs.iter().filter(|o| !guests::REQUESTS.contains(&o.as_str())).cloned().collect();
+        let reads_guests = front::needed(p, roots).iter().any(|rel| {
+            p.rules.iter().filter(|r| &r.head.rel == rel).any(|r| r.body.iter().filter_map(front::Literal::atom).any(|a| guests::READS.contains(&a.rel.as_str())))
+        });
+        let extra: Vec<String> = guests::LIBRARY
+            .iter()
+            .copied()
+            .chain(guests::DEMANDS)
+            .filter(|_| reads_guests)
+            .chain(world_requests)
+            .filter(|rel| p.rules.iter().any(|r| r.head.rel == *rel) && !p.outputs.iter().any(|o| o == rel))
+            .map(str::to_owned)
+            .collect();
+        (reads_guests, extra)
+    };
+    let (reads_guests, extra_outputs) = if Arc::ptr_eq(&prog, &combined.program) {
+        let (rg, ex) = combined.guest_world.get_or_init(|| compute_guest_world(&prog));
+        (*rg, ex.clone())
+    } else {
+        compute_guest_world(&prog)
+    };
     crate::code_rule_dsl::logic::profile::decision("guest requests", || {
         if reads_guests { "made: a rule the outputs need reads guests".into() } else { "none: no rule the outputs need reads a guest".into() }
     });
-    for rel in guests::LIBRARY.iter().copied().chain(guests::DEMANDS).filter(|_| reads_guests).chain(world_requests) {
-        if prog.rules.iter().any(|r| r.head.rel == rel) && !prog.outputs.iter().any(|o| o == rel) {
-            prog.outputs.push(rel.to_owned());
-        }
+    if !extra_outputs.is_empty() {
+        Arc::make_mut(&mut prog).outputs.extend(extra_outputs);
     }
     let dialect = crate::code_rule_dsl::language::dialect_by_label(label).ok_or_else(|| Error::Plan(format!("no dialect {label}")))?;
     if !dialect.built() {
@@ -3536,11 +3577,12 @@ fn run_observed(
         return Err(Error::Plan(format!("the import components' relations (`rr_cx_*`) are Python's; this run's documents are {label}")));
     }
     if cross_declared.is_some() || reads_components {
-        cross_memo::add(&mut prog)?;
+        let p = Arc::make_mut(&mut prog);
+        cross_memo::add(p)?;
         // The constants' own run outputs the constants alone (`constants::as_outputs`): it runs over no documents, so
         // it makes no components, and its prune drops their rules.
         if options.get(constants::OWN).is_some() {
-            prog.outputs.retain(|o| o != cross_memo::COMPONENT);
+            p.outputs.retain(|o| o != cross_memo::COMPONENT);
         }
     }
     // A run that reads the file system answers a load with the loaded documents' rows of each export its cone of
@@ -3700,6 +3742,10 @@ fn run_observed(
             crate::code_rule_dsl::prof::count("corpus.prepared_reused", 1);
             // The combined program is the prepared one's source only: the run reads the prepared forms from here on,
             // so it is not held through the run (a prepared run moves it into its `Prepared`).
+            #[cfg(any(test, feature = "test-hooks"))]
+            if !Arc::ptr_eq(&prog, &combined.program) {
+                session::note_hot_path(|w| { w.combined_clones.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+            }
             drop(prog);
             if from == "store" {
                 keep_prepared(prepared_key, Arc::clone(&p));
@@ -3708,6 +3754,7 @@ fn run_observed(
             p
         }
         None => {
+            let mut prog = Arc::unwrap_or_clone(prog);
             // What preparing decides is the prepared program's, kept with it (decision 0269).
             let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
             let mut interned: Vec<(Vec<String>, Vec<u32>)> = Vec::new();
@@ -3920,9 +3967,17 @@ fn run_observed(
     // documents. A small run with no store searches few strings, and runs a group on the lazy DFA
     // (O-vocabulary-dfa-reuse).
     let compiling = crate::code_rule_dsl::logic::profile::span(|| "compile the text tests".into());
-    let groups = crate::code_rule_dsl::logic::rr::ImageDfas(crate::code_rule_dsl::logic::rr::image_store());
-    let dense = groups.0.is_some() || docs.len() >= DENSE_TEXT_DOCS;
-    let compiled = vocabulary.compile(Some(&groups), dense);
+    // Skip opening the image store once this prepared vocabulary is already compiled in-process;
+    // `ImageDfas::held` is always true so `name_in` would be a no-op.
+    let compiled = if vocabulary.is_compiled() {
+        None
+    } else {
+        #[cfg(any(test, feature = "test-hooks"))]
+        session::note_hot_path(|w| { w.dfa_image_store_opens.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+        let groups = crate::code_rule_dsl::logic::rr::ImageDfas(crate::code_rule_dsl::logic::rr::image_store());
+        let dense = groups.0.is_some() || docs.len() >= DENSE_TEXT_DOCS;
+        vocabulary.compile(Some(&groups), dense)
+    };
     drop(compiling);
     if let Some(c) = compiled.filter(|c| c.read + c.built + c.lazy > 0) {
         crate::code_rule_dsl::logic::profile::decision("text tests compiled (decision 0075)", || format!("groups of automata: {} read (the bundle, the build's image store or this process), {} determinized, {} on the lazy DFA", c.read, c.built, c.lazy));
@@ -8423,6 +8478,65 @@ fn run_observed(
                         }
                     };
                     step(&format!("cut: {} of {} strata to run; inputs changed: {}", cut.strata.0, cut.strata.1, cut.changed.len()));
+                    let clean_fast_path = cut.strata.0 == 0
+                        && cell.is_some()
+                        && was_frames.is_none()
+                        && !wanted.contains("returns")
+                        && cross_f.outputs().all(|o| unchanged_outputs.contains_key(o) || cut.clean.contains(o))
+                        && std::env::var_os("RERAIL_CROSS_VERIFY").is_none()
+                        && std::env::var_os("RERAIL_SPIKE_DELTA").is_none()
+                        && std::env::var_os("RERAIL_CROSS_DELTA_COUNTS").is_none()
+                        && std::env::var_os("RERAIL_COPIES").is_none()
+                        && std::env::var_os("RERAIL_KEPT_BYTES").is_none();
+                    if clean_fast_path {
+                        let mut kept = cell.take().expect("checked");
+                        let read_back: Vec<String> = cross_f.outputs().filter(|o| !unchanged_outputs.contains_key(*o)).map(str::to_owned).collect();
+                        for rel in unchanged_outputs.keys() {
+                            outputs.entry(rel.clone()).or_default();
+                        }
+                        let mut clean_outputs = cut.outputs(&kept, &read_back);
+                        let rows: Vec<(String, Arc<crate::code_rule_dsl::logic::native::component::InRel>)> = read_back
+                            .iter()
+                            .filter(|o| cut.clean.contains(*o) && !clean_outputs.iter().any(|(r, _, _)| r == *o))
+                            .filter_map(|o| kept.kept(o).map(|(h, _)| (o.clone(), h)))
+                            .collect();
+                        if !rows.is_empty() {
+                            let (decoded, nodes) = super::decode_kept(db, cross, rows)?;
+                            clean_outputs.extend(decoded.into_iter().map(|(rel, r)| {
+                                let n = nodes.get(&rel).cloned().unwrap_or_default();
+                                (rel, r, n)
+                            }));
+                        }
+                        for (rel, rows, nodes) in clean_outputs {
+                            if outputs_of(&rel) {
+                                outputs.entry(rel.clone()).or_default().push(rows);
+                                node_columns.insert(rel, nodes);
+                            }
+                        }
+                        kept.set_docs((run_docs_held.lock().expect("the run's documents").clone(), memo_whole));
+                        crate::code_rule_dsl::logic::profile::decision("cross-file part kept (decision 0077)", || {
+                            format!(
+                                "0 of {} strata run (0 maintained from deltas, 0 of them recursive; 0 derived again); inputs changed: none; {} relations kept for the next run, {:.1} MB",
+                                cut.strata.1,
+                                kept.relations(),
+                                kept.bytes() as f64 / 1e6
+                            )
+                        });
+                        if from_frames.is_some() {
+                            cross_kept = Some(cut.strata);
+                        } else if kept_part.is_none() {
+                            cross_strata = Some(cut.strata);
+                        }
+                        cross_changed = cut.changed.clone();
+                        if kept.bytes() + cells.values().map(retain::Retained::bytes).sum::<usize>() > retain::budget() {
+                            cells.clear();
+                        }
+                        if let Some(p) = kept_frames.take() {
+                            kept_strata::keep(store, p, &kept);
+                        }
+                        kept.let_go_past();
+                        cells.insert(binds, kept);
+                    } else {
                     if cut.strata.0 > 0 {
                         crate::code_rule_dsl::logic::costs::begin_read();
                     }
@@ -8699,6 +8813,8 @@ fn run_observed(
                     let _whole = std::env::var_os("RERAIL_CROSS_DEMAND_SPLIT").is_none().then(super::demand::whole_relations);
                     let verify_stats = std::env::var_os("RERAIL_CROSS_VERIFY").map(|_| stats.clone());
                     let s = span("plan and evaluate");
+                    #[cfg(any(test, feature = "test-hooks"))]
+                    session::note_hot_path(|w| { w.cross_eval_runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
                     let got = match driven.then_some(()) {
                         // Decision 0117 step 3: the base program, each stratum maintained by its own form when reached.
                         Some(()) => {
@@ -9140,6 +9256,7 @@ fn run_observed(
                     // Written: what is past the budget is not held for this process's next run.
                     next.let_go_past();
                     cells.insert(binds, next);
+                    }
                 }
                 None => {
                     let exported: BTreeSet<&String> = split.exports.iter().collect();
@@ -9305,13 +9422,27 @@ fn run_observed(
             // rule leaves `message` empty and its holes last; the row is written with its message and without them.
             let messaged: Vec<Arc<output::Rows>>;
             let parts: &[Arc<output::Rows>] = if crate::code_rule_dsl::logic::rr::is_diagnostic(rel) {
-                let templates = templates.get_or_init(|| message_templates(programs, &prog.settings));
                 let texts: Vec<bool> = prog.decls.get(rel.as_str()).map_or_else(Vec::new, |d| d.iter()
                     .filter(|(c, _)| c.starts_with(crate::code_rule_dsl::logic::rr::lower::findings::HOLE))
                     .map(|(c, _)| c.starts_with(crate::code_rule_dsl::logic::rr::lower::findings::TEXT_HOLE))
                     .collect());
-                let literals = literals.get_or_init(|| RuleLiterals::of(prog));
-                messaged = parts.iter().map(|p| Arc::new(compose_messages(p, &texts, templates, literals))).collect();
+                if parts.iter().all(|p| p.is_empty()) {
+                    messaged = parts
+                        .iter()
+                        .map(|p| {
+                            let kept = p.width().saturating_sub(texts.len());
+                            Arc::new(output::Rows::new(p.types()[..kept].to_vec()))
+                        })
+                        .collect();
+                } else {
+                    let templates = templates.get_or_init(|| {
+                        #[cfg(any(test, feature = "test-hooks"))]
+                        session::note_hot_path(|w| { w.message_templates_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+                        message_templates(programs, &prog.settings)
+                    });
+                    let literals = literals.get_or_init(|| RuleLiterals::of(prog));
+                    messaged = parts.iter().map(|p| Arc::new(compose_messages(p, &texts, templates, literals))).collect();
+                }
                 &messaged
             } else {
                 parts

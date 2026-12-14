@@ -131,6 +131,42 @@ pub struct Handle {
     phases: Arc<Mutex<std::collections::HashMap<PathBuf, KeptPhase>>>,
     /// The session's memo (`Session::memo`).
     memo: Arc<memo::Held>,
+    /// Kept join plans shared across worker threads running checks on this session handle.
+    plans: Arc<Mutex<Option<crate::code_rule_dsl::logic::plan::SessionPlans>>>,
+    /// Kept derived join specs shared across worker threads running checks on this session handle.
+    derived: Arc<Mutex<Option<crate::code_rule_dsl::logic::derived::Memo>>>,
+    /// Per-session hot-path work counters for unit tests.
+    #[cfg(any(test, feature = "test-hooks"))]
+    hot_path: Arc<HotPathCounters>,
+}
+
+/// Cap on kept join plans and line orders retained across runs of one session.
+const MAX_SESSION_PLANS: usize = 16_384;
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Default)]
+pub(in crate::code_rule_dsl) struct HotPathCounters {
+    pub plans_reused: std::sync::atomic::AtomicUsize,
+    pub derived_reused: std::sync::atomic::AtomicUsize,
+    pub normalized_builds: std::sync::atomic::AtomicUsize,
+    pub combined_clones: std::sync::atomic::AtomicUsize,
+    pub foldable_builds: std::sync::atomic::AtomicUsize,
+    pub dfa_image_store_opens: std::sync::atomic::AtomicUsize,
+    pub cross_eval_runs: std::sync::atomic::AtomicUsize,
+    pub message_templates_builds: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct HotPathWork {
+    pub plans_reused: usize,
+    pub derived_reused: usize,
+    pub normalized_builds: usize,
+    pub combined_clones: usize,
+    pub foldable_builds: usize,
+    pub dfa_image_store_opens: usize,
+    pub cross_eval_runs: usize,
+    pub message_templates_builds: usize,
 }
 
 /// A policy text's grouping as a session keeps it: the library files it includes, as they read, and the grouping.
@@ -181,7 +217,33 @@ impl Handle {
             stats: Mutex::new(Default::default()),
             connections: Arc::new(parking_lot::Mutex::new(super::connections::Connections::kept())),
         };
-        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default(), groupings: Default::default(), phases: Default::default(), memo })
+        Ok(Handle {
+            generation,
+            session: Arc::new(parking_lot::Mutex::new(session)),
+            phase_exports: Default::default(),
+            groupings: Default::default(),
+            phases: Default::default(),
+            memo,
+            plans: Default::default(),
+            derived: Default::default(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            hot_path: Default::default(),
+        })
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn take_hot_path_work(&self) -> HotPathWork {
+        use std::sync::atomic::Ordering::Relaxed;
+        HotPathWork {
+            plans_reused: self.hot_path.plans_reused.swap(0, Relaxed),
+            derived_reused: self.hot_path.derived_reused.swap(0, Relaxed),
+            normalized_builds: self.hot_path.normalized_builds.swap(0, Relaxed),
+            combined_clones: self.hot_path.combined_clones.swap(0, Relaxed),
+            foldable_builds: self.hot_path.foldable_builds.swap(0, Relaxed),
+            dfa_image_store_opens: self.hot_path.dfa_image_store_opens.swap(0, Relaxed),
+            cross_eval_runs: self.hot_path.cross_eval_runs.swap(0, Relaxed),
+            message_templates_builds: self.hot_path.message_templates_builds.swap(0, Relaxed),
+        }
     }
 
     /// A check of this session begins where none is under way (`PhaseExports::begin`): its memo and the process count it.
@@ -346,6 +408,50 @@ pub fn full<T>(run: impl FnOnce() -> T) -> T {
     }
     let _reset = Reset(FULL.with(|f| f.replace(true)));
     run()
+}
+
+/// Takes this session's kept join plans if bound to the thread with generation `generation`.
+pub(in crate::code_rule_dsl) fn take_plans(generation: u64) -> Option<crate::code_rule_dsl::logic::plan::SessionPlans> {
+    let handle = BOUND.with(|b| b.borrow().as_ref().filter(|h| h.generation == generation).cloned())?;
+    handle.plans.lock().expect("the session's kept plans").take()
+}
+
+/// Returns kept join plans to this session handle, resetting maps if they grow past `MAX_SESSION_PLANS`.
+pub(in crate::code_rule_dsl) fn put_plans(generation: u64, mut plans: crate::code_rule_dsl::logic::plan::SessionPlans) {
+    let Some(handle) = BOUND.with(|b| b.borrow().as_ref().filter(|h| h.generation == generation).cloned()) else {
+        return;
+    };
+    if plans.0.len() > MAX_SESSION_PLANS {
+        plans.0.clear();
+    }
+    if plans.1.len() > MAX_SESSION_PLANS {
+        plans.1.clear();
+    }
+    *handle.plans.lock().expect("the session's kept plans") = Some(plans);
+}
+
+/// Takes this session's derived-value memo if bound to the thread with generation `generation`.
+pub(in crate::code_rule_dsl) fn take_derived(generation: u64) -> Option<crate::code_rule_dsl::logic::derived::Memo> {
+    let handle = BOUND.with(|b| b.borrow().as_ref().filter(|h| h.generation == generation).cloned())?;
+    handle.derived.lock().expect("the session's derived memo").take()
+}
+
+/// Returns a derived-value memo to this session handle for reuse across worker threads.
+pub(in crate::code_rule_dsl) fn put_derived(generation: u64, memo: crate::code_rule_dsl::logic::derived::Memo) {
+    let Some(handle) = BOUND.with(|b| b.borrow().as_ref().filter(|h| h.generation == generation).cloned()) else {
+        return;
+    };
+    *handle.derived.lock().expect("the session's derived memo") = Some(memo);
+}
+
+/// Records a hot-path counter update against the session currently bound to this thread.
+#[cfg(any(test, feature = "test-hooks"))]
+pub(in crate::code_rule_dsl) fn note_hot_path(f: impl FnOnce(&HotPathCounters)) {
+    BOUND.with(|b| {
+        if let Some(handle) = b.borrow().as_ref() {
+            f(&handle.hot_path);
+        }
+    });
 }
 
 /// The session, held for a run (`None`: none bound to this thread, or a full run). Only this session's runs wait
