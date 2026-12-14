@@ -230,10 +230,10 @@ pub struct Observer {
     volumes: Vec<(PathBuf, Option<[u8; 16]>)>,
     /// Where the journal's cookies are written: beside the store.
     cookies: Option<PathBuf>,
-    /// rerail's own files this observer knows of (decision 0284): its content store (and so every file named after
-    /// it), and the directories runs wrote their outputs into (`own_output`, kept as `own:<dir>` in its store). With
-    /// the process's (`own`).
+    /// The content store and files named after it (decision 0284). These outlive individual outputs.
     own: Vec<PathBuf>,
+    /// Each output's spellings together, original first. Its parent may be gone by the time the worker retires it.
+    outputs: Vec<Vec<PathBuf>>,
     /// Output directories named this run under no root the store has a cursor for yet (`own_output`).
     unreported: Vec<PathBuf>,
 }
@@ -345,11 +345,9 @@ impl Observer {
             super::journal::prepare(&roots, dir);
         }
         // The content store this observer's store is named after (`store_beside`), and the outputs runs recorded.
-        let mut own: Vec<PathBuf> = path.map(|p| p.to_string_lossy().strip_suffix(".files").map_or_else(|| p.to_path_buf(), PathBuf::from)).into_iter().flat_map(|p| spellings(&p)).collect();
-        if let Some(k) = db.as_ref() {
-            own.extend(k.meta.keys().filter_map(|k| k.strip_prefix(OWN_OUTPUT)).flat_map(|d| spellings(Path::new(d))));
-        }
-        Observer { db, entries, dirty: Vec::new(), racy: Vec::new(), aliases, new_aliases: Vec::new(), canon, new_canon: Vec::new(), epoch, validate_every, counts: Counts::default(), cwd: std::env::current_dir().unwrap_or_default(), git: Vec::new(), roots: Vec::new(), flushes: 0, open: 0, stored_roots, volumes, cookies, own, unreported: Vec::new() }
+        let own = path.map(|p| p.to_string_lossy().strip_suffix(".files").map_or_else(|| p.to_path_buf(), PathBuf::from)).into_iter().flat_map(|p| spellings(&p)).collect();
+        let outputs = db.iter().flat_map(|k| k.meta.keys()).filter_map(|k| k.strip_prefix(OWN_OUTPUT)).map(|d| spellings(Path::new(d))).collect();
+        Observer { db, entries, dirty: Vec::new(), racy: Vec::new(), aliases, new_aliases: Vec::new(), canon, new_canon: Vec::new(), epoch, validate_every, counts: Counts::default(), cwd: std::env::current_dir().unwrap_or_default(), git: Vec::new(), roots: Vec::new(), flushes: 0, open: 0, stored_roots, volumes, cookies, own, outputs, unreported: Vec::new() }
     }
 
     /// Records `dir` as a directory a run writes its outputs into: rerail's own (decision 0284), for this observer
@@ -364,13 +362,28 @@ impl Observer {
         let spelled = spellings(&dir);
         // Kept for later processes only where their journal reports from: under a root the store has a cursor for.
         // Elsewhere (phase 0's scratch outputs in the temporary directory) it is own for this process alone.
-        self.own.extend(spelled);
+        self.outputs.push(spelled);
         // Its root may be watched later in the run: then it is kept at the run's end (`flush`).
         if !self.reported(&dir) {
             self.unreported.push(dir);
             return;
         }
         self.record_own(dir);
+    }
+
+    /// Undo `own_output` for the worker's folder. Queue each delete after its insert and before any reuse.
+    pub fn retire_output(&mut self, directory: &Path) {
+        let directory = self.abs(directory);
+        self.unreported.retain(|dir| !dir.starts_with(&directory));
+        for names in self.outputs.extract_if(.., |names| names[0].starts_with(&directory)) {
+            let Some(k) = self.db.as_mut() else { continue };
+            let key = format!("{OWN_OUTPUT}{}", names[0].display());
+            if k.meta.remove(&key).is_some() {
+                k.writer.send(move |db| {
+                    let _ = db.execute("DELETE FROM observer_meta WHERE key = ?1", params![key]);
+                });
+            }
+        }
     }
 
     /// Whether a later run's journal reports changes under `dir`: it is under a root the store has a cursor for.
@@ -393,7 +406,7 @@ impl Observer {
 
     /// Whether `path` is one of rerail's own files (decision 0284): this observer's or the process's.
     fn is_own(&self, path: &Path) -> bool {
-        self.own.iter().any(|o| owned_by(o, path)) || OWN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|o| owned_by(o, path))
+        self.own.iter().chain(self.outputs.iter().flatten()).any(|o| owned_by(o, path)) || OWN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|o| owned_by(o, path))
     }
 
     /// Read the same target as `metadata` (follow links). A save can restore the last write time, but
@@ -2212,6 +2225,37 @@ mod tests {
         o.written();
         drop(o);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn retiring_outputs_releases_spelling_pending_and_watched_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let store = base.join("store.files");
+        let mut o = Observer::open(Some(&store));
+        let out = base.join("alias/../out");
+        let old = out.join("1");
+        let live = out.join("10/group");
+        std::fs::create_dir_all(base.join("alias")).unwrap();
+        std::fs::create_dir_all(old.join("group")).unwrap();
+        o.own_output(&old.join("pending"));
+        let pending = out.join("10/pending");
+        o.own_output(&pending);
+        o.stored_roots.push(out.clone());
+        o.own_output(&old.join("group/attempt"));
+        o.own_output(&live);
+        let real = base.join("out/1/group/attempt");
+        assert!(o.is_own(&real));
+        std::fs::remove_dir_all(&old).unwrap();
+        o.retire_output(&old);
+        assert!(!o.is_own(&real) && !o.is_own(&old.join("group/attempt")) && !o.is_own(&old.join("pending")));
+        assert_eq!(o.unreported, [pending]);
+        assert!(o.is_own(&live) && o.is_own(&store));
+        let keys = o.db.as_ref().unwrap().meta.keys().filter(|k| k.starts_with(OWN_OUTPUT)).collect::<Vec<_>>();
+        assert_eq!(keys, [&format!("{OWN_OUTPUT}{}", live.display())]);
+        drop(o);
+        let reopened = Observer::open(Some(&store));
+        assert!(!reopened.is_own(&old.join("group/attempt")) && reopened.is_own(&live));
     }
 
     /// Decision 0284: an output directory is recorded once, and only where a later run's journal reports from: under a

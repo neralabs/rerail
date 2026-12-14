@@ -467,6 +467,8 @@ export interface RrRunResult {
 export interface NativeRrSession {
   /** `runRr` of `requestJson`, as a run of this session, off the JavaScript thread: a JSON `RrRunResult`. */
   run(requestJson: string): Promise<string>;
+  /** Release this output's records even if its files are still on disk. */
+  retireOutput(directory: string): Promise<void>;
 }
 
 /** One test of a `.rerail` file, as `testRr` reports it. */

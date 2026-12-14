@@ -184,6 +184,14 @@ impl Handle {
         Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default(), groupings: Default::default(), phases: Default::default(), memo })
     }
 
+    /// A worker retires the whole output, including every group, attempt and policy below it.
+    pub fn retire_output(&self, directory: &Path) {
+        let mut session = self.session.lock();
+        session.stacks.get_mut().expect("the session's stacks").retain(|path, _| !path.starts_with(directory));
+        session.written.get_mut().expect("the session's written outputs").retain(|path, _| !path.starts_with(directory));
+        super::observe(|o| o.retire_output(directory));
+    }
+
     /// A check of this session begins where none is under way (`PhaseExports::begin`): its memo and the process count it.
     fn begin(&self, exports: &mut PhaseExports) {
         if exports.begin() {
@@ -403,6 +411,37 @@ impl Stack {
     pub fn stands(&self, out: &std::path::Path) -> bool {
         Stack::stat(out).is_some_and(|s| s.len == self.len && s.modified == self.modified)
     }
+}
+
+#[test]
+fn retiring_outputs_drops_their_stacks_and_relations_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = Handle::open(dir.path()).unwrap();
+    let out = dir.path().join("out");
+    let live = out.join("10/group");
+    let stack = Stack { len: 1, modified: std::time::UNIX_EPOCH, depth: 1, deltas: 0, rels: Default::default() };
+    {
+        let mut session = handle.session.lock();
+        let retired = (1..=6).flat_map(|n| ["a", "b"].map(move |group| format!("{n}/{group}/attempt")));
+        for path in retired.map(|p| out.join(p)).chain([live.clone()]) {
+            session.stacks.get_mut().unwrap().insert(path.clone(), stack.clone());
+            session.written.get_mut().unwrap().insert(path.join("violation"), ([1; 32], 1));
+        }
+    }
+    // Close the file observer here. Joining its writer from a thread-local destructor can hang on Windows.
+    let cache = dir.path().join("store.sqlite");
+    let previous = super::TEST_TAPE_CACHE.replace(Some(cache.clone()));
+    for n in 1..=6 {
+        handle.retire_output(&out.join(n.to_string()));
+    }
+    super::TEST_TAPE_CACHE.set(previous);
+    crate::content_store::observe::forget(&crate::content_store::observe::store_beside(&cache));
+    let mut session = handle.session.lock();
+    let stacks = session.stacks.get_mut().unwrap().keys().cloned().collect::<Vec<_>>();
+    let written = session.written.get_mut().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!((stacks.len(), written.len()), (1, 1));
+    assert_eq!(written, [live.join("violation")]);
+    assert_eq!(stacks, [live]);
 }
 
 #[cfg(test)]
