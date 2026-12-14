@@ -130,6 +130,8 @@ export class RrLocalPool {
   readonly #warming = new Map<string, { root: string; promise: Promise<void> }>();
   /** Listeners woken synchronously when a worker finishes, before `#drain` starts newer queued checks. */
   readonly #onWorkerFree = new Set<() => void>();
+  /** Round-robin cursor across `#onWorkerFree` so no session starves another's owed retries under contention. */
+  #wakeCursor = 0;
   #idleTimer: NodeJS.Timeout | undefined;
   #holders = 0;
 
@@ -375,14 +377,23 @@ export class RrLocalPool {
     }
   }
 
-  /** Wakes owed-check owners synchronously while the freed worker can be taken ahead of newer queued checks. */
+  /** Wakes owed-check owners synchronously in round-robin order while a freed worker can be taken ahead of newer queued checks. */
   #notifyWorkerFree(): void {
-    for (const listener of [...this.#onWorkerFree]) {
+    const listeners = [...this.#onWorkerFree];
+    if (listeners.length === 0) return;
+    const start = this.#wakeCursor % listeners.length;
+    for (let offset = 0; offset < listeners.length; offset += 1) {
       if (!this.hasFreeWorker) break;
+      const index = (start + offset) % listeners.length;
+      const listener = listeners[index]!;
       try {
         listener();
       } catch (error) {
         process.stderr.write(`rerail: a file-local worker-free listener failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+      if (!this.hasFreeWorker) {
+        this.#wakeCursor = (index + 1) % listeners.length;
+        break;
       }
     }
   }

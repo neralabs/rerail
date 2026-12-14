@@ -324,4 +324,50 @@ describe("RrLocalPool", () => {
       await pool.release();
     }
   });
+
+  it("rotates worker-free wakeups round-robin so one session cannot starve another session's owed retries", async () => {
+    const gates: ReturnType<typeof Promise.withResolvers<RrRunOutcome>>[] = [];
+    const pool = new RrLocalPool(
+      () =>
+        makeWorker(async () => {
+          const gate = Promise.withResolvers<RrRunOutcome>();
+          gates.push(gate);
+          return await gate.promise;
+        }).session,
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+    );
+    pool.hold();
+    const order: string[] = [];
+    let s0Left = 2;
+    let s1Left = 2;
+    const unsub0 = pool.onWorkerFree(() => {
+      if (s0Left <= 0) return;
+      s0Left -= 1;
+      order.push("s0");
+      void pool.run({ root: "/s0", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] });
+    });
+    const unsub1 = pool.onWorkerFree(() => {
+      if (s1Left <= 0) return;
+      s1Left -= 1;
+      order.push("s1");
+      void pool.run({ root: "/s1", policies: ["/a.rerail"], options: {}, inputFiles: ["b.py"] });
+    });
+    try {
+      const initial = pool.run({ root: "/init", policies: ["/a.rerail"], options: {}, inputFiles: ["init.py"] });
+      for (let i = 0; i < 5; i += 1) {
+        await vi.waitFor(() => expect(gates.length).toBeGreaterThan(i));
+        gates[i]!.resolve(OK);
+      }
+      await initial;
+      await vi.waitFor(() => expect(order).toHaveLength(4));
+      expect(order).toEqual(["s0", "s1", "s0", "s1"]);
+    } finally {
+      unsub0();
+      unsub1();
+      for (const gate of gates) gate.resolve(OK);
+      await pool.release();
+    }
+  });
 });
