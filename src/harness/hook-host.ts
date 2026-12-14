@@ -74,9 +74,13 @@ async function readHookStart(workspace: string, databasePath?: string): Promise<
   return (await loadHookFallback()).isRerailStarted(workspace, databasePath);
 }
 
-/** What a session starting in `workspace` where Rerail is off tells the person (`offHereNote`). */
+/**
+ * What a session starting in `workspace` where Rerail is off tells the person (`offHereNote`). Like `offHereNote` it never
+ * throws: where the module that holds the note does not load, the person is told nothing.
+ */
 export async function hookOffHereNote(host: RerailHost, workspace: string, databasePath?: string): Promise<string | undefined> {
-  return (await loadHookFallback()).offHereNote(host, workspace, databasePath);
+  const fallback = await loadHookFallback().catch(() => undefined);
+  return fallback?.offHereNote(host, workspace, databasePath);
 }
 
 /** A plain stop note for hosts that show it as a system message. Later hooks need not load the note reader. */
