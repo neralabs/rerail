@@ -1,0 +1,458 @@
+/**
+ * Branch-aware visibility of recorded main-checkout rules for a target checkout (#1613).
+ *
+ * A main checkout's uncommitted `.rerail/rules/` (untracked, gitignored, staged-only) and rules newly committed on
+ * main after a linked worktree branched off must spread to that worktree (#1568). However, a committed rule that the
+ * target worktree's branch intentionally deleted or renamed (`git rm` + commit, ID rename, or uncommitted deletion in
+ * the target checkout) must not be resurrected from main's recorded copy.
+ *
+ * Truth table for a recorded rule `(fileName, ruleId)` from main checkout `M` evaluated in target checkout `W` (`M !== W`):
+ *   - `inM = committedRuleIds(M, headM).has(ruleId)`:
+ *     - `false`: uncommitted in `M` -> always spreads (no `W` or `merge-base` check needed).
+ *     - `true`:
+ *       - `inW = committedRuleIds(W, headW).has(ruleId)` -> when `true` (and `W` is not a sparse checkout), suppress
+ *         `M`'s copy (`W`'s own working-tree copy runs if present; uncommitted `git rm`/`rm` stays deleted).
+ *       - else `B = mergeBaseOid(W, headM, headW)`:
+ *         - if `B` holds `ruleId`: `W`'s branch deleted or renamed `ruleId` since branching off -> suppress.
+ *         - if `B` does not hold `ruleId`: newly committed on `M` after `W` branched off -> spreads.
+ *       - separate-clone fallback when `commonM !== commonW` and `headM` is absent from `W`'s objects: check whether
+ *         `W`'s history previously committed `ruleId` at `.rerail/rules/<fileName>`.
+ *
+ * Hot-path performance: `readHeadState` reads `<gitFolder>/HEAD`, loose refs, and stat-cached `packed-refs` directly
+ * from the filesystem (zero Git subprocesses). Per-commit rule-ID sets, per-blob rule IDs, and `merge-base` answers
+ * are immutable and cached in bounded LRU maps, so steady-state hook/audit events execute zero Git subprocesses.
+ */
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import { filePlacementInputs, fileText } from "../checkouts/git-placement.js";
+import { GitUnavailableError, runGit, runGitBytes } from "../../git.js";
+import { RERAIL_DOCUMENT_EXTENSION } from "../rerail-rules/rerail-rule.js";
+import { fileStamp, MAX_RULE_DOCUMENT_BYTES, ruleIdOfText, WORKTREE_RULES_FOLDER, type RuleFile } from "../worktree-pack.js";
+
+/** Git object id: 40 hex chars (SHA-1) or 64 hex chars (SHA-256). */
+const OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/iu;
+/** Symbolic ref line in a Git `HEAD` file. */
+const SYMREF_RE = /^ref:[\t ]+(refs\/[^\0\r\n]+)$/u;
+/** One `git ls-tree -l -z` metadata header before the tab-separated path. */
+const LS_TREE_HEADER_RE = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40,64}) +(-|\d+)$/u;
+
+const MAX_PACKED_REFS_CACHE = 64;
+const MAX_REFTABLE_HEAD_CACHE = 64;
+const MAX_COMMIT_RULES_CACHE = 256;
+const MAX_BLOB_ID_CACHE = 512;
+const MAX_MERGE_BASE_CACHE = 256;
+const MAX_HISTORY_CACHE = 256;
+const MAX_CHECKOUT_FILTER_CACHE = 64;
+/** Match `entryBudget()` (5,000 entries) so pathological trees stay bounded. */
+const MAX_TREE_ENTRIES = 5_000;
+
+/** Touch `key` in an LRU `Map` (moving it to most-recently-used) and return its value. */
+function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const value = map.get(key);
+  if (value !== undefined) {
+    map.delete(key);
+    map.set(key, value);
+  }
+  return value;
+}
+
+/** Store `key` in a bounded LRU `Map`, evicting the least-recently-used entry past `limit`. */
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** Pure-FS snapshot of a checkout's Git HEAD commit and sparse-checkout status. */
+export interface HeadState {
+  readonly commonDir: string;
+  readonly gitFolder: string;
+  /** Current HEAD commit OID (lowercase hex), or null for an unborn branch. */
+  readonly oid: string | null;
+  /** True when `<gitFolder>/info/sparse-checkout` exists (working tree may omit `.rerail/rules/` without deletion). */
+  readonly sparse: boolean;
+}
+
+const packedRefsCache = new Map<string, { readonly stamp: string; readonly refs: ReadonlyMap<string, string> }>();
+const reftableHeadCache = new Map<string, { readonly stamp: string; readonly oid: string | null }>();
+const commitRuleIdsCache = new Map<string, ReadonlySet<string>>();
+const blobRuleIdCache = new Map<string, string | null>();
+const mergeBaseCache = new Map<string, string | null>();
+const historyPriorCache = new Map<string, boolean>();
+
+interface FilteredCheckoutCacheEntry {
+  readonly baseFiles: readonly RuleFile[];
+  readonly stamp: string;
+  readonly filtered: RuleFile[];
+}
+
+const filteredCheckoutCache = new Map<string, FilteredCheckoutCacheEntry>();
+
+/** Clears all in-process branch-visibility caches (for tests and explicit invalidation). */
+export function clearBranchVisibilityCaches(): void {
+  packedRefsCache.clear();
+  reftableHeadCache.clear();
+  commitRuleIdsCache.clear();
+  blobRuleIdCache.clear();
+  mergeBaseCache.clear();
+  historyPriorCache.clear();
+  filteredCheckoutCache.clear();
+}
+
+/** Parses `packed-refs` lines into a ref -> lowercase OID map. */
+function parsePackedRefs(text: string): ReadonlyMap<string, string> {
+  const refs = new Map<string, string>();
+  for (const raw of text.split(/\r?\n/u)) {
+    if (raw === "" || raw.startsWith("#") || raw.startsWith("^")) continue;
+    const space = raw.indexOf(" ");
+    if (space < 40) continue;
+    const oid = raw.slice(0, space);
+    const ref = raw.slice(space + 1).trim();
+    if (OID_RE.test(oid) && ref.startsWith("refs/")) refs.set(ref, oid.toLowerCase());
+  }
+  return refs;
+}
+
+/** Resolves `refName` from `<commonDir>/packed-refs`, caching the parsed table by its file stamp. */
+function readPackedRef(commonDir: string, refName: string): string | undefined {
+  const packedPath = join(commonDir, "packed-refs");
+  let stamp: string;
+  try {
+    const info = lstatSync(packedPath);
+    if (!info.isFile()) return undefined;
+    stamp = fileStamp(info);
+  } catch {
+    return undefined;
+  }
+  const cached = lruGet(packedRefsCache, commonDir);
+  if (cached !== undefined && cached.stamp === stamp) return cached.refs.get(refName);
+  const read = fileText(packedPath);
+  if (read === undefined || read === "none") return undefined;
+  const refs = parsePackedRefs(read.text);
+  lruSet(packedRefsCache, commonDir, { stamp, refs }, MAX_PACKED_REFS_CACHE);
+  return refs.get(refName);
+}
+
+/** Resolves `HEAD` in a reftable repository via `git rev-parse`, cached by `reftable/tables.list` stamp. */
+function readReftableHead(checkoutPath: string, commonDir: string, gitFolder: string): string | null | undefined {
+  const tablesPath = join(commonDir, "reftable", "tables.list");
+  let stamp: string;
+  try {
+    const tablesInfo = lstatSync(tablesPath);
+    const headInfo = lstatSync(join(gitFolder, "HEAD"));
+    stamp = `${fileStamp(tablesInfo)}\0${fileStamp(headInfo)}`;
+  } catch {
+    return undefined;
+  }
+  const cacheKey = `${checkoutPath}\0${gitFolder}`;
+  const cached = lruGet(reftableHeadCache, cacheKey);
+  if (cached !== undefined && cached.stamp === stamp) return cached.oid;
+  try {
+    const result = runGit(checkoutPath, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+    if (result.status === 0) {
+      const trimmed = result.stdout.trim();
+      const oid = OID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+      lruSet(reftableHeadCache, cacheKey, { stamp, oid }, MAX_REFTABLE_HEAD_CACHE);
+      return oid;
+    }
+    if (result.status === 1) {
+      lruSet(reftableHeadCache, cacheKey, { stamp, oid: null }, MAX_REFTABLE_HEAD_CACHE);
+      return null;
+    }
+    return undefined;
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return undefined;
+    throw error;
+  }
+}
+
+/** Whether `path` exists as any entry (non-throwing, single lstat). */
+function entryExists(path: string): boolean {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pure-FS read of `checkoutPath`'s current HEAD commit OID and sparse-checkout status (zero Git subprocesses for
+ * standard files-backend repositories; falls back to a stat-cached `rev-parse` only for reftable repos).
+ * Returns `undefined` outside Git or when `.git` cannot be read.
+ */
+export function readHeadState(checkoutPath: string): HeadState | undefined {
+  const inputs = filePlacementInputs(checkoutPath);
+  if (inputs === undefined || !inputs.takenByGit) return undefined;
+  const sparse = entryExists(join(inputs.gitFolder, "info", "sparse-checkout"));
+  if (inputs.config.signature.includes("extensions.refstorage=reftable")) {
+    const oid = readReftableHead(checkoutPath, inputs.realCommon, inputs.gitFolder);
+    return oid === undefined ? undefined : { commonDir: inputs.realCommon, gitFolder: inputs.gitFolder, oid, sparse };
+  }
+  const headRead = fileText(join(inputs.gitFolder, "HEAD"));
+  if (headRead === undefined || headRead === "none") return undefined;
+  const headText = headRead.text.trim();
+  if (OID_RE.test(headText)) {
+    return { commonDir: inputs.realCommon, gitFolder: inputs.gitFolder, oid: headText.toLowerCase(), sparse };
+  }
+  const symref = SYMREF_RE.exec(headText)?.[1];
+  if (symref === undefined) return undefined;
+  const segments = symref.split("/");
+  if (segments.some(part => part === "" || part === "." || part === "..")) return undefined;
+  const looseRead = fileText(join(inputs.realCommon, ...segments));
+  if (looseRead !== undefined && looseRead !== "none") {
+    const looseOid = looseRead.text.trim();
+    if (OID_RE.test(looseOid)) {
+      return { commonDir: inputs.realCommon, gitFolder: inputs.gitFolder, oid: looseOid.toLowerCase(), sparse };
+    }
+  }
+  const packedOid = readPackedRef(inputs.realCommon, symref);
+  return { commonDir: inputs.realCommon, gitFolder: inputs.gitFolder, oid: packedOid ?? null, sparse };
+}
+
+/** Whether `fileName` directly inside `.rerail/rules/` is a rule document name (`.json` or `.rerail`). */
+function isRuleFileName(fileName: string): boolean {
+  return !fileName.includes("/") && (fileName.endsWith(".json") || fileName.endsWith(RERAIL_DOCUMENT_EXTENSION));
+}
+
+/**
+ * Extracts the rule id from a single Git blob OID (`cat-file blob`), cached immutably by `(commonDir, blobOid, ext)`.
+ * Returns `undefined` on transient Git failure (never cached) and `null` when the blob names no rule id.
+ */
+function ruleIdOfBlob(commonDir: string, blobOid: string, fileName: string): string | null | undefined {
+  const ext = fileName.endsWith(RERAIL_DOCUMENT_EXTENSION) ? "r" : "j";
+  const key = `${commonDir}\0${blobOid}\0${ext}`;
+  const cached = lruGet(blobRuleIdCache, key);
+  if (cached !== undefined) return cached;
+  let result;
+  try {
+    result = runGitBytes(commonDir, [`--git-dir=${commonDir}`, "cat-file", "blob", blobOid], {
+      maxBuffer: MAX_RULE_DOCUMENT_BYTES + 4096,
+    });
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return undefined;
+    throw error;
+  }
+  if (result.status !== 0 || result.error !== undefined) return undefined;
+  if (result.stdout.length > MAX_RULE_DOCUMENT_BYTES) {
+    lruSet(blobRuleIdCache, key, null, MAX_BLOB_ID_CACHE);
+    return null;
+  }
+  const id = ruleIdOfText(fileName, result.stdout.toString("utf8"));
+  const resolved = typeof id === "string" ? id : null;
+  lruSet(blobRuleIdCache, key, resolved, MAX_BLOB_ID_CACHE);
+  return resolved;
+}
+
+/**
+ * The set of rule IDs committed in `<commitOid>:.rerail/rules/` in `commonDir`, cached immutably by
+ * `(commonDir, commitOid)`. Symlinks (`120000`) and oversized blobs (> 1 MiB) are ignored, matching `worktree-pack.ts`.
+ * Returns `undefined` when Git fails or is unavailable (caller fails open).
+ */
+export function committedRuleIds(commonDir: string, commitOid: string): ReadonlySet<string> | undefined {
+  const key = `${commonDir}\0${commitOid}`;
+  const cached = lruGet(commitRuleIdsCache, key);
+  if (cached !== undefined) return cached;
+  let result;
+  try {
+    result = runGitBytes(commonDir, [`--git-dir=${commonDir}`, "ls-tree", "-l", "-z", commitOid, "--", `${WORKTREE_RULES_FOLDER}/`]);
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return undefined;
+    throw error;
+  }
+  if (result.status !== 0 || result.error !== undefined) return undefined;
+  const ids = new Set<string>();
+  const prefix = `${WORKTREE_RULES_FOLDER}/`;
+  const stdout = result.stdout;
+  let entries = 0;
+  for (let start = 0; start < stdout.length;) {
+    const end = stdout.indexOf(0, start);
+    if (end < 0) break;
+    entries += 1;
+    if (entries > MAX_TREE_ENTRIES) return undefined;
+    const record = stdout.subarray(start, end).toString("utf8");
+    start = end + 1;
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const header = LS_TREE_HEADER_RE.exec(record.slice(0, tab));
+    if (header === null) continue;
+    const [, mode, type, blobOid, sizeText] = header;
+    if (type !== "blob" || (mode !== "100644" && mode !== "100755") || sizeText === "-") continue;
+    const size = Number(sizeText);
+    if (!Number.isFinite(size) || size > MAX_RULE_DOCUMENT_BYTES) continue;
+    const path = record.slice(tab + 1);
+    if (!path.startsWith(prefix)) continue;
+    const fileName = path.slice(prefix.length);
+    if (!isRuleFileName(fileName)) continue;
+    const ruleId = ruleIdOfBlob(commonDir, blobOid!, fileName);
+    if (ruleId === undefined) return undefined;
+    if (ruleId !== null) ids.add(ruleId);
+  }
+  lruSet(commitRuleIdsCache, key, ids, MAX_COMMIT_RULES_CACHE);
+  return ids;
+}
+
+/**
+ * The merge-base commit OID of `oidA` and `oidB` in `commonDir`: returns `oidA` with zero Git calls when equal,
+ * `null` when unrelated or either commit is absent from `commonDir`, and `undefined` on transient Git failure.
+ */
+function mergeBaseOid(commonDir: string, oidA: string, oidB: string): string | null | undefined {
+  if (oidA === oidB) return oidA;
+  const [lo, hi] = oidA < oidB ? [oidA, oidB] : [oidB, oidA];
+  const key = `${commonDir}\0${lo}\0${hi}`;
+  const cached = lruGet(mergeBaseCache, key);
+  if (cached !== undefined) return cached;
+  let result;
+  try {
+    result = runGit(commonDir, [`--git-dir=${commonDir}`, "merge-base", "--end-of-options", oidA, oidB]);
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return undefined;
+    throw error;
+  }
+  if (result.error !== undefined) return undefined;
+  if (result.status === 0) {
+    const base = result.stdout.trim().split("\n")[0] ?? "";
+    if (!OID_RE.test(base)) return undefined;
+    const normalized = base.toLowerCase();
+    lruSet(mergeBaseCache, key, normalized, MAX_MERGE_BASE_CACHE);
+    return normalized;
+  }
+  if (result.status === 1 || result.status === 128) {
+    // 1 = no common ancestor; 128 = unknown commit in a separate clone's object store (caller runs clone fallback).
+    if (result.status === 1) lruSet(mergeBaseCache, key, null, MAX_MERGE_BASE_CACHE);
+    return null;
+  }
+  return undefined;
+}
+
+/**
+ * Separate-clone fallback: when `headM` is not in `commonW`'s object store, checks whether `headW`'s own commit
+ * history previously committed `ruleId` at `.rerail/rules/<fileName>` (and has since deleted/renamed it).
+ */
+function wasCommittedBeforeInHistory(commonW: string, headW: string, fileName: string, ruleId: string): boolean {
+  const key = `${commonW}\0${headW}\0${fileName}\0${ruleId}`;
+  const cached = lruGet(historyPriorCache, key);
+  if (cached !== undefined) return cached;
+  let result;
+  try {
+    // `headW` no longer holds `fileName`, so the first commit returned by `rev-list -n 2` is the deletion commit and
+    // the second is the most recent commit where the file existed in `headW`'s ancestry.
+    result = runGit(commonW, [`--git-dir=${commonW}`, "rev-list", "-n", "2", headW, "--", `${WORKTREE_RULES_FOLDER}/${fileName}`]);
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return false;
+    throw error;
+  }
+  if (result.status !== 0 || result.error !== undefined) return false;
+  const oids = result.stdout.trim().split("\n").map(line => line.trim()).filter(line => OID_RE.test(line));
+  let deleted = false;
+  for (const priorOid of oids) {
+    const priorIds = committedRuleIds(commonW, priorOid.toLowerCase());
+    if (priorIds === undefined) return false;
+    if (priorIds.has(ruleId)) {
+      deleted = true;
+      break;
+    }
+  }
+  lruSet(historyPriorCache, key, deleted, MAX_HISTORY_CACHE);
+  return deleted;
+}
+
+/**
+ * Filters `recorded` main-checkout rule files for `checkoutPath`, suppressing any committed main-checkout rule that
+ * `checkoutPath` deleted or renamed (committed on its branch or deleted locally from its `HEAD`), while preserving
+ * all uncommitted main-checkout rules and rules newly committed on main after `checkoutPath` branched off.
+ */
+export function filterRecordedRulesForCheckout(checkoutPath: string, recorded: RuleFile[]): RuleFile[] {
+  if (recorded.length === 0) return recorded;
+  const contributors = new Set<string>();
+  for (const file of recorded) {
+    if (file.recorded !== undefined && file.recorded.checkoutPath !== checkoutPath && file.recorded.ruleId !== undefined) {
+      contributors.add(file.recorded.checkoutPath);
+    }
+  }
+  if (contributors.size === 0) return recorded;
+  const targetHead = readHeadState(checkoutPath);
+  if (targetHead === undefined || targetHead.oid === null) return recorded;
+  const mainHeads = new Map<string, HeadState | undefined>();
+  const stampParts: string[] = [targetHead.commonDir, targetHead.oid, targetHead.sparse ? "1" : "0"];
+  for (const mainPath of contributors) {
+    const head = readHeadState(mainPath);
+    mainHeads.set(mainPath, head);
+    stampParts.push(`${mainPath}\0${head?.commonDir ?? ""}\0${head?.oid ?? ""}`);
+  }
+  const stamp = stampParts.join("\n");
+  const cached = lruGet(filteredCheckoutCache, checkoutPath);
+  if (cached !== undefined && cached.baseFiles === recorded && cached.stamp === stamp) {
+    return cached.filtered;
+  }
+  let targetCommitted: ReadonlySet<string> | undefined;
+  let targetCommittedRead = false;
+  const readTargetCommitted = (): ReadonlySet<string> | undefined => {
+    if (!targetCommittedRead) {
+      targetCommittedRead = true;
+      targetCommitted = committedRuleIds(targetHead.commonDir, targetHead.oid!);
+    }
+    return targetCommitted;
+  };
+  let anySuppressed = false;
+  const filtered: RuleFile[] = [];
+  for (const file of recorded) {
+    if (file.recorded === undefined || file.recorded.checkoutPath === checkoutPath || file.recorded.ruleId === undefined) {
+      filtered.push(file);
+      continue;
+    }
+    const ruleId = file.recorded.ruleId;
+    const mainHead = mainHeads.get(file.recorded.checkoutPath);
+    if (mainHead === undefined || mainHead.oid === null) {
+      filtered.push(file);
+      continue;
+    }
+    const mainCommitted = committedRuleIds(mainHead.commonDir, mainHead.oid);
+    if (mainCommitted === undefined || !mainCommitted.has(ruleId)) {
+      // Uncommitted in main (untracked, gitignored, staged-only, or newly ID-renamed locally) -> always spreads.
+      filtered.push(file);
+      continue;
+    }
+    const inTarget = readTargetCommitted();
+    if (inTarget === undefined) {
+      filtered.push(file);
+      continue;
+    }
+    if (inTarget.has(ruleId)) {
+      if (!targetHead.sparse) {
+        // Target's own HEAD already holds this rule: its working tree copy runs if present, and local deletion stays deleted.
+        anySuppressed = true;
+        continue;
+      }
+      filtered.push(file);
+      continue;
+    }
+    const baseOid = mergeBaseOid(targetHead.commonDir, mainHead.oid, targetHead.oid);
+    if (baseOid === undefined) {
+      filtered.push(file);
+      continue;
+    }
+    if (baseOid !== null) {
+      const baseCommitted = committedRuleIds(targetHead.commonDir, baseOid);
+      if (baseCommitted !== undefined && baseCommitted.has(ruleId)) {
+        // Present at common ancestor B and absent from target HEAD -> deleted or ID-renamed on target's branch.
+        anySuppressed = true;
+        continue;
+      }
+      // Absent from common ancestor B -> newly committed on main after target branched off -> spreads.
+      filtered.push(file);
+      continue;
+    }
+    if (mainHead.commonDir !== targetHead.commonDir && wasCommittedBeforeInHistory(targetHead.commonDir, targetHead.oid, file.name, ruleId)) {
+      anySuppressed = true;
+      continue;
+    }
+    filtered.push(file);
+  }
+  const result = anySuppressed ? filtered : recorded;
+  lruSet(filteredCheckoutCache, checkoutPath, { baseFiles: recorded, stamp, filtered: result }, MAX_CHECKOUT_FILTER_CACHE);
+  return result;
+}

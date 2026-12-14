@@ -409,5 +409,20 @@ describe("attribution over the API", () => {
       `/api/violations?since=0&repository=repo&checkout=${encodeURIComponent(sibling)}`,
     );
     expect(siblingViolationsAfter.violations.map(entry => entry.auditId)).toContain(crossAudit);
+
+    // F11: a session opened before its checkout is recorded stores checkout_path = NULL so it matches once recorded.
+    const lateCheckout = join(base, "late-wt");
+    sessionStore.openSession({ host: "codex", sessionId: "s-before-record", cwd: join(lateCheckout, "src") }, 2_500, "repo");
+    expect(database.select({ checkoutPath: sessions.checkoutPath }).from(sessions)
+      .where(eq(sessions.sessionId, "s-before-record")).get()).toEqual({ checkoutPath: null });
+
+    database.insert(checkouts).values({
+      checkoutPath: lateCheckout, repositoryKey: "repo", cloneId: "clone", started: null, createdAt: 5, lastSeenAt: 5, accepted: true,
+    }).run();
+    const lateSessions = await getJson<{ total: number; sessions: Array<{ sessionId: string }> }>(
+      `/api/sessions?since=0&repository=repo&checkout=${encodeURIComponent(lateCheckout)}`,
+    );
+    expect(lateSessions.total).toBe(1);
+    expect(lateSessions.sessions.map(entry => entry.sessionId)).toEqual(["s-before-record"]);
   });
 });

@@ -793,7 +793,7 @@ function hudRules(source: EventSource, sessionId: string): { owners: readonly st
   const installed = loadRuleCatalog();
   const catalog = owners?.[0] === undefined || repositoryKey == null
     ? installed
-    : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey }));
+    : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey, checkoutPath: owners[0] }));
   return { owners, catalog, current: currentCoverage(source.database, catalog, coverage) };
 }
 
@@ -829,13 +829,13 @@ function sessionConflictFooter(database: RerailDatabase, sessionId: string, owne
   return mergeAssist === undefined ? {} : { mergeAssist };
 }
 
-/** Canonical checkout root holding `cwd` (deepest recorded checkout through symlinks, else `physicalPath(cwd)`). */
-function resolveSessionCheckoutPath(database: RerailDatabase, cwd: string): string {
+/** Canonical checkout root holding `cwd` (deepest recorded checkout through symlinks, or `null` when none matches so `sessionInCheckout` can fall back to `cwd` once recorded). */
+function resolveSessionCheckoutPath(database: RerailDatabase, cwd: string): string | null {
   const real = physicalPath(cwd);
   return database.select({ path: checkouts.checkoutPath }).from(checkouts).all()
     .map(row => row.path)
     .filter(path => withinCheckout(path, real))
-    .sort((left, right) => right.length - left.length)[0] ?? real;
+    .sort((left, right) => right.length - left.length)[0] ?? null;
 }
 
 /** The deepest recorded checkout holding the session's working folder, read through symlinks. */

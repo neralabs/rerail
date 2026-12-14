@@ -14,7 +14,7 @@ import { lstatSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { sql } from "drizzle-orm";
 import { physicalPath } from "../catalog/checkout-control.js";
-import { filePlacementInputs, worktreeGitFolderGone } from "../catalog/checkouts/git-placement.js";
+import { filePlacementInputs, fileText, isBareCommonDirectory, worktreeGitFolderGone } from "../catalog/checkouts/git-placement.js";
 import type { RerailDatabase } from "./database.js";
 import { schemaMigrations } from "./schema.js";
 
@@ -395,18 +395,79 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
           checkoutLookup.set(process.platform === "win32" ? normalized.toLowerCase() : normalized, row.checkout_path);
         }
       }
-      const matchCheckout = (real: string): string => {
+      const matchCheckout = (real: string): string | null => {
         for (let current = resolve(real); ; current = dirname(current)) {
           const hit = checkoutLookup.get(process.platform === "win32" ? current.toLowerCase() : current);
           if (hit !== undefined) return hit;
           const parent = dirname(current);
-          if (parent === current) return real;
+          if (parent === current) return null;
         }
       };
       const cwds = database.all<{ cwd: string }>(sql`SELECT DISTINCT cwd FROM sessions WHERE checkout_path IS NULL`);
       const update = database.$client.prepare("UPDATE sessions SET checkout_path = ? WHERE checkout_path IS NULL AND cwd = ?");
       for (const { cwd } of cwds) {
-        update.run(matchCheckout(physicalPath(cwd)), cwd);
+        const matched = matchCheckout(physicalPath(cwd));
+        if (matched !== null) update.run(matched, cwd);
+      }
+    },
+  },
+  {
+    // Backfills `checkouts.main = true` for existing person-accepted bare-clone checkouts (`git clone --bare` +
+    // `git worktree add`) that have no on-disk `main = true` working checkout yet. Pure-FS (zero Git subprocesses):
+    // verifies `core.bare` via `isBareCommonDirectory`, prefers the on-disk worktree checked out on `commonDir/HEAD`,
+    // else the earliest `created_at` row. No floor: an older build ignores `main`.
+    id: "checkouts-bare-main",
+    up(database) {
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      if (!tables.has("checkouts")) return;
+      const rows = database.all<{
+        checkout_path: string;
+        clone_id: string;
+        accepted: number;
+        accepted_by_person: number;
+        main: number;
+        created_at: number;
+      }>(sql`SELECT checkout_path, clone_id, accepted, accepted_by_person, main, created_at FROM checkouts ORDER BY created_at ASC, checkout_path ASC`);
+      const byClone = new Map<string, typeof rows>();
+      for (const row of rows) {
+        const list = byClone.get(row.clone_id);
+        if (list === undefined) byClone.set(row.clone_id, [row]);
+        else list.push(row);
+      }
+      const headText = (gitFolder: string): string | undefined => {
+        const read = fileText(join(gitFolder, "HEAD"));
+        return read === undefined || read === "none" ? undefined : read.text.trim();
+      };
+      for (const cloneRows of byClone.values()) {
+        const bareCandidates: Array<{ readonly path: string; readonly gitFolder: string; readonly commonDir: string }> = [];
+        for (const row of cloneRows) {
+          if (row.accepted !== 1 || row.accepted_by_person !== 1) continue;
+          try {
+            if (!lstatSync(row.checkout_path).isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          const inputs = filePlacementInputs(row.checkout_path);
+          if (inputs === undefined || inputs.linkedCommon === undefined || !isBareCommonDirectory(inputs.realCommon)) continue;
+          bareCandidates.push({ path: row.checkout_path, gitFolder: inputs.gitFolder, commonDir: inputs.realCommon });
+        }
+        if (bareCandidates.length === 0) continue;
+        const commonDir = bareCandidates[0]!.commonDir;
+        const hasExistingMain = cloneRows.some(row => {
+          if (row.accepted !== 1 || row.main !== 1 || row.checkout_path === commonDir) return false;
+          try {
+            return lstatSync(row.checkout_path).isDirectory();
+          } catch {
+            return false;
+          }
+        });
+        if (hasExistingMain) continue;
+        const bareHead = headText(commonDir);
+        const headMatch = bareHead !== undefined && bareHead.startsWith("ref: ")
+          ? bareCandidates.find(candidate => candidate.commonDir === commonDir && headText(candidate.gitFolder) === bareHead)
+          : undefined;
+        const winner = headMatch ?? bareCandidates[0]!;
+        database.run(sql`UPDATE checkouts SET main = true WHERE checkout_path = ${winner.path}`);
       }
     },
   },
