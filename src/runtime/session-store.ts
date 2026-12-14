@@ -6,6 +6,7 @@ import { deserialize, serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { AdapterSession, AgentRef, RerailHost } from "../engine/adapter-contract.js";
+import type { ViolationHistoryOutcomeFilter, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import type { DiscoveryGap, DiscoveryPendingBoundary, IgnoredEdit } from "../engine/code-rule/code-rule-bridge.js";
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -387,6 +388,27 @@ const declinedDeliveredViolationCount = (session: SQL, scope: Scope, checkout?: 
     SELECT violation FROM ${violationsOfSteerSet(declinedSteersOf(session), scope, checkout)}
     INTERSECT
     SELECT violation FROM ${violationsOfSteerSet(deliveredSteersOf(session), scope, checkout)}))`;
+
+/** Match receipts and notes using the same rule and session IDs the audit store uses to select findings. */
+export function violationOutcomeQuery({ outcome }: {
+  outcome?: ViolationHistoryOutcomeFilter["kind"] | undefined;
+}): Pick<ViolationHistoryQuery, "outcomeFilter"> {
+  if (outcome === undefined) return {};
+  if (outcome === "logged") return { outcomeFilter: () => ({ kind: outcome }) };
+  const outcomeFilter: NonNullable<ViolationHistoryQuery["outcomeFilter"]> = (repositoryIds, { ruleId, sessionId }) => {
+    const matchedSessions = sessionsMatchingScope(repositoryIds);
+    const scoped = (session: SQL) => and(
+      sessionId === null ? undefined : sql`${session} = ${sessionId}`,
+      matchedSessions === undefined ? undefined : sql`${session} IN (${matchedSessions})`,
+    );
+    const notes = and(scoped(sql`note.session_id`), ruleId === null ? undefined : sql`note.rule_id = ${ruleId}`) ?? sql`1 = 1`;
+    const declined = sql`SELECT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId FROM ${steerFeedback} note WHERE ${notes}`;
+    if (outcome === "declined") return { kind: outcome, declined };
+    const receipts = and(eq(events.kind, "steering-delivered"), scoped(sql`${events.sessionId}`), ruleId === null ? undefined : sql`rule.value = ${ruleId}`);
+    return { kind: outcome, declined, delivered: deliveredAudits(receipts, sql`json_valid(${events.payloadJson})`) };
+  };
+  return { outcomeFilter };
+}
 
 export interface SessionPageQuery {
   /** Only sessions active at or after this instant (`lastActiveAt`). */
@@ -1347,25 +1369,25 @@ export class SqliteSessionReader {
   }
 
   /**
-   * The sessions of `host` active at or after `since`, and those among `sessionIds` whatever their activity: what a
-   * surface drawn ahead of time for each session (the Claude Code status files) reads to keep them current. Ended
-   * sessions are among them: a daemon's stop ends every open session, and the session's next event opens it again, so
-   * an ended one may still be running. So may one that never ended, whose end hook did not arrive; its activity alone
-   * says whether anything still reads it.
+   * The open sessions of `host` active at or after `since`, and those among `sessionIds` whatever their activity.
+   * `sessionIds` names existing status files. The daemon's stop ends every open session, so an ended session with
+   * a file may still be running. Its next event opens it again. An open session whose end hook did not arrive
+   * only gets a status line while its activity is recent.
    */
   drawnSessions(host: AdapterSession["host"], since: number, sessionIds: readonly string[]): DrawnSession[] {
     const database = this.#database.open();
     if (database === undefined) return [];
-    const named = sessionIds.length === 0 ? sql`0` : sql`drawn.sessionId IN (${sql.join(sessionIds.map(sessionId => sql`${sessionId}`), sql`, `)})`;
-    // Each session's latest event by sequence, read from the (session, sequence) index.
+    // Bind the file names once for both filters so large status folders stay within SQLite's parameter limit.
+    // Skip ended sessions without a file before looking up their last event.
     return database.all<DrawnSession>(sql`
+      WITH named(session_id) AS MATERIALIZED (SELECT value FROM json_each(${JSON.stringify(sessionIds)}))
       SELECT * FROM (
         SELECT
           session.session_id AS sessionId, session.cwd AS cwd, session.ended_at AS endedAt,
           coalesce((SELECT event.observed_at FROM ${events} AS event WHERE event.session_id = session.session_id
             ORDER BY event.sequence DESC LIMIT 1), session.started_at) AS lastActiveAt
-        FROM ${sessions} AS session WHERE session.host = ${host}
-      ) AS drawn WHERE drawn.lastActiveAt >= ${since} OR ${named}
+        FROM ${sessions} AS session WHERE session.host = ${host} AND (session.ended_at IS NULL OR session.session_id IN named)
+      ) AS drawn WHERE drawn.lastActiveAt >= ${since} OR drawn.sessionId IN named
     `);
   }
 

@@ -72,7 +72,7 @@ export function packRisks(pack) {
 /* ---------- the rule table's rows that are not rules ---------- */
 
 /** A place's own numbers in its heading, then how many of its rules are listed here when that is fewer. */
-const totals = item => `${fmt(item.on)} of ${fmt(item.n)} ${plural(item.n, "rule")} on${item.fired > 0 ? ` · ${fmt(item.fired)} ${plural(item.fired, "violation")} logged` : ""}${item.shown < item.n ? ` · ${fmt(item.shown)} shown` : ""}`;
+const totals = item => `${fmt(item.on)} of ${fmt(item.n)} ${plural(item.n, "rule")} on${item.fired > 0 ? ` · ${fmt(item.fired)} ${plural(item.fired, "violation")}` : ""}${item.shown < item.n ? ` · ${fmt(item.shown)} shown` : ""}`;
 
 const ROWS = {
   // A place's heading on Search and on a language's page, a row of its own so the way into a pack is plain to see:

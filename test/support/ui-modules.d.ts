@@ -312,6 +312,9 @@ declare module "*/ui/settings-writes.js" {
 }
 
 declare module "*/ui/shell.js" {
+  export function connectShell(page: { render?: () => void; enter?: (route: import("*/ui/routes.js").Route) => void }): void;
+  export function startRouting(): void;
+  export function syncUrl(): void;
   /** Who a change to pack `packId`'s rules belongs to: this worktree for its own rules, else the repository. */
   export function changeOwner(packId?: string): "repository" | "checkout";
 }
@@ -486,6 +489,10 @@ declare module "*/ui/render/repos.js" {
   }
   export interface CheckoutRow { checkoutPath: string; label: string; line: string; selected: boolean }
   export function checkoutRows(checkouts: readonly RepositoryCheckout[], scopedCheckout: string | null): CheckoutRow[];
+}
+
+declare module "*/ui/views/history.js" {
+  export function enter(route: import("*/ui/routes.js").Route): void;
 }
 
 declare module "*/ui/views/index.js" {
@@ -682,7 +689,7 @@ declare module "*/ui/render/rule-changes.js" {
   export function changedSince<T extends Changed>(rules: readonly T[], since: number): { added: T[]; edited: T[] };
   /** "2 added and 1 edited". */
   export function changeCounts(changes: { added: readonly object[]; edited: readonly object[] }): string;
-  /** "set to Steer", "set to Log only", or the counts of each. */
+  /** "set to Steer", "set to Log", or the counts of each. */
   export function setToText(rules: readonly Changed[]): string;
   /** When a rule created by you was last edited, if that was after it was added. */
   export function lastEditedAt(stored: Changed): number | null;

@@ -3,7 +3,7 @@
  * rule, reconciled in place on every poll. A row opens the rule's sheet; its switch turns the rule on or off. Under
  * the rule's name, one line: its labels first (From main or This checkout, Internal testing, Not running, Edited, then its risk), then its id,
  * kept to one line and cut with "…" when there is no room, then the folders it is added at. Nothing on that line is a
- * control. When the rule last logged a violation is in the hover on its name and on its count. Search rules and a
+ * control. When Rerail last saw a violation of the rule is in the hover on its name and on its count. Search rules and a
  * narrowed page add rows that are not rules (`search-rows.js`).
  */
 import { h, setAttr, setText, setClass, syncChildren } from "../dom.js";
@@ -41,13 +41,13 @@ function createRow(stored) {
 }
 
 /**
- * A count's hover: `f` violations in the range, and that the agent wasn't told when every one is Log only (one whose
+ * A count's hover: `f` violations in the range, and that the agent wasn't told when every one is on Log (one whose
  * steer was declined before the rule went to Log was told).
  */
 export function loggedTip(stored, f) {
+  const count = `${fmt(f)} ${plural(f, "violation")} ${rangeLabel()}`;
   return isLog(stored) && !stored.mixed && violationOutcomes(activityOf(stored.rule.id)).logged === f
-    ? `${fmt(f)} logged ${rangeLabel()}. Agent not told.`
-    : `${fmt(f)} ${plural(f, "violation")} logged ${rangeLabel()}`;
+    ? `${count}. Agent not told.` : count;
 }
 
 /** The violation count: a number, 0 when audited and clean, a dash when it has never been audited. */
@@ -56,7 +56,7 @@ function countContent(stored) {
   if (!isMeasured(id)) return { text: "–", zero: true, tip: "Not counted in this release." };
   const f = fires(id);
   if (f) return { text: fmt(f), zero: false, tip: loggedTip(stored, f) };
-  if (isAudited(id)) return { text: "0", zero: true, tip: `None logged ${rangeLabel()}` };
+  if (isAudited(id)) return { text: "0", zero: true, tip: `None ${rangeLabel()}` };
   return { text: "–", zero: true, tip: "Not run yet." };
 }
 
@@ -90,9 +90,9 @@ function updateRow(row, stored) {
   }
   setAttr(r.edited, "hidden", stored.enabled || !table.copies.has(id));
   setAttr(row, "aria-selected", panelRuleId() === id ? "true" : null);
-  // When the rule last logged a violation: in the hover on its name, and under the count's own sentence.
+  // When Rerail last saw a violation of the rule: in the hover on its name, and under the count's own sentence.
   const lastSeen = activityAllOf(id).lastSeenAt;
-  const last = allFires(id) && lastSeen ? `Last logged ${whenLabel(lastSeen)}` : null;
+  const last = allFires(id) && lastSeen ? `Last seen ${whenLabel(lastSeen)}` : null;
   setText(r.title, title);
   setAttr(r.title, "title", last);
   const count = countContent(stored);

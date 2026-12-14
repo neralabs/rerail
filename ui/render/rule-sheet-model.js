@@ -28,7 +28,7 @@ export function askPrompt(rule, intent) {
 export const agentSeesPrompt = (id, text) =>
   `Using Rerail, update the rule "${id}": change the message the coding agent sees on a violation to: ${text.trim()}`;
 
-/** Why a rule on Log's message goes nowhere: under the message, and under its draft. */
+/** Why a rule's message on Log goes nowhere: under the message, and under its draft. */
 export const LOG_NOTE = "Not sent while this rule is on Log.";
 
 const COPY_NOTE = "Added to Custom rules as your edited copy. This one turns off.";
@@ -199,7 +199,7 @@ export const cleanLocalCopyFailedText = error => migrationActionFailed("Couldnâ€
 /** What deleting a rule from this repository does, before the second click: `{ repo, pastViolations, on }`. */
 export function deleteConsequences({ repo, pastViolations, on }) {
   return [
-    `Rerail stops logging and steering it in ${repo}.`,
+    `Rerail stops checking this rule in ${repo}.`,
     ...(pastViolations > 0 ? [`Its ${pastViolations} past ${pastViolations === 1 ? "violation stays" : "violations stay"} in History.`] : []),
     "It stays in your library.",
     ...(on ? ["To pause it instead, turn it off."] : []),
