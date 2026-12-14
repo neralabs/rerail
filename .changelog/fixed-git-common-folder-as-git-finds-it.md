@@ -1,0 +1,1 @@
+When a checkout's `.git` is a link to a linked worktree's Git folder, or the path in its Git folder's `commondir` goes through a link, Rerail now finds the shared Git folder as Git does, so a linked worktree of the same repository inside that checkout is left out of the checkout's walk.
