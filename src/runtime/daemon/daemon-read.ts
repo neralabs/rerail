@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile, realpath, rm } from "node:fs/promises";
-import type { Agent as HttpAgent, IncomingMessage } from "node:http";
+import type { IncomingMessage } from "node:http";
 import { connect } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ExperimentalFeature } from "../../engine/experimental-features.js";
@@ -19,37 +19,35 @@ import {
 import { HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS } from "./daemon-waits.js";
 import { isNamedPipe, listPipes, pipeListed, pipeNameOf } from "./engine-pipe.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./engine-proof.js";
+import { NetHttpPool, netHttpRequest } from "./net-http.js";
 import type { DaemonMachine } from "./daemon-lifecycle.js";
-
-/** Loaded via getBuiltinModule so ESM evaluation of node:http does not cold-load undici in hook processes. */
-const { Agent: HttpAgentCtor, request: httpRequest } = process.getBuiltinModule("node:http") as typeof import("node:http");
 
 /** Captures the initial global fetch so test stubs on globalThis.fetch take the fetch fallback path. */
 const NATIVE_FETCH = globalThis.fetch;
 
 interface ScopedHookContext {
-  readonly agent: HttpAgent;
+  readonly pool: NetHttpPool;
   readonly states: Map<string, DaemonState>;
   readonly untaken: Map<string, DaemonState | undefined>;
   readonly authenticated: Set<string>;
 }
 
-/** Per-hook-invocation keep-alive HTTP agent and daemon.json / untaken cache via {@link withDaemonHttpAgent}. */
+/** Per-hook-invocation keep-alive HTTP socket pool and daemon.json / untaken cache via {@link withDaemonHttpAgent}. */
 const scopedHookContext = new AsyncLocalStorage<ScopedHookContext>();
 
 /**
- * Runs `work` with one keep-alive `node:http` agent shared across plain HTTP daemon reads
+ * Runs `work` with one keep-alive `node:net` HTTP pool shared across plain HTTP daemon reads
  * (`/api/presentation`, `/healthz`) and a per-invocation cache for `daemon.json` and untaken-event checks,
  * destroying idle sockets before returning so tests closing local servers never wait on keep-alive timers.
  */
 export async function withDaemonHttpAgent<T>(work: () => Promise<T>): Promise<T> {
   if (scopedHookContext.getStore() !== undefined) return await work();
-  const agent = new HttpAgentCtor({ keepAlive: true, maxSockets: 2 });
-  const context: ScopedHookContext = { agent, states: new Map(), untaken: new Map(), authenticated: new Set() };
+  const pool = new NetHttpPool(2);
+  const context: ScopedHookContext = { pool, states: new Map(), untaken: new Map(), authenticated: new Set() };
   try {
     return await scopedHookContext.run(context, work);
   } finally {
-    agent.destroy();
+    pool.destroy();
   }
 }
 
@@ -402,8 +400,8 @@ async function readFetchText(response: Response, maxBytes: number | undefined): 
 }
 
 /**
- * GET `path` from the daemon `state` records using `node:http` directly so one-shot hooks avoid
- * `undici`, `node:https`, and `node:tls` cold loads on loopback HTTP. Uses the scoped keep-alive
+ * GET `path` from the daemon `state` records using `node:net` directly so one-shot hooks avoid
+ * `undici`, `node:http`, `node:https`, and `node:tls` cold loads on loopback HTTP. Uses the scoped keep-alive
  * agent when inside {@link withDaemonHttpAgent}, and lazily loads pinned HTTPS support for `https:`.
  */
 export async function daemonGetText(
@@ -426,6 +424,25 @@ export async function daemonGetText(
   }
   if (isHttps && state.tlsFingerprint256 === undefined) {
     throw new Error("daemon.json names an https Rerail daemon without the certificate fingerprint to pin");
+  }
+  if (!isHttps) {
+    const host = url.hostname.replace(/^\[|\]$/gu, "");
+    const port = url.port === "" ? 80 : Number(url.port);
+    const pool = scopedHookContext.getStore()?.pool;
+    const response = await netHttpRequest({
+      target: { host, port },
+      method: "GET",
+      path: `${url.pathname}${url.search}`,
+      hostHeader: url.host,
+      headers,
+      ...(pool === undefined ? {} : { pool, poolKey: `${host}:${port}`, retryStaleSocket: true }),
+      rejectRedirects: true,
+      skipBodyIfNotOk: true,
+      ...(maxBytes === undefined ? {} : { maxBytes }),
+      ...(requestSignal === undefined ? {} : { signal: requestSignal }),
+    });
+    const ok = response.status >= 200 && response.status < 300;
+    return { status: response.status, ok, text: ok ? response.body.toString("utf8") : "" };
   }
   const { promise, resolve: finish, reject } = Promise.withResolvers<DaemonGetResult>();
   const onResponse = (response: IncomingMessage): void => {
@@ -471,23 +488,8 @@ export async function daemonGetText(
       finish({ status, ok: true, text: Buffer.concat(chunks, size).toString("utf8") });
     });
   };
-  if (isHttps) {
-    const { httpsGetText } = await import("./daemon-https.js");
-    httpsGetText(url, state.tlsFingerprint256!, headers, requestSignal, onResponse, reject);
-  } else {
-    const request = httpRequest(
-      url,
-      {
-        method: "GET",
-        headers,
-        agent: scopedHookContext.getStore()?.agent ?? false,
-        ...(requestSignal === undefined ? {} : { signal: requestSignal }),
-      },
-      onResponse,
-    );
-    request.once("error", reject);
-    request.end();
-  }
+  const { httpsGetText } = await import("./daemon-https.js");
+  httpsGetText(url, state.tlsFingerprint256!, headers, requestSignal, onResponse, reject);
   return await promise;
 }
 

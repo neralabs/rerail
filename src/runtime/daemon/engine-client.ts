@@ -1,4 +1,3 @@
-import type { Agent as HttpAgent, ClientRequest } from "node:http";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "./daemon-read.js";
 import {
@@ -14,9 +13,7 @@ import {
   type RerailEventSuccessFrame,
   type SteerReceipt,
 } from "./event-wire.js";
-
-/** Loaded via getBuiltinModule so ESM evaluation of node:http does not cold-load undici in every hook process. */
-const { Agent, request } = process.getBuiltinModule("node:http") as typeof import("node:http");
+import { NetHttpPool, netHttpRequest } from "./net-http.js";
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
@@ -63,22 +60,28 @@ export async function ingestEngineEvent(
   event: AdapterEvent,
   configuration?: EngineRuntimeConfiguration,
 ): Promise<readonly AdapterDelivery[]> {
-  return (await postEngineEvent(endpoint, event, configuration, { agent: false })).deliveries;
+  return (await postEngineEvent(endpoint, event, configuration, {})).deliveries;
 }
 
 /**
  * The daemon's whole answer to `event`: its deliveries and, from a daemon that has them, the facts a hook builds the
- * session-start note and a steer's link from (`EVENT_ANSWER_HEADER`). Sent over a connection of `agent`'s, or of its own
- * (`false`) that closes after the answer. `written` is called once the request is written.
+ * session-start note and a steer's link from (`EVENT_ANSWER_HEADER`). Sent over a connection of `pool`'s, or of its own
+ * that closes after the answer. `written` is called once the request is written.
  */
 export async function ingestEngineEventAnswer(
   endpoint: EngineEndpoint,
   event: AdapterEvent,
   configuration?: EngineRuntimeConfiguration,
-  agent: HttpAgent | false = false,
+  pool?: NetHttpPool,
   written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
-  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) } }, written);
+  return await postEngineEvent(
+    endpoint,
+    event,
+    configuration,
+    { ...(pool === undefined ? {} : { pool }), headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) } },
+    written,
+  );
 }
 
 async function postEngineEvent(
@@ -89,11 +92,11 @@ async function postEngineEvent(
   written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
   const body = engineRequestBody(event, configuration);
-  const { sent, answer } = postEngine(endpoint, call, EVENTS_PATH, body);
-  // Once the whole body is handed to the connection.
-  if (written !== undefined) sent.once("finish", written);
-  sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
-  const { status, text } = await answer;
+  const { status, text } = await postEngine(endpoint, call, EVENTS_PATH, body, {
+    idleTimeoutMs: answerWaitMs(endpoint),
+    timeoutMessage: "Kernel request timed out",
+    ...(written === undefined ? {} : { onWritten: written }),
+  });
   if (status !== 200) throw failedAnswer(status, text);
   const result = decodeRerailEventResult(text);
   if (result.eventId !== event.eventId) throw new Error("Kernel response event identity mismatch");
@@ -131,44 +134,52 @@ interface EngineAnswer {
 }
 
 /**
- * How a request reaches the engine socket: over a connection of `agent`'s, or of its own (`false`) that closes after the
+ * How a request reaches the engine socket: over a connection of `pool`'s, or of its own that closes after the
  * answer, with `headers` beside its capability.
  */
 interface EngineCall {
-  agent: HttpAgent | false;
+  pool?: NetHttpPool;
   headers?: Record<string, string>;
 }
 
-/** Posts `body` to `path` on the engine socket at `endpoint`, with its capability, as `call` says. The request is the caller's to bound. */
-function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, path: string, body: string): { sent: ClientRequest; answer: Promise<EngineAnswer> } {
-  const answer = Promise.withResolvers<EngineAnswer>();
-  const sent = request(
-    {
-      socketPath: endpoint.socketPath,
-      method: "POST",
-      path,
-      agent,
-      headers: {
-        "content-type": "application/json",
-        "content-length": Buffer.byteLength(body),
-        ...headers,
-        ...(endpoint.accessToken === undefined ? {} : { [DAEMON_ACCESS_HEADER]: endpoint.accessToken }),
-      },
+interface PostEngineOptions {
+  readonly signal?: AbortSignal;
+  readonly idleTimeoutMs?: number;
+  readonly timeoutMessage?: string;
+  readonly onWritten?: () => void;
+}
+
+/** Posts `body` to `path` on the engine socket at `endpoint`, with its capability, as `call` says. */
+async function postEngine(
+  endpoint: EngineEndpoint,
+  { pool, headers }: EngineCall,
+  path: string,
+  body: string,
+  options: PostEngineOptions = {},
+): Promise<EngineAnswer> {
+  const response = await netHttpRequest({
+    target: { socketPath: endpoint.socketPath },
+    method: "POST",
+    path,
+    hostHeader: "localhost",
+    headers: {
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(body),
+      ...headers,
+      ...(endpoint.accessToken === undefined ? {} : { [DAEMON_ACCESS_HEADER]: endpoint.accessToken }),
     },
-    (response) => {
-      const chunks: Buffer[] = [];
-      response.on("data", (chunk: Buffer) => chunks.push(chunk));
-      response.on("error", answer.reject);
-      response.on("end", () => answer.resolve({ status: response.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
-    },
-  );
-  sent.on("error", answer.reject);
-  sent.end(body);
-  return { sent, answer: answer.promise };
+    body,
+    ...(pool === undefined ? {} : { pool, poolKey: endpoint.socketPath }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+    ...(options.timeoutMessage === undefined ? {} : { timeoutMessage: options.timeoutMessage }),
+    ...(options.onWritten === undefined ? {} : { onWritten: options.onWritten }),
+  });
+  return { status: response.status, text: response.body.toString("utf8") };
 }
 
 /** A post to the engine socket on a link's connection (`postEngine`). */
-type EnginePost = (path: string, body: string) => ReturnType<typeof postEngine>;
+type EnginePost = (path: string, body: string, signal?: AbortSignal) => Promise<EngineAnswer>;
 
 /**
  * Hands `receipt` to the engine service; true once it took it, recorded or kept until the write lock is given back.
@@ -182,15 +193,10 @@ async function handEngineReceipt(
   configuration: EngineRuntimeConfiguration | undefined,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const { sent, answer } = post(RECEIPTS_PATH, JSON.stringify(validateReceiptRequest({ receipt, configuration })));
-  const drop = (): void => void sent.destroy(new Error("The hook stopped waiting for the Rerail daemon"));
-  signal?.addEventListener("abort", drop, { once: true });
   try {
-    return (await answer).status === 200;
+    return (await post(RECEIPTS_PATH, JSON.stringify(validateReceiptRequest({ receipt, configuration })), signal)).status === 200;
   } catch {
     return false;
-  } finally {
-    signal?.removeEventListener("abort", drop);
   }
 }
 
@@ -212,9 +218,10 @@ export interface EngineLink {
 }
 
 export function engineLink(endpoint: EngineEndpoint): EngineLink {
-  const agent = new Agent({ keepAlive: true });
+  const pool = new NetHttpPool(2);
   return {
-    ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, agent, written),
-    handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),
+    ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, pool, written),
+    handReceipt: (receipt, configuration, signal) =>
+      handEngineReceipt((path, body, abortSignal) => postEngine(endpoint, { pool }, path, body, abortSignal === undefined ? {} : { signal: abortSignal }), receipt, configuration, signal),
   };
 }

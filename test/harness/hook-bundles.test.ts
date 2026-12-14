@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -128,7 +129,7 @@ describe("the hook bundles", () => {
           `  probe: await probeDaemon(state),`,
           `}));`,
           `const loaded = (process as unknown as { moduleLoadList: string[] }).moduleLoadList;`,
-          `const forbiddenLoaded = loaded.filter(m => m.includes("undici") || m.endsWith(" https") || m.endsWith(" tls") || m.endsWith(" worker_threads"));`,
+          `const forbiddenLoaded = loaded.filter(m => m.includes("undici") || m.endsWith(" http") || m.endsWith(" https") || m.endsWith(" tls") || m.endsWith(" worker_threads"));`,
           `process.stdout.write(JSON.stringify({ probeStatus: probe.status, repoState, forbiddenLoaded }));`,
         ].join("\n"),
       );
@@ -159,6 +160,101 @@ describe("the hook bundles", () => {
       expect(parsed.repoState).toBe("started");
       expect(parsed.forbiddenLoaded).toEqual([]);
       expect(connections).toBe(1);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await removeFolder(root);
+    }
+  }, 60_000);
+
+  it("posts engine events, steer receipts, and capability proofs over Unix sockets without loading node:http", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-net-engine-"));
+    const socketPath = process.platform === "win32"
+      ? String.raw`\\.\pipe\rerail-net-engine-${process.pid}-${Date.now()}`
+      : join(root, "e.sock");
+    const token = "engine-net-token";
+    let eventConnections = 0;
+    const seenPaths: string[] = [];
+    const server = createServer((req, res) => {
+      seenPaths.push(req.url ?? "");
+      if (req.url === "/proof") {
+        const challenge = String(req.headers["x-rerail-challenge"] ?? "");
+        const proof = createHmac("sha256", token).update(`rerail-engine-proof\n${challenge}`).digest("hex");
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ proof }));
+        return;
+      }
+      if (req.url === "/events") {
+        let body = "";
+        req.on("data", chunk => { body += String(chunk); });
+        req.on("end", () => {
+          const parsed = JSON.parse(body) as { event: { eventId: string } };
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ eventId: parsed.event.eventId, deliveries: [] }));
+        });
+        return;
+      }
+      if (req.url === "/receipts") {
+        req.resume();
+        req.on("end", () => {
+          res.setHeader("content-type", "application/json");
+          res.end("{}");
+        });
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    server.on("connection", () => { eventConnections += 1; });
+    try {
+      await new Promise<void>(resolve => server.listen(socketPath, resolve));
+      const probeEntry = join(root, "engine-probe.ts");
+      const probeOut = join(root, "engine-probe.mjs");
+      await writeFile(join(root, "package.json"), "{}\n");
+      await writeFile(
+        probeEntry,
+        [
+          `import { engineLink } from ${JSON.stringify(join(process.cwd(), "src/runtime/daemon/engine-client.ts"))};`,
+          `import { engineCapabilityProof } from ${JSON.stringify(join(process.cwd(), "src/runtime/daemon/engine-proof.ts"))};`,
+          `const endpoint = { socketPath: ${JSON.stringify(socketPath)}, accessToken: ${JSON.stringify(token)} };`,
+          `const proof = await engineCapabilityProof(endpoint.socketPath, endpoint.accessToken, 5_000);`,
+          `const link = engineLink(endpoint);`,
+          `const answer = await link.ingest({ kind: "session-end", eventId: "ev-1", sessionId: "s-1" });`,
+          `const receiptOk = await link.handReceipt({ session: { host: "claude-code", sessionId: "s-1", cwd: ${JSON.stringify(root)} }, receiptId: "del-1", ruleIds: ["r-1"] }, undefined);`,
+          `const loaded = (process as unknown as { moduleLoadList: string[] }).moduleLoadList;`,
+          `const forbiddenLoaded = loaded.filter(m => m.includes("undici") || m.endsWith(" http") || m.endsWith(" https") || m.endsWith(" tls") || m.endsWith(" worker_threads"));`,
+          `process.stdout.write(JSON.stringify({ proof, eventId: answer.eventId, receiptOk, forbiddenLoaded }));`,
+        ].join("\n"),
+      );
+      await build({
+        entryPoints: [probeEntry],
+        outfile: probeOut,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        external: ["better-sqlite3"],
+        logLevel: "silent",
+      });
+      const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, [probeOut], {
+          env: process.env,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", chunk => { stdout += String(chunk); });
+        child.stderr.on("data", chunk => { stderr += String(chunk); });
+        child.on("error", reject);
+        child.on("close", code => resolve({ code, stdout, stderr }));
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const parsed = JSON.parse(result.stdout) as { proof: string; eventId: string; receiptOk: boolean; forbiddenLoaded: string[] };
+      expect(parsed.proof).toBe("proved");
+      expect(parsed.eventId).toBe("ev-1");
+      expect(parsed.receiptOk).toBe(true);
+      expect(parsed.forbiddenLoaded).toEqual([]);
+      // One connection for proof, one keep-alive connection shared by /events and /receipts.
+      expect(eventConnections).toBe(2);
+      expect(seenPaths).toEqual(["/proof", "/events", "/receipts"]);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
       await removeFolder(root);

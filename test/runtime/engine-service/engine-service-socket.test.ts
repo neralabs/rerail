@@ -2,9 +2,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
-import { ClientRequest, createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
-import { connect, createServer, type Server, type Socket } from "node:net";
+import { connect, createServer, type Server, Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENGINE_ANSWER_WAIT_MS, engineEndpointAt } from "../../../src/runtime/daemon-control.js";
@@ -592,9 +592,11 @@ describe("an event sent after a proof on the engine", () => {
   /** The wait each request hands its socket while `body` runs, through a stand-in timer that fires once it is handed. */
   const socketWaits = async (body: () => Promise<void>): Promise<number[]> => {
     const waits: number[] = [];
-    const timer = vi.spyOn(ClientRequest.prototype, "setTimeout").mockImplementation(function (this: ClientRequest, ms: number, fire?: () => void) {
-      waits.push(ms);
-      process.nextTick(() => fire?.());
+    const timer = vi.spyOn(Socket.prototype, "setTimeout").mockImplementation(function (this: Socket, ms: number, fire?: () => void) {
+      if (ms > 0) {
+        waits.push(ms);
+        process.nextTick(() => fire?.());
+      }
       return this;
     });
     try {
