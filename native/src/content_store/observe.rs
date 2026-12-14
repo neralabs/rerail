@@ -2766,7 +2766,8 @@ mod tests {
         assert_eq!(paths, [r"C:\r", r"C:\r\link\..\a"]);
     }
 
-    /// Older observers kept each spelling separately and could advance a cursor past a missed delete.
+    /// Older observers kept each spelling separately and could advance a cursor past a missed delete. A conversion
+    /// that fails is rolled back, and that process answers from the file system, not from the old rows.
     #[test]
     fn old_and_new_spellings_share_one_store_row() {
         let dir = tempfile::tempdir().unwrap();
@@ -2781,7 +2782,16 @@ mod tests {
                 ('git-files:C:/./r', x'', x'61'), ('other:a/b', x'', x'62');
             INSERT INTO observer_meta VALUES ('native-paths', 1), ('journal:vol:C:/r', 'c:1:1'),
                 ('own:C:/r/./out', 1), ('own:C:/r//out', 1);
+            CREATE TRIGGER stop BEFORE DELETE ON observer_meta WHEN old.key GLOB 'journal:*'
+                BEGIN SELECT RAISE(ABORT, 'cannot upgrade'); END;
         ").unwrap();
+        let mut blocked = Observer::open(Some(&store));
+        assert!(blocked.db.as_ref().unwrap().stored.is_empty());
+        assert!(blocked.run_record("other:a/b").is_none());
+        drop(blocked);
+        let count: i64 = db.query_row("SELECT count(*) FROM observed", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 2);
+        db.execute_batch("DROP TRIGGER stop").unwrap();
         let mut o = Observer::open(Some(&store));
         let local = |s: &str| s.replace('/', std::path::MAIN_SEPARATOR_STR);
         let native = PathBuf::from(local("C:/r/pkg/a"));
