@@ -716,7 +716,7 @@ pub(crate) const NOT_ATOMS: &[(&str, &[&str])] = &[
     ("corpus_plans", &["plan_digest", "live"]),
     ("corpus_roots", &["root_id"]),
     ("corpus_state", &["singleton", "run", "history_bytes", "due"]),
-    ("corpus_stats", &["root_id", "size", "mtime_ns", "inode", "source_id", "recorded_ns"]),
+    ("corpus_stats", &["root_id", "size", "mtime_ns", "inode", "source_id", "recorded_ns", "dev", "ctime_ns"]),
     ("corpus_swept", &["singleton", "done"]),
     ("cross_blocks", &["source_id", "width", "rows"]),
     ("cross_components", &["source_id"]),
