@@ -102,7 +102,7 @@ const OBSERVATION_CONCURRENCY = 16;
 const LISTINGS_AGAIN_AT_ONCE = 4;
 const LISTING_AGAIN_WAIT_MS = 1_000;
 /** All return probes share this wait. A share that never answers must not stop the repository's walk. */
-const RETURN_WAIT_MS = 1_000;
+export const RETURN_WAIT_MS = 1_000;
 
 /**
  * A source as a tool call found it: its text, why it could not be read, or neither when it did not exist. A file named

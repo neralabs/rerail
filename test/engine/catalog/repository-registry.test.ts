@@ -912,15 +912,15 @@ describe("the repository registry", () => {
       writeFileSync(join(worktree, ".gitmodules"), '[submodule "lib"]\n\tpath = lib\n\turl = ../lib\n');
       declaredSubmodulePaths(worktree);
       expect(keptSubmoduleCount()).toBe(before + 1);
-      const held = keptAnswerCounts();
       worktreeRegistry(join(worktree, ".rerail"));
-      expect(keptAnswerCounts().gitAcceptances).toBe(held.gitAcceptances + 1);
+      const held = keptAnswerCounts(worktree);
+      expect(held.heldTopLevels).toBeGreaterThan(0);
+      expect(held.gitAcceptances).toBeGreaterThan(0);
       git(main, "worktree", "remove", "--force", worktree);
 
       expect(await pruneCheckouts(database)).toEqual([worktree]);
       expect.soft(keptSubmoduleCount()).toBe(before);
-      expect.soft(keptAnswerCounts().heldTopLevels).toBe(held.heldTopLevels - 1);
-      expect.soft(keptAnswerCounts().gitAcceptances).toBe(held.gitAcceptances);
+      expect.soft(keptAnswerCounts(worktree)).toMatchObject({ heldTopLevels: 0, gitAcceptances: 0 });
       expect(catalogs.holdsCatalog(worktree)).toBe(false);
       expect(catalogs.catalog(main)).toBe(live);
       expect(holdsRecordedCatalog(database.$client.name, worktree)).toBe(false);

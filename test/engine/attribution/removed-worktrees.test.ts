@@ -1,13 +1,16 @@
 import { rename, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
+import { withinCheckout } from "../../../src/engine/catalog/checkout-control.js";
+import { StampTreeWatch } from "../code-rule/worktree-walks/support/stamp-tree-watch.js";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import * as placement from "../../../src/engine/catalog/checkouts/git-placement.js";
 import { repositoryOf } from "../../../src/engine/rr/rr-over-budget.js";
 import { pruneCheckouts } from "../../../src/engine/catalog/repository-registry.js";
 import { holdsRecordedCatalog, SIBLING_READ_INTERVAL_MS } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { heldWorktreeCatalogs } from "../../../src/engine/catalog/worktree-pack.js";
-import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
+import { CodeRuleBridge, RETURN_WAIT_MS } from "../../../src/engine/code-rule/code-rule-bridge.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { WorktreeWalks } from "../../../src/engine/code-rule/worktree-walks.js";
 import { GitIgnoreMatchers } from "../../../src/engine/native/git-ignore-matchers.js";
@@ -21,7 +24,7 @@ import { BREAKS, CLEAN, RULE, git, scene, type Scene } from "./support/attributi
 const folderLookup = vi.hoisted((): {
   before?: (path: unknown, operation: string) => void;
   wait?: (path: unknown) => Promise<void> | undefined;
-  denied?: string;
+  denied?: { path: string; code: string };
   refused?: string;
 } => ({}));
 
@@ -32,7 +35,7 @@ function observe<Lookup extends (...args: never[]) => unknown>(lookup: Lookup, o
       folderLookup.before?.(args[0], target.name);
       const wait = operation === "async" ? folderLookup.wait?.(args[0]) : undefined;
       if (wait !== undefined) return wait;
-      if (folderLookup.denied === undefined || args[0] !== folderLookup.denied || operation === undefined) {
+      if (folderLookup.denied === undefined || args[0] !== folderLookup.denied.path || operation === undefined) {
         return Reflect.apply(target, receiver, args);
       }
       return refuse(folderLookup.denied, operation);
@@ -40,10 +43,10 @@ function observe<Lookup extends (...args: never[]) => unknown>(lookup: Lookup, o
   });
 }
 
-function refuse(path: string, operation: "exists" | "stat" | "async"): false | Promise<never> {
+function refuse({ path, code }: { path: string; code: string }, operation: "exists" | "stat" | "async"): false | Promise<never> {
   if (operation === "exists") return false;
   folderLookup.refused = path;
-  const error = Object.assign(new Error("access to worktree refused"), { code: "EPERM" });
+  const error = Object.assign(new Error("access to worktree refused"), { code });
   if (operation === "async") return Promise.reject(error);
   throw error;
 }
@@ -99,7 +102,7 @@ it("stops refreshing a peer's worktree when the only session working there ends"
   await b.write(join(root, "src", "app.py"), CLEAN);
   await a.turnEnd();
   await s.settle();
-  expect(s.watched()).toContain(root);
+  expect(s.registered()).toContain(root);
   const roots = refreshedRoots();
   await a.next();
   expect(roots).toContain(root);
@@ -112,13 +115,15 @@ it("stops refreshing a peer's worktree when the only session working there ends"
   expect(roots).not.toContain(root);
 });
 
-it("keeps the submodule a shell wrote in when a reached worktree leaves refresh", { timeout: 60_000 }, async () => {
+it.each(["starting", "reached"])("keeps the submodule a shell wrote in under a %s checkout when another leaves refresh", { timeout: 60_000 }, async location => {
   const s = open = await scene();
-  const sub = join(s.main, "sub");
-  git(s.main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", s.main, "sub");
+  const [root, other] = s.worktrees;
+  const parent = location === "starting" ? s.main : other;
+  const sub = join(parent, "sub");
+  git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", s.main, "sub");
   setUpTestRepository(sub, { library: [{ kind: "code", rule: codeRule("sub:print", { mode: "log" }) }] }, s.databasePath);
   const a = await s.session("a", s.main);
-  const [root] = s.worktrees;
+  if (parent === other) await a.write(join(parent, "src", "app.py"), CLEAN);
   await a.write(join(root, "src", "app.py"), CLEAN);
   const file = join(sub, "src", "app.py");
   const releases = vi.spyOn(GitIgnoreMatchers.prototype, "releaseRoot");
@@ -132,6 +137,7 @@ it("keeps the submodule a shell wrote in when a reached worktree leaves refresh"
   await s.settle();
   const roots = refreshedRoots();
   await a.next();
+  expect(s.registered()).toContain(parent);
   expect(roots).toContain(sub);
   expect(roots).not.toContain(root);
   expect(releases.mock.calls.map(([, path]) => path)).toContain(root);
@@ -153,7 +159,7 @@ it("leaves a running audit in the starting checkout alone when releasing a reach
     await removeFolder(root);
     await a.turnEnd();
     await s.settle();
-    expect(s.watched()).toEqual([s.main]);
+    expect(s.registered()).toEqual(new Set([s.main]));
     store.finish(audit, { status: "completed", violations: [], failures: [] });
     expect(store.get(audit)?.status).toBe("completed");
   } finally {
@@ -178,7 +184,7 @@ it("does not refresh a stopped worktree that returned and disappeared again", { 
     await rename(from, to);
     await a.turnEnd();
     await s.settle();
-    expect(s.watched()).toEqual([s.main]);
+    expect(s.registered()).toEqual(new Set([s.main]));
   }
   const roots = refreshedRoots();
   await a.next();
@@ -198,18 +204,21 @@ it("does not look up reached worktree folders on an idle read-only hook", { time
   await a.turnEnd();
   await s.settle();
   roots.length = 0;
-  const lookedUp = new Set<string>();
+  // Nothing changes on these hooks. Skip only the fixture's scan for notices, not product directory reads.
+  vi.spyOn(StampTreeWatch.prototype, "take").mockReturnValue([]);
+  const prepared = vi.spyOn(Database.prototype, "prepare");
+  const askedForMain = () => prepared.mock.calls.some(([sql]) => /from "checkouts" where .*"main" =/iu.test(sql));
+  const lookedUp: string[] = [];
   folderLookup.before = (path, operation) => {
-    // StampTreeWatch lists watched roots itself. Physical path resolution checks that main exists on both hooks.
-    if (typeof path !== "string" || operation === "readdirSync") return;
-    if (relative(s.main, path) === "" && operation !== "existsSync") lookedUp.add(s.main);
-    for (const root of [gone, live]) if (relative(root, path) === "") lookedUp.add(root);
+    if (typeof path === "string" && [gone, live].some(root => withinCheckout(root, path))) lookedUp.push(`${operation} ${path}`);
   };
   await a.next();
-  expect(lookedUp).toEqual(new Set());
+  expect(askedForMain()).toBe(false);
+  expect(lookedUp).toEqual([]);
   vi.setSystemTime(Date.now() + SIBLING_READ_INTERVAL_MS);
   await a.next();
-  expect(lookedUp).toEqual(new Set([s.main]));
+  expect(askedForMain()).toBe(true);
+  expect(lookedUp).toEqual([]);
   expect(roots).not.toContain(gone);
 });
 
@@ -236,9 +245,9 @@ it.each([
 
   if (b !== undefined) {
     await a.end();
-    expect(s.watched()).toContain(root);
+    expect(s.registered()).toContain(root);
     await b.end();
-    expect(s.watched()).not.toContain(root);
+    expect(s.registered()).not.toContain(root);
   }
 });
 
@@ -259,9 +268,10 @@ it("stops probing released paths once Git prunes them, whichever sees removal fi
   } finally {
     db.$client.close();
   }
+  // Count one admission, without the test watch's own directory listings.
+  vi.spyOn(StampTreeWatch.prototype, "take").mockReturnValue([]);
   const probes: unknown[] = [];
   folderLookup.before = path => { if (path === walkFirst || path === gitFirst) probes.push(path); };
-  // Count one admission, without the test watch's own directory listings.
   const watcher = watching.mock.calls[0]![0];
   await watcher.prepare?.();
   watcher.start();
@@ -285,7 +295,7 @@ it("audits an identical shell write in a re-added worktree without carrying over
   const db = openRerailDatabase(s.databasePath);
   try {
     expect(await pruneCheckouts(db)).toContain(root);
-    expect(s.watched()).toEqual([s.main]);
+    expect(s.registered()).toEqual(new Set([s.main]));
     expect(bridge?.agentsOf([path])).toEqual([]);
   } finally {
     db.$client.close();
@@ -351,7 +361,7 @@ it("releases the removed worktree's catalog and Git ignore index through the ses
   }
 });
 
-it("watches a reached worktree again when its folder returns without a new call there", { timeout: 60_000 }, async () => {
+it("registers a reached worktree again when its folder returns without a new call there", { timeout: 60_000 }, async () => {
   const s = open = await scene();
   const a = await s.session("a", s.main);
   const b = await s.session("b", s.main);
@@ -362,7 +372,7 @@ it("watches a reached worktree again when its folder returns without a new call 
   if (sep === "\\") expect(hookPath.slice(0, 2)).not.toBe(file.slice(0, 2));
   await a.write(hookPath, CLEAN);
   await s.settle();
-  expect(s.watched()).toEqual([s.main, root]);
+  expect(s.registered()).toEqual(new Set([s.main, root]));
   const repository = repositoryOf(root);
   const lookups = vi.spyOn(placement, "filePlacementInputs");
   expect(repositoryOf(root)).toBe(repository);
@@ -372,7 +382,7 @@ it("watches a reached worktree again when its folder returns without a new call 
   await rename(root, moved);
   await a.turnEnd();
   await s.settle();
-  expect(s.watched()).toEqual([s.main]);
+  expect(s.registered()).toEqual(new Set([s.main]));
 
   const parents: unknown[] = [];
   folderLookup.before = path => { if (path === dirname(root)) parents.push(path); };
@@ -387,17 +397,17 @@ it("watches a reached worktree again when its folder returns without a new call 
   expect(lookups).toHaveBeenCalledWith(root);
   await a.turnEnd();
   await s.settle();
-  expect(s.watched()).toEqual([s.main, root]);
+  expect(s.registered()).toEqual(new Set([s.main, root]));
 
   // The last scan watch can end with the registration or at the next walk.
   await a.end();
   await b.turnEnd();
   await s.settle();
-  expect(s.watched()).toEqual([s.main]);
+  expect(s.registered()).toEqual(new Set([s.main]));
   await b.end();
 });
 
-it("lets the walk start within one second when a released worktree probe stalls", { timeout: 60_000 }, async () => {
+it("lets the walk start within the shared wait when a released worktree probe stalls", { timeout: 60_000 }, async () => {
   const s = open = await scene();
   const watching = vi.spyOn(WorktreeWalks.prototype, "watch");
   const a = await s.session("a", s.main);
@@ -406,7 +416,7 @@ it("lets the walk start within one second when a released worktree probe stalls"
   await removeFolder(root);
   await a.turnEnd();
   await s.settle();
-  expect(s.watched()).toEqual([s.main]);
+  expect(s.registered()).toEqual(new Set([s.main]));
 
   const stalled = Promise.withResolvers<void>();
   const wait = vi.fn((path: unknown) => path === root || path === dirname(root) ? stalled.promise : undefined);
@@ -415,7 +425,7 @@ it("lets the walk start within one second when a released worktree probe stalls"
   try {
     const done = vi.fn();
     const preparing = watching.mock.calls[0]![0].prepare?.()?.then(done);
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(RETURN_WAIT_MS);
     expect(wait).toHaveReturnedWith(stalled.promise);
     expect(done).toHaveBeenCalledOnce();
     await preparing;
@@ -425,7 +435,7 @@ it("lets the walk start within one second when a released worktree probe stalls"
   }
 });
 
-it("keeps a reached worktree registered when checking its folder returns EPERM", { timeout: 60_000 }, async () => {
+it.each(["EPERM", "EACCES"])("keeps a reached worktree registered when checking its folder returns %s", { timeout: 60_000 }, async code => {
   const s = open = await scene();
   const watching = vi.spyOn(WorktreeWalks.prototype, "watch");
   const a = await s.session("a", s.main);
@@ -435,13 +445,13 @@ it("keeps a reached worktree registered when checking its folder returns EPERM",
 
   // Ask only for admission. The later source scan and Git owner reads also look up the folder.
   const watcher = watching.mock.calls[0]![0];
-  folderLookup.denied = root;
+  folderLookup.denied = { path: root, code };
   await watcher.prepare?.();
   expect(watcher.start()?.worktrees).toEqual(new Set());
   expect(folderLookup.refused).toBe(root);
-  expect(s.watched()).toEqual([s.main, root]);
+  expect(s.registered()).toEqual(new Set([s.main, root]));
   delete folderLookup.denied;
   await removeFolder(root);
   watcher.start();
-  expect(s.watched()).toEqual([s.main]);
+  expect(s.registered()).toEqual(new Set([s.main]));
 });
