@@ -2077,15 +2077,19 @@ pub const COMPILE_BOUND_S: f64 = 30.0;
 ///                                  seconds and none waited for past <s> + 60 (the next goes on from the store), then
 ///                                  (Metal) the last run's (--all: every run's) wanted kernels
 ///                                  (--idle: at the background priority, as after a run)
-/// kernels ship <dir> [--from <s>] [--air] [--targets <t,...>|metal|cuda|amd|all]
+/// kernels ship <dir> [--from <s>] [--air] [--targets <t,...>|metal|cuda|amd|all | --package <name>]
 ///                                  the fixed kernels as the engine's bundle: this device's forms under
 ///                                  <dir>/<backend>/ by the store's keys (compiled first where the store lacks them);
 ///                                  Metal: the archives a run compiled (store <s>, else this machine's); --air: AIR
 ///                                  libraries too (Xcode's Metal Toolchain); --targets: each kernel compiled ahead
 ///                                  of time for each target (decision 0645: `apple7`, `sm_80`, `compute_80`,
-///                                  `gfx1035`; metal, cuda, amd: that backend's of `rerail_ukl::target::SHIPPED`;
+///                                  `gfx1035`; metal, cuda, amd: that backend's of `rerail_ukl::target::shipped`;
 ///                                  all: this system's, Metal's on macOS, CUDA's and AMD's elsewhere), under
-///                                  <dir>/gpu/<target>/; CUDA's from two toolkits by RERAIL_SHIP_CUDA_HOMES
+///                                  <dir>/gpu/<target>/; CUDA's from two toolkits by RERAIL_SHIP_CUDA_HOMES;
+///                                  --package: a kernels package (decision 0651, `rerail_ukl::target::PACKAGES`),
+///                                  shipped on the system whose text it holds: its targets' kernels alone, under
+///                                  <dir>/gpu/<target>/, and its package.json (name, os, cpu, files), refused past
+///                                  50 MB (the release packs it at core's version)
 /// kernels prune [--mb <n>]         each store within n MB (default RERAIL_GPU_KERNELS_MB and RERAIL_METAL_KERNELS_MB,
 ///                                  2048)
 /// ```
@@ -2142,7 +2146,7 @@ fn kernels_command(args: &[String]) -> Result<String, String> {
     match args.first().map(String::as_str) {
         None | Some("list") => {
             out += &format!("store    {}\n", store::dir().map_or("off".to_owned(), |d| d.display().to_string()));
-            out += &format!("shipped  {}\n", store::shipped_dir().map_or("none".to_owned(), |d| d.display().to_string()));
+            out += &format!("shipped  {}\n", shown_dirs(store::shipped_dirs()));
             out += &format!("device   {} ({})\n", device().unwrap_or_else(|| "none".to_owned()), rerail_gpu::device::backend());
             out += &format!("fixed    {} kernels\n", kernels_ahead().len());
             if let Some(s) = rerail_gpu::shared::get()
@@ -2159,7 +2163,7 @@ fn kernels_command(args: &[String]) -> Result<String, String> {
                 use rerail_accel_gpu::gpu::kernels as k;
                 let s = k::size();
                 out += &format!("metal store    {}\n", k::store_dir().map_or("off".to_owned(), |d| d.display().to_string()));
-                out += &format!("metal shipped  {}\n", k::shipped_dir().map_or("none".to_owned(), |d| d.display().to_string()));
+                out += &format!("metal shipped  {}\n", shown_dirs(&k::shipped_dirs()));
                 if let Some(device) = rerail_accel::gpu::shared::get() {
                     out += &format!("metal device   {}\n", k::device_tag(&device.device));
                 }
@@ -2225,17 +2229,18 @@ fn kernels_command(args: &[String]) -> Result<String, String> {
             Ok(out)
         }
         Some("ship") => {
-            let dir = Path::new(args.get(1).ok_or("kernels ship <dir> [--from <store dir>] [--air] [--targets <t,...>|metal|cuda|amd|all]")?);
+            let dir = Path::new(args.get(1).ok_or("kernels ship <dir> [--from <store dir>] [--air] [--targets <t,...>|metal|cuda|amd|all | --package <name>]")?);
             let started = std::time::Instant::now();
+            let package = shipped_package(args)?;
             // `--targets`: every program compiled below is shipped for each (decision 0645 step 3). Metal's tiers ship
-            // from macOS, CUDA's and AMD's from Linux or Windows: `all` is this system's.
+            // from macOS, CUDA's and AMD's from Linux or Windows: `all` is this system's. `--package`: its targets.
             let targets: Vec<rerail_gpu::ukl::Target> = match args.iter().position(|a| a == "--targets") {
-                None => Vec::new(),
+                None => package.map_or_else(Vec::new, |p| p.targets.iter().filter_map(|n| rerail_gpu::ukl::Target::named(n)).collect()),
                 Some(i) => {
                     let list = args.get(i + 1).ok_or("--targets takes a list of targets, or all")?;
                     // A backend's group of the shipped targets, or `all` of this system's.
                     let group = |g: &str| -> Option<Vec<&str>> {
-                        let of = |f: fn(&str) -> bool| rerail_gpu::ukl::target::SHIPPED.iter().copied().filter(|n| f(n)).collect();
+                        let of = |f: fn(&str) -> bool| rerail_gpu::ukl::target::shipped().into_iter().filter(|n| f(n)).collect();
                         Some(match g {
                             "metal" => of(|n| n.starts_with("apple")),
                             "cuda" => of(|n| n.starts_with("sm_") || n.starts_with("compute_")),
@@ -2258,6 +2263,19 @@ fn kernels_command(args: &[String]) -> Result<String, String> {
             let made = compile(&mut out);
             if let Some(m) = made.iter().find(|m| m.result.is_err()) {
                 return Err(format!("{out}{}: {}", m.name, m.result.as_ref().err().map_or("", String::as_str)));
+            }
+            // A package holds its targets' kernels alone: no device-layer forms, no Metal archives.
+            if let Some(p) = package {
+                let (counts, failed) = rerail_gpu::kernels::shipped_counts();
+                for (target, made, there) in &counts {
+                    out += &format!("{target:>16}: {made} programs compiled ahead of time, {there} shipped already\n");
+                }
+                if !failed.is_empty() {
+                    return Err(format!("{out}{} programs did not compile for their targets:\n{}", failed.len(), failed.join("\n")));
+                }
+                out += &write_package(dir, p).map_err(|e| format!("{out}{e}"))?;
+                out += &format!("shipped into {} in {:.2} s\n", dir.display(), started.elapsed().as_secs_f64());
+                return Ok(out);
             }
             let mut shipped = 0;
             for entry in made.iter().flat_map(|m| &m.entries) {
@@ -2317,6 +2335,71 @@ fn kernels_command(args: &[String]) -> Result<String, String> {
         }
         Some(other) => Err(format!("kernels {other}: not a kernels command (list, compile, ship, prune)")),
     }
+}
+
+/// Directories as `kernels list` shows them: by the system's path separator, or `none`.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn shown_dirs(dirs: &[std::path::PathBuf]) -> String {
+    match std::env::join_paths(dirs) {
+        Ok(v) if !dirs.is_empty() => v.to_string_lossy().into_owned(),
+        _ => "none".to_owned(),
+    }
+}
+
+/// The kernels package `kernels ship --package <name>` names (decision 0651): none without `--package`; refused where
+/// it is no package's name, where `--targets` is named beside it, and on another system than the one whose text it
+/// holds (a Windows package's text is Windows', whose `long` is 32 bits), as a device of that system would miss it.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn shipped_package(args: &[String]) -> Result<Option<&'static rerail_gpu::ukl::target::Package>, String> {
+    use rerail_gpu::ukl::target;
+    let Some(i) = args.iter().position(|a| a == "--package") else { return Ok(None) };
+    let name = args.get(i + 1).ok_or("--package takes a kernels package's name")?;
+    let package = target::package_named(name).ok_or_else(|| format!("--package: {name} is no kernels package (rerail_ukl::target::PACKAGES)"))?;
+    if args.iter().any(|a| a == "--targets") {
+        return Err("--package ships its own targets: name --targets or --package, not both".to_owned());
+    }
+    let (os, _) = target::npm_system();
+    if package.os != os {
+        return Err(format!("--package: {name} holds the kernels' text of {}, so it ships there, not on {os}", package.os));
+    }
+    Ok(Some(package))
+}
+
+/// The most a kernels package's `gpu/` may hold (decision 0651 §1): far from any limit a registry or a mirror applies.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+const KERNELS_PACKAGE_MAX_BYTES: u64 = 50_000_000;
+
+/// Writes the package.json of kernels package `package` into `dir`, whose `gpu/` holds its kernels, and says what it
+/// holds; refused past `KERNELS_PACKAGE_MAX_BYTES`, or where `gpu/` lacks a target of it. The name, `os`, `cpu` and
+/// `files` are the engine's table's; the release adds the version and what core's package.json gives
+/// (`scripts/release/kernels/packages.mjs`).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn write_package(dir: &Path, package: &rerail_gpu::ukl::target::Package) -> Result<String, String> {
+    let gpu = dir.join("gpu");
+    let mut bytes = 0u64;
+    let mut stack = vec![gpu.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))? {
+            let e = e.map_err(|e| format!("{}: {e}", d.display()))?;
+            let m = e.metadata().map_err(|err| format!("{}: {err}", e.path().display()))?;
+            if m.is_dir() {
+                stack.push(e.path());
+            } else {
+                bytes += m.len();
+            }
+        }
+    }
+    let empty: Vec<&str> = package.targets.iter().copied().filter(|t| std::fs::read_dir(gpu.join(t)).map_or(true, |mut d| d.next().is_none())).collect();
+    if !empty.is_empty() {
+        return Err(format!("{}: no kernels shipped for {}", package.name, empty.join(", ")));
+    }
+    if bytes > KERNELS_PACKAGE_MAX_BYTES {
+        return Err(format!("{}: {:.1} MB, over the {} MB a kernels package holds (decision 0651 §1): split its targets", package.name, bytes as f64 / 1e6, KERNELS_PACKAGE_MAX_BYTES / 1_000_000));
+    }
+    let json = serde_json::json!({ "name": package.name, "os": [package.os], "cpu": package.cpu, "files": ["gpu"] });
+    let text = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())? + "\n";
+    std::fs::write(dir.join("package.json"), text).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(format!("{}: {} targets, {:.1} MB\n", package.name, package.targets.len(), bytes as f64 / 1e6))
 }
 
 /// `upkeep [STORE...] [--cpu PCT] [--jobs LIST]`: runs every upkeep job that has work to its end now, idle machine

@@ -91,6 +91,7 @@ import { terminalUninstallQuestion, type UninstallData, type UninstallQuestion }
 import { KEEP_DATA, REMOVE_EVERYTHING, UNINSTALL_ANSWERS } from "../harness/rerail-commands.js";
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
 import { npmPackStore, packsLeftOutByCore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
+import { setUpGpuKernels } from "../setup/gpu-kernels.js";
 import { startedRepositories, workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
 import { NO_AGENTS, notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
 import { colourDepth } from "../presentation/rerail-mark.js";
@@ -928,6 +929,8 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // The version it activated takes over the daemon too, so the dashboard and engine are that version's from now on,
   // not from a coding agent's next hook. The daemon is not the refresh's to fail on: an update goes on to the packs.
   printLine(await replaceOtherPackageDaemon(context).catch(daemonCheckFailed));
+  // The GPU kernels package of this version, for the GPU this machine has now (decision 0651).
+  printLine(await activeGpuKernels(context));
   // Auto-retire merged local copies and print a short non-blocking notice if any custom rules remain on this computer.
   // Migration is never allowed to fail the refresh or block `rerail packs update`.
   await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
@@ -978,6 +981,12 @@ function recordedUpdate(marker: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** The GPU kernels package of the active version ({@link setUpGpuKernels}): its line, or undefined. */
+async function activeGpuKernels(context: SetupContext): Promise<string | undefined> {
+  const version = await context.updater.readState().then(({ current }) => current.version, () => undefined);
+  return version === undefined ? undefined : await setUpGpuKernels(context.home, version);
 }
 
 /** Prints `line` on stdout, when there is one. */
@@ -1642,6 +1651,8 @@ async function install(context: SetupContext, parsed: SetupArguments, cwd: strin
   if (keepsActiveInstall(active, answering, origin)) return undefined;
   // A line per install step, never redrawn in place: set-up's questions share the terminal.
   await context.updater.install(undefined, streamProgress({ write: text => process.stderr.write(text) }));
+  const kernels = await activeGpuKernels(context);
+  if (kernels !== undefined) process.stderr.write(`${kernels}\n`);
   if (answering || workspaceStartState(cwd, parsed.databasePath) === "started") return undefined;
   return renderInstalled(lane, startedRepositories(parsed.databasePath)).replace(/\n$/u, "");
 }

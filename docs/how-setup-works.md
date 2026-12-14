@@ -21,8 +21,25 @@ Set-up copies Rerail out of npm's ephemeral `npx` cache into a durable install i
 ├── coding-agents.json                                 the coding agents set-up and rerail install have seen
 ├── packs/node_modules/@neralabs/rerail-pack-<id>/     Rerail's rule packs you installed (rerail packs)
 ├── packs/node_modules/[@<scope>/]rerail-pack-<id>/    third parties' rule packs you installed
+├── kernels/node_modules/@neralabs/rerail-kernels-<family>/
+│                                                      the GPU kernels compiled ahead for this computer's GPU
 └── versions/<older>/…                                 the versions rerail update replaced
 ```
+
+### GPU kernels
+
+Rerail compiles its fixed GPU kernels for this computer's GPU the first time it uses them. The release
+compiles them ahead of time instead, as one npm package per generation of GPUs and system,
+`@neralabs/rerail-kernels-<family>` (decision 0651). npm cannot tell a GPU apart, so the packages are no dependency of
+`@neralabs/rerail`: set-up asks the engine which one this computer's GPU needs and installs it into
+`~/.rerail/kernels`, at the installed version.
+
+- **When.** On set-up's install, and on each `rerail update`, where the GPU may have changed too. A computer whose GPU
+  needs no package, or that has no GPU Rerail uses, gets none, and one installed for an earlier GPU is removed.
+- **How.** As rule packs are installed: `npm install --prefix` with no install scripts, then `npm audit signatures`.
+- **When it fails** (offline, a mirror without the package, a signature that does not verify), set-up says so and
+  goes on: Rerail compiles the kernels the first time it uses them, as without the package.
+- **`RERAIL_GPU_KERNELS_PACKAGE=0`** set for set-up and `rerail update` turns the step off.
 
 ## Set-up step by step
 

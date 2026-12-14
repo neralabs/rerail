@@ -148,6 +148,7 @@ export {
   resolveNativeBindingPath,
 } from "./native/native.js";
 export { LOCKS_DIR } from "./native/file-lock.js";
+export { installedKernelsDirectories, installedKernelsPrefix } from "./native/gpu-kernels.js";
 export { mainContentStoreDirectory } from "./native/rerail-build.js";
 export {
   acquireDirectoryAnalysisGeneration, acquireNamedAnalysisRun, analysisScopeHome, collectAnalysisCaches,

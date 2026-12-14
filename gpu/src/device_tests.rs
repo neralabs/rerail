@@ -514,7 +514,7 @@ fn a_kernel_shipped_for_a_target_the_device_runs_is_loaded() {
         q.flush().await_().unwrap();
         assert_eq!(read::<u32>(&b, 64), [11u32; 64]);
     };
-    assert!(crate::kernels::shipped(&shared.device, &dir, &source).is_none(), "nothing ships yet");
+    assert!(crate::kernels::shipped(&shared.device, std::slice::from_ref(&dir), &source).is_none(), "nothing ships yet");
     for t in own.runs().iter().map(|n| rerail_ukl::Target::named(n).unwrap()) {
         // The target's own text, compiled for it, as a build ships it.
         let text = crate::kernels::preprocess_for(&t, name, KERNELS, &[]).unwrap();
@@ -535,7 +535,7 @@ fn a_kernel_shipped_for_a_target_the_device_runs_is_loaded() {
         let path = crate::kernels::shipped_path(&dir, &t, &text).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &code).unwrap();
-        let found = crate::kernels::shipped(&shared.device, &dir, &source);
+        let found = crate::kernels::shipped(&shared.device, std::slice::from_ref(&dir), &source);
         eprintln!("{} under {}: its text the device's: {}; taken: {}", t.name, own.name, text == source, found.is_some());
         assert_eq!(found.is_some(), text == source, "{}: taken exactly where its text is the device's", t.name);
         if let Some(lib) = found {
@@ -556,7 +556,7 @@ fn every_shipped_cuda_and_amd_target_compiles_without_a_gpu() {
     let cuda = named("RERAIL_SHIP_CUDA_HOMES");
     let amd = named("ROCM_PATH") || named("HIP_PATH");
     let name = "device_tests_ship.uglykl";
-    for n in rerail_ukl::target::SHIPPED {
+    for n in rerail_ukl::target::shipped() {
         let t = rerail_ukl::Target::named(n).unwrap();
         let form = t.form().unwrap();
         if !(cuda && matches!(form, "cubin" | "ptx") || amd && form == "hsaco") {

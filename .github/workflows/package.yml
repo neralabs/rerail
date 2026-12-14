@@ -3,9 +3,10 @@ name: Package
 # Builds the @neralabs/rerail package: native rules engines for every supported target, the TypeScript runtime,
 # and the bundled UI. Each engine is packed into an npm package of its own, with the tray icon program built for the
 # same system, and core (the runtime and the UI) into a tarball that pins those six by version and integrity
-# (scripts/release/engine/packages.mjs): npm's registry refuses one tarball holding every engine. The seven tarballs
-# and the engine packages' manifest (engine-packages.json) are uploaded as the `rerail-package` artifact of the calling
-# run. release.yml publishes what this builds; env-matrix.yml installs it on Azure VMs. One build, so the environment
+# (scripts/release/engine/packages.mjs): npm's registry refuses one tarball holding every engine. The fixed GPU kernels
+# are packed apart too, one package per generation of GPUs and system, which core does not name: set-up installs the
+# one a GPU needs (scripts/release/kernels/packages.mjs, decision 0651). The tarballs and their manifests
+# (engine-packages.json, kernels-packages.json) are uploaded as the `rerail-package` artifact of the calling run. release.yml publishes what this builds; env-matrix.yml installs it on Azure VMs. One build, so the environment
 # matrix tests exactly what a release would ship.
 #
 # The packages take package.json's version, unless the caller gives `version`: journeys-nightly.yml packs a build of
@@ -290,29 +291,33 @@ jobs:
             native/rerail-tray.*
           if-no-files-found: error
 
-  # The fixed GPU kernels compiled ahead of time for each target a release ships (decision 0645): Metal's tiers on
-  # macOS (Xcode 26's Metal 4 compiler), CUDA's from the V100 on and AMD's on Linux, CUDA's on Windows, whose text
-  # differs (LLP64). The compilers run without a GPU: the engine runs on its CPU device, and the text a kernel is
-  # prepared from is the device's (measured on a GB10: every program a CUDA device asked for loaded from kernels a
-  # CPU device shipped). NVRTC from NVIDIA's wheels (13 and 12: CUDA 13 compiles no sm_70), hiprtc from ROCm's
-  # packages. The user installs their own compiler to run generated kernels (0645 §6); these only spare the fixed
-  # kernels' first compile. AMD's kernels on Windows are compiled where they run (the HIP SDK's installer is not
-  # automated here).
+  # The fixed GPU kernels compiled ahead of time for each target a release ships (decision 0645), one npm package per
+  # generation of GPUs and system (decision 0651): `@neralabs/rerail-kernels-<package>`, each entry here a row of the
+  # engine's table (`rerail_ukl::target::PACKAGES`; a test in native/crates/ukl checks the two agree). Each ships on the
+  # system whose text it holds: Metal's tiers on macOS (Xcode 26's Metal 4 compiler), CUDA's and AMD's on Linux,
+  # CUDA's on Windows, whose text differs (LLP64), so a family's job compiles its own targets alone. The compilers run
+  # without a GPU: the engine runs on its CPU device, and the text a kernel is prepared from is the device's (measured
+  # on a GB10: every program a CUDA device asked for loaded from kernels a CPU device shipped). NVRTC from NVIDIA's
+  # wheels (13 and 12: CUDA 13 compiles no sm_70), hiprtc from ROCm's packages. The user installs their own compiler to
+  # run generated kernels (0645 §6); these only spare the fixed kernels' first compile. AMD's kernels on Windows are
+  # compiled where they run (the HIP SDK has no runner image, and its installer is not automated here: 0651 §7).
   kernels:
-    name: GPU kernels ${{ matrix.name }}
+    name: GPU kernels ${{ matrix.package }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            name: Metal
-            targets: metal
-          - runner: ubuntu-24.04
-            name: CUDA and AMD on Linux
-            targets: cuda,amd
-          - runner: windows-2025
-            name: CUDA on Windows
-            targets: cuda
+          - { runner: macos-15, package: metal }
+          - { runner: ubuntu-24.04, package: cuda-sm7-linux }
+          - { runner: ubuntu-24.04, package: cuda-sm8-linux }
+          - { runner: ubuntu-24.04, package: cuda-sm9-12-linux }
+          - { runner: windows-2025, package: cuda-sm7-windows }
+          - { runner: windows-2025, package: cuda-sm8-windows }
+          - { runner: windows-2025, package: cuda-sm12-windows }
+          - { runner: ubuntu-24.04, package: amd-rdna2-linux }
+          - { runner: ubuntu-24.04, package: amd-rdna3-linux }
+          - { runner: ubuntu-24.04, package: amd-rdna4-linux }
+          - { runner: ubuntu-24.04, package: amd-cdna-linux }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
@@ -352,7 +357,7 @@ jobs:
       # NVRTC alone, from NVIDIA's wheels: 13 for sm_75 on, 12 for sm_70 (the V100). Each directory holding a
       # library is a toolkit for the build (RERAIL_SHIP_CUDA_HOMES); each target takes the newest that compiles for it.
       - name: Install NVRTC 13 and 12
-        if: runner.os != 'macOS'
+        if: startsWith(matrix.package, 'cuda-')
         shell: bash
         run: |
           set -euo pipefail
@@ -366,7 +371,7 @@ jobs:
 
       # hiprtc and what it compiles with (comgr, the device libraries), from ROCm's packages.
       - name: Install ROCm's hiprtc
-        if: runner.os == 'Linux'
+        if: startsWith(matrix.package, 'amd-')
         run: |
           set -euo pipefail
           sudo mkdir -p /etc/apt/keyrings
@@ -381,20 +386,23 @@ jobs:
         working-directory: native
         run: cargo build --bin rerail-engine
 
-      - name: Ship the kernels
+      # The package's kernels (`gpu/`) and its package.json of the table's name, os, cpu and files; refused past 50 MB.
+      - name: Ship the kernels package
         working-directory: native
         shell: bash
         env:
           RERAIL_GPU: cpu
           RERAIL_GPU_KERNELS: ${{ runner.temp }}/gpu-kernels-store
           RERAIL_SHIPPED_KERNELS: "off"
-        run: ../target/debug/rerail-engine kernels ship ../rerail-kernels --targets ${{ matrix.targets }}
+        run: ../target/debug/rerail-engine kernels ship ../kernels-package --package "@neralabs/rerail-kernels-${{ matrix.package }}"
 
-      - name: Upload the kernels
+      - name: Upload the kernels package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rerail-kernels-${{ runner.os }}
-          path: rerail-kernels/gpu
+          name: rerail-kernels-${{ matrix.package }}
+          path: |
+            kernels-package/package.json
+            kernels-package/gpu
           if-no-files-found: error
 
   package:
@@ -448,21 +456,12 @@ jobs:
           path: native
           merge-multiple: true
 
-      # Beside the engines, where the engine looks for them (`rerail-kernels/` beside the library it was loaded from).
-      - name: Download GPU kernels
+      # Each kernels package in a folder of its own, as `kernels ship --package` left it.
+      - name: Download the GPU kernels packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: rerail-kernels-*
-          path: native/rerail-kernels/gpu
-          merge-multiple: true
-
-      - name: Verify every shipped GPU target is present
-        run: |
-          set -euo pipefail
-          for target in apple7 apple10 sm_70 sm_80 sm_121 compute_70 compute_80 gfx1030 gfx1100 gfx942; do
-            ls native/rerail-kernels/gpu/${target}/* >/dev/null 2>&1 || { echo "no kernels for ${target}" >&2; exit 1; }
-          done
-          du -sh native/rerail-kernels
+          path: ${{ runner.temp }}/kernels-packages
 
       - name: Verify every supported native target is present
         run: |
@@ -479,6 +478,12 @@ jobs:
       # no engine on the platforms left out.
       - name: Pack the engine packages
         run: node scripts/release/engine/packages.mjs pack --all --out "$RUNNER_TEMP/rerail-package"
+
+      # Each kernels package at core's version, beside the engine packages, and their manifest. Core names none of them.
+      - name: Pack the GPU kernels packages
+        run: |
+          node scripts/release/kernels/packages.mjs pack --from "$RUNNER_TEMP/kernels-packages" --out "$RUNNER_TEMP/rerail-package"
+          du -sh "$RUNNER_TEMP"/kernels-packages/*
 
       # prepack reads RERAIL_ENGINE_PACKAGES and pins the six engine packages in core's package.json and
       # npm-shrinkwrap.json, each at the integrity of the tarball just packed (scripts/release/shrinkwrap-pack.mjs).
@@ -516,8 +521,10 @@ jobs:
           engine_tarball="$(node --input-type=module -e 'import { readEngineManifest } from "./scripts/release/engine/packages.mjs"; import { enginePackageFor } from "./scripts/release/engine/release.mjs"; console.log(readEngineManifest(process.argv[1]).packages.find(({ name }) => name === enginePackageFor().name).file);' "$RERAIL_ENGINE_PACKAGES")"
           npm install --prefix "$smoke_directory" "$RERAIL_ENGINE_PACKAGES/$PACKAGE_TARBALL" "$RERAIL_ENGINE_PACKAGES/$engine_tarball"
           "$smoke_directory/node_modules/.bin/rerail" --help
-          # Core ships no engine of its own, so the health check below loads the engine package's.
+          # Core ships no engine of its own, so the health check below loads the engine package's; nor GPU kernels, which
+          # are packages of their own.
           if compgen -G "$installed/native/*.node" > /dev/null; then echo "core's tarball ships a native engine" >&2; exit 1; fi
+          if [ -e "$installed/native/rerail-kernels" ]; then echo "core's tarball ships GPU kernels" >&2; exit 1; fi
           # Every file the package runs by path (src/engine/package-root.ts ENTRY_POINTS: CLI, daemon, hooks, status
           # line, event stream), read from the installed package itself so a layout change cannot leave this stale.
           # shellcheck disable=SC2016 # the script is JavaScript; its template literals are not the shell's.
@@ -562,8 +569,8 @@ jobs:
           # and the .rerail rule library.
           node scripts/check/ci/installed-rr-tests.mjs "$installed"
 
-      # Core's tarball, the six engine packages' and engine-packages.json, side by side: what the install gates
-      # serve from a registry and release.yml publishes.
+      # Core's tarball, the six engine packages' and the GPU kernels packages', and their manifests, side by side: what
+      # the install gates serve from a registry and release.yml publishes.
       - name: Upload release tarballs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
