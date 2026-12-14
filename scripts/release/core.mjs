@@ -315,8 +315,8 @@ export function dimensionedRules(packJson) {
 
 /**
  * The first core release that reads each field of `pack.json` added after `dimensions`, a pack's or a rule's: an older
- * core refuses a `pack.json` naming one. 0.2.6 is released and reads neither a pack's `languages` nor a rule's `tags`,
- * so the first is the release after it.
+ * core refuses a `pack.json` naming one. 0.2.7 is released and reads neither a pack's `languages` nor a rule's `tags`,
+ * so the first is 0.3.0, the next core release.
  */
 export const PACK_FIELD_SINCE = new Map([
   ["languages", "0.3.0"],
@@ -353,7 +353,7 @@ export function shippedTags(directory, since = TAG_SINCE) {
 
 /**
  * The words and quoted texts of the `.rerail` setting on `lines[index]` after its name, as the engine reads them
- * (`words` in native/src/code_rule_dsl/rr_host/describe.rs, over rr_syntax's lexer): a word is letters, digits and
+ * (`words` in native/crates/boot/src/code_rule_dsl/rr_host/describe.rs, over rr_syntax's lexer): a word is letters, digits and
  * `_`, a comment is no word, and a line that ends in `,` goes on to the next.
  */
 function settingWords(lines, index) {
