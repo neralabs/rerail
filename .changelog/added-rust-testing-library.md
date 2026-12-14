@@ -1,0 +1,1 @@
+Added a shared Rust rule library (`rust/testing.rerail`) to detect test items (`#[test]`, `#[tokio::test]`, `#[cfg(test)]`), test paths, and out-of-line test modules while keeping production items such as `#[cfg_attr(test, ...)]` and `#[cfg(not(test))]` active.

@@ -174,7 +174,8 @@
       "id": "clippy-inconsistent-digit-grouping-no-fractions",
       "document": "rules/clippy-inconsistent-digit-grouping-no-fractions.rerail",
       "title": "Clippy inconsistent_digit_grouping: Integer literals with digits grouped inconsistently (unreadable-literal-lint-fractions = false)",
-      "group": "Clippy"
+      "group": "Clippy",
+      "on": false
     },
     {
       "id": "clippy-needless-raw-string-hashes-one-allowed",

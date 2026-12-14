@@ -72,22 +72,63 @@ num_frac(n, F) :- mantissa(n, m, _), match("[^.]*\\.(?<F>.*)", m).
 .decl num_exp(n: node, x: symbol)
 num_exp(n, X) :- mantissa(n, _, e), match("[eE][+-]?(?<X>.*)", e).
 
-// ---- digit groups ---------------------------------------------------------------------------------------------
-// digit_group(n, p, i, len): the groups of literal n's integer part ("int") or fraction ("frac"), keyed by the
-// literal (decision 0677). "1_000" has (0, 1) and (1, 3); "1_000_" has a third, empty group (2, 0).
-.decl group_rest(n: node, p: symbol, i: number, r: symbol)   // the part without its first i groups
-group_rest(n, "int", 0, s) :- num_lit(n, _, s, _).
-group_rest(n, "frac", 0, s) :- num_frac(n, s).
-group_rest(n, p, i + 1, R) :- group_rest(n, p, i, t), match("[^_]*_(?<R>.*)", t).
-.decl digit_group(n: node, p: symbol, i: number, len: number)
-digit_group(n, p, i, strlen(G)) :- group_rest(n, p, i, t), match("(?<G>[^_]*)_.*", t).
-digit_group(n, p, i, strlen(t)) :- group_rest(n, p, i, t), !contains("_", t).
-.decl group_count(n: node, p: symbol, k: number)
-group_count(n, p, k) :- group_rest(n, p, 0, _), k = count : { digit_group(n, p, _, _) }.
-
 // ---- LiteralDigitGrouping (clippy_lints/src/literal_representation.rs) ------------------------------------------
-// grouped_lit(n): what check_lit lints. A last group of 8/16/32/64 with no suffix is a mistyped suffix
-// (`1_32` for 1_i32: the correctness lint mistyped_literal_suffixes); a UUID-shaped hex literal is left alone.
+// Most Rust number literals are short and contain no `_` (e.g. `0`, `1`, `255` in transition tables).
+// Splitting grouping_lint into:
+//   1. An ungrouped fast path (`!contains("_", t)` and `@text_len(n) >= 6`), which can only trigger
+//      `unreadable_literal` (never `inconsistent_digit_grouping`, `large_digit_groups`, or
+//      `unusual_byte_groupings`), and avoids parsing every short literal with regexes or walking ancestors.
+//   2. An underscored path (`contains("_", t)`), which runs Clippy's exact digit-group splitting only on
+//      parts that actually hold `_`, and defers `!in_macro_def(n)` to candidate findings.
+
+// Fast path: ungrouped literals of 6+ bytes with >5 digits in the integer part or (for floats) fraction.
+// Matching directly against node `n` checks source bytes in place without interning strings for short literals.
+.decl plain_unreadable_int(n: node)
+plain_unreadable_int(n) :- num_node(n), @text_len(n) >= 6,
+    match("(?:0x[0-9a-fA-F]{6}[0-9a-fA-F]*(?:[iu][0-9a-z]*)?|0[ob][0-9]{6}[0-9]*(?:[a-z][0-9a-z]*)?|[0-9]{6}[0-9]*(?:\\.[0-9]*)?(?:[eE][+-]?[0-9]*)?(?:[a-zA-Z][0-9a-zA-Z]*)?)", n).
+.decl plain_unreadable_frac(n: node)
+plain_unreadable_frac(n) :- kind(n, "float_literal"), @text_len(n) >= 8,
+    match("[0-9]+\\.[0-9]{6}[0-9]*(?:[eE][+-]?[0-9]*)?(?:[a-zA-Z][0-9a-zA-Z]*)?", n).
+
+// Underscored path: only numeric literals whose source bytes contain `_` (matched on node `n` before interning).
+.decl u_num_node(n: node, t: symbol)
+u_num_node(n, t) :- num_node(n), @text_len(n) >= 2, match("[^_]*_.*", n), text(n, t).
+.decl u_lit_body(n: node, radix: number, b: symbol, s: symbol)
+u_lit_body(n, 16, B, S) :- u_num_node(n, t), match("0x(?<B>[0-9a-fA-F_]*)(?<S>[iu][0-9a-z]*|)", t).
+u_lit_body(n, 8, B, S)  :- u_num_node(n, t), match("0o(?<B>[0-9_]*)(?<S>[a-z][0-9a-z]*|)", t).
+u_lit_body(n, 2, B, S)  :- u_num_node(n, t), match("0b(?<B>[0-9_]*)(?<S>[a-z][0-9a-z]*|)", t).
+u_lit_body(n, 10, B, S) :- u_num_node(n, t), !match("0[xob].*", t),
+    match("(?<B>[0-9][0-9_]*(\\.[0-9_]*)?([eE][+-]?[0-9_]*)?)(?<S>[a-zA-Z][0-9a-zA-Z]*|)", t).
+.decl u_digits(n: node, radix: number, d: symbol, s: symbol)
+u_digits(n, r, d, s) :- u_lit_body(n, r, b, s), s != "", suffix("_", b), d = substr(b, 0, strlen(b) - 1).
+u_digits(n, r, b, "") :- u_lit_body(n, r, b, "").
+u_digits(n, r, b, s) :- u_lit_body(n, r, b, s), !suffix("_", b).
+.decl u_num_float(n: node)
+u_num_float(n) :- u_num_node(n, _), kind(n, "float_literal").
+u_num_float(n) :- u_lit_body(n, 10, _, s), prefix("f", s).
+.decl u_mantissa(n: node, m: symbol, e: symbol)
+u_mantissa(n, M, E) :- u_num_float(n), u_digits(n, 10, d, _), match("(?<M>[^eE]*)(?<E>[eE].*|)", d), E = "".
+u_mantissa(n, m, E) :- u_num_float(n), u_digits(n, 10, d, _), match("(?<M>[^eE]*)(?<E>[eE].*)", d),
+    (suffix("_", M), m = substr(M, 0, strlen(M) - 1) ; !suffix("_", M), m = M).
+.decl u_num_lit(n: node, radix: number, int: symbol, suffix: symbol)
+u_num_lit(n, r, d, s) :- u_digits(n, r, d, s), !u_num_float(n).
+u_num_lit(n, 10, I, s) :- u_mantissa(n, m, _), u_digits(n, 10, _, s), match("(?<I>[^.]*)(\\..*|)", m).
+.decl u_num_frac(n: node, f: symbol)
+u_num_frac(n, F) :- u_mantissa(n, m, _), match("[^.]*\\.(?<F>.*)", m).
+.decl u_num_exp(n: node, x: symbol)
+u_num_exp(n, X) :- u_mantissa(n, _, e), match("[eE][+-]?(?<X>.*)", e).
+
+// A last group of 8/16/32/64 with no suffix is a mistyped suffix (`1_32` for `1_i32`); a UUID-shaped hex literal
+// is left alone. Both require `_`, so they only apply to underscored literals.
+.decl u_uuid(n: node)
+u_uuid(n) :- u_num_lit(n, 16, i, _), match("[0-9a-fA-F]{8}_[0-9a-fA-F]{4}_[0-9a-fA-F]{4}_[0-9a-fA-F]{4}_[0-9a-fA-F]{12}", i).
+.decl u_mistyped(n: node)
+u_mistyped(n) :- u_num_exp(n, x), u_num_lit(n, _, _, ""), match(".*_(32|64)", x).
+u_mistyped(n) :- u_num_lit(n, _, i, ""), !u_num_frac(n, _), !u_num_exp(n, _), match(".*_(8|16|32|64)", i).
+.decl u_grouped_lit(n: node)
+u_grouped_lit(n) :- u_num_lit(n, _, _, _), !u_mistyped(n), !u_uuid(n).
+
+// Public grouped_lit(n) kept for compatibility; grouping_lint uses the fast/underscored paths directly.
 .decl grouped_lit(n: node)
 grouped_lit(n) :- num_lit(n, _, _, _), !mistyped(n), !uuid(n), !in_macro_def(n).
 .decl uuid(n: node)
@@ -96,52 +137,107 @@ uuid(n) :- num_lit(n, 16, i, _), match("[0-9a-fA-F]{8}_[0-9a-fA-F]{4}_[0-9a-fA-F
 mistyped(n) :- num_exp(n, x), num_lit(n, _, _, ""), match(".*_(32|64)", x).
 mistyped(n) :- num_lit(n, _, i, ""), !num_frac(n, _), !num_exp(n, _), match(".*_(8|16|32|64)", i).
 
-// lit_group(n, part, j, len): the groups in the order get_group_size takes them: the integer part ("int") left
-// to right, the fraction ("frac") right to left (Clippy's rsplit). In 1_234.5678_9, the fraction's j = 0 is 9.
+// ---- digit groups (underscored parts only) -------------------------------------------------------------------
+// u_digit_group(n, p, i, len): the groups of literal n's underscored integer part ("int") or fraction ("frac"),
+// keyed by the literal (decision 0677). "1_000" has (0, 1) and (1, 3); "1_000_" has a third, empty group (2, 0).
+.decl u_group_rest(n: node, p: symbol, i: number, r: symbol)
+u_group_rest(n, "int", 0, s) :- u_grouped_lit(n), u_num_lit(n, _, s, _), contains("_", s).
+u_group_rest(n, "frac", 0, s) :- u_grouped_lit(n), u_num_frac(n, s), contains("_", s).
+u_group_rest(n, p, i + 1, R) :- u_group_rest(n, p, i, t), match("[^_]*_(?<R>.*)", t).
+.decl u_digit_group(n: node, p: symbol, i: number, len: number)
+u_digit_group(n, p, i, strlen(G)) :- u_group_rest(n, p, i, t), match("(?<G>[^_]*)_.*", t).
+u_digit_group(n, p, i, strlen(t)) :- u_group_rest(n, p, i, t), !contains("_", t).
+.decl u_frac_group_count(n: node, k: number)
+u_frac_group_count(n, k) :- u_group_rest(n, "frac", 0, _), k = count : { u_digit_group(n, "frac", _, _) }.
+
+// lit_group(n, part, j, len): groups in get_group_size order: "int" left to right, "frac" right to left (rsplit).
 .decl lit_group(n: node, part: symbol, j: number, len: number)
-lit_group(n, "int", i, l) :- grouped_lit(n), digit_group(n, "int", i, l).
-lit_group(n, "frac", k - 1 - i, l) :- grouped_lit(n), group_count(n, "frac", k), digit_group(n, "frac", i, l).
-// uneven(n, p, b): some group after the second differs from the second, b.
+lit_group(n, "int", i, l) :- u_digit_group(n, "int", i, l).
+lit_group(n, "frac", k - 1 - i, l) :- u_frac_group_count(n, k), u_digit_group(n, "frac", i, l).
 .decl uneven(n: node, p: symbol)
 uneven(n, p) :- lit_group(n, p, 1, b), lit_group(n, p, j, l), j >= 2, l != b.
-// readable(p, fractions, on): whether a long single group is "unreadable": always in the integer part, and in
-// the fraction unless the config turns it off.
-.decl readable(p: symbol, fractions: symbol, on: symbol)
-readable("int", "true", "true"). readable("int", "false", "true").
-readable("frac", "true", "true"). readable("frac", "false", "false").
 
-// part_size(n, p, f, w, size): get_group_size's answer for part p under fractions f: an error w, or w = "ok"
-// with the group size (0 when the part has one group: Clippy's None).
-.decl part_size(n: node, p: symbol, f: symbol, w: symbol, size: number)
-// Radix 2, 8, 16 with two groups or more: they must be even, and the first no longer than the others
-// (0x1234_56 is unusual). Then, as Clippy's iterator is spent, only "first group longer than 5" remains:
-// 0x123456_123456 is unreadable.
-part_size(n, p, f, "unusual_byte_groupings", 0) :- based(n), readable(p, f, _), lit_group(n, p, 0, a),
-    lit_group(n, p, 1, b), (a > b ; uneven(n, p)).
-part_size(n, p, f, w, 0) :- based(n), readable(p, f, on), lit_group(n, p, 0, a),
-    (lit_group(n, p, 1, b), a <= b, !uneven(n, p) ; !lit_group(n, p, 1, _)),
-    (a > 5, on = "true", w = "unreadable_literal" ; (a <= 5 ; on = "false"), w = "ok").
-// Decimal: even groups, a first no longer than the rest (1_23_456 is inconsistent), and none over 4 digits.
-part_size(n, p, f, "inconsistent_digit_grouping", 0) :- decimal(n), readable(p, f, _), lit_group(n, p, 0, a),
-    lit_group(n, p, 1, b), (a > b ; uneven(n, p)).
-part_size(n, p, f, w, b) :- decimal(n), readable(p, f, _), lit_group(n, p, 0, a), lit_group(n, p, 1, b),
-    a <= b, !uneven(n, p), (b > 4, w = "large_digit_groups" ; b <= 4, w = "ok").
-part_size(n, p, f, w, 0) :- decimal(n), readable(p, f, on), lit_group(n, p, 0, a), !lit_group(n, p, 1, _),
-    (a > 5, on = "true", w = "unreadable_literal" ; (a <= 5 ; on = "false"), w = "ok").
-.decl based(n: node)
-based(n) :- grouped_lit(n), num_lit(n, r, _, _), r != 10.
-.decl decimal(n: node)
-decimal(n) :- grouped_lit(n), num_lit(n, 10, _, _).
+.decl u_based(n: node)
+u_based(n) :- u_grouped_lit(n), u_num_lit(n, r, _, _), r != 10.
+.decl u_decimal(n: node)
+u_decimal(n) :- u_grouped_lit(n), u_num_lit(n, 10, _, _).
 
-// grouping_lint(n, w, f): the integer part's error, else the fraction's, else the two parts' consistency
-// (parts_consistent): grouped on both sides, the group sizes agree; grouped on one, the other part is no longer
-// than its groups. 1_234.5678 is inconsistent; 1_234.56 and 12.345_678 are not.
+// u_int_res(n, w, size): get_group_size's answer for an underscored literal's integer part (independent of
+// unreadable-literal-lint-fractions: the integer part is always checked for readability).
+.decl u_int_res(n: node, w: symbol, size: number)
+u_int_res(n, "unusual_byte_groupings", 0) :- u_based(n), lit_group(n, "int", 0, a), lit_group(n, "int", 1, b),
+    (a > b ; uneven(n, "int")).
+u_int_res(n, w, 0) :- u_based(n), lit_group(n, "int", 0, a), lit_group(n, "int", 1, b), a <= b, !uneven(n, "int"),
+    (a > 5, w = "unreadable_literal" ; a <= 5, w = "ok").
+u_int_res(n, w, 0) :- u_based(n), u_num_lit(n, _, s, _), !contains("_", s),
+    (strlen(s) > 5, w = "unreadable_literal" ; strlen(s) <= 5, w = "ok").
+u_int_res(n, "inconsistent_digit_grouping", 0) :- u_decimal(n), lit_group(n, "int", 0, a), lit_group(n, "int", 1, b),
+    (a > b ; uneven(n, "int")).
+u_int_res(n, w, b) :- u_decimal(n), lit_group(n, "int", 0, a), lit_group(n, "int", 1, b), a <= b, !uneven(n, "int"),
+    (b > 4, w = "large_digit_groups" ; b <= 4, w = "ok").
+u_int_res(n, w, 0) :- u_decimal(n), u_num_lit(n, _, s, _), !contains("_", s),
+    (strlen(s) > 5, w = "unreadable_literal" ; strlen(s) <= 5, w = "ok").
+
+// u_frac_grouped(n, w, size): get_group_size's answer for a decimal fraction that contains `_` (independent of
+// unreadable-literal-lint-fractions).
+.decl u_frac_grouped(n: node, w: symbol, size: number)
+u_frac_grouped(n, "inconsistent_digit_grouping", 0) :- u_decimal(n), lit_group(n, "frac", 0, a),
+    lit_group(n, "frac", 1, b), (a > b ; uneven(n, "frac")).
+u_frac_grouped(n, w, b) :- u_decimal(n), lit_group(n, "frac", 0, a), lit_group(n, "frac", 1, b),
+    a <= b, !uneven(n, "frac"), (b > 4, w = "large_digit_groups" ; b <= 4, w = "ok").
+
+// Per-lint entry points so each Clippy rule only evaluates its own path (dead-rule elimination drops
+// ungrouped-literal scanning for grouping-only lints, and fraction scanning for `-no-fractions` variants).
+.decl unreadable_literal_all(n: node)
+unreadable_literal_all(n) :- plain_unreadable_int(n), !in_macro_def(n).
+unreadable_literal_all(n) :- plain_unreadable_frac(n), !in_macro_def(n).
+unreadable_literal_all(n) :- u_int_res(n, "unreadable_literal", _), !in_macro_def(n).
+unreadable_literal_all(n) :- u_int_res(n, "ok", _), u_num_frac(n, x), !contains("_", x),
+    strlen(x) > 5, !in_macro_def(n).
+
+.decl unreadable_literal_no_frac(n: node)
+unreadable_literal_no_frac(n) :- plain_unreadable_int(n), !in_macro_def(n).
+unreadable_literal_no_frac(n) :- u_int_res(n, "unreadable_literal", _), !in_macro_def(n).
+
+.decl inconsistent_digit_grouping_all(n: node)
+inconsistent_digit_grouping_all(n) :- u_int_res(n, "inconsistent_digit_grouping", _), !in_macro_def(n).
+inconsistent_digit_grouping_all(n) :- u_int_res(n, "ok", _), u_frac_grouped(n, "inconsistent_digit_grouping", _),
+    !in_macro_def(n).
+inconsistent_digit_grouping_all(n) :- u_int_res(n, "ok", a), a > 0, u_frac_grouped(n, "ok", b), b > 0, a != b,
+    !in_macro_def(n).
+inconsistent_digit_grouping_all(n) :- u_int_res(n, "ok", a), a > 0, u_num_frac(n, x), !contains("_", x),
+    strlen(x) > a, strlen(x) <= 5, !in_macro_def(n).
+inconsistent_digit_grouping_all(n) :- u_int_res(n, "ok", 0), u_frac_grouped(n, "ok", b), b > 0,
+    u_num_lit(n, _, i, _), strlen(i) > b, !in_macro_def(n).
+
+.decl inconsistent_digit_grouping_no_frac(n: node)
+inconsistent_digit_grouping_no_frac(n) :- u_int_res(n, "inconsistent_digit_grouping", _), !in_macro_def(n).
+inconsistent_digit_grouping_no_frac(n) :- u_int_res(n, "ok", _), u_frac_grouped(n, "inconsistent_digit_grouping", _),
+    !in_macro_def(n).
+inconsistent_digit_grouping_no_frac(n) :- u_int_res(n, "ok", a), a > 0, u_frac_grouped(n, "ok", b), b > 0, a != b,
+    !in_macro_def(n).
+inconsistent_digit_grouping_no_frac(n) :- u_int_res(n, "ok", a), a > 0, u_num_frac(n, x), !contains("_", x),
+    strlen(x) > a, !in_macro_def(n).
+inconsistent_digit_grouping_no_frac(n) :- u_int_res(n, "ok", 0), u_frac_grouped(n, "ok", b), b > 0,
+    u_num_lit(n, _, i, _), strlen(i) > b, !in_macro_def(n).
+
+.decl large_digit_groups_lint(n: node)
+large_digit_groups_lint(n) :- u_int_res(n, "large_digit_groups", _), !in_macro_def(n).
+large_digit_groups_lint(n) :- u_int_res(n, "ok", _), u_frac_grouped(n, "large_digit_groups", _), !in_macro_def(n).
+
+.decl unusual_byte_groupings_lint(n: node)
+unusual_byte_groupings_lint(n) :- u_int_res(n, "unusual_byte_groupings", _), !in_macro_def(n).
+
+// grouping_lint(n, w, f): unified wrapper kept for compatibility.
 .decl grouping_lint(n: node, w: symbol, fractions: symbol)
-grouping_lint(n, w, f) :- part_size(n, "int", f, w, _), w != "ok".
-grouping_lint(n, w, f) :- part_size(n, "int", f, "ok", _), part_size(n, "frac", f, w, _), w != "ok".
-grouping_lint(n, "inconsistent_digit_grouping", f) :- part_size(n, "int", f, "ok", a),
-    part_size(n, "frac", f, "ok", b), num_lit(n, _, i, _), num_frac(n, x),
-    (a > 0, b > 0, a != b ; a > 0, b = 0, strlen(x) > a ; a = 0, b > 0, strlen(i) > b).
+grouping_lint(n, "unreadable_literal", "true") :- unreadable_literal_all(n).
+grouping_lint(n, "unreadable_literal", "false") :- unreadable_literal_no_frac(n).
+grouping_lint(n, "inconsistent_digit_grouping", "true") :- inconsistent_digit_grouping_all(n).
+grouping_lint(n, "inconsistent_digit_grouping", "false") :- inconsistent_digit_grouping_no_frac(n).
+grouping_lint(n, "large_digit_groups", "true") :- large_digit_groups_lint(n).
+grouping_lint(n, "large_digit_groups", "false") :- large_digit_groups_lint(n).
+grouping_lint(n, "unusual_byte_groupings", "true") :- unusual_byte_groupings_lint(n).
+grouping_lint(n, "unusual_byte_groupings", "false") :- unusual_byte_groupings_lint(n).
 
 // ---- values -----------------------------------------------------------------------------------------------------
 // int_lit_value(n, v): a decimal integer literal's value (suffix and underscores dropped). Numbers are 64-bit, so
@@ -200,3 +296,69 @@ hashes_needed(n, k) :- raw_str(n, _, _), k = max j : { quote_run(n, j, _) }.
 .decl octal_escape(e: node)
 octal_escape(e) :- kind(e, "escape_sequence"), text(e, "\\0"), child(s, e, _), kind(s, "string_literal"),
     text(s, x), !prefix("c", x), next_sibling(e, c), kind(c, "string_content"), match("[0-7][\\s\\S]*", c).
+
+// ---- tests -----------------------------------------------------------------------------------------------------
+.fixtures grouping_cases
+    .fixture "src/lib.rs" ```
+        fn literals() {
+            let _ = 123456;
+            let _ = 12345;
+            let _ = 0x123456;
+            let _ = 0x12345;
+            let _ = 1.234567;
+            let _ = 123456.0;
+            let _ = 123456_f32;
+            let _ = 1_234.567890;
+            let _ = 1_23_456;
+            let _ = 1234_567;
+            let _ = 1_23456;
+            let _ = 0x1234_56;
+            let _ = 0x123456_123456;
+            let _ = 1_32;
+            let _ = 1e1_32;
+            let _ = 0x12345678_1234_1234_1234_1234567890ab_u128;
+            let _ = 1_234.5678;
+            let _ = 12.345_678;
+            let _ = 1234.567_890;
+            let _ = 1_234.;
+            let _ = 0_u8;
+        }
+        macro_rules! ignored {
+            () => { 123456 };
+        }
+        ```
+.end
+
+.test grouping_lint_matches_clippy_semantics uses grouping_cases
+    .decl hit(l: number, w: symbol, f: symbol)
+    hit(l, w, f) :- grouping_lint(n, w, f), node_line_number(n, l).
+    .expect hit(2, "unreadable_literal", "true")
+    .expect hit(2, "unreadable_literal", "false")
+    .expect no hit(3, "unreadable_literal", "true")
+    .expect hit(4, "unreadable_literal", "true")
+    .expect no hit(5, "unreadable_literal", "true")
+    .expect hit(6, "unreadable_literal", "true")
+    .expect no hit(6, "unreadable_literal", "false")
+    .expect hit(7, "unreadable_literal", "true")
+    .expect hit(7, "unreadable_literal", "false")
+    .expect hit(8, "unreadable_literal", "true")
+    .expect hit(8, "unreadable_literal", "false")
+    .expect hit(9, "unreadable_literal", "true")
+    .expect no hit(9, "inconsistent_digit_grouping", "true")
+    .expect no hit(9, "unreadable_literal", "false")
+    .expect hit(9, "inconsistent_digit_grouping", "false")
+    .expect hit(10, "inconsistent_digit_grouping", "true")
+    .expect hit(11, "inconsistent_digit_grouping", "true")
+    .expect hit(12, "large_digit_groups", "true")
+    .expect hit(13, "unusual_byte_groupings", "true")
+    .expect hit(14, "unreadable_literal", "true")
+    .expect no hit(15, "inconsistent_digit_grouping", "true")
+    .expect no hit(16, "inconsistent_digit_grouping", "true")
+    .expect no hit(17, "unusual_byte_groupings", "true")
+    .expect hit(18, "inconsistent_digit_grouping", "true")
+    .expect no hit(19, "inconsistent_digit_grouping", "true")
+    .expect hit(20, "inconsistent_digit_grouping", "true")
+    .expect no hit(21, "inconsistent_digit_grouping", "true")
+    .expect no hit(22, "inconsistent_digit_grouping", "true")
+    .expect no hit(25, "unreadable_literal", "true")
+.end
