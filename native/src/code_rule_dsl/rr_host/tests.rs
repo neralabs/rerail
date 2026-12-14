@@ -1487,3 +1487,143 @@ Whisper(c) :- kind(c, \"call\"), field(c, \"function\", f), text(f, \"whisper\")
 
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules), std::fs::remove_dir_all(&session_dir));
 }
+
+#[test]
+fn run_kept_incremental_changed_files_skips_unchanged_reads_and_matches_full_run() {
+    use std::process::Command;
+
+    let cross = ".policy \"rr-host-inc-dup\" revision 1
+.language python
+.mode steer
+.scope include \"**/*.py\"
+#include \"python/ast.rerail\"
+.decl seen(d: number, n: node, x: symbol)
+seen(d, n, x) :- kind(n, \"identifier\"), text(n, x), docof(n, d), prefix(\"dup_\", x).
+.violation Dup(at: node, x: symbol) \"duplicate {x}\"
+Dup(a, x) :- seen(d1, a, x), seen(d2, _, x), d1 != d2.
+";
+    let padding = "# ".to_owned() + &"a".repeat(500) + "\n";
+    let mut files: Vec<(String, String)> = vec![(".gitignore".to_owned(), "*.ignored.py\nignored_dir/\n".to_owned())];
+    for i in 0..50 {
+        let body = if i == 1 {
+            format!("{padding}dup_alpha = 1\ndup_beta = 2\n")
+        } else {
+            format!("{padding}unique_{i} = {i}\n")
+        };
+        files.push((format!("src/f{i:02}.py"), body));
+    }
+    let file_refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let root = folder("rr-host-incremental-root", &file_refs);
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&root).output().expect("git");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "--initial-branch=main"]);
+    git(&["config", "user.email", "rerail-tests@example.com"]);
+    git(&["config", "user.name", "Rerail tests"]);
+    git(&["add", "."]);
+    git(&["commit", "-m", "initial"]);
+
+    let rules = folder("rr-host-incremental-rules", &[("cross.rerail", cross)]);
+    let policy = rules.join("cross.rerail");
+    let session_dir = root.with_extension("incremental-session");
+    let _ = std::fs::remove_dir_all(&session_dir);
+    let handle = Handle::open(&session_dir).unwrap();
+    let _bound = handle.bind();
+    let out = root.with_extension("incremental-out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+
+    let normalize_findings = |value: &Value| -> Vec<(String, String, u64)> {
+        let mut rows: Vec<(String, String, u64)> = value["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| (f["path"].as_str().unwrap().to_owned(), f["message"].as_str().unwrap().to_owned(), f["line"].as_u64().unwrap()))
+            .collect();
+        rows.sort();
+        rows
+    };
+
+    let run_session = |changed: Option<&[&str]>| -> (Value, crate::code_rule_dsl::logic::plan::corpus::session::CorpusWork) {
+        let mut req = json!({"root": root, "policies": [&policy], "out": &out});
+        if let Some(files) = changed {
+            req["changedFiles"] = json!(files);
+        }
+        let _ = handle.take_corpus_work();
+        let ans: Value = serde_json::from_str(&run::run_kept(&req.to_string()).unwrap()).unwrap();
+        let work = handle.take_corpus_work();
+        (ans, work)
+    };
+
+    // 1. Cold full run populates the session corpus and digests.
+    let (cold, cold_work) = run_session(None);
+    assert_eq!(normalize_findings(&cold), Vec::<(String, String, u64)>::new(), "{cold:#}");
+    assert_eq!(cold_work.full_listings, 1);
+    assert_eq!(cold_work.phase_one_runs, 1);
+    assert!(cold_work.worker_stats >= 50, "cold run should stat corpus: {cold_work:?}");
+
+    // 2. Warm single-file edit: skips full listing, phase 1, and unchanged file stats/reads.
+    std::fs::write(root.join("src/f00.py"), "dup_alpha = 9\n").unwrap();
+    let (warm_edit, edit_work) = run_session(Some(&["src/f00.py"]));
+    let full_edit = run_over(&root, std::slice::from_ref(&policy));
+    assert_eq!(normalize_findings(&warm_edit), normalize_findings(&full_edit), "warm edit findings mismatch");
+    assert_eq!(edit_work.full_listings, 0, "incremental edit must not re-list corpus: {edit_work:?}");
+    assert_eq!(edit_work.phase_one_runs, 0, "incremental edit without sources__ reads must skip phase 1: {edit_work:?}");
+    assert_eq!(edit_work.digest_reads, 1, "incremental edit should digest only the edited file: {edit_work:?}");
+    assert_eq!(edit_work.worker_stats, 1, "incremental edit should stat only the edited file: {edit_work:?}");
+    assert_eq!(edit_work.worker_reads, 1, "incremental edit should read only the edited file: {edit_work:?}");
+
+    // 3. Warm empty changedFiles (measurement run): zero source reads/stats and identical findings.
+    let (measure, measure_work) = run_session(Some(&[]));
+    assert_eq!(normalize_findings(&measure), normalize_findings(&full_edit), "measure findings mismatch");
+    assert_eq!(
+        measure_work,
+        crate::code_rule_dsl::logic::plan::corpus::session::CorpusWork::default(),
+        "empty changedFiles must do zero listings, phase-1 runs, digests, stats, or reads"
+    );
+
+    // 4. Warm brand-new file creation plus ignored files: includes unignored, excludes ignored, no full walk.
+    std::fs::create_dir_all(root.join("ignored_dir")).unwrap();
+    std::fs::write(root.join("src/new_file.py"), "dup_beta = 7\n").unwrap();
+    std::fs::write(root.join("src/skip.ignored.py"), "dup_beta = 8\n").unwrap();
+    std::fs::write(root.join("ignored_dir/also_skip.py"), "dup_beta = 9\n").unwrap();
+    let (warm_new, new_work) = run_session(Some(&["src/new_file.py", "src/skip.ignored.py", "ignored_dir/also_skip.py"]));
+    let full_new = run_over(&root, std::slice::from_ref(&policy));
+    assert_eq!(normalize_findings(&warm_new), normalize_findings(&full_new), "warm new-file findings mismatch");
+    let new_paths: Vec<&str> = warm_new["paths"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert!(new_paths.contains(&"src/new_file.py"), "new file missing from paths");
+    assert!(!new_paths.contains(&"src/skip.ignored.py"), "ignored file leaked into paths");
+    assert!(!new_paths.contains(&"ignored_dir/also_skip.py"), "ignored dir file leaked into paths");
+    assert_eq!(new_work.full_listings, 0, "new-file run must not re-list corpus: {new_work:?}");
+    assert_eq!(new_work.phase_one_runs, 0, "new-file run must skip phase 1: {new_work:?}");
+    assert_eq!(new_work.digest_reads, 1, "new-file run should digest only the new file: {new_work:?}");
+    assert_eq!(new_work.worker_stats, 1, "new-file run should stat only the new file: {new_work:?}");
+    assert_eq!(new_work.worker_reads, 1, "new-file run should read only the new file: {new_work:?}");
+
+    // 5. Warm deletion removes the file from paths and findings without a full walk.
+    std::fs::remove_file(root.join("src/new_file.py")).unwrap();
+    let (warm_del, del_work) = run_session(Some(&["src/new_file.py"]));
+    let full_del = run_over(&root, std::slice::from_ref(&policy));
+    assert_eq!(normalize_findings(&warm_del), normalize_findings(&full_del), "warm delete findings mismatch");
+    let del_paths: Vec<&str> = warm_del["paths"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert!(!del_paths.contains(&"src/new_file.py"), "deleted file still in paths");
+    assert_eq!(
+        del_work,
+        crate::code_rule_dsl::logic::plan::corpus::session::CorpusWork::default(),
+        "delete run must do zero listings, phase-1 runs, digests, stats, or reads"
+    );
+
+    // 6. Editing .gitignore falls back to a full listing and picks up the newly unignored file.
+    std::fs::write(root.join(".gitignore"), "ignored_dir/\n").unwrap();
+    let (warm_gi, gi_work) = run_session(Some(&[".gitignore"]));
+    let full_gi = run_over(&root, std::slice::from_ref(&policy));
+    assert_eq!(normalize_findings(&warm_gi), normalize_findings(&full_gi), "gitignore fallback findings mismatch");
+    let gi_paths: Vec<&str> = warm_gi["paths"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert!(gi_paths.contains(&"src/skip.ignored.py"), "unignored file missing after .gitignore edit");
+    assert_eq!(gi_work.full_listings, 1, ".gitignore edit must trigger full corpus listing: {gi_work:?}");
+    assert_eq!(gi_work.phase_one_runs, 1, ".gitignore edit must run full phase 1: {gi_work:?}");
+    assert!(gi_work.digest_reads >= 50 && gi_work.worker_stats >= 50, ".gitignore edit must re-observe corpus: {gi_work:?}");
+
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules), std::fs::remove_dir_all(&session_dir), std::fs::remove_dir_all(&out));
+}

@@ -407,7 +407,7 @@ pub(super) fn store_path(path: &str) -> &str {
     path.strip_prefix('/').unwrap_or(path)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -435,6 +435,11 @@ pub(in crate::code_rule_dsl::logic::plan) fn bytes_digests(paths: &[PathBuf]) ->
 
 /// `bytes_digests`, the bytes read kept in `hold` for the run's builders: the run's one read of each (decision 0300).
 pub(in crate::code_rule_dsl::logic::plan) fn bytes_digests_held(paths: &[PathBuf], hold: Option<&super::texts::Sources>) -> Vec<String> {
+    bytes_digests_raw_held(paths, hold).into_iter().map(|d| d.map(|d| hex(&d)).unwrap_or_default()).collect()
+}
+
+/// Raw SHA-256 digests for `paths`, holding read bytes in `hold` when provided.
+pub(in crate::code_rule_dsl::logic::plan) fn bytes_digests_raw_held(paths: &[PathBuf], hold: Option<&super::texts::Sources>) -> Vec<Option<[u8; 32]>> {
     use crate::content_store::observe::{DigestRead, DigestStep};
     use rayon::prelude::*;
     let steps: Vec<DigestStep> = super::observe(|o| paths.iter().map(|p| o.digest_step(p)).collect());
@@ -462,7 +467,6 @@ pub(in crate::code_rule_dsl::logic::plan) fn bytes_digests_held(paths: &[PathBuf
                 DigestStep::Answered(d) => d,
                 DigestStep::Read(r) => o.digest_read(r, h),
             })
-            .map(|d| d.map(|d| hex(&d)).unwrap_or_default())
             .collect()
     })
 }

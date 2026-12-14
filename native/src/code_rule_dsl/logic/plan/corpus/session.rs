@@ -135,6 +135,10 @@ pub struct Handle {
     text_seeds: Arc<Mutex<BoundedCache<[u8; 32], Option<super::phase0::Seed>>>>,
     /// Whether an observed module text references cross-file components (`corpus::run_with_options`), by `(path, digest)`.
     component_scans: Arc<Mutex<BoundedCache<(PathBuf, [u8; 32]), bool>>>,
+    /// Per-checkout corpus listings and known file digests, updated incrementally from changed paths.
+    corpora: Arc<Mutex<BoundedCorpora>>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    corpus_work: Arc<CorpusWorkCounters>,
     /// The session's memo (`Session::memo`).
     memo: Arc<memo::Held>,
 }
@@ -170,13 +174,136 @@ impl<K: Eq + std::hash::Hash + Clone, V> BoundedCache<K, V> {
     }
 
     fn insert(&mut self, key: K, value: V) {
-        if !self.entries.contains_key(&key) && self.entries.len() >= self.bound
+        if !self.entries.contains_key(&key)
+            && self.entries.len() >= self.bound
             && let Some(oldest) = self.entries.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k.clone())
         {
             self.entries.remove(&oldest);
         }
         self.tick += 1;
         self.entries.insert(key, (value, self.tick));
+    }
+}
+
+/// Deterministic per-session work counters used by unit tests to verify incremental corpus skips
+/// without touching process-global profiler state.
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CorpusWork {
+    pub full_listings: u64,
+    pub phase_one_runs: u64,
+    pub digest_reads: u64,
+    pub worker_stats: u64,
+    pub worker_reads: u64,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Default)]
+pub(in crate::code_rule_dsl) struct CorpusWorkCounters {
+    pub full_listings: std::sync::atomic::AtomicU64,
+    pub phase_one_runs: std::sync::atomic::AtomicU64,
+    pub digest_reads: std::sync::atomic::AtomicU64,
+    pub worker_stats: std::sync::atomic::AtomicU64,
+    pub worker_reads: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl CorpusWorkCounters {
+    fn take(&self) -> CorpusWork {
+        use std::sync::atomic::Ordering::Relaxed;
+        CorpusWork {
+            full_listings: self.full_listings.swap(0, Relaxed),
+            phase_one_runs: self.phase_one_runs.swap(0, Relaxed),
+            digest_reads: self.digest_reads.swap(0, Relaxed),
+            worker_stats: self.worker_stats.swap(0, Relaxed),
+            worker_reads: self.worker_reads.swap(0, Relaxed),
+        }
+    }
+}
+
+const MAX_KEPT_CORPORA: usize = 64;
+
+/// A checkout's kept corpus listing and SHA-256 content digests across session runs.
+struct KeptCorpus {
+    files: super::CorpusFiles,
+    git_mode: bool,
+    site: bool,
+    digests: Arc<parking_lot::RwLock<std::collections::HashMap<String, [u8; 32]>>>,
+}
+
+#[derive(Default)]
+struct BoundedCorpora {
+    tick: u64,
+    entries: std::collections::HashMap<PathBuf, (KeptCorpus, u64)>,
+}
+
+impl BoundedCorpora {
+    fn get_mut(&mut self, root: &Path) -> Option<&mut KeptCorpus> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let (kept, used) = self.entries.get_mut(root)?;
+        *used = tick;
+        Some(kept)
+    }
+
+    fn insert(&mut self, root: PathBuf, kept: KeptCorpus) {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        if !self.entries.contains_key(&root)
+            && self.entries.len() >= MAX_KEPT_CORPORA
+            && let Some(oldest) = self.entries.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(root, (kept, tick));
+    }
+}
+
+/// The active corpus view for one `run_kept` request, carried across nested runs and worker threads.
+pub(in crate::code_rule_dsl) struct ActiveCorpus {
+    pub(in crate::code_rule_dsl) root: PathBuf,
+    pub(in crate::code_rule_dsl) files: Arc<super::CorpusFiles>,
+    pub(in crate::code_rule_dsl) incremental: bool,
+    pub(in crate::code_rule_dsl) changed: Arc<std::collections::HashSet<String>>,
+    pub(in crate::code_rule_dsl) digests: Arc<parking_lot::RwLock<std::collections::HashMap<String, [u8; 32]>>>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(in crate::code_rule_dsl) work: Option<Arc<CorpusWorkCounters>>,
+}
+
+impl ActiveCorpus {
+    /// Cached SHA-256 digest for an unchanged root-relative corpus file during an incremental run.
+    pub(in crate::code_rule_dsl) fn unchanged_digest(&self, path: &str) -> Option<[u8; 32]> {
+        if !self.incremental || self.changed.contains(path) {
+            return None;
+        }
+        self.digests.read().get(path).copied()
+    }
+
+    /// Stores fresh SHA-256 digests for root-relative paths read during this run.
+    pub(in crate::code_rule_dsl) fn record_digests(&self, entries: impl IntoIterator<Item = (String, [u8; 32])>) {
+        let mut iter = entries.into_iter().filter(|(p, _)| !Path::new(p).is_absolute());
+        let Some(first) = iter.next() else { return };
+        let mut map = self.digests.write();
+        map.insert(first.0, first.1);
+        for (path, digest) in iter {
+            map.insert(path, digest);
+        }
+    }
+}
+
+/// Restores the thread's previous `ActiveCorpus` when dropped.
+pub struct CorpusScope(Option<Arc<ActiveCorpus>>);
+
+impl CorpusScope {
+    fn enter(active: Arc<ActiveCorpus>) -> Self {
+        Self(ACTIVE_CORPUS.with(|c| c.replace(Some(active))))
+    }
+}
+
+impl Drop for CorpusScope {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        ACTIVE_CORPUS.with(|c| *c.borrow_mut() = previous);
     }
 }
 
@@ -237,8 +364,16 @@ impl Handle {
             policy_texts: Arc::new(Mutex::new(BoundedCache::new(2048))),
             text_seeds: Arc::new(Mutex::new(BoundedCache::new(4096))),
             component_scans: Arc::new(Mutex::new(BoundedCache::new(4096))),
+            corpora: Default::default(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            corpus_work: Default::default(),
             memo,
         })
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn take_corpus_work(&self) -> CorpusWork {
+        self.corpus_work.take()
     }
 
     /// A check of this session begins where none is under way (`PhaseExports::begin`): its memo and the process count it.
@@ -273,6 +408,8 @@ thread_local! {
     static BOUND: std::cell::RefCell<Option<Handle>> = const { std::cell::RefCell::new(None) };
     /// A full run (`full`) on this thread.
     static FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The active corpus view for the current request, carried across nested runs.
+    static ACTIVE_CORPUS: std::cell::RefCell<Option<Arc<ActiveCorpus>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The session and the full mode a job on another thread carries (decision 0192): its nested runs are runs of the
@@ -280,6 +417,237 @@ thread_local! {
 pub(in crate::code_rule_dsl) fn carried(c: &mut crate::code_rule_dsl::logic::run_state::Capture) {
     c.cloned(&["BOUND"], &BOUND);
     c.copy(&["FULL"], &FULL);
+    c.cloned(&["ACTIVE_CORPUS"], &ACTIVE_CORPUS);
+}
+
+/// Returns the active corpus view when bound to `root` and not inside phase 0 or a full run.
+pub(in crate::code_rule_dsl) fn active_corpus(root: &Path) -> Option<Arc<ActiveCorpus>> {
+    if super::phase0::active() || FULL.with(std::cell::Cell::get) {
+        return None;
+    }
+    let active = ACTIVE_CORPUS.with(|c| c.borrow().clone())?;
+    if active.root == root || dunce::canonicalize(root).ok().as_deref() == Some(active.root.as_path()) {
+        Some(active)
+    } else {
+        None
+    }
+}
+
+/// Enters a request-scoped corpus listing for `root`, updating the session's kept listing in place
+/// when `changed_files` is given and every changed path can be applied incrementally.
+pub fn enter_corpus(root: &Path, changed_files: Option<&[String]>) -> super::super::Result<(Arc<super::CorpusFiles>, Option<CorpusScope>)> {
+    let sampled = std::env::var("RERAIL_SAMPLE_EVERY").ok().and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n > 1);
+    if sampled {
+        super::observe(|o| o.reset_git());
+        let (files, _, _) = super::corpus_files_with_meta(root)?;
+        return Ok((Arc::new(files), None));
+    }
+    let real_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let handle = generation().and_then(|_| BOUND.with(|b| b.borrow().clone()));
+    if let (Some(handle), Some(changed)) = (&handle, changed_files) {
+        let mut corpora = handle.corpora.lock().expect("the session's corpora");
+        if let Some(kept) = corpora.get_mut(&real_root)
+            && let Some(changed_set) = apply_changed_files(&real_root, kept, changed)
+        {
+            let active = Arc::new(ActiveCorpus {
+                root: real_root,
+                files: Arc::new(kept.files.clone()),
+                incremental: true,
+                changed: Arc::new(changed_set),
+                digests: Arc::clone(&kept.digests),
+                #[cfg(any(test, feature = "test-hooks"))]
+                work: Some(Arc::clone(&handle.corpus_work)),
+            });
+            let files = Arc::clone(&active.files);
+            return Ok((files, Some(CorpusScope::enter(active))));
+        }
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(handle) = &handle {
+        handle.corpus_work.full_listings.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    super::observe(|o| o.reset_git());
+    let (files, git_mode, site) = super::corpus_files_with_meta(root)?;
+    let digests = Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new()));
+    if let Some(handle) = &handle {
+        handle.corpora.lock().expect("the session's corpora").insert(
+            real_root.clone(),
+            KeptCorpus { files: files.clone(), git_mode, site, digests: Arc::clone(&digests) },
+        );
+    }
+    let active = Arc::new(ActiveCorpus {
+        root: real_root,
+        files: Arc::new(files),
+        incremental: false,
+        changed: Default::default(),
+        digests,
+        #[cfg(any(test, feature = "test-hooks"))]
+        work: handle.as_ref().map(|h| Arc::clone(&h.corpus_work)),
+    });
+    let files = Arc::clone(&active.files);
+    Ok((files, Some(CorpusScope::enter(active))))
+}
+
+/// Drops cached content digests for `paths` in `root` when a file-local run touches them.
+pub fn evict_corpus_digests(root: &Path, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) else { return };
+    let real_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut corpora = handle.corpora.lock().expect("the session's corpora");
+    let Some(kept) = corpora.get_mut(&real_root) else { return };
+    let mut digests = kept.digests.write();
+    for raw in paths {
+        if let Some(norm) = normalize_relative(raw) {
+            digests.remove(&norm);
+        }
+    }
+}
+
+fn normalize_relative(raw: &str) -> Option<String> {
+    let trimmed = raw.replace('\\', "/");
+    let trimmed = trimmed.strip_prefix("./").unwrap_or(&trimmed);
+    if trimmed.is_empty() || trimmed.starts_with('/') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => return None,
+            _ => parts.push(seg),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    // Drive-letter prefixes on Windows (e.g. `C:...`) are absolute paths, not root-relative.
+    if parts[0].contains(':') {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+fn corpus_contains(files: &super::CorpusFiles, path: &str) -> bool {
+    match crate::code_rule_dsl::language::label_of_path(path) {
+        Some(label) => files.by_label.get(label).is_some_and(|list| list.binary_search_by(|p| p.as_str().cmp(path)).is_ok()),
+        None => files.text.binary_search_by(|p| p.as_str().cmp(path)).is_ok(),
+    }
+}
+
+fn corpus_insert(files: &mut super::CorpusFiles, path: String) {
+    match crate::code_rule_dsl::language::label_of_path(&path) {
+        Some(label) => {
+            let list = files.by_label.entry(label).or_default();
+            if let Err(at) = list.binary_search(&path) {
+                list.insert(at, path);
+            }
+        }
+        None if !path.rsplit('/').next().is_some_and(|name| name.starts_with('.')) => {
+            if let Err(at) = files.text.binary_search(&path) {
+                files.text.insert(at, path);
+            }
+        }
+        None => {}
+    }
+}
+
+fn corpus_remove(files: &mut super::CorpusFiles, path: &str) {
+    if let Some(label) = crate::code_rule_dsl::language::label_of_path(path) {
+        if let Some(list) = files.by_label.get_mut(label)
+            && let Ok(at) = list.binary_search_by(|p| p.as_str().cmp(path))
+        {
+            list.remove(at);
+            if list.is_empty() {
+                files.by_label.remove(label);
+            }
+        }
+    } else if let Ok(at) = files.text.binary_search_by(|p| p.as_str().cmp(path)) {
+        files.text.remove(at);
+    }
+}
+
+/// Checks whether every parent directory symlink along `relative` stays inside `real_root`.
+fn parents_within_root(real_root: &Path, relative: &str) -> bool {
+    let mut dir = real_root.to_path_buf();
+    let Some((parents, _)) = relative.rsplit_once('/') else { return true };
+    for seg in parents.split('/') {
+        dir.push(seg);
+        if dir.is_symlink() && !dunce::canonicalize(&dir).is_ok_and(|real| real.starts_with(real_root)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Updates `kept` in place for `changed`, returning the normalized changed set or `None` when a
+/// full re-list is required (ignore file edit, `.git` change, directory change, or invalid path).
+fn apply_changed_files(real_root: &Path, kept: &mut KeptCorpus, changed: &[String]) -> Option<std::collections::HashSet<String>> {
+    let mut changed_set = std::collections::HashSet::with_capacity(changed.len());
+    let mut unique = Vec::with_capacity(changed.len());
+    for raw in changed {
+        let norm = normalize_relative(raw)?;
+        let first = norm.split('/').next().unwrap_or("");
+        let base = norm.rsplit('/').next().unwrap_or("");
+        if first.eq_ignore_ascii_case(".git")
+            || base.eq_ignore_ascii_case(".gitignore")
+            || base.eq_ignore_ascii_case(".rerailignore")
+        {
+            return None;
+        }
+        if changed_set.insert(norm.clone()) {
+            unique.push(norm);
+        }
+    }
+    let enters: fn(&str) -> bool = if kept.site { |_| true } else { super::listed_directory };
+    let mut deleted: Vec<String> = Vec::new();
+    let mut new_candidates: Vec<String> = Vec::new();
+    for norm in &unique {
+        let full = real_root.join(norm);
+        match std::fs::metadata(&full) {
+            Ok(meta) => {
+                if meta.is_dir() {
+                    return None;
+                }
+                if !meta.is_file() {
+                    deleted.push(norm.clone());
+                    continue;
+                }
+                if corpus_contains(&kept.files, norm) {
+                    continue;
+                }
+                let allowed_dirs = norm.rsplit_once('/').is_none_or(|(dirs, _)| dirs.split('/').all(enters));
+                if allowed_dirs && parents_within_root(real_root, norm) {
+                    new_candidates.push(norm.clone());
+                }
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                deleted.push(norm.clone());
+            }
+            Err(_) => return None,
+        }
+    }
+    let added: Vec<String> = if kept.git_mode && !new_candidates.is_empty() {
+        let refs: Vec<&str> = new_candidates.iter().map(String::as_str).collect();
+        let ignored = crate::git_workspace::is_worktree_path_ignored(real_root, &refs)?;
+        new_candidates.into_iter().zip(ignored).filter_map(|(p, skip)| (!skip).then_some(p)).collect()
+    } else {
+        new_candidates
+    };
+    {
+        let mut digests = kept.digests.write();
+        for norm in &changed_set {
+            digests.remove(norm);
+        }
+    }
+    for path in deleted {
+        corpus_remove(&mut kept.files, &path);
+    }
+    for path in added {
+        corpus_insert(&mut kept.files, path);
+    }
+    Some(changed_set)
 }
 
 /// Opens a session in `dir` and binds it to this thread's runs: they are its runs until the guard is dropped.

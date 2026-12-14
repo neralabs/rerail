@@ -3296,14 +3296,23 @@ fn run_observed(
     // borrows them.
     let own_sources = texts::Sources::default();
     let source_texts = texts::Given { own: &own_sources, handed: given.sources };
+    let active_corpus = session::active_corpus(root);
     let phase_one = (|| {
         let prog = &prog;
+        let skip_incremental_sources = active_corpus.as_ref().is_some_and(|a| a.incremental)
+            && !prog.decls.contains_key("sources__library")
+            && !prog.decls.keys().any(|r| r.starts_with("sources__"))
+            && {
+                let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(std::path::PathBuf::from);
+                phases::wanted(prog, dir.as_deref()).map(|w| w.is_empty()).unwrap_or(false)
+            };
         Ok::<_, Error>(if t_facts.is_none()
             && options.get("inputFiles").is_none()
             && phases::declared(prog).is_none()
             && !phases::in_phase()
             && !phase0::active()
             && options.get(constants::OWN).is_none()
+            && !skip_incremental_sources
             && std::env::var("RERAIL_SOURCES_PHASE").map_or(true, |v| v != "off")
         {
             let found = corpus_documents(root, prog, options)?;
@@ -3315,7 +3324,8 @@ fn run_observed(
             let renamed = package_root_modules(root, &files);
             let of_label: Vec<&String> = files.iter().filter(|p| crate::code_rule_dsl::language::label_of_path(p) == Some(label)).collect();
             // The run's one read of each (decision 0300): the bytes are held for phase 1's and this run's builders.
-            let digests = world::bytes_digests_held(&of_label.iter().map(|p| root.join(p)).collect::<Vec<_>>(), Some(&own_sources));
+            let of_label_strs: Vec<&str> = of_label.iter().map(|p| p.as_str()).collect();
+            let digests = document_digests(root, &of_label_strs, active_corpus.as_deref(), Some(&own_sources));
             let stated: Vec<(String, String, String, String)> = of_label
                 .into_iter()
                 .zip(digests)
@@ -3330,6 +3340,10 @@ fn run_observed(
                 None
             } else {
                 let _s = crate::code_rule_dsl::logic::profile::span(|| "phase 1: the source files".into());
+                #[cfg(any(test, feature = "test-hooks"))]
+                if let Some(work) = active_corpus.as_deref().and_then(|a| a.work.as_ref()) {
+                    work.phase_one_runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 let (one, run) = phases::sources(&stated, &own_sources, label, root, out, modes, binding, chunk_nodes, typing, options)?;
                 let (made, libraries) = (one.documents.len(), one.libraries.len());
                 crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || {
@@ -3440,7 +3454,8 @@ fn run_observed(
     let mut consulted: Vec<(String, String, String)> =
         if t.is_none() {
             let _span = crate::code_rule_dsl::logic::profile::span(|| "observe document digests".into());
-            let digests = world::bytes_digests(&docs.iter().map(|(_, p)| root.join(p)).collect::<Vec<_>>());
+            let doc_paths: Vec<&str> = docs.iter().map(|(_, p)| p.as_str()).collect();
+            let digests = document_digests(root, &doc_paths, active_corpus.as_deref(), None);
             docs.iter().zip(digests).map(|((_, p), d)| ("doc".to_owned(), p.clone(), d)).collect()
         } else { Vec::new() };
     let mut paths: HashMap<i64, String> = docs.iter().cloned().collect();
@@ -4981,23 +4996,45 @@ fn run_observed(
                 return None;
             }
             let _stat = crate::code_rule_dsl::logic::profile::span(|| "stat".into());
+            #[cfg(any(test, feature = "test-hooks"))]
+            if let Some(work) = active_corpus.as_deref().and_then(|a| a.work.as_ref()) {
+                work.worker_stats.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::FileStat, 1);
             std::fs::metadata(root.join(path)).ok().map(|m| crate::content_store::FileStat::of(&m))
         };
+        // In an incremental session run with an in-memory memo, unchanged corpus files reuse their
+        // kept SHA-256 digests directly so memo hits neither stat nor read disk.
+        let held_known: Vec<Option<[u8; 32]>> = match (memo, active_corpus.as_deref()) {
+            (Some(memo::Memo::Held(_)), Some(active)) if active.incremental => {
+                window.iter().map(|(_, path, _)| active.unchanged_digest(path)).collect()
+            }
+            _ => vec![None; window.len()],
+        };
         // The stat index (git's): a file whose stat is the one recorded when its source was last read is that
         // source, and on a memo hit is neither read nor hashed.
-        let stats: Vec<Option<crate::content_store::FileStat>> = window.par_iter().map(|(_, path, _)| stat(path)).collect();
+        let stats: Vec<Option<crate::content_store::FileStat>> = window
+            .par_iter()
+            .zip(held_known.par_iter())
+            .map(|((_, path, _), held)| if held.is_some() { None } else { stat(path) })
+            .collect();
         let known: Vec<Option<crate::content_store::SourceId>> = window.iter().zip(&stats).map(|((_, path, _), stat)| stat.and_then(|now| stat_index.source(world::store_path(path), now))).collect();
-        let mut content: Vec<Option<memo::Content>> = known.iter().map(|k| k.map(memo::Content::Stored)).collect();
+        let mut content: Vec<Option<memo::Content>> = known
+            .iter()
+            .zip(&held_known)
+            .map(|(k, h)| k.map(memo::Content::Stored).or_else(|| h.map(memo::Content::Held)))
+            .collect();
         let mut found: Vec<Option<memo::Found>> = (0..window.len()).map(|_| None).collect();
-        let mut digest: Vec<Option<[u8; 32]>> = vec![None; window.len()];
+        let mut digest: Vec<Option<[u8; 32]>> = held_known.clone();
         let mut outputs = vec![false; window.len()];
-        if let (true, true, Some(memo)) = (memoised, reading, memo) {
+        if let (true, Some(memo)) = (memoised, memo)
+            && (reading || matches!(memo, memo::Memo::Held(_)))
+        {
             let _lookup = crate::code_rule_dsl::logic::profile::span(|| "memo lookup".into());
-            let asked: Vec<usize> = (0..window.len()).filter(|i| known[*i].is_some()).collect();
+            let asked: Vec<usize> = (0..window.len()).filter(|i| content[*i].is_some()).collect();
             // A file as the keeper counted it, on the kept route: its outputs alone (decision 0117 step 1). One whose
             // outputs the store does not keep (an entry written before them) is found whole.
-            let unchanged = |i: usize| counted_now.get(&window[i].1).is_some_and(|c| keptstats::same(*c, (memo::Content::Stored(known[i].expect("known")), window[i].0)));
+            let unchanged = |i: usize| counted_now.get(&window[i].1).is_some_and(|c| keptstats::same(*c, (content[i].expect("known"), window[i].0)));
             let (light, mut asked): (Vec<usize>, Vec<usize>) = asked.into_iter().partition(|i| kept_route && unchanged(*i));
             if kept_route && std::env::var_os("RERAIL_STATS_KEEP_TRACE").is_some() {
                 // Why a file is not unchanged: not counted, or counted under another content or key.
@@ -5005,13 +5042,13 @@ fn run_observed(
                 for &i in &asked {
                     match counted_now.get(&window[i].1) {
                         None => uncounted += 1,
-                        Some(c) => other.push(format!("{}: counted {:?}, now {:?}", window[i].1, c, (memo::Content::Stored(known[i].expect("known")), window[i].0))),
+                        Some(c) => other.push(format!("{}: counted {:?}, now {:?}", window[i].1, c, (content[i].expect("known"), window[i].0))),
                     }
                 }
                 eprintln!("rerail: kept route lookups: {} unchanged, {} not ({uncounted} not counted, {} counted otherwise{}); {} counted in all", light.len(), asked.len(), other.len(), other.first().map_or(String::new(), |o| format!(", e.g. {o}")), counted_now.len());
             }
             if !light.is_empty() {
-                let keys: Vec<(memo::Content, &str)> = light.iter().map(|i| (memo::Content::Stored(known[*i].expect("known")), world::store_path(&window[*i].1))).collect();
+                let keys: Vec<(memo::Content, &str)> = light.iter().map(|i| (content[*i].expect("known"), world::store_path(&window[*i].1))).collect();
                 for (i, f) in light.into_iter().zip(memo.found_outputs_all(&memo_plan, &keys).map_err(|e| Error::Plan(e.to_string()))?) {
                     match f {
                         Some(f) => {
@@ -5022,7 +5059,7 @@ fn run_observed(
                     }
                 }
             }
-            let keys: Vec<(memo::Content, &str)> = asked.iter().map(|i| (memo::Content::Stored(known[*i].expect("known")), world::store_path(&window[*i].1))).collect();
+            let keys: Vec<(memo::Content, &str)> = asked.iter().map(|i| (content[*i].expect("known"), world::store_path(&window[*i].1))).collect();
             for (i, f) in asked.into_iter().zip(memo.found_all(&memo_plan, &keys).map_err(|e| Error::Plan(e.to_string()))?) {
                 found[i] = f;
             }
@@ -5034,6 +5071,10 @@ fn run_observed(
             .map(|i| {
                 let path = &window[*i].1;
                 let _read = crate::code_rule_dsl::logic::profile::span(|| "read".into());
+                #[cfg(any(test, feature = "test-hooks"))]
+                if let Some(work) = active_corpus.as_deref().and_then(|a| a.work.as_ref()) {
+                    work.worker_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 // Held from the run's digests (decision 0300): taken here only where this window's texts are kept.
                 if let Some(source) = source_texts.text(&root.join(path), keep) {
                     return Ok(Some(source));
@@ -5056,6 +5097,9 @@ fn run_observed(
             let _lookup = crate::code_rule_dsl::logic::profile::span(|| "memo lookup".into());
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, texts.iter().map(|t| t.len() as u64).sum());
             let digests: Vec<[u8; 32]> = texts.par_iter().map(|t| Sha256::digest(t.as_bytes()).into()).collect();
+            if let Some(active) = active_corpus.as_deref() {
+                active.record_digests(rest.iter().zip(&digests).map(|(i, d)| (window[*i].1.clone(), *d)));
+            }
             // A content the store does not hold is new: its source is written with its tape, behind the run.
             // A session's memo is in memory: asked in the waves too.
             let contents: Vec<Option<memo::Content>> = if reading || matches!(memo, memo::Memo::Held(_)) {
@@ -10825,7 +10869,7 @@ pub(in crate::code_rule_dsl) fn package_root_modules(root: &Path, paths: &[Strin
 
 /// Whether the corpus lists files under a directory of this name: every one but those the host's walk never enters
 /// (`git_workspace::ignored_directories`), hidden ones (`.github`) included.
-fn listed_directory(name: &str) -> bool {
+pub(super) fn listed_directory(name: &str) -> bool {
     !crate::git_workspace::ignored_directory(name)
 }
 
@@ -10836,15 +10880,21 @@ fn site_directory(root: &Path) -> bool {
     observe(|o| o.listing(root)).is_some_and(|listing| listing.iter().any(|(name, is_dir)| *is_dir && name.ends_with(".dist-info")))
 }
 
-/// The files under `root` a run reads, relative. In a Git work tree, the files Git sees (HEAD's, less deleted, plus
-/// staged and untracked ones it does not ignore), with no walk. Outside one, where Git cannot read it, or where it
-/// sees no file under the root (one it ignores, such as fetched fixtures), the walk. Neither lists a file under a
-/// directory `listed_directory` refuses, but in a site directory (`site_directory`).
+/// The files under `root` a run reads, relative, along with whether Git supplied the list and whether `root` is a
+/// site directory. In a Git work tree, the files Git sees (HEAD's, less deleted, plus staged and untracked ones it
+/// does not ignore), with no walk. Outside one, where Git cannot read it, or where it sees no file under the root
+/// (one it ignores, such as fetched fixtures), the walk. Neither lists a file under a directory `listed_directory`
+/// refuses, but in a site directory (`site_directory`).
 fn corpus_paths(root: &Path) -> Result<Vec<String>> {
-    let enters: fn(&str) -> bool = if site_directory(root) { |_| true } else { listed_directory };
+    corpus_paths_with_meta(root).map(|(paths, _, _)| paths)
+}
+
+fn corpus_paths_with_meta(root: &Path) -> Result<(Vec<String>, bool, bool)> {
+    let site = site_directory(root);
+    let enters: fn(&str) -> bool = if site { |_| true } else { listed_directory };
     match git_files(root) {
-        Some((under, overlays)) => Ok(git_listed(under, overlays, enters)),
-        None => walked(root, enters),
+        Some((under, overlays)) => Ok((git_listed(under, overlays, enters), true, site)),
+        None => Ok((walked(root, enters)?, false, site)),
     }
 }
 
@@ -10907,12 +10957,58 @@ fn slashed(relative: &str, separator: char) -> String {
     relative.split(separator).collect::<Vec<_>>().join("/")
 }
 
+/// Computes hex SHA-256 digests for `paths`, reusing cached digests from `active` for unchanged
+/// files during incremental runs and recording newly computed digests back into `active`.
+fn document_digests(root: &Path, paths: &[&str], active: Option<&session::ActiveCorpus>, hold: Option<&texts::Sources>) -> Vec<String> {
+    let Some(active) = active else {
+        let joined: Vec<std::path::PathBuf> = paths.iter().map(|p| root.join(p)).collect();
+        return world::bytes_digests_held(&joined, hold);
+    };
+    let mut out = vec![String::new(); paths.len()];
+    let mut to_read_idx = Vec::new();
+    let mut to_read_paths = Vec::new();
+    for (idx, path) in paths.iter().enumerate() {
+        if let Some(digest) = active.unchanged_digest(path) {
+            out[idx] = world::hex(&digest);
+        } else {
+            to_read_idx.push(idx);
+            to_read_paths.push(root.join(path));
+        }
+    }
+    if !to_read_paths.is_empty() {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(work) = active.work.as_ref() {
+            work.digest_reads.fetch_add(to_read_paths.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        let raw = world::bytes_digests_raw_held(&to_read_paths, hold);
+        let mut fresh = Vec::with_capacity(raw.len());
+        for (idx, digest) in to_read_idx.into_iter().zip(raw) {
+            if let Some(d) = digest {
+                out[idx] = world::hex(&d);
+                fresh.push((paths[idx].to_owned(), d));
+            }
+        }
+        active.record_digests(fresh);
+    }
+    out
+}
+
+/// Lists corpus files under `root` along with whether Git supplied the list and whether `root` is
+/// a site directory.
+pub(super) fn corpus_files_with_meta(root: &Path) -> Result<(CorpusFiles, bool, bool)> {
+    let (paths, git_mode, site) = corpus_paths_with_meta(root)?;
+    let mut found = classified(paths);
+    sample(&mut found);
+    Ok((found, git_mode, site))
+}
+
 /// The corpus's files under `root` (`corpus_paths`), relative and in path order: each grammar's, by the language
 /// registry's suffixes (`languages/<id>.json`: Python's include stubs, `.pyi`), and the others as text.
 pub fn corpus_files(root: &Path) -> Result<CorpusFiles> {
-    let mut found = classified(corpus_paths(root)?);
-    sample(&mut found);
-    Ok(found)
+    if let Some(active) = session::active_corpus(root) {
+        return Ok((*active.files).clone());
+    }
+    Ok(corpus_files_with_meta(root)?.0)
 }
 
 /// The files a run of `options` reads before its scope: the `inputFiles` it is given (it reads those alone), else the

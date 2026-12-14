@@ -116,7 +116,11 @@ export class RerailEditChecks {
     if (written.length === 0) return;
     const check = this.#begin(written, owner);
     if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
-    const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), fingerprints: ruleSetFingerprints(check.rules) });
+    const incrementalPaths = written.length === edits.length ? written.map(file => file.edit.path) : undefined;
+    const ran = await this.#host.session.check(
+      { policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), fingerprints: ruleSetFingerprints(check.rules) },
+      incrementalPaths,
+    );
     await this.#settle(check, ran);
   }
 
