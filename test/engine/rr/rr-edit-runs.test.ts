@@ -371,6 +371,75 @@ describe("a session's .rerail runs when the session or its rules change", () => 
     await vi.waitFor(() => expect(finished).toHaveLength(1));
     expect(finished[0]).toMatchObject({ status: "completed", violations: [{ path: "a.py" }] });
   });
+
+  it("keeps the unreported base in ai-output scope across discarded and dropped fallback steers", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const runs: { run: RrRun; end: (outcome: RrRunOutcome) => void }[] = [];
+    const runner = (run: RrRun): Promise<RrRunOutcome> => {
+      const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
+      runs.push({ run, end: resolve });
+      return promise;
+    };
+    const finished: AuditResult[] = [];
+    const steers: (SteerMetadata | undefined)[] = [];
+    const undeliveredSet = new Set<string>();
+    let nextOutcome: "queued" | "discarded" = "discarded";
+    const delivery: RuleSteerDelivery = {
+      requestSteer: async (_s, _d, _c, meta) => {
+        steers.push(meta);
+        return nextOutcome;
+      },
+      undelivered: (_s, path) => undeliveredSet.delete(path),
+    };
+    const slots = new RrRunSlots(runner);
+    const queue = new RrRunQueue(root, { deadlineMs: 30_000, quietMs: 1 }, slots);
+    const edits = new RerailEditRuns({
+      sessionId: "s",
+      workspaceRoot: root,
+      rules: () => [assert],
+      catalogRevision: () => "c",
+      audits: { start: () => "a", finish: (_id, r) => void finished.push(r), progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s", delivery, workspaceRoot: root, presentPath: p => p, steerShell: undefined },
+      nestedCheckouts: () => [],
+      queue,
+    });
+    try {
+      // Rev 1 introduces assert y and its steer is discarded -> rev 2 clean append must still report line 1.
+      onDisk("fallback_base.py", "x = 1\nassert y\n");
+      edits.gather([written("fallback_base.py", "x = 1\nassert y\n", "x = 1\n")], 1, "ai-output", "steer");
+      await vi.waitFor(() => expect(runs).toHaveLength(1));
+      runs[0]!.end(completed([finding("rr-sample-assert", "fallback_base.py", 1, 6, 14)]));
+      await vi.waitFor(() => expect(steers).toHaveLength(1));
+
+      nextOutcome = "queued";
+      onDisk("fallback_base.py", "x = 1\nassert y\nz = 2\n");
+      edits.gather([written("fallback_base.py", "x = 1\nassert y\nz = 2\n", "x = 1\nassert y\n")], 2, "ai-output", "steer");
+      await vi.waitFor(() => expect(runs).toHaveLength(2));
+      runs[1]!.end(completed([finding("rr-sample-assert", "fallback_base.py", 1, 6, 14)]));
+      await vi.waitFor(() => expect(steers).toHaveLength(2));
+      expect(finished[1]!.violations?.map(v => v.span?.startLine)).toEqual([1]);
+
+      // Rev 2's steer was queued then dropped (undelivered) -> rev 3 clean append must still report line 1.
+      undeliveredSet.add("fallback_base.py");
+      onDisk("fallback_base.py", "x = 1\nassert y\nz = 2\nw = 3\n");
+      edits.gather([written("fallback_base.py", "x = 1\nassert y\nz = 2\nw = 3\n", "x = 1\nassert y\nz = 2\n")], 3, "ai-output", "steer");
+      await vi.waitFor(() => expect(runs).toHaveLength(3));
+      runs[2]!.end(completed([finding("rr-sample-assert", "fallback_base.py", 1, 6, 14)]));
+      await vi.waitFor(() => expect(steers).toHaveLength(3));
+      expect(finished[2]!.violations?.map(v => v.span?.startLine)).toEqual([1]);
+
+      // Rev 3's steer was delivered (undelivered false) -> rev 4 clean append reports nothing.
+      onDisk("fallback_base.py", "x = 1\nassert y\nz = 2\nw = 3\nq = 4\n");
+      edits.gather([written("fallback_base.py", "x = 1\nassert y\nz = 2\nw = 3\nq = 4\n", "x = 1\nassert y\nz = 2\nw = 3\n")], 4, "ai-output", "steer");
+      await vi.waitFor(() => expect(runs).toHaveLength(4));
+      runs[3]!.end(completed([finding("rr-sample-assert", "fallback_base.py", 1, 6, 14)]));
+      await vi.waitFor(() => expect(finished).toHaveLength(4));
+      expect(finished[3]!.violations).toEqual([]);
+      expect(steers).toHaveLength(3);
+    } finally {
+      edits.close();
+    }
+  });
 });
 
 describe("an audit's .rerail run", () => {

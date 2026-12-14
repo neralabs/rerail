@@ -28,6 +28,8 @@ export interface OwedLaneAdapter {
   quickAtTurnEnd(files: readonly Gathered[]): boolean;
   /** Clears any kept unreported base for `path` (e.g., when the checkout is removed). */
   clearBase(path: string, owner: AuditOwner): void;
+  /** Optional grouping key so owed rechecks only batch edits sharing compatible policy sets and scopes. */
+  batchKey?(file: Gathered): string;
   /** Re-runs `files` (already verified current and matching disk) for `owner`. */
   recheck(files: readonly Gathered[], owner: AuditOwner): Promise<void>;
 }
@@ -242,7 +244,7 @@ export class RerailOwedChecks {
         if (!includeDiskMismatch) continue;
       } else if (!forTurnEnd && entry.nextAt !== Number.POSITIVE_INFINITY && entry.nextAt > now) {
         continue;
-      } else if (forTurnEnd && entry.reason !== "waited" && entry.nextAt > now) {
+      } else if (forTurnEnd && entry.reason !== "waited" && entry.nextAt !== Number.POSITIVE_INFINITY && entry.nextAt > now) {
         continue;
       }
       eligible.push([key, entry]);
@@ -250,37 +252,33 @@ export class RerailOwedChecks {
     if (eligible.length === 0) return undefined;
 
     if (!adapter.canRecheckNow()) {
-      // Lane is still busy (e.g., cross-file slot held or all local workers busy). Keep owed; bump poll timer if cross/fallback.
-      if (lane !== "local") {
-        for (const [key, entry] of eligible) {
-          if (entry.reason === "disk-mismatch") continue;
-          const prev = this.#attempts.get(key);
-          const counts: RevisionAttempts = prev !== undefined && prev.revision === entry.file.revision
-            ? prev
-            : { revision: entry.file.revision, failures: 0, waits: 0 };
-          counts.waits += 1;
-          this.#attempts.set(key, counts);
-          const delayMs = WAIT_POLL_MS[Math.min(Math.max(0, counts.waits - 1), WAIT_POLL_MS.length - 1)]!;
-          entry.nextAt = now + delayMs;
-        }
-      }
+      this.#deferBlocked(lane, eligible, now);
       return undefined;
     }
 
-    // Group eligible entries by owner (preserving order), rechecking disk (`asWritten`) right before dispatch.
-    const byOwner = new Map<AuditOwner, [string, OwedEntry][]>();
+    // Group eligible entries by owner and optional adapter batchKey (preserving order), rechecking disk before dispatch.
+    const groups = new Map<string, { owner: AuditOwner; entries: [string, OwedEntry][] }>();
     for (const pair of eligible) {
       const owner = pair[1].owner;
-      const list = byOwner.get(owner) ?? [];
-      list.push(pair);
-      byOwner.set(owner, list);
+      const groupKey = `${owner}\0${adapter.batchKey?.(pair[1].file) ?? ""}`;
+      let group = groups.get(groupKey);
+      if (group === undefined) {
+        group = { owner, entries: [] };
+        groups.set(groupKey, group);
+      }
+      group.entries.push(pair);
     }
 
     const turnEndPromises: Promise<void>[] = [];
-    for (const [owner, group] of byOwner) {
-      if (!adapter.canRecheckNow()) break;
+    const groupList = [...groups.values()];
+    for (let i = 0; i < groupList.length; i += 1) {
+      const { owner, entries } = groupList[i]!;
+      if (!adapter.canRecheckNow()) {
+        this.#deferBlocked(lane, groupList.slice(i).flatMap(remaining => remaining.entries), now);
+        break;
+      }
       const ready: Gathered[] = [];
-      for (const [key, entry] of group) {
+      for (const [key, entry] of entries) {
         if (asWritten(this.#workspaceRoot, entry.file)) {
           this.#owed.delete(key);
           ready.push(entry.file);
@@ -304,6 +302,30 @@ export class RerailOwedChecks {
 
     if (turnEndPromises.length === 0) return undefined;
     return turnEndPromises.length === 1 ? turnEndPromises[0] : Promise.all(turnEndPromises).then(() => undefined);
+  }
+
+  /**
+   * Parks blocked local entries until `wake("local")` fires on worker completion (preventing 0 ms timer spin),
+   * and advances the poll backoff for blocked cross-file or fallback entries.
+   */
+  #deferBlocked(lane: OwedLane, entries: readonly [string, OwedEntry][], now: number): void {
+    if (lane === "local") {
+      for (const [, entry] of entries) {
+        if (entry.reason !== "disk-mismatch") entry.nextAt = Number.POSITIVE_INFINITY;
+      }
+      return;
+    }
+    for (const [key, entry] of entries) {
+      if (entry.reason === "disk-mismatch") continue;
+      const prev = this.#attempts.get(key);
+      const counts: RevisionAttempts = prev !== undefined && prev.revision === entry.file.revision
+        ? prev
+        : { revision: entry.file.revision, failures: 0, waits: 0 };
+      counts.waits += 1;
+      this.#attempts.set(key, counts);
+      const delayMs = WAIT_POLL_MS[Math.min(Math.max(0, counts.waits - 1), WAIT_POLL_MS.length - 1)]!;
+      entry.nextAt = now + delayMs;
+    }
   }
 
   #schedule(): void {

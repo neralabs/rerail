@@ -328,6 +328,16 @@ describe("a session's .rerail runs of one checkout", () => {
       expect(undeliveredCalls).toEqual(["a.py"]);
       expect(localDropped[0]?.has("a.py")).toBe(true);
       expect(crossDropped[0]?.has("a.py")).toBe(true);
+
+      // When the cross-file resident session cannot take checks, dropped paths also forward to fallback edit runs.
+      const fallbackDropped: (ReadonlySet<string> | undefined)[] = [];
+      vi.spyOn(CheckoutRrSession.prototype, "takesChecks", "get").mockReturnValue(false);
+      vi.spyOn(RerailEditRuns.prototype, "gather").mockImplementation((_e, _r, _s, _m, dropped) => {
+        fallbackDropped.push(dropped);
+      });
+      undeliveredSet.add("a.py");
+      runs.gather([{ path: "a.py", language: "python", generatedText: "x = 2\n" }], 3, "ai-output", "steer", "session");
+      expect(fallbackDropped[0]?.has("a.py")).toBe(true);
     } finally {
       await runs.close();
     }

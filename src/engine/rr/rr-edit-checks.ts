@@ -113,13 +113,19 @@ export class RerailEditChecks {
     this.#owed = host.owed ?? new RerailOwedChecks(host.workspaceRoot);
     this.#owed.register("cross", {
       isCurrent: file => this.#newest.get(file.edit.path) === file.revision,
-      canRecheckNow: () => !this.#closed && this.#host.session.turnFree && this.#host.session.takesChecks && !this.#host.session.overBudget,
-      mayRetryLater: () => !this.#closed && this.#host.session.takesChecks && !this.#host.session.overBudget,
+      canRecheckNow: () => !this.#closed && !this.#host.session.overBudget && (!this.#host.session.takesChecks || this.#host.session.turnFree),
+      mayRetryLater: () => !this.#closed && !this.#host.session.overBudget,
       quickAtTurnEnd: () => false,
       clearBase: path => {
         this.#bases.delete(path);
       },
-      recheck: (files, owner) => this.#runWritten(files, owner),
+      recheck: (files, owner) => {
+        if (!this.#host.session.takesChecks) {
+          this.#handOver(files, owner);
+          return Promise.resolve();
+        }
+        return this.#runWritten(files, owner);
+      },
     });
   }
 

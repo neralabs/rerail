@@ -108,6 +108,10 @@ export class RerailLocalChecks {
       clearBase: (path, owner) => {
         if (owner === "session") this.#bases.delete(path);
       },
+      batchKey: file => {
+        const matching = this.#host.rules().filter(rule => isOn(rule) && takes(rule, file.edit.path));
+        return `${file.scope}\0${JSON.stringify([rrRunPolicies(matching), rrRunOptions(matching)])}`;
+      },
       recheck: (files, owner) => this.#runWritten(files, owner),
     });
     if (this.#ownsOwed) {

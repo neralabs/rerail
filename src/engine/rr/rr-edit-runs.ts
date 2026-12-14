@@ -14,6 +14,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type AuditFailure, type AuditMode, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { steers } from "../catalog/rule-mode.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
@@ -134,6 +135,8 @@ export class RerailEditRuns implements RrRunOwner {
   readonly #ownsOwed: boolean;
   readonly #gathered = new Map<string, Gathered>();
   readonly #newest = new Map<string, number>();
+  /** Per file, the oldest unreported preimage kept across discarded or dropped steers in ai-output scope. */
+  readonly #bases = new Map<string, { base: ReportBase; published: boolean }>();
   #flight: Flight | undefined;
   #closed = false;
 
@@ -149,7 +152,9 @@ export class RerailEditRuns implements RrRunOwner {
       canRecheckNow: () => !this.#closed && (this.#host.queue.turnFree ?? true),
       mayRetryLater: () => !this.#closed,
       quickAtTurnEnd: () => false,
-      clearBase: () => undefined,
+      clearBase: path => {
+        this.#bases.delete(path);
+      },
       recheck: files => {
         this.fallBack(files);
         this.#host.queue.flush();
@@ -167,14 +172,20 @@ export class RerailEditRuns implements RrRunOwner {
    * Gathers the files of `edits` some rule takes for the next run and asks the queue for one; returns at once. A file
    * already waiting keeps the preimage of its older edit, so the run reports every line written since its last run.
    */
-  gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode): void {
+  gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, droppedPaths?: ReadonlySet<string>): void {
     if (this.#closed) return;
     const taken = edits.filter(edit => this.takes(edit.path));
     for (const edit of taken) {
       const waiting = this.#gathered.get(edit.path);
+      const dropped = droppedPaths !== undefined
+        ? droppedPaths.has(edit.path)
+        : (this.#host.steerTarget.delivery.undelivered?.(this.#host.sessionId, this.#host.steerTarget.presentPath(edit.path)) ?? false);
+      const outstanding = this.#bases.get(edit.path);
+      const base = waiting?.base ?? (outstanding !== undefined && (!outstanding.published || dropped) ? outstanding.base : edit);
+      this.#bases.set(edit.path, { base, published: false });
       this.#newest.set(edit.path, Math.max(this.#newest.get(edit.path) ?? -1, revision));
       this.#owed.settled("fallback", edit.path, "session", revision - 1);
-      this.#gathered.set(edit.path, { edit, base: waiting?.base ?? edit, revision, scope, mode });
+      this.#gathered.set(edit.path, { edit, base, revision, scope, mode });
     }
     if (taken.length > 0) this.#host.queue.want(this);
   }
@@ -183,12 +194,16 @@ export class RerailEditRuns implements RrRunOwner {
    * Takes `files` an edit check could not report (`rr-edit-checks.ts`) for the next run, each behind any newer edit of
    * it gathered here and keeping the older preimage, and asks the queue for one; returns at once.
    */
-  fallBack(files: readonly Gathered[]): void {
+  fallBack(files: readonly Gathered[], droppedPaths?: ReadonlySet<string>): void {
     if (this.#closed || files.length === 0) return;
     for (const file of files) {
+      const dropped = droppedPaths?.has(file.edit.path) ?? false;
+      const outstanding = this.#bases.get(file.edit.path);
+      const base = outstanding !== undefined && (!outstanding.published || dropped) ? outstanding.base : file.base;
+      this.#bases.set(file.edit.path, { base, published: false });
       this.#newest.set(file.edit.path, Math.max(this.#newest.get(file.edit.path) ?? -1, file.revision));
       this.#owed.settled("fallback", file.edit.path, "session", file.revision - 1);
-      this.#regather(file);
+      this.#regather({ ...file, base });
     }
     this.#host.queue.want(this);
   }
@@ -220,6 +235,7 @@ export class RerailEditRuns implements RrRunOwner {
     this.#closed = true;
     if (this.#ownsOwed) this.#owed.close();
     this.#gathered.clear();
+    this.#bases.clear();
     this.#host.queue.leave(this);
   }
 
@@ -280,7 +296,10 @@ export class RerailEditRuns implements RrRunOwner {
   #removed(): undefined {
     const files = [...this.#gathered.values()];
     this.#gathered.clear();
-    for (const file of files) this.#owed.settled("fallback", file.edit.path, "session", Number.POSITIVE_INFINITY);
+    for (const file of files) {
+      this.#bases.delete(file.edit.path);
+      this.#owed.settled("fallback", file.edit.path, "session", Number.POSITIVE_INFINITY);
+    }
     const taken = this.#takenBy(files);
     if (taken.length > 0) this.#finish({ auditId: this.#startAudit(files, taken) }, removedCheckoutResult(this.#host.workspaceRoot));
     return undefined;
@@ -305,7 +324,10 @@ export class RerailEditRuns implements RrRunOwner {
       return;
     }
     if (outcome.status !== "completed" && checkoutRemoved(this.#host.workspaceRoot)) {
-      for (const file of flight.files) this.#owed.settled("fallback", file.edit.path, "session", Number.POSITIVE_INFINITY);
+      for (const file of flight.files) {
+        this.#bases.delete(file.edit.path);
+        this.#owed.settled("fallback", file.edit.path, "session", Number.POSITIVE_INFINITY);
+      }
       this.#finish(flight, removedCheckoutResult(this.#host.workspaceRoot));
       return;
     }
@@ -315,7 +337,26 @@ export class RerailEditRuns implements RrRunOwner {
     this.#finish(flight, result);
     if (outcome.status === "completed") {
       for (const file of reported) this.#owed.settled("fallback", file.edit.path, "session", file.revision);
-      if (!this.#closed) void this.#steer(flight, reported, result.violations);
+      const steeredPaths = new Set(
+        result.violations.filter(violation => violation.path !== undefined && steers(violation.mode)).map(violation => violation.path!),
+      );
+      for (const file of reported) {
+        const hasSteerable = file.mode === "steer" && !file.edit.deleted && steeredPaths.has(file.edit.path);
+        if (!hasSteerable && this.#newest.get(file.edit.path) === file.revision && !this.#gathered.has(file.edit.path)) {
+          this.#bases.delete(file.edit.path);
+        }
+      }
+      if (!this.#closed) {
+        void this.#steer(flight, reported, result.violations).then(steerOutcome => {
+          if (this.#closed) return;
+          for (const file of reported) {
+            const hasSteerable = file.mode === "steer" && !file.edit.deleted && steeredPaths.has(file.edit.path);
+            if (hasSteerable && this.#newest.get(file.edit.path) === file.revision && !this.#gathered.has(file.edit.path)) {
+              this.#bases.set(file.edit.path, { base: file.base, published: steerOutcome === "queued" });
+            }
+          }
+        });
+      }
       return;
     }
     if (!this.#closed) {
@@ -343,15 +384,16 @@ export class RerailEditRuns implements RrRunOwner {
   }
 
   /** The steering findings of `files` whose audit steers, as one background steer at their newest revision. */
-  async #steer(flight: Flight, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
+  async #steer(flight: Flight, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<"queued" | "discarded" | "none"> {
     const steering = files.filter(file => file.mode === "steer");
     const paths = new Set(steering.map(file => file.edit.path));
     const own = violations.filter(violation => violation.path !== undefined && paths.has(violation.path));
-    if (own.length === 0) return;
+    if (own.length === 0) return "none";
     const sourceOf = steerSourceOf(flight.rules.map(rule => rule.provenance));
     const request = { revision: newest(steering), sourceScope: [...paths], violations: own, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
-    await deliverSteer(this.#host.steerTarget, request).catch((error: unknown) => {
+    return await deliverSteer(this.#host.steerTarget, request).catch((error: unknown): "discarded" => {
       process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
+      return "discarded";
     });
   }
 

@@ -11,6 +11,7 @@ import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
+import { RerailOwedChecks } from "../../../src/engine/rr/rr-owed-checks.js";
 import { RrRunQueue } from "../../../src/engine/rr/rr-run-queue.js";
 import { LEFT_RUN, PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
@@ -725,5 +726,242 @@ describe("unified owed-checks owner across all .rerail lanes", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(runs2).toBe(1);
     await pool2.closeAll();
+  });
+
+  it("parks a ready local owed edit without spinning 0 ms timers while workers are busy, then runs it on worker free or turn end", async () => {
+    vi.useFakeTimers();
+    const root = tempDir("rr-owed-no-spin-");
+    const rule = makeRule(root, "no-assert", true);
+    const held = Promise.withResolvers<void>();
+    let calls = 0;
+    const pool = new RrLocalPool(
+      () => ({
+        lost: undefined,
+        forget: () => undefined,
+        close: async () => undefined,
+        async run(_root, run) {
+          calls += 1;
+          if (calls === 1) return { status: "failed", message: "transient" };
+          if (run.inputFiles?.length === 0) {
+            await held.promise;
+            return { status: "completed", files: 0, wallMs: 5, peakRssBytes: 1024, failures: [], findings: [] };
+          }
+          const findings = (run.inputFiles ?? []).map((path) => assertFinding(rule.id, path));
+          return { status: "completed", files: findings.length, wallMs: 5, peakRssBytes: 1024, failures: [], findings };
+        },
+      }),
+      new PoolMemory(),
+      () => 1,
+      () => 60_000,
+    );
+    const steers: (SteerMetadata | undefined)[] = [];
+    const delivery: RuleSteerDelivery = {
+      requestSteer: async (_s, _d, _text, meta) => {
+        steers.push(meta);
+        return "queued";
+      },
+    };
+    const checks = new RerailLocalChecks({
+      sessionId: "s",
+      workspaceRoot: root,
+      rules: () => [rule],
+      catalogRevision: () => "v1",
+      pool,
+      nestedCheckouts: () => [],
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s", delivery, workspaceRoot: root, presentPath: (p) => p, steerShell: undefined },
+    });
+
+    try {
+      await checks.check([writeEdit(root, "a.py")], 1, "ai-output", "steer");
+      expect(calls).toBe(1);
+      // Occupy the single worker before the 50 ms failure backoff fires.
+      const busy = pool.run({ root, policies: [rule.documents[0]!.path], options: {}, inputFiles: [] });
+      await vi.advanceTimersByTimeAsync(100);
+      // Must park until onWorkerFree instead of spinning 0 ms timers while the worker is busy.
+      expect(vi.getTimerCount()).toBe(0);
+      expect(calls).toBe(2);
+
+      held.resolve();
+      await busy;
+      await vi.advanceTimersByTimeAsync(50);
+      expect(calls).toBe(3);
+      expect(steers.map((s) => [s?.revision, s?.scope])).toEqual([[1, ["a.py"]]]);
+    } finally {
+      held.resolve();
+      checks.close();
+      await pool.closeAll();
+    }
+
+    // Direct owner check: a failed local edit parked while busy must still dispatch at recheckAtTurnEnd once free.
+    const root2 = tempDir("rr-owed-parked-turn-end-");
+    const edit2 = writeEdit(root2, "b.py");
+    let free = false;
+    let rechecked = 0;
+    const owner = new RerailOwedChecks(root2);
+    owner.register("local", {
+      isCurrent: () => true,
+      canRecheckNow: () => free,
+      mayRetryLater: () => true,
+      quickAtTurnEnd: () => true,
+      clearBase: () => undefined,
+      recheck: async () => {
+        rechecked += 1;
+      },
+    });
+    owner.owe("local", [{ edit: edit2, base: edit2, revision: 1, scope: "ai-output", mode: "steer" }], "session", "failed");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(rechecked).toBe(0);
+    free = true;
+    await owner.recheckAtTurnEnd();
+    expect(rechecked).toBe(1);
+
+    // Mid-loop defer: two separate ready local groups when only one worker is free must park the second group without spinning.
+    const edit3 = writeEdit(root2, "c.py");
+    const edit4 = writeEdit(root2, "d.ts", "const x = 1;\n");
+    let capacity = 0;
+    const owner2 = new RerailOwedChecks(root2);
+    owner2.register("local", {
+      isCurrent: () => true,
+      canRecheckNow: () => capacity > 0,
+      mayRetryLater: () => true,
+      quickAtTurnEnd: () => true,
+      clearBase: () => undefined,
+      batchKey: (f) => f.edit.path,
+      recheck: async () => {
+        capacity -= 1;
+      },
+    });
+    owner2.owe("local", [{ edit: edit3, base: edit3, revision: 1, scope: "ai-output", mode: "steer" }], "session", "failed");
+    owner2.owe("local", [{ edit: edit4, base: edit4, revision: 1, scope: "ai-output", mode: "steer" }], "session", "failed");
+    capacity = 1;
+    await vi.advanceTimersToNextTimerAsync();
+    expect(capacity).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    owner2.close();
+    owner.close();
+  });
+
+  it("separates owed file-local edits by matching policy set and scope while still batching matching files", async () => {
+    vi.useFakeTimers();
+    const root = tempDir("rr-owed-batch-key-");
+    const pyRule = makeRule(root, "py-assert", true);
+    const tsPath = join(root, "ts-rule.rerail");
+    writeFileSync(tsPath, '.policy "ts-rule" revision 1\n');
+    const tsRule: RerailRuleEntry = {
+      ...makeRule(root, "ts-rule", true),
+      documents: [{ path: tsPath, scope: { include: ["**/*.ts"], exclude: [], text: [] }, language: "typescript" }],
+      files: [{ path: tsPath, sha256: ruleFileSha256(tsPath)! }],
+    };
+    const held = Promise.withResolvers<void>();
+    const runs: { policies: readonly string[]; inputFiles: readonly string[] }[] = [];
+    const worker: ResidentRrSession = {
+      lost: undefined,
+      forget: () => undefined,
+      close: async () => undefined,
+      async run(_root, run) {
+        if (run.inputFiles?.length) runs.push({ policies: [...run.policies], inputFiles: [...run.inputFiles] });
+        await held.promise;
+        return { status: "completed", files: run.inputFiles?.length ?? 0, wallMs: 5, peakRssBytes: 1024, failures: [], findings: [] };
+      },
+    };
+    const pool = new RrLocalPool(() => worker, new PoolMemory(), () => 1, () => 1_000);
+    const checks = new RerailLocalChecks({
+      sessionId: "s",
+      workspaceRoot: root,
+      rules: () => [pyRule, tsRule],
+      catalogRevision: () => "v1",
+      pool,
+      nestedCheckouts: () => [],
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s", delivery: { requestSteer: async () => "queued" }, workspaceRoot: root, presentPath: (p) => p, steerShell: undefined },
+    });
+
+    try {
+      const busy = pool.run({ root, policies: [pyRule.documents[0]!.path], options: {}, inputFiles: [] });
+      const p1 = checks.check([writeEdit(root, "a.py")], 1, "ai-output", "steer");
+      const p2 = checks.check([writeEdit(root, "c.ts", "const x = 1;\n")], 2, "ai-output", "steer");
+      const p3 = checks.check([writeEdit(root, "b.py")], 3, "ai-output", "steer");
+      await vi.advanceTimersByTimeAsync(1_200);
+      await Promise.all([p1, p2, p3]);
+
+      // Queue a newer check after expiry to verify both owed groups still run ahead of newer queued work.
+      const newer = checks.check([writeEdit(root, "d.py")], 4, "ai-output", "steer");
+      held.resolve();
+      await Promise.all([busy, newer]);
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(runs).toEqual([
+        { policies: [pyRule.documents[0]!.path], inputFiles: ["a.py", "b.py"] },
+        { policies: [tsRule.documents[0]!.path], inputFiles: ["c.ts"] },
+        { policies: [pyRule.documents[0]!.path], inputFiles: ["d.py"] },
+      ]);
+    } finally {
+      held.resolve();
+      checks.close();
+      await pool.closeAll();
+    }
+  });
+
+  it("hands owed cross-file edits over to fallback runs when the resident session is lost instead of dropping them", async () => {
+    vi.useFakeTimers();
+    const root = tempDir("rr-owed-cross-handoff-");
+    const rule = makeRule(root, "cross-assert", false);
+    const slots = new RrRunSlots();
+    const runs: ((outcome: RrRunOutcome) => void)[] = [];
+    const resident: ResidentRrSession = {
+      lost: undefined,
+      forget: () => undefined,
+      close: async () => undefined,
+      run: () => {
+        const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
+        runs.push(resolve);
+        return promise;
+      },
+    };
+    const session = new CheckoutRrSession(root, () => resident, slots);
+    session.hold();
+    const handedOver: string[] = [];
+    const checks = new RerailEditChecks({
+      sessionId: "s",
+      workspaceRoot: root,
+      rules: () => [rule],
+      catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s", delivery: { requestSteer: async () => "queued" }, workspaceRoot: root, presentPath: (p) => p, steerShell: undefined },
+      nestedCheckouts: () => [],
+      session,
+      fallBack: (files) => {
+        handedOver.push(...files.map((f) => f.edit.path));
+      },
+    });
+
+    try {
+      const warming = checks.warm();
+      await vi.waitFor(() => expect(runs).toHaveLength(1));
+      runs[0]!({ status: "completed", findings: [], failures: [], files: 1, wallMs: 1, peakRssBytes: 1, paths: ["a.py"] });
+      await vi.waitFor(() => expect(runs).toHaveLength(2));
+      runs[1]!({ status: "completed", findings: [], failures: [], files: 1, wallMs: 1, peakRssBytes: 1, paths: ["a.py"] });
+      await warming;
+
+      vi.stubEnv("RERAIL_RR_DEADLINE_MS", "50");
+      const other = Promise.withResolvers<void>();
+      const holding = slots.take(() => other.promise);
+      const first = checks.check([writeEdit(root, "a.py")], 1, "ai-output", "steer");
+      await vi.advanceTimersByTimeAsync(60);
+      await first;
+
+      // Resident session becomes unusable (not over budget) while a.py is owed: must hand off to fallback, not drop.
+      vi.spyOn(session, "takesChecks", "get").mockReturnValue(false);
+      other.resolve();
+      await holding;
+      await vi.advanceTimersByTimeAsync(250);
+
+      expect(handedOver).toEqual(["a.py"]);
+    } finally {
+      checks.close();
+      await session.release();
+    }
   });
 });

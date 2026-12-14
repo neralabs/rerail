@@ -205,7 +205,7 @@ export class CheckoutRerailRuns {
 
     if (crossTaken.length > 0) {
       if (!this.#session.takesChecks) {
-        if (owner === "session") this.#edits.gather(crossTaken, revision, scope, mode);
+        if (owner === "session") this.#edits.gather(crossTaken, revision, scope, mode, dropped);
       } else {
         const waitCross = waitMs !== undefined && this.#session.quickWithin(waitMs);
         const settled = this.#session.ready && owner === "session" && mode !== "log";
