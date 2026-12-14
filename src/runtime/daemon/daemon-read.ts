@@ -27,22 +27,36 @@ const { Agent: HttpAgentCtor, request: httpRequest } = process.getBuiltinModule(
 /** Captures the initial global fetch so test stubs on globalThis.fetch take the fetch fallback path. */
 const NATIVE_FETCH = globalThis.fetch;
 
-/** Keep-alive HTTP agent scoped to one hook invocation via {@link withDaemonHttpAgent}. */
-const scopedHttpAgent = new AsyncLocalStorage<HttpAgent>();
+interface ScopedHookContext {
+  readonly agent: HttpAgent;
+  readonly states: Map<string, DaemonState>;
+  readonly untaken: Map<string, DaemonState | undefined>;
+}
+
+/** Per-hook-invocation keep-alive HTTP agent and daemon.json / untaken cache via {@link withDaemonHttpAgent}. */
+const scopedHookContext = new AsyncLocalStorage<ScopedHookContext>();
 
 /**
  * Runs `work` with one keep-alive `node:http` agent shared across plain HTTP daemon reads
- * (`/api/presentation`, `/healthz`), destroying idle sockets before returning so tests closing
- * local servers never wait on keep-alive timers.
+ * (`/api/presentation`, `/healthz`) and a per-invocation cache for `daemon.json` and untaken-event checks,
+ * destroying idle sockets before returning so tests closing local servers never wait on keep-alive timers.
  */
 export async function withDaemonHttpAgent<T>(work: () => Promise<T>): Promise<T> {
-  if (scopedHttpAgent.getStore() !== undefined) return await work();
+  if (scopedHookContext.getStore() !== undefined) return await work();
   const agent = new HttpAgentCtor({ keepAlive: true, maxSockets: 2 });
+  const context: ScopedHookContext = { agent, states: new Map(), untaken: new Map() };
   try {
-    return await scopedHttpAgent.run(agent, work);
+    return await scopedHookContext.run(context, work);
   } finally {
     agent.destroy();
   }
+}
+
+function clearScopedDaemonCache(): void {
+  const context = scopedHookContext.getStore();
+  if (context === undefined) return;
+  context.states.clear();
+  context.untaken.clear();
 }
 
 export { DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE, DAEMON_STATE_FILE };
@@ -330,6 +344,9 @@ function isDaemonState(value: unknown, platform: NodeJS.Platform): value is Daem
 }
 
 export async function readDaemonState(stateFile: string, platform: NodeJS.Platform = process.platform): Promise<DaemonState | undefined> {
+  const context = scopedHookContext.getStore();
+  const cacheKey = `${platform}\0${stateFile}`;
+  if (context !== undefined && context.states.has(cacheKey)) return context.states.get(cacheKey);
   let text: string;
   try {
     text = await readFile(stateFile, "utf8");
@@ -339,7 +356,9 @@ export async function readDaemonState(stateFile: string, platform: NodeJS.Platfo
   }
   try {
     const value: unknown = JSON.parse(text);
-    return isDaemonState(value, platform) ? value : undefined;
+    if (!isDaemonState(value, platform)) return undefined;
+    context?.states.set(cacheKey, value);
+    return value;
   } catch {
     return undefined;
   }
@@ -446,7 +465,7 @@ export async function daemonGetText(
       {
         method: "GET",
         headers,
-        agent: scopedHttpAgent.getStore() ?? false,
+        agent: scopedHookContext.getStore()?.agent ?? false,
         ...(requestSignal === undefined ? {} : { signal: requestSignal }),
       },
       onResponse,
@@ -666,9 +685,14 @@ async function recordedDaemonMayRun(state: DaemonState, machine: DaemonReadMachi
 export async function daemonLeftEventUntaken(machine?: DaemonReadMachine): Promise<DaemonState | undefined> {
   const read = machine ?? DEFAULT_READ_MACHINE;
   const home = defaultRerailHome(read.env);
+  const context = machine === undefined ? scopedHookContext.getStore() : undefined;
+  if (context !== undefined && context.untaken.has(home)) return context.untaken.get(home);
   const state = await readDaemonState(join(home, DAEMON_STATE_FILE), read.platform).catch(() => undefined);
-  if (state?.untakenFolder === undefined || !untakenFor(home, state.pid, state.untakenFolder)) return undefined;
-  return await recordedDaemonMayRun(state, read) ? state : undefined;
+  const result = state?.untakenFolder !== undefined && untakenFor(home, state.pid, state.untakenFolder) && await recordedDaemonMayRun(state, read)
+    ? state
+    : undefined;
+  context?.untaken.set(home, result);
+  return result;
 }
 
 export type FastProbeResult =
@@ -691,15 +715,29 @@ async function probeRecordedOnDefaultMachine(deadline: number | undefined): Prom
   const probeDeadline = Date.now() + PROBE_TIMEOUT_MS;
   const recorded = await proofVerdict(state, read, { timeoutMs: PROBE_TIMEOUT_MS, provedSince });
   if (recorded === "gone") {
+    clearScopedDaemonCache();
     await rm(stateFile, { force: true });
     return { status: "absent" };
   }
-  if (recorded === "silent") return { status: "slow", home, stateFile, state, first: { status: "unresponsive", state } };
-  if (recorded === "no-proof") return { status: "slow", home, stateFile, state };
+  if (recorded === "silent") {
+    clearScopedDaemonCache();
+    return { status: "slow", home, stateFile, state, first: { status: "unresponsive", state } };
+  }
+  if (recorded === "no-proof") {
+    clearScopedDaemonCache();
+    return { status: "slow", home, stateFile, state };
+  }
   const probe = await probeDaemon(state, { timeoutMs: Math.max(0, probeDeadline - Date.now()) });
-  if (probe.status === "refused") return { status: "slow", home, stateFile, state, first: { status: "refused", state } };
-  if (probe.status === "unreachable") return { status: "slow", home, stateFile, state, first: { status: "unresponsive", state } };
+  if (probe.status === "refused") {
+    clearScopedDaemonCache();
+    return { status: "slow", home, stateFile, state, first: { status: "refused", state } };
+  }
+  if (probe.status === "unreachable") {
+    clearScopedDaemonCache();
+    return { status: "slow", home, stateFile, state, first: { status: "unresponsive", state } };
+  }
   if (probe.health.pid !== state.pid) {
+    clearScopedDaemonCache();
     await rm(stateFile, { force: true });
     return { status: "absent" };
   }

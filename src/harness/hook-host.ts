@@ -49,6 +49,8 @@ export { withDaemonHttpAgent };
  * hook fails with why, as SQLite's busy error failed it before. One that read it and has not answered by then keeps it.
  */
 async function recordReceipt(link: EngineLink, configuration: EngineRuntimeConfiguration, databasePath: string, receipt: SteerReceipt): Promise<void> {
+  const { tryWriteSteerReceiptDirect } = await import("../runtime/daemon/steer-receipt-fast.js");
+  if (tryWriteSteerReceiptDirect(databasePath, receipt) === "written") return;
   const [{ steerReceiptWrite }, { openRecordWriter }] = await Promise.all([
     import("../runtime/session-store.js"),
     import("../engine/storage/record-writes.js"),
@@ -79,6 +81,8 @@ async function recordReceipt(link: EngineLink, configuration: EngineRuntimeConfi
  * lock no longer than the busy timeout, as the hook's own record always did.
  */
 async function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): Promise<void> {
+  const { tryWriteSteerReceiptDirect } = await import("../runtime/daemon/steer-receipt-fast.js");
+  if (tryWriteSteerReceiptDirect(databasePath, receipt) === "written") return;
   const [{ steerReceiptWrite }, { openRecordWriter }] = await Promise.all([
     import("../runtime/session-store.js"),
     import("../engine/storage/record-writes.js"),

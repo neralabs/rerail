@@ -120,7 +120,7 @@ describe("the hook bundles", () => {
           `  pid: process.pid, host: "127.0.0.1", port: ${address.port}, url: ${JSON.stringify(url)},`,
           `  version: "0.2.7", databasePath: join(${JSON.stringify(home)}, "rerail.sqlite"),`,
           `  kernelSocketPath: join(${JSON.stringify(home)}, "engine.sock"),`,
-          `  ui: "bundled", startedAt: Date.now() - 1000, packageRoot: ${JSON.stringify(process.cwd())},`,
+          `  ui: "bundled", startedAt: Date.now() - 1000, packageRoot: ${JSON.stringify(root)},`,
           `};`,
           `writeFileSync(join(${JSON.stringify(home)}, "daemon.json"), JSON.stringify(state));`,
           `const { repoState, probe } = await withDaemonHttpAgent(async () => ({`,
@@ -159,6 +159,107 @@ describe("the hook bundles", () => {
       expect(parsed.repoState).toBe("started");
       expect(parsed.forbiddenLoaded).toEqual([]);
       expect(connections).toBe(1);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await removeFolder(root);
+    }
+  }, 60_000);
+
+  it("reads daemon.json once across start-state, untaken, and endpoint checks within one hook invocation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-daemon-cache-"));
+    const server = createServer((req, res) => {
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/healthz") {
+        res.end(JSON.stringify({ status: "ok", pid: process.pid }));
+        return;
+      }
+      if (req.url?.startsWith("/api/presentation")) {
+        res.end(JSON.stringify({ repositoryState: "started", presence: "compact" }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    try {
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (address === null || typeof address === "string") throw new Error("unexpected server address");
+      const url = `http://127.0.0.1:${address.port}`;
+      const home = join(root, "home");
+      const probeEntry = join(root, "cache-probe.ts");
+      const fsWrap = join(root, "fs-wrap.mjs");
+      const probeOut = join(root, "cache-probe.mjs");
+      await writeFile(join(root, "package.json"), "{}\n");
+      await writeFile(
+        fsWrap,
+        [
+          `import * as actual from "node:fs/promises";`,
+          `export * from "node:fs/promises";`,
+          `export const counts = { daemonJsonReads: 0 };`,
+          `export async function readFile(p, ...rest) {`,
+          `  if (String(p).endsWith("daemon.json")) counts.daemonJsonReads += 1;`,
+          `  return await actual.readFile(p, ...rest);`,
+          `}`,
+        ].join("\n"),
+      );
+      await writeFile(
+        probeEntry,
+        [
+          `import { mkdirSync, writeFileSync } from "node:fs";`,
+          `import { join } from "node:path";`,
+          `import { counts } from "./fs-wrap.mjs";`,
+          `import { daemonLeftEventUntaken, runningDaemonEngineEndpoint, withDaemonHttpAgent } from ${JSON.stringify(join(process.cwd(), "src/runtime/daemon/daemon-read.ts"))};`,
+          `import { readRepositoryState } from ${JSON.stringify(join(process.cwd(), "src/presentation/session-presentation.ts"))};`,
+          `mkdirSync(${JSON.stringify(home)}, { recursive: true });`,
+          `const state = {`,
+          `  pid: ${process.pid}, host: "127.0.0.1", port: ${address.port}, url: ${JSON.stringify(url)},`,
+          `  version: "0.2.7", databasePath: join(${JSON.stringify(home)}, "rerail.sqlite"),`,
+          `  kernelSocketPath: join(${JSON.stringify(home)}, "engine.sock"),`,
+          `  ui: "bundled", startedAt: Date.now() - 1000, packageRoot: ${JSON.stringify(root)},`,
+          `};`,
+          `writeFileSync(join(${JSON.stringify(home)}, "daemon.json"), JSON.stringify(state));`,
+          `const out = await withDaemonHttpAgent(async () => {`,
+          `  const u1 = await daemonLeftEventUntaken();`,
+          `  const repoState = await readRepositoryState(${JSON.stringify(root)}, "claude-code");`,
+          `  const u2 = await daemonLeftEventUntaken();`,
+          `  const ep = await runningDaemonEngineEndpoint();`,
+          `  return { u1: u1 ?? null, repoState, u2: u2 ?? null, status: ep.status, daemonJsonReads: counts.daemonJsonReads };`,
+          `});`,
+          `process.stdout.write(JSON.stringify(out));`,
+        ].join("\n"),
+      );
+      await build({
+        entryPoints: [probeEntry],
+        outfile: probeOut,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        external: ["better-sqlite3"],
+        plugins: [{
+          name: "wrap-fs-promises",
+          setup(b) {
+            b.onResolve({ filter: /^node:fs\/promises$/ }, args => (args.importer === fsWrap ? { path: args.path, external: true } : { path: fsWrap }));
+          },
+        }],
+        logLevel: "silent",
+      });
+      const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, [probeOut], {
+          env: { ...process.env, RERAIL_HOME: home },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", chunk => { stdout += String(chunk); });
+        child.stderr.on("data", chunk => { stderr += String(chunk); });
+        child.on("error", reject);
+        child.on("close", code => resolve({ code, stdout, stderr }));
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const parsed = JSON.parse(result.stdout) as { status: string; repoState: string | null; daemonJsonReads: number };
+      expect(parsed.status).toBe("running");
+      expect(parsed.repoState).toBe("started");
+      expect(parsed.daemonJsonReads).toBe(1);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
       await removeFolder(root);

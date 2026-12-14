@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdapterDelivery } from "../../src/engine/index.js";
 import { emitHookOutput } from "../../src/harness/hook-adapter.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
-import { encodeRerailEventResult } from "../../src/runtime/index.js";
+import { encodeRerailEventResult, FAST_RECEIPT_SCHEMA_VERSION, SqliteSessionReader, SqliteSessionStore } from "../../src/runtime/index.js";
+import { RERAIL_SCHEMA_VERSION } from "../../src/index.js";
 import { hookOptions, sessionDatabaseQuery, temporaryDirectories } from "../support/hook-events.js";
 import { recordAsDaemon } from "../support/platform/engine-endpoint.js";
 
@@ -217,5 +218,40 @@ describe("a steered hook's receipt", () => {
     // Read by the daemon, which records it whenever it answers; before, the hook lost it at this bound.
     expect(daemon.receipts).toEqual(handed(root));
     expect(receiptRows(root)).toEqual([]);
+  });
+
+  it("records a steer receipt for an existing session directly in SQLite without re-resolving checkouts or loading Drizzle", { timeout: 20_000 }, async () => {
+    expect(FAST_RECEIPT_SCHEMA_VERSION).toBe(RERAIL_SCHEMA_VERSION);
+    const root = await temporaryDirectory();
+    const daemon = await fakeDaemon(root, "take");
+    const dbPath = join(root, "rerail.sqlite");
+    const store = new SqliteSessionStore(dbPath);
+    try {
+      store.openSession({ host: "claude-code", sessionId: "session-1", cwd: root }, Date.now());
+    } finally {
+      store.close();
+    }
+    const output = await steeredAnswer(root, daemon);
+    const prepareSpy = vi.spyOn(Database.prototype, "prepare");
+    try {
+      await emitHookOutput(output, sink());
+      const sqls = prepareSpy.mock.calls.map(call => String(call[0]));
+      expect(sqls.filter(sql => sql.includes("checkouts") || sql.includes("repositories") || sql.includes("sqlite_master"))).toEqual([]);
+      expect(sqls.length).toBeLessThanOrEqual(2);
+    } finally {
+      prepareSpy.mockRestore();
+    }
+    expect(daemon.receipts).toEqual([]);
+    const reader = new SqliteSessionReader(dbPath);
+    try {
+      const events = reader.events("session-1");
+      expect(events).toEqual([expect.objectContaining({
+        sessionId: "session-1",
+        kind: "steering-delivered",
+        payload: { ruleIds: ["rule:a"] },
+      })]);
+    } finally {
+      reader.close();
+    }
   });
 });
