@@ -1380,6 +1380,7 @@ fn reports_per_file_source_gaps_for_unparseable_and_partial_files_across_runs() 
             ("good.js", "const hit = 1;\n"),
             ("broken.js", "function ( {\n"),
             ("partial.js", "const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\nconst x = ;\n"),
+            ("missing_only.js", "const a = 1;\nconst b = 2;\nconst c = 3;\nfunction f() {\n    return 1;\n"),
             ("nul_utf8.js", "const hit = 1;\0\n"),
         ],
     );
@@ -1401,9 +1402,11 @@ fn reports_per_file_source_gaps_for_unparseable_and_partial_files_across_runs() 
             .iter()
             .map(|g| (g["path"].as_str().unwrap(), (g["code"].as_str().unwrap(), g["message"].as_str().unwrap())))
             .collect();
-        assert_eq!(gaps.keys().copied().collect::<Vec<_>>(), vec!["binary.js", "broken.js", "nul_utf8.js", "partial.js"], "{label}: {result:#}");
+        assert_eq!(gaps.keys().copied().collect::<Vec<_>>(), vec!["binary.js", "broken.js", "missing_only.js", "nul_utf8.js", "partial.js"], "{label}: {result:#}");
         assert_eq!(gaps["broken.js"].0, "source-incomplete", "{label}: {gaps:?}");
         assert!(gaps["broken.js"].1.starts_with("file did not parse: "), "{label}: {gaps:?}");
+        assert_eq!(gaps["missing_only.js"].0, "source-partial", "{label}: {gaps:?}");
+        assert!(gaps["missing_only.js"].1.starts_with("file has syntax errors"), "{label}: {gaps:?}");
         assert_eq!(gaps["partial.js"].0, "source-partial", "{label}: {gaps:?}");
         assert!(gaps["partial.js"].1.starts_with("file has syntax errors"), "{label}: {gaps:?}");
         assert_eq!(gaps["binary.js"], ("source-incomplete", "Binary source cannot be evaluated"), "{label}: {gaps:?}");

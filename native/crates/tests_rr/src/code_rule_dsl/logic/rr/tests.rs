@@ -9084,15 +9084,22 @@ Call(c) :- kind(c, "call").
     .fixture "binary.py" from "binary.py"
     .expect count C1 = 0
 .end
+.test binary_fixture_dot_slash
+    .fixture "./binary.py" from "binary.py"
+    .expect count C1 = 0
+.end
 "#).unwrap();
     std::fs::write(dir.join("binary.py"), b"f()\x00\xff\n").unwrap();
     let tests = super::testing::tests(&file).unwrap();
-    let outcome = super::testing::run(&file, &tests[0], &dir.join("work")).unwrap();
+    for (idx, test) in tests.iter().enumerate() {
+        let outcome = super::testing::run(&file, test, &dir.join(format!("work-{idx}"))).unwrap();
+        assert!(
+            outcome.failures.iter().any(|f| f.contains("binary.py") && f.contains("Binary source cannot be evaluated")),
+            "expected source-incomplete failure for dropped binary fixture {}, got {outcome:?}",
+            test.name
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        outcome.failures.iter().any(|f| f.contains("binary.py") && f.contains("Binary source cannot be evaluated")),
-        "expected source-incomplete failure for dropped binary fixture, got {outcome:?}"
-    );
 }
 
 /// eslint-sort-imports' fix: an atom computing an argument from the clause's aggregates is no binding of a context

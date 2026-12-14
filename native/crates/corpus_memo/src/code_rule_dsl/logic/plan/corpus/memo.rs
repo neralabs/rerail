@@ -2813,7 +2813,7 @@ impl Frame {
                     .full_entry_for_doc(self.key, *path_atom, &self.atoms)
                     .ok_or_else(|| StoreError::Invalid(format!("a corpus memo layer entry for {} is missing", self.path)))?;
                 entry.rows.retain(|k, _| keep(k));
-                entry.outputs.retain(|k, _| keep(k));
+                entry.outputs.retain(|k, _| is_meta_output(k) || keep(k));
                 Ok(entry)
             }
         }

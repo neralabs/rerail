@@ -375,6 +375,8 @@ fn int(v: &SqlValue) -> i64 {
 /// The per-file source gap of `facts`, if its syntax tree has errors. Delegates to `lines::syntax_reading` so the
 /// 50% unread threshold and message prefixes stay identical to `soundness::SyntaxErrors::reading`.
 fn syntax_gap(facts: &core::Facts) -> Option<(String, String)> {
+    // `has_syntax_error()` checks the tape's fault presence bit (`ERROR_CODE`), which the tape writer sets for both
+    // `ERROR` and `MISSING` nodes (`tape_format::f16` `Presence::has_fault`), falling back to `alone(|f| f.syntax_errors())`.
     if !facts.has_syntax_error() {
         return None;
     }

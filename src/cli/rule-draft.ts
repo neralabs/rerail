@@ -839,8 +839,9 @@ export async function testRuleDraftFile(file: string, repo: string): Promise<Rul
 /**
  * A repository pass of the `.rerail` rule at `path` (`rule`, its reading), as {@link repositoryPass} makes for a
  * compiled rule: the same files, read under the same boundary, each its `.language` and `.scope` take, run by the
- * `.rerail` runner with its deadline and memory budgets. What the runner could not run is unchecked for the rule as a
- * whole; a run it stopped or that failed is `notCompleted`, with no matches.
+ * `.rerail` runner with its deadline and memory budgets. Files the runner could not read are unchecked by path; what
+ * it could not run at all is unchecked for the rule as a whole; a run it stopped or that failed is `notCompleted`,
+ * with no matches.
  */
 async function rerailRepositoryPass(
   binding: NativeBinding,
