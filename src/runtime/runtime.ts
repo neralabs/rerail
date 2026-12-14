@@ -29,7 +29,7 @@ import {
 } from "./owed-ledger.js";
 import {
   BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, UNSEEN_START, filesystemClock, type HeldCall, type Preimage, type RewoundEdit,
-  type SessionWalkResume, checkAtResult, type SourceObservationCache,
+  type SessionWalkResume, checkAtResult, type SourceObservationCache, withForegroundEventPriority,
 } from "../engine/code-rule/code-rule-bridge.js";
 import type { SessionOwner, UnheldSteer } from "../engine/code-rule/attribution/checkout-reader.js";
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
@@ -1933,30 +1933,34 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   async ingest(event: AdapterEvent, options: IngestOptions = {}): Promise<readonly AdapterDelivery[]> {
-    const runLane = <T>(work: () => Promise<T>): Promise<T> => options.runInLane === undefined ? work() : options.runInLane(work);
-    const step = await runLane(async () => {
-      const entered = await this.beginIngest(event, options);
-      if (entered.kind === "done") await options.onDeliveries?.(entered.deliveries);
-      return entered;
-    });
-    if (step.kind === "done") return step.deliveries;
-    let waitError: unknown;
-    let failed = false;
-    try {
-      await step.wait();
-    } catch (error) {
-      waitError = error;
-      failed = true;
-    }
-    if (failed) {
-      await runLane(() => step.abort());
-      throw waitError;
-    }
-    return await runLane(async () => {
-      const deliveries = await step.finish();
-      await options.onDeliveries?.(deliveries);
-      return deliveries;
-    });
+    const run = async (): Promise<readonly AdapterDelivery[]> => {
+      const runLane = <T>(work: () => Promise<T>): Promise<T> => options.runInLane === undefined ? work() : options.runInLane(work);
+      const step = await runLane(async () => {
+        const entered = await this.beginIngest(event, options);
+        if (entered.kind === "done") await options.onDeliveries?.(entered.deliveries);
+        return entered;
+      });
+      if (step.kind === "done") return step.deliveries;
+      let waitError: unknown;
+      let failed = false;
+      try {
+        await step.wait();
+      } catch (error) {
+        waitError = error;
+        failed = true;
+      }
+      if (failed) {
+        await runLane(() => step.abort());
+        throw waitError;
+      }
+      return await runLane(async () => {
+        const deliveries = await step.finish();
+        await options.onDeliveries?.(deliveries);
+        return deliveries;
+      });
+    };
+    const foreground = event.kind !== "session-start" && event.kind !== "turn-end" && event.kind !== "agent-stop";
+    return foreground ? await withForegroundEventPriority(run) : await run();
   }
 
   /**

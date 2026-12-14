@@ -89,6 +89,62 @@ const FIRST_SIGHT_TEXT_BYTES = 8 * 1024 * 1024;
 /** Paths observed per wave; on network or virtualised mounts each lstat/read is a round trip, so latency, not bandwidth, bounds the walk. */
 const OBSERVATION_CONCURRENCY = 16;
 /**
+ * Daemon-wide concurrency cap for background initial baseline walks so simultaneous sessions share one pool
+ * instead of multiplying into 8 x 16 = 128 concurrent libuv jobs, and yield to live foreground hook events
+ * unless a turn-end or shell checkpoint is actively awaiting discovery.
+ */
+const BASELINE_OBSERVATION_SLOTS = 32;
+/** Concurrent baseline observations allowed while foreground hook events are active (leaves libuv capacity free). */
+const FOREGROUND_BASELINE_SLOTS = 8;
+let activeBaselineObservations = 0;
+let foregroundEventsActive = 0;
+let baselineDemandCount = 0;
+const baselineObservationWaiters: Array<() => void> = [];
+
+function canStartBaselineObservation(): boolean {
+  const limit = foregroundEventsActive > 0 && baselineDemandCount === 0
+    ? FOREGROUND_BASELINE_SLOTS
+    : BASELINE_OBSERVATION_SLOTS;
+  return activeBaselineObservations < limit;
+}
+
+function drainBaselineObservationWaiters(): void {
+  while (baselineObservationWaiters.length > 0 && canStartBaselineObservation()) {
+    activeBaselineObservations += 1;
+    baselineObservationWaiters.shift()!();
+  }
+}
+
+/**
+ * Marks a live foreground hook event (prompt, tool call, tool result) in flight so background initial baseline
+ * walks yield libuv and JS CPU until foreground events settle or a checkpoint explicitly awaits discovery.
+ */
+export async function withForegroundEventPriority<T>(work: () => Promise<T>): Promise<T> {
+  foregroundEventsActive += 1;
+  try {
+    return await work();
+  } finally {
+    foregroundEventsActive -= 1;
+    drainBaselineObservationWaiters();
+  }
+}
+
+async function runInBaselineSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (canStartBaselineObservation()) {
+    activeBaselineObservations += 1;
+  } else {
+    await new Promise<void>(resolve => {
+      baselineObservationWaiters.push(resolve);
+    });
+  }
+  try {
+    return await work();
+  } finally {
+    activeBaselineObservations -= 1;
+    drainBaselineObservationWaiters();
+  }
+}
+/**
  * How many listings asked again (`#startListingAgain`) hold a slot to ask Git at once, and how long one holds its slot
  * at most before the next listing asked takes it: until Git answers, or `LISTING_AGAIN_WAIT_MS`. The slots are each
  * session's own (one bridge per session), so every count here holds in each session. Git lists a checkout in
@@ -1364,6 +1420,8 @@ interface SourceWalk {
   readonly stack: string[];
   /** Called with newly discovered child folders before `#observeStack` expands them (Linux watch-before-read). */
   readonly beforeExpand?: (folders: readonly string[]) => void;
+  /** Child folders queued for the next batched `beforeExpand` watch call before any of them is listed. */
+  readonly pendingWatchFolders?: Set<string>;
   /** Where the walk starts: a folder reached again from another is not walked twice. */
   readonly roots: ReadonlySet<string>;
   /**
@@ -4162,6 +4220,8 @@ export class CodeRuleBridge {
         checkpoint,
         checkpoint !== "edit" && !this.#wholeReadSince(reader) && (checkpoint === "final" || reader.commandSinceWhole),
       );
+    baselineDemandCount += 1;
+    drainBaselineObservationWaiters();
     try {
       const walks = Promise.all([discovery, ...this.#otherReaders(discovery)].map(asked));
       const walked = await Promise.race([walks.then(() => true), budget.promise]);
@@ -4170,6 +4230,7 @@ export class CodeRuleBridge {
         this.#reportDiscoveryPending(boundary);
       }
     } finally {
+      baselineDemandCount -= 1;
       clearTimeout(timer);
     }
   }
@@ -4652,6 +4713,7 @@ export class CodeRuleBridge {
       previousSources: seed === undefined ? walk.previous : new Map([...seed, ...walk.previous]),
       stack: [discovery.root], roots: new Set([discovery.root, ...worktrees]),
       beforeExpand: folders => discovery.notices.followBeforeRead(folders),
+      pendingWatchFolders: new Set<string>(),
     });
     // Read off the lane, as the scan is, so tool calls are not held up behind it.
     await this.#readFirstSeenTexts(discovery, walk, scan);
@@ -6065,10 +6127,36 @@ export class CodeRuleBridge {
 
   async #observeStack(walk: SourceWalk): Promise<void> {
     const { discovery, stack } = walk;
-    while (!discovery.cancelled && stack.length > 0) {
-      const wave = stack.splice(-OBSERVATION_CONCURRENCY);
-      await Promise.all(wave.map(absolute => this.#observePath(walk, absolute)));
+    if (walk.captureChanges) {
+      while (!discovery.cancelled && stack.length > 0) {
+        const wave = stack.splice(-OBSERVATION_CONCURRENCY);
+        await Promise.all(wave.map(absolute => this.#observePath(walk, absolute)));
+      }
+      return;
     }
+    if (discovery.cancelled || stack.length === 0) return;
+    let inFlight = 0;
+    const done = Promise.withResolvers<void>();
+    const launch = (): void => {
+      while (!discovery.cancelled && inFlight < OBSERVATION_CONCURRENCY && stack.length > 0) {
+        const absolute = stack.pop()!;
+        inFlight += 1;
+        void runInBaselineSlot(() => this.#observePath(walk, absolute)).then(
+          () => {
+            inFlight -= 1;
+            if (discovery.cancelled || (inFlight === 0 && stack.length === 0)) done.resolve();
+            else launch();
+          },
+          error => {
+            inFlight -= 1;
+            done.reject(error);
+          },
+        );
+      }
+      if (discovery.cancelled || (inFlight === 0 && stack.length === 0)) done.resolve();
+    };
+    launch();
+    await done.promise;
   }
 
   async #observePath(walk: SourceWalk, absolute: string): Promise<void> {
@@ -6124,9 +6212,14 @@ export class CodeRuleBridge {
    * (`CheckoutRegistrations`).
    */
   async #expandDirectory(walk: SourceWalk, absolute: string): Promise<void> {
+    const folder = walkPath(walk, absolute);
+    if (walk.pendingWatchFolders?.has(folder)) {
+      const batch = [...walk.pendingWatchFolders];
+      walk.pendingWatchFolders.clear();
+      walk.beforeExpand?.(batch);
+    }
     const listing = await opendir(absolute, { bufferSize: 256 });
     const seen = walk.scan.seen;
-    const folder = walkPath(walk, absolute);
     const entries = await wholeListing(walk, folder, listing);
     if (folder !== "" && await linkedWorktreeOf(absolute, entries, walk.gitCommon)) {
       seen?.leftOut.add(folder);
@@ -6134,16 +6227,22 @@ export class CodeRuleBridge {
     }
     seen?.folders.add(folder);
     const childFolders: string[] = [];
+    const childFiles: string[] = [];
     for (const entry of entries) {
       if (walk.discovery.cancelled) return;
       if (entry.name === ".git") this.#noteCheckout(walk, join(absolute, entry.name));
       else if (this.#walksInto(walk, absolute, entry)) {
         const child = join(absolute, entry.name);
-        walk.stack.push(child);
-        if (entry.isDirectory()) childFolders.push(walkPath(walk, child));
+        if (entry.isDirectory()) {
+          childFolders.push(child);
+          walk.pendingWatchFolders?.add(walkPath(walk, child));
+        } else {
+          childFiles.push(child);
+        }
       } else seen?.leftOut.add(walkPath(walk, join(absolute, entry.name)));
     }
-    if (childFolders.length > 0) walk.beforeExpand?.(childFolders);
+    for (const dir of childFolders) walk.stack.push(dir);
+    for (const file of childFiles) walk.stack.push(file);
   }
 
   /**

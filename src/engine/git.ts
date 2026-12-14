@@ -1,5 +1,5 @@
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
-import { access, lstat, realpath, stat } from "node:fs/promises";
+import { access, realpath, stat } from "node:fs/promises";
 import { availableParallelism, homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 import { getSystemErrorMap, promisify } from "node:util";
@@ -1590,17 +1590,18 @@ function isNullDevicePath(path: string, platform: NodeJS.Platform): boolean {
   return path === "/dev/null" || (platform === "win32" && /^(?:\\\\\.\\)?nul$/iu.test(path));
 }
 
-async function readSmallNoFollow(path: string, maxBytes: number): Promise<string | "absent" | undefined> {
+async function readSmallNoFollow(path: string, maxBytes: number): Promise<string | "absent" | "directory" | undefined> {
   let handle;
   try {
     handle = await openNoFollow(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
     const code = error instanceof Error && "code" in error ? error.code : undefined;
-    return code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR" ? "absent" : undefined;
+    if (code === "EISDIR") return "directory";
+    return code === "ENOENT" || code === "ENOTDIR" ? "absent" : undefined;
   }
   try {
     const info = await handle.stat();
-    if (info.isDirectory()) return "absent";
+    if (info.isDirectory()) return "directory";
     return info.isFile() && info.size <= maxBytes ? (await handle.readFile()).toString("utf8") : undefined;
   } catch {
     return undefined;
@@ -1632,22 +1633,15 @@ async function directGitLayout(
     if (env[name] !== undefined && env[name] !== "") return undefined;
   }
   const dotGit = join(cwd, ".git");
-  let dotInfo;
-  try {
-    dotInfo = await lstat(dotGit);
-  } catch {
-    return undefined;
-  }
-  if (dotInfo.isSymbolicLink()) return undefined;
+  const dotEntry = await readSmallNoFollow(dotGit, 64 * 1024);
+  if (dotEntry === undefined || dotEntry === "absent") return undefined;
   let gitDir: string;
   let commonDir: string;
-  if (dotInfo.isDirectory()) {
+  if (dotEntry === "directory") {
     gitDir = dotGit;
     commonDir = dotGit;
-  } else if (dotInfo.isFile()) {
-    const text = await readSmallNoFollow(dotGit, 64 * 1024);
-    if (text === undefined || text === "absent") return undefined;
-    const named = /^gitdir: (.+?)\r?\n?$/u.exec(text)?.[1];
+  } else {
+    const named = /^gitdir: (.+?)\r?\n?$/u.exec(dotEntry)?.[1];
     if (named === undefined) return undefined;
     const resolved = await resolveGitRelativePath(cwd, named, platform);
     if (resolved === undefined) return undefined;
@@ -1655,7 +1649,7 @@ async function directGitLayout(
     const commonText = await readSmallNoFollow(join(gitDir, "commondir"), 64 * 1024);
     if (commonText === "absent") {
       commonDir = gitDir;
-    } else if (commonText === undefined) {
+    } else if (commonText === undefined || commonText === "directory") {
       return undefined;
     } else {
       const commonNamed = commonText.trimEnd();
@@ -1664,8 +1658,6 @@ async function directGitLayout(
       if (resolvedCommon === undefined) return undefined;
       commonDir = resolvedCommon;
     }
-  } else {
-    return undefined;
   }
   try {
     await access(join(gitDir, "HEAD"));
@@ -1699,7 +1691,7 @@ async function excludesFileDefinitelyUnset(
     if (isNullDevicePath(file, platform)) continue;
     const text = await readSmallNoFollow(file, MAX_DIRECT_GIT_FILE_BYTES);
     if (text === undefined) return false;
-    if (text !== "absent" && EXCLUDES_OR_INCLUDE_PATTERN.test(text)) return false;
+    if (text !== "absent" && text !== "directory" && EXCLUDES_OR_INCLUDE_PATTERN.test(text)) return false;
   }
   return true;
 }

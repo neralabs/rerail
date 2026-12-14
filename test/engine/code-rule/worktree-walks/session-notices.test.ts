@@ -5,8 +5,9 @@ import type * as FileSystem from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge } from "../../../../src/engine/code-rule/code-rule-bridge.js";
+import { BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, withForegroundEventPriority } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import type { CodeRuleAuditor, CodeRuleEditBatch } from "../../../../src/engine/code-rule/code-rule.js";
+import type { TreeWatch } from "../../../../src/engine/code-rule/tree-watch.js";
 import { LinkedFiles, SessionNotices, type SessionReads, SharedTreeWatch, WorktreeNotices } from "../../../../src/engine/code-rule/worktree-notices.js";
 import { WorktreeLooks } from "../../../../src/engine/code-rule/worktree-look.js";
 import { RepositoryWorktreeWalks, WORKTREE_FULL_WALK_MS, WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
@@ -862,5 +863,95 @@ describe("a shell command's result reads the session folder by its change notice
     await bridge.checkpoint("turn");
     expect(listed.folders.length).toBeGreaterThan(0);
     expect(audits.at(-1)?.edits).toEqual([expect.objectContaining({ path: "src/pkg_0/m.py", generatedText: "eval(unnoticed)\n" })]);
+  });
+
+  it("batches Linux watch-before-read across sibling folders and caps daemon-wide baseline concurrency", async () => {
+    // 1) Multi-level sibling directories: batched beforeExpand calls watch() once per depth wave instead of per parent.
+    const nestedRoot = await workspace(6);
+    for (let i = 0; i < 6; i += 1) {
+      await mkdir(join(nestedRoot, "src", `pkg_${i}`, "leaf"), { recursive: true });
+      await writeFile(join(nestedRoot, "src", `pkg_${i}`, "leaf", "m.py"), `v = ${i}\n`);
+    }
+    const watchCalls: string[][] = [];
+    const baseWatch = platformWatch();
+    const countingWatch: TreeWatch = {
+      watch: (root, folders) => {
+        watchCalls.push([...folders]);
+        return baseWatch.watch(root, folders);
+      },
+      unwatch: root => baseWatch.unwatch(root),
+      take: () => baseWatch.take(),
+      close: () => baseWatch.close(),
+    };
+    const sharedBatch = new SharedTreeWatch(countingWatch);
+    watches.push(sharedBatch);
+    const batchBridge = new CodeRuleBridge(nestedRoot, {
+      openWorkspace: async () => undefined,
+      acceptsPath: () => true,
+      workingCheckout: () => nestedRoot,
+      auditGeneratedEdits: async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue", violations: [], failures: [] }),
+      close: async () => undefined,
+    }, { worktreeWalks: new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: sharedBatch.user() }), sessionWatch: () => sharedBatch.user() }) });
+    bridges.push(batchBridge);
+    await batchBridge.openWorkspace("session-batch");
+    await batchBridge.settleWalk();
+    if (process.platform === "linux") {
+      // Root [""], ["src"], ["src/pkg_0..5"], and batched ["src/pkg_0/leaf.."] <= 5 watch updates (unbatched takes >= 9).
+      expect(watchCalls.length).toBeLessThanOrEqual(5);
+    }
+
+    // 2) Daemon-wide concurrency cap across simultaneous sessions (4 x 16 = 64 unthrottled -> <= 32 capped).
+    const roots = await Promise.all([workspace(6), workspace(6), workspace(6), workspace(6)]);
+    const watch = platformWatch();
+    const shared = new SharedTreeWatch(watch);
+    watches.push(shared);
+    const created = roots.map(root => {
+      const auditor: CodeRuleAuditor = {
+        openWorkspace: async () => undefined,
+        acceptsPath: () => true,
+        workingCheckout: () => root,
+        auditGeneratedEdits: async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue", violations: [], failures: [] }),
+        close: async () => undefined,
+      };
+      const worktreeWalks = new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: shared.user() }), sessionWatch: () => shared.user() });
+      const bridge = new CodeRuleBridge(root, auditor, { worktreeWalks });
+      bridges.push(bridge);
+      return bridge;
+    });
+
+    looked.on = true;
+    await Promise.all(created.map((bridge, i) => bridge.openWorkspace(`session-cap-${i}`)));
+    await Promise.all(created.map(bridge => bridge.settleWalk()));
+    looked.on = false;
+
+    expect(looked.paths.length).toBeGreaterThan(40);
+    expect(looked.most).toBeLessThanOrEqual(32);
+
+    // 3) Under foreground hook priority, concurrent baseline observations stay <= 8 across simultaneous sessions.
+    const fgRoots = await Promise.all([workspace(6), workspace(6)]);
+    const fgShared = new SharedTreeWatch(platformWatch());
+    watches.push(fgShared);
+    const fgBridges = fgRoots.map(root => {
+      const bridge = new CodeRuleBridge(root, {
+        openWorkspace: async () => undefined,
+        acceptsPath: () => true,
+        workingCheckout: () => root,
+        auditGeneratedEdits: async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue", violations: [], failures: [] }),
+        close: async () => undefined,
+      }, { worktreeWalks: new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: fgShared.user() }), sessionWatch: () => fgShared.user() }) });
+      bridges.push(bridge);
+      return bridge;
+    });
+
+    looked.paths.length = 0;
+    looked.most = 0;
+    looked.on = true;
+    await withForegroundEventPriority(async () => {
+      await Promise.all(fgBridges.map((bridge, i) => bridge.openWorkspace(`session-fg-${i}`)));
+      await Promise.all(fgBridges.map(bridge => bridge.settleWalk()));
+    });
+    looked.on = false;
+    expect(looked.paths.length).toBeGreaterThan(20);
+    expect(looked.most).toBeLessThanOrEqual(8);
   });
 });

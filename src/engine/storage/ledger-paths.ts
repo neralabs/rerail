@@ -57,8 +57,32 @@ async function ledgerFolder(directory: string, create: boolean, machine: Private
     if (create) await mkdir(absolute, { recursive: true, mode: 0o700 });
     return;
   }
-  for (let end = start + 1; end <= segments.length; end += 1) {
-    if (!await checkedFolder({ segments, start, end }, create ? machine : undefined)) return;
+  const ends: number[] = [];
+  for (let end = start + 1; end <= segments.length; end += 1) ends.push(end);
+  const probed = await Promise.all(
+    ends.map(end => {
+      const folder = segments.slice(0, end).join(sep);
+      return lstat(folder).then(
+        stats => ({ kind: "ok" as const, folder, stats }),
+        (error: unknown) => (errno(error) === "ENOENT"
+          ? { kind: "missing" as const, folder }
+          : { kind: "error" as const, folder, error }),
+      );
+    }),
+  );
+  for (let index = 0; index < probed.length; index += 1) {
+    const result = probed[index]!;
+    if (result.kind === "ok") {
+      if (result.stats.isSymbolicLink()) refuse(result.folder, "a symbolic link");
+      if (!result.stats.isDirectory()) refuse(result.folder, "not a folder");
+      continue;
+    }
+    if (result.kind === "error") throw result.error;
+    if (!create) return;
+    for (let end = ends[index]!; end <= segments.length; end += 1) {
+      if (!await checkedFolder({ segments, start, end }, machine)) return;
+    }
+    return;
   }
 }
 
