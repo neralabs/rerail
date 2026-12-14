@@ -40,3 +40,8 @@ export {
   type PackStore,
   type PackVersion,
 } from "./rule-pack-store.js";
+export {
+  repositoryConfiguration,
+  type RepositoryConfiguration,
+  type RepositoryConfigurationOptions,
+} from "./repository-configuration.js";

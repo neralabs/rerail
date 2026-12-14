@@ -361,6 +361,23 @@ export const checkoutRuleFiles = sqliteTable(
   table => [primaryKey({ columns: [table.checkoutPath, table.fileName] })],
 );
 
+/**
+ * Optional repository version manifest (`.rerail/rerail.json`'s `"core"` semver range) recorded per checkout alongside
+ * `checkout_rule_files` (`recorded-rules.ts`), so linked worktrees on older branches receive the main checkout's
+ * version requirement and clear upgrade message instead of raw schema refusals on recorded rules. Purely additive
+ * (`CREATE TABLE IF NOT EXISTS`, `PRAGMA user_version` unchanged), cascading with its checkout.
+ */
+export const checkoutManifests = sqliteTable(
+  "checkout_manifests",
+  {
+    checkoutPath: text("checkout_path")
+      .primaryKey()
+      .references(() => checkouts.checkoutPath, { onDelete: "cascade", onUpdate: "cascade" }),
+    coreRange: text("core_range").notNull(),
+    recordedAt: integer("recorded_at").notNull(),
+  },
+);
+
 /** What a person approved, while rule approval existed: one rule's content, or one pack's content at one version. */
 export const RULE_APPROVAL_SUBJECTS = ["rule", "pack"] as const;
 

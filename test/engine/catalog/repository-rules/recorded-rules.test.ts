@@ -1,7 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+vi.mock("../../../../src/engine/catalog/repository-rules/repository-manifest.js", { spy: true });
+import { checkRepositoryManifest } from "../../../../src/engine/catalog/repository-rules/repository-manifest.js";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
 import { lookupCheckoutAt, recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
@@ -9,14 +11,16 @@ import { repositoryIdentityLocation } from "../../../../src/engine/catalog/repos
 import {
   checkoutRecordedRules,
   RecordedRuleCache,
+  recordCheckoutRules,
   recordedRepositoryRules,
   recordedRuleFiles,
   recordEveryRepositoryRules,
+  recordRepositoryRules,
   ruleFilesRecordedFor,
   SIBLING_READ_INTERVAL_MS,
   writeRuleIntoCheckout,
 } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
-import { checkoutRuleFiles, checkouts } from "../../../../src/engine/storage/schema.js";
+import { checkoutManifests, checkoutRuleFiles, checkouts } from "../../../../src/engine/storage/schema.js";
 import { eq } from "drizzle-orm";
 import { exportRulesDump, importRulesDump, type RulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
 import { loadCheckoutRuleSet, setUpRepository } from "../../../../src/engine/catalog/rule-configuration.js";
@@ -730,6 +734,147 @@ describe("review invariants: security, auto-registered main, single-pass recordi
     // Next read must re-record from main instead of short-circuiting on lastRecorded.
     expect(modeIn(db, linked, "no-print")).toBe("steer");
     expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["no-print"]);
+  });
+
+  it("propagates a main checkout's unsatisfied .rerail/rerail.json to linked worktrees on older branches without deleting checkout_rule_files", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("older-branch");
+    const installed = testBundle();
+    const mainContext = recordCheckout(db, main, "person");
+    const linkedContext = recordCheckout(db, linked, "person");
+
+    // Seed main with a future-format rule row (simulating a newer Rerail having recorded it) plus an unsatisfied manifest.
+    const futureText = `${JSON.stringify({ format: "rerail.policy/v2", id: "future-v2", revision: 1, mode: "steer" })}\n`;
+    writeRule(main, "future-v2.json", futureText);
+    db.insert(checkoutRuleFiles).values({
+      checkoutPath: main,
+      fileName: "future-v2.json",
+      ruleId: "future-v2",
+      document: { kind: "json", text: futureText },
+      payloadHash: "sha256:future-v2",
+      recordedAt: 1,
+    }).run();
+    const mainManifestPath = join(main, ".rerail", "rerail.json");
+    writeFileSync(mainManifestPath, JSON.stringify({ core: ">=99.0.0" }));
+
+    // Linked worktree has NO .rerail/rerail.json on disk, yet gets the single clear upgrade message instead of raw schema errors.
+    const recorded = recordedRuleFiles(db, installed, linkedContext, "0.2.7");
+    const linkedCatalog = sessionRuleCatalog(installed, linked, recorded, "0.2.7");
+    expect(linkedCatalog.packs.has(WORKTREE_PACK_ID)).toBe(false);
+    expect(linkedCatalog.skipped).toEqual([
+      {
+        path: mainManifestPath,
+        packageName: null,
+        version: null,
+        reason: "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.",
+      },
+    ]);
+    // Repository-level catalog (dashboard repository view) surfaces the same upgrade message.
+    const repoCatalog = recordedRuleCatalog(installed, mainContext.repositoryKey, recorded);
+    expect(repoCatalog.skipped).toEqual(linkedCatalog.skipped);
+
+    // Main's manifest range is persisted additively in checkout_manifests, and existing checkout_rule_files rows are preserved.
+    expect(db.select({ path: checkoutManifests.checkoutPath, coreRange: checkoutManifests.coreRange }).from(checkoutManifests).all())
+      .toEqual([{ path: main, coreRange: ">=99.0.0" }]);
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["future-v2"]);
+
+    // Updating main's manifest to a satisfied range clears the gate and lets compatible rules load again.
+    writeRule(main, "compat.json", jsonRule("compat", "steer"));
+    rmSync(join(main, ".rerail", "rules", "future-v2.json"));
+    writeFileSync(mainManifestPath, JSON.stringify({ core: ">=0.1.0" }));
+    const afterUpdate = recordedRuleFiles(db, installed, linkedContext, "0.2.7");
+    const updatedCatalog = sessionRuleCatalog(installed, linked, afterUpdate, "0.2.7");
+    expect(updatedCatalog.packs.get(WORKTREE_PACK_ID)?.rules.map(rule => rule.id)).toEqual(["compat"]);
+    expect(updatedCatalog.skipped).toEqual([]);
+    expect(db.select({ coreRange: checkoutManifests.coreRange }).from(checkoutManifests).where(eq(checkoutManifests.checkoutPath, main)).get())
+      .toEqual({ coreRange: ">=0.1.0" });
+
+    // Removing main's manifest removes the checkout_manifests row.
+    rmSync(mainManifestPath);
+    recordedRuleFiles(db, installed, linkedContext, "0.2.7");
+    expect(db.select().from(checkoutManifests).where(eq(checkoutManifests.checkoutPath, main)).all()).toEqual([]);
+
+    // When main's manifest is deleted on disk while a stale checkout_manifests row remains (e.g. read-only DB),
+    // the live on-disk check is final and immediately lifts the gate instead of staying stuck on the stale row.
+    db.insert(checkoutManifests).values({ checkoutPath: main, coreRange: ">=99.0.0", recordedAt: 2 }).run();
+    const readonlyDb = openRerailDatabase(db.$client.name, { readonly: true });
+    try {
+      const fromLiveDisk = ruleFilesRecordedFor(readonlyDb, mainContext.repositoryKey, "0.2.7");
+      const liveCatalog = worktreeRuleCatalog(installed, linked, undefined, fromLiveDisk, "0.2.7");
+      expect(liveCatalog.packs.get(WORKTREE_PACK_ID)?.rules.map(rule => rule.id)).toEqual(["compat"]);
+      expect(liveCatalog.skipped).toEqual([]);
+    } finally {
+      readonlyDb.$client.close();
+    }
+
+    // RecordedRuleCache.files passes its resolved coreVersion through to ruleFilesRecordedFor.
+    writeFileSync(mainManifestPath, JSON.stringify({ core: ">=0.3.0" }));
+    const cache = new RecordedRuleCache(db);
+    const cachedOld = cache.files(installed, linkedContext, "0.2.7");
+    expect(cachedOld).toEqual([
+      expect.objectContaining({
+        path: mainManifestPath,
+        manifestGate: true,
+        problem: "This repository needs Rerail >=0.3.0 (you have 0.2.7). Run rerail update.",
+      }),
+    ]);
+
+    // Only when disk cannot read main's manifest (OS I/O error such as EACCES) does ruleFilesRecordedFor fall back
+    // to the stored checkout_manifests row so the upgrade message still surfaces.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      db.insert(checkoutManifests).values({ checkoutPath: main, coreRange: ">=99.0.0", recordedAt: 3 })
+        .onConflictDoUpdate({ target: checkoutManifests.checkoutPath, set: { coreRange: ">=99.0.0", recordedAt: 3 } }).run();
+      chmodSync(mainManifestPath, 0o000);
+      try {
+        const fromFallback = ruleFilesRecordedFor(db, mainContext.repositoryKey, "0.2.7");
+        const fallbackCatalog = worktreeRuleCatalog(installed, linked, undefined, fromFallback, "0.2.7");
+        expect(fallbackCatalog.packs.has(WORKTREE_PACK_ID)).toBe(false);
+        expect(fallbackCatalog.skipped).toEqual([
+          expect.objectContaining({
+            path: mainManifestPath,
+            reason: "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.",
+          }),
+        ]);
+      } finally {
+        chmodSync(mainManifestPath, 0o600);
+      }
+    }
+  });
+
+  it("memoizes unchanged malformed .rerail/rerail.json in recordCheckout and recovers immediately when fixed", async () => {
+    const db = await temporaryDatabase();
+    const { main } = await repository(db);
+    const installed = testBundle();
+    const mainContext = recordCheckout(db, main, "person");
+    writeRule(main, "compat.json", jsonRule("compat", "steer"));
+    recordedRuleFiles(db, installed, mainContext, "0.2.7");
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["compat"]);
+
+    // Break .rerail/rerail.json: first recording checks the manifest and preserves existing rows.
+    const manifestPath = join(main, ".rerail", "rerail.json");
+    writeFileSync(manifestPath, "{ broken");
+    vi.mocked(checkRepositoryManifest).mockClear();
+    expect(recordRepositoryRules(db, installed, mainContext.repositoryKey, 1, "0.2.7")).toBe("unchanged");
+    expect(vi.mocked(checkRepositoryManifest)).toHaveBeenCalled();
+
+    // Repeated recordings while the malformed manifest is unchanged hit the recording memo without re-reading disk.
+    vi.mocked(checkRepositoryManifest).mockClear();
+    let now = 1_000;
+    const cache = new RecordedRuleCache(db, () => now);
+    expect(recordRepositoryRules(db, installed, mainContext.repositoryKey, 2, "0.2.7")).toBe("unchanged");
+    expect(recordCheckoutRules(db, installed, mainContext, 3, "0.2.7")).toBe("unchanged");
+    expect(vi.mocked(checkRepositoryManifest)).not.toHaveBeenCalled();
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["compat"]);
+
+    // Fixing .rerail/rerail.json invalidates the memo immediately and records new rules cleanly.
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=0.1.0" }));
+    writeRule(main, "after-fix.json", jsonRule("after-fix", "steer"));
+    now += SIBLING_READ_INTERVAL_MS + 1;
+    const recovered = cache.files(installed, mainContext, "0.2.7");
+    expect(vi.mocked(checkRepositoryManifest)).toHaveBeenCalled();
+    expect(recovered.map(file => file.recorded?.ruleId).sort()).toEqual(["after-fix", "compat"]);
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId).sort()).toEqual(["after-fix", "compat"]);
   });
 });
 

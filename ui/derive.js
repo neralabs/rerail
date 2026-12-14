@@ -2,7 +2,7 @@
  * Page-side derivations from a rule as `toStoredRules` maps it from `GET /api/repository/rules`. Nothing
  * here is persisted; the rule document, its effective `mode`, `origin`, `source` and per-folder states are the inputs.
  */
-import { collapse } from "./format.js";
+import { collapse, fmt, plural } from "./format.js";
 
 /** `origin`: "pack" for rules that come in an installed rule pack, "user" for rules created by you (the library). */
 export const isFromPack = stored => stored.origin === "pack";
@@ -45,20 +45,62 @@ export const packOriginName = pack => (isWorktreePack(pack) ? CUSTOM_RULES : isR
 export const UNKNOWN_PACK_ORIGIN = "From a rule pack";
 
 /**
- * The files of the worktree at `checkoutPath` in its `.rerail/rules` that were left out (`GET /api/rule-packs?checkout=`
- * `skipped`), each by its name in the folder (the folder's own name when the whole folder was), with why. A file left
- * out only while Rerail reads it (`beingRead`) is not: nothing is wrong with it, and it loads once read.
+ * The files of the worktree at `checkoutPath` in its `.rerail/rules` (or its `.rerail/rerail.json` repository version
+ * manifest, including one propagated from its repository's main checkout) that were left out (`GET /api/rule-packs`
+ * `skipped`), each by its name in the folder (the folder's own name when the whole folder was), with why. Manifest
+ * entries carry `manifest`: `"checkout"` for this checkout's own `.rerail/rerail.json`, `"main"` when propagated from
+ * a main checkout into a linked worktree, or `"repository"` in repository scope. A file left out only while Rerail
+ * reads it (`beingRead`) is not: nothing is wrong with it, and it loads once read.
  */
 export function worktreeLeftOut(skipped, checkoutPath) {
-  if (checkoutPath === undefined || checkoutPath === null) return [];
   const slashed = path => path.replaceAll("\\", "/");
-  const folder = `${slashed(checkoutPath).replace(/\/$/u, "")}/.rerail/rules`;
+  const root = checkoutPath === undefined || checkoutPath === null ? null : slashed(checkoutPath).replace(/\/$/u, "");
+  const folder = root === null ? null : `${root}/.rerail/rules`;
   return skipped.flatMap(({ path, reason, beingRead }) => {
     if (beingRead === true) return [];
     const at = slashed(path);
+    if (at === ".rerail/rerail.json" || at.endsWith("/.rerail/rerail.json")) {
+      const manifest = root === null
+        ? "repository"
+        : (at === ".rerail/rerail.json" || at === `${root}/.rerail/rerail.json` ? "checkout" : "main");
+      return [{ file: ".rerail/rerail.json", reason, manifest }];
+    }
+    if (folder === null) return [];
     if (at === folder) return [{ file: ".rerail/rules", reason }];
     return at.startsWith(`${folder}/`) ? [{ file: at.slice(folder.length + 1), reason }] : [];
   });
+}
+
+/** Whether a manifest left-out reason asks for another Rerail version rather than fixing the file itself. */
+const isManifestVersionMismatch = reason => typeof reason === "string" && reason.startsWith("This repository needs Rerail ");
+
+/**
+ * Heading and footer hint for Overview's left-out banner (`worktreeLeftOut`). Distinguishes this checkout's own (or
+ * repository-scoped) `.rerail/rerail.json` from a main checkout's propagated manifest, excludes manifest entries from
+ * the `.rerail/rules` file count, and keeps the "Fix the file" hint whenever any rule file or invalid/unreadable
+ * manifest needs editing (omitting it only when every entry is a Rerail version mismatch).
+ */
+export function leftOutBanner(leftOut) {
+  if (leftOut.length === 0) return null;
+  const manifests = leftOut.filter(entry => entry.manifest !== undefined);
+  const ruleFiles = leftOut.filter(entry => entry.manifest === undefined);
+  const ownManifest = manifests.some(entry => entry.manifest === "checkout" || entry.manifest === "repository");
+  const mainManifest = manifests.some(entry => entry.manifest === "main");
+  const r = ruleFiles.length;
+  let heading;
+  if (manifests.length === 0) {
+    heading = `${fmt(r)} ${plural(r, "file")} in the repo's .rerail/rules ${r === 1 ? "was" : "were"} left out, so ${r === 1 ? "its rule does" : "their rules do"} not run.`;
+  } else if (ownManifest && r === 0) {
+    heading = "This repository's .rerail/ configuration was left out, so its rules do not run.";
+  } else if (ownManifest) {
+    heading = `This repository's .rerail/ configuration and ${fmt(r)} ${plural(r, "file")} in the repo's .rerail/rules were left out, so those rules do not run.`;
+  } else if (mainManifest && r === 0) {
+    heading = "The main checkout's recorded rules were left out, so they do not run in this checkout.";
+  } else {
+    heading = `The main checkout's recorded rules and ${fmt(r)} ${plural(r, "file")} in this checkout's .rerail/rules were left out, so those rules do not run.`;
+  }
+  const fixHint = leftOut.some(entry => entry.manifest === undefined || !isManifestVersionMismatch(entry.reason));
+  return { heading, fixHint };
 }
 
 /** Pack category as the origin chip names it: "By Rerail · Language", "By Rerail · Repository". */

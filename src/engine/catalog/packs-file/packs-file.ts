@@ -306,7 +306,7 @@ export const FOLDER_PACK_PUBLISHER = "folder";
  * What a listed folder of rules can hold beside its rule documents, never read as rules: Rerail's and npm's files, and
  * a `.rerail` folder of its own, which only the top level's packs.json can list.
  */
-const FOLDER_FILES_NOT_RULES: readonly string[] = ["packs.json", "package.json", ".rerail"];
+const FOLDER_FILES_NOT_RULES: readonly string[] = ["packs.json", "rerail.json", "package.json", ".rerail"];
 
 /** What the repository pack `pack`, a folder of rules without `pack.json`, is called as a pack. */
 export function folderPackIdentity(pack: RepositoryPack, checkoutPath: string): FolderPackIdentity {
