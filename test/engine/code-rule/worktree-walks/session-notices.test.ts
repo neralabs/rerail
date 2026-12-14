@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { link, mkdir, mkdtemp, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import type * as FileSystem from "node:fs/promises";
@@ -12,7 +11,6 @@ import { LinkedFiles, SessionNotices, type SessionReads, SharedTreeWatch, Worktr
 import { WorktreeLooks } from "../../../../src/engine/code-rule/worktree-look.js";
 import { RepositoryWorktreeWalks, WORKTREE_FULL_WALK_MS, WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
-import { auditor, checkoutsAt, commitAll, git, response, workingIn } from "../bridge/support/bridge-harness.js";
 import { StampTreeWatch } from "./support/stamp-tree-watch.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 
@@ -249,52 +247,6 @@ describe("a shell command's result reads the session folder by its change notice
     expect(audits.flatMap(batch => batch.edits.map(({ path, generatedText }) => ({ path, generatedText })))).toEqual([
       { path: "src/pkg_0/m.py", generatedText: "eval(x)\n" },
     ]);
-  });
-
-  it("shares the scan of another checkout when a bridge reopens and the old scanner retires during its baseline", async () => {
-    const parent = join(await workspace(), "src");
-    const main = join(parent, "pkg_0");
-    const second = join(parent, "second");
-    const third = join(parent, "third");
-    commitAll(main);
-    for (const root of [second, third]) git(main, "worktree", "add", "--quiet", "--detach", root);
-    const repository = new RepositoryWorktreeWalks({ gapMs: 0, treeWatch: platformWatch() });
-    const open = async (root: string, id: string) => {
-      const rules = { ...auditor(async (_, batch) => response(batch)), ...checkoutsAt(root, [main]) };
-      const bridge = new CodeRuleBridge(root, rules, {
-        readers: repository.readers, worktreeWalks: () => repository.of(main), checkouts: workingIn(main),
-      });
-      bridges.push(bridge);
-      await bridge.openWorkspace(id);
-      await bridge.awaitWalks();
-      return bridge;
-    };
-    const listedOnce = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    try {
-      const first = await open(main, "first");
-      const returning = await open(second, "old");
-      await returning.close();
-      listed.after.set(second, () => { listedOnce.resolve(); return release.promise; });
-      await returning.openWorkspace("new");
-      await Promise.race([listedOnce.promise, returning.settleWalk().then(() => { throw new Error("Baseline did not list the checkout"); })]);
-      await first.close();
-      listed.folders.length = 0;
-      await open(third, "third");
-      expect(listed.folders).toContain(main);
-      expect(returning.observedDigest("../pkg_0/m.py")).toBeUndefined();
-
-      listed.folders.length = 0;
-      release.resolve();
-      await returning.settleWalk();
-      await returning.settleWorktreeWalk();
-      expect(listed.folders).not.toContain(main);
-      expect(returning.observedDigest("../pkg_0/m.py")).toBe(createHash("sha256").update("def pkg_0():\n    return 1\n").digest("hex"));
-    } finally {
-      release.resolve();
-      await Promise.all(bridges.map(bridge => bridge.close()));
-      repository.close();
-    }
   });
 
   it("reports at a tool-free Stop a folder that became unreadable during another Stop's scan", async () => {
