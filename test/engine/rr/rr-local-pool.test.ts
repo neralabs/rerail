@@ -261,6 +261,31 @@ describe("RrLocalPool", () => {
     expect(pool.measuredWallMs(["/a.rerail"], {})).toBeUndefined();
   });
 
+  it("runs a checkout's checks asked while its rule set warms up on the warm-up's worker, where another checkout's starts its own", async () => {
+    const compiled = Promise.withResolvers<RrRunOutcome>();
+    const checked = Promise.withResolvers<RrRunOutcome>();
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(() => {
+      workers.push(makeWorker(async (_root, _policies, inputFiles) => await (inputFiles?.length === 0 ? compiled : checked).promise));
+      return workers.at(-1)!.session;
+    }, new PoolMemory(), () => 8, () => 5_000);
+    const rules = { policies: ["/a.rerail"], options: {} };
+    try {
+      const warmed = pool.warm({ root: "/repo-a", ...rules });
+      const checks = ["a.py", "b.py", "c.py", "d.py"].map(path => pool.run({ root: "/repo-a", ...rules, inputFiles: [path] }));
+      expect(pool.hasCapacity).toBe(true);
+      checks.push(pool.run({ root: "/repo-b", ...rules, inputFiles: ["e.py"] }));
+      expect(workers).toHaveLength(2);
+      compiled.resolve(OK);
+      await warmed;
+      checked.resolve(OK);
+      await Promise.all(checks);
+      expect(workers.map(worker => worker.calls.map(call => call.inputFiles))).toEqual([[[], ["a.py", "b.py", "c.py", "d.py"]], [["e.py"]]]);
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
   it("runs the checks of one checkout and rule set that wait for a worker together, each told only its own files' findings", async () => {
     const held = Promise.withResolvers<RrRunOutcome>();
     const found = (paths: readonly string[] | undefined): RrRunOutcome => ({ ...OK, findings: (paths ?? []).map(path => ({

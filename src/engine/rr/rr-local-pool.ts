@@ -59,6 +59,11 @@ class LocalWorker implements PoolMember {
     return this.session.lost === undefined;
   }
 
+  /** Free to take a run now: no run holds it and its child is alive. */
+  get idle(): boolean {
+    return !this.busy && this.live;
+  }
+
   get wanted(): boolean {
     return this.#hasQueued();
   }
@@ -86,6 +91,8 @@ interface QueuedLocal {
   readonly edit: RrLocalEdit | undefined;
   retry?: ReturnType<RrLocalEdit["expired"]>;
   readonly policyKey: string;
+  /** It waits for its rule set's warm-up to end (`#workerFor`), not for a busy worker. */
+  readonly warmUp: boolean;
   readonly resolve: (outcome: RrLocalOutcome | Promise<RrLocalOutcome>) => void;
   readonly cleanup: () => void;
 }
@@ -150,14 +157,17 @@ export class RrLocalPool {
     this.#deadlineMs = deadlineMs;
   }
 
-  /** Whether a check asked now can start immediately on an idle or newly spawned worker without queuing. */
+  /**
+   * Whether a check asked now starts without waiting behind busy workers: on an idle or new worker, or, for the
+   * checkout whose checks wait for their rule set's warm-up (`#workerFor`), on the warm-up's worker once it is warm.
+   */
   get hasCapacity(): boolean {
-    return this.#queue.length === 0 && this.#canStart();
+    return this.#queue.every(entry => entry.warmUp) && this.#canStart();
   }
 
   #canStart(): boolean {
     this.#pruneDead();
-    if (this.#workers.some(worker => !worker.busy && worker.live)) return true;
+    if (this.#workers.some(worker => worker.idle)) return true;
     try {
       return this.#workers.length < this.#limit();
     } catch {
@@ -207,9 +217,10 @@ export class RrLocalPool {
 
   /**
    * Primes an idle/new worker for this policy set (`inputFiles: []`, reading no files) and runs a second empty-input
-   * pass to record its warm fixed cost (`#measured`). Shared across all sessions and checkouts: returns immediately
-   * if this policy set is already measured, joins an in-flight warm-up for the same set, and never queues behind
-   * busy workers (so warm-ups never contend with live edit checks or flip `hasCapacity` false).
+   * pass on it to record its warm fixed cost (`#measured`), unless checks that waited for the warm-up took the worker
+   * first: their run records that cost. Shared across all sessions and checkouts: returns immediately if this policy
+   * set is already measured, joins an in-flight warm-up for the same set, and never queues behind busy workers (so
+   * warm-ups never contend with live edit checks or flip `hasCapacity` false).
    */
   warm(request: Omit<RrLocalRequest, "inputFiles" | "signal">): Promise<void> {
     if (request.policies.length === 0) return Promise.resolve();
@@ -225,10 +236,8 @@ export class RrLocalPool {
     const needed = (): boolean => current() && !this.#measured.has(policyKey);
     const promise: Promise<void> = (async () => {
       const cold = await this.#execute(first, warmRequest, policyKey);
-      if (cold.status !== "completed" || !needed()) return;
-      const second = this.#warmWorker(policyKey);
-      if (second === undefined) return;
-      const measured = await this.#execute(second, warmRequest, policyKey);
+      if (cold.status !== "completed" || !needed() || !first.idle) return;
+      const measured = await this.#execute(first, warmRequest, policyKey);
       if (measured.status === "completed" && needed()) this.#measured.set(policyKey, measured.wallMs);
     })().finally(() => {
       if (current()) this.#warming.delete(policyKey);
@@ -259,13 +268,14 @@ export class RrLocalPool {
   }
 
   /**
-   * Runs `request` on an idle local worker (starting one lazily up to `limit`), or queues it until one frees up,
-   * bounded by its deadline. An edit can leave a retry in its place. Never waits on `PROCESS_SLOTS`.
+   * Runs `request` on an idle local worker (starting one lazily up to `limit`, or waiting for its rule set's warm-up:
+   * `#workerFor`), or queues it until one frees up, bounded by its deadline. An edit can leave a retry in its place.
+   * Never waits on `PROCESS_SLOTS`.
    */
   run(request: RrLocalRequest, queuedEdit?: () => RrLocalEdit): Promise<RrLocalOutcome> {
     if (request.signal?.aborted === true) return Promise.resolve(LEFT_RUN);
     const policyKey = policySetKey(request.policies, request.options);
-    const acquired = this.#acquireWorker(policyKey);
+    const acquired = this.#workerFor(request.root, policyKey);
     if ("failed" in acquired) return Promise.resolve({ status: "failed", message: acquired.failed });
     if (acquired.worker !== undefined) return this.#execute(acquired.worker, request, policyKey);
 
@@ -295,7 +305,8 @@ export class RrLocalPool {
       entry.retry?.leave();
     };
     const edit = queuedEdit?.();
-    const entry: QueuedLocal = { request, edit, policyKey, resolve: outcome => { settled = true; resolve(outcome); }, cleanup };
+    const warmUp = acquired.warmUp === true;
+    const entry: QueuedLocal = { request, edit, policyKey, warmUp, resolve: outcome => { settled = true; resolve(outcome); }, cleanup };
     request.signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(() => {
       const waitedMs = Math.round(performance.now() - askedAt);
@@ -339,6 +350,18 @@ export class RrLocalPool {
     if (inputFiles.length === 0) return true;
     prior.request = { ...prior.request, inputFiles };
     return false;
+  }
+
+  /**
+   * A worker for a check of `root` asked now, as `#acquireWorker` gives one, except while its rule set warms up and no
+   * worker is idle: the check then waits for the warm-up's worker rather than start a cold one beside it, since that
+   * worker is warm and free sooner than a new one has compiled the same programs. One checkout's checks wait for it
+   * and run there together; a check of another checkout starts a worker of its own.
+   */
+  #workerFor(root: string, policyKey: string): { worker: LocalWorker | undefined; warmUp?: true } | { failed: string } {
+    if (!this.#warming.has(policyKey) || this.#workers.some(worker => worker.idle)) return this.#acquireWorker(policyKey);
+    const taken = this.#queue.some(entry => entry.policyKey === policyKey && entry.request.root !== root);
+    return taken ? this.#acquireWorker(policyKey) : { worker: undefined, warmUp: true };
   }
 
   /** Returns an idle worker (preferring one warm for `policyKey`), spawns one if under limit, or reports a start error when no busy worker exists. */

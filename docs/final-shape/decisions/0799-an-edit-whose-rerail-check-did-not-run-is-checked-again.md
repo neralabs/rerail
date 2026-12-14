@@ -40,7 +40,9 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
 4. **The pool scales with the cores** (`localWorkerCount`, `RrLocalPool`): up to one worker per core, at most 8,
    started as checks ask; workers past two close once 60 s pass with no check ending, since a worker's cold start
    compiles the pack's programs again. Checks of one checkout and rule set waiting for a worker run together in one
-   run, each told only the findings in its own files.
+   run, each told only the findings in its own files. While a rule set's first worker compiles its programs (the
+   warm-up), one checkout's checks wait for that worker rather than start workers that compile them again; another
+   checkout's checks start their own.
 5. **A turn's end waits only for a file-local check a worker took at once.** A check queued behind busy workers steers
    at the agent's next event after it ends rather than holding the end of the turn: a change to when Rerail steers.
 
@@ -63,8 +65,8 @@ and none at eight).
   or failed is checked again; a line whose steer was dropped or discarded is reported at the next write, one that was
   queued is not; files of different revisions steer one steer each.
 - `rr-local-pool.test.ts`, `rr-budgets.test.ts`, `rr-checkout-runs.test.ts`: waiting checks of one checkout and rule
-  set run together, each told its own findings; surplus workers close after an idle minute; the worker count; a turn's
-  end does not wait for a queued file-local check.
+  set run together, each told its own findings; checks asked during the warm-up run on its worker; surplus workers
+  close after an idle minute; the worker count; a turn's end does not wait for a queued file-local check.
 - `finding-delivery.test.ts`, `ai-output-redelivery.test.ts`: drops kept per lane; a multi-file steer trimmed, not
   dropped; a discarded native steer's base reported again.
 - `integration/rerail-pack-rules.test.ts`: a session and a run killed past their deadline are their rules' coverage
