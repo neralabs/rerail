@@ -14,7 +14,7 @@ import type { ResidentRrSession, StartResidentSession } from "./rr-checkout-sess
 import { mib, told } from "./rr-repository-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
 import { LEFT_RUN, type LeftRunEnd, type PoolMember, type PoolMemory, type PoolPressure, PROCESS_SLOTS, type RrWaited } from "./rr-run-slots.js";
-import { RrSession } from "./rr-session.js";
+import { residentSessionUnsupported, RrSession } from "./rr-session.js";
 
 /** One file-local check request: the checkout root, the file-local policies taking `inputFiles`, and their options. */
 export interface RrLocalRequest {
@@ -96,6 +96,7 @@ export class RrLocalPool {
   readonly #memory: PoolMemory;
   readonly #limit: () => number;
   readonly #deadlineMs: () => number;
+  readonly #unsupported: () => string | undefined;
   readonly #workers: LocalWorker[] = [];
   readonly #queue: QueuedLocal[] = [];
   /** Last warm wall time (ms) measured per policy set, shared across all sessions and checkouts in this pool. */
@@ -109,11 +110,13 @@ export class RrLocalPool {
     memory: PoolMemory = PROCESS_SLOTS.memory,
     limit: () => number = localWorkerCount,
     deadlineMs: () => number = () => localWorkerBudgets().deadlineMs,
+    unsupported: () => string | undefined = start === startLocalWorker ? residentSessionUnsupported : () => undefined,
   ) {
     this.#start = start;
     this.#memory = memory;
     this.#limit = limit;
     this.#deadlineMs = deadlineMs;
+    this.#unsupported = unsupported;
   }
 
   /** Whether a check asked now can start immediately on an idle or newly spawned worker without queuing. */
@@ -175,7 +178,7 @@ export class RrLocalPool {
    * busy workers (so warm-ups never contend with live edit checks or flip `hasCapacity` false).
    */
   warm(request: Omit<RrLocalRequest, "inputFiles" | "signal">): Promise<void> {
-    if (request.policies.length === 0) return Promise.resolve();
+    if (request.policies.length === 0 || this.#unsupported() !== undefined) return Promise.resolve();
     const policyKey = policySetKey(request.policies, request.options);
     if (this.#measured.has(policyKey)) return Promise.resolve();
     const existing = this.#warming.get(policyKey);
@@ -226,6 +229,8 @@ export class RrLocalPool {
    */
   run(request: RrLocalRequest): Promise<RrLocalOutcome> {
     if (request.signal?.aborted === true) return Promise.resolve(LEFT_RUN);
+    const unsupported = this.#unsupported();
+    if (unsupported !== undefined) return Promise.resolve({ status: "failed", message: unsupported });
     const policyKey = policySetKey(request.policies, request.options);
     const acquired = this.#acquireWorker(policyKey);
     if ("failed" in acquired) return Promise.resolve({ status: "failed", message: acquired.failed });

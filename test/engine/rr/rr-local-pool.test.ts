@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadNativeBinding } from "../../../src/engine/native/native.js";
+import { rrBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import * as rrChildProcess from "../../../src/engine/rr/rr-child-process.js";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
 import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
+import { RrSession } from "../../../src/engine/rr/rr-session.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -239,5 +243,60 @@ describe("RrLocalPool", () => {
       await pool.release();
     }
     expect(pool.measuredWallMs(["/a.rerail"], {})).toBeUndefined();
+  });
+
+  it("does not spawn doomed resident children when this engine build lacks RrSession or retireOutput", async () => {
+    const Session = loadNativeBinding().RrSession;
+    const lacking = Session === undefined || typeof Session.prototype?.retireOutput !== "function";
+    if (!lacking) return;
+    const spawnSpy = vi.spyOn(rrChildProcess, "startSessionChild");
+    const pool = new RrLocalPool(undefined, new PoolMemory(), () => 2, () => 5_000);
+    pool.hold();
+    try {
+      await pool.warm({ root: "/repo", policies: ["/a.rerail"], options: {} });
+      const first = await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.ts"] });
+      const second = await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["b.ts"] });
+      const session = new RrSession(rrBudgets());
+      try {
+        const direct = await session.run("/repo", { policies: ["/a.rerail"], inputFiles: ["a.ts"] }, 5_000);
+        expect(spawnSpy).toHaveBeenCalledTimes(0);
+        expect(first.status).toBe("failed");
+        expect(second.status).toBe("failed");
+        expect(session.lost).toMatch(/RrSession|retireOutput/u);
+        expect(direct.status).toBe("failed");
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("short-circuits warm, run, and RrSession construction when unsupported reports a reason", async () => {
+    const startPool = vi.fn(() => makeWorker(async () => OK).session);
+    const pool = new RrLocalPool(startPool, new PoolMemory(), () => 2, () => 5_000, () => "no retireOutput");
+    pool.hold();
+    try {
+      await pool.warm({ root: "/repo", policies: ["/a.rerail"], options: {} });
+      expect(await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.ts"] }))
+        .toEqual({ status: "failed", message: "no retireOutput" });
+      expect(startPool).not.toHaveBeenCalled();
+    } finally {
+      await pool.release();
+    }
+
+    const startChild = vi.fn();
+    const session = new RrSession(rrBudgets(), undefined, {
+      start: startChild as unknown as typeof rrChildProcess.startSessionChild,
+      unsupported: () => "no retireOutput",
+    });
+    try {
+      expect(session.lost).toBe("no retireOutput");
+      expect(await session.run("/repo", { policies: ["/a.rerail"] }, 5_000))
+        .toEqual({ status: "failed", message: "the run did not start: no retireOutput" });
+      expect(startChild).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+    }
   });
 });

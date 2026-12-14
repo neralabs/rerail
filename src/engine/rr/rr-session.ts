@@ -11,7 +11,7 @@
  */
 import { join } from "node:path";
 import { removeWithRetry } from "../file-replace.js";
-import type { RrRunRequest, RrRunResult } from "../native/native.js";
+import { loadNativeBinding, type RrRunRequest, type RrRunResult } from "../native/native.js";
 import type { RrBudgets } from "./rr-budgets.js";
 import { type RrKillReason, startSessionChild, type StartedSessionChild } from "./rr-child-process.js";
 import type { RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
@@ -49,11 +49,36 @@ function isMemoryReport(message: unknown): message is RrMemoryReport {
 interface RrSessionIo {
   start?: typeof startSessionChild;
   removeOutput?: (path: string) => Promise<void>;
+  unsupported?: () => string | undefined;
+}
+
+let cachedSessionUnsupported: string | null | undefined;
+
+/**
+ * Why this engine build cannot keep a resident `.rerail` session, checked once against the native addon, or undefined
+ * when `RrSession` and `retireOutput` are present. Avoids spawning doomed `rr-child.js --session` processes on builds
+ * whose addon cannot release outputs (`rr-child.ts`).
+ */
+export function residentSessionUnsupported(): string | undefined {
+  if (cachedSessionUnsupported !== undefined) return cachedSessionUnsupported ?? undefined;
+  try {
+    const Session = loadNativeBinding().RrSession;
+    if (Session === undefined) {
+      cachedSessionUnsupported = "this build of the engine keeps no .rerail session (it has no RrSession)";
+    } else if (typeof Session.prototype?.retireOutput !== "function") {
+      cachedSessionUnsupported = "this build of the engine cannot release .rerail outputs (it has no retireOutput)";
+    } else {
+      cachedSessionUnsupported = null;
+    }
+  } catch {
+    return undefined;
+  }
+  return cachedSessionUnsupported ?? undefined;
 }
 
 export class RrSession {
   readonly #budgets: RrBudgets;
-  readonly #started: StartedSessionChild;
+  readonly #started: StartedSessionChild | undefined;
   readonly #removeOutput: (path: string) => Promise<void>;
   readonly #asked = new Map<number, Pending>();
   #next = 1;
@@ -79,8 +104,15 @@ export class RrSession {
   constructor(budgets: RrBudgets, reported?: (rssBytes: number) => void, io: RrSessionIo = {}) {
     this.#budgets = budgets;
     this.#reported = reported;
-    this.#started = (io.start ?? startSessionChild)(budgets);
     this.#removeOutput = io.removeOutput ?? removeWithRetry;
+    const unsupported = io.start === undefined ? (io.unsupported ?? residentSessionUnsupported)() : io.unsupported?.();
+    if (unsupported !== undefined) {
+      this.#started = undefined;
+      this.#lost = unsupported;
+      this.#exited = Promise.resolve();
+      return;
+    }
+    this.#started = (io.start ?? startSessionChild)(budgets);
     const { child } = this.#started;
     const { promise: exited, resolve: exit } = Promise.withResolvers<void>();
     this.#exited = exited;
@@ -136,7 +168,7 @@ export class RrSession {
   async close(): Promise<void> {
     this.#kill("aborted");
     await this.#exited;
-    await this.#started.removed;
+    await this.#started?.removed;
   }
 
   /** `run` over the checkout at `root` sent to the child now, and its outcome once answered; a lost session's outcome at once. */
@@ -154,7 +186,7 @@ export class RrSession {
     const { promise, resolve } = Promise.withResolvers<RrSessionAnswer | undefined>();
     const deadline = setTimeout(() => this.#kill("deadline"), deadlineMs);
     this.#asked.set(request.id, { resolve, deadline });
-    this.#started.child.send(request, error => {
+    this.#started!.child.send(request, error => {
       if (error !== null && error !== undefined) this.#end(`the .rerail session process took no request: ${error.message}`);
     });
     return promise;
@@ -178,7 +210,7 @@ export class RrSession {
 
   /** A check never waits for a slot. If none is clean yet, give it a path the worker has never used. */
   #takeCleanOutput(): string {
-    return this.#cleanOutputs.pop() ?? join(this.#started.directory, "out", String(++this.#outputsMade));
+    return this.#cleanOutputs.pop() ?? join(this.#started!.directory, "out", String(++this.#outputsMade));
   }
 
   /** Order the release with runs. Only reuse waits for disk cleanup, which can take several retries. */
@@ -194,7 +226,7 @@ export class RrSession {
     if (answer?.ok === false) {
       // Only ending the child can free the records the engine kept.
       this.#end(`the .rerail session could not release an output: ${answer.message}`);
-      this.#started.child.kill("SIGKILL");
+      this.#started!.child.kill("SIGKILL");
     }
   }
 
@@ -227,7 +259,7 @@ export class RrSession {
   #kill(reason: RrKillReason): void {
     if (this.#lost !== undefined) return;
     this.#killed = reason;
-    this.#started.child.kill("SIGKILL");
+    this.#started?.child.kill("SIGKILL");
     this.#end(`the .rerail session process was stopped (${reason})`);
   }
 
