@@ -393,4 +393,36 @@ describe("Stop waits only for deliverable checks under one end-to-end budget", (
       await h.runtime.dispose();
     }
   });
+
+  it("passes preferNoticed on hook Stops but leaves native turn-end checkpoints whole", async () => {
+    const calls: Array<{ host: RerailHost; options: unknown }> = [];
+    const realCheckpoint = CodeRuleBridge.prototype.checkpoint;
+    let currentHost: RerailHost = "claude-code";
+    vi.spyOn(CodeRuleBridge.prototype, "checkpoint").mockImplementation(async function (this: CodeRuleBridge, kind, options) {
+      calls.push({ host: currentHost, options });
+      return await realCheckpoint.call(this, kind, options);
+    });
+    for (const host of ["claude-code", "codex", "omp"] as const) {
+      currentHost = host;
+      const h = await createStopHarness(host);
+      try {
+        await h.runtime.ingest({
+          kind: "turn-end",
+          eventId: `${h.session.sessionId}:turn:p1`,
+          sessionId: h.session.sessionId,
+          session: h.session,
+          text: "Done.",
+        });
+      } finally {
+        h.check.resolve();
+        h.logBatch.resolve();
+        await h.runtime.dispose();
+      }
+    }
+    expect(calls).toEqual([
+      { host: "claude-code", options: expect.objectContaining({ preferNoticed: true }) },
+      { host: "codex", options: expect.objectContaining({ preferNoticed: true, waitMs: 0 }) },
+      { host: "omp", options: undefined },
+    ]);
+  });
 });

@@ -776,4 +776,52 @@ describe("a shell command's result reads the session folder by its change notice
     expect(watch.folders.has(root)).toBe(false);
     expect(watch.asked.get(root)).toBe(asked);
   });
+
+  it("reads only noticed paths on a turn checkpoint with preferNoticed, catches a second writer outside hooks, and still falls back on lost notices", async () => {
+    const root = await workspace();
+    const watch = platformWatch();
+    const { bridge, audits } = await opened(root, watch);
+
+    // Finish a tool call in the turn so `#wholeReadSince` is false (as in every real turn).
+    await command(bridge, "shell-1", async () => undefined);
+    listed.folders.length = 0;
+
+    // Second writer outside any tool hook edits a watched file.
+    await writeFile(join(root, "src", "pkg_1", "m.py"), "eval(second_writer)\n");
+    await bridge.checkpoint("turn", { preferNoticed: true });
+    expect(listed.folders).toEqual([]);
+    expect(checked(audits)).toEqual([["src/pkg_1/m.py"]]);
+
+    // When the watch loses notices, preferNoticed automatically falls back to a whole walk.
+    await command(bridge, "shell-2", async () => undefined);
+    listed.folders.length = 0;
+    await watch.unnoticed(root, () => writeFile(join(root, "src", "pkg_2", "m.py"), "eval(after_loss)\n"));
+    watch.lose(root);
+    await bridge.checkpoint("turn", { preferNoticed: true });
+    expect(listed.folders.length).toBeGreaterThan(0);
+    expect(checked(audits)).toEqual([["src/pkg_1/m.py"], ["src/pkg_2/m.py"]]);
+  });
+
+  it("attaches the session watch before the first baseline walk so the watch covers the folder immediately", async () => {
+    const root = await workspace();
+    const watch = platformWatch();
+    const auditor: CodeRuleAuditor = {
+      openWorkspace: async () => undefined,
+      acceptsPath: () => true,
+      workingCheckout: () => root,
+      auditGeneratedEdits: async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue", violations: [], failures: [] }),
+      close: async () => undefined,
+    };
+    const shared = new SharedTreeWatch(watch);
+    watches.push(shared);
+    const worktreeWalks = new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: shared.user() }), sessionWatch: () => shared.user() });
+    const bridge = new CodeRuleBridge(root, auditor, { worktreeWalks });
+    bridges.push(bridge);
+    await bridge.openWorkspace("session-1");
+    await bridge.settleWalk();
+    // On Linux, the baseline pass already attached the watch and followed all walked folders (saving a full walk).
+    const followed = watch.folders.get(root) ?? [];
+    expect(followed.length).toBeGreaterThan(0);
+    if (process.platform === "linux") expect(followed).toContain("src/pkg_0");
+  });
 });

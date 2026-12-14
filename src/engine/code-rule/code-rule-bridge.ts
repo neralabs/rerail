@@ -1184,6 +1184,8 @@ interface SourceDiscovery {
   gaps: readonly WalkGap[];
   /** A boundary answered while the current walk was running; closing before it finishes says so again. */
   pendingReported: boolean;
+  /** Whether `notices` has already taken its `TreeWatch` handle from the shared worktree walks. */
+  watchAttached: boolean;
   /**
    * The files the last walk found too large to read, by path, with their stamps. Each is reported as not checked at one
    * boundary only while its stamp holds (`reported`), not at every turn: no rule can read it at any turn.
@@ -2920,7 +2922,7 @@ export class CodeRuleBridge {
     return {
       startedAt: from.since, walkedFrom: from.since, root, commonGit: from.commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
       wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#resumedObservations(root, from.commonGit), view: this.#detached.view,
-      versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
+      versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false, watchAttached: false,
       heads: new Map(from.gitSeen.heads), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
       readUnmerged: gitUnmergedReader(), toolCalls: this.#unwatched,
       late: new Set(), askingAgain: new Map(), listingsAgain: new Set(), listingSlots: { free: LISTINGS_AGAIN_AT_ONCE, waiting: [] },
@@ -3852,7 +3854,7 @@ export class CodeRuleBridge {
    */
   async checkpoint(
     checkpoint: Extract<CodeRuleCheckpoint, "turn" | "final">,
-    options?: { readonly waitMs?: number | undefined; readonly signal?: AbortSignal | undefined },
+    options?: { readonly waitMs?: number | undefined; readonly signal?: AbortSignal | undefined; readonly preferNoticed?: boolean | undefined },
   ): Promise<CodeRuleResponse> {
     const discovery = this.#requireDiscovery();
     const at = await this.#toolCallClock();
@@ -4123,10 +4125,11 @@ export class CodeRuleBridge {
     discovery: SourceDiscovery,
     checkpoint: DiscoveryCheckpoint,
     boundary: Exclude<DiscoveryPendingBoundary, "close">,
-    options?: { readonly waitMs?: number | undefined; readonly signal?: AbortSignal | undefined },
+    options?: { readonly waitMs?: number | undefined; readonly signal?: AbortSignal | undefined; readonly preferNoticed?: boolean | undefined },
   ): Promise<{ readonly walked: boolean; readonly walks: Promise<unknown> }> {
+    const preferNoticed = options?.preferNoticed === true;
     const asked = (reader: SourceDiscovery): Promise<void> =>
-      this.#requestDiscovery(reader, checkpoint, checkpoint !== "edit" && !this.#wholeReadSince(reader));
+      this.#requestDiscovery(reader, checkpoint, !preferNoticed && checkpoint !== "edit" && !this.#wholeReadSince(reader));
     const walks = Promise.all([discovery, ...this.#otherReaders(discovery)].map(asked));
     const waitMs = options?.waitMs;
     const signal = options?.signal;
@@ -4439,6 +4442,13 @@ export class CodeRuleBridge {
     discovery.worktrees.watch.request();
   }
 
+  /** Attaches the session folder's change-notice watch once so even the first baseline walk sets up watches. */
+  #attachSessionWatch(discovery: SourceDiscovery): void {
+    if (discovery.watchAttached || discovery.cancelled || this.#auditor.workingCheckout === undefined) return;
+    discovery.watchAttached = true;
+    discovery.notices.use(this.#sharedWorktreeWalks().sessionWatch());
+  }
+
   /**
    * The session's watch of the shared walk, made at its first walk. From then on the session folder's change notices
    * come through the engine watch the walk takes its notices from (`SessionNotices`), so a command's result reads the
@@ -4446,7 +4456,7 @@ export class CodeRuleBridge {
    */
   #watchWorktrees(discovery: SourceDiscovery): WorktreeWatch {
     const walks = this.#sharedWorktreeWalks();
-    discovery.notices.use(walks.sessionWatch());
+    this.#attachSessionWatch(discovery);
     // Through the session reading the folder as each walk begins: the one that made the watch may have left.
     return walks.watch({
       clock: filesystemClock,
@@ -4544,6 +4554,7 @@ export class CodeRuleBridge {
   }
 
   async #walkSourcesFrom(discovery: SourceDiscovery, checkpoint: DiscoveryCheckpoint, wholeAsked: boolean, whole: boolean): Promise<void> {
+    this.#attachSessionWatch(discovery);
     // Read beside the walk, as the pass begins: Git names the files once a session, so a whole pass, the session's
     // first among them, never waits for it; one that may read by notices waits, for files Git has named.
     const ignores = discovery.ignoreFiles.ignoresOf(discovery.git, discovery.root);

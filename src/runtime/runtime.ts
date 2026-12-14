@@ -2217,6 +2217,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       const walkStartedAt = performance.now();
       await bridge?.checkpoint("turn", stopBudget === undefined ? undefined : {
         signal: stopBudget.signal,
+        preferNoticed: true,
         ...(stopBudget.deliverable ? {} : { waitMs: 0 }),
       });
       this.#reportSlowTurnEndWait(sessionId, "the source walk", walkStartedAt);
