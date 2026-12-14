@@ -182,7 +182,10 @@ export class RerailEditRuns implements RrRunOwner {
    */
   fallBack(files: readonly Gathered[]): void {
     if (this.#closed || files.length === 0) return;
-    for (const file of files) this.#regather(file);
+    for (const file of files) {
+      this.#newest.set(file.edit.path, Math.max(this.#newest.get(file.edit.path) ?? -1, file.revision));
+      this.#regather(file);
+    }
     this.#host.queue.want(this);
   }
 
@@ -299,8 +302,19 @@ export class RerailEditRuns implements RrRunOwner {
       this.#finish(flight, removedCheckoutResult(this.#host.workspaceRoot));
       return;
     }
-    const reported = flight.files.filter(file => asWritten(this.#host.workspaceRoot, file));
-    for (const file of flight.files) if (!reported.includes(file)) this.#regather(file);
+    const current = flight.files.filter(file => (this.#newest.get(file.edit.path) ?? file.revision) === file.revision);
+    for (const file of flight.files) {
+      if (!current.includes(file)) {
+        const waiting = this.#gathered.get(file.edit.path);
+        if (waiting !== undefined) this.#gathered.set(file.edit.path, { ...waiting, base: file.base });
+      }
+    }
+    if (current.length === 0) {
+      this.#finish(flight, { status: "superseded", violations: [], failures: [] });
+      return;
+    }
+    const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
+    for (const file of current) if (!reported.includes(file)) this.#regather(file);
     const result = this.#results(flight, reported, outcome);
     this.#finish(flight, result);
     if (!this.#closed) {
@@ -338,29 +352,48 @@ export class RerailEditRuns implements RrRunOwner {
     return { status: failures.length > 0 ? "failed" : "completed", violations, failures };
   }
 
-  /** The steering findings of `files` whose audit steers, as one background steer at their newest revision. */
+  /** The steering findings of `files` whose audit steers, grouped per revision so each file is judged at its own revision. */
   async #steer(flight: Flight, files: readonly Gathered[], violations: readonly CodeRuleViolation[], steeredPaths: ReadonlySet<string>): Promise<void> {
     const steering = files.filter(file => file.mode === "steer");
     const paths = new Set(steering.map(file => file.edit.path));
-    const own = violations.filter(violation => violation.path !== undefined && paths.has(violation.path));
+    const own = violations.filter(violation => violation.path !== undefined && paths.has(violation.path) && steers(violation.mode));
     if (own.length === 0) return;
     const sourceOf = steerSourceOf(flight.rules.map(rule => rule.provenance));
-    const request = { revision: newest(steering), sourceScope: [...paths], violations: own, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true, lane: "rr-edit-runs" };
-    let delivered: "queued" | "discarded" | "none" | "failed";
-    try {
-      delivered = await deliverSteer(this.#host.steerTarget, request);
-    } catch (error: unknown) {
-      process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-      delivered = "failed";
-    }
-    if (this.#closed || delivered === "queued" || delivered === "none") return;
+    const byRevision = new Map<number, Gathered[]>();
     for (const file of steering) {
       if (!steeredPaths.has(file.edit.path)) continue;
-      const waiting = this.#gathered.get(file.edit.path);
-      if (waiting !== undefined) {
-        this.#gathered.set(file.edit.path, { ...waiting, base: file.base });
-      } else if ((this.#newest.get(file.edit.path) ?? file.revision) === file.revision) {
-        this.#published.set(file.edit.path, { base: file.base, revision: file.revision, discarded: true });
+      const group = byRevision.get(file.revision) ?? [];
+      group.push(file);
+      byRevision.set(file.revision, group);
+    }
+    for (const [revision, group] of [...byRevision.entries()].sort(([a], [b]) => a - b)) {
+      const groupPaths = new Set(group.map(file => file.edit.path));
+      const groupViolations = own.filter(v => v.path !== undefined && groupPaths.has(v.path));
+      if (groupViolations.length === 0) continue;
+      const request = {
+        revision,
+        sourceScope: [...groupPaths],
+        violations: groupViolations,
+        trigger: { kind: "edit" } as const,
+        sourceOf,
+        generatedEdit: true,
+        lane: "rr-edit-runs",
+      };
+      let delivered: "queued" | "discarded" | "none" | "failed";
+      try {
+        delivered = await deliverSteer(this.#host.steerTarget, request);
+      } catch (error: unknown) {
+        process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
+        delivered = "failed";
+      }
+      if (this.#closed || delivered === "queued" || delivered === "none") continue;
+      for (const file of group) {
+        const waiting = this.#gathered.get(file.edit.path);
+        if (waiting !== undefined) {
+          this.#gathered.set(file.edit.path, { ...waiting, base: file.base });
+        } else if ((this.#newest.get(file.edit.path) ?? file.revision) === file.revision) {
+          this.#published.set(file.edit.path, { base: file.base, revision: file.revision, discarded: true });
+        }
       }
     }
   }

@@ -396,6 +396,7 @@ export class RrLocalPool {
     }
     if (active.length === 0) {
       this.#drain();
+      this.#scheduleIdleRetire(worker);
       return;
     }
     const first = active[0]!.request;
@@ -439,11 +440,11 @@ export class RrLocalPool {
       } else if (outcome.status !== "completed" || active.length === 1) {
         entry.resolve(outcome);
       } else {
-        const own = new Set(entry.request.inputFiles);
+        const own = new Set(entry.request.inputFiles.map(path => path.replaceAll("\\", "/")));
         entry.resolve({
           ...outcome,
           files: own.size,
-          findings: outcome.findings.filter(finding => finding.path === null || own.has(finding.path)),
+          findings: outcome.findings.filter(finding => finding.path === null || own.has(finding.path.replaceAll("\\", "/"))),
           failures: outcome.failures,
         });
       }

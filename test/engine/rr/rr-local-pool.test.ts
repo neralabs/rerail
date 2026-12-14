@@ -365,4 +365,48 @@ describe("RrLocalPool", () => {
       await pool.release();
     }
   });
+
+  it("partitions batched findings across slash styles (Windows backslashes vs POSIX forward slashes)", async () => {
+    const firstGate = Promise.withResolvers<RrRunOutcome>();
+    const finding = (path: string) => ({
+      policy: "no-assert",
+      clause: "Bad",
+      code: "B101",
+      message: `bad in ${path}`,
+      path,
+      line: 1,
+      tag: null,
+      parameters: {},
+      span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 },
+      fix: null,
+    });
+    const pool = new RrLocalPool(
+      () => makeWorker(async (_root, _policies, inputFiles) => {
+        if (inputFiles?.includes("busy.py")) return await firstGate.promise;
+        return {
+          status: "completed",
+          files: inputFiles?.length ?? 0,
+          wallMs: 12,
+          peakRssBytes: 1024,
+          failures: [],
+          findings: (inputFiles ?? []).map(p => finding(p.replaceAll("/", "\\"))),
+        };
+      }).session,
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      const p0 = pool.run({ root: "/repo-win", policies: ["/p.rerail"], options: {}, inputFiles: ["busy.py"] });
+      const p1 = pool.run({ root: "/repo-win", policies: ["/p.rerail"], options: {}, inputFiles: ["app/a1.py"] });
+      const p2 = pool.run({ root: "/repo-win", policies: ["/p.rerail"], options: {}, inputFiles: ["app/a2.py"] });
+      firstGate.resolve(OK);
+      const [, r1, r2] = await Promise.all([p0, p1, p2]);
+      expect(r1.status === "completed" ? r1.findings.map(f => f.path) : []).toEqual(["app\\a1.py"]);
+      expect(r2.status === "completed" ? r2.findings.map(f => f.path) : []).toEqual(["app\\a2.py"]);
+    } finally {
+      await pool.release();
+    }
+  });
 });

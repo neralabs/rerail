@@ -544,4 +544,82 @@ describe("RerailLocalChecks", () => {
     await checks.check([{ path: "c.py", language: "python", generatedText: "if not x: raise ValueError()\n", previousText: "assert x\n" }], 7, "ai-output", "steer", "session");
     expect(steers).toHaveLength(4);
   });
+
+  it("steers deferred files from different revisions at each file's own revision so a newer file cannot mask a stale revision", async () => {
+    const root = tempDir("rr-local-multi-rev-");
+    const ruleDir = tempDir("rr-local-multi-rev-rules-");
+    const pyRule = makeRule(ruleDir, "no-assert", ["**/*.py"], "python");
+
+    const pool = {
+      run: async (request: RrLocalRequest): Promise<RrLocalOutcome> => ({
+        status: "completed",
+        files: request.inputFiles.length,
+        wallMs: 10,
+        peakRssBytes: 1024,
+        failures: [],
+        findings: request.inputFiles.map(path => ({
+          policy: "no-assert",
+          clause: "Bad",
+          code: "no-assert",
+          message: `avoid assert in ${path}`,
+          path,
+          line: 1,
+          tag: null,
+          parameters: {},
+          span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 },
+          fix: null,
+        })),
+      }),
+    } as unknown as RrLocalPool;
+
+    const steers: { revision: number | undefined; scope: readonly string[] | undefined }[] = [];
+    const delivery: RuleSteerDelivery = {
+      requestSteer: async (_sid, _d, _content, metadata) => {
+        steers.push({ revision: metadata?.revision, scope: metadata?.scope });
+        return metadata?.revision === 1 ? "discarded" : "queued";
+      },
+    };
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => [pyRule],
+      catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool,
+    });
+
+    // Defer a.py at revision 1 and b.py at revision 3 because disk temporarily mismatches.
+    writeFileSync(join(root, "a.py"), "tmp\n");
+    writeFileSync(join(root, "b.py"), "tmp\n");
+    await checks.check([{ path: "a.py", language: "python", generatedText: "assert a\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    await checks.check([{ path: "b.py", language: "python", generatedText: "assert b\n", previousText: "" }], 3, "ai-output", "steer", "session");
+    expect(steers).toEqual([]);
+
+    // Disk matches both at turn end: turnEnded runs one combined check across rev 1 and rev 3.
+    writeFileSync(join(root, "a.py"), "assert a\n");
+    writeFileSync(join(root, "b.py"), "assert b\n");
+    await checks.turnEnded();
+
+    // Each file MUST be steered at its own revision (1 for a.py, 3 for b.py), never a.py tagged as rev 3.
+    expect(steers).toEqual([
+      { revision: 1, scope: ["a.py"] },
+      { revision: 3, scope: ["b.py"] },
+    ]);
+
+    // Because a.py's rev 1 steer was discarded while b.py's rev 3 steer was queued, appending to a.py recovers line 1
+    // while appending to b.py does not duplicate-steer line 1.
+    writeFileSync(join(root, "a.py"), "assert a\nok = 1\n");
+    writeFileSync(join(root, "b.py"), "assert b\nok = 1\n");
+    await checks.check([
+      { path: "a.py", language: "python", generatedText: "assert a\nok = 1\n", previousText: "assert a\n" },
+      { path: "b.py", language: "python", generatedText: "assert b\nok = 1\n", previousText: "assert b\n" },
+    ], 4, "ai-output", "steer", "session");
+    expect(steers).toEqual([
+      { revision: 1, scope: ["a.py"] },
+      { revision: 3, scope: ["b.py"] },
+      { revision: 4, scope: ["a.py"] },
+    ]);
+  });
 });

@@ -422,6 +422,46 @@ describe("a session's .rerail runs when the session or its rules change", () => 
     runs[4]!.end(completed([finding("rr-sample-assert", "b.py", 0, 0, 8)]));
     await vi.waitFor(() => expect(steers).toHaveLength(3));
   });
+
+  it("steers files gathered at different revisions at each file's own revision and preserves superseded whole-file bases", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, finished, steers, write } = session([assert], "ai-output");
+
+    // Gather a.py at revision 1 and b.py at revision 3 in one flight.
+    onDisk("rev_a.py", "assert a\n");
+    onDisk("rev_b.py", "assert b\n");
+    write(1, written("rev_a.py", "assert a\n", ""));
+    write(3, written("rev_b.py", "assert b\n", ""));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    runs[0]!.end(completed([
+      finding("rr-sample-assert", "rev_a.py", 0, 0, 8),
+      finding("rr-sample-assert", "rev_b.py", 0, 0, 8),
+    ]));
+    await vi.waitFor(() => expect(steers).toHaveLength(2));
+    expect(steers.map(s => ({ revision: s.metadata?.revision, scope: s.metadata?.scope }))).toEqual([
+      { revision: 1, scope: ["rev_a.py"] },
+      { revision: 3, scope: ["rev_b.py"] },
+    ]);
+
+    // Whole-file flight (previousReadError -> asWritten is true) superseded mid-flight by a normal append:
+    // the superseded flight must end "superseded" with no steer and hand its base to rev 5 so rev 5 reports line 0.
+    onDisk("sup.py", "assert old\n");
+    write(4, { path: "sup.py", language: "python", generatedText: "assert old\n", previousReadError: "uncaptured" });
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    onDisk("sup.py", "assert old\nok = 1\n");
+    write(5, written("sup.py", "assert old\nok = 1\n", "assert old\n"));
+    runs[1]!.end(completed([finding("rr-sample-assert", "sup.py", 0, 0, 10)]));
+    await vi.waitFor(() => expect(finished).toHaveLength(2));
+    expect(finished[1]!.status).toBe("superseded");
+    expect(steers).toHaveLength(2);
+
+    await vi.waitFor(() => expect(runs).toHaveLength(3));
+    runs[2]!.end(completed([finding("rr-sample-assert", "sup.py", 0, 0, 10)]));
+    await vi.waitFor(() => expect(finished).toHaveLength(3));
+    await vi.waitFor(() => expect(steers).toHaveLength(3));
+    expect(finished[2]!.violations?.map(v => v.span?.startLine)).toEqual([0]);
+    expect(steers[2]!.metadata).toMatchObject({ revision: 5, scope: ["sup.py"] });
+  });
 });
 
 describe("an audit's .rerail run", () => {

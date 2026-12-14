@@ -340,12 +340,12 @@ export class RerailLocalChecks {
       }
     }
 
-    const delivery = await this.#steer(check, reported, violations);
+    const deliveries = await this.#steer(check, reported, violations);
     if (check.owner === "session" && !this.#closed) {
       for (const file of steering) {
         if (!steeredPaths.has(file.edit.path)) continue;
         if (this.#newest.get(file.edit.path) !== file.revision) continue;
-        if (delivery === "queued") {
+        if (deliveries.get(file.revision) === "queued") {
           this.#published.set(file.edit.path, { base: file.base, revision: file.revision });
           this.#bases.delete(file.edit.path);
         }
@@ -353,20 +353,45 @@ export class RerailLocalChecks {
     }
   }
 
-  async #steer(check: LocalCheck, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<"queued" | "discarded" | "none" | "failed"> {
+  async #steer(
+    check: LocalCheck,
+    files: readonly Gathered[],
+    violations: readonly CodeRuleViolation[],
+  ): Promise<Map<number, "queued" | "discarded" | "none" | "failed">> {
+    const outcomes = new Map<number, "queued" | "discarded" | "none" | "failed">();
     const steering = files.filter(file => file.mode === "steer");
     const logged = new Set(files.filter(file => file.mode !== "steer").map(file => file.edit.path));
-    const steered = violations.filter(violation => !logged.has(violation.path!));
-    if (check.owner !== "session" || steering.length === 0 || steered.length === 0) return "none";
+    const steered = violations.filter(violation => violation.path !== undefined && !logged.has(violation.path) && steers(violation.mode));
+    if (check.owner !== "session" || steering.length === 0 || steered.length === 0) return outcomes;
     const sourceOf = steerSourceOf(check.rules.map(rule => rule.provenance));
-    const revision = Math.max(...steering.map(file => file.revision));
-    const request = { revision, sourceScope: steering.map(file => file.edit.path), violations: steered, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true, lane: "rr-local" };
-    try {
-      return await deliverSteer(this.#host.steerTarget, request);
-    } catch (error: unknown) {
-      process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-      return "failed";
+    const byRevision = new Map<number, Gathered[]>();
+    for (const file of steering) {
+      if (!steered.some(v => v.path === file.edit.path)) continue;
+      const group = byRevision.get(file.revision) ?? [];
+      group.push(file);
+      byRevision.set(file.revision, group);
     }
+    for (const [revision, group] of [...byRevision.entries()].sort(([a], [b]) => a - b)) {
+      const groupPaths = new Set(group.map(file => file.edit.path));
+      const groupViolations = steered.filter(v => v.path !== undefined && groupPaths.has(v.path));
+      if (groupViolations.length === 0) continue;
+      const request = {
+        revision,
+        sourceScope: group.map(file => file.edit.path),
+        violations: groupViolations,
+        trigger: { kind: "edit" } as const,
+        sourceOf,
+        generatedEdit: true,
+        lane: "rr-local",
+      };
+      try {
+        outcomes.set(revision, await deliverSteer(this.#host.steerTarget, request));
+      } catch (error: unknown) {
+        process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
+        outcomes.set(revision, "failed");
+      }
+    }
+    return outcomes;
   }
 
   #startAudit(files: readonly Gathered[], owner: AuditOwner, rules: readonly RerailRuleEntry[]): string | undefined {
