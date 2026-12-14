@@ -565,10 +565,18 @@ as before with no working-tree changes.
   active Rerail on every catalog load and are never deleted when you change Rerail versions. If an older Rerail cannot
   load a rule file written for a newer version, that rule is skipped under its main checkout's path while the rest keep
   running and its recorded row stays intact.
-- **Database backward compatibility:** Additive tables such as `checkout_rule_files` leave `PRAGMA user_version`
+- **Database backward compatibility:** Additive tables such as `checkout_rule_files` and `checkout_manifests` leave `PRAGMA user_version`
   unchanged, so an older Rerail can still open the database, read and write its own tables, and delete checkouts cleanly
   ([Database compatibility](#database-compatibility)).
-- **Breaking rule-format changes:** When a future release introduces a breaking rule format,
+- **Repository version manifest (`.rerail/rerail.json`):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=0.4.0" }`,
+  beside `.rerail/packs.json`) lets a repository declare the semver range of Rerail core versions its `.rerail/` folder needs
+  (a regular file of at most 16 KiB, never following symlinks). When absent, no version constraint applies, and `rerail update`
+  never creates or edits it. When present and the running Rerail is outside `core`, sessions skip `.rerail/` (`.rerail/rules/`
+  and `.rerail/packs.json` repository packs), `rerail scan` fails, and `rerail packs list` and the dashboard Overview report
+  `"This repository needs Rerail <range> (you have <current>)."` — plus `Run rerail update.` when the running version is older
+  than `<range>`; an invalid or unreadable manifest reports why. Main checkouts' requirements propagate to linked worktrees
+  on older branches (recorded in `checkout_manifests`) while leaving `checkout_rule_files` rows intact.
+- **Breaking rule-format changes (planned):** When a future release introduces a breaking rule format,
   Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command. One
   person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule
   IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git
@@ -578,10 +586,6 @@ as before with no working-tree changes.
   writes), machine-local personal rules are planned to live under `$RERAIL_HOME` using the same `.rerail` folder layout
   and loader (#1608), with upgrades/migrations running automatically on them once on first run if they have not already
   been migrated. Until then, personal library rules remain experimental behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
-- **Repository version floor (planned):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=X" }`,
-  beside `.rerail/packs.json`) lets a repository declare the oldest Rerail its `.rerail/` folder needs. When absent, no
-  floor applies; when present and the running Rerail is older than `core`, sessions skip `.rerail/` and `rerail scan`
-  fails with one actionable message naming `rerail update`.
 - **Verification across releases:** Release journeys (`journeys/flows/update-and-leave.journey.ts`) verify `rerail update`
   across a rolling window of recent published stable releases plus the oldest supported updater release (`0.2.1`),
   checking that updates never touch repository files and keep rules, history, and worktree steering working.

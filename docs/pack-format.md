@@ -1046,11 +1046,12 @@ Core's `v*` release (`release.yml`) is separate.
   of core's: [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), with the two differences the changelog's
   header states. The lead says how many rules it ships and how many start on. Under Added, Changed, Deprecated, Removed,
   Fixed and Security, in that order and leaving out types with no entry, come what changed in its rules since the commit
-  that released its previous version, one entry per rule (each new rule's id, how it starts and its description under
-  Added, those that start on first; those it no longer ships under Removed; those that start differently under
-  Changed), then the changesets' entries in file-name order. A `removed-` changeset opening with a rule replaces that
-  rule's generated entry, so the notes say why it left. Sections already released keep the format they went out in. A pending changeset with no
-  type fails the run, naming the file: one `changeset version` bumps every pack, so no pack can wait for its rename.
+  that released its previous version, one entry per rule (each new rule's id, how it starts and its description, or a
+  conversation rule's title, under Added, those that start on first; those it no longer ships under Removed; those that
+  start differently under Changed), then the changesets' entries in file-name order. A `removed-` changeset opening with
+  a rule replaces that rule's generated entry, so the notes say why it left. Sections already released keep the format
+  they went out in. A pending changeset with no type fails the run, naming the file: one `changeset version` bumps every
+  pack, so no pack can wait for its rename.
 - Its description lists every package and version it releases, with changelog entries, then the checklist to tick
   before merging ([release.md](release.md#before-merging)). Review it like any pull request.
 - A newer push cancels an older run; with nothing releasable, an open Release pull request is closed.
