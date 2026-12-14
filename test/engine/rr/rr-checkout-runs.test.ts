@@ -55,6 +55,19 @@ describe("a session's .rerail runs of one checkout", () => {
     }
   });
 
+  it("has each lane check again, at each read of the rules, an edit none of whose rules ran as each had changed", async () => {
+    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    const local = vi.spyOn(RerailLocalChecks.prototype, "rulesChanged");
+    const resident = vi.spyOn(RerailEditChecks.prototype, "rulesChanged");
+    const runs = checkoutRuns();
+    try {
+      runs.rulesChanged();
+      expect([local.mock.calls.length, resident.mock.calls.length]).toEqual([1, 1]);
+    } finally {
+      await runs.close();
+    }
+  });
+
   it("waits to open for its first run, 5 s at most, while the pool can start that run at once", async () => {
     vi.useFakeTimers();
     // The first run and the check that measures it go on past the wait.

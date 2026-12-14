@@ -17,6 +17,7 @@ import { defaultRerailHome } from "../../../src/engine/index.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { installPackDirectory, removeInstalledPacks, uninstallPack, versionOf } from "../../support/installed-packs.js";
 import { fixturesPath } from "../../support/oracles.js";
+import { droppedSteers } from "../../support/steers.js";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-edit-runs-")));
 /** The fixture pack whose rules `rule` names: three `.rerail` rules, each with the title its pack.json lists. */
@@ -76,15 +77,17 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
     progress: () => undefined,
     interrupt: () => undefined,
   };
+  // The catalog's reading of the rules: a new one each time it reads a changed rule.
+  const catalog = { version: "catalog" };
   const steers: { content: string; metadata: SteerMetadata | undefined }[] = [];
   // The runtime's answers: a steer it discards as it arrives, and the files whose queued steer it dropped since.
-  const runtime = { discard: false, dropped: new Set<string>() };
+  const runtime = { discard: false, drops: droppedSteers() };
   const delivery: RuleSteerDelivery = {
     requestSteer: async (_sessionId, _delivery, content, metadata) => {
       steers.push({ content, metadata });
       return runtime.discard ? "discarded" : "queued";
     },
-    wasUndelivered: (_sessionId, path) => runtime.dropped.has(path),
+    wasUndelivered: runtime.drops.wasUndelivered,
   };
   const slots = new RrRunSlots(runner);
   const queue = new RrRunQueue(at, { deadlineMs: 30_000, quietMs: 1 }, slots);
@@ -92,14 +95,14 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
     sessionId: "session",
     workspaceRoot: at,
     rules: () => rules,
-    catalogRevision: () => "catalog",
+    catalogRevision: () => catalog.version,
     audits,
     steerTarget: { sessionId: "session", delivery, workspaceRoot: at, presentPath: path => path, steerShell: undefined },
     nestedCheckouts: () => [],
     queue,
   });
   const write = (revision: number, ...written: CodeRuleEdit[]) => edits.gather(written, revision, scope, "steer");
-  return { runs, started, finished, steers, edits, write, slots, runtime };
+  return { runs, started, finished, steers, edits, write, slots, runtime, catalog };
 }
 
 const written = (path: string, generatedText = "x = 1\n", previousText?: string): CodeRuleEdit =>
@@ -168,18 +171,25 @@ describe("a session's .rerail runs after its edits", () => {
   });
 
   it("records a run killed past its deadline as a coverage gap of each rule it carried, which fails no audit, saying how to raise the deadline, and runs it no more", async () => {
+    vi.useFakeTimers();
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
     const { runs, finished, steers, write, edits } = session([assert]);
-    write(1, written("a.py"));
-    await vi.waitFor(() => expect(runs).toHaveLength(1));
-    runs[0]!.end({ status: "killed", reason: "deadline", wallMs: 30_000, peakRssBytes: 1, budgets: BUDGETS });
-    await vi.waitFor(() => expect(finished).toHaveLength(1));
-    expect(finished[0]).toMatchObject({ status: "completed", violations: [], failures: [{ ruleId: "rr-sample-assert", code: "budget-exceeded", clauseId: "run", stage: "evaluate" }] });
-    expect(finished[0]!.failures?.[0]?.message).toContain("RERAIL_RR_DEADLINE_MS");
-    edits.turnEnded();
-    await new Promise(resolve => setImmediate(resolve));
-    expect(runs).toHaveLength(1);
-    expect(steers).toEqual([]);
+    try {
+      write(1, written("a.py"));
+      await vi.advanceTimersByTimeAsync(1);
+      runs[0]!.end({ status: "killed", reason: "deadline", wallMs: 30_000, peakRssBytes: 1, budgets: BUDGETS });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finished[0]).toMatchObject({ status: "completed", violations: [], failures: [{ ruleId: "rr-sample-assert", code: "budget-exceeded", clauseId: "run", stage: "evaluate" }] });
+      expect(finished[0]!.failures?.[0]?.message).toContain("RERAIL_RR_DEADLINE_MS");
+      edits.turnEnded();
+      // A run asked for at the turn's end would start once the queue's quiet period of 1 ms has passed.
+      await vi.advanceTimersByTimeAsync(10);
+      expect(runs).toHaveLength(1);
+      expect(steers).toEqual([]);
+    } finally {
+      edits.close();
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -251,7 +261,7 @@ describe("a session's .rerail runs after its edits", () => {
     await vi.waitFor(() => expect(runs).toHaveLength(1));
     runs[0]!.end(completed([finding("rr-sample-assert", "a.py", 1, 6, 14)]));
     await vi.waitFor(() => expect(steers).toHaveLength(1));
-    if (steer === "dropped") runtime.dropped.add("a.py");
+    if (steer === "dropped") runtime.drops.drop(steers[0]!.metadata);
     onDisk("a.py", "x = 1\nassert y\nz = 2\n");
     write(2, written("a.py", "x = 1\nassert y\nz = 2\n", "x = 1\nassert y\n"));
     await vi.waitFor(() => expect(runs).toHaveLength(2));
@@ -287,6 +297,29 @@ describe("a session's .rerail runs after its edits", () => {
     runs[0]!.end(completed([]));
     await vi.waitFor(() => expect(finished).toHaveLength(1));
     expect(finished[0]).toMatchObject({ status: "failed", failures: [{ ruleId: "rr-changed", message: expect.stringContaining(`${library} changed since Rerail read it`) }] });
+  });
+
+  it("runs a gathered edit at the catalog's next reading of its rules, when each had changed since the last one and none ran", async () => {
+    const library = join(root, "reread-lib.rerail");
+    const read = (text: string): RerailRuleEntry => {
+      writeFileSync(library, text);
+      return { ...rule("rr-reread", [{ folder: "", mode: "steer" }]), files: [{ path: library, sha256: createHash("sha256").update(text).digest("hex") }] };
+    };
+    const rules = [read("// as read\n")];
+    writeFileSync(library, "// edited after the read\n");
+    const { runs, finished, write, edits, catalog } = session(rules);
+    write(1, written("a.py"));
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(finished[0]).toMatchObject({ status: "failed", violations: [], failures: [{ ruleId: "rr-reread", code: "adapter-error" }] });
+    expect(finished[0]!.failures?.[0]?.message).toBe(`The .rerail rule was not run: ${library} changed since Rerail read it. It runs again once Rerail reads the rule again.`);
+    rules[0] = read("// edited after the read\n");
+    catalog.version = "reread";
+    edits.rulesChanged();
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    expect(runs[0]!.run.policies).toEqual([policyOf(rules[0])]);
+    runs[0]!.end(completed([]));
+    await vi.waitFor(() => expect(finished).toHaveLength(2));
+    expect(finished[1]).toMatchObject({ status: "completed", failures: [] });
   });
 
   it("checks a rule's files when its run's turn comes: a file edited while the run waits for the slot leaves that rule out", async () => {

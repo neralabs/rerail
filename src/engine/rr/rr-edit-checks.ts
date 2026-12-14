@@ -109,6 +109,12 @@ export class RerailEditChecks {
     this.#owed.repository.turnEnded();
   }
 
+  /** The catalog read the rules: a check none of whose rules ran, each changed since an earlier reading, runs now. */
+  rulesChanged(): void {
+    this.#owed.session.rulesChanged(this.#host.catalogRevision());
+    this.#owed.repository.rulesChanged(this.#host.catalogRevision());
+  }
+
   /**
    * Checks the files of `edits` (each taken by some rule) in the session; resolves once the check is recorded and its
    * steer, if any, delivered. Files whose text on disk is not their edit's go to the runs after edits at once. A
@@ -127,9 +133,15 @@ export class RerailEditChecks {
 
   async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
     const check = this.#begin(written, owner);
-    if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
+    if (check.rules.length === 0) return this.#rulesChangedAll(check);
     const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), fingerprints: ruleSetFingerprints(check.rules) });
     await this.#settle(check, ran);
+  }
+
+  /** Every rule `check` carries changed since the catalog read it: none ran, and its files wait for the catalog's next read. */
+  #rulesChangedAll(check: Check): void {
+    this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
+    this.#owed[check.owner].awaitRules(check.files, this.#host.catalogRevision(), files => this.#runWritten(files, check.owner));
   }
 
   /** The files of `edits` the session could not read, each recorded as a failure to read it, none run. */
@@ -161,8 +173,8 @@ export class RerailEditChecks {
   }
 
   /**
-   * `files` no check reports: a session's go to the runs after edits, which report their lines from here on; the
-   * repository's go nowhere, as no run after edits is the repository's.
+   * `files` whose text on disk is not their edit's: a session's go to the runs after edits, which report their lines
+   * from here on; the repository's go nowhere, as the change that left another text there is checked as one of its own.
    */
   #handOver(files: readonly Gathered[], owner: AuditOwner): void {
     if (owner === "session") this.#host.fallBack(files);
@@ -214,9 +226,18 @@ export class RerailEditChecks {
       this.#owed[check.owner].forget(current);
       this.#finish(check, this.#owed[check.owner].unrun(current, failures));
     } else {
-      this.#handOver(current, check.owner);
       this.#finish(check, { status: outcome.status === "killed" ? "interrupted" : "failed", violations: [], failures });
+      this.#failed(check, current);
     }
+  }
+
+  /**
+   * `current`, whose run failed: a session's go to the runs after edits; the repository's, which no run after edits
+   * takes, are checked again in the session, as `OwedEdits.missed` retries a failure.
+   */
+  #failed(check: Check, current: readonly Gathered[]): void {
+    if (check.owner === "session") return this.#host.fallBack(current);
+    this.#owed.repository.missed(current, "failed", files => this.#runWritten(files, "repository"));
   }
 
   /**

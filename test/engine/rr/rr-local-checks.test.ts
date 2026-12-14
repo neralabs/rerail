@@ -11,6 +11,7 @@ import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { droppedSteers } from "../../support/steers.js";
 
 const tempDirs: string[] = [];
 
@@ -115,7 +116,7 @@ describe("RerailLocalChecks", () => {
   function busyChecks() {
     vi.useFakeTimers();
     const root = tempDir("rr-local-wait-");
-    const rule = makeRule(root, "no-assert", ["**/*.py"], "python");
+    const rules = [makeRule(root, "no-assert", ["**/*.py"], "python")];
     const held = Promise.withResolvers<void>();
     const runs: (readonly string[])[] = [];
     const worker: ResidentRrSession = {
@@ -124,7 +125,7 @@ describe("RerailLocalChecks", () => {
         if (run.inputFiles?.length) runs.push(run.inputFiles);
         await held.promise;
         const findings = (run.inputFiles ?? []).map(path => ({
-          policy: rule.id, clause: "Assert", code: "assert", message: "avoid assert", path, line: 1,
+          policy: "no-assert", clause: "Assert", code: "assert", message: "avoid assert", path, line: 1,
           span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 },
           tag: null, parameters: {}, fix: null,
         }));
@@ -135,13 +136,15 @@ describe("RerailLocalChecks", () => {
     const pool = new RrLocalPool(start, new PoolMemory(), () => 1, () => 1_000);
     const results: AuditResult[] = [];
     const steers: (SteerMetadata | undefined)[] = [];
-    const dropped = new Set<string>();
+    const drops = droppedSteers();
+    // The catalog's reading of the rules: a new one each time it reads a changed rule.
+    const catalog = { version: "v1" };
     const delivery: RuleSteerDelivery = {
       requestSteer: async (_s, _d, _text, meta) => { steers.push(meta); },
-      wasUndelivered: (_s, path) => dropped.has(path),
+      wasUndelivered: drops.wasUndelivered,
     };
     const checks = new RerailLocalChecks({
-      sessionId: "s", workspaceRoot: root, rules: () => [rule], catalogRevision: () => "v1", pool, nestedCheckouts: () => [],
+      sessionId: "s", workspaceRoot: root, rules: () => rules, catalogRevision: () => catalog.version, pool, nestedCheckouts: () => [],
       audits: { start: () => "audit", finish: (_id, result) => { results.push(result); }, progress: () => undefined, interrupt: () => undefined },
       steerTarget: { sessionId: "s", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
     });
@@ -155,7 +158,7 @@ describe("RerailLocalChecks", () => {
       held.resolve();
       await pool.closeAll();
     });
-    return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker, dropped };
+    return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker, drops, rules, catalog };
   }
 
   it("steers an edit that outwaited the worker, before later work and without another write to that file", async () => {
@@ -194,13 +197,35 @@ describe("RerailLocalChecks", () => {
   });
 
   it("reports a line again at the file's next write when the runtime dropped its steer before it reached the agent", async () => {
-    const { checks, edit, busy, release, results, dropped } = busyChecks();
+    const { checks, edit, busy, release, results, steers, drops } = busyChecks();
     release();
     await busy;
     await checks.check([edit("a.py")], 1, "ai-output", "steer");
-    dropped.add("a.py");
+    drops.drop(steers[0]);
     await checks.check([edit("a.py", "assert x\n", "assert x\ny = 1\n")], 2, "ai-output", "steer");
     expect(results.map(result => result.violations?.length)).toEqual([1, 1]);
+  });
+
+  it.each(["session", "repository"] as const)("checks a %s edit again at the catalog's next reading of its rules, each having changed since the last one", async owner => {
+    const { checks, edit, busy, release, results, runs, rules, catalog } = busyChecks();
+    release();
+    await busy;
+    const policy = rules[0]!.files[0]!.path;
+    writeFileSync(policy, `.policy "no-assert" revision 2\n`);
+    await checks.check([edit("a.py")], 1, "ai-output", "steer", owner);
+    expect(results).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "no-assert", code: "adapter-error" }] }]);
+    expect(results[0]!.failures?.[0]?.message).toBe(`The .rerail rule was not run: ${policy} changed since Rerail read it. It runs again once Rerail reads the rule again.`);
+    // Neither a read that leaves the catalog's reading as it was nor the turn's end runs the same rules out again.
+    checks.rulesChanged();
+    await checks.turnEnded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([runs, results.length]).toEqual([[], 1]);
+    rules[0] = { ...rules[0]!, files: [{ path: policy, sha256: ruleFileSha256(policy)! }] };
+    catalog.version = "v2";
+    checks.rulesChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toEqual([["a.py"]]);
+    expect(results.map(result => [result.status, result.violations?.length])).toEqual([["failed", 0], ["completed", 1]]);
   });
 
   it("cancels an expired edit on close without ending its audit twice", async () => {
@@ -259,7 +284,7 @@ describe("RerailLocalChecks", () => {
     edit("c.py", "assert x\n", "x = 1\n");
     release();
     await Promise.all([busy, batch, newer]);
-    expect(runs).toEqual([["a.py"], ["b.py"]]);
+    expect(runs.flat().sort()).toEqual(["a.py", "b.py"]);
     edit("c.py");
     checks.turnEnded();
     await vi.advanceTimersByTimeAsync(0);

@@ -130,6 +130,13 @@ export class RerailLocalChecks {
     return this.#runWritten(ready, "session");
   }
 
+  /** The catalog read the rules: an edit none of whose rules ran, each changed since an earlier reading, is checked now. */
+  rulesChanged(): void {
+    if (this.#closed) return;
+    this.#owed.session.rulesChanged(this.#host.catalogRevision());
+    this.#owed.repository.rulesChanged(this.#host.catalogRevision());
+  }
+
   /**
    * Primes and measures the checkout's active file-local rule set in the shared pool (`RrLocalPool.warm`): deduplicated
    * across sessions and checkouts, reading no files, and never queuing behind busy workers.
@@ -165,7 +172,7 @@ export class RerailLocalChecks {
     const matching = this.#host.rules().filter(rule => isOn(rule) && written.some(file => takes(rule, file.edit.path)));
     if (matching.length === 0) return;
     const check = this.#begin(written, owner, matching);
-    if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
+    if (check.rules.length === 0) return this.#rulesChangedAll(check);
     const outcome = await this.#host.pool.run({
       root: this.#host.workspaceRoot,
       policies: rrRunPolicies(check.rules),
@@ -174,6 +181,12 @@ export class RerailLocalChecks {
       signal: check.controller.signal,
     }, () => this.#queuedEdit(check));
     if (outcome.status !== "waited") await this.#settle(check, outcome);
+  }
+
+  /** Every rule `check` carries changed since the catalog read it: none ran, and its files wait for the catalog's next read. */
+  #rulesChangedAll(check: LocalCheck): void {
+    this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
+    this.#owed[check.owner].awaitRules(check.files, this.#host.catalogRevision(), files => this.#runWritten(files, check.owner));
   }
 
   #queuedEdit(check: LocalCheck): RrLocalEdit {
