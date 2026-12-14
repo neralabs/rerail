@@ -1,4 +1,5 @@
 .policy "ruff-pt011-pytest-raises-too-broad" revision 2
+.engine "0.3.0"
 .description "Constrain pytest.raises for broad exceptions such as ValueError or OSError with a message match or a more specific exception; otherwise unrelated errors also pass."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-pt021-pytest-fixture-finalizer-callback" revision 2
+.engine "0.3.0"
 .description "Prefer a yield with the cleanup after it over a finalizer callback in a pytest fixture; reserve the callback for fixtures that build resources on demand."
 .language python
 .mode steer

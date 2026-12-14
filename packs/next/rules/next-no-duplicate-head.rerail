@@ -1,4 +1,5 @@
 .policy "next-no-duplicate-head" revision 3
+.engine "0.3.0"
 .description "Keep a single Head element in a custom Next.js Document's render output; duplicate heads produce unexpected markup."
 .language typescript
 .mode steer

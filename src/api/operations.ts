@@ -31,6 +31,8 @@ import { ApiError, defineOperation, experimentalSummary, writtenWhenFree, type O
 import { mergeAssistOperations } from "./merge-assist-operations.js";
 import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyCheckout, historyScope, repositoryOperations, resolveTarget, turnedOffRuleCount, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
+import { VIOLATION_OUTCOMES } from "../engine/audit/audit-store.js";
+import { violationOutcomeQuery } from "../runtime/session-store.js";
 import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
 /** How many of a session's `source-discovery-gap` places `sessions_get` lists: what the dashboard shows of them. */
@@ -983,19 +985,21 @@ export const operations: readonly Operation[] = [
       ruleId: z.string().min(1).optional().describe("Restrict to one rule id."),
       sessionId: z.string().min(1).optional().describe("Restrict to one session: its own audits, and the ties it is a claimant of."),
       attribution: z.enum(AUDIT_ATTRIBUTIONS).optional().describe("Restrict to audits of this attribution; unattributed lists what the rules' figures leave out."),
+      outcome: z.enum(VIOLATION_OUTCOMES).optional().describe("Restrict to Log only, Steered but not declined, or Declined. Omit for every outcome."),
       ...checkoutHistoryFilter,
     }).strict(),
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
     handler: (stores, input, caller) => {
       const scope = historyScope(stores, caller, input.repository);
       const checkout = historyCheckout(stores, caller, input.checkout);
-      const page = stores.audits.listViolationHistory(violationHistoryQuery({ ...input, checkout }), scope);
+      const sessionId = input.sessionId?.trim() || undefined;
+      const page = stores.audits.listViolationHistory({ ...violationHistoryQuery({ ...input, sessionId, checkout }), ...violationOutcomeQuery(input) }, scope);
       const findings = page.violations.flatMap(entry => entry.findings);
       const shown = [...new Set(page.violations.map(entry => entry.auditId))];
       const { hostOf, inScope } = scopedSessions(stores, scope);
       const { claimants, elsewhere } = scopedClaimants(stores, [...new Set(findings.map(finding => finding.auditId))], inScope);
       // A session of another repository marks nothing here either, when the read names it.
-      const sessionIds = input.sessionId !== undefined && !inScope(input.sessionId) ? [] : steeredSessions(findings, claimants, input.sessionId);
+      const sessionIds = sessionId !== undefined && !inScope(sessionId) ? [] : steeredSessions(findings, claimants, sessionId);
       const record = violationRecord({
         view: violationView(caller),
         roots: stores.audits.workspaceRoots(shown),

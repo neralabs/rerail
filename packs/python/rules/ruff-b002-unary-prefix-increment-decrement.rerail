@@ -1,4 +1,5 @@
 .policy "ruff-b002-unary-prefix-increment-decrement" revision 2
+.engine "0.3.0"
 .description "Don't write a doubled plus or minus prefix to increment or decrement a value; Python has no such operators, so the value is left unchanged."
 .language python
 .mode steer

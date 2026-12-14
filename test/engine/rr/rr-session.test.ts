@@ -1,7 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { removeWithRetry } from "../../../src/engine/file-replace.js";
 import { rrBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import { RR_CHILDREN_FOLDER } from "../../../src/engine/rr/rr-child-process.js";
 import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
@@ -112,6 +114,24 @@ describe("a checkout's resident .rerail session", () => {
       expect(sessionDirectories()).toEqual([]);
     } finally {
       await session.close();
+    }
+  });
+
+  it("rejects an older engine without retireOutput before it takes a run", async () => {
+    const engine = join(temporary, "older.cjs");
+    writeFileSync(engine, 'exports.RrSession = class { run() { throw new Error("took a run"); } };\n');
+    vi.stubEnv("RERAIL_ENGINE_PATH", engine);
+    try {
+      const session = new RrSession(rrBudgets());
+      try {
+        expect(await session.run(root, { policies: [] }, 10_000)).toMatchObject({
+          status: "failed", message: expect.stringContaining("retireOutput"),
+        });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
@@ -260,6 +280,88 @@ describe("a checkout's resident .rerail session", () => {
       await expect.poll(() => outputs()).toHaveLength(1);
     } finally {
       await Promise.all([session.close(), ...fresh.map(each => each.close())]);
+    }
+  });
+
+  it("stops hiding files under retired outputs even when repeated removals fail", { timeout: 60_000 }, async () => {
+    const checkout = join(temporary, "failed-removals");
+    mkdirSync(checkout);
+    writeFileSync(join(checkout, "edit.py"), "shout(1)\n");
+    const retired: string[] = [];
+    const session = new RrSession(rrBudgets(), undefined, {
+      removeOutput: async path => {
+        retired.push(path);
+        throw new Error("folder is held");
+      },
+    });
+    try {
+      for (let i = 0; i < 3; i++) {
+        const result = await session.run(checkout, { policies: [policy], inputFiles: ["edit.py"] }, 10_000);
+        expect(result).toMatchObject({ status: "completed", failures: [], findings: [{ path: "edit.py" }] });
+      }
+      session.forget(checkout);
+      await expect.poll(() => retired, { timeout: 10_000 }).toHaveLength(3);
+      expect(new Set(retired).size).toBe(3);
+      // A listing skips the engine's own directories. Mark each nested output and list from above it.
+      for (const path of retired) {
+        const image = readdirSync(path, { recursive: true, encoding: "utf8" }).find(file => file.endsWith("outputs.rro"));
+        if (image === undefined) throw new Error("missing rule output");
+        const marker = join(dirname(image), "visible.py");
+        writeFileSync(join(path, marker), "x = 1\n");
+        const listed = await session.run(path, { policies: [] }, 10_000);
+        expect(listed).toMatchObject({ status: "completed", failures: [], paths: expect.arrayContaining([marker.replaceAll("\\", "/")]) });
+      }
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("checks another file while removal is pending and reuses a clean output on the third check", { timeout: 60_000 }, async () => {
+    const checkout = join(temporary, "held-output");
+    mkdirSync(checkout);
+    writeFileSync(join(checkout, "bad.py"), "shout(1)\n");
+    writeFileSync(join(checkout, "clean.py"), "x = 1\n");
+    const held = Promise.withResolvers<string>();
+    const unlocked = Promise.withResolvers<void>();
+    const retired = new Set<string>();
+    const cleaned: string[] = [];
+    let removal: Promise<void> | undefined;
+    let fd: number | undefined;
+    const session = new RrSession(rrBudgets(), undefined, {
+      removeOutput: path => {
+        retired.add(path);
+        if (removal !== undefined) return removeWithRetry(path).then(() => { cleaned.push(path); });
+        const wait = () => {
+          held.resolve(path);
+          return unlocked.promise;
+        };
+        // Unix can unlink an open file. Pause before removal there, and at the first real retry on Windows.
+        if (process.platform !== "win32") return removal = wait().then(() => removeWithRetry(path));
+        fd = openSync(join(path, "held"), constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | 0x10000000);
+        return removal = removeWithRetry(path, { sleep: wait });
+      },
+    });
+    const run = (file: string) => session.run(checkout, { policies: [policy], inputFiles: [file] }, 20_000);
+    const clean = { status: "completed", paths: ["clean.py"], findings: [], failures: [] };
+    try {
+      expect(await run("bad.py")).toMatchObject({ status: "completed", findings: [{ path: "bad.py" }], failures: [] });
+      try {
+        const checked = Promise.all([held.promise, run("clean.py")]);
+        expect(await Promise.race([checked, setTimeout(10_000, "waiting for removal", { ref: false })]))
+          .toMatchObject([expect.any(String), clean]);
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+        unlocked.resolve();
+      }
+      const old = await held.promise;
+      await removal;
+      expect(existsSync(old)).toBe(false);
+      cleaned.push(old);
+      expect(await run("clean.py")).toMatchObject(clean);
+      expect(retired.size).toBe(2);
+      expect(cleaned.filter(existsSync)).toHaveLength(1);
+    } finally {
+      await session.close();
     }
   });
 

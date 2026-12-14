@@ -1,4 +1,5 @@
 .policy "ruff-sim212-if-expr-with-twisted-arms" revision 2
+.engine "0.3.0"
 .description "Swap the arms of a conditional expression that tests not x and falls back to x, so the test reads x without the negation."
 .language python
 .mode steer

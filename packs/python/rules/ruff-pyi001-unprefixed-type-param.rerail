@@ -1,4 +1,5 @@
 .policy "ruff-pyi001-unprefixed-type-param" revision 2
+.engine "0.3.0"
 .description "Start the names of TypeVar, ParamSpec and TypeVarTuple variables in stub files with an underscore, so the stub does not export them."
 .language python
 .mode steer

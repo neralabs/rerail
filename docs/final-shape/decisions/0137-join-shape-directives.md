@@ -83,3 +83,22 @@ The DP never had this rule. Greedy already avoided every cross product (`disconn
 - lowering errors;
 - the guard: with `pv`'s delta driving and `posarg` unsized, `retparam` waits for `posarg`. With the guard off,
   the order is `pv, retparam, cfn, posarg`, O125's.
+
+## Amendment (2026-12-02): a `bound` wait holds back only the literals that read its variables
+
+`.shape B bound x` held back every literal of `B`, whether it read `x` or not. A rule that reads one relation
+twice could not hold back one read: `public_candidate` (the data layer's `internal_dead_code.rerail`) reads
+`declarations` for the class, by its id `c`, and for each method, by its module. `.shape declarations bound id`
+also held back the class's read, which has no `id`, and the only orders left crossed `decl_class` in early.
+
+Now a `bound` wait holds back a literal of `B` only for the variables that literal reads; a literal that reads
+none of them is not held back. `.shape B after A` is unchanged. The check at lowering is unchanged: a variable that
+none of the head's rules has is still an error.
+
+The directive there holds the method's read until `decl_class` binds its `id`: 160 K rows against 555 K. Its cause,
+as this decision asks, is fixed in the planner, not hidden by it: a slow line put on a runner-up priced under its
+order's last cut alone (Q80, `joins::UnderOrder`, 40bb2c2d9a). Profiled runs now report the directive as no longer
+needed. It stays as a guard against that path coming back.
+
+Test: `plan::tests::a_bound_directive_holds_back_only_the_reads_of_its_variables` (`public_candidate`'s shape in
+small, led by `hierarchy`'s delta: before, `h, dc, d(c), d(id)`, `dc` crossed in; now `h, d(c), dc, d(id)`).

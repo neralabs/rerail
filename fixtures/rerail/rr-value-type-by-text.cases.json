@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/vtype.rerail",
+      "content": ".decl bad_int(n: node)\nbad_int(n) :- value(n, v), value_type(v, \"int\").\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/vtype-ok.rerail",
+      "content": ".decl ok_int(n: node)\nok_int(n) :- value_type_of(n, \"int\").\n"
+    }
+  ]
+}

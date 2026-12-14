@@ -1,4 +1,5 @@
 .policy "ruff-pyi020-quoted-annotation-in-stub" revision 2
+.engine "0.3.0"
 .description "Write type annotations in stub files without quotes; stubs resolve forward references natively, so quotes are never needed."
 .language python
 .mode steer
@@ -45,8 +46,12 @@ parsed_within(s, q) :- parsed_within(s, p), quoted(p), parsed_within(p, q).
 //   - Bare: the "python" guest parses the value as a module, which refuses a leading indent and two lines; one
 //     expression statement, comments and `\` line continuations aside, is what Ruff's expression mode takes
 //     (`'''\\` / `list[int]'''`: the value is a continuation, then `list[int]`).
+.decl triple_text(s: node, x: symbol)
+triple_text(s, cat("(", cat(v, "\n)"))) :- quoted(s), triple(s), !escaped(s), !blank_triple(s), str(s, v).
 .decl parses(s: node)
-parses(s) :- quoted(s), triple(s), !escaped(s), parsed(s, "annotation", _), !blank_triple(s).
+parses(s) :- quoted(s), triple(s), !escaped(s), !blank_triple(s), parsed(s, "annotation", _).
+parses(s) :- triple_text(s, x), parse_of(x, "python", t), tape_of(d, t), node(d, m, "module", _, _),
+    child(m, e, _), kind(e, "expression_statement").
 parses(s) :- quoted(s), parsed(s, "python", m),
     count : { child(m, x, _), !kind(x, "comment"), !kind(x, "line_continuation") } = 1,
     child(m, e, _), kind(e, "expression_statement"), child(e, v, 0), !kind(v, "assignment"),

@@ -68,32 +68,32 @@
 .violation QueryInLoop(at: node, call: symbol, list: symbol, l: number, fix: symbol) "`{call}(…)` runs once per item of `{list}` (the loop at line {l}): N database round trips for N items (the n+1 problem), and when the calls run together under `Promise.all` they queue for the connection pool until requests fail with P2024. {fix} Leave it when the list is small and bounded by the code (a handful of fixed items), or when each iteration must see the previous one's write or must run one at a time on purpose (a job that processes rows singly with its own error handling)."
 QueryInLoop(q, call, lt, l, fix) :- prq_report(q, it), callee(q, m), text(m, call), text(it, lt), line(it, l),
     prq_query(q, op, s, w), prq_fix(op, fix), docof(q, d), !prq_offline_doc(d), doc(d, p, _), !prq_offline_path(p),
-    pcg_holds(p, s, w), prq_live(p).
+    pcg_holds(d, s, w), prq_live(p).
 
 // prq_offline_doc(d): d runs outside the app's request and job paths by its shape. A file that exports nothing and
 // calls a function of its own at its top level (`main()`, `main().catch(…)`, `(async () => …)()`) is a script run on
 // its own; a module exporting a function `up` is a migration (knex, Kysely, umzug, TypeORM and MikroORM migrations
 // export `up`), which runs once per database.
-.decl prq_offline_doc(d: number)
+.decl prq_offline_doc(d: doc)
 prq_offline_doc(d) :- prq_sdoc(d), !prq_exports(d), prq_top_called(d).
 prq_offline_doc(d) :- prq_sdoc(d), kind(e, "export_statement"), docof(e, d), field(e, "declaration", dc),
     ((kind(dc, "function_declaration"), field(dc, "name", nm)) ;
      (kind(dc, "lexical_declaration"), child(dc, v, _), kind(v, "variable_declarator"), field(v, "name", nm))),
     text(nm, "up").
-.decl prq_doc(d: number)
+.decl prq_doc(d: doc)
 prq_doc(d) :- prq_report(q, _), docof(q, d).
 // prq_sdoc(d): the documents whose shape is asked: those with a finding, and those importing a module of the run.
-.decl prq_sdoc(d: number)
+.decl prq_sdoc(d: doc)
 prq_sdoc(d) :- prq_doc(d).
 prq_sdoc(d) :- prq_imp_doc(d).
 // prq_exports(d): d exports something (`export …`, `module.exports`, `exports.x =`).
-.decl prq_exports(d: number)
+.decl prq_exports(d: doc)
 prq_exports(d) :- prq_sdoc(d), kind(e, "export_statement"), docof(e, d).
 prq_exports(d) :- prq_sdoc(d), kind(m, "member_expression"), docof(m, d), field(m, "object", o), text(o, x),
     (x = "module" ; x = "exports"), field(a, "left", l), kind(a, "assignment_expression"), (l = m ; within(m, l)).
 // prq_top_called(d): d calls, at its top level, a function it declares (`function main() {}` or
 // `const main = async () => {}`), or an IIFE.
-.decl prq_top_called(d: number)
+.decl prq_top_called(d: doc)
 prq_top_called(d) :- prq_sdoc(d), kind(c, "call_expression"), docof(c, d), field(c, "function", cf), deparen(cf, id),
     kind(id, "identifier"), ref_site(id, s), prq_fn_site(s), nearest(c, p, fn_scope), kind(p, "program").
 prq_top_called(d) :- prq_sdoc(d), kind(c, "call_expression"), docof(c, d), field(c, "function", cf), deparen(cf, f),
@@ -107,52 +107,52 @@ prq_offline_path(p) :- doc(_, p, _),
     match("(?:.*/)?(?:seed\\.[^/]*|[^/]*-seed\\.[^/]*|seed-[^/]*(?:/.*)?|(?:seed|seeds|seeders|scripts|migrations)/.*)", p).
 // The modules only offline files import: a backfill exported from a module of the app and run from the seed
 // (`import { backfill } from "./migration"` in `prisma/seed.ts`) runs once per deploy, outside the request and job
-// paths. prq_imp(p, s, k): the file at path p imports specifier s (an import, a re-export, `import(…)`,
+// paths. prq_imp(d, p, s, k): document d at path p imports specifier s (an import, a re-export, `import(…)`,
 // `require(…)`), a relative or `@/`-style one; k is "offline" when p is a seed, script or migration (by its path or
 // prq_offline_doc's shape), else "app".
-.decl prq_imp_src(d: number, s: symbol)
+.decl prq_imp_src(d: doc, s: symbol)
 prq_imp_src(d, s) :- (kind(i, "import_statement") ; kind(i, "export_statement")), field(i, "source", src),
     str(src, s), docof(i, d).
 prq_imp_src(d, s) :- kind(c, "call_expression"), field(c, "function", f),
     (kind(f, "import") ; (kind(f, "identifier"), text(f, "require"))), call_arg(c, a, 0), str(a, s), docof(c, d).
-.decl prq_imp_spec(d: number, s: symbol)
+.decl prq_imp_spec(d: doc, s: symbol)
 prq_imp_spec(d, s) :- prq_imp_src(d, s), (prefix(".", s) ; match("[@~#]/.+", s) ; match("@[^/]+/[^/]+/.+", s)).
-.decl prq_imp_doc(d: number)
+.decl prq_imp_doc(d: doc)
 prq_imp_doc(d) :- prq_imp_spec(d, _).
-.decl prq_imp_kind(d: number, k: symbol)
+.decl prq_imp_kind(d: doc, k: symbol)
 prq_imp_kind(d, "offline") :- prq_imp_doc(d), doc(d, p, _), prq_offline_path(p).
 prq_imp_kind(d, "offline") :- prq_imp_doc(d), prq_offline_doc(d).
 prq_imp_kind(d, "app") :- prq_imp_doc(d), doc(d, p, _), !prq_offline_path(p), !prq_offline_doc(d).
-.decl prq_imp(p: symbol, s: symbol, k: symbol)
-prq_imp(p, s, k) :- prq_imp_spec(d, s), prq_imp_kind(d, k), doc(d, p, _).
-// prq_mod(f): the file at path f has a finding.
-.decl prq_mod(f: symbol)
-prq_mod(f) :- prq_doc(d), doc(d, f, _).
+.decl prq_imp(d: doc, p: symbol, s: symbol, k: symbol)
+prq_imp(d, p, s, k) :- prq_imp_spec(d, s), prq_imp_kind(d, k), doc(d, p, _).
+// prq_mod(d, f): document d at path f has a finding.
+.decl prq_mod(d: doc, f: symbol)
+prq_mod(d, f) :- prq_doc(d), doc(d, f, _).
 // prq_used(f, k): a file of kind k imports the file at path f, resolved by paths as pcg_target resolves (relative,
 // `@/x`, `~/x`, `#/x` by the path's end, `@scope/pkg/x`), with an extension written as `.js` read as `.ts` too.
 .decl prq_used(f: symbol, k: symbol) cross_file
-prq_used(f, k) :- prq_imp(p, s, k), prefix(".", s), b = @join(@dir(p), s), prq_ext(b, f), prq_mod(f).
-prq_used(f, k) :- prq_imp(p, s, k), match("[@~#]/(?<r>.+)", s), prq_ext(cat("/", r), t), prq_mod(f),
+prq_used(f, k) :- prq_imp(d, p, s, k), prefix(".", s), b = @join(@dir(p), s), prq_ext(d, b, f), prq_mod(_, f).
+prq_used(f, k) :- prq_imp(d, _, s, k), match("[@~#]/(?<r>.+)", s), prq_ext(d, cat("/", r), t), prq_mod(_, f),
     (suffix(t, f) ; t = cat("/", f)).
-prq_used(f, k) :- prq_imp(p, s, k), match("@[^/]+/(?<g>[^/]+)/(?<r>.+)", s), prq_mod(f),
-    (prq_ext(cat("/", g, "/", r), t) ; prq_ext(cat("/", g, "/src/", r), t)), suffix(t, f).
-// prq_ext(b, f): f is a file path specifier path b may name: b with an extension or an index, b itself, or b's
-// `.js`/`.mjs`/`.cjs` as `.ts`/`.tsx`/`.mts`/`.cts`.
-.decl prq_ext(b: symbol, f: symbol)
-prq_ext(b, cat(b, e)) :- prq_spec_path(b), pcg_ext(e).
-prq_ext(b, b) :- prq_spec_path(b).
-prq_ext(b, cat(x, ".ts")) :- prq_spec_path(b), match("(?<x>.*)\\.(?:js|jsx)", b).
-prq_ext(b, cat(x, ".tsx")) :- prq_spec_path(b), match("(?<x>.*)\\.(?:js|jsx)", b).
-prq_ext(b, cat(x, ".mts")) :- prq_spec_path(b), match("(?<x>.*)\\.mjs", b).
-prq_ext(b, cat(x, ".cts")) :- prq_spec_path(b), match("(?<x>.*)\\.cjs", b).
-.decl prq_spec_path(b: symbol)
-prq_spec_path(b) :- prq_imp(p, s, _), prefix(".", s), b = @join(@dir(p), s).
-prq_spec_path(cat("/", r)) :- prq_imp(_, s, _), match("[@~#]/(?<r>.+)", s).
-prq_spec_path(cat("/", g, "/", r)) :- prq_imp(_, s, _), match("@[^/]+/(?<g>[^/]+)/(?<r>.+)", s).
-prq_spec_path(cat("/", g, "/src/", r)) :- prq_imp(_, s, _), match("@[^/]+/(?<g>[^/]+)/(?<r>.+)", s).
+prq_used(f, k) :- prq_imp(d, _, s, k), match("@[^/]+/(?<g>[^/]+)/(?<r>.+)", s), prq_mod(_, f),
+    (prq_ext(d, cat("/", g, "/", r), t) ; prq_ext(d, cat("/", g, "/src/", r), t)), suffix(t, f).
+// prq_ext(d, b, f): f is a file path specifier path b in document d may name: b with an extension or an index, b
+// itself, or b's `.js`/`.mjs`/`.cjs` as `.ts`/`.tsx`/`.mts`/`.cts`.
+.decl prq_ext(d: doc, b: symbol, f: symbol)
+prq_ext(d, b, cat(b, e)) :- prq_spec_path(d, b), pcg_ext(e).
+prq_ext(d, b, b) :- prq_spec_path(d, b).
+prq_ext(d, b, cat(x, ".ts")) :- prq_spec_path(d, b), match("(?<x>.*)\\.(?:js|jsx)", b).
+prq_ext(d, b, cat(x, ".tsx")) :- prq_spec_path(d, b), match("(?<x>.*)\\.(?:js|jsx)", b).
+prq_ext(d, b, cat(x, ".mts")) :- prq_spec_path(d, b), match("(?<x>.*)\\.mjs", b).
+prq_ext(d, b, cat(x, ".cts")) :- prq_spec_path(d, b), match("(?<x>.*)\\.cjs", b).
+.decl prq_spec_path(d: doc, b: symbol)
+prq_spec_path(d, b) :- prq_imp(d, p, s, _), prefix(".", s), b = @join(@dir(p), s).
+prq_spec_path(d, cat("/", r)) :- prq_imp(d, _, s, _), match("[@~#]/(?<r>.+)", s).
+prq_spec_path(d, cat("/", g, "/", r)) :- prq_imp(d, _, s, _), match("@[^/]+/(?<g>[^/]+)/(?<r>.+)", s).
+prq_spec_path(d, cat("/", g, "/src/", r)) :- prq_imp(d, _, s, _), match("@[^/]+/(?<g>[^/]+)/(?<r>.+)", s).
 // prq_live(f): the file at path f runs in the app: nothing offline imports it, or an app file does.
-.decl prq_live(f: symbol) cross_file
-prq_live(f) :- prq_mod(f), !prq_used(f, "offline").
+.decl prq_live(f: symbol) cross_file staged
+prq_live(f) :- prq_mod(_, f), !prq_used(f, "offline").
 prq_live(f) :- prq_used(f, "app").
 
 .decl prq_fn_site(s: node)
@@ -422,30 +422,31 @@ pcg_prisma_spec(sp) :- import_binding(sp, _, s, _), match("(?i)(?:.*/)?[^/]*pris
 .decl pcg_other_spec(sp: node)
 pcg_other_spec(sp) :- import_binding(sp, _, s, _),
     match("(?:drizzle-orm|kysely|knex|typeorm|sequelize|sequelize-typescript|mongoose|objection|@mikro-orm/[^/]+)(?:/.*)?", s).
-// pcg_mod(f, w): the file at path f makes a PrismaClient or imports a Prisma module (w = "prisma"), or imports
+// pcg_mod(d, f, w): document d at path f makes a PrismaClient or imports a Prisma module (w = "prisma"), or imports
 // another ORM (w = "other").
-.decl pcg_mod(f: symbol, w: symbol)
-pcg_mod(f, "prisma") :- kind(n, "new_expression"), field(n, "constructor", c), text(c, "PrismaClient"), docof(n, d),
+.decl pcg_mod(d: doc, f: symbol, w: symbol)
+pcg_mod(d, f, "prisma") :- kind(n, "new_expression"), field(n, "constructor", c), text(c, "PrismaClient"), docof(n, d),
     doc(d, f, _).
-pcg_mod(f, "prisma") :- pcg_prisma_spec(sp), docof(sp, d), doc(d, f, _).
-pcg_mod(f, "other") :- pcg_other_spec(sp), docof(sp, d), doc(d, f, _).
-// pcg_target(p, s, w): specifier s, imported by the file at path p, names a file of the run that is a pcg_mod of
-// kind w: relative to p, or `@/x`, `~/x`, `#/x` matched by the path's end (tsconfig `paths` are not read), or
-// `@scope/pkg/x` as /pkg/x or /pkg/src/x. It pairs two files, by their paths alone (decision 0677).
-.decl pcg_spec(p: symbol, s: symbol)
-pcg_spec(p, s) :- pcg_client(r, s, _), s != "", docof(r, d), doc(d, p, _).
-.decl pcg_target(p: symbol, s: symbol, w: symbol) cross_file
-pcg_target(p, s, w) :- pcg_spec(p, s), prefix(".", s), b = @join(@dir(p), s), pcg_ext(e), pcg_mod(cat(b, e), w).
-pcg_target(p, s, w) :- pcg_spec(p, s), match("[@~#]/(?<r>.+)", s), pcg_ext(e), t = cat("/", r, e), pcg_mod(f, w),
+pcg_mod(d, f, "prisma") :- pcg_prisma_spec(sp), docof(sp, d), doc(d, f, _).
+pcg_mod(d, f, "other") :- pcg_other_spec(sp), docof(sp, d), doc(d, f, _).
+.decl pcg_doc_path(d: doc, p: symbol)
+pcg_doc_path(d, p) :- doc(d, p, _).
+// pcg_target(d, s, w): specifier s, imported by document d, names a file of the run that is a pcg_mod of kind w:
+// relative to d's path, or `@/x`, `~/x`, `#/x` matched by the path's end (tsconfig `paths` are not read), or
+// `@scope/pkg/x` as /pkg/x or /pkg/src/x.
+.decl pcg_spec(d: doc, p: symbol, s: symbol)
+pcg_spec(d, p, s) :- pcg_client(r, s, _), s != "", docof(r, d), doc(d, p, _).
+.decl pcg_target(d: doc, s: symbol, w: symbol) cross_file
+pcg_target(d, s, w) :- pcg_spec(d, p, s), prefix(".", s), b = @join(@dir(p), s), pcg_ext(e), pcg_mod(_, cat(b, e), w).
+pcg_target(d, s, w) :- pcg_spec(d, _, s), match("[@~#]/(?<r>.+)", s), pcg_ext(e), t = cat("/", r, e), pcg_mod(_, f, w),
     (suffix(t, f) ; f = cat(r, e)).
-pcg_target(p, s, w) :- pcg_spec(p, s), match("@[^/]+/(?<k>[^/]+)/(?<r>.+)", s), pcg_ext(e), pcg_mod(f, w),
+pcg_target(d, s, w) :- pcg_spec(d, _, s), match("@[^/]+/(?<k>[^/]+)/(?<r>.+)", s), pcg_ext(e), pcg_mod(_, f, w),
     (suffix(cat("/", k, "/", r, e), f) ; suffix(cat("/", k, "/src/", r, e), f)).
-// pcg_holds(p, s, w): what pcg_client asks of specifier s holds for the file at path p (w: "" always, "!other",
-// "prisma"). The importing file's finding reads it at its own path.
-.decl pcg_holds(p: symbol, s: symbol, w: symbol) cross_file
-pcg_holds(p, "", "") :- doc(_, p, _).
-pcg_holds(p, s, "!other") :- pcg_spec(p, s), !pcg_target(p, s, "other").
-pcg_holds(p, s, "prisma") :- pcg_target(p, s, "prisma"), !pcg_target(p, s, "other").
+// pcg_holds(d, s, w): what pcg_client asks of specifier s holds for document d (w: "" always, "!other", "prisma").
+.decl pcg_holds(d: doc, s: symbol, w: symbol) cross_file staged
+pcg_holds(d, "", "") :- pcg_doc_path(d, _).
+pcg_holds(d, s, "!other") :- pcg_spec(d, _, s), !pcg_target(d, s, "other").
+pcg_holds(d, s, "prisma") :- pcg_target(d, s, "prisma"), !pcg_target(d, s, "other").
 .decl pcg_ext(e: symbol)
 pcg_ext(".ts"). pcg_ext(".tsx"). pcg_ext(".js"). pcg_ext(".jsx"). pcg_ext(".mts"). pcg_ext(".mjs").
 pcg_ext("/index.ts"). pcg_ext("/index.tsx"). pcg_ext("/index.js").

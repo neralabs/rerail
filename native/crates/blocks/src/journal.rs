@@ -1,11 +1,15 @@
-//! A `Journal` block: a wave's writes, in a file (decision 0260 §8). Writers copy finished ranges in at once
-//! (allocation is atomic), the block is frozen (truncated, header last), and the OS writes the pages back.
+//! A `Journal` block: a wave's writes, in a file (decision 0260 §8). Each entry is written where it is kept, by its
+//! maker (`Journal::add_entry`, or `place` and the maker's own writes), never built elsewhere and moved in. The
+//! block is frozen (truncated, header last), and the OS writes the pages back.
 //! A journal that does not check when read back (not frozen, or short) is refused, and its wave is redone.
 
 use crate::block::{Block, Frozen, kind};
-use crate::refs::Span;
+use crate::chunk::MemoEntry;
+use crate::relation::{self, Relation, RelationW, Spec, View};
+use rerail_delta_core::flat::{Rel, RelSpan};
 use crate::structure;
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::{AcqRel, Acquire}};
 
 structure! {
@@ -24,24 +28,57 @@ structure! {
     pub struct JournalRoot {
         pub n: AtomicU32,
         pub pad: u32,
-        pub entries: Span<EntryLoc>,
+        pub entries: RelSpan<EntryLoc>,
     }
 }
 
 pub struct Journal {
     pub block: Block,
+    /// One entry written at a time, so that each entry's bytes are one range (its `EntryLoc`).
+    one: Mutex<()>,
 }
 
 impl Journal {
     pub fn create(path: &Path, reserve: usize, cap: usize) -> std::io::Result<Journal> {
         let block = Block::file(path, kind::JOURNAL, reserve)?;
         init(&block, cap);
-        Ok(Journal { block })
+        Ok(Journal { block, one: Mutex::new(()) })
     }
 
-    /// Copies an entry's range in from the scratch block it was built in. Safe from many threads at once.
-    pub fn add(&self, src: &Block, start: usize, end: usize, entry: usize, key: u32, digest: u64) {
-        add(&self.block, src, start, end, entry, key, digest);
+    /// Writes one document's memo entry where it is kept, under `key` and `digest`: for each of `rels`, the rows
+    /// `ids` of `from`, in that order, a relation of the entry frozen with its spec. The entry is the journal's stored
+    /// form of those rows, as a kept file's packed rows are (decision 0353 row 12). Safe from many threads at once.
+    pub fn add_entry(&self, key: u32, digest: u64, rels: &[(&Spec, View<'_>, &[u32])]) {
+        let _one = self.one.lock().unwrap();
+        let b = &self.block;
+        let start = b.mark(64);
+        let e: *mut MemoEntry = b.alloc_t(1);
+        let tbl: *mut Rel<Relation> = b.alloc_t(rels.len().max(1));
+        let lock = Mutex::new(());
+        for (i, (spec, from, ids)) in rels.iter().enumerate() {
+            let r = Relation::create(b, spec, None);
+            let w = relation::RelW { block: b, rel: r, lock: &lock };
+            let a = from.arity();
+            let mut row = [0i64; 8];
+            assert!(a <= row.len(), "an entry's relation of {a} columns");
+            for &id in *ids {
+                for (c, v) in row[..a].iter_mut().enumerate() {
+                    *v = from.get(id, c);
+                }
+                w.push(&row[..a]);
+            }
+            relation::freeze(b, r, spec, None);
+            // SAFETY: row `i` of the table just allocated.
+            unsafe { b.rel(tbl.add(i), r) };
+        }
+        // SAFETY: the entry just allocated, written before its place is recorded.
+        unsafe {
+            (*e).key = key;
+            (*e).nrel = rels.len() as u32;
+            (*e).digest = digest;
+            b.span(&raw const (*e).rels, tbl, rels.len());
+        }
+        record(b, EntryLoc { key, pad: 0, digest, start: start as u64, end: b.used() as u64, entry: b.offset_of(e) as u64 });
     }
 
     pub fn freeze(self) -> Frozen {
@@ -54,37 +91,18 @@ impl Journal {
 pub fn init(block: &Block, cap: usize) {
     let root: *mut JournalRoot = block.alloc_t(1);
     let locs: *mut EntryLoc = block.alloc_t(cap.max(1));
-    unsafe { Span::set(&raw mut (*root).entries, locs, cap.max(1)) };
+    unsafe { block.span(&raw const (*root).entries, locs, cap.max(1)) };
     block.set_root(root);
 }
 
-/// `Journal::add` on any journal block (`init`).
-pub fn add(journal: &Block, src: &Block, start: usize, end: usize, entry: usize, key: u32, digest: u64) {
-    let dst = journal.copy_in(src.bytes(start, end), start);
+/// Records an entry's place in the journal's table.
+fn record(journal: &Block, loc: EntryLoc) {
     let root: &JournalRoot = journal.root();
+    let entries = root.entries.as_slice_in(journal.extent_bytes());
     let i = root.n.fetch_add(1, AcqRel) as usize;
-    assert!(i < root.entries.len(), "journal entries past its capacity");
-    // The slot was just claimed: nothing reads it before this one write.
-    let loc = unsafe { root.entries.as_ptr().add(i) as *mut EntryLoc };
-    unsafe {
-        *loc = EntryLoc {
-            key,
-            pad: 0,
-            digest,
-            start: dst as u64,
-            end: (dst + end - start) as u64,
-            entry: (dst + entry - start) as u64,
-        }
-    };
-}
-
-/// Copies `bytes` (one entry, its root at its start) into a journal block (`init`) at `align`, and records its place
-/// under `key` and `digest`. Returns its offset. Safe from many threads at once.
-pub fn put(journal: &Block, bytes: &[u8], align: usize, key: u32, digest: u64) -> usize {
-    let dst = place(journal, bytes.len(), align, key, digest).expect("room in the journal");
-    // SAFETY: `dst..dst + len` was just allocated in the block, for this copy alone.
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), journal.base_ptr().add(dst), bytes.len()) };
-    dst
+    assert!(i < entries.len(), "journal entries past its capacity");
+    // SAFETY: the slot was just claimed: nothing reads it before this one write.
+    unsafe { *(entries.as_ptr().add(i) as *mut EntryLoc) = loc };
 }
 
 /// Room for one entry of `len` bytes in a journal block (`init`) at `align`, its place recorded under `key` and
@@ -96,15 +114,11 @@ pub fn place(journal: &Block, len: usize, align: usize, key: u32, digest: u64) -
         return None;
     }
     let dst = journal.try_alloc(len, align)?;
-    let i = root.n.fetch_add(1, AcqRel) as usize;
-    assert!(i < root.entries.len(), "journal entries past its capacity");
-    let loc = unsafe { root.entries.as_ptr().add(i) as *mut EntryLoc };
-    let end = (dst + len) as u64;
-    unsafe { *loc = EntryLoc { key, pad: 0, digest, start: dst as u64, end, entry: dst as u64 } };
+    record(journal, EntryLoc { key, pad: 0, digest, start: dst as u64, end: (dst + len) as u64, entry: dst as u64 });
     Some(dst)
 }
 
-/// The bytes `init`, `cap` entries and `put`s of `lens` at `align` take, at most: a block's reservation for them.
+/// The bytes `init`, `cap` entries and `place`s of `lens` at `align` take, at most: a block's reservation for them.
 pub fn reserve_for(cap: usize, lens: impl Iterator<Item = usize>, align: usize) -> usize {
     let head = size_of::<crate::block::Header>().next_multiple_of(8) + size_of::<JournalRoot>().next_multiple_of(8) + cap.max(1) * size_of::<EntryLoc>();
     head + lens.map(|l| l + align).sum::<usize>() + align
@@ -112,7 +126,9 @@ pub fn reserve_for(cap: usize, lens: impl Iterator<Item = usize>, align: usize) 
 
 pub fn entries(b: &Block) -> &[EntryLoc] {
     let r: &JournalRoot = b.root();
-    &r.entries.as_slice()[..r.n.load(Acquire) as usize]
+    let entries = r.entries.as_slice_in(b.extent_bytes());
+    let n = (r.n.load(Acquire) as usize).min(entries.len());
+    &entries[..n]
 }
 
 pub fn open(path: &Path) -> Result<Frozen, String> {

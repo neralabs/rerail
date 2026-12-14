@@ -1,5 +1,5 @@
 .policy "react-practice-lifecycle-hook" revision 2
-.guests off
+.engine "0.3.0"
 .description "Use useEffect instead of once-on-mount hooks from hook libraries when the callback reads props or state; those hooks hide the reads from dependency checks."
 .language typescript
 .mode steer
@@ -38,8 +38,7 @@ mount_call(c, f) :- kind(c, "call_expression"), field(c, "function", f), mount_h
 // The callback: the first argument, a function, or one in parentheses or a cast.
 .decl callback(c: node, fn: node)
 callback(c, a) :- mount_call(c, _), call_arg(c, a, 0), function_node(a).
-callback(c, fn) :- mount_call(c, _), call_arg(c, a, 0), (kind(a, "parenthesized_expression") ;
-    kind(a, "as_expression") ; kind(a, "satisfies_expression")), has(a, fn, function_kind).
+callback(c, fn) :- mount_call(c, _), call_arg(c, a, 0), kind(a, kk_1), ks_5bf684_1(kk_1), has(a, fn, function_kind).
 
 // read(r): r, in a callback, reads a value of the component.
 .decl read(r: node)
@@ -60,18 +59,17 @@ not_read(r) :- candidate(r, _), field(c, "function", r), kind(c, "call_expressio
 not_read(r) :- candidate(r, _), field(m, "object", r), kind(m, "member_expression"),
     (field(c, "function", m), kind(c, "call_expression") ;
      field(m, "property", p), text(p, t), (t = "current" ; match("(default|initial)([A-Z_].*)?", t))).
-not_read(r) :- candidate(r, _), text(r, t), match("(default|initial)([A-Z_].*)?", t).
+not_read(r) :- candidate(r, _), match("(default|initial)([A-Z_].*)?", r).
 not_read(r) :- candidate(r, _), (inside(r, _, "type_query") ; inside(r, _, "type_arguments")).
 .decl not_read_site(site: node)
 not_read_site(site) :- candidate(_, site), binding_value(site, v), hook_call(v, "useRef").
 not_read_site(site) :- candidate(_, site), binding_value(site, v), hook_call(v, x), state_hook(x),
-    field(v, "function", f), text(f, t), match("(.*\\.)?useId", t).
+    field(v, "function", f), match("(.*\\.)?useId", f).
 // the setter of `const [s, setS] = useState()`: an occurrence of the variable, its declared name included
 not_read_site(site) :- candidate(_, site), (o = site ; site_occurrence(site, o)), child(ap, o, _),
     kind(ap, "array_pattern"), second(ap, o), field(d, "name", ap), kind(d, "variable_declarator"), field(d, "value", v),
     hook_call(v, x), state_hook(x).
-not_read_site(site) :- candidate(_, site), binding_value(site, v), (kind(v, "string") ; kind(v, "number") ;
-    kind(v, "true") ; kind(v, "false") ; kind(v, "null")), inside(v, l, "lexical_declaration"), op(l, "const").
+not_read_site(site) :- candidate(_, site), binding_value(site, v), kind(v, kk_2), ks_5bf684_2(kk_2), inside(v, l, "lexical_declaration"), op(l, "const").
 .decl second(ap: node, o: node)  // o is ap's second child other than a comment
 second(ap, o) :- kind(ap, "array_pattern"), child(ap, o, _), !kind(o, "comment"),
     count : { child(ap, b, _), !kind(b, "comment"), precedes(b, o) } = 1.
@@ -89,6 +87,13 @@ LIFECYCLE_HOOK_HIDES_DEPS(c, h) :- mount_call(c, f), callback(c, fn), has(fn, r,
     docof(c, d), react_doc(d).
 
 // The pack's example pair: the caught example is reported, the passing one is not.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_5bf684_1(k: symbol)
+ks_5bf684_1("parenthesized_expression"). ks_5bf684_1("as_expression"). ks_5bf684_1("satisfies_expression").
+.decl ks_5bf684_2(k: symbol)
+ks_5bf684_2("string"). ks_5bf684_2("number"). ks_5bf684_2("true"). ks_5bf684_2("false"). ks_5bf684_2("null").
+
 .test the_caught_example_is_reported
     .fixture "src/components/InvoiceHeader.tsx" ```
         import { useState } from 'react';

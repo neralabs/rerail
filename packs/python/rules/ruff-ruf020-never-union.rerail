@@ -1,4 +1,5 @@
 .policy "ruff-ruf020-never-union" revision 3
+.engine "0.3.0"
 .description "Remove Never and NoReturn from union types; they have no values, so the union equals its other members."
 .language python
 .mode steer
@@ -45,7 +46,7 @@ union_item(c) :- br_item(b, t), count : { br_item(b, _) } = 1, !trailing_comma(b
     child(u, c, _), !kind(c, "comment"), count : { child(u, x, _), !kind(x, "comment") } > 1.
 // trailing_comma(b): a comma ends the list in brackets b (the tape keeps no commas of a subscript).
 .decl trailing_comma(b: node)
-trailing_comma(b) :- br_item(b, _), text(b, t), match("(?s).*,\\s*(#[^\\n]*\\s*)*\\]", t).
+trailing_comma(b) :- br_item(b, _), match("(?s).*,\\s*(#[^\\n]*\\s*)*\\]", b).
 .decl union_name(h: node)
 union_name(h) :- ruff_qual(h, q), union_q(q).
 union_name(h) :- tstr_qual(h, q), union_q(q).

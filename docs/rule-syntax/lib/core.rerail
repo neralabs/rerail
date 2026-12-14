@@ -19,54 +19,93 @@
 // Names used below: `d` a document id, `n`/`p`/`c`/`a` nodes, `s`/`v`/`k` symbols.
 
 // ---- types -------------------------------------------------------------------------------------------------------
-// A node is a syntax-tree node: an id on the tape. A span is a piece of one node's text, made by a regex capture
-// (see `match` below). Relations that read source text (text, line, the edits) take either: `loc`.
+// Four place types (decision 0724 §3), none of them another: a variable is at most one, and a column holds one.
+// Converting between them is a function a rule calls (node_to_line, line_to_node, match_to_node, …, below).
+//   node   a syntax-tree node: an id on the tape (comments and the tokens the tape stores are nodes)
+//   line   a line of a document, or its whole source (document_line, document_source)
+//   match  a match of a regex in a place's text, or a named group of one (node_regex_match, below)
+//   token  a token of the tree, in source order, named or anonymous (node_to_first_token, below)
+// `place` is any of them: the engine's own reads (text, docof, …) take one alike, and a rule reads them as a node's;
+// a line's, a match's and a token's readers are their own relations (line_text, match_text, token_text, …).
 .type node <: number
-.type span <: number
-.type loc = node | span
+.type line <: number
+.type match <: number
+.type token <: number
+.type place = node | line | match | token
+// A node's name across files (decision 0722): its granule's key, an atom, in the high 32 bits, its steps from there
+// below. The one value made from a node that may cross into the cross-file part (0677 as amended); the store maps its
+// atom as a symbol's (column type `p`).
+.type node_path <: number
+// A document's key (decision 0729): its path's, the store's (AD-017). A variable in a `doc` column is bound by one (`doc`,
+// `docof`, a relation's declared `doc` column) and stands in no column of a place type. A per-file relation the
+// cross part reads declares one.
+.type doc <: number
 
 // ---- the tape ----------------------------------------------------------------------------------------------------
 // Facts about documents. A document is one parsed source file; `d` is its integer id.
 // doc(d, "src/app/main.py", "app.main"): the module name is derived from the path; "" when the file has none.
-.decl doc(d: number, path: symbol, module: symbol)  // one row per document; module is the dotted module name, or ""
+.decl doc(d: doc, path: symbol, module: symbol)  // one row per document; module is the dotted module name, or ""
+// Keyed by d alone: a guest document's path is its host file's (decision 0055), so a path is no key (0361 step 6's
+// check at the writes found it broken on corpus0, 2026-11-20).
+.layout doc key(d) size(per document) values(module, many)
 // pkg(d, "app") for src/app/main.py: the dotted Python package holding the document.
-.decl pkg(d: number, p: symbol)                          // the package a document belongs to (Python)
+.decl pkg(d: doc, p: symbol)                          // the package a document belongs to (Python)
+// unpackaged(d): no regular package holds Python document d: it is a file of the root, or its folder has no
+// `__init__.py`. Ruff names such a module by its file's stem and resolves no relative import from it; Python can
+// still import it as a namespace package's module, by `doc`'s name.
+.decl unpackaged(d: doc)                              // a Python file outside every regular package
+// tape_error(d): document d's tree holds a tree-sitter ERROR or MISSING node: the tape's own verdict, which
+// `syntax_error` (CPython's) is not. The document keeps its tree.
+.decl tape_error(d: doc)
 // For "src/app/main.py": path_part(d, "src"), path_part(d, "app"), path_part(d, "main.py"). Lets rules test
 // "is this file under a `tests` directory" without regex on the whole path.
-.decl path_part(d: number, s: symbol)                    // each directory of the document's path, and its file name
+.decl path_part(d: doc, s: symbol)                    // each directory of the document's path, and its file name
 // file_name(d, "main.py") for the same document.
-.decl file_name(d: number, s: symbol)                    // the last component of the document's path
+.decl file_name(d: doc, s: symbol)                    // the last component of the document's path
+// `.layout r …` (decision 0361) states what a relation's rows are, for the planner: a key (a probe on it returns
+// one row at most), a fan-out class, a size, local (no row crosses documents), an order, a tree, a column's values.
 // Every node of every document, with its grammar kind and byte range [start, end). Offsets are what the
 // tree relations below compare: a is an ancestor of n exactly when a's range encloses n's.
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl node(d: doc, n: node, kind: symbol, start: number, end: number)
+.layout node key(n) size(per n) local
+.layout node values(d, documents) values(kind, kinds) values(start, many) values(end, many)
 // kind(n, "call_expression"): the tree-sitter node type. Kind names are the grammar's own (see .language).
 .decl kind(n: node, k: symbol)                           // a node's grammar kind
+.layout kind key(n) size(per n) local values(k, kinds)
 // In `f(x)`: field(call, "function", f) and field(call, "arguments", args). Field names come from the grammar.
 .decl field(p: node, f: symbol, c: node)                 // c is p's child in field f
+.layout field key(c) fanout(p -> c, few) tree(p -> c) local values(f, ~50)
 // In `f(a, b)`, the argument list has child(args, a, 0) and child(args, b, 1). Anonymous tokens (`(`, `,`)
 // are not named children and are not counted. Comments are named children (tree-sitter's extras) and are
 // counted: in `f(# c` / `a)`, child(args, comment, 0), child(args, a, 1). Where an index must not count them,
 // the libraries filter them (`!kind(c, "comment")`, python/ast's body_stmt, tsx's call_arg).
 .decl child(p: node, c: node, i: number)                 // c is p's i-th named child, from 0
+// A node is one parent's child, at one index; a parent's indexes are 0, 1, 2, … (decision 0361).
+.layout child key(c) key(p, i) fanout(p -> c, few)
+.layout child order(i dense in p) tree(p -> c) local
 // text(n, "foo") for the identifier `foo`; text(call, "f(a, b)") for the call. Every node's and span's source
 // text exactly as written, comments and spacing inside it included. Interned, so equal texts compare as equal
 // symbols cheaply. For an identifier's or a dotted name's text, `name` (below) is the typed relation.
-.decl text(n: loc, s: symbol)                            // source text, interned
+.decl text(n: place, s: symbol)                            // source text, interned
+.layout text key(n) local values(s, rows / 5)
 // Every anonymous token child of n, punctuation included: in `a + b`, op(binary, "+"); in `a not in b`,
 // op(cmp, "not in") (one token); in `async def f()`, op(def, "async"); in `f(a, b)`,
 // op(args, ","); in `static readonly x`, op(field, "static") and op(field, "readonly"). These tokens have no
 // node of their own. op_at (below) is the ordered view.
 .decl op(n: node, s: symbol)                             // an anonymous token child: operators, keywords, punctuation
+.layout op fanout(n -> s, few) local values(s, ~100)
 // docof(n, d): the document node n was parsed from. Joins a node to doc(d, path, module).
-.decl docof(n: loc, d: number)
+.decl docof(n: place, d: doc)
+.layout docof key(n) local values(d, documents)
 // line(n, 12): used in messages ("at line {outer.line}") and line-based suppressions.
-.decl line(n: loc, l: number)                            // 1-based start line
+.decl line(n: place, l: number)                           // 1-based start line
+.layout line key(n) local values(l, within document)
 // unset(x): one row, the empty value. A rule translated from ast-grep binds a metavariable that its match left
 // empty to it: an `any` alternative that does not mention $X, as ast-grep allows. text(x, "") holds, and no
 // tree relation has it, so `kind(X, …)` on an empty metavariable is false, as in ast-grep.
-.decl unset(x: loc)
+.decl unset(x: place)
 // list_len(l, k): list variable l (a $$$X of a pattern) has k nodes. For a JSON `count` transform.
-.decl list_len(l: loc, k: number)
+.decl list_len(l: node, k: number)
 // value(n, "a\nb") for the literal "a\\nb"; value(n, "255") for 0xff. Lets rules compare literals by meaning.
 .decl value(n: node, v: symbol)  // static value of a literal: strings unescaped, numbers normalised
 // str(n, "react") for the literal 'react' or "react": the decoded contents (escapes applied; a raw literal keeps
@@ -79,6 +118,7 @@
 // name(n, "a.b.c"): an identifier's text, or the dotted text of an attribute chain or dotted name, no spaces.
 // The usual subject of a text test: names hold only word characters and dots.
 .decl name(n: node, s: symbol)
+.layout name key(n) local values(s, rows / 5)
 // comment(n, "noqa: E501"): a comment's text without its marker (`#`, `//`).
 .decl comment(n: node, s: symbol)
 // With `const M = "react"; import(M)`, static_value(arg, "react"). Follows only constants in the same file.
@@ -100,7 +140,7 @@
 // fstring_template(n, "{...}", "SELECT {...} FROM t") for f'SELECT {x} FROM t': n's decoded text with each
 // interpolation replaced by the marker, a constant; a debug field's `x = ` stays literal text. The same hosts.
 .decl fstring_template(n: node, marker: symbol, v: symbol)
-.input doc, pkg, path_part, file_name, node, kind, field, child, text, op, docof, line, unset, list_len
+.input doc, pkg, unpackaged, tape_error, path_part, file_name, node, kind, field, child, text, op, docof, line, unset, list_len
 .input value, str, strprefix, name, comment, static_value, static_value_type_of, value_type, value_type_of, fstring_piece, fstring_template
 
 // ---- text tests (built-in constraints) -----------------------------------------------------------------------
@@ -126,41 +166,35 @@
 // ---- source text (every document, parsed or not) ------------------------------------------------------------
 // Checks that count lines, scan comments or read files with no grammar (Markdown, Rust read as text) need the
 // raw bytes, comments and blank lines included. A document in `.scope text "**/*.md"` has doc, path_part and these
-// relations, and no tree; its lines (tape_line, a match's) end at \r\n, \r, \n, U+2028 and U+2029, as the linter's
-// do in a file of no language.
+// relations, and no tree.
+//
+// A file's lines have one definition, its language's ecosystem's (its compiler's, linters' and editors', decision
+// 0612): \r\n, \r and \n for Python (CPython, Ruff), the JVM languages, PHP, C and C++, Swift, HTML, Markdown and
+// the others; U+2028 and U+2029 too for JavaScript and TypeScript (ESLint) and a file of no language; \n alone for
+// Rust and Go (rustc, go/token: a lone \r is inside a line, one before a \n out of its text); U+0085, U+2028 and
+// U+2029 too for C# (Roslyn); a form feed too for CSS. A \n\r is two line ends wherever \r is one. src_line and every
+// place (line, end_line, col of a node, token, comment, match or line) are read off those lines.
 // source(d, sp): the whole file as one span. match_all over it gives spans with lines.
-.decl source(d: number, sp: span)
-// src_line(d, 12, sp): physical line 12, without its terminator, as line(n, l) numbers lines: a Python document's
-// end at \r\n, \r and \n (Ruff's), an ECMAScript document's at those, U+2028 and U+2029 too (ESLint's), others at
-// \n only. An empty file has one line, empty.
-// A Datalog version over match_all would be exact for \n only, so it is native.
-.decl src_line(d: number, l: number, sp: span)
-// src_line_lf(d, 12, sp): line 12 split at \n only, a \r kept (a regex rule's `terminators: "lf"`).
-.decl src_line_lf(d: number, l: number, sp: span)
-// tape_line(d, 12, sp): line 12 as line(n, l) numbers lines (\r\n, \r and \n for Python, those, U+2028 and U+2029
-// for ECMAScript: the linter's), the empty line after a final terminator included: the lines a `layout` rule reads.
-.decl tape_line(d: number, l: number, sp: span)
-// split_line follows Python str.splitlines(), for text scanners: CRLF is one boundary;
-// LF, CR, VT, FF, FS, GS, RS, NEL, U+2028 and U+2029 also split. Empty input has no rows.
-// A terminal boundary adds no extra row. Text is complete, including lines longer than 256 bytes.
-// These logical line numbers are separate from AST coordinates. Prepared only when demanded.
-.decl split_line(d: number, l: number, t: symbol)
-// LF-only lines, as Python str.split('\n'): preserve CR and other Unicode separators.
-// Empty input and a terminal LF each retain an empty line. Made only when demanded.
-.decl lf_line(d: number, l: number, t: symbol)
+.decl source(d: doc, sp: line)
+// src_line(d, 12, sp): line 12, without its terminator, the empty line after a final terminator included: the
+// lines line(n, l) numbers. A script's own splitting is a rule's over them (lib/data-layer/pub-lines.rerail's
+// py_line: Python's str.splitlines()).
+.decl src_line(d: doc, l: number, sp: line)
 // clone_line(d, i, l, before, after): the lines a duplicate-code check counts (jscpd's, PMD CPD's), numbered i from 0:
-// line l of document d, split as split_line splits it, its whitespace runs one space and trimmed, when it is not
-// blank and does not start with `//`, `/*` or `*` (nor `#`, in a language whose adapter marks `#` as a line comment,
-// such as Python). before and after are a rolling hash of d's counted lines up to line i and through it, so
+// line l of document d, split as Python str.splitlines() splits it, its whitespace runs one space and trimmed, when it
+// is not blank and does not start with `//`, `/*` or `*` (nor `#`, in a language whose adapter marks `#` as a line
+// comment, such as Python). before and after are a rolling hash of d's counted lines up to line i and through it, so
 // @window_key(before of i, after of j, j - i + 1) keys counted lines i..j by their normalised text alone, wherever
 // they stand. A run of 30 lines is one join: clone_line(d, i, _, b, _), clone_line(d, i + 29, _, _, a). Native, from
 // each file's own text (`logic::strings::clone_lines`); made only when demanded.
-.decl clone_line(d: number, i: number, l: number, before: number, after: number)
-.decl line_count(d: number, k: number)                   // number of physical lines, as src_line counts them
+.decl clone_line(d: doc, i: number, l: number, before: number, after: number)
+// line_count(d, k): the lines a linter counts (ESLint's max-lines, pylint's too-many-lines): src_line's, the empty
+// line after a final terminator left out, so an empty file has none.
+.decl line_count(d: doc, k: number)
 // end_line(n, l): the line holding n's end offset, as `layout` counts: its last character's, except that a node
 // ending with a line terminator (a module) ends on the line after it.
-.decl end_line(n: loc, l: number)
-.decl col(n: loc, c: number)                             // 0-based byte column of the start, for keys that need one
+.decl end_line(n: place, l: number)
+.decl col(n: place, c: number)                            // 0-based byte column of the start, for keys that need one
 // node_text(n, "f(x,\n  y)"): n's source text exactly, comments and strings in it included: what a `regex` on a
 // node reads. text(n, s) on a node is the interned token text of names (above).
 .decl node_text(n: node, s: symbol)
@@ -188,24 +222,77 @@
 // tape_syntax_error(d)). Other languages use tree-sitter's ERROR and MISSING
 // nodes. The document is withheld from the policy and its outcome is Unknown(parse); a policy can also report it
 // (`.on syntax_error`, at the end).
-.decl syntax_error(d: number, l: number, msg: symbol)
-.input source, src_line, src_line_lf, tape_line, split_line, lf_line, clone_line, line_count, end_line, col, node_text, op_at, prev_token, token
+.decl syntax_error(d: doc, l: number, msg: symbol)
+.input source, src_line, clone_line, line_count, end_line, col, node_text, op_at, prev_token, token
 .input syntax_error
 // Tokens: the leaves of the parse tree, named or anonymous, in source order. Comments are not tokens, as in
 // ESLint's token store (getTokenBefore, getFirstToken, …), so rules that reason about tokens port directly.
 // A token is a span, as a regex capture is: text, line, end_line and col apply to it, a finding can sit on it,
 // and an edit can replace it. Read off the tree; no text is scanned.
 // In `if (a) b();`: first_token(if, `if`), last_token(if, `;`), token_before(b(), `)`), token_after(`if`, `(`).
-.decl first_token(n: node, t: span)                     // n's first token
-.decl last_token(n: node, t: span)                      // n's last token
-.decl token_before(x: loc, t: span)                     // the token just before node or token x
-.decl token_after(x: loc, t: span)                      // the token just after node or token x
+.decl first_token(n: node, t: token)                    // n's first token
+.decl last_token(n: node, t: token)                     // n's last token
+.decl token_before(x: place, t: token)                    // the token just before node or token x
+.decl token_after(x: place, t: token)                     // the token just after node or token x
 .input first_token, last_token, token_before, token_after
 // end_point(n, p): the point where n ends, an empty span at its end offset: its line is end_line's (a node ending
 // with a line terminator ends on the next line) and its col the byte column there. A finding can sit on it: main's
 // `witness.end`. Read off n's own span, not a token, so a token the tape leaves out cannot move it.
-.decl end_point(n: node, p: span)
+.decl end_point(n: node, p: node)
 .input end_point
+
+// ---- the place types' readers and conversions (decision 0724 §4) ------------------------------------------------
+// A conversion is <from>_to_<to>(input, output), after Soufflé's to_number and to_string: a relation, so it can fail
+// or give several answers. A reader of a line, a match or a token is <type>_<what>. A node's own relations keep their
+// names (text, kind, field, child, docof, within, …). The engine's reads above that take any place (line, end_line,
+// col, source, src_line, first_token, last_token, token_before, token_after, end_point) are read only through these:
+// a rule that names one is refused. Each is lowered to those reads (`lower::core`), and none makes rows.
+.decl node_line_number(n: node, k: number)               // n's 1-based start line, as a number
+.decl node_end_line_number(n: node, k: number)           // the line holding n's end (end_line's)
+.decl node_start_column(n: node, c: number)              // n's 0-based byte column
+.decl node_to_line(n: node, l: line)                     // the line n starts on
+.decl node_to_end_line(n: node, l: line)                 // the line n ends on
+.decl line_to_node(l: line, n: node)                     // each node that starts on line l
+.decl node_to_first_token(n: node, t: token)             // n's first token
+.decl node_to_last_token(n: node, t: token)              // n's last token
+.decl node_to_token_before(n: node, t: token)            // the token just before n
+.decl node_to_token_after(n: node, t: token)             // the token just after n
+.decl node_to_end_position(n: node, p: node)             // the point where n ends (end_point's)
+.decl match_to_node(m: match, n: node)                   // each node whose span is exactly m's; none when none is
+.decl document_line(d: doc, l: line)                  // each line of document d (src_line's)
+.decl document_source(d: doc, l: line)                // d's whole source, a line of its own (source's)
+.decl document_line_by_number(d: doc, k: number, l: line)  // line l of document d, numbered k (src_line's)
+.decl line_number(l: line, k: number)                    // l's 1-based number; a document's whole source's is 1
+.decl line_text(l: line, s: symbol)                      // l's text, without its terminator
+.decl line_document(l: line, d: doc)
+.decl token_text(t: token, s: symbol)
+.decl token_document(t: token, d: doc)
+.decl token_line_number(t: token, k: number)
+.decl token_end_line_number(t: token, k: number)
+.decl token_start_column(t: token, c: number)
+.decl token_previous(t: token, p: token)                 // the token just before t
+.decl token_next(t: token, x: token)                     // the token just after t
+.decl match_text(m: match, s: symbol)
+.decl match_document(m: match, d: doc)
+.decl match_line_number(m: match, k: number)
+.decl match_end_line_number(m: match, k: number)
+.decl match_start_column(m: match, c: number)
+// A place of any of the four types: a relation's column declared `place` (a finding's place, a metavariable that a
+// node or a regex's group binds) takes any of them in a rule's head; read from it, a value is a `place`, no other.
+.decl place_to_node(p: place, n: node)                   // p, where p is a node; none where it is not
+.decl place_text(p: place, s: symbol)
+.decl place_document(p: place, d: doc)
+.decl place_line_number(p: place, k: number)
+.decl place_end_line_number(p: place, k: number)
+.decl place_start_column(p: place, c: number)
+.decl place_to_first_token(p: place, t: token)           // p's first token: a node's, or a token itself
+.decl place_to_last_token(p: place, t: token)            // p's last token
+.decl place_to_token_before(p: place, t: token)          // the token just before p
+.decl place_to_token_after(p: place, t: token)           // the token just after p
+.decl place_to_end_position(p: place, e: node)           // the point where p ends
+// Regexes over a place: node_regex_match("re", n, m), each match m of re in n's text, leftmost-first and
+// non-overlapping, its named groups bound as matches too; node_regex_group("re", n, m, "name", g), match m's named
+// group g. The same over a line (line_regex_match), a match and a token. match("re", s) reads a symbol, as Soufflé's.
 // The source around a node, for layout questions (a line break, a `;`, spacing): structural_before(n, s) holds
 // the source between n's start and the end of the node just before it among its parent's stored children (or
 // the parent's start, for a first child); structural_after(n, s) the source between n's end and the start of
@@ -221,19 +308,37 @@
 // Which definition refers to which, over the policy's files, as the linker resolves names: through imports,
 // re-exports and packages, self/cls through the bases breadth first, declared parameter types, constructor
 // fields, and the policy's sibling links (`.references`, at the end). What dead-code and caller checks walk.
-// reference_edge(f, g, "self"): f's body refers to g, here as `self.g`. f and g are function_definition or
-// class_definition nodes; via is how: name, bare, unqualified, self, super, field, param_type, late or sibling.
-.decl reference_edge(src: node, dst: node, via: symbol)
-// reference_open(f): f refers to something no static name denotes, or f's file does not parse: what f reaches
-// is not all known.
-.decl reference_open(n: node)
-.input reference_edge, reference_open
+// The graph is across files, so it is keyed by each definition's symbol, never its node (decision 0677): a file's
+// rules place a symbol on its own definition by reference_def.
+// reference_def(f, s): definition f (a function_definition or class_definition node) has symbol s.
+.decl reference_def(n: node, s: symbol) extensible  // derived only by python/references-defs.rerail (`rr::DERIVED_BY`)
+// reference_edge(f, g, "self"): definition f's body refers to definition g, here as `self.g`, f and g their
+// symbols; via is how: name, bare, unqualified, self, super, field, param_type, late or sibling.
+.decl reference_edge(src: symbol, dst: symbol, via: symbol) cross_file staged extensible  // as reference_def, by the graph's file
+// reference_open(f): definition f refers to something no static name denotes, or f's file does not parse: what f
+// reaches is not all known.
+.decl reference_open(s: symbol) cross_file staged extensible  // as reference_edge
+// All three are rules, not inputs (decision 0483): a program that reads them includes python/references.rerail, which
+// derives the graph and includes python/references-defs.rerail, which derives reference_def. Those files alone may add
+// to them (`rr::DERIVED_BY`, decision 0263's exception): another file is refused.
+// The program's `.references` setting (W's, decision 0483 R5), as facts its module states where it is lowered
+// (`rr::lower::findings::reference_setting_rows`, from the setting's JSON; stated empty without one), which
+// python/references.rerail says the meaning of. `extensible`, as option_item is: the program's facts reach the
+// library's rules that read them. A program writes none itself. Declared in python/references-defs.rerail, not
+// extensible, and given by the lowering's tail, they never reached those rules: the rules saw no setting (2026-12-03).
+.decl references_given(k: number) extensible
+.decl references_include(g: symbol) extensible
+.decl references_exclude(g: symbol) extensible
+.decl references_sibling(i: number, decorator: symbol, name: symbol, rename: symbol, by: symbol) extensible
+.decl references_field(rename: symbol, by: symbol) extensible
 
 // ---- tree structure (tape arithmetic, never Datalog recursion) -------------------------------------------------
 // These answer ancestor and sibling questions from node offsets. A recursive `ancestor` relation in Datalog
 // would materialise every (node, ancestor) pair; on the tape each question is a range comparison.
 // In `function f() { g(); }`: within(call_g, body), within(call_g, f), but not within(f, call_g).
 .decl within(n: node, a: node)                           // n is strictly below a
+// A node's ancestors are about a tree's depth; most nodes are no one's ancestor.
+.layout within fanout(n -> a, ~8) local values(a, rows / 4)
 // Cost: a range test per pair, but its rows are every (node, ancestor) pair. Bind both ends, or use inside/nearest.
 // inside(n, a, set): a is a strict ancestor of n, and a's kind is in set. has(a, n, set): n is a strict descendant
 // of a, and n's kind is in set. So has is not inside with its columns swapped: has(a, n, set) is
@@ -260,26 +365,33 @@
 // precedes_stop(a, b, stop): as precedes, with no sibling of `stop` between them. Lowers JSON's `precedes` and
 // `follows` with a `stopBy` rule.
 .decl precedes_stop(a: node, b: node, stop: relation)
-// ---- guests: code inside code (decision 0055) -------------------------------------------------------------
+// ---- guests: code inside code (decisions 0055, 0431) -------------------------------------------------------
 // Python `x: "List[int]"`: parsed(str, "annotation", root) gives the tree of the code inside the string, so
 // rules can resolve names in string annotations. A rule's parsed(s, "g", r) or sub_tape(s, "g", t) asks for
-// the guest at s (the literals beside it that bind s say which s); a library asks with embed. Each guest is a
-// document of its own: its nodes are node rows of its document, its lines and columns are the file's (a decoded
-// string's nodes all stand at the string). Cost: one parse per distinct text, cached by text.
+// the string at s (the literals beside it that bind s say which s).
+// A string a rule parses is a tape value (decision 0431): one tape per grammar and text, the same nodes for every
+// string that holds the text. Its nodes are no file's: their lines and columns are in the tape's own text, and a
+// file's place of one is its string's (guest_of(n, s), then s's line). Cost: one parse per distinct text.
+// A program the file's grammar holds (an HTML script or style, a Vue view, a Markdown inline, a Blade view's PHP)
+// is its file's code, made as the file is read (its language's `embeds`, decision 0431 §4): parsed(at, g, r) gives
+// its root at the host node it stands at (the file's root for a whole file's program), its nodes are the file's
+// (node's d, docof), at the file's lines, and a rule names it by its file and place, never by a key of its own:
+//   calls(c) :- kind(r, "raw_text"), parsed(r, "javascript", p), within(c, p), kind(c, "call_expression").
 // Grammars: "annotation" (a Python expression), or a language label ("python", "sql", "typescript", …).
-// Guests have no source, src_line or line_count rows: their text is the host's.
+// Guests have no source, src_line or line_count rows.
 .decl parsed(s: node, grammar: symbol, root: node)       // root of string s parsed as `grammar` ("annotation", …)
 .decl sub_tape(at: node, grammar: symbol, t: tape)       // the tape (content key) of the guest at `at`
-.decl guest(g: number, host: number, at: node, grammar: symbol)  // document g is the code at host node `at`
-.decl doc_role(d: number, role: symbol)                  // "primary" (a file), "fragment", or an embed's role
-.decl doc_root(d: number, n: node)                       // the root of document d's tree
-.decl tape_of(d: number, t: tape)                        // document d places tape t; equal texts share a tape
-.decl guest_policy(k: symbol, v: symbol)                 // the program's `.guests` and `.on guest_error` settings
+.decl tape_of(d: doc, t: tape)                           // document d places tape t; equal texts share a tape
+.decl doc_grammar(d: doc, grammar: symbol)               // the grammar file d was parsed with
+.decl guest_policy(k: symbol, v: symbol)                 // the program's `.on guest_error` settings
 .decl host_node(n: node, h: node)                        // h is the innermost host node over guest node n
-.input sub_tape, guest, doc_role, doc_root, tape_of, host_node
-// What a rule sees (decision 0058): files, and guests in the run's language unless `.guests off`. A rule that
+.decl guest_of(n: node, s: node)                         // n is a node of the code parsed at s (decision 0431); a
+                                                         // tape value's node has a row for each string of its text
+.decl guest_place(n: node, s: node, l: number, c: number) // n, parsed at s, stands at line l, column c of s's file
+.input sub_tape, tape_of, doc_grammar, host_node, guest_of, guest_place
+// What a rule sees (decisions 0058, 0523): files, and guests in the run's language. A rule that
 // reaches a guest through one of the relations above sees it whatever its grammar, and names its kinds in that
-// grammar: guest(g, _, _, "sql"), node(g, n, "object_reference", _, _) is SQL's object_reference ("sql:…" also
+// grammar: parsed(s, "sql", r), within(n, r), kind(n, "object_reference") is SQL's object_reference ("sql:…" also
 // names one). A guest made from a string is parsed from its str: the decoded text, placed through the escapes.
 // Tape operations, made on demand in the chunk that asks (value documents: no host, their own lines):
 //   t = @parse("sql", q)     parse_of(q, "sql", t)     q parsed as SQL; tape_of(d, t) gives its document
@@ -289,28 +401,33 @@
 .decl unparse_of(t: tape, x: symbol)
 .decl splice_of(t: tape, n: node, t2: tape, t3: tape)
 .input parse_of, unparse_of, splice_of
-// embed(d, at, "sql", "query"): a library declares that the code at node `at` of document d is a guest of that
-// grammar and role (`.guests off` leaves these out). embed_value(d, at, g, role, text) for a computed text,
-// which stands at `at`. Rules derive them; the engine makes the guests.
-.decl embed(d: number, at: node, grammar: symbol, role: symbol) extensible
-.decl embed_value(d: number, at: node, grammar: symbol, role: symbol, text: symbol) extensible
 // ---- the environment and the files beyond the corpus (t21) ----
 // env(k, v): the run's settings (`rerail.env` at the corpus root, `--env k=v`). dir_entry(dir, name, is_dir) and
 // file_line(path, i, text) (from 1): the entries of a directory and the lines of a file, and file_digest(path, c):
 // its content's SHA-256 (hex), read only for a dir or path a rule binds, under the corpus root or a directory a
-// setting names. load(path, module, grammar): a rule asks for
+// setting names; file_interface(path, d), a rule file's interface's (its statements less its rules' bodies and its
+// includes, decision 0639 §4). load(path, module, grammar): a rule asks for
 // the file as a document, named as `module` (its resolution's answer); loaded(path, module, grammar): the documents
 // loaded, by canonical path. A loaded document is evaluated like any other; its rows are not the run's findings.
 .decl env(key: symbol, value: symbol) setting extensible
 .decl dir_entry(dir: symbol, name: symbol, is_dir: number)
 .decl file_line(path: symbol, i: number, text: symbol)
 .decl file_digest(path: symbol, c: symbol)
+.decl file_interface(path: symbol, d: symbol)
 // module_target(k, f): the file module specifier k resolves to, k being "<importing path>\n<specifier>\n<style>" (style
 // "require", "import" or "type"), as Node resolves it with eslint-plugin-n's options; no row where it fails. Asked as
 // dir_entry is, by a rule binding k (the phase node_resolve).
 .decl module_target(k: symbol, f: symbol)
-.decl load(path: symbol, module: symbol, grammar: symbol) extensible
+.decl load(path: symbol, module: symbol, grammar: symbol) cross_file extensible
 .decl loaded(path: symbol, module: symbol, grammar: symbol)
+// Each answered by a native step (t33 K3): the request, then what its answer adds rows to. A file system request is
+// derived from the literals that bind its key (`rr::lower`).
+.answer rr_dir_req -> dir_entry
+.answer rr_file_req -> file_line
+.answer rr_digest_req -> file_digest
+.answer rr_interface_req -> file_interface
+.answer rr_module_req -> module_target
+.answer load -> loaded
 // ---- a coding agent's tool calls (`tool-calls.md`) ----
 // tool_call(c, tool): a tool call the run is given (the `toolCalls` option, `run-policies --tool-calls`), by its id c,
 // and the tool's name (`Bash`, `shell`). tool_input(c, key, value): each string argument of call c, by its key, a
@@ -334,8 +451,15 @@
 // A definition unit's own code, hashed without positions (decision 0083 §0): the document's root, and each class and
 // function, with each nested unit standing for its kind and name. An edit to a method's body changes only the method's.
 .decl def_digest(n: node, s: symbol)
-.decl visit_index(n: node, i: number)                    // the same order as a number, from 0 per document
+.decl visit_index(n: node, i: number)                    // the same order as a key per document: compared, never stepped
+.layout visit_index key(n) local values(i, within document)
 .decl ast_depth(n: node, k: number)                      // depth in the language's AST, for breadth-first "first"
+// def_unit(n, u): u is the definition unit holding n: the innermost function or class (any definition: a method, an
+// interface, a Rust impl, a SQL CREATE) of which n is a strict descendant, a decorator's nodes counting as its
+// definition's (a decorator itself, and the definition, are the unit around them). n's document root where no
+// definition holds it; the root has none. Cost: read off the definition ids' granule table, per node; a unit's nodes
+// are a walk of its subtree, nested units skipped. No row is stored.
+.decl def_unit(n: node, u: node)
 // ---- ordered first match (data-layer/DESIGN.md, addition 7) ----
 // dfs_first(r, hit, first, edge, target): hit is the first node of `target` that a depth-first search from r
 // reaches. edge(src, dst, ord) is any relation of three columns; a node's edges are tried in increasing ord
@@ -362,7 +486,7 @@
 // Cost: linear in the edges (one Tarjan pass; keys bottom up).
 .decl components(d: number, c: number, k: symbol, edge: relation, own: relation)
 .input within, inside, has, within_stop, nearest, precedes, next_sibling, precedes_stop, parsed, spread, split_dot
-.input earlier, visit_index, ast_depth, dfs_first, dfs_first_memo, def_digest
+.input earlier, visit_index, ast_depth, dfs_first, dfs_first_memo, def_digest, def_unit
 
 // ---- matcher atoms ---------------------------------------------------------------------------------------------
 // Body forms that hand a node to the pattern matcher. Not Soufflé: addition 1.
@@ -501,7 +625,7 @@
 // Places. @place("api/LAYER_GROUPS.yaml", 1) is a span at line 1 of that path, and @place(path, 0) the file
 // itself. It is how a finding sits where there is no node: a missing required file, an allowlist, a baseline,
 // a Markdown line. The path need not exist. text is "" and docof has no row.
-.functor place(path: symbol, line: number): span
+.functor place(path: symbol, line: number): line
 //
 // Text for keys and signatures.
 .functor count_matches(re: symbol, s: symbol): number    // non-overlapping matches of re anywhere in s
@@ -519,8 +643,29 @@
 // bytes, else 0. With join and @json_str a rule rebuilds the canonical message a repository signs, whatever its
 // layout, and verifies it: lib/data-layer/signing.rerail does this for the data layer's two layouts.
 .functor ed25519_ok(key: symbol, message: symbol, sig: symbol): number
-// @tree_digest(n): a structural tree digest. It does not reproduce CPython AST identity or dump bytes.
-.functor tree_digest(n: node): symbol
+// @tree_digest(n): a structural tree digest, as a 64-bit number: equal subtrees, equal numbers, for comparing and
+// joining. It does not reproduce CPython AST identity or dump bytes.
+.functor tree_digest(n: node): number
+// @tree_digest_hex(n): the same digest's 32 bytes as 64 hex digits (the number's 16 are its first), for a key or a
+// signature over its text: a text made only for the nodes a rule asks.
+.functor tree_digest_hex(n: node): symbol
+// @text_len(n): the length in characters of n's text, a node's, a token's or a span's (a line, `src_line`): what
+// strlen(t) of `text(n, t)` is, counted where the source holds it, so no text is made: a width check, a literal's
+// digits, a prefix's dots.
+.functor text_len(n: place): number
+// @indent(n): how many spaces, tabs and form feeds n's text starts with, counted where the source holds it: a line's
+// text before column k is whitespace when @indent(line) >= k (its whitespace is a byte a character).
+.functor indent(n: place): number
+// @node_path(n): n's node path (decision 0722), the same in every run while its granule's key and its steps hold;
+// @path_node(p): the node p names, in the per-file part of p's document (another document's gives none);
+// @path_unit(p): the path of p's granule itself (a definition or a statement of a container).
+.functor node_path(n: node): node_path
+.functor path_node(p: node_path): node
+.functor path_unit(p: node_path): node_path
+// @path_spelling(p): p spelled, `pkg/mod.py::C.run/body.if#0.then.return` (a message's {p}; decision 0722 §4).
+// @path_file(p): the file p names (a message's {p.file}).
+.functor path_spelling(p: node_path): symbol
+.functor path_file(p: node_path): symbol
 // Existing hashes of CPython ast.dump text require exact native serialization and field defaults.
 // A structural digest is a different input contract. Do not re-sign repository inputs to replace those hashes.
 // @unparse(n): n printed canonically by a native printer (comments dropped, quotes and spacing normalised), for
@@ -539,6 +684,9 @@
 .functor ast_dump(n: node): symbol
 // @py_repr(s): CPython's repr of the str s: 'it' for it, "it's" for it's, a non-printable character escaped.
 .functor py_repr(s: symbol): symbol
+// @shell_unquote(w): a POSIX shell word's value, its quotes and backslashes undone: `-DNAME="a b"` is `-DNAME=a b`.
+// A command's words are its `match_all` of `(?:[^\s'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+` (`c/compile-commands.rerail`).
+.functor shell_unquote(s: symbol): symbol
 // Unicode case predicates, 1 for true and 0 for false, using Rust's character properties in the toolchain's
 // Unicode version, as Ruff does. No dependence on the regex crate's potentially older Unicode tables.
 // is_lowercase: every alphabetic character is lowercase ("_", "a1" true; "a日" false); is_uppercase is symmetric.
@@ -592,20 +740,40 @@
 // rule cannot accept an edited list. A list whose signature fails has no rows, and an input_error row instead.
 .decl signed_list(path: symbol, entry: symbol)  // entries of a signed allowlist; refused if the signature fails
 // @git_tracked("docs/a.md") = 1 when the file is in the Git index (as `git ls-files` lists it: a staged addition
-// is, a file only on disk is not), else 0. file() is what is on disk in the scanned tree; a check about committed
+// is, a file only on disk is not), else 0. It reads the current index for both checkout and revision scans.
+// file() is what is on disk in the scanned tree; a check about committed
 // files needs the difference. The index is read once per run; outside a repository there is no value.
 .functor git_tracked(path: symbol): number
 // git_rev("head", sha), git_rev("base", sha): the revision under check, and the one it is compared against: the
-// merge base of HEAD and the run's `--base` reference. Without a repository, or a base that does not resolve, no
-// rows and an input_error("git_rev", …) row.
+// merge base of HEAD (or the selected commit) and the run's `--base` reference.
+// With --revision, git_rev("tree", sha) names the root tree. A raw tree has no "head" row.
+// Without a repository, or a base that does not resolve, no rows and an input_error("git_rev", …) row.
 .decl git_rev(name: symbol, sha: symbol)
 // @git_commit(sha) = 1 when sha (full, or abbreviated to at least 4 digits) names a commit of the repository,
-// else 0, so a check can verify a commit a document cites. @git_has(sha, path) = 1 when that commit's tree has
+// else 0, so a check can verify a commit a document cites. @git_has(sha, path) = 1 when the commit or tree has
 // path (a file or a directory, relative to the scanned root), else 0. Both are asked of the object store in
 // process; an object id names fixed content, so an answer is never stale. Outside a repository they have no
 // value, and a malformed or ambiguous id gives 0.
 .functor git_commit(sha: symbol): number
 .functor git_has(sha: symbol, path: symbol): number
+// Git's invocation inputs and native request answers. Include "git.rerail" for the public views and requests.
+.decl git_root_repo(repo: symbol)
+.decl git_root_view(repo: symbol, view: symbol)
+.decl git_repository(repo: symbol, kind: symbol, object_format: symbol)
+.decl git_source_tree(repo: symbol, tree: symbol)
+.decl git_source_commit(repo: symbol, commit: symbol)
+.decl git_revision_of(repo: symbol, expression: symbol, oid: symbol, status: symbol)
+.decl git_view_revision_of(view: symbol, expression: symbol, oid: symbol, status: symbol)
+.decl git_object_of(repo: symbol, oid: symbol, field: symbol, position: number, first: symbol, second: symbol, value: number, offset: number)
+// Answered by native steps (t33 K3), their requests made by `git.rerail`'s rules.
+.answer git_revision_request -> git_revision_of
+.answer git_view_revision_request -> git_view_revision_of
+.answer git_object_request -> git_object_of
+.decl source_grammar_suffix(grammar: symbol, suffix: symbol, order: number, built: number)
+.decl source_grammar_registry(version: symbol)
+.decl source_tape_version(grammar_build: symbol, tape_format: number)
+.input git_root_repo, git_root_view, git_repository, git_source_tree, git_source_commit
+.input source_grammar_suffix, source_grammar_registry, source_tape_version
 // Python string constants as CPython builds them. str_part(lit, i, v, at, spec): piece i of the str Constant(s)
 // that literal lit becomes: adjacent literals are one constant, joined; an f-string gives one piece per literal
 // run between interpolations, and spec = 1 for a piece inside a format spec. v is decoded (escapes applied).
@@ -633,6 +801,11 @@
 .decl str_part_word(lit: node, i: number, w: symbol, at: node, spec: number)
 .decl str_part_start(lit: node, i: number, l: number, c: number)
 .input file, package, package_export, package_for, package_field
+// How a file's results read the project's settings (decision 0665), and so how they key its memo entry (0705): the
+// package and tsconfig over a file by its path, naming their folder in column 1; each folder's rows by the folder; a
+// package's exports and the run's environment whole.
+.keyed package_for by_path 1, tsconfig_for by_path 1, package by_key, package_field by_key, tsconfig by_key,
+    tsconfig_path by_key, package_export, env, npm_ignored by_path
 .input string_annotation, option, option_item
 .input signed_list, git_rev, str_part, str_part_word, str_part_start, literal_json
 .input dump_sha256, body_sha256, signature_sha256
@@ -667,17 +840,12 @@
 .decl input_error(path: symbol, kind: symbol, detail: symbol)  // missing, unreadable, malformed, signature, stale, failed
 .input input_error
 
-// ---- embedded languages (proposed) ------------------------------------------------------------------------------
-// Code inside code (SQL in a Python string, a template's expressions, a string annotation) is to be a guest
-// document: parsed with its own grammar, with its own nodes, and declared by libraries rather than built in.
-//   guest(g, host, at, grammar)   document g is the text at `at` of document host, parsed as grammar
-//   doc_role(d, r)                "primary" (a file), "program" or "fragment" (a guest)
-//   host_node(n, h)               h is the innermost host node spanning guest node n
-//   root(d, n)                    the root of document d; for a fragment, the expression inside its wrapper
-//   embed(at, grammar, role)      a library rule that declares a guest (embeds of embeds up to depth 4)
-// parsed(s, g, root) becomes a view over guest and root, and `.scope embedded false` keeps a policy to primary
-// documents. A tape may also become a value: `@parse(grammar, text)` and, for fixes, `@splice` and `@unparse`.
-// Built as decisions 0055 and 0058 (the guests section above); `.guests off` is the `.scope` here.
+// ---- embedded languages ------------------------------------------------------------------------------------------
+// Code inside code: built as decisions 0055, 0058 and 0431 (the guests section above). A string a rule parses is a
+// tape value, `parsed(s, g, root)`; a program a file's grammar holds is the file's, declared by its language, at the
+// file's lines, reached by `parsed` at its host node; `host_node(n, h)` gives the host node a guest node stands for;
+// `@parse(grammar, text)`, `@splice` and `@unparse` make and read tapes as values. `.embedded on` also reads other
+// languages' files for their programs in the run's (decision 0470); `.guests` is retired (decision 0523).
 
 // ---- edits (native applier) -----------------------------------------------------------------------------------
 // Addition 4. A fix is a set of edits. Rules derive edits like any other rows: a rule ending in `=> e1, e2`
@@ -698,10 +866,10 @@
 // After a fix is applied, Rerail re-checks the edited files; the finding must be gone (checked in rule tests).
 //
 // replace(n, `$A or $B`): n's source (a node or a captured span) becomes the text.
-.edit replace(n: loc, text: symbol)                      // built in
+.edit replace(n: place, text: symbol)                    // built in
 // delete(n): remove n. In a list (arguments, parameters, import names, JSX children, dict entries) one separator
 // goes with it; a statement alone on its lines takes its lines with it, so no blank line is left behind.
-.edit delete(n: loc)                                     // built in
+.edit delete(n: place)                                   // built in
 // insert_before(n, `x = 1`) / insert_after(n, …): new text as n's sibling. Before or after a statement it goes on
 // its own line at n's indentation; in a list it gets a separator.
 .edit insert_before(n: node, text: symbol)               // built in
@@ -727,15 +895,20 @@
 //     code {c} in "SEC\d+"                     the codes it may produce; a row outside them is Unknown, not a finding
 // .violation V(…, t: symbol) tag {t}          an extra key field: findings at one place stay apart (one per probe)
 // .mode block | steer | log                   the policy's default; `.mode log CODE, …` for some codes
+// .engine "0.3.0"                             optional: the Rerail engine version the file was written for (semver);
+//                                             newer versions are refused, older versions warn
 // .severity V warning | error                 presentation and `.budget … by severity`; never decides blocking
 // .gate V, W                                  when they have keys, those are the report; every other file of the
 //                                              policy is Unknown(gated). Gates may not depend on other violations.
 // .on syntax_error report CODE [at line 1]    also report each syntax error as a finding. Either way the document
 //                                              is withheld (no facts) and its outcome is Unknown(parse).
 // .on input_error report CODE                 a repository input that is missing or malformed is a finding.
-// .guests on | off                            whether the run language's guests are shown to rules that do not
-//                                              reach them through a guest relation (on by default); embeds are
-//                                              made either way (decision 0058).
+// .guests on | off                            retired (decision 0523): refused; `.embedded` says what a run reads
+//                                              of other languages' files, and a guest relation reaches the rest.
+// .embedded on | off                          on: the run also reads the files of other languages that hold
+//                                              programs in its own (an HTML page's scripts for a JavaScript run, a
+//                                              Python string at a declared place for an HTML run), seeing only those
+//                                              programs, at their files' lines. Off by default (decision 0470).
 // .on guest_error [GRAMMAR] skip | partial [warn | report CODE]
 //                                              a guest that does not parse: skip (the default) has no nodes;
 //                                              partial keeps the tree the parser recovered. warn or report also
@@ -775,7 +948,8 @@
 //                                              *.dist-info) skips no folder.
 // .references {"siblingLinks": […], "constructorFields": {…}, "scope": {…}}
 //                                              the reference graph's links, as the policy's `references` gives
-//                                              them, over the files of `scope` (default: every file).
+//                                              them, over the files of `scope` (default: every file): facts
+//                                              python/references.rerail reads (decision 0483).
 
 // Batched Python facts. Requests is a unary node relation; targets is a unary symbol relation.
 // These operators do not evaluate rules. Unknown semantic facts produce no known result.

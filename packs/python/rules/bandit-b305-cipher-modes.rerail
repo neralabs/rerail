@@ -1,4 +1,5 @@
 .policy "bandit-b305-cipher-modes" revision 2
+.engine "0.3.0"
 .description "Avoid the ECB cipher mode; it encrypts identical blocks to identical output and leaks patterns in the data, so use an authenticated mode such as GCM."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-up034-extraneous-parentheses" revision 2
+.engine "0.3.0"
 .description "Remove redundant doubled parentheses around an expression; one pair is enough."
 .language python
 .mode steer
@@ -40,9 +41,12 @@ up34_trail(v) :- structural_after(v, s), match("\\s*\\)[\\s\\S]*", s).
 up34_trail(v) :- structural_after(v, s), match("\\s*", s), child(p, v, i), child(p, f, i + 1), up34_filler(f),
     up34_trail(f).
 // up34_owner(x, u): x opens with a `(` of its own, and u is the first node after it.
+// The kinds are facts, not a disjunction: a disjunction of kinds is a copy of the rule for each kind.
+.decl up34_owner_kind(k: symbol)
+up34_owner_kind("parenthesized_expression"). up34_owner_kind("tuple"). up34_owner_kind("generator_expression").
+up34_owner_kind("tuple_pattern"). up34_owner_kind("argument_list"). up34_owner_kind("parameters").
 .decl up34_owner(x: node, u: node)
-up34_owner(x, u) :- kind(x, k), (k = "parenthesized_expression" ; k = "tuple" ; k = "generator_expression" ;
-    k = "tuple_pattern" ; k = "argument_list" ; k = "parameters"), child(x, f0, 0), structural_before(f0, s),
+up34_owner(x, u) :- kind(x, k), up34_owner_kind(k), child(x, f0, 0), structural_before(f0, s),
     match("\\(\\s*", s), child(x, u, j), !up34_filler(u), up34_lead(u),
     count : { child(x, o, j2), j2 < j, !up34_filler(o) } = 0.
 // up34_attempt(v, x, u): the `(` before v is followed by the `(` of x (x starts where v does): the inner pair is
@@ -71,23 +75,24 @@ up34_bracket("type_parameter"). up34_bracket("string"). up34_bracket("concatenat
 up34_bracket("interpolation").
 .decl up34_cut(x: node, k: number)
 up34_cut(x, l * 10000000 + c) :- up34_flat(x, p), child(p, a, _), structural_after(a, s), match("[^,]*,[\\s\\S]*", s),
-    end_point(a, e), line(e, l), col(e, c).
-up34_cut(x, l * 10000000 + c) :- up34_flat(x, p), p != x, kind(p, "yield"), line(p, l), col(p, c).
+    node_to_end_position(a, e), node_line_number(e, l), node_start_column(e, c).
+up34_cut(x, l * 10000000 + c) :- up34_flat(x, p), p != x, kind(p, "yield"), node_line_number(p, l), node_start_column(p, c).
 // The source after a last child stops short of a trailing `,` the tape leaves out: a tuple has a `,` after its first
 // element always (`(1,)`), a pattern `(a,)` when its text ends so.
-up34_cut(x, l * 10000000 + c) :- up34_owner(x, u), kind(x, "tuple"), end_point(u, e), line(e, l), col(e, c).
-up34_cut(x, l * 10000000 + c) :- up34_owner(x, u), kind(x, "tuple_pattern"), text(x, t),
-    match("[\\s\\S]*,\\s*(#[^\\n]*\\s*)*\\)", t), end_point(u, e), line(e, l), col(e, c).
+up34_cut(x, l * 10000000 + c) :- up34_owner(x, u), kind(x, "tuple"), node_to_end_position(u, e),
+    node_line_number(e, l), node_start_column(e, c).
+up34_cut(x, l * 10000000 + c) :- up34_owner(x, u), kind(x, "tuple_pattern"), match("[\\s\\S]*,\\s*(#[^\\n]*\\s*)*\\)", x), node_to_end_position(u, e),
+    node_line_number(e, l), node_start_column(e, c).
 
 // The scan's passes. up34_reads(v, w): the attempt at the `(` before v reads the `(` before w: x's own, one in x
 // before what stops the scan, or the token after x's `)` when that is a `(`.
-.decl up34_opener(w: node)
+.decl up34_opener(w: node) no_inline
 up34_opener(w) :- up34_attempt(w, _, _).
 .decl up34_reads(v: node, w: node)
 up34_reads(v, w) :- up34_attempt(v, _, w), up34_opener(w).
 up34_reads(v, w) :- up34_attempt(v, x, _), up34_opener(w), within(w, x), !up34_cut(x, _).
 up34_reads(v, w) :- up34_attempt(v, x, _), up34_opener(w), within(w, x), k = min k2 : { up34_cut(x, k2) },
-    line(w, l), col(w, c), l * 10000000 + c < k.
+    node_line_number(w, l), node_start_column(w, c), l * 10000000 + c < k.
 up34_reads(v, w) :- up34_attempt(v, x, _), !up34_cut(x, _), child(p, x, i), child(p, y, i + 1),
     structural_after(x, s), match("\\s*", s), up34_same_start(z, y), up34_owner(z, w), up34_opener(w).
 // up34_start(v): the scan reaches the `(` before v unread. Whether an attempt runs depends on the attempts before

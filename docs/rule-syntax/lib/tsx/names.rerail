@@ -7,7 +7,7 @@
 //   ref_site(r, site)     identifier r refers to the declaration at site, in this file
 //   sym_of(n, q)          identifier or member chain n denotes the exported symbol q, across files
 //   global_ref(r, x)      r names a global (window, process, …) that nothing in the file declares
-//   tsx_names__exports(m, x, q)  module m exports name x, which is symbol q (the phase tsx_names')
+//   tsx_names__resolved(k, q)  name x of module t (k = t#x), which the file asks for, is symbol q (the phase tsx_names')
 //   jsx_tag_ref(r)        r is a component tag `<Row/>`, a value reference here (typescript-eslint's view; espree
 //                         makes none, so a rule following plain ESLint excludes these)
 //   spec_name(n, x)       an import or export list's name n reads x: `a`, or the value of a string `"a-b"`
@@ -77,7 +77,7 @@ decl_site(f, x, f, "function", "value") :- kind(f, k), (k = "function_expression
 decl_site(c, x, c, "class", sp) :- kind(c, "class"), field(c, "name", n), text(n, x), (sp = "value" ; sp = "type").
 // fn_own_name(f, x): function f has a parameter or a var named x.
 .decl fn_own_name(f: node, x: symbol)
-fn_own_name(f, x) :- field(f, "parameters", ps), within(p, ps), nearest(p, f, fn_scope), param_name(p, x).
+fn_own_name(f, x) :- nearest_in_field(p, f, fn_scope, "parameters"), param_name(p, x).
 fn_own_name(f, x) :- kind(d, "variable_declarator"), field(d, "name", n), text(n, x), child(v, d, _),
     kind(v, "variable_declaration"), nearest(d, f, fn_scope).
 // `for (const x of xs)`, `for (let [k, v] in o)`: tree-sitter has no declarator here; the loop's "left" field is the
@@ -95,8 +95,7 @@ decl_site(s, x, t, "type", "type")   :- kind(t, k), (k = "type_alias_declaration
 // Parameters: in `function f(a, c = g(d), { e, h: [i] })` a, c, e and i are declared with the function itself as
 // scope. Default values (`g(d)`) and keys (`h`) are not: they are references, or no names at all. A name inside a
 // function nested in a default (`f(k = (j) => j)`) belongs to that function, hence nearest(p, f, fn_scope).
-decl_site(f, x, p, "param", "value") :- kind(f, k), fn_scope(k), field(f, "parameters", ps), within(p, ps),
-    nearest(p, f, fn_scope), param_name(p, x).
+decl_site(f, x, p, "param", "value") :- nearest_in_field(p, f, fn_scope, "parameters"), param_name(p, x).
 // `x => x`: an arrow function's single bare parameter sits in its own field.
 decl_site(f, x, p, "param", "value") :- kind(f, "arrow_function"), field(f, "parameter", p), kind(p, "identifier"),
     text(p, x).
@@ -206,7 +205,7 @@ site_form(d, f) :- decl_site(_, _, d, f, _).
 // import's local name.
 .decl bind_name(n: node, site: node)
 bind_name(d, d) :- decl_site(_, _, d, _, _),
-    (kind(d, "identifier") ; kind(d, "shorthand_property_identifier_pattern") ; kind(d, "undefined")).
+    kind(d, kk_1), ks_1057f8_1(kk_1).
 bind_name(n, d) :- decl_site(_, _, d, _, _), kind(d, "import_specifier"), field(d, "alias", n).
 bind_name(n, d) :- decl_site(_, _, d, _, _), kind(d, "import_specifier"), !field(d, "alias", _), field(d, "name", n).
 bind_name(n, d) :- decl_site(_, _, d, _, _), (kind(d, "import_clause") ; kind(d, "namespace_import")), child(d, n, 0),
@@ -402,17 +401,17 @@ global_ref_with(r, x, 1, 0) :- ref(r, x, "value"), !ref_site(r, _), docof(r, d),
 global_ref_with(r, x, dr, 1) :- global_ref_with(r, x, dr, 0).
 global_ref_with(r, x, dr, 1) :- (dr = 0 ; dr = 1), ref(r, x, "value"), ref_site(r, s), binding(p, x, s, _),
     kind(p, "program"), main_script_top(p).
-.decl directive_turned_off(d: number, x: symbol)
+.decl directive_turned_off(d: doc, x: symbol)
 directive_turned_off(d, x) :- directive_named(d, "global", x), !directive_global(d, x).
 // A `/* global x */` comment's item (the `eslint-directive` guest's `item`, valued by its name) resolves to the
 // global x when the environment has one: main's `resolves: {global: true}` on a directive's item.
 global_ref(r, x) :- kind(r, "item"), value(r, x), es_global(x).
 
 // directive_global(d, "jQuery") for a file with `/* global jQuery */`: ESLint treats such names as declared.
-.decl directive_global(d: number, x: symbol)  // names from `/* global */` comments (native comment reader)
+.decl directive_global(d: doc, x: symbol)  // names from `/* global */` comments (native comment reader)
 // directive_named(d, "global" | "exported", x): a `/* global a, b:off */` or `/* exported a */` comment of document
 // d names x, read through the comment's `eslint-directive` tree (an `item` per name; `globals` is `global`).
-.decl directive_named(d: number, label: symbol, x: symbol)
+.decl directive_named(d: doc, label: symbol, x: symbol)
 directive_named(d, l, x) :- kind(c, "comment"), parsed(c, "eslintDirective", r), value(r, v),
     (match("globals?", v), l = "global" ; v = "exported", l = "exported"),
     child(r, i, _), kind(i, "item"), value(i, x), docof(c, d).
@@ -432,41 +431,22 @@ unresolved_ref(r) :- field(p, "name", r), kind(p, "export_specifier"), within(p,
     !es_global(x), docof(r, d), !directive_global(d, x).
 
 // ---- imports and exports -----------------------------------------------------------------------------------------
-// import_binding(site, local, source, imported): imported is "default", "*" or the exported name.
-// The forms, with the row each produces:
-//   import { a } from "m"           (spec, "a", "m", "a")
-//   import { a as b } from "m"      (spec, "b", "m", "a")        local name differs from the exported name
-//   import D from "m"               (clause, "D", "m", "default")
-//   import * as NS from "m"         (ns, "NS", "m", "*")         NS is the module object, see ns_target
-.decl import_binding(site: node, local: symbol, src: symbol, imported: symbol)
-import_binding(sp, l, m, x) :- kind(sp, "import_specifier"), field(sp, "name", n), spec_name(n, x),
-    local_of(sp, l), source_of(sp, m).
-// Default import: the clause's first child is the identifier (in `import D, { a } from "m"` that is D).
-import_binding(c, l, m, "default") :- kind(c, "import_clause"), child(c, id, 0), kind(id, "identifier"),
-    text(id, l), source_of(c, m).
-import_binding(ns, l, m, "*") :- kind(ns, "namespace_import"), child(ns, id, 0), text(id, l), source_of(ns, m).
-// local_of: the name a specifier binds in this file: the alias if there is one (`a as b` binds b), else the name.
-.decl local_of(sp: node, l: symbol)
-local_of(sp, l) :- field(sp, "alias", a), text(a, l).
-local_of(sp, l) :- !field(sp, "alias", _), field(sp, "name", n), spec_name(n, l).
-// source_of: the module specifier string of the enclosing import statement, without quotes: "./util", "react".
-.decl source_of(n: node, m: symbol)
-source_of(n, m) :- nearest(n, i, "import_statement"), field(i, "source", s), str(s, m).
-
 // target(d, spec, t): specifier spec in document d names t, a workspace document's module or a package name;
-// exports(m, x, q): module m exports name x, which is symbol q; package_at(p, spec): spec names a package;
-// module_at(p, m): the file at p is module m. Each is resolved across the workspace's files (relative paths against
-// every file, tsconfig `paths`, chains of re-exports, files of one stem) by the phase `tsx_names`
-// (docs/rule-syntax/lib/phases/tsx_names.rerail), which runs first over the same files and hands on symbols alone:
-// here they are read as settings are, so a rule reading them stays per-file (decision 0665).
-.decl tsx_names__target_at(p: symbol, spec: symbol, t: symbol) by_path 2
-.decl tsx_names__package_at(p: symbol, spec: symbol) by_path
-.decl tsx_names__module_at(p: symbol, m: symbol) by_path
-.decl tsx_names__exports(m: symbol, x: symbol, q: symbol) keyed
+// package_at(p, spec): spec names a package; module_at(p, m): the file at p is module m;
+// tsx_names__resolved(k, q): the name k = t#x the file at p asks for (`tsx_names__asked_at(p, k)`) is symbol q. Each is
+// resolved across the workspace's files (relative paths against every file, tsconfig `paths`, chains of re-exports,
+// files of one stem) by the phase `tsx_names` (docs/rule-syntax/lib/phases/tsx_names.rerail), which runs first over the
+// same files and hands on symbols alone: here they are read as settings are, so a rule reading them stays per-file
+// (decision 0665), and a file reads each answer under its own ask (decision 0705).
+.decl tsx_names__target_at(p: symbol, spec: symbol, t: symbol)
+.decl tsx_names__package_at(p: symbol, spec: symbol)
+.decl tsx_names__module_at(p: symbol, m: symbol)
+.decl tsx_names__asked_at(p: symbol, k: symbol)
+.decl tsx_names__resolved(k: symbol, q: symbol)
 ts_module_at(p, m) :- tsx_names__module_at(p, m).
-.decl target(d: number, spec: symbol, t: symbol)
+.decl target(d: doc, spec: symbol, t: symbol)
 target(d, s, t) :- doc(d, p, _), tsx_names__target_at(p, s, t).
-.decl package_target(d: number, t: symbol)  // a specifier in document d names package t
+.decl package_target(d: doc, t: symbol)  // a specifier in document d names package t
 package_target(d, t) :- doc(d, p, _), tsx_names__package_at(p, s), tsx_names__target_at(p, s, t).
 
 // sym_of(n, q): an identifier or member chain denotes q.
@@ -474,9 +454,11 @@ package_target(d, t) :- doc(d, p, _), tsx_names__package_at(p, s), tsx_names__ta
 // router was imported, renamed or re-exported. Four cases:
 .decl sym_of(n: node, q: symbol)
 // Cases 1, 2 and 4 name x of a resolved target t (`resolved_name`): a workspace module's export, followed through
-// re-exports by the phase (`tsx_names__exports`), else (a package, told by its specifier) opaque,
-// "react-router-dom#Link". Read by the node's own target, each stays in its file (decision 0665).
-sym_of(n, q) :- resolved_name(n, t, x), tsx_names__exports(t, x, q).
+// re-exports by the phase (`tsx_names__resolved`), else (a package, told by its specifier) opaque,
+// "react-router-dom#Link". Read by the node's own target and its file's own ask, each stays in its file (decisions
+// 0665, 0705).
+sym_of(n, q) :- resolved_name(n, t, x), docof(n, d), doc(d, p, _), tsx_names__asked_at(p, k), k = @qname(t, x),
+    tsx_names__resolved(k, q).
 sym_of(n, @qname(t, x)) :- resolved_name(n, t, x), docof(n, d), package_target(d, t).
 // 3. A name declared at the top level of this file: `function App() {}; App` -> "src/app#App". This is the same
 // symbol other files get when they import App, so cross-file joins meet here.
@@ -516,7 +498,7 @@ unread_ref(r) :- write_target(r, a), kind(a, "augmented_assignment_expression"),
 unread_ref(r) :- kind(u, "update_expression"), field(u, "argument", r), child(st, u, _), kind(st, "expression_statement").
 // write_target(r, a): r is written by a: a's `left` is r, or a destructuring pattern r is in (`a[i] = 1` writes no a).
 .decl write_target(r: node, a: node)
-write_target(r, a) :- (kind(a, "assignment_expression") ; kind(a, "augmented_assignment_expression") ; kind(a, "for_in_statement")),
+write_target(r, a) :- kind(a, kk_2), ks_1057f8_2(kk_2),
     field(a, "left", p), (r = p ; within(r, p), (kind(p, "object_pattern") ; kind(p, "array_pattern"))), kind(r, k), (k = "identifier" ; k = "shorthand_property_identifier_pattern").
 // site_only: no other declaration of the same name in the same scope and namespace (`var x; var x;` fails it).
 .decl site_only(site: node)  // the variable's one declaration in its scope
@@ -572,3 +554,9 @@ own_write(w, sc, x) :- var_write(w, sc, x), nearest(w, f, fn_scope), var_fscope(
 write_anchor(a, d) :- binding(sc, x, d, _), own_write(a, sc, x), count : { own_write(w, sc, x), w > a } = 0.
 write_anchor(a, d) :- binding(sc, x, d, _), count : { own_write(_, sc, x) } = 0,
     binding(sc, x, d1, _), bind_name(a, d1), count : { binding(sc, x, d2, _), d2 < d1 } = 0.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_1057f8_1(k: symbol)
+ks_1057f8_1("identifier"). ks_1057f8_1("shorthand_property_identifier_pattern"). ks_1057f8_1("undefined").
+.decl ks_1057f8_2(k: symbol)
+ks_1057f8_2("assignment_expression"). ks_1057f8_2("augmented_assignment_expression"). ks_1057f8_2("for_in_statement").

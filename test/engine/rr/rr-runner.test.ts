@@ -129,6 +129,8 @@ describe("describeRerailPolicies", () => {
       ok: true,
       id: "rr-runner-shout",
       revision: 3,
+      engine: null,
+      engineWarning: null,
       description: "Calls of shout().",
       mode: "log",
       language: "python",

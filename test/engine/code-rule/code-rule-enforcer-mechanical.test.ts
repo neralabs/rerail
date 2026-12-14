@@ -1,5 +1,6 @@
 import { execFileSync, fork } from "node:child_process";
 import type * as ChildProcess from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { existsSync, opendirSync, type Dir, type Dirent } from "node:fs";
 import * as fsPromises from "node:fs/promises";
@@ -318,7 +319,11 @@ function listingInOrder(directory: Dir, names: readonly string[]): Dir {
 
 /** Clean directories the shared content store records as complete, read in another process (`queryContentStore`). */
 function completedDirectories(): number {
-  const [row] = queryContentStore(process.env.RERAIL_CONTENT_STORE_PATH!, "SELECT count(*) AS n FROM completed_directory_reuse");
+  const space = createHash("sha256").update("rerail.workspace-directories/v1").digest("hex");
+  const [row] = queryContentStore(
+    process.env.RERAIL_CONTENT_STORE_PATH!,
+    `SELECT count(*) AS n FROM memo_entries WHERE space = x'${space}' AND framed = 1`,
+  );
   return typeof row?.n === "number" ? row.n : Number.NaN;
 }
 
@@ -375,9 +380,10 @@ async function storeWriterHolder(storePath: string): Promise<StoreWriterHolder> 
 
 /**
  * Real native workspaces whose repository index takes `holder`'s store write lock once the index is done, so the
- * audit's reuse-cache write meets a busy store. `onCompletion` runs right after the enforcer starts that write.
+ * audit's reuse-cache write meets a busy store. `onCompletion` runs right after the enforcer starts that write, with the
+ * write's own settling (`settled`, which never rejects): a case may free the lock while it waits, or once it has failed.
  */
-function holdStoreWriterForCompletion(holder: StoreWriterHolder, onCompletion: () => void) {
+function holdStoreWriterForCompletion(holder: StoreWriterHolder, onCompletion: (settled: Promise<unknown>) => void) {
   const binding = native.loadNativeBinding();
   class Workspace {
     constructor() {
@@ -394,10 +400,12 @@ function holdStoreWriterForCompletion(holder: StoreWriterHolder, onCompletion: (
             };
           if (key === "completeStorageRevision" || key === "completeStorageRevisionAsync")
             return (...args: unknown[]): unknown => {
+              let written: unknown;
               try {
-                return Reflect.apply(value, target, args);
+                written = Reflect.apply(value, target, args);
+                return written;
               } finally {
-                onCompletion();
+                onCompletion(Promise.resolve(written).catch(() => undefined));
               }
             };
           return value.bind(target);
@@ -2611,7 +2619,10 @@ describe("mechanical code rule regressions", () => {
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder });
     const holder = await storeWriterHolder(process.env.RERAIL_CONTENT_STORE_PATH!);
-    const binding = holdStoreWriterForCompletion(holder, () => undefined);
+    // The lock is the reuse-cache write's alone: freed once that write has failed, so a write the audit queues after it
+    // (a tape, the memo) waits on no lock to its 120 s deadline (`JOB_DEADLINE`), which ran this case past its limit on Windows.
+    const binding = holdStoreWriterForCompletion(holder, settled =>
+      void settled.then(() => holder.request("release")).catch(() => undefined));
     try {
       await writeFile(join(root, ".gitignore"), ".rerail/\ncapabilities.json\n");
       await writeFile(join(root, "api", "a.py"), "NEEDLE\n");
@@ -2633,7 +2644,7 @@ describe("mechanical code rule regressions", () => {
       await holder.close();
       await enforcer.close();
     }
-  }, 30_000);
+  }, 60_000);
 
   it("closes a workspace whose storage attach throws before it starts", async () => {
     const { enforcer } = await fixture();

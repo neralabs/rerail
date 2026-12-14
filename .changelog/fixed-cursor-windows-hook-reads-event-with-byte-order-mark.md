@@ -1,1 +1,0 @@
-On Windows, Cursor's hooks no longer fail when PowerShell passes them the event with a byte order mark in front. Before, the hook could not read the event, so Rerail recorded nothing and steered no one in Cursor.

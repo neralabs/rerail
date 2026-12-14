@@ -1,8 +1,7 @@
 {
   "name": "@neralabs/rerail-pack-rerail",
   "version": "0.1.0",
-  "private": true,
-  "description": "Rerail rule pack: steers work in the Rerail repository toward its own architecture and conventions.",
+  "description": "Rerail rule pack: steers .rerail rule authoring, 0.2.x to 0.3.0 migration, and Rerail engine and repository conventions.",
   "keywords": [
     "rerail",
     "rerail-pack",
@@ -23,6 +22,9 @@
     "NOTICE",
     "README.md"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "peerDependencies": {
     "@neralabs/rerail": ">=0.2.3-0"
   },
@@ -32,6 +34,6 @@
     }
   },
   "rerail": {
-    "core": "0.2.3"
+    "core": "0.3.0"
   }
 }

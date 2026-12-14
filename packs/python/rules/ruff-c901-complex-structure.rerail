@@ -1,4 +1,5 @@
 .policy "ruff-c901-complex-structure" revision 3
+.engine "0.3.0"
 .description "Split Python functions with many branches, loops, exception handlers and nested functions into smaller ones; heavily branching code is hard to read, test and change."
 .language python
 .mode steer

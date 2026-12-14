@@ -43,12 +43,12 @@
 
 // ---- type strings ------------------------------------------------------------------------------------------------
 .decl type_str_node(e: node)
-type_str_node(e) :- !guest_policy("library", "off"), string_annotation(s), parsed(s, "annotation", r),
+type_str_node(e) :- string_annotation(s), parsed(s, "annotation", r),
     (e = r ; within(e, r)).
 type_str_node(e) :- type_str_node(s), ann_str(s), parsed(s, "annotation", r), (e = r ; within(e, r)).
 // Resolution from the string's place (names' wstart) for the type strings outside annotations. To move into
 // python/names' parsed_in (NOTES-python-03).
-parsed_in(e, s) :- !guest_policy("library", "off"), string_annotation(s), parsed(s, "annotation", r),
+parsed_in(e, s) :- string_annotation(s), parsed(s, "annotation", r),
     (e = r ; within(e, r)).
 // Arguments, as python/ruff's: positional ones (and `*xs`) in order, keywords, no counting past a `*xs`.
 .decl type_item(c: node, a: node, j: number)

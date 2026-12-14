@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Compare seeded edits of checkout files with tree-sitter. Print JSON and exit 1 on a finding.
+
+Run on the farm from the repository root:
+  scripts/dev/test-remote --dir . -- nice -n 19 python3 scripts/dev/fuzz-parser-survey
+"""
+import collections
+import csv
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+SEED = 735942
+EXTENSIONS = set("py json java rs ts tsx js jsx c h cc cpp cs go html htm css kt md php scala sql swift vue".split())
+PRIORITY = {"py", "json", "java", "rs"}  # The statement parser is the .rerail oracle.
+OMIT = {"target", "node_modules", "tmp"}
+REPORT = ROOT / "benchmark" / "parser-fuzzing-results.json"
+
+
+def inputs(directory):
+    buckets = collections.defaultdict(list)
+    for parent, dirs, files in os.walk(ROOT):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in OMIT)
+        for name in sorted(files):
+            ext = name.rsplit(".", 1)[-1]
+            path = Path(parent, name)
+            if ext in EXTENSIONS and path != REPORT and not path.is_symlink() and 12 <= path.stat().st_size <= 12000:
+                buckets[ext].append(path)
+
+    rng = random.Random(SEED)
+    manifest = {}
+    for ext, paths in sorted(buckets.items()):
+        limit = 80 if ext in PRIORITY else 24
+        for i, path in enumerate(rng.sample(paths, min(limit, len(paths)))):
+            try:
+                text = path.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            prefix = text[:rng.randrange(len(text) + 1)]
+            variants = [("original", text), ("crlf", text.replace("\r\n", "\n").replace("\n", "\r\n")), ("prefix", prefix)]
+            for j, (edit, variant) in enumerate(variants):
+                name = f"{ext}{i}-{j}.{ext}"
+                data = variant.encode("utf-8")
+                (directory / name).write_bytes(data)
+                manifest[name] = dict(path=path.relative_to(ROOT).as_posix(), edit=edit,
+                                      size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    return manifest
+
+
+def survey():
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        corpus = work / "corpus"
+        corpus.mkdir()
+        manifest = inputs(corpus)
+        paths = work / "paths"
+        paths.write_text(str(corpus) + "\n")
+        out = work / "out"
+        test = "code_rule_dsl::tape::tests::survey::lean_parsers_survey"
+        env = dict(os.environ, RERAIL_SURVEY_INPUTS=str(paths), RERAIL_SURVEY_OUT=str(out), RERAIL_SURVEY_KEEP="0")
+        subprocess.run(["nice", "-n", "19", "cargo", "test", "-q", "-p", "rerail-tests-tape",
+                        "--lib", "--features", "test-hooks", "--", "--exact", test, "--ignored"],
+                       cwd=ROOT / "native", env=env, stdout=sys.stderr, check=True)
+        with (out / "summary.tsv").open() as f:
+            counts = [{**row, "files": int(row["files"]), "bytes": int(row["bytes"])}
+                      for row in csv.DictReader(f, delimiter="\t")]
+        if not counts:
+            raise RuntimeError("survey checked no inputs")
+        findings = []
+        for row in (out / "findings.tsv").read_text().splitlines():
+            dialect, outcome, _, place, detail = row.split("\t", 4)
+            findings.append(dict(dialect=dialect, outcome=outcome, **manifest[Path(place).name], detail=detail))
+        return dict(seed=SEED, submitted=len(manifest), counts=counts, findings=findings)
+
+
+if __name__ == "__main__":
+    report = survey()
+    print(json.dumps(report, indent=2))
+    sys.exit(bool(report["findings"]))

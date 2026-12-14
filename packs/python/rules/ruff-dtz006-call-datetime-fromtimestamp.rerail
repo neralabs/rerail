@@ -1,4 +1,5 @@
 .policy "ruff-dtz006-call-datetime-fromtimestamp" revision 2
+.engine "0.3.0"
 .description "Pass a timezone when building a datetime from a timestamp; without one you get a naive local time that can't be safely compared with aware datetimes."
 .language python
 .mode steer

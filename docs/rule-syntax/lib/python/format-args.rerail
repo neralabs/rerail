@@ -64,7 +64,7 @@ fa_brace_field(n, f, k, "str") :- fa_brace_tree(n, _, r), within(f, r), kind(f, 
     child(f, fn, _), kind(fn, "field_name"), child(fn, h, _), kind(h, "name").
 .decl fa_brace_index(n: node, i: number)
 fa_brace_index(n, to_number(k)) :- fa_brace_field(n, _, k, "int").
-.decl fa_brace_name(n: node, x: symbol)
+.decl fa_brace_name(n: node, x: symbol) no_inline
 fa_brace_name(n, x) :- fa_brace_field(n, _, x, "str").
 
 // fa_arg(n, a, j): a is the call's j-th argument. fa_pos(n, i, a): a is positional argument i (a `*args` takes one

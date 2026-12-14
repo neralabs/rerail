@@ -9,7 +9,7 @@ the Python-only long-lived (reactor) build first ("A long-lived engine" there):
     . native/wasm/env.sh
     CARGO_TARGET_DIR=target/wasm-reactor \\
     CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="${CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS/crt1-command.o/crt1-reactor.o}" \\
-      cargo build --release -p rerail-engine --lib --target wasm32-wasip1 --no-default-features --features headless,lang-python
+      cargo build --release -p rerail-engine --lib --target wasm32-wasip1 --no-default-features --features headless,lang-python,lang-rr
 
 python.json holds every shipped Python pack rule (packs/python/rules/<id>.rerail, its part files, the fact tables it
 includes from the pack's rules/lib/, and its description, from its JSON original) and the library files they include,

@@ -1,4 +1,5 @@
 .policy "ruff-pyi055-unnecessary-type-union" revision 2
+.engine "0.3.0"
 .description "Combine several type-of-class members of a union into one type over the union of those classes; the meaning is unchanged and the annotation is shorter."
 .language python
 .mode steer
@@ -19,18 +20,23 @@
 
 .violation PYI055(at: node, msg: symbol) code "PYI055" "{msg}"
     suppress ruff "PYI055"
+.violation PYI055_str(at: node, msg: symbol, guest_host: node) code "PYI055" "{msg}"
+    suppress ruff "PYI055"
 PYI055(u, m) :- union_top(u), typing_only_ctx(u), count : { union_leaf(u, l), builtin_sub(l, "type"), tsub_n(l, 1) } >= 2,
     says(m).
-PYI055(u, m) :- fwd_union(u), !fwd_nested(u), count : { fwd_leaf(u, l), fwd_type(l) } >= 2, says(m).
+PYI055_str(u, m, h) :- fwd_union(u), !fwd_nested(u), parsed_in(u, h), count : { fwd_leaf(u, l), fwd_type(l) } >= 2,
+    says(m).
 .decl says(m: symbol)
 says("Merge the `type[X]` members of this union into one `type[...]`, e.g. `type[int | str]` instead of `type[int] | type[str]`; the meaning is the same.").
 // A string type definition's tree, reached through str_tree: python/typing's unions, written over its nodes.
 .decl fwd_union(u: node)
 fwd_union(u) :- str_tree(_, u), kind(u, "binary_operator"), op(u, "|").
+fwd_union(u) :- str_tree(_, u), kind(u, "union_type").
 fwd_union(u) :- str_tree(_, u), typing_subscript(u, "Union"), !unplaced(u).
 .decl fwd_part(u: node, m: node)
 fwd_part(u, m) :- fwd_union(u), kind(u, "binary_operator"), field(u, "left", x), type_bare(x, m).
 fwd_part(u, m) :- fwd_union(u), kind(u, "binary_operator"), field(u, "right", x), type_bare(x, m).
+fwd_part(u, m) :- fwd_union(u), kind(u, "union_type"), child(u, x, _), type_bare(x, m).
 fwd_part(u, m) :- fwd_union(u), typing_subscript(u, "Union"), tsub(u, _, _, m).
 .decl fwd_nested(u: node)
 fwd_nested(u) :- fwd_part(_, u), fwd_union(u).

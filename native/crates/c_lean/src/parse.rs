@@ -20,7 +20,7 @@ use crate::kinds::{K, f};
 use crate::lex::{Extra, Lexer, NO_NL, R, Refusal, T, Tok, w};
 use crate::{Dialect, Tape, key, unkey};
 use rerail_tape_format::guard::{self, Guard};
-use rerail_tape_format::{Checkpoint, Redo, Widths, Writer};
+use rerail_tape_format::{Checkpoint, Redo, Sink, Widths, Writer};
 
 mod cpp;
 mod decl;
@@ -148,6 +148,8 @@ struct P<'a> {
     lx: &'a Lexer<'a>,
     cpp: bool,
     toks: Vec<Tok>,
+    /// Tokens given (a preprocessor's, over its expanded text), read in place of the lexer's.
+    given: Option<&'a [Tok]>,
     i: usize,
     /// Where the next token is lexed into the buffer.
     next: usize,
@@ -219,6 +221,27 @@ struct Mark {
 
 /// `src` parsed within `guard`.
 pub fn parse(src: &[u8], dialect: Dialect, guard: Guard<'_>) -> R<Tape> {
+    parse_from(src, None, dialect, Some(guard), &mut crate::sink(dialect)).map(crate::written)
+}
+
+/// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
+pub fn parse_into<Out>(src: &[u8], dialect: Dialect, finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_from(src, None, dialect, None, finish)
+}
+
+/// `src` parsed from the tokens `given` (ending in `Eof`), which are `src`'s: the lexer is not run.
+pub fn parse_tokens(src: &[u8], given: &[Tok], dialect: Dialect) -> R<Tape> {
+    debug_assert!(given.last().is_some_and(|t| t.kind == T::Eof));
+    parse_from(src, Some(given), dialect, None, &mut crate::sink(dialect)).map(crate::written)
+}
+
+/// [`parse_tokens`], the writer finished by `finish`.
+pub fn parse_tokens_into<Out>(src: &[u8], given: &[Tok], dialect: Dialect, finish: &mut dyn Sink<Out>) -> R<Out> {
+    debug_assert!(given.last().is_some_and(|t| t.kind == T::Eof));
+    parse_from(src, Some(given), dialect, None, finish)
+}
+
+fn parse_from<Out>(src: &[u8], given: Option<&[Tok]>, dialect: Dialect, custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     let cpp = dialect == Dialect::Cpp;
     let lx = Lexer::new(src, cpp);
     if let Some(at) = lx.blocks.first_nul() {
@@ -226,52 +249,59 @@ pub fn parse(src: &[u8], dialect: Dialect, guard: Guard<'_>) -> R<Tape> {
     }
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            lx: &lx,
-            cpp,
-            toks: Vec::with_capacity(src.len() / 4 + 4),
-            i: 0,
-            // A byte-order mark: tree-sitter's lexer passes it.
-            next: if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
-            extras: Vec::new(),
-            e: 0,
-            extra_at: u32::MAX,
-            w: Writer::new(0, widths, src.len() / 3 + 16),
-            last_end: 0,
-            depth: 0,
-            far: 0,
-            top: true,
-            no_gt: false,
-            prefix_top: false,
-            in_pointer: false,
-            paren_top: false,
-            ctor_args: 0,
-            later_item: false,
-            targ_depth: 0,
-            targ_later: 0,
-            poisoned: None,
-            splits: Vec::new(),
-            relexes: 0,
-            guard,
-        };
-        let parsed = guard::run(|| {
-            p.ahead();
-            p.program()
-        });
-        if let Err(r) = parsed.map_err(Refusal::Stopped)? {
-            return Err(match r {
-                Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
-                r => r,
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(given.map_or(src.len(), |g| g.len()), &budget));
+            let mut p = P {
+                src,
+                lx: &lx,
+                cpp,
+                toks: Vec::with_capacity(given.map_or(src.len() / 4 + 4, |g| g.len() + 1)),
+                given,
+                i: 0,
+                // A byte-order mark: tree-sitter's lexer passes it.
+                // (Given tokens: `next` indexes them.)
+                next: if given.is_none() && src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 },
+                extras: Vec::new(),
+                e: 0,
+                extra_at: u32::MAX,
+                w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src),
+                last_end: 0,
+                depth: 0,
+                far: 0,
+                top: true,
+                no_gt: false,
+                prefix_top: false,
+                in_pointer: false,
+                paren_top: false,
+                ctor_args: 0,
+                later_item: false,
+                targ_depth: 0,
+                targ_later: 0,
+                poisoned: None,
+                splits: Vec::new(),
+                relexes: 0,
+                guard,
+            };
+            let parsed = guard::run(|| {
+                p.ahead();
+                p.program()
             });
-        }
-        if let Some(at) = p.poisoned {
-            return Err(Refusal::Parse(at));
-        }
-        match p.w.finish_columns() {
-            Ok(columns) => return Ok(columns),
+            if let Err(r) = parsed.map_err(Refusal::Stopped)? {
+                return Err(match r {
+                    Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
+                    r => r,
+                });
+            }
+            if let Some(at) = p.poisoned {
+                return Err(Refusal::Parse(at));
+            }
+            p.w
+        };
+        match finish.finish(w) {
+            Ok(done) => return Ok(done),
             Err(Redo(w)) => {
-                if w == widths {
+                if w == widths && !finish.again() {
                     return Err(Refusal::TooLarge);
                 }
                 widths = w;
@@ -485,6 +515,9 @@ impl<'a> P<'a> {
     fn fill(&mut self, k: usize) {
         self.guard.step();
         while self.toks.len() <= self.i + k {
+            if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+                return;
+            }
             self.lex_batch();
         }
     }
@@ -512,20 +545,20 @@ impl<'a> P<'a> {
             self.toks.push(t);
             return;
         }
-        self.toks.reserve(BATCH);
-        for _ in 0..BATCH {
-            let t = match self.lx.token(self.next, &mut self.extras) {
-                Ok(t) => t,
-                // A token the lexer refuses is refused where the parser reads it.
-                Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => Tok { kind: T::Eof, word: u8::MAX, start: at, end: at, nl: NO_NL },
-                Err(Refusal::TooLarge | Refusal::Stopped(_)) => Tok { kind: T::Eof, word: u8::MAX, start: 0, end: 0, nl: NO_NL },
-            };
-            self.next = t.end as usize;
-            self.guard.tokens(self.toks.len());
-            self.toks.push(t);
-            if t.kind == T::Eof {
-                return;
-            }
+        if let Some(g) = self.given {
+            // The given tokens a batch at a time (`next` is the next one's index there).
+            let n = BATCH.min(g.len() - self.next);
+            self.guard.tokens(self.toks.len() + n.saturating_sub(1));
+            self.toks.extend_from_slice(&g[self.next..self.next + n]);
+            self.next += n;
+            return;
+        }
+        self.guard.tokens(self.toks.len());
+        let prev = self.next;
+        self.next = self.lx.run(self.next, &mut self.extras, &mut self.toks, BATCH);
+        self.guard.tokens(self.toks.len().saturating_sub(1));
+        if self.next <= prev && !self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+            self.toks.push(Tok { kind: T::Eof, word: u8::MAX, start: prev as u32, end: prev as u32, nl: 0 });
         }
     }
 
@@ -568,7 +601,7 @@ impl<'a> P<'a> {
             return unsafe { *self.toks.get_unchecked(self.i + k) };
         }
         self.fill(k);
-        self.toks[self.i + k]
+        self.toks[(self.i + k).min(self.toks.len() - 1)]
     }
 
     fn kind_at(&mut self, k: usize) -> T {
@@ -637,7 +670,13 @@ impl<'a> P<'a> {
 
     /// The next token read, its extras before it written.
     #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.guard.step();
+        Ok(())
+    }
+
     fn bump(&mut self) -> R<Tok> {
+        self.tick()?;
         let t = self.tok();
         if t.kind == T::Eof && t.word == u8::MAX {
             return Err(Refusal::Lex(t.start));
@@ -858,6 +897,7 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();
@@ -910,6 +950,8 @@ impl<'a> P<'a> {
         let root = self.w.push(key(K::TranslationUnit, f::NONE, C_NONE, false), first);
         while self.peek() != T::Eof {
             self.item(Level::Top, K::TranslationUnit)?;
+            // A top-level item is final: its nodes are committed (passed to format 16's ops; decision 0434 §2).
+            self.w.commit();
         }
         let t = self.tok();
         if t.word == u8::MAX {

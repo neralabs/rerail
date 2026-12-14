@@ -36,7 +36,10 @@ const excludedFolders = context7.excludeFolders.map(glob => {
 function documentsUnder(heading: string): string[] {
   const section = read("docs/README.md").split(/^## /m).find(part => part.startsWith(`${heading}\n`));
   if (section === undefined) throw new Error(`docs/README.md has no "${heading}" section`);
-  return [...section.matchAll(/^- \[[^\]]+\]\(([^)#]+)\)/gm)].map(match => basename(match[1] ?? ""));
+  return [...section.matchAll(/^- \[[^\]]+\]\(([^)#]+)\)/gm)]
+    .map(match => match[1] ?? "")
+    .filter(href => !excludedFolders.some(folder => folder.test(`docs/${href}`)))
+    .map(href => basename(href));
 }
 
 describe("context7.json", () => {

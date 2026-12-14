@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-inferrable-types" revision 3
+.engine "0.3.0"
 .description "Remove type annotations that TypeScript already infers from a literal initializer on variables, defaulted parameters and class properties."
 .language typescript
 .mode steer

@@ -1,0 +1,82 @@
+#!/usr/bin/python3
+"""Benchmark hosts' leases (farm 71; README, "Benchmark hosts: leases"): a host whose entry has
+`"lease": true` runs one checkout's commands while that checkout holds its lease.
+
+    scripts/build/farm/lease                        each lease host: who holds it until when
+    scripts/build/farm/lease HOST [--hours H]       take HOST's lease for this checkout, or extend this
+                                                    checkout's to H hours from now (default 4, at most 12)
+    scripts/build/farm/lease --release HOST         give this checkout's lease back
+    scripts/build/farm/lease --release HOST --force end whoever's lease (its checkout's agent is told
+                                                    at its next command there)
+
+A command that names a free lease host (`test-remote --host HOST`, `live-test-remote --host HOST`)
+takes its lease itself. The checkout is this script's (or $RERAIL_FARM_CHECKOUT).
+"""
+import os
+import sys
+import time
+
+SHARE = os.path.expanduser("~/.local/share/rerail-farm")
+CHECKOUT = os.environ.get("RERAIL_FARM_CHECKOUT") or os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../.."))
+sys.path.insert(0, SHARE)
+import farm  # noqa: E402
+
+
+def when(t):
+    return time.strftime("%H:%M", time.localtime(t))
+
+
+def show():
+    rows = [h for h in farm.hosts() if farm.is_lease_host(h)]
+    if not rows:
+        print("no lease hosts in the farm's configuration")
+        return
+    for h in rows:
+        held = farm.lease(h)
+        state = (f"leased to {'this checkout' if held['checkout'] == CHECKOUT else held['checkout']}"
+                 f" since {when(held['since'])}, until {when(held['until'])}") if held else "free"
+        disabled = "" if h.get("enabled", True) else " (disabled)"
+        print(f"{h['name']}{disabled}: {state}")
+
+
+def main(argv):
+    if getattr(farm, "VERSION", 0) < 71:
+        sys.exit("lease: the installed farm has no leases: scripts/build/farm/setup installs it")
+    release = force = False
+    hours = None
+    names = []
+    while argv:
+        a = argv.pop(0)
+        if a == "--release":
+            release = True
+        elif a == "--force":
+            force = True
+        elif a == "--hours" and argv:
+            hours = float(argv.pop(0))
+        elif a.startswith("-"):
+            sys.exit(__doc__)
+        else:
+            names.append(a)
+    if not names:
+        if release or hours is not None:
+            sys.exit(__doc__)
+        show()
+        return
+    for name in names:
+        host = farm.entry(name)
+        if not host or not farm.is_lease_host(host):
+            sys.exit(f"lease: {name} is no lease host (its entry has no \"lease\": true)")
+        if release:
+            why = farm.give_back_lease(host, None if force else CHECKOUT)
+            if why:
+                sys.exit(f"lease: {why}; --force ends it")
+            print(f"{name}: free")
+            continue
+        held, why = farm.take_lease(host, CHECKOUT, hours)
+        if why:
+            sys.exit(f"lease: {why}")
+        print(f"{name}: leased to this checkout until {when(held['until'])}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

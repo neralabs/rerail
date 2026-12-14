@@ -1,4 +1,5 @@
 .policy "ruff-ytt201-sys-version-info0-eq3" revision 3
+.engine "0.3.0"
 .description "Compare sys.version_info against a tuple instead of testing whether its major version equals 3; the test breaks on a future major version."
 .language python
 .mode steer

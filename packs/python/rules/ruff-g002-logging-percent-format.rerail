@@ -1,4 +1,5 @@
 .policy "ruff-g002-logging-percent-format" revision 3
+.engine "0.3.0"
 .description "Pass values to a logging call as arguments instead of formatting its message with the percent operator; the logger then formats only records it emits."
 .language python
 .mode steer

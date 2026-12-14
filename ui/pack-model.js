@@ -31,7 +31,7 @@ export function pageWhereFilters(rules) {
   return repo > 0 && computer > 0 ? [[WHERE_REPO, `${IN_REPO} (${repo})`], [WHERE_COMPUTER, `${ON_COMPUTER} (${computer})`]] : [];
 }
 /** The Sort select of a pack page: `ui.sort` values `sortPageRules` reads. */
-export const PAGE_SORTS = [["violations", "Most violations logged"], ["recent", "Most recent violations logged"], ["newest", "Newest first"], ["az", "A to Z"]];
+export const PAGE_SORTS = [["violations", "Most violations"], ["recent", "Most recent violation"], ["newest", "Newest first"], ["az", "A to Z"]];
 
 /** The rule list section a pack page shows: Custom rules, or the pack's. */
 export const pageKey = (view, packId) => (view === "created" ? "mine" : `pack:${packId}`);
@@ -45,7 +45,7 @@ export function pageRules(key) {
 const byTitle = (a, b) => titleOf(a).localeCompare(titleOf(b));
 
 /**
- * `rules` in the order `sort` names: most violations logged in range, the most recent violation first, the rule added
+ * `rules` in the order `sort` names: most violations in range, the most recent violation first, the rule added
  * here most recently first (rules without a date last), or A to Z. Ties go A to Z.
  */
 export function sortPageRules(rules, sort) {
@@ -73,10 +73,10 @@ export function packSwitch(rules) {
   return { on, total, state: total > 0 && on === total ? "true" : on > 0 ? "mixed" : "false" };
 }
 
-/** The counts line under a page's name: how many of `rules` steer, log only and are off ("6 steer · 15 log only"). */
+/** The counts line under a pack's name, for example "6 steer · 15 Log only". */
 export function enforcementCounts(rules) {
   const running = rules.filter(isRunning), log = running.filter(isLog).length, steer = running.length - log, off = rules.length - running.length;
-  return [[steer, "steer"], [log, "log only"], [off, "off"]].filter(([n]) => n > 0).map(([n, word]) => `${n.toLocaleString("en-US")} ${word}`).join(" · ");
+  return [[steer, "steer"], [log, "Log only"], [off, "off"]].filter(([n]) => n > 0).map(([n, word]) => `${n.toLocaleString("en-US")} ${word}`).join(" · ");
 }
 
 /** What a click on the whole-pack switch sets: off or mixed turns the rest on; on turns them all off. */

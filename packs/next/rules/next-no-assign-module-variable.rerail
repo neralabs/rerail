@@ -1,4 +1,5 @@
 .policy "next-no-assign-module-variable" revision 3
+.engine "0.3.0"
 .description "Don't declare a variable named module in Next.js code; it shadows the module object Node.js and the bundler rely on."
 .language typescript
 .mode steer
@@ -10,7 +11,7 @@
 //   const { module } = x     fine: a pattern, not a name
 //   for (module of xs)       fine: no declaration
 
-.violation module_var(at: loc) code "@next/next/no-assign-module-variable"
+.violation module_var(at: place) code "@next/next/no-assign-module-variable"
     "Do not assign to the variable `module`. See: https://nextjs.org/docs/messages/no-assign-module-variable"
     suppress eslint "@next/next/no-assign-module-variable"
     suppress oxlint "no-assign-module-variable"
@@ -20,9 +21,9 @@ module_var(d) :- (kind(d, "lexical_declaration") ; kind(d, "variable_declaration
 // VariableDeclaration starts (`for await (const module of xs)` too).
 module_var(k) :- kind(f, "for_in_statement"), field(f, "left", n), kind(n, "identifier"), text(n, "module"),
     head_keyword(n, k).
-.decl head_keyword(n: node, k: span)
+.decl head_keyword(n: node, k: token)
 .stored head_keyword "a for-in/of head's let, const or var is the statement's kind field, so the tape keeps it"
-head_keyword(n, k) :- kind(f, "for_in_statement"), field(f, "left", n), token_before(n, k), text(k, x),
+head_keyword(n, k) :- kind(f, "for_in_statement"), field(f, "left", n), node_to_token_before(n, k), token_text(k, x),
     (x = "let" ; x = "const" ; x = "var").
 
 .test reported_at_the_declaration_keyword exactly

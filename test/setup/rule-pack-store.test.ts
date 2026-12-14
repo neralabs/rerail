@@ -81,7 +81,7 @@ const prefixOf = (args: readonly string[]): string => args[args.indexOf("--prefi
 /** What follows `--`: the specs npm reads as packages, never as options. */
 const specsOf = (args: readonly string[]): string[] => args.slice(args.indexOf("--") + 1);
 /** Installs here are checked as the catalog checks them, compiling every rule of the TypeScript pack: slow under load. */
-const COMPILING_TIMEOUT_MS = 30_000;
+const COMPILING_TIMEOUT_MS = 180_000;
 
 describe("npmPackStore", () => {
   it("fetches each pack under the tag into a staging folder of the run's own, without running install scripts, and removes it on release", async () => {
@@ -670,13 +670,25 @@ describe("packsLeftOutByCore", () => {
   // A real pack install and three catalog reads: over 4 s on a loaded CI shard, near vitest's 5 s default.
   it("names an installed pack the new core leaves out that the previous one loaded, with why, and nothing else", async () => {
     const home = temporaryHome();
-    await installPackVersions([typescriptAt("0.1.1")], copiesStore(home, { "0.1.1": ">=0.1.0-0 <9.0.0" }));
+    mkdirSync(join(home, "current"), { recursive: true });
+    writeFileSync(join(home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.3.0" }));
+    await installPackVersions([typescriptAt("0.1.1")], copiesStore(home, { "0.1.1": ">=0.3.0-0 <9.0.0" }));
 
     expect(packsLeftOutByCore(home, "9.0.5", "8.9.9")).toEqual([expect.stringMatching(/^@neralabs\/rerail-pack-typescript@0\.1\.1: .*9\.0\.5/u)]);
     // Already left out before the change, or still fitting after it: not this change's to name.
     expect(packsLeftOutByCore(home, "9.0.6", "9.0.5")).toEqual([]);
     expect(packsLeftOutByCore(home, "8.9.9", "8.9.8")).toEqual([]);
-  }, 30_000);
+  }, 60_000);
+
+  it("names an installed 0.2.x .rerail pack left out when core moves to 0.3.0", async () => {
+    const home = temporaryHome();
+    await installPackVersions([typescriptAt("0.2.1")], copiesStore(home, { "0.2.1": ">=0.2.3-0" }));
+
+    expect(packsLeftOutByCore(home, "0.3.0", "0.2.4")).toEqual([
+      expect.stringMatching(/^@neralabs\/rerail-pack-typescript@0\.2\.1: .*before 0\.3\.0/u),
+    ]);
+    expect(packsLeftOutByCore(home, "0.3.1", "0.3.0")).toEqual([]);
+  }, 60_000);
 });
 
 /** A package as a fake registry holds it: its dist-tags, and each version's core range (null for none named). */
@@ -787,6 +799,27 @@ describe("newerPackVersions", () => {
       problems: [],
     });
     expect(viewsOf(calls)).toContain("@neralabs/rerail-pack-typescript@0.1.9 || 0.1.8 || 0.1.7 || 0.1.6 name");
+  });
+
+  it("does not offer a pre-0.3.0 Rerail pack version to core 0.3.0+ even when its range is open", async () => {
+    const home = temporaryHome();
+    installBare(home, "@neralabs/rerail-pack-typescript", "0.2.1");
+    installBare(home, "@neralabs/rerail-pack-python", "0.2.1");
+    const { npm } = registryNpm({
+      "@neralabs/rerail-pack-typescript": {
+        tags: { latest: "0.3.0" },
+        versions: { "0.2.1": ">=0.2.3-0", "0.2.2": ">=0.2.3-0", "0.3.0": ">=0.3.0-0" },
+      },
+      "@neralabs/rerail-pack-python": {
+        tags: { latest: "0.2.2" },
+        versions: { "0.2.1": ">=0.2.3-0", "0.2.2": ">=0.2.3-0" },
+      },
+    });
+
+    await expect(newerPackVersions(home, "latest", "0.3.0", npm)).resolves.toEqual({
+      updates: [{ packageName: "@neralabs/rerail-pack-typescript", installed: "0.2.1", available: "0.3.0", tag: "latest" }],
+      problems: [],
+    });
   });
 
   it("keeps every candidate's core range when the oldest names none, which npm would otherwise print as bare versions", async () => {

@@ -1,4 +1,5 @@
 .policy "typescript-eslint-array-type" revision 2
+.engine "0.3.0"
 .description "Use the array shorthand type syntax instead of the generic Array and ReadonlyArray types in TypeScript; one style reads consistently."
 .language typescript
 .mode steer

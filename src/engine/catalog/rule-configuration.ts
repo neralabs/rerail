@@ -10,6 +10,7 @@ import {
   folderContains,
   normalizeFolder,
   type RuleCatalog,
+  type RrPolicySource,
   type CheckoutContext,
   type CheckoutRuleSet,
   type Decider,
@@ -646,9 +647,7 @@ class ConfigurationResolver {
     return present;
   }
 
-  #decide<T>(presence: Presence, path: string, field: (setting: SettingRow) => T | null): { value: T; decider: Decider } | undefined {
-    const id = presence.document.rule.id;
-    const packId = presence.source.packId;
+  #decide<T>(id: string, packId: string | null, path: string, field: (setting: SettingRow) => T | null): { value: T; decider: Decider } | undefined {
     for (const owner of this.#owners) {
       for (const setting of this.#settingsByOwner.get(`${owner.kind}\0${owner.id}`) ?? []) {
         const targets = setting.targetKind === "rule" ? setting.targetId === id : packId !== null && setting.targetId === packId;
@@ -658,6 +657,16 @@ class ConfigurationResolver {
       }
     }
     return undefined;
+  }
+
+  /** `#decide` for a present rule: its id, and its pack's. */
+  #decideFor<T>(presence: Presence, path: string, field: (setting: SettingRow) => T | null): { value: T; decider: Decider } | undefined {
+    return this.#decide(presence.document.rule.id, presence.source.packId, path, field);
+  }
+
+  rrMode(policy: RrPolicySource, path: string, packId: string | null): RuleMode | null {
+    if (this.#decide(policy.id, packId, path, setting => setting.on)?.value === false) return null;
+    return this.#decide(policy.id, packId, path, setting => setting.mode)?.value ?? policy.mode;
   }
 
   /**
@@ -699,7 +708,7 @@ class ConfigurationResolver {
 
   #effective(presence: Presence, path: string): EffectiveRule {
     const start = packStart(presence);
-    const on = this.#decide<boolean>(presence, path, setting => setting.on)
+    const on = this.#decideFor<boolean>(presence, path, setting => setting.on)
       ?? (start === undefined ? { value: true, decider: { by: "rule-default" } as Decider } : { value: start.rule.on, decider: start.decider });
     const mode = this.#mode(presence, path, start);
     const suppressions = this.#suppressions(presence, path, start);
@@ -723,7 +732,7 @@ class ConfigurationResolver {
 
   /** The rule's mode at `path`: a setting's, else its pack's start, else the rule's own. */
   #mode(presence: Presence, path: string, start: PackStart | undefined): Decided<RuleMode> {
-    return this.#decide<RuleMode>(presence, path, setting => setting.mode)
+    return this.#decideFor<RuleMode>(presence, path, setting => setting.mode)
       ?? (start === undefined ? { value: presence.document.rule.mode, decider: { by: "rule-default" } } : { value: start.rule.mode, decider: start.decider });
   }
 
@@ -731,7 +740,7 @@ class ConfigurationResolver {
   #suppressions(presence: Presence, path: string, start: PackStart | undefined): Decided<RuleSuppressions> {
     const packId = presence.source.packId;
     const pack = packId === null ? undefined : this.#ruleCatalog.packs.get(packId);
-    return this.#decide<RuleSuppressions>(presence, path, setting => setting.suppressions)
+    return this.#decideFor<RuleSuppressions>(presence, path, setting => setting.suppressions)
       ?? (start === undefined || pack === undefined
         ? { value: "honour", decider: { by: "rule-default" } }
         : { value: pack.honourSuppressionComments ? "honour" : "ignore", decider: start.decider });
@@ -794,6 +803,15 @@ function deciderOf(owner: Owner, setting: SettingRow): Decider {
 
 function ownersOf(repositoryKey: RepositoryKey, checkoutPaths: readonly string[]): Owner[] {
   return [...checkoutPaths.map((id): Owner => ({ kind: "checkout", id })), { kind: "repository", id: repositoryKey }];
+}
+
+export function resolveRrModes(db: RerailDatabase, catalog: RuleCatalog, checkout: CheckoutContext, parents: readonly string[], fromRef = false) {
+  const paths = [checkout.checkoutPath, ...parents];
+  const rows = readRows(db, catalog, checkout.repositoryKey, paths);
+  const resolver = new ConfigurationResolver(catalog, rows, ownersOf(checkout.repositoryKey, paths));
+  const folders = ["", ...new Set(rows.settings.map(setting => setting.folder))];
+  const at = (policy: RrPolicySource, path: string): RuleMode | null => resolver.rrMode(policy, normalizeFolder(path), fromRef ? null : WORKTREE_PACK_ID);
+  return { at, enabled: (policy: RrPolicySource) => folders.some(folder => at(policy, folder) !== null) };
 }
 
 /**

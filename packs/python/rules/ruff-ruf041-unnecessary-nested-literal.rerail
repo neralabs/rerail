@@ -1,4 +1,5 @@
 .policy "ruff-ruf041-unnecessary-nested-literal" revision 1
+.engine "0.3.0"
 .description "Flatten a Literal that wraps another Literal into a single Literal; the nesting adds nothing but noise."
 .language python
 .mode steer
@@ -14,5 +15,9 @@
     "Flatten this nested `Literal` into one `Literal[...]` listing every value; if an inner group is reused, name it as an alias (`Mode = Literal[...]`) and nest the alias instead."
     suppress ruff "RUF041"
 RUF041(l) :- typing_subscript(l, "Literal"), tsub(l, _, _, a), typing_subscript(a, "Literal"), !inner_literal(l).
+RUF041(l) :- parsed_in(l, _), typing_subscript(l, "Literal"), tsub(l, _, _, a), typing_subscript(a, "Literal"),
+    !s_inner_literal(l).
 .decl inner_literal(l: node)
 inner_literal(l) :- typing_subscript(p, "Literal"), tsub(p, _, _, l), typing_subscript(l, "Literal").
+.decl s_inner_literal(l: node)
+s_inner_literal(l) :- parsed_in(p, _), typing_subscript(p, "Literal"), tsub(p, _, _, l), typing_subscript(l, "Literal").

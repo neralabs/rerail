@@ -56,8 +56,21 @@ impl P<'_> {
         Ok(n)
     }
 
+    /// `_definition_pattern`: an infix pattern allowing `|` as an infix operator, without
+    /// top-level `alternative_pattern`, `typed_pattern`, or `repeat_pattern`.
+    pub(super) fn def_pattern_inner(&mut self) -> R<u32> {
+        self.deeper()?;
+        let n = self.infix_pattern_mode(true)?;
+        self.depth -= 1;
+        Ok(n)
+    }
+
     /// `a op b` (`infix_pattern`: `left`, `operator`, `right`), left to right.
     fn infix_pattern(&mut self) -> R<u32> {
+        self.infix_pattern_mode(false)
+    }
+
+    fn infix_pattern_mode(&mut self, allow_pipe: bool) -> R<u32> {
         let m = self.mark();
         let mut n = self.simple_pattern()?;
         loop {
@@ -70,7 +83,7 @@ impl P<'_> {
                 let nx = self.peek_at(1);
                 !nx.nl && matches!(nx.kind, T::Id | T::BackId | T::Int | T::Float | T::Str | T::Char | T::LParen)
             };
-            let infix = t.kind == T::Op && !op::is_reserved(t.code) && !matches!(t.code, op::ARROW | op::PIPE | op::STAR | op::QARROW) || t.kind == T::BackId || alpha;
+            let infix = t.kind == T::Op && !op::is_reserved(t.code) && !matches!(t.code, op::ARROW | op::STAR | op::QARROW) && (allow_pipe || t.code != op::PIPE) || t.kind == T::BackId || alpha;
             if !infix {
                 break;
             }
@@ -176,15 +189,15 @@ impl P<'_> {
         let class = matches!(self.kind_at(k + 1), T::LParen | T::LBracket) && self.adjacent(k);
         if !class {
             if names == 1 {
-                return self.ident_as(K::Identifier, f::NONE);
+                return self.identifier(f::NONE);
             }
             let m = self.mark();
-            self.ident_as(K::Identifier, f::NONE)?;
+            self.identifier(f::NONE)?;
             let mut n = 0;
             for _ in 1..names {
                 let s = self.t.wrap(m, K::StableIdentifier, f::NONE);
                 self.tk(K::TDot)?;
-                self.ident_as(K::Identifier, f::NONE)?;
+                self.identifier(f::NONE)?;
                 n = self.close(s);
             }
             self.t.unmark(m);

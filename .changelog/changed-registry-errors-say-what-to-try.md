@@ -1,1 +1,0 @@
-When npm can't reach the registry, Rerail now says what that error usually means and what to try first, suggests `npm ping`, and names npm's log where npm wrote one. `rerail update` also says that nothing was changed and which version is still active, so running it again is safe.

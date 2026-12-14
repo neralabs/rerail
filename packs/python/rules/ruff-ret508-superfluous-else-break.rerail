@@ -1,4 +1,5 @@
 .policy "ruff-ret508-superfluous-else-break" revision 2
+.engine "0.3.0"
 .description "Remove the else or elif after an if branch that breaks out of the loop, and dedent its code; the branch already exits the loop."
 .language python
 .mode steer
@@ -15,6 +16,6 @@
 //       y()
 #include "python/flow-return.rerail"
 
-.violation RET508(at: span, w: symbol) code "RET508" "Unnecessary `{w}` after `break` statement"
+.violation RET508(at: node, w: symbol) code "RET508" "Unnecessary `{w}` after `break` statement"
     suppress ruff "RET508"
 RET508(kw, w) :- else_after_jump(kw, w, "break").

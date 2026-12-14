@@ -1,0 +1,56 @@
+[package]
+name = "rerail-class-exec"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The class and cone executor behind rerail-exec: computes signatures over CompPlan, dispatches monomorphic BUILT join classes, Cranelift SIMD JIT, GPU UKL kernels, or simultaneous hybrid CPU+GPU execution over RunAt and shared rerail_blocks memory, with zero dependency on rerail-setfix."
+
+[features]
+default = ["device", "rerail-logic-core/default"]
+device = ["rerail-join-classes/device", "dep:rerail-accel-gpu", "dep:rerail-gpu", "dep:rerail-ukl", "dep:rerail-ukl-vec", "dep:rerail-delta-device"]
+test-hooks = [
+    "rerail-blocks/test-hooks",
+    "rerail-clif/test-hooks",
+    "rerail-context/test-hooks",
+    "rerail-delta-exec/test-hooks",
+    "rerail-delta-twins/test-hooks",
+    "rerail-delta-device?/test-hooks",
+    "rerail-exec/test-hooks",
+    "rerail-join-classes/test-hooks",
+    "rerail-join-site/test-hooks",
+    "rerail-logic-core/test-hooks",
+    "rerail-ukl?/test-hooks",
+    "rerail-ukl-vec?/test-hooks",
+]
+
+[dependencies]
+anyhow = "1"
+rerail-blocks = { path = "../blocks" }
+rerail-clif = { path = "../clif" }
+rerail-context = { path = "../context" }
+rerail-delta-exec = { path = "../delta_exec" }
+rerail-delta-twins = { path = "../delta_twins", features = ["facts"] }
+rerail-exec = { path = "../exec" }
+rerail-reads = { path = "../reads" }
+rerail-join-chunk = { path = "../join_chunk" }
+rerail-join-classes = { path = "../join_classes" }
+rerail-join-forms = { path = "../join_forms" }
+rerail-join-gen = { path = "../join_gen" }
+rerail-join-site = { path = "../join_site" }
+rerail-jp-rowprog = { path = "../jp_rowprog" }
+rerail-logic-core = { path = "../logic_core", default-features = false }
+rerail-accel-gpu = { path = "../../../accel/gpu", optional = true }
+rerail-delta-device = { path = "../delta_device", optional = true }
+rerail-gpu = { path = "../../../gpu", optional = true }
+rerail-ukl = { path = "../ukl", optional = true }
+rerail-ukl-vec = { path = "../ukl_vec", optional = true }
+cranelift-codegen = "=0.125.4"
+cranelift-frontend = "=0.125.4"
+cranelift-module = "=0.125.4"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+cranelift-jit = "=0.125.4"
+
+[dev-dependencies]
+rerail-class-exec = { path = ".", features = ["test-hooks"] }
+rerail-tape-format = { path = "../tape_format", features = ["test-hooks"] }

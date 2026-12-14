@@ -94,18 +94,18 @@ term_key(c, n, "") :- events(c, n), !has_term(c, n).
 .decl has_term(clause: symbol, n: node)
 has_term(c, n) :- events_term(c, n, _).
 // One row per (node, detail); detail '' for the clauses without one (a constant partition column).
-.decl event_row(clause: symbol, d: number, line: number, scope: symbol, term: symbol, detail: symbol, n: node)
+.decl event_row(clause: symbol, d: doc, line: number, scope: symbol, term: symbol, detail: symbol, n: node)
 event_row(c, d, l, sk, tk, "", n) :- events(c, n), !detail_clause(c), docof(n, d), l = @line(n), scope_key(c, n, sk), term_key(c, n, tk).
 event_row(c, d, l, sk, tk, dk, n) :- events_detail(c, n, dk), docof(n, d), l = @line(n), scope_key(c, n, sk), term_key(c, n, tk).
 
 // ---- the clauses' query: row_number() OVER (PARTITION BY __path, line, scope, terminal[, detail] ORDER BY __start, __end) = 1 ----
-.decl event_start(clause: symbol, d: number, line: number, scope: symbol, term: symbol, detail: symbol, s: number)
+.decl event_start(clause: symbol, d: doc, line: number, scope: symbol, term: symbol, detail: symbol, s: number)
 event_start(c, d, l, sk, tk, dk, s) :- event_row(c, d, l, sk, tk, dk, n), start(n, s).
-.decl first_start(clause: symbol, d: number, line: number, scope: symbol, term: symbol, detail: symbol, s: number)
+.decl first_start(clause: symbol, d: doc, line: number, scope: symbol, term: symbol, detail: symbol, s: number)
 first_start(c, d, l, sk, tk, dk, s) :- event_start(c, d, l, sk, tk, dk, _), s = min t : { event_start(c, d, l, sk, tk, dk, t) }.
-.decl event_end(clause: symbol, d: number, line: number, scope: symbol, term: symbol, detail: symbol, e: number)
+.decl event_end(clause: symbol, d: doc, line: number, scope: symbol, term: symbol, detail: symbol, e: number)
 event_end(c, d, l, sk, tk, dk, e) :- event_row(c, d, l, sk, tk, dk, n), node(_, n, _, s, e), first_start(c, d, l, sk, tk, dk, s).
-.decl first_end(clause: symbol, d: number, line: number, scope: symbol, term: symbol, detail: symbol, e: number)
+.decl first_end(clause: symbol, d: doc, line: number, scope: symbol, term: symbol, detail: symbol, e: number)
 first_end(c, d, l, sk, tk, dk, e) :- event_end(c, d, l, sk, tk, dk, _), e = min x : { event_end(c, d, l, sk, tk, dk, x) }.
 .decl chosen(clause: symbol, line: number, scope: symbol, term: symbol, detail: symbol, n: node)
 chosen(c, l, sk, tk, dk, n) :- event_row(c, d, l, sk, tk, dk, n), node(_, n, _, s, e), first_start(c, d, l, sk, tk, dk, s),

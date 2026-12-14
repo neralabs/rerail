@@ -303,7 +303,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     expect(listed(answers[0]!.stdout)).toEqual(["sub"]);
   }, 90_000);
 
-  it("and read the index the environment names, as a Git hook's environment names one, to tell whether it records a submodule", async () => {
+  it("and read the index the call names, as a Git hook names one, to tell whether it records a submodule, and never the one this process inherited", async () => {
     const root = await folder();
     const source = await repository(root, "source", { "inner.txt": "one\n" });
     const work = await repository(root, "work", { "top.txt": "top\n" });
@@ -312,11 +312,17 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     vi.stubEnv("GIT_INDEX_FILE", index);
     git(work, "submodule", "add", "--quiet", source, "sub");
     await writeFile(join(work, "sub", "inner.txt"), "two\n");
+    const env = { GIT_INDEX_FILE: index };
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
+    const named = [await runGitWithoutBlocking(work, AUDIT_DIFF, { ...UNTIMED, env }), await runGitWithoutBlocking(work, SCAN_DIFF, { ...UNTIMED, env })];
+    // The process's own `GIT_INDEX_FILE` is no Git call's of Rerail's (`isRepositoryVariable`): its diffs read the
+    // checkout's index, which records no submodule.
+    const inherited = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
-    expect(answers.map(answer => answer.stdout)).toEqual([git(work, ...AUDIT_DIFF), git(work, ...SCAN_DIFF)]);
-    expect(answers.map(answer => listed(answer.stdout))).toEqual([["sub"], [".gitmodules", "sub"]]);
+    expect(named.map(answer => answer.stdout)).toEqual([git(work, ...AUDIT_DIFF), git(work, ...SCAN_DIFF)]);
+    expect(named.map(answer => listed(answer.stdout))).toEqual([["sub"], [".gitmodules", "sub"]]);
+    vi.unstubAllEnvs();
+    expect(inherited.map(answer => answer.stdout)).toEqual([git(work, ...AUDIT_DIFF), git(work, ...SCAN_DIFF)]);
   }, 90_000);
 
   it("and ask a clean checked-out submodule whose index records no submodule only its config and its status", async () => {

@@ -1,4 +1,5 @@
 .policy "rerail-provenance-writers" revision 2
+.engine "0.3.0"
 .description "Leave licence records to their owners: write per-file provenance only through the shared writer, never write a project's licence record, and keep no second Not copied parser or copyleft list."
 .language typescript
 .mode steer

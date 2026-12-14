@@ -1,0 +1,1 @@
+Rerail 0.3.0 changes `.rerail`: a rule file declares `.engine "0.3.0"`, cross-file relations are declared `cross_file` or `staged`, document and place columns are typed, and the legacy guest and line relations are removed (replacements in docs/writing-rules.md). Pre-0.3.0 `.rerail` packs are reported as incompatible; run `rerail packs update`.

@@ -1,6 +1,8 @@
 # 0104: Everything kept is facts, on the same fact path
 
-Status: decided (2026-11-10). The checks are built; the moves are in the order below.
+Status: partly built (audited 2026-11-23; steps 1-8 done 2026-11-23, t33). Left: an unchanged run's fixed cost, so
+the kept frames can go, and the kept entries read in place (t33, "K4: what is left"). `logic::facts_only` lists no
+table and no map not yet facts. Decided (2026-11-10). The checks are built; the moves are in the order below.
 
 ## Intro
 
@@ -101,6 +103,11 @@ holds it.
 
 The profile reports every statement that a wave's thread runs, and every wait for the writer, under
 "Forces SQL waits (hazards)". Each is a hazard to remove.
+
+One exception, the user's call (2026-11-16, decision 0298 §5): a reached stratum's stored general form is read
+inside the waves, since its key names what the run knows only as it reaches the stratum. The read is
+`profile::read_in_waves`, run as work behind the run (which the strict mode lets through); it reads alone, and
+what it pins goes to the writer.
 
 ## The tapes are facts
 

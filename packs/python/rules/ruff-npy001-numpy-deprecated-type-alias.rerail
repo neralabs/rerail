@@ -1,4 +1,5 @@
 .policy "ruff-npy001-numpy-deprecated-type-alias" revision 2
+.engine "0.3.0"
 .description "Use the builtin int, float, complex, object or str instead of NumPy's removed aliases for them."
 .language python
 .mode steer

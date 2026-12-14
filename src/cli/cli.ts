@@ -81,6 +81,8 @@ import { listRepositoryRules, setUpRepository } from "../engine/catalog/rule-con
 import { installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { MOCK_CONVERSATION_RULES, MOCK_CODE_RULES, seedRerailDatabase } from "./seed.js";
 import { runAuditCommand } from "./audit-cli.js";
+import { deleteNamedAnalysisScope } from "../engine/native/analysis-scope.js";
+import { listAnalysisStores, retireAnalysisStore } from "../engine/native/analysis-store-retirement.js";
 import { runProvenanceCommand } from "./provenance/provenance-cli.js";
 import { describeRemoteStatus, runRemoteCommand } from "./remote-cli.js";
 import { RemoteOutbox } from "../runtime/remote-outbox.js";
@@ -948,6 +950,7 @@ function isVersionIndependentCommand(args: readonly string[]): boolean {
   if (["setup", "install", "start", "stop", "state", "status", "session", "manage", "seed", "rules", "show-me", "reset", "scrub", "merge-assist", "support-bundle", "feedback", "remote"].includes(command ?? "")) return true;
   // A headless `scan` (no `--session`) runs in this process, so it scans with the package invoked.
   if (command === "scan") return !commandArgs.includes("--session");
+  if (command === "scope") return true;
   if (command === "daemon") return commandArgs[1] === "stop";
   return command === "update" && commandArgs[1] === "status";
 }
@@ -1103,6 +1106,25 @@ async function runProjectCommand(command: string, args: readonly string[], { hom
     case "stop":
       return await runRepositoryCommand(command, args, { home, packageRoot, updater });
     case "state": return runStateCommand(args);
+    // Internal testing: a headless scan's analysis scopes.
+    case "scope": {
+      const [action, name, flag, path] = args;
+      if (action === "stores" && args.length === 1) {
+        for (const route of listAnalysisStores(defaultRerailDatabasePath())) process.stdout.write(`${route.identity}\t${JSON.stringify(route.path)}\n`);
+        return 0;
+      }
+      if (action === "retire-store" && name?.trim() && args.length === 2) {
+        const count = retireAnalysisStore(defaultRerailDatabasePath(), name);
+        process.stdout.write(`Retired ${count} maintenance routes for store ${JSON.stringify(name)}.\n`);
+        return 0;
+      }
+      if (action !== "delete" || !name?.trim() || (args.length !== 2 && !(args.length === 4 && flag === "--store" && path))) {
+        throw new Error("Usage: rerail scope stores\n       rerail scope retire-store <identity>\n       rerail scope delete <name> [--store <file>]");
+      }
+      const { store, hadMembers } = await deleteNamedAnalysisScope(defaultRerailDatabasePath(), name, path);
+      process.stdout.write(hadMembers ? `Released scope ${JSON.stringify(name)} in ${store}.\n` : `No published ownership for scope ${JSON.stringify(name)} in ${store}.\n`);
+      return 0;
+    }
     // Internal testing: `scan`, explicit full-repository and git-diff audits. Whether `settings` ships is still open.
     case "scan":
     case "settings":

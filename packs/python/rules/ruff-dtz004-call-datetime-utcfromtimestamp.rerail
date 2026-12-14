@@ -1,4 +1,5 @@
 .policy "ruff-dtz004-call-datetime-utcfromtimestamp" revision 2
+.engine "0.3.0"
 .description "Use datetime.fromtimestamp with a timezone instead of utcfromtimestamp; utcfromtimestamp returns a naive datetime with no zone information."
 .language python
 .mode steer

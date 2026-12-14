@@ -92,7 +92,7 @@ function engineDirs(root, blobs) {
  * this says: the embed scan adds it.
  */
 export function unreadDoc(path) {
-  return path.endsWith(".md") && !path.startsWith("native/src/");
+  return path.endsWith(".md") && !path.startsWith("native/src/") && !/^native\/crates\/[^/]+\/src\//u.test(path);
 }
 
 /** The tracked files `path`, an engine source (a vendored one included), embeds by a literal path. */

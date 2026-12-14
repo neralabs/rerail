@@ -1,4 +1,5 @@
 .policy "ruff-e401-multiple-imports-on-one-line" revision 2
+.engine "0.3.0"
 .description "Give each module its own import statement instead of comma-separating several in one; from-imports may still list several names."
 .language python
 .mode steer

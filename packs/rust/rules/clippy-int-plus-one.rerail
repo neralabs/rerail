@@ -1,4 +1,5 @@
 .policy "clippy-int-plus-one" revision 3
+.engine "0.3.0"
 .description "Use a strict comparison in Rust instead of a non-strict one that adds or subtracts one; it states the bound directly."
 .language rust
 .mode steer

@@ -1,4 +1,5 @@
 .policy "django-practice-settings-runtime-assignment" revision 1
+.engine "0.3.0"
 .description "Do not change django.conf.settings at runtime; set values in the settings file, and use override_settings in tests."
 .language python
 .mode steer

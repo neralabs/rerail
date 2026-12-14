@@ -1,4 +1,5 @@
 .policy "postgres-migrations-practice-index-on-existing-table-blocks-writes" revision 1
+.engine "0.3.0"
 .description "In a migration, build an index on a table that already exists with CREATE INDEX CONCURRENTLY, and attach a UNIQUE or PRIMARY KEY constraint to it with USING INDEX, so the build does not block writes."
 .language sql
 .mode steer

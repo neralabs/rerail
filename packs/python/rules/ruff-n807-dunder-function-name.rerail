@@ -1,4 +1,5 @@
 .policy "ruff-n807-dunder-function-name" revision 3
+.engine "0.3.0"
 .description "Don't name a function with leading and trailing double underscores; that naming is reserved for Python's special methods."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "n-no-unsupported-features-es-builtins" revision 4
+.engine "0.3.0"
 .description "Use only the ECMAScript built-ins that every Node.js version in the package's engines.node range provides, or raise that range."
 .language typescript
 .mode steer

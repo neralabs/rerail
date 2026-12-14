@@ -4,6 +4,7 @@
    Copyright (c) 2011 Jeremy Barnes.
 
    This file is part of MLDB. Copyright 2015 mldb.ai inc. All rights reserved.
+   Used here under the Apache License, Version 2.0: MLDB's license is https://github.com/mldbai/mldb/blob/e3caed6fa44782d08eb640702fd60e9a2576d939/LICENSE
 */
 
 #define BOOST_TEST_MAIN
@@ -66,12 +67,12 @@ SYNC_FUNCTION(v1, uint32_t, threadgroup_sum2) (uint32_t val, uint16_t wg_lane, R
     SYNC_RETURN(tmp[0]);
 }
 
-DEFINE_KERNEL2(test_kernels,
-               simdGroupBarrierTestKernel,
-               RWBUFFER, uint32_t,           result,              "[32]",
-               RWLOCAL,  atomic_uint,        tmp,                 "[1]",
-               GID0,     uint16_t,           id,,
-               GSZ0,     uint16_t,           n,)
+UKL_DEFINE_KERNEL(test_kernels,
+                  simdGroupBarrierTestKernel,
+                  RWBUFFER, uint32_t,           result,              "[32]",
+                  RWLOCAL,  atomic_uint,        tmp,                 "[1]",
+                  GID0,     uint16_t,           id,,
+                  GSZ0,     uint16_t,           n,)
 {
     uint32_t res = simdgroup_sum4(id, id, tmp);  //SYNC_CALL(simdgroup_sum3, id, id, tmp);
 
@@ -80,12 +81,12 @@ DEFINE_KERNEL2(test_kernels,
     KERNEL_RETURN();
 }
 
-DEFINE_KERNEL2(test_kernels,
-               threadGroupBarrierTestKernel,
-               RWBUFFER, uint32_t,           result,              "[256]",
-               RWLOCAL,  atomic_uint,        tmp,                 "[256/32]",
-               GID0,     uint16_t,           id,,
-               GSZ0,     uint16_t,           n,)
+UKL_DEFINE_KERNEL(test_kernels,
+                  threadGroupBarrierTestKernel,
+                  RWBUFFER, uint32_t,           result,              "[256]",
+                  RWLOCAL,  atomic_uint,        tmp,                 "[256/32]",
+                  GID0,     uint16_t,           id,,
+                  GSZ0,     uint16_t,           n,)
 {
     uint32_t res = SYNC_CALL(threadgroup_sum2, id, id, tmp);
 
