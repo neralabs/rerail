@@ -886,21 +886,23 @@ function pathWithinCheckout(column: SQL | SQLiteColumn, root: string): SQL {
 /**
  * Whether a session belongs to the checkout at canonical `checkoutPath`:
  * 1. Its canonical `checkout_path` equals `checkoutPath`, OR
- * 2. It is a legacy/older-build row with `checkout_path IS NULL` whose `cwd` falls inside `checkoutPath` and not inside
- *    a deeper recorded checkout nested under `checkoutPath`, OR
+ * 2. Its effective canonical path (`coalesce(checkout_path, cwd)` — covering sessions opened before their checkout was
+ *    recorded, forgotten checkouts later re-recorded, and legacy rows with `checkout_path IS NULL`) falls inside
+ *    `checkoutPath` and not inside a deeper recorded checkout nested under `checkoutPath`, OR
  * 3. It ran an ongoing audit whose canonical `workspace_root` equals `checkoutPath`, OR
  * 4. It claimed (via `audit_claimants`) a repository-owned ongoing audit whose canonical `workspace_root` equals
  *    `checkoutPath` (keeping session counts, `sessions_list`, and `sessionsWithViolations` consistent).
  */
 export function sessionInCheckout(checkoutPath: string): SQL {
+  const effectivePath = sql`coalesce(${sessions.checkoutPath}, ${sessions.cwd})`;
   return sql`(${sessions.checkoutPath} = ${checkoutPath}
-    OR (${sessions.checkoutPath} IS NULL AND ${pathWithinCheckout(sessions.cwd, checkoutPath)} AND NOT EXISTS (
+    OR (${pathWithinCheckout(effectivePath, checkoutPath)} AND NOT EXISTS (
       SELECT 1 FROM ${checkouts} nested
       WHERE nested.checkout_path <> ${checkoutPath}
         AND length(nested.checkout_path) > ${checkoutPath.length}
         AND ${pathWithinCheckout(sql`nested.checkout_path`, checkoutPath)}
-        AND (${sessions.cwd} = nested.checkout_path
-          OR substr(${sessions.cwd}, 1, length(nested.checkout_path) + 1) IN (nested.checkout_path || '/', nested.checkout_path || '\\'))
+        AND (${effectivePath} = nested.checkout_path
+          OR substr(${effectivePath}, 1, length(nested.checkout_path) + 1) IN (nested.checkout_path || '/', nested.checkout_path || '\\'))
     ))
     OR EXISTS (
       SELECT 1 FROM ${audits}

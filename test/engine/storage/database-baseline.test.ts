@@ -580,7 +580,7 @@ describe("the migration path", () => {
       // Twice: the first refusal must not change the file's mode so that the next reader upgrades it after all.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         expect(() => listRepositoryRules(openRerailDatabase(path, { readonly: true }), loadRuleCatalog(), "repo"))
-          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, analysis-scope-release-retry, analysis-scope-probe-failures, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout, checkouts-main, sessions-checkout-path, checkouts-bare-main, sessions-checkout-path-unmatched-null\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
+          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, analysis-scope-release-retry, analysis-scope-probe-failures, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout, checkouts-main, sessions-checkout-path, checkouts-bare-main\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
         expect(statSync(path).mode).toBe(mode);
       }
     } finally {
@@ -949,38 +949,8 @@ describe("checkouts-main and sessions-checkout-path migrations", () => {
       expect(sessionPaths["s-sub"]).toBe(physicalPath(mainRepo));
       expect(sessionPaths["s-sub2"]).toBe(physicalPath(mainRepo));
       expect(sessionPaths["s-wt"]).toBe(physicalPath(linkedWt));
-      // Unmatched sessions keep checkout_path = NULL so sessionInCheckout's cwd fallback matches once recorded.
-      expect(sessionPaths["s-unrecorded"]).toBeNull();
-    } finally {
-      reader.close();
-    }
-  });
-
-  it("clears unmatched sessions.checkout_path back to NULL on already-migrated databases without touching matched sessions", async () => {
-    const path = await temporaryDatabase();
-    const workspace = physicalPath(dirname(path));
-    const recorded = join(workspace, "recorded-repo");
-    const unmatched = join(workspace, "unrecorded-later");
-    stampedFile(path, `
-      DELETE FROM schema_migrations WHERE id = 'sessions-checkout-path-unmatched-null';
-      INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0);
-      INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted, accepted_by_person, main) VALUES
-        ('${recorded}', 'repo', 'c1', 0, 0, 1, 1, 1);
-      INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, checkout_path) VALUES
-        ('s-matched', 'codex', '${join(recorded, "src")}', 'repo', 1, '${recorded}'),
-        ('s-stale-unmatched', 'codex', '${join(unmatched, "src")}', 'repo', 2, '${join(unmatched, "src")}');
-    `);
-
-    openRerailDatabase(path).$client.close();
-    const reader = new Database(path, { readonly: true });
-    try {
-      expect(reader.pragma("user_version", { simple: true })).toBe(RERAIL_BASELINE_SCHEMA_VERSION);
-      const sessionPaths = Object.fromEntries(
-        (reader.prepare("SELECT session_id, checkout_path FROM sessions").all() as Array<{ session_id: string; checkout_path: string | null }>)
-          .map(row => [row.session_id, row.checkout_path]),
-      );
-      expect(sessionPaths["s-matched"]).toBe(recorded);
-      expect(sessionPaths["s-stale-unmatched"]).toBeNull();
+      // Unmatched sessions persist canonical physicalPath(cwd) so sessionInCheckout matches once their checkout is recorded.
+      expect(sessionPaths["s-unrecorded"]).toBe(physicalPath(join(workspace, "unrecorded-later")));
     } finally {
       reader.close();
     }

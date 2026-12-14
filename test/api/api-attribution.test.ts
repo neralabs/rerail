@@ -2,7 +2,7 @@
  * Attribution over the API (docs/attribution-registry.md, "Storage"): audits and violations say whose change they
  * read, a rule's activity counts unattributed violations apart, and provenance is recorded through it.
  */
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -410,22 +410,42 @@ describe("attribution over the API", () => {
     );
     expect(siblingViolationsAfter.violations.map(entry => entry.auditId)).toContain(crossAudit);
 
-    // A session opened outside any recorded checkout stores checkout_path = NULL so it matches once its checkout is recorded.
+    // A session opened outside any recorded checkout persists canonical physicalPath(cwd) in sessions.checkout_path
+    // (preserving symlink and drive-letter canonicalization) so sessionInCheckout matches once the checkout is recorded,
+    // while a deeper nested checkout's session is never attributed to its parent.
     const lateRoot = await mkdtemp(join(tmpdir(), "rerail-api-late-"));
     try {
-      const lateCheckout = join(realpathSync.native(lateRoot), "late-wt");
-      sessionStore.openSession({ host: "codex", sessionId: "s-before-record", cwd: join(lateCheckout, "src") }, 2_500, "repo");
-      expect(database.select({ checkoutPath: sessions.checkoutPath }).from(sessions)
-        .where(eq(sessions.sessionId, "s-before-record")).get()).toEqual({ checkoutPath: null });
+      const realLateRoot = realpathSync.native(lateRoot);
+      const lateCheckout = join(realLateRoot, "late-wt");
+      const lateNested = join(lateCheckout, "nested-wt");
+      mkdirSync(join(lateCheckout, "src"), { recursive: true });
+      mkdirSync(join(lateNested, "src"), { recursive: true });
+      const lateAlias = join(realLateRoot, "late-wt-link");
+      symlinkSync(lateCheckout, lateAlias, "junction");
 
-      database.insert(checkouts).values({
-        checkoutPath: lateCheckout, repositoryKey: "repo", cloneId: "clone", started: null, createdAt: 5, lastSeenAt: 5, accepted: true,
-      }).run();
+      sessionStore.openSession({ host: "codex", sessionId: "s-before-record", cwd: join(lateCheckout, "src") }, 2_500, "repo");
+      sessionStore.openSession({ host: "codex", sessionId: "s-before-record-symlink", cwd: join(lateAlias, "src") }, 2_550, "repo");
+      sessionStore.openSession({ host: "codex", sessionId: "s-before-record-nested", cwd: join(lateNested, "src") }, 2_600, "repo");
+      expect(database.select({ checkoutPath: sessions.checkoutPath }).from(sessions)
+        .where(eq(sessions.sessionId, "s-before-record")).get()).toEqual({ checkoutPath: join(lateCheckout, "src") });
+      expect(database.select({ checkoutPath: sessions.checkoutPath }).from(sessions)
+        .where(eq(sessions.sessionId, "s-before-record-symlink")).get()).toEqual({ checkoutPath: join(lateCheckout, "src") });
+
+      database.insert(checkouts).values([
+        { checkoutPath: lateCheckout, repositoryKey: "repo", cloneId: "clone", started: null, createdAt: 5, lastSeenAt: 5, accepted: true },
+        { checkoutPath: lateNested, repositoryKey: "repo", cloneId: "clone-nested", started: null, createdAt: 6, lastSeenAt: 6, accepted: true },
+      ]).run();
       const lateSessions = await getJson<{ total: number; sessions: Array<{ sessionId: string }> }>(
         `/api/sessions?since=0&repository=repo&checkout=${encodeURIComponent(lateCheckout)}`,
       );
-      expect(lateSessions.total).toBe(1);
-      expect(lateSessions.sessions.map(entry => entry.sessionId)).toEqual(["s-before-record"]);
+      expect(lateSessions.total).toBe(2);
+      expect(lateSessions.sessions.map(entry => entry.sessionId).sort()).toEqual(["s-before-record", "s-before-record-symlink"]);
+
+      const lateNestedSessions = await getJson<{ total: number; sessions: Array<{ sessionId: string }> }>(
+        `/api/sessions?since=0&repository=repo&checkout=${encodeURIComponent(lateNested)}`,
+      );
+      expect(lateNestedSessions.total).toBe(1);
+      expect(lateNestedSessions.sessions.map(entry => entry.sessionId)).toEqual(["s-before-record-nested"]);
     } finally {
       await removeFolder(lateRoot);
     }

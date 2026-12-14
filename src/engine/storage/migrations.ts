@@ -395,19 +395,18 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
           checkoutLookup.set(process.platform === "win32" ? normalized.toLowerCase() : normalized, row.checkout_path);
         }
       }
-      const matchCheckout = (real: string): string | null => {
+      const matchCheckout = (real: string): string => {
         for (let current = resolve(real); ; current = dirname(current)) {
           const hit = checkoutLookup.get(process.platform === "win32" ? current.toLowerCase() : current);
           if (hit !== undefined) return hit;
           const parent = dirname(current);
-          if (parent === current) return null;
+          if (parent === current) return real;
         }
       };
       const cwds = database.all<{ cwd: string }>(sql`SELECT DISTINCT cwd FROM sessions WHERE checkout_path IS NULL`);
       const update = database.$client.prepare("UPDATE sessions SET checkout_path = ? WHERE checkout_path IS NULL AND cwd = ?");
       for (const { cwd } of cwds) {
-        const matched = matchCheckout(physicalPath(cwd));
-        if (matched !== null) update.run(matched, cwd);
+        update.run(matchCheckout(physicalPath(cwd)), cwd);
       }
     },
   },
@@ -469,18 +468,6 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
         const winner = headMatch ?? bareCandidates[0]!;
         database.run(sql`UPDATE checkouts SET main = true WHERE checkout_path = ${winner.path}`);
       }
-    },
-  },
-  {
-    // Clears `sessions.checkout_path` back to NULL for every session whose path matches no recorded checkout
-    // (regardless of whether `sessions-checkout-path` or runtime recording wrote it, including checkouts later
-    // forgotten), so `sessionInCheckout`'s read-time `cwd` fallback matches them once their checkout is recorded. No
-    // floor: an older build ignores it.
-    id: "sessions-checkout-path-unmatched-null",
-    up(database) {
-      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
-      if (!tables.has("sessions") || !tables.has("checkouts")) return;
-      database.run(sql`UPDATE sessions SET checkout_path = NULL WHERE checkout_path IS NOT NULL AND checkout_path NOT IN (SELECT checkout_path FROM checkouts)`);
     },
   },
 ];

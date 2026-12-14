@@ -830,16 +830,16 @@ function sessionConflictFooter(database: RerailDatabase, sessionId: string, owne
 }
 
 /**
- * Canonical checkout root holding `cwd`: the deepest recorded checkout containing `physicalPath(cwd)` (so a worktree
- * nested inside an already-recorded parent checkout inherits the parent's path until recorded), or `null` when no
- * recorded checkout contains `cwd` so `sessionInCheckout`'s read-time `cwd` fallback matches once recorded.
+ * Canonical checkout root holding `cwd`: the deepest recorded checkout containing `physicalPath(cwd)`, or
+ * `physicalPath(cwd)` itself when no recorded checkout contains `cwd` yet (preserving symlink and drive-letter
+ * canonicalization so `sessionInCheckout` matches canonical-to-canonical once the checkout is recorded).
  */
-function resolveSessionCheckoutPath(database: RerailDatabase, cwd: string): string | null {
+function resolveSessionCheckoutPath(database: RerailDatabase, cwd: string): string {
   const real = physicalPath(cwd);
   return database.select({ path: checkouts.checkoutPath }).from(checkouts).all()
     .map(row => row.path)
     .filter(path => withinCheckout(path, real))
-    .sort((left, right) => right.length - left.length)[0] ?? null;
+    .sort((left, right) => right.length - left.length)[0] ?? real;
 }
 
 /** The deepest recorded checkout holding the session's working folder, read through symlinks. */

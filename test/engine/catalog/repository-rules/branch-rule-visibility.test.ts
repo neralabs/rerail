@@ -1,13 +1,14 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { eq } from "drizzle-orm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
 import {
   clearBranchVisibilityCaches,
   filterRecordedRulesForCheckout,
   readHeadState,
+  TRANSIENT_ERROR_BACKOFF_MS,
 } from "../../../../src/engine/catalog/repository-rules/branch-rule-visibility.js";
 import { RecordedRuleCache, recordedRuleFiles, ruleFilesRecordedFor } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { setUpRepository } from "../../../../src/engine/catalog/rule-configuration.js";
@@ -40,6 +41,10 @@ function gitCallCount(): number {
 }
 
 describe("branch-rule-visibility hot-path performance and packed-refs resolution", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("runs zero Git subprocesses on steady-state RecordedRuleCache reads and updates immediately on branch commits or packed-refs", { timeout: 30_000 }, async () => {
     clearBranchVisibilityCaches();
     const db = await temporaryDatabase();
@@ -98,7 +103,7 @@ describe("branch-rule-visibility hot-path performance and packed-refs resolution
     expect(gitCallCount() - beforeSteadyAfter).toBe(0);
   });
 
-  it("does not cache fail-open results when a transient Git failure occurs during visibility checks", { timeout: 30_000 }, async () => {
+  it("caches transient Git failures for the backoff window, retries immediately on HEAD change, and recovers after backoff", { timeout: 30_000 }, async () => {
     clearBranchVisibilityCaches();
     const db = await temporaryDatabase();
     const parent = physicalPath(await temporaryDirectory());
@@ -118,11 +123,12 @@ describe("branch-rule-visibility hot-path performance and packed-refs resolution
     setUpRepository(db, mainCtx.repositoryKey, { packs: [] });
     const linkedCtx = recordCheckout(db, linked, "person");
     const installed = testBundle();
-    // Record main's rule in DB before simulating a transient Git failure on ls-tree.
     recordedRuleFiles(db, installed, mainCtx);
     const baseFiles = ruleFilesRecordedFor(db, mainCtx.repositoryKey);
     expect(baseFiles.map(file => file.recorded?.ruleId)).toEqual(["local:committed"]);
 
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     clearBranchVisibilityCaches();
     const realRunGitBytes = vi.mocked(runGitBytes).getMockImplementation()!;
     vi.mocked(runGitBytes).mockImplementationOnce(() => ({
@@ -131,14 +137,46 @@ describe("branch-rule-visibility hot-path performance and packed-refs resolution
       stderr: "transient git failure",
     }));
     try {
-      // Transient failure fails open for this call without poisoning filteredCheckoutCache.
+      // Transient failure fails open and caches for TRANSIENT_ERROR_BACKOFF_MS.
       expect(filterRecordedRulesForCheckout(linkedCtx.checkoutPath, baseFiles).map(file => file.recorded?.ruleId))
         .toEqual(["local:committed"]);
     } finally {
       vi.mocked(runGitBytes).mockImplementation(realRunGitBytes);
     }
 
-    // Once Git recovers, the very next call with the exact same baseFiles and HEAD suppresses the deleted rule.
+    // Immediate repeat calls within the backoff window spawn ZERO Git processes.
+    const afterFailure = gitCallCount();
+    for (let i = 0; i < 5; i += 1) {
+      expect(filterRecordedRulesForCheckout(linkedCtx.checkoutPath, baseFiles).map(file => file.recorded?.ruleId))
+        .toEqual(["local:committed"]);
+    }
+    expect(gitCallCount() - afterFailure).toBe(0);
+
+    // Advancing Date past TRANSIENT_ERROR_BACKOFF_MS retries automatically and recovers once Git succeeds.
+    vi.setSystemTime(Date.now() + TRANSIENT_ERROR_BACKOFF_MS);
+    expect(filterRecordedRulesForCheckout(linkedCtx.checkoutPath, baseFiles)).toEqual([]);
+
+    // Moving HEAD while inside a backoff window retries immediately without waiting for TRANSIENT_ERROR_BACKOFF_MS.
+    clearBranchVisibilityCaches();
+    vi.mocked(runGitBytes).mockImplementationOnce(() => ({
+      status: 128,
+      stdout: Buffer.alloc(0),
+      stderr: "missing partial-clone blob",
+    }));
+    try {
+      expect(filterRecordedRulesForCheckout(linkedCtx.checkoutPath, baseFiles).map(file => file.recorded?.ruleId))
+        .toEqual(["local:committed"]);
+    } finally {
+      vi.mocked(runGitBytes).mockImplementation(realRunGitBytes);
+    }
+    const beforeHeadMove = gitCallCount();
+    expect(filterRecordedRulesForCheckout(linkedCtx.checkoutPath, baseFiles).map(file => file.recorded?.ruleId))
+      .toEqual(["local:committed"]);
+    expect(gitCallCount() - beforeHeadMove).toBe(0);
+
+    writeFileSync(join(linked, "bump.txt"), "bump\n");
+    git(linked, "add", "bump.txt");
+    git(linked, "commit", "--quiet", "-m", "move HEAD");
     expect(filterRecordedRulesForCheckout(linkedCtx.checkoutPath, baseFiles)).toEqual([]);
   });
 
@@ -242,5 +280,56 @@ describe("branch-rule-visibility hot-path performance and packed-refs resolution
     } finally {
       vi.mocked(runGitBytes).mockImplementation(realRunGitBytes);
     }
+  });
+
+  it("suppresses an ID-renamed rule in a separate clone even after subsequent commits edit the renamed rule", { timeout: 30_000 }, async () => {
+    clearBranchVisibilityCaches();
+    const db = await temporaryDatabase();
+    const parent = physicalPath(await temporaryDirectory());
+    const remote = join(parent, "remote.git");
+    mkdirSync(remote);
+    git(remote, "init", "--quiet", "--bare", "-b", "main");
+
+    // c1: main clone commits no-log.json with rule ID `local:old-id` and pushes.
+    const cloneMain = join(parent, "clone-main");
+    git(parent, "clone", "--quiet", remote, cloneMain);
+    writeRule(cloneMain, "no-log.json", "local:old-id");
+    git(cloneMain, "add", ".");
+    git(cloneMain, "commit", "--quiet", "-m", "c1: add rule with old id");
+    git(cloneMain, "push", "--quiet", "origin", "HEAD:main");
+
+    // Separate clone branches off, renames the rule ID (c2), then edits the renamed rule twice (c3, c4)
+    // so c1 is deeper than 2 commits in `.rerail/rules/no-log.json`'s history.
+    const cloneOther = join(parent, "clone-other");
+    git(parent, "clone", "--quiet", remote, cloneOther);
+    git(cloneOther, "checkout", "--quiet", "-b", "rename-and-edit");
+    writeRule(cloneOther, "no-log.json", "local:new-id");
+    git(cloneOther, "add", ".");
+    git(cloneOther, "commit", "--quiet", "-m", "c2: rename rule id to new-id");
+
+    const rulePath = join(cloneOther, ".rerail", "rules", "no-log.json");
+    writeFileSync(rulePath, `${JSON.stringify(codeRule("local:new-id", { mode: "log", message: "edited v1" }))}\n`);
+    git(cloneOther, "add", ".");
+    git(cloneOther, "commit", "--quiet", "-m", "c3: edit renamed rule");
+
+    writeFileSync(rulePath, `${JSON.stringify(codeRule("local:new-id", { mode: "steer", message: "edited v2" }))}\n`);
+    git(cloneOther, "add", ".");
+    git(cloneOther, "commit", "--quiet", "-m", "c4: edit renamed rule again");
+
+    // Add an unpushed local commit on clone-main so main's HEAD is absent from clone-other's object store,
+    // forcing the separate-clone `wasCommittedBeforeInHistory` fallback.
+    writeFileSync(join(cloneMain, "local-only.txt"), "unpushed\n");
+    git(cloneMain, "add", "local-only.txt");
+    git(cloneMain, "commit", "--quiet", "-m", "unpushed local commit");
+
+    const mainCtx = recordCheckout(db, cloneMain, "person");
+    setUpRepository(db, mainCtx.repositoryKey, { packs: [] });
+    const otherCtx = recordCheckout(db, cloneOther, "person");
+    const installed = testBundle();
+    recordedRuleFiles(db, installed, mainCtx);
+    const baseFiles = ruleFilesRecordedFor(db, mainCtx.repositoryKey);
+    expect(baseFiles.map(file => file.recorded?.ruleId)).toEqual(["local:old-id"]);
+
+    expect(filterRecordedRulesForCheckout(otherCtx.checkoutPath, baseFiles)).toEqual([]);
   });
 });
