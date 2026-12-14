@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { createRerailMcpHandler } from "../../src/api/mcp.js";
 import { invokeOperation } from "../../src/api/operation.js";
 import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
+import { checkoutRuleCatalog, repositoryRuleCounts, stoppedCheckoutsDigest } from "../../src/api/repository-operations.js";
 import {
   type RuleCatalog,
   CALLER_CWD_HEADER,
@@ -27,6 +28,7 @@ import { withJsonRules } from "../support/installed-packs.js";
 import { fixturesPath } from "../support/oracles.js";
 import { BLOCK_STEERS_NOTE, createdRulesDirectory, readCreatedRerailRule, storeLibraryRule } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { forgetBudgetStops, rememberStop, rerailRuleFiles, ruleFingerprint, skippedFor } from "../../src/engine/index.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
 withExperiments("BLOCK_MODE");
@@ -71,6 +73,7 @@ describe("rule settings: suppressions and config", () => {
   });
 
   afterEach(async () => {
+    forgetBudgetStops();
     stores.close();
     await removeFolder(root);
   });
@@ -123,6 +126,141 @@ describe("rule settings: suppressions and config", () => {
       body: { message: "config applies to rules by Rerail; mine-no-print is your library rule" },
     });
     expect(await setting({ mode: "log" }, { kind: "rule", id: "mine-no-print" })).toMatchObject({ status: 200 });
+  });
+
+  it("shows your .rerail rule as turned off by Rerail while a run of it is stopped at a budget, with why, since when and where, until Try again", { timeout: 120_000 }, async () => {
+    const read = readCreatedRerailRule(createdRulesDirectory(stores.database().$client.name), {
+      id: "mine-no-print",
+      source: [
+        '.policy "mine-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+        '.scope include "**/*.py"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+      ].join("\n"),
+      files: {},
+    });
+    if (!read.ok) throw new Error(read.reason);
+    storeLibraryRule(stores.database(), typescriptPack, { kind: "rerail", rule: read.rule });
+    expect(await put("/api/repository/attachments", { repository: repositoryKey, add: [{ sourceKind: "library_rule", sourceId: "mine-no-print" }] })).toMatchObject({ status: 200 });
+    const mine = async () => {
+      const response = await app.request(`/api/repository/rules?${new URLSearchParams({ repository: repositoryKey })}`);
+      const body = await response.json() as { rules: Array<{ rule: { id: string } }> };
+      return { etag: response.headers.get("etag"), rule: body.rules.find(entry => entry.rule.id === "mine-no-print") as unknown as Record<string, unknown> };
+    };
+    const running = await mine();
+    expect(running.rule).toMatchObject({ kind: "rerail", on: true });
+    expect(running.rule).not.toHaveProperty("inactive");
+    const runningCounts = repositoryRuleCounts(stores, repositoryKey);
+
+    const rules = { policies: [read.rule.path], options: {}, fingerprints: { "mine-no-print": ruleFingerprint(rerailRuleFiles(read.rule), null) } };
+    const budgets = { deadlineMs: 600_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
+    rememberStop(checkout, rules, "deadline", budgets, undefined, Date.UTC(2026, 11, 11, 12));
+    skippedFor(checkout, rules);
+    const stopped = await mine();
+    // The stop is in the daemon's memory, not the database: the answer's tag changes with it.
+    expect(stopped.etag).not.toBe(running.etag);
+    expect(stopped.rule).toMatchObject({
+      on: true,
+      inactive: {
+        code: "budget-stop", since: Date.UTC(2026, 11, 11, 12), checkouts: [checkout],
+        reason: `Rerail turned it off in every checkout of this repository at 2026-12-11 12:00 UTC, because a run of it over ${checkout} passed its deadline of 600000 ms. Checks skipped since in ${checkout}. It stays on in your settings. To run it again, raise RERAIL_RR_DEADLINE_MS (milliseconds) in the Rerail daemon's environment and restart the daemon, or narrow it to fewer folders and choose Try again on the rule in the dashboard. Or turn it off there.`,
+      },
+    });
+    // Nor is it counted among the repository's rules that are on.
+    expect(repositoryRuleCounts(stores, repositoryKey)).toEqual({ total: runningCounts.total, on: runningCounts.on - 1 });
+    // A session's status line in the repository counts it apart.
+    stores.sessionStore().openSession({ host: "codex", sessionId: "turned-off", cwd: checkout }, 1_000, repositoryKey);
+    const hud = async () => {
+      const presented = await app.request(`/api/presentation?${new URLSearchParams({ repository: checkout, host: "codex", sessionId: "turned-off", onDemand: "true" })}`);
+      return ((await presented.json()) as { context?: { session: { hud: Record<string, unknown> } | null } }).context?.session?.hud;
+    };
+    expect(await hud()).toMatchObject({ turnedOffRuleCount: 1 });
+    // Once the person turns the rule off, as the fixes say they may, the status line counts it no longer.
+    const mineRule = { kind: "rule", id: "mine-no-print" };
+    expect(await setting({ on: false }, mineRule)).toMatchObject({ status: 200 });
+    expect(await hud()).not.toHaveProperty("turnedOffRuleCount");
+    expect(await setting({ on: null }, mineRule)).toMatchObject({ status: 200 });
+    expect(await hud()).toMatchObject({ turnedOffRuleCount: 1 });
+
+    // Try again is the person's: a coding agent's call is refused, a person's runs the rule at its next check.
+    const tryAgain = operations.find(operation => operation.id === "repository_rules_try_again")!;
+    await expect(invokeOperation(tryAgain, stores, { repository: repositoryKey, ruleId: "mine-no-print" }, { kind: "agent", checkout, folder: "" }))
+      .rejects.toMatchObject({ code: "agent-not-permitted" });
+    expect(await invokeOperation(tryAgain, stores, { repository: repositoryKey, ruleId: "mine-no-print" }, { kind: "person" }))
+      .toEqual({ repositoryKey, cleared: 1 });
+    expect((await mine()).rule).not.toHaveProperty("inactive");
+    // A stop made through another path to the checkout (a link to it) is still the repository's: its Git folder is one.
+    const linked = join(root, "linked");
+    symlinkSync(checkout, linked);
+    rememberStop(linked, rules, "memory", budgets);
+    expect((await mine()).rule).toMatchObject({ inactive: { code: "budget-stop", checkouts: [linked] } });
+
+    // An edited rule is another rule: it runs at its next check, so it reads as running at once, and counts as on.
+    const edited = readCreatedRerailRule(createdRulesDirectory(stores.database().$client.name), {
+      id: "mine-no-print",
+      source: [
+        '.policy "mine-no-print" revision 2', '.description "Use logging, not print."', ".language python", ".mode steer",
+        '.scope include "src/**/*.py"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+      ].join("\n"),
+      files: {},
+    });
+    if (!edited.ok) throw new Error(edited.reason);
+    storeLibraryRule(stores.database(), typescriptPack, { kind: "rerail", rule: edited.rule });
+    expect((await mine()).rule).not.toHaveProperty("inactive");
+    expect(repositoryRuleCounts(stores, repositoryKey)).toEqual(runningCounts);
+    expect(await hud()).not.toHaveProperty("turnedOffRuleCount");
+  });
+
+  it("shows a worktree's own copy of a rule Rerail turned off there as turned off in that worktree and the repository, and not in the main checkout", { timeout: 120_000 }, async () => {
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=rerail", "-c", "user.email=rerail@example.com", ...args], { cwd, stdio: "ignore" });
+    const source = (scope: string) => [
+      '.policy "team-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+      `.scope include "${scope}"`, '.violation P(at: node) code "P1" "no print"', 'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+    ].join("\n");
+    const ruleIn = (root: string) => join(root, ".rerail", "rules", "team-no-print.rerail");
+    mkdirSync(join(checkout, ".rerail", "rules"), { recursive: true });
+    writeFileSync(ruleIn(checkout), source("**/*.py"));
+    git(checkout, "add", "-A");
+    git(checkout, "commit", "-q", "-m", "first");
+    const worktree = join(root, "worktree");
+    git(checkout, "worktree", "add", "-q", "-b", "feat", worktree);
+    recordCheckout(stores.database(), worktree, "person");
+    // The worktree's own copy differs: that copy is the one its run reads, and the one Rerail turns off.
+    writeFileSync(ruleIn(worktree), source("src/**/*.py"));
+    // As a run there reads it: the worktree's catalog, its files (the standard library's included) and values.
+    const ownCopy = () => {
+      const document = checkoutRuleCatalog(stores, stores.checkouts()(worktree)).documents.get("team-no-print");
+      if (document?.kind !== "rerail") throw new Error("the worktree's catalog holds no team-no-print");
+      return { policies: [ruleIn(worktree)], options: {}, fingerprints: { "team-no-print": ruleFingerprint(rerailRuleFiles(document.rule), null) } };
+    };
+    const budgets = { deadlineMs: 600_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
+    rememberStop(worktree, ownCopy(), "deadline", budgets, undefined, Date.UTC(2026, 11, 11, 12));
+    skippedFor(worktree, ownCopy());
+
+    const rule = async (scope: Record<string, string>) => {
+      const response = await app.request(`/api/repository/rules?${new URLSearchParams(scope)}`);
+      const body = await response.json() as { rules: Array<{ rule: { id: string }; inactive?: { code: string } }> };
+      return { etag: response.headers.get("etag"), rule: body.rules.find(entry => entry.rule.id === "team-no-print") };
+    };
+    expect((await rule({ checkout: worktree })).rule).toMatchObject({ inactive: { code: "budget-stop" } });
+    expect((await rule({ checkout })).rule).not.toHaveProperty("inactive");
+    expect((await rule({ repository: repositoryKey })).rule).toMatchObject({ inactive: { code: "budget-stop" } });
+    // A session's status line counts it in the worktree, and not in the main checkout, whose own copy runs.
+    const hud = async (sessionId: string, cwd: string) => {
+      stores.sessionStore().openSession({ host: "codex", sessionId, cwd }, 1_000, repositoryKey);
+      const presented = await app.request(`/api/presentation?${new URLSearchParams({ repository: cwd, host: "codex", sessionId, onDemand: "true" })}`);
+      return ((await presented.json()) as { context?: { session: { hud: Record<string, unknown> } | null } }).context?.session?.hud;
+    };
+    expect(await hud("in-worktree", worktree)).toMatchObject({ turnedOffRuleCount: 1 });
+    expect(await hud("in-main", checkout)).not.toHaveProperty("turnedOffRuleCount");
+
+    // Once the worktree's copy is edited, it runs there at its next check: no view reads it as turned off. The
+    // repository view's tag reads that checkout too (`stoppedCheckoutsDigest`), so a worktree's edit shows there.
+    const tagged = stoppedCheckoutsDigest(stores, repositoryKey);
+    expect(tagged).toContain(worktree);
+    writeFileSync(ruleIn(worktree), source("lib/**/*.py"));
+    expect(stoppedCheckoutsDigest(stores, repositoryKey)).not.toBe(tagged);
+    expect((await rule({ repository: repositoryKey })).rule).not.toHaveProperty("inactive");
+    expect((await rule({ checkout: worktree })).rule).not.toHaveProperty("inactive");
+    expect(await hud("in-worktree", worktree)).not.toHaveProperty("turnedOffRuleCount");
   });
 
   it("stores a rule's option values and lists the resolved rule with them", async () => {

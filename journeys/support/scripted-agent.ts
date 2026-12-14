@@ -10,7 +10,7 @@
  * Windows, and PowerShell for Codex and Cursor on Windows. Each call may name the folder it runs in (`cwd`), as a host's
  * hook names the folder a call runs in; the session's own folder is where it started.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { runProgram, type ProgramResult } from "./process.js";
 import type { Sandbox } from "./sandbox.js";
@@ -101,7 +101,9 @@ const POWERSHELL = ["-NoProfile", "-NonInteractive", "-Command"];
  * - On POSIX every host runs the command line through `sh -c`, with the event on stdin.
  * - Codex on Windows hands the line (`powershellHookCommand`) to PowerShell's `-Command`, with the event on stdin.
  * - Cursor on Windows writes the event to a file and pipes it into the line (`cursorPowershellHookCommand`):
- *   `Get-Content <eventFile> | & { $input | <command> }`, in PowerShell. `eventFile` is that file.
+ *   `Get-Content <eventFile> | & { $input | <command> }`, in PowerShell. `eventFile` is that file. The script goes to
+ *   PowerShell's `-EncodedCommand`, as `test/setup/harness-registration.test.ts` runs it, so no quoting of the command
+ *   line stands between the script and PowerShell.
  */
 export function hookSpawn(host: Host, entry: HookEntry, platform: NodeJS.Platform, eventFile: string): HookSpawn {
   if (entry.args !== undefined) return { file: entry.command, args: [...entry.args], stdin: true };
@@ -110,10 +112,20 @@ export function hookSpawn(host: Host, entry: HookEntry, platform: NodeJS.Platfor
     // The output encoding as `test/setup/harness-registration.test.ts` runs Cursor's hook: UTF-8, so JSON reads back whole.
     const script = "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
       + `Get-Content -LiteralPath '${eventFile.replaceAll("'", "''")}' -Raw -Encoding UTF8 | & { $input | ${entry.command} }`;
-    return { file: "powershell.exe", args: [...POWERSHELL, script], stdin: false };
+    return { file: "powershell.exe", args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], stdin: false };
   }
   if (host === "codex") return { file: "powershell.exe", args: [...POWERSHELL, entry.command], stdin: true };
   throw new Error(`set-up registers an exec-form hook for ${host} on Windows, and this entry has no arguments: ${entry.command}`);
+}
+
+/**
+ * A hook's answer and its stderr, added to `<root>/artifacts/hooks/<name>.log`. A Rerail hook that fails answers `{}`
+ * and exits 0, as the coding agent needs, and says why only on stderr: kept, a failed journey shows it.
+ */
+function keepHookRun(root: string, name: string, what: string, result: ProgramResult): void {
+  const file = join(root, "artifacts", "hooks", `${name}.log`);
+  mkdirSync(dirname(file), { recursive: true });
+  appendFileSync(file, `--- ${what}: exit ${result.status}\n${result.stdout}\n--- stderr\n${result.stderr}\n`);
 }
 
 /** Each host's hook configuration in the home, and the events Rerail registers there. */
@@ -381,6 +393,7 @@ export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string,
     const startedAt = Date.now();
     const result = await runProgram(spawned.file, spawned.args, { cwd, env: hookEnv, ...(spawned.stdin ? { input: JSON.stringify(payload) } : {}), timeoutMs: 60_000 });
     runs.push({ event, startedAt, endedAt: Date.now() });
+    keepHookRun(sandbox.root, `${host}-${sessionId}`, `${sentEvents} ${event}`, result);
     if (result.status !== 0) throw new Error(`${host}'s ${event} hook exited ${result.status}:\n${result.stdout}\n${result.stderr}`);
     return result.stdout;
   };

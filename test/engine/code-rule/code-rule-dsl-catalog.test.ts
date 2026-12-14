@@ -1226,7 +1226,7 @@ describe("code rule schema and engine agree on unsupported fields", () => {
     ["a null default of an option that is not nullable", clauses(optionsClause({ s: { type: "string", default: null } }), tsQuery("q", { kind: "number" })), /null is not allowed/],
     ["an array item of another type", clauses(optionsClause({ s: { type: "array", items: "integer", default: [1.5] } }), tsQuery("q", { kind: "number" })), /is not an allowed item of the option/],
     ["an option without a default", clauses(optionsClause({ s: { type: "string" } }), tsQuery("q", { kind: "number" })), /default/],
-    ["an option name with a digit first", clauses(optionsClause({ "1s": { type: "string", default: "a" } }), tsQuery("q", { kind: "number" })), /starts with a letter or _/],
+    ["an option name with a digit first", clauses(optionsClause({ "1s": { type: "string", default: "a" } }), tsQuery("q", { kind: "number" })), /starts with a letter or `_`/],
     ["a config for an undeclared option", clauses(optionsClause({ s: { type: "string", default: "a" } }, { t: "a" }), tsQuery("q", { kind: "number" })), /`t` is not an option this document declares/],
     ["a config of another type", clauses(optionsClause({ s: { type: "string", default: "a" } }, { s: true }), tsQuery("q", { kind: "number" })), /is not a value of the option's type/],
     ["an option declared twice", clauses({ id: "a", define: { options: { s: { type: "string", default: "a" } } } }, { id: "b", define: { options: { s: { type: "string", default: "a" } } } }, tsQuery("q", { kind: "number" })), /already declared by another define/],

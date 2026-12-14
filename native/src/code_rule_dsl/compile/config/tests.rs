@@ -495,7 +495,7 @@
                     json!({}),
                     json!([rule]),
                 ),
-                "/clauses/0/define/options/1s: an option's name starts with a letter or _ and holds letters, digits, _, - and .",
+                "/clauses/0/define/options/1s: an option's name starts with a letter or `_` and holds letters, digits, `_`, `-` and `.`",
             ),
             (
                 document(string.clone(), json!({ "t": "a" }), json!([rule])),

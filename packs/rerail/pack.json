@@ -814,6 +814,30 @@
           "text": "import { it } from \"vitest\";\nimport { stubUserHome } from \"../support/user-home.js\";\n\nit(\"uses isolated home\", () => {\n  stubUserHome(tempHome);\n});\n"
         }
       }
+    },
+    {
+      "id": "rerail-no-todo-comments",
+      "document": "rules/rerail-no-todo-comments.rerail",
+      "parts": [
+        "rules/rerail-no-todo-comments.rust.rerail"
+      ],
+      "title": "Implement deferred work instead of leaving TODO, FIXME, XXX or to-do comments",
+      "group": "Code hygiene",
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "journeys/support/candidate-features.ts",
+          "text": "// TODO(PR 1045): set to the first core release that contains 31b8c5d4e5 (PR #1045) once one is tagged.\nexport const FIRST_CORE_WITH_PUBLISHED_PACKS = \"0.2.3\";\n"
+        },
+        "passes": {
+          "path": "journeys/support/candidate-features.ts",
+          "text": "/** The first core release with `GET /api/rule-packs/published` (PR #1045, 31b8c5d4e5, first tagged in v0.2.3). */\nexport const FIRST_CORE_WITH_PUBLISHED_PACKS = \"0.2.3\";\n"
+        }
+      }
     }
   ]
 }

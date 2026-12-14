@@ -889,8 +889,8 @@ export function scrubHintOnce(home: string): string | undefined {
   if (existsSync(join(home, SCRUB_HINT_FILE))) return undefined;
   markHintShown(home);
   if (!existsSync(join(home, RERAIL_DATABASE_FILE))) return undefined;
-  return "Rerail now redacts secrets (API keys, tokens, passwords, private keys) from the history it stores. "
-    + "Run `rerail scrub` once to redact them from history recorded before this update.\n";
+  return "Run `rerail scrub` once to redact secrets (API keys, tokens, passwords, private keys) from history recorded before this update. "
+    + "Rerail now redacts them from the history it stores.\n";
 }
 
 function plural(count: number, noun: string): string {

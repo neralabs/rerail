@@ -12,6 +12,7 @@ import { ruleFilesGeneration, withRuleFilesRead } from "../rr/rr-rule-reads.js";
 import { conversationRulesEnabled } from "../experimental-features.js";
 import { worktreeRuleCatalog } from "../catalog/worktree-pack.js";
 import { sessionRuleCatalog } from "../catalog/packs-file/checkout-packs.js";
+import { RecordedRuleCache } from "../catalog/repository-rules/recorded-rules.js";
 import { physicalPath } from "../catalog/checkout-control.js";
 import { CheckoutOwners, type CheckoutOwner } from "../catalog/checkout-owner.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
@@ -816,6 +817,7 @@ interface CheckoutEntry {
 export class CheckoutCatalogs {
   readonly databasePath: string;
   readonly database: RerailDatabase;
+  readonly #ownsDatabase: boolean;
   readonly #ruleCatalog: RuleCatalog | undefined;
   readonly #listedPacks: boolean;
   readonly #capabilities: CodeRuleCapabilities;
@@ -823,6 +825,7 @@ export class CheckoutCatalogs {
   readonly #recordedCheckoutsVersion: () => string;
   readonly #recorded: RecordedCheckouts;
   readonly #configurationVersion: () => string;
+  readonly #recordedRules: RecordedRuleCache;
   #closed = false;
 
   /**
@@ -830,25 +833,34 @@ export class CheckoutCatalogs {
    * checkout's own rules are added to its catalog, and, unless `options.listedPacks` is false, the packs its
    * `.rerail/packs.json` keeps in the repository (`sessionRuleCatalog`): a scan chooses its packs itself.
    */
-  constructor(databasePath: string = defaultRerailDatabasePath(), options: { capabilities?: CodeRuleCapabilities; ruleCatalog?: RuleCatalog; listedPacks?: boolean } = {}) {
+  constructor(
+    databasePath: string = defaultRerailDatabasePath(),
+    options: { capabilities?: CodeRuleCapabilities; ruleCatalog?: RuleCatalog; listedPacks?: boolean; database?: RerailDatabase } = {},
+  ) {
     this.databasePath = resolve(databasePath);
-    this.database = openRerailDatabase(this.databasePath);
+    this.#ownsDatabase = options.database === undefined;
+    this.database = options.database ?? openRerailDatabase(this.databasePath);
     this.#ruleCatalog = options.ruleCatalog;
     this.#listedPacks = options.listedPacks ?? true;
     this.#capabilities = options.capabilities ?? loadCodeRuleCapabilities();
     this.#recordedCheckoutsVersion = recordedCheckoutsVersionReader(this.database);
     this.#recorded = recordedCheckoutsReader(this.database);
     this.#configurationVersion = ruleConfigurationVersionReader(this.database);
+    this.#recordedRules = new RecordedRuleCache(this.database);
   }
 
   /**
-   * The catalog `root`'s rules come from: the installed packs and the checkout's own rules (`worktree-pack.ts`). A pack
-   * installed or removed, or a file in the checkout's `.rerail/rules` changed, changes its digest, and with it the
-   * checkout's configuration signature, so the next refresh rebuilds its rules.
+   * The catalog the checkout `checkout`'s rules come from: the installed packs and the checkout's own rules, with those
+   * its repository's other checkouts hold (`worktree-pack.ts`, `RecordedRuleCache`). A pack installed or removed, a file
+   * in the checkout's `.rerail/rules` changed, or a change of the rules recorded from its repository's other checkouts
+   * changes its configuration signature, so the next refresh rebuilds its rules.
    */
-  #ruleCatalogOf(root: string): RuleCatalog {
+  #ruleCatalogOf(checkout: CheckoutContext): RuleCatalog {
     const installed = this.#ruleCatalog ?? loadRuleCatalog();
-    return this.#listedPacks ? sessionRuleCatalog(installed, root) : worktreeRuleCatalog(installed, root);
+    const recorded = this.#recordedRules.files(installed, checkout);
+    return this.#listedPacks
+      ? sessionRuleCatalog(installed, checkout.checkoutPath, recorded)
+      : worktreeRuleCatalog(installed, checkout.checkoutPath, undefined, recorded);
   }
 
   /** The checkout at `root` (a physical checkout top level) as last read; refreshed with `refresh`. */
@@ -1030,7 +1042,7 @@ export class CheckoutCatalogs {
   close(): void {
     this.#closed = true;
     this.#entries.clear();
-    this.database.$client.close();
+    if (this.#ownsDatabase) this.database.$client.close();
   }
 
   #entry(root: string, read = true): CheckoutEntry {
@@ -1100,16 +1112,18 @@ export class CheckoutCatalogs {
   #signature(entry: CheckoutEntry): string {
     this.#read([entry], true);
     if (entry.checkout === undefined) return entry.eligibility;
-    const signature = ruleConfigurationSignature(this.database, this.#ruleCatalogOf(entry.root), entry.checkout.repositoryKey, this.ownerCheckoutPaths(entry.root));
+    const signature = ruleConfigurationSignature(this.database, this.#ruleCatalogOf(entry.checkout), entry.checkout.repositoryKey, this.ownerCheckoutPaths(entry.root));
     return `${entry.eligibility}\0${signature}`;
   }
 
   #ruleSet(entry: CheckoutEntry): CheckoutRuleSet | undefined {
     if (entry.checkout === undefined || entry.status === undefined) return undefined;
-    return loadCheckoutRuleSet(this.database, this.#ruleCatalogOf(entry.root), entry.checkout, entry.status, entry.parents);
+    return loadCheckoutRuleSet(this.database, this.#ruleCatalogOf(entry.checkout), entry.checkout, entry.status, entry.parents);
   }
 
   #load(entry: CheckoutEntry): LoadedCheckoutRules {
+    // Loaded when the configuration signature changed, which a change of the recorded rules another process made does.
+    if (entry.checkout !== undefined) this.#recordedRules.forget(entry.checkout.repositoryKey);
     const ruleSet = this.#ruleSet(entry);
     if (ruleSet === undefined || entry.eligibility !== "ok") return { ruleSet, folders: [""], quarantined: [] };
     const key = ruleSet.checkout.repositoryKey;

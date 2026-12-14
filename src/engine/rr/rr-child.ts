@@ -9,10 +9,9 @@
  * its parent sends over the IPC channel as a run of that session (each run names the checkout it reads, one of the
  * repository's), until its parent is gone.
  */
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { Worker } from "node:worker_threads";
-import { removeScratch } from "../file-replace.js";
 import { loadNativeBinding, type NativeRrSession, type RrRunRequest } from "../native/native.js";
 import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES } from "../path-boundary.js";
 import type { RrChildRequest, RrChildResult, RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
@@ -105,19 +104,14 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * The session's answer to `request`: its run's result, parsed, or why there is none. The run writes its outputs in
- * `out`, made here where missing, in its checkout's folder (`rr-session.ts`): the session gives a run of another rule
- * set over the checkout an outputs directory of its own there, so the earlier ones beside it, which no run reads again,
- * are removed, as every temporary folder Rerail made is (`removeScratch`), and the other checkouts' folders are kept.
- * A removal Windows holds up costs nothing but the folder, never the run.
- */
+/** The child creates the folder it writes to. Only the parent knows which other folders are free to remove. */
 async function sessionAnswer(session: NativeRrSession, request: RrSessionRequest): Promise<RrSessionAnswer> {
-  const { out } = request.run;
   try {
-    mkdirSync(out, { recursive: true });
-    const earlier = readdirSync(dirname(out), { withFileTypes: true }).filter(entry => entry.isDirectory() && entry.name !== basename(out));
-    for (const entry of earlier) void removeScratch(join(dirname(out), entry.name));
+    if ("retireOutput" in request) {
+      await session.retireOutput(request.retireOutput);
+      return { id: request.id, ok: true, value: null };
+    }
+    mkdirSync(request.run.out, { recursive: true });
     return { id: request.id, ok: true, value: JSON.parse(await session.run(engineRequest(request.run))) as unknown };
   } catch (error) {
     return { id: request.id, ok: false, message: messageOf(error) };
@@ -135,6 +129,7 @@ async function serveSession(directory: string | undefined): Promise<never> {
   const Session = loadNativeBinding().RrSession;
   if (Session === undefined) throw new Error("this build of the engine keeps no .rerail session (it has no RrSession)");
   const session = new Session(directory);
+  if (typeof session.retireOutput !== "function") throw new Error("this build of the engine cannot release .rerail outputs (it has no retireOutput)");
   process.on("message", (request: RrSessionRequest) => {
     void sessionAnswer(session, request).then(answer => process.send?.(answer));
   });

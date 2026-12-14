@@ -7,8 +7,8 @@
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
-import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
-import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, dimensionsOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
+import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, isBudgetStopped, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
+import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, packDefinitionPending, packsAnswer, dimensionsOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
 import { tagsOf } from "../models/rule-search.js";
@@ -68,6 +68,7 @@ function buildRule() {
   el.sourceAction = h("div");
   el.applies = h("p");
   el.sees = h("section.psec.sees");
+  el.seesWhy = h("p.why");
   el.recent = h("div");
   el.foot = h("div.pfoot");
   el.notRunning = h("div");
@@ -88,6 +89,15 @@ function buildRule() {
   p = el;
 }
 
+/** The note under the prompt box in `renderAsk`: finish-sentence cue plus what saving does. */
+function askWhyText(stored) {
+  const lead = ASK_OPEN[ui.askIntent] ? "Finish the sentence after pasting." : "";
+  const tail = ui.askIntent === "ask"
+    ? "Your coding agent answers from the rule and its History."
+    : askHint({ copy: editIsCopy(stored) });
+  return [lead, tail].filter(Boolean).join(" ");
+}
+
 function renderAsk(stored) {
   setAttr(p.ask, "aria-expanded", String(ui.askOpen));
   // An open box marks its button instead of a second primary beside the box's own Copy.
@@ -98,9 +108,7 @@ function renderAsk(stored) {
   const prompt = askPrompt(askRule(stored), ui.askIntent);
   if (p.askText.value !== prompt) p.askText.value = prompt;
   setText(p.askWhere, `Pick what to change, then paste the prompt into a coding agent session in ${repoLabel()}.`);
-  setText(p.askWhy, `${ASK_OPEN[ui.askIntent] ? "Finish the sentence after pasting. " : ""}${ui.askIntent === "ask"
-    ? "Your coding agent answers from the rule and its History."
-    : askHint({ copy: editIsCopy(stored) })}`);
+  setText(p.askWhy, askWhyText(stored));
 }
 
 /** What the rule does on a violation: the tag on the "On a violation" line, the choice that changes it, and the sentence that says what that means. */
@@ -136,14 +144,34 @@ function renderStats(stored, id) {
 
 /**
  * For a rule switched on that runs nowhere (its options don't apply, or Rerail does not run its document), that it
- * does not run and why: its switch and mode below say what it would do; nothing for a rule that runs or is off.
+ * does not run and why: its switch and mode below say what it would do; nothing for a rule that runs or is off. One
+ * Rerail turned off for its budget says so, with Try again (decision 0796).
  */
 function renderNotRunning(stored) {
   const reason = notRunningReason(stored);
-  setContent(p.notRunning, JSON.stringify([reason]), () => (reason === null ? null
+  const stopped = isBudgetStopped(stored);
+  setContent(p.notRunning, JSON.stringify([stored.rule.id, reason, stopped]), () => (reason === null ? null
     : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-      h("b", null, "On, but not running."),
-      h("p", null, reason)))));
+      h("b", null, stopped ? "Turned off by Rerail: over budget." : "On, but not running."),
+      h("p", null, reason),
+      stopped ? h("button.btn.sm.solid", { "data-act": "tryagain", "data-i": stored.rule.id }, "Try again") : null))));
+}
+
+/** The pack origin row for a non-custom rule; `null` while pack definitions are pending. */
+function packOriginRow(stored, pack) {
+  // A third party's pack names its publisher beside it: Rerail has not reviewed it.
+  if (pack) return ["Rule pack", packOriginName(pack)];
+  return packDefinitionPending(stored) || packsAnswer() === null ? null : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
+}
+
+/** The leading Source row ("Where it lives" for custom rules, else the pack origin); `null` while pending. */
+function sourceOriginRow(stored) {
+  if (isCustomRule(stored)) {
+    const where = isRepoRule(stored) ? IN_REPO : ON_COMPUTER;
+    return { key: where, row: ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where] };
+  }
+  const from = packOriginRow(stored, attachedPackOf(stored) ?? packOfRule(stored));
+  return { key: from, row: from };
 }
 
 /**
@@ -152,17 +180,14 @@ function renderNotRunning(stored) {
  * that was edited says what it was edited from, or that its edited copy runs in its place (`rule-changes.js`).
  */
 function renderSource(stored, id) {
-  const pack = attachedPackOf(stored) ?? packOfRule(stored);
-  const where = !isCustomRule(stored) ? null : isRepoRule(stored) ? IN_REPO : ON_COMPUTER;
-  // A third party's pack names its publisher beside it: Rerail has not reviewed it.
-  const from = where !== null ? null : pack ? ["Rule pack", packOriginName(pack)] : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
+  const { key, row } = sourceOriginRow(stored);
   // A rule's tags are listed here, since its row does not show them.
   const tags = [...tagsOf(stored)].sort((a, b) => a.localeCompare(b));
   // Its risk comes first, as the chip its row shows, with the same hover; a rule with no risk has no such row.
   const dimensions = dimensionsOf(stored);
-  setContent(p.source, JSON.stringify([id, where, from, tags, dimensions ?? null, editRowsKey(stored)]), () => kv([
+  setContent(p.source, JSON.stringify([id, key, tags, dimensions ?? null, editRowsKey(stored)]), () => kv([
     ...(dimensions === undefined ? [] : [["Risk", riskChip(dimensions)]]),
-    from ?? ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where],
+    ...(row === null ? [] : [row]),
     ["Rule id", id, "mono"],
     ...(tags.length > 0 ? [["Tags", tags.join(", ")]] : []),
     ...editRows(stored, fmtDay),
@@ -235,20 +260,25 @@ function renderSees(stored, id) {
   setContent(p.sees, editing ? `edit|${id}` : `show|${id}|${message}|${log}`, () => [
     h("div.h3row", null, h("h3", null, "What the agent sees"),
       editing ? null : h("button.btn.sm.ghost.link", { "data-act": "promptedit" }, "Edit")),
-    editing ? agentSeesEdit(stored, message) : [
+    editing ? agentSeesEdit(message) : [
       h("p", null, h("span.said2", null, message)),
       log ? h("p.muted.note2", null, LOG_NOTE) : null,
     ],
   ]);
+  if (editing) {
+    const hint = agentSeesHint({ copy: editIsCopy(stored), log });
+    setText(p.seesWhy, hint);
+    setAttr(p.seesWhy, "hidden", hint === "");
+  }
 }
 
 /** The hand-off: an editable draft of the text and what saving it does; Copy prompt asks the coding agent to save it. */
-function agentSeesEdit(stored, message) {
+function agentSeesEdit(message) {
   const draft = h("textarea", { id: "agentDraft", rows: 3, "aria-label": "New text for what the agent sees" });
   draft.value = message;
   return h("div.pask.sees-edit", null,
     draft,
-    h("p.why", null, agentSeesHint({ copy: editIsCopy(stored), log: isLog(stored) })),
+    p.seesWhy,
     h("div.foot", null, h("span"), h("span.btns",
       null,
       h("button.btn.sm", { "data-act": "promptcancel" }, "Cancel"),

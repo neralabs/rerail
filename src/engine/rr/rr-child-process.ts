@@ -390,9 +390,9 @@ export interface StartedSessionChild {
 
 /**
  * A repository's resident session child (`rr-child.ts --session`, decisions 0727 and 0790), started with the thread
- * cap and store setting of `budgets`, its session's store in a folder of its own (`childFolder`; each run's outputs
- * too, below `out`, a directory a checkout and in it one a rule set: `rr-session.ts`), which is also its working
- * directory. Never a checkout's: each run names the checkout it reads, and a process whose working directory is in a
+ * cap and store setting of `budgets`. Its working directory (`childFolder`) holds the session's store and the numbered
+ * output folders (`out/<n>`) that `rr-session.ts` assigns to runs. The child never works in a checkout:
+ * each run names the checkout it reads, and a process whose working directory is in a
  * checkout keeps Windows from removing that folder, so a checkout could not be deleted or replaced while a session
  * works in it. Unlike a run's child it lives on, answering runs over its IPC channel until it is killed; it is killed
  * as this process exits, and its directory removed once it has ended. Throws, starting nothing, where no Node can

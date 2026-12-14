@@ -184,6 +184,7 @@ An update:
     - An agent that cannot be registered again fails alone; the update exits non-zero with the new version active.
     - Agents whose configuration cannot be read to tell whether they are connected are named and left alone.
     - The update that introduces this step runs the previous version's updater, which lacks it: run `rerail install --refresh` once after it.
+    - After an update run by a release before 0.2.1, whose updater does not run step 11, it names the installed packs the new core leaves out and says to run `rerail packs update`.
 11. Runs `rerail packs update` as the new CLI, once the refresh succeeds: each installed rule pack moves to the newest version on the channel that the new core accepts, checked by the new core's engine.
     - Runs even with no newer core: packs are released without one.
     - A pack that does not install or load is put back alone; the update exits non-zero with the new version active.

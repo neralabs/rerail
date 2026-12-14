@@ -16,9 +16,9 @@
  * its own place once no process has the pid, one from another place once its owner file has gone ten minutes
  * untouched, and any run folder once its owner file has gone a day untouched, since the pid may by then belong to
  * another process. A run folder with no owner file goes once it is a day old. A removal that leaves part of a run
- * folder puts its owner file back as it was. A `rerail-vitest-*` folder goes once it is a day old: test runs made each
- * test file's home and store (`rerail-vitest-home-*`, `rerail-vitest-store-*`) straight in the temp folder before there
- * was a run folder, and a checkout on an older commit may still be running its tests in one. A run looks for these
+ * folder puts its owner file back as it was. A `rerail-vitest-*` folder or an `rvf-XXXXXX` fixture goes once it is a day
+ * old. Before there was a run folder, tests made their homes and stores (`rerail-vitest-home-*`, `rerail-vitest-store-*`)
+ * straight in the temp folder. The socket budget tests still make fixtures there on purpose. A run looks for these
  * folders where its own folder goes and, when that is not the temp folder (`runFolderParent`), in the temp folder too,
  * where those older runs made theirs. A run picks the folders at its start and removes them while its tests run, so its
  * first test file waits for none of them; its end waits for that removal.
@@ -32,9 +32,9 @@
  * kill, as before.
  */
 import { readFileSync, readlinkSync, type Stats } from "node:fs";
-import { chmod, lstat, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
-import { basename, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { TestProject } from "vitest/node";
 
@@ -44,6 +44,9 @@ const PREFIX = "rv-";
 const RUN_FOLDER = /^rv-(\d+)-[A-Za-z0-9]{6}$/u;
 /** How the names start of the folders test runs made straight in the temp folder before there was a run folder. */
 const OLDER_RUNS = "rerail-vitest-";
+/** Socket budget fixtures start outside the run folder to exercise setup's choice of parent. */
+export const SOCKET_FIXTURE_PREFIX = "rvf-";
+const SOCKET_FIXTURE = new RegExp(`^${SOCKET_FIXTURE_PREFIX}[A-Za-z0-9]{6}$`, "u");
 /** The file in a run folder that names where its run's pid means something, and that the run touches while it runs. */
 export const OWNER_FILE = ".owner";
 /** How a line of the owner file starts that names a folder vitest made for the run's module copies. */
@@ -115,14 +118,19 @@ interface Folder {
  * did before there was a run folder. vitest passes the project whose setup this is.
  */
 export default async function setUpRunFolder(project: TestProject): Promise<() => Promise<void>> {
-  const parent = runFolderParent();
+  // Count and use the same spelling even when TMPDIR is a short symlink to a long directory.
+  const given = tmpdir();
+  const temp = process.platform === "win32" ? given : await realpath(given).catch(() => given);
+  const parent = runFolderParent(temp);
   const folder = await makeRunFolder(parent);
   if (folder === undefined) return async () => undefined;
   const place = thisPlace();
   const owner: Owner = { pid: process.pid, place: place ?? "", touchedMs: Date.now(), copies: moduleCopies(project) };
   await writeOwner(folder, owner);
   const stopHeartbeat = startHeartbeat(join(folder, OWNER_FILE), HEARTBEAT_MS);
-  const ended = removeEndedRuns(await endedFolders([parent, tmpdir()], folder, place));
+  // Sweep using the resolved name so a fallback link cannot list this run again through its target.
+  const ownPath = parent === temp ? folder : await realpath(folder).catch(() => folder);
+  const ended = removeEndedRuns(await endedFolders([dirname(ownPath), temp], ownPath, place));
   const restoreVariables = pointVariablesAt(folder);
   return async () => {
     restoreVariables();
@@ -150,8 +158,7 @@ export function inRunFolder(path: string = tmpdir()): boolean {
  * then see another order. Windows sockets are named pipes, with no such limit. A run started inside another run's
  * folder stays there, so that run's end removes what this one leaves.
  */
-function runFolderParent(): string {
-  const temp = tmpdir();
+function runFolderParent(temp: string): string {
   if (process.platform === "win32" || inRunFolder(temp)) return temp;
   const deepestSocket = Buffer.byteLength(join(temp, `${PREFIX}${process.pid}-XXXXXX`)) + DEEPEST_SOCKET_BYTES;
   return deepestSocket <= SOCKET_PATH_BYTES ? temp : (process.env[SHORT_TEMP_VARIABLE] ?? SHORT_TEMP);
@@ -263,15 +270,16 @@ async function endedFolders(parents: readonly string[], own: string, place: stri
   return folders.filter(folder => folder !== undefined);
 }
 
-/** The run folders and `rerail-vitest-*` folders in `parent`; none when it cannot be read. */
+/** The run and fixture folders in `parent`; none when it cannot be read. */
 async function testRunFolders(parent: string): Promise<string[]> {
   const names = await readdir(parent).catch((): string[] => []);
-  return names.filter(name => RUN_FOLDER.test(name) || name.startsWith(OLDER_RUNS)).map(name => join(parent, name));
+  return names.filter(name => RUN_FOLDER.test(name) || name.startsWith(OLDER_RUNS) || SOCKET_FIXTURE.test(name))
+    .map(name => join(parent, name));
 }
 
 /**
  * The folder at `path` when no running test run uses it, undefined while one may: a run folder goes by its owner file,
- * and once it is a day old when its run has not written one; a `rerail-vitest-*` folder goes once it is a day old. A
+ * and once it is a day old when its run has not written one; a fixture folder goes once it is a day old. A
  * folder that cannot be read stays, and another user's folder, in a shared /tmp, is never this run's to remove.
  */
 async function endedFolder(path: string, place: string | undefined, now: number): Promise<Folder | undefined> {
