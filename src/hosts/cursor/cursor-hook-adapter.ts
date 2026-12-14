@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { z } from "zod/v4";
+import * as z from "zod/v4";
 import {
   answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type CallEffect, type EventAnswerFacts, type RerailEventLoop,
   type SteerRule,

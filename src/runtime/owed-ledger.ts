@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { join } from "node:path";
-import { z } from "zod/v4";
+import * as z from "zod/v4";
 import { STEER_STRATEGIES, type AdapterDelivery } from "../engine/adapter-contract.js";
 import { RULE_SOURCE_KINDS } from "../engine/catalog/repository-model.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";

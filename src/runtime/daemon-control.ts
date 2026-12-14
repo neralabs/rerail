@@ -2,6 +2,7 @@ import type { SpawnOptions } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { mkdir, open, readFile, realpath, rm, stat } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest, type RequestOptions as HttpsRequestOptions } from "node:https";
 import { connect } from "node:net";
 import { homedir } from "node:os";
@@ -432,6 +433,135 @@ function pinnedFetch(agent: PinnedDaemonAgent): DaemonFetch {
   };
 }
 
+/** Loaded via getBuiltinModule so ESM evaluation of node:http does not cold-load undici in every hook process. */
+const { request: httpRequest } = process.getBuiltinModule("node:http") as typeof import("node:http");
+
+/**
+ * Reference to Node's built-in lazy `fetch` wrapper captured before any test stubs `globalThis.fetch`.
+ * Comparing against this avoids invoking `globalThis.fetch` (which cold-loads `undici` in ~17 ms per hook process)
+ * while still honoring `vi.stubGlobal("fetch", ...)` in tests.
+ */
+const NATIVE_FETCH = globalThis.fetch;
+
+/** Options for {@link daemonGetText}. */
+export interface DaemonGetOptions {
+  readonly fetchImpl?: DaemonFetch | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly maxBytes?: number | undefined;
+}
+
+/** Plain HTTP/HTTPS GET answer without allocating a Web Fetch `Response` (which loads `undici`). */
+export interface DaemonGetResult {
+  readonly status: number;
+  readonly ok: boolean;
+  readonly text: string;
+}
+
+/** Reads a Web Fetch `Response` body up to `maxBytes`, matching `readAnswer`'s size bound. */
+async function readFetchText(response: Response, maxBytes: number | undefined): Promise<string> {
+  if (maxBytes === undefined) return await response.text();
+  if (response.body === null) throw new Error("Rerail read unavailable");
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > maxBytes) throw new Error("Rerail response exceeds read budget");
+      chunks.push(chunk.value);
+    }
+  } finally {
+    await reader.cancel();
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, size).toString("utf8");
+}
+
+/**
+ * GET `path` from the daemon `state` records using `node:http` / `node:https` directly so one-shot hooks do not pay
+ * `undici`'s cold-start cost. Falls back to `fetchImpl` or a test-stubbed `globalThis.fetch` when present.
+ * Redirects are rejected (`redirect: "error"`), and HTTPS pins `state.tlsFingerprint256`.
+ */
+export async function daemonGetText(
+  state: Pick<DaemonState, "url" | "accessToken" | "tlsFingerprint256">,
+  path: string | URL,
+  { fetchImpl, timeoutMs, signal, maxBytes }: DaemonGetOptions = {},
+): Promise<DaemonGetResult> {
+  const url = path instanceof URL ? path : new URL(path, state.url);
+  const headers = daemonAccessHeaders(state);
+  const requestSignal = signal ?? (timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs));
+  const isHttps = url.protocol === "https:";
+  if (fetchImpl !== undefined || (!isHttps && globalThis.fetch !== NATIVE_FETCH)) {
+    const response = await (fetchImpl ?? globalThis.fetch)(url, {
+      headers,
+      redirect: "error",
+      ...(requestSignal === undefined ? {} : { signal: requestSignal }),
+    });
+    const text = response.ok ? await readFetchText(response, maxBytes) : "";
+    return { status: response.status, ok: response.ok, text };
+  }
+  if (isHttps && state.tlsFingerprint256 === undefined) {
+    throw new Error("daemon.json names an https Rerail daemon without the certificate fingerprint to pin");
+  }
+  const { promise, resolve: finish, reject } = Promise.withResolvers<DaemonGetResult>();
+  const requestOptions = {
+    method: "GET",
+    headers,
+    agent: isHttps ? new PinnedDaemonAgent(state.tlsFingerprint256!) : false,
+    ...(requestSignal === undefined ? {} : { signal: requestSignal }),
+  };
+  const onResponse = (response: IncomingMessage): void => {
+    const status = response.statusCode ?? 502;
+    if (status >= 300 && status < 400) {
+      response.resume();
+      reject(new Error("Rerail daemon redirected"));
+      return;
+    }
+    const ok = status >= 200 && status < 300;
+    if (!ok) {
+      response.resume();
+      finish({ status, ok: false, text: "" });
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    response.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      size += chunk.byteLength;
+      if (maxBytes !== undefined && size > maxBytes) {
+        settled = true;
+        response.destroy();
+        reject(new Error("Rerail response exceeds read budget"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    response.once("error", error => {
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+    });
+    response.once("end", () => {
+      if (settled) return;
+      settled = true;
+      if (!response.complete) {
+        reject(new Error("Rerail daemon closed the response early"));
+        return;
+      }
+      finish({ status, ok: true, text: Buffer.concat(chunks, size).toString("utf8") });
+    });
+  };
+  const request = isHttps ? httpsRequest(url, requestOptions, onResponse) : httpRequest(url, requestOptions, onResponse);
+  request.once("error", reject);
+  request.end();
+  return await promise;
+}
+
 /**
  * How a Rerail process reaches the daemon `state` records: plain `fetch` for an `http:` daemon; for an `https:` one, a
  * client that pins the certificate fingerprint the daemon recorded. An `https:` state without a fingerprint is refused
@@ -789,21 +919,14 @@ export async function probeDaemon(
   { fetchImpl, timeoutMs = PROBE_TIMEOUT_MS, signal }: DaemonProbeOptions = {},
 ): Promise<DaemonProbe> {
   try {
-    const endpoint = daemonEndpoint(state, "/healthz");
-    const response = await (fetchImpl ?? endpoint.fetch)(endpoint.url, { headers: endpoint.headers, signal: signal ?? AbortSignal.timeout(timeoutMs) });
-    // Awaited here, so a body that cannot be read is caught below as no answer.
-    return await probeAnswer(response);
+    const response = await daemonGetText(state, "/healthz", { fetchImpl, timeoutMs, signal });
+    if (response.status === 401) return { status: "refused" };
+    if (!response.ok) return { status: "unreachable" };
+    const body = JSON.parse(response.text) as DaemonHealth;
+    return body.status === "ok" ? { status: "ok", health: body } : { status: "unreachable" };
   } catch {
     return { status: "unreachable" };
   }
-}
-
-/** What a daemon's answer on `/healthz` makes of it ({@link probeDaemon}); a body that cannot be read throws. */
-async function probeAnswer(response: Response): Promise<DaemonProbe> {
-  if (response.status === 401) return { status: "refused" };
-  if (!response.ok) return { status: "unreachable" };
-  const body = await response.json() as DaemonHealth;
-  return body.status === "ok" ? { status: "ok", health: body } : { status: "unreachable" };
 }
 
 /** A process Node's spawn started, as daemon-control reads it: its pid, how it ended, and letting this process exit first. */
@@ -1009,7 +1132,7 @@ const PROOF_VERDICT: Readonly<Record<EngineProofAnswer, ProofVerdict>> = { prove
  * How long a reader of a state file gives the engine's proof ({@link recordedDaemon}): its limit, and whether a Windows
  * pipe whose instances are all taken is first waited for until one is free (`EngineProofOptions.waitForInstance`).
  */
-type ProofWait = { timeoutMs: number } & Pick<EngineProofOptions, "waitForInstance">;
+type ProofWait = { timeoutMs: number; provedSince?: number | undefined } & Pick<EngineProofOptions, "waitForInstance">;
 
 /**
  * Whether the daemon `state` records may still run, as this user's: the one check every reader of a state file makes
@@ -1043,8 +1166,14 @@ async function recordedDaemon(state: DaemonState, machine: DaemonMachine, wait: 
  * in, read by `readDeadline`, the lookup's own limit, decides whether it is the daemon that wrote the record
  * ({@link olderDaemon}).
  */
-async function lookedUpEngine(state: DaemonState, machine: DaemonMachine, timeoutMs: number, readDeadline: number): Promise<RecordedEngine> {
-  const recorded = await proofVerdict(state, machine, { timeoutMs });
+async function lookedUpEngine(
+  state: DaemonState,
+  machine: DaemonMachine,
+  timeoutMs: number,
+  readDeadline: number,
+  provedSince?: number,
+): Promise<RecordedEngine> {
+  const recorded = await proofVerdict(state, machine, { timeoutMs, provedSince });
   return recorded === "no-proof" ? olderDaemon(state, machine, readDeadline) : recorded;
 }
 
@@ -1075,6 +1204,10 @@ async function windowsRecordedDaemon(state: DaemonState, signalable: boolean, ma
  */
 async function engineVerdict(state: DaemonState, signalable: boolean, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
   if (state.accessToken === undefined) return signalable ? "alive" : "gone";
+  if (wait.provedSince !== undefined) {
+    const at = provedAt.get(machine)?.get(proofKey(state.kernelSocketPath, state.accessToken));
+    if (at !== undefined && at >= wait.provedSince) return "alive";
+  }
   const answer = await machine.capabilityProof(state.kernelSocketPath, state.accessToken, wait.timeoutMs, wait);
   if (answer === "proved") noteProof(machine, state.kernelSocketPath, state.accessToken);
   return answer === "no-proof" ? noProofVerdict(state, signalable) : PROOF_VERDICT[answer];
@@ -1240,12 +1373,13 @@ export async function lookupDaemon(
   machine: DaemonMachine = THIS_MACHINE,
   probeTimeoutMs: number = PROBE_TIMEOUT_MS,
   readLimitMs: number = probeTimeoutMs,
+  provedSince?: number,
 ): Promise<DaemonLookup> {
   const stateFile = join(home, DAEMON_STATE_FILE);
   const state = await readDaemonState(stateFile, machine.platform);
   if (state === undefined) return { status: "absent" };
   const deadline = Date.now() + readLimitMs;
-  const found = await checkedLookup(stateFile, state, machine, probeTimeoutMs, deadline);
+  const found = await checkedLookup(stateFile, state, machine, probeTimeoutMs, deadline, provedSince);
   if (foundRunning(found) || found.status === "absent" || recordedProcess(home, state, machine, deadline) !== "not-ours") return found;
   await rm(stateFile, { force: true });
   return { status: "absent", notDaemon: state.pid };
@@ -1255,9 +1389,16 @@ export async function lookupDaemon(
  * What the pid, the engine's proof and the health probe make of the daemon `state` records, within `probeTimeoutMs`;
  * the start of a daemon whose engine has no proof is read by `readDeadline` (epoch ms), the lookup's own limit.
  */
-async function checkedLookup(stateFile: string, state: DaemonState, machine: DaemonMachine, probeTimeoutMs: number, readDeadline: number): Promise<DaemonLookup> {
+async function checkedLookup(
+  stateFile: string,
+  state: DaemonState,
+  machine: DaemonMachine,
+  probeTimeoutMs: number,
+  readDeadline: number,
+  provedSince?: number,
+): Promise<DaemonLookup> {
   const deadline = Date.now() + probeTimeoutMs;
-  const recorded = await lookedUpEngine(state, machine, probeTimeoutMs, readDeadline);
+  const recorded = await lookedUpEngine(state, machine, probeTimeoutMs, readDeadline, provedSince);
   // A pid no process holds, a process this user may not signal whose engine does not prove the capability, and on
   // Windows a pid without its engine pipe: the state is stale, and its URL is never probed.
   if (recorded === "gone") {
@@ -1973,7 +2114,8 @@ async function patientLookup(
   deadline: number | undefined,
   first?: DaemonLookup,
 ): Promise<DaemonLookup> {
-  const lookup = first ?? await lookupDaemon(home, machine);
+  const provedSince = deadline === undefined ? undefined : deadline - HOOK_DAEMON_WAIT_MS;
+  const lookup = first ?? await lookupDaemon(home, machine, PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS, provedSince);
   if (lookup.status !== "unresponsive") return lookup;
   const wait = deadline === undefined ? BUSY_DAEMON_WAIT_MS : deadline - Date.now();
   return wait > 0 ? await lookupDaemon(home, machine, wait) : lookup;

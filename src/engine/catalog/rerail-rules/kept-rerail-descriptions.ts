@@ -4,7 +4,7 @@
  * one engine build and for the bytes of the rule file and of every file it includes: each is hashed again on every
  * read, so an edit to any of them, core's library after an update among them, asks the engine again.
  */
-import { z } from "zod";
+import * as z from "zod";
 import type { RrDescription } from "../../rr/rr-runner.js";
 import { ruleFileSha256 } from "../../rr/rr-rule-reads.js";
 import { describeRerailRules, type RerailDescriber, type RerailDescription, type RerailRuleFile } from "./rerail-rule.js";

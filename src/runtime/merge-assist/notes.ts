@@ -5,7 +5,7 @@
  * turning Merge Assist off forgets it, with the conflicts.
  * A note carries the person's line for its conflict (`conflict`).
  */
-import { z } from "zod";
+import * as z from "zod";
 import type { ConflictNotice } from "../../engine/adapter-contract.js";
 import { cappedLine, STEER_LINE_CHARS } from "../../engine/code-rule/rerail-steer.js";
 import { mergeAssistExperimentEnabled } from "../../engine/experimental-features.js";

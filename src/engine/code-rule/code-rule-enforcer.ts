@@ -6,7 +6,7 @@ import { setImmediate as yieldToHost, setTimeout as pause } from "node:timers/pr
 import { editViolations, type ReportBase } from "./edit-findings/generated-lines.js";
 import { deliverSteer, steerSourceOf, type SteerTarget } from "./edit-findings/steer-publication.js";
 import { CheckoutRerailRuns, type StreamedAuditResults } from "../rr/rr-checkout-runs.js";
-import { z } from "zod";
+import * as z from "zod";
 import {
   encodeCodeRuleWorkspaceRequest,
   isWorkspaceBusy,

@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { z } from "zod";
+import * as z from "zod";
 import { bundledCodeRuleDslDirectory } from "../code-rule/code-rule-compile.js";
 import { replaceFileSync } from "../file-replace.js";
 import { loadedEngineFile } from "../native/native.js";

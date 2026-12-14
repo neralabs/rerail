@@ -3,7 +3,7 @@ import { type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import Database from "better-sqlite3";
-import { z } from "zod/v4";
+import * as z from "zod/v4";
 import {
   ADAPTER_CAPABILITIES,
   type AdapterDelivery,

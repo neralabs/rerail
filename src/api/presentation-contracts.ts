@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { REPOSITORY_START_STATES } from "../engine/catalog/repository-model.js";
 import { PRESENTATION_PRESENCES } from "../engine/storage/presentation-presence.js";
 

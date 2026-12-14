@@ -4,14 +4,12 @@ import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, E
 import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import { readRepositoryState } from "../presentation/session-presentation.js";
-import { isRerailStarted } from "../runtime/repository-start.js";
-import { RerailRuntime } from "../runtime/runtime.js";
-import { engineLink, engineRequestBody, type EngineLink, type EngineRuntimeConfiguration } from "../runtime/engine-service.js";
+import { engineLink, engineRequestBody, type EngineLink, type EngineRuntimeConfiguration } from "../runtime/daemon/engine-client.js";
 import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
-import { defaultRerailHome } from "../engine/storage/rerail-home.js";
+import { defaultRerailDatabasePath, defaultRerailHome } from "../engine/storage/rerail-home.js";
 import {
   autostartDaemon,
   autostartOff,
@@ -39,10 +37,7 @@ import {
   type SessionLock,
 } from "./hook-adapter.js";
 import type { SemanticEmbedder } from "../engine/native/semantic-types.js";
-import { steerReceiptWrite } from "../runtime/session-store.js";
 import type { SteerReceipt } from "../runtime/event-protocol.js";
-import { openRecordWriter } from "../engine/storage/record-writes.js";
-import { defaultRerailDatabasePath } from "../engine/storage/database.js";
 import { rerailRunsIn } from "../engine/catalog/repository-model.js";
 
 export * from "./hook-adapter.js";
@@ -58,6 +53,10 @@ export * from "./hook-adapter.js";
  * hook fails with why, as SQLite's busy error failed it before. One that read it and has not answered by then keeps it.
  */
 async function recordReceipt(link: EngineLink, configuration: EngineRuntimeConfiguration, databasePath: string, receipt: SteerReceipt): Promise<void> {
+  const [{ steerReceiptWrite }, { openRecordWriter }] = await Promise.all([
+    import("../runtime/session-store.js"),
+    import("../engine/storage/record-writes.js"),
+  ]);
   const write = steerReceiptWrite(databasePath, receipt);
   const writer = openRecordWriter(databasePath);
   const stop = new AbortController();
@@ -83,7 +82,11 @@ async function recordReceipt(link: EngineLink, configuration: EngineRuntimeConfi
  * that answer is written: through the record writer, whose use's close makes it, waiting for another connection's write
  * lock no longer than the busy timeout, as the hook's own record always did.
  */
-function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): void {
+async function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): Promise<void> {
+  const [{ steerReceiptWrite }, { openRecordWriter }] = await Promise.all([
+    import("../runtime/session-store.js"),
+    import("../engine/storage/record-writes.js"),
+  ]);
   const writer = openRecordWriter(databasePath);
   try {
     writer.write(steerReceiptWrite(databasePath, receipt));
@@ -104,6 +107,7 @@ export async function hookRerailStarted(host: RerailHost, workspace: string, dat
     const answered = await readRepositoryState(workspace, host);
     if (answered !== null) return rerailRunsIn(answered);
   }
+  const { isRerailStarted } = await import("../runtime/repository-start.js");
   return isRerailStarted(workspace, databasePath);
 }
 
@@ -236,6 +240,7 @@ async function runHostHookOnce(
   const session: AdapterSession = { host, sessionId, cwd: workspace };
   const { embedder } = options;
   if (embedder !== undefined) {
+    const { RerailRuntime } = await import("../runtime/runtime.js");
     return withSessionLock(storageRoot, host, sessionId, async lock => {
       const runtime = new RerailRuntime({ storageRoot, databasePath, workspaceRoot: workspace, embedder });
       try {

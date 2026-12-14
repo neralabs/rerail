@@ -9,7 +9,7 @@
 import { lstatSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import semver from "semver";
-import { z } from "zod";
+import * as z from "zod";
 import { parseJsonWithoutDuplicateKeys } from "../../json-duplicate-keys.js";
 import type { RuleCatalog, RuleConfig } from "../repository-model.js";
 import { readRuleCatalog } from "../rule-catalog.js";

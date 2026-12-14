@@ -1,5 +1,5 @@
 import { open, stat, type FileHandle } from "node:fs/promises";
-import { z } from "zod";
+import * as z from "zod";
 import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../engine/adapter-contract.js";
 import { createHash } from "node:crypto";
 import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pending/held-file.js";

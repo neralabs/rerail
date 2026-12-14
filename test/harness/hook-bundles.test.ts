@@ -1,6 +1,37 @@
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { build, type Metafile } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { scriptBundleOptions } from "../support/build/script-bundle.js";
 import { linesRewrittenForOlderNode } from "../support/platform/older-node.js";
+import { removeFolder } from "../support/platform/remove-folder.js";
+
+/**
+ * Maximum total bytes of each hook entry's static import graph (entry plus all statically imported chunks).
+ * Server runtime, rule engine, Drizzle/SQLite, and unused Zod locales must stay out of the startup graph
+ * so spawning a hook process does not parse megabytes of unused code.
+ */
+const MAX_HOOK_STATIC_BYTES = 850_000;
+
+/** Walks static `import-statement` edges from `entryKey` in an esbuild metafile. */
+function staticOutputKeys(metafile: Metafile, entryKey: string): string[] {
+  const seen = new Set<string>();
+  const queue = [entryKey];
+  while (queue.length > 0) {
+    const key = queue.shift()!;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const output = metafile.outputs[key];
+    if (output === undefined) continue;
+    for (const imp of output.imports) {
+      if (imp.kind === "import-statement" && !imp.external) queue.push(imp.path);
+    }
+  }
+  return [...seen];
+}
 
 /**
  * Once the Node set-up recorded is gone, the hooks fall back to `node` on PATH: Codex's and Cursor's through their shell
@@ -15,5 +46,110 @@ describe("the hook bundles", () => {
     { script: "build:cursor", entry: "src/hosts/cursor/cursor-hook.ts" },
   ])("hold nothing an older Node cannot parse: $entry", async ({ script, entry }) => {
     expect(await linesRewrittenForOlderNode(await scriptBundleOptions(script, entry, "."))).toEqual([]);
+  }, 60_000);
+
+  it.each([
+    { script: "build:claude", entry: "src/hosts/claude/claude-hook.ts", file: "claude-hook.js" },
+    { script: "build:codex", entry: "src/hosts/codex/codex-hook.ts", file: "codex-hook.js" },
+    { script: "build:cursor", entry: "src/hosts/cursor/cursor-hook.ts", file: "cursor-hook.js" },
+  ])("keep server runtime, SQLite, and Zod locales out of the hook startup graph: $entry", async ({ script, entry, file }) => {
+    const options = await scriptBundleOptions(script, entry, ".");
+    const result = await build({ ...options, write: false, metafile: true, logLevel: "silent" });
+    const metaKey = Object.keys(result.metafile.outputs).find(key => basename(key) === file);
+    expect(metaKey).toBeDefined();
+    const staticKeys = staticOutputKeys(result.metafile, metaKey!);
+    const totalBytes = staticKeys.reduce((sum, key) => sum + (result.metafile.outputs[key]?.bytes ?? 0), 0);
+    expect(totalBytes).toBeLessThanOrEqual(MAX_HOOK_STATIC_BYTES);
+    const staticInputs = staticKeys.flatMap(key => Object.keys(result.metafile.outputs[key]?.inputs ?? {}));
+    for (const forbidden of [
+      "src/runtime/runtime.ts",
+      "src/runtime/engine-service.ts",
+      "src/engine/code-rule/code-rule-bridge.ts",
+      "src/engine/code-rule/code-rule-enforcer.ts",
+      "src/engine/storage/database.ts",
+      "node_modules/drizzle-orm/",
+    ]) {
+      expect(staticInputs.some(input => input.includes(forbidden)), `static graph should exclude ${forbidden}`).toBe(false);
+    }
+    const extraLocales = staticInputs.filter(input => input.includes("node_modules/zod/v4/locales/") && !input.endsWith("/en.js"));
+    expect(extraLocales, "static graph should exclude non-English Zod locales").toEqual([]);
+  }, 60_000);
+
+  it("probe and read a loopback daemon without cold-loading undici", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-no-undici-"));
+    const server = createServer((req, res) => {
+      if (req.url === "/healthz") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ status: "ok", pid: process.pid }));
+        return;
+      }
+      if (req.url?.startsWith("/api/presentation")) {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ repositoryState: "started", presence: "compact" }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    try {
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (address === null || typeof address === "string") throw new Error("unexpected server address");
+      const url = `http://127.0.0.1:${address.port}`;
+      const home = join(root, "home");
+      const probeEntry = join(root, "probe.ts");
+      const probeOut = join(root, "probe.mjs");
+      await writeFile(join(root, "package.json"), "{}\n");
+      await writeFile(
+        probeEntry,
+        [
+          `import { mkdirSync, writeFileSync } from "node:fs";`,
+          `import { join } from "node:path";`,
+          `import { probeDaemon } from ${JSON.stringify(join(process.cwd(), "src/runtime/daemon-control.ts"))};`,
+          `import { readRepositoryState } from ${JSON.stringify(join(process.cwd(), "src/presentation/session-presentation.ts"))};`,
+          `mkdirSync(${JSON.stringify(home)}, { recursive: true });`,
+          `const state = {`,
+          `  pid: process.pid, host: "127.0.0.1", port: ${address.port}, url: ${JSON.stringify(url)},`,
+          `  version: "0.2.7", databasePath: join(${JSON.stringify(home)}, "rerail.sqlite"),`,
+          `  kernelSocketPath: join(${JSON.stringify(home)}, "engine.sock"),`,
+          `  ui: "bundled", startedAt: Date.now() - 1000, packageRoot: ${JSON.stringify(process.cwd())},`,
+          `};`,
+          `writeFileSync(join(${JSON.stringify(home)}, "daemon.json"), JSON.stringify(state));`,
+          `const probe = await probeDaemon(state);`,
+          `const repoState = await readRepositoryState(${JSON.stringify(root)}, "claude-code");`,
+          `const undici = (process as unknown as { moduleLoadList: string[] }).moduleLoadList.filter(m => m.includes("undici"));`,
+          `process.stdout.write(JSON.stringify({ probeStatus: probe.status, repoState, undici }));`,
+        ].join("\n"),
+      );
+      await build({
+        entryPoints: [probeEntry],
+        outfile: probeOut,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        external: ["better-sqlite3"],
+        logLevel: "silent",
+      });
+      const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, [probeOut], {
+          env: { ...process.env, RERAIL_HOME: home },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", chunk => { stdout += String(chunk); });
+        child.stderr.on("data", chunk => { stderr += String(chunk); });
+        child.on("error", reject);
+        child.on("close", code => resolve({ code, stdout, stderr }));
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const parsed = JSON.parse(result.stdout) as { probeStatus: string; repoState: string | null; undici: string[] };
+      expect(parsed.probeStatus).toBe("ok");
+      expect(parsed.repoState).toBe("started");
+      expect(parsed.undici).toEqual([]);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await removeFolder(root);
+    }
   }, 60_000);
 });

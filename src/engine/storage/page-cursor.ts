@@ -3,7 +3,7 @@
  * next page starts right after it at index cost, wherever it lies, and rows added meanwhile never shift it. It is
  * opaque to callers: base64url JSON of the sort key.
  */
-import { z } from "zod";
+import * as z from "zod";
 
 /** A cursor that is not one this daemon minted for the listing it was passed to. */
 export class InvalidCursorError extends Error {

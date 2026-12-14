@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { RULE_MODES } from "./rule-mode.js";
 
 export const CONVERSATION_RULE_DOCUMENT_VERSION = 1 as const;

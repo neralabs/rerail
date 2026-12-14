@@ -3,7 +3,7 @@
  * Every conflict event a detection pass (or a dismissal) produces goes to the conflict hook (`conflict-hook.ts`).
  */
 import { eq } from "drizzle-orm";
-import { z } from "zod";
+import * as z from "zod";
 import { ADAPTER_CAPABILITIES, type ConflictNotice, type RerailHost } from "../../engine/adapter-contract.js";
 import type { CheckoutContext } from "../../engine/catalog/repository-model.js";
 import { repositoryIdentityLocationAsync } from "../../engine/catalog/repository-identity.js";

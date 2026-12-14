@@ -4,7 +4,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { z } from "zod";
+import * as z from "zod";
 import { endProcessTree, spawn } from "../../engine/child-process.js";
 import { gitBash } from "../../engine/git.js";
 import { fromCurrentDrive, isFullyQualifiedWindowsPath } from "../../engine/system-programs.js";

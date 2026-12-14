@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { z } from "zod";
+import * as z from "zod";
 import {
   ADAPTER_CAPABILITIES, type AdapterDelivery, type AdapterSession, type EventAnswerFacts, type RerailHost,
 } from "../engine/adapter-contract.js";
@@ -15,7 +15,7 @@ import {
 } from "../api/presentation-contracts.js";
 import { withinCheckout } from "../engine/catalog/checkout-control.js";
 import {
-  DAEMON_STATE_FILE, daemonAccessHeaders, daemonFetch, readDaemonState, recordedDaemonAlive, recordedDaemonStatus, recordedDaemonStatusForEvent,
+  DAEMON_STATE_FILE, daemonGetText, readDaemonState, recordedDaemonAlive, recordedDaemonStatus, recordedDaemonStatusForEvent,
   type DaemonState, type RecordedDaemon,
 } from "../runtime/daemon-control.js";
 import type { RepositoryStartState } from "../engine/catalog/repository-model.js";
@@ -188,24 +188,9 @@ async function get<Schema extends z.ZodType>(daemon: Pick<VerifiedDaemon, "origi
 async function readAnswer<Schema extends z.ZodType>(
   daemon: Pick<VerifiedDaemon, "state">, url: URL, schema: Schema, signal: AbortSignal,
 ): Promise<z.infer<Schema>> {
-  const response = await daemonFetch(daemon.state)(url, { headers: daemonAccessHeaders(daemon.state), signal, redirect: "error" });
-  if (!response.ok || response.body === null) throw new Error("Rerail read unavailable");
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      size += chunk.value.byteLength;
-      if (size > MAX_RESPONSE_BYTES) throw new Error("Rerail response exceeds read budget");
-      chunks.push(chunk.value);
-    }
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
-  }
-  return schema.parse(JSON.parse(Buffer.concat(chunks, size).toString("utf8")));
+  const response = await daemonGetText(daemon.state, url, { signal, maxBytes: MAX_RESPONSE_BYTES });
+  if (!response.ok) throw new Error("Rerail read unavailable");
+  return schema.parse(JSON.parse(response.text));
 }
 
 /** The longest conflict line the footer shows: as long as the conflict hook's status may be. */

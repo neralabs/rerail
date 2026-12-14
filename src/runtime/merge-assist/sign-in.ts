@@ -12,7 +12,7 @@
  * (`readAgainInMs`), counted on this process's clock, so a page can ask then whatever its own clock says. Nothing is kept
  * while Merge Assist is off.
  */
-import { z } from "zod";
+import * as z from "zod";
 import { mergeAssistEnabled } from "../../engine/catalog/repository-registry.js";
 import { githubRepositoryOf } from "../../engine/merge-assist/branch-git.js";
 import { githubReadinessSchema, type GithubReadiness, type ShownReadiness } from "../../engine/merge-assist/model.js";

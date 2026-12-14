@@ -6,7 +6,7 @@
  * written. A dismissed conflict is kept without its hunks and evidence, which only an open conflict shows, so
  * dismissals stay small however many accumulate.
  */
-import { z } from "zod";
+import * as z from "zod";
 import { conflictSchema, type Conflict } from "../../engine/merge-assist/model.js";
 import type { HandlerResult } from "./conflict-hook.js";
 import { STATE_KEYS, isoSeconds, readState, writeState, type StateQueries } from "./state.js";

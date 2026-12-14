@@ -5,7 +5,7 @@
  * a handler. A handler that throws is logged and skipped. The handlers are delivery and the person's command. The
  * events of a change stored while the hook hears none (Merge Assist stopping) are kept for the next change to hand it.
  */
-import { z } from "zod";
+import * as z from "zod";
 import type { RerailHost } from "../../engine/adapter-contract.js";
 import { CONFLICT_EVENTS, type ConflictEvent, type ConflictHookOutcome, type MergeAssistSettings } from "../../engine/merge-assist/model.js";
 import { storedConflictSchema, type StoredConflict } from "./conflict-store.js";

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 export const CODE_RULE_SEMANTIC_COMPARE_TEXTS = ["value", "key", "member", "name", "reference", "reference-no-static-keys", "structure", "structure-hash", "structure-parts"] as const;
 

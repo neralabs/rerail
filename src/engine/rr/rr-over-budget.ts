@@ -19,7 +19,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { z } from "zod";
+import * as z from "zod";
 import { filePlacementInputs } from "../catalog/checkouts/git-placement.js";
 import { replaceFileSync } from "../file-replace.js";
 import { stableJsonText } from "../stable-json.js";

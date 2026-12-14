@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { z } from "zod";
+import * as z from "zod";
 import type { RrDescription } from "../../rr/rr-runner.js";
 import { isBeingRead, READING_IN_BACKGROUND } from "../../rr/rr-rule-reads.js";
 import { replaceFileSync } from "../../file-replace.js";

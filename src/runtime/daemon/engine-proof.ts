@@ -1,10 +1,13 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
-import { request, type RequestOptions } from "node:http";
+import type { RequestOptions } from "node:http";
 import { connect, type Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isNamedPipe, pipeNameOf } from "./engine-pipe.js";
+
+/** Loaded via getBuiltinModule so ESM evaluation of node:http does not cold-load undici in every hook process. */
+const { request } = process.getBuiltinModule("node:http") as typeof import("node:http");
 
 /**
  * How a process asks whether the engine on a socket or pipe is this Rerail home's without presenting the home's access

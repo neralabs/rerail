@@ -1,4 +1,4 @@
-import { z } from "zod/v4";
+import * as z from "zod/v4";
 import { STEER_STRATEGIES } from "../adapter-contract.js";
 import { AUDIT_MODES, AUDIT_SCOPES } from "./audit.js";
 

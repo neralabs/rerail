@@ -8,7 +8,7 @@
  */
 import { endProcessTree, spawn } from "../../engine/child-process.js";
 import { tmpdir } from "node:os";
-import { z } from "zod";
+import * as z from "zod";
 import type { GithubReadiness } from "../../engine/merge-assist/model.js";
 import { programOnPath } from "../../engine/system-programs.js";
 import { ghSignInStamps, type SignInStamp } from "./gh-config.js";

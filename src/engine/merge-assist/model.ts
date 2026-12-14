@@ -2,7 +2,7 @@
  * What Merge Assist reports for one checkout: the shapes the runtime service returns and the API, CLI and dashboard
  * show. See docs/merge-assist-v1-build.md.
  */
-import { z } from "zod";
+import * as z from "zod";
 
 /**
  * `unchecked`: Merge Assist is off for the repository, so Rerail ran no `gh`; `unavailable`: `gh` is installed but its

@@ -1,6 +1,6 @@
 import { existsSync, lstatSync } from "node:fs";
 import { basename, extname, join, posix, win32 } from "node:path";
-import { z } from "zod";
+import * as z from "zod";
 import { CodeRuleOptionError, resolveCodeRuleOptions } from "../code-rule/code-rule-options.js";
 import { duplicateClauseIdMessage } from "../code-rule/code-rule-schema.js";
 import { loadRuleCatalog } from "./rule-catalog.js";

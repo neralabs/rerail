@@ -1452,6 +1452,38 @@ describe("a state file Windows left behind", () => {
     expect(asked).toEqual([[2_000, true], [2_000, false]]);
   });
 
+  it("reuses a hook's arrival-window capability proof instead of proving the Windows pipe twice", async () => {
+    const stateFile = join(home, DAEMON_STATE_FILE);
+    const state = stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability", packageRoot: PACKAGE_ROOT });
+    await writeFile(stateFile, JSON.stringify(state));
+    const probe = vi.fn(async () => Response.json({ status: "ok", pid: DEAD_PID }));
+    vi.stubGlobal("fetch", probe);
+    const asked: number[] = [];
+    const machine: DaemonMachine = {
+      ...windows([PIPE_NAME]),
+      env: { ...process.env, RERAIL_HOME: home },
+      capabilityProof: async (_socketPath, _accessToken, timeoutMs) => {
+        asked.push(timeoutMs);
+        return "proved";
+      },
+    };
+    try {
+      const deadline = Date.now() + HOOK_DAEMON_WAIT_MS;
+      expect(await recordedDaemonStatusForEvent(state, machine)).toBe("alive");
+      expect(await runningDaemonEngineEndpoint(deadline, machine, false)).toEqual({
+        status: "running",
+        endpoint: { socketPath: PIPE, accessToken: "capability" },
+      });
+      // Hook start check already proved the pipe since arrival; endpoint lookup must not prove it again.
+      expect(asked).toHaveLength(1);
+      // Without a hook deadline, a lookup still proves the pipe afresh.
+      expect(await lookupDaemon(home, machine)).toMatchObject({ status: "running", state: { pid: DEAD_PID } });
+      expect(asked).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps the state of a daemon this user started elevated, found by its engine's proof, and drops one nothing proves", async () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     const state = stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability" });
