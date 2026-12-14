@@ -58,8 +58,8 @@ mod schema;
 mod search_index;
 pub mod secret_names;
 mod snapshots;
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod test_support;
 #[cfg(test)]
 mod tests;
 mod tree_diff;
