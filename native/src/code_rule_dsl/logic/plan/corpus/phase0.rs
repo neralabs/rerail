@@ -154,12 +154,17 @@ pub fn graph(seed: &Seed) -> std::result::Result<Arc<Graph>, Error> {
 
 /// The include graphs for `seeds`, each kept in this process while it holds; those not kept are derived by one run
 /// of `bootstrap.rerail` over all of them (a pack's programs are one run, not one each).
-static KEPT: OnceLock<Mutex<HashMap<Seed, Arc<Graph>>>> = OnceLock::new();
+const MAX_KEPT_GRAPHS: usize = 2048;
+static KEPT: OnceLock<Mutex<super::session::LruMap<Seed, Arc<Graph>>>> = OnceLock::new();
+
+fn kept_graphs() -> &'static Mutex<super::session::LruMap<Seed, Arc<Graph>>> {
+    KEPT.get_or_init(|| Mutex::new(super::session::LruMap::new(MAX_KEPT_GRAPHS)))
+}
 
 pub fn graphs(seeds: &[Seed]) -> std::result::Result<Vec<Arc<Graph>>, Error> {
-    let kept = KEPT.get_or_init(Default::default);
+    let kept = kept_graphs();
     let mut found: Vec<Option<Arc<Graph>>> = {
-        let map = kept.lock().expect("phase 0's graphs");
+        let mut map = kept.lock().expect("phase 0's graphs");
         seeds.iter().map(|s| map.get(s).cloned()).collect()
     };
     let mut looked_kept: HashMap<PathBuf, Option<[u8; 32]>> = HashMap::new();
@@ -261,7 +266,9 @@ pub fn graphs(seeds: &[Seed]) -> std::result::Result<Vec<Arc<Graph>>, Error> {
         let keep = true;
         if keep {
             let mut map = kept.lock().expect("phase 0's graphs");
-            map.extend(made.iter().map(|(s, g)| (s.clone(), Arc::clone(g))));
+            for (s, g) in &made {
+                map.insert(s.clone(), Arc::clone(g));
+            }
         }
         for (g, seed) in found.iter_mut().zip(seeds) {
             if g.is_none() {
@@ -320,7 +327,7 @@ pub(in crate::code_rule_dsl) fn keep_text(seed: &Seed, file: &Graph, dirs: &Dirs
         whole.phases.insert(text_key(0), named);
     }
     let graph = whole.of(seed, 0);
-    KEPT.get_or_init(Default::default).lock().expect("phase 0's graphs").insert(seed.clone(), Arc::new(graph));
+    kept_graphs().lock().expect("phase 0's graphs").insert(seed.clone(), Arc::new(graph));
     true
 }
 

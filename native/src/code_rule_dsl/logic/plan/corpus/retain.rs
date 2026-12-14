@@ -512,7 +512,7 @@ pub(in crate::code_rule_dsl) fn after(
 /// §4). Its digest goes to `digests`, which the session's cut reads. An unheld column reads as 0 in both, so the
 /// rows read alike whatever the program.
 pub(in crate::code_rule_dsl) fn kept_source(
-    parts: Option<&HashMap<[u8; 32], Retained>>,
+    parts: Option<&super::session::ProgramsKept<Retained>>,
     rel: &str,
     source: Arc<dyn Source>,
     cells: &Cells,

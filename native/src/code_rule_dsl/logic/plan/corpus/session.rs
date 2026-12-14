@@ -31,7 +31,7 @@ pub(in crate::code_rule_dsl) struct Session {
     /// The cross-file part as the last run left it (decision 0077): an edit runs the strata whose inputs changed. One
     /// per cross program (`retain::keys`' second, of the cross program alone, which a file-local rule's edit leaves):
     /// a run's passes are different programs, and one would take the other's place.
-    pub(super) cross: Mutex<std::collections::HashMap<[u8; 32], super::retain::Retained>>,
+    pub(super) cross: Mutex<ProgramsKept<super::retain::Retained>>,
     /// Each output a run of the session wrote (`out/<rel>`): the program's cross-file key and its rows. A later run of
     /// that program whose output stratum is clean leaves it in the stack as it is.
     pub(super) written: Mutex<std::collections::HashMap<PathBuf, ([u8; 32], usize)>>,
@@ -41,9 +41,107 @@ pub(in crate::code_rule_dsl) struct Session {
     /// Each memoised program's base relations' statistics, kept by file (decision 0096 §3, `keptstats`).
     /// The kept statistics, by the memo's space, with the whole file-local program they were kept under: valid only
     /// while that program is the last whose entries the space holds (decision 0225 §2).
-    pub(super) stats: Mutex<std::collections::HashMap<[u8; 32], ([u8; 32], super::keptstats::Keeper)>>,
+    pub(super) stats: Mutex<ProgramsKept<([u8; 32], super::keptstats::Keeper)>>,
     /// Its runs' connections and stores, kept from run to run (`connections`): an edit's run opens none.
     pub(super) connections: Arc<parking_lot::Mutex<super::connections::Connections>>,
+}
+
+const MAX_SESSION_STACKS: usize = 128;
+const MAX_GROUPINGS: usize = 4096;
+const MAX_PHASES: usize = 256;
+const MAX_PHASE_EXPORTS: usize = 256;
+
+static STACK_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl Session {
+    /// Drops `stacks` and `written` records for output folders that no longer exist on disk,
+    /// notifies the file observer to forget those folders, and bounds live `stacks` to `MAX_SESSION_STACKS`.
+    pub(super) fn prune_retired_outputs(
+        active_out: &Path,
+        written: &mut std::collections::HashMap<PathBuf, ([u8; 32], usize)>,
+        stacks: &mut std::collections::HashMap<PathBuf, Stack>,
+    ) {
+        let mut retired: Vec<PathBuf> = stacks
+            .keys()
+            .filter(|dir| dir.as_path() != active_out && !dir.exists())
+            .cloned()
+            .collect();
+        for dir in &retired {
+            stacks.remove(dir);
+        }
+        while stacks.len() >= MAX_SESSION_STACKS {
+            let Some(oldest) = stacks
+                .iter()
+                .filter(|(dir, _)| dir.as_path() != active_out)
+                .min_by_key(|(_, stack)| stack.used)
+                .map(|(dir, _)| dir.clone())
+            else {
+                break;
+            };
+            stacks.remove(&oldest);
+            retired.push(oldest);
+        }
+        if !retired.is_empty() {
+            written.retain(|path, _| path.parent().is_some_and(|dir| dir == active_out || stacks.contains_key(dir)));
+            super::observe(|o| {
+                for dir in &retired {
+                    o.retire_own_output(dir);
+                }
+            });
+        }
+    }
+}
+
+/// Bounded map evicting the least recently accessed key when inserting past `bound`.
+pub(in crate::code_rule_dsl) struct LruMap<K, V> {
+    bound: usize,
+    tick: u64,
+    entries: std::collections::HashMap<K, (V, u64)>,
+}
+
+impl<K: Eq + std::hash::Hash, V> LruMap<K, V> {
+    pub(in crate::code_rule_dsl) fn new(bound: usize) -> Self {
+        Self { bound: bound.max(1), tick: 0, entries: std::collections::HashMap::new() }
+    }
+
+    pub(in crate::code_rule_dsl) fn get<Q>(&mut self, key: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ?Sized,
+    {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let (value, used) = self.entries.get_mut(key)?;
+        *used = tick;
+        Some(value)
+    }
+
+    pub(in crate::code_rule_dsl) fn insert(&mut self, key: K, value: V) {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.bound {
+            self.evict_oldest();
+        }
+        self.entries.insert(key, (value, tick));
+    }
+
+    fn evict_oldest(&mut self) {
+        let Some(&min_used) = self.entries.values().map(|(_, used)| used).min() else { return };
+        let mut evicted = false;
+        self.entries.retain(|_, (_, used)| {
+            if !evicted && *used == min_used {
+                evicted = true;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(in crate::code_rule_dsl) fn len(&self) -> usize {
+        self.entries.len()
+    }
 }
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -108,6 +206,18 @@ impl<V> ProgramsKept<V> {
     pub fn clear(&mut self) {
         self.held.clear();
     }
+
+    pub fn remove(&mut self, key: &[u8; 32]) -> Option<V> {
+        self.held.remove(key).map(|(value, _)| value)
+    }
+
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
 }
 
 /// A session, owned by whoever keeps it from run to run: a long-lived process (the browser's engine, `repeat`) keeps
@@ -125,10 +235,10 @@ pub struct Handle {
     /// Each policy text's grouping (`rr::grouping`, decision 0728), by the text's digest, with the library files it
     /// includes as they read: a resident session's every check groups the same policies. The session's, so it goes
     /// with it.
-    groupings: Arc<Mutex<std::collections::HashMap<[u8; 32], KeptGrouping>>>,
+    groupings: Arc<Mutex<LruMap<[u8; 32], KeptGrouping>>>,
     /// Each phase program's text and program (`phases::parsed`, decision 0729), by its file, with the files it reads
     /// as they read: each of a check's programs read and lowered the phase programs it reads again.
-    phases: Arc<Mutex<std::collections::HashMap<PathBuf, KeptPhase>>>,
+    phases: Arc<Mutex<LruMap<PathBuf, KeptPhase>>>,
     /// Each policy file's expanded text (`settings::program_texts`), by path, with every file it read or probed.
     policy_texts: Arc<Mutex<BoundedCache<PathBuf, KeptPolicyText>>>,
     /// Each program text's parsed phase-0 seed (`corpus::Texts::of`), by text SHA-256 digest.
@@ -349,18 +459,18 @@ impl Handle {
             path,
             store,
             memo: Arc::clone(&memo),
-            cross: Default::default(),
+            cross: Mutex::new(ProgramsKept::new(super::PROGRAMS_KEPT)),
             written: Mutex::new(Default::default()),
             stacks: Mutex::new(Default::default()),
-            stats: Mutex::new(Default::default()),
+            stats: Mutex::new(ProgramsKept::new(super::PROGRAMS_KEPT)),
             connections: Arc::new(parking_lot::Mutex::new(super::connections::Connections::kept())),
         };
         Ok(Handle {
             generation,
             session: Arc::new(parking_lot::Mutex::new(session)),
             phase_exports: Default::default(),
-            groupings: Default::default(),
-            phases: Default::default(),
+            groupings: Arc::new(Mutex::new(LruMap::new(MAX_GROUPINGS))),
+            phases: Arc::new(Mutex::new(LruMap::new(MAX_PHASES))),
             policy_texts: Arc::new(Mutex::new(BoundedCache::new(2048))),
             text_seeds: Arc::new(Mutex::new(BoundedCache::new(4096))),
             component_scans: Arc::new(Mutex::new(BoundedCache::new(4096))),
@@ -389,6 +499,32 @@ impl Handle {
         let before = BOUND.with(|b| b.replace(Some(self.clone())));
         Bound { before }
     }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn state_counts(&self) -> SessionStateCounts {
+        let s = self.session.lock();
+        SessionStateCounts {
+            cross: s.cross.lock().expect("cross").len(),
+            stats: s.stats.lock().expect("stats").len(),
+            stacks: s.stacks.lock().expect("stacks").len(),
+            written: s.written.lock().expect("written").len(),
+            phases: self.phases.lock().expect("phases").len(),
+            groupings: self.groupings.lock().expect("groupings").len(),
+            phase_exports: self.phase_exports.lock().expect("phase_exports").by_phase.len(),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionStateCounts {
+    pub cross: usize,
+    pub stats: usize,
+    pub stacks: usize,
+    pub written: usize,
+    pub phases: usize,
+    pub groupings: usize,
+    pub phase_exports: usize,
 }
 
 /// A session bound to this thread's runs (`Handle::bind`); dropped, the thread's runs are as they were before.
@@ -687,6 +823,20 @@ pub fn phase_exports(phase: [u8; 32], wanted: &std::collections::BTreeSet<String
     let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) else { return wanted.clone() };
     let mut kept = handle.phase_exports.lock().expect("the session's phase exports");
     let check = kept.checks;
+    if !kept.by_phase.contains_key(&phase) && kept.by_phase.len() >= MAX_PHASE_EXPORTS {
+        kept.by_phase.retain(|_, exports| exports.values().any(|read| *read + 1 >= check));
+        while kept.by_phase.len() >= MAX_PHASE_EXPORTS {
+            let Some(oldest) = kept
+                .by_phase
+                .iter()
+                .min_by_key(|(_, exports)| exports.values().copied().max().unwrap_or(0))
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            kept.by_phase.remove(&oldest);
+        }
+    }
     let exports = kept.by_phase.entry(phase).or_default();
     exports.extend(wanted.iter().map(|e| (e.clone(), check)));
     exports.retain(|_, read| *read + 1 >= check);
@@ -729,18 +879,14 @@ pub fn check() -> Check {
 /// files read as they did); `None` outside a session.
 pub(in crate::code_rule_dsl) fn kept_grouping(key: &[u8; 32], mut fresh: impl FnMut(&KeptGrouping) -> bool) -> Option<crate::code_rule_dsl::logic::rr::Grouping> {
     let handle = BOUND.with(|b| b.borrow().clone())?;
-    let kept = handle.groupings.lock().expect("the session's groupings");
+    let mut kept = handle.groupings.lock().expect("the session's groupings");
     kept.get(key).filter(|k| fresh(k)).map(|(_, grouping)| grouping.clone())
 }
 
-/// Keeps `grouping` for the policy text of digest `key` in this thread's session, if any; cleared whole at 4,096 texts.
+/// Keeps `grouping` for the policy text of digest `key` in this thread's session, if any.
 pub(in crate::code_rule_dsl) fn keep_grouping(key: [u8; 32], grouping: KeptGrouping) {
     if let Some(handle) = BOUND.with(|b| b.borrow().clone()) {
-        let mut kept = handle.groupings.lock().expect("the session's groupings");
-        if kept.len() >= 4096 {
-            kept.clear();
-        }
-        kept.insert(key, grouping);
+        handle.groupings.lock().expect("the session's groupings").insert(key, grouping);
     }
 }
 
@@ -796,7 +942,7 @@ pub(in crate::code_rule_dsl) fn keep_component_scan(path: PathBuf, digest: [u8; 
 /// outside a session (or in a full run).
 pub(super) fn kept_phase(path: &Path) -> Option<PhaseProgram> {
     let handle = generation().and_then(|_| BOUND.with(|b| b.borrow().clone()))?;
-    let kept = handle.phases.lock().expect("the session's phase programs");
+    let mut kept = handle.phases.lock().expect("the session's phase programs");
     let (files, program) = kept.get(path)?;
     files.iter().all(|file| crate::code_rule_dsl::logic::rr::LibraryFile::now(&file.path) == *file).then(|| Arc::clone(program))
 }
@@ -863,6 +1009,7 @@ pub(super) struct Stack {
     pub modified: std::time::SystemTime,
     pub depth: usize,
     pub deltas: usize,
+    pub used: u64,
     pub rels: std::collections::HashMap<String, Arc<Vec<u128>>>,
 }
 
@@ -870,7 +1017,8 @@ impl Stack {
     /// The stack in `out` as a stat finds it (no image of it known).
     pub fn stat(out: &std::path::Path) -> Option<Stack> {
         let m = std::fs::metadata(out.join(crate::code_rule_dsl::logic::plan::output::FILE)).ok()?;
-        Some(Stack { len: m.len(), modified: m.modified().ok()?, depth: 0, deltas: 0, rels: Default::default() })
+        let used = STACK_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(Stack { len: m.len(), modified: m.modified().ok()?, depth: 0, deltas: 0, used, rels: Default::default() })
     }
     /// Whether the stack in `out` is as `self` (its file not written since).
     pub fn stands(&self, out: &std::path::Path) -> bool {
@@ -902,5 +1050,29 @@ mod programs_kept_tests {
         kept.keep_in([9; 32], 9, 4);
         assert_eq!(kept.used_in(&[9; 32], 4), Some(&mut 9));
         assert_eq!(kept.iter().count(), 3);
+    }
+
+    #[test]
+    fn handle_phase_and_export_caches_stay_bounded() {
+        use super::{Handle, keep_phase, phase_exports};
+        use std::collections::BTreeSet;
+        let dir = std::env::temp_dir().join(format!("rerail-session-bound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let handle = Handle::open(&dir).unwrap();
+        let _bound = handle.bind();
+        let prog = std::sync::Arc::new((String::new(), crate::code_rule_dsl::logic::front::Program::default()));
+        for i in 0..400usize {
+            let mut key = [0u8; 32];
+            key[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            let _check = super::check();
+            let wanted: BTreeSet<String> = ["ex".to_owned()].into_iter().collect();
+            let _ = phase_exports(key, &wanted);
+            keep_phase(std::path::PathBuf::from(format!("/phase/p{i}.rerail")), Vec::new(), std::sync::Arc::clone(&prog));
+        }
+        let phases_len = handle.phases.lock().unwrap().len();
+        let exports_len = handle.phase_exports.lock().unwrap().by_phase.len();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(phases_len <= 256, "Handle.phases grew unboundedly to {phases_len}");
+        assert!(exports_len <= 256, "Handle.phase_exports grew unboundedly to {exports_len}");
     }
 }
