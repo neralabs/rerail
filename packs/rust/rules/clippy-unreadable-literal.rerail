@@ -13,7 +13,7 @@
 //   65536  1_234.12_f32  0x1_234_567       not reported
 // The fraction counts too, as with Clippy's default `unreadable-literal-lint-fractions = true`
 // (clippy-unreadable-literal-no-fractions is the `false` configuration). A literal gets at most one of
-// Clippy's four grouping lints; grouping_lint picks it as Clippy does.
+// Clippy's four grouping lints; `unreadable_literal_all` picks it as Clippy does.
 .violation unreadable_literal(at: node) code "unreadable_literal"
     "Add underscore separators to this number literal, e.g. 1_000_000 instead of 1000000."
     suppress clippy "clippy::unreadable_literal", "clippy::pedantic", "warnings"

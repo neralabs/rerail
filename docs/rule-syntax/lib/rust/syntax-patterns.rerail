@@ -10,8 +10,9 @@
 // What a rule gets from this library:
 //   bare_pat(p, q)          q is pattern p without `ref` / `mut` wrappers: `ref mut a @ ..` gives `a @ ..`
 //   rest_pat(p, r)          r is the `..` of tuple, tuple-struct or slice pattern p
-//   wild_before(x, w)       token w is a `_` element right before element or token x: `_, x`
-//   wild_after(x, w)        token w is a `_` element right after x: `x, _`
+//   wild_before_node(x, w)  token w is a `_` element right before element x in a `rest_pat`: `_, x`
+//   wild_before_wild(x, w)  token w is a `_` element right before `_` token x in a `rest_pat`: `_, _`
+//   wild_after_node(x, w)   token w is a `_` element right after element x in a `rest_pat`: `x, _`
 //   wild_field(f)           f is the struct-pattern field `name: _`
 //   paren_pat(p, q)         p is `(q)`: a tuple_pattern of one element and no comma (rustc's PatKind::Paren)
 //   unparen(p, q)           q is p with its parentheses removed: `((0 | 1))` gives `0 | 1`
@@ -34,8 +35,8 @@ rest_pat(p, r) :- kind(p, kk_1), ks_15909b_1(kk_1),
     child(p, r, _), kind(r, "remaining_field_pattern").
 
 // A `_` element is `_` written as a whole element: `(_,`, `, _,`, `, _)`. `&_`, `x @ _` and `_ | 0` are other
-// patterns. Only patterns that actually hold a `_` token (`wild_seq_pat`) are indexed for `wild_*`, so rules
-// looking for wildcards next to `..` never index every tuple/slice/tuple-struct pattern in the codebase.
+// patterns. `wild_seq_pat` indexes only patterns holding BOTH `..` (`rest_pat`) and a `_` token, so rules
+// looking for wildcards next to `..` never index every `(_, x)` or `Some(_)` in the codebase.
 .decl wild_before_node(x: node, w: token)
 wild_before_node(x, w) :- wild_elem_node(p, i, x), wild_elem_wild(p, i - 1, w).
 .decl wild_before_wild(x: token, w: token)
@@ -45,9 +46,10 @@ wild_after_node(x, w) :- wild_elem_node(p, i, x), wild_elem_wild(p, i + 1, w).
 
 .stored wild_seq_pat "a pattern with a `_` element holds that `_` on the tape, along with its opener and separators"
 .decl wild_seq_pat(p: node, open: token)
-wild_seq_pat(p, o) :- kind(p, "tuple_pattern"), op(p, "_"), !paren_pat(p, _), node_to_first_token(p, o).
-wild_seq_pat(p, o) :- kind(p, "slice_pattern"), op(p, "_"), node_to_first_token(p, o).
-wild_seq_pat(p, o) :- kind(p, "tuple_struct_pattern"), op(p, "_"), field(p, "type", t), node_to_token_after(t, o).
+wild_seq_pat(p, o) :- rest_pat(p, _), kind(p, "tuple_pattern"), op(p, "_"), !paren_pat(p, _), node_to_first_token(p, o).
+wild_seq_pat(p, o) :- rest_pat(p, _), kind(p, "slice_pattern"), op(p, "_"), node_to_first_token(p, o).
+wild_seq_pat(p, o) :- rest_pat(p, _), kind(p, "tuple_struct_pattern"), op(p, "_"), field(p, "type", t),
+    node_to_token_after(t, o).
 .decl wild_elem_child(p: node, c: node)
 wild_elem_child(p, c) :- wild_seq_pat(p, _), child(p, c, _), kind(c, k), !comment_kind(k), !field(p, "type", c).
 .decl wild_elem_pos(p: node, s: number)

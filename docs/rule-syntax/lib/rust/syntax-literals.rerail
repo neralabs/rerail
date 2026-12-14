@@ -15,10 +15,13 @@
 //   num_float(n)                     n is a float (Clippy's LitKind::Float): a float_literal, or an `f` suffix
 //   grouped_lit(n)                   n is a literal LiteralDigitGrouping checks: not a mistyped suffix
 //                                    (`1_32`), not a UUID (`0x12345678_1234_…`), not in a macro_rules! body
-//   grouping_lint(n, w, fractions)   LiteralDigitGrouping's verdict w on n: "unreadable_literal",
-//                                    "inconsistent_digit_grouping", "large_digit_groups" or
-//                                    "unusual_byte_groupings". fractions is its config
-//                                    `unreadable-literal-lint-fractions`, "true" (the default) or "false"
+//   unreadable_literal_all(n)        LiteralDigitGrouping unreadable_literal verdict (fractions enabled)
+//   unreadable_literal_no_frac(n)    LiteralDigitGrouping unreadable_literal verdict (fractions disabled)
+//   inconsistent_digit_grouping_all(n)      inconsistent_digit_grouping verdict (fractions enabled)
+//   inconsistent_digit_grouping_no_frac(n)  inconsistent_digit_grouping verdict (fractions disabled)
+//   large_digit_groups_lint(n)       LiteralDigitGrouping large_digit_groups verdict
+//   unusual_byte_groupings_lint(n)   LiteralDigitGrouping unusual_byte_groupings verdict
+//   grouping_lint(n, w, fractions)   compatibility wrapper combining the six per-lint verdicts above
 //   lit_one(e)                       e is an integer literal of value 1: 1, 1u8, 1_i32, 0x1, 0b01
 //   int_lit_value(n, v)              a decimal integer literal's value, for values below 10^18
 //   hex_upper(v, h)                  v in hexadecimal, upper case, without 0x: hex_upper(65280, "FF00"), for
@@ -42,6 +45,7 @@
 num_node(n) :- (kind(n, "integer_literal") ; kind(n, "float_literal")).
 // lit_body(n, radix, b, s): the literal without its prefix, split at its suffix. A suffix is the run of letters
 // after the digits: hex digits include a-f, so a hex suffix starts at `i` or `u`.
+// Keep `u_lit_body` and `plain_unreadable_*` below in step with these four radix/suffix patterns.
 .decl lit_body(n: node, radix: number, b: symbol, s: symbol)
 // The groups are matched in the literal's text, so they are symbols (on the node itself they would be spans).
 lit_body(n, 16, B, S) :- num_node(n), text(n, t), match("0x(?<B>[0-9a-fA-F_]*)(?<S>[iu][0-9a-z]*|)", t).
@@ -74,12 +78,12 @@ num_exp(n, X) :- mantissa(n, _, e), match("[eE][+-]?(?<X>.*)", e).
 
 // ---- LiteralDigitGrouping (clippy_lints/src/literal_representation.rs) ------------------------------------------
 // Most Rust number literals are short and contain no `_` (e.g. `0`, `1`, `255` in transition tables).
-// Splitting grouping_lint into:
-//   1. An ungrouped fast path (`!contains("_", t)` and `@text_len(n) >= 6`), which can only trigger
-//      `unreadable_literal` (never `inconsistent_digit_grouping`, `large_digit_groups`, or
-//      `unusual_byte_groupings`), and avoids parsing every short literal with regexes or walking ancestors.
-//   2. An underscored path (`contains("_", t)`), which runs Clippy's exact digit-group splitting only on
-//      parts that actually hold `_`, and defers `!in_macro_def(n)` to candidate findings.
+// Splitting LiteralDigitGrouping into:
+//   1. An ungrouped fast path (`@text_len(n) >= 6` with node-byte regexes whose character classes exclude `_`),
+//      which can only trigger `unreadable_literal` (never `inconsistent_digit_grouping`, `large_digit_groups`, or
+//      `unusual_byte_groupings`), and avoids interning strings or walking ancestors for short literals.
+//   2. An underscored path (`match("[^_]*_.*", n)` before `text(n, t)`), which runs Clippy's exact digit-group
+//      splitting only on parts that actually hold `_`, and defers `!in_macro_def(n)` to candidate findings.
 
 // Fast path: ungrouped literals of 6+ bytes with >5 digits in the integer part or (for floats) fraction.
 // Matching directly against node `n` checks source bytes in place without interning strings for short literals.
@@ -322,6 +326,14 @@ octal_escape(e) :- kind(e, "escape_sequence"), text(e, "\\0"), child(s, e, _), k
             let _ = 1234.567_890;
             let _ = 1_234.;
             let _ = 0_u8;
+            let _ = 0b11111111;
+            let _ = 0b10101;
+            let _ = 0o1234567;
+            let _ = 0o12345;
+            let _ = 0x123456u32;
+            let _ = 1.234567f64;
+            let _ = 1.23456f64;
+            let _ = 1.234567e3;
         }
         macro_rules! ignored {
             () => { 123456 };
@@ -360,5 +372,18 @@ octal_escape(e) :- kind(e, "escape_sequence"), text(e, "\\0"), child(s, e, _), k
     .expect hit(20, "inconsistent_digit_grouping", "true")
     .expect no hit(21, "inconsistent_digit_grouping", "true")
     .expect no hit(22, "inconsistent_digit_grouping", "true")
-    .expect no hit(25, "unreadable_literal", "true")
+    .expect hit(23, "unreadable_literal", "true")
+    .expect hit(23, "unreadable_literal", "false")
+    .expect no hit(24, "unreadable_literal", "true")
+    .expect hit(25, "unreadable_literal", "true")
+    .expect hit(25, "unreadable_literal", "false")
+    .expect no hit(26, "unreadable_literal", "true")
+    .expect hit(27, "unreadable_literal", "true")
+    .expect hit(27, "unreadable_literal", "false")
+    .expect hit(28, "unreadable_literal", "true")
+    .expect no hit(28, "unreadable_literal", "false")
+    .expect no hit(29, "unreadable_literal", "true")
+    .expect hit(30, "unreadable_literal", "true")
+    .expect no hit(30, "unreadable_literal", "false")
+    .expect no hit(33, "unreadable_literal", "true")
 .end
