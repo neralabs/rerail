@@ -1,9 +1,11 @@
 import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CodeRuleBridge,
   renderSteer,
+  type AdapterDelivery,
   type CodeRuleAuditor,
   type CodeRuleViolation,
   type RuleSteerDelivery,
@@ -15,6 +17,7 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (directories.length > 0) await removeFolder(directories.pop()!);
 });
 
@@ -48,6 +51,7 @@ async function openDeliverySession(
     auditGeneratedEdits: (sessionId: string, batch: Batch) => Promise<void>;
   },
   initialFiles: Readonly<Record<string, string>> = {},
+  native: { deliverBackground: (delivery: AdapterDelivery) => void } | undefined = undefined,
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-finding-delivery-")));
   directories.push(root);
@@ -60,6 +64,7 @@ async function openDeliverySession(
     storageRoot: join(root, "sessions"),
     databasePath: join(root, "rerail.sqlite"),
     embedder: testEmbedder(),
+    ...(native === undefined ? {} : { deliverBackground: native.deliverBackground }),
     createAuditor: ({ steerDelivery: delivery }) => {
       steerDelivery = delivery;
       hook = onAudit?.(delivery, root);
@@ -74,7 +79,8 @@ async function openDeliverySession(
       };
     },
   });
-  const session = { host: "claude-code" as const, sessionId: "delivery-s1", cwd: root };
+  // Pi hands a steer to the agent in the background and its steer request waits for that hand-off.
+  const session = { host: native === undefined ? "claude-code" as const : "pi" as const, sessionId: "delivery-s1", cwd: root };
   await runtime.ingest({ kind: "session-start", eventId: "start", session });
   await runtime.codeRulesOpened(session.sessionId);
   return { root, runtime, session, delivery: steerDelivery };
@@ -453,6 +459,35 @@ describe("exact finding delivery in RerailRuntime", () => {
       const text = redelivered.map(d => d.content).join("\n");
       expect(text).toContain("b.py");
       expect(text).not.toContain("a.py");
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("discards a subagent's share of a multi-file steer when the session closed as the agent's own share went out", async () => {
+    // The steer's files came from the session's own agent and a subagent: one steer each, the own agent's first.
+    vi.spyOn(CodeRuleBridge.prototype, "agentsOf").mockReturnValue([undefined, "agent-a"]);
+    const handed: AdapterDelivery[] = [];
+    let closing: Promise<void> | undefined;
+    const { runtime, session, delivery } = await openDeliverySession(undefined, {}, {
+      deliverBackground: steer => {
+        handed.push(steer);
+        closing = runtime.closeSession(steer.sessionId);
+      },
+    });
+    try {
+      const vA = violation("a.py", 0, "assert a");
+      const vB = violation("b.py", 0, "assert b");
+      expect(await delivery.requestSteer(session.sessionId, "steer", renderSteer([vA, vB]), {
+        revision: 0,
+        scope: ["a.py", "b.py"],
+        ruleIds: ["bandit-b101-assert-used"],
+        rules: [{ id: "bandit-b101-assert-used", state: "steered" }],
+        background: true,
+        generatedEdit: { violations: [vA, vB], sourceOf: () => undefined },
+      })).toBe("queued");
+      expect(handed.map(steer => steer.agentId)).toEqual([undefined]);
+      await closing;
     } finally {
       await runtime.dispose();
     }
