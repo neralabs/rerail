@@ -51,6 +51,44 @@ export const CODE_RULE_DIALECTS = Object.fromEntries(
   ),
 ) as Readonly<Record<CodeRuleDialectLabel, CodeRuleDialect>>;
 
+/** Lowercases ASCII A-Z without touching non-ASCII letters or allocating when already lowercase. */
+function asciiLowerBasename(path: string): string {
+  const slash = path.lastIndexOf("/");
+  const base = slash < 0 ? path : path.slice(slash + 1);
+  let hasUpper = false;
+  for (let i = 0; i < base.length; i += 1) {
+    const code = base.charCodeAt(i);
+    if (code >= 65 && code <= 90) {
+      hasUpper = true;
+      break;
+    }
+  }
+  if (!hasUpper) return base;
+  let out = "";
+  for (let i = 0; i < base.length; i += 1) {
+    const code = base.charCodeAt(i);
+    out += code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : base[i]!;
+  }
+  return out;
+}
+
+const dotPrefixedMaps = new WeakMap<ReadonlyMap<string, unknown>, boolean>();
+
+function isDotPrefixed(languages: ReadonlyMap<string, unknown>): boolean {
+  let cached = dotPrefixedMaps.get(languages);
+  if (cached === undefined) {
+    cached = true;
+    for (const key of languages.keys()) {
+      if (!key.startsWith(".")) {
+        cached = false;
+        break;
+      }
+    }
+    dotPrefixedMaps.set(languages, cached);
+  }
+  return cached;
+}
+
 /**
  * The language `languages` maps a path's basename to: its longest listed suffix (`.blade.php` before `.php`),
  * keys lowercase with their dot and the basename lowercased in ASCII only. The basename must be longer than the
@@ -58,7 +96,15 @@ export const CODE_RULE_DIALECTS = Object.fromEntries(
  * (`WorkspaceIndexTask::source_language`) applies the same rule to the same map.
  */
 export function languageOfPath<T>(languages: ReadonlyMap<string, T>, path: string): T | undefined {
-  const name = path.slice(path.lastIndexOf("/") + 1).replace(/[A-Z]+/g, upper => upper.toLowerCase());
+  const name = asciiLowerBasename(path);
+  if (isDotPrefixed(languages)) {
+    // Earlier dots produce strictly longer suffixes; starting at index 1 enforces name.length > suffix.length.
+    for (let dot = name.indexOf(".", 1); dot >= 1; dot = name.indexOf(".", dot + 1)) {
+      const hit = languages.get(name.slice(dot));
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  }
   let found: { suffix: string; language: T } | undefined;
   for (const [suffix, language] of languages) {
     if (name.length > suffix.length && name.endsWith(suffix) && (found === undefined || suffix.length > found.suffix.length)) {
@@ -146,7 +192,7 @@ export const SOURCE_NAMES: ReadonlyMap<string, CodeRuleSourceLanguage> = new Map
  * undefined for an unlisted file.
  */
 export function sourceLanguageOfPath(path: string): CodeRuleSourceLanguage | undefined {
-  const name = path.slice(path.lastIndexOf("/") + 1).replace(/[A-Z]+/g, upper => upper.toLowerCase());
+  const name = asciiLowerBasename(path);
   return SOURCE_NAMES.get(name) ?? languageOfPath(SOURCE_LANGUAGES, path);
 }
 

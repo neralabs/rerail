@@ -3,9 +3,11 @@
  * configuration makes present and places each one per folder (on at a mode, or off), so one native workspace
  * evaluates every folder of the checkout. Executables are compiled once per process and shared by every catalog.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type Database from "better-sqlite3";
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { loadRuleCatalog } from "../catalog/rule-catalog.js";
 import { ruleFilesGeneration, withRuleFilesRead } from "../rr/rr-rule-reads.js";
@@ -825,6 +827,8 @@ export class CheckoutCatalogs {
   readonly #recorded: RecordedCheckouts;
   readonly #configurationVersion: () => string;
   readonly #recordedRules: RecordedRuleCache;
+  readonly #dbVersion: Database.Statement<[], { dv: number; tc: number }>;
+  readonly #signatureScope = new AsyncLocalStorage<Map<string, { readings: number; dv: number; tc: number; signature: string }>>();
   #closed = false;
 
   /**
@@ -842,6 +846,22 @@ export class CheckoutCatalogs {
     this.#recorded = recordedCheckoutsReader(this.database);
     this.#configurationVersion = ruleConfigurationVersionReader(this.database);
     this.#recordedRules = new RecordedRuleCache(this.database);
+    this.#dbVersion = this.database.$client.prepare("SELECT (SELECT data_version FROM pragma_data_version) AS dv, total_changes() AS tc");
+  }
+
+  /**
+   * Runs `work` with per-checkout signature memoization so consecutive refreshes within one event
+   * (`ruleSync.refresh`, `bridge.refreshCodeRules`, `bridge.begin`/`finish`) check disk and SQLite
+   * once instead of repeatedly. Automatically invalidates on `ruleFilesGeneration()` or database
+   * writes (`pragma_data_version` / `total_changes()`).
+   */
+  withinSignatureScope<T>(work: () => Promise<T>): Promise<T> {
+    return this.#signatureScope.run(new Map(), work);
+  }
+
+  /** Clears any memoized signatures in the current `withinSignatureScope` (for example after an async wait). */
+  clearSignatureScope(): void {
+    this.#signatureScope.getStore()?.clear();
   }
 
   /**
@@ -888,6 +908,7 @@ export class CheckoutCatalogs {
 
   /** Re-read `root`'s record, start state and set-up; returns its eligibility. */
   refresh(root: string): CheckoutEligibility {
+    this.#signatureScope.getStore()?.delete(root);
     const entry = this.#entry(root, false);
     this.#read([entry], false);
     return entry.eligibility;
@@ -900,13 +921,18 @@ export class CheckoutCatalogs {
    * (`#signature`), and at the next read once `placeAgain` named it.
    */
   refreshAll(roots: Iterable<string>): Map<string, CheckoutEligibility> {
-    const entries = [...roots].map(root => this.#entry(root, false));
+    const scope = this.#signatureScope.getStore();
+    const entries = [...roots].map(root => {
+      scope?.delete(root);
+      return this.#entry(root, false);
+    });
     this.#read(entries, false);
     return new Map(entries.map(entry => [entry.root, entry.eligibility]));
   }
 
   /** Has the next read of `root` weigh its row against its folder as it is then (`ownRow`), as a read of its rules does. */
   placeAgain(root: string): void {
+    this.#signatureScope.getStore()?.delete(root);
     const entry = this.#entries.get(root);
     if (entry !== undefined) entry.weighed = undefined;
   }
@@ -1105,6 +1131,23 @@ export class CheckoutCatalogs {
    * Read as the checkout's rules are, so its folder is asked whether it is still the clone recorded there.
    */
   #signature(entry: CheckoutEntry): string {
+    const scope = this.#signatureScope.getStore();
+    if (scope !== undefined) {
+      const cached = scope.get(entry.root);
+      const readings = ruleFilesGeneration();
+      const { dv, tc } = this.#dbVersion.get()!;
+      if (cached !== undefined && cached.readings === readings && cached.dv === dv && cached.tc === tc) {
+        return cached.signature;
+      }
+      const signature = this.#computeSignature(entry);
+      const after = this.#dbVersion.get()!;
+      scope.set(entry.root, { readings: ruleFilesGeneration(), dv: after.dv, tc: after.tc, signature });
+      return signature;
+    }
+    return this.#computeSignature(entry);
+  }
+
+  #computeSignature(entry: CheckoutEntry): string {
     this.#read([entry], true);
     if (entry.checkout === undefined) return entry.eligibility;
     const signature = ruleConfigurationSignature(this.database, this.#ruleCatalogOf(entry.checkout), entry.checkout.repositoryKey, this.ownerCheckoutPaths(entry.root));

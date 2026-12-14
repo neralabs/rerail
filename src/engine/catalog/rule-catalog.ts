@@ -6,7 +6,7 @@
  * and one that fails a check is reported in `skipped` and left out while the others load.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import semver from "semver";
 import { CodeRuleCompileError, EngineUnavailableError, readsLeftOutToken, relationalRulesOff, storableCodeRule } from "../code-rule/code-rule-compile.js";
@@ -115,9 +115,13 @@ export function installedPackDirectories(home: string = defaultRerailHome()): st
  * The packs on disk that `installedPackDirectories` does not read, each left out with why, so `rerail packs list` tells
  * a pack npm brought in as another's dependency, or a list of installed packs that was lost, from no packs at all.
  */
-function unrecordedPacks(home: string): SkippedRulePack[] {
-  const { dependencies, problem } = readRecorded(home);
-  return packDirectoriesOnDisk(home).filter(directory => !dependencies.has(installedPackageName(directory))).map(directory => {
+function unrecordedPacks(
+  home: string,
+  onDisk: readonly string[] = packDirectoriesOnDisk(home),
+  recorded: { readonly dependencies: ReadonlyMap<string, string>; readonly problem?: string | undefined } = readRecorded(home),
+): SkippedRulePack[] {
+  const { dependencies, problem } = recorded;
+  return onDisk.filter(directory => !dependencies.has(installedPackageName(directory))).map(directory => {
     const add = `\`rerail packs add ${installedPackageName(directory)}\` installs it as yours`;
     return skippedPack(directory, problem === undefined
       ? `it is not in ${recordFile(home)}, the list of packs you installed (npm also puts there a pack another package needs); ${add}`
@@ -503,36 +507,66 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
   };
 }
 
-/** A file's modification time and size, or `-` when it cannot be read. */
-function fileStamp(path: string): string {
+interface FileStatStamp {
+  readonly path: string;
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly ino: number;
+}
+
+function readStatStamp(path: string, followLinks: boolean): FileStatStamp {
   try {
-    const info = statSync(path);
-    return `${info.mtimeMs}:${info.size}`;
+    const info = followLinks ? statSync(path) : lstatSync(path);
+    return { path, mtimeMs: info.mtimeMs, size: info.size, ino: info.ino };
   } catch {
-    return "-";
+    return { path, mtimeMs: -1, size: -1, ino: -1 };
   }
 }
 
-/**
- * A cheap stamp of what is installed and what checks it: changes when npm installs, removes or updates a pack, a pack's
- * files move, or another core version becomes active (its range decides which packs load). It does not see an edit to
- * a JSON rule document inside a pack linked from a folder (`rerail packs add <folder>`); touch its `pack.json` to
- * reload. An edit to a `.rerail` rule's files is seen by `rerailFilesStamp`.
- */
-function installedStamp(home: string, directories: readonly string[], coreVersion: string): string {
-  const prefix = installedPacksPrefix(home);
-  const lock = join(prefix, "node_modules", ".package-lock.json");
-  return [home, coreVersion, fileStamp(lock), fileStamp(join(prefix, "package.json")), ...directories.flatMap(directory => [directory, fileStamp(join(directory, "package.json")), fileStamp(join(directory, "pack.json"))])].join("\0");
+function sameStatStamp(stamp: FileStatStamp, followLinks: boolean): boolean {
+  try {
+    const info = followLinks ? statSync(stamp.path) : lstatSync(stamp.path);
+    return info.mtimeMs === stamp.mtimeMs && info.size === stamp.size && info.ino === stamp.ino;
+  } catch {
+    return stamp.mtimeMs === -1 && stamp.size === -1 && stamp.ino === -1;
+  }
 }
 
-/**
- * A stamp of every file the catalog's `.rerail` rules were read from: each rule file and each file it includes. The
- * `.rerail` runner reads them from disk, so an edit to any of them reloads the catalog, which gives the rule a new
- * digest, as an edit of a JSON rule does.
- */
-function rerailFilesStamp(catalog: RuleCatalog): string {
-  const paths = new Set([...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? rerailRuleFiles(document.rule).map(file => file.path) : [])));
-  return [...paths].map(path => `${path}\0${fileStamp(path)}`).join("\0");
+function statStamp(path: string): FileStatStamp {
+  return readStatStamp(path, true);
+}
+
+function lstatStamp(path: string): FileStatStamp {
+  return readStatStamp(path, false);
+}
+
+function sameStat(stamp: FileStatStamp): boolean {
+  return sameStatStamp(stamp, true);
+}
+
+function sameLstat(stamp: FileStatStamp): boolean {
+  return sameStatStamp(stamp, false);
+}
+
+function scopedModuleDirectories(modules: string): string[] {
+  if (!existsSync(modules)) return [];
+  const scopes: string[] = [];
+  for (const entry of readdirSync(modules, { withFileTypes: true })) {
+    if (entry.name.startsWith("@") && entry.isDirectory()) scopes.push(join(modules, entry.name));
+  }
+  return scopes.sort(compareDeterministicStrings);
+}
+
+/** Unique `.rerail` rule and included file paths of `catalog`, stamped once on load. */
+function collectRerailFileStamps(catalog: RuleCatalog): readonly FileStatStamp[] {
+  const paths = new Set<string>();
+  for (const document of catalog.documents.values()) {
+    if (document.kind !== "rerail") continue;
+    for (const file of rerailRuleFiles(document.rule)) paths.add(file.path);
+  }
+  const stamps: FileStatStamp[] = [];
+  for (const path of paths) stamps.push(statStamp(path));
+  return stamps;
 }
 
 /** Whether every `.rerail` rule file of `catalog`, and every file it includes, still has the bytes the engine read. */
@@ -540,17 +574,37 @@ function rerailFilesAsRead(catalog: RuleCatalog): boolean {
   return [...catalog.documents.values()].every(document => document.kind !== "rerail" || rerailRuleFiles(document.rule).every(file => ruleFileSha256(file.path) === file.sha256));
 }
 
-/**
- * The `.rerail` files' stamp for a catalog just read: taken first, then the files checked against the bytes the engine
- * read. A file edited between the engine's read and the stamp would otherwise pin the older reading under the newer
- * stamp; then no stamp is kept (empty), and the next load reads the packs again.
- */
-function readRerailFilesStamp(catalog: RuleCatalog): string {
-  const stamp = rerailFilesStamp(catalog);
-  return rerailFilesAsRead(catalog) ? stamp : "";
+interface InstalledCatalogCache {
+  readonly home: string;
+  readonly readings: number;
+  readonly rerailFilesDirty: boolean;
+  readonly currentLink: FileStatStamp;
+  readonly currentPackage: FileStatStamp;
+  readonly rootPackage: FileStatStamp;
+  readonly lockFile: FileStatStamp;
+  readonly recordFile: FileStatStamp;
+  readonly modulesDir: FileStatStamp;
+  readonly scopedDirs: readonly FileStatStamp[];
+  readonly packFiles: readonly FileStatStamp[];
+  readonly rerailFiles: readonly FileStatStamp[];
+  readonly catalog: RuleCatalog;
 }
 
-let installed: { readonly stamp: string; readonly rerailFiles: string; readonly readings: number; readonly catalog: RuleCatalog } | undefined;
+function isInstalledCatalogFresh(cache: InstalledCatalogCache, home: string): boolean {
+  if (cache.home !== home || cache.rerailFilesDirty || cache.readings !== ruleFilesGeneration()) return false;
+  if (!sameLstat(cache.currentLink)) return false;
+  if (!sameStat(cache.currentPackage)) return false;
+  if (!sameStat(cache.rootPackage)) return false;
+  if (!sameStat(cache.lockFile)) return false;
+  if (!sameStat(cache.recordFile)) return false;
+  if (!sameStat(cache.modulesDir)) return false;
+  for (const dir of cache.scopedDirs) if (!sameStat(dir)) return false;
+  for (const file of cache.packFiles) if (!sameStat(file)) return false;
+  for (const file of cache.rerailFiles) if (!sameStat(file)) return false;
+  return true;
+}
+
+let installed: InstalledCatalogCache | undefined;
 
 /**
  * The catalog of the packs installed in the Rerail home `home`, checked against its active core and the engine. It is
@@ -562,17 +616,46 @@ let installed: { readonly stamp: string; readonly rerailFiles: string; readonly 
  * (`packCompileChecks`), so only a pack it has not seen under this engine is compiled.
  */
 export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog {
-  const directories = installedPackDirectories(home);
-  const coreVersion = activeCoreVersion(home);
-  const stamp = installedStamp(home, packDirectoriesOnDisk(home), coreVersion);
-  // A reading the daemon took off its thread landed since (`ruleFilesGeneration`): a rule left out as being read loads
-  // now, and every catalog built on this one is read again with it.
-  if (installed?.stamp !== stamp || installed.rerailFiles !== rerailFilesStamp(installed.catalog) || installed.readings !== ruleFilesGeneration()) {
-    const readings = ruleFilesGeneration();
-    const compileChecks = packCompileChecks(home);
-    const catalog = readRuleCatalog(directories, { coreVersion, compile: true, compileChecks, localSources: localSources(home, directories) });
-    compileChecks.save();
-    installed = { stamp, rerailFiles: readRerailFilesStamp(catalog), readings, catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] } };
+  if (installed !== undefined && isInstalledCatalogFresh(installed, home)) {
+    return installed.catalog;
   }
-  return installed.catalog;
+  const prefix = installedPacksPrefix(home);
+  const modules = join(prefix, "node_modules");
+  const currentLink = lstatStamp(join(home, CURRENT_LINK));
+  const currentPackage = statStamp(join(home, CURRENT_LINK, "package.json"));
+  const rootPackage = statStamp(join(PACKAGE_ROOT, "package.json"));
+  const lockFile = statStamp(join(modules, ".package-lock.json"));
+  const recordStamp = statStamp(recordFile(home));
+  const modulesDir = statStamp(modules);
+  const scopedDirs = scopedModuleDirectories(modules).map(statStamp);
+  const onDisk = packDirectoriesOnDisk(home);
+  const recorded = readRecorded(home);
+  const directories = onDisk.filter(directory => recorded.dependencies.has(installedPackageName(directory)));
+  const unrecorded = unrecordedPacks(home, onDisk, recorded);
+  const packFiles = onDisk.flatMap(directory => [statStamp(join(directory, "package.json")), statStamp(join(directory, "pack.json"))]);
+  const coreVersion = activeCoreVersion(home);
+  const readings = ruleFilesGeneration();
+  const compileChecks = packCompileChecks(home);
+  const catalog = readRuleCatalog(directories, { coreVersion, compile: true, compileChecks, localSources: localSources(home, directories) });
+  compileChecks.save();
+  // Stamp every .rerail file before checking digests so an edit during load pins no stale stamp.
+  const rerailFiles = collectRerailFileStamps(catalog);
+  const rerailFilesDirty = !rerailFilesAsRead(catalog);
+  const fullCatalog: RuleCatalog = { ...catalog, skipped: [...catalog.skipped, ...unrecorded] };
+  installed = {
+    home,
+    readings,
+    rerailFilesDirty,
+    currentLink,
+    currentPackage,
+    rootPackage,
+    lockFile,
+    recordFile: recordStamp,
+    modulesDir,
+    scopedDirs,
+    packFiles,
+    rerailFiles,
+    catalog: fullCatalog,
+  };
+  return fullCatalog;
 }

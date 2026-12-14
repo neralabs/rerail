@@ -99,9 +99,20 @@ export class CheckoutRerailRuns {
 
   constructor(host: CheckoutRerailHost, localPool: RrLocalPool = LOCAL_POOL) {
     this.#host = host;
-    const allRules = (): readonly RerailRuleEntry[] => host.catalog.snapshot().rerailRules;
-    const localRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal === true);
-    const crossRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal !== true);
+    let cachedAll: readonly RerailRuleEntry[] | undefined;
+    let cachedLocal: readonly RerailRuleEntry[] = [];
+    let cachedCross: readonly RerailRuleEntry[] = [];
+    const partitionRules = (): { local: readonly RerailRuleEntry[]; cross: readonly RerailRuleEntry[] } => {
+      const current = host.catalog.snapshot().rerailRules;
+      if (current !== cachedAll) {
+        cachedAll = current;
+        cachedLocal = current.filter(rule => rule.fileLocal === true);
+        cachedCross = current.filter(rule => rule.fileLocal !== true);
+      }
+      return { local: cachedLocal, cross: cachedCross };
+    };
+    const localRules = (): readonly RerailRuleEntry[] => partitionRules().local;
+    const crossRules = (): readonly RerailRuleEntry[] => partitionRules().cross;
     const catalogRevision = (): string => host.catalog.status.version;
     this.#localPool = localPool;
     this.#localPool.hold();

@@ -17,7 +17,7 @@ import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
-import { insideAny, takes } from "./rr-rule-scope.js";
+import { compileRuleTakes, insideAny, takes } from "./rr-rule-scope.js";
 import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { leftRun } from "./rr-run-slots.js";
 import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
@@ -81,6 +81,7 @@ export class RerailLocalChecks {
   /** How long the last completed check's run took here; fallback when `quickWithin` is called without specific edits. */
   #lastWallMs = Infinity;
   #closed = false;
+  #takesCache: { rules: readonly RerailRuleEntry[]; length: number; revision: string; match: (path: string) => boolean } | undefined;
 
   constructor(host: RerailLocalChecksHost) {
     this.#host = host;
@@ -99,7 +100,14 @@ export class RerailLocalChecks {
 
   /** Whether any active file-local `.rerail` rule takes `path` (relative to the checkout). */
   takes(path: string): boolean {
-    return this.#host.rules().some(rule => isOn(rule) && takes(rule, path));
+    const rules = this.#host.rules();
+    const revision = this.#host.catalogRevision();
+    let cached = this.#takesCache;
+    if (cached === undefined || cached.rules !== rules || cached.length !== rules.length || cached.revision !== revision) {
+      cached = { rules, length: rules.length, revision, match: compileRuleTakes(rules, { activeOnly: true }) };
+      this.#takesCache = cached;
+    }
+    return cached.match(path);
   }
 
   /**

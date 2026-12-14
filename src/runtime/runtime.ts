@@ -2125,22 +2125,29 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     waits: EventWaits | undefined,
     stopBudget: StopBudget | undefined,
   ): Promise<void> {
-    this.#writeOwedClaim(state);
-    this.#scheduleAuditRequests(state.descriptor.sessionId);
-    // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
-    await waitingFor(waits, "rules", () => withRuleFilesRead(() => state.ruleSync?.refresh()));
-    // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
-    const { bridge, since } = CODE_RULE_BOUNDARIES[event.kind] === true
-      ? await waitingFor(waits, "code-rules", () => this.#codeRuleWorkspaceNow(state, event, signal, stopBudget))
-      : { bridge: state.codeRuleBridge, since: undefined };
-    // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
-    // checkout's rules asked for, and no other session waits with it.
-    await waitingFor(waits, "rules", async () => {
-      await withRuleFilesRead(() => bridge?.refreshCodeRules());
-      if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
+    await this.#catalogs.withinSignatureScope(async () => {
+      this.#writeOwedClaim(state);
+      this.#scheduleAuditRequests(state.descriptor.sessionId);
+      // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
+      await waitingFor(waits, "rules", () => withRuleFilesRead(() => state.ruleSync?.refresh()));
+      const wasReady = state.codeRuleReady;
+      // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
+      const { bridge, since } = CODE_RULE_BOUNDARIES[event.kind] === true
+        ? await waitingFor(waits, "code-rules", () => this.#codeRuleWorkspaceNow(state, event, signal, stopBudget))
+        : { bridge: state.codeRuleBridge, since: undefined };
+      if (!wasReady) this.#catalogs.clearSignatureScope();
+      // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
+      // checkout's rules asked for, and no other session waits with it.
+      await waitingFor(waits, "rules", async () => {
+        await withRuleFilesRead(() => bridge?.refreshCodeRules());
+        if (event.kind === "user-prompt" && bridge !== undefined) {
+          await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
+          this.#catalogs.clearSignatureScope();
+        }
+      });
+      await this.#noteTurnWindow(state, event);
+      await this.#ingestEventWork(state, bridge, event, yields, signal, since, waits, stopBudget);
     });
-    await this.#noteTurnWindow(state, event);
-    await this.#ingestEventWork(state, bridge, event, yields, signal, since, waits, stopBudget);
   }
 
   /**

@@ -21,7 +21,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import type { RrClaim, RrRunOwner, RrRunQueue, RrRunTiming } from "./rr-run-queue.js";
 import { rrRunOptions, rrRunPolicies, type RrRunOutcome } from "./rr-runner.js";
 import { leftRun, type RrRunEnd, type RrWaited } from "./rr-run-slots.js";
-import { insideAny, takes } from "./rr-rule-scope.js";
+import { compileRuleTakes, insideAny, takes } from "./rr-rule-scope.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
@@ -130,6 +130,7 @@ export class RerailEditRuns implements RrRunOwner {
   readonly #gathered = new Map<string, Gathered>();
   #flight: Flight | undefined;
   #closed = false;
+  #takesCache: { rules: readonly RerailRuleEntry[]; length: number; revision: string; match: (path: string) => boolean } | undefined;
 
   constructor(host: RerailEditRunsHost) {
     this.#host = host;
@@ -137,7 +138,14 @@ export class RerailEditRuns implements RrRunOwner {
 
   /** Whether one of the checkout's `.rerail` rules takes a write of `path` (relative to the checkout). */
   takes(path: string): boolean {
-    return this.#host.rules().some(rule => takes(rule, path));
+    const rules = this.#host.rules();
+    const revision = this.#host.catalogRevision();
+    let cached = this.#takesCache;
+    if (cached === undefined || cached.rules !== rules || cached.length !== rules.length || cached.revision !== revision) {
+      cached = { rules, length: rules.length, revision, match: compileRuleTakes(rules) };
+      this.#takesCache = cached;
+    }
+    return cached.match(path);
   }
 
   /**
