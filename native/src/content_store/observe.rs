@@ -115,7 +115,7 @@ impl Entry {
     /// Whether the answer still holds for a path whose stat is `now`: the same stat, and recorded safely after the
     /// path last changed.
     fn holds(&self, now: &Stat) -> bool {
-        self.stat == *now && !self.racy()
+        self.stat == *now && !self.racy() && (!cfg!(windows) || now.ctime_ns != 0)
     }
 
     /// Whether it was recorded inside the racy window: the path changed less than [`RACY_NS`] before.
@@ -396,8 +396,28 @@ impl Observer {
         self.own.iter().any(|o| owned_by(o, path)) || OWN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|o| owned_by(o, path))
     }
 
-    /// The kind and stat of an own file, asked of the system each time: no answer is kept (decision 0284).
+    /// Read the same target as `metadata` (follow links). A save can restore the last write time, but
+    /// still moves the NTFS change time. Read both on one attributes handle, also for directories.
+    #[cfg(windows)]
+    fn windows_metadata(path: &Path) -> Option<(std::fs::Metadata, i64)> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
+        let file = std::fs::File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path);
+        let Ok(file) = file else { return Some((std::fs::metadata(path).ok()?, 0)) };
+        // Windows counts 100 ns ticks since 1601. Zero means the file system gave no change time.
+        let changed = crate::git_workspace::basic_info(&file).filter(|info| info.ChangeTime != 0);
+        let ns = changed.map_or(0, |info| info.ChangeTime.saturating_sub(116_444_736_000_000_000).saturating_mul(100));
+        Some((file.metadata().ok()?, ns))
+    }
+
+    /// The kind and stat from the file system, without consulting the observer's answers.
     fn own_stat(path: &Path) -> Option<(Kind, Stat)> {
+        #[cfg(windows)]
+        let (m, ctime_ns) = Self::windows_metadata(path)?;
+        #[cfg(not(windows))]
         let m = std::fs::metadata(path).ok()?;
         let kind = if m.is_file() {
             Kind::File
@@ -406,7 +426,10 @@ impl Observer {
         } else {
             Kind::Other
         };
-        Some((kind, Stat::of(&m)))
+        let stat = Stat::of(&m);
+        #[cfg(windows)]
+        let stat = Stat { ctime_ns, ..stat };
+        Some((kind, stat))
     }
 
     /// Waits until everything this observer queued is in its file: a process's end, or a test's next observer.
@@ -531,15 +554,7 @@ impl Observer {
             eprintln!("rerail: stat {} ({under})", path.display());
         }
         self.counts.stats += 1;
-        let m = std::fs::metadata(path).ok()?;
-        let kind = if m.is_file() {
-            Kind::File
-        } else if m.is_dir() {
-            Kind::Dir
-        } else {
-            Kind::Other
-        };
-        Some((kind, Stat::of(&m)))
+        Self::own_stat(path)
     }
 
     fn remember(&mut self, path: &Path, entry: Entry) {
@@ -2383,7 +2398,34 @@ mod tests {
         assert_eq!(o.entries[&file].digest, d);
     }
 
-    /// A rewrite that keeps size and mtime is seen by ctime; a validation pass sees what a lying stat hides.
+    #[cfg(windows)]
+    #[test]
+    fn a_stat_without_a_change_time_cannot_prove_the_bytes_unchanged() {
+        // A volume that reports no change time, long past the racy window.
+        let stat = Stat { size: 6, mtime_ns: 1, ctime_ns: 0, ..Stat::default() };
+        let saved = Entry { kind: Kind::File, stat, digest: [1; 32], listing: None, recorded_ns: 2 * RACY_NS };
+        assert!(!saved.holds(&stat));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_same_size_edit_that_restores_mtime_changes_the_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.py");
+        std::fs::write(&file, "x = 1\n").unwrap();
+        aged(&file);
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let mut o = Observer::open(None);
+        o.validate_every = 0;
+        o.digest(&file).unwrap();
+        o.flush();
+        let edited = b"x = 2\n";
+        std::fs::write(&file, edited).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+        assert_eq!(o.digest(&file), Some(Sha256::digest(edited).into()));
+    }
+
+    /// A validation pass sees what a lying stat hides.
     #[test]
     fn validation_catches_bytes_changed_under_a_kept_stat() {
         let dir = tempfile::tempdir().unwrap();

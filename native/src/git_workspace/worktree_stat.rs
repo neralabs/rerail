@@ -208,6 +208,9 @@ mod platform {
 }
 
 #[cfg(windows)]
+pub(crate) use platform::basic_info;
+
+#[cfg(windows)]
 mod platform {
     use super::keeps_change_times;
     use std::fs::File;
@@ -360,7 +363,7 @@ mod platform {
     }
 
     /// The times and attributes NTFS keeps for `file`.
-    fn basic_info(file: &File) -> Option<FILE_BASIC_INFO> {
+    pub(crate) fn basic_info(file: &File) -> Option<FILE_BASIC_INFO> {
         let mut info = FILE_BASIC_INFO::default();
         // SAFETY: an open handle, and a buffer of the size given that lives across the call.
         let read = unsafe {

@@ -77,6 +77,8 @@ const SIZE_PRESERVING_CONVERSIONS: [&str; 3] = ["filter", "ident", "working-tree
 mod worktree_stat;
 
 #[cfg(windows)]
+pub(crate) use worktree_stat::basic_info;
+#[cfg(windows)]
 pub use worktree_stat::recalls_data;
 use worktree_stat::{VolumeAnswers, WorktreeStat, stat_decides};
 pub use worktree_stat::{changed_before, file_clock};
