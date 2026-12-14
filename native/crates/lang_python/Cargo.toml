@@ -76,7 +76,7 @@ rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "fun
 fallible-iterator = "0.3"
 # CPython's facts (`cpython`).
 rerail-cpython = { path = "../cpython", default-features = false }
-ruff_python_parser = "=0.0.10"
+ruff_python_parser = "=0.0.23"
 ruff_python_ast = "=0.0.10"
 ruff_python_trivia = "=0.0.10"
 ruff_text_size = "=0.0.10"

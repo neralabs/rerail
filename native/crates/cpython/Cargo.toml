@@ -12,7 +12,7 @@ test-hooks = ["rerail-adapters/test-hooks"]
 
 [dependencies]
 regex = "=1.13.2"
-ruff_python_parser = "=0.0.10"
+ruff_python_parser = "=0.0.23"
 ruff_python_ast = "=0.0.10"
 ruff_python_trivia = "=0.0.10"
 ruff_text_size = "=0.0.10"
