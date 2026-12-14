@@ -147,12 +147,10 @@ target_name(l, id, x) :- (kind(l, "object_pattern") ; kind(l, "array_pattern")),
 fn_between(id, l) :- (kind(l, "object_pattern") ; kind(l, "array_pattern")), within(id, l), bound_name(id, _),
     inside(id, f, fn_owner), within(f, l).
 // Functions and classes.
-variable(s, x, id, "function") :- (kind(f, "function_declaration") ; kind(f, "generator_function_declaration") ;
-    kind(f, "function_signature")), field(f, "name", id), text(id, x), nearest(f, s, scope_node).
+variable(s, x, id, "function") :- kind(f, kk_1), ks_54ff19_1(kk_1), field(f, "name", id), text(id, x), nearest(f, s, scope_node).
 variable(s, x, id, "class") :- (kind(c, "class_declaration") ; kind(c, "abstract_class_declaration")),
     field(c, "name", id), text(id, x), nearest(c, s, scope_node).
-variable(c, x, id, "class-name") :- (kind(c, "class_declaration") ; kind(c, "abstract_class_declaration") ;
-    kind(c, "class")), field(c, "name", id), text(id, x).
+variable(c, x, id, "class-name") :- kind(c, kk_2), ks_54ff19_2(kk_2), field(c, "name", id), text(id, x).
 variable(n, x, n, "function-name") :- fexpr_name(_, n), text(n, x).
 // Parameters: `function f(a, b = 1, { c }, ...d)`, `x => x`; in a signature `(a: T) => U` they are signature-params.
 // `this: T` declares nothing.
@@ -164,7 +162,7 @@ param_target(p, p) :- kind(p, "identifier").
 param_target(p, l) :- (kind(p, "required_parameter") ; kind(p, "optional_parameter")), field(p, "pattern", q),
     rest_free(q, l).
 param_target(p, l) :- kind(p, "assignment_pattern"), field(p, "left", q), rest_free(q, l).
-param_target(p, l) :- (kind(p, "object_pattern") ; kind(p, "array_pattern") ; kind(p, "rest_pattern")), rest_free(p, l).
+param_target(p, l) :- kind(p, kk_3), ks_54ff19_3(kk_3), rest_free(p, l).
 .decl rest_free(q: node, l: node)
 rest_free(q, q) :- (kind(q, "identifier") ; kind(q, "object_pattern") ; kind(q, "array_pattern")).
 rest_free(q, l) :- kind(q, "rest_pattern"), child(q, l, 0).
@@ -313,3 +311,11 @@ initialised(id) :- variable(_, _, id, k), (k = "var" ; k = "let" ; k = "const" ;
     field(d, "value", _).
 initialised(id) :- for_head(f, _), field(f, "left", l), target_name(l, id, _).
 initialised(id) :- variable(_, _, id, "param"), child(p, id, _), (kind(p, "assignment_pattern") ; field(p, "value", _)).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_54ff19_1(k: symbol)
+ks_54ff19_1("function_declaration"). ks_54ff19_1("generator_function_declaration"). ks_54ff19_1("function_signature").
+.decl ks_54ff19_2(k: symbol)
+ks_54ff19_2("class_declaration"). ks_54ff19_2("abstract_class_declaration"). ks_54ff19_2("class").
+.decl ks_54ff19_3(k: symbol)
+ks_54ff19_3("object_pattern"). ks_54ff19_3("array_pattern"). ks_54ff19_3("rest_pattern").

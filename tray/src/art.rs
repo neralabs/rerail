@@ -108,7 +108,7 @@ pub fn icon(base: &Rgba, attention: bool, template: bool) -> Rgba {
 /// fully transparent), so a glyph padded on its canvas gets a badge at its own size and corner.
 fn badge_circle(base: &Rgba) -> (f32, f32, f32) {
     let (mut left, mut top, mut right, mut bottom) = (base.width, base.height, 0, 0);
-    for (at, pixel) in base.pixels.chunks_exact(4).enumerate() {
+    for (at, pixel) in base.pixels.as_chunks::<4>().0.iter().enumerate() {
         if pixel[3] > 0 {
             let (x, y) = (at as u32 % base.width, at as u32 / base.width);
             (left, top) = (left.min(x), top.min(y));
@@ -129,7 +129,9 @@ impl Rgba {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn to_argb(&self) -> Vec<u8> {
         self.pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|rgba| [rgba[3], rgba[0], rgba[1], rgba[2]])
             .collect()
     }
@@ -152,7 +154,7 @@ impl Rgba {
     /// Calls `f` with each pixel's centre and its four bytes.
     fn each_pixel(&mut self, mut f: impl FnMut(f32, f32, &mut [u8])) {
         let width = self.width as usize;
-        for (at, pixel) in self.pixels.chunks_exact_mut(4).enumerate() {
+        for (at, pixel) in self.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             f((at % width) as f32 + 0.5, (at / width) as f32 + 0.5, pixel);
         }
     }

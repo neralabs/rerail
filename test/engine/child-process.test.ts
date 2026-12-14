@@ -1,5 +1,6 @@
 import * as childProcess from "node:child_process";
 import { EventEmitter, once } from "node:events";
+import { realpathSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
@@ -59,7 +60,7 @@ describe("withHiddenWindow", () => {
 
   it("starts a child with the caller's options after an undefined argument list", () => {
     const result = spawnSync(process.execPath, undefined, { encoding: "utf8", input: "process.stdout.write(process.cwd())", cwd: tmpdir() });
-    expect(result.stdout).toBe(tmpdir());
+    expect(result.stdout).toBe(realpathSync(tmpdir()));
   });
 });
 

@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "k/batch_runtime.uglykl",
+      "content": "#include <ukl/backend.h>\nUKL_BUILD(sweep, \"SWEEP\")\nUKL_INLINE void run_task(uint32_t node) { }\n#ifdef SWEEP\nUKL_DEFINE_KERNEL(k, label_sweep, ROBUFFER, uint32_t, words, \"[2]\", GID0, uint32_t, tid, )\n{\n    if (words[0] != 0u) for (uint32_t step = 0u; step < words[1]; step++) run_task(words[1] - 1u - step);\n    else for (uint32_t step = 0u; step < words[1]; step++) run_task(step);\n}\n#endif\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "k/batch_runtime.uglykl",
+      "content": "#include <ukl/backend.h>\nUKL_BUILD(sweep, \"SWEEP\")\nUKL_INLINE void run_task(uint32_t node) { }\n#ifdef SWEEP\nUKL_DEFINE_KERNEL(k, label_sweep, ROBUFFER, uint32_t, words, \"[2]\", GID0, uint32_t, tid, )\n{\n    bool reverse = words[0] != 0u;\n    for (uint32_t step = 0u; step < words[1]; step++) run_task(reverse ? words[1] - 1u - step : step);\n}\n#endif\n"
+    }
+  ]
+}

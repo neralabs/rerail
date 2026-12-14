@@ -819,6 +819,7 @@ export class CheckoutCatalogs {
   readonly database: RerailDatabase;
   readonly #ownsDatabase: boolean;
   readonly #ruleCatalog: RuleCatalog | undefined;
+  readonly #checkoutRules: ((root: string) => RuleCatalog) | undefined;
   readonly #listedPacks: boolean;
   readonly #capabilities: CodeRuleCapabilities;
   readonly #entries = new Map<string, CheckoutEntry>();
@@ -833,14 +834,18 @@ export class CheckoutCatalogs {
    * checkout's own rules are added to its catalog, and, unless `options.listedPacks` is false, the packs its
    * `.rerail/packs.json` keeps in the repository (`sessionRuleCatalog`): a scan chooses its packs itself.
    */
-  constructor(
-    databasePath: string = defaultRerailDatabasePath(),
-    options: { capabilities?: CodeRuleCapabilities; ruleCatalog?: RuleCatalog; listedPacks?: boolean; database?: RerailDatabase } = {},
-  ) {
+  constructor(databasePath: string = defaultRerailDatabasePath(), options: {
+    database?: RerailDatabase;
+    capabilities?: CodeRuleCapabilities;
+    ruleCatalog?: RuleCatalog;
+    checkoutRules?: (root: string) => RuleCatalog;
+    listedPacks?: boolean;
+  } = {}) {
     this.databasePath = resolve(databasePath);
     this.#ownsDatabase = options.database === undefined;
     this.database = options.database ?? openRerailDatabase(this.databasePath);
     this.#ruleCatalog = options.ruleCatalog;
+    this.#checkoutRules = options.checkoutRules;
     this.#listedPacks = options.listedPacks ?? true;
     this.#capabilities = options.capabilities ?? loadCodeRuleCapabilities();
     this.#recordedCheckoutsVersion = recordedCheckoutsVersionReader(this.database);
@@ -856,6 +861,7 @@ export class CheckoutCatalogs {
    * changes its configuration signature, so the next refresh rebuilds its rules.
    */
   #ruleCatalogOf(checkout: CheckoutContext): RuleCatalog {
+    if (this.#checkoutRules !== undefined) return this.#checkoutRules(checkout.checkoutPath);
     const installed = this.#ruleCatalog ?? loadRuleCatalog();
     const recorded = this.#recordedRules.files(installed, checkout);
     return this.#listedPacks

@@ -4,13 +4,20 @@
 
 /// The CLIF blocks of the hot loop, each with its instruction lines: the full body (`block2`) and
 /// the blocks it reaches before it leaves for the head (`block4`) or loops back to itself, which
-/// are its extracts' flattening.
+/// are its extracts' flattening. None where the pass has no block loop.
 pub fn hot_loop(clif: &str) -> Vec<(String, Vec<String>)> {
+    hot_loop_until(clif, &["block4".to_owned()])
+}
+
+/// `hot_loop`, the body leaving for `exits` (`native_cpu_block::PassShape::exits`): the
+/// blocks' head, and the token loop where the pass runs it over the final blocks.
+pub fn hot_loop_until(clif: &str, exits: &[String]) -> Vec<(String, Vec<String>)> {
     let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
     for line in clif.lines() {
         let t = line.trim();
         if t.starts_with("block") && t.ends_with(':') {
-            let name = t.split(['(', ':']).next().unwrap_or("").to_owned();
+            // `block7(v1: i64):`, `block9 cold:`: the name alone.
+            let name = t.split(['(', ':', ' ']).next().unwrap_or("").to_owned();
             blocks.push((name, Vec::new()));
         } else if let Some((_, lines)) = blocks.last_mut()
             && !t.is_empty()
@@ -25,11 +32,17 @@ pub fn hot_loop(clif: &str) -> Vec<(String, Vec<String>)> {
             .flat_map(|l| l.split(|c: char| !c.is_alphanumeric()).filter(|w| w.starts_with("block")).map(str::to_owned).collect::<Vec<_>>())
             .collect()
     };
+    // A pass with no block loop (`bodiless_body`): its body's blocks were cut, and it has none.
+    if !blocks.iter().any(|(n, _)| n == "block2") {
+        return Vec::new();
+    }
     let (mut seen, mut work, mut out) = (vec!["block2".to_owned()], vec!["block2".to_owned()], Vec::new());
     while let Some(name) = work.pop() {
-        let (_, lines) = blocks.iter().find(|(n, _)| *n == name).expect("a block of the function");
+        let Some((_, lines)) = blocks.iter().find(|(n, _)| *n == name) else {
+            panic!("{name} is not a block of the function (its blocks: {:?})", blocks.iter().map(|b| &b.0).take(12).collect::<Vec<_>>());
+        };
         for next in successors(lines) {
-            if next != "block4" && !seen.contains(&next) {
+            if !exits.contains(&next) && !seen.contains(&next) {
                 seen.push(next.clone());
                 work.push(next);
             }
@@ -37,6 +50,66 @@ pub fn hot_loop(clif: &str) -> Vec<(String, Vec<String>)> {
         out.push((name, lines.clone()));
     }
     out
+}
+
+/// The functions `clif`'s calls call, a user name's index each (`u0:N`), one a call line: each
+/// function's `fnK = … u0:N …` declarations name its `fnK`.
+pub fn callees(clif: &str) -> Vec<u32> {
+    let mut names: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for line in clif.lines().map(str::trim) {
+        if line.starts_with("function ") {
+            names.clear();
+        } else if let Some((name, decl)) = line.split_once(" = ").filter(|(n, d)| n.starts_with("fn") && d.contains(" u0:")) {
+            if let Some(n) = decl.split(" u0:").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok()) {
+                names.insert(name.to_owned(), n);
+            }
+        } else if let Some(rest) = line.split("call ").nth(1).filter(|_| line.starts_with("call ") || line.contains(" call "))
+            && let Some(&n) = names.get(rest.split('(').next().unwrap_or_default())
+        {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// The call lines of `clif`'s functions in blocks their entry reaches, by its branches (`brif`,
+/// `jump`, `br_table`): a call in a block no branch reaches is compiled out.
+pub fn reached_calls(clif: &str) -> usize {
+    let mut total = 0;
+    for function in clif.split("\nfunction ").filter(|f| !f.trim().is_empty()) {
+        let mut blocks: Vec<(String, Vec<&str>)> = Vec::new();
+        for line in function.lines().map(str::trim) {
+            // An instruction's source location (`@0005`) before it, if any: a jump behind one is a branch too.
+            let line = if line.starts_with('@') { line.split_once(char::is_whitespace).map_or("", |(_, rest)| rest.trim_start()) } else { line };
+            if line.starts_with("block") && line.ends_with(':') {
+                blocks.push((line.split(['(', ':', ' ']).next().unwrap_or_default().to_owned(), Vec::new()));
+            } else if let Some((_, lines)) = blocks.last_mut()
+                && !line.is_empty()
+            {
+                lines.push(line);
+            }
+        }
+        let Some(first) = blocks.first().map(|b| b.0.clone()) else {
+            continue;
+        };
+        let (mut seen, mut work) = (vec![first.clone()], vec![first]);
+        while let Some(name) = work.pop() {
+            let Some((_, lines)) = blocks.iter().find(|b| b.0 == name) else {
+                continue;
+            };
+            for line in lines.iter().filter(|l| matches!(opcode(l), "brif" | "jump" | "br_table")) {
+                for next in line.split(|c: char| !c.is_alphanumeric()).filter(|w| w.starts_with("block")) {
+                    if !seen.iter().any(|s| s == next) {
+                        seen.push(next.to_owned());
+                        work.push(next.to_owned());
+                    }
+                }
+            }
+            total += lines.iter().filter(|l| l.starts_with("call ") || l.contains(" = call ")).count();
+        }
+    }
+    total
 }
 
 /// The CLIF opcode of an instruction line (`v3 = icmp eq v1, v2` → `icmp`).
@@ -109,88 +182,6 @@ pub fn loop_costs(lines: &[String]) -> (usize, usize) {
     (stack, mvn)
 }
 
-/// How a machine-code instruction leaves for code elsewhere, as Cranelift prints it for the host:
-/// aarch64 or x86-64.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Transfer {
-    /// A direct call (`bl`, `call` of a name).
-    NearCall,
-    /// A call through a register (`blr`, `call *`).
-    FarCall,
-    /// An indirect jump of its own (`br`, `jmp *`).
-    Jump,
-    /// A jump table's sequence, its indirect jump inside (`jt_entries`, `br_table`).
-    Table,
-}
-
-/// The transfers of a line of machine code, one per instruction (a line can hold a sequence,
-/// `;`-separated).
-pub fn transfers(line: &str) -> Vec<Transfer> {
-    if cfg!(target_arch = "aarch64") {
-        if line.contains("jt_entries") {
-            return vec![Transfer::Table];
-        }
-        line.split(';')
-            .filter_map(|i| match i.split_whitespace().next() {
-                Some("bl") => Some(Transfer::NearCall),
-                Some("blr") => Some(Transfer::FarCall),
-                Some("br") => Some(Transfer::Jump),
-                _ => None,
-            })
-            .collect()
-    } else {
-        line.split(';')
-            .filter_map(|i| match i.split_whitespace().collect::<Vec<_>>()[..] {
-                ["br_table", ..] => Some(Transfer::Table),
-                ["call", to, ..] => Some(if to.starts_with('*') { Transfer::FarCall } else { Transfer::NearCall }),
-                ["jmp", to, ..] if to.starts_with('*') => Some(Transfer::Jump),
-                _ => None,
-            })
-            .collect()
-    }
-}
-
-/// How many of `disassembly`'s instructions are transfers of `kind`.
-pub fn count_transfers(disassembly: &str, kind: Transfer) -> usize {
-    disassembly.lines().flat_map(transfers).filter(|&t| t == kind).count()
-}
-
-/// The calls in `clif`'s functions that each one's entry reaches. Cranelift drops a block no
-/// branch reaches before code generation, and a call in it with it: the machine code has the
-/// reached ones alone.
-pub fn reachable_calls(clif: &str) -> usize {
-    let is_call = |t: &str| t.starts_with("call ") || t.contains(" = call ");
-    let mut total = 0;
-    for function in clif.split("function ").filter(|f| !f.trim().is_empty()) {
-        // Each block's name, its calls and the blocks its branches go to, in layout order (the
-        // entry first).
-        let mut blocks: Vec<(&str, usize, Vec<&str>)> = Vec::new();
-        for line in function.lines() {
-            let t = line.trim();
-            // An instruction's source location (`@0005`) before it, if any.
-            let t = if t.starts_with('@') { t.split_once(char::is_whitespace).map_or("", |(_, rest)| rest.trim_start()) } else { t };
-            if t.starts_with("block") && t.ends_with(':') {
-                blocks.push((t.split(['(', ':', ' ']).next().unwrap_or(""), 0, Vec::new()));
-            } else if let Some((_, calls, to)) = blocks.last_mut() {
-                *calls += usize::from(is_call(t));
-                if matches!(opcode(t), "brif" | "jump" | "br_table") {
-                    to.extend(t.split(|c: char| !c.is_alphanumeric()).filter(|w| w.starts_with("block")));
-                }
-            }
-        }
-        let mut seen = vec![false; blocks.len()];
-        let mut work = vec![0usize];
-        while let Some(b) = work.pop() {
-            if b >= blocks.len() || std::mem::replace(&mut seen[b], true) {
-                continue;
-            }
-            total += blocks[b].1;
-            work.extend(blocks[b].2.iter().filter_map(|n| blocks.iter().position(|x| x.0 == *n)));
-        }
-    }
-    total
-}
-
 /// The Cranelift IR of the loop body: everything between the body block's label and the next
 /// block's. `block0` is the entry, `block1` a file's row, `block2` the body over its blocks.
 pub fn body_of(clif: &str) -> Vec<String> {
@@ -208,7 +199,8 @@ pub fn carried_words(p: &crate::block::BlockProgram) -> usize {
 /// `fill`, and for each value its `prev`s read, the top `k` bits of its previous word (`k` the
 /// farthest look-back). A `toggle`'s and a `fill`'s carry is its top bit, so a look-back on one
 /// costs `k - 1` more. Every executor carries these bits and no more: Cranelift packs them into
-/// words, never a word per bit.
+/// words, never a word per bit, but a chain's carry (a `toggle`'s, a `fill`'s, an `escaped`'s),
+/// in a word of its own as simdjson keeps them (0346).
 pub fn state_bits(p: &crate::block::BlockProgram) -> usize {
     use crate::block::BlockOp::*;
     let mut back: std::collections::BTreeMap<u16, u8> = std::collections::BTreeMap::new();
@@ -240,16 +232,16 @@ pub fn carried_params(clif: &str) -> usize {
 /// no more (a delayed output holds no word).
 pub fn sink_params(native: &crate::block_native::BlockNative) -> usize {
     // A delayed output's word is not held (`native_cpu_block::delayed_store`).
-    crate::native_cpu_block::counted(native).len()
+    crate::block_native::counted(native).len()
 }
 
 #[cfg(test)]
-mod tests {
-    /// A call in a block no branch reaches is not counted: code generation drops it. One
-    /// behind a source location is.
+mod reached_tests {
+    /// A call in a block no branch reaches is not counted: code generation drops it. One behind a source location
+    /// is, and so is one in a block only a jump behind a source location reaches (PR #508's 53361e039).
     #[test]
     fn a_call_nothing_reaches_is_not_counted() {
-        let clif = "function u0:1(i64) -> i64 system_v {\n    fn0 = colocated u0:2 sig0\n\nblock0(v0: i64):\n    brif v0, block1, block2\n\nblock3 cold:\n    v9 = call fn0(v0)\n    return v9\n\nblock1:\n@0001                               v1 = call fn0(v0)\n@0001                               jump block2\n\nblock2:\n    return v0\n}\n";
-        assert_eq!(super::reachable_calls(clif), 1);
+        let clif = "function u0:1(i64) -> i64 system_v {\n    fn0 = colocated u0:2 sig0\n\nblock0(v0: i64):\n    brif v0, block1, block4\n\nblock3 cold:\n    v9 = call fn0(v0)\n    return v9\n\nblock1:\n@0001                               v1 = call fn0(v0)\n@0001                               jump block2\n\nblock2:\n    v2 = call fn0(v0)\n    return v2\n\nblock4:\n    return v0\n}\n";
+        assert_eq!(super::reached_calls(clif), 2);
     }
 }

@@ -1,0 +1,81 @@
+.policy "engine-host-computes-over-blocks" revision 3
+.engine "0.3.0"
+.description "Compute over a relation's rows, a trace's layers or a tape in an operation the runner places: the host loops over none of them."
+.language rust
+.mode log
+.scope include "native/crates/delta_exec/src/**/*.rs", "native/crates/delta_device/src/**/*.rs"
+#include "rust/rerail-engine.rerail"
+// The user (2026-11-30): "all computation should be happening in operations ... If that operation is much faster on
+// the CPU, it can be scheduled on the CPU, but for blocks only resident on remote GPU memory behind a slow bus, maybe
+// it will run on the GPU anyway". The data is a relation's rows, a trace's layers and a document's tape: host code
+// that loops over them is a computation the runner cannot place. A loop over a block's rows is a `for`, `while` or
+// `loop`, or a closure an iterator's step takes (`map`, `filter`, `fold`, …), whose body reads a row's value (`r.get(i, c)`, two arguments: a runs
+// block's, a layer's or a view's cell) or a row's count (`r.diff(i)`); it is named once, at the outermost such loop.
+// A relation's rows walked (`Read::matching`, `Read::scan`, `live_ids`), a trace's layers chained (`View::chain`,
+// `State::chain`) and a tape read (`reads(…)`) are named where they are called. A word read once (an answer, a count,
+// a length, a refusal's reason, a size) is not a loop, and is not named. Test code and operation code are left out.
+// There is no mark that excuses a finding. A Log rule: its findings are information for a design.
+//   for j in 0..r.len() { let v = r.get(j, 0); … }        HOST_COMPUTE (at the for)
+//   (0..r.len()).map(|i| r.get(i, 4))                      HOST_COMPUTE (at the closure)
+//   Read::matching(s, …)  s.live_ids()  View::chain(…)     HOST_COMPUTE
+//   reads(src, s, tape, t)                                 HOST_COMPUTE (a document's tape, read on the host)
+//   Runs::new(b).len()  word::<u64>(b, AT)  r.get(0, 1)    not reported: a word read, in no loop
+//   map.get(&k)                                            not reported: one argument
+
+.violation HOST_COMPUTE(at: node) code "HOST_COMPUTE" "The host walks a relation's rows, a trace's layers or a tape here: make it (a phase of) an operation with a twin and a UKL version, launched by the runner, which places it where its blocks lie."
+.decl host_compute(at: node)
+host_compute(at) :- path_call(_, t, x, at), row_walker(t, x).
+.decl row_walker(t: symbol, x: symbol)
+row_walker("View", "chain"). row_walker("State", "chain"). row_walker("Read", "matching"). row_walker("Read", "scan").
+host_compute(at) :- method_call(_, "live_ids", at).
+host_compute(at) :- call_name(c, "reads", at), kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier").
+// A row's value or count read in a loop's body: `r.get(i, c)` (exactly two arguments), `r.diff(i)`.
+.decl row_read(c: node)
+row_read(c) :- method_call(c, "get", _), call_arg(c, 1, _), !call_arg(c, 2, _).
+row_read(c) :- method_call(c, "diff", _), call_arg(c, 0, _), !call_arg(c, 1, _).
+.decl a_loop(l: node)
+a_loop(l) :- kind(l, "for_expression"). a_loop(l) :- kind(l, "while_expression").
+a_loop(l) :- kind(l, "loop_expression").
+// A closure is a loop's body when an iterator's step takes it (`.map(|i| …)`), not a `Result`'s or an `Option`'s.
+a_loop(l) :- kind(l, "closure_expression"), call_arg(c, _, l), method_call(c, x, _), iter_step(x).
+.decl iter_step(x: symbol)
+iter_step("map"). iter_step("for_each"). iter_step("filter"). iter_step("filter_map"). iter_step("flat_map").
+iter_step("fold"). iter_step("try_fold"). iter_step("any"). iter_step("all"). iter_step("find"). iter_step("find_map").
+iter_step("position"). iter_step("take_while"). iter_step("skip_while"). iter_step("map_while"). iter_step("inspect").
+iter_step("scan"). iter_step("partition"). iter_step("max_by_key"). iter_step("min_by_key").
+.decl row_loop(l: node)
+row_loop(l) :- a_loop(l), row_read(c), within(c, l).
+host_compute(l) :- row_loop(l), !inner_loop(l).
+.decl inner_loop(l: node)  // a row loop inside another: the outer one is named
+inner_loop(l) :- row_loop(l), row_loop(m), within(l, m).
+HOST_COMPUTE(at) :- host_compute(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at), !in_operation(at).
+
+.test host_computes exactly
+    .fixture "native/crates/delta_exec/src/l1.rs" ```
+        fn read_docs(l: &Launch, s: &View, b: &[u8], miss: &[usize]) -> usize {
+            let r = Runs::new(l.block(0));
+            let c = View::chain(&table, h);
+            let k = Read::matching(s, &cols, &key).count() + s.live_ids().count();
+            let w = word::<u64>(b, 8) + r.get(0, 1) as u64 + map.get(&k).len();
+            let ids: Vec<u32> = (0..r.len()).map(|i| r.get(i, 4) as u32).collect();
+            for j in 0..r.len() {
+                let row: Row = (0..arity).map(|c| r.get(j, c)).collect();
+            }
+            // host point: the run's answer
+            let t = reads(src, s, tape, t);
+            for i in 0..miss.len() { out.push(miss[i]); }
+            let got = run().and_then(|()| { let v = r.get(0, 2); Ok(v) });
+            n
+        }
+        #[cfg(test)]
+        fn t(s: &View) -> usize { s.live_ids().count() }
+        fn load(c: &mut Ctx<'_, '_, '_>, t: Tile) { let n = plan(c.read(0)); }
+        fn plan(r: &Runs) -> i64 { (0..r.len()).map(|i| r.get(i, 0)).sum() }
+        ```
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":3
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":4
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":4
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":6
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":7
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":11
+.end

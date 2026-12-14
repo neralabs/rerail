@@ -1,4 +1,5 @@
 .policy "ruff-ret507-superfluous-else-continue" revision 2
+.engine "0.3.0"
 .description "Remove the else or elif after an if branch that continues the loop, and dedent its code; the branch already skips ahead."
 .language python
 .mode steer
@@ -15,6 +16,6 @@
 //       y()
 #include "python/flow-return.rerail"
 
-.violation RET507(at: span, w: symbol) code "RET507" "Unnecessary `{w}` after `continue` statement"
+.violation RET507(at: node, w: symbol) code "RET507" "Unnecessary `{w}` after `continue` statement"
     suppress ruff "RET507"
 RET507(kw, w) :- else_after_jump(kw, w, "continue").

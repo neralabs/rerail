@@ -1,4 +1,5 @@
 .policy "eslint-no-array-constructor" revision 2
+.engine "0.3.0"
 .description "Use an array literal instead of the Array constructor in JavaScript, except to create an array of a given length."
 .language typescript
 .mode steer

@@ -1,4 +1,5 @@
 .policy "clippy-double-parens" revision 3
+.engine "0.3.0"
 .description "Remove redundant double parentheses around Rust expressions and around a call's only argument."
 .language rust
 .mode steer
@@ -38,7 +39,7 @@ double_parens(p, "Remove the redundant outer parentheses around this expression.
 // tt_before(p, s): inside a token tree, s is the token before p.
 .stored tt_before "a token tree's contents are a repeat of choices, so the tape keeps every token in it"
 .decl tt_before(p: node, s: symbol)
-tt_before(p, s) :- sole_group(p, _), child(q, p, _), kind(q, "token_tree"), token_before(p, b), text(b, s).
+tt_before(p, s) :- sole_group(p, _), child(q, p, _), kind(q, "token_tree"), node_to_token_before(p, b), token_text(b, s).
 // The JSON's transcribed-parenthesized-call-argument clause says "expression" here, not "call's argument".
 double_parens(t, "Remove the redundant outer parentheses around this expression.") :-
     sole_group(p, t), expr_tokens(p), prefix("(", p), prefix("(", t), !has_comment(p),

@@ -1,4 +1,5 @@
 .policy "eslint-valid-typeof" revision 5
+.engine "0.3.0"
 .description "Compare typeof results only with valid type names such as 'string' or 'undefined'; a misspelled name makes the check always false."
 .language typescript
 .mode steer

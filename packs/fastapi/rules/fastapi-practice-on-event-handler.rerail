@@ -1,4 +1,5 @@
 .policy "fastapi-practice-on-event-handler" revision 1
+.engine "0.3.0"
 .description "Don't register startup or shutdown event handlers on a FastAPI app built with a lifespan; they never run, so move their code into the lifespan."
 .language python
 .mode steer

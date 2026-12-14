@@ -1,9 +1,10 @@
 .policy "rerail-no-message-classification" revision 2
+.engine "0.3.0"
 .description "Classify a failure by its code or a shared constant, not by another Rerail component's message wording, in TypeScript and Rust; build steer notices from structured rule data."
 .language rust
 .mode log
-.scope include "native/src/**/*.rs"
-.scope exclude "native/src/**/tests/**", "native/src/**/*tests.rs", "native/src/**/test_support.rs"
+.scope include "native/src/**/*.rs", "native/crates/*/src/code_rule_dsl/**/*.rs", "native/crates/*/src/content_store/**/*.rs", "native/crates/*/src/git_access/**/*.rs", "native/crates/*/src/tree_watch/**/*.rs", "native/crates/*/src/git_*.rs", "native/crates/*/src/source_tree.rs", "native/crates/*/src/threads.rs", "native/crates/*/src/panic_boundary.rs"
+.scope exclude "native/src/**/tests/**", "native/crates/*/src/**/tests/**", "native/src/**/*tests.rs", "native/crates/*/src/**/*tests.rs", "native/src/**/test_support.rs", "native/crates/*/src/**/test_support.rs"
 // rerail-no-message-classification for the engine's Rust (the TypeScript policy, rerail-no-message-classification
 // .rerail, says why): a failure is classified by its code or a shared constant, not by its message's wording.
 // Three clauses, as the JSON's:

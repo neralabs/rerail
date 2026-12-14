@@ -1,4 +1,5 @@
 .policy "pytest-practice-patch-misses-from-import" revision 1
+.engine "0.3.0"
 .description "Patch a function, class or value where the code under test looks it up, not in the module that defines it when the callers imported it by name."
 .language python
 .mode steer

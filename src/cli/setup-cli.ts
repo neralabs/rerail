@@ -371,6 +371,7 @@ function contentStoreDeletion(machine: DaemonMachine | undefined): DataDeletion 
   const store = contentStoreOverride();
   if (store === undefined || inMainCache(store)) return { remove: [], notes: [] };
   const holder = cacheHolder(dirname(store), machine);
+  // The store and everything the engine keeps beside it: its segments' folders and its locks too (PR #508's ed1872a09).
   const files = contentStoreFiles(store).filter(pathExists);
   if (holder !== undefined && files.length > 0) {
     return { remove: [], notes: [`Kept ${store} (the content cache): another Rerail daemon, pid ${holder}, still uses it. ${heldCacheCleanup(store)}`] };

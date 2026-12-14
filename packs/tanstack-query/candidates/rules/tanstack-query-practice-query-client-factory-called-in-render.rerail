@@ -40,13 +40,13 @@
 
 #include "tsx/react-hooks.rerail"
 
-.violation QueryClientFactoryInRender(at: node, fn: symbol, line: number, path: symbol) "`{fn}()` returns a new QueryClient each time it is called ({path}:{line}), and this component or Hook calls it on every render: each re-render starts from an empty cache, so queries refetch, optimistic updates and cached pages are lost, and a suspending query can loop. Keep one client: `const [queryClient] = useState(() => {fn}())`, or, where the first render can suspend with no Suspense boundary below this component (a Next.js or SSR provider), a getter that makes a client per server request and keeps one in the browser (TanStack's `getQueryClient()` with `isServer`). Leave it in a Server Component, which renders once per request."
+.violation QueryClientFactoryInRender(at: node, fn: symbol, w: node_path, path: symbol) "`{fn}()` returns a new QueryClient each time it is called ({path}:{w.line}), and this component or Hook calls it on every render: each re-render starts from an empty cache, so queries refetch, optimistic updates and cached pages are lost, and a suspending query can loop. Keep one client: `const [queryClient] = useState(() => {fn}())`, or, where the first render can suspend with no Suspense boundary below this component (a Next.js or SSR provider), a getter that makes a client per server request and keeps one in the browser (TanStack's `getQueryClient()` with `isServer`). Leave it in a Server Component, which renders once per request."
 // A top-level factory, this file's or another's, by its symbol (tqf_fresh_sym, across files); a function declared in
 // a narrower scope of this file, by its node.
-QueryClientFactoryInRender(c, x, l, p) :- tqf_render(c, f, e), tqf_callee(e, q), !tqf_key(f, q), tqf_fresh_sym(q, l, p),
+QueryClientFactoryInRender(c, x, w, p) :- tqf_render(c, f, e), tqf_callee(e, q), !tqf_key(f, q), tqf_fresh_sym(q, w, p),
     text(e, x).
-QueryClientFactoryInRender(c, x, l, p) :- tqf_render(c, f, e), tqf_def(e, g), !tqf_key(g, _), f != g, tqf_fresh(g, n),
-    text(e, x), line(n, l), docof(n, dn), doc(dn, p, _).
+QueryClientFactoryInRender(c, x, w, p) :- tqf_render(c, f, e), tqf_def(e, g), !tqf_key(g, _), f != g, tqf_fresh(g, n),
+    text(e, x), w = @node_path(n), docof(n, dn), doc(dn, p, _).
 // tqf_render(c, f, e): call c of the function e names runs on every render of component or Hook f: not in a Hook's
 // argument, an assignment or a branch, not in an async or prefetching Server Component, and not in a test helper.
 .decl tqf_render(c: node, f: node, e: node)
@@ -114,35 +114,35 @@ tqf_key(g, @qname(m, x)) :- tqf_site_fn(s, g), top_level(s, x), docof(s, d), ts_
 .decl tqf_ihop(v: node, h: symbol)
 tqf_ihop(v, h) :- tqf_ret(_, v), deparen(v, c), kind(c, "call_expression"), field(c, "function", e),
     kind(e, "identifier"), ref_site(e, sp), import_binding(sp, _, _, _), sym_of(e, h).
-// tqf_made(h, l, p): the top-level function h is a tqf_fresh0 factory; one of its new QueryClients is at line l of the
-// file at path p.
-.decl tqf_made(h: symbol, l: number, p: symbol)
-tqf_made(h, l, p) :- tqf_fresh0(g, n), tqf_key(g, h), line(n, l), docof(n, d), doc(d, p, _).
-// tqf_top_ok(q): the top-level function q returns only new QueryClients, results of this file's tqf_fresh0
-// factories, or results of imported calls (tqf_top_hop), and has no bare `return;`.
-.decl tqf_top_ok(q: symbol)
-tqf_top_ok(q) :- tqf_key(f, q), tqf_ret(f, _), !tqf_other2(f), !tqf_bare(f).
+// tqf_made(d, h, w, p): the top-level function h of document d at path p is a tqf_fresh0 factory; one of its new
+// QueryClients is at site w.
+.decl tqf_made(d: doc, h: symbol, w: node_path, p: symbol)
+tqf_made(d, h, w, p) :- tqf_fresh0(g, n), tqf_key(g, h), w = @node_path(n), docof(n, d), doc(d, p, _).
+// tqf_top_ok(d, q): the top-level function q of document d returns only new QueryClients, results of this file's
+// tqf_fresh0 factories, or results of imported calls (tqf_top_hop), and has no bare `return;`.
+.decl tqf_top_ok(d: doc, q: symbol)
+tqf_top_ok(d, q) :- tqf_key(f, q), tqf_ret(f, _), !tqf_other2(f), !tqf_bare(f), docof(f, d).
 .decl tqf_other2(f: node)
 tqf_other2(f) :- tqf_ret(f, v), !tqf_client(v, _), !tqf_hop(v, _), !tqf_ihop(v, _).
-// tqf_top_line(q, l, p): a new QueryClient q makes, for the message: its own where it returns no factory's result,
-// else that of a factory of this file it returns.
-.decl tqf_top_line(q: symbol, l: number, p: symbol)
-tqf_top_line(q, l, p) :- tqf_key(f, q), tqf_ret(f, v), tqf_hop(v, n), line(n, l), docof(n, d), doc(d, p, _).
-tqf_top_line(q, l, p) :- tqf_key(f, q), tqf_ret(f, v), tqf_client(v, n), !tqf_hops(f), line(n, l), docof(n, d),
+// tqf_top_line(d, q, w, p): a new QueryClient q makes in document d at path p, for the message: its own where it
+// returns no factory's result, else that of a factory of this file it returns.
+.decl tqf_top_line(d: doc, q: symbol, w: node_path, p: symbol)
+tqf_top_line(d, q, w, p) :- tqf_key(f, q), tqf_ret(f, v), tqf_hop(v, n), w = @node_path(n), docof(n, d), doc(d, p, _).
+tqf_top_line(d, q, w, p) :- tqf_key(f, q), tqf_ret(f, v), tqf_client(v, n), !tqf_hops(f), w = @node_path(n), docof(n, d),
     doc(d, p, _).
 .decl tqf_hops(f: node)
 tqf_hops(f) :- tqf_ret(f, v), (tqf_hop(v, _) ; tqf_ihop(v, _)).
-// tqf_top_hop(q, h): the top-level function q returns the result of h, imported.
-.decl tqf_top_hop(q: symbol, h: symbol)
-tqf_top_hop(q, h) :- tqf_key(f, q), tqf_ret(f, v), tqf_ihop(v, h).
+// tqf_top_hop(d, q, h): the top-level function q of document d returns the result of h, imported.
+.decl tqf_top_hop(d: doc, q: symbol, h: symbol)
+tqf_top_hop(d, q, h) :- tqf_key(f, q), tqf_ret(f, v), tqf_ihop(v, h), docof(f, d).
 // tqf_unmade(q): q returns an imported call's result whose function is no tqf_fresh0 factory.
 .decl tqf_unmade(q: symbol) cross_file
-tqf_unmade(q) :- tqf_top_hop(q, h), !tqf_made(h, _, _).
-// tqf_fresh_sym(q, l, p): every value the top-level function q returns is a new QueryClient (tqf_fresh), with an
-// imported factory one hop away too; one of them is at line l of the file at path p.
-.decl tqf_fresh_sym(q: symbol, l: number, p: symbol) cross_file
-tqf_fresh_sym(q, l, p) :- tqf_top_ok(q), !tqf_unmade(q), tqf_top_line(q, l, p).
-tqf_fresh_sym(q, l, p) :- tqf_top_ok(q), !tqf_unmade(q), tqf_top_hop(q, h), tqf_made(h, l, p).
+tqf_unmade(q) :- tqf_top_hop(_, q, h), !tqf_made(_, h, _, _).
+// tqf_fresh_sym(q, w, p): every value the top-level function q returns is a new QueryClient (tqf_fresh), with an
+// imported factory one hop away too; one of them is at site w of the file at path p.
+.decl tqf_fresh_sym(q: symbol, w: node_path, p: symbol) cross_file staged
+tqf_fresh_sym(q, w, p) :- tqf_top_ok(_, q), !tqf_unmade(q), tqf_top_line(_, q, w, p).
+tqf_fresh_sym(q, w, p) :- tqf_top_ok(_, q), !tqf_unmade(q), tqf_top_hop(_, q, h), tqf_made(_, h, w, p).
 
 // tqf_def(e, g): identifier e names function g, declared in this file (any scope).
 .decl tqf_def(e: node, g: node)
@@ -176,7 +176,7 @@ tqf_server(f) :- kind(k, "call_expression"), field(k, "function", e), tqf_sym(e,
     nearest(k, f, function_kind).
 
 // tqf_test_doc(d): test helpers outside the scope's test folders: `test-utils.tsx`, `testing/`, `.storybook/`, `mocks/`.
-.decl tqf_test_doc(d: number)
+.decl tqf_test_doc(d: doc)
 tqf_test_doc(d) :- doc(d, p, _), match("(.*/)?(test-?utils?|testUtils|test-helpers?|testing|mocks|\\.storybook)(/.*|\\.[a-z]+)", p).
 
 // The cases,

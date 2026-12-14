@@ -1,4 +1,5 @@
 .policy "n-no-path-concat" revision 6
+.engine "0.3.0"
 .description "Use path.join() or path.resolve() instead of concatenating __dirname, __filename or import.meta paths with strings; hand-built paths break across platforms."
 .language typescript
 .mode steer
@@ -31,11 +32,10 @@ node_global("require").
 .decl path_source(n: node)
 path_source(r) :- (x = "__dirname" ; x = "__filename"), cjs_ref(r, x), kind(r, "identifier"), docof(r, d),
     !global_written(d, x).
-path_source(n) :- static_prop(n, o, x), kind(o, "meta_property"), text(o, t),
-    match("import\\s*\\.\\s*meta", t), (x = "dirname" ; x = "filename" ; x = "url").
+path_source(n) :- static_prop(n, o, x), kind(o, "meta_property"), match("import\\s*\\.\\s*meta", o), (x = "dirname" ; x = "filename" ; x = "url").
 // global_written(d, x): document d writes the CommonJS global x: an assignment's, update's or for-in/of target,
 // in a destructuring pattern too (names.rerail's write_ref).
-.decl global_written(d: number, x: symbol)
+.decl global_written(d: doc, x: symbol)
 global_written(d, x) :- (x = "__dirname" ; x = "__filename"), cjs_ref(r, x), write_ref(r), docof(r, d).
 
 // next(n, e, at): source n is the left of `+` at, whose right side e follows; or n is a template at's

@@ -1,4 +1,5 @@
 .policy "typescript-eslint-class-literal-property-style" revision 9
+.engine "0.3.0"
 .description "Use a readonly field instead of a getter that just returns a literal value, unless a subclass overrides that getter as an accessor."
 .language typescript
 .mode steer
@@ -30,10 +31,13 @@ class_literal_property_style(k, "preferGetterStyle", "Literals should be exposed
 style("getters") :- option("option", "getters").
 style("fields") :- !option("option", "getters").
 
+.decl literal_kind(k: symbol)
+literal_kind("string"). literal_kind("number"). literal_kind("true"). literal_kind("false").
+literal_kind("null"). literal_kind("regex").
 .decl literal(e: node)
-literal(e) :- deparen(e, x), (kind(x, "string") ; kind(x, "number") ; kind(x, "true") ; kind(x, "false") ;
-    kind(x, "null") ; kind(x, "regex") ; plain_template(x) ; kind(x, "call_expression"), field(x, "arguments", t),
-    plain_template(t)).
+literal(e) :- deparen(e, x), kind(x, k), literal_kind(k).
+literal(e) :- deparen(e, x), plain_template(x).
+literal(e) :- deparen(e, x), kind(x, "call_expression"), field(x, "arguments", t), plain_template(t).
 .decl plain_template(t: node)
 plain_template(t) :- kind(t, "template_string"), !has(t, _, "template_substitution").
 
@@ -127,14 +131,18 @@ assignee(e) :- estree_parent(e, a), (kind(a, "assignment_expression") ; kind(a, 
 assignee(e) :- estree_parent(e, u), kind(u, "unary_expression"), op(u, "delete").
 assignee(e) :- estree_parent(e, u), kind(u, "update_expression").
 assignee(e) :- estree_parent(e, a), (kind(a, "array_pattern") ; kind(a, "rest_pattern")).
-assignee(e) :- estree_parent(e, w), (kind(w, "non_null_expression") ; kind(w, "as_expression") ;
-    kind(w, "satisfies_expression") ; kind(w, "type_assertion")), assignee(w).
+assignee(e) :- estree_parent(e, w), kind(w, kk_1), ks_a3c9f6_1(kk_1), assignee(w).
 
 // The plugin's rewrites (a readonly field, a getter) are suggestions only, so no fix is offered.
 
 // ---- tests: the review's counterexamples (typescript-eslint 8.74.0) -------------------------------------------
 
 // A key with no static value pairs with no setter, whatever its text.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_a3c9f6_1(k: symbol)
+ks_a3c9f6_1("non_null_expression"). ks_a3c9f6_1("as_expression"). ks_a3c9f6_1("satisfies_expression"). ks_a3c9f6_1("type_assertion").
+
 .test a_computed_key_without_a_value_pairs_with_nothing exactly
     .fixture "f2.ts" ```
         export function f(k: string) {

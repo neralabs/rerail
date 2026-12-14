@@ -41,7 +41,7 @@ language or capability.
 Each language family has one adapter type, and every engine call site asks it instead of matching on a language.
 
 - **Adapter:** the trait each family's type implements: `Python`, `Ecma`, `Php`, `Blade`, `Rust`, `Vue`, `Sql`, `Rr`,
-  `Json`, `Format`, `Java`, `Csharp`, `Html`, `Css`, `Markdown`, `Go` or `C`.
+  `Json`, `Format`, `Java`, `Csharp`, `Html`, `Css`, `Markdown`, `Kotlin`, `Swift`, `Scala`, `Go` or `C`.
 - **Concern traits:** one per capability (`ScopeRules`, `ValueRules`, ...); a concern the family lacks is `Refused`.
 - **Embedding family:** Blade and Vue read the embedded language's semantics over an embedded program.
 
@@ -64,6 +64,9 @@ Each language family has one adapter type, and every engine call site asks it in
 | `html` | `html` | none yet: all five `not-supported-yet` | none |
 | `css` | `css` | none yet: all five `not-supported-yet` | none |
 | `markdown` | `markdown` (and `markdown-inline`, the content of its `inline` nodes) | none yet: all five `not-supported-yet` | none |
+| `kotlin` | `kotlin` | none yet: all five `not-supported-yet` | none |
+| `swift` | `swift` | none yet: all five `not-supported-yet` | none |
+| `scala` | `scala` | none yet: all five `not-supported-yet` | none |
 | `go` | `go` | none yet: all five `not-supported-yet` | none |
 | `c` | `c`, `cpp` (`.h` is C++) | none yet: all five `not-supported-yet` | none |
 
@@ -275,8 +278,8 @@ Each language is one file, `languages/<id>.json`, so changing one language touch
 | `runsOn` | no | Dialect labels its rules run on, its own first; default its own. A `typescript` rule also runs on JavaScript files |
 | `capabilities` | yes | Per capability (`scope`, `value`, `arguments`, `calls`, `formatArgs`): `supported`, `refused` (no such thing or no plan; a rule using it is invalid) or `not-supported-yet` |
 | `suppressions` | yes | Linter suppression comments its files honour (`noqa`, `nosec`, `eslint`, `oxlint`, `biome`, `phpstan`, `psalm`, `phpcs`, `clippy`, `sqlfluff`) |
-| `embeds` | no | Embedded languages and how they are reached (`via`): Blade's PHP through the compiled view, Vue's script blocks. A rule runs on the program with `ast.embedded: "<via>"` and reaches it from the file's tree with `embedded` ([DSL reference](code-rule-dsl-reference.html#embedded)) |
-| `fragments` | no | Grammars of a part of one of its dialects, which `.rerail` rules name in `embed`, `sub_tape` and `parsed`: `{ "name": "annotation", "dialect": "python", "start": "expression" }` is a Python expression, parsed inside a written `( … )`. A name is unique among every dialect label and fragment ([decision 0082](final-shape/decisions/0082-embedded-grammar-names-sql-and-global-guests.md)) |
+| `embeds` | no | Embedded languages and how they are reached (`via`): Blade's PHP through the compiled view, Vue's script blocks, HTML's scripts and styles, Markdown's inline content (`dialects` names the embedded language's dialects an embedding gives: Markdown embeds its own `markdown-inline`). A file's embedded programs are made as it is read and are part of it (decision 0431 §4). A rule runs on the program with `ast.embedded: "<via>"` and reaches it from the file's tree with `embedded` ([DSL reference](code-rule-dsl-reference.html#embedded)) |
+| `fragments` | no | Grammars of a part of one of its dialects, which `.rerail` rules name in `sub_tape` and `parsed`: `{ "name": "annotation", "dialect": "python", "start": "type", "tapeTag": 30 }` is a Python type, as it is read after `x:`; JavaScript's `jsx` starts at `jsx_element` and HTML's `html-element` at `element`. The dialect's hand-written parser reads the text from the node kind `start`, and the tape's root is that node. A fragment's tapes have a tag of their own, never a dialect's. A name is unique among every dialect label and fragment ([decisions 0082](final-shape/decisions/0082-embedded-grammar-names-sql-and-global-guests.md), [0466](final-shape/decisions/0466-a-fragment-is-parsed-from-a-node-kind-by-a-hand-written-parser.md)) |
 
 Each dialect has:
 
@@ -293,7 +296,7 @@ Each dialect has:
 - **`grammar`**, supported only: `vendored:<name>` (built by `build.rs`), `native:<name>` (a parser Rerail implements)
   or `ast-grep:<Language>`.
 - **`tapeTag`**: required when supported; a `planned` dialect may declare one to reserve it. Persisted, unique across
-  entries, never reused. Taken: Rust 9, SQL 10, Vue 12, rr 13, JSON 14, Python's percent- and brace-format strings 15 and 16, ESLint directives 17, Java 18, C# 19, HTML 20, CSS 21, Markdown 22 and its inline texts 23, Go 27, C 28 and C++ 29 (11 is free for a second SQL dialect; 24 to 26 are left free).
+  entries, never reused. Taken: Rust 9, SQL 10, Vue 12, rr 13, JSON 14, Python's percent- and brace-format strings 15 and 16, ESLint directives 17, Java 18, C# 19, HTML 20, CSS 21, Markdown 22 and its inline texts 23, Kotlin 24, Swift 25, Scala 26, Go 27, C 28, C++ 29, and UglyKL's kernels 36 (their preprocessor tapes) and expansions 35 (11 is free for a second SQL dialect; 24 to 26 are left free).
 
 </details>
 
@@ -392,15 +395,14 @@ Register the language as planned, add its grammar and adapter, then flip capabil
 
 1. **Register it.** Add `languages/<id>.json` with `status: "planned"`: family, dialect labels and suffixes, every
    capability `not-supported-yet`, suppressions and embeds. Give each dialect the `tapeTag` it reserves (Rust 9, SQL
-   10, Vue 12, rr 13, JSON 14, Python's format strings 15 and 16, ESLint directives 17, Java 18, C# 19, HTML 20, CSS 21, Markdown 22 and its inline texts 23, Go 27, C 28 and C++ 29 are taken; 11 is free for a second SQL dialect). Run `npm run generate:languages` and commit the
+   10, Vue 12, rr 13, JSON 14, Python's format strings 15 and 16, ESLint directives 17, Java 18, C# 19, HTML 20, CSS 21, Markdown 22 and its inline texts 23, Kotlin 24, Swift 25, Scala 26, Go 27, C 28 and C++ 29 are taken; 11 is free for a second SQL dialect). Run `npm run generate:languages` and commit the
    regenerated `src/engine/code-rule/code-rule-language-registry.generated.ts`. Rules and packs can land now.
 2. **Add its grammar.** Vendor or pick one (add a vendored one to `GRAMMARS` in `native/build.rs`; an `ast-grep` one
-   is a feature of `ast-grep-language` that the language's `lang-<id>` feature turns on, in `native/Cargo.toml` and
-   each crate's). Flip the entry to `supported` with each dialect's `variant`, `parser` and `grammar`. The build fails
-   until `adapter::<Family>` exists. Name the language under `ast.languages` in
-   `native/src/code_rule_dsl/capabilities.json` with its grammar (a version, or `native:<id>` for a grammar the engine
-   builds in, as `rr` has): a rule of a language missing there does not compile, and a test holds those keys equal to
-   the registry's supported languages.
+   is a feature of `ast-grep-language` in `native/Cargo.toml`). Flip the entry to
+   `supported` with each dialect's `variant`, `parser` and `grammar`. The build fails until `adapter::<Family>` exists.
+   Name the language under `ast.languages` in `native/src/code_rule_dsl/capabilities.json` with its grammar (a
+   version, or `native:<id>` for a grammar the engine builds in, as `rr` has), or policies cannot target it; a test
+   holds those keys equal to the registry's supported languages.
 3. **Write its adapter** in its own file, registered by one `mod` and one `pub(crate) use` line in
    `native/src/code_rule_dsl/language/adapter.rs`. A new family's type implements `Adapter` and each concern trait,
    or `Refused` for a concern the language will not have. `Refused` implements arguments, calls and format

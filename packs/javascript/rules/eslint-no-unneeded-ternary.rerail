@@ -1,4 +1,5 @@
 .policy "eslint-no-unneeded-ternary" revision 5
+.engine "0.3.0"
 .description "Replace ternaries that choose between true and false, or that fall back from a value to itself, with the condition or a logical OR."
 .language typescript
 .mode steer

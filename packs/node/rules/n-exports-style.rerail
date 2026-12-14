@@ -1,4 +1,5 @@
 .policy "n-exports-style" revision 5
+.engine "0.3.0"
 .description "Use module.exports instead of the bare exports shortcut in CommonJS files, for one consistent export style."
 .language typescript
 .mode steer

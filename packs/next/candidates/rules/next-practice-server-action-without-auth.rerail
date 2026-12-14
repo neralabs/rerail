@@ -78,21 +78,20 @@
     "`{x}` is a Server Action, which anyone can call with a direct POST request, and it writes to the database (`{what}` at {p}:{o.line}) without checking who is calling: nothing it runs reads the session or calls an auth check. Verify the user, and that they may change this row, inside the action (e.g. `const session = await auth(); if (!session) throw new Error(\"Unauthorized\")`); the page's, layout's or middleware's check does not run for the action. If `{x}` is a helper that only other server code calls after its own check, move it out of the 'use server' file instead: every export of that file is an endpoint. If the action is public by design (sign-up, a contact form, a token-checked link) or a check this rule cannot see covers it, leave it."
 ServerActionWithoutAuth(n, x, what, p, o) :- nsaw_report(f, n, x), !nsaw_wrap(f, _), nsaw_key(f, a), !nsaw_guarded(a),
     nsaw_first_write(f, o), nsaw_write(o, what), docof(o, d), doc(d, p, _).
-.violation ServerActionWithoutAuthVia(at: node, x: symbol, g: symbol, what: symbol, p: symbol, o: node)
+.violation ServerActionWithoutAuthVia(at: node, x: symbol, g: symbol, what: symbol, p: symbol, o: node_path)
     "`{x}` is a Server Action, which anyone can call with a direct POST request, and it writes to the database through `{g}()` (`{what}` at {p}:{o.line}) without checking who is calling: nothing it runs reads the session or calls an auth check. Verify the user, and that they may change this row, inside the action before calling `{g}()` (e.g. `const session = await auth(); if (!session) throw new Error(\"Unauthorized\")`); the page's, layout's or middleware's check does not run for the action. If `{x}` is a helper that only other server code calls after its own check, move it out of the 'use server' file instead: every export of that file is an endpoint. If the action is public by design (sign-up, a contact form, a token-checked link) or a check this rule cannot see covers it, leave it."
-ServerActionWithoutAuthVia(n, x, gx, what, p, o) :- nsaw_report(f, n, x), !nsaw_wrap(f, _), nsaw_key(f, a),
-    !nsaw_guarded(a), !nsaw_first_write(f, _), nsaw_writer(a, k), nsaw_key(g, k), nsaw_first_write(g, o),
-    nsaw_fn_name(g, gx), nsaw_write(o, what), docof(o, d), doc(d, p, _).
-.violation ServerActionWithoutAuthWrapped(at: node, x: symbol, w: symbol, what: symbol, p: symbol, o: node)
+ServerActionWithoutAuthVia(n, x, gx, what, p, ow) :- nsaw_report(f, n, x), !nsaw_wrap(f, _), nsaw_key(f, a),
+    !nsaw_guarded(a), !nsaw_first_write(f, _), nsaw_writer(a, _, gx, what, p, ow).
+.violation ServerActionWithoutAuthWrapped(at: node, x: symbol, w: symbol, what: symbol, p: symbol, o: node_path)
     "`{x}` is a Server Action built with `{w}`, which anyone can call with a direct POST request, and it writes to the database (`{what}` at {p}:{o.line}) without checking who is calling: neither the action nor what `{w}` runs reads the session or calls an auth check. Build it with an action client whose middleware checks the session (a `.use()` step that calls `auth()`, throws when there is no session and passes the user on in `ctx`), or verify the user inside the action; the page's, layout's or middleware's check does not run for the action. If the action is public by design (sign-up, a contact form, a token-checked link) or a check this rule cannot see covers it, leave it."
 // The root w resolves to a workspace declaration, in any file, so what it runs can be read. The write named is the
 // action's own first, else nsaw_writer's.
-ServerActionWithoutAuthWrapped(n, x, w, what, p, o) :- nsaw_report(f, n, x), nsaw_wrap(f, w), docof(f, df),
-    nsaw_name_sym(df, w, q), nsaw_unit_key(q), nsaw_key(f, a), !nsaw_guarded(a), nsaw_first_write(f, o),
-    nsaw_write(o, what), docof(o, d), doc(d, p, _).
-ServerActionWithoutAuthWrapped(n, x, w, what, p, o) :- nsaw_report(f, n, x), nsaw_wrap(f, w), docof(f, df),
-    nsaw_name_sym(df, w, q), nsaw_unit_key(q), nsaw_key(f, a), !nsaw_guarded(a), !nsaw_first_write(f, _),
-    nsaw_writer(a, k), nsaw_key(g, k), nsaw_first_write(g, o), nsaw_write(o, what), docof(o, d), doc(d, p, _).
+ServerActionWithoutAuthWrapped(n, x, w, what, p, ow) :- nsaw_report(f, n, x), nsaw_wrap(f, w), docof(f, df),
+    nsaw_name_sym(df, w, q), nsaw_unit_key(_, q), nsaw_key(f, a), !nsaw_guarded(a), nsaw_first_write(f, o),
+    nsaw_write(o, what), doc(df, p, _), ow = @node_path(o).
+ServerActionWithoutAuthWrapped(n, x, w, what, p, ow) :- nsaw_report(f, n, x), nsaw_wrap(f, w), docof(f, df),
+    nsaw_name_sym(df, w, q), nsaw_unit_key(_, q), nsaw_key(f, a), !nsaw_guarded(a), !nsaw_first_write(f, _),
+    nsaw_writer(a, _, _, what, p, ow).
 
 // nsaw_report(f, n, x): f is a Server Action named x, reported at n, in a package that uses Next.js, outside tests
 // and not public by its name or file path.
@@ -102,7 +101,7 @@ nsaw_report(f, n, x) :- nsaw_action(f, n, x), docof(f, d), nsaw_next_doc(d), !ns
 // nsaw_next_doc(d): document d is Next.js code: it imports `next` or a `next/…` module (`next/cache`,
 // `next/headers`), or the nearest package.json above it lists next (dependencies, devDependencies or
 // peerDependencies). 'use server' is React's, not only Next.js's: a React Router or Waku app has it too.
-.decl nsaw_next_doc(d: number)
+.decl nsaw_next_doc(d: doc)
 nsaw_next_doc(d) :- doc(d, p, _), package_for(p, dir), nsaw_next_pkg(dir).
 nsaw_next_doc(d) :- nsaw_import(d, _, s, _), (s = "next" ; prefix("next/", s)).
 .decl nsaw_next_pkg(dir: symbol)
@@ -123,11 +122,11 @@ nsaw_public_name(f, s) :- nsaw_named(f, s), match("public([A-Z0-9_].*)?", s).
 // nsaw_public_doc(d): document d's path has a folder or file name that is one of those words, whole
 // (`(auth)/signup/`, `contact-us/`, `forgot-password.ts`; not `contacts/`, `verify-domain/`), or a folder named public
 // (`(public)/`, `public/`).
-.decl nsaw_public_doc(d: number)
+.decl nsaw_public_doc(d: doc)
 nsaw_public_doc(d) :- doc(d, s, _),
     match("(?i)(?:.*[/(_.-])?(?:sign_?-?in|sign_?-?up|log_?-?in|register|registration|forgot_?-?password|forgot|reset_?-?password|password_?-?reset|confirm_?-?email|contact_?-?(?:form|us)|(?:send|submit)_?-?contact|(?:un)?subscribe|newsletter|wait_?-?list|magic_?-?link|(?:send|verify|check|resend)_?-?otp|captcha|cookie_?-?banner)(?:[-_/).].*)?", s).
 nsaw_public_doc(d) :- doc(d, s, _), match("(?i)(.*/)?\\(?public\\)?/.*", s).
-.decl nsaw_test_doc(d: number)
+.decl nsaw_test_doc(d: doc)
 nsaw_test_doc(d) :- doc(d, p, _),
     match("(?i)(.*/)?(__tests__|tests?|e2e|__mocks__|__fixtures__|fixtures|cypress|playwright)/.*|.*\\.(test|spec|cy|stories|story)\\.[cm]?[jt]sx?", p).
 
@@ -243,66 +242,68 @@ nsaw_in(c, v) :- kind(c, "call_expression"), inside(c, v, "variable_declarator")
 nsaw_key(g, @qname(m, x)) :- nsaw_decl(g, p, x, _), docof(p, d), ts_module(d, m).
 nsaw_key(f, @qname(m, cat(x, "@", @sha256(s)))) :- nsaw_inline(f), !nsaw_top(f, _, _, _), nsaw_fn_name(f, x),
     text(f, s), docof(f, d), ts_module(d, m).
-// nsaw_alias(k, j): a unit exported under another name (`export { f as g }`, `export default function f`) is also
+// nsaw_alias(d, k, j): a unit exported under another name (`export { f as g }`, `export default function f`) is also
 // that name's symbol k; j is its key.
-.decl nsaw_alias(k: symbol, j: symbol)
-nsaw_alias(@qname(m, y), j) :- nsaw_exported(g, p, y), nsaw_decl(g, p, x, _), y != x, nsaw_key(g, j), docof(p, d),
+.decl nsaw_alias(d: doc, k: symbol, j: symbol)
+nsaw_alias(d, @qname(m, y), j) :- nsaw_exported(g, p, y), nsaw_decl(g, p, x, _), y != x, nsaw_key(g, j), docof(p, d),
     ts_module(d, m).
-// nsaw_unit_key(k): k names a unit, by its key or an exported name.
-.decl nsaw_unit_key(k: symbol)
-nsaw_unit_key(k) :- nsaw_key(_, k).
-nsaw_unit_key(k) :- nsaw_alias(k, _).
-// nsaw_fn_key(k): k names a top-level function, by its key or an exported name.
-.decl nsaw_fn_key(k: symbol)
-nsaw_fn_key(k) :- nsaw_top(h, _, _, _), nsaw_key(h, k).
-nsaw_fn_key(@qname(m, y)) :- nsaw_top(h, p, x, _), nsaw_exported(h, p, y), y != x, docof(p, d), ts_module(d, m).
-// nsaw_edge(k, q): the unit keyed k runs the unit named q: a call in it resolves to q (nsaw_callee_sym), its value is
-// a chain rooted at the name of q (`actionClient.use(…)`), or k is an exported name of q.
-.decl nsaw_edge(k: symbol, q: symbol)
-nsaw_edge(k, q) :- nsaw_in(c, g), nsaw_key(g, k), nsaw_callee_sym(c, q).
-nsaw_edge(k, q) :- nsaw_vroot(g, w), nsaw_key(g, k), docof(g, d), nsaw_name_sym(d, w, q).
-nsaw_edge(k, q) :- nsaw_alias(k, q).
-// nsaw_pass(k, q): the unit keyed k passes the name of q to a call (`.use(throwIfSignedIn)`, `items.map(removeItem)`):
-// what it hands over is run, when q is a function.
-.decl nsaw_pass(k: symbol, q: symbol)
-nsaw_pass(k, q) :- nsaw_in(c, g), nsaw_key(g, k), field(c, "arguments", al), child(al, a, _), kind(a, "identifier"),
+// nsaw_unit_key(d, k): k names a unit of document d, by its key or an exported name.
+.decl nsaw_unit_key(d: doc, k: symbol) cross_file staged
+nsaw_unit_key(d, k) :- nsaw_key(g, k), docof(g, d).
+nsaw_unit_key(d, k) :- nsaw_alias(d, k, _).
+// nsaw_fn_key(d, k): k names a top-level function of document d, by its key or an exported name.
+.decl nsaw_fn_key(d: doc, k: symbol)
+nsaw_fn_key(d, k) :- nsaw_top(h, _, _, _), nsaw_key(h, k), docof(h, d).
+nsaw_fn_key(d, @qname(m, y)) :- nsaw_top(h, p, x, _), nsaw_exported(h, p, y), y != x, docof(p, d), ts_module(d, m).
+// nsaw_edge(d, k, q): the unit keyed k in document d runs the unit named q: a call in it resolves to q
+// (nsaw_callee_sym), its value is a chain rooted at the name of q (`actionClient.use(…)`), or k is an exported name
+// of q.
+.decl nsaw_edge(d: doc, k: symbol, q: symbol)
+nsaw_edge(d, k, q) :- nsaw_in(c, g), nsaw_key(g, k), nsaw_callee_sym(c, q), docof(g, d).
+nsaw_edge(d, k, q) :- nsaw_vroot(g, w), nsaw_key(g, k), docof(g, d), nsaw_name_sym(d, w, q).
+nsaw_edge(d, k, q) :- nsaw_alias(d, k, q).
+// nsaw_pass(d, k, q): the unit keyed k in document d passes the name of q to a call (`.use(throwIfSignedIn)`,
+// `items.map(removeItem)`): what it hands over is run, when q is a function.
+.decl nsaw_pass(d: doc, k: symbol, q: symbol)
+nsaw_pass(d, k, q) :- nsaw_in(c, g), nsaw_key(g, k), field(c, "arguments", al), child(al, a, _), kind(a, "identifier"),
     text(a, x), docof(c, d), nsaw_name_sym(d, x, q).
-// nsaw_root_key(a): a reported action's key.
-.decl nsaw_root_key(a: symbol)
-nsaw_root_key(a) :- nsaw_report(f, _, _), nsaw_key(f, a).
+// nsaw_root_key(d, a): a reported action's key in document d.
+.decl nsaw_root_key(d: doc, a: symbol)
+nsaw_root_key(d, a) :- nsaw_report(f, _, _), nsaw_key(f, a), docof(f, d).
 // nsaw_reach(a, k): the action keyed a runs the unit named k: itself, one a call it reaches resolves to, or a
 // function it passes by name to a call. Across files, by symbol.
 .decl nsaw_reach(a: symbol, k: symbol) cross_file
-nsaw_reach(a, a) :- nsaw_root_key(a).
-nsaw_reach(a, q) :- nsaw_reach(a, k), nsaw_edge(k, q).
-nsaw_reach(a, q) :- nsaw_reach(a, k), nsaw_pass(k, q), nsaw_fn_key(q).
+nsaw_reach(a, a) :- nsaw_root_key(_, a).
+nsaw_reach(a, q) :- nsaw_reach(a, k), nsaw_edge(_, k, q).
+nsaw_reach(a, q) :- nsaw_reach(a, k), nsaw_pass(_, k, q), nsaw_fn_key(_, q).
 // nsaw_first_write(g, o): o is unit g's first write.
 .decl nsaw_first_write(g: node, o: node)
 nsaw_first_write(g, o) :- nsaw_unit(g), o = min y : { nsaw_in(y, g), nsaw_write(y, _) }.
-// nsaw_writer(a, k): the unit the action keyed a reaches whose write a finding names: of those it reaches that
-// write, the one whose key is least.
-.decl nsaw_writes(a: symbol, k: symbol)
-nsaw_writes(a, k) :- nsaw_reach(a, k), nsaw_writing(k).
-.decl nsaw_writes_before(a: symbol, k: symbol)
-nsaw_writes_before(a, k) :- nsaw_writes(a, k), nsaw_writes(a, j), j < k.
-.decl nsaw_writer(a: symbol, k: symbol)
-nsaw_writer(a, k) :- nsaw_writes(a, k), !nsaw_writes_before(a, k).
-// nsaw_writing(k): the unit keyed k writes.
-.decl nsaw_writing(k: symbol)
-nsaw_writing(k) :- nsaw_key(g, k), nsaw_first_write(g, _).
+// nsaw_writer(a, k, gx, what, p, ow): the unit the action keyed a reaches whose write a finding names: of those it
+// reaches that write, the one whose key is least.
+.decl nsaw_writes(a: symbol, k: symbol, gx: symbol, what: symbol, p: symbol, ow: node_path) cross_file
+nsaw_writes(a, k, gx, what, p, ow) :- nsaw_reach(a, k), nsaw_writing(_, k, gx, what, p, ow).
+.decl nsaw_writes_before(a: symbol, k: symbol) cross_file
+nsaw_writes_before(a, k) :- nsaw_writes(a, k, _, _, _, _), nsaw_writes(a, j, _, _, _, _), j < k.
+.decl nsaw_writer(a: symbol, k: symbol, gx: symbol, what: symbol, p: symbol, ow: node_path) cross_file staged
+nsaw_writer(a, k, gx, what, p, ow) :- nsaw_writes(a, k, gx, what, p, ow), !nsaw_writes_before(a, k).
+// nsaw_writing(d, k, gx, what, p, ow): the unit keyed k in document d writes (its name gx, write what, path p, site ow).
+.decl nsaw_writing(d: doc, k: symbol, gx: symbol, what: symbol, p: symbol, ow: node_path)
+nsaw_writing(d, k, gx, what, p, ow) :- nsaw_key(g, k), nsaw_first_write(g, o), nsaw_fn_name(g, gx),
+    nsaw_write(o, what), docof(o, d), doc(d, p, _), ow = @node_path(o).
 // nsaw_checks(k): the unit keyed k makes an auth or session check: one of its file's units that checks
 // (nsaw_unit_checks), or a function of another dialect's file, read as text, whose text checks (nsaw_text_checks).
 // Across files, by symbol.
 .decl nsaw_checks(k: symbol) cross_file
-nsaw_checks(k) :- nsaw_unit_checks(k).
+nsaw_checks(k) :- nsaw_unit_checks(_, k).
 nsaw_checks(@qname(m, x)) :- nsaw_text_checks(d, x), ts_module(d, m).
-// nsaw_unit_checks(k): the unit keyed k, in this file, makes a call that reads as a check, or a write that reads what
-// an auth client's method returned (nsaw_auth_bound).
-.decl nsaw_unit_checks(k: symbol)
-nsaw_unit_checks(k) :- nsaw_key(g, k), nsaw_in(c, g), nsaw_auth_call(c).
-nsaw_unit_checks(k) :- nsaw_key(g, k), nsaw_auth_bound(g, x), nsaw_in(w, g), nsaw_write(w, _),
+// nsaw_unit_checks(d, k): the unit keyed k, in document d, makes a call that reads as a check, or a write that reads
+// what an auth client's method returned (nsaw_auth_bound).
+.decl nsaw_unit_checks(d: doc, k: symbol)
+nsaw_unit_checks(d, k) :- nsaw_key(g, k), nsaw_in(c, g), nsaw_auth_call(c), docof(g, d).
+nsaw_unit_checks(d, k) :- nsaw_key(g, k), nsaw_auth_bound(g, x), nsaw_in(w, g), nsaw_write(w, _),
     field(w, "arguments", al), within(r, al), (kind(r, "identifier") ; kind(r, "shorthand_property_identifier")),
-    text(r, x).
+    text(r, x), docof(g, d).
 // nsaw_auth_bound(g, x): unit g binds x from the result of an auth client's method, `o.auth.m(…)` (awaited or not:
 // `const { data, error } = await supabase.auth.updateUser(…)`), or from a name so bound (`const id = data.user.id`).
 .decl nsaw_auth_bound(g: node, x: symbol)
@@ -324,28 +325,27 @@ nsaw_bound_name(n, x) :- field(v, "name", n), kind(v, "variable_declarator"), wi
 // (`export async function x(`, `export const x = async (…) =>`, at column 0), and a line of its body calls a name
 // that reads as an auth check (`currentUser()`). Its body runs from its first line to the next line that starts at
 // column 0 (its closing `}`), as a formatted file lays it out.
-.decl nsaw_text_checks(d: number, x: symbol)
+.decl nsaw_text_checks(d: doc, x: symbol)
 nsaw_text_checks(d, x) :- nsaw_text_fn(d, x, l0), nsaw_text_call(d, l, y), l >= l0, nsaw_auth_word(d, y),
     count : { nsaw_text_col0(d, j), j > l0, j < l } = 0.
-.decl nsaw_text_doc(d: number)
+.decl nsaw_text_doc(d: doc)
 nsaw_text_doc(d) :- doc(d, p, _), match(".*\\.[cm]?[jt]sx?", p), !nsaw_parsed(d).
-.decl nsaw_parsed(d: number)
+.decl nsaw_parsed(d: doc)
 nsaw_parsed(d) :- kind(p, "program"), docof(p, d).
-.decl nsaw_text_fn(d: number, x: symbol, l: number)
-nsaw_text_fn(d, x, l) :- nsaw_text_doc(d), src_line(d, l, sp),
-    match("(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s*\\*?\\s*(?<n>[A-Za-z_$][\\w$]*)\\s*[(<].*", sp),
-    text(n, x).
-nsaw_text_fn(d, x, l) :- nsaw_text_doc(d), src_line(d, l, sp),
-    match("(?:export\\s+)?(?:const|let|var)\\s+(?<n>[A-Za-z_$][\\w$]*)\\s*(?::[^=]*)?=.*", sp), text(n, x).
+.decl nsaw_text_fn(d: doc, x: symbol, l: number)
+nsaw_text_fn(d, x, l) :- nsaw_text_doc(d), src_line(d, l, sp), line_text(sp, t),
+    match("(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s*\\*?\\s*(?<x>[A-Za-z_$][\\w$]*)\\s*[(<].*", t).
+nsaw_text_fn(d, x, l) :- nsaw_text_doc(d), src_line(d, l, sp), line_text(sp, t),
+    match("(?:export\\s+)?(?:const|let|var)\\s+(?<x>[A-Za-z_$][\\w$]*)\\s*(?::[^=]*)?=.*", t).
 // nsaw_text_col0(d, l): line l of text document d starts at column 0 (a top-level statement or a closing brace).
-.decl nsaw_text_col0(d: number, l: number)
-nsaw_text_col0(d, l) :- nsaw_text_doc(d), src_line(d, l, sp), match("\\S.*", sp).
+.decl nsaw_text_col0(d: doc, l: number)
+nsaw_text_col0(d, l) :- nsaw_text_doc(d), src_line(d, l, sp), line_text(sp, t), match("\\S.*", t).
 // nsaw_text_call(d, l, y): line l of text document d calls the name y (`y(`, `o.y(`).
-.decl nsaw_text_call(d: number, l: number, y: symbol)
-nsaw_text_call(d, l, y) :- nsaw_text_doc(d), src_line(d, l, sp), match_all("(?<c>[A-Za-z_$][\\w$]*)\\s*\\(", sp),
-    text(c, y).
+.decl nsaw_text_call(d: doc, l: number, y: symbol)
+nsaw_text_call(d, l, y) :- nsaw_text_doc(d), src_line(d, l, sp), line_text(sp, t),
+    match_all("(?<y>[A-Za-z_$][\\w$]*)\\s*\\(", t).
 // nsaw_guarded(a): the action keyed a reaches an auth or session check.
-.decl nsaw_guarded(a: symbol)
+.decl nsaw_guarded(a: symbol) cross_file staged
 nsaw_guarded(a) :- nsaw_reach(a, k), nsaw_checks(k).
 
 // nsaw_write(c, what): c writes rows. Prisma: `a.model.m({ … })` with a write method m and an object literal
@@ -441,10 +441,10 @@ nsaw_callee_name(fn, x) :- kind(fn, "member_expression"), field(fn, "property", 
 // or wrapper root of its tree (nsaw_name_q), or a name its text calls when it is read as text (nsaw_text_call).
 .decl nsaw_auth_name(n: node)
 nsaw_auth_name(n) :- nsaw_name_q(n, x), docof(n, d), nsaw_auth_word(d, x).
-.decl nsaw_auth_q(d: number, x: symbol)
+.decl nsaw_auth_q(d: doc, x: symbol)
 nsaw_auth_q(d, x) :- nsaw_name_q(n, x), docof(n, d).
 nsaw_auth_q(d, x) :- nsaw_text_call(d, _, x).
-.decl nsaw_auth_word(d: number, x: symbol)
+.decl nsaw_auth_word(d: doc, x: symbol)
 nsaw_auth_word(d, x) :- nsaw_auth_q(d, x), match("((.*[a-z0-9])?Auth|(.*_)?auth)(enticat[a-z]*|oriz[a-z]*|ed|s)?([A-Z0-9_].*)?", x),
     !match("(create|update|delete|remove|set|add|insert|upsert|save|reset|enable|disable|setup|start|end|send|resend|initiate|complete|generate|handle|to|revoke|clear|sign|log|register|refresh|store|persist|mark|link|unlink|connect|disconnect|invite)([A-Z0-9_].*)?", x).
 nsaw_auth_word(d, x) :- nsaw_auth_q(d, x),
@@ -463,19 +463,20 @@ nsaw_callee_sym(c, q) :- kind(c, "call_expression"), field(c, "function", fn), k
     docof(c, d), nsaw_name_sym(d, x, q).
 nsaw_callee_sym(c, q) :- kind(c, "call_expression"), field(c, "function", fn), kind(fn, "member_expression"),
     field(fn, "object", o), kind(o, "identifier"), text(o, ns), field(fn, "property", pr), text(pr, y), docof(c, d),
-    nsaw_import(d, ns, s, "*"), target(d, s, t), (tsx_names__exports(t, y, q) ; q = @qname(t, y)).
+    nsaw_import(d, ns, s, "*"), target(d, s, t),
+    (doc(d, p, _), tsx_names__asked_at(p, k), k = @qname(t, y), tsx_names__resolved(k, q) ; q = @qname(t, y)).
 // nsaw_name_sym(d, x, q): the name x, in document d, names the symbol q: a top-level declaration of d (when no import
 // binds x), "module#x"; or the export an import of x names (`import { y as x } from "s"`, `import x from "s"`), as
 // tsx/names resolves it (target: relative paths and tsconfig `paths`) and follows it through `export { x as y } from
-// "s"` and `export * from "s"` (barrels: tsx_names__exports). "s#y" too, which an `export default function f` of s
+// "s"` and `export * from "s"` (barrels: tsx_names__resolved). "s#y" too, which an `export default function f` of s
 // is known by (nsaw_alias).
-.decl nsaw_name_sym(d: number, x: symbol, q: symbol)
+.decl nsaw_name_sym(d: doc, x: symbol, q: symbol)
 nsaw_name_sym(d, x, q) :- nsaw_import(d, x, s, y), y != "*", target(d, s, t),
-    (tsx_names__exports(t, y, q) ; q = @qname(t, y)).
+    (doc(d, p, _), tsx_names__asked_at(p, k), k = @qname(t, y), tsx_names__resolved(k, q) ; q = @qname(t, y)).
 nsaw_name_sym(d, x, @qname(m, x)) :- nsaw_decl(_, p, x, _), docof(p, d), ts_module(d, m), !nsaw_import(d, x, _, _).
 // nsaw_import(d, x, s, y): document d binds local name x to export y of module s ("default", "*" or a name).
 // `import type` binds no value.
-.decl nsaw_import(d: number, x: symbol, s: symbol, y: symbol)
+.decl nsaw_import(d: doc, x: symbol, s: symbol, y: symbol)
 nsaw_import(d, x, s, y) :- kind(sp, "import_specifier"), nearest(sp, i, "import_statement"), !op(i, "type"),
     field(i, "source", sn), str(sn, s), docof(i, d), field(sp, "name", n), text(n, y),
     (field(sp, "alias", a), text(a, x) ; !field(sp, "alias", _), x = y).

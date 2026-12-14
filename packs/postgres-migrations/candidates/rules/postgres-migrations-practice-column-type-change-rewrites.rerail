@@ -42,26 +42,79 @@
 #include "lib/postgres-migrations.rerail"
 
 .violation ColumnTypeChangeRewrites(at: node, col: symbol, tbl: symbol, from: symbol, to: symbol) "Changing \"{col}\" on \"{tbl}\" from {from} to {to} rewrites the whole table and its indexes under an ACCESS EXCLUSIVE lock, blocking every read and write until it finishes. On a table with real data, add a new column of the new type, write both columns from the app, backfill the new one in batches, then switch reads and drop the old column in later migrations; when this recreates an enum only to drop a value, keep the value in the enum and stop using it instead. If the table is small or not yet in use in production, this migration is fine as it is."
-ColumnTypeChangeRewrites(a, x, t, f, n) :- ctc_alter(a, d, t, x), ctc_old(a, od), ctc_desc(a, n), ctc_rewrites(a, od),
-    ctc_existing(a, d), ctc_desc(od, o), (o != n, f = o ; o = n, f = "its old type").
+ColumnTypeChangeRewrites(a, x, t, f, n) :- ctc_alter(a, d, t, x), ctc_old_desc(a, o), ctc_desc(a, n), ctc_rewrites(a),
+    ctc_existing(a, d), (o != n, f = o ; o = n, f = "its old type").
 // With the old type unknown, any USING counts: PostgreSQL asks for one only when no assignment cast converts the values.
-ColumnTypeChangeRewrites(a, x, t, "its old type", n) :- ctc_alter(a, d, t, x), !ctc_old(a, _), ctc_using_expr(a, _),
+ColumnTypeChangeRewrites(a, x, t, "its old type", n) :- ctc_alter(a, d, t, x), !ctc_has_old(a), ctc_using_expr(a, _),
     ctc_desc(a, n), ctc_existing(a, d).
 // ctc_existing(a, d): a's migration d is pending and a's table may hold rows.
-.decl ctc_existing(a: node, d: number)
+.decl ctc_existing(a: node, d: doc)
 ctc_existing(a, d) :- ctc_alter(a, d, t, _), child(s, a, _), !pgm_fresh_table(s, t), pgm_pending(d).
 
-// ---- order: a node's place in its migrations directory --------------------------------------------------------------
-// ctc_pos(n, root, m, off): node n stands at byte off of migration m of root.
-.decl ctc_pos(n: node, root: symbol, m: symbol, off: number)
-ctc_pos(n, r, m, o) :- ctc_at(n), docof(n, d), pgm_mig(d, r, m), node(d, n, _, o, _).
-.decl ctc_at(n: node)
-ctc_at(n) :- ctc_def(n, _, _).
-ctc_at(n) :- ctc_reset(n, _, _).
-// ctc_before(a, b): b runs before a in the same migrations directory.
-.decl ctc_before(a: node, b: node)
-ctc_before(a, b) :- ctc_alter(a, _, t, x), ctc_def(b, t, x), ctc_pos(a, r, ma, oa), ctc_pos(b, r, mb, ob),
-    (mb < ma ; mb = ma, ob < oa).
+// ---- order: within a file by byte offset, across migrations of a directory by migration name ------------------------
+.decl ctc_off(n: node, d: doc, off: number)
+ctc_off(n, d, o) :- (ctc_def(n, _, _) ; ctc_reset(n, _, _)), docof(n, d), node(d, n, _, o, _).
+// Same-file earlier definitions and resets (DROP COLUMN / RENAME COLUMN).
+.decl ctc_local_before(a: node, b: node)
+ctc_local_before(a, b) :- ctc_alter(a, d, t, x), ctc_def(b, t, x), ctc_off(a, d, oa), ctc_off(b, d, ob), ob < oa.
+.decl ctc_local_later(a: node, b: node)
+ctc_local_later(a, b) :- ctc_local_before(a, b), ctc_local_before(a, c), ctc_off(b, d, ob), ctc_off(c, d, oc), ob < oc.
+.decl ctc_local_cut_pair(a: node, b: node)
+ctc_local_cut_pair(a, b) :- ctc_local_before(a, b), ctc_alter(a, d, t, x), ctc_reset(r, t, x), ctc_off(a, d, oa),
+    ctc_off(b, d, ob), ctc_off(r, d, orr), ob < orr, orr < oa.
+.decl ctc_local_old(a: node, od: node)
+ctc_local_old(a, b) :- ctc_local_before(a, b), !ctc_local_later(a, b), !ctc_local_cut_pair(a, b).
+// ctc_local_reset_before(a): a reset in the same file comes before a (with no later def in the same file).
+.decl ctc_local_reset_before(a: node)
+ctc_local_reset_before(a) :- ctc_alter(a, d, t, x), ctc_reset(r, t, x), ctc_off(a, d, oa), ctc_off(r, d, orr), orr < oa,
+    !ctc_local_old(a, _).
+
+// Per-file final state of column (t, x) in migration (root, m) of document d, for cross-file lookup.
+.decl ctc_file_ev_off(d: doc, t: symbol, x: symbol, o: number)
+ctc_file_ev_off(d, t, x, o) :- (ctc_def(n, t, x) ; ctc_reset(n, t, x)), ctc_off(n, d, o).
+.decl ctc_file_last_off(d: doc, t: symbol, x: symbol, o: number)
+ctc_file_last_off(d, t, x, o) :- ctc_file_ev_off(d, t, x, _), o = max ob : { ctc_file_ev_off(d, t, x, ob) }.
+.decl ctc_file_event(d: doc, root: symbol, m: symbol, t: symbol, x: symbol)
+ctc_file_event(d, r, m, t, x) :- ctc_file_ev_off(d, t, x, _), pgm_mig(d, r, m).
+.decl ctc_file_last_def(d: doc, root: symbol, m: symbol, t: symbol, x: symbol)
+ctc_file_last_def(d, r, m, t, x) :- ctc_def(b, t, x), ctc_off(b, d, o), ctc_file_last_off(d, t, x, o), pgm_mig(d, r, m).
+.decl ctc_file_last_desc(d: doc, root: symbol, m: symbol, t: symbol, x: symbol, desc: symbol)
+ctc_file_last_desc(d, r, m, t, x, s) :- ctc_def(b, t, x), ctc_off(b, d, o), ctc_file_last_off(d, t, x, o),
+    pgm_mig(d, r, m), ctc_desc(b, s).
+.decl ctc_file_last_ty(d: doc, root: symbol, m: symbol, t: symbol, x: symbol, base: symbol, p1: number, p2: number, ar: number)
+ctc_file_last_ty(d, r, m, t, x, base, p1, p2, ar) :- ctc_def(b, t, x), ctc_off(b, d, o), ctc_file_last_off(d, t, x, o),
+    pgm_mig(d, r, m), ctc_ty(b, base, p1, p2, ar).
+.decl ctc_alter_need(d: doc, root: symbol, m: symbol, t: symbol, x: symbol)
+ctc_alter_need(d, r, m, t, x) :- ctc_alter(_, d, t, x), pgm_mig(d, r, m).
+
+// Cross-file lookup: latest earlier migration mb < m in the same directory root that touched (t, x).
+.decl ctc_prev_cand(root: symbol, m: symbol, t: symbol, x: symbol, mb: symbol) cross_file
+ctc_prev_cand(r, m, t, x, mb) :- ctc_alter_need(_, r, m, t, x), ctc_file_event(_, r, mb, t, x), mb < m.
+.decl ctc_prev_later(root: symbol, m: symbol, t: symbol, x: symbol, mb: symbol) cross_file
+ctc_prev_later(r, m, t, x, mb) :- ctc_prev_cand(r, m, t, x, mb), ctc_prev_cand(r, m, t, x, mc), mb < mc.
+.decl ctc_prev_mig(root: symbol, m: symbol, t: symbol, x: symbol, mb: symbol) cross_file
+ctc_prev_mig(r, m, t, x, mb) :- ctc_prev_cand(r, m, t, x, mb), !ctc_prev_later(r, m, t, x, mb).
+.decl ctc_prev_has_def(root: symbol, m: symbol, t: symbol, x: symbol) cross_file staged
+ctc_prev_has_def(r, m, t, x) :- ctc_prev_mig(r, m, t, x, mb), ctc_file_last_def(_, r, mb, t, x).
+.decl ctc_prev_desc(root: symbol, m: symbol, t: symbol, x: symbol, desc: symbol) cross_file staged
+ctc_prev_desc(r, m, t, x, s) :- ctc_prev_mig(r, m, t, x, mb), ctc_file_last_desc(_, r, mb, t, x, s).
+.decl ctc_prev_ty(root: symbol, m: symbol, t: symbol, x: symbol, base: symbol, p1: number, p2: number, ar: number) cross_file staged
+ctc_prev_ty(r, m, t, x, base, p1, p2, ar) :- ctc_prev_mig(r, m, t, x, mb),
+    ctc_file_last_ty(_, r, mb, t, x, base, p1, p2, ar).
+
+// Resolved old column definition for alter a (same file if present, else previous migration unless reset in this file).
+.decl ctc_has_old(a: node)
+ctc_has_old(a) :- ctc_local_old(a, _).
+ctc_has_old(a) :- ctc_alter(a, d, t, x), !ctc_local_old(a, _), !ctc_local_reset_before(a), pgm_mig(d, r, m),
+    ctc_prev_has_def(r, m, t, x).
+.decl ctc_old_desc(a: node, s: symbol)
+ctc_old_desc(a, s) :- ctc_local_old(a, od), ctc_desc(od, s).
+ctc_old_desc(a, s) :- ctc_alter(a, d, t, x), !ctc_local_old(a, _), !ctc_local_reset_before(a), pgm_mig(d, r, m),
+    ctc_prev_desc(r, m, t, x, s).
+.decl ctc_old_ty(a: node, base: symbol, p1: number, p2: number, ar: number)
+ctc_old_ty(a, base, p1, p2, ar) :- ctc_local_old(a, od), ctc_ty(od, base, p1, p2, ar).
+ctc_old_ty(a, base, p1, p2, ar) :- ctc_alter(a, d, t, x), !ctc_local_old(a, _), !ctc_local_reset_before(a),
+    pgm_mig(d, r, m), ctc_prev_ty(r, m, t, x, base, p1, p2, ar).
 
 // ---- column definitions ---------------------------------------------------------------------------------------------
 // Tables are lib's pgm_target (folded, the last name part), columns its pgm_ident.
@@ -71,7 +124,7 @@ ctc_def(p, t, x) :- kind(p, "column_definition"), (within(p, s), kind(s, "create
     pgm_target(s, t), field(p, "name", n), pgm_ident(n, x).
 ctc_def(a, t, x) :- ctc_alter(a, _, t, x).
 // ctc_alter(a, d, t, x): ALTER COLUMN x [SET DATA] TYPE … on table t, in document d, outside a function body.
-.decl ctc_alter(a: node, d: number, t: symbol, x: symbol)
+.decl ctc_alter(a: node, d: doc, t: symbol, x: symbol)
 ctc_alter(a, d, t, x) :- kind(a, "alter_column"), child(a, k, _), kind(k, "keyword_type"), child(s, a, _),
     kind(s, "alter_table"), pgm_target(s, t), field(a, "name", n), pgm_ident(n, x), docof(a, d), !routine_body(a).
 // ctc_using(a): a has a USING clause that may change the values: anything but the column itself or one cast of it
@@ -90,19 +143,9 @@ ctc_plain_using(a) :- ctc_using_expr(a, e), ctc_unparen(e, f), ctc_is_col(a, f).
 ctc_plain_using(a) :- ctc_using_expr(a, e), ctc_unparen(e, c), kind(c, "cast"), child(c, f, 0), ctc_is_col(a, f).
 .decl ctc_is_col(a: node, f: node)  // f names a's own column
 ctc_is_col(a, f) :- ctc_alter(a, _, _, x), kind(f, "field"), field(f, "name", n), pgm_ident(n, x).
-// ctc_old(a, od): od is the latest definition of a's column before a, with no DROP COLUMN or RENAME COLUMN of that
-// name between them (a column dropped and re-added, or renamed into place, has a type the rule does not follow).
-.decl ctc_later(a: node, b: node)
-ctc_later(a, b) :- ctc_before(a, b), ctc_before(a, c), ctc_pos(b, r, mb, ob), ctc_pos(c, r, mc, oc),
-    (mb < mc ; mb = mc, ob < oc).
 .decl ctc_reset(r: node, t: symbol, x: symbol)
 ctc_reset(r, t, x) :- (kind(r, "drop_column") ; kind(r, "rename_column")), child(s, r, _), kind(s, "alter_table"),
     pgm_target(s, t), child(r, n, _), kind(n, "identifier"), pgm_ident(n, x).
-.decl ctc_cut(a: node, b: node)
-ctc_cut(a, b) :- ctc_before(a, b), ctc_alter(a, _, t, x), ctc_reset(r, t, x), ctc_pos(a, g, ma, oa),
-    ctc_pos(b, g, mb, ob), ctc_pos(r, g, mr, orr), (mb < mr ; mb = mr, ob < orr), (mr < ma ; mr = ma, orr < oa).
-.decl ctc_old(a: node, od: node)
-ctc_old(a, b) :- ctc_before(a, b), !ctc_later(a, b), !ctc_cut(a, b).
 
 // ---- types ----------------------------------------------------------------------------------------------------------
 // ctc_ty(p, base, p1, p2, arr): the type p gives: base name, its first and second modifier (-1 when absent), 1 when
@@ -141,26 +184,26 @@ ctc_desc(p, s) :- ctc_def(p, _, _), field(p, "custom_type", o), text(o, v), ctc_
     (ar = 1, s = cat(v, "[]") ; ar = 0, s = v).
 
 // ---- which changes rewrite --------------------------------------------------------------------------------------------
-// ctc_safe(od, a): from od's type to a's is binary coercible with a check PostgreSQL skips: the same type, a wider or
-// removed length or precision, VARCHAR to TEXT, TIMESTAMP to TIMESTAMPTZ and back (see above).
+// ctc_safe(a): from a's old type to a's new type is binary coercible with a check PostgreSQL skips: the same type, a
+// wider or removed length or precision, VARCHAR to TEXT, TIMESTAMP to TIMESTAMPTZ and back (see above).
 .decl ctc_widen(b: symbol)  // types whose length or precision may grow or go without a rewrite
 ctc_widen("varchar"). ctc_widen("numeric"). ctc_widen("timestamp"). ctc_widen("timestamptz"). ctc_widen("time").
 ctc_widen("interval"). ctc_widen("varbit"). ctc_widen("bit_varying").
-.decl ctc_safe(od: node, a: node)
-ctc_safe(od, a) :- ctc_old(a, od), ctc_ty(od, b, p1, p2, ar), ctc_ty(a, b, p1, p2, ar).
-ctc_safe(od, a) :- ctc_old(a, od), ctc_ty(od, b, _, _, ar), ctc_ty(a, b, -1, _, ar), ctc_widen(b).
-ctc_safe(od, a) :- ctc_old(a, od), ctc_ty(od, b, p1, p2, ar), ctc_ty(a, b, q1, p2, ar), ctc_widen(b), p1 >= 0, q1 >= p1.
-ctc_safe(od, a) :- ctc_old(a, od), ctc_ty(od, "varchar", _, _, ar), ctc_ty(a, "text", _, _, ar).
-ctc_safe(od, a) :- ctc_old(a, od), ctc_ty(od, b, _, _, ar), ctc_ty(a, c, _, _, ar), ctc_citext(b, c).
+.decl ctc_safe(a: node)
+ctc_safe(a) :- ctc_old_ty(a, b, p1, p2, ar), ctc_ty(a, b, p1, p2, ar).
+ctc_safe(a) :- ctc_old_ty(a, b, _, _, ar), ctc_ty(a, b, -1, _, ar), ctc_widen(b).
+ctc_safe(a) :- ctc_old_ty(a, b, p1, p2, ar), ctc_ty(a, b, q1, p2, ar), ctc_widen(b), p1 >= 0, q1 >= p1.
+ctc_safe(a) :- ctc_old_ty(a, "varchar", _, _, ar), ctc_ty(a, "text", _, _, ar).
+ctc_safe(a) :- ctc_old_ty(a, b, _, _, ar), ctc_ty(a, c, _, _, ar), ctc_citext(b, c).
 .decl ctc_citext(b: symbol, c: symbol)  // binary casts the citext extension declares
 ctc_citext("text", "citext"). ctc_citext("varchar", "citext"). ctc_citext("citext", "text").
-ctc_safe(od, a) :- ctc_old(a, od), ctc_ty(od, "timestamp", _, _, ar), ctc_ty(a, "timestamptz", _, _, ar).
-ctc_safe(od, a) :- ctc_old(a, od), ctc_ty(od, "timestamptz", _, _, ar), ctc_ty(a, "timestamp", _, _, ar).
-// ctc_rewrites(a, od): a's change from od's type rewrites the table: a USING clause, or a change that is not safe.
+ctc_safe(a) :- ctc_old_ty(a, "timestamp", _, _, ar), ctc_ty(a, "timestamptz", _, _, ar).
+ctc_safe(a) :- ctc_old_ty(a, "timestamptz", _, _, ar), ctc_ty(a, "timestamp", _, _, ar).
+// ctc_rewrites(a): a's change from its old type rewrites the table: a USING clause, or a change that is not safe.
 // A type the rule cannot read on either side is not judged.
-.decl ctc_rewrites(a: node, od: node)
-ctc_rewrites(a, od) :- ctc_old(a, od), ctc_using(a).
-ctc_rewrites(a, od) :- ctc_old(a, od), ctc_ty(od, _, _, _, _), ctc_ty(a, _, _, _, _), !ctc_safe(od, a).
+.decl ctc_rewrites(a: node)
+ctc_rewrites(a) :- ctc_has_old(a), ctc_using(a).
+ctc_rewrites(a) :- ctc_old_ty(a, _, _, _, _), ctc_ty(a, _, _, _, _), !ctc_safe(a).
 
 // The cases,
 // `upstream/postgres-migrations-practice/authored/column-type-change-rewrites/`, read as

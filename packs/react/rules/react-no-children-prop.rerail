@@ -1,4 +1,5 @@
 .policy "react-no-children-prop" revision 2
+.engine "0.3.0"
 .description "Nest children between JSX tags, or pass them as extra createElement arguments, instead of passing a children prop."
 .language typescript
 .mode steer

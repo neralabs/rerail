@@ -1,4 +1,5 @@
 .policy "ruff-f505-percent-format-missing-argument" revision 2
+.engine "0.3.0"
 .description "Supply a value for every %(key) placeholder in a %-format string; a missing key raises KeyError at run time."
 .language python
 .mode steer

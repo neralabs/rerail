@@ -1,4 +1,5 @@
 .policy "ruff-d103-undocumented-public-function" revision 3
+.engine "0.3.0"
 .description "Document each public Python function with a docstring describing its behavior, arguments and return value."
 .language python
 .mode steer

@@ -444,15 +444,17 @@ describe("rerail install --root", () => {
     await writeFile(`${store}-wal`, "cached");
     await writeFile(`${store}.collection.lock`, "");
     // The engine's segments, in folders beside the store.
-    const segments = [".frames", ".memo", ".objects"].map(suffix => `${store}${suffix}`);
+    const segments = [".frames", ".memo", ".objects", ".atoms", ".facts", ".files.cookies"].map(suffix => `${store}${suffix}`);
     for (const folder of segments) {
       await mkdir(folder);
       await writeFile(join(folder, "1.seg"), "cached");
     }
+    // The file observer's own store.
+    await writeFile(`${store}.files`, "observed");
     await writeFile(join(dirname(store), "beside.txt"), "not Rerail's to delete");
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", store);
     const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const deleted = [join(plain, ".rerail"), join(linked, ".rerail", "sessions"), backup, cache, store, `${store}-wal`, `${store}.collection.lock`, ...segments];
+    const deleted = [join(plain, ".rerail"), join(linked, ".rerail", "sessions"), backup, cache, store, `${store}-wal`, `${store}.collection.lock`, `${store}.files`, ...segments];
 
     expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
     expect(output.mock.calls.join("")).toContain(`Would delete ${join(plain, ".rerail", "sessions")}`);

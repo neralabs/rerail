@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import semver from "semver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { changesPackage, coreChanges, lockChangesCore, matrixChanges, publishRetryRefusal, retrySummary, shipsWithCore } from "../../scripts/release/core-paths.mjs";
-import { admitsRefusingCore, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
+import { admitsRefusingCore, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
 import { RELEASE_NOTE_WORDS, releaseNoteRefusal } from "../../scripts/release/release-notes.mjs";
 import { compareVersions, distTagReport, nextTrails, parseDistTagList, parseExpectation, publishRefusal, raiseNext, readDistTagsOrNone, releaseChannel } from "../../scripts/release/dist-tags.mjs";
 import { linkFolder } from "../support/platform/links.ts";
@@ -813,12 +813,20 @@ describe("shippedRuleKeys", () => {
   // 0.1.5 fails here until RULE_KEY_SINCE names the release that first reads it.
   it("names the release that first reads each ast rule key added after 0.1.5", () => {
     const readSince015 = ["pattern", "kind", "regex", "nthChild", "all", "any", "not", "matches", "inside", "has", "precedes", "follows", "compare", "count", "resolves", "value", "arguments", "binds", "parse", "capture", "formatArgs", "layout", "calls", "embedded", "host", "importTarget"];
-    const source = readFileSync(join(ROOT, "native/src/code_rule_dsl/compile/ast_rule.rs"), "utf8");
+    const source = readFileSync(join(ROOT, "native/crates/rules_base/src/code_rule_dsl/compile/ast_rule.rs"), "utf8");
     // The first list is the product's; the second, under cfg(test), adds a test-only key.
     const list = /const AST_RULE_KEYS: &\[&str\] = &\[([^\]]*)\];/u.exec(source);
     expect(list).not.toBeNull();
     const keys = [...list[1].matchAll(/"([^"]+)"/gu)].map((match) => match[1]);
     expect(keys).toEqual(expect.arrayContaining(readSince015));
     expect([...RULE_KEY_SINCE.keys()].toSorted()).toEqual(keys.filter((key) => !readSince015.includes(key)).toSorted());
+  });
+});
+
+describe("setRustEngineVersion", () => {
+  it("updates CURRENT in engine_version.rs to the release triple", () => {
+    const source = readFileSync(join(ROOT, RUST_ENGINE_VERSION_FILE), "utf8");
+    const updated = setRustEngineVersion(source, "0.4.2-next.1");
+    expect(updated).toContain('pub const CURRENT: &str = "0.4.2";');
   });
 });

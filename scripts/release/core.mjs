@@ -234,6 +234,23 @@ export function setPluginVersion(text, version) {
   return text.replace(/^( {2}"version": ")[^"]*(")/mu, `$1${version}$2`).replace(/@neralabs\/rerail@\d[^\s`]*/gu, `@neralabs/rerail@${version}`);
 }
 
+/** The Rust source file whose `CURRENT` constant states the `.rerail` engine version (decision 0798). */
+export const RUST_ENGINE_VERSION_FILE = "native/crates/rr/src/code_rule_dsl/logic/rr/lower/engine_version.rs";
+
+/**
+ * `RUST_ENGINE_VERSION_FILE`'s text with `CURRENT` set to `version`'s `<major>.<minor>.<patch>` release triple.
+ */
+export function setRustEngineVersion(text, version) {
+  const parsed = semver.parse(version);
+  if (parsed === null) throw new Error(`setRustEngineVersion: invalid version ${version}`);
+  const triple = `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+  const updated = text.replace(/^(pub const CURRENT: &str = ")[^"]*(";)/mu, `$1${triple}$2`);
+  if (updated === text && !text.includes(`pub const CURRENT: &str = "${triple}";`)) {
+    throw new Error(`${RUST_ENGINE_VERSION_FILE} has no CURRENT constant to set`);
+  }
+  return updated;
+}
+
 /**
  * Whether core `version` may be tagged for release, given the `v*` tags that exist: it must not be tagged yet and must
  * be later than every released version, so a version moved backwards by mistake is never published. Returns the
@@ -266,12 +283,14 @@ export const HELD_OFF_SINCE = "0.1.5";
  */
 export const LANGUAGE_SINCE = new Map([
   ["java", "0.1.5"],
-  ...["c", "cpp", "csharp", "css", "eslint-directive", "go", "html", "json", "markdown", "python-format", "rr"].map((id) => [id, "0.2.0"]),
+  ...["c", "cpp", "csharp", "css", "eslint-directive", "go", "html", "json", "kotlin", "markdown", "python-format", "regex", "rr", "scala", "swift"].map((id) => [id, "0.2.0"]),
+  // UglyKL kernels (`.uglykl`), read with the C parser as a language of their own: after 0.2.2.
+  ["uglykl", "0.2.3"],
 ]);
 
 /**
  * The first core release that reads each ast rule key added after 0.1.5 (`AST_RULE_KEYS` in
- * native/src/code_rule_dsl/compile/ast_rule.rs): an older core refuses a rule document whose ast rule uses it.
+ * native/crates/rules_base/src/code_rule_dsl/compile/ast_rule.rs): an older core refuses a rule document whose ast rule uses it.
  */
 export const RULE_KEY_SINCE = new Map([
   ["filePath", "0.2.0"],

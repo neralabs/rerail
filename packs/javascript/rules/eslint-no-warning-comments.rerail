@@ -1,4 +1,5 @@
 .policy "eslint-no-warning-comments" revision 5
+.engine "0.3.0"
 .description "Remove comments that start with TODO, FIXME or XXX; track unfinished work in an issue instead."
 .language typescript
 .mode steer
@@ -26,10 +27,10 @@ names_this_rule(c) :- eslint_directive(c), js_comment(c, _, v), match("[\\s\\S]*
 // warn_term(t, re): ESLint's convertToRegExp, as a whole-text match: the term with regex characters escaped,
 // \b on a word-character end, and at "start" only spaces and decoration before it.
 //   "todo" at start → (?i)[\s]*todo\b[\s\S]*        "!fix" anywhere → (?i)[\s\S]*!fix[\s\S]*
-.decl warn_term(t: symbol, re: symbol)
+.decl warn_term(t: symbol, re: symbol) staged
 warn_term(t, cat("(?i)", cat(lead, cat(@replace_all(t, "([-|\\\\{}()\\[\\]^$+*?.])", "\\${1}"), cat(tail, "[\\s\\S]*"))))) :-
     term(t), lead(t, lead), (match("[\\s\\S]*\\w", t), tail = "\\b" ; !match("[\\s\\S]*\\w", t), tail = "").
-.decl term(t: symbol)
+.decl term(t: symbol) staged
 term(t) :- option_item("terms", _, t).
 term(t) :- !option_item("terms", _, _), (t = "todo" ; t = "fixme" ; t = "xxx").
 .decl lead(t: symbol, l: symbol)  // what may come before the term
@@ -45,5 +46,5 @@ decoration(@replace_all(s, "([-\\\\\\]^])", "\\${1}")) :- s = join x by i sep ""
 shown_text(c, w) :- words(c, w), strlen(w) <= 40.
 shown_text(c, cat(P, "...")) :- words(c, w), strlen(w) > 40, match("(?<P>.{0,40})(?: .*)?", w).
 shown_text(c, "...") :- words(c, w), strlen(w) > 40, !match(".{0,40}(?: .*)?", w).  // a first word over 40
-.decl words(c: node, w: symbol)
+.decl words(c: node, w: symbol) no_inline
 words(c, @replace_all(@replace_all(v, "^\\s+|\\s+$", ""), "\\s+", " ")) :- js_comment(c, _, v).

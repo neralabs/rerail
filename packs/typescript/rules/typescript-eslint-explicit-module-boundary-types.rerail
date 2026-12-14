@@ -1,4 +1,5 @@
 .policy "typescript-eslint-explicit-module-boundary-types" revision 2
+.engine "0.3.0"
 .description "Declare return and parameter types on exported TypeScript functions and public class methods; the module's API then doesn't depend on inference."
 .language typescript
 .mode steer
@@ -17,7 +18,7 @@
 // name's declaration in the module and anything assigned to it), arrays, objects, and classes' members that are
 // not private. A function an exported function only returns is checked as well. Typed places, constructors and
 // setters, and the higher-order and `as const` cases are excused as in explicit-function-return-type.
-.violation explicit_module_boundary_types(at: loc, msg: symbol) code "@typescript-eslint/explicit-module-boundary-types"
+.violation explicit_module_boundary_types(at: place, msg: symbol) code "@typescript-eslint/explicit-module-boundary-types"
     "{msg}"
     suppress eslint "@typescript-eslint/explicit-module-boundary-types"
 explicit_module_boundary_types(h, "Add an explicit return type to this exported function.") :-
@@ -42,7 +43,7 @@ checked(d) :- checked(i), (kind(i, "identifier") ; kind(i, "shorthand_property_i
 checked(d) :- checked(a), kind(a, "array"), child(a, e, _), deparen(e, d).
 checked(d) :- checked(o), kind(o, "object"), child(o, p, _), kind(p, "pair"), field(p, "value", v), deparen(v, d).
 checked(m) :- checked(o), kind(o, "object"), child(o, m, _), (kind(m, "method_definition") ; kind(m, "shorthand_property_identifier")).
-checked(m) :- checked(c), (kind(c, "class_declaration") ; kind(c, "class") ; kind(c, "abstract_class_declaration")),
+checked(m) :- checked(c), kind(c, kk_1), ks_10f79e_1(kk_1),
     field(c, "body", b), child(b, m, _), class_member(m), !private_member(m).
 checked(d) :- checked(m), kind(m, "public_field_definition"), field(m, "value", v), deparen(v, d).
 checked(d) :- checked(l), (kind(l, "lexical_declaration") ; kind(l, "variable_declaration")), child(l, d, _),
@@ -62,7 +63,7 @@ returned_by(f, g) :- fn_value(f), estree_parent(f, g), kind(g, "arrow_function")
 // parameters and catch bindings are not followed. A name used inside a function (a class field's value) sits in
 // another scope and is not followed either. m is the module's document: a name is followed in its own file only
 // (decision 0652: keyed by the name alone, every file's exports met every file's declarations of that name).
-.decl followed(m: number, x: symbol, d: node)
+.decl followed(m: doc, x: symbol, d: node)
 followed(m, x, d) :- module_site(x, s), docof(s, m), site_node(s, d).
 followed(m, x, d) :- module_site(x, s), docof(s, m), kind(a, "assignment_expression"), field(a, "left", l), deparen(l, i),
     kind(i, "identifier"), ref_site(i, s), field(a, "right", r), deparen(r, d).
@@ -71,8 +72,7 @@ module_site(x, s) :- kind(p, "program"), decl_site(p, x, s, f, "value"), f != "i
 // site_node(s, d): the definition's node: the declarator, or the function or class; a destructured name's
 // declarator.
 .decl site_node(s: node, d: node)
-site_node(s, s) :- module_site(_, s), (kind(s, "variable_declarator") ; kind(s, "function_declaration") ;
-    kind(s, "generator_function_declaration") ; kind(s, "class_declaration") ; kind(s, "abstract_class_declaration")).
+site_node(s, s) :- module_site(_, s), kind(s, kk_2), ks_10f79e_2(kk_2).
 site_node(s, d) :- module_site(_, s), !kind(s, "variable_declarator"), nearest(s, d, "variable_declarator").
 .decl in_function(i: node)
 in_function(i) :- kind(i, k), (k = "identifier" ; k = "shorthand_property_identifier"), inside(i, _, function_kind).
@@ -130,3 +130,9 @@ fn_param(f, p, p) :- params_checked(f), field(f, "parameter", p).
 .decl any_typed(a: node)
 any_typed(a) :- !option("allowArgumentsExplicitlyTypedAsAny", "true"), field(a, "type", t), child(t, w, _),
     type_child(w, y), kind(y, "predefined_type"), text(y, "any").  // `a: (any)` too
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_10f79e_1(k: symbol)
+ks_10f79e_1("class_declaration"). ks_10f79e_1("class"). ks_10f79e_1("abstract_class_declaration").
+.decl ks_10f79e_2(k: symbol)
+ks_10f79e_2("variable_declarator"). ks_10f79e_2("function_declaration"). ks_10f79e_2("generator_function_declaration"). ks_10f79e_2("class_declaration"). ks_10f79e_2("abstract_class_declaration").

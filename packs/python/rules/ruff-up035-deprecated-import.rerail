@@ -1,4 +1,5 @@
 .policy "ruff-up035-deprecated-import" revision 2
+.engine "0.3.0"
 .description "Import names from the module that now provides them instead of a deprecated location, such as collections.abc rather than collections or typing."
 .language python
 .mode steer
@@ -24,13 +25,11 @@
 .violation UP035(at: node, key: node, msg: symbol) code "UP035" "{msg}"
     suppress ruff "UP035"
 UP035(i, k, msg) :- up035_hit(i, a, x, c, g), move_says(c, _, _, s),
-    (contains("$NAME", s), k = a ; !contains("$NAME", s), k = i, !up035_later(i, c, g)),
+    (contains("$NAME", s), k = a ; !contains("$NAME", s), k = i, up035_min_len(i, g, ml), strlen(c) = ml),
     msg = @replace_all(@replace_all(s, "\\$NAME", x), "\\$LOWER", @lower(x)).
 // up035_hit(i, a, x, c, g): statement i imports x (alias a) that clause c, of move g, reports at the target.
 .decl up035_hit(i: node, a: node, x: symbol, c: symbol, g: symbol)
 up035_hit(i, a, x, c, g) :- from_stmt(i, m), from_name(i, a, x, _), moved(m, x, c), move_says(c, lo, hi, _),
     target_minor(t), lo <= t, t <= hi, match("(?<g>.*?)(?:-[0-9]+)?", c).
-// up035_later(i, c, g): another clause of move g in statement i starts at no version (its id is shorter): its
-// message speaks for the move.
-.decl up035_later(i: node, c: symbol, g: symbol)
-up035_later(i, c, g) :- up035_hit(i, _, _, c, g), up035_hit(i, _, _, c2, g), strlen(c2) < strlen(c).
+.decl up035_min_len(i: node, g: symbol, ml: number)
+up035_min_len(i, g, ml) :- up035_hit(i, _, _, _, g), ml = min l : { up035_hit(i, _, _, c2, g), l = strlen(c2) }.

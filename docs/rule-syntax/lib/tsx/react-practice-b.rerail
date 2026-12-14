@@ -75,8 +75,7 @@ rp_hook_call(w, x, h) :- rp_inner(w, e), rp_hook_call(e, x, h).
 
 // ---- wrappers ----------------------------------------------------------------------------------------------------
 .decl rp_inner(w: node, e: node)
-rp_inner(w, e) :- kind(w, k), (k = "parenthesized_expression" ; k = "as_expression" ; k = "satisfies_expression" ;
-    k = "non_null_expression"), child(w, e, i), !kind(e, "comment"),
+rp_inner(w, e) :- kind(w, k), ks_be291a_1(k), child(w, e, i), !kind(e, "comment"),
     count : { child(w, o, j), j < i, !kind(o, "comment") } = 0.
 
 // ---- state -------------------------------------------------------------------------------------------------------
@@ -92,3 +91,7 @@ rp_after_comma(p) :- child(ap, p, _), kind(ap, "array_pattern"), node(_, p, _, p
 .decl rp_child_between(ap: node, at: number, ps: number)
 rp_child_between(ap, at, ps) :- slot_comma(ap, at), child(ap, c, _), node(_, c, _, cs, _), cs > at, child(ap, p, _),
     node(_, p, _, ps, _), cs < ps.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_be291a_1(k: symbol)
+ks_be291a_1("parenthesized_expression"). ks_be291a_1("as_expression"). ks_be291a_1("satisfies_expression"). ks_be291a_1("non_null_expression").

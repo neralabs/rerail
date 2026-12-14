@@ -1,4 +1,5 @@
 .policy "ruff-pyi042-snake-case-type-alias" revision 2
+.engine "0.3.0"
 .description "Name type aliases in CamelCase so they read as types and are not mistaken for ordinary variables."
 .language python
 .mode steer

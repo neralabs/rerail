@@ -1,4 +1,5 @@
 .policy "bandit-b502-ssl-with-bad-version" revision 2
+.engine "0.3.0"
 .description "Don't select SSLv2, SSLv3, TLS 1.0 or TLS 1.1 when configuring ssl or pyOpenSSL connections; these protocol versions are broken."
 .language python
 .mode steer

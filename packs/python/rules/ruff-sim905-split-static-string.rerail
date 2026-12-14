@@ -1,4 +1,5 @@
 .policy "ruff-sim905-split-static-string" revision 2
+.engine "0.3.0"
 .description "Use a list literal instead of calling split() or rsplit() on a string literal; the result is known in advance."
 .language python
 .mode steer

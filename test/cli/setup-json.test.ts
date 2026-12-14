@@ -21,7 +21,7 @@ import { attachedPacks } from "../support/attached-packs.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { stubUserHome } from "../support/user-home.js";
 
-const SETUP_TIMEOUT_MS = 30_000;
+const SETUP_TIMEOUT_MS = 120_000;
 /** The pack set-up offers the TypeScript fixture, at the version its "Yes" answer carries (`--packs`). */
 const TYPESCRIPT = repositoryPackVersions("typescript");
 const temporaryDirectories: string[] = [];

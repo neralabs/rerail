@@ -1,8 +1,9 @@
 .policy "rerail-generator-placement" revision 2
+.engine "0.3.0"
 .description "Keep scripts in packs or the engine sources that write committed files under scripts/generate, not beside their output; fixtures, upstream oracles and tests are exempt."
 .language python
 .mode steer
-.scope include "packs/**/*.py", "native/src/**/*.py"
+.scope include "packs/**/*.py", "native/src/**/*.py", "native/crates/*/src/code_rule_dsl/**/*.py", "native/crates/*/src/content_store/**/*.py", "native/crates/*/src/git_access/**/*.py", "native/crates/*/src/tree_watch/**/*.py"
 .scope exclude "packs/*/upstream/**", "**/fixtures/**", "**/*.test.*", "**/*.spec.*", "**/test_*.py", "**/*_test.py"
 // rerail-generator-placement for Python scripts (the JavaScript policy, rerail-generator-placement.rerail, says
 // why). A write is reported at the call; the receiver may be any expression, parenthesised ones included:
@@ -20,9 +21,13 @@ GENERATOR_BESIDE_OUTPUT(c) :- kind(c, "call"), field(c, "function", f), text(f, 
 
 // write_mode(a): an argument that opens for writing: a string mode with w, a or x (one prefix letter at most),
 // or `mode=` such a string.
+.decl open_arg(a: node)
+open_arg(a) :- kind(c, "call"), field(c, "function", f), text(f, t),
+    (glob("{open,io.open,codecs.open}", t) ; suffix(".open", t)),
+    field(c, "arguments", args), child(args, a, _).
 .decl write_mode(a: node)
-write_mode(a) :- kind(a, "string"), match("[rRbB]?['\"][rbt+]*[wax][rbt+]*['\"]", a).
-write_mode(a) :- kind(a, "keyword_argument"), match("mode\\s*=\\s*[rRbB]?['\"][rbt+]*[wax](?s:.*)", a).
+write_mode(a) :- open_arg(a), kind(a, "string"), match("[rRbB]?['\"][rbt+]*[wax][rbt+]*['\"]", a).
+write_mode(a) :- open_arg(a), kind(a, "keyword_argument"), match("mode\\s*=\\s*[rRbB]?['\"][rbt+]*[wax](?s:.*)", a).
 
 .test writes_are_reported exactly
     .fixture "packs/python/candidates/build.py" ```

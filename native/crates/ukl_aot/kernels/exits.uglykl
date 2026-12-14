@@ -1,0 +1,117 @@
+// A test kernel of rerail-ukl-aot (decision 0567 step 3): each thread's value through the exits and stores whose Rust
+// was once wrong where lanes part, each shape once, as the delta operations' programs (decision 0736) met them on the
+// CPU device.
+//
+// - `find`: lanes that return in a loop's rounds, each at its own, and a return after the loop of the rest only
+//   (`state_owner`'s: the `return NONE` after its loop was every lane's).
+// - `vput`: a written parameter shifted in its loop's step, the lanes whose value is short already out of the loop
+//   and reading it after (`sk_vput`'s: the step's shift reached them, and their last byte was 0).
+// - `item`: a structure's first member assigned from a call (`scan_item`'s `it.x = text_in(..)`: the item's flags
+//   were written from past the text's bytes).
+// - `emit`: a store of one value under `b != 0 && lid == 0`, where `b` is unset in a counting pass (`sk_group_emit`'s:
+//   the store ran there, through the unset address).
+// - `take`: a `continue` of one value (the group's table and key), run by the one lane under `lid == 0`
+//   (`sk_few_remove`'s: the lane went on to the rest of the body, and took a count from an entry of another key).
+
+#include <ukl/backend.h>
+
+typedef struct ExitsArgs { uint32_t n, m, pad1, pad2; } ExitsArgs;
+UKL_REFLECT_STRUCT(ExitsArgs, n, m, pad1, pad2)
+
+#define EXITS_NONE 0xFFFFFFFFu
+
+// The first of table `t`'s `m` entries that is `x`, or NONE.
+UKL_INLINE uint32_t find(UKL_GLOBAL const uint32_t* t, uint32_t m, uint32_t x)
+{
+    for (uint32_t k = 0u; k < m; k++)
+        if (t[k] == x) return k;
+    return EXITS_NONE;
+}
+
+// `v` as a varint at byte `at` of `b`, when `b` is set: where it ends.
+UKL_INLINE uint32_t vput(UKL_GLOBAL uint8_t* b, uint32_t at, uint64_t v)
+{
+    for (; v >= 0x80u; v >>= 7) {
+        if (b != 0) b[at] = (uint8_t)(v | 0x80u);
+        at++;
+    }
+    if (b != 0) b[at] = (uint8_t)v;
+    return at + 1u;
+}
+
+typedef struct Span { uint32_t at, end, flag; } Span;
+typedef struct Item { Span x; uint32_t want, to; } Item;
+
+UKL_INLINE Span span(uint32_t at, uint32_t end)
+{
+    Span s;
+    s.at = at;
+    s.end = end;
+    s.flag = 0u;
+    return s;
+}
+
+// Value `x`'s item: none wanted for a multiple of 3, else its span.
+UKL_INLINE Item item(uint32_t x)
+{
+    Item it;
+    it.want = 1u;
+    it.to = x;
+    if (x % 3u == 0u) {
+        it.want = 0u;
+        it.x = span(0u, 0u);
+        return it;
+    }
+    it.x = span(x, x + 5u);
+    return it;
+}
+
+// Two bytes at `at` of `b` by the group's first thread, when `b` is set; their length, counted or written.
+UKL_INLINE uint32_t emit(UKL_GLOBAL uint8_t* b, uint32_t at, uint32_t lid, uint32_t x)
+{
+    if (b != 0 && lid == 0u) {
+        b[at] = 7u;
+        b[at + 1u] = (uint8_t)x;
+    }
+    return 2u;
+}
+
+// Key `x`'s count in the `m` pairs (key, count) at `t` taken down by one: the count left, or -1 where it has none.
+UKL_INLINE int32_t take(UKL_GLOBAL uint32_t* t, uint32_t m, uint32_t x)
+{
+    for (uint32_t k = 0u; k < m; k++) {
+        if (t[2u * k] != x) continue;
+        if (t[2u * k + 1u] == 0u) return -1;
+        t[2u * k + 1u] -= 1u;
+        return (int32_t)t[2u * k + 1u];
+    }
+    return -1;
+}
+
+UKL_DEFINE_KERNEL(exits, exits_lanes,
+               RWBUFFER, uint32_t,  in,    "[args.n]",
+               RWBUFFER, uint32_t,  tab,   "[args.m]",
+               RWBUFFER, uint32_t,  pairs, "[2 * args.m * args.n]",
+               RWBUFFER, uint8_t,   bytes, "[16 * args.n]",
+               RWBUFFER, uint32_t,  out,   "[4 * args.n]",
+               ARGS,     ExitsArgs, args,  ,
+               GID0,     uint32_t,  i,     ,
+               LID0,     uint32_t,  lid,   ,
+               TGID0,    uint32_t,  g,     )
+{
+  if(i>=args.n)return;
+  uint32_t x=in[i];
+  out[4u*i]=find(tab,args.m,x);
+  uint64_t v=(uint64_t)x*977u;
+  uint32_t len=vput(0,0u,v);
+  uint32_t end=vput(bytes,16u*i,v);
+  out[4u*i+1u]=len*100u+(end-16u*i);
+  Item it=item(x);
+  out[4u*i+2u]=it.want+2u*(it.x.end-it.x.at)+16u*it.x.flag+64u*it.to;
+  uint32_t first=i-lid;
+  uint32_t n2=emit(0,0u,lid,x);
+  n2+=emit(bytes,16u*first+10u,lid,x);
+  int32_t r=-2;
+  if(lid==0u)r=take(pairs+2u*args.m*g,args.m,(5u*g+3u)%args.m);
+  out[4u*i+3u]=(uint32_t)r+n2;
+}

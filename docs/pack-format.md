@@ -104,11 +104,12 @@ packs/<id>/
   request also has each released core from 0.1.5 load the pack, so a rule an older core refuses for any other reason
   (a library relation it lacks, say) raises the range too; the pack validation reads only the maps. Before it tags a
   pack, the release run has every published core the range admits load the tarball, and publishes nothing they refuse.
-- **`rerail.core`** (optional, `{ "rerail": { "core": "0.2.3" } }`): the first core release whose engine runs the
+- **`rerail.core`** (optional, `{ "rerail": { "core": "0.3.0" } }`): the first core release whose engine runs the
   pack's rules written in `.rerail` as they are written, when that is later than the release that first reads one. A
-  rule that reads a library relation or an engine feature newer than that says so here, and one that offers fixes,
+  rule that reads a library relation or an engine feature newer than that says so here, one that offers fixes,
   names a linter's comments, reads tool calls or has `parts` needs at least 0.2.3 (`RERAIL_RULE_FEATURES_SINCE`;
-  check 5 holds the pack to it). Core never reads the field: it is a floor for the core range, as the releases above
+  check 5 holds the pack to it), and `rerail.core` must be at least as new as the highest `.engine` version declared by
+  any `.rerail` rule in the pack (0.3.0 from Rerail 0.3.0 on; decision 0798). Core never reads the field: it is a floor for the core range, as the releases above
   are, so once core is at that release the pack validation fails a range that admits an older core, and the Release
   pull request raises it. Until then the range stays, so a checkout's own core still loads the pack.
 - **`files`**: the pack and its licence records. Validation material never reaches npm.
@@ -292,8 +293,10 @@ share.
 
 A rule may be a `.rerail` file instead of a JSON document: `"document": "rules/<id>.rerail"`. The file is the
 rule. Its `.policy` id is its file name and the entry's `id`. Core asks the engine to read it, with every file it
-includes, and takes from it what it says: its revision, `.description`, `.mode`, `.language`, `.scope`, the
-violation codes it reports, the options its rules read and each violation's `suppress` and `fix` lines. `pack.json`
+includes, and takes from it what it says: its revision, optional `.engine "<semver>"` target version, `.description`,
+`.mode`, `.language`, `.scope`, the violation codes it reports, the options its rules read and each violation's
+`suppress` and `fix` lines. A `.rerail` file whose `.engine` version is newer than the running engine is refused; one
+written for an older engine warns without blocking. `pack.json`
 restates none of it; `title`, `group`, `mode`, `on`, `heldOff`, `examples` and `dimensions` are given there as for
 every rule. A rule that reads files is a code rule; one that reads the coding agent's tool calls (`.scope
 tool_calls`) is a conversation rule (below).

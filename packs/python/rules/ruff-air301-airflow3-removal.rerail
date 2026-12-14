@@ -1,4 +1,5 @@
 .policy "ruff-air301-airflow3-removal" revision 2
+.engine "0.3.0"
 .description "Replace or remove the APIs, arguments and context keys that Airflow 3 removed, so the code keeps working after the upgrade."
 .language python
 .mode steer

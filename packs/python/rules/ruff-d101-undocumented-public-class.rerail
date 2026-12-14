@@ -1,4 +1,5 @@
 .policy "ruff-d101-undocumented-public-class" revision 3
+.engine "0.3.0"
 .description "Give each public Python class a docstring that explains what it represents and how to use it."
 .language python
 .mode steer

@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/dynrx.rerail",
+      "content": ".decl bad(n: node, name: symbol)\nbad(n, name) :- kind(n, \"comment\"), target(name), match(cat(\".*\\\\b\", name, \"\\\\b.*\"), n).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/staticrx.rerail",
+      "content": ".decl ok(n: node, name: symbol)\nok(n, name) :- kind(n, \"comment\"), match(\".*\\\\b(?<w>[A-Za-z_]+)\\\\b.*\", n), text(w, name), target(name).\n"
+    }
+  ]
+}

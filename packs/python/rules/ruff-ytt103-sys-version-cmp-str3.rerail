@@ -1,4 +1,5 @@
 .policy "ruff-ytt103-sys-version-cmp-str3" revision 3
+.engine "0.3.0"
 .description "Compare sys.version_info to a tuple instead of comparing sys.version to a string; string order misjudges a two-digit minor version."
 .language python
 .mode steer

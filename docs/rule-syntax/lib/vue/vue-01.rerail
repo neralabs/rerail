@@ -38,13 +38,13 @@
 #include "vue/component.rerail"
 
 .decl vjs(n: node)
-vjs(n) :- guest(d, _, _, "javascript"), doc_role(d, "program"), docof(n, d), !vvalued("vue-01: no value").
+vjs(n) :- parsed(r, "javascript", p), kind(r, "component"), (n = p ; within(n, p)), !vvalued("vue-01: no value").
 .decl vts(n: node)
-vts(n) :- guest(d, _, _, "typescript"), doc_role(d, "program"), docof(n, d), !vvalued("vue-01: no value").
+vts(n) :- parsed(r, "typescript", p), kind(r, "component"), (n = p ; within(n, p)), !vvalued("vue-01: no value").
 .decl vvalued(x: symbol)
 vvalued(x) :- value(_, x), x = "vue-01: no value".
 .decl vview_root(p: node)
-vview_root(p) :- doc_role(d, "program"), doc_root(d, p).
+vview_root(p) :- kind(r, "component"), (parsed(r, "javascript", p) ; parsed(r, "typescript", p)).
 
 .decl vblock(n: node, se: node)
 vblock(n, se) :- host_node(n, h), kind(h, "raw_text"), child(se, h, _), kind(se, "script_element").
@@ -56,7 +56,7 @@ vtop(e, s) :- vview_root(p), child(p, e, _), vblock(e, se), child(se, t, 0), (vs
 vin_script(n) :- vblock(n, _).
 vin_setup(n) :- vblock(n, se), child(se, t, 0), vscript_setup(t).
 // The program's file is its root's host node's document (by node: guest rows join two documents, decision 0652).
-vsetup_doc(d) :- doc_role(d, "program"), doc_root(d, r), host_node(r, x), docof(x, h), kind(se, "script_element"),
+vsetup_doc(d) :- vview_root(r), docof(r, d), host_node(r, x), docof(x, h), kind(se, "script_element"),
     docof(se, h), child(se, t, 0), vscript_setup(t).
 vcomp(o) :- vtop(e, "false"), kind(e, "export_statement"), field(e, "value", w), deparen(w, o), kind(o, "object").
 vmacro_site(c) :- vtop(st, "true"), (kind(st, "lexical_declaration") ; kind(st, "variable_declaration")),
@@ -64,8 +64,8 @@ vmacro_site(c) :- vtop(st, "true"), (kind(st, "lexical_declaration") ; kind(st, 
 vmacro_site(c) :- vtop(st, "true"), kind(st, "expression_statement"), child(st, w, 0), deparen(w, c).
 
 // vlater_setter orders by `earlier`, which has no row over the view: the same order by line and column.
-vlater_setter(c, p, x) :- vaccessor(c, p, x, "set"), vaccessor(c, q, x, "set"), line(q, lq), line(p, lp),
-    (lq < lp ; lq = lp, col(q, cq), col(p, cp), cq < cp).
+vlater_setter(c, p, x) :- vaccessor(c, p, x, "set"), vaccessor(c, q, x, "set"), node_line_number(q, lq), node_line_number(p, lp),
+    (lq < lp ; lq = lp, node_start_column(q, cq), node_start_column(p, cp), cq < cp).
 
 // A kind read into a variable and compared inside a disjunction, `kind(p, k), (k = "a" ; k = "b")`, is not named in
 // the guest's grammar (one comparison, `k = "a"`, is), so it holds of no view node. tsx/names' destructured names are

@@ -150,37 +150,85 @@ rerail_simd8::dispatch! {
     fn stage1_best(src: &[u8]) -> Vec<Masks> = stage1, on stage1_on;
 }
 
-/// The text's masks (stage 1), for the parser's scans (stage 2).
-pub struct Blocks<'s> {
-    src: &'s [u8],
-    m: Vec<Masks>,
+const LUT128_LO: [u8; 128] = {
+    let mut t = [0u8; 128];
+    let mut b = 0usize;
+    while b < 128 {
+        let c = LO[b & 15] & HI[b >> 4];
+        let is_blank = c & C_BLANK != 0;
+        let is_lt = b == b'<' as usize;
+        let is_gt = b == b'>' as usize;
+        let is_dq = b == b'"' as usize;
+        let is_q = b == b'\'' as usize;
+        let is_eq = b == b'=' as usize;
+        let is_aval = is_lt || is_gt || is_dq || is_q || is_eq || is_blank;
+        let is_aname = is_aval || b == b'/' as usize;
+        let is_dot = b == b'.' as usize;
+        let mut m = 0u8;
+        if is_lt || b == b'{' as usize || b == b'}' as usize || b == b'\n' as usize || b == b'\r' as usize { m |= 1 << TEXT; }
+        if is_blank { m |= 1 << BLANK; }
+        if c & C_NAME != 0 { m |= 1 << NAME; }
+        if is_aname { m |= 1 << ANAME; }
+        if is_aval { m |= 1 << AVALUE; }
+        if is_aname || is_dot || b == b':' as usize { m |= 1 << DVALUE; }
+        if is_aname || b == b']' as usize { m |= 1 << DINNER; }
+        if is_aname || is_dot { m |= 1 << MODIFIER; }
+        t[b] = m;
+        b += 1;
+    }
+    t
+};
+
+const LUT128_HI: [u8; 128] = {
+    let mut t = [0u8; 128];
+    t[b'<' as usize] = 1 << (LT - 8);
+    t[b'>' as usize] = 1 << (GT - 8);
+    t[b'"' as usize] = 1 << (DQUOTE - 8);
+    t[b'\'' as usize] = 1 << (QUOTE - 8);
+    t
+};
+
+fn stage1_wide(src: &[u8]) -> Vec<Masks> {
+    let n_blocks = src.len() / 64;
+    let total = src.len().div_ceil(64);
+    if n_blocks >= 4 {
+        let mut out = vec![[0u64; MASKS]; total];
+        if rerail_simd8::slice::try_stage1_ascii128_masks_u16(&mut out[..n_blocks], src, &LUT128_LO, &LUT128_HI, 1u16 << HIGH) {
+            let at = n_blocks * 64;
+            if at < src.len() {
+                let mut b = [0u8; 64];
+                let n = src.len() - at;
+                b[..n].copy_from_slice(&src[at..]);
+                let mut m = unsafe { masks::<rerail_simd8::Vector>(&b) };
+                let past = !0u64 << n;
+                m[BLANK] &= !past;
+                m[NAME] &= !past;
+                for k in STOPS {
+                    m[k] |= past;
+                }
+                out[n_blocks] = m;
+            }
+            return out;
+        }
+    }
+    stage1_best(src)
 }
 
-impl<'s> Blocks<'s> {
+/// The text's masks (stage 1), for the parser's scans (stage 2).
+pub struct Blocks {
+    m: rerail_simd8::blocks::Masks<MASKS>,
+}
+
+impl Blocks {
     /// Stage 1 over `src`, on the best backend the CPU runs.
-    pub fn of(src: &'s [u8]) -> Self {
-        Blocks { src, m: stage1_best(src) }
+    pub fn of(src: &[u8]) -> Self {
+        Blocks { m: rerail_simd8::blocks::Masks::new(src.len(), stage1_wide(src)) }
     }
 
     /// The first byte from `at` on whose bit in mask `k` is `set`.
     #[inline(always)]
     fn next(&self, at: usize, k: usize, set: bool) -> usize {
-        if at >= self.src.len() {
-            return self.src.len();
-        }
-        let flip = if set { 0 } else { !0 };
-        let mut b = at / 64;
-        let mut m = (self.m[b][k] ^ flip) & (!0u64 << (at % 64));
-        loop {
-            if m != 0 {
-                return (b * 64 + m.trailing_zeros() as usize).min(self.src.len());
-            }
-            b += 1;
-            if b >= self.m.len() {
-                return self.src.len();
-            }
-            m = self.m[b][k] ^ flip;
-        }
+        self.m.next(at, k, set)
     }
 
     /// The first byte from `at` the text scan stops at: `<`, `{`, `}`, a line's end.

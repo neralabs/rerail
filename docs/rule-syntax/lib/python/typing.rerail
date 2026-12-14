@@ -188,9 +188,8 @@ returns(f, t) :- kind(f, "function_definition"), field(f, "return_type", r), typ
 // ---- 5. type expressions -----------------------------------------------------------------------------------------
 // type_bare(n, m): m is n without its `type` wrapper and parentheses. `x: (int)` gives the identifier.
 .decl type_bare(n: node, m: node)
-type_bare(n, n) :- kind(n, k), k != "type", k != "parenthesized_expression".
-type_bare(n, m) :- kind(n, "type"), child(n, c, 0), type_bare(c, m).
-type_bare(n, m) :- kind(n, "parenthesized_expression"), child(n, c, 0), type_bare(c, m).
+type_bare(n, m) :- kind(n, "type"), child(n, c, 0), unparen(c, m).
+type_bare(n, m) :- unparen(n, m), !kind(n, "type").
 // pos_kind(k): the sig_param kinds that take positional arguments.
 .decl pos_kind(k: symbol)
 pos_kind("posonly"). pos_kind("pos").
@@ -208,7 +207,7 @@ pos_kind("posonly"). pos_kind("pos").
 .decl simple_value(e: node, lvl: symbol)
 simple_value(e, "item") :- simple_item(e).
 simple_value(e, "top") :- simple_item(e).
-simple_value(e, "top") :- unparen(e, m), (kind(m, "list") ; kind(m, "tuple") ; kind(m, "set")),
+simple_value(e, "top") :- unparen(e, m), kind(m, kk_1), ks_bed54e_1(kk_1),
     count : { child(m, x, _), !kind(x, "comment") } <= 10, count : { child(m, x, _), !kind(x, "comment"),
     !simple_item(x) } = 0.
 simple_value(e, "top") :- unparen(e, m), kind(m, "dictionary"), count : { child(m, x, _), !kind(x, "comment") } <= 10,
@@ -259,7 +258,7 @@ pep604(e) :- unparen(e, m), kind(m, "binary_operator"), op(m, "|"), field(m, "le
     pep604_member(l), pep604_member(r).
 .decl pep604_member(e: node)
 pep604_member(e) :- pep604(e).
-pep604_member(e) :- unparen(e, m), kind(m, k), (k = "identifier" ; k = "attribute" ; k = "subscript" ; k = "none").
+pep604_member(e) :- unparen(e, m), kind(m, k), ks_bed54e_2(k).
 // special_name(t): target t is `__all__` at module level, or `__match_args__` / `__slots__` in a class body.
 // Their values have runtime meaning, so the stub rules leave them alone (PYI015, PYI035, PYI052).
 .decl special_name(t: node)
@@ -327,7 +326,10 @@ annotated_meta(s, a) :- typing_subscript(s, "Annotated"), tsub(s, _, i, a), i > 
 .decl type_ctx(n: node)
 type_ctx(t) :- type_root(t).
 // A string in a type context is a forward reference; its parsed tree is a type too (`x: "list[int]"`).
-type_ctx(r) :- type_ctx(s), str_node(s), parsed(s, "annotation", r).
+// Wrap `!concat_part(s)` in a positive helper so `rr_embed_req` never asks to parse a piece of `"a" "b"` on its own.
+.decl type_ctx_str(s: node)
+type_ctx_str(s) :- str_node(s), !concat_part(s).
+type_ctx(r) :- type_ctx(s), type_ctx_str(s), parsed(s, "annotation", r).
 type_ctx(c) :- type_ctx(p), child(p, c, _), !type_stop(p, c).
 // type_stop(p, c): below p, child c leaves the type context: Literal's arguments, Annotated's metadata.
 .decl type_stop(p: node, c: node)
@@ -389,6 +391,7 @@ checked_scope(s) :- kind(s, "class_definition"), in_stub(s).
 unused_private(s, x, site) :- private_last(s, x, site), !read_in(s, x).
 .decl read_in(s: node, x: symbol)
 read_in(s, x) :- look(r, x, s), expr_ctx(r, "load").
+read_in(s, x) :- ann_look(_, x, s).   // a name a string annotation reads (python/annotation, python/names)
 read_in(s, x) :- in_dunder_all(e), plain_str(e, x), nearest(e, s, scope).   // `__all__ = ["_T"]` exports it
 // in_dunder_all(n): n is in a module-level `__all__ = …`, `__all__ += …` or `__all__: … = …`
 // (Ruff's in_dunder_all_assignment).
@@ -469,7 +472,7 @@ in_enum(a) :- nearest(a, c, scope), class_ancestor(c, q), split_dot(q, "enum", x
 enum_class("Enum"). enum_class("Flag"). enum_class("IntEnum"). enum_class("IntFlag"). enum_class("StrEnum").
 enum_class("ReprEnum"). enum_class("CheckEnum").
 // first_param(f, p, ann): p is f's first positional parameter (`self`, `cls`), with its annotation or unset.
-.decl first_param(f: node, p: node, ann: loc)
+.decl first_param(f: node, p: node, ann: node)
 first_param(f, p, a) :- kind(f, "function_definition"), i = min j : { sig_param(f, q, n, j, k, b, d), pos_kind(k) },
     sig_param(f, p, _, i, _, a, _).
 // typevar_name(e, x): e is the name x of a type variable: a TypeVar assigned in the file, or a PEP 695 type
@@ -482,9 +485,11 @@ typevar_name(e, x) :- kind(e, "identifier"), text(e, x), ref_site(e, site), bind
     typevar_call(v, "TypeVar").
 typevar_name(e, x) :- kind(e, "identifier"), text(e, x), within(e, o), kind(o, "function_definition"),
     tparam_named(o, x, "typevar"), count : { within(e, g), within(g, o), kind(g, "function_definition") } = 0.
+.shape within bound e
+.shape tparam_named bound o, x
 // lit_key(m, k): a Literal member compared as Ruff's ComparableExpr does: by kind and value, so "a" and 'a' are
 // one member, and True and 1 are two. Other members compare by tree, so `{1, 3}` and `{1,3}` are one.
-.decl lit_key(m: node, k: symbol)
+.decl lit_key(m: node, k: number)
 lit_key(m, @tree_digest(m)) :- literal_leaf(_, m), !value(m, _).
 // alias_name(n, x): n is the name declaring the type alias x: in `x: TypeAlias = …` (inside parentheses, `(x): …`,
 // as Ruff places it), or in `type x = …`.
@@ -515,3 +520,9 @@ abc_base(c, x) :- class_ancestor(c, q), split_dot(q, m, x), (m = "typing" ; m = 
 .decl class_ancestor(c: node, q: symbol)
 class_ancestor(c, q) :- class_base_sym(c, q).
 class_ancestor(c, q) :- class_base_sym(c, b), class_def(c2, b), docof(c, d), docof(c2, d), class_ancestor(c2, q).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_bed54e_1(k: symbol)
+ks_bed54e_1("list"). ks_bed54e_1("tuple"). ks_bed54e_1("set").
+.decl ks_bed54e_2(k: symbol)
+ks_bed54e_2("identifier"). ks_bed54e_2("attribute"). ks_bed54e_2("subscript"). ks_bed54e_2("none").

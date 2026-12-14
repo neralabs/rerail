@@ -7,235 +7,458 @@
 //!   A sorted column with repeats, as a canonical order's leading column is.
 //! - `LINE`: `v - (base + i * slope / 2^16)`, less `rmin`, in `bits` bits (MLDB's `Predictor`): a column that grows
 //!   with its position, as ids in canonical order do.
+//! - `GROUPS` (decision 0456 K2): groups of 128 values, each its own minimum (`bits` bits, less `base`) and width;
+//!   a value is its group's minimum and its residual, packed at the group's width from the group's bit offset (each
+//!   group's width and offset one `rbits`-bit entry). The random-access counterpart of a delta varint: a sorted id
+//!   column's 128 values span a small range, and a group that crosses a document costs that group alone.
+//!
+//! - `DICT` (decision 0622 step 4, MLDB's table): the column's distinct values, sorted, each less `base` in `bits` bits
+//!   (`runs`, `nruns` of them), and each row's index among them in `rbits` bits (`data`). A column of few values
+//!   spread wide (atoms, kinds, a few documents' ids): its codes take the bits its count needs, not its range. Taken
+//!   for a relation's sealed chunks only (`for_reads`), where it is smaller than every other encoding.
 //!
 //! Reads are arithmetic on the words: the same on a GPU, where a column is read for its bandwidth and the extra
 //! instructions to decode it cost nothing.
 
+//! The encoder (the choice by exact size, the packers) is the floor's (`rerail_delta_core::flat::encode`), with no
+//! heap; this module is its parallel driver (`Par`, the engine's cores) and the writers that place a column in a block.
+use rerail_context::CarriedExt;
 use crate::block::Block;
-use crate::refs::Span;
-use crate::structure;
+// The format and its reads: the floor's one definition (`rerail_delta_core::col`).
+pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUP_LOG, GROUPS, IntCol, LINE, PACK, RUNS, TAG_NAMES, WIDTH_BITS};
+// The encoder: the floor's (*Flat Views and Lifecycles* step 4).
+pub use rerail_delta_core::flat::encode::{CHUNK, Choice, Line, RUNS_FOR_READS, Stats, Vals, each_in};
+use rerail_delta_core::flat::encode::{self as enc, Pieces, Serial};
+use rerail_delta_core::col::{GROUP, rd_bit};
 
-pub const CONST: u32 = 0;
-pub const PACK: u32 = 1;
-pub const RUNS: u32 = 2;
-pub const LINE: u32 = 3;
+/// Measurement aid: every read of a column's values, counted by the kind it reads (a sealed chunk's `IntCol` tag, or
+/// a chunk not sealed: 4 bytes, 4 bytes under key runs, 8 bytes) and by how (a value alone, a gather's values, a
+/// range's values, a search), with each gather's size. Counted only in builds with `test-hooks` and only while `ON`
+/// (the lab's `RERAIL_COUNT_READS`): one relaxed load a read otherwise.
+pub mod reads {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    pub static ON: AtomicBool = AtomicBool::new(false);
+    /// The census switched on or off: `ON`, and the floor's hook (`rerail_delta_core::col::census`) that tells it the
+    /// columns' reads, which are the floor's (`IntCol`'s and `ColDir`'s).
+    pub fn count(on: bool) {
+        ON.store(on, Relaxed);
+        rerail_delta_core::col::census::set(on.then_some(sealed as rerail_delta_core::col::census::Hook));
+    }
+    /// A read, as the floor's hook tells it.
+    fn sealed(r: rerail_delta_core::col::census::Read<'_>) {
+        use rerail_delta_core::col::census::Read;
+        match r {
+            Read::Sealed(c, how, n) => {
+                let (at, kind) = (c as *const super::IntCol as usize, c.tag as usize);
+                if how == GATHER {
+                    gathered_at(at, kind, n, || Some(super::chunk_stats(c)));
+                } else {
+                    note_at(at, kind, how, n, || Some(super::chunk_stats(c)));
+                }
+            }
+            Read::Raw(at, kind, how, n) => note_at(at, kind, how, n, || None),
+            Read::Via(dir) => via(dir),
+        }
+    }
+    /// The kinds: the six tags, then a chunk not sealed.
+    pub const KINDS: [&str; 9] = ["const", "pack", "runs", "line", "groups", "dict", "raw 4 bytes", "raw 4 bytes + runs", "raw 8 bytes"];
+    pub use rerail_delta_core::col::census::{RAW4, RAW4_RUNS, RAW8};
+    /// How: [values read alone, gathers, values gathered, ranges, values in ranges, searches].
+    pub const HOW: [&str; 6] = ["single values", "gathers", "values gathered", "ranges", "values in ranges", "searches"];
+    pub use rerail_delta_core::col::census::{GATHER, RANGE, SEARCH, SINGLE};
+    /// A gather's places: 1, 2, 3–8, 9–64, 65 or more.
+    pub const SIZES: [&str; 5] = ["1", "2", "3-8", "9-64", "65+"];
+    static COUNTS: [[AtomicU64; 6]; 9] = [const { [const { AtomicU64::new(0) }; 6] }; 9];
+    static GATHERS: [[AtomicU64; 5]; 9] = [const { [const { AtomicU64::new(0) }; 5] }; 9];
 
-structure! {
-    pub struct IntCol {
-        pub tag: u32,
-        /// Bits a value (or a run's value, or a residual) takes.
-        pub bits: u32,
-        pub n: u32,
-        /// `RUNS`: bits a run's first position takes, and the run count.
-        pub rbits: u32,
-        pub nruns: u32,
-        pub pad: u32,
-        pub base: i64,
-        /// `LINE`: the slope, in 1/65,536ths a row, and the residuals' minimum.
-        pub slope: i64,
-        pub rmin: i64,
-        /// Packed values (one spare word at the end, so a read never branches on a word boundary).
-        pub data: Span<u64>,
-        /// `RUNS`: packed first positions.
-        pub runs: Span<u64>,
+    /// `n` values of kind `kind` read `how` (`SINGLE`, `RANGE`, `SEARCH`: a search counts once).
+    #[inline(always)]
+    pub fn note(kind: usize, how: usize, n: usize) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            if how == RANGE {
+                COUNTS[kind][RANGE].fetch_add(1, Relaxed);
+                COUNTS[kind][RANGE + 1].fetch_add(n as u64, Relaxed);
+            } else {
+                COUNTS[kind][how].fetch_add(n as u64, Relaxed);
+            }
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (kind, how, n);
+    }
+    /// A gather of `n` places of kind `kind`.
+    #[inline(always)]
+    pub fn gathered(kind: usize, n: usize) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            COUNTS[kind][GATHER].fetch_add(1, Relaxed);
+            COUNTS[kind][GATHER + 1].fetch_add(n as u64, Relaxed);
+            let b = match n { 0..=1 => 0, 2 => 1, 3..=8 => 2, 9..=64 => 3, _ => 4 };
+            GATHERS[kind][b].fetch_add(1, Relaxed);
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (kind, n);
+    }
+    /// The counts since the last take (zeroed): [kind][how], and [kind][gather size].
+    pub fn take() -> ([[u64; 6]; 9], [[u64; 5]; 9]) {
+        let mut c = [[0; 6]; 9];
+        let mut g = [[0; 5]; 9];
+        for k in 0..9 {
+            for h in 0..6 {
+                c[k][h] = COUNTS[k][h].swap(0, Relaxed);
+            }
+            for b in 0..5 {
+                g[k][b] = GATHERS[k][b].swap(0, Relaxed);
+            }
+        }
+        (c, g)
+    }
+    /// A chunk's reads and what its values are, by the chunk's address (its `IntCol`, or its column's `ColDir` for
+    /// a column's chunks not sealed): `RERAIL_COUNT_READS`' census, a lock a read (a measurement, never timed).
+    #[derive(Clone, Default, Debug)]
+    pub struct Per {
+        pub kind: usize,
+        pub how: [u64; 6],
+        /// The `ColDir` of a sealed chunk (`sealed_in`); its own address for a raw column.
+        pub coldir: usize,
+        pub stats: Option<super::ChunkStats>,
+        /// What the reads were for (`within`).
+        pub what: usize,
+    }
+    #[cfg(feature = "test-hooks")]
+    // state: bookkeeping
+    pub(crate) static PER: std::sync::Mutex<Option<std::collections::HashMap<(usize, usize), Per>>> = std::sync::Mutex::new(None);
+    /// Census entries whose address was used again (a chunk freed, another sealed there): kept apart.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) static RETIRED: std::sync::Mutex<Vec<Per>> = std::sync::Mutex::new(Vec::new());
+    /// Each column's name (`ColDir` address → relation and column), given before the report (`name_col`).
+    #[cfg(feature = "test-hooks")]
+    static NAMES: std::sync::Mutex<Option<std::collections::HashMap<usize, (String, usize)>>> = std::sync::Mutex::new(None);
+    /// Each sealed chunk's column, given as it is sealed.
+    #[cfg(feature = "test-hooks")]
+    static SEALED: std::sync::Mutex<Option<std::collections::HashMap<usize, usize>>> = std::sync::Mutex::new(None);
+
+    /// A chunk sealed at `col` (its `IntCol`) in column `dir`: a census entry at that address is another chunk's.
+    pub fn sealed_in(col: usize, dir: usize) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            SEALED.lock().unwrap().get_or_insert_with(Default::default).insert(col, dir);
+            let mut per = PER.lock().unwrap();
+            let per = per.get_or_insert_with(Default::default);
+            for what in 0..4 {
+                if let Some(old) = per.remove(&(col, what)) {
+                    RETIRED.lock().unwrap().push(old);
+                }
+            }
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (col, dir);
+    }
+    #[cfg(feature = "test-hooks")]
+    thread_local! {
+        /// The column whose sealed chunk was last found (`ColDir::sealed`): the chunk's column, for its census.
+        static VIA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// What the reads are for (`within`): 0 the joins' own, 1 a dedup check of a held row.
+        static FOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    /// Reads until the guard drops counted as for `what` (2: an order built, 3: a wave settled), as `within`.
+    pub fn tag(what: usize) -> Tag {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            return Tag(Some(FOR.replace(what)));
+        }
+        let _ = what;
+        Tag(None)
+    }
+    /// `tag`'s guard: the reads' purpose before it, put back as it drops.
+    pub struct Tag(Option<usize>);
+    impl Drop for Tag {
+        fn drop(&mut self) {
+            #[cfg(feature = "test-hooks")]
+            if let Some(old) = self.0 {
+                FOR.set(old);
+            }
+        }
+    }
+    /// Reads inside `f` are counted as for `what` (1: a dedup check), apart from the others of their chunk.
+    #[inline(always)]
+    pub fn within<T>(what: usize, f: impl FnOnce() -> T) -> T {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            let old = FOR.replace(what);
+            let r = f();
+            FOR.set(old);
+            return r;
+        }
+        let _ = what;
+        f()
+    }
+    /// A sealed chunk of column `dir` found, to be read.
+    #[inline(always)]
+    pub fn via(dir: usize) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            VIA.set(dir);
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = dir;
+    }
+    /// Column `dir` is column `c` of `rel`.
+    pub fn name_col(dir: usize, rel: &str, c: usize) {
+        #[cfg(feature = "test-hooks")]
+        NAMES.lock().unwrap().get_or_insert_with(Default::default).insert(dir, (rel.to_string(), c));
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (dir, rel, c);
+    }
+    /// `n` values of the chunk at `at` (kind `kind`) read `how`; `stats` makes its stats at its first read.
+    #[inline(always)]
+    pub fn note_at(at: usize, kind: usize, how: usize, n: usize, stats: impl FnOnce() -> Option<super::ChunkStats>) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            note(kind, how, n);
+            note_per(at, kind, how, n, stats);
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (at, kind, how, n, stats);
+    }
+    /// A gather of `n` places of the chunk at `at`.
+    #[inline(always)]
+    pub fn gathered_at(at: usize, kind: usize, n: usize, stats: impl FnOnce() -> Option<super::ChunkStats>) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            gathered(kind, n);
+            note_per(at, kind, GATHER, n, stats);
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (at, kind, n, stats);
+    }
+    #[cfg(feature = "test-hooks")]
+    #[inline(never)]
+    fn note_per(at: usize, kind: usize, how: usize, n: usize, stats: impl FnOnce() -> Option<super::ChunkStats>) {
+        let what = FOR.get();
+        let kind_traced = if kind >= RAW4 { true } else { std::env::var("RERAIL_COUNT_READS_TRACE_KINDS").is_ok_and(|v| v.split(',').any(|x| x.trim() == kind.to_string())) };
+        if kind_traced && std::env::var("RERAIL_COUNT_READS_TRACE").is_ok_and(|v| v.split(',').any(|x| x.trim() == what.to_string())) {
+            trace_sample(what * 16 + kind, n);
+        }
+        let mut per = PER.lock().unwrap();
+        let e = per.get_or_insert_with(Default::default).entry((at, what)).or_insert_with(|| {
+            // A sealed chunk's column: the one it was just found through, else the one it was sealed in.
+            let coldir = if stats_is_sealed(kind) { VIA.get() } else { 0 };
+            let coldir = if coldir != 0 { coldir } else { SEALED.lock().unwrap().as_ref().and_then(|m| m.get(&at).copied()).unwrap_or(at) };
+            Per { kind, how: [0; 6], coldir, stats: stats(), what }
+        });
+        match how {
+            GATHER => {
+                e.how[GATHER] += 1;
+                e.how[GATHER + 1] += n as u64;
+            }
+            RANGE => {
+                e.how[RANGE] += 1;
+                e.how[RANGE + 1] += n as u64;
+            }
+            _ => e.how[how] += n as u64,
+        }
+    }
+    #[cfg(feature = "test-hooks")]
+    fn stats_is_sealed(kind: usize) -> bool {
+        kind < RAW4
+    }
+    /// One in 2,000 untagged raw reads: its call chain's setfix frames, counted (`report_traces`).
+    #[cfg(feature = "test-hooks")]
+    static TRACES: std::sync::Mutex<Option<(u64, std::collections::HashMap<String, u64>)>> = std::sync::Mutex::new(None);
+    #[cfg(feature = "test-hooks")]
+    fn trace_sample(what: usize, n: usize) {
+        let mut t = TRACES.lock().unwrap();
+        let t = t.get_or_insert_with(Default::default);
+        t.0 += n as u64;
+        if t.0 < 2000 {
+            return;
+        }
+        t.0 = 0;
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        let frames: Vec<String> = bt.lines().map(str::trim).filter(|l| l.contains(": ") && !l.starts_with("at ")).filter_map(|l| l.split_once(": ").map(|(_, f)| f.to_string()))
+            .filter(|f| f.contains("setfix") || f.contains("facts::rows"))
+            .map(|f| { let mut d = 0; f.chars().filter(|&c| { if c == '<' { d += 1 } let keep = d == 0; if c == '>' { d -= 1 } keep && c != '>' }).collect::<String>() })
+            .map(|f| f.replace("rerail_setfix::code_rule_dsl::logic::native::setfix::", "").replace("rerail_facts_base::code_rule_dsl::facts::", ""))
+            .filter(|f| !f.starts_with("{{closure}}") || true)
+            .take(6).collect();
+        *t.1.entry(format!("[{} {}] {}", what / 16, KINDS[what % 16], frames.join(" <- "))).or_insert(0) += 2000;
+    }
+    /// The sampled call chains of untagged raw reads, most first (cleared).
+    pub fn report_traces() -> String {
+        #[cfg(feature = "test-hooks")]
+        {
+            let (_, m) = TRACES.lock().unwrap().take().unwrap_or_default();
+            let mut v: Vec<_> = m.into_iter().collect();
+            v.sort_by_key(|x| std::cmp::Reverse(x.1));
+            v.iter().take(30).map(|(f, n)| format!("      trace ~{n}: {f}\n")).collect()
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        {
+            String::new()
+        }
+    }
+    /// The census since the last take, a line a relation's column and kind: its chunks, values, bytes, reads, and
+    /// its values' shape (each chunk's, weighted by its reads). Cleared.
+    pub fn report_census() -> String {
+        #[cfg(feature = "test-hooks")]
+        {
+            let mut all: Vec<Per> = PER.lock().unwrap().take().unwrap_or_default().into_values().collect();
+            all.extend(std::mem::take(&mut *RETIRED.lock().unwrap()));
+            let names = NAMES.lock().unwrap().take().unwrap_or_default();
+            SEALED.lock().unwrap().take();
+            #[derive(Default)]
+            struct Agg { chunks: u64, values: u64, bytes: u64, raw_bytes: u64, how: [u64; 6], w: [f64; 9], wsum: f64 }
+            let mut by: std::collections::BTreeMap<(String, usize, usize, usize), Agg> = Default::default();
+            for p in &all {
+                let (rel, c) = names.get(&p.coldir).cloned().unwrap_or_else(|| ("(unnamed: freed before the run's end)".to_string(), 99));
+                let a = by.entry((rel, c, p.kind, p.what)).or_default();
+                a.chunks += 1;
+                for h in 0..6 {
+                    a.how[h] += p.how[h];
+                }
+                if let Some(st) = &p.stats {
+                    a.values += st.n as u64;
+                    a.bytes += st.bytes as u64;
+                    a.raw_bytes += st.raw_bytes as u64;
+                    let reads = (p.how[SINGLE] + p.how[GATHER + 1] + p.how[RANGE + 1]).max(1) as f64;
+                    let f = [st.bits as f64, st.group_width, st.distinct as f64, st.range_bits as f64, st.sorted as u8 as f64, st.mean_step, st.pack_bits as f64, st.dict_bits as f64, st.n as f64];
+                    for (x, y) in a.w.iter_mut().zip(f) {
+                        *x += y * reads;
+                    }
+                    a.wsum += reads;
+                }
+            }
+            let mut rows: Vec<_> = by.into_iter().collect();
+            let total = |a: &Agg| a.how[SINGLE] + a.how[GATHER + 1] + a.how[RANGE + 1];
+            rows.sort_by_key(|(_, a)| std::cmp::Reverse(total(a)));
+            let mut out = String::from("      census: relation col kind | chunks values bytes(raw) | singles gathers gathered ranges ranged searches | per chunk (by reads): n bits group_width distinct range_bits sorted mean_step pack_bits dict_bits\n");
+            for ((rel, c, k, what), a) in rows {
+                let rel = match what { 1 => format!("{rel} [dedup]"), 2 => format!("{rel} [order built]"), 3 => format!("{rel} [settle]"), _ => rel };
+                let w = |i: usize| if a.wsum > 0.0 { a.w[i] / a.wsum } else { f64::NAN };
+                out.push_str(&format!("      census: {rel} {c} {} | {} {} {}({}) | {} {} {} {} {} {} | {:.0} {:.1} {:.1} {:.0} {:.1} {:.2} {:.1} {:.1} {:.1}\n",
+                    KINDS[k], a.chunks, a.values, a.bytes, a.raw_bytes, a.how[SINGLE], a.how[GATHER], a.how[GATHER + 1], a.how[RANGE], a.how[RANGE + 1], a.how[SEARCH],
+                    w(8), w(0), w(1), w(2), w(3), w(4), w(5), w(6), w(7)));
+            }
+            out
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        String::new()
+    }
+
+    /// The counts as a table, a kind a line (kinds read at all).
+    pub fn report() -> String {
+        let (c, g) = take();
+        let mut out = String::new();
+        for k in 0..9 {
+            if c[k].iter().all(|&x| x == 0) {
+                continue;
+            }
+            out.push_str(&format!("      {:<20}", KINDS[k]));
+            for h in 0..6 {
+                out.push_str(&format!(" {} {:>11}", HOW[h], c[k][h]));
+            }
+            out.push_str(" | gathers of");
+            for b in 0..5 {
+                out.push_str(&format!(" {}: {}", SIZES[b], g[k][b]));
+            }
+            out.push('\n');
+        }
+        out
     }
 }
 
-fn bits_for(range: u64) -> u32 {
-    64 - range.leading_zeros()
+/// What a sealed chunk's values are (`reads`' census): its size and encoding, and the shape of its values.
+#[derive(Clone, Debug, Default)]
+pub struct ChunkStats {
+    pub n: usize,
+    pub bytes: usize,
+    /// The bytes its values held raw, 8 a value (a 4-byte column's half that).
+    pub raw_bytes: usize,
+    pub bits: u32,
+    /// `GROUPS`: its groups' mean width.
+    pub group_width: f64,
+    pub distinct: usize,
+    /// Bits its values' range takes (`max - min`).
+    pub range_bits: u32,
+    /// Its values non-decreasing.
+    pub sorted: bool,
+    /// The mean of |v[i+1] - v[i]|.
+    pub mean_step: f64,
+    /// Bits a value packed (`PACK`) and as a dictionary's code (`DICT`) would take.
+    pub pack_bits: u32,
+    pub dict_bits: u32,
 }
 
-#[inline]
-fn read(words: &[u64], i: usize, bits: u32) -> u64 {
-    if bits == 0 {
-        return 0;
-    }
-    let bit = i * bits as usize;
-    let (w, sh) = (bit >> 6, bit & 63);
-    let two = words[w] as u128 | (words[w + 1] as u128) << 64;
-    let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
-    (two >> sh) as u64 & mask
+/// Chunk `c`'s `ChunkStats` (its values decoded once).
+pub fn chunk_stats(c: &IntCol) -> ChunkStats {
+    let mut v = Vec::with_capacity(c.len());
+    c.for_each(|x| v.push(x));
+    let n = v.len();
+    let (lo, hi) = (v.iter().copied().min().unwrap_or(0), v.iter().copied().max().unwrap_or(0));
+    let range_bits = 64 - (hi.wrapping_sub(lo) as u64).leading_zeros();
+    let sorted = v.windows(2).all(|w| w[0] <= w[1]);
+    let mean_step = if n > 1 { v.windows(2).map(|w| (w[1] as f64 - w[0] as f64).abs()).sum::<f64>() / (n - 1) as f64 } else { 0.0 };
+    let mut d = v.clone();
+    d.sort_unstable();
+    d.dedup();
+    let distinct = d.len();
+    let dict_bits = 64 - ((distinct.max(1) - 1) as u64).leading_zeros();
+    let group_width = if c.tag == GROUPS {
+        let dec = c.dec();
+        let groups = n.div_ceil(GROUP);
+        (0..groups).map(|k| (rd_bit(dec.runs, dec.entries + k * dec.rbits as usize, dec.rmask) & ((1 << WIDTH_BITS) - 1)) as f64).sum::<f64>() / groups.max(1) as f64
+    } else {
+        f64::NAN
+    };
+    ChunkStats { n, bytes: std::mem::size_of::<IntCol>() + 8 * (c.data.len() + c.runs.len()), raw_bytes: 8 * n, bits: c.bits, group_width, distinct, range_bits, sorted, mean_step, pack_bits: range_bits.max(1), dict_bits }
 }
 
-/// Words `n` values of `bits` bits take, and the spare one.
-fn words(n: usize, bits: u32) -> usize {
-    (n * bits as usize).div_ceil(64) + 1
-}
 
 /// Values a piece of a parallel pass holds. A multiple of 64, so a piece's values pack into whole words of its own.
-const PIECE: usize = 1 << 16;
+pub(crate) const PIECE: usize = enc::PIECE;
 
-/// The pieces of `0..n`, each `PIECE` values (the last the rest), run by `f` in parallel when there are several.
-fn over_pieces<T: Send>(n: usize, f: impl Fn(std::ops::Range<usize>) -> T + Sync) -> Vec<T> {
+/// The pieces of `0..n`, each `PIECE` values (the last the rest), run by `f` in parallel when there are several and
+/// `par`; one after another when not (a caller whose own items are the parallel work: a twin's, decision 0736).
+pub(crate) fn over_pieces<T: Send>(par: bool, n: usize, f: impl Fn(std::ops::Range<usize>) -> T + Sync) -> Vec<T> {
     let k = n.div_ceil(PIECE).max(1);
     if k == 1 {
         return vec![f(0..n)];
     }
+    if !par {
+        return (0..k).map(|p| f(p * PIECE..((p + 1) * PIECE).min(n))).collect();
+    }
     use rayon::prelude::*;
-    (0..k).into_par_iter().map(|p| f(p * PIECE..((p + 1) * PIECE).min(n))).collect()
+    rerail_context::on_cores(|| (0..k).into_par_iter().carried().map(|p| f(p * PIECE..((p + 1) * PIECE).min(n))).collect())
+}
+
+/// The host's driver of a pass: its pieces in parallel on the engine's cores, joined in order.
+pub(crate) struct Par;
+
+impl Pieces for Par {
+    fn fold<T: Send>(&self, n: usize, f: impl Fn(std::ops::Range<usize>) -> T + Sync, join: impl Fn(T, T) -> T) -> T {
+        // One piece: run here, nothing collected.
+        if n <= PIECE {
+            return f(0..n);
+        }
+        over_pieces(true, n, f).into_iter().reduce(join).expect("a pass has a piece")
+    }
+
+    /// Every piece counted at once, their counts summed in order, then every piece written at once from its sum.
+    fn scan(&self, n: usize, count: impl Fn(std::ops::Range<usize>) -> usize + Sync, each: impl Fn(std::ops::Range<usize>, usize) -> usize + Sync) {
+        if enc::pieces(n) == 1 {
+            each(0..n, 0);
+            return;
+        }
+        let counts = over_pieces(true, n, count);
+        let first: Vec<usize> = counts.iter().scan(0, |at, &k| Some(std::mem::replace(at, *at + k))).collect();
+        over_pieces(true, n, |r| each(r.clone(), first[r.start / PIECE]));
+    }
 }
 
 /// Packs `vals` (each under `2^bits`) into `out`, which is zero and `words(vals.len(), bits)` long.
 pub fn pack_into(out: &mut [u64], vals: &[u64], bits: u32) {
-    // SAFETY: `u64` and `i64` have one layout; the packer reads `v - 0` modulo 2^64, the same bits.
-    let v = unsafe { std::slice::from_raw_parts(vals.as_ptr().cast::<i64>(), vals.len()) };
-    pack_resid(out, v, Line { base: 0, slope: 0, rmin: 0 }, bits);
-}
-
-/// What a column's packed values are taken from: `v[i] - base - floor(i * slope / 2^16) - rmin`, modulo 2^64
-/// (exact, as each is under `2^bits`). PACK is the line of slope 0.
-#[derive(Clone, Copy)]
-struct Line {
-    base: i64,
-    slope: i64,
-    rmin: i64,
-}
-
-/// Packs `v`'s values less `line` into `out` (zero, `words(v.len(), bits)` long), the residuals computed as they
-/// are packed (no pass to a temporary). A piece of `PIECE` values is `PIECE * bits / 64` whole words, so pieces
-/// are packed in parallel and share no word.
-fn pack_resid(out: &mut [u64], v: &[i64], line: Line, bits: u32) {
-    if bits == 0 {
-        return;
-    }
-    // A line of slope 0 is its base and minimum together: the packer with no line to subtract.
-    let line = if line.slope == 0 { Line { base: line.base.wrapping_add(line.rmin), slope: 0, rmin: 0 } } else { line };
-    let n = v.len();
-    let full = n / PIECE;
-    if full < 2 {
-        return pack_piece(out, v, 0, line, bits);
-    }
-    use rayon::prelude::*;
-    let per = PIECE * bits as usize / 64;
-    let (head, rest) = out.split_at_mut(full * per);
-    rayon::join(
-        || head.par_chunks_mut(per).enumerate().for_each(|(k, o)| pack_piece(o, &v[k * PIECE..(k + 1) * PIECE], k * PIECE, line, bits)),
-        || pack_piece(rest, &v[full * PIECE..], full * PIECE, line, bits),
-    );
-}
-
-/// Packs `v` (positions `from..`, `from` a multiple of 64) into `out` from its first bit: a packer per width, and
-/// per whether there is a line to subtract.
-fn pack_piece(out: &mut [u64], v: &[i64], from: usize, line: Line, bits: u32) {
-    macro_rules! widths {
-        ($($b:literal)*) => {
-            match (bits, line.slope != 0) {
-                $(($b, false) => pack_fixed::<$b, false>(out, v, from, line),
-                  ($b, true) => pack_fixed::<$b, true>(out, v, from, line),)*
-                _ => unreachable!("{bits} bits"),
-            }
-        };
-    }
-    widths!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32
-            33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64);
-}
-
-/// 64 values of `B` bits make `B` whole words, so a group of 64 is packed by a loop whose shifts and word
-/// boundaries are constants once unrolled; the tail goes value by value.
-#[inline(never)]
-fn pack_fixed<const B: usize, const L: bool>(out: &mut [u64], v: &[i64], from: usize, line: Line) {
-    // The line at the next value, `(from + j) * slope`, kept as a sum (the values go in order).
-    let mut acc = from as i128 * line.slope as i128;
-    let mut r = |x: i64| -> u64 {
-        let x = x.wrapping_sub(line.base);
-        if L {
-            let t = (acc >> 16) as i64;
-            acc += line.slope as i128;
-            x.wrapping_sub(t).wrapping_sub(line.rmin) as u64
-        } else {
-            x as u64
-        }
-    };
-    let groups = v.len() / 64;
-    for g in 0..groups {
-        let vg: &[i64; 64] = v[g * 64..g * 64 + 64].try_into().unwrap();
-        let o: &mut [u64] = &mut out[g * B..g * B + B];
-        for (j, &x) in vg.iter().enumerate() {
-            let x = r(x);
-            let bit = j * B;
-            let (w, sh) = (bit / 64, bit % 64);
-            o[w] |= x << sh;
-            if sh + B > 64 {
-                o[w + 1] |= x >> (64 - sh);
-            }
-        }
-    }
-    for (i, &x) in v.iter().enumerate().skip(groups * 64) {
-        let x = r(x);
-        let bit = i * B;
-        let (w, sh) = (bit / 64, bit % 64);
-        out[w] |= x << sh;
-        if sh + B > 64 {
-            out[w + 1] |= x >> (64 - sh);
-        }
-    }
-}
-
-/// Appends values of `bits` bits to zeroed words from a bit position, a word stored once it is full. Words are
-/// ORed in atomically, so writers starting at other positions in the same words (a parallel pass's pieces, whose
-/// first and last words they may share) never lose bits.
-struct BitW<'a> {
-    out: &'a [std::sync::atomic::AtomicU64],
-    w: usize,
-    fill: u32,
-    acc: u64,
-    bits: u32,
-}
-
-impl BitW<'_> {
-    fn new(out: &[std::sync::atomic::AtomicU64], bit: usize, bits: u32) -> BitW<'_> {
-        BitW { out, w: bit / 64, fill: (bit % 64) as u32, acc: 0, bits }
-    }
-
-    #[inline]
-    fn push(&mut self, x: u64) {
-        use std::sync::atomic::Ordering::Relaxed;
-        self.acc |= x << self.fill;
-        let end = self.fill + self.bits;
-        if end >= 64 {
-            self.out[self.w].fetch_or(self.acc, Relaxed);
-            self.w += 1;
-            self.acc = if self.fill == 0 { 0 } else { x >> (64 - self.fill) };
-            self.fill = end - 64;
-        } else {
-            self.fill = end;
-        }
-    }
-
-    fn flush(self) {
-        if self.fill > 0 {
-            self.out[self.w].fetch_or(self.acc, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
-/// `words` as atomics, for writers that may share a word.
-fn atomics(words: &mut [u64]) -> &[std::sync::atomic::AtomicU64] {
-    // SAFETY: `AtomicU64` has `u64`'s size and alignment, and the borrow is exclusive.
-    unsafe { &*(words as *mut [u64] as *const [std::sync::atomic::AtomicU64]) }
-}
-
-/// A column's encoding, chosen by exact size before anything is packed: so a block can be made exactly the size
-/// of what it will hold, and each column packed straight into it.
-#[derive(Clone, Copy, Debug)]
-pub struct Choice {
-    pub tag: u32,
-    pub bits: u32,
-    pub rbits: u32,
-    pub nruns: u32,
-    pub base: i64,
-    pub slope: i64,
-    pub rmin: i64,
-    pub n: usize,
-    pub data_words: usize,
-    pub runs_words: usize,
-}
-
-impl Choice {
-    /// The bytes it takes in a block, besides its descriptor.
-    pub fn bytes(&self) -> usize {
-        if self.tag == CONST { 0 } else { (self.data_words + self.runs_words) * 8 }
-    }
+    enc::pack_into(out, vals, bits, &Par)
 }
 
 /// A column chosen and packed, not yet placed: its descriptor's fields and its words.
@@ -259,146 +482,60 @@ impl Encoded {
     }
 }
 
-/// `v[i]`'s residual from the line through the first value at `slope`: `v[i] - (v[0] + i * slope / 2^16)`.
-#[inline]
-fn resid(v: &[i64], slope: i64, i: usize) -> i128 {
-    v[i] as i128 - (v[0] as i128 + ((i as i128 * slope as i128) >> 16))
-}
-
-/// The line's residuals over `v`: the words they pack in, their bits and their minimum, or `usize::MAX` words
-/// when the line cannot beat `bits` a value. `sample` is the residuals' range at every 64th row (taken in the
-/// range's read): it is within the full one, so when it already needs `bits`, the full pass is skipped. The pass
-/// runs in pieces in parallel, in `i64` when `slope * n` and the values (`lo..=hi`) cannot overflow it
-/// (vectorized), else in `i128`.
-fn line_fit(v: &[i64], slope: i64, bits: u32, lo: i64, hi: i64, sample: (i128, i128)) -> (usize, u32, i64) {
-    let n = v.len();
-    let no = (usize::MAX, 64, 0);
-    let resid = |i: usize| resid(v, slope, i);
-    let (slo, shi) = sample;
-    if shi - slo > u64::MAX as i128 || bits_for((shi - slo) as u64) >= bits {
-        return no;
-    }
-    let small = (slope as i128).abs() * n as i128 <= (1i128 << 62) && lo > -(1 << 61) && hi < 1 << 61;
-    let parts = over_pieces(n, |r| {
-        if small {
-            let (v0, slope) = (v[0], slope);
-            let (mut lo, mut hi, mut t) = (i64::MAX, i64::MIN, r.start as i64 * slope);
-            for &x in &v[r] {
-                let d = x - (v0 + (t >> 16));
-                lo = lo.min(d);
-                hi = hi.max(d);
-                t += slope;
-            }
-            (lo as i128, hi as i128)
-        } else {
-            r.map(resid).fold((i128::MAX, i128::MIN), |(a, b), d| (a.min(d), b.max(d)))
-        }
-    });
-    let (rlo, rhi) = parts.into_iter().fold((i128::MAX, i128::MIN), |(a, b), (c, d)| (a.min(c), b.max(d)));
-    let range = rhi - rlo;
-    if range > u64::MAX as i128 || rlo < i64::MIN as i128 {
-        return no;
-    }
-    let lbits = bits_for(range as u64);
-    (words(n, lbits), lbits, rlo as i64)
-}
-
 /// The smallest encoding of `v`: one pass for the range and the runs, one for the line's residuals (when a sample
 /// says the line may win), each in pieces in parallel.
-pub fn choose(v: &[i64]) -> Choice {
-    let n = v.len();
-    let none = Choice { tag: CONST, bits: 0, rbits: 0, nruns: 0, base: 0, slope: 0, rmin: 0, n, data_words: 1, runs_words: 0 };
-    if n == 0 {
-        return none;
-    }
-    // The line through the first and last values (LINE's slope), known before any pass.
-    let slope = if n > 1 { (((v[n - 1] as i128 - v[0] as i128) << 16) / (n as i128 - 1)) as i64 } else { 0 };
-    // The range and the run count in one branch-free pass a piece (vectorized), and the line's residuals at
-    // every 64th row (LINE's sample) in the same read.
-    let parts = over_pieces(n, |r| {
-        let (a, b) = v[r.clone()].iter().fold((v[r.start], v[r.start]), |(a, b), &x| (a.min(x), b.max(x)));
-        let from = r.start.max(1);
-        let runs = (r.start == 0) as usize + v[from..r.end].iter().zip(&v[from - 1..]).map(|(a, b)| (a != b) as usize).sum::<usize>();
-        let sample = (r.start.div_ceil(64) * 64..r.end).step_by(64).map(|i| resid(v, slope, i)).fold((i128::MAX, i128::MIN), |(a, b), d| (a.min(d), b.max(d)));
-        (a, b, runs, sample)
-    });
-    let (lo, hi, nruns, sample) = parts
-        .into_iter()
-        .fold((i64::MAX, i64::MIN, 0, (i128::MAX, i128::MIN)), |(a, b, r, s), (c, d, t, u)| (a.min(c), b.max(d), r + t, (s.0.min(u.0), s.1.max(u.1))));
-    if lo == hi {
-        return Choice { base: lo, ..none };
-    }
-    let bits = bits_for((hi as i128 - lo as i128) as u64);
-    let pack_words = words(n, bits);
-    let rbits = bits_for(n as u64);
-    let runs = (words(nruns, bits), words(nruns, rbits));
-    let (line_words, lbits, rlo) = line_fit(v, slope, bits, lo, hi, sample);
-    let best = pack_words.min(runs.0 + runs.1).min(line_words);
-    if best == runs.0 + runs.1 {
-        return Choice { tag: RUNS, bits, rbits, nruns: nruns as u32, base: lo, slope: 0, rmin: 0, n, data_words: runs.0, runs_words: runs.1 };
-    }
-    if best == line_words && line_words < pack_words {
-        return Choice { tag: LINE, bits: lbits, rbits: 0, nruns: 0, base: v[0], slope, rmin: rlo, n, data_words: line_words, runs_words: 0 };
-    }
-    Choice { tag: PACK, bits, rbits: 0, nruns: 0, base: lo, slope: 0, rmin: 0, n, data_words: pack_words, runs_words: 0 }
+pub fn choose<V: Vals + ?Sized>(v: &V) -> Choice {
+    enc::choose(v, usize::MAX, &Par, None)
 }
 
-/// Packs `v` as `c` chose into `data` and `runs` (zero, `c.data_words` and `c.runs_words` long), in pieces in
-/// parallel. RUNS counts each piece's runs, so each piece knows its first run, then writes its runs from there.
-pub fn write(c: &Choice, v: &[i64], data: &mut [u64], runs: &mut [u64]) {
-    match c.tag {
-        CONST => {}
-        PACK => pack_resid(data, v, Line { base: c.base, slope: 0, rmin: 0 }, c.bits),
-        LINE => pack_resid(data, v, Line { base: c.base, slope: c.slope, rmin: c.rmin }, c.bits),
-        _ => {
-            let counts = over_pieces(v.len(), |r| {
-                let from = r.start.max(1);
-                (r.start == 0) as usize + v[from..r.end].iter().zip(&v[from - 1..]).map(|(a, b)| (a != b) as usize).sum::<usize>()
-            });
-            let (d, s) = (atomics(data), atomics(runs));
-            let mut first = Vec::with_capacity(counts.len());
-            let mut at = 0;
-            for k in counts {
-                first.push(at);
-                at += k;
-            }
-            over_pieces(v.len(), |r| {
-                let k = first[r.start / PIECE];
-                let (mut wv, mut ws) = (BitW::new(d, k * c.bits as usize, c.bits), BitW::new(s, k * c.rbits as usize, c.rbits));
-                let mut push = |i: usize, x: i64| {
-                    wv.push(x.wrapping_sub(c.base) as u64);
-                    ws.push(i as u64);
-                };
-                if r.start == 0 {
-                    push(0, v[0]);
-                }
-                let from = r.start.max(1);
-                for (j, (&x, &prev)) in v[from..r.end].iter().zip(&v[from - 1..]).enumerate() {
-                    if x != prev {
-                        push(from + j, x);
-                    }
-                }
-                wv.flush();
-                ws.flush();
-            });
-        }
-    }
+/// `choose`, one piece after another: for a caller whose items are the parallel work.
+pub fn choose_serial<V: Vals + ?Sized>(v: &V) -> Choice {
+    enc::choose(v, usize::MAX, &Serial, None)
+}
+
+/// `v`'s encoding for a column read at random, by position (a relation's sealed chunk, decision 0622): every read a
+/// few words. `RUNS` only with few runs, its read a search of their starts; `GROUPS` holds long runs about as small,
+/// its read three words. `DICT` where it is smaller than all of them, its read two words. The floor's `IntFrom`
+/// plans it, its distinct values counted in a work region of the host's; `f` is given the choice, the values and
+/// `DICT`'s distinct values (empty for any other encoding).
+pub fn for_reads<V: Vals, R>(v: V, f: impl FnOnce(&Choice, &V, &[i64]) -> R) -> R {
+    use rerail_delta_core::flat::{Arena, Bucket, IntFrom, Region, arena::HEAD};
+    let bytes = HEAD + enc::distinct_bytes(v.len());
+    // The host's work room, never read before the arena's claims write it.
+    let mut room: Vec<u64> = Vec::with_capacity(bytes.div_ceil(8));
+    // SAFETY: the vector's room, `bytes` long and 8-byte aligned, held while the arena lives and nowhere else.
+    let a = Arena::init(unsafe { Region::from_raw(room.as_mut_ptr().cast::<u8>(), bytes) }, Bucket::Phase).expect("a work region's arena");
+    let plan = IntFrom::plan(v, Some(&a), 0).expect("`distinct_bytes` bounds what the count claims");
+    f(plan.choice(), plan.vals(), plan.dict())
+}
+
+/// Packs `v` as `c` chose into `data` and `runs` (clear, `c.data_words` and `c.runs_words` long), in pieces in
+/// parallel: the floor's writers (`encode::write`), on the engine's cores. `dict`: `DICT`'s distinct values, sorted
+/// (`for_reads`'s); empty for any other encoding.
+pub fn write<V: Vals + ?Sized>(c: &Choice, v: &V, data: &mut [u64], runs: &mut [u64], dict: &[i64]) {
+    enc::write(c, v, data, runs, dict, &Par)
+}
+
+/// `write`, one piece after another: for a caller whose items are the parallel work.
+pub fn write_serial<V: Vals + ?Sized>(c: &Choice, v: &V, data: &mut [u64], runs: &mut [u64], dict: &[i64]) {
+    enc::write(c, v, data, runs, dict, &Serial)
 }
 
 /// The smallest of the encodings for `v`, packed.
 pub fn encode(v: &[i64]) -> Encoded {
     let c = choose(v);
     let (mut data, mut runs) = (vec![0u64; c.data_words], vec![0u64; c.runs_words]);
-    write(&c, v, &mut data, &mut runs);
+    write(&c, v, &mut data, &mut runs, &[]);
     Encoded { tag: c.tag, bits: c.bits, rbits: c.rbits, nruns: c.nruns, base: c.base, slope: c.slope, rmin: c.rmin, n: c.n, data, runs }
 }
 
-impl IntCol {
+/// A column's writes that take room from a block: its descriptor and its words, allocated there.
+pub trait IntColW {
     /// Writes `e` into `block` at `this`.
     ///
     /// # Safety
     /// `this` is zeroed memory in `block`, which is open.
-    pub unsafe fn place(this: *mut IntCol, block: &Block, e: &Encoded) {
+    unsafe fn place(this: *mut IntCol, block: &Block, e: &Encoded) {
         unsafe {
             (*this).tag = e.tag;
             (*this).bits = e.bits;
@@ -410,13 +547,15 @@ impl IntCol {
             (*this).rmin = e.rmin;
             if e.tag != CONST {
                 let d: *mut u64 = block.alloc_t(e.data.len());
+                // The column's encoding, as `encode` made it, written once into its block.
                 std::ptr::copy_nonoverlapping(e.data.as_ptr(), d, e.data.len());
-                Span::set(&raw mut (*this).data, d, e.data.len());
+                block.span(&raw const (*this).data, d, e.data.len());
             }
             if !e.runs.is_empty() {
                 let r: *mut u64 = block.alloc_t(e.runs.len());
+                // Its runs, the same.
                 std::ptr::copy_nonoverlapping(e.runs.as_ptr(), r, e.runs.len());
-                Span::set(&raw mut (*this).runs, r, e.runs.len());
+                block.span(&raw const (*this).runs, r, e.runs.len());
             }
         }
     }
@@ -427,7 +566,7 @@ impl IntCol {
     /// # Safety
     /// `this` is zeroed memory in `block`, which is open; the slices are written by one writer each.
     #[allow(clippy::mut_from_ref)]
-    pub unsafe fn lay_out<'b>(this: *mut IntCol, block: &'b Block, c: &Choice) -> (&'b mut [u64], &'b mut [u64]) {
+    unsafe fn lay_out<'b>(this: *mut IntCol, block: &'b Block, c: &Choice) -> (&'b mut [u64], &'b mut [u64]) {
         unsafe {
             (*this).tag = c.tag;
             (*this).bits = c.bits;
@@ -441,312 +580,287 @@ impl IntCol {
                 return (&mut [], &mut []);
             }
             let d: *mut u64 = block.alloc_t(c.data_words);
-            Span::set(&raw mut (*this).data, d, c.data_words);
+            block.span(&raw const (*this).data, d, c.data_words);
             let data = std::slice::from_raw_parts_mut(d, c.data_words);
             if c.runs_words == 0 {
                 return (data, &mut []);
             }
             let r: *mut u64 = block.alloc_t(c.runs_words);
-            Span::set(&raw mut (*this).runs, r, c.runs_words);
+            block.span(&raw const (*this).runs, r, c.runs_words);
             (data, std::slice::from_raw_parts_mut(r, c.runs_words))
         }
     }
 
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.n as usize
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.n == 0
-    }
-
-    /// The column resolved for reads: its fields and words loaded once.
-    #[inline]
-    pub fn dec(&self) -> Dec<'_> {
-        let mask = |b: u32| if b == 0 { 0 } else if b == 64 { u64::MAX } else { (1u64 << b) - 1 };
-        Dec {
-            tag: self.tag,
-            bits: self.bits,
-            mask: mask(self.bits),
-            rbits: self.rbits,
-            rmask: mask(self.rbits),
-            n: self.n as usize,
-            nruns: self.nruns as usize,
-            base: self.base,
-            slope: self.slope,
-            rmin: self.rmin,
-            data: self.data.as_slice(),
-            runs: self.runs.as_slice(),
-        }
-    }
-
-    #[inline]
-    fn run_start(&self, k: usize) -> usize {
-        read(self.runs.as_slice(), k, self.rbits) as usize
-    }
-
-    #[inline]
-    pub fn get(&self, i: usize) -> i64 {
-        match self.tag {
-            CONST => self.base,
-            // PACK takes at least one bit.
-            PACK => self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64),
-            _ => self.dec().get(i),
-        }
-    }
-
-    /// Every value in order, decoded as it goes (a run's value once per run, not a search per row).
-    pub fn for_each(&self, mut f: impl FnMut(i64)) {
-        let n = self.len();
-        match self.tag {
-            CONST => (0..n).for_each(|_| f(self.base)),
-            RUNS => {
-                let d = self.data.as_slice();
-                for k in 0..self.nruns as usize {
-                    let end = if k + 1 < self.nruns as usize { self.run_start(k + 1) } else { n };
-                    let v = self.base.wrapping_add(read(d, k, self.bits) as i64);
-                    for _ in self.run_start(k)..end {
-                        f(v);
-                    }
-                }
+    /// Writes `c`'s descriptor at `this` with its words at `words` (`c.data_words`, then `c.runs_words`, zeroed),
+    /// the slices `write` packs the column into: a descriptor and its words in one piece of a block, given back as
+    /// one (a relation's sealed chunk, decision 0622).
+    ///
+    /// # Safety
+    /// `this` and `words` are zeroed memory in `block`, `words` holding `c.data_words + c.runs_words` words.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn lay_out_at<'b>(this: *mut IntCol, block: &Block, words: *mut u64, c: &Choice) -> (&'b mut [u64], &'b mut [u64]) {
+        unsafe {
+            (*this).tag = c.tag;
+            (*this).bits = c.bits;
+            (*this).n = c.n as u32;
+            (*this).rbits = c.rbits;
+            (*this).nruns = c.nruns;
+            (*this).base = c.base;
+            (*this).slope = c.slope;
+            (*this).rmin = c.rmin;
+            if c.tag == CONST {
+                return (&mut [], &mut []);
             }
-            _ => (0..n).for_each(|i| f(self.get(i))),
+            block.span(&raw const (*this).data, words, c.data_words);
+            let data = std::slice::from_raw_parts_mut(words, c.data_words);
+            if c.runs_words == 0 {
+                return (data, &mut []);
+            }
+            let r = words.add(c.data_words);
+            block.span(&raw const (*this).runs, r, c.runs_words);
+            (data, std::slice::from_raw_parts_mut(r, c.runs_words))
         }
-    }
-
-    /// The first position in `lo..hi` whose value is not less than `key`, the column sorted over that range.
-    pub fn lower_bound(&self, lo: usize, hi: usize, key: i64) -> usize {
-        self.dec().lower_bound(lo, hi, key)
-    }
-
-    /// `lo..hi`'s positions whose value is `key`, the column sorted over that range.
-    pub fn equal_range(&self, lo: usize, hi: usize, key: i64) -> (usize, usize) {
-        self.dec().equal_range(lo, hi, key)
-    }
-
-    pub fn bytes(&self) -> usize {
-        (self.data.len() + self.runs.len()) * 8
-    }
-
-    pub fn tag_name(&self) -> &'static str {
-        ["const", "pack", "runs", "line"][self.tag as usize]
     }
 }
 
-/// Value `i` of `bits` bits (`mask` its mask, `bits > 0`) from packed words: two loads and two shifts, no branch.
-#[inline(always)]
-fn rd(words: &[u64], i: usize, bits: u32, mask: u64) -> u64 {
-    let bit = i * bits as usize;
-    let (w, sh) = (bit >> 6, (bit & 63) as u32);
-    debug_assert!(w + 1 < words.len());
-    // SAFETY: a column's words end with a spare one (`words`), so `w + 1` is in bounds for every value it holds.
-    let (a, b) = unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) };
-    // `b << 1 << (63 - sh)` is `b << (64 - sh)` without a shift by 64 when `sh` is 0.
-    ((a >> sh) | ((b << 1) << (63 - sh))) & mask
-}
-
-/// The first position in `lo..hi` whose value (`f`, non-decreasing) is not less than `key`. One guess by
-/// interpolation between the ends, a gallop from it to bracket the answer, then a binary search of the bracket.
-/// A sorted column of a packed block is near linear (keys, run values, leading columns, starts), so the guess
-/// lands within a few positions and a search reads about six values where a binary one reads `log2 n`. A
-/// skewed column costs at most about twice the binary search.
-#[inline]
-fn search(mut lo: usize, mut hi: usize, key: i64, f: impl Fn(usize) -> i64) -> usize {
-    if hi - lo > 8 {
-        let (a, b) = (f(lo), f(hi - 1));
-        if key <= a {
-            return lo;
-        }
-        if key > b {
-            return hi;
-        }
-        // f(lo) < key <= f(hi - 1): the answer is in lo + 1..=hi - 1.
-        let g = lo + ((key as i128 - a as i128) * (hi - 1 - lo) as i128 / (b as i128 - a as i128)) as usize;
-        (lo, hi) = (lo + 1, hi - 1);
-        let g = g.clamp(lo, hi);
-        let mut step = 1;
-        if f(g) < key {
-            lo = g + 1;
-            let mut p = g;
-            while p + step < hi {
-                let q = p + step;
-                if f(q) < key {
-                    (lo, p, step) = (q + 1, q, step << 1);
-                } else {
-                    hi = q;
-                    break;
-                }
-            }
-        } else {
-            hi = g;
-            let mut p = g;
-            while p - lo >= step {
-                let q = p - step;
-                if f(q) >= key {
-                    (hi, p, step) = (q, q, step << 1);
-                } else {
-                    lo = q + 1;
-                    break;
-                }
-            }
-        }
-    }
-    while lo < hi {
-        let m = (lo + hi) / 2;
-        if f(m) < key { lo = m + 1 } else { hi = m }
-    }
-    lo
-}
-
-/// The end of `key`'s positions from `a` (whose value is `key`) in `a..hi`: a gallop, then a binary search.
-#[inline]
-fn upper_from(a: usize, hi: usize, key: i64, f: impl Fn(usize) -> i64) -> usize {
-    let (mut lo, mut end, mut p, mut step) = (a + 1, hi, a, 1);
-    while p + step < hi {
-        let q = p + step;
-        if f(q) == key {
-            (lo, p, step) = (q + 1, q, step << 1);
-        } else {
-            end = q;
-            break;
-        }
-    }
-    while lo < end {
-        let m = (lo + end) / 2;
-        if f(m) == key { lo = m + 1 } else { end = m }
-    }
-    lo
-}
-
-/// An `IntCol` resolved for reads: its descriptor's fields and its words' slices loaded once, so a probe's reads
-/// are arithmetic on registers (a descriptor's spans are atomics, which a compiler does not merge).
-#[derive(Clone, Copy)]
-pub struct Dec<'a> {
-    tag: u32,
-    bits: u32,
-    mask: u64,
-    rbits: u32,
-    rmask: u64,
-    n: usize,
-    nruns: usize,
-    base: i64,
-    slope: i64,
-    rmin: i64,
-    data: &'a [u64],
-    runs: &'a [u64],
-}
-
-impl Dec<'_> {
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.n
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.n == 0
-    }
-
-    /// Packed value `k` (a value of `PACK`, a run's value of `RUNS`).
-    #[inline(always)]
-    fn val(&self, k: usize) -> i64 {
-        self.base.wrapping_add(rd(self.data, k, self.bits, self.mask) as i64)
-    }
-
-    /// `LINE`'s value `i`: the line, its residuals' minimum and the residual, exact modulo 2^64.
-    #[inline(always)]
-    fn on_line(&self, i: usize) -> i64 {
-        let r = if self.bits == 0 { 0 } else { rd(self.data, i, self.bits, self.mask) };
-        let t = ((i as i128 * self.slope as i128) >> 16) as i64;
-        self.base.wrapping_add(t).wrapping_add(self.rmin).wrapping_add(r as i64)
-    }
-
-    /// Run `k`'s first position (`n` past the last run).
-    #[inline(always)]
-    fn start(&self, k: usize) -> usize {
-        if k >= self.nruns { self.n } else { rd(self.runs, k, self.rbits, self.rmask) as usize }
-    }
-
-    /// The run holding position `i`.
-    #[inline]
-    fn run_of(&self, i: usize) -> usize {
-        let (mut lo, mut hi) = (0usize, self.nruns);
-        while hi - lo > 1 {
-            let mid = (lo + hi) / 2;
-            if self.start(mid) <= i { lo = mid } else { hi = mid }
-        }
-        lo
-    }
-
-    /// The runs `lo..hi` covers.
-    #[inline]
-    fn runs_over(&self, lo: usize, hi: usize) -> (usize, usize) {
-        let a = if lo == 0 { 0 } else { self.run_of(lo) };
-        let b = if hi >= self.n { self.nruns } else { self.run_of(hi - 1) + 1 };
-        (a, b)
-    }
-
-    #[inline]
-    pub fn get(&self, i: usize) -> i64 {
-        match self.tag {
-            CONST => self.base,
-            PACK => self.val(i),
-            RUNS => self.val(self.run_of(i)),
-            _ => self.on_line(i),
-        }
-    }
-
-    /// The first position in `lo..hi` whose value is not less than `key`, the column sorted over that range.
-    #[inline]
-    pub fn lower_bound(&self, lo: usize, hi: usize, key: i64) -> usize {
-        if lo >= hi {
-            return lo;
-        }
-        match self.tag {
-            CONST => if self.base < key { hi } else { lo },
-            PACK => search(lo, hi, key, |i| self.val(i)),
-            RUNS => {
-                // A run at a time: the search reads the runs' values, not the rows.
-                let (a, b) = self.runs_over(lo, hi);
-                self.start(search(a, b, key, |k| self.val(k))).clamp(lo, hi)
-            }
-            _ => search(lo, hi, key, |i| self.on_line(i)),
-        }
-    }
-
-    /// `lo..hi`'s positions whose value is `key`, the column sorted over that range: one search, and the end
-    /// found from the start (a run's end, or a gallop over a key's few rows).
-    #[inline]
-    pub fn equal_range(&self, lo: usize, hi: usize, key: i64) -> (usize, usize) {
-        if lo >= hi {
-            return (lo, lo);
-        }
-        match self.tag {
-            CONST => {
-                let p = self.lower_bound(lo, hi, key);
-                if self.base == key { (lo, hi) } else { (p, p) }
-            }
-            PACK => {
-                let a = search(lo, hi, key, |i| self.val(i));
-                if a == hi || self.val(a) != key { (a, a) } else { (a, upper_from(a, hi, key, |i| self.val(i))) }
-            }
-            RUNS => {
-                let (ra, rb) = self.runs_over(lo, hi);
-                let r = search(ra, rb, key, |k| self.val(k));
-                let at = self.start(r).clamp(lo, hi);
-                if r == rb || self.val(r) != key { (at, at) } else { (at, self.start(r + 1).min(hi)) }
-            }
-            _ => {
-                let a = search(lo, hi, key, |i| self.on_line(i));
-                if a == hi || self.on_line(a) != key { (a, a) } else { (a, upper_from(a, hi, key, |i| self.on_line(i))) }
-            }
-        }
-    }
-}
+impl IntColW for IntCol {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rerail_delta_core::col::{GROUP, GROUP_LOG, WIDTH_BITS, bits_for, words};
+    use rerail_delta_core::flat::encode::range_of;
+    use rerail_delta_core::col::{mask_of, rd, read};
+
+    /// Measurement (`--ignored`, the profiling profile): what a read of each kind costs, in ns a value, over 256
+    /// sealed chunks of 4,096 values (1 M values, past the caches) read at random: a value alone (`get`), gathers of
+    /// 1, 2 and 8 places of a chunk (`gather`), and ranges of 256 (`read_range`); the plain 4- and 8-byte arrays a
+    /// chunk not sealed is, read the same ways, beside them.
+    #[test]
+    #[ignore]
+    fn read_costs() {
+        const CHUNKS: usize = 256;
+        const N: usize = 4096;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let spread = [-(1i64 << 40), 7, 1 << 50, 3, i64::MAX - 5];
+        // A data shape: its name, and its value `i` of chunk `c`.
+        type Make<'a> = (&'a str, Box<dyn FnMut(usize, usize) -> i64>);
+        let mut make: Vec<Make<'_>> = Vec::new();
+        make.push(("const", Box::new(|_, _| 7)));
+        make.push(("small values", Box::new({ let mut r = rnd; move |_, _| (r() % (1 << 20)) as i64 })));
+        make.push(("long runs", Box::new(|c, i| (c * 1000 + i / 64) as i64)));
+        make.push(("a line", Box::new({ let mut r = rnd; move |c, i| (c * 50_000 + i * 3) as i64 + (r() % 16) as i64 })));
+        make.push(("groups", Box::new({ let mut r = rnd; let mut g = 0i64; move |_, i| { if i % 64 == 0 { g = (r() % (1 << 40)) as i64 } g + (r() % 256) as i64 } })));
+        make.push(("few spread", Box::new({ let mut r = rnd; move |_, _| spread[(r() % 5) as usize] })));
+        make.push(("ids, sorted", Box::new(|c, i| (c * N + i) as i64 * 2)));
+        let probes: Vec<(usize, usize)> = (0..1 << 20).map(|_| ((rnd() % CHUNKS as u64) as usize, (rnd() % N as u64) as usize)).collect();
+        let time = |f: &mut dyn FnMut() -> i64, values: usize| -> f64 {
+            let mut best = f64::MAX;
+            let mut sink = 0i64;
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                sink = sink.wrapping_add(f());
+                best = best.min(t.elapsed().as_nanos() as f64 / values as f64);
+            }
+            std::hint::black_box(sink);
+            best
+        };
+        println!("{:<14} {:<7} {:>8} {:>9} {:>9} {:>9} {:>10}   (ns a value)", "data", "kind", "get", "gather 1", "gather 2", "gather 8", "range 256");
+        for (name, make_val) in make.iter_mut() {
+            let block = crate::block::Block::anon(crate::block::kind::FACTS, 256 << 20);
+            let mut cols: Vec<&IntCol> = Vec::new();
+            let mut raw8: Vec<Vec<i64>> = Vec::new();
+            let mut tags = std::collections::BTreeMap::new();
+            for c in 0..CHUNKS {
+                let v: Vec<i64> = (0..N).map(|i| make_val(c, i)).collect();
+                let p: *mut IntCol = block.alloc_t(1);
+                for_reads(&v[..], |ch, _, dict| {
+                    let words: *mut u64 = block.alloc_t(ch.data_words + ch.runs_words);
+                    let (data, runs) = unsafe { IntCol::lay_out_at(p, &block, words, ch) };
+                    write(ch, &v, data, runs, dict);
+                });
+                let col = unsafe { &*p };
+                *tags.entry(col.tag_name()).or_insert(0) += 1;
+                cols.push(col);
+                raw8.push(v);
+            }
+            let kind = tags.iter().map(|(t, n)| if *n == CHUNKS { t.to_string() } else { format!("{t}:{n}") }).collect::<Vec<_>>().join(",");
+            let get = time(&mut || probes.iter().map(|&(c, i)| cols[c].get(i)).fold(0, i64::wrapping_add), probes.len());
+            let mut g = [0f64; 3];
+            for (gi, m) in [1usize, 2, 8].into_iter().enumerate() {
+                g[gi] = time(&mut || {
+                    let mut s = 0i64;
+                    let mut out = [0i64; 8];
+                    for (q, &(c, i)) in probes.iter().step_by(m).enumerate() {
+                        let at: [u32; 8] = std::array::from_fn(|j| ((i + j * 37 + q) % N) as u32);
+                        cols[c].gather(&at[..m], &mut out[..m]);
+                        s = s.wrapping_add(out[0]);
+                    }
+                    s
+                }, probes.len());
+            }
+            let range = time(&mut || {
+                let mut s = 0i64;
+                let mut out = [0i64; 256];
+                for &(c, i) in probes.iter().step_by(256) {
+                    cols[c].read_range(i.min(N - 256), &mut out);
+                    s = s.wrapping_add(out[255]);
+                }
+                s
+            }, probes.len());
+            println!("{name:<14} {kind:<7} {get:>8.2} {:>9.2} {:>9.2} {:>9.2} {range:>10.2}", g[0], g[1], g[2]);
+            // A key test on a `DICT` column (`== x`) in codes: `x`'s code found in the chunk's dictionary
+            // once (a binary search; none there, no row matches), then each row's code compared, not decoded.
+            if kind == "dict" {
+                let decs: Vec<Dec<'_>> = cols.iter().map(|c| c.dec()).collect();
+                let xs: Vec<i64> = probes.iter().take(4096).map(|&(c, i)| cols[c].get(i)).collect();
+                let code_of = |c: usize, x: i64| -> Option<u64> {
+                    let d = &decs[c];
+                    let (mut lo, mut hi) = (0usize, d.nruns);
+                    let want = x.wrapping_sub(d.base) as u64;
+                    while lo < hi {
+                        let mid = (lo + hi) / 2;
+                        if rd(d.runs, mid, d.bits, d.mask) < want { lo = mid + 1 } else { hi = mid }
+                    }
+                    (lo < d.nruns && rd(d.runs, lo, d.bits, d.mask) == want).then_some(lo as u64)
+                };
+                // Each probe tests 8 rows of its chunk against one value (a probe's candidates): by value, by code.
+                let by_val = time(&mut || {
+                    let mut s = 0i64;
+                    for (q, &(c, i)) in probes.iter().step_by(8).enumerate() {
+                        let x = xs[q & 4095];
+                        for j in 0..8 { s += i64::from(cols[c].get((i + j * 37 + q) % N) == x); }
+                    }
+                    s
+                }, probes.len());
+                let by_code = time(&mut || {
+                    let mut s = 0i64;
+                    for (q, &(c, i)) in probes.iter().step_by(8).enumerate() {
+                        let Some(code) = code_of(c, xs[q & 4095]) else { continue };
+                        let d = &decs[c];
+                        for j in 0..8 { s += i64::from(rd(d.data, (i + j * 37 + q) % N, d.rbits, d.rmask) == code); }
+                    }
+                    s
+                }, probes.len());
+                println!("{:<14} {:<7} {by_val:>8.2} {:>9} {:>9} {by_code:>9.2}   (8 rows tested a value: by value, by code)", "same, == x", "tests", "", "");
+            }
+            // `GROUPS` read through one 64-bit entry a group (width, offset, minimum in one word), the
+            // residuals where they lie: a get's two loads, the second dependent, against three.
+            if kind == "groups" {
+                let decs: Vec<Dec<'_>> = cols.iter().map(|c| c.dec()).collect();
+                let ob = bits_for((N * 64) as u64);
+                let entries: Vec<Vec<[u64; 2]>> = decs.iter().map(|d| (0..N.div_ceil(GROUP)).map(|k| {
+                    let min = rd_bit(d.runs, k * d.bits as usize, d.mask);
+                    let e = rd_bit(d.runs, d.entries + k * d.rbits as usize, d.rmask);
+                    let (w, off) = (e & ((1 << WIDTH_BITS) - 1), e >> WIDTH_BITS);
+                    // Minima wider than a word's room (this data's span 40 bits) in a pair: one 16-byte entry.
+                    [min, w | off << WIDTH_BITS]
+                }).collect()).collect();
+                let _ = ob;
+                let get64 = |c: usize, i: usize| {
+                    let [min, e] = entries[c][i >> GROUP_LOG];
+                    let w = (e & ((1 << WIDTH_BITS) - 1)) as u32;
+                    let off = (e >> WIDTH_BITS) as usize;
+                    let r = rd_bit(decs[c].data, off + (i & (GROUP - 1)) * w as usize, mask_of(w));
+                    decs[c].base.wrapping_add(min as i64).wrapping_add(r as i64)
+                };
+                for &(c, i) in probes.iter().take(4096) {
+                    assert_eq!(get64(c, i), cols[c].get(i));
+                }
+                let g64 = time(&mut || probes.iter().map(|&(c, i)| get64(c, i)).fold(0, i64::wrapping_add), probes.len());
+                let g8 = time(&mut || {
+                    let mut s = 0i64;
+                    for (q, &(c, i)) in probes.iter().step_by(8).enumerate() {
+                        for j in 0..8 {
+                            s = s.wrapping_add(get64(c, (i + j * 37 + q) % N));
+                        }
+                    }
+                    s
+                }, probes.len());
+                println!("{:<14} {:<7} {g64:>8.2} {:>9} {:>9} {g8:>9.2}", "same, 64-bit", "entries", "", "");
+            }
+            if *name == "small values" {
+                let raw4: Vec<Vec<u32>> = raw8.iter().map(|v| v.iter().map(|&x| x as u32).collect()).collect();
+                let r8 = time(&mut || probes.iter().map(|&(c, i)| raw8[c][i]).fold(0, i64::wrapping_add), probes.len());
+                let r4 = time(&mut || probes.iter().map(|&(c, i)| i64::from(raw4[c][i])).fold(0, i64::wrapping_add), probes.len());
+                println!("{:<14} {:<7} {r8:>8.2}", "same, raw", "8 bytes");
+                println!("{:<14} {:<7} {r4:>8.2}", "same, raw", "4 bytes");
+            }
+        }
+    }
+
+    /// `Stats`, one pass a piece over a column, takes `choose`'s encoding for every kind of column (constant, runs,
+    /// a line, groups, packed, values near the ends of `i64`), across pieces (decision 0353 step 8).
+    #[test]
+    fn one_pass_statistics_choose_as_choose_does() {
+        let n = PIECE * 2 + 777;
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let cols: Vec<Vec<i64>> = vec![
+            vec![7; n],
+            (0..n as i64).map(|i| i / 1000).collect(),
+            (0..n as i64).map(|i| 3 * i + 5).collect(),
+            (0..n as i64).map(|i| 3 * i + (rnd() % 4) as i64).collect(),
+            (0..n as i64).map(|i| (i / GROUP as i64) << 30 | (rnd() % 8) as i64).collect(),
+            (0..n).map(|_| rnd() as i64 >> 20).collect(),
+            (0..n).map(|_| rnd() as i64).collect(),
+            vec![1, 2],
+            vec![5],
+        ];
+        // A few values (a small put's columns, `packed::plan_col`'s few): every length to 16, in each shape.
+        let mut cols = cols;
+        for n in 1..=16i64 {
+            cols.push((0..n).map(|_| 42).collect());
+            cols.push((0..n).map(|i| i / 3 * 1000).collect());
+            cols.push((0..n).map(|i| 7 * i - 3).collect());
+            cols.push((0..n).map(|i| 5 * i + (rnd() % 3) as i64).collect());
+            cols.push((0..n).map(|_| (rnd() % 100_000) as i64).collect());
+            cols.push((0..n).map(|_| rnd() as i64).collect());
+            cols.push((0..n).map(|i| (i << 40) - (rnd() % 9) as i64).collect());
+        }
+        for v in &cols {
+            let n = v.len();
+            let parts = over_pieces(true, n, |r| {
+                let mut st = Stats::piece(v[0], v[n - 1], n, (r.start > 0).then(|| v[r.start - 1]));
+                for i in r {
+                    st.push(i, v[i]);
+                }
+                st
+            });
+            let got = parts.into_iter().reduce(Stats::join).unwrap().choice(n);
+            assert_eq!(format!("{got:?}"), format!("{:?}", choose(&v[..])), "a column of {n} from {}", v[0]);
+            // Gathering only what that encoding takes (`Stats::wants`), a value or a chunk at a time, takes it too;
+            // gathering the range alone takes PACK (or the constant).
+            for (want, tag) in [(Stats::wants(got.tag), got.tag), (0, if got.tag == CONST { CONST } else { PACK })] {
+                let mut by_value = Stats::piece(v[0], v[n - 1], n, None).wanting(want);
+                let mut by_chunk = by_value;
+                for (i, &x) in v.iter().enumerate() {
+                    by_value.push(i, x);
+                }
+                for (k, c) in v.chunks(100).enumerate() {
+                    by_chunk.push_chunk(k * 100, c);
+                }
+                for st in [by_value, by_chunk] {
+                    let c = st.choice(n);
+                    assert_eq!(c.tag, tag, "a column of {n} from {}, gathering {want}", v[0]);
+                    if tag == got.tag {
+                        assert_eq!(c, got, "a column of {n} from {}, gathering {want}", v[0]);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn packing_reads_back_at_every_width() {
@@ -793,7 +907,120 @@ mod tests {
             let mut each = Vec::new();
             c.for_each(|x| each.push(x));
             assert_eq!(&each, v);
+            // A window of values at once, from any place (`Dec::fill`).
+            let d = c.dec();
+            for (lo, m) in [(0, v.len()), (1, v.len() - 1), (v.len() / 3, v.len() / 3), (v.len() - 1, 1)] {
+                let mut out = vec![0i64; m];
+                d.fill(lo, &mut out);
+                assert_eq!(&out[..], &v[lo..lo + m], "{} from {lo}", c.tag_name());
+                out.fill(0);
+                c.read_range(lo, &mut out);
+                assert_eq!(&out[..], &v[lo..lo + m], "{} read as a range from {lo}", c.tag_name());
+            }
+            gathers_back(c, v);
         }
+    }
+
+    /// Places read a batch at a time (`IntCol::gather`) as `get` reads each: scattered, ascending with repeats (a
+    /// probe's candidates, which stay in a run or group), descending, and none.
+    fn gathers_back(c: &IntCol, v: &[i64]) {
+        let n = v.len() as u32;
+        let scattered: Vec<u32> = (0..700u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
+        let ascending: Vec<u32> = (0..700u32).map(|i| (i / 3) * 7 % n).collect();
+        let descending: Vec<u32> = (0..n).rev().step_by(3).collect();
+        // Consecutive places (`contiguous`, read by `unpack`), from the start and from inside; and consecutive but one,
+        // past the eighth and in the tail, which reads each place.
+        let run = |lo: u32, m: u32| -> Vec<u32> { (lo..(lo + m).min(n)).collect() };
+        let mut broken = run(n / 5, 40);
+        if broken.len() > 37 {
+            broken[13] = broken[13].wrapping_add(1) % n;
+            broken[37] = 0;
+        }
+        for at in [scattered, ascending, descending, vec![n - 1, 0, n - 1], Vec::new(), run(0, n), run(1, 4), run(n / 3, 19), broken] {
+            let mut out = vec![0i64; at.len()];
+            c.gather(&at, &mut out);
+            for (&i, &g) in at.iter().zip(&out) {
+                assert_eq!(g, v[i as usize], "{} place {i}, gathered", c.tag_name());
+            }
+        }
+    }
+
+    /// `IntCol::get` of a column of runs finds each position's run by a fixed count of halvings, at every run count
+    /// from 1 (and so at a count not a power of two) and runs of uneven lengths, at their first and last positions.
+    #[test]
+    fn a_column_of_runs_reads_each_position_at_every_run_count() {
+        let mut runs_seen = 0;
+        for nruns in 1..=40usize {
+            let v: Vec<i64> = (0..nruns).flat_map(|k| std::iter::repeat_n(k as i64 * 11 - 50, 1 + (k * 7) % 13)).collect();
+            let e = encode(&v);
+            let block = crate::block::Block::anon(crate::block::kind::FACTS, 1 << 20);
+            let p: *mut IntCol = block.alloc_t(1);
+            unsafe { IntCol::place(p, &block, &e) };
+            let c = unsafe { &*p };
+            runs_seen += usize::from(c.tag == RUNS);
+            let got: Vec<i64> = (0..v.len()).map(|i| c.get(i)).collect();
+            assert_eq!(got, v, "{} of {nruns} runs", c.tag_name());
+        }
+        assert!(runs_seen > 30, "{runs_seen} of the columns were RUNS");
+    }
+
+    /// Decision 0622 step 4: a column of few values spread wide is a `DICT` for reads at random (`for_reads`),
+    /// smaller than every other encoding, and reads back by position, in order, and by search where sorted; across
+    /// pieces packed in parallel, and at a code width of one bit. `choose` (the packed store's) takes none. A column
+    /// of many values, or of few close together, is not one.
+    #[test]
+    fn a_column_of_few_values_spread_wide_is_a_dictionary() {
+        let spread = [-(1i64 << 40), 7, 1 << 50, 3, i64::MAX - 5];
+        let cases: Vec<Vec<i64>> = vec![
+            (0..3 * PIECE as i64 + 11).map(|i| spread[(i * 2_654_435_761 % 5) as usize]).collect(),
+            (0..1000i64).map(|i| if i % 3 == 0 { 1 << 45 } else { -9 }).collect(),
+        ];
+        for v in &cases {
+            for_reads(&v[..], |c, _, dict| {
+                assert_eq!(c.tag, DICT, "{c:?}");
+                let others = choose(v);
+                assert!(c.bytes() < others.bytes() && others.tag != DICT, "{c:?} against {others:?}");
+                let block = crate::block::Block::anon(crate::block::kind::FACTS, 8 << 20);
+                let p: *mut IntCol = block.alloc_t(1);
+                let words: *mut u64 = block.alloc_t(c.data_words + c.runs_words);
+                let (data, runs) = unsafe { IntCol::lay_out_at(p, &block, words, c) };
+                write(c, v, data, runs, dict);
+                let col = unsafe { &*p };
+                assert!((0..v.len()).all(|i| col.get(i) == v[i] && col.dec().get(i) == v[i]), "a value read back");
+                let mut each = Vec::new();
+                col.for_each(|x| each.push(x));
+                assert_eq!(&each, v);
+                // A run of values decoded at once (`Dec::fill`, the packer's ranged read: a dictionary's codes, not read as a
+                // line), from the start, from within and its last.
+                for lo in [0, 1, v.len() / 2, v.len() - 1] {
+                    let mut out = vec![0i64; (v.len() - lo).min(300)];
+                    col.dec().fill(lo, &mut out);
+                    assert_eq!(out, v[lo..lo + out.len()], "values {lo}.. filled");
+                }
+            });
+        }
+        // Sorted, it is a few runs, and `RUNS` is smaller: the same values written in the unsorted column's `DICT`
+        // (the same values and count, so the same widths and the same dictionary) are searched by their values.
+        let tag = |v: &[i64]| for_reads(v, |c, _, _| c.tag);
+        let mut sorted = cases[0].clone();
+        sorted.sort_unstable();
+        assert_ne!(tag(&sorted), DICT);
+        for_reads(&cases[0][..], |c, _, dict| {
+            let block = crate::block::Block::anon(crate::block::kind::FACTS, 8 << 20);
+            let p: *mut IntCol = block.alloc_t(1);
+            let words: *mut u64 = block.alloc_t(c.data_words + c.runs_words);
+            let (data, runs) = unsafe { IntCol::lay_out_at(p, &block, words, c) };
+            write(c, &sorted, data, runs, dict);
+            let col = unsafe { &*p };
+            for key in spread.iter().copied().chain([0, i64::MIN]) {
+                let want = (sorted.partition_point(|&x| x < key), sorted.partition_point(|&x| x <= key));
+                assert_eq!(col.equal_range(0, sorted.len(), key), want, "{key}");
+                assert_eq!(col.lower_bound(0, sorted.len(), key), want.0, "{key}");
+            }
+        });
+        // Many values, or few within a small range: not a dictionary.
+        assert_ne!(tag(&(0..5000i64).map(|i| i * 2_654_435_761 % 100_000).collect::<Vec<_>>()), DICT);
+        assert_ne!(tag(&(0..5000i64).map(|i| i % 4).collect::<Vec<_>>()), DICT);
     }
 
     #[test]
@@ -827,6 +1054,85 @@ mod tests {
         }
         let tags: Vec<u32> = cases.iter().map(|v| encode(v).tag).collect();
         assert_eq!(&tags[..3], &[PACK, RUNS, LINE]);
+    }
+
+    /// K-R1 (decision 0456): `GROUPS` reads back every value, is chosen for node ids clustered by document (sorted,
+    /// and in a run's order), and searches as a scan does.
+    #[test]
+    fn groups_reads_every_value() {
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        // Node ids of 300 documents, each 40..2,000 nodes with gaps: `document << 32 | slot << 18 | index`.
+        let mut sorted = Vec::new();
+        for d in 0..300i64 {
+            let mut low = 0i64;
+            for _ in 0..40 + rnd() % 1960 {
+                low += 1 + (rnd() % 3) as i64;
+                sorted.push((d + 17) << 32 | low);
+            }
+        }
+        // The same ids in a run's order: grouped by document, shuffled within each.
+        let mut clustered = sorted.clone();
+        for c in clustered.chunk_by_mut(|a, b| a >> 32 == b >> 32) {
+            for i in (1..c.len()).rev() {
+                c.swap(i, (rnd() as usize) % (i + 1));
+            }
+        }
+        let n = sorted.len();
+        let random: Vec<i64> = (0..3 * PIECE + 5).map(|_| rnd() as i64).collect();
+        let edge: Vec<i64> = (0..1000).map(|i| if i % 128 < 64 { i64::MIN + i } else { i64::MAX - i }).collect();
+        // Sorted: a group's 128 ids span about 256 (9 bits, and its entry); shuffled within a document, about the
+        // document's size (up to 12 bits). An 8-byte cell is 64.
+        for (v, most) in [(&sorted, 12), (&clustered, 15)] {
+            let e = encode(v);
+            assert_eq!(e.tag, GROUPS, "ids clustered by document");
+            assert!(e.bytes() * 8 < most * v.len(), "{} bits a value", e.bytes() * 8 / v.len());
+        }
+        for v in [&sorted, &clustered, &random, &edge] {
+            let c = choose(v);
+            let mut data = vec![0u64; groups_words(v).0];
+            let mut runs = vec![0u64; groups_words(v).1];
+            let g = Choice { tag: GROUPS, data_words: data.len(), runs_words: runs.len(), ..groups_choice(v) };
+            write(&g, v, &mut data, &mut runs, &[]);
+            let block = crate::block::Block::anon(crate::block::kind::FACTS, 64 << 20);
+            let p: *mut IntCol = block.alloc_t(1);
+            let e = Encoded { tag: g.tag, bits: g.bits, rbits: g.rbits, nruns: g.nruns, base: g.base, slope: 0, rmin: 0, n: g.n, data, runs };
+            unsafe { IntCol::place(p, &block, &e) };
+            let col = unsafe { &*p };
+            assert!((0..v.len()).all(|i| col.get(i) == v[i]), "groups reads back ({} chose {})", v.len(), TAG_NAMES[c.tag as usize]);
+            gathers_back(col, v);
+        }
+        let block = crate::block::Block::anon(crate::block::kind::FACTS, 16 << 20);
+        let p: *mut IntCol = block.alloc_t(1);
+        unsafe { IntCol::place(p, &block, &encode(&sorted)) };
+        let d = unsafe { &*p }.dec();
+        for _ in 0..2000 {
+            let (a, b) = ((rnd() as usize) % (n + 1), (rnd() as usize) % (n + 1));
+            let (lo, hi) = (a.min(b), a.max(b));
+            let key = if rnd() % 2 == 0 && lo < hi { sorted[lo + (rnd() as usize) % (hi - lo)] } else { sorted[(rnd() as usize) % n] + 1 };
+            let want = lo + sorted[lo..hi].partition_point(|&y| y < key);
+            let end = lo + sorted[lo..hi].partition_point(|&y| y <= key);
+            assert_eq!(d.equal_range(lo, hi, key), (want, end), "{lo}..{hi} {key}");
+        }
+    }
+
+    /// `GROUPS`' choice for `v`, whichever encoding `choose` takes.
+    fn groups_choice(v: &[i64]) -> Choice {
+        let (lo, ghi) = v.chunks(GROUP).map(|g| range_of(g, 0..g.len())).fold((i64::MAX, i64::MIN), |(a, b), (x, _)| (a.min(x), b.max(x)));
+        let gbits: usize = v.chunks(GROUP).map(|g| { let (x, y) = range_of(g, 0..g.len()); g.len() * bits_for((y as i128 - x as i128) as u64) as usize }).sum();
+        let ng = v.len().div_ceil(GROUP);
+        let (gb, eb) = (bits_for((ghi as i128 - lo as i128) as u64), WIDTH_BITS + bits_for(gbits as u64));
+        Choice { tag: GROUPS, bits: gb, rbits: eb, nruns: ng as u32, base: lo, slope: 0, rmin: 0, n: v.len(), data_words: gbits / 64 + 2, runs_words: words(ng, gb) + words(ng, eb) }
+    }
+
+    fn groups_words(v: &[i64]) -> (usize, usize) {
+        let c = groups_choice(v);
+        (c.data_words, c.runs_words)
     }
 
     #[test]

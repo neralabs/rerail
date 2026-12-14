@@ -15,9 +15,8 @@
 
 .decl ytt_ruff_after_except_import(e: node)
 ytt_ruff_after_except_import(e) :- unparen(e, m), chain_root(m, r), kind(r, "identifier"), text(r, x), look(r, x, s),
-    binding(s, x, imp, "import"), binding(s, x, b, "except"), imp < b, b < r, nearest(b, h, "except_clause"),
-    node(d, h, _, _, he), node(d, r, _, rs, _), he <= rs,
-    count : { binding(s, x, o, _), b < o, o < r } = 0.
+    b = max o : { binding(s, x, o, _), o < r }, binding(s, x, b, "except"), binding(s, x, imp, "import"), imp < b,
+    nearest(b, h, "except_clause"), node(d, h, _, _, he), node(d, r, _, rs, _), he <= rs.
 
 .decl ytt_ruff_sys(e: node, x: symbol)
 ytt_ruff_sys(e, x) :- ytt_sys(e, x).

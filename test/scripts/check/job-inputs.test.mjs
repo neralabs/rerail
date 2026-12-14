@@ -436,8 +436,8 @@ describe("on this repository", () => {
 
     const macos = listPaths("rust-macos");
     expect(macos.has("native/crates/tree_watch/Cargo.toml")).toBe(true);
-    expect(macos.has("native/src/tree_watch/fsevents.rs")).toBe(true);
-    expect(macos.has("native/src/panic_boundary.rs")).toBe(true);
+    expect(macos.has("native/crates/tree_watch/src/tree_watch/fsevents.rs")).toBe(true);
+    expect(macos.has("native/crates/tree_watch/src/panic_boundary.rs")).toBe(true);
     expect(macos.has("native/src/lib.rs")).toBe(false);
 
     const tray = listPaths("rust-tray");

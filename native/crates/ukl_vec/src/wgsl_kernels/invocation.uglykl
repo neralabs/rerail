@@ -1,0 +1,12 @@
+// The invocation's index in the dispatch (backend.h's `ukl_invocation`, WebGPU's alone), read in a function the
+// kernel calls: a private the entry sets from its global position, x fastest.
+#include <ukl/backend.h>
+
+UKL_INLINE uint32_t mark(uint32_t x) { return 0x80000000u | ukl_invocation() | x; }
+
+UKL_DEFINE_KERNEL(explorer, invocation,
+                  RWBUFFER, uint32_t, out, "[n]",
+                  GID0,     uint32_t, i,   )
+{
+    out[i] = mark(0u);
+}

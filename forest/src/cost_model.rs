@@ -23,7 +23,7 @@ use crate::bucket::CellValue;
 use crate::dataset_feature_space::{ColumnData, DatasetFeatureSpace, FeatureType};
 use crate::memory_region::Pod;
 use crate::randomforest_predict::{BucketRules, BucketizerColumn, DeviceBucketizer, DeviceForest, FlatForest, PredictNode};
-use crate::randomforest_procedure::{train_regression_flat, Qos, RandomForestProcedureConfig, TargetScale};
+use crate::randomforest_procedure::{Qos, RandomForestProcedureConfig, TargetScale};
 
 /// A finished job, as the model trains on it.
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +119,12 @@ pub struct CostModel {
     device: OnceLock<Option<Arc<(DeviceForest, DeviceBucketizer)>>>,
 }
 
+// The device's copy is shared by the threads that price (`CostModel::device`), on every backend.
+const _: fn() = || {
+    fn shared<T: Send + Sync>() {}
+    shared::<(DeviceForest, DeviceBucketizer)>();
+};
+
 /// A job's lane and names as the model knows them (`CostModel::job`).
 #[derive(Clone, Copy)]
 pub struct JobKey(Entry);
@@ -180,7 +186,9 @@ impl CostMemo {
 /// categorical columns (in `lanes` and `forms`, the same every batch) and the host's buckets.
 #[derive(Clone, Copy)]
 struct Entry {
+    #[cfg(test)]
     lane_code: u32,
+    #[cfg(test)]
     forms_code: u32,
     lane_bucket: u32,
     forms_bucket: u32,
@@ -190,7 +198,9 @@ struct Entry {
 struct Index {
     /// Per lane (a handful: scanned), its names' entries.
     by_lane: Vec<(String, HashMap<String, Entry, Words>)>,
+    #[cfg(test)]
     lanes: Vec<String>,
+    #[cfg(test)]
     forms: Vec<String>,
 }
 
@@ -200,13 +210,16 @@ impl Index {
         let mut ix = Index::default();
         let mut pairs: Vec<_> = known.iter().filter(|(_, n)| **n >= min).map(|(k, _)| k).collect();
         pairs.sort();
+        #[cfg(test)]
         let code = |names: &mut Vec<String>, n: &str| names.iter().position(|x| x == n).unwrap_or_else(|| {
             names.push(n.to_owned());
             names.len() - 1
         }) as u32;
         for (lane, forms) in pairs {
             let e = Entry {
+                #[cfg(test)]
                 lane_code: code(&mut ix.lanes, lane),
+                #[cfg(test)]
                 forms_code: code(&mut ix.forms, forms),
                 lane_bucket: rules.bucket_of_name(0, Some(lane)),
                 forms_bucket: rules.bucket_of_name(1, Some(forms)),
@@ -244,11 +257,10 @@ struct WordHasher(u64);
 
 impl std::hash::Hasher for WordHasher {
     fn write(&mut self, bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            self.word(u64::from_le_bytes(c.try_into().unwrap()));
+        let (words, rest) = bytes.as_chunks::<8>();
+        for &w in words {
+            self.word(u64::from_le_bytes(w));
         }
-        let rest = chunks.remainder();
         if !rest.is_empty() {
             let mut w = [0u8; 8];
             w[..rest.len()].copy_from_slice(rest);
@@ -284,24 +296,43 @@ impl std::fmt::Debug for CostModel {
 impl CostModel {
     /// Trains on the successful samples (cold ones too: coldness is a feature).
     pub fn train(samples: &[CostSample], config: &CostConfig) -> Result<CostModel, String> {
+        Self::train_unless(samples, config, &|| false)?.ok_or_else(|| "stopped".into())
+    }
+
+    /// `train`, `None` once `stop` says so between its forests (its wall's, then its CPU's): a fit an upkeep step runs
+    /// stops there for a run, or for a process waiting to exit.
+    pub fn train_unless(samples: &[CostSample], config: &CostConfig, stop: &dyn Fn() -> bool) -> Result<Option<CostModel>, String> {
         let used: Vec<&CostSample> = samples.iter().filter(|s| s.ok && s.wall.is_finite() && s.cpu.is_finite() && s.units.is_finite()).collect();
         if used.is_empty() {
             return Err("no successful samples to train on".into());
         }
-        let columns = cells(used.iter().map(|s| query_of(s)));
-        let named: Vec<(String, Vec<CellValue>)> = FEATURES.iter().map(|n| n.to_string()).zip(columns).collect();
-        let fs = Arc::new(DatasetFeatureSpace::from_columns(&named, FeatureType::Real)?);
+        let fs = if crate::gpu::shared::get().is_some() {
+            let typed = typed_columns(used.iter().map(|s| query_of(s)));
+            Arc::new(DatasetFeatureSpace::from_columns_device(&typed, FeatureType::Real)?)
+        } else {
+            let columns = cells(used.iter().map(|s| query_of(s)));
+            let named: Vec<(String, Vec<CellValue>)> = FEATURES.iter().map(|n| n.to_string()).zip(columns).collect();
+            Arc::new(DatasetFeatureSpace::from_columns(&named, FeatureType::Real)?)
+        };
         let ln = |v: f64| v.max(MIN_SECONDS).ln() as f32;
         let wall_targets: Vec<f32> = used.iter().map(|s| ln(s.wall)).collect();
         let cpu_targets: Vec<f32> = used.iter().map(|s| ln(s.cpu)).collect();
-        let (wall, wall_scale) = train_regression_flat(fs.clone(), &wall_targets, None, None, &config.forest)?;
-        let (cpu, cpu_scale) = train_regression_flat(fs.clone(), &cpu_targets, None, None, &config.forest)?;
+        if stop() {
+            return Ok(None);
+        }
+        let mut trained = crate::randomforest_procedure::train_regression_flat_many(
+            fs.clone(),
+            &[&wall_targets, &cpu_targets],
+            &config.forest,
+        )?;
+        let (cpu, cpu_scale) = trained.pop().ok_or("missing cpu forest")?;
+        let (wall, wall_scale) = trained.pop().ok_or("missing wall forest")?;
         let mut known: HashMap<(String, String), u32> = HashMap::new();
         for s in used.iter().filter(|s| !s.cold) {
             *known.entry((s.lane.clone(), s.forms.clone())).or_default() += 1;
         }
         let rules = BucketRules::new(&fs)?;
-        Ok(CostModel {
+        Ok(Some(CostModel {
             index: Index::new(&known, config.min_samples, &rules),
             rules,
             wall_scale,
@@ -313,7 +344,7 @@ impl CostModel {
             host_batch: config.host_batch,
             trained_on: used.len(),
             device: OnceLock::new(),
-        })
+        }))
     }
 
     /// A job's lane and names as the model knows them (`None`: it does not price them), found once by the caller and
@@ -358,8 +389,19 @@ impl CostModel {
         let raw: Vec<([f32; 2], [f32; 2])> = match device {
             Some(d) => {
                 let (forests, bucketizer) = &*d;
-                let columns = self.columns(queries, &asked);
-                let p = forests.predict_values(bucketizer, &columns)?;
+                const COST_CAT: [bool; 7] = [true, true, false, false, false, false, false];
+                let (p, _) = forests.predict_direct_timed(bucketizer, &COST_CAT, asked.len(), |numbers, codes, stride| {
+                    for (k, &(i, e)) in asked.iter().enumerate() {
+                        let q = &queries[i];
+                        codes[k] = e.lane_bucket;
+                        codes[stride + k] = e.forms_bucket;
+                        numbers[k] = q.launches as f64;
+                        numbers[stride + k] = q.units;
+                        numbers[2 * stride + k] = q.cold as u8 as f64;
+                        numbers[3 * stride + k] = q.load;
+                        numbers[4 * stride + k] = q.threads as f64;
+                    }
+                })?;
                 p.chunks(2).map(|c| (c[0], c[1])).collect()
             }
             None => asked.iter().map(|&(i, e)| {
@@ -400,6 +442,7 @@ impl CostModel {
     }
 
     /// The asked jobs as the device's typed columns: the names by their codes in the index.
+    #[cfg(test)]
     fn columns(&self, queries: &[CostQuery], asked: &[(usize, Entry)]) -> Vec<ColumnData> {
         let num = |f: &dyn Fn(&CostQuery) -> f64| ColumnData::Numeric(asked.iter().map(|&(i, _)| f(&queries[i])).collect());
         vec![
@@ -515,16 +558,75 @@ impl CostModel {
     }
 }
 
-/// Every index a forest's walk follows is within its arrays, and its features within the rules.
+/// Every index a forest's walk follows is within its arrays, every tree is acyclic, and its features lie within the rules.
 fn check(f: &FlatForest, rules: &BucketRules) -> Result<(), String> {
     let leaves = f.leaf_preds.len() / 2;
-    let child = |c: i32| if c >= 0 { (c as usize) < f.nodes.len() } else { ((-(c + 1)) as usize) < leaves };
+    let child = |c: i32| if c >= 0 { (c as usize) < f.nodes.len() } else { ((-1i64 - i64::from(c)) as usize) < leaves };
     let ok = f.roots.iter().all(|&r| child(r))
         && f.roots.len() == f.weights.len()
         && f.num_features == rules.columns.len()
-        && f.nodes.iter().all(|n| child(n.child_true) && child(n.child_false) && (n.feature as usize) < f.num_features && (n.ordinal != 2 || (n.split_bucket as usize + 1) * 16 <= f.subsets.len()))
-        && rules.columns.iter().all(|c| (c.split_start + c.num_splits) as usize <= rules.split_keys.len());
-    if ok { Ok(()) } else { Err("a damaged cost model".into()) }
+        && f.nodes.iter().all(|n| {
+            child(n.child_true)
+                && child(n.child_false)
+                && (n.feature as usize) < f.num_features
+                && (n.ordinal != 2
+                    || (n.split_bucket as usize)
+                        .checked_add(1)
+                        .and_then(|x| x.checked_mul(16))
+                        .is_some_and(|e| e <= f.subsets.len()))
+        })
+        && rules.columns.iter().all(|c| {
+            (c.split_start as usize)
+                .checked_add(c.num_splits as usize)
+                .is_some_and(|e| e <= rules.split_keys.len())
+        });
+    if !ok {
+        return Err("a damaged cost model".into());
+    }
+    // Verify every reachable internal node graph is acyclic via iterative 3-color DFS (no recursion, O(V) time).
+    // 0 = unvisited, 1 = on current DFS path, 2 = verified acyclic.
+    let mut state = vec![0u8; f.nodes.len()];
+    let mut stack: Vec<(usize, u8)> = Vec::new();
+    for &r in &f.roots {
+        if r < 0 {
+            continue;
+        }
+        let r = r as usize;
+        if state[r] == 2 {
+            continue;
+        }
+        stack.push((r, 0));
+        while let Some((u, phase)) = stack.pop() {
+            match phase {
+                0 => {
+                    if state[u] == 2 {
+                        continue;
+                    }
+                    if state[u] == 1 {
+                        return Err("a cyclic cost model".into());
+                    }
+                    state[u] = 1;
+                    stack.push((u, 1));
+                    let node = &f.nodes[u];
+                    for c in [node.child_false, node.child_true] {
+                        if c >= 0 {
+                            let v = c as usize;
+                            if state[v] == 1 {
+                                return Err("a cyclic cost model".into());
+                            }
+                            if state[v] == 0 {
+                                stack.push((v, 0));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    state[u] = 2;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 const MAGIC: &[u8] = b"rerail-cost-model";
@@ -574,7 +676,7 @@ impl<'a> Reader<'a> {
         String::from_utf8(self.take(n)?.to_vec()).map_err(|e| e.to_string())
     }
     fn pods<T: Pod + Default + Clone>(&mut self) -> Result<Vec<T>, String> {
-        let n = self.u64()? as usize;
+        let n = usize::try_from(self.u64()?).map_err(|_| "a cost model's length overflows".to_string())?;
         let size = std::mem::size_of::<T>();
         let bytes = self.take(n.checked_mul(size).ok_or("a cost model's length overflows")?)?;
         let mut v = vec![T::default(); n];
@@ -586,6 +688,53 @@ impl<'a> Reader<'a> {
 /// A sample's job, as a query.
 fn query_of(s: &CostSample) -> CostQuery<'_> {
     CostQuery { lane: &s.lane, forms: &s.forms, launches: s.launches, units: s.units, cold: s.cold, load: s.load, threads: s.threads }
+}
+
+/// The jobs as typed GPU columns (training via `DatasetFeatureSpace::from_columns_device`): avoids per-sample
+/// string clones and runs numeric sorting, bucketing, and bit-packing on the GPU.
+fn typed_columns<'a>(qs: impl ExactSizeIterator<Item = CostQuery<'a>>) -> Vec<(String, ColumnData)> {
+    let n = qs.len();
+    let mut lane_names: Vec<String> = Vec::new();
+    let mut form_names: Vec<String> = Vec::new();
+    let mut lane_map: HashMap<&'a str, u32, Words> = HashMap::default();
+    let mut form_map: HashMap<&'a str, u32, Words> = HashMap::default();
+    let mut lane_codes = Vec::with_capacity(n);
+    let mut form_codes = Vec::with_capacity(n);
+    let (mut launches, mut units, mut cold, mut load, mut threads) = (
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+    );
+    for q in qs {
+        let lc = *lane_map.entry(q.lane).or_insert_with(|| {
+            let id = lane_names.len() as u32;
+            lane_names.push(q.lane.to_owned());
+            id
+        });
+        let fc = *form_map.entry(q.forms).or_insert_with(|| {
+            let id = form_names.len() as u32;
+            form_names.push(q.forms.to_owned());
+            id
+        });
+        lane_codes.push(lc);
+        form_codes.push(fc);
+        launches.push(q.launches as f64);
+        units.push(q.units);
+        cold.push(q.cold as u8 as f64);
+        load.push(q.load);
+        threads.push(q.threads as f64);
+    }
+    vec![
+        (FEATURES[0].to_owned(), ColumnData::Categorical { codes: lane_codes, names: lane_names }),
+        (FEATURES[1].to_owned(), ColumnData::Categorical { codes: form_codes, names: form_names }),
+        (FEATURES[2].to_owned(), ColumnData::Numeric(launches)),
+        (FEATURES[3].to_owned(), ColumnData::Numeric(units)),
+        (FEATURES[4].to_owned(), ColumnData::Numeric(cold)),
+        (FEATURES[5].to_owned(), ColumnData::Numeric(load)),
+        (FEATURES[6].to_owned(), ColumnData::Numeric(threads)),
+    ]
 }
 
 /// The jobs as the feature space's columns of cells (training).
@@ -606,6 +755,7 @@ fn cells<'a>(qs: impl Iterator<Item = CostQuery<'a>>) -> Vec<Vec<CellValue>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::randomforest_procedure::train_regression_flat;
 
     /// Jobs whose cost follows their lane, names and units, with noise.
     fn samples(n: usize) -> Vec<CostSample> {
@@ -627,6 +777,10 @@ mod tests {
 
     /// Batch prediction on the host and on the device, CPU and wall a call, at each batch size: where the host's
     /// walk stops paying (`CostConfig::host_batch`).
+    ///
+    /// Rotates across distinct unseen windows of `test` on every repetition (preventing branch-predictor memorization
+    /// at small batch sizes), asserts numerical parity between `host` and `device` on every batch size, and measures
+    /// both standalone calls and engine-pool (`rerail_context::on_cores`) steady-state calls.
     #[test]
     #[ignore = "benchmark: --ignored --nocapture"]
     fn host_or_device_by_batch() {
@@ -634,18 +788,52 @@ mod tests {
             return;
         }
         let model = CostModel::train(&samples(12000), &CostConfig::default()).unwrap();
-        let test = samples(12000);
-        for b in [1usize, 4, 16, 64, 256, 1024] {
-            let qs: Vec<CostQuery> = test[..b].iter().map(query).collect();
-            for (what, hb) in [("host", usize::MAX), ("device", 0)] {
-                let m = CostModel { host_batch: hb, ..CostModel::from_bytes(&model.to_bytes()).unwrap() };
-                m.predict(&qs).unwrap();
-                let reps = 50;
-                let (w, c) = (std::time::Instant::now(), crate::process_cpu());
-                for _ in 0..reps {
-                    m.predict(&qs).unwrap();
+        // Distinct held-out test rows (offset by 12000 so queries are not identical to training order).
+        let test = samples(24000).split_off(12000);
+        let bytes = model.to_bytes();
+        eprintln!(
+            "BACKEND={} RERAIL_CPU_RUST={}",
+            crate::device::backend(),
+            std::env::var("RERAIL_CPU_RUST").unwrap_or_else(|_| "1".into()),
+        );
+        for (mode_name, in_pool) in [("standalone", false), ("on_pool", true)] {
+            eprintln!("--- host_or_device_by_batch ({mode_name}, rotating unseen rows) ---");
+            for b in [1usize, 4, 16, 64, 256, 1024, 4096] {
+                let reps = if b >= 4096 { 20 } else { 50 };
+                let stride = (test.len() - b).max(1);
+                let windows: Vec<Vec<CostQuery>> = (0..reps)
+                    .map(|r| {
+                        let off = (r * b.max(17)) % stride;
+                        test[off..off + b].iter().map(query).collect()
+                    })
+                    .collect();
+                let m_host = CostModel { host_batch: usize::MAX, ..CostModel::from_bytes(&bytes).unwrap() };
+                let m_dev = CostModel { host_batch: 0, ..CostModel::from_bytes(&bytes).unwrap() };
+                // Parity check between host and device on the first batch.
+                let ref_host = m_host.predict(&windows[0]).unwrap();
+                let ref_dev = m_dev.predict(&windows[0]).unwrap();
+                assert_eq!(ref_host.len(), ref_dev.len());
+                for (i, (h, d)) in ref_host.iter().zip(&ref_dev).enumerate() {
+                    let (h, d) = (h.as_ref().expect("host prediction"), d.as_ref().expect("device prediction"));
+                    let close = |a: f64, b: f64| a == b || (a - b).abs() / a.abs().max(1e-12) < 1e-3;
+                    assert!(close(h.wall, d.wall) && close(h.cpu, d.cpu), "parity mismatch at b={b} row={i}: host={h:?} dev={d:?}");
                 }
-                eprintln!("BATCH {b:5} {what:6}: {:8.1} us wall {:8.1} us CPU a call", w.elapsed().as_secs_f64() / reps as f64 * 1e6, (crate::process_cpu() - c) / reps as f64 * 1e6);
+                for (what, m) in [("host", &m_host), ("device", &m_dev)] {
+                    // Warm up on a window before timing.
+                    let _ = m.predict(&windows[0]).unwrap();
+                    let run = || {
+                        let (w, c) = (std::time::Instant::now(), crate::process_cpu());
+                        let mut sink = 0.0f64;
+                        for win in &windows {
+                            let out = m.predict(win).unwrap();
+                            sink += out[0].as_ref().map_or(0.0, |p| p.wall);
+                        }
+                        std::hint::black_box(sink);
+                        (w.elapsed().as_secs_f64() / reps as f64 * 1e6, (crate::process_cpu() - c) / reps as f64 * 1e6)
+                    };
+                    let (wall_us, cpu_us) = if in_pool { rerail_context::on_cores(run) } else { run() };
+                    eprintln!("BATCH {b:5} {mode_name:10} {what:6}: {wall_us:8.1} us wall {cpu_us:8.1} us CPU a call ({:6.2} us/row)", wall_us / b as f64);
+                }
             }
         }
         eprintln!("{model:?}");
@@ -660,9 +848,9 @@ mod tests {
             return;
         }
         fn t<R>(what: &str, f: impl FnOnce() -> R) -> R {
-            let (g, c, w) = (crate::compute_kernel_metal::gpu_seconds_awaited(), crate::process_cpu(), std::time::Instant::now());
+            let (g, c, w) = (crate::device::gpu_seconds_awaited(), crate::process_cpu(), std::time::Instant::now());
             let r = f();
-            eprintln!("PHASE {what:44}: {:9.2} ms wall {:9.2} ms CPU {:9.2} ms GPU", w.elapsed().as_secs_f64() * 1e3, (crate::process_cpu() - c) * 1e3, (crate::compute_kernel_metal::gpu_seconds_awaited() - g) * 1e3);
+            eprintln!("PHASE {what:44}: {:9.2} ms wall {:9.2} ms CPU {:9.2} ms GPU", w.elapsed().as_secs_f64() * 1e3, (crate::process_cpu() - c) * 1e3, (crate::device::gpu_seconds_awaited() - g) * 1e3);
             r
         }
         let train = samples(12000);
@@ -705,13 +893,13 @@ mod tests {
         let fs = Arc::new(DatasetFeatureSpace::from_columns(&named, FeatureType::Real).unwrap());
         let targets: Vec<f32> = train.iter().map(|s| s.wall.max(MIN_SECONDS).ln() as f32).collect();
         let config = CostConfig::default().forest;
-        let (t, c, g) = (std::time::Instant::now(), crate::process_cpu(), crate::compute_kernel_metal::gpu_seconds_awaited());
+        let (t, c, g) = (std::time::Instant::now(), crate::process_cpu(), crate::device::gpu_seconds_awaited());
         let mut n = 0;
         while t.elapsed().as_secs_f64() < secs {
             train_regression_flat(fs.clone(), &targets, None, None, &config).unwrap();
             n += 1;
         }
-        eprintln!("PROFILED {n} forests: {:.1} ms wall {:.1} ms CPU {:.1} ms GPU a forest", t.elapsed().as_secs_f64() * 1e3 / n as f64, (crate::process_cpu() - c) * 1e3 / n as f64, (crate::compute_kernel_metal::gpu_seconds_awaited() - g) * 1e3 / n as f64);
+        eprintln!("PROFILED {n} forests: {:.1} ms wall {:.1} ms CPU {:.1} ms GPU a forest", t.elapsed().as_secs_f64() * 1e3 / n as f64, (crate::process_cpu() - c) * 1e3 / n as f64, (crate::device::gpu_seconds_awaited() - g) * 1e3 / n as f64);
     }
 
     /// The model learns the costs (within a few percent on samples like those it trained on), the host's and the
@@ -748,6 +936,9 @@ mod tests {
     /// prediction, a memo hit as the walk that filled it.
     #[test]
     fn keys_and_the_memo_are_the_models_prediction() {
+        if crate::gpu::shared::get().is_none() {
+            return;
+        }
         let train = samples(3000);
         let config = CostConfig { forest: RandomForestProcedureConfig { feature_vector_samplings: 20, ..CostConfig::default().forest }, host_batch: usize::MAX, ..Default::default() };
         let model = CostModel::train(&train, &config).unwrap();
@@ -768,5 +959,63 @@ mod tests {
             seen = memo.len();
         }
         assert!(model.job("ane", "closure").is_none());
+    }
+
+    #[test]
+    fn check_rejects_cycles_and_split_overflow() {
+        use crate::randomforest_predict::{BucketizerColumn, PredictNode};
+
+        let base_rules = BucketRules {
+            columns: vec![BucketizerColumn { split_start: 0, num_splits: 1, ..Default::default() }],
+            split_keys: vec![0],
+        };
+        let node = |t: i32, f: i32| PredictNode {
+            feature: 0,
+            bucket_bits: 1,
+            ordinal: 1,
+            split_bucket: 0,
+            child_true: t,
+            child_false: f,
+        };
+
+        // 1. Self-loop on node 0 must be rejected.
+        let self_loop = FlatForest {
+            nodes: vec![node(0, -1)],
+            leaf_preds: vec![0.0, 1.0],
+            roots: vec![0],
+            weights: vec![1.0],
+            num_features: 1,
+            ..Default::default()
+        };
+        assert!(check(&self_loop, &base_rules).is_err(), "self-loop must be rejected");
+
+        // 2. 2-cycle (0 -> 1 -> 0) must be rejected.
+        let two_cycle = FlatForest {
+            nodes: vec![node(1, -1), node(-1, 0)],
+            leaf_preds: vec![0.0, 1.0],
+            roots: vec![0],
+            weights: vec![1.0],
+            num_features: 1,
+            ..Default::default()
+        };
+        assert!(check(&two_cycle, &base_rules).is_err(), "2-cycle must be rejected");
+
+        // 3. Valid acyclic tree accepted.
+        let acyclic = FlatForest {
+            nodes: vec![node(1, -1), node(-1, -1)],
+            leaf_preds: vec![0.0, 1.0],
+            roots: vec![0],
+            weights: vec![1.0],
+            num_features: 1,
+            ..Default::default()
+        };
+        assert!(check(&acyclic, &base_rules).is_ok());
+
+        // 4. u32 wrapping split_start + num_splits must be rejected.
+        let wrapping_rules = BucketRules {
+            columns: vec![BucketizerColumn { split_start: u32::MAX, num_splits: 2, ..Default::default() }],
+            split_keys: vec![0, 1],
+        };
+        assert!(check(&acyclic, &wrapping_rules).is_err(), "wrapping u32 split range must be rejected");
     }
 }

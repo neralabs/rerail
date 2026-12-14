@@ -1,4 +1,5 @@
 .policy "n-no-process-exit" revision 2
+.engine "0.3.0"
 .description "Avoid calling process.exit(); throw an error instead so pending work can finish and callers can handle the failure."
 .language typescript
 .mode steer
