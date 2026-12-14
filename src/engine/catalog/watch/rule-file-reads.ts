@@ -21,7 +21,7 @@
  *   before the thread has it reads the kept answer, and the next check after the thread has it reads again. Linux's
  *   `take` holds every change the kernel reported before it.
  */
-import { lstatSync, opendirSync, readFileSync, statSync, type Dirent, type Stats } from "node:fs";
+import { lstatSync, opendirSync, readFileSync, statSync, type Dir, type Dirent, type Stats } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { TreeNotice, TreeWatch } from "../../code-rule/tree-watch.js";
 import { checkoutRealpath } from "../checkout-control.js";
@@ -89,8 +89,21 @@ function physicalFolder(path: string): string | undefined {
   }
 }
 
+/**
+ * `opendirSync(path)`. Node's error for it leaves the path out, where `readdirSync`'s names it: the path is added, so a
+ * message built from it (a pack folder that cannot be listed) says which folder.
+ */
+function openFolder(path: string): Dir {
+  try {
+    return opendirSync(path);
+  } catch (error) {
+    if (error instanceof Error && !error.message.includes(path)) error.message = `${error.message} '${path}'`;
+    throw error;
+  }
+}
+
 function listFolder(path: string, limit: number): FolderEntries {
-  const folder = opendirSync(path);
+  const folder = openFolder(path);
   const entries: Dirent[] = [];
   try {
     for (let entry = folder.readSync(); entry !== null; entry = folder.readSync()) {
