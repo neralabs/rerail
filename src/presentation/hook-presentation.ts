@@ -1,18 +1,17 @@
 import { realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { AdapterDelivery, AdapterSession, EventAnswerFacts, RerailHost } from "../engine/adapter-contract.js";
 import { REPOSITORY_START_STATES, type RepositoryStartState } from "../engine/catalog/repository-model.js";
 import { ruleUrl, sessionStartNote } from "../engine/code-rule/rerail-steer.js";
 import { conflictUrl } from "../engine/merge-assist/conflict-note.js";
 import { PRESENTATION_PRESENCES } from "../engine/storage/presentation-presence.js";
-import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import {
-  DAEMON_STATE_FILE,
+  cachedDaemonState,
   daemonAccessHeaders,
-  readDaemonState,
-  recordedDaemonStatusForEvent,
+  hookRecordedDaemonStatus,
   type DaemonState,
-} from "../runtime/daemon-control.js";
+  type HookDaemonCache,
+} from "../runtime/daemon/hook-daemon-state.js";
 import { httpRequestOverNet } from "../runtime/daemon/http-over-net.js";
 
 const READ_TIMEOUT_MS = 2_000;
@@ -36,9 +35,8 @@ interface VerifiedDaemon {
   origin: URL;
 }
 
-async function verifyDaemon(cwd: string): Promise<VerifiedDaemon | undefined> {
-  const workspace = await realpath(cwd);
-  const state = await readDaemonState(join(defaultRerailHome(), DAEMON_STATE_FILE));
+async function verifyDaemon(cwd: string, cache?: HookDaemonCache): Promise<VerifiedDaemon | undefined> {
+  const [workspace, state] = await Promise.all([realpath(cwd), cachedDaemonState(cache)]);
   if (state === undefined) return undefined;
   const origin = new URL(state.url);
   return isFooterDaemonOrigin(origin, state) ? { workspace, state, origin } : undefined;
@@ -81,15 +79,19 @@ async function httpGetText(url: URL, headers: Record<string, string>, timeoutMs:
  * loopback HTTP so one-shot hooks avoid loading `zod` and `undici`. Falls back to `session-presentation.js` for pinned
  * HTTPS daemons.
  */
-export async function readHookRepositoryState(cwd: string, host: RerailHost): Promise<RepositoryStartState | null> {
+export async function readHookRepositoryState(
+  cwd: string,
+  host: RerailHost,
+  cache?: HookDaemonCache,
+): Promise<RepositoryStartState | null> {
   try {
-    const daemon = await verifyDaemon(cwd);
+    const daemon = await verifyDaemon(cwd, cache);
     if (daemon === undefined) return null;
     if (daemon.origin.protocol === "https:") {
       const { readRepositoryState } = await import("./session-presentation.js");
       return await readRepositoryState(cwd, host);
     }
-    if (await recordedDaemonStatusForEvent(daemon.state) !== "alive") return null;
+    if (await hookRecordedDaemonStatus(daemon.state) !== "alive") return null;
     const spelling = resolve(cwd);
     const spelt = process.platform === "win32" && spelling !== daemon.workspace && daemon.state.readsSpelling === true;
     const query = new URLSearchParams({ repository: daemon.workspace, host, ...(spelt ? { spelling } : {}) });

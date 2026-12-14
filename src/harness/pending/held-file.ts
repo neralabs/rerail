@@ -1,7 +1,4 @@
 import { basename, dirname } from "node:path";
-import { removeWithRetry, replaceFile } from "../../engine/file-replace.js";
-import { readLedgerFile } from "../../engine/storage/ledger-paths.js";
-import { recordHookFailure, thrownReason } from "../../engine/storage/hook-records/hook-failures.js";
 
 /**
  * A kind of file a host's hooks keep for a session between its events, in `<host>-pending/` beside the session's held
@@ -50,6 +47,7 @@ export interface HeldRead {
  * right (`putInPlace`) unless `read` says not to.
  */
 export async function readHeldFile<T>(path: string, file: HeldFile<T>, event: string, read: HeldRead = {}): Promise<T | undefined> {
+  const { readLedgerFile } = await import("../../engine/storage/ledger-paths.js");
   const text = await readLedgerFile(path, dirname(path));
   if (text === undefined) return undefined;
   const held = heldValue(text, file);
@@ -85,6 +83,10 @@ export function heldValue<T>(text: string, file: HeldFile<T>): { value: T } | { 
  * next hook that holds the session's lock and reads it names it again (`HeldRead.repair`).
  */
 async function putInPlace(path: string, value: unknown, damage: string, lost: string, event: string): Promise<void> {
+  const [{ removeWithRetry, replaceFile }, { recordHookFailure, thrownReason }] = await Promise.all([
+    import("../../engine/file-replace.js"),
+    import("../../engine/storage/hook-records/hook-failures.js"),
+  ]);
   const action = value === undefined ? "remove" : "rewrite";
   let done = `Rerail ${action === "remove" ? "removed" : "rewrote"} it`;
   try {

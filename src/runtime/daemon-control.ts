@@ -4,7 +4,7 @@ import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, utimes
 import { mkdir, open, readFile, realpath, rm, stat } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { spawn, spawnShown } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
@@ -28,7 +28,42 @@ import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions 
 import { untakenFor } from "../engine/storage/hook-records/untaken-events.js";
 import { schemaUpgradeUnderway, type SchemaUpgrade } from "../engine/storage/schema-upgrade.js";
 import { formatDuration } from "../engine/storage/duration.js";
-import { databasePipeListed, enginePipeListed, isNamedPipe, listPipes, pipeListed, pipeNameOf, pipeServer, type PipeServer, type PipeServerAnswer } from "./daemon/engine-pipe.js";
+import { databasePipeListed, enginePipeListed, listPipes, pipeListed, pipeServer, type PipeServer, type PipeServerAnswer } from "./daemon/engine-pipe.js";
+import {
+  autostartOff,
+  AutostartOffError,
+  autostartOffLine,
+  DAEMON_ACCESS_HEADER,
+  daemonAccessHeaders,
+  daemonNotRunningMessage,
+  ENGINE_ANSWER_WAIT_MS,
+  engineEndpointOf,
+  isUsableEngineSocketPath,
+  MAX_MACOS_UNIX_SOCKET_PATH_BYTES,
+  OtherDaemonKeptError,
+  otherDaemonKeptMessage,
+  readDaemonState,
+  type DaemonState,
+  type EngineEndpoint,
+  type RecordedDaemon,
+} from "./daemon/hook-daemon-state.js";
+
+export {
+  autostartOff,
+  AutostartOffError,
+  autostartOffLine,
+  DAEMON_ACCESS_HEADER,
+  daemonAccessHeaders,
+  daemonNotRunningMessage,
+  ENGINE_ANSWER_WAIT_MS,
+  isUsableEngineSocketPath,
+  OtherDaemonKeptError,
+  otherDaemonKeptMessage,
+  readDaemonState,
+  type DaemonState,
+  type EngineEndpoint,
+  type RecordedDaemon,
+};
 import {
   endProcessStartedBy,
   endProcessStartedByInChild,
@@ -59,70 +94,6 @@ import { agentSession } from "../engine/agent-session.js";
 import type { ModelStatus } from "../engine/native/model-status.js";
 import type { ExperimentalFeature } from "../engine/experimental-features.js";
 
-/** What `rerail status` and the launcher need to find a running daemon. */
-export interface DaemonState {
-  pid: number;
-  host: string;
-  port: number;
-  url: string;
-  version: string;
-  /** The Rerail database: rules and every repository's history. */
-  databasePath: string;
-  /** Local IPC endpoint used by host adapters: a Unix socket or Windows named pipe. */
-  kernelSocketPath: string;
-  /**
-   * `bundled` serves the packaged page from `dist/ui`; `dev` is a daemon started with `--dev`
-   * (or `RERAIL_DEV=1`), serving the committed `ui/` source, or one embedded without any page.
-   */
-  ui: "bundled" | "dev";
-  startedAt: number;
-  /**
-   * The package the daemon was launched from; `rerail setup`, and `rerail install --refresh`, which every update ends
-   * with, restart a daemon whose root is no longer `current`.
-   */
-  packageRoot: string;
-  workspaceRoot?: string;
-  /** Same-user capability for normal native sessions; never exposed by health/API responses. */
-  nativeToken?: string;
-  /**
-   * The capability every request must carry, minted on every start, so one a process captured stops working once the
-   * daemon that minted it stops; a loopback daemon also writes it to the home's access-token file. Absent only in a
-   * state file an older daemon wrote. Never exposed by health/API responses.
-   */
-  accessToken?: string;
-  /**
-   * The port this daemon's start tried first, where dashboard links and open tabs point, when another process held it
-   * and the daemon listens on `port` instead: that process now receives what an open tab sends to the old port.
-   * Absent when the daemon listens where it tried first, or its start asked for any free port or a port of its own.
-   */
-  portTaken?: number;
-  /**
-   * The SHA-256 fingerprint (`AA:BB:…`, as `X509Certificate.fingerprint256` writes it) of the certificate a daemon
-   * started with `--tls-cert` presents; present exactly when `url` is `https:`. Rerail's own clients accept that
-   * certificate and no other (see {@link daemonFetch}), so a self-signed one needs no CA.
-   */
-  tlsFingerprint256?: string;
-  /**
-   * Why a daemon started with a TLS key serves this computer alone, over plain http on loopback: other accounts can read
-   * the key, and this names it and the command that fixes it; or the key is empty or no key, and this names it and what
-   * it must hold. Absent for every other daemon.
-   */
-  remoteRefused?: string;
-  /**
-   * The id of the home's untaken folder (`untakenFolderId`) the daemon watches, taking each event hooks leave there as
-   * soon as its event loop runs (`untaken-events.ts`). Only for an event left in that very folder does a hook skip its
-   * wait. Absent in a state file an older daemon wrote, or while no watch runs.
-   */
-  untakenFolder?: string;
-  /**
-   * True where the daemon's `GET /api/presentation` takes `spelling`, the folder as a Windows host spelt it. Absent in
-   * a state file an older daemon wrote: that one refuses a query value it does not know, so it is not sent one.
-   */
-  readsSpelling?: boolean;
-}
-
-/** Header a Rerail process, and the dashboard page, send the daemon's {@link DaemonState.accessToken} in. */
-export const DAEMON_ACCESS_HEADER = "x-rerail-access";
 /**
  * The query parameter of the dashboard link: a one-time code ({@link DASHBOARD_CODE_TTL_MS}), never the capability, so
  * the address a browser keeps in its history opens nothing once the page has used it. The page exchanges it at
@@ -152,40 +123,12 @@ export const DAEMON_ACCESS_RESUME_PATH = "/access/resume";
 /** How long a dashboard link's one-time code can be exchanged for the capability. */
 export const DASHBOARD_CODE_TTL_MS = 5 * 60_000;
 
-/** The headers that admit a request to the daemon `state` records: its access capability, when it has one. */
-export function daemonAccessHeaders(state: Pick<DaemonState, "accessToken">): Record<string, string> {
-  return state.accessToken === undefined ? {} : { [DAEMON_ACCESS_HEADER]: state.accessToken };
-}
-
 /** Whether `presented` is `token`, in time independent of where they differ. */
 export function sameSecret(presented: string | undefined, token: string): boolean {
   if (presented === undefined) return false;
   const digest = (text: string) => createHash("sha256").update(text).digest();
   return timingSafeEqual(digest(presented), digest(token));
 }
-
-/** Where a hook sends events: the daemon's engine socket and the capability that socket requires. */
-export interface EngineEndpoint {
-  socketPath: string;
-  accessToken?: string;
-  /**
-   * How long, in ms, the engine took to answer a proof asked before the event (one that shows the Windows pipe
-   * `RERAIL_ENGINE_SOCKET` names to be the home's own daemon, {@link engineEndpointAt}): the event then waits what the
-   * proof left of {@link ENGINE_ANSWER_WAIT_MS}, from its own request, however long the hook waited between the two
-   * (its session's lock). Absent, the event waits that long from its own request.
-   */
-  proofTookMs?: number;
-}
-
-function engineEndpointOf(state: Pick<DaemonState, "kernelSocketPath" | "accessToken">): EngineEndpoint {
-  return state.accessToken === undefined ? { socketPath: state.kernelSocketPath } : { socketPath: state.kernelSocketPath, accessToken: state.accessToken };
-}
-
-/**
- * How long a hook waits for the engine to answer: the event's own request (`ingestEngineEvent`), a proof asked first that
- * the Windows pipe `RERAIL_ENGINE_SOCKET` names is the home's own daemon ({@link engineEndpointAt}) included.
- */
-export const ENGINE_ANSWER_WAIT_MS = 30_000;
 
 /**
  * The endpoint for an engine socket named outright (`RERAIL_ENGINE_SOCKET`, or a test's path). On macOS and Linux it
@@ -515,7 +458,6 @@ const AUTOSTART_CLAIM_RENEW_MS = 1_000;
 const STOP_TIMEOUT_MS = 10_000;
 const KILL_TIMEOUT_MS = 5_000;
 const POLL_INTERVAL_MS = 100;
-const MAX_MACOS_UNIX_SOCKET_PATH_BYTES = 103;
 
 export interface RunningDaemon {
   state: DaemonState;
@@ -618,80 +560,6 @@ export interface StartDaemonResult {
 /** Whether `pid` is a live process of any user: a process another user runs still holds its pid (`EPERM`). */
 export function processAlive(pid: number, kill?: ProcessSignal): boolean {
   return processState(pid, kill) !== "gone";
-}
-
-const isString = (value: unknown): boolean => typeof value === "string";
-const isOptionalString = (value: unknown): boolean => value === undefined || typeof value === "string";
-
-/**
- * A finite number above 0, as a pid and a start time must be to name a process. Signal 0 answers for a pid of 0 or
- * below, which POSIX `kill` reads as a process group and libuv's Windows `uv_kill` reads 0 as the caller, so such a
- * record would read as a live daemon. A `startedAt` of Infinity, which `JSON.parse` makes of 1e400, makes no record. A
- * finite one past the reader's clock still makes one, as a clock set back since the daemon stamped it leaves it, but
- * proves nothing of the process at its pid ({@link startVerdict}).
- */
-const isPositiveFinite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
-
-/** The check each field of daemon.json passes; `kernelSocketPath` is checked for the platform (`isDaemonState`). */
-const DAEMON_STATE_FIELDS: Readonly<Record<string, (value: unknown) => boolean>> = {
-  pid: value => isPositiveFinite(value) && Number.isInteger(value),
-  url: isString,
-  host: isString,
-  port: Number.isInteger,
-  version: isString,
-  ui: value => value === "bundled" || value === "dev",
-  nativeToken: isOptionalString,
-  accessToken: isOptionalString,
-  portTaken: value => value === undefined || Number.isInteger(value),
-  tlsFingerprint256: isOptionalString,
-  remoteRefused: isOptionalString,
-  startedAt: isPositiveFinite,
-  packageRoot: isString,
-  workspaceRoot: isOptionalString,
-};
-
-function hasDaemonStateFields(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null) return false;
-  const record = value as Record<string, unknown>;
-  return Object.entries(DAEMON_STATE_FIELDS).every(([field, check]) => check(record[field]));
-}
-
-/** The longest Unix socket path, in bytes, where Rerail checks it before a bind fails on it. */
-const MAX_UNIX_SOCKET_PATH_BYTES: Partial<Record<NodeJS.Platform, number>> = { darwin: MAX_MACOS_UNIX_SOCKET_PATH_BYTES };
-
-/** Whether `path` is a named pipe's path with one name after `\\.\pipe\`, and nothing past it. */
-function isSinglePipePath(path: string): boolean {
-  const name = isNamedPipe(path) ? pipeNameOf(path) : "";
-  return name.length > 0 && !name.includes("\\");
-}
-
-export function isUsableEngineSocketPath(
-  value: unknown,
-  platform: NodeJS.Platform = process.platform,
-): value is string {
-  if (typeof value !== "string" || value.length <= 1 || value.includes("\0")) return false;
-  if (platform === "win32") return isSinglePipePath(value);
-  return isAbsolute(value) && Buffer.byteLength(value) <= (MAX_UNIX_SOCKET_PATH_BYTES[platform] ?? Number.POSITIVE_INFINITY);
-}
-
-function isDaemonState(value: unknown, platform: NodeJS.Platform): value is DaemonState {
-  return hasDaemonStateFields(value) && isUsableEngineSocketPath(value.kernelSocketPath, platform);
-}
-
-export async function readDaemonState(stateFile: string, platform: NodeJS.Platform = process.platform): Promise<DaemonState | undefined> {
-  let text: string;
-  try {
-    text = await readFile(stateFile, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-  try {
-    const value: unknown = JSON.parse(text);
-    return isDaemonState(value, platform) ? value : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** How {@link probeDaemon} asks the daemon. */
@@ -905,12 +773,6 @@ export function mainInstanceHolderRuns(directory: string, pid: number, machine: 
   if (!daemonMayHold(pid, machine)) return false;
   return machine.platform === "win32" || (machine.mainInstanceLockHeld(directory) ?? true);
 }
-
-/**
- * What a reader of a state file may make of the daemon it records ({@link recordedDaemon}): it may be this user's and
- * be sent the capability (`alive`), it cannot be (`gone`), or its engine said nothing to the proof in time (`silent`).
- */
-export type RecordedDaemon = "alive" | "gone" | "silent";
 
 /**
  * {@link RecordedDaemon} as the engine's proof leaves it, with `no-proof` for a live pid this user may signal whose
@@ -1676,63 +1538,8 @@ export async function daemonUsesPackageRoot(daemon: Pick<DaemonState, "packageRo
   return runningRoot === expectedRoot;
 }
 
-/**
- * `RERAIL_AUTOSTART=0` or `RERAIL_AUTOSTART=false`: the person runs the daemon themselves, and neither a hook, a
- * session's start nor set-up starts one. Every reader of the setting asks here, so each spelling means the same to all.
- */
-export function autostartOff(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.RERAIL_AUTOSTART === "0" || env.RERAIL_AUTOSTART === "false";
-}
-
-/** No daemon is running, and `RERAIL_AUTOSTART` (`0` or `false`) kept the caller from starting one. */
-export class AutostartOffError extends Error {
-  override readonly name = "AutostartOffError";
-}
-
-/**
- * A daemon runs that the caller may not send events to (another package's, or a release before the engine's proof:
- * {@link daemonServesPackage}), and `RERAIL_AUTOSTART` (`0` or `false`) kept the caller from replacing it. Unlike a
- * daemon that is not running, this is no choice of the person's: hooks log each event it costs, and a session's start
- * says so (`answerAutostartOff`).
- */
-export class OtherDaemonKeptError extends Error {
-  override readonly name = "OtherDaemonKeptError";
-}
-
 /** What `rerail status` and `rerail daemon stop` say when daemon.json named a live process that is not the home's daemon. */
 export const NOT_HOME_DAEMON_NOTE = "The process daemon.json named is not a Rerail daemon of this home, so Rerail ended nothing and removed that record.";
-
-/**
- * What `rerail status`, and a session's start (`answerAutostartOff`), say when no daemon runs. Under `RERAIL_AUTOSTART=0`
- * it also says that nothing is recorded until the daemon runs, since hooks then start no daemon and log nothing about
- * the missing one: that is what the person asked for. It says nothing of later: the one lookup behind it cannot tell
- * whether a daemon comes up a moment after (a `rerail daemon start` in flight, the daemon's restart at its heap ceiling).
- */
-export function daemonNotRunningMessage(env: NodeJS.ProcessEnv = process.env): string {
-  return autostartOff(env)
-    ? `The Rerail daemon is not running, and RERAIL_AUTOSTART=${env.RERAIL_AUTOSTART} keeps hooks from starting it, so nothing is recorded until it runs. Start it with rerail daemon start.`
-    : "The Rerail daemon is not running. Start it with rerail daemon start.";
-}
-
-/**
- * What a session's start says (`answerAutostartOff`) when `RERAIL_AUTOSTART` kept its hook from replacing a daemon the
- * hook may not use ({@link OtherDaemonKeptError}): nothing is recorded until a daemon of the active package runs, and
- * the stop comes before the start, since a start beside a running daemon answers that one already runs.
- */
-export function otherDaemonKeptMessage(env: NodeJS.ProcessEnv = process.env): string {
-  return `The running Rerail daemon is from another Rerail package or an earlier release, and RERAIL_AUTOSTART=${env.RERAIL_AUTOSTART} keeps hooks from replacing it, so nothing is recorded until a daemon from the active package runs. Run rerail daemon stop, then rerail daemon start.`;
-}
-
-/**
- * What a session's start tells the person when `RERAIL_AUTOSTART` kept `error`'s caller from a daemon it may use: none
- * runs ({@link AutostartOffError}: {@link daemonNotRunningMessage}), or one runs it may neither use nor replace
- * ({@link OtherDaemonKeptError}: {@link otherDaemonKeptMessage}); undefined for any other error. A hook's start, OMP's
- * and Pi's attach and `rerail start` say it alike.
- */
-export function autostartOffLine(error: unknown): string | undefined {
-  if (error instanceof AutostartOffError) return daemonNotRunningMessage();
-  return error instanceof OtherDaemonKeptError ? otherDaemonKeptMessage() : undefined;
-}
 
 /**
  * The engine endpoint main host clients send events to; only the daemon evaluates them, since it alone opens

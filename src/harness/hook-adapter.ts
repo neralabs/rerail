@@ -3,21 +3,24 @@ import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { setTimeout as delay } from "node:timers/promises";
 import type { Writable } from "node:stream";
 import { isConflictNotice, isSteerRule, type AdapterDelivery, type ConflictNotice, type RerailEventLoop, type RerailHost, type SteerRule } from "../engine/adapter-contract.js";
 import { RULE_MODES, steers } from "../engine/catalog/rule-mode.js";
-import { processState } from "../engine/process-liveness.js";
+import { processState } from "../engine/node/process-state.js";
 import { asLateSteer } from "../engine/code-rule/rerail-steer.js";
-import { heldOnWindows, nameTaken, removeWithRetry } from "../engine/file-replace.js";
+import { heldOnWindows, nameTaken } from "../engine/file-replace/codes.js";
 import { powershellLiteral, shellWord } from "../engine/command-line.js";
 import { ENTRY_POINTS, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
-import { makeLedgerFolder } from "../engine/storage/ledger-paths.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { launcherRecordedNode } from "../engine/node/launcher-node.js";
 import { exitWhenParentGone, type ParentWatch } from "./parent-watch.js";
-import { HELD_STEERS as HELD_STEERS_STORE, writeRecord } from "../runtime/session-records.js";
 import { heldList, pendingHost, readHeldList } from "./pending/held-file.js";
+
+function delay(ms: number): Promise<void> {
+  return new Promise(resolveTimer => {
+    setTimeout(resolveTimer, ms);
+  });
+}
 
 export type HookInput = Record<string, unknown>;
 export type HookOutput = Record<string, unknown>;
@@ -132,9 +135,10 @@ export async function readPending(path: string, event = "unknown"): Promise<Held
     }));
 }
 
-/** Writes `steers` as the steers held at `path`, in their store's disk form (`HELD_STEERS_STORE`). */
+/** Writes `steers` as the steers held at `path`, in their store's disk form (`HELD_STEERS`). */
 async function writePending(path: string, steers: readonly HeldDelivery[]): Promise<void> {
-  await writeRecord(HELD_STEERS_STORE, path, steers);
+  const { HELD_STEERS: store, writeRecord } = await import("../runtime/session-records.js");
+  await writeRecord(store, path, steers);
 }
 
 /** Adds `deliveries` to the steers held at `path`; `event` is the hook's, which `readPending` names. */
@@ -371,6 +375,7 @@ async function releaseLock(path: string, owner: string, platform: NodeJS.Platfor
     if (errno(error, "ENOENT")) return;
     throw error;
   }
+  const { removeWithRetry } = await import("../engine/file-replace.js");
   await removeWithRetry(path, { platform });
 }
 
@@ -467,7 +472,7 @@ async function withLockFile<T>(
   let stopHolding: (() => void) | undefined;
   let taking: Promise<void> | undefined;
   const acquire = async (): Promise<void> => {
-    await (folderReady ??= makeLedgerFolder(dirname(path)));
+    await (folderReady ??= import("../engine/storage/ledger-paths.js").then(({ makeLedgerFolder }) => makeLedgerFolder(dirname(path))));
     stopHolding = await acquireLock(path, owner, label, timing);
   };
   const take = async (): Promise<void> => {

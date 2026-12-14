@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { replaceFile } from "../../engine/file-replace.js";
 import { defaultRerailDatabasePath } from "../../engine/storage/rerail-home.js";
 
 /**
@@ -26,5 +25,6 @@ export async function markCursorCloud(databasePath?: string, now: number = Date.
   const path = cursorCloudMarkerPath(databasePath);
   if (existsSync(path)) return;
   await mkdir(dirname(path), { recursive: true });
+  const { replaceFile } = await import("../../engine/file-replace.js");
   await replaceFile(path, `${JSON.stringify({ schema: "rerail.cursor-cloud/1", markedAt: now })}\n`, { mode: 0o600 });
 }

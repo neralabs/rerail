@@ -37,7 +37,7 @@ export async function runCodexHook(input: HookInput, options: HookOptions = {}):
   const workspace = requiredText(input, "cwd");
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
-  if (!await hookRerailStarted("codex", workspace, options.databasePath)) {
+  if (!await hookRerailStarted("codex", workspace, options.databasePath, waiting.daemonCache)) {
     const note = startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source"))
       ? (await import("../../harness/off-here.js")).offHereNote("codex", workspace, options.databasePath)
       : undefined;

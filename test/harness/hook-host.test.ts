@@ -73,6 +73,14 @@ vi.mock("../../src/runtime/daemon-control.js", async () => {
     autostartDaemon: lookups.autostartDaemon,
   };
 });
+vi.mock("../../src/runtime/daemon/hook-daemon-state.js", async () => {
+  const actual = await vi.importActual<typeof import("../../src/runtime/daemon/hook-daemon-state.js")>("../../src/runtime/daemon/hook-daemon-state.js");
+  return {
+    ...actual,
+    hookEngineEndpointAt: (socketPath: string, deadline?: number) => lookups.engineEndpointAt(socketPath, deadline),
+    hookRunningDaemonEndpoint: (deadline?: number) => lookups.runningDaemonEngineEndpoint(deadline),
+  };
+});
 
 const temporaryDirectory = temporaryDirectories("rerail-hook-host-");
 

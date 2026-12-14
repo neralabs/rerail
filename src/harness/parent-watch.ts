@@ -9,7 +9,7 @@
  * the hook by then, so nothing reads what it would answer.
  */
 
-import { processState } from "../engine/process-liveness.js";
+import { processState } from "../engine/node/process-state.js";
 
 /** How often the parent is looked for. */
 const PARENT_POLL_MS = 1_000;

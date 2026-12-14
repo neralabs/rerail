@@ -3,7 +3,6 @@ import {
 } from "../../engine/adapter-contract.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pending/held-file.js";
-import { CURSOR_CLOUD_START, writeRecord } from "../../runtime/session-records.js";
 import { pendingPath, persistPending } from "../../harness/hook-adapter.js";
 import { hookSessionStartNote, linkedByAnswer } from "../../presentation/hook-presentation.js";
 import { recordSendsOwnText } from "./cursor-transcript.js";
@@ -68,6 +67,7 @@ async function readCloudStart(pending: string, hook: string, read?: HeldRead): P
 }
 
 async function writeCloudStart(pending: string, start: CloudStart): Promise<void> {
+  const { CURSOR_CLOUD_START, writeRecord } = await import("../../runtime/session-records.js");
   await writeRecord(CURSOR_CLOUD_START, `${pending}${CLOUD_START_SUFFIX}`, start);
 }
 

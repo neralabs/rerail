@@ -1,5 +1,5 @@
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
-import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
+import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "./hook-daemon-state.js";
 import {
   decodeEngineRefusal,
   decodeRerailEventResult,

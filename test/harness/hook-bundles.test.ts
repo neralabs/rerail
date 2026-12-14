@@ -19,16 +19,28 @@ const HEAVY_STARTUP_PREFIXES = [
   "node_modules/semver/",
   "node_modules/better-sqlite3/",
   "src/engine/git.ts",
+  "src/engine/git-starter/git-thread.ts",
+  "src/engine/native/native.ts",
+  "src/engine/native/file-lock.ts",
+  "src/engine/secret-scrub.ts",
+  "src/engine/storage/windows-acl.ts",
+  "src/engine/file-replace.ts",
+  "src/runtime/daemon-control.ts",
+  "src/runtime/session-records.ts",
   "src/runtime/sqlite-repair.ts",
   "src/presentation/session-presentation.ts",
   "src/runtime/daemon/steer-receipt-fast.ts",
 ] as const;
 
-/** Heavy Node networking/TLS builtins that one-shot hooks must not statically load on startup. */
+/** Heavy Node networking, TLS, worker, child-process, and module builtins that one-shot hooks must not statically load on startup. */
 const HEAVY_STARTUP_BUILTINS = [
   "node:http",
   "node:https",
   "node:tls",
+  "node:worker_threads",
+  "node:child_process",
+  "node:module",
+  "node:timers/promises",
 ] as const;
 
 /** Heavy ORM, migration, and runtime modules that the fast steer-receipt chunk must not pull in. */

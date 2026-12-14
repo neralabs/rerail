@@ -4,8 +4,6 @@ import {
   answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts,
 } from "../../engine/adapter-contract.js";
 import { shellWord } from "../../engine/command-line.js";
-import { readLedgerFile } from "../../engine/storage/ledger-paths.js";
-import { CLAUDE_BACKGROUND_MARK, writeFixedRecord } from "../../runtime/session-records.js";
 import { claudeHookEvents, claudeWorkspace } from "./claude-event-adapter.js";
 import {
   deliveryConflicts,
@@ -162,7 +160,10 @@ async function clearClaudeSession(storageRoot: string, sessionId: string, lock: 
  */
 async function withBackgroundKnown(events: readonly AdapterEvent[], path: string, lock: SessionLock | undefined): Promise<readonly AdapterEvent[]> {
   if (events.some(event => event.kind === "call" && event.effect?.kind === "command" && event.effect.background)) {
-    await withSessionFiles(lock, () => writeFixedRecord(CLAUDE_BACKGROUND_MARK, path).catch(() => undefined));
+    await withSessionFiles(lock, async () => {
+      const { CLAUDE_BACKGROUND_MARK, writeFixedRecord } = await import("../../runtime/session-records.js");
+      await writeFixedRecord(CLAUDE_BACKGROUND_MARK, path).catch(() => undefined);
+    });
   }
   if (!events.some(event => event.kind === "background-ended")) return events;
   if (await takeBackgroundMark(path, lock)) return events;
@@ -172,6 +173,7 @@ async function withBackgroundKnown(events: readonly AdapterEvent[], path: string
 async function takeBackgroundMark(path: string, lock: SessionLock | undefined): Promise<boolean> {
   if (!sessionFilesMayExist(lock, path)) return false;
   return await withSessionFiles(lock, async () => {
+    const { readLedgerFile } = await import("../../engine/storage/ledger-paths.js");
     if (await readLedgerFile(path, dirname(path)) === undefined) return false;
     await rm(path, { force: true });
     return true;

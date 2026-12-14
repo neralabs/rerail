@@ -3,9 +3,8 @@ import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../engine
 import { createHash } from "node:crypto";
 import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pending/held-file.js";
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
-import { recordHookFailure } from "../../engine/storage/hook-records/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
-import { CURSOR_TRANSCRIPT_MARK, parseCursorTranscriptState, writeRecord, type CursorTranscriptState } from "../../runtime/session-records.js";
+import type { CursorTranscriptState } from "../../runtime/session-records.js";
 
 interface TranscriptPart {
   readonly type: string;
@@ -64,19 +63,15 @@ function transcriptStatePath(storageRoot: string, sessionId: string): string {
  * transcript until its next prompt marks it again, and the prompts and replies its hooks sent are recorded once more
  * under the transcript's ids. The sidecar is replaced by the start, so no later hook meets it.
  */
-const TRANSCRIPT_MARK: HeldFile<CursorTranscriptState> = {
-  holds: "how far Rerail has read this Cursor session's transcript",
-  lost: "the transcript is read again from its first line",
-  decode: parseCursorTranscriptState,
-  replacement: () => ({ ...INITIAL_STATE }),
-};
-
-/**
- * The session's sidecar at `path` (`readHeldFile`, naming a damaged one for the hook `event`, `read` saying how), or the
- * transcript's start where there is none.
- */
 async function readState(path: string, event: string, read?: HeldRead): Promise<CursorTranscriptState> {
-  return (await readHeldFile(path, TRANSCRIPT_MARK, event, read)) ?? { ...INITIAL_STATE };
+  const { parseCursorTranscriptState } = await import("../../runtime/session-records.js");
+  const mark: HeldFile<CursorTranscriptState> = {
+    holds: "how far Rerail has read this Cursor session's transcript",
+    lost: "the transcript is read again from its first line",
+    decode: parseCursorTranscriptState,
+    replacement: () => ({ ...INITIAL_STATE }),
+  };
+  return (await readHeldFile(path, mark, event, read)) ?? { ...INITIAL_STATE };
 }
 
 /** The hook's name for the failure log. */
@@ -85,6 +80,7 @@ export function hookName(input: HookInput): string {
 }
 
 async function writeState(path: string, state: CursorTranscriptState): Promise<void> {
+  const { CURSOR_TRANSCRIPT_MARK, writeRecord } = await import("../../runtime/session-records.js");
   await writeRecord(CURSOR_TRANSCRIPT_MARK, path, state);
 }
 
@@ -289,6 +285,7 @@ async function nameSkippedLines(input: HookInput, path: string, skipped: readonl
   if (skipped.length === 0) return;
   const bytes = await transcriptStart(path, skipped.reduce((end, { offset }) => Math.max(end, offset), 0));
   const event = typeof input.hook_event_name === "string" ? input.hook_event_name : "unknown";
+  const { recordHookFailure } = await import("../../engine/storage/hook-records/hook-failures.js");
   for (const [where, reason] of placedLines(bytes, skipped)) {
     recordHookFailure({ host: "cursor", event, reason: `${where} of the Cursor transcript ${path} ${reason}: Rerail recorded the lines after it, not this one` });
   }

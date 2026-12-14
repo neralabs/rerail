@@ -33,7 +33,7 @@ export async function runCursorHook(
   const waiting = withDaemonDeadline(options);
   const workspace = cursorWorkspace(input);
   const startsSession = input.hook_event_name === "sessionStart";
-  if (!await hookRerailStarted("cursor", workspace, options.databasePath)) {
+  if (!await hookRerailStarted("cursor", workspace, options.databasePath, waiting.daemonCache)) {
     const note = startsSession
       ? (await import("../../harness/off-here.js")).offHereNote("cursor", workspace, options.databasePath)
       : undefined;

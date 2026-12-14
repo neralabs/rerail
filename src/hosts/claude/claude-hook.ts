@@ -1,10 +1,15 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { hookText, type RerailEventLoop } from "../../engine/adapter-contract.js";
 import { claudeWorkspace } from "./claude-event-adapter.js";
 import { handleClaudeEvent, supportsClaudeHook } from "./claude-hook-adapter.js";
 import { endsOnceWritten, serveHook, serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
-import { recordHookFailure, thrownReason } from "../../engine/storage/hook-records/hook-failures.js";
 import { answerAutostartOff, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
+
+function unrefDelay<T>(ms: number, value: T): Promise<T> {
+  return new Promise(resolveTimer => {
+    const timer = setTimeout(() => resolveTimer(value), ms);
+    timer.unref();
+  });
+}
 
 export { claudeHookOutput, handleClaudeEvent } from "./claude-hook-adapter.js";
 export { serveHook };
@@ -36,9 +41,10 @@ function handingOver(eventLoop: RerailEventLoop, handed: { left: boolean }): Rer
       const answer = eventLoop.ingest(event, { written: written.resolve });
       // Until the request is written, or answered first: a failure before then is the hook's own.
       await Promise.race([answer, written.promise]);
-      if (await Promise.race([answer.then(() => true), delay(SESSION_END_ANSWER_MS, false, { ref: false })])) return await answer;
+      if (await Promise.race([answer.then(() => true), unrefDelay(SESSION_END_ANSWER_MS, false)])) return await answer;
       handed.left = true;
-      void answer.catch((error: unknown) => {
+      void answer.catch(async (error: unknown) => {
+        const { recordHookFailure, thrownReason } = await import("../../engine/storage/hook-records/hook-failures.js");
         recordHookFailure({ host: "claude-code", event: "SessionEnd", reason: thrownReason(error) });
       });
       return [];
@@ -61,7 +67,7 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
   const workspace = claudeWorkspace(input.cwd);
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
-  if (!await hookRerailStarted("claude-code", workspace, options.databasePath)) {
+  if (!await hookRerailStarted("claude-code", workspace, options.databasePath, waiting.daemonCache)) {
     const note = startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source"))
       ? (await import("../../harness/off-here.js")).offHereNote("claude-code", workspace, options.databasePath)
       : undefined;
