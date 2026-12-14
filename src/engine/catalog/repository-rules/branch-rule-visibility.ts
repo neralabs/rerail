@@ -57,7 +57,7 @@ const MAX_HISTORY_COMMITS = 64;
 /** Backoff window for caching indeterminate (transient Git failure) fail-open results in `filteredCheckoutCache`. */
 export const TRANSIENT_ERROR_BACKOFF_MS = 30_000;
 /** Git `cat-file blob` stderr patterns indicating an object absent from the local store (e.g. partial clone under `GIT_NO_LAZY_FETCH=1`). */
-const MISSING_OBJECT_RE = /(?:bad file|not a valid object name|missing (?:blob |tree )?object|unable to read|could not read|bad object)/iu;
+const MISSING_OBJECT_RE = /(?:bad file|not a valid object name|missing (?:blob |tree )?object|bad object|lazy fetching disabled)/iu;
 
 /** Touch `key` in an LRU `Map` (moving it to most-recently-used) and return its value. */
 function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
