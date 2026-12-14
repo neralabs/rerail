@@ -6,7 +6,7 @@
 2. With --bandit DIR (an installed bandit package directory, e.g. site-packages/bandit): every list equals Bandit's
    own (bandit/blacklists/calls.py and imports.py, read with `ast`, nothing imported), in Bandit's order.
 
-    python3 packs/python/check-bandit-blacklist.py [--bandit DIR]
+    python3 docs/rule-syntax/packs/python/check-bandit-blacklist.py [--bandit DIR]
 """
 import ast
 import importlib.util

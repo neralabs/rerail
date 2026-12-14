@@ -43,7 +43,10 @@ describe("/rerail-show-me in a running session", () => {
     let step = 0;
     const write = async (content: string): Promise<AdapterDelivery[]> => {
       const toolCallId = `write-${++step}`;
-      await ingestEngineEvent(engine, { kind: "call", eventId: `call:${toolCallId}`, toolCallId, sessionId, toolName: "write", input: { path: SHOW_ME_FILE } });
+      await ingestEngineEvent(engine, {
+        kind: "call", eventId: `call:${toolCallId}`, toolCallId, sessionId, toolName: "write", input: { path: SHOW_ME_FILE },
+        effect: { kind: "edit", files: [SHOW_ME_FILE] },
+      });
       await writeFile(file, content);
       return [...await ingestEngineEvent(engine, { kind: "result", eventId: `result:${toolCallId}`, toolCallId, sessionId, toolName: "write", output: { ok: true } })];
     };
@@ -59,7 +62,7 @@ describe("/rerail-show-me in a running session", () => {
       expect(showMe(["--repo", root, "--json"])).toBe(0);
       const broken = [...await write(SHOW_ME_VIOLATING), ...await endTurn()];
       expect(demoSteers(broken)).toEqual([
-        expect.objectContaining({ content: expect.stringMatching(new RegExp(`^- ${escapeRegExp(SHOW_ME_FILE)}:2:\\d+ — ${escapeRegExp(SHOW_ME_MESSAGE)} \\[${escapeRegExp(SHOW_ME_RULE_ID)}\\]$`, "mu")) }),
+        expect.objectContaining({ content: expect.stringMatching(new RegExp(`^- \`${escapeRegExp(SHOW_ME_FILE)}:2:\\d+\` — ${escapeRegExp(SHOW_ME_MESSAGE)} \\[${escapeRegExp(SHOW_ME_RULE_ID)}\\]$`, "mu")) }),
       ]);
 
       expect(demoSteers([...await write(SHOW_ME_FIXED), ...await endTurn()])).toEqual([]);

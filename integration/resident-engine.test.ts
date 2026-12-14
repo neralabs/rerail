@@ -75,6 +75,7 @@ describe("engine service", () => {
         sessionId: session.sessionId,
         toolName: "write",
         input: { path: "api/route.py" },
+        effect: { kind: "edit", files: ["api/route.py"] },
       });
 
       await writeFile(join(root, "api", "route.py"), 'def route(cursor):\n    cursor.execute("SELECT 1")\n');
@@ -241,6 +242,7 @@ describe("engine service", () => {
         sessionId: session.sessionId,
         toolName: "write",
         input: { path: "api/route.py" },
+        effect: { kind: "edit", files: ["api/route.py"] },
       });
       await service.close();
       service = undefined;

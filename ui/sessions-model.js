@@ -3,7 +3,7 @@
  * the design shows: turns of prompt + reply, each with its tool calls paired to results and
  * classified into a verb and a side-effect level. Pure functions over event records.
  */
-import { HOST_NAME, truncate } from "./format.js";
+import { HOST_NAME, dayLabel, daysAgo, shortClock, shortStamp, startOfDay, truncate } from "./format.js";
 import { data } from "./state.js";
 
 export const STALE_MIN = 30;
@@ -308,14 +308,50 @@ export function lastEventAt(s) {
   return Math.max(row ?? -Infinity, loaded ?? -Infinity);
 }
 
+/** A day group's key: one per day this week, then one per week this month, then one for every older day. */
+export function dayKey(d) {
+  if (d < 7) return `d${d}`;
+  if (d < 30) return `w${Math.floor(d / 7)}`;
+  return "older";
+}
+
 /**
- * A list row's violations: logged in the session, of those the ones steered (recorded by an audit in Steer mode while
- * their rule was on Steer or Block), and of those the ones whose steer the coding agent declined (`rerail feedback`).
+ * The list's day groups: the sessions most recently active first (`lastEventAt`), as the daemon pages them, in runs
+ * last active on the same day bucket. A session started days ago and still running is today's, with the violations
+ * it logged today. Sorted here too: a session active again after its page loaded keeps that page's place.
+ */
+export function groupByDay(sessions) {
+  const groups = [];
+  const rows = sessions.map(s => ({ s, at: lastEventAt(s) }))
+    .sort((a, b) => b.at - a.at || (a.s.sessionId < b.s.sessionId ? -1 : a.s.sessionId > b.s.sessionId ? 1 : 0));
+  for (const { s, at } of rows) {
+    const d = daysAgo(at), key = dayKey(d);
+    let g = groups.at(-1);
+    if (!g || g.key !== key) { g = { key, name: dayLabel(d), rows: [] }; groups.push(g); }
+    g.rows.push(s);
+  }
+  return groups;
+}
+
+/**
+ * A list row's violations: logged in the session; of those the ones steered, as their cards read Steered (`reachedAgent`;
+ * an older daemon's row gives only those recorded in Steer mode); and of those the ones whose steer the coding agent
+ * declined (`rerail feedback`), as the header counts them.
  */
 export function violationCounts(s) {
   const logged = s.violationCount ?? 0;
-  const steered = Math.min(logged, s.steeredViolations ?? 0);
-  return { logged, steered, declined: Math.min(steered, s.declinedViolations ?? 0) };
+  const onSteer = Math.min(logged, s.steeredViolations ?? 0);
+  const declined = Math.min(onSteer, s.declinedViolations ?? 0);
+  return { logged, steered: Math.min(onSteer, reachedAgent(s, declined) ?? onSteer), declined };
+}
+
+/**
+ * A row's violations whose card reads Steered: delivered (`deliveredViolations`) or declined, the ones both counts hold
+ * (`declinedDeliveredViolations`) once. Undefined for an older daemon's row, which has no delivered count.
+ */
+function reachedAgent(s, declined) {
+  if (s.deliveredViolations === undefined) return undefined;
+  return s.deliveredViolations + declined - (s.declinedDeliveredViolations ?? 0);
 }
 
 /** What the session's whole transcript says it missed, from the daemon (`GET /api/sessions/{id}`); zeros until it answers. */
@@ -355,6 +391,20 @@ export function openState(s, now = Date.now()) {
   if (!isOpen(s)) return null;
   const idleMin = (now - lastEventAt(s)) / 60_000;
   return idleMin <= STALE_MIN ? "live" : "stale";
+}
+
+/** An ended session's end; a row from an older daemon may carry no endedAt, so its last event stands in. */
+export const sessionEnd = s => s.endedAt ?? lastEventAt(s);
+
+/**
+ * A list row's start and end, read together: "Started Dec 6, 10:02 AM" then "Ended 11:43 AM" (the time alone on its
+ * start's day), "Ended Dec 8, 9:15 AM", "In progress" or "No end recorded".
+ */
+export function rowWhen(s, now = Date.now()) {
+  const st = openState(s, now), end = sessionEnd(s);
+  const ended = st === "live" ? "In progress" : st === "stale" ? "No end recorded"
+    : `Ended ${startOfDay(end) === startOfDay(s.startedAt) ? shortClock(end) : shortStamp(end, now)}`;
+  return { started: `Started ${shortStamp(s.startedAt, now)}`, ended };
 }
 
 export const describeInput = input => truncate(JSON.stringify(input ?? null, null, 2) ?? "", 4000);

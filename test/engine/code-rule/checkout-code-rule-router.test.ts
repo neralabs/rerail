@@ -1,17 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rename, writeFile } from "node:fs/promises";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CheckoutOwners } from "../../../src/engine/catalog/checkout-owner.js";
 import { FolderPlaces } from "../../../src/engine/catalog/checkouts/folder-places.js";
+import { CheckoutRegistrations } from "../../../src/engine/code-rule/attribution/registrations.js";
 import { nativeTreeWatch } from "../../../src/engine/code-rule/tree-watch.js";
 import { CheckoutCodeRuleRouter } from "../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
 import { NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
-import { CheckoutCatalogs, CheckoutCodeRuleCatalog, startingCheckout } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { CheckoutCatalogs, CheckoutCodeRuleCatalog, type RerailRuleEntry, startingCheckout } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { SqliteAuditReader } from "../../../src/engine/audit/audit-store.js";
 import { SqliteAuditControlStore } from "../../../src/engine/audit/audit-control.js";
 import type { AuditRecorder, AuditInput, AuditResult } from "../../../src/engine/audit/audit.js";
@@ -22,6 +24,7 @@ import { setRuleSetting } from "../../../src/engine/catalog/rule-configuration.j
 import { readRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
 import type { RuleCatalog } from "../../../src/engine/catalog/repository-model.js";
 import { PACKAGE_ROOT } from "../../../src/engine/package-root.js";
+import { fixturesPath } from "../../support/oracles.js";
 import type { RuleMode } from "../../../src/engine/catalog/rule-mode.js";
 import { checkouts, repositoryAudits } from "../../../src/engine/storage/schema.js";
 import { testEmbedder } from "../../support/hook-events.js";
@@ -33,6 +36,7 @@ import { GIT_OPEN_AGAIN_MS, nativeGitAccess } from "../../../src/engine/native/g
 import type * as GitAccessModule from "../../../src/engine/native/git-access.js";
 import type { NativeGitAccess } from "../../../src/engine/native/native.js";
 import { GitIgnoreMatchers } from "../../../src/engine/native/git-ignore-matchers.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 
 /**
  * The owner of Git reads `nativeGitAccess` hands out while a case swaps it, as a process does once Git answers an ask
@@ -148,7 +152,7 @@ function router(
   gitIgnoreMatchers?: GitIgnoreMatchers,
   places?: FolderPlaces,
 ): CheckoutCodeRuleRouter {
-  const owners = new CheckoutOwners(undefined, places);
+  const owners = new CheckoutOwners(undefined, undefined, places);
   const catalogs = new CheckoutCatalogs(databasePath, ruleCatalog === undefined ? {} : { ruleCatalog });
   const auditor = new CheckoutCodeRuleRouter({
     sessionRoot,
@@ -178,6 +182,66 @@ async function edit(auditor: CheckoutCodeRuleRouter, sessionId: string, revision
 }
 
 describe("CheckoutCodeRuleRouter", () => {
+  it("changes a nested boundary when its Git directory is moved and restored during a watch", async () => {
+    const root = await temporaryRoot(), databasePath = join(root, "rerail.sqlite");
+    const parent = await repository(join(root, "parent"));
+    const nested = await repository(join(parent, "inner"));
+    const other = join(parent, "unregistered");
+    await mkdir(other);
+    const db = openRerailDatabase(databasePath);
+    try {
+      recordCheckout(db, parent, "person");
+      recordCheckout(db, nested, "person");
+    } finally { db.$client.close(); }
+    const auditor = router(parent, databasePath, recordingAudits().recorder);
+    // Each lookup after a point (`refreshOwners`, a tool call's start and result): the disk as it was then.
+    const sourceRoot = (path: string) => { auditor.refreshOwners(); return auditor.sourceRoot(path); };
+    const file = "inner/api/a.py";
+    expect(sourceRoot(file)).toBe(nested);
+    expect(sourceRoot("unregistered/api/a.py")).toBe(parent);
+    await rename(join(nested, ".git"), join(root, "saved.git"));
+    // Until the next point no change is taken.
+    expect(auditor.sourceRoot(file)).toBe(nested);
+    expect(sourceRoot(file)).toBe(parent);
+    await repository(other);
+    expect(sourceRoot("unregistered/api/a.py")).toBe(parent);
+    await rename(join(root, "saved.git"), join(nested, ".git"));
+    expect(sourceRoot(file)).toBe(nested);
+  });
+
+  it("routes an unregistered submodule from the current gitlink and gitmodules path during a watch", async () => {
+    const root = await temporaryRoot(), databasePath = join(root, "rerail.sqlite");
+    const parent = await repository(join(root, "parent"));
+    const sub = await repository(join(parent, "vendor", "sub"));
+    const file = "vendor/sub/api/a.py";
+    const auditor = router(parent, databasePath, recordingAudits().recorder);
+    // Each lookup after a point (`refreshOwners`): the gitlink and `.gitmodules` as they were then.
+    const sourceRoot = (path: string) => { auditor.refreshOwners(); return auditor.sourceRoot(path); };
+    const configure = (path: string) => git(parent, "config", "--file", ".gitmodules", "submodule.fixture.path", path);
+    expect(sourceRoot(file)).toBe(parent);
+    configure("vendor/sub");
+    expect(sourceRoot(file)).toBe(parent);
+    git(parent, "add", "--", "vendor/sub");
+    expect(sourceRoot(file)).toBe(sub);
+    configure("vendor");
+    expect(sourceRoot(file)).toBe(parent);
+    configure("vendor/sub");
+    expect(sourceRoot(file)).toBe(sub);
+    await rm(join(parent, ".gitmodules"));
+    expect(sourceRoot(file)).toBe(parent);
+    configure("vendor/sub");
+    git(parent, "update-index", "--split-index");
+    expect(sourceRoot(file)).toBe(sub);
+    const shared = execFileSync("git", ["rev-parse", "--shared-index-path"], { cwd: parent, encoding: "utf8" }).trim();
+    expect(shared).not.toBe("");
+    await rename(resolve(parent, shared), join(root, "saved-index"));
+    expect(sourceRoot(file)).toBe(parent);
+    await rename(join(root, "saved-index"), resolve(parent, shared));
+    expect(sourceRoot(file)).toBe(sub);
+    git(parent, "update-index", "--force-remove", "--", "vendor/sub");
+    expect(sourceRoot(file)).toBe(parent);
+  });
+
   it("interrupts the session's audits when it closes, unless it is told they belong to a session that replaced it", async () => {
     const root = await temporaryRoot();
     const databasePath = join(root, "rerail.sqlite");
@@ -351,7 +415,7 @@ describe("CheckoutCodeRuleRouter", () => {
 
     lookups.mockRestore();
     // A command writes it: what is stamped while one of the session's calls runs is the session's own.
-    await bridge.begin("write-1", "shell", { command: "./write.sh" });
+    await bridge.begin("write-1", effectOf("shell", { command: "./write.sh" }), { command: "./write.sh" });
     await writeFile(join(session, "api", "deep", "g3.py"), "NEEDLE\n");
     await bridge.finish("write-1");
     await bridge.checkpoint("turn");
@@ -425,7 +489,7 @@ describe("CheckoutCodeRuleRouter", () => {
     const database = openRerailDatabase(databasePath);
     try {
       // Recorded and started through its parent, but its own repository was never set up.
-      recordCheckout(database, sub);
+      recordCheckout(database, sub, "person");
     } finally {
       database.$client.close();
     }
@@ -578,8 +642,8 @@ describe("CheckoutCodeRuleRouter", () => {
     const vendored = await repository(join(session, "vendored"));
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, worktree), false);
-      recordCheckout(database, vendored);
+      setCheckoutStarted(database, recordCheckout(database, worktree, "person"), false);
+      recordCheckout(database, vendored, "person");
     } finally {
       database.$client.close();
     }
@@ -720,6 +784,59 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     expect(opened).toHaveBeenCalledTimes(2);
   });
 
+  // A subagent's first edit in its new worktree, answered while the session's evaluator opened (`unwatchedCall`), is left
+  // to the walk of the session's worktrees, which asks about the file while another lane, at the same rules, answers for
+  // the worktree. Only a `.rerail` rule takes the file.
+  it("checks a worktree's file only a .rerail rule takes, which a walk found while another lane answered for the worktree", async () => {
+    const { databasePath, session, worktree } = await repositoryWithWorktree(nested);
+    const rule: RerailRuleEntry = {
+      id: "rr-tests", placement: [{ folder: "", mode: "steer" }], files: [], config: null,
+      documents: [{ path: join(session, "rr-tests.rerail"), scope: { include: ["test/**/*.test.ts"], exclude: [], text: [] }, language: "typescript" }],
+      provenance: { ruleId: "rr-tests", revision: 1, payloadHash: "hash", source: { kind: "pack", id: "rr", packId: "rr" }, repositoryKey: "repository", checkoutPath: session, placement: [] },
+    };
+    const snapshot = CheckoutCodeRuleCatalog.prototype.snapshot;
+    const withRule = vi.spyOn(CheckoutCodeRuleCatalog.prototype, "snapshot").mockImplementation(function (this: CheckoutCodeRuleCatalog) {
+      return { ...snapshot.call(this), rerailRules: [rule] };
+    });
+    const gathered: string[] = [];
+    const gather = vi.spyOn(CheckoutRerailRuns.prototype, "gather").mockImplementation(edits => {
+      gathered.push(...edits.map(edit => edit.path));
+      return undefined;
+    });
+    cleanups.push(async () => {
+      withRule.mockRestore();
+      gather.mockRestore();
+    });
+    await mkdir(join(worktree, "test"), { recursive: true });
+    const written = join(worktree, "test", "a.test.ts");
+    const { recorder } = recordingAudits();
+    const auditor = router(session, databasePath, recorder);
+    const opening = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const openWorkspace = auditor.openWorkspace.bind(auditor);
+    vi.spyOn(auditor, "openWorkspace").mockImplementation(async sessionId => {
+      entered.resolve();
+      await opening.promise;
+      await openWorkspace(sessionId);
+    });
+    const bridge = new CodeRuleBridge(session, auditor);
+    cleanups.push(() => bridge.close());
+
+    const open = bridge.openWorkspace("worktree-rerail-only");
+    await entered.promise;
+    const input = { file_path: written, content: "export const a = 1;\n" };
+    await bridge.unwatchedCall("first", { effect: effectOf("Write", input), input, cwd: worktree, agentId: "agent-x" });
+    await writeFile(written, input.content);
+    await bridge.unwatchedResult("first");
+    opening.resolve();
+    await open;
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    await bridge.settle();
+
+    expect(gathered).toEqual(["test/a.test.ts"]);
+  });
+
   it("holds one Git ignore matcher for a worktree whether a walk's question or an edit reached it first", async () => {
     const { databasePath, session, worktree } = await repositoryWithWorktree(outside);
     await mkdir(join(worktree, "api"), { recursive: true });
@@ -800,7 +917,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
 
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, worktree), false);
+      setCheckoutStarted(database, recordCheckout(database, worktree, "person"), false);
     } finally {
       database.$client.close();
     }
@@ -845,7 +962,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
   function setStarted(databasePath: string, checkout: string, started: boolean): void {
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, checkout), started);
+      setCheckoutStarted(database, recordCheckout(database, checkout, "person"), started);
     } finally {
       database.$client.close();
     }
@@ -1054,7 +1171,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     git(session, "worktree", "add", "--quiet", "-b", "sibling", sibling);
     const database = openRerailDatabase(databasePath);
     try {
-      recordCheckout(database, worktree);
+      recordCheckout(database, worktree, "person");
     } finally {
       database.$client.close();
     }
@@ -1166,7 +1283,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     const { databasePath, session, worktree } = await repositoryWithWorktree(outside);
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, worktree), false);
+      setCheckoutStarted(database, recordCheckout(database, worktree, "person"), false);
     } finally {
       database.$client.close();
     }
@@ -1188,7 +1305,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     await auditor.openWorkspace("stopped-repository");
     const database = openRerailDatabase(databasePath);
     try {
-      setRepositoryStarted(database, recordCheckout(database, session).repositoryKey, false);
+      setRepositoryStarted(database, recordCheckout(database, session, "person").repositoryKey, false);
     } finally {
       database.$client.close();
     }
@@ -1219,7 +1336,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     expect(recordedCheckouts(databasePath)).toEqual([session]);
   });
 
-  it("names the repository's other worktrees that may run rules for the session's walk, and no other folder", async () => {
+  it("names the top of the checkout a path is in when that checkout may run rules, and no other folder", async () => {
     const { root, databasePath, session, worktree } = await repositoryWithWorktree(outside);
     const stopped = join(root, "elsewhere", "stopped");
     git(session, "worktree", "add", "--quiet", "-b", "stopped", stopped);
@@ -1230,7 +1347,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     await writeFile(join(session, "forged", ".git"), `gitdir: ${join(session, ".git")}\n`);
     const database = openRerailDatabase(databasePath);
     try {
-      setCheckoutStarted(database, recordCheckout(database, stopped), false);
+      setCheckoutStarted(database, recordCheckout(database, stopped, "person"), false);
     } finally {
       database.$client.close();
     }
@@ -1239,38 +1356,36 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
 
     await auditor.openWorkspace("roots");
 
-    expect(auditor.worktreeRoots()).toEqual([worktree]);
-  });
-
-  it("names where Git registers the worktrees it named for the session's walk", async () => {
-    const { databasePath, session } = await repositoryWithWorktree(outside);
-    const { recorder } = recordingAudits();
-    const auditor = router(session, databasePath, recorder);
-    await auditor.openWorkspace("registry");
-
-    auditor.worktreeRoots();
-
-    expect(auditor.worktreeRegistry()).toBe(join(await realpath(session), ".git", "worktrees"));
+    expect(auditor.workingCheckout(join(worktree, "api", "x.py"))).toBe(worktree);
+    expect(auditor.workingCheckout(join(worktree, ".rerail-call-folder"))).toBe(worktree);
+    expect(auditor.workingCheckout("api/x.py")).toBe(session);
+    // A .git file naming the repository's Git folder is no checkout of its own: its files are the session checkout's.
+    expect(auditor.workingCheckout("forged/x.py")).toBe(session);
+    expect(auditor.workingCheckout(join(stopped, "api", "x.py"))).toBeUndefined();
+    expect(auditor.workingCheckout(join(removed, "api", "x.py"))).toBeUndefined();
+    expect(auditor.workingCheckout(join(root, "elsewhere", "x.py"))).toBeUndefined();
   });
 
   it("names a worktree Git made, while the session is open, at a folder the session looked up while it was plain", async () => {
-    const { root, databasePath, session, worktree } = await repositoryWithWorktree(outside);
+    const { root, databasePath, session } = await repositoryWithWorktree(outside);
     const later = join(root, "elsewhere", "later");
     const { recorder } = recordingAudits();
     const auditor = router(session, databasePath, recorder);
     await auditor.openWorkspace("later");
-    expect(auditor.worktreeRoots()).toEqual([worktree]);
     await mkdir(join(later, "api"), { recursive: true });
     expect(auditor.acceptsPath(join(later, "api", "x.py"))).toBe(false);
+    expect(auditor.workingCheckout(join(later, "api", "x.py"))).toBeUndefined();
     await removeFolder(later);
 
     git(session, "worktree", "add", "--quiet", "-b", "later", later);
+    // A call's paths are looked up again as it begins (`refreshOwners`): the answers from before the worktree go.
+    auditor.refreshOwners([join(later, "api", "x.py")]);
 
-    expect(auditor.worktreeRoots().toSorted()).toEqual([await realpath(later), worktree].toSorted());
+    expect(auditor.workingCheckout(join(later, "api", "x.py"))).toBe(await realpath(later));
   });
 
-  it("names a worktree whose .git file Git wrote after a walk had found it listed", async () => {
-    const { root, databasePath, session, worktree } = await repositoryWithWorktree(outside);
+  it("names a worktree whose .git file Git wrote after a look-up had found the folder with none", async () => {
+    const { root, databasePath, session } = await repositoryWithWorktree(outside);
     const later = join(root, "elsewhere", "later");
     const { recorder } = recordingAudits();
     const auditor = router(session, databasePath, recorder);
@@ -1279,17 +1394,18 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     expect(auditor.acceptsPath(join(later, "api", "x.py"))).toBe(false);
     await removeFolder(later);
     git(session, "worktree", "add", "--quiet", "-b", "later", later);
-    // `git worktree add` lists the worktree before it writes the worktree's .git file: a walk in between finds a folder
-    // with none.
+    // `git worktree add` registers the worktree before it writes the worktree's .git file: a look-up in between finds a
+    // folder with none.
     await rename(join(later, ".git"), join(later, ".git-pending"));
-    expect(auditor.worktreeRoots()).toEqual([worktree]);
+    expect(auditor.workingCheckout(join(later, "api", "x.py"))).toBeUndefined();
     await rename(join(later, ".git-pending"), join(later, ".git"));
+    auditor.refreshOwners([join(later, "api", "x.py")]);
 
-    expect(auditor.worktreeRoots().toSorted()).toEqual([await realpath(later), worktree].toSorted());
+    expect(auditor.workingCheckout(join(later, "api", "x.py"))).toBe(await realpath(later));
   });
 
   it.skipIf(!caseInsensitiveFilesystem())("names a worktree Git registered under a path typed in another case than the folder has", async () => {
-    const { root, databasePath, session, worktree } = await repositoryWithWorktree(outside);
+    const { root, databasePath, session } = await repositoryWithWorktree(outside);
     const typed = join(root, "Elsewhere", "typed");
     git(session, "worktree", "add", "--quiet", "-b", "typed", typed);
     const { recorder } = recordingAudits();
@@ -1297,7 +1413,8 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
 
     await auditor.openWorkspace("typed-case");
 
-    expect(auditor.worktreeRoots().toSorted()).toEqual([join(root, "elsewhere", "typed"), worktree].toSorted());
+    // Git's list names the worktree as typed; the folder, as a session's path in it names it, has its own case.
+    expect(auditor.workingCheckout(join(root, "elsewhere", "typed", "README.md"))).toBe(join(root, "elsewhere", "typed"));
   });
 
   it("gives no lane to a .git file outside the checkout that names the repository's Git folder", async () => {
@@ -1312,6 +1429,7 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     await edit(auditor, "forged-outside", 1, join(forged, "x.py"));
 
     expect(violations(audits)).toEqual([]);
+    expect(auditor.workingCheckout(join(forged, "x.py"))).toBeUndefined();
     expect(recordedCheckouts(databasePath)).toEqual([session]);
   });
 
@@ -1326,62 +1444,110 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     await edit(auditor, "clone", 1, join(clone, "api", "x.py"));
 
     expect(violations(audits)).toEqual([]);
+    expect(auditor.workingCheckout(join(clone, "api", "x.py"))).toBeUndefined();
     expect(recordedCheckouts(databasePath)).toEqual([session]);
   });
 
-  it("lists, looks up and watches no other worktree while the session's own checkout runs no rules", async () => {
+  it("names, looks up and watches no other worktree while the session's own checkout runs no rules", async () => {
     const { databasePath, session, worktree } = await repositoryWithWorktree(outside);
     const watched: string[] = [];
     const watch = { watch: (root: string) => watched.push(root) > 0, unwatch: () => {}, take: () => [] };
-    const running = router(session, databasePath, recordingAudits().recorder, undefined, false, undefined, undefined, new FolderPlaces({ watch }));
-    await running.openWorkspace("running-worktrees");
-    expect(running.worktreeRoots()).toEqual([worktree]);
-    const keeps = watched.length > 0;
-
-    watched.length = 0;
     stopTestRepository(session, databasePath);
     const stopped = router(session, databasePath, recordingAudits().recorder, undefined, false, undefined, undefined, new FolderPlaces({ watch }));
     await stopped.openWorkspace("stopped-worktrees");
-    expect(stopped.worktreeRoots()).toEqual([]);
+
+    expect(stopped.workingCheckout(join(worktree, "api", "x.py"))).toBeUndefined();
+    expect(stopped.workingCheckout("api/x.py")).toBeUndefined();
     expect(watched).toEqual([]);
-    // Where the places keep anything (Linux, Windows), the running session's list watched its worktrees.
-    expect(keeps).toBe(process.platform === "linux" || process.platform === "win32");
   });
 
-  it.skipIf(nativeTreeWatch() === undefined)("lists the other worktrees with the daemon's places as by the disk, through git worktree add, move, remove and prune", async () => {
-    const { root, databasePath, session } = await repositoryWithWorktree(outside);
+  it("watches a worktree the router names only while a session registers it, until the last session lets go", async () => {
+    const { databasePath, session, worktree } = await repositoryWithWorktree(outside);
+    const watched = new Set<string>();
+    const watch = { watch: (root: string) => watched.add(root).has(root), unwatch: (root: string) => void watched.delete(root), take: () => [] };
+    const places = new FolderPlaces({ watch });
+    const auditor = router(session, databasePath, recordingAudits().recorder, undefined, false, undefined, undefined, places);
+    await auditor.openWorkspace("registered-watches");
+
+    // Looking a worktree up, as a call's folder or an edited file is, watches nothing.
+    expect(auditor.acceptsPath(join(worktree, "api", "x.py"))).toBe(true);
+    const checkout = auditor.workingCheckout(join(worktree, "api", "x.py"));
+    expect(checkout).toBe(worktree);
+    expect([...watched]).toEqual([]);
+
+    const registrations = new CheckoutRegistrations(places);
+    registrations.register("first", checkout!);
+    registrations.register("second", checkout!);
+    expect([...watched]).toEqual([worktree]);
+    registrations.release("first");
+    expect([...watched]).toEqual([worktree]);
+    registrations.release("second");
+    expect([...watched]).toEqual([]);
+  });
+
+  it.skipIf(nativeTreeWatch() === undefined)("names the checkouts of paths with the daemon's held places as by the disk, through git worktree add, move, remove and prune", async () => {
+    const { root, databasePath, session, worktree } = await repositoryWithWorktree(outside);
     const watch = nativeTreeWatch()!;
     cleanups.push(async () => watch.close());
-    const kept = router(session, databasePath, recordingAudits().recorder, undefined, false, undefined, undefined, new FolderPlaces({ watch }));
+    const places = new FolderPlaces({ watch });
+    const registrations = new CheckoutRegistrations(places);
+    cleanups.push(async () => registrations.release("places-kept"));
+    const kept = router(session, databasePath, recordingAudits().recorder, undefined, false, undefined, undefined, places);
     const plain = router(session, databasePath, recordingAudits().recorder);
     await kept.openWorkspace("places-kept");
     await plain.openWorkspace("places-plain");
-    const listed = async (): Promise<string[]> => {
+    // Each checkout named is registered, as a session's call there registers it, so its place is held. A checkout gone
+    // from its folder may still be named, as by the disk: the walk reads only one that exists.
+    const named = async (folder: string): Promise<string | undefined> => {
       await new Promise(resolve => setImmediate(resolve));
-      const roots = kept.worktreeRoots().toSorted();
-      expect(roots).toEqual(plain.worktreeRoots().toSorted());
-      return roots;
+      kept.refreshOwners([join(folder, "api", "x.py")]);
+      plain.refreshOwners([join(folder, "api", "x.py")]);
+      const checkout = kept.workingCheckout(join(folder, "api", "x.py"));
+      expect(checkout).toBe(plain.workingCheckout(join(folder, "api", "x.py")));
+      if (checkout !== undefined) registrations.register("places-kept", checkout);
+      return checkout;
     };
-    const [first] = await listed();
+    expect(await named(worktree)).toBe(worktree);
     const later = join(root, "elsewhere", "later");
+    const moved = join(root, "elsewhere", "moved");
     git(session, "worktree", "add", "--quiet", "-b", "later", later);
-    expect(await listed()).toHaveLength(2);
-    git(session, "worktree", "move", later, join(root, "elsewhere", "moved"));
-    expect(await listed()).toContain(await realpath(join(root, "elsewhere", "moved")));
-    git(session, "worktree", "remove", join(root, "elsewhere", "moved"));
-    expect(await listed()).toEqual([first]);
-    removeFolderSync(first!);
-    expect(await listed()).toEqual([]);
+    expect(await named(later)).toBe(await realpath(later));
+    git(session, "worktree", "move", later, moved);
+    await named(later);
+    expect(await named(moved)).toBe(await realpath(moved));
+    git(session, "worktree", "remove", moved);
+    await named(moved);
+    expect(await named(worktree)).toBe(worktree);
+    removeFolderSync(worktree);
+    await named(worktree);
     git(session, "worktree", "prune");
-    expect(await listed()).toEqual([]);
+    await named(worktree);
+    await named(later);
   });
 
 });
 
+/**
+ * The typescript pack with only `ruleId`, as the JSON code rule it was before the pack shipped `.rerail`
+ * (fixtures/host/code-rule-dsl/): the settings below reach a JSON rule's evaluation of an edit, which a `.rerail` rule
+ * reads from the files on disk in a run of its own.
+ */
+function jsonPortPack(ruleId: string): string {
+  const directory = join(mkdtempSync(join(tmpdir(), "rerail-json-port-")), "typescript");
+  mkdirSync(join(directory, "rules"), { recursive: true });
+  const source = join(PACKAGE_ROOT, "packs", "typescript");
+  const pack = JSON.parse(readFileSync(join(source, "pack.json"), "utf8")) as { rules: { id: string; document: string }[] };
+  const rules = pack.rules.filter(rule => rule.id === ruleId).map(rule => ({ ...rule, document: `rules/${ruleId}.json` }));
+  writeFileSync(join(directory, "pack.json"), JSON.stringify({ ...pack, rules }));
+  copyFileSync(join(source, "package.json"), join(directory, "package.json"));
+  copyFileSync(fixturesPath("host", "code-rule-dsl", `${ruleId}.json`), join(directory, "rules", `${ruleId}.json`));
+  return directory;
+}
+
 describe("repository settings that reach evaluation", () => {
   const RULE = "typescript-eslint-consistent-type-definitions";
   const CODE = "@typescript-eslint/consistent-type-definitions";
-  const typescriptPack = readRuleCatalog([join(PACKAGE_ROOT, "packs", "typescript")]);
+  const typescriptPack = readRuleCatalog([jsonPortPack(RULE)]);
 
   async function editTypeScript(auditor: CheckoutCodeRuleRouter, sessionId: string, revision: number, files: Record<string, string>): Promise<void> {
     await auditor.auditGeneratedEdits(sessionId, {
@@ -1554,7 +1720,8 @@ describe("rules as they are at a scan and at a session's start", () => {
     await runtime.codeRulesOpened("first");
     // Its edit in the worktree opens a lane there, which reads the worktree's one rule.
     const edited = { sessionId: "first", toolCallId: "write", toolName: "Write" };
-    await runtime.ingest({ kind: "call", eventId: "write", ...edited, input: { file_path: join(worktree, "api", "x.py"), content: "x = 1\n" } });
+    const input = { file_path: join(worktree, "api", "x.py"), content: "x = 1\n" };
+    await runtime.ingest({ kind: "call", eventId: "write", ...edited, input, effect: effectOf("Write", input) });
     await runtime.ingest({ kind: "result", eventId: "written", ...edited, output: "ok" });
     // A setting made elsewhere turns that rule off. No walk reads a setting, and no event of the first session follows,
     // so its lane in the worktree holds the rules as it read them when the second session starts there.
@@ -1586,10 +1753,10 @@ describe("rules as they are at a scan and at a session's start", () => {
     const typed = `${drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()}${stored.slice(1)}`;
     setUpTestRepository(typed, { library: [file(needle("test:outer", "OUTER"))] }, databasePath);
     setUpTestRepository(service, { library: [file(needle("test:service", "SERVICE"))] }, databasePath);
-    // As the runtime starts a session in a folder outside Git.
-    const owners = new CheckoutOwners();
-    owners.addPlainRoot(typed);
+    // As the runtime starts a session in a folder outside Git: the owners read the folder as recorded
+    // (`recordedPlainRoot`).
     const catalogs = new CheckoutCatalogs(databasePath);
+    const owners = new CheckoutOwners(catalogs.database);
     const { recorder, audits } = recordingAudits();
     const auditor = new CheckoutCodeRuleRouter({
       sessionRoot: typed, startingCheckout: startingCheckout(owners, typed).checkoutRoot, owners, catalogs,
@@ -1671,7 +1838,7 @@ describe("CheckoutCodeRuleRouter lanes after review", () => {
     for (const checkout of [session, service, inner]) setUpTestRepository(checkout, { library: [file(needle("test:x", "X"))] }, databasePath);
     const database = openRerailDatabase(databasePath);
     try {
-      recordCheckout(database, vendored);
+      recordCheckout(database, vendored, "person");
     } finally {
       database.$client.close();
     }

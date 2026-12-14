@@ -5,8 +5,8 @@
  * everywhere.
  */
 
-import type { CommandSigil, ObservedFileWrite } from "../engine/adapter-contract.js";
-import { powershellQuotesTwice, type Shell } from "../engine/command-line.js";
+import type { CommandSigil } from "../engine/adapter-contract.js";
+import type { Shell } from "../engine/command-line.js";
 
 export type RerailCommandName =
   | "rerail"
@@ -35,7 +35,7 @@ export const RERAIL_COMMANDS: readonly RerailCommand[] = [
   { name: "rerail-stop", description: "Stop Rerail in this checkout and the worktrees inside it; rules and history are kept", summary: "stop Rerail in this repo" },
   { name: "rerail-start", description: "Start Rerail in this checkout and the worktrees inside it, setting the repo up the first time", summary: "start Rerail in this repo" },
   { name: "rerail-update", description: "Update Rerail to the newest version", summary: "get the newest version" },
-  { name: "rerail-uninstall", description: "Remove Rerail from this computer, keeping your rules and history in a backup or deleting everything", summary: "remove Rerail from this computer" },
+  { name: "rerail-uninstall", description: "Uninstall Rerail from this computer, keeping your data or removing everything", summary: "uninstall Rerail from this computer" },
   // An alias of `/rerail`: the same summary and command list.
   { name: "rerail-help", description: "Show a list of Rerail commands", summary: "show a list of commands" },
   { name: "rerail-show-me", description: "See Rerail catch a broken rule in this repo and steer the fix, then clean up", summary: "see Rerail catch and fix a broken rule" },
@@ -89,8 +89,9 @@ export function createRuleSkillPath(packageRoot: string): string {
 
 /**
  * `/rerail-create`: suggest rules from this repo's sessions and standards, or write the one the person names. The skill in
- * the package holds the steps; this keeps the commands and the one promise that matters in the command itself: test before
- * showing, and nothing steers until the person says yes. Suggested rules are added unapproved, so they run in Log.
+ * the package holds the steps; this keeps the commands and the promises that matter in the command itself: test before
+ * showing, and nothing written into the repo before the person says yes. New rules are files in `.rerail/rules/`, since
+ * `rules add` refuses them.
  */
 export function createRuleInstructions({ cli, packageRoot, request, shell }: CreateRuleInstructionsInput): string {
   return [
@@ -100,7 +101,7 @@ export function createRuleInstructions({ cli, packageRoot, request, shell }: Cre
     `Wherever it says \`rerail\`, run \`${cli}\`.`,
     "",
     "- With words: write that rule (the skill's Write).",
-    "- With no words: suggest rules from this repo's sessions and standards (the skill's Suggest): write and test each, add the ones that pass, and list them for the person to approve in the dashboard.",
+    "- With no words: suggest rules from this repo's sessions and standards (the skill's Suggest): write and test each, list the ones that pass, and write them into `.rerail/rules/` once the person says yes.",
     "- If the words say a rule is wrong or noisy: tune it (the skill's Tune).",
     "- If the words change only where a rule applies: change its scope and nothing else (the skill's Scope).",
     "",
@@ -112,75 +113,111 @@ export function createRuleInstructions({ cli, packageRoot, request, shell }: Cre
     `${cli} rules show <id>`,
     `${cli} rules test <rule.rerail | draft.json> --json`,
     `${cli} rules add <rule.rerail | draft.json>`,
-    `${cli} rules approve`,
     "```",
     "",
-    "Test every draft before showing it. A rule the person asked for: read it back with \"Add this rule?\", and run `rules add` only after they say yes. A rule from Suggest: run `rules add` once it passes.",
-    "An added rule runs in Log, steering no one, until the person approves it on its page in the dashboard. `rules approve` with no id lists what waits; with an id it is the person's, refused from your session. Audit any rule you did not write before they approve it (the skill's Approve).",
-    "Never add a rule the person has not confirmed, except Suggest's tested rules, unapproved. The rule belongs to this repo only: never offer \"every repo\". Never write instruction files.",
+    "Test every draft before showing it. A rule the person asked for: read it back with \"Add this rule?\", and write it into this repo's `.rerail/rules/` only after they say yes. Rules from Suggest: list the ones that pass and ask once before writing them there.",
+    "A new rule is a file in `.rerail/rules/`, never `rules add`: `rules add` refuses a new rule, and only changes a rule kept on this computer or makes an edited copy of a By Rerail rule.",
+    "A rule in `.rerail/rules/` runs at once, in the mode it is set to. The person changes its mode or turns it off on its page in the dashboard, and removes it by deleting its file.",
+    "Never add a rule the person has not confirmed. The rule belongs to this repo only: never offer \"every repo\". Never write instruction files.",
   ].join("\n");
 }
 
 /**
- * `/rerail-uninstall`: say what goes and what stays, offer both removals (keeping a backup, or deleting everything with
- * `--delete-data`), ask once, and remove only on an explicit yes (design A9, A10).
+ * The uninstall's one question, asked the same way wherever Rerail is uninstalled: at a terminal by
+ * `rerail install --remove`, and through the coding agent by `/rerail-uninstall`. Its two answers are the flags that
+ * give them where nobody can be asked; the safe one comes first, so Enter at the terminal's menu takes it.
+ */
+export const UNINSTALL_QUESTION = "Uninstall Rerail from this computer?";
+
+/** What the person's data is and where it is: the line under {@link UNINSTALL_QUESTION}. */
+export function uninstallDataLine(home: string): string {
+  return `Your data is the rules kept on this computer, the history and the settings, in ${home}.`;
+}
+
+export interface UninstallAnswer {
+  readonly label: string;
+  /** The flag of `rerail install --remove` that gives this answer. */
+  readonly flag: "--keep-data" | "--delete-data";
+  hint(home: string): string;
+}
+
+export const KEEP_DATA: UninstallAnswer = {
+  label: "Uninstall and keep my data",
+  flag: "--keep-data",
+  hint: home => `it stays in ${home}; set Rerail up again to get it back`,
+};
+
+export const REMOVE_EVERYTHING: UninstallAnswer = {
+  label: "Remove everything",
+  flag: "--delete-data",
+  hint: () => "deletes it too; this cannot be undone",
+};
+
+/** The answers in the order every place shows them. */
+export const UNINSTALL_ANSWERS: readonly UninstallAnswer[] = [KEEP_DATA, REMOVE_EVERYTHING];
+
+/**
+ * `/rerail-uninstall`: say what goes, ask {@link UNINSTALL_QUESTION} with its two answers, and remove only with the
+ * flag of the answer the person gave (design A9, A10).
  */
 export function uninstallInstructions(cli: string, sigil: CommandSigil, shell: Shell = "posix"): string {
+  const keep = `${cli} install --remove ${KEEP_DATA.flag}`;
+  const everything = `${cli} install --remove ${REMOVE_EVERYTHING.flag}`;
   return [
-    "Remove Rerail from this computer, if the person confirms.",
+    "Uninstall Rerail from this computer, with the person's answer to one question.",
     "",
-    "First, see what each kind of removal would do, without changing anything:",
+    "First, see what each answer would do, without changing anything:",
     "",
     commandFence(shell),
-    `${cli} install --remove --dry-run`,
-    `${cli} install --remove --delete-data --dry-run`,
+    `${keep} --dry-run`,
+    `${everything} --dry-run`,
     "```",
     "",
-    "From the first output, take the coding agents and the backup folder. From the second, take every path on a",
-    "`Would delete` line. Show this, as written, and ask once:",
+    "From the first output, take the coding agents and the folder on its `Would keep your data in` line (the Rerail",
+    "home). From the second, take every path on a `Would delete` line. Show this, as written, and ask once:",
     "",
     "```text",
-    "Remove Rerail from this computer?",
+    UNINSTALL_QUESTION,
     "",
     `  Removes   ${sigil}rerail commands, hooks and the status line`,
     "            from <coding agents>",
     "            Rerail itself: its installed versions, the rerail",
     "            command, rule packs and cache",
-    "            Rerail stops in every repo",
     "",
-    "  1. Remove, keep a backup        your rules and history move to",
-    "                                  <backup folder>; reinstall and",
-    "                                  restore them anytime",
-    "  2. Remove and delete everything cannot be undone; also deletes:",
-    "                                  <each Would delete path>",
-    "  3. Only stop it in this repo    Rerail stays everywhere else",
-    "  4. Cancel                       nothing changes",
+    uninstallDataLine("<Rerail home>"),
+    "",
+    `  1. ${KEEP_DATA.label}`,
+    `     ${KEEP_DATA.hint("<Rerail home>")}`,
+    `  2. ${REMOVE_EVERYTHING.label}`,
+    `     ${REMOVE_EVERYTHING.hint("<Rerail home>")}; it deletes:`,
+    "     <each Would delete path>",
     "```",
     "",
     "Under it, show each `Would keep` line of the second output and its line about checkouts Rerail never recorded, as",
-    "written: those are what option 2 cannot reach, each with the command that deletes it.",
+    "written: those are what answer 2 cannot reach, each with the command that deletes it.",
     "",
-    "If they pick 1, run:",
+    "Do not choose for them. If they answer 1, run:",
     "",
     commandFence(shell),
-    `${cli} install --remove`,
+    keep,
     "```",
     "",
-    "Then reply with this, using the backup folder from the output:",
+    "Then reply with this, using the lines from its output:",
     "",
     "```text",
-    "○ Rerail is removed from this computer.",
+    "○ Rerail is uninstalled. Your data is kept.",
     "  Removed from   <coding agents>",
-    "  Backup         <backup folder>",
+    "  Kept in        <the folder on its Kept your data in line>",
     "",
     "  Restart your coding agents to finish.",
-    "  To come back, install Rerail again and ask it to restore the backup.",
+    "  <its To get your data back line>",
+    "  <its To delete it instead line>",
     "```",
     "",
-    "If they pick 2, run:",
+    "If they answer 2, run:",
     "",
     commandFence(shell),
-    `${cli} install --remove --delete-data`,
+    everything,
     "```",
     "",
     "Then reply with this:",
@@ -194,11 +231,10 @@ export function uninstallInstructions(cli: string, sigil: CommandSigil, shell: S
     "",
     "Under it, show each `Kept` line of the output and its line about checkouts Rerail never recorded, as written.",
     "",
-    "If the removal's output has `Could not remove` or `Could not delete` lines, show each as written: it names what is left and the command that removes it.",
+    "If the output has `Could not remove` or `Could not delete` lines, show each as written: it names what is left and the command that removes it.",
     "",
-    `If they pick 3, run \`${cli} stop\` and show its output.`,
-    "If they pick 4, or anything else, change nothing.",
-    "Never run either removal without the person's explicit yes in this session.",
+    "If they answer anything else, or nothing, change nothing.",
+    "Never run either command without the person's answer in this session.",
   ].join("\n");
 }
 
@@ -206,9 +242,7 @@ export interface ShowMeInstructionsInput {
   /** The shell-quoted launcher the agent runs. */
   cli: string;
   sigil: CommandSigil;
-  /** How the agent writes the demo file so the hooks see it: its capability profile's `observedFileWrite`. */
-  write: ObservedFileWrite;
-  /** The shell the agent runs commands in: PowerShell for Codex on Windows (`windowsCommandShell`), which has no heredoc. */
+  /** The shell the agent runs commands in: PowerShell for Codex and Cursor on Windows (`windowsCommandShell`). */
   shell?: Shell;
 }
 
@@ -217,13 +251,7 @@ export interface ShowMeInstructionsInput {
  * the file straight after so the steer reaches it (Claude Code and Cursor deliver it with the next tool call), fixes
  * it, and always runs `rerail show-me --cleanup`. The steer is recognised by the rule id, never faked.
  */
-export function showMeInstructions({ cli, sigil, write, shell = "posix" }: ShowMeInstructionsInput): string {
-  const example = shell === "powershell"
-    ? `\`Set-Content -NoNewline -LiteralPath '<file>' -Value @'\` … \`'@\`, with ${powershellQuotesTwice("`<file>`")}`
-    : "`cat > '<file>' <<'EOF'` … `EOF`";
-  const how = write === "shell"
-    ? `with one shell command, not a file-change, edit, write or apply_patch tool (for example ${example})`
-    : "with your file edit or write tool";
+export function showMeInstructions({ cli, sigil, shell = "posix" }: ShowMeInstructionsInput): string {
   return [
     "Show the person how Rerail works, on this repo, in under a minute: add a demo rule, break it on purpose, let Rerail",
     "steer you to the fix, then clean up.",
@@ -240,7 +268,7 @@ export function showMeInstructions({ cli, sigil, write, shell = "posix" }: ShowM
     "",
     "2. Tell the person, in one line: \"I'll add a demo rule, break it on purpose, and let Rerail steer me. Then I'll clean up.\"",
     "",
-    `3. Create \`file\` containing exactly the \`violating\` text, ${how}. Touch no other file.`,
+    "3. Create `file` containing exactly the `violating` text, with your file edit or write tool. Touch no other file.",
     "",
     "4. Do not end your turn or say that you are waiting. Straight after the write, make a separate read-only tool call that",
     "   reads `file`: Rerail's steer comes with the write's result or with that read, and names the rule `ruleId`.",
@@ -309,12 +337,13 @@ export function bugReportInstructions({ cli, packageRoot, request, shell }: BugR
     commandFence(shell),
     `${cli} support-bundle --json`,
     `${cli} support-bundle --json --session <id>`,
+    `${cli} version`,
     `${cli} update check`,
     `${cli} rules test <rule.rerail | draft.json> --json`,
     "```",
     "",
     "If this is a security vulnerability, it does not go in an issue: tell the person to follow SECURITY.md instead.",
-    "Never upload, post, send or paste the support bundle or its contents anywhere, and never open the issue yourself, unless the person asks you to in this session.",
+    "Never upload, post, send or paste the support bundle or its contents anywhere, and never open an issue or comment on one yourself, unless the person asks you to in this session.",
     "Never put in the bundle anything the command did not write.",
   ].join("\n");
 }

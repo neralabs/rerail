@@ -169,7 +169,7 @@ function busyHistory(world: Fixture, count: number): void {
     database.$client.transaction(() => {
       for (let index = 0; index < count; index += 1) {
         const checkoutPath = join(world.root, "worktrees", `feature-${index}`);
-        database.insert(checkouts).values({ checkoutPath, repositoryKey: world.repositoryKey, cloneId: `clone-${index}`, started: null, createdAt: 1, lastSeenAt: 1 }).run();
+        database.insert(checkouts).values({ checkoutPath, repositoryKey: world.repositoryKey, cloneId: `clone-${index}`, started: null, createdAt: 1, lastSeenAt: 1, accepted: true }).run();
       }
       database.insert(sessions).values({ sessionId: SESSION, host: "claude-code", cwd: world.repo, repositoryId: world.repositoryKey, startedAt: 1 }).run();
       for (let index = 0; index < 1_000; index += 1) {
@@ -299,7 +299,7 @@ describe("rerail support-bundle", () => {
     expect(bundle.session?.timeline).toContainEqual(expect.objectContaining({ kind: "steering-delivered", ruleIds: ["eslint-eqeqeq"] }));
     expect(bundle.session?.steers).toEqual([{ mechanism: "message", requested: "steer", ruleIds: ["eslint-eqeqeq"], text: STEER }]);
     const audit = bundle.session?.audits[0];
-    expect(audit).toMatchObject({ scope: "ai-output", mode: "steer", status: "completed", pathCount: 2, ruleCount: 1, failuresOmitted: 0 });
+    expect(audit).toMatchObject({ scope: "ai-output", mode: "steer", status: "completed", pathCount: 2, ruleCount: 1, failuresOmitted: 0, attribution: null, logReason: null, claimantCount: 0 });
     expect(audit?.violations[0]).toEqual({ ruleId: "eslint-eqeqeq", clauseId: "eqeqeq", code: "eqeqeq", mode: "steer", path: "src/app.ts", line: 3, column: 5 });
     expect(audit?.failures[0]).toMatchObject({ code: "adapter-error", stage: "parse", path: "src/app.ts" });
   });
@@ -431,19 +431,52 @@ describe("rerail support-bundle", () => {
     expect(bundle.platform.os).toBe(process.platform);
   });
 
-  it("takes about as long where the database records a thousand checkouts as where it records none", { timeout: 180_000 }, async () => {
-    const elapsed = async (checkoutCount: number): Promise<number> => {
+  it("scales scrubbing and database work independently of how many checkouts the database records", { timeout: 60_000 }, async () => {
+    const workFor = async (checkoutCount: number): Promise<{ replacements: number; queries: number }> => {
       const world = await fixture();
       busyHistory(world, checkoutCount);
-      const started = performance.now();
-      const { exit, bundle } = await run(world);
-      expect(exit).toBe(0);
-      expect(bundle.session?.audits).toHaveLength(50);
-      return performance.now() - started;
+      const probe = openRerailDatabase(defaultRerailDatabasePath());
+      const statementProto = Object.getPrototypeOf(probe.$client.prepare("SELECT 1")) as {
+        get: (...args: unknown[]) => unknown;
+        all: (...args: unknown[]) => unknown;
+        run: (...args: unknown[]) => unknown;
+      };
+      probe.$client.close();
+      const { replace, replaceAll } = String.prototype;
+      const { get, all, run: runStmt } = statementProto;
+      let replacements = 0;
+      let queries = 0;
+      String.prototype.replace = function (this: string, ...args: unknown[]) {
+        replacements += 1;
+        return (replace as (this: string, ...a: unknown[]) => string).apply(this, args);
+      } as typeof replace;
+      String.prototype.replaceAll = function (this: string, ...args: unknown[]) {
+        replacements += 1;
+        return (replaceAll as (this: string, ...a: unknown[]) => string).apply(this, args);
+      } as typeof replaceAll;
+      statementProto.get = function (...args: unknown[]) { queries += 1; return get.apply(this, args); };
+      statementProto.all = function (...args: unknown[]) { queries += 1; return all.apply(this, args); };
+      statementProto.run = function (...args: unknown[]) { queries += 1; return runStmt.apply(this, args); };
+      try {
+        const { exit, bundle } = await run(world);
+        expect(exit).toBe(0);
+        expect(bundle.session?.audits).toHaveLength(50);
+        return { replacements, queries };
+      } finally {
+        String.prototype.replace = replace;
+        String.prototype.replaceAll = replaceAll;
+        statementProto.get = get;
+        statementProto.all = all;
+        statementProto.run = runStmt;
+      }
     };
-    const none = await elapsed(0);
-    const thousand = await elapsed(1_000);
-    expect(thousand, `${none.toFixed(0)} ms with none, ${thousand.toFixed(0)} ms with a thousand`).toBeLessThan(3 * none + 2_000);
+    const none = await workFor(0);
+    const thousand = await workFor(1_000);
+    expect(thousand.queries).toBe(none.queries);
+    // Adding 1,000 checkouts adds only O(checkouts) setup passes (pathForms / escapeRegExp — ~10–30 per checkout across
+    // POSIX and Windows), not O(strings * checkouts) per-text replacement passes (which would add millions across the
+    // bundle's events and audit failures).
+    expect(thousand.replacements - none.replacements).toBeLessThan(50_000);
   });
 
   it("says Rerail is not the managed install when it runs from a package outside the home's versions, and why it has no content store", async () => {
@@ -596,6 +629,22 @@ describe("rerail support-bundle", () => {
     const { bundle, text } = await run(world);
     expect(bundle.rerail.skippedPacks).toEqual([expect.objectContaining({ package: "@neralabs/rerail-pack-broken", version: "1.2.3", reason: expect.any(String) })]);
     expect(text).not.toContain(world.home);
+  });
+
+  it("names a pack left out by a list of installed packs that is no JSON with a fixed reason, never the list's characters", async () => {
+    const world = await fixture();
+    const pack = join(world.home, "packs", "node_modules", "@acme", "rerail-pack-billing-rules");
+    mkdirSync(pack, { recursive: true });
+    writeFileSync(join(pack, "package.json"), JSON.stringify({ name: "@acme/rerail-pack-billing-rules", version: "1.4.0" }));
+    // The quote that opens the pack's spec damaged: the parser's message would quote the folder it came from.
+    writeFileSync(join(world.home, "packs", "package.json"), '{"dependencies":{"@acme/rerail-pack-billing-rules":#file:../../work/acme-pack"}}');
+    const { bundle, text } = await run(world);
+    expect(bundle.rerail.skippedPacks).toEqual([{
+      package: "@acme/rerail-pack-billing-rules",
+      version: "1.4.0",
+      reason: expect.stringMatching(/package\.json cannot be read: it is no JSON, so Rerail cannot tell which packs you installed; /u) as string,
+    }]);
+    expect(text).not.toContain("file:../");
   });
 
   it("finds the steers from the checkout's root when the session ran in a folder inside it", async () => {

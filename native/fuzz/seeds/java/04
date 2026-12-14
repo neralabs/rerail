@@ -1,0 +1,3 @@
+enum E { A, B(1), C { void f() {} }, ; void g() {} }
+record R(int a, String... b) implements I { R { } }
+@interface N { int x() default 1; }

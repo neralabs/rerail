@@ -20,6 +20,7 @@
 //! (`lex_joined`: the parser names those line ends; the scanner does not run at them).
 
 use crate::block;
+use rerail_tape_format::guard::Guard;
 
 /// Why the parser left a file to tree-sitter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +31,9 @@ pub enum Refusal {
     Lex(u32),
     /// The parser met what it does not read, at this byte.
     Parse(u32),
+    /// The lex or parse stopped at its guard's limit: more tokens than its cap (a token that does
+    /// not advance), or its budget spent.
+    Stopped(rerail_tape_format::guard::Stop),
 }
 
 /// A token's kind.
@@ -197,12 +201,12 @@ impl Lexed {
 
 /// A string's delimiter and how its text is read.
 #[derive(Clone, Copy)]
-struct Quote {
-    quote: u8,
-    triple: bool,
-    raw: bool,
-    bytes: bool,
-    format: bool,
+pub(crate) struct Quote {
+    pub(crate) quote: u8,
+    pub(crate) triple: bool,
+    pub(crate) raw: bool,
+    pub(crate) bytes: bool,
+    pub(crate) format: bool,
 }
 
 struct Lexer<'s> {
@@ -222,24 +226,59 @@ struct Lexer<'s> {
     inside_interpolated_string: bool,
     /// Where the scanner does not run (each a NEWLINE the parser did not take), in order.
     joins: &'s [u32],
+    /// The brackets the text is inside (`lex_inside`): 0 for a file.
+    outer: u32,
+    /// Whether `$X`, `$$$X` and `$_` are names: a rule's pattern (`lex_pattern`, decision 0495 §3).
+    metavariables: bool,
+    /// The lex's token cap and budget, checked as tokens are buffered.
+    guard: Guard<'s>,
 }
 
-const MAX_NESTING: u32 = 64;
+pub(crate) const MAX_NESTING: u32 = 64;
 
 pub fn lex(src: &[u8]) -> Result<Lexed, Refusal> {
-    lex_joined(src, &[])
+    lex_joined(src, &[], token_guard(src.len(), &|| false))
 }
 
-/// `src` lexed, the line ends at `joins` (where a NEWLINE was, in order) read as blanks.
-pub fn lex_joined(src: &[u8], joins: &[u32]) -> Result<Lexed, Refusal> {
-    let mut l = Lexer { src, b: block::Blocks::of(src), toks: Vec::with_capacity(src.len() / 3 + 16), extras: Vec::new(), p: 0, depth: 0, indents: vec![0], inside_interpolated_string: false, joins };
-    l.module()?;
+/// The guard of a lex and parse of `len` bytes within `budget` (`true`: spent). A token other than
+/// a layout token spans a byte at least; a NEWLINE stands at a line end (or the file's end), and
+/// an INDENT (and its DEDENT) at a line whose blanks are past the indent before it. So a file holds
+/// no more tokens than twice its bytes, and `SLACK`.
+pub fn token_guard(len: usize, budget: &dyn Fn() -> bool) -> Guard<'_> {
+    Guard::with_cap(len.saturating_mul(2).saturating_add(rerail_tape_format::guard::SLACK), budget)
+}
+
+/// `src` lexed within `guard`, the line ends at `joins` (where a NEWLINE was, in order) read as
+/// blanks.
+pub fn lex_joined(src: &[u8], joins: &[u32], guard: Guard<'_>) -> Result<Lexed, Refusal> {
+    lex_inside(src, joins, 0, guard)
+}
+
+/// `src` lexed as text inside `outer` brackets (a fragment read as if in parentheses, decision 0466): no NEWLINE,
+/// INDENT or DEDENT, as inside brackets, and a closer never takes the depth below `outer`.
+pub fn lex_inside(src: &[u8], joins: &[u32], outer: u32, guard: Guard<'_>) -> Result<Lexed, Refusal> {
+    lex_with(src, joins, outer, false, guard)
+}
+
+/// `src` lexed as a rule's pattern (decision 0495 §3): a module whose metavariables are names. A metavariable is one
+/// to three `$` and a name of capitals, digits and `_` (`$X`, `$$ARGS`, `$_`), or `$$$` alone.
+pub fn lex_pattern(src: &[u8], joins: &[u32], guard: Guard<'_>) -> Result<Lexed, Refusal> {
+    lex_with(src, joins, 0, true, guard)
+}
+
+fn lex_with(src: &[u8], joins: &[u32], outer: u32, metavariables: bool, guard: Guard<'_>) -> Result<Lexed, Refusal> {
+    let b = block::Blocks::of(src);
+    if let Some(at) = b.first_nul() {
+        return Err(Refusal::Lex(at as u32));
+    }
+    let mut l = Lexer { src, b, toks: Vec::with_capacity(src.len() / 3 + 16), extras: Vec::new(), p: 0, depth: 0, indents: vec![0], inside_interpolated_string: false, joins, outer, metavariables, guard };
+    rerail_tape_format::guard::run(|| l.module()).map_err(Refusal::Stopped)??;
     Ok(Lexed { toks: l.toks, extras: l.extras })
 }
 
 /// The keywords and soft keywords: each word, its token kind (a soft keyword is a name) and its
 /// soft keyword's code.
-const WORD_LIST: [(&[u8], T, u8); 41] = [
+pub(crate) const WORD_LIST: [(&[u8], T, u8); 41] = [
     (b"False", T::False, 0),
     (b"None", T::None, 0),
     (b"True", T::True, 0),
@@ -301,7 +340,7 @@ rerail_simd8::keyword_switch!(
 
 /// The word `src[i..end]`'s kind and soft keyword: one probe of the keyword switch.
 #[inline(always)]
-fn keyword(src: &[u8], i: usize, end: usize) -> (T, u8) {
+pub(crate) fn keyword(src: &[u8], i: usize, end: usize) -> (T, u8) {
     match WORDS.find(src, i, end) as usize {
         0 => (T::Name, 0),
         code => {
@@ -334,8 +373,16 @@ impl<'s> Lexer<'s> {
 
     #[inline(always)]
     fn push(&mut self, kind: T, start: usize, end: usize) {
-        self.toks.push(Tok { kind, soft: 0, start: start as u32, end: end as u32 });
+        self.buffer(Tok { kind, soft: 0, start: start as u32, end: end as u32 });
         self.p = end;
+    }
+
+    /// A token buffered: a step of the guard, past its cap stopped.
+    #[inline(always)]
+    fn buffer(&mut self, t: Tok) {
+        self.guard.tokens(self.toks.len());
+        self.guard.step();
+        self.toks.push(t);
     }
 
     #[inline(always)]
@@ -343,14 +390,10 @@ impl<'s> Lexer<'s> {
         Refusal::Lex(at as u32)
     }
 
-    /// The width of a zero-width-space-like character tree-sitter-python takes as a blank (U+FEFF,
-    /// U+2060, U+200B), or 0.
+    /// The width of an odd blank at `i` (`odd_blank_at`).
     #[inline(always)]
     fn odd_blank(&self, i: usize) -> usize {
-        match (self.at(i), self.at(i + 1), self.at(i + 2)) {
-            (0xef, 0xbb, 0xbf) | (0xe2, 0x81, 0xa0) | (0xe2, 0x80, 0x8b) => 3,
-            _ => 0,
-        }
+        odd_blank_at(self.src, i)
     }
 
     /// The scanner's look from `p`: whether a line ended, the next line's indent `L`, the first
@@ -426,7 +469,7 @@ impl<'s> Lexer<'s> {
         let src = self.src;
         // A statement is open (NEWLINE is valid), and the last token was a header's `:`.
         let (mut open, mut header) = (false, false);
-        let mut brackets = 0u32;
+        let mut brackets = self.outer;
         loop {
             // The scanner, where it runs: outside brackets.
             // (Only where a line may end before the next token: else the scanner gives nothing.)
@@ -438,26 +481,32 @@ impl<'s> Lexer<'s> {
             if brackets > 0 && line_end && self.dedent_in_brackets(self.p)? {
                 return Err(self.refuse(self.p));
             }
-            if brackets == 0 && line_end && !self.joined() {
-                while let Some((indent, first_comment, _)) = self.scan(self.p)? {
-                    let current = *self.indents.last().expect("an indent");
-                    let p = self.p;
-                    if header && indent > current {
-                        self.indents.push(indent);
-                        self.push(T::Indent, p, p);
-                        open = false;
-                        header = false;
-                        // The scanner again: nothing (the line's indent is the current one).
-                        break;
-                    } else if open {
-                        self.push(T::Newline, p, p);
-                        open = false;
-                        header = false;
-                    } else if indent < current && first_comment < i64::from(current) {
-                        self.indents.pop();
-                        self.push(T::Dedent, p, p);
-                    } else {
-                        break;
+            if brackets == 0 && line_end {
+                if self.joined() {
+                    if self.dedent_on_join(self.p)? {
+                        return Err(self.refuse(self.p));
+                    }
+                } else {
+                    while let Some((indent, first_comment, _)) = self.scan(self.p)? {
+                        let current = *self.indents.last().expect("an indent");
+                        let p = self.p;
+                        if header && indent > current {
+                            self.indents.push(indent);
+                            self.push(T::Indent, p, p);
+                            open = false;
+                            header = false;
+                            // The scanner again: nothing (the line's indent is the current one).
+                            break;
+                        } else if open {
+                            self.push(T::Newline, p, p);
+                            open = false;
+                            header = false;
+                        } else if indent < current && first_comment < i64::from(current) {
+                            self.indents.pop();
+                            self.push(T::Dedent, p, p);
+                        } else {
+                            break;
+                        }
                     }
                 }
             }
@@ -498,7 +547,7 @@ impl<'s> Lexer<'s> {
                 }
                 if self.at(j) == b'\n' {
                     j += 1;
-                } else if j < src.len() {
+                } else {
                     return Err(self.refuse(i));
                 }
                 // Swallowed where a string starts next (the string scanner's blanks).
@@ -513,9 +562,15 @@ impl<'s> Lexer<'s> {
                 continue;
             }
             let kind = self.token(i)?;
+            if self.p <= i {
+                return Err(self.refuse(i));
+            }
+            if self.toks.len() > self.src.len().saturating_mul(2) + 64 {
+                return Err(Refusal::TooLarge);
+            }
             match kind {
                 T::LParen | T::LBracket | T::LBrace => brackets += 1,
-                T::RParen | T::RBracket | T::RBrace => brackets = brackets.saturating_sub(1),
+                T::RParen | T::RBracket | T::RBrace => brackets = brackets.saturating_sub(1).max(self.outer),
                 _ => {}
             }
             open = true;
@@ -541,6 +596,62 @@ impl<'s> Lexer<'s> {
         })
     }
 
+    /// Whether the scanner emits a `DEDENT` at a joined line end `p` (where `NEWLINE`/`INDENT`/
+    /// `DEDENT`/`EXCEPT` are all invalid, so `#` comments are not skipped by the scanner and a
+    /// dedented comment or token triggers `DEDENT`).
+    fn dedent_on_join(&self, p: usize) -> Result<bool, Refusal> {
+        if self.inside_interpolated_string {
+            return Ok(false);
+        }
+        let current = *self.indents.last().expect("an indent");
+        if current == 0 {
+            return Ok(false);
+        }
+        let src = self.src;
+        let (mut i, mut eol, mut indent) = (p, false, 0u32);
+        while i < src.len() {
+            match src[i] {
+                b'\n' => {
+                    eol = true;
+                    indent = 0;
+                    i += 1;
+                }
+                b' ' => {
+                    indent += 1;
+                    i += 1;
+                }
+                b'\r' => {
+                    if self.at(i + 1) != b'\n' {
+                        return Err(self.refuse(i));
+                    }
+                    indent = 0;
+                    i += 1;
+                }
+                0x0c => {
+                    indent = 0;
+                    i += 1;
+                }
+                b'\t' => {
+                    indent += 8;
+                    i += 1;
+                }
+                b'\\' => {
+                    i += 1;
+                    if self.at(i) == b'\r' {
+                        i += 1;
+                    }
+                    if self.at(i) == b'\n' || i >= src.len() {
+                        i += 1;
+                    } else {
+                        return Ok(false);
+                    }
+                }
+                _ => break,
+            }
+        }
+        Ok(eol && indent < current && !matches!(self.at(i), b'\'' | b'"' | b'`'))
+    }
+
     /// Whether a closing bracket may follow the last token: after an operand's end, an opening
     /// bracket (but a subscript's `[`), or a `,`.
     fn closer_may_follow(&self) -> bool {
@@ -554,25 +665,9 @@ impl<'s> Lexer<'s> {
             }
     }
 
-    /// Whether a string starts at `i`: its prefix's length and how it reads.
+    /// Whether a string starts at `i` (`string_prefix_at`).
     fn string_prefix(&self, i: usize) -> Option<(usize, Quote)> {
-        let mut j = i;
-        let (mut raw, mut bytes, mut format) = (false, false, false);
-        loop {
-            match self.at(j) {
-                b'r' | b'R' => raw = true,
-                b'b' | b'B' => bytes = true,
-                b'f' | b'F' | b't' | b'T' => format = true,
-                b'u' | b'U' => {}
-                // A backtick too: the scanner reads Python 2's repr quotes as a string's.
-                b'\'' | b'"' | b'`' => break,
-                _ => return None,
-            }
-            j += 1;
-        }
-        let quote = self.at(j);
-        let triple = self.at(j + 1) == quote && self.at(j + 2) == quote;
-        Some((j - i, Quote { quote, triple, raw, bytes, format }))
+        string_prefix_at(self.src, i)
     }
 
     /// The token at `i` (not a blank, not an extra), and those of a string it starts.
@@ -586,7 +681,7 @@ impl<'s> Lexer<'s> {
             }
             let end = self.name_end(i)?;
             let (kind, soft) = keyword(src, i, end);
-            self.toks.push(Tok { kind, soft, start: i as u32, end: end as u32 });
+            self.buffer(Tok { kind, soft, start: i as u32, end: end as u32 });
             self.p = end;
             return Ok(kind);
         }
@@ -600,9 +695,32 @@ impl<'s> Lexer<'s> {
             self.string(i, prefix, q)?;
             return Ok(T::StrEnd);
         }
+        if self.metavariables
+            && c == b'$'
+            && let Some(end) = self.metavariable_end(i)
+        {
+            self.toks.push(Tok { kind: T::Name, soft: 0, start: i as u32, end: end as u32 });
+            self.p = end;
+            return Ok(T::Name);
+        }
         let (kind, len) = self.operator(i)?;
         self.push(kind, i, i + len);
         Ok(kind)
+    }
+
+    /// A metavariable's end at `i` (a `$`): `$X`, `$$X`, `$$$X`, `$_`, `$X1`, or `$$$` alone.
+    fn metavariable_end(&self, i: usize) -> Option<usize> {
+        let mut j = i;
+        while j < i + 3 && self.at(j) == b'$' {
+            j += 1;
+        }
+        let name = j;
+        if matches!(self.at(j), b'A'..=b'Z' | b'_') {
+            while matches!(self.at(j), b'A'..=b'Z' | b'0'..=b'9' | b'_') {
+                j += 1;
+            }
+        }
+        (j > name || name - i == 3).then_some(j)
     }
 
     /// A name's end: ASCII runs a block a step, a character past ASCII by its XID class.
@@ -616,6 +734,10 @@ impl<'s> Lexer<'s> {
                 break;
             }
             if self.odd_blank(j) > 0 {
+                // A blank ends a name; none starts at one (a token is never empty).
+                if j == i {
+                    return Err(self.refuse(j));
+                }
                 break;
             }
             let rest = std::str::from_utf8(&src[j..(j + 4).min(src.len())]).or_else(|e| std::str::from_utf8(&src[j..j + e.valid_up_to()])).map_err(|_| self.refuse(j))?;
@@ -633,128 +755,13 @@ impl<'s> Lexer<'s> {
         Ok(j)
     }
 
-    /// A number at `i`: tree-sitter-python's `integer` or `float`, the longest.
+    /// A number at `i` (`number_at`).
     fn number(&self, i: usize) -> (T, usize) {
-        let at = |k: usize| self.at(k);
-        let digits = |mut k: usize, ok: &dyn Fn(u8) -> bool| -> usize {
-            // `/_?[0-9]+/+` and `/[0-9]+_?/+` alike: digits with single underscores between.
-            while ok(at(k)) || (at(k) == b'_' && ok(at(k + 1))) {
-                k += 1;
-            }
-            k
-        };
-        let dec = |c: u8| c.is_ascii_digit();
-        if at(i) == b'0' && matches!(at(i + 1), b'x' | b'X' | b'o' | b'O' | b'b' | b'B') {
-            let ok: &dyn Fn(u8) -> bool = match at(i + 1) {
-                b'x' | b'X' => &|c: u8| c.is_ascii_hexdigit(),
-                b'o' | b'O' => &|c: u8| (b'0'..=b'7').contains(&c),
-                _ => &|c: u8| c == b'0' || c == b'1',
-            };
-            let start = if at(i + 2) == b'_' { i + 3 } else { i + 2 };
-            if ok(at(start)) {
-                let mut k = digits(start, ok);
-                if matches!(at(k), b'l' | b'L') {
-                    k += 1;
-                }
-                return (T::Int, k);
-            }
-            return (T::Int, i + 1);
-        }
-        // Decimal: digits (a trailing `_` allowed), a fraction, an exponent, a suffix.
-        let int_digits = |mut k: usize| -> usize {
-            while dec(at(k)) {
-                k += 1;
-                while dec(at(k)) {
-                    k += 1;
-                }
-                if at(k) == b'_' {
-                    k += 1;
-                }
-            }
-            k
-        };
-        let mut k = int_digits(i);
-        let mut float = false;
-        if at(k) == b'.' && (k > i || dec(at(k + 1))) {
-            float = true;
-            k = int_digits(k + 1);
-        }
-        if matches!(at(k), b'e' | b'E') {
-            let mut e = k + 1;
-            if matches!(at(e), b'+' | b'-') {
-                e += 1;
-            }
-            if dec(at(e)) {
-                float = true;
-                k = int_digits(e);
-            }
-        }
-        if float {
-            if matches!(at(k), b'j' | b'J' | b'l' | b'L') {
-                k += 1;
-            }
-            (T::Float, k)
-        } else {
-            if matches!(at(k), b'j' | b'J' | b'l' | b'L') {
-                k += 1;
-            }
-            (T::Int, k)
-        }
+        number_at(self.src, i)
     }
 
     fn operator(&self, i: usize) -> Result<(T, usize), Refusal> {
-        let (a, b, c) = (self.at(i), self.at(i + 1), self.at(i + 2));
-        Ok(match (a, b, c) {
-            (b'*', b'*', b'=') => (T::PowEq, 3),
-            (b'/', b'/', b'=') => (T::DSlashEq, 3),
-            (b'>', b'>', b'=') => (T::RShiftEq, 3),
-            (b'<', b'<', b'=') => (T::LShiftEq, 3),
-            (b'.', b'.', b'.') => (T::Ellipsis, 3),
-            (b'*', b'*', _) => (T::Pow, 2),
-            (b'/', b'/', _) => (T::DSlash, 2),
-            (b'>', b'>', _) => (T::RShift, 2),
-            (b'<', b'<', _) => (T::LShift, 2),
-            (b'<', b'=', _) => (T::Le, 2),
-            (b'>', b'=', _) => (T::Ge, 2),
-            (b'=', b'=', _) => (T::EqEq, 2),
-            (b'!', b'=', _) => (T::Ne, 2),
-            (b'<', b'>', _) => (T::LtGt, 2),
-            (b'-', b'>', _) => (T::Arrow, 2),
-            (b':', b'=', _) => (T::Walrus, 2),
-            (b'+', b'=', _) => (T::PlusEq, 2),
-            (b'-', b'=', _) => (T::MinusEq, 2),
-            (b'*', b'=', _) => (T::StarEq, 2),
-            (b'/', b'=', _) => (T::SlashEq, 2),
-            (b'@', b'=', _) => (T::AtEq, 2),
-            (b'%', b'=', _) => (T::PercentEq, 2),
-            (b'&', b'=', _) => (T::AmpEq, 2),
-            (b'^', b'=', _) => (T::CaretEq, 2),
-            (b'|', b'=', _) => (T::PipeEq, 2),
-            (b'(', ..) => (T::LParen, 1),
-            (b')', ..) => (T::RParen, 1),
-            (b'[', ..) => (T::LBracket, 1),
-            (b']', ..) => (T::RBracket, 1),
-            (b'{', ..) => (T::LBrace, 1),
-            (b'}', ..) => (T::RBrace, 1),
-            (b',', ..) => (T::Comma, 1),
-            (b':', ..) => (T::Colon, 1),
-            (b';', ..) => (T::Semi, 1),
-            (b'.', ..) => (T::Dot, 1),
-            (b'=', ..) => (T::Eq, 1),
-            (b'@', ..) => (T::At, 1),
-            (b'+', ..) => (T::Plus, 1),
-            (b'-', ..) => (T::Minus, 1),
-            (b'*', ..) => (T::Star, 1),
-            (b'/', ..) => (T::Slash, 1),
-            (b'%', ..) => (T::Percent, 1),
-            (b'&', ..) => (T::Amp, 1),
-            (b'|', ..) => (T::Pipe, 1),
-            (b'^', ..) => (T::Caret, 1),
-            (b'~', ..) => (T::Tilde, 1),
-            (b'<', ..) => (T::Lt, 1),
-            (b'>', ..) => (T::Gt, 1),
-            _ => return Err(self.refuse(i)),
-        })
+        operator_at(self.src, i).ok_or_else(|| self.refuse(i))
     }
 
     /// A string from `i`: its start (prefix and quotes), text, escapes, interpolations, end.
@@ -861,42 +868,9 @@ impl<'s> Lexer<'s> {
         }
     }
 
-    /// An escape sequence's end, where one starts at `s` (tree-sitter-python's `escape_sequence`).
+    /// An escape sequence's end (`escape_at`).
     fn escape(&self, s: usize) -> Option<usize> {
-        let at = |k: usize| self.at(k);
-        let hex = |from: usize, n: usize| (from..from + n).all(|k| at(k).is_ascii_hexdigit());
-        let c = at(s + 1);
-        Some(match c {
-            b'u' if hex(s + 2, 4) => s + 6,
-            b'U' if hex(s + 2, 8) => s + 10,
-            b'x' if hex(s + 2, 2) => s + 4,
-            b'0'..=b'9' => {
-                let mut k = s + 2;
-                while k < s + 4 && at(k).is_ascii_digit() {
-                    k += 1;
-                }
-                k
-            }
-            b'\r' => {
-                if at(s + 2) == b'\n' {
-                    s + 3
-                } else {
-                    s + 2
-                }
-            }
-            b'\n' | b'\'' | b'"' | b'a' | b'b' | b'f' | b'r' | b'n' | b't' | b'v' | b'\\' => s + 2,
-            b'N' if at(s + 2) == b'{' => {
-                let mut k = s + 3;
-                while k < self.src.len() && at(k) != b'}' {
-                    k += 1;
-                }
-                if k == s + 3 || k >= self.src.len() {
-                    return None;
-                }
-                k + 1
-            }
-            _ => return None,
-        })
+        escape_at(self.src, s)
     }
 
     /// An interpolation from its `{` at `s`: its expression's tokens, then `=`, `!x`, a format
@@ -915,11 +889,13 @@ impl<'s> Lexer<'s> {
             if self.dedent_in_brackets(i)? {
                 return Err(self.refuse(i));
             }
-            // Blanks and line ends (a triple-quoted string's interpolation may span lines).
+            // Blanks and line ends (a triple-quoted string's interpolation may span lines), the
+            // zero-width-space-like blanks too, as between tokens outside strings.
             loop {
                 match self.at(i) {
                     b' ' | b'\t' | 0x0c | b'\n' => i += 1,
                     b'\r' if self.at(i + 1) == b'\n' => i += 2,
+                    c if c >= 0x80 && self.odd_blank(i) > 0 => i += self.odd_blank(i),
                     _ => break,
                 }
             }
@@ -953,6 +929,12 @@ impl<'s> Lexer<'s> {
                 return Err(self.refuse(i));
             }
             let kind = self.token(i)?;
+            if self.p <= i {
+                return Err(self.refuse(i));
+            }
+            if self.toks.len() > self.src.len().saturating_mul(2) + 64 {
+                return Err(Refusal::TooLarge);
+            }
             match kind {
                 T::LParen | T::LBracket | T::LBrace => brackets += 1,
                 T::RParen | T::RBracket | T::RBrace => {
@@ -984,6 +966,203 @@ impl<'s> Lexer<'s> {
             i = self.interpolation(s)?;
         }
     }
+}
+
+/// The width of a zero-width-space-like character tree-sitter-python takes as a blank (U+FEFF,
+/// U+2060, U+200B), or 0.
+#[inline(always)]
+pub(crate) fn odd_blank_at(src: &[u8], i: usize) -> usize {
+    let at = |k: usize| src.get(k).copied().unwrap_or(0);
+    match (at(i), at(i + 1), at(i + 2)) {
+        (0xef, 0xbb, 0xbf) | (0xe2, 0x81, 0xa0) | (0xe2, 0x80, 0x8b) => 3,
+        _ => 0,
+    }
+}
+
+/// Whether a string starts at `i`: its prefix's length and how it reads.
+pub(crate) fn string_prefix_at(src: &[u8], i: usize) -> Option<(usize, Quote)> {
+    let at = |k: usize| src.get(k).copied().unwrap_or(0);
+    let mut j = i;
+    let (mut raw, mut bytes, mut format) = (false, false, false);
+    loop {
+        match at(j) {
+            b'r' | b'R' => raw = true,
+            b'b' | b'B' => bytes = true,
+            b'f' | b'F' | b't' | b'T' => format = true,
+            b'u' | b'U' => {}
+            // A backtick too: the scanner reads Python 2's repr quotes as a single-quoted string.
+            b'\'' | b'"' | b'`' => break,
+            _ => return None,
+        }
+        j += 1;
+    }
+    let quote = at(j);
+    let triple = quote != b'`' && at(j + 1) == quote && at(j + 2) == quote;
+    Some((j - i, Quote { quote, triple, raw, bytes, format }))
+}
+
+/// A number at `i`: tree-sitter-python's `integer` or `float`, the longest.
+pub(crate) fn number_at(src: &[u8], i: usize) -> (T, usize) {
+    let at = |k: usize| src.get(k).copied().unwrap_or(0);
+    let digits = |mut k: usize, ok: &dyn Fn(u8) -> bool| -> usize {
+        // `/_?[0-9]+/+` and `/[0-9]+_?/+` alike: digits with single underscores between.
+        while ok(at(k)) || (at(k) == b'_' && ok(at(k + 1))) {
+            k += 1;
+        }
+        k
+    };
+    let dec = |c: u8| c.is_ascii_digit();
+    if at(i) == b'0' && matches!(at(i + 1), b'x' | b'X' | b'o' | b'O' | b'b' | b'B') {
+        let ok: &dyn Fn(u8) -> bool = match at(i + 1) {
+            b'x' | b'X' => &|c: u8| c.is_ascii_hexdigit(),
+            b'o' | b'O' => &|c: u8| (b'0'..=b'7').contains(&c),
+            _ => &|c: u8| c == b'0' || c == b'1',
+        };
+        let start = if at(i + 2) == b'_' { i + 3 } else { i + 2 };
+        if ok(at(start)) {
+            let mut k = digits(start, ok);
+            if matches!(at(k), b'l' | b'L') {
+                k += 1;
+            }
+            return (T::Int, k);
+        }
+        return (T::Int, i + 1);
+    }
+    // Decimal: digits (a trailing `_` allowed), a fraction, an exponent, a suffix.
+    let int_digits = |mut k: usize| -> usize {
+        while dec(at(k)) {
+            k += 1;
+            while dec(at(k)) {
+                k += 1;
+            }
+            if at(k) == b'_' {
+                k += 1;
+            }
+        }
+        k
+    };
+    let mut k = int_digits(i);
+    let mut float = false;
+    if at(k) == b'.' && (k > i || dec(at(k + 1))) {
+        float = true;
+        k = int_digits(k + 1);
+    }
+    if matches!(at(k), b'e' | b'E') {
+        let mut e = k + 1;
+        if matches!(at(e), b'+' | b'-') {
+            e += 1;
+        }
+        if dec(at(e)) {
+            float = true;
+            k = int_digits(e);
+        }
+    }
+    if float {
+        if matches!(at(k), b'j' | b'J' | b'l' | b'L') {
+            k += 1;
+        }
+        (T::Float, k)
+    } else {
+        if matches!(at(k), b'j' | b'J' | b'l' | b'L') {
+            k += 1;
+        }
+        (T::Int, k)
+    }
+}
+
+/// The operator or punctuation at `i` and its length.
+pub(crate) fn operator_at(src: &[u8], i: usize) -> Option<(T, usize)> {
+    let at = |k: usize| src.get(k).copied().unwrap_or(0);
+    let (a, b, c) = (at(i), at(i + 1), at(i + 2));
+    Some(match (a, b, c) {
+        (b'*', b'*', b'=') => (T::PowEq, 3),
+        (b'/', b'/', b'=') => (T::DSlashEq, 3),
+        (b'>', b'>', b'=') => (T::RShiftEq, 3),
+        (b'<', b'<', b'=') => (T::LShiftEq, 3),
+        (b'.', b'.', b'.') => (T::Ellipsis, 3),
+        (b'*', b'*', _) => (T::Pow, 2),
+        (b'/', b'/', _) => (T::DSlash, 2),
+        (b'>', b'>', _) => (T::RShift, 2),
+        (b'<', b'<', _) => (T::LShift, 2),
+        (b'<', b'=', _) => (T::Le, 2),
+        (b'>', b'=', _) => (T::Ge, 2),
+        (b'=', b'=', _) => (T::EqEq, 2),
+        (b'!', b'=', _) => (T::Ne, 2),
+        (b'<', b'>', _) => (T::LtGt, 2),
+        (b'-', b'>', _) => (T::Arrow, 2),
+        (b':', b'=', _) => (T::Walrus, 2),
+        (b'+', b'=', _) => (T::PlusEq, 2),
+        (b'-', b'=', _) => (T::MinusEq, 2),
+        (b'*', b'=', _) => (T::StarEq, 2),
+        (b'/', b'=', _) => (T::SlashEq, 2),
+        (b'@', b'=', _) => (T::AtEq, 2),
+        (b'%', b'=', _) => (T::PercentEq, 2),
+        (b'&', b'=', _) => (T::AmpEq, 2),
+        (b'^', b'=', _) => (T::CaretEq, 2),
+        (b'|', b'=', _) => (T::PipeEq, 2),
+        (b'(', ..) => (T::LParen, 1),
+        (b')', ..) => (T::RParen, 1),
+        (b'[', ..) => (T::LBracket, 1),
+        (b']', ..) => (T::RBracket, 1),
+        (b'{', ..) => (T::LBrace, 1),
+        (b'}', ..) => (T::RBrace, 1),
+        (b',', ..) => (T::Comma, 1),
+        (b':', ..) => (T::Colon, 1),
+        (b';', ..) => (T::Semi, 1),
+        (b'.', ..) => (T::Dot, 1),
+        (b'=', ..) => (T::Eq, 1),
+        (b'@', ..) => (T::At, 1),
+        (b'+', ..) => (T::Plus, 1),
+        (b'-', ..) => (T::Minus, 1),
+        (b'*', ..) => (T::Star, 1),
+        (b'/', ..) => (T::Slash, 1),
+        (b'%', ..) => (T::Percent, 1),
+        (b'&', ..) => (T::Amp, 1),
+        (b'|', ..) => (T::Pipe, 1),
+        (b'^', ..) => (T::Caret, 1),
+        (b'~', ..) => (T::Tilde, 1),
+        (b'<', ..) => (T::Lt, 1),
+        (b'>', ..) => (T::Gt, 1),
+        _ => return None,
+    })
+}
+
+/// An escape sequence's end, where one starts at `s` (tree-sitter-python's `escape_sequence`).
+pub(crate) fn escape_at(src: &[u8], s: usize) -> Option<usize> {
+    let at = |k: usize| src.get(k).copied().unwrap_or(0);
+    let hex = |from: usize, n: usize| (from..from + n).all(|k| at(k).is_ascii_hexdigit());
+    let c = at(s + 1);
+    Some(match c {
+        b'u' if hex(s + 2, 4) => s + 6,
+        b'U' if hex(s + 2, 8) => s + 10,
+        b'x' if hex(s + 2, 2) => s + 4,
+        b'0'..=b'9' => {
+            let mut k = s + 2;
+            while k < s + 4 && at(k).is_ascii_digit() {
+                k += 1;
+            }
+            k
+        }
+        b'\r' => {
+            if at(s + 2) == b'\n' {
+                s + 3
+            } else {
+                s + 2
+            }
+        }
+        b'\n' | b'\'' | b'"' | b'a' | b'b' | b'f' | b'r' | b'n' | b't' | b'v' | b'\\' => s + 2,
+        b'N' if at(s + 2) == b'{' => {
+            let mut k = s + 3;
+            while k < src.len() && at(k) != b'}' {
+                k += 1;
+            }
+            if k == s + 3 || k >= src.len() {
+                return None;
+            }
+            k + 1
+        }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -1035,5 +1214,39 @@ mod tests {
         assert_eq!(kinds("'\\n\\d'\n"), [StrStart, Escape, Backslash, Text, StrEnd, Newline, Eof]);
         assert_eq!(kinds("1..real\n"), [Float, Dot, Name, Newline, Eof]);
         assert_eq!(kinds("0x_ffL 1_0.0_1e1_0j .5\n"), [Int, Float, Float, Newline, Eof]);
+    }
+
+    /// `f()` on a thread of its own. A lexer that stops moving aborts the process after 2 s, so
+    /// it fails the test instead of running on (a few-byte file lexes in microseconds).
+    fn within<X: Send + 'static>(what: &str, f: impl FnOnce() -> X + Send + 'static) -> X {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(x) => x,
+            Err(RecvTimeoutError::Disconnected) => panic!("{what} panicked"),
+            Err(RecvTimeoutError::Timeout) => {
+                eprintln!("{what} did not end");
+                std::process::abort();
+            }
+        }
+    }
+
+    /// A zero-width-space-like blank in an interpolation is a blank, as between tokens: no
+    /// token starts at it, and an interpolation the file ends in is refused.
+    #[test]
+    fn odd_blanks_in_an_interpolation_are_blanks() {
+        use T::*;
+        for blank in ["\u{feff}", "\u{2060}", "\u{200b}"] {
+            let open = format!("f'{{{blank}");
+            let src = open.clone().into_bytes();
+            assert_eq!(within(&open, move || lex(&src).map(|l| l.toks.len())), Err(Refusal::Lex(6)), "{open:?}");
+            let src = format!("f'{{{blank}a{blank}}}'\n");
+            let what = src.clone();
+            assert_eq!(within(&what, move || kinds(&src)), [StrStart, IOpen, Name, IClose, StrEnd, Newline, Eof], "{what:?}");
+        }
+        assert!(within("tape", || crate::tape("f'{\u{feff}".as_bytes())).is_err());
     }
 }

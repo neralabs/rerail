@@ -1,0 +1,71 @@
+{
+  "format": "rerail.rule-pack/v1",
+  "id": "rr-parts",
+  "name": "Rules of several documents in .rerail",
+  "category": "repository",
+  "covers": "A fixture pack whose two rules are each written as several .rerail documents, one a language.",
+  "reason": "matches the Rerail repository",
+  "match": {
+    "any": [
+      {
+        "files": [
+          "packs/*/pack.json"
+        ],
+        "label": "packs/*/pack.json files"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "rerail-generator-placement",
+      "document": "rules/rerail-generator-placement.rerail",
+      "parts": [
+        "rules/rerail-generator-placement.php.rerail",
+        "rules/rerail-generator-placement.python.rerail",
+        "rules/rerail-generator-placement.shell.rerail"
+      ],
+      "title": "Keep generators of committed files in scripts/generate",
+      "group": "Repository layout",
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "config",
+        "severity": "low"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/next/candidates/build-rules.mjs",
+          "text": "import { writeFileSync } from \"node:fs\";\n\nwriteFileSync(new URL(\"../rules/next-no-img-element.json\", import.meta.url), `${JSON.stringify(rule, null, 2)}\\n`);\n"
+        },
+        "passes": {
+          "path": "packs/react/candidates/specs.mjs",
+          "text": "import { readFileSync } from \"node:fs\";\n\nexport const SPECS = JSON.parse(readFileSync(new URL(\"./specs.json\", import.meta.url), \"utf8\"));\n"
+        }
+      }
+    },
+    {
+      "id": "rerail-ui-color-tokens",
+      "document": "rules/rerail-ui-color-tokens.rerail",
+      "parts": [
+        "rules/rerail-ui-color-tokens.html.rerail",
+        "rules/rerail-ui-color-tokens.javascript.rerail"
+      ],
+      "title": "Take dashboard colours from Nera's design tokens",
+      "group": "Dashboard",
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "ui",
+        "severity": "low"
+      },
+      "examples": {
+        "caught": {
+          "path": "ui/css/base.css",
+          "text": ":root {\n  --steered: #D4700A;\n  --steered-subtle: rgba(212,112,10,.08);\n}\n"
+        },
+        "passes": {
+          "path": "ui/css/base.css",
+          "text": ":root {\n  --steer-fg: var(--warning-foreground);\n  --steer-bg: color-mix(in srgb, var(--warning) 10%, transparent);\n}\n"
+        }
+      }
+    }
+  ]
+}

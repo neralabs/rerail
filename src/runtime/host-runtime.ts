@@ -112,7 +112,8 @@ export class RerailHostRuntime {
     active: ActiveSession,
   ): Promise<void> {
     if (event.kind === "user-prompt") {
-      await this.#sample(event, "user-input", "message", event.text);
+      // A prompt the host never sent is no one's input: its stand-in text is kept, never matched.
+      if (event.captured !== false) await this.#sample(event, "user-input", "message", event.text);
     } else if (event.kind === "assistant-delta") {
       await this.#ingestAssistantDelta(event, active);
     } else if (event.kind === "assistant-message") {

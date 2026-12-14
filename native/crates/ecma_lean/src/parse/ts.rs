@@ -218,17 +218,22 @@ impl<'a> P<'a> {
                     self.close(n);
                     return Ok(n);
                 }
+                w::INFER if next.kind == T::Eof => return self.refuse(),
                 w::NEW => return self.constructor_type(s),
                 w::ABSTRACT if self.is_word_at(1, w::NEW) => return self.constructor_type(s),
                 _ => {}
             }
         }
-        if matches!(t.kind, T::LParen | T::Lt) {
+        // A `(` that is not a function type's is not tried again (`no_function_type`).
+        if t.kind == T::Lt || t.kind == T::LParen && !self.no_function_type.contains(&t.start) {
             let m = self.mark();
             match self.function_type(s) {
                 Ok(n) => return Ok(n),
                 Err(_) if t.kind == T::Lt => return self.refuse(),
-                Err(_) => self.restore(m),
+                Err(_) => {
+                    self.no_function_type.insert(t.start);
+                    self.restore(m);
+                }
             }
         }
         let start = self.here();
@@ -1253,6 +1258,9 @@ impl<'a> P<'a> {
                 let r = self.internal_module(EXPR, true);
                 if let Err(r) = r {
                     return Some(Err(r));
+                }
+                if self.peek() == T::Semi {
+                    return Some(self.refuse());
                 }
                 self.after = V_EXPR;
                 let r = self.semicolon();

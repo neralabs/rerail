@@ -36,12 +36,13 @@ afterEach(async () => {
 let ruleCatalog: RuleCatalog;
 /** One port per Bandit test id the python pack ports, matching that id alone. */
 let ports: Port[];
+// Reading the pack's .rerail rules starts the engine's describe child, which takes many seconds on a loaded machine.
 beforeAll(() => {
   ruleCatalog = readRuleCatalog([repositoryPath("packs", "python")]);
   const python = portsOf(ruleCatalog, ["python"]).filter(port => port.suppress.nosec.length > 0);
   const ids = [...new Set(python.flatMap(port => port.suppress.nosec))].sort();
   ports = ids.map(id => ({ ...python[0]!, ruleId: id, suppress: { ...python[0]!.suppress, nosec: [id] } }));
-});
+}, 300_000);
 
 /** The case's repository: the probe in every probe folder, and the case's files. */
 async function repository(oracleCase: OracleCase): Promise<string> {

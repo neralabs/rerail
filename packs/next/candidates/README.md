@@ -7,8 +7,8 @@ rule, candidates included.
 
 | Path | What |
 |---|---|
-| `rules/<id>.rerail` | A candidate practice rule, as it was when it left the pack; its `.test cases exactly` reads `../cases/<id>/`, so `rerail rules test candidates/rules/<id>.rerail` runs its cases from here |
-| `cases/<id>/` | Its cases, a small repository: a line ending in `// caught` (`# caught` in text files) must be reported, no other line may be |
+| `rules/<id>.rerail` | A candidate practice rule, as it was when it left the pack; its `.test cases exactly` reads `../../upstream/next-practice/authored/<id>/`, so `rerail rules test candidates/rules/<id>.rerail` runs its cases from here |
+| `../upstream/next-practice/authored/<id>/` | Its cases, a small repository: a line ending in `// caught` (`# caught` in text files) must be reported, no other line may be. Pack test data in S3, not in git (`npm run fixtures:pull -- --pack next`) |
 | `probes/` | The Next fact model's probes (`rules/`) and the labelled fixtures they are scored on (`labels/`) |
 
 ## Candidates

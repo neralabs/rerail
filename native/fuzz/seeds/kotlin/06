@@ -1,0 +1,7 @@
+fun g(v: Any) = when (v) {
+    is String -> v.length
+    in 1..9, 10 -> 0
+    else -> throw E()
+}
+
+val h = listOf(1, 2).map { it * 2 }.filter { x -> x > 1 }

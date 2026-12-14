@@ -35,7 +35,9 @@
 //     the search behind the reference's examples. `features` lists every feature with its count;
 //     `show SUITE:PATH[#PTR]` prints a document's clauses, or the value at a pointer.
 //
-// Every pack's rule documents (`packs/*/rules`), the bundled code rules (the complexity pack core ships) and the
+// Every pack's JSON rule documents, the originals its shipped `.rerail` rules were translated from
+// (`docs/rule-syntax/packs/*/originals`), the bundled code rules' originals (the complexity pack core ships,
+// `docs/rule-syntax/packs/complexity/originals`) and the
 // engine's worked examples (`fixtures/<family>/compile/examples/`) are read from this checkout.
 // The full Ruff and ESLint conformance suites are not part of this checkout; `--ruff` and `--eslint` add
 // them as a directory of ports, or as a git ref of this repository that has them under
@@ -138,8 +140,8 @@ function suites(options) {
   const list = [
     source("ruff", "Ruff", options.ruff),
     source("eslint", "ESLint", options.eslint),
-    { id: "packs", label: "Packs", dir: join(RERAIL, "packs"), within: "rules" },
-    { id: "bundled", label: "Bundled", dir: join(RERAIL, "packs/complexity/rules") },
+    { id: "packs", label: "Packs", dir: join(RERAIL, "docs/rule-syntax/packs"), within: "originals" },
+    { id: "bundled", label: "Bundled", dir: join(RERAIL, "docs/rule-syntax/packs/complexity/originals") },
     { id: "worked", label: "Worked", dir: fixturesPath(), within: "compile/examples" },
   ].filter(suite => suite !== undefined);
   for (const suite of list) {
@@ -1229,7 +1231,7 @@ function unbalancedTags(html) {
 function checkGrammar() {
   const schema = SCHEMA_SOURCES.map(path => readFileSync(join(RERAIL, path), "utf8")).join("\n");
   const sources = ENUM_SOURCES.map(path => readFileSync(join(RERAIL, path), "utf8")).join("\n");
-  const compiler = readFileSync(join(RERAIL, "native/src/code_rule_dsl/compile/ast_rule.rs"), "utf8");
+  const compiler = readFileSync(join(RERAIL, "native/crates/rules_base/src/code_rule_dsl/compile/ast_rule.rs"), "utf8");
   const html = readFileSync(REFERENCE, "utf8");
   let failures = 0;
   let productions = 0;

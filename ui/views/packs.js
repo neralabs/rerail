@@ -1,8 +1,8 @@
 /**
  * Add rule packs (`#packs`; `#rule-packs` before v8): every rule pack installed on this machine, then, once the daemon
  * has read them from npm, every other published pack that fits this Rerail, each part alphabetical, filtered by kind,
- * as a list or as cards; once the recommendations are read, the packs Rerail suggests for this repository first, each
- * with why, then the others. Each installed pack has its version and where it stands (Added, or Removed with Undo
+ * as cards (as it opens) or as a list; once the recommendations are read, the packs Rerail suggests for this repository
+ * first, each with why and one button that adds those not added yet, then the others. Each installed pack has its version and where it stands (Added, or Removed with Undo
  * until the page is left) on a line under its name, and Add pack or a quiet Remove pack that asks first, its question
  * on a line of its own under the pack's text. A pack is added whole: its rules arrive as the pack starts them, opt-in
  * ones off. A pack only published has its version on npm and the command that installs it, with Copy; once it is
@@ -11,13 +11,13 @@
  * and a switch, then the others with Add pack. The person starts Rerail back in the terminal or coding agent.
  */
 import { h, setContent, icon } from "../dom.js";
-import { failed, fmt, plural } from "../format.js";
+import { andList, failed, fmt, plural } from "../format.js";
 import { isRerailPack, isRunning, isWorktreePack, publisherLabel } from "../derive.js";
-import { data, ui, isAttached, repoName, stateHere, isSetUp, keptPacks, runningCount } from "../state.js";
+import { data, ui, isAttached, packById, packsAnswer, repoName, rulesAnswer, stateHere, isSetUp, keptPacks, runningCount } from "../state.js";
 import { captureScope, inScope, publishedPacksFor, recommendationsFor } from "../poll.js";
-import { invalidate, toast } from "../shell.js";
+import { invalidate, toast, writes } from "../shell.js";
 import { commonActions, keepPack } from "../actions.js";
-import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, suggestedReason, suggestedSplit } from "../pack-model.js";
+import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, suggestedAddition, suggestedReason, suggestedSplit } from "../pack-model.js";
 import { packAction, packIcon, packKind, removePackControl, suggestedBox } from "../render/pack-panel.js";
 
 export const needs = ["rules", "packs", "activity"];
@@ -25,19 +25,20 @@ export const needs = ["rules", "packs", "activity"];
 /** The catalog's kind filter ("all" or a pack category); back to All each time the catalog is entered. */
 let kind = "all";
 
-/** The packs the catalog and the review list: the installed ones with rules to add, never the worktree's own rules. */
-const listed = () => data.packs.filter(pack => pack.rules.length > 0 && !isWorktreePack(pack));
+/** The packs the catalog and the review list: the installed ones with rules to add, never the worktree's own rules; `null` while pending. */
+const listed = () => packsAnswer()?.filter(pack => pack.rules.length > 0 && !isWorktreePack(pack)) ?? null;
 
 /** "8 rules", plus how many are on once it is added and Rerail is started here: before that, nothing is on. */
 function packMeta(pack) {
   const n = pack.rules.length;
-  const counted = isAttached(pack) && stateHere() === "started";
+  const counted = rulesAnswer() !== null && isAttached(pack) && stateHere() === "started";
   const on = counted ? pack.rules.map(r => data.rules.get(r.id)).filter(stored => stored !== undefined && isRunning(stored)).length : 0;
   return `${fmt(n)} ${plural(n, "rule")}${counted ? ` · ${fmt(on)} on` : ""}`;
 }
 
-/** Where a pack stands in the catalog: Added, Removed during this visit (with Undo), or neither. */
+/** Where a pack stands in the catalog: Added, Removed during this visit (with Undo), or neither; omitted while rules are pending. */
 function catalogState(pack) {
+  if (rulesAnswer() === null) return { status: null, action: null };
   if (isAttached(pack)) return { status: h("span.added", null, icon("check"), "Added"), action: packAction(pack, { quiet: true }) };
   if (ui.removedPacks.has(pack.id)) {
     return { status: h("span.rmtag", null, "Removed"), action: h("button.btn.sm", { "data-act": "undoremove", "data-i": pack.id, title: `Add ${pack.name} back` }, "Undo") };
@@ -110,25 +111,28 @@ function installedItem(pack) {
 const CATALOG_LINE = "Rule packs are best practices, mostly the same ones linters use (ESLint, Ruff, Clippy…), checked while your coding agent writes. Add one to this repo, or remove it later.";
 
 function catalog() {
-  const all = catalogEntries(listed(), data.publishedPacks), kinds = catalogKinds(all);
+  const installed = listed(), all = catalogEntries(installed, data.publishedPacks), kinds = catalogKinds(all);
   if (!kinds.some(([k]) => k === kind)) kind = "all";
   const shown = catalogPacks(all, kind);
-  const added = shown.filter(isAttached).length;
+  const count = installed !== null && rulesAnswer() !== null
+    ? h("span.n2", null, `${fmt(shown.filter(isAttached).length)} of ${fmt(shown.length)} added`)
+    : null;
   return h("div.catalog", null,
-    h("div.ghead", null, h("h2", null, "Rule packs", h("span.n2", null, `${fmt(added)} of ${fmt(shown.length)} added`)),
+    h("div.ghead", null, h("h2", null, "Rule packs", count),
       h("p", null, CATALOG_LINE)),
     h("div.cattools", null,
       h("div.chips", { role: "group", "aria-label": "Pack kind" },
         kinds.map(([k, label]) => h("button.chip", { "data-act": "catkind", "data-i": k, "aria-pressed": String(kind === k) }, label))),
       h("div.rangectl.viewctl", { role: "group", "aria-label": "View" },
-        h("button", { "data-act": "catview", "data-i": "list", "aria-pressed": String(ui.catView === "list") }, "List"),
-        h("button", { "data-act": "catview", "data-i": "cards", "aria-pressed": String(ui.catView === "cards") }, "Cards"))),
+        h("button", { "data-act": "catview", "data-i": "cards", "aria-pressed": String(ui.catView === "cards") }, "Cards"),
+        h("button", { "data-act": "catview", "data-i": "list", "aria-pressed": String(ui.catView === "list") }, "List"))),
     catalogBody(shown),
-    publishedNote());
+    catalogNote(installed));
 }
 
-/** Under the packs, while the published ones are read, or why they could not be. */
-function publishedNote() {
+/** Under the packs, while the installed or published ones are read, or why published ones could not be. */
+function catalogNote(installed) {
+  if (installed === null) return h("p.pubnote", { role: "status" }, "Loading rule packs…");
   const published = data.publishedPacks;
   if (published === null) return h("p.pubnote", { role: "status" }, "Reading the other rule packs published on npm…");
   return published.unread === null ? null : h("p.pubnote", { role: "status" }, failed("Couldn’t read the other rule packs published on npm", published.unread));
@@ -137,8 +141,17 @@ function publishedNote() {
 /** Packs as the view chosen shows them: cards or a list. */
 const packBox = packs => (ui.catView === "cards" ? h("div.cards", null, packs.map(catalogItem)) : h("div.list", null, packs.map(catalogItem)));
 
-/** A group's heading in the catalog: its title, its count, and one line. */
-const groupHead = (title, n, line) => h("div.ghead.grp", null, h("h3", null, title, h("span.n2", null, fmt(n))), h("p", null, line));
+/** A group's heading in the catalog: its title, its count, one line, and the group's own action if it has one. */
+const groupHead = (title, n, line, action = null) => h("div.ghead.grp", null, h("h3", null, title, h("span.n2", null, fmt(n))), h("p", null, line),
+  action === null ? null : h("div.act", null, action));
+
+/** "Add all 5" on the suggested packs, or "Add the other 3" (`suggestedAddition`). */
+function addSuggested(suggested) {
+  const addition = suggestedAddition(suggested);
+  if (addition === null) return null;
+  const { packs, label } = addition;
+  return h("button.btn.sm.solid", { "data-act": "addsuggested", "data-i": packs.map(pack => pack.id).join(","), title: `Add ${andList(packs.map(pack => pack.name))}` }, icon("plus"), label);
+}
 
 /**
  * The catalog's packs: one list until the recommendations or the published packs are read and suggest a pack; then the
@@ -149,7 +162,7 @@ function catalogBody(shown) {
   if (split === null) return packBox(shown);
   const repo = repoName() || "this repo", { suggested, others } = split;
   return h("div.groups", null,
-    suggested.length ? [groupHead(`Suggested for ${repo}`, suggested.length, `Rerail picked these from what ${repo} is built with.`), packBox(suggested)] : null,
+    suggested.length ? [groupHead(`Suggested for ${repo}`, suggested.length, `Rerail picked these from what ${repo} is built with.`, addSuggested(suggested)), packBox(suggested)] : null,
     others.length ? [othersHead(repo, others.length, suggested.length > 0), packBox(others)] : null);
 }
 
@@ -182,10 +195,16 @@ function reviewBanner(repo, picked) {
     h("p", null, `Nothing is on yet. ${n === 0 ? "Add any you want" : "Switch off any you don’t want"}, then start Rerail from your coding agent session.`)));
 }
 
+function reviewLoading(repo) {
+  if (data.recommendations === null) return `Reading ${repo}…`;
+  return packsAnswer() === null || rulesAnswer() === null ? "Loading rule packs…" : null;
+}
+
 function review() {
   const repo = repoName() || "this repo";
-  if (data.recommendations === null) return h("div.catalog.rv", null, h("div.list", null, h("div.empty", null, h("p", null, `Reading ${repo}…`))));
-  const packs = catalogPacks(listed(), "all");
+  const loading = reviewLoading(repo);
+  if (loading !== null) return h("div.catalog.rv", null, h("div.list", null, h("div.empty", { role: "status" }, h("p", null, loading))));
+  const packs = catalogPacks(listed() ?? [], "all");
   const reasons = new Map(data.recommendations.map(r => [r.packId, r.reason ?? ""]));
   const picked = packs.filter(p => reasons.has(p.id)), others = packs.filter(p => !reasons.has(p.id));
   return h("div.catalog.rv", null,
@@ -200,7 +219,8 @@ function review() {
 
 export function render(root) {
   const view = ui.view;
-  const sig = JSON.stringify([view, kind, data.packs.map(p => [p.id, p.version]), [...data.attachedPacks.keys()], isSetUp(), data.recommendations, data.publishedPacks, ui.catView, ui.removeAsk,
+  const sig = JSON.stringify([view, kind, packsAnswer()?.map(p => [p.id, p.version]) ?? null, rulesAnswer() !== null,
+    [...data.attachedPacks.keys()], isSetUp(), data.recommendations, data.publishedPacks, ui.catView, ui.removeAsk,
     [...ui.removedPacks], repoName(), stateHere(), runningCount()]);
   setContent(root, sig, () => (view === "review" ? review() : catalog()));
 }
@@ -250,4 +270,9 @@ export const actions = {
   reviewtoggle: id => keepPack(id, !keptPacks().includes(id)),
   // A pack removed from this page, wanted back: added again, as Add pack would.
   undoremove: id => { ui.removedPacks.delete(id); commonActions.addpack(id); },
+  // The suggested packs not added yet, in one write; the first pack added sets the repository up.
+  addsuggested: ids => {
+    const list = ids.split(","), names = list.map(id => packById(id)?.name ?? id);
+    writes.addPacks(list, `${andList(names)} added. Each pack starts some of its rules on and the rest off.`, "Couldn’t add the suggested rule packs");
+  },
 };

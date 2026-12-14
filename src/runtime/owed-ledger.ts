@@ -5,9 +5,8 @@ import { z } from "zod/v4";
 import { STEER_STRATEGIES, type AdapterDelivery } from "../engine/adapter-contract.js";
 import { RULE_SOURCE_KINDS } from "../engine/catalog/repository-model.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
-import { SECRET_FILE_FINDING_MESSAGE, type CodeRuleViolation, type SteerSourceOf } from "../engine/code-rule/code-rule.js";
+import { withheldViolation, type CodeRuleViolation, type SteerSourceOf } from "../engine/code-rule/code-rule.js";
 import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
-import { scrubSecrets } from "../engine/secret-scrub.js";
 import { ConflictNoticeSchema, SteerRuleSchema } from "./event-protocol.js";
 
 /*
@@ -29,6 +28,8 @@ const FileDigestsSchema = z.record(z.string(), z.string().nullable());
 /** A delivery as a session ledger records it. */
 export const LedgerDeliverySchema = z.object({
   sessionId: z.string(),
+  // The subagent it is for; absent for the session's own agent, and in a ledger written before deliveries named one.
+  agentId: z.string().optional(),
   requested: z.enum(RULE_MODES),
   mechanism: z.enum(["observe", "native-queue", "additional-context", "deferred-context"]),
   content: z.string(),
@@ -107,8 +108,8 @@ export const OwedEntrySchema = z.object({
 });
 
 /**
- * A held finding as the ledger keeps it. In a file `sensitive` judges secret-like, its message and fix are withheld, as
- * the steer withholds them (`SECRET_FILE_FINDING_MESSAGE`), so the ledger never holds what the agent would not be told.
+ * A held finding as the ledger keeps it. In a file `sensitive` judges secret-like, it is kept as the steer names it,
+ * by rule and file only (`withheldViolation`), so the ledger never holds what the agent would not be told.
  */
 export function owedFinding(
   violation: CodeRuleViolation,
@@ -116,14 +117,9 @@ export function owedFinding(
   place: OwedPlace,
   sensitive: (path: string) => boolean,
 ): OwedFinding {
-  const { captures: _captures, variables: _variables, ...said } = violation;
-  const secret = said.path !== undefined && sensitive(said.path);
-  return { violation: secret ? withheld(said) : said, source: source ?? null, scope: [...place.scope], digests: { ...place.digests } };
-}
-
-function withheld(violation: OwedViolation): OwedViolation {
-  const { fix: _fix, ...rest } = violation;
-  return { ...rest, message: SECRET_FILE_FINDING_MESSAGE };
+  const secret = violation.path !== undefined && sensitive(violation.path);
+  const { captures: _captures, variables: _variables, ...said } = secret ? withheldViolation(violation) : violation;
+  return { violation: said, source: source ?? null, scope: [...place.scope], digests: { ...place.digests } };
 }
 
 /**
@@ -160,23 +156,4 @@ export async function changedFiles(root: string, digests: FileDigests): Promise<
   const entries = Object.entries(digests);
   const now = await Promise.all(entries.map(async ([path]) => await fileDigest(join(root, path))));
   return entries.filter(([, digest], index) => now[index] !== digest).map(([path]) => path);
-}
-
-/**
- * The entry as it is written to disk: each steer's content and each finding's message and fix scrubbed of secrets
- * (`scrubSecrets`), as the ledger stores a delivery; `entry` itself when nothing changes.
- */
-export function owedForDisk(entry: OwedEntry): OwedEntry {
-  const stored: OwedEntry = {
-    type: "owed",
-    steers: entry.steers.map(steer => ({ ...steer, delivery: { ...steer.delivery, content: scrubSecrets(steer.delivery.content) } })),
-    findings: entry.findings.map(finding => ({ ...finding, violation: scrubbedViolation(finding.violation) })),
-  };
-  return JSON.stringify(stored) === JSON.stringify(entry) ? entry : stored;
-}
-
-function scrubbedViolation(violation: OwedViolation): OwedViolation {
-  const message = scrubSecrets(violation.message);
-  if (violation.fix === undefined) return { ...violation, message };
-  return { ...violation, message, fix: { ...violation.fix, text: scrubSecrets(violation.fix.text) } };
 }

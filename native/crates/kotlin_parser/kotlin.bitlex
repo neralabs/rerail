@@ -1,0 +1,1095 @@
+# Kotlin.
+#
+# Reads headers, comments, declarations, types, statements, expressions, strings with
+# templates, raw strings with templates, characters, backtick names, callable references,
+# trailing commas, lambdas with destructured parameters, annotations, numbers, a class's
+# members, `when`, `;`, `try`, `as`, receivers, generic functions, delegation, object literals,
+# secondary constructors, destructuring, type arguments, enum classes, jumps to labels, `as?`,
+# reified type parameters, spread arguments, named function type parameters, parenthesized
+# types, type aliases, collection literals, strings in templates' code, a class's delegate
+# before its body, variance, `get` and `set` as names and a local delegate with dots, function
+# types with a receiver or `suspend`, annotated `if` and `when`, a `when` entry's trailing comma,
+# swallowed block comments, soft keywords after a template's `$`, `constructor` after modifiers
+# at a line's start, modifier words after a `.`, and `constructor` and `by` as names.
+#
+# The grammar asks what comes next where the lean parser does: at the token. A mark that the
+# token after its gap decides says so (`before`, `unless before`), as the scanner's semicolon
+# asks of the next token (`Lexer::asi`); the next tokens are a token mark's run, as the parser
+# peeks. No mask reads the bytes after it (no back fills, decision 0416).
+#
+# A string closes at its `"` or at a template's `${`, a raw string at its `"""` (its closer is
+# three bytes) or at the `${` (`read string`, below). After the template's `}`, the string goes
+# on as the kind of string the template is in: a tail (`td1`) after a string, a raw tail (`td3`)
+# after a raw string. The tail's kind resumes its string's: it opens only at the `}` that closes
+# a template of that kind, as the lean lexer's string reader goes back to its loop after the
+# template's code. A string, a character or a
+# comment in the code closes at its own closer and leaves it so. A raw tail is read as the raw
+# string's bytes are: a run of them that reaches a quote first is a part of its own.
+#
+# A template's code ends at the first `}` on its line, found from the bytes before the
+# regions. A string or a character in the code is a region of its own, as anywhere in code.
+# Where that `}` is inside one (`"${f("}")}"`), it opens no tail: refused.
+#
+# The reference is the lean parser (`rerail_kotlin_lean`), whose tapes are tree-sitter-kotlin's
+# (decision 0305). What the grammar does not read is refused, and goes to the lean parser: a
+# template's code holding a brace, a template or a line break; `fun interface`, labels'
+# definitions, and more.
+
+lexer kotlin
+
+class ws        = ' ' '\t' '\n' '\r' 0x0c
+class lf        = '\n'
+class char_esc  = 't' 'b' 'r' 'n' '\'' '"' '\\' '$' 'u'
+class slash     = '/'
+class star      = '*'
+class word      = 'a'..'z' 'A'..'Z' '0'..'9' '_'
+class alpha     = 'a'..'z' 'A'..'Z' '_'
+class digit     = '0'..'9'
+class dot       = '.'
+class at_sign   = '@'
+class semicolon = ';'
+class rbrace    = '}'
+class eq        = '='
+class gt        = '>'
+# What a lambda's parameters are made of, up to their `->` (the lean parser's `lambda_params_end`).
+class dq        = '"'
+class sq        = '\''
+class bt        = '`'
+class sq_bt     = '\'' '`'
+class u_letter  = 'u'
+class zero      = '0'
+class x_letter  = 'x' 'X'
+class b_letter  = 'b' 'B'
+class e_letter  = 'e' 'E'
+class f_letter  = 'f' 'F'
+class sign      = '+' '-'
+class underscore = '_'
+class decd      = '0'..'9' '_'
+class hexd      = '0'..'9' 'a'..'f' 'A'..'F' '_'
+class hex_digit = '0'..'9' 'a'..'f' 'A'..'F'
+class bind      = '0' '1' '_'
+class bin_digit = '0' '1'
+class backslash = '\\'
+class dollar    = '$'
+class lbrace    = '{'
+class high      = 0x80..0xff
+class utf8_2    = 0xc2..0xdf
+class utf8_3    = 0xe0..0xef
+class utf8_4    = 0xf0..0xf4
+# A letter past ASCII the lean lexer reads in a name (`letter`, `\p{L}` where it is sure): Latin-1
+# and Latin Extended, Greek, Cyrillic, kana, CJK and Hangul, each character's UTF-8 bytes. The
+# second (`u2_*`) and third (`u3_*`) bytes are each lead's that are letters.
+class cont      = 0x80..0xbf
+class u_c3      = 0xc3
+class u_c4      = 0xc4..0xc8 0xd0 0xd1 0xd3
+class u_c9      = 0xc9
+class u_cd      = 0xcd
+class u_ce      = 0xce
+class u_cf      = 0xcf
+class u_d2      = 0xd2
+class u2_c3     = 0x80..0x96 0x98..0xb6 0xb8..0xbf
+class u2_c9     = 0x80..0x8f
+class u2_cd     = 0xb0..0xb4 0xb6 0xb7 0xba..0xbd 0xbf
+class u2_ce     = 0x86 0x88..0x8a 0x8c 0x8e..0xa1 0xa3..0xbf
+class u2_cf     = 0x80..0xb5 0xb7..0xbf
+class u2_d2     = 0x80 0x81 0x8a..0xbf
+class u_e3      = 0xe3
+class u_e4      = 0xe4
+class u_e5      = 0xe5..0xe9 0xeb 0xec
+class u_ea      = 0xea
+class u_ed      = 0xed
+class u2_81     = 0x81
+class u2_82     = 0x82
+class u2_83     = 0x83
+class u2_b8     = 0xb8..0xbf
+class u2_b0     = 0xb0..0xbf
+class u2_ed     = 0x80..0x9d
+class u2_9e     = 0x9e
+class u3_81     = 0x81..0xbf
+class u3_82     = 0x80..0x96 0x9d..0x9f 0xa1..0xbf
+class u3_83     = 0x80..0xba 0xbc..0xbf
+class u3_9e     = 0x80..0xa3
+class punct     = '.' '*' '/' ';' ',' ':' '(' ')' '{' '}' '[' ']' '<' '>' '=' '+' '-' '!' '?' '&' '|' '%' '^' '~' '@' '#' '$' '\\'
+# The bytes a line may start with and go on the line before (the scanner's no semicolon).
+class goes_on   = ',' '.' ':' '*' '%' '>' '<' '=' '{' '[' '(' '?' '|' '&' '/'
+class nul       = 0x00
+class eol       = '\n' '\r'
+
+mask last_byte  = ~next(~empty)
+# The letters' lead bytes, then each of their bytes (`uni`).
+# Note: CJK (`0x4e00..=0x9fff`) and Hangul (`0xac00..=0xd7a3`) are excluded to match
+# tree-sitter-kotlin's compiled parser.c (which only included the First/Last endpoints).
+mask u_lead2    = u_c3 & next(u2_c3) | u_c4 & next(cont) | u_c9 & next(u2_c9) | u_cd & next(u2_cd) | u_ce & next(u2_ce) | u_cf & next(u2_cf) | u_d2 & next(u2_d2)
+mask u_lead3    = u_e3 & (next(u2_81) & next(u3_81, 2) | next(u2_82) & next(u3_82, 2) | next(u2_83) & next(u3_83, 2))
+mask uni        = u_lead2 | prev(u_lead2) | u_lead3 | prev(u_lead3) | prev(u_lead3, 2)
+
+# --- Regions -----------------------------------------------------------------------------------
+
+mask line_open  = slash & next(slash)
+mask block_open = slash & next(star)
+# Its `*/`, not over the opener's `*` (`/*/` is open): the lean lexer reads from two bytes past the `/*`.
+mask block_end  = slash & prev(star) & ~prev(block_open, 2)
+# A string, read as the lean parser's `string_literal` reads one (`read string`, decisions 0636,
+# 0699): its quote `"`, or `"""`, a raw string (no escape; its closer the last three quotes of a
+# run, the quotes before them `'""'` pieces); `$` or `$$` before the quote, the `$`s a template
+# takes (`sigil dollar max 2`): `${`, `$name`. A `\` passes the byte after it, and a `\$` passes
+# the byte after it too, so a backslash there escapes nothing; a line string's `\$` and quote end
+# it at that quote (`quote escape`: the lean parser writes no content of the piece before it). The
+# reader makes the walk's kinds of each (`d1`, `d3`, and with `$$` `d1_2`, `d3_2`; their tails
+# `td1` …) and their unions (`o_str`, `f_str`, `o_t`, `f_t`), its pieces' masks (`body`, `rbody`,
+# `s_dollar`, `id_name`, …), and its tokens (`token '"'`, below). A string is one record, its
+# templates' tails its own, as the lean lexer reads one token; its pieces are tier 2's.
+mask sq_close   = sq & ~escaped(backslash)
+mask name_first = alpha | high
+mask name_byte  = word | high
+# A template's code nests by the level (decision 0713): its braces, and its strings' templates, as
+# the lean lexer's `interpolation_end` counts them. A tail opens at the `}` that closes its
+# template, not a brace's. Four frames, braces and templates together (`max 4`), four templates
+# deep (`nest 4`): the template's depth bits `t_d0`, `t_d1`; past them, `t_deep`.
+regions hidden {
+  line  = line_open .. lf outside
+  block = block_open .. block_end nests 3 else c_deep
+  chr   = sq .. sq_close
+  tick  = bt .. bt
+  read string {
+    quotes dq triple
+    escape backslash
+    sigil dollar max 2
+    start '""'
+    text string_content
+    close '"'
+    lead '""'
+    name interpolation_identifier_start = name_first .. interpolated_identifier = name_byte
+    quote escape esc_q else esc_qd
+    interpolation interpolation_expression_start = lbrace .. interpolation_expression_end = rbrace level lbrace to rbrace max 4 nest 4 depth t_d0 t_d1 else t_deep
+  }
+}
+# Where a token in a region starts: a string's, a tail's, a character's or a backtick name's opener.
+mask opens      = o_str | o_t | o_chr | o_tick
+mask region     = hidden | o_line | o_block | opens
+mask code       = ~region
+
+# A template's code: to the `}` its tail opens at, with its templates, comments, braces and line
+# breaks, as the lean lexer's `interpolation_end` reads them. Not read yet past 4 levels, nor with
+# no code. A `$` in code is no template's.
+escape "a template's code nested past 4 levels" when t_deep
+# An empty `${}`: a tail opens right after the `{` (a brace's would close at that `}`).
+escape "an empty `${}`" when o_t & prev(lbrace)
+# A string's prefix (`$` or `$$` before its `"`, decision 0699): a token of its own, which the tape
+# leaves out. Three or more are not read.
+mask pre_at     = dollar & next(dq) | dollar & next(dollar) & next(dq, 2)
+escape "a `$` outside a string" when code & dollar & ~pre_at
+escape "a string's prefix of three `$`s or more" when code & dollar & next(dollar) & next(dollar, 2)
+
+escape "a NUL byte" when (f_line | f_block | f_chr | f_tick | f_str) & nul
+error "a block comment open at the end of the file" by tokens when f_block & last_byte
+error "a string open at the end of the file" by tokens when f_str & last_byte
+error "a character open at the end of the file" by tokens when f_chr & last_byte
+error "a backtick name open at the end of the file" by tokens when f_tick & last_byte
+# A character or a backtick name over a line is not read (the lean lexer refuses them). A
+# string over a line is: the lean lexer reads it to its quote.
+escape "a character or a backtick name over a line" when (f_chr | f_tick) & eol
+escape "an empty character literal" when o_chr & next(sq)
+escape "an empty backtick name" when o_tick & next(bt)
+escape "a non-ASCII character literal with more than one character" when o_chr & next(high) & ~(next(utf8_2) & next(sq, 3) | next(utf8_3) & next(sq, 4) | next(utf8_4) & next(sq, 5))
+escape "a character literal with more than one character" when o_chr & (~next(backslash) & ~next(high) & ~next(sq, 2) | next(backslash) & ~next(u_letter, 2) & ~next(sq, 3) | next(backslash) & next(u_letter, 2) & ~next(sq, 7))
+
+# --- Strings -----------------------------------------------------------------------------------
+
+# A `\$` in a raw string is text, and the lean parser's reader passes the byte after it too: before
+# a quote it ends the string after that one quote, and a `$` after it starts no template. Those
+# are not read.
+escape "a `\$` before a quote or a `$` in a raw string" when rbody & dollar & escaped(backslash) & next(dq | dollar)
+# A `$` where `esc0` and `esc_dollar` differ, before a backslash (`\$\\$\`): `bs` does not say
+# whether that backslash escapes. Not read.
+escape "a `\$` after a `\$` and backslashes" when body & ~rbody & (esc0 & ~esc_dollar | esc_dollar & ~esc0) & next(backslash)
+# `tree-sitter-kotlin-sg`'s C scanner uses locale-dependent `iswalpha`; refuse non-ASCII bytes
+# immediately after `$` in strings (matching `kotlin_lean`) and non-letter bytes past ASCII in
+# interpolated names.
+escape "a template's name starting with a byte past ASCII" when id_dollar & next(high)
+escape "a template's name with a byte past ASCII, not a name's letter" when fill(id_dollar, ~s_word) & high & ~uni
+# Runs of up to four `$`s are told apart; longer ones are not read.
+escape "a run of five `$`s or more in a string" when s_dollar & next(dollar) & next(dollar, 2) & next(dollar, 3) & next(dollar, 4)
+
+# --- Characters --------------------------------------------------------------------------------
+
+mask c_body     = f_chr & ~o_chr
+# An escape: a `\` no backslash escapes; `\u` and four hex digits, else two bytes.
+mask c_esc      = c_body & backslash & ~escaped(backslash)
+mask c_uesc     = c_esc & next(u_letter)
+# `\u` and four hex digits, as the lean lexer's `char_escape_end`: else refused.
+escape "a `\\u` without four hex digits" when prev(c_uesc, 2) & ~(hex_digit & next(hex_digit) & next(hex_digit, 2) & next(hex_digit, 3))
+escape "an invalid character escape" when c_esc & ~next(char_esc)
+# Past ASCII, only a name's letters (`uni`): the lean lexer refuses the rest outside a comment or
+# a string. So in a file read, a byte past ASCII in code is a letter's, and the masks of names
+# read `high`, one byte, for it.
+escape "a byte above 0x7f outside a comment, not a name's letter" when code & high & ~uni
+# A block comment nests (`nests`), as the lean lexer's `block_comment_end` counts its `/*` and
+# `*/`. Not read yet past 3 levels in it, nor with `*/*/` in it: a closer's `/` before an opener's
+# `*` closes there, which `block_end` (a `/` not two bytes after a `/*`) does not say.
+escape "a block comment nested past 3 levels" when c_deep
+escape "a `*/*/` in a block comment" when f_block & slash & prev(star) & prev(slash & prev(star), 2)
+
+# --- Words -------------------------------------------------------------------------------------
+
+mask w          = code & (word | high)
+mask word_run       = fill(w & (alpha | high) & ~prev(w), ~w)
+# A decimal digit span read over the bytes alone (stage 1's): starts at a decimal digit not after a
+# word byte and runs over `decd` (`0-9`, `_`). Because `.` is not a word byte, fractional digits
+# (`1.5e-2`, `.5e+2`) also start a `dec_span`, while any intervening letter (`0ee+1`, `0a1e+2`,
+# `a1e+5`, `0x1e+5`, `0b1e+5`) or trailing `.` (`1.e-1`) breaks it before `e`.
+mask dec_span       = fill(digit & ~prev(word | high), ~decd)
+# A digit after a `.` is a fraction's, but after `..` a number's first (`1..2`). After an
+# exponent's sign it is the exponent's (`1e+5`), as the lean lexer's `exponent` reads it.
+mask num_start  = w & digit & ~prev(w) & ~prev(dot & ~prev(dot)) & ~prev(sign & prev(w & e_letter & prev(dec_span)))
+
+# A number, as the lean lexer reads one: hex (`0x`) and binary (`0b`) digits; else decimal
+# digits, then a fraction (a `.` and digits), an exponent (`e`, a sign, digits) and an `f`,
+# each where it may come. A `.` before a digit starts one too (`.5`), but not after a word or
+# a `.` (`1..2` is a range).
+# A `0x` or `0b` starts a hex or binary number only before a digit of its own, as the lean
+# lexer's `number` asks `digits(s + 2, …)`: else the `0` is a decimal number, and the `x` or `b`
+# a name touching it (`0xg`, `0x_1`), which the integer's suffix rule refuses.
+mask hex_at     = num_start & zero & next(x_letter) & next(hex_digit, 2)
+mask bin_at     = num_start & zero & next(b_letter) & next(bin_digit, 2)
+mask hx         = fill(prev(hex_at, 2) & hexd, ~hexd)
+mask bx         = fill(prev(bin_at, 2) & bind, ~bind)
+mask dot_at     = code & dot & next(digit) & ~prev(w) & ~prev(dot)
+mask di         = fill(num_start & ~hex_at & ~bin_at, ~decd)
+mask frac_dot   = code & dot & prev(di) & next(digit)
+mask fr         = fill(prev(frac_dot | dot_at), ~decd)
+mask e_at       = code & e_letter & prev(di | fr) & (next(digit) | next(sign) & next(digit, 2))
+mask e_sign     = sign & prev(e_at)
+mask ex         = fill(prev(e_at) & digit | prev(e_sign), ~decd)
+mask f_at       = code & f_letter & prev(di | fr | ex)
+mask nb         = di | frac_dot | dot_at | fr | e_at | e_sign | ex | f_at
+mask n_last     = nb & ~next(nb)
+# A decimal number's kind is told at its end, as the lean lexer tells it once it has read the
+# number: a fraction, an exponent or an `f` make it real (`real`, a test of the token's bytes).
+# One that starts with a `.` is real.
+mask int_at     = num_start & ~hex_at & ~bin_at
+mask h_last     = hx & ~next(hx)
+mask b_last     = bx & ~next(bx)
+# A suffix (`L`, `u`, `uL`) is the name token after an integer, touching it: the integer's
+# rule asks (`sfx`, below), as the lean parser's `integer` does.
+mask int_last   = n_last & di | h_last | b_last
+# The suffix's first byte: a name starts there, though it touches the number.
+mask sfx_start  = w & (alpha | high) & prev(int_last)
+escape "a digit after a binary number" when w & digit & prev(int_last)
+escape "a word touching a real number" when n_last & ~di & next(w)
+escape "a number that ends in `_`" when (n_last | h_last | b_last) & underscore
+# A number's bytes, and a name's touching it: from its first digit (`num_from`) over word bytes and
+# its own fraction's `.` and exponent's sign (`num_byte`). So a decimal number's bytes are all of it,
+# and the token loop keeps no note of where it stopped.
+mask num_from   = num_start
+mask num_byte   = w | e_sign | frac_dot
+mask number     = fill(num_from, ~num_byte) | nb
+# A name's letter past ASCII touching a number, or a name with one before an `@` (the lean
+# parser's name of such letters is never a label): the lean parser refuses them.
+escape "a name's letter past ASCII touching a number" when code & high & prev(number)
+escape "a name with a letter past ASCII before an `@`" when code & at_sign & prev(code & high)
+error "a byte no token takes" by tokens when code & ~ws & ~word_run & ~number & ~punct
+
+# --- The scanner's semicolon -----------------------------------------------------------------
+
+# A byte of code that is not blank, or a string's opener: where a token starts or goes on.
+mask solid      = (code | opens) & ~ws
+# A line break in code where the next token does not go on the line: the statement's end. Before
+# a `}`, a mark of its own: a block's statements may end with one, a class body's members must.
+# A line break after a `;` (and blanks or comments): the `;` was the semicolon.
+mask after_semi = fill(prev(code & semicolon), solid)
+# The line breaks that may end a statement: the semicolon's gap. Its tokens after decide (`semi`).
+mask lf_end     = eol & code & ~after_semi
+# A `}` after a `;`: the `;` closed the line, so the `}` closes as after a line break.
+mask close_at   = lf_end | code & rbrace & (prev(after_semi) | prev(code & semicolon))
+
+# The first token of each line, and the bytes of a line from an `@` or a visibility modifier
+# that starts it (an accessor's, `acc_word`).
+mask line_first = solid & prev(fill(eol & code, solid))
+# The scanner's semicolon is the line break; before a `;`, the `;` is (`semi`'s `unless before`).
+# A `;` after a line break and a comment (the scanner's semicolon is of no width at the line
+# break, and a `;` takes no statement's place): the lean parser refuses it. Through `code` alone,
+# so the token loop tests it: a region's first byte (`r_first`) is a comment's where it is a `/`,
+# as no string starts with one.
+mask r_first    = ~code & prev(code)
+mask cmt_on_lf  = r_first & slash & prev(fill(eol & code, code & ~ws | r_first))
+escape "a `;` after a line break and a comment" when code & semicolon & prev(fill(cmt_on_lf, code & ~ws | r_first & ~slash))
+# `get` or `set` first on a line: an accessor, which tree-sitter reads as a declaration of its own
+# after a property's; not read yet.
+# A getter or setter on a line of its own: a mark a class body's member takes. Elsewhere (a
+# property's at the top level, a call to `get` starting a line in a function) it refuses.
+
+# --- Tokens ------------------------------------------------------------------------------------
+
+token line_comment = start slash & o_line read line
+token multiline_comment = start slash & o_block read block
+# `return@`, `this@`, `as?` and a label's `loop@` are two tokens each, as the lean lexer reads
+# them; tier 2 joins them where its rule takes them (`apart` and the token marks after it).
+mask at_after   = code & at_sign & prev(w)
+mask word_start = word_run & ~prev(word_run) | sfx_start
+# A name's token ends at its word's last byte.
+mask name_tok   = fill(word_start, ~w)
+# A name runs over its word's bytes after its first, as the lean lexer's word reader. A number
+# runs over its bytes: a decimal's, or a `0x`'s or `0b`'s letter and digits.
+mask name_more  = name_tok & ~word_start
+# What the token loop reads of the masks above at a token's start (decision 0607): the regions
+# open only at a token's start, so no start is in one, and the token before a start ends there.
+assume "a name starts at a word's first letter: a start is never in a word" at starts word_start = alpha | high
+assume "a number starts at a digit not after one `.`: a start is never in a word" at starts int_at = digit & ~(zero & (next(x_letter) & next(hex_digit, 2) | next(b_letter) & next(bin_digit, 2))) & ~prev(dot & ~prev(dot))
+assume "a `0x` and a hex digit start a hex number at a start" at starts hex_at = zero & next(x_letter) & next(hex_digit, 2) & ~prev(dot & ~prev(dot))
+assume "a `0b` and a binary digit start a binary number at a start" at starts bin_at = zero & next(b_letter) & next(bin_digit, 2) & ~prev(dot & ~prev(dot))
+assume "a `.` starts a real number before a digit, not after a word or a `.`" at starts dot_at = dot & next(digit) & ~prev(word | high) & ~prev(dot)
+assume "an operator starts at its first byte: a start is never a pair's second" at starts p_start = punct & ~(dot & next(digit) & ~prev(word | high) & ~prev(dot))
+# A token's bytes after its start are code: the regions open only at a token's start.
+assume "a name runs over its word's bytes" in simple_identifier name_more = word | high
+assume "a name's bytes are code" in simple_identifier code = ~empty
+assume "a number's bytes are code" in integer_literal code = ~empty
+assume "a number's bytes are code" in real_literal code = ~empty
+assume "a number's bytes are code" in hex_literal code = ~empty
+assume "a number's bytes are code" in bin_literal code = ~empty
+# A byte is one token's: a number of one kind holds no other kind's number at its bytes, nor at the
+# byte after (a number's end tests read there, as the lean lexer reads one kind of number at a time).
+assume "a decimal number is no hex number" in integer_literal hx = empty
+assume "a decimal number is no binary number" in integer_literal bx = empty
+assume "a decimal number is no hex number" in real_literal hx = empty
+assume "a decimal number is no binary number" in real_literal bx = empty
+assume "a hex number is no decimal number" in hex_literal nb = empty
+assume "a hex number is no binary number" in hex_literal bx = empty
+assume "a binary number is no decimal number" in bin_literal nb = empty
+assume "a binary number is no hex number" in bin_literal hx = empty
+# A name holds no number's bytes after its first: a number's runs stop at a name's first byte, a
+# letter (`nb`'s terms are a number's from its first byte), as the lean lexer reads a name apart.
+assume "a name holds no number's bytes" in simple_identifier nb = empty
+assume "a name holds no number's start: its first byte is a letter, the rest after a word's" in simple_identifier num_start = empty
+# A hex or a binary number is a number at its bytes; an operator holds none.
+assume "a decimal number's bytes are a number's" in integer_literal num_byte = ~empty
+assume "a decimal number's bytes are a number's" in real_literal num_byte = ~empty
+# A number from its `.` (`.5`) starts no number's fill: its digits follow a `.`, a word byte or its
+# exponent's sign.
+assume "a number from its `.` starts no number's fill" in real_literal num_from = empty
+assume "a hex number is a number" in hex_literal number = ~empty
+assume "a binary number is a number" in bin_literal number = ~empty
+assume "an operator holds no number's bytes" in punct nb = empty
+assume "an operator holds no number's bytes" in punct number = empty
+assume "an operator's bytes are code" in punct code = ~empty
+token simple_identifier = start word_start run name_more
+token integer_literal = start int_at run nb
+token real_literal = start dot_at run nb
+token hex_literal = start hex_at run prev(hex_at) | hx
+token bin_literal = start bin_at run prev(bin_at) | bx
+# A string: its opener, its parts, and its closer, a `"` or a template's `${`; after the
+# template, the tail: its `}`, its parts, and the same closers (the reader's tokens).
+token '"'       = start o_str read string
+# `\uXXXX`: tree-sitter keeps its `\u` as a token under the escape's node, its digits none.
+# A string's prefix: its `$`s, one token (decision 0699).
+token string_prefix = start code & pre_at & ~prev(dollar) run dollar & next(dq)
+token "'"       = start o_chr read chr parts {
+                    "\\u" = c_uesc bytes 2
+                    uni_digits = prev(c_uesc, 2) bytes 4
+                    character_escape_seq = c_esc & ~next(u_letter) bytes 2
+                  } else char_content
+token backtick_name = start o_tick read tick
+# An operator: one byte, a pair, or a pair and the byte after (`===`, `!==`, `..<`), as the
+# lean lexer reads its first byte, then the next two.
+pairs two_start = "->" "==" "!=" "<=" "&&" "||" "++" "--" "+=" "-=" "*=" "/=" "%=" "::" "?:" ".." "!!" "===" "!==" "..<"
+# A pair's second byte: after a pair's first, which a block comment's last (`*/=`) is not.
+# When `*/` is followed immediately by 3+ `=`s (`/**/====`), `two_start` starts a phantom `/=` on
+# the comment's `/` and inverts pair parity across the `=` run (corrupting `two_start_three` /
+# `second`), so refuse that sequence. `*/=` and `*/==` have no parity inversion.
+escape "a `*/` before `===`" when ~code & block_end & next(eq) & next(eq, 2) & next(eq, 3)
+mask second     = (prev(two_start & ~block_end) | prev(two_start_three, 2)) & code
+mask p_start    = code & punct & ~second & ~nb & ~pre_at
+token punct     = start p_start pair two_start
+
+# The hard keywords: no name. (`by` and `constructor` are soft, as in tree-sitter-kotlin.)
+# Both by class, as the lean parser numbers its words, so that a class is a run of words, one range. The hard ones:
+# those that start nothing, the expression's, the declaration's, the loops' (then `package`, the soft ones' first: the
+# words `kw_name` takes). The soft ones: the
+# modifiers by their nodes, then the words that are no modifier: the use-site targets, `reified`, and those a
+# declaration starts with (`init`, `companion`, `constructor`) together.
+keywords simple_identifier {
+  "as" "is" "else" "in" "this" "super" "if" "when" "try" "return" "throw" "break" "continue" "true" "false" "null"
+  "val" "var" "fun" "object" "class" "interface" "typealias" "for" "while" "do"
+} soft {
+  "package" "import" "by" "file" "out" "L" "u" "U" "uL" "UL"
+  "sealed" "annotation" -> annotation_keyword "data" "inner" "value" "override" "lateinit" "public" "private" "internal" "protected" "tailrec" "operator" "infix" "inline" "external" "suspend" "const" "abstract" "final" "open" "vararg" "noinline" "crossinline" "expect" "actual"
+  "get" "set" "field" "property" "receiver" "param" "setparam" "delegate" "reified" "dynamic" "where" "catch" "finally" "init" "companion" "constructor" "enum"
+}
+keywords interpolated_identifier { } soft { "sealed" "annotation" -> annotation_keyword "data" "inner" "value" "override" "lateinit" "public" "private" "internal" "protected" "tailrec" "operator" "infix" "inline" "external" "suspend" "const" "abstract" "final" "open" "vararg" "noinline" "crossinline" "expect" "actual" "get" "set" "field" "property" "receiver" "param" "setparam" "delegate" "reified" "dynamic" "where" "catch" "finally" "init" "companion" "constructor" "enum" "out" }
+# By class too: `*` `/` `%` together, the equality operators together, and last a postfix's tokens, then a prefix's,
+# then the others that may start an expression: each set a run.
+keywords punct { "," ":" ")" "}" "]" ";" "*" "/" "%" "=" "?" "->" "<" ">" "<=" ">=" "&" "&&" "||" "+=" "-=" "*=" "/=" "%=" "?." "?:" ".." "..<" "==" "!=" "===" "!==" "." "!!" "(" "[" "::" "++" "--" "+" "-" "!" "{" "@" } required
+
+skip ws
+
+# A line break that ends a statement, or the file's end: the scanner's semicolon (the lean lexer's
+# `asi`), unless the next token goes on the line: one that starts with a byte of `goes_on`, `!=`,
+# `as`, `where`, `catch`, `finally`, `by`, and `else` but a `when` entry's (`else ->`). Before a
+# `}`, `semi_close`. In a class's header (the scanner's `constructor` context), `constructor` goes
+# on too, and so does an annotation or a visibility modifier before it. The comments before it
+# are the statement's (`settles`).
+# After a class's name (or its type parameters), the scanner's `constructor` context: a line
+# that starts with `constructor`, or with annotations or a visibility modifier before it, goes
+# on, a primary constructor (the lean parser's one `asi` with `AsiCtx::ctor`). The class's rule
+# takes this mark there, before `semi` (declared first). After it, `semi` ends no level at that
+# token: the level has made the line break's one decision, as the lean parser's. A modifier has
+# `constructor` on its line (`without semi`), as the lean lexer reads them; annotations may end
+# theirs. A block comment that starts the line before them the scanner reads through, where the
+# grammar does not say yet: refused where the class's rule takes the mark (`refuses taken`).
+mark head_ctor  = eol & code, before "constructor", before "public" | "private" | "internal" | "protected" "constructor" without semi, before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":" | "=" | "constructor" | "public" | "private" | "internal" | "protected"))* nest ("(" to ")" whole) "constructor", before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":" | "=" | "constructor"))* nest ("(" to ")" whole) ending ("public" | "private" | "internal" | "protected") "constructor" without semi,
+  refuses taken after ~";" multiline_comment with semi
+# A line break before `by` where a property's delegate or a supertype's may come: the lean
+# lexer's `asi` reads `by` on the next line there (`cx.by`), and ends the statement elsewhere.
+mark by_lf      = eol & code, before "by"
+# The line break an annotation reads past (`annotation`): `semi`'s, but no semicolon of
+# tree-sitter's scanner (none is valid after an annotation) and no `asi` of the lean parser's:
+# it settles nothing and asks no question, so a comment after the annotation is the next
+# token's node's. Before `semi`, so a level that takes it takes it before it ends at `semi`;
+# taken, it passes `semi`.
+mark ann_lf     = eol & code unless after ";", unless before ";" | "}" | "," | "." | real_literal | ".." | "..<" | ":" | "::" | "*" | "*=" | "%" | "%=" | ">" | "<" | "<=" | "=" | "==" | "===" | "{" | "[" | "(" | "?" | "?:" | "||" | "&&" | "/" | "/=" | "!=" | "!==" | "as" | "where" | "catch" | "finally" | "by", unless before "else" ~"->", unless before "else" end, passes semi
+# A block comment first on the line after a line break where a semicolon may come (not after a
+# `;`): the lean lexer's `asi` reads it through, then decides by the token after it, as `semi`'s
+# questions do at that token (decision 0451), the comment's record holding `semi`'s bit of its
+# own gap.
+# - Before a word that starts with `a`, `e` or `w` (`abstract`, `external`, a `when` entry's
+#   `else ->`), and that is not `as`, `where` or an `if`'s `else`, the scanner swallows the comment into the semicolon it inserts
+#   after it (`Asi::Swallow`), and the tree loses it: the semicolon drops it (`drops`), and the
+#   nodes it closes end at the word, where the semicolon of no width is. Wherever the parser's
+#   state takes a semicolon: elsewhere (a call's arguments, after an operator) the comment is
+#   any other. Right after a delegation specifier or a property with no initializer, a word
+#   with `b` does the same (open, 0332).
+# - Where what follows goes on (a byte of `goes_on`, `!=`, `as`, `where`, `by`, an `if`'s
+#   `else`), the scanner
+#   reads the comment as part of the line, and tree-sitter loses its bytes: a comment of no
+#   width at the token after it (`asi`'s `lost`). Wherever tier 2 asks for `semi` (`loses`), as
+#   the lean parser asks `asi` only where its state takes a semicolon.
+# - Before another comment, the scanner reads the comment through, finds that the line goes on
+#   (a `/`), and loses its bytes: a comment of no width at the next comment's start, in its
+#   place (`loses since`: from the grammar token before), and the scanner asked again after
+#   that one. After a line comment a line break comes, and the next line decides as the line
+#   break after a token does: `semi`'s other questions, at the token. A block comment on its line
+#   is read through as the line's, and a line break after it decides the same (the token first
+#   on its line, `own_line`); a token on its line, where the scanner inserts none, is refused.
+#   The comment after the lost one is the token's line's, the scanner asked again past it: where
+#   it is the last before the token, neither dropped nor lost, though a line break is before it.
+# - Before `catch` or `finally`, the scanner inserts a semicolon of no width before the
+#   comment, which the parser of a `try` never asks: the comment is the `try`'s, as any other.
+mark semi       = eol & code unless after ";", unless before ";" | "}" | "," | "." | real_literal | ".." | "..<" | ":" | "::" | "*" | "*=" | "%" | "%=" | ">" | "<" | "<=" | "=" | "==" | "===" | "{" | "[" | "(" | "?" | "?:" | "||" | "&&" | "/" | "/=" | "!=" | "!==" | "as" | "where" | "catch" | "finally", unless before "else" ~"->", unless before "else" end, end, settles, ends,
+  drops after ~";" multiline_comment with semi before starting "aew",
+  drops unless after multiline_comment before "as" | "where",
+  drops unless after multiline_comment before "else" ~"->",
+  drops unless after ~(multiline_comment | line_comment) multiline_comment with semi multiline_comment with semi,
+  loses after ~";" multiline_comment with semi before starting ",.:*%><={[(?|&/",
+  loses after ~";" multiline_comment with semi before "!=" | "!==" | "as" | "where" | "by",
+  loses after ~";" multiline_comment with semi before "else" ~"->",
+  loses unless after ~(multiline_comment | line_comment) multiline_comment with semi multiline_comment with semi,
+  loses since ~";" multiline_comment with semi line_comment,
+  loses since ~";" multiline_comment with semi multiline_comment before with own_line,
+  refuses since ~";" multiline_comment with semi multiline_comment before without own_line
+# None after a `;`, where the scanner inserts no semicolon: the statements end at the `;`, and the
+# comments after it are the block's (decision 0635).
+mark semi_close = close_at unless after ";", before "}", settles, ends
+# The next line's first token after a type the lean parser splits: the token `as_split` or `is_split` kept where it
+# was taken (`keeps as_open`), as the lean parser's `split_type` keeps it (`kw_at`) for its operator loop, which reads
+# the comparison's operand from it (`split_operand`). No byte holds it.
+mark as_open    = empty
+# A token first on its line, with no comment before it there: where a line break after a comment
+# decides at it (`semi`'s `loses since`).
+mark own_line   = solid & prev(fill(eol & code, ~ws))
+# A line break in the code before a token: the lean parser's `t.nl`.
+mark nl         = eol & code
+# Something between two tokens: a blank or a comment. A token without it touches the token
+# before, as the lean parser's `adjacent(0)` asks.
+mark apart      = ws & code | o_line | o_block
+# A function type's receiver's first name (`fn_recv`): where a type starts, the type rule's
+# decision, as the lean parser's at the type's first token.
+# A decimal number with a fraction, an exponent or an `f`: a real one.
+mark real       = empty, at integer_literal when count(frac_dot | e_at | f_at) at least 1
+# A name with a byte past ASCII: never a label (`Ӑv@alue` is refused, as the lean parser refuses it).
+mark hi_id      = empty, at simple_identifier when count(high) at least 1
+# A backtick name before `::`: no rule takes it, so the file is refused where it holds. It
+# refuses at every level, tested once a token by its bit: the code holds it (decision 0407).
+mark bt_cref    = tokens backtick_name "::"
+# A label's definition (`loop@`): a `@` touching a name. No rule takes it, so the file is
+# refused where it holds, as the lean parser's `label_ahead` would read it.
+mark label_at   = tokens simple_identifier without hi_id "@" without apart, unless before simple_identifier "@" "for" | "while" | "do" | "{"
+# A loop's label: the statement's own, before it (the lean parser's `statement_inner`); a trailing
+# lambda's, where `{` follows it (the lean parser's `postfix`, `label_ahead` and `{`).
+mark lab_loop   = tokens simple_identifier without hi_id "@" without apart "for" | "while" | "do"
+mark lab_lam    = tokens simple_identifier without hi_id "@" without apart "{"
+# Token marks, after the mask marks: they hold no bit of the code (decision 0407).
+# `this@`, `return@`, `break@`, `continue@` and `as?`: a word and the `@` or `?` touching it,
+# one leaf where the rule takes the mark (the lean parser's `adjacent(0)`).
+mark this_at    = tokens "this" "@" without apart
+mark jump_at    = tokens "return" | "break" | "continue" "@" without apart
+# `as` or `as?` (`is`: `is_split`) where the lean parser splits the type after it (`as_split`): a dotted name (no
+# line break before its dots; here before its later names too, as a run asks each of its tokens), `<`, names and
+# dots, `>`, and the next line (`nl`) a call's `(` or `{`; or an
+# operand's first token (`T::Name` and the literals and prefixes) from which the split's operand
+# reads (`split_operand`, a trial read: the lean parser's `split_operand_reads`, its tree
+# dropped) to a `;`, a `}`, the file's end or a token on a line of its own (`nl`, the lean
+# parser's `t.nl`). The next line's token is kept (`as_open`), as the lean parser's `kw_at`. Before `as_q`, which
+# taking it would pass.
+mark as_split   = tokens "as" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" "(" | "{" with nl keeps as_open, before "as" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ";" | "}" | end, before "as" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ~";" with nl
+mark is_split   = tokens "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" "(" | "{" with nl keeps as_open, before "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ";" | "}" | end, before "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ~";" with nl
+mark is_split   = tokens "!" "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" "(" | "{" with nl keeps as_open, before "!" "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ";" | "}" | end, before "!" "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ~";" with nl
+mark as_split   = tokens "as" "?" without apart simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" "(" | "{" with nl keeps as_open, before "as" "?" without apart simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ";" | "}" | end, before "as" "?" without apart simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ~";" with nl
+mark as_q       = tokens "as" "?" without apart
+# A safe call's `?.`: lexed as its `?` and its `.`, as the lean parser reads a `?.` after a type
+# (`String?.f`, `x as T?.f`, `as?.`: `split_at`), and one leaf again where it is a safe call.
+mark qdot       = tokens "?" "." without apart
+# A `?` that touches the token before it: a nullable type's (decision 0635).
+mark nq         = tokens "?" without apart
+# A comparison's `>=`: lexed as its `>` and its `=`, as the lean parser reads a `>=` that closes
+# type arguments (`List<Int>= x`: `expect_gt`), and one leaf again where it is a comparison.
+mark ge         = tokens ">" "=" without apart
+# A name touching an integer (or `L`/`u`/`U`/`uL`/`UL` on the same line, since tree-sitter-kotlin's
+# `long_literal`/`unsigned_literal` are plain `seq`, not `token.immediate`): its suffix, else refused.
+mark sfx        = tokens integer_literal | hex_literal | bin_literal simple_identifier without apart, before integer_literal | hex_literal | bin_literal "L" | "u" | "U" | "uL" | "UL" without semi
+# A `{` after `)`, `else`, `do`, `try` or `finally`: where a control structure's body goes, a
+# block, not a lambda; after a call's arguments, the call's own lambda (the lean parser's
+# `call`), not another call's. Before the lambda's marks, which hold at the same token.
+mark blk        = tokens after ")" | "else" | "do" | "try" | "finally" | "->" "{"
+# A lambda with no parameters before its `->`.
+mark lam_bare   = tokens "{" "->"
+# A lambda's parameters, before its `->` (the lean parser's `lambda_params_end`): from the `{`,
+# the tokens parameters are made of, then a `->` where the brackets are closed. `(`, `[` and `<`
+# go one deeper and their closers one out, on one depth, as the lean parser counts them; a closer
+# at depth 0 ends the run. A `{` inside them is another lambda's: it ends the run, so an inner
+# lambda's `->` does not mark the outer `{`. It holds at `{ ->` too, as the lean parser's does;
+# `lam_bare`, a mark before it, is tested first and takes that.
+mark lam_params = tokens "{" (simple_identifier | backtick_name | "in" | "," | ":" | "." | "?" | "*" | "@" | "(" | ")" | "[" | "]" | "<" | ">" | "->")* nest ("(" | "[" | "<" to ")" | "]" | ">") "->"
+# The token marks that tier 2 tests alone, after the marks the code holds (decision 0407): no
+# bit of the code, no mask; each its tokens, read at the token as the lean parser peeks.
+# `(a)` or `[a]` at the start of a statement: tree-sitter-kotlin's LR(1) table reduces `a` to
+# `variable_declaration` inside `multi_variable_declaration` (`destructuring_declaration`)
+# on `)`/`]`, never `parenthesized_expression`/`collection_literal`. `a::b` at statement start
+# resolves to `navigation_expression` rather than `callable_reference`. Declared before `cref` so
+# `statement` checks it before `expression`'s `callable_reference`.
+mark paren_destr = tokens "(" simple_identifier | backtick_name ")", before "[" simple_identifier | backtick_name "]", before simple_identifier | backtick_name "::"
+# A modifier word where a declaration follows it, not a name.
+# An `@` that starts an annotated expression, as the lean parser's `declaration_ahead` finds no
+# declaration (Q342): from it, past annotations (their arguments counted, never a declaration's
+# hard keyword, a `{`, a `}`, a `;` or a use-site target's `:`), where the run's last token ends an annotation (a name, a
+# `)` or a `>`), a token that goes on no annotation and is no modifier and no declaration's word.
+# Where it does not hold, the `@` starts a declaration's modifiers. (`get` and `set` are an
+# accessor's only after a property, where this mark is not asked.)
+mark ann_expr   = tokens "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") ~("@" | "." | ":" | "(" | "<" | "::" | "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" | "fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "companion" | "constructor" | "init" | "enum"), unless before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") "get" | "set" "}" | ";" | end, unless before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") "get" | "set" ~";" with semi, unless before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") "get" "(" ")" "=" | "{" | ":", unless before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") "set" "(" (simple_identifier | backtick_name | "@" | ".")* nest ("(" to ")" whole) ending (simple_identifier | backtick_name) ")" "=" | "{" | ":", unless before "@" (~("fun" | "val" | "var" | "class" | "interface" | "object" | "typealias" | "{" | "}" | ";" | ":"))* nest ("(" to ")" whole) ending (simple_identifier | backtick_name | ")" | ">") "set" "(" (simple_identifier | backtick_name | "@" | ".")* nest ("(" to ")" whole) ending (simple_identifier | backtick_name) ":" (~(")"))* nest ("(" | "[" to ")" | "]" whole) ")" "=" | "{" | ":"
+mark decl_mod   = tokens after ~("." | "::") "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" | "fun" | "val" | "var" | "class" | "interface" | "object" | "companion" | "constructor" | "enum" | "typealias" | "@"
+mark decl_mod   = tokens after ~("." | "::") "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" "get" | "set" without semi
+# An annotation's use-site target (`@get:`), and a file annotation's `@` (`@file:`).
+mark use_site   = tokens after "@" "field" | "property" | "get" | "set" | "receiver" | "param" | "setparam" | "delegate" ":"
+mark file_at    = tokens "@" "file" ":"
+# Chained `<` comparisons (not valid Kotlin) and 5+ stacked prefix operators hit tree-sitter-kotlin's
+# GLR version cap (`MAX_VERSION_COUNT`) on `<` conflicts; refuse them so they fall back to tree-sitter.
+# Exclude a `<` that opens a generic call or generic navigation (`p < q<T>()`, `p < q<T>.z`).
+mark lt_chain    = tokens simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "(" | "[" | "{" | "!" | "-" | "+" | "++" | "--" | "this" | "super" | "null" | "true" | "false" | "@" | "::" (~(";" | "}" | ")" | "]" | ">" | "," | "&&" | "||" | "==" | "!=" | "===" | "!==" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "->" | "else" | "in" | "is" | "as") without semi)* "<",
+                   unless before simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "(" | "[" | "{" | "!" | "-" | "+" | "++" | "--" | "this" | "super" | "null" | "true" | "false" | "@" | "::" (~(";" | "}" | ")" | "]" | ">" | "<" | "," | "&&" | "||" | "==" | "!=" | "===" | "!==" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "->" | "else" | "in" | "is" | "as") without semi)* "<" (simple_identifier | backtick_name | "in" | "," | "." | "?" | "*" | "@" | ":" | "->" | "&" | "(" | ")" | "[" | "]" | "<" | ">")* nest ("<" to ">") ("(" to ")") ">" "(" | "{" | "." | "?."
+mark deep_prefix = tokens "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--", before simple_identifier "::" simple_identifier | backtick_name | "class" end
+# A list's trailing comma, before its closer.
+mark trail      = tokens "," ")" | ">" | "]" | "}" | "->"
+# An import's `.` before its `*`, where the name's loop of `.`s stops.
+mark wild       = tokens "." "*"
+# An object literal's `object`, before its `:` or `{`, not a companion's: an expression, where a
+# statement's `object` declares one.
+mark obj_lit    = tokens after ~"companion" "object" ":" | "{"
+# An enum's `, ;` and `; }` (decision 0635): one mark, at a `,` and at a `;`, as the program holds 64
+# marks at most.
+mark enum_k     = tokens "," ";", before ";" "}", before "{" ";" "}"
+# A `when` entry with a guard: an `if` before its `->`, brackets whole (decision 0634).
+mark w_guard    = tokens simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "is" | "in" | "!" | "-" | "+" | "this" | "super" | "null" | "true" | "false" | "@" | "::" (~("->" | "if" | ";"))* nest ("(" | "[" | "{" to ")" | "]" | "}" whole) "if"
+# `fun (` where a statement starts: an anonymous function, no declaration, as the lean parser's
+# `declaration_ahead` (decision 0634); and a `fun` after a token only an expression follows (no
+# statement starts there), with a receiver too.
+mark anon_fn    = tokens "fun" "("
+mark anon_fn    = tokens after "=" | "(" | "[" | "," | ":" | "return" | "throw" | "?:" | "||" | "&&" | "==" | "!=" | "+=" | "-=" "fun"
+# `suspend fun (`: an anonymous function's modifier. (`suspend fun A.()` in an expression, which
+# the lean parser reads as one, is refused: at a statement's start it is a declaration's.)
+mark anon_sfn   = tokens "suspend" "fun" "("
+# A function type's receiver's `.`: a `(` after it (no expression has `.(`).
+mark ft_dot_at  = tokens "." "("
+# A `<` that opens type arguments in an expression (the lean parser's `type_args_end`): the tokens
+# from it are a type's (names, `, . ? * @ : -> ( ) [ ] < >`) up to a `>` that `(`, `{`, `.`, `?.`
+# or `::` follows, whatever is before it or between (decision 0633: `a < b > (c)` is a call, as
+# the lean parser reads it). In a type it opens type arguments or parameters anyway, which take
+# it. Where no rule takes it, the file is refused.
+# The run counts `<` `>` and `(` `)` as the lean parser does: the `>` is the one whose depth closes
+# the `<`, and a `)` with no `(` ends the run.
+mark generic    = tokens "<" (simple_identifier | backtick_name | "in" | "," | "." | "?" | "*" | "@" | ":" | "->" | "&" | "(" | ")" | "[" | "]" | "<" | ">")* nest ("<" to ">") ("(" to ")") ">" "(" | "{"
+# The same, a navigation after the type arguments (`a<B>.c`, `a<B>?.c`, `a<B>::c`): the lean
+# parser's `generic_suffix` reads them as a navigation's suffix (decision 0634).
+mark gen_nav    = tokens "<" (simple_identifier | backtick_name | "in" | "," | "." | "?" | "*" | "@" | ":" | "->" | "&" | "(" | ")" | "[" | "]" | "<" | ">")* nest ("<" to ">") ("(" to ")") ">" "." | "::" | "?"
+# A function type's `(`: its `)` (the lean parser's `paren_end`) before `->`, as the lean
+# parser's `ty_core` reads it; another `(` in a type is a parenthesized type's.
+mark fn_paren   = tokens "(" (simple_identifier | backtick_name | "in" | "," | "." | "?" | "*" | "@" | ":" | "->" | "(" | ")" | "[" | "]" | "<" | ">")* nest ("(" to ")") ("<" to ">") ")" "->"
+# A parenthesized type before `&` (`(A) & B`): the lean parser's `parenthesized_user_type`.
+mark paren_amp  = tokens "(" (simple_identifier | backtick_name | "in" | "," | "." | "?" | "*" | "@" | ":" | "->" | "&" | "(" | ")" | "[" | "]" | "<" | ">")* nest ("(" to ")") ("<" to ">") ")" "&"
+# `suspend` before a type (a name, `(` or `@`): a type modifier, as the lean parser's
+# `type_modifiers_ahead` reads it.
+mark ty_susp    = tokens "suspend" simple_identifier | backtick_name | "(" | "@"
+# A delegation specifier's `suspend`, before a function type (the lean parser's
+# `delegation_specifiers`): the specifier's own leaf.
+mark ds_susp    = tokens "suspend" simple_identifier | backtick_name | "("
+# A function parameter's modifier: `vararg`, `noinline` or `crossinline` a name or `@` follows
+# (the lean parser's `parameter_modifiers_ahead(true)`); else the word is the parameter's name.
+# An `import` on the line of the header before it: the lean lexer's `asi` ends the header there
+# with a semicolon of no width.
+mark imp_same   = tokens "import" without semi
+mark pm         = tokens "vararg" | "noinline" | "crossinline" simple_identifier | backtick_name | "@"
+# A type parameter's `reified` a name, `@`, `in` or `out` follows (the lean parser's
+# `type_parameter_modifiers_ahead`); else the word is the parameter's name.
+mark tpm        = tokens "reified" simple_identifier | backtick_name | "@" | "in" | "out"
+# A class parameter's modifier: any modifier a name, `@` or another word follows (the lean
+# parser's `parameter_modifiers_ahead(false)`).
+mark cp_mod     = tokens "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual" simple_identifier | backtick_name | "@" | "val" | "var" | "public" | "private" | "internal" | "protected" | "abstract" | "final" | "open" | "override" | "lateinit" | "const" | "sealed" | "annotation" | "data" | "inner" | "value" | "tailrec" | "operator" | "infix" | "inline" | "external" | "suspend" | "vararg" | "noinline" | "crossinline" | "expect" | "actual"
+# A name before `::`, but `this` (a hard keyword, as every one): a callable reference's receiver.
+mark cref       = tokens simple_identifier "::"
+# A name and `=` (or an assignment's operator): an assignment to it, or a named argument; and a
+# name and `:`, a function type's named parameter (`(url: String) -> Unit`). A `!` after a line break
+# before `in` or `is`: a `when` entry's negated test.
+mark named      = tokens simple_identifier | backtick_name "=" | "*=" | "/=" | "%=" | ":", before simple_identifier | backtick_name "+=" | "-=" without semi, before "!" with semi "in" | "is", unless before "package"
+# An enum class's `enum`, a soft word elsewhere.
+mark enum_class = tokens "enum" "class"
+# `fun interface`: a class's, as the lean parser's `declaration_ahead` reads `fun` before
+# `interface`.
+mark fun_iface  = tokens "fun" "interface"
+# A function type's receiver's first name: names, dots and type arguments from it to a `.`
+# before a `(`; not `suspend`, and not after a `.`, `<` or `>`.
+mark fn_recv    = tokens after ~("." | "<" | ">") simple_identifier (simple_identifier | "." | "<" | ">")* "." "(", unless before "suspend"
+# A property's accessor: its `get` or `set` where a declaration's rest comes, after its modifiers and
+# annotations, as the lean parser's `declaration_ahead` asks `accessor_ahead` at the token
+# (decision 0635): alone where its line ends (a `;`, a `}`, the file's end, or a token after a line
+# break that ends the statement); a getter's `()`, or a setter's one parameter (its annotations and
+# modifiers, a name, maybe a type), before a `=`, a `{` or a `:`. `get(a)`, `set(a, b)` and
+# `get + 1` are expressions.
+mark acc        = tokens "get" | "set" "}" | ";" | end, before "get" | "set" ~";" with semi, before "get" "(" ")" "=" | "{" | ":", before "set" "(" (simple_identifier | backtick_name | "@" | ".")* nest ("(" to ")" whole) ending (simple_identifier | backtick_name) ")" "=" | "{" | ":", before "set" "(" (simple_identifier | backtick_name | "@" | ".")* nest ("(" to ")" whole) ending (simple_identifier | backtick_name) ":" (~(")"))* nest ("(" | "[" to ")" | "]" whole) ")" "=" | "{" | ":"
+# A declaration's receiver, as the lean parser's `receiver_end` reads it from the token after
+# `fun`, `val` or `var` and the type parameters: a run of the type's tokens to a `.` and a name
+# that no `.`, type argument or `,` follows; but a delegated property's name (`val x by a.b`), and
+# a receiver with a `.` among its type arguments, which the lean parser's `receiver_end` refuses.
+# The rule asks it where the receiver may come. A nullable receiver (`String?.f`) is its `?`
+# and its `.` (`qdot`).
+mark recv       = tokens simple_identifier | backtick_name (simple_identifier | backtick_name | "in" | "." | "<" | ">" | "," | "?" | "*")* "." simple_identifier | backtick_name ~("." | "<" | ">" | ","), unless before simple_identifier | backtick_name "by", unless before simple_identifier | backtick_name (simple_identifier | backtick_name | "." | ",")* "<" (simple_identifier | backtick_name | "in" | "," | "?" | "*" | "->" | ":" | "@" | "<")* "."
+# A receiver's `.` that is not its last: another `.`, a type argument or a `,` follows its name.
+# The receiver's loop of names goes on there.
+mark dotted     = tokens "." simple_identifier | backtick_name "." | "<" | ">" | ","
+
+tree kotlin {
+  node source_file whole padded = (file_at file_annotation semi)* [package_header] [import_list] (statement (semi | ';'))*
+  # A name: a word, or a soft keyword, which tree-sitter keeps as a leaf under the name's node.
+  # `file` is a keyword for `@file:` alone: as a name, the lean parser's plain one (no word leaf).
+  choice name           = simple_identifier | backtick_name as simple_identifier | soft_name | 'file' as simple_identifier | 'out' as simple_identifier | 'by' as simple_identifier
+  node soft_name        = retag simple_identifier soft_word
+  choice type_name      = simple_identifier as type_identifier | backtick_name as type_identifier | soft_type_name | 'file' as type_identifier
+  node soft_type_name   = retag type_identifier soft_word
+  choice soft_word      = 'constructor' | 'expect' | 'data' | 'inner' | 'value' | 'actual' | 'set' | 'get' | 'override' | 'suspend' | annotation_keyword | 'sealed' | 'lateinit' | 'tailrec' | 'operator' | 'infix' | 'inline' | 'external' | 'public' | 'private' | 'internal' | 'protected' | 'abstract' | 'final' | 'open' | 'const' | 'vararg' | 'noinline' | 'crossinline' | 'reified' | 'field' | 'property' | 'receiver' | 'param' | 'setparam' | 'delegate' | 'companion' | 'init' | 'dynamic' | 'where' | 'catch' | 'finally' | 'enum'
+  node package_header   = 'package' identifier (semi | ';' | imp_same)
+  node identifier       = name ('.' name)*
+  node import_list      = import_header+
+  node import_header    = 'import' import_identifier [wild '.' '*' as wildcard_import | import_alias] (semi | ';' | imp_same)
+  node import_identifier = retag identifier name ('.' name)*
+  node import_alias     = 'as' type_name
+
+  # --- Statements --------------------------------------------------------------------------------
+
+  choice statement nested = paren_destr refused | declaration | lab_loop label (for_statement | while_statement | do_while_statement) | for_statement | while_statement | do_while_statement | assignment | ann_expr stmt_prefix [assign_tail] | expression [assign_tail]
+  # At statement start, chained annotations (`@a @b x`) reduce through `_statement_annotation` in
+  # tree-sitter-kotlin rather than nested `prefix_expression`; refuse them here while still
+  # allowing nested annotated expressions inside non-statement expressions (`val x = @A @B g()`).
+  node stmt_prefix      = retag prefix_expression annotation (ann_expr refused | '@' refused | expression)
+  # Statements in a block: a line break between them, and before the `}` if it likes.
+  node statements nested = statement (semi statement | ';' [statement])* [semi_close]
+  choice block          = '{' [statements] '}'
+  node control_structure_body = blk block | statement
+  node for_statement    = 'for' '(' (variable_declaration | multi_variable_declaration) 'in' expression ')' [control_structure_body]
+  node while_statement  = 'while' '(' expression ')' control_structure_body
+  node do_while_statement = 'do' control_structure_body 'while' '(' expression ')'
+  # `x = …`: the name the assignment's target.
+  node assignment       = named directly_assignable_expression assignment_operator expression
+  node directly_assignable_expression = name
+  choice assignment_operator = '=' | '+=' | '-=' | '*=' | '/=' | '%='
+  # `a.b = …`, `a[i] += …`: the navigations and indexings read so far, the target's, flat.
+  # First check the expression's root kind (`assignable_root`) so non-assignable expressions
+  # such as `infix_expression` (`a b c = 1`) are refused before `root as` retags the root.
+  choice assign_tail    = reread assignable_root wrap assignment _ reread assignable assignment_operator expression
+  reading assignable_root = keep navigation_expression indexing_expression postfix_expression parenthesized_expression simple_identifier soft_name
+  reading assignable    = root as directly_assignable_expression, navigation_expression gone, indexing_expression gone, postfix_expression gone,
+                          keep simple_identifier soft_name navigation_suffix indexing_suffix call_expression parenthesized_expression this_expression '!!' '++' '--'
+
+  # --- Declarations ------------------------------------------------------------------------------
+
+  # A declaration's node is opened at its first token: its modifiers' or its keyword's.
+  node declaration nested = [modifiers] declaration_rest
+  choice declaration_rest = retag class_declaration class_rest | retag function_declaration function_rest
+                          | retag property_declaration property_rest | retag object_declaration object_rest
+                          | retag type_alias alias_rest
+                          # An accessor wherever a declaration may come, as the lean parser's
+                          # `declaration_ahead` reads it: in a class body, and alone at a
+                          # statement's level (a property's on the line after).
+                          | acc accessor
+  choice alias_rest     = 'typealias' type_name [type_parameters] '=' type
+  choice function_rest  = 'fun' [type_parameters] [receiver] name function_value_parameters [':' type] [type_constraints] [function_body]
+  choice property_rest  = binding_pattern_kind [type_parameters] [receiver] (variable_declaration | multi_variable_declaration) [type_constraints] ['=' expression | [by_lf] property_delegate | getter_inline]
+  node property_delegate = 'by' expression
+  choice class_rest     = ('class' | 'interface') type_name [type_parameters] [head_ctor] [primary_constructor] [':' delegation_specifier (',' delegation_specifier)*] [type_constraints] [class_body]
+                        | fun_iface 'fun' 'interface' type_name [type_parameters] [head_ctor] [primary_constructor] [':' delegation_specifier (',' delegation_specifier)*] [class_body]
+                        | enum_class 'enum' 'class' type_name [type_parameters] [head_ctor] [primary_constructor] [':' delegation_specifier (',' delegation_specifier)*] [enum_class_body]
+  # An enum's entries, `,` between them, a line break where one may come; then after a `;`, the
+  # members.
+  # The `;` after the entries and the `}` are leaves of the lean tape where tree-sitter's automaton
+  # keeps them (decision 0635): a `;` before the `}` (`enum_k`), or after a trailing comma
+  # (`enum_k`), which is kept too; the `}` where no member follows the `;`.
+  node enum_class_body  = enum_k enum_empty | '{' [enum_entry (',' [semi] enum_entry)*] (trail_brace | enum_k (enum_comma | enum_tail) | [semi_close] [';' [semi] (class_member member_end)*] '}')
+  choice enum_comma     = ',' [semi] enum_tail
+  choice enum_tail      = ';' [semi] (enum_members | enum_end)
+  choice enum_members   = class_member member_end (class_member member_end)* '}'
+  choice enum_end       = [semi_close] '}'
+  # `{ ; }`: each a leaf.
+  choice enum_empty     = '{' ';' [semi] [semi_close] '}'
+  node enum_entry       = name [value_arguments] [class_body]
+  choice object_rest    = 'object' (semi refused | type_name [':' delegation_specifier (',' delegation_specifier)*] [class_body])
+  node binding_pattern_kind = 'val' | 'var'
+  node variable_declaration = name [':' type]
+  # `(` is a leaf of the lean tape, `)` none.
+  node multi_variable_declaration = '(' variable_declaration (',' variable_declaration)* ')'
+  node function_value_parameters = '(' [function_value_parameter (',' function_value_parameter)*] (trail_paren | ')')
+  choice function_value_parameter = [parameter_modifiers] parameter ['=' expression]
+  node parameter        = name ':' type
+  node parameter_modifiers = (annotation | pm parameter_modifier)+
+  node function_body    = block | '=' expression
+  node primary_constructor = [[modifiers] 'constructor'] '(' [class_parameter (',' class_parameter)*] (trail_paren | ')')
+  node class_parameter  = [class_parameter_modifiers] [binding_pattern_kind] name ':' type ['=' expression]
+  # A delegate's expression takes no trailing lambda (`no_lambda`, the lean parser's): `class A : I by
+  # d {` ends it before the body's `{`. An object literal's specifiers are read so too. The flag
+  # is clear again inside parentheses, as the lean parser's `level` clears it.
+  flag no_lambda
+  # As the lean parser's `delegation_specifiers`: `suspend` and a type, a function type or a
+  # parenthesized one, a function type with a receiver, or a user type and its constructor's
+  # arguments; then a delegate.
+  node delegation_specifier = ds_head [wrap explicit_delegation _ [by_lf] 'by' with no_lambda expression]
+  choice ds_head        = ds_susp 'suspend' type | fn_paren function_type | parenthesized_type [wrap nullable_type _ (nq '?' as quest)+]
+                        | fn_recv recv_function_type | user_type [wrap constructor_invocation _ value_arguments]
+  # Each member ends with a semicolon (the lean parser's `members`): a line break's, a `;`, or the
+  # line break before the `}` (decision 0635).
+  node class_body       = '{' (class_member member_end)* '}'
+  choice member_end     = semi | ';' | semi_close
+  node class_member nested = [modifiers] member_rest
+  choice member_rest    = declaration_rest | retag companion_object companion_rest | retag anonymous_initializer init_rest
+                        | retag secondary_constructor ctor_rest
+  choice accessor       = retag getter getter_rest | retag setter setter_rest
+  node getter_inline nested = getter_retag
+  choice getter_retag   = retag getter getter_rest
+  choice getter_rest    = 'get' ['(' ')' [':' type] function_body]
+  choice setter_rest    = 'set' ['(' parameter_with_optional_type ')' [':' type] function_body]
+  node parameter_with_optional_type = [parameter_modifiers] name [':' type]
+  choice companion_rest = 'companion' 'object' [type_name] [':' delegation_specifier (',' delegation_specifier)*] [class_body]
+  choice init_rest      = 'init' block
+  choice ctor_rest      = 'constructor' function_value_parameters [':' constructor_delegation_call] [blk '{' [statements] '}']
+  node constructor_delegation_call = ('this' | 'super') value_arguments
+  node type_parameters  = [generic] [gen_nav] '<' type_parameter (',' type_parameter)* (trail_angle | '>')
+  node type_parameter   = [type_parameter_modifiers] type_name [':' type]
+  # `where T : A, U : B`, as the lean parser's `type_constraints`.
+  node type_constraints = 'where' type_constraint (',' type_constraint)*
+  node type_constraint  = (annotation)* type_name ':' type
+  node type_parameter_modifiers = (tpm reification_modifier | variance_modifier)+
+  node reification_modifier = 'reified'
+
+  # Modifiers: an annotation, or a word a declaration follows (`decl_mod`).
+  node modifiers        = (annotation | decl_mod modifier)+
+  node class_parameter_modifiers = retag modifiers (annotation | cp_mod modifier)+
+  choice modifier       = class_modifier | member_modifier | visibility_modifier | function_modifier | property_modifier | inheritance_modifier | parameter_modifier | platform_modifier
+  # `annotation`'s keyword is named apart from the `annotation` node (`annotation_keyword`, the anonymous `annotation`:
+  # `lean_kind`), as a kind's name finds the node's first.
+  node class_modifier   = 'sealed' | annotation_keyword | 'data' | 'inner' | 'value'
+  node member_modifier  = 'override' | 'lateinit'
+  node visibility_modifier = 'public' | 'private' | 'internal' | 'protected'
+  node function_modifier = 'tailrec' | 'operator' | 'infix' | 'inline' | 'external' | 'suspend'
+  node property_modifier = 'const'
+  node inheritance_modifier = 'abstract' | 'final' | 'open'
+  node parameter_modifier = 'vararg' | 'noinline' | 'crossinline'
+  node platform_modifier = 'expect' | 'actual'
+  # `@A`, `@A.B`, `@A(x)`: its arguments after the type, always.
+  # A line break after an annotation is no semicolon (`ann_lf`): the lean parser reads on to
+  # what it annotates.
+  node annotation nested = '@' [use_site use_site_target] user_type [wrap constructor_invocation _ value_arguments] [ann_lf]
+  node use_site_target  = ('field' | 'property' | 'get' | 'set' | 'receiver' | 'param' | 'setparam' | 'delegate') ':'
+  node file_annotation  = '@' 'file' ':' user_type [wrap constructor_invocation _ value_arguments]
+
+  # --- Types -------------------------------------------------------------------------------------
+
+  # A type, as the lean parser's `ty`: its modifiers (annotations, `suspend`), then a function
+  # type, a parenthesized one, a function type with a receiver, or a user type, the last two
+  # nullable.
+  choice type nested    = [type_modifiers] type_core
+  # After the type, `?`s or `&` and a user type, as the lean parser's `ty_core`.
+  choice type_core      = fn_paren function_type | paren_amp parenthesized_user_type not_null
+                        | parenthesized_type [wrap nullable_type _ (nq '?' as quest)+]
+                        | fn_recv recv_function_type | user_type [wrap nullable_type _ (nq '?' as quest)+ | not_null]
+  choice not_null       = wrap not_nullable_type _ '&' [type_modifiers] (parenthesized_user_type | user_type)
+  node parenthesized_user_type = '(' (parenthesized_user_type | user_type) ')'
+  node recv_function_type = retag function_type receiver: fn_receiver ft_dot_at '.' function_type_parameters '->' type
+  node fn_receiver      = retag receiver_type fn_receiver_type
+  # Its first name is no soft word, which `suspend` would be (a soft word's receiver is refused).
+  node fn_receiver_type = retag user_type fn_name [type_arguments] ('.' type_name [type_arguments])*
+  choice fn_name        = simple_identifier as type_identifier | backtick_name as type_identifier
+  node type_modifiers   = (annotation | ty_susp 'suspend')+
+  node parenthesized_type = '(' type ')'
+  choice receiver       = recv receiver: receiver_type '.'
+  node receiver_type    = recv_type [wrap nullable_type _ (nq '?' as quest)+]
+  node recv_type        = retag user_type type_name [type_arguments] (dotted '.' type_name [type_arguments])*
+  node user_type        = type_name [type_arguments] ('.' type_name [type_arguments])*
+  node type_arguments   = [generic] [gen_nav] '<' type_projection (',' type_projection)* (trail_angle | '>')
+  node type_projection  = [type_projection_modifiers] type | '*'
+  node type_projection_modifiers = variance_modifier+
+  node variance_modifier = 'in' | 'out'
+  node function_type    = function_type_parameters '->' type
+  node function_type_parameters = '(' [ft_parameter (',' ft_parameter)*] (trail_paren | ')')
+  choice ft_parameter   = named parameter | type
+
+  # --- Expressions -------------------------------------------------------------------------------
+
+  # By tree-sitter-kotlin's precedences, each operation around the left side so far: one loop, as
+  # the lean parser's `expr_in` (decision 0492). An operator's right operand takes every operator
+  # that binds tighter, so the loop never meets one after a looser one.
+  choice expression nested = unary_tight (gen_op | as_op | mul_op | add_op | range_op | infix_op | elvis_op | check_op | cmp_op | eq_op | conj_op | disj_op)*
+  # A generic call's type arguments after a tighter operator's operand: over the whole operation
+  # read so far (`a to f<T>()` is `call(infix(a, f), <T>())`, tree-sitter's GLR reading), then
+  # the postfix operations over it. Asked where a comparison may come, as the lean parser's
+  # `expr_in` asks it at `min <= COMPARISON`.
+  choice gen_op         = generic (wrap call_expression _ generic_suffix) (postfix_op | unless no_lambda lambda_call)*
+                        | gen_nav (wrap navigation_expression _ generic_nav) (postfix_op | unless no_lambda lambda_call)*
+  # Inside a comparison's right operand, `a<B>::c` parses as chained comparison `(a < B) > (::c)`
+  # in tree-sitter-kotlin, matching `kotlin_lean`'s `generic_suffix(_, in_comparison = true)`.
+  choice gen_op_cmp     = generic (wrap call_expression _ generic_suffix) (postfix_op | unless no_lambda lambda_call)*
+                        | gen_nav (wrap navigation_expression _ generic_nav_cmp) (postfix_op | unless no_lambda lambda_call)*
+  choice mul_op         = wrap multiplicative_expression _ ('*' | '/' | '%') as_operand
+  # The type after `as`: a user type. Split (`as_split`):
+  # its first name, then the navigations over the `as` expression; the loop reads the rest (a
+  # generic call, or the comparisons), as the lean parser's `split_type`.
+  choice as_op          = as_split as_head (wrap navigation_expression _ navigation_suffix)+
+                        | wrap as_expression _ (as_q 'as' merge 'as?' '?' | 'as') as_type
+  choice as_head        = wrap as_expression _ (as_q 'as' merge 'as?' '?' | 'as') as_name
+  node as_name          = retag user_type type_name
+  choice as_type        = [type_modifiers] as_core
+  choice as_core        = fn_paren function_type | paren_amp parenthesized_user_type not_null
+                        | parenthesized_type [wrap nullable_type _ (nq '?' as quest)+]
+                        | fn_recv recv_function_type | as_user_type [wrap nullable_type _ (nq '?' as quest)+ | not_null]
+  node as_user_type     = retag user_type type_name [type_arguments] ('.' type_name [type_arguments])*
+  choice as_operand nested = unary_tight (as_op)*
+  choice add_op         = wrap additive_expression _ ('+' | '-') add_operand
+  choice range_op       = wrap range_expression _ ('..' | '..<') range_operand
+  choice infix_op       = wrap infix_expression _ name infix_operand
+  choice elvis_op       = wrap elvis_expression _ '?:' elvis_operand
+  choice check_op       = is_split is_head (wrap navigation_expression _ navigation_suffix)+
+                        | wrap check_expression _ ['!'] ('in' check_operand | 'is' type)
+  choice is_head        = wrap check_expression _ ['!'] 'is' as_name
+  choice cmp_op         = wrap comparison_expression _ ('<' (lt_chain refused | cmp_operand) | (ge '>' merge '>=' '=' | '<=') (lt_chain refused | cmp_operand) | '>' (as_open split_operand | lt_chain refused | cmp_operand))
+  choice eq_op          = wrap equality_expression _ ('==' | '!=' | '===' | '!==') eq_operand
+  choice conj_op        = wrap conjunction_expression _ '&&' conj_operand
+  choice disj_op        = wrap disjunction_expression _ '||' disj_operand
+  # Each operator's right side: the operations that bind tighter, in one loop.
+  choice add_operand nested = unary_tight (as_op | mul_op)*
+  choice range_operand nested = unary_tight (as_op | mul_op | add_op)*
+  choice infix_operand nested = unary_tight (as_op | mul_op | add_op | range_op)*
+  choice elvis_operand nested = unary_tight (as_op | mul_op | add_op | range_op | infix_op)*
+  choice check_operand nested = unary_tight (as_op | mul_op | add_op | range_op | infix_op | elvis_op)*
+  choice cmp_operand nested = unary_tight (gen_op_cmp | as_op | mul_op | add_op | range_op | infix_op | elvis_op | check_op)*
+  # A split's operand (`as_split`): a comparison's, where a keyword no expression starts with is a
+  # name, first or an infix operation's (the lean parser's `kw_name`, at the operand's depth).
+  choice split_operand nested = (unary_tight | kw_name (postfix_op | unless no_lambda lambda_call)*) (gen_op_cmp | as_op | mul_op | add_op | range_op | infix_op | kw_infix_op | elvis_op | check_op)*
+  choice kw_infix_op    = wrap infix_expression _ kw_name infix_operand
+  choice eq_operand nested = unary_tight (gen_op | as_op | mul_op | add_op | range_op | infix_op | elvis_op | check_op | cmp_op)*
+  choice conj_operand nested = unary_tight (gen_op | as_op | mul_op | add_op | range_op | infix_op | elvis_op | check_op | cmp_op | eq_op)*
+  choice disj_operand nested = unary_tight (gen_op | as_op | mul_op | add_op | range_op | infix_op | elvis_op | check_op | cmp_op | eq_op | conj_op)*
+
+  # An operand: a prefix operation, or a primary and its postfix operations, as the lean parser's
+  # `unary` and `postfix`. No generic call: the operator loop reads it (`gen_op`).
+  choice unary_tight nested = deep_prefix refused | prefix_expression | primary_tight (postfix_op | unless no_lambda lambda_call)*
+  # A prefix operator's operand: the postfix operations, no generic call (the lean parser's
+  # `expr(PREFIX)`): the loop reads one over the prefix (`-h<T>()` is `call(prefix(-, h), <T>())`).
+  node prefix_expression = ('!' | '-' | '+' | '++' | '--') unary_tight | ann_expr annotation expression | label_at label expression | lab_lam label expression
+  choice postfix_op     = wrap call_expression _ call_suffix
+                        | wrap navigation_expression _ navigation_suffix
+                        | wrap indexing_expression _ indexing_suffix
+                        | wrap postfix_expression _ ('++' | '--' | '!!')
+  node call_suffix      = value_arguments [unless no_lambda (blk annotated_lambda)]
+  # A call by a trailing lambda alone (`f { }`): asked in the postfix loops, where the lean parser
+  # asks `T::LBrace if !self.no_lambda`.
+  choice lambda_call    = wrap call_expression _ lambda_suffix
+  node lambda_suffix    = retag call_suffix annotated_lambda
+  node annotated_lambda = [lab_lam label] lambda_literal
+  # A label: its name and `@`, one leaf (the lean parser's `label`).
+  choice label          = simple_identifier merge label '@'
+  node lambda_literal   = lam_bare lambda_bare_open [statements] '}'
+                        | lam_params '{' lambda_parameters '->' [statements] '}'
+                        | '{' [statements] '}'
+  # `{ ->`: not the tokens the grammar implies, so both are leaves.
+  choice lambda_bare_open = '{' '->'
+  node lambda_parameters = lambda_parameter (',' lambda_parameter)* [lam_trail]
+  choice lambda_parameter = variable_declaration | multi_variable_declaration [':' type]
+  node navigation_suffix = ('.' | qdot '?' merge '?.' '.' | '::') ('class' | name)
+  node indexing_suffix  = '[' expression (',' expression)* (trail_bracket | ']')
+  node value_arguments  = '(' [without no_lambda value_argument (',' without no_lambda value_argument)*] (trail_paren | ')')
+  node value_argument   = named name '=' expression | spread_expression | expression
+  node spread_expression = '*' expression
+
+  choice primary_tight nested = anon_sfn anonymous_function | anon_fn anonymous_function | name | obj_lit object_literal
+                        | number_literal | string_literal | character_literal | boolean_literal | 'null' as null_literal | this_expression
+                        | parenthesized_expression | jump_expression | if_expression | when_expression | try_expression | callable_reference
+                        | lambda_literal | super_expression | collection_literal
+  # A keyword the lean parser reads as a name in a split's operand (`kw_name`): one leaf.
+  choice kw_name        = 'for' as simple_identifier | 'while' as simple_identifier | 'do' as simple_identifier | 'class' as simple_identifier | 'interface' as simple_identifier | 'typealias' as simple_identifier | 'package' as simple_identifier
+  # `fun`, a receiver's types and `.`s, the parameters, a type and a body, as the lean parser's
+  # `anonymous_function`.
+  node anonymous_function = ['suspend'] 'fun' (type_name [type_arguments] '.')* function_value_parameters [':' type] [function_body]
+  node collection_literal = '[' expression (',' expression)* (trail_bracket | ']')
+  node callable_reference = [cref type_name] '::' ('class' | name)
+  # A navigation after type arguments: its suffix holds them, as the lean parser's `navigation`.
+  node generic_nav      = retag navigation_suffix type_arguments ('.' | qdot '?' merge '?.' '.' | '::') ('class' | name)
+  node generic_nav_cmp  = retag navigation_suffix type_arguments ('.' | qdot '?' merge '?.' '.' | '::' refused) ('class' | name)
+  node generic_suffix   = retag call_suffix type_arguments [as_open] (value_arguments [unless no_lambda (blk annotated_lambda)] | unless no_lambda annotated_lambda)
+  node boolean_literal  = 'true' | 'false'
+  node character_literal = "'" [character_escape_seq | uni_escape | char_content] "'"
+  node uni_escape       = retag character_escape_seq "\\u" uni_digits
+  # An integer and its suffix: the suffix's node wraps the integer, and keeps no leaf of it.
+  choice number_literal nested = real integer_literal as real_literal | sfx (integer_literal | hex_literal | bin_literal) (wrap long_literal _ 'L' | wrap unsigned_literal _ ('u' | 'U' | 'uL' | 'UL'))
+                        | integer_literal | hex_literal | bin_literal | real_literal
+  choice interp_id      = interpolated_identifier | soft_interp
+  node soft_interp      = retag interpolated_identifier interp_soft
+  choice interp_soft    = 'expect' | 'data' | 'inner' | 'value' | 'actual' | 'set' | 'get' | 'override' | 'suspend' | annotation_keyword | 'sealed' | 'lateinit' | 'tailrec' | 'operator' | 'infix' | 'inline' | 'external' | 'public' | 'private' | 'internal' | 'protected' | 'abstract' | 'final' | 'open' | 'const' | 'vararg' | 'noinline' | 'crossinline' | 'reified' | 'field' | 'property' | 'receiver' | 'param' | 'setparam' | 'delegate' | 'companion' | 'constructor' | 'init' | 'dynamic' | 'where' | 'catch' | 'finally' | 'enum' | 'out'
+  # A raw string's `""` after its first quote, and its closing run's quotes before its last
+  # three: implied, no leaves.
+  node string_literal   = [string_prefix] '"' (string_content | '""' | interpolation_identifier_start interp_id
+                          | interpolation_expression_start interpolated_expression interpolation_expression_end)* [esc_q | drop esc_qd] '"'
+  # A `\$` before the quote (`esc_q`, `esc_qd`), and the content of its piece before it (the node
+  # `drop` takes): no leaf, as the lean parser's reader writes none (decision 0636).
+  node interpolated_expression = expression
+  node this_expression  = this_label | 'this'
+  choice this_label     = this_at 'this' '@' type_name
+  node object_literal   = 'object' [':' with no_lambda delegation_specifier (',' with no_lambda delegation_specifier)*] [class_body]
+  node super_expression = 'super' ['<' refused]
+  node parenthesized_expression = '(' without no_lambda expression ')'
+  node jump_expression  = jump_at ('return' merge 'return@' '@' simple_identifier as label [expression]
+                                  | 'break' merge 'break@' '@' simple_identifier as label
+                                  | 'continue' merge 'continue@' '@' simple_identifier as label)
+                        | 'return' [expression] | 'throw' expression | 'break' | 'continue' 
+  # A `try`: its block's statements, its catches, its `finally`.
+  node try_expression   = 'try' blk '{' [statements] '}' (catch_block)* [finally_block]
+  node catch_block      = 'catch' '(' name ':' type ')' blk '{' [statements] '}'
+  node finally_block    = 'finally' blk '{' [statements] '}'
+  # A `when`: its subject, then its entries, each ended by a line break, a `;` or nothing (the
+  # lean parser's `semi`, tree-sitter's `optional(_semi)`: `{ else -> 1 }`).
+  # An entry holds the line break that ends it (tree-sitter's `when_entry` takes its `_semi`), so
+  # a comment before the break is the entry's.
+  node when_expression  = 'when' [when_subject blk] '{' (when_entry)* '}'
+  node when_subject     = '(' ['val' variable_declaration '='] expression ')'
+  node when_entry       = w_guard guarded_conditions '->' control_structure_body [semi | semi_close | ';']
+                        | (when_condition (',' when_condition)* [when_trail] | 'else') '->' control_structure_body [semi | semi_close | ';']
+  # An entry with a guard: its commas are leaves of the lean tape (tree-sitter's automaton implies
+  # none there), the trailing one too.
+  choice guarded_conditions = when_condition [guard_condition] (',' when_condition [guard_condition])* [when_trail]
+  node guard_condition  = 'if' expression
+  node when_condition   = named neg_test | range_test | type_test | expression
+  # One node from the `!`: a `range_test`, retagged a `type_test` at an `is`.
+  node neg_test         = retag range_test '!' ('in' expression | neg_is)
+  choice neg_is         = retag type_test 'is' type
+  node range_test       = 'in' expression
+  node type_test        = 'is' type
+  node if_expression    = 'if' '(' condition: expression ')' consequence: control_structure_body ['else' alternative: control_structure_body]
+  # An annotated `if` or `when`'s annotation. Its arguments are not optional: a `(` after the
+  # name could begin the operand too.
+
+  # A trailing comma: the lean parser leaves a list's tokens out only where they are the ones the
+  # grammar implies, so after one the `,` and the closer are leaves.
+  choice trail_paren    = trail ',' ')'
+  # A `when` entry's: its own choice, so that `when_entry`'s implied `,` is not this one.
+  choice when_trail     = trail ','
+  # A lambda's parameters': its own choice, so that `lambda_parameters`' implied `,` is not this
+  # one (the lean parser keeps the trailing comma's leaf).
+  choice lam_trail      = trail ','
+  choice trail_angle    = trail ',' '>'
+  choice trail_bracket  = trail ',' ']'
+  choice trail_brace    = trail ',' [semi_close] '}'
+
+  # --- The tokens the grammar implies: no leaf ---------------------------------------------------
+
+  implied package_header 'package' ';'
+  implied import_header 'import' '.' ';'
+  implied import_identifier '.'
+  implied import_alias 'as'
+  implied block '{' '}'
+  implied lambda_literal '{' '}'
+  implied lambda_parameters ','
+  implied for_statement 'for' '(' ')' 'in'
+  implied while_statement 'while' '(' ')'
+  implied do_while_statement 'do' 'while' '(' ')'
+  implied function_rest 'fun'
+  implied property_rest '='
+  implied class_rest ':' ','
+  implied enum_class_body '{' '}' ',' ';'
+  implied enum_members '}'
+  implied spread_expression '*'
+  implied object_rest 'object' ':' ','
+  implied object_literal ','
+  implied ctor_rest 'constructor' ':' '{' '}'
+  implied multi_variable_declaration ',' ')'
+  implied function_body '='
+  implied function_value_parameters '(' ')' ','
+  implied function_value_parameter '='
+  implied parameter ':'
+  implied type_constraints 'where' ','
+  implied type_constraint ':'
+  implied primary_constructor 'constructor' '(' ')' ','
+  implied class_parameter ':' '='
+  implied class_body '{' '}'
+  implied member_end ';'
+  implied source_file ';'
+  implied statements ';'
+  implied getter_rest '(' ')'
+  implied setter_rest 'set' '(' ')'
+  implied companion_rest 'companion' 'object' ':' ','
+  implied init_rest 'init'
+  implied type_parameters '<' '>' ','
+  implied user_type '.'
+  implied fn_receiver_type '.'
+  implied recv_type '.'
+  implied as_user_type '.'
+  implied type_arguments '<' '>' ','
+  implied function_type '->'
+  implied recv_function_type '.' '->'
+  implied function_type_parameters '(' ')' ','
+  implied elvis_op '?:'
+  implied conj_op '&&'
+  implied disj_op '||'
+  implied indexing_suffix '[' ']' ','
+  implied collection_literal '[' ']' ','
+  implied parenthesized_type '(' ')'
+  implied alias_rest 'typealias' '='
+  implied value_arguments '(' ')' ','
+  implied this_expression 'this'
+  implied this_label 'this' '@'
+  implied string_literal string_prefix '"' '""' esc_q esc_qd
+  implied character_literal "'" char_content
+  implied uni_escape uni_digits
+  implied number_literal 'L' 'u' 'U' 'uL' 'UL'
+  implied parenthesized_expression '(' ')'
+  implied if_expression 'if' '(' ')'
+  implied when_expression 'when' '{' '}'
+  implied property_delegate 'by'
+  implied delegation_specifier 'by'
+  implied try_expression 'try' '{' '}'
+  implied catch_block 'catch' '(' ':' ')' '{' '}'
+  implied finally_block 'finally' '{' '}'
+  implied when_subject '(' ')' 'val' '='
+  implied when_entry ',' 'else' ';'
+  implied callable_reference '::' 'class'
+  implied not_null '&'
+  implied guard_condition 'if'
+  implied anonymous_function '.'
+  implied parenthesized_user_type '(' ')'
+  # Every mark a rule takes is asked only where a rule takes it, as the lean parser asks each
+  # question where it branches (decision 0492). Not hidden: `generic`, where a `<` that opens type
+  # arguments no rule reads refuses the file.
+  hidden enum_k nq w_guard anon_fn anon_sfn as_open nl apart own_line this_at jump_at as_q as_split is_split qdot ge sfx recv dotted fn_recv semi ann_lf semi_close head_ctor named cref trail lt_chain deep_prefix paren_destr lam_params lam_bare blk use_site file_at real hi_id ann_expr decl_mod wild obj_lit ft_dot_at enum_class fun_iface acc by_lf fn_paren ty_susp ds_susp cp_mod pm tpm imp_same
+  extra line_comment multiline_comment
+}

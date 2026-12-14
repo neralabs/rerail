@@ -84,11 +84,11 @@ function hookChange(hook: SettingsBody["hook"]): Pick<MergeAssistSettingsChange,
   return { hook: hook === null ? null : { command: hook.command, timeoutSeconds: hook.timeoutSeconds ?? DEFAULT_HOOK_TIMEOUT_SECONDS } };
 }
 
-/** Turn Merge Assist on or off, then change the hook, answering the status after the last change. */
+/** Turn Merge Assist on or off, then change the hook, answering the status after the last change: a person's change. */
 async function applySettings(service: MergeAssistService, checkout: string, body: SettingsBody): Promise<MergeAssistStatus> {
-  const status = body.enabled === undefined ? null : await service.setEnabled(checkout, body.enabled);
+  const status = body.enabled === undefined ? null : await service.setEnabled(checkout, body.enabled, "person");
   if (status !== null && body.hook === undefined) return status;
-  return await service.updateSettings(checkout, hookChange(body.hook));
+  return await service.updateSettings(checkout, hookChange(body.hook), "person");
 }
 
 export const mergeAssistOperations: readonly Operation[] = [
@@ -115,7 +115,8 @@ export const mergeAssistOperations: readonly Operation[] = [
     output: mergeAssistStatusSchema,
     handler: async (stores, input, caller) => {
       const checkout = await checkoutOf(stores, input, caller, true);
-      return await answer(() => stores.mergeAssist().scan(checkout));
+      // A coding agent's scan records its checkout as a session's start does; a person's as `rerail start` does.
+      return await answer(() => stores.mergeAssist().scan(checkout, caller.kind === "agent" ? "automatic" : "person"));
     },
   }),
   defineOperation({
@@ -156,7 +157,7 @@ export const mergeAssistOperations: readonly Operation[] = [
     handler: async (stores, input, caller) => {
       peopleOnly(caller, "only a person dismisses an in-flight conflict, on the dashboard's Merge Assist page or with rerail merge-assist dismiss; tell them about it in one line");
       const checkout = await checkoutOf(stores, input, caller, true);
-      return await answer(() => stores.mergeAssist().dismissConflict(checkout, input.conflictId));
+      return await answer(() => stores.mergeAssist().dismissConflict(checkout, input.conflictId, "person"));
     },
   }),
 ];

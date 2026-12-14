@@ -55,7 +55,7 @@ fn oracle() {
                         use std::io::Write;
                         let at = match r {
                             crate::Refusal::Lex(a) | crate::Refusal::Parse(a) => a as usize,
-                            crate::Refusal::TooLarge => 0,
+                            crate::Refusal::TooLarge | crate::Refusal::Stopped(_) => 0,
                         };
                         let near = String::from_utf8_lossy(&src[at.saturating_sub(30).min(src.len())..(at + 10).min(src.len())]).replace(['\n', '\t'], "~");
                         writeln!(out, "{}\trefused {:?}\t{} from the end: {near}", p.file_name().unwrap().to_string_lossy(), std::mem::discriminant(&r), src.len().saturating_sub(at)).unwrap();
@@ -84,7 +84,7 @@ fn oracle() {
                 refused += 1;
                 let at = match r {
                     crate::Refusal::Lex(a) | crate::Refusal::Parse(a) => a as usize,
-                    crate::Refusal::TooLarge => 0,
+                    crate::Refusal::TooLarge | crate::Refusal::Stopped(_) => 0,
                 };
                 let line_start = src[..at.min(src.len())].iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1);
                 let line_end = src[at.min(src.len())..].iter().position(|&c| c == b'\n').map_or(src.len(), |i| at + i);

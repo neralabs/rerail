@@ -1,0 +1,1 @@
+switch (x) { case A -> r -> r.m; case B, C -> (r) -> s -> t; case D -> r -> { }; };

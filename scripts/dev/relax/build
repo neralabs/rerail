@@ -4,21 +4,34 @@
 # run shares sealed crates' code under RELAX_SHARED_OPEN=1; a stubbed build script is a script,
 # not a hard link of Relax; a closure built in a closure no longer fails E0310 behind an impl
 # Trait capturing two lifetimes; a build script's rerun key holds the native outputs it reaches,
-# not the receipt's path, so an engine edit reruns no other script: see the patch). rerail.patch is the fork's commits, kept on
-# the `rerail` branch of a private fork of makepad/relax (git diff of the std commit to the last). It installs to ~/.local/share/rerail-relax, outside
+# not the receipt's path, so an engine edit reruns no other script; a cast whose source referent
+# is open is first a coercion, as rustc's; NEON's vqtbx1q; `relax check` takes the substituted smallvec's
+# `smallvec!` as the built-in it is, so a glob of its import is no E0659; edition 2024's
+# `#[unsafe(link_section = ..)]` places an item, so a crate's load hooks run: see the patch). rerail.patch is the fork's commits, kept on
+# the `rerail` branch of neralabs/relax (private) (git diff of the std commit to the last). It installs to ~/.local/share/rerail-relax, outside
 # every worktree:
 #
 #   v/<version>/   the patched source tree of one version, never changed once built. The binary
 #                  reads its std from the tree it was built from, so no RELAX_STD is needed.
 #   bin/relax      the binary of the current version
+#   bin/relax-linux  the same version for the farm's aarch64 Linux hosts (built here with
+#                  scripts/build/farm/cargo-linux, once its sysroot is copied; live-test-remote
+#                  sends it to a Linux host)
 #   src            a link to the current version's tree (scripts/dev/live-test-remote sends its std)
 #
 # A version is COMMIT and the patches' hash. While a Relax session of the installed binary runs,
 # the new version is built but not switched to (a running session re-executes bin/relax and reads
 # std from src): run this again once they end, or pass --now.
+#
+# Every worktree shares the one installed Relax, so a checkout switches it only to patches newer
+# than the installed ones: SERIAL, one more with every change of std.patch or rerail.patch. A
+# checkout with a lower SERIAL (a branch behind the hub), or the same one and other patches (two
+# branches that changed them apart), builds its version but leaves the installed one; merge the
+# patches, bump SERIAL, and build again. The version built is still run as v/<version>/relax.
 # Usage: scripts/dev/relax/build [--now]
 set -eu
 COMMIT=5b2d68c26a51a24376eb367f052b913e57fd3db9
+SERIAL=25
 now=
 [ "${1:-}" = "--now" ] && now=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -46,6 +59,15 @@ if [ ! -f "$tree/.built" ]; then
   "$here/../clean-target" "$cache/target" | tail -1
   touch "$tree/.built"
 fi
+# The Linux binary of the version, when the farm's Linux sysroot is here (a tree built before
+# it was gets it now; without the sysroot there is none, and Linux hosts take no Relax run).
+linux_sysroot=$HOME/Library/Caches/rerail-farm/sysroot/aarch64-unknown-linux-gnu
+if [ ! -f "$tree/relax-linux" ] && [ -e "$linux_sysroot/lib/aarch64-linux-gnu/libc.so.6" ]; then
+  (cd "$tree" && PATH=$HOME/.cargo/bin:$PATH RUSTC_WRAPPER= RERAIL_FARM_QUIET=1 nice -n 19 "$here/../../build/farm/cargo-linux" build -q --release \
+    -p relax-runner --bin relax --target-dir "$cache/target")
+  install -m 0755 "$cache/target/aarch64-unknown-linux-gnu/release/relax" "$tree/relax-linux"
+fi
+linux_current() { [ ! -f "$tree/relax-linux" ] || cmp -s "$tree/relax-linux" "$share/bin/relax-linux"; }
 # Versions pile up (about 110 MB each, one per change of a patch): kept are the installed one,
 # the newest other (to go back to), and any a process runs from (its binary or std under it).
 # A version is rebuilt exactly from COMMIT and the patches, so nothing else is lost. Not
@@ -63,10 +85,25 @@ prune_versions() {
   done
   git --git-dir="$repo" worktree prune
 }
-if [ "$(readlink "$share/src" 2>/dev/null)" = "$tree" ] && cmp -s "$tree/relax" "$share/bin/relax"; then
+record_serial() {
+  echo "$SERIAL" > "$share/serial.tmp" && mv "$share/serial.tmp" "$share/serial"
+  echo "$(cd "$here/../../.." && pwd)" > "$share/serial-from"
+}
+if [ "$(readlink "$share/src" 2>/dev/null)" = "$tree" ] && cmp -s "$tree/relax" "$share/bin/relax" && linux_current; then
+  [ "$(cat "$share/serial" 2>/dev/null || echo 0)" -lt "$SERIAL" ] && record_serial
   prune_versions
   echo "relax: $share/bin/relax is version $version"
   exit 0
+fi
+# Only to newer patches (SERIAL, above). An installed version with no serial came from a script
+# before it: any serial is newer.
+installed=$(basename "$(readlink "$share/src" 2>/dev/null)" 2>/dev/null || true)
+installed_serial=$(cat "$share/serial" 2>/dev/null || echo 0)
+if [ -n "$installed" ] && [ "$installed" != "$version" ] && [ "$SERIAL" -le "$installed_serial" ]; then
+  echo "relax: version $version (patches' SERIAL $SERIAL) is built ($tree/relax), not switched to: the installed" >&2
+  echo "       $installed has SERIAL $installed_serial (from $(cat "$share/serial-from" 2>/dev/null || echo '?'))." >&2
+  echo "       Merge its scripts/dev/relax patches into this checkout's, bump SERIAL, and build again." >&2
+  exit 76
 fi
 running=$(pgrep -f "$share/bin/relax" || true)
 if [ -n "$running" ] && [ -z "$now" ]; then
@@ -76,8 +113,12 @@ if [ -n "$running" ] && [ -z "$now" ]; then
 fi
 install -m 0755 "$tree/relax" "$share/bin/relax.tmp"
 mv "$share/bin/relax.tmp" "$share/bin/relax"
+if [ -f "$tree/relax-linux" ]; then
+  install -m 0755 "$tree/relax-linux" "$share/bin/relax-linux.tmp" && mv "$share/bin/relax-linux.tmp" "$share/bin/relax-linux"
+fi
 # The checkout an earlier version of this script made at src: kept beside, never removed here.
 if [ -d "$share/src" ] && [ ! -L "$share/src" ]; then mv "$share/src" "$share/v/old-src"; fi
 ln -sfh "$tree" "$share/src"
+record_serial
 prune_versions
 echo "relax: $share/bin/relax is version $version (std: $tree/libs/relax/compiler/std)"

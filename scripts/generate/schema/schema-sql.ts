@@ -3,6 +3,9 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateSQLiteDrizzleJson, generateSQLiteMigration } from "drizzle-kit/api";
 import {
+  analysisScopeGeneration,
+  analysisScopeReleaseProbes,
+  analysisScopeReleases,
   events,
   presentationPreferences,
   repositoryAudits,
@@ -21,6 +24,7 @@ import {
   ruleSettings,
   schemaMigrations,
   libraryRules,
+  checkoutRuleFiles,
   ruleApprovals,
   ruleCatalogIdentities,
   rules,
@@ -35,6 +39,8 @@ import {
   auditViolationsStaging,
   ruleViolationRollup,
   mergeAssistState,
+  auditClaimants,
+  provenanceClaims,
 } from "../../../src/engine/index.js";
 
 export const SCHEMA_SQL_PATH = resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..", "src", "engine", "storage", "schema-sql.generated.ts");
@@ -56,6 +62,8 @@ export async function renderRerailSchemaStatements(): Promise<string[]> {
   auditRuleProvenances,
   auditRuleProvenanceStep,
   auditResultPages: auditResultPages,
+  auditClaimants,
+  provenanceClaims,
   auditViolations,
   auditViolationsStaging,
   ruleViolationRollup,
@@ -71,10 +79,14 @@ export async function renderRerailSchemaStatements(): Promise<string[]> {
   ruleCatalogIdentities,
   repositories,
   checkouts,
+  analysisScopeReleases,
+  analysisScopeReleaseProbes,
+  analysisScopeGeneration,
   setupReviews,
   ruleAttachments,
   ruleSettings,
   libraryRules,
+  checkoutRuleFiles,
   ruleApprovals,
   mergeAssistState,
   schemaMigrations,

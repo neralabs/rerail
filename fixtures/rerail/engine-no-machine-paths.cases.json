@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_exec/src/a_tests.rs",
+      "content": "fn f() {\n    let _p = \"/Users/jdoe/orca/out\";\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_exec/src/a_tests.rs",
+      "content": "fn f() {\n    let _r = std::env::temp_dir().join(\"rerail-laws\");\n}\n"
+    }
+  ]
+}

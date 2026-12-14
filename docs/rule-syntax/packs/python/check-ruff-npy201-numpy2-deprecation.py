@@ -1,4 +1,5 @@
-"""Checks that ruff-npy201-numpy2-deprecation.members.rerail round-trips: rebuilding each clause's names, NEW
+"""Checks that packs/python/rules/lib/ruff-npy201-numpy2-deprecation.members.rerail round-trips against the JSON (the
+original originals/ruff-npy201-numpy2-deprecation.json): rebuilding each clause's names, NEW
 transform (the replacement's last segment), fallback exemption and message from the table gives the JSON's; and
 the shared fallback list is the set of replacements."""
 import importlib.util, json, os, re

@@ -25,24 +25,25 @@ fn oracle() {
     // Beside the differences, `<diffs>.snippet`: a text read on each run, its tape (or refusal and
     // the text there) written to `<diffs>.snippet.out`, for a construct's quick check.
     if let Some(d) = &diffs_path
-        && let Ok(text) = std::fs::read_to_string(format!("{d}.snippet")) {
-            // Texts apart by `----` lines, each read on its own.
-            let mut out = String::new();
-            for one in text.split("\n----\n") {
-                out += &format!("==== {}\n", one.lines().next().unwrap_or(""));
-                match tape(one.as_bytes(), "") {
-                    Ok(t) => out += &tape_text(&t),
-                    Err(r) => {
-                        let at = match r {
-                            crate::Refusal::Parse(p) | crate::Refusal::Lex(p) => p as usize,
-                            _ => 0,
-                        };
-                        out += &format!("refused {r:?} at {:?}\n", &one[at.min(one.len())..]);
-                    }
+        && let Ok(text) = std::fs::read_to_string(format!("{d}.snippet"))
+    {
+        // Texts apart by `----` lines, each read on its own.
+        let mut out = String::new();
+        for one in text.split("\n----\n") {
+            out += &format!("==== {}\n", one.lines().next().unwrap_or(""));
+            match tape(one.as_bytes(), "") {
+                Ok(t) => out += &tape_text(&t),
+                Err(r) => {
+                    let at = match r {
+                        crate::Refusal::Parse(p) | crate::Refusal::Lex(p) => p as usize,
+                        _ => 0,
+                    };
+                    out += &format!("refused {r:?} at {:?}\n", &one[at.min(one.len())..]);
                 }
             }
-            std::fs::write(format!("{d}.snippet.out"), out).unwrap();
         }
+        std::fs::write(format!("{d}.snippet.out"), out).unwrap();
+    }
     let mut diffs = diffs_path.map(|p| std::fs::File::create(p).unwrap());
     // With `RERAIL_C_ONLY`, the oracle files whose names are in it (comma-separated) alone.
     let only: Option<Vec<String>> = std::env::var("RERAIL_C_ONLY").ok().filter(|s| !s.is_empty()).map(|s| s.split(',').map(str::to_owned).collect());
@@ -84,7 +85,7 @@ fn oracle() {
                         use std::io::Write;
                         let at = match r {
                             crate::Refusal::Lex(a) | crate::Refusal::Parse(a) => a as usize,
-                            crate::Refusal::TooLarge => 0,
+                            crate::Refusal::TooLarge | crate::Refusal::Stopped(_) => 0,
                         };
                         let near = String::from_utf8_lossy(&src[at.saturating_sub(30).min(src.len())..(at + 10).min(src.len())]).replace(['\n', '\t'], "~");
                         writeln!(out, "{}\trefused {:?}\t{} from the end: {near}", p.file_name().unwrap().to_string_lossy(), std::mem::discriminant(&r), src.len().saturating_sub(at)).unwrap();
@@ -113,7 +114,7 @@ fn oracle() {
                 refused += 1;
                 let at = match r {
                     crate::Refusal::Lex(a) | crate::Refusal::Parse(a) => a as usize,
-                    crate::Refusal::TooLarge => 0,
+                    crate::Refusal::TooLarge | crate::Refusal::Stopped(_) => 0,
                 };
                 let at = at.min(src.len());
                 let near = |a: usize, b: usize| String::from_utf8_lossy(&src[a..b]).replace('\n', "~");

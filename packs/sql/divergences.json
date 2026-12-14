@@ -56,14 +56,6 @@
     "evidence": "`FROM UNNEST(tag) t` aliases a value table function, which SQLFluff's AL05 does not count as a table alias in a dialect that lists the function (utils/analysis/select.py `_has_value_table_function`): the postgres dialect lists UNNEST and GENERATE_SERIES, the ansi dialect none. The engine reads every .sql file as PostgreSQL. Checked with sqlfluff 4.4.0: `--dialect ansi` reports AL05 at 5:30 and `--dialect postgres` reports nothing, as the port does; fixtures.cases.json: libpg_query (PostgreSQL 18.6) accepts the file and postgresDialect.sameFindings is false."
   },
   {
-    "rule": "sqlfluff-al08-aliasing-unique-column",
-    "source": "fixtures",
-    "path": "sqlite/AL05/test_pass_sqlite_different_escaped_quotes.sql",
-    "line": 3,
-    "kind": "not-comparable",
-    "evidence": "SQLite-only: `'`''a\"'.id` qualifies a column with a string literal, which SQLite reads as an identifier in that position; PostgreSQL and ANSI SQL never take a string as a qualifier. The grammar reads that term as the literal `'`''a\"'`, an ERROR at `.`, then the alias `id` (tree checked with the vendored grammar), so the file has a syntax error and the engine reports nothing on it (T1). Recorded under dialect sqlite only (fixtures.cases.json: reference sqlite3 3.50.4, no postgresDialect entry)."
-  },
-  {
     "rule": "sqlfluff-am02-ambiguous-union",
     "source": "fixtures",
     "path": "postgres/AM02/test_postgres.sql",
@@ -78,38 +70,6 @@
     "line": 1,
     "kind": "not-comparable",
     "evidence": "SQLFluff's PG01 returns early unless the file's dialect is postgres (`_target_dialects = (\"postgres\",)` in rules/postgres/PG01.py), and this case is recorded under dialect ansi to test exactly that. The engine reads every .sql file with one grammar and no dialect setting, as PostgreSQL would. fixtures.cases.json: libpg_query (PostgreSQL 18.6) accepts the file and postgresDialect.sameFindings is false; checked: `sqlfluff lint --dialect postgres --rules PG01` (4.4.0, force_enable = True) reports PG01 at 1:1, as the port does."
-  },
-  {
-    "rule": "sqlfluff-rf01-references-from",
-    "source": "fixtures",
-    "path": "ansi/AL05/test_pass_quoted_case_insensitive.sql",
-    "line": 3,
-    "kind": "not-comparable",
-    "evidence": "`INNER JOIN foo.qux 'B'` writes the alias as a string literal, which ANSI SQLFluff accepts and PostgreSQL rejects (fixtures.cases.json: libpg_query (PostgreSQL 18.6) `accepts: false`, syntax error at `'B'`; postgresDialect `parses: false`). The vendored grammar reads the file as PostgreSQL would and reports a syntax error at 5:20 (the runner's T1 list), so the port, which reads `resolves` (unsound under error regions), skips the file."
-  },
-  {
-    "rule": "sqlfluff-rf01-references-from",
-    "source": "fixtures",
-    "path": "ansi/AL05/test_pass_quoted_case_insensitive.sql",
-    "line": 6,
-    "kind": "not-comparable",
-    "evidence": "`INNER JOIN foo.qux 'B'` writes the alias as a string literal, which ANSI SQLFluff accepts and PostgreSQL rejects (fixtures.cases.json: libpg_query (PostgreSQL 18.6) `accepts: false`, syntax error at `'B'`; postgresDialect `parses: false`). The vendored grammar reads the file as PostgreSQL would and reports a syntax error at 5:20 (the runner's T1 list), so the port, which reads `resolves` (unsound under error regions), skips the file."
-  },
-  {
-    "rule": "sqlfluff-rf01-references-from",
-    "source": "fixtures",
-    "path": "ansi/RF01/test_fail_redundantly_bracketed_join_target_unknown_table.sql",
-    "line": 1,
-    "kind": "rerail-unknown",
-    "evidence": "Grammar gap: the vendored tree-sitter-sql (0.3.11 with Rerail's patches, native/grammars/tree-sitter-sql/PATCHES.md) does not parse a redundantly bracketed join target, `INNER JOIN ((tbl_b AS b INNER JOIN tbl_c AS c ON ...)) ON ...`, which PostgreSQL accepts (fixtures.cases.json: libpg_query (PostgreSQL 18.6) accepts it, postgresDialect.sameFindings true). The file has a syntax error at 3:1 (the runner's T1 list), so the port, which reads `resolves` (unsound under error regions), declines to decide on it and misses `z.x`."
-  },
-  {
-    "rule": "sqlfluff-rf01-references-from",
-    "source": "fixtures",
-    "path": "sqlite/AL05/test_pass_sqlite_different_escaped_quotes.sql",
-    "line": 2,
-    "kind": "not-comparable",
-    "evidence": "SQLite-only: `\"`'a\"\"\".id` and `'`''a\"'.id` qualify columns with a quoted name and a string literal that SQLite reads as identifiers in that position (recorded under dialect sqlite only: fixtures.cases.json reference sqlite3 3.50.4, no postgresDialect entry); PostgreSQL and ANSI SQL never take a string as a qualifier. The vendored grammar reads the string as a literal and reports a syntax error at 3:8 (the runner's T1 list), so the port, which reads `resolves` (unsound under error regions), skips the file."
   },
   {
     "rule": "sqlfluff-rf01-references-from",
@@ -155,23 +115,7 @@
     "rule": "sqlfluff-rf05-references-special-chars",
     "source": "fixtures",
     "path": "sqlite/AL05/test_pass_sqlite_different_escaped_quotes.sql",
-    "line": 2,
-    "kind": "not-comparable",
-    "evidence": "SQLite-only: the file qualifies and aliases with SQLite's quoted and string-literal names (`\"`'a\"\"\".id`, `'`''a\"'.id`, ```` ```'A\"` ````), recorded under dialect sqlite only (fixtures.cases.json: reference sqlite3 3.50.4, no postgresDialect entry); PostgreSQL and ANSI SQL take no string as a qualifier. The vendored grammar reads the string as a literal and reports a syntax error at 3:8 (the runner's T1 list), so the port, whose negations are unsound under error regions, skips the file."
-  },
-  {
-    "rule": "sqlfluff-rf05-references-special-chars",
-    "source": "fixtures",
-    "path": "sqlite/AL05/test_pass_sqlite_different_escaped_quotes.sql",
     "line": 3,
-    "kind": "not-comparable",
-    "evidence": "SQLite-only: the file qualifies and aliases with SQLite's quoted and string-literal names (`\"`'a\"\"\".id`, `'`''a\"'.id`, ```` ```'A\"` ````), recorded under dialect sqlite only (fixtures.cases.json: reference sqlite3 3.50.4, no postgresDialect entry); PostgreSQL and ANSI SQL take no string as a qualifier. The vendored grammar reads the string as a literal and reports a syntax error at 3:8 (the runner's T1 list), so the port, whose negations are unsound under error regions, skips the file."
-  },
-  {
-    "rule": "sqlfluff-rf05-references-special-chars",
-    "source": "fixtures",
-    "path": "sqlite/AL05/test_pass_sqlite_different_escaped_quotes.sql",
-    "line": 4,
     "kind": "not-comparable",
     "evidence": "SQLite-only: the file qualifies and aliases with SQLite's quoted and string-literal names (`\"`'a\"\"\".id`, `'`''a\"'.id`, ```` ```'A\"` ````), recorded under dialect sqlite only (fixtures.cases.json: reference sqlite3 3.50.4, no postgresDialect entry); PostgreSQL and ANSI SQL take no string as a qualifier. The vendored grammar reads the string as a literal and reports a syntax error at 3:8 (the runner's T1 list), so the port, whose negations are unsound under error regions, skips the file."
   },

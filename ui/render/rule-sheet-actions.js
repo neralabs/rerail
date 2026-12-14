@@ -1,22 +1,40 @@
 /**
- * The rule sheet's own state and clicks: the "Edit with coding agent" box, the "What the agent sees" hand-off and the
- * two-step Delete. At most one of the three is open; opening one closes the others.
+ * The rule sheet's own state and clicks: the Steer · Log only choice, the "Edit with coding agent" box, the "What the
+ * agent sees" hand-off and the two-step Delete. At most one of the three boxes is open; opening one closes the others.
  */
 import { data, ui, panelRuleId, titleOf } from "../state.js";
 import { modeLabel, scopeText } from "../derive.js";
-import { copyText, invalidate, renderNow } from "../shell.js";
+import { copyText, invalidate, renderNow, writes } from "../shell.js";
 import { removeRule } from "../rule-remove.js";
-import { askPrompt, agentSeesPrompt } from "./rule-sheet-model.js";
+import { cleanLocalRule, migrateRule } from "./rule-migrate.js";
+import { askPrompt, agentSeesPrompt, modeFailedText, modeSetText } from "./rule-sheet-model.js";
+import { MODE_CHOICES, shownMode } from "./enforcement.js";
 
-/** The sheet's open boxes, for rule `ruleId`; a different rule starts closed (`syncSheetState`). */
-export const sheetState = { ruleId: null, agentEdit: false, delConfirm: false };
+/** A mode's name in its toasts, as on its chip. */
+const modeName = mode => MODE_CHOICES.find(([value]) => value === mode)?.[1];
 
-/** Close the hand-off and Delete boxes when the sheet shows another rule than they were opened for. */
+/**
+ * Set the open rule's mode, at every folder it is added at. Choosing the chip already pressed changes nothing: a rule
+ * set to Block shows Steer pressed (`shownMode`), so its Steer keeps Block, which could not be written back while
+ * Block is experimental.
+ */
+function setMode(mode) {
+  const stored = openRuleStored();
+  const to = modeName(mode);
+  if (!stored || to === undefined || shownMode(stored) === mode) return;
+  return writes.setMode([stored.rule.id], mode, modeSetText(modeName(shownMode(stored)), to), (error, saved) => modeFailedText(to, error, saved));
+}
+
+/** The sheet's open boxes and in-flight migration actions, for rule `ruleId`; a different rule starts closed (`syncSheetState`). */
+export const sheetState = { ruleId: null, agentEdit: false, delConfirm: false, movingId: null, cleaningId: null, cleanWait: null };
+
+/** Close the hand-off, Delete and local-copy confirmation boxes when the sheet shows another rule than they were opened for. */
 export function syncSheetState(id) {
   if (sheetState.ruleId === id) return;
   sheetState.ruleId = id;
   sheetState.agentEdit = false;
   sheetState.delConfirm = false;
+  sheetState.cleanWait = null;
 }
 
 /** What the prompts say about rule `stored`. */
@@ -30,6 +48,7 @@ const openRuleStored = () => {
 const scrollSheetTo = selector => document.querySelector(`#panel ${selector}`)?.scrollIntoView({ block: "nearest" });
 
 export const ruleSheetActions = {
+  setmode: mode => setMode(mode),
   asktoggle: () => {
     ui.askOpen = !ui.askOpen;
     if (ui.askOpen) { sheetState.agentEdit = false; sheetState.delConfirm = false; }
@@ -65,4 +84,44 @@ export const ruleSheetActions = {
   },
   delcancel: () => { sheetState.delConfirm = false; invalidate(); },
   delgo: id => { sheetState.delConfirm = false; invalidate(); return removeRule(id); },
+  movetorepo: async id => {
+    if (!id || sheetState.movingId === id) return;
+    sheetState.movingId = id;
+    invalidate();
+    try {
+      await migrateRule(id);
+    } finally {
+      if (sheetState.movingId === id) sheetState.movingId = null;
+      invalidate();
+    }
+  },
+  cleanlocal: async id => {
+    if (!id || sheetState.cleaningId === id) return;
+    sheetState.cleaningId = id;
+    invalidate();
+    try {
+      const result = await cleanLocalRule(id);
+      if (result?.waitingForMerge && sheetState.ruleId === id) {
+        sheetState.cleanWait = { ruleId: id, ...result.waitingForMerge };
+      } else if (result?.cleaned && sheetState.cleanWait?.ruleId === id) {
+        sheetState.cleanWait = null;
+      }
+    } finally {
+      if (sheetState.cleaningId === id) sheetState.cleaningId = null;
+      invalidate();
+    }
+  },
+  cleanlocalforce: async id => {
+    if (!id || sheetState.cleaningId === id) return;
+    sheetState.cleaningId = id;
+    invalidate();
+    try {
+      const result = await cleanLocalRule(id, { force: true });
+      if (result?.cleaned && sheetState.cleanWait?.ruleId === id) sheetState.cleanWait = null;
+    } finally {
+      if (sheetState.cleaningId === id) sheetState.cleaningId = null;
+      invalidate();
+    }
+  },
+  cleancancel: () => { sheetState.cleanWait = null; invalidate(); },
 };

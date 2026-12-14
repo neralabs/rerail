@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkPackFolders, parsePacksFile, readPacksFile, repositoryPackDirectory } from "../../../../src/engine/catalog/packs-file/packs-file.js";
+import { checkPackFolders, folderPackId, parsePacksFile, readPacksFile, repositoryPackDirectory, repositoryPackLayout } from "../../../../src/engine/catalog/packs-file/packs-file.js";
 import { linkFolder, symlinkOrSkip } from "../../../support/platform/links.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 import { repositoryPath } from "../../../support/oracles.js";
@@ -114,5 +114,37 @@ describe(".rerail/packs.json", () => {
     expect(() => checkPackFolders(root, pack(["web", "admin"]))).toThrow("the folder admin for @neralabs/rerail-pack-typescript@0.1.8, which is not in the repository");
     expect(() => checkPackFolders(root, pack(["README.md"]))).toThrow("which is not a folder");
     expect(() => checkPackFolders(root, pack(["linked"]))).toThrow("whose path goes through a symbolic link");
+  });
+
+  it.each([
+    ["platform-clients-react/.rerail", "platform-clients-react-rerail"],
+    ["design-system/.rerail", "design-system-rerail"],
+    ["apps/Web UI/rules", "apps-web-ui-rules"],
+    ["2024/rules", "pack-2024-rules"],
+    ["_", "pack"],
+    ["worktree", "folder-worktree"],
+  ])("names a folder of rules without pack.json %s as the pack %s", (path, id) => {
+    expect(folderPackId(path)).toBe(id);
+  });
+
+  it("reads a folder with pack.json as that pack, else its rules/, else the rule documents directly in it", () => {
+    const root = checkout();
+    mkdirSync(join(root, "pack", "rules"), { recursive: true });
+    writeFileSync(join(root, "pack", "pack.json"), "{}");
+    mkdirSync(join(root, "nested", ".rerail", "rules"), { recursive: true });
+    mkdirSync(join(root, "loose"));
+    expect(repositoryPackLayout(join(root, "pack"))).toEqual({ kind: "pack" });
+    expect(repositoryPackLayout(join(root, "nested", ".rerail"))).toEqual({ kind: "rules", rules: join(root, "nested", ".rerail", "rules") });
+    expect(repositoryPackLayout(join(root, "loose"))).toEqual({ kind: "rules", rules: join(root, "loose") });
+  });
+
+  it("refuses a folder of rule documents one of which is a symbolic link, as a scan at a ref would not read it", context => {
+    const root = checkout();
+    mkdirSync(join(root, "loose"));
+    writeFileSync(join(root, "loose", "own.json"), "{}");
+    const outside = checkout();
+    writeFileSync(join(outside, "other.json"), "{}");
+    symlinkOrSkip(context, join(outside, "other.json"), join(root, "loose", "linked.json"), "file");
+    expect(() => repositoryPackDirectory(root, { kind: "repository", path: "loose" })).toThrow("loose, which holds a symbolic link at linked.json");
   });
 });

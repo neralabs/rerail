@@ -22,10 +22,10 @@ w('''<div class="col">
 
 row("The JSON is hard to read and write", [
     "A rule is a nested matcher tree. Every <em>and</em>, <em>or</em> and helper is another level of objects, and the logic is spread across them.",
-    "This is Bandit B102, \"no exec()\", as it ships today, next to the same check in .rerail.",
+    "This is Bandit B102, \"no exec()\", as it shipped in JSON, next to the same check in .rerail.",
 ], [
- ("json", open(os.path.join(HERE, "..", "..", "..", "packs", "python", "rules", "bandit-b102-exec-used.json")).read(),
-  "Today: packs/python/rules/bandit-b102-exec-used.json"),
+ ("json", open(os.path.join(HERE, "..", "packs", "python", "originals", "bandit-b102-exec-used.json")).read(),
+  "JSON: docs/rule-syntax/packs/python/originals/bandit-b102-exec-used.json"),
  ("rr", '''
 #include "python/names.rerail"   // sym_of: what an expression refers to
 B102(c) :- kind(c, "call"), field(c, "function", f), sym_of(f, "builtins.exec").
@@ -196,16 +196,11 @@ NESTED_ROUTER_JSX(inner) :- router_el(inner),
 ])
 
 w('''  <section style="display:grid;gap:10px">
-    <h3>The whole rule, both ways</h3>
-    <p style="max-width:75ch">Left: the rule as it is written today. Right: the same meaning in .rerail, with comments. A more accurate version, which reads <code>&lt;Layout&gt;</code>'s source across files to see whether it renders its children, is in the Data-layer rules tab.</p>
-    <div class="pair">
-      <div class="code"><div class="cap">Today: JSON ({{router_json_lines}} lines)</div><div data-json>
-@@router_json@@
-</div></div>
-      <div class="code"><div class="cap">.rerail, same meaning ({{router_b1_code}} lines of logic)</div><div data-rr>
+    <h3>The whole rule</h3>
+    <p style="max-width:75ch">The single-file rule in .rerail, with comments. A more accurate version, which reads <code>&lt;Layout&gt;</code>'s source across files to see whether it renders its children, is in the Data-layer rules tab.</p>
+    <div class="code"><div class="cap">.rerail, single-file ({{router_b1_code}} lines of logic)</div><div data-rr>
 @@router_b1@@
 </div></div>
-    </div>
   </section>
 
   <section style="display:grid;gap:10px">

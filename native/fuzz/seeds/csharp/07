@@ -1,0 +1,1 @@
+class A { int F(object x) => x switch { 1 or 2 => 3, int i when i > 0 => i, { Length: 0 } => 0, [1, .., _] => 1, _ => throw new E() }; }

@@ -107,7 +107,7 @@ async function main(): Promise<void> {
         daemon: { pid: process.pid, database: { path: join(rerailHome, "rerail.sqlite"), exists: true }, native: { ok: true }, workspaceRoot: cwd },
         session: {
           session: { sessionId: "benchmark", host: "claude-code", cwd, repositoryId: "clone:git:benchmark", startedAt: 1, endedAt: null, eventCount: 12 },
-          hud: { activeRuleCount: 417, steeringCount: 3, overlays: [], awaitingApproval: 0 },
+          hud: { activeRuleCount: 417, steeringCount: 3, overlays: [] },
           audit: null,
         },
       },

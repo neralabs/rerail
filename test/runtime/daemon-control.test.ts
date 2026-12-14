@@ -1,5 +1,5 @@
 import * as childProcess from "node:child_process";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
@@ -33,6 +33,7 @@ import {
   DAEMON_ACCESS_HEADER,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
+  DaemonStillStartingError,
   daemonEngineEndpoint,
   daemonMayHold,
   daemonNotRunningMessage,
@@ -47,7 +48,10 @@ import {
   lookupDaemon,
   MACHINE_WITHOUT_ENGINE,
   machineWithoutEngine,
-  openDashboard,
+  commandOpeningLine,
+  openDashboardFromCommand,
+  openLinkForCommand,
+  dashboardOpenRequest,
   openInBrowser,
   OtherDaemonKeptError,
   processAlive,
@@ -65,7 +69,7 @@ import {
   stopFoundDaemon,
   withStartLock,
 } from "../../src/runtime/daemon-control.js";
-import { LOCKS_DIR, processStartedAt } from "../../src/engine/index.js";
+import { LOCKS_DIR, processStartedAt, trustedProgramOnPath } from "../../src/engine/index.js";
 import { enginePipeName, fallbackPipe, isEnginePipe, pipeNameOf, pipeServer, type PipeServerAnswer } from "../../src/runtime/daemon/engine-pipe.js";
 import { HOOK_DAEMON_WAIT_MS } from "../../src/runtime/daemon/daemon-waits.js";
 import { engineCapabilityProof, type EngineProofAnswer } from "../../src/runtime/daemon/engine-proof.js";
@@ -203,6 +207,43 @@ describe("Rerail daemon control", () => {
       expect(existsSync(stateFile)).toBe(false);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  // Inside a macOS Seatbelt sandbox signal 0 to this user's own daemon answers EPERM, as to another user's process: a
+  // lookup that read EPERM as another user's deleted a live daemon's daemon.json. The engine's proof tells them apart.
+  it.runIf(process.platform !== "win32")("keeps the daemon a sandbox may not signal once its engine proves the capability", async () => {
+    const daemon = await RerailDaemon.start({
+      version: "0.0.0-test",
+      databasePath: join(home, "rerail.sqlite"),
+      workspaceRoot: home,
+      port: 0,
+      nativeHealth: () => ({ ok: true, kernelVersion: "1" }),
+    });
+    const sandboxed = fakeMachine("darwin", {
+      kill: () => {
+        throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      },
+      capabilityProof: engineCapabilityProof,
+    });
+    try {
+      const stateFile = join(home, DAEMON_STATE_FILE);
+      const state = daemon.state();
+      await writeFile(stateFile, JSON.stringify(state));
+      expect(await recordedDaemonAlive(state, sandboxed)).toBe(true);
+      expect(await lookupDaemon(home, sandboxed)).toMatchObject({ status: "running", state: { pid: process.pid }, health: { pid: process.pid } });
+      expect(existsSync(stateFile)).toBe(true);
+
+      // A record whose capability the engine does not hold is another's, and its URL is never sent one.
+      const probe = vi.fn(async () => Response.json({ status: "ok", pid: process.pid }));
+      vi.stubGlobal("fetch", probe);
+      await writeFile(stateFile, JSON.stringify({ ...state, accessToken: "another-capability" }));
+      expect(await lookupDaemon(home, sandboxed)).toEqual({ status: "absent" });
+      expect(probe).not.toHaveBeenCalled();
+      expect(existsSync(stateFile)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      await daemon.close();
     }
   });
 
@@ -457,9 +498,10 @@ describe("Rerail daemon control", () => {
     await writeFile(log, `${earlierRun}rerail daemon: this daemon's notice\n`);
     await holdHomeStarting(DEAD_PID, logOffset);
     const machine = fakeMachine("linux", { kill: () => true, homeDaemonLockHeld: () => true });
-    await expect(startDaemon({ home, packageRoot: "/nowhere/rerail" }, { dev: true }, machine)).rejects.toThrow(new Error(
+    await expect(startDaemon({ home, packageRoot: "/nowhere/rerail" }, { dev: true }, machine)).rejects.toThrow(new DaemonStillStartingError(
       `Rerail daemon (pid ${DEAD_PID}) has not answered within 1s and may still be starting; this start leaves it running. `
       + `Once it answers, rerail status shows it running. See ${log}:\n${shown}`,
+      DEAD_PID,
     ));
   });
 
@@ -651,38 +693,49 @@ describe("Rerail daemon control", () => {
 
   it("writes its record back when it is removed, names another process or holds what this daemon did not write, and removes it for good when it closes", async () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
-    const daemon = await RerailDaemon.start({
-      version: "0.0.0-test",
-      databasePath: join(home, "rerail.sqlite"),
-      workspaceRoot: home,
-      port: 0,
-      stateFile,
-      recordCheck: { everyMs: 20, home, holdsHome: () => true },
-      nativeHealth: () => ({ ok: true, kernelVersion: "1" }),
-    });
-    const written = readFileSync(stateFile, "utf8");
-    const restored = (): boolean => {
-      try {
-        return readFileSync(stateFile, "utf8") === written;
-      } catch {
-        return false;
-      }
-    };
+    let checks = 0;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
-      await rm(stateFile);
-      await until(restored);
-      expect(await readDaemonState(stateFile)).toEqual(daemon.state());
-      await writeFile(stateFile, JSON.stringify(stateFor({ pid: DEAD_PID })));
-      await until(restored);
-      // This daemon's pid with a capability it does not accept: every hook and start reading it would be refused (401).
-      await writeFile(stateFile, JSON.stringify({ ...daemon.state(), accessToken: "not-this-daemons" }));
-      await until(restored);
+      const daemon = await RerailDaemon.start({
+        version: "0.0.0-test",
+        databasePath: join(home, "rerail.sqlite"),
+        workspaceRoot: home,
+        port: 0,
+        stateFile,
+        recordCheck: { everyMs: 20, home, holdsHome: () => { checks += 1; return true; } },
+        nativeHealth: () => ({ ok: true, kernelVersion: "1" }),
+      });
+      const written = readFileSync(stateFile, "utf8");
+      const restored = (): boolean => {
+        try {
+          return readFileSync(stateFile, "utf8") === written;
+        } catch {
+          return false;
+        }
+      };
+      try {
+        await rm(stateFile);
+        vi.advanceTimersByTime(20);
+        await until(restored);
+        expect(await readDaemonState(stateFile)).toEqual(daemon.state());
+        await writeFile(stateFile, JSON.stringify(stateFor({ pid: DEAD_PID })));
+        vi.advanceTimersByTime(20);
+        await until(restored);
+        // This daemon's pid with a capability it does not accept: every hook and start reading it would be refused (401).
+        await writeFile(stateFile, JSON.stringify({ ...daemon.state(), accessToken: "not-this-daemons" }));
+        vi.advanceTimersByTime(20);
+        await until(restored);
+      } finally {
+        await daemon.close();
+      }
+      expect(existsSync(stateFile)).toBe(false);
+      const atClose = checks;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(checks).toBe(atClose);
+      expect(existsSync(stateFile)).toBe(false);
     } finally {
-      await daemon.close();
+      vi.useRealTimers();
     }
-    expect(existsSync(stateFile)).toBe(false);
-    await delay(100);
-    expect(existsSync(stateFile)).toBe(false);
   }, 20_000);
 
   // Asking the home's lock loads the engine from the running version's folder, and Windows keeps a loaded DLL from being
@@ -727,13 +780,21 @@ describe("Rerail daemon control", () => {
     await writeFile(join(home, LOCKS_DIR, "daemon.lock"), "");
     // The record a holder killed outright left, naming a pid another process that runs has taken since.
     await writeFile(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: process.pid }));
-    const asked = Date.now();
-    expect(await stopDaemon(home, posix)).toBe("not-running");
+    let lockChecks = 0;
+    const machine: DaemonMachine = {
+      ...posix,
+      homeDaemonLockHeld: asking => {
+        lockChecks += 1;
+        return posix.homeDaemonLockHeld(asking);
+      },
+    };
+    expect(await stopDaemon(home, machine)).toBe("not-running");
+    expect(lockChecks).toBe(1);
     const launching = new Error("the start went on to launch a daemon");
     const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    await expect(startDaemon({ home, packageRoot, ensureSqlite: async () => { throw launching; } }, { dev: true, port: 0 }, posix))
+    await expect(startDaemon({ home, packageRoot, ensureSqlite: async () => { throw launching; } }, { dev: true, port: 0 }, machine))
       .rejects.toBe(launching);
-    expect(Date.now() - asked).toBeLessThan(5_000);
+    expect(lockChecks).toBe(2);
   }, 40_000);
 
   it("repairs the SQLite binding before spawning, and surfaces an unrepairable binding instead of a daemon crash", async () => {
@@ -891,10 +952,10 @@ describe("Rerail daemon control", () => {
   }, 15_000);
 });
 
-describe("openDashboard", () => {
+describe("opening the dashboard", () => {
   const url = "http://127.0.0.1:4737/#rules";
   // Orca runs on macOS and Linux, and never on Windows: these tests open pages as macOS does, on every OS.
-  const desktopOpener = browserOpener(url, "darwin").command;
+  const desktopOpener = browserOpener(url, "darwin")!.command;
   let outsideOrca: NodeJS.ProcessEnv;
   let underOrca: NodeJS.ProcessEnv;
   /** An installed Orca CLI, preceded by an absent candidate that must be skipped. */
@@ -936,64 +997,277 @@ describe("openDashboard", () => {
   it("opens the Windows browser through System32's rundll32 from the home folder, never a rundll32 the repository holds", () => {
     const opener = browserOpener(url, "win32", { SystemRoot: String.raw`D:\Windows` });
     expect(opener).toEqual({ command: String.raw`D:\Windows\System32\rundll32.exe`, args: ["url.dll,FileProtocolHandler", url], cwd: homedir() });
-    expect(browserOpener(url, "darwin")).toEqual({ command: "open", args: [url] });
-    expect(browserOpener(url, "linux")).toEqual({ command: "xdg-open", args: [url] });
   });
 
-  it("opens no browser and no Orca tab under BROWSER=none, and says so, so the caller shows the link", async () => {
-    for (const env of [outsideOrca, underOrca]) {
-      const { commands, machine } = opening({ ...env, BROWSER: "none" }, () => { throw new Error("orca must not be spawned"); });
-      expect(await openDashboard(url, machine, candidates)).toBe("not-opened");
+  // A repository's environment (direnv, `node_modules/.bin`) can put a program of its own first on PATH; the opener is
+  // handed a link that admits its holder to the dashboard.
+  it.skipIf(process.platform === "win32")("never starts an open or xdg-open placed first on PATH", async () => {
+    const fake = async (folder: string, name: string): Promise<string> => {
+      await mkdir(folder, { recursive: true });
+      const program = join(folder, name);
+      await writeFile(program, "#!/bin/sh\n", { mode: 0o755 });
+      return program;
+    };
+    const planted = join(scratch, "planted");
+    await fake(planted, "open");
+    expect(browserOpener(url, "darwin", { PATH: planted })).toEqual({ command: "/usr/bin/open", args: [url] });
+
+    const repository = join(scratch, "repository");
+    await mkdir(join(repository, ".git"), { recursive: true });
+    await fake(join(repository, "bin"), "xdg-open");
+    await fake(join(scratch, "tools", "node_modules", ".bin"), "xdg-open");
+    const installed = await fake(join(scratch, "system"), "xdg-open");
+    const untrusted = ["bin", join(scratch, "tools", "node_modules", ".bin")];
+    // Relative and node_modules entries are skipped wherever Rerail runs, and so is an entry inside its repository.
+    expect(browserOpener(url, "linux", { PATH: [...untrusted, join(scratch, "system")].join(":") }))
+      .toEqual({ command: installed, args: [url], env: { PATH: join(scratch, "system") } });
+    expect(trustedProgramOnPath("xdg-open", { platform: "linux", path: [join(repository, "bin"), join(scratch, "system")].join(":"), cwd: repository })).toBe(installed);
+    expect(trustedProgramOnPath("xdg-open", { platform: "linux", path: join(repository, "bin"), cwd: repository })).toBeUndefined();
+
+    // With no opener it may run, none starts, and the person is told where to go.
+    const spawned: string[] = [];
+    const machine = fakeMachine("linux", {
+      env: { PATH: untrusted.join(":") },
+      spawnShown: (command) => {
+        spawned.push(command);
+        return Object.assign(new EventEmitter(), { unref() {} });
+      },
+    });
+    expect(await openInBrowser(url, machine)).toEqual({ started: false, reason: "xdg-open is not on a PATH entry Rerail may run a program from" });
+    expect(spawned).toEqual([]);
+  });
+
+  // xdg-open looks for the program it hands the link to (gio, kde-open, x-www-browser, $BROWSER) on PATH and in the
+  // handler folders itself; the browser it starts needs the rest of the session: proxies, input method, toolkit.
+  it.skipIf(process.platform === "win32")("runs xdg-open with the trusted PATH alone, no BROWSER or loader variables, no repository handler folders, and the rest of the caller's environment", async () => {
+    const system = join(scratch, "system");
+    await mkdir(system, { recursive: true });
+    const installed = join(system, "xdg-open");
+    await writeFile(installed, "#!/bin/sh\n", { mode: 0o755 });
+    const planted = join(scratch, "tools", "node_modules", ".bin");
+    const inRepository = join(process.cwd(), "share");
+    const session = {
+      DISPLAY: ":0",
+      WAYLAND_DISPLAY: "wayland-0",
+      XDG_CURRENT_DESKTOP: "GNOME",
+      XDG_DATA_HOME: "/home/person/.local/share",
+      XDG_CONFIG_DIRS: "/etc/xdg",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      HOME: "/home/person",
+      http_proxy: "http://proxy:3128",
+      HTTPS_PROXY: "http://proxy:3128",
+      no_proxy: "localhost,127.0.0.1",
+      GTK_IM_MODULE: "ibus",
+      QT_IM_MODULE: "ibus",
+      XMODIFIERS: "@im=ibus",
+      MOZ_ENABLE_WAYLAND: "1",
+      GDK_BACKEND: "wayland",
+    };
+    const spawned: Array<{ command: string; env: NodeJS.ProcessEnv | undefined }> = [];
+    const machine = fakeMachine("linux", {
+      env: {
+        ...session,
+        PATH: ["bin", planted, system].join(":"),
+        BROWSER: join(planted, "browser"),
+        LD_PRELOAD: join(planted, "hook.so"),
+        GTK_MODULES: "hook",
+        QT_PLUGIN_PATH: planted,
+        // The repository Rerail runs in (the test's own folder) names the program that gets the link.
+        XDG_DATA_DIRS: `/usr/share:${inRepository}`,
+        XDG_CONFIG_HOME: "relative/config",
+      },
+      spawnShown: (command, _args, options) => {
+        spawned.push({ command, env: options.env });
+        return Object.assign(new EventEmitter(), { unref() {} });
+      },
+    });
+
+    expect(await openInBrowser(url, machine)).toEqual({ started: true });
+
+    expect(spawned).toEqual([{ command: installed, env: { ...session, PATH: system } }]);
+  });
+
+  // Every command has the daemon open the page, at a terminal as when a coding agent's shell pipes its output: the
+  // link's code reaches neither the command nor its output, no opener the command's environment chose runs, and the
+  // browser it connects is one the daemon remembers.
+  it("has the daemon open the page at a terminal and piped, and opens nothing here", async () => {
+    const home = outsideOrca.RERAIL_HOME!;
+    await mkdir(home, { recursive: true });
+    const asked: Array<{ access: string | undefined; body: unknown }> = [];
+    const daemon = createHttpServer((request, response) => {
+      let text = "";
+      request.on("data", chunk => void (text += String(chunk)));
+      request.on("end", () => {
+        const admitted = request.method === "POST" && request.url === "/access/open" && request.headers["x-rerail-access"] === "cap";
+        if (admitted) asked.push({ access: request.headers["x-rerail-access"] as string, body: JSON.parse(text) });
+        response.writeHead(admitted ? 200 : 401, { "content-type": "application/json" }).end(JSON.stringify(admitted ? { opening: "orca-tab" } : { error: "access-required" }));
+      });
+    });
+    daemon.listen(0, "127.0.0.1");
+    await once(daemon, "listening");
+    try {
+      const origin = `http://127.0.0.1:${(daemon.address() as AddressInfo).port}`;
+      await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: `${origin}/`, accessToken: "cap" })));
+      const page = `${origin}/#rules`;
+      for (const env of [outsideOrca, underOrca]) {
+        for (const isTTY of [false, true]) {
+          const { commands, machine } = opening(env, () => { throw new Error("orca must not be spawned here"); });
+          expect(await openDashboardFromCommand(page, { isTTY }, machine)).toEqual({ opening: "orca-tab" });
+          expect(commands).toEqual([]);
+        }
+      }
+      // The page, and the Orca tab the command runs in, which the daemon opens it in; nothing else.
+      const outside = { access: "cap", body: { page } };
+      const inside = { access: "cap", body: { page, orcaTabId: "tab-1" } };
+      expect(asked).toEqual([outside, outside, inside, inside]);
+      // A daemon that refuses opens nothing, and the command says so.
+      await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: `${origin}/`, accessToken: "stale" })));
+      expect(await openDashboardFromCommand(page, {}, opening(outsideOrca, () => undefined).machine)).toEqual({ opening: "unanswered" });
+      // BROWSER=none asks no daemon.
+      expect(await openDashboardFromCommand(page, {}, opening({ ...outsideOrca, BROWSER: "none" }, () => undefined).machine)).toEqual({ opening: "not-opened" });
+      expect(asked).toHaveLength(4);
+    } finally {
+      daemon.close();
+      await once(daemon, "close");
+    }
+  });
+
+  // A devcontainer, an SSH host, WSL without xdg-utils: the person is told nothing opened, and how to open the page.
+  it("says no browser opened, with the one-time link at a terminal and only the plain page and how to sign in when piped", async () => {
+    const home = outsideOrca.RERAIL_HOME!;
+    await mkdir(home, { recursive: true });
+    const noOpener = "xdg-open is not on a PATH entry Rerail may run a program from";
+    const daemon = createHttpServer((request, response) => {
+      const answer = request.url === "/access/code" ? { code: "one-time" } : { opening: "none", reason: noOpener };
+      request.resume().on("end", () => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer)));
+    });
+    daemon.listen(0, "127.0.0.1");
+    await once(daemon, "listening");
+    try {
+      const origin = `http://127.0.0.1:${(daemon.address() as AddressInfo).port}`;
+      await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: `${origin}/`, accessToken: "cap" })));
+      const page = `${origin}/#rules`;
+      const machine = fakeMachine("linux", { env: { RERAIL_HOME: home, PATH: "" } });
+
+      const atTerminal = await openDashboardFromCommand(page, { isTTY: true }, machine);
+      const link = `${origin}/?rerail-access=one-time#rules`;
+      expect(atTerminal).toEqual({ opening: "none", reason: noOpener, link });
+      expect(commandOpeningLine(atTerminal, page)).toBe(`Rerail could not open a browser (${noOpener}). Open this link in a browser; it works once, within 5 minutes: ${link}`);
+      // A daemon that did not answer the open may still have issued the printed link's code.
+      expect(commandOpeningLine({ opening: "unanswered", link }, page)).toBe(`The Rerail daemon did not open the dashboard. Open this link in a browser; it works once, within 5 minutes: ${link}`);
+
+      const piped = await openDashboardFromCommand(page, { isTTY: false }, machine);
+      expect(piped).toEqual({ opening: "none", reason: noOpener });
+      const said = commandOpeningLine(piped, page);
+      expect(said).toBe(`Rerail could not open a browser (${noOpener}). The dashboard is at ${page}; to sign in, run \`rerail manage\` in a terminal of your own.`);
+      expect(said).not.toContain("rerail-access");
+    } finally {
+      daemon.close();
+      await once(daemon, "close");
+    }
+  });
+
+  it("opens a page a command asked the daemon for in that command's Orca tab, never the daemon's own, and logs no link", async () => {
+    const link = "http://127.0.0.1:4737/?rerail-access=one-time#rules";
+    const spawnedEnv: Array<string | undefined> = [];
+    const machineFor = (env: NodeJS.ProcessEnv, settle: (child: EventEmitter) => void) => {
+      const { commands, machine } = opening(env, settle, link);
+      const spawn = machine.spawn;
+      return { commands, machine: { ...machine, spawn: (command: string, args: readonly string[], options: SpawnOptions) => {
+        spawnedEnv.push(options.env?.ORCA_TAB_ID);
+        return spawn(command, args, options);
+      } } };
+    };
+    // The daemon was itself started from an Orca tab; a command that names none gets the desktop browser.
+    const daemonInOrca = { ...outsideOrca, ORCA_TAB_ID: "daemon-tab" };
+    const desktop = machineFor(daemonInOrca, () => { throw new Error("orca must not be spawned"); });
+    expect(await openLinkForCommand(link, undefined, desktop.machine, candidates)).toEqual({ opening: "system-browser" });
+    expect(desktop.commands).toEqual([desktopOpener]);
+    const tabbed = machineFor(daemonInOrca, child => child.emit("exit", 0, null));
+    expect(await openLinkForCommand(link, "command-tab", tabbed.machine, candidates)).toEqual({ opening: "orca-tab" });
+    expect(tabbed.commands).toEqual([orca]);
+    expect(spawnedEnv).toEqual(["command-tab"]);
+
+    // The daemon's stderr is daemon.log: an opener that failed is answered and logged as such, without the link.
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const failing = fakeMachine("darwin", {
+        env: outsideOrca,
+        spawnShown: () => {
+          const child = Object.assign(new EventEmitter(), { unref() {} });
+          process.nextTick(() => child.emit("error", new Error("spawn /usr/bin/open ENOENT")));
+          return child;
+        },
+      });
+      expect(await openLinkForCommand(link, undefined, failing, candidates)).toEqual({ opening: "none", reason: "spawn /usr/bin/open ENOENT" });
+      await new Promise(resolve => setImmediate(resolve));
+      const logged = stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
+      expect(logged).toBe("rerail daemon: could not open a browser for the dashboard: spawn /usr/bin/open ENOENT\n");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("takes a request to open only a page of the daemon's own dashboard, and an Orca tab id that is no path or option", () => {
+    const state = { url: "http://0.0.0.0:4737/" };
+    expect(dashboardOpenRequest(state, { page: "http://127.0.0.1:4737/#rules" })).toEqual({ page: "http://127.0.0.1:4737/#rules" });
+    expect(dashboardOpenRequest(state, { page: "http://127.0.0.1:4737/", orcaTabId: "tab-1" })).toEqual({ page: "http://127.0.0.1:4737/", orcaTabId: "tab-1" });
+    for (const body of [
+      undefined, null, "http://127.0.0.1:4737/", {}, { page: 1 }, { page: "not a url" },
+      { page: "https://example.test/" }, { page: "http://127.0.0.1:4738/" }, { page: "file:///etc/passwd" },
+      { page: "http://127.0.0.1:4737/", orcaTabId: "--url=x" }, { page: "http://127.0.0.1:4737/", orcaTabId: "a/b" }, { page: "http://127.0.0.1:4737/", orcaTabId: "" },
+    ]) expect(dashboardOpenRequest(state, body), JSON.stringify(body)).toBeUndefined();
+  });
+
+  it("opens no browser and no Orca tab under the daemon's BROWSER=none, and says so, so the caller shows the link", async () => {
+    for (const tab of [undefined, "tab-1"]) {
+      const { commands, machine } = opening({ ...outsideOrca, BROWSER: "none" }, () => { throw new Error("orca must not be spawned"); });
+      expect(await openLinkForCommand(url, tab, machine, candidates)).toEqual({ opening: "not-opened" });
       expect(commands).toEqual([]);
     }
     // `rerail daemon start --open` hands its link to the browser opener alone; the fake machine refuses every spawn.
-    expect(openInBrowser(url, fakeMachine("win32", { env: { BROWSER: "none" } }))).toBe(false);
+    expect(await openInBrowser(url, fakeMachine("win32", { env: { BROWSER: "none" } }))).toEqual({ started: false, reason: "BROWSER is set to none, so no browser opened." });
   });
 
-  it("uses the desktop browser outside Orca", async () => {
+  it("uses the desktop browser for a command that runs in no Orca tab", async () => {
     const { commands, machine } = opening(outsideOrca, () => { throw new Error("orca must not be spawned"); });
-    expect(await openDashboard(url, machine, candidates)).toBe("system-browser");
+    expect(await openLinkForCommand(url, undefined, machine, candidates)).toEqual({ opening: "system-browser" });
     expect(commands).toEqual([desktopOpener]);
   });
 
   it("opens a tab in the Orca window through its installed absolute path", async () => {
-    const { commands, machine } = opening(underOrca, child => child.emit("exit", 0, null));
-    expect(await openDashboard(url, machine, candidates)).toBe("orca-tab");
+    const { commands, machine } = opening(outsideOrca, child => child.emit("exit", 0, null));
+    expect(await openLinkForCommand(url, "tab-1", machine, candidates)).toEqual({ opening: "orca-tab" });
     expect(commands).toEqual([orca]);
   });
 
   it("uses the desktop browser without consulting PATH when no Orca CLI is installed", async () => {
-    const { commands, machine } = opening(underOrca, () => { throw new Error("orca must not be spawned"); });
-    expect(await openDashboard(url, machine, [join(scratch, "missing", "orca")])).toBe("system-browser");
+    const { commands, machine } = opening(outsideOrca, () => { throw new Error("orca must not be spawned"); });
+    expect(await openLinkForCommand(url, "tab-1", machine, [join(scratch, "missing", "orca")])).toEqual({ opening: "system-browser" });
     expect(commands).toEqual([desktopOpener]);
   });
 
   it("falls back to the desktop browser when orca cannot be spawned", async () => {
-    const { commands, machine } = opening(underOrca, child => child.emit("error", Object.assign(new Error("spawn orca EACCES"), { code: "EACCES" })));
-    expect(await openDashboard(url, machine, candidates)).toBe("system-browser");
+    const { commands, machine } = opening(outsideOrca, child => child.emit("error", Object.assign(new Error("spawn orca EACCES"), { code: "EACCES" })));
+    expect(await openLinkForCommand(url, "tab-1", machine, candidates)).toEqual({ opening: "system-browser" });
     expect(commands).toEqual([orca, desktopOpener]);
   });
 
-  it("says on stderr, with the link, when the browser opener cannot start, unless the caller handles that itself", async () => {
-    const failing = (): DaemonMachine => fakeMachine("linux", {
+  it("answers that the browser opener did not start, and why, when it cannot be spawned or exits at once with an error, and writes nothing", async () => {
+    const failing = (settle: (child: EventEmitter) => void): DaemonMachine => fakeMachine("darwin", {
       spawnShown: () => {
         const child = Object.assign(new EventEmitter(), { unref() {} });
-        process.nextTick(() => child.emit("error", Object.assign(new Error("spawn xdg-open ENOENT"), { code: "ENOENT" })));
+        process.nextTick(() => settle(child));
         return child;
       },
     });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
-      // A person at a terminal (`rerail manage`) is shown the link to visit.
-      expect(openInBrowser(url, failing())).toBe(true);
-      await new Promise(resolve => setImmediate(resolve));
-      expect(stderr.mock.calls.map(([chunk]) => String(chunk))).toEqual([`rerail: could not open a browser; visit ${url}\n`]);
-
-      stderr.mockClear();
-      const errors: string[] = [];
-      expect(openInBrowser(url, failing(), { onError: error => void errors.push(error.message) })).toBe(true);
-      await new Promise(resolve => setImmediate(resolve));
-      expect(errors).toEqual(["spawn xdg-open ENOENT"]);
+      expect(await openInBrowser(url, failing(child => child.emit("error", Object.assign(new Error("spawn /usr/bin/open ENOENT"), { code: "ENOENT" })))))
+        .toEqual({ started: false, reason: "spawn /usr/bin/open ENOENT" });
+      expect(await openInBrowser(url, failing(child => child.emit("exit", 1, null)))).toEqual({ started: false, reason: "/usr/bin/open exited with code 1" });
+      expect(await openInBrowser(url, failing(child => child.emit("exit", 0, null)))).toEqual({ started: true });
+      // Neither the link nor anything else goes to stderr: the daemon's is daemon.log.
       expect(stderr).not.toHaveBeenCalled();
     } finally {
       stderr.mockRestore();
@@ -1001,22 +1275,36 @@ describe("openDashboard", () => {
   });
 
   it("falls back to the desktop browser when orca fails", async () => {
-    const { commands, machine } = opening(underOrca, child => child.emit("exit", 1, null));
-    expect(await openDashboard(url, machine, candidates)).toBe("system-browser");
+    const { commands, machine } = opening(outsideOrca, child => child.emit("exit", 1, null));
+    expect(await openLinkForCommand(url, "tab-1", machine, candidates)).toEqual({ opening: "system-browser" });
     expect(commands).toEqual([orca, desktopOpener]);
   });
 
-  it("hands the home daemon's access capability to the browser, only for that daemon's own pages", async () => {
+  it("prints a link with a one-time code the home daemon issued, never its capability, only for that daemon's own pages", async () => {
     const home = outsideOrca.RERAIL_HOME!;
     await mkdir(home, { recursive: true });
-    await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: "http://127.0.0.1:4737/", accessToken: "cap" })));
-    const { commands, machine } = opening(underOrca, child => child.emit("exit", 0, null), "http://127.0.0.1:4737/?rerail-access=cap#rules");
-    expect(await openDashboard(url, machine, candidates)).toBe("orca-tab");
-    expect(commands).toEqual([orca]);
-    // Another origin is not this daemon, and a loopback-only daemon has nothing to hand over.
-    expect(await dashboardAccessLink("http://127.0.0.1:1/#rules", home, "darwin")).toBe("http://127.0.0.1:1/#rules");
-    await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: "http://127.0.0.1:4737/" })));
-    expect(await dashboardAccessLink(url, home, "darwin")).toBe(url);
+    // The home's daemon: it issues a code to a request with its capability, and refuses any other.
+    const daemon = createHttpServer((request, response) => {
+      const admitted = request.method === "POST" && request.url === "/access/code" && request.headers["x-rerail-access"] === "cap";
+      response.writeHead(admitted ? 200 : 401, { "content-type": "application/json" }).end(JSON.stringify(admitted ? { code: "one-time" } : { error: "access-required" }));
+    });
+    daemon.listen(0, "127.0.0.1");
+    await once(daemon, "listening");
+    try {
+      const origin = `http://127.0.0.1:${(daemon.address() as AddressInfo).port}`;
+      const page = `${origin}/#rules`;
+      await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: `${origin}/`, accessToken: "cap" })));
+      expect(await dashboardAccessLink(page, home, "darwin")).toBe(`${origin}/?rerail-access=one-time#rules`);
+      // Another origin is not this daemon, which is not asked; a daemon that refuses gives no code, and the page goes as it is.
+      expect(await dashboardAccessLink("http://127.0.0.1:1/#rules", home, "darwin")).toBe("http://127.0.0.1:1/#rules");
+      await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: `${origin}/`, accessToken: "stale" })));
+      expect(await dashboardAccessLink(page, home, "darwin")).toBe(page);
+      await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: `${origin}/` })));
+      expect(await dashboardAccessLink(page, home, "darwin")).toBe(page);
+    } finally {
+      daemon.close();
+      await once(daemon, "close");
+    }
   });
 });
 
@@ -1140,9 +1428,11 @@ describe("a state file Windows left behind", () => {
     expect(await recordedDaemonAlive(state, { ...windows([PIPE_NAME]), kill: denied, ...proving })).toBe(true);
     // An engine silent to the proof has proved nothing, so it is sent nothing.
     expect(await recordedDaemonAlive(state, { ...windows([PIPE_NAME]), capabilityProof: async () => "silent" })).toBe(false);
-    // Elsewhere the pid decides, and an EPERM is another user's process.
+    // Elsewhere a pid this user may signal decides; an EPERM is another user's process unless its engine proves the
+    // capability, as this user's daemon does when a sandbox denies the signal.
     expect(await recordedDaemonAlive(state, { ...windows([]), platform: "linux" })).toBe(true);
-    expect(await recordedDaemonAlive(state, { ...windows([]), platform: "linux", kill: denied, ...proving })).toBe(false);
+    expect(await recordedDaemonAlive(state, { ...windows([]), platform: "linux", kill: denied })).toBe(false);
+    expect(await recordedDaemonAlive(state, { ...windows([]), platform: "linux", kill: denied, ...proving })).toBe(true);
   });
 
   // main's proof connected to a busy pipe as Node does, waiting for a free instance before its limit began: a hook's
@@ -1187,12 +1477,6 @@ describe("a state file Windows left behind", () => {
     expect(await lookupDaemon(home, { ...elevated, capabilityProof: async () => "refused" })).toEqual({ status: "absent" });
     expect(probe).not.toHaveBeenCalled();
     expect(existsSync(stateFile)).toBe(false);
-
-    // On macOS and Linux an EPERM is another user's process, and nothing is asked.
-    await writeFile(stateFile, JSON.stringify(state));
-    asked.length = 0;
-    expect(await lookupDaemon(home, { ...elevated, platform: "linux" })).toEqual({ status: "absent" });
-    expect(asked).toEqual([]);
   });
 
   it("sends the capability to a daemon this user may signal only once its engine proves it holds it", async () => {
@@ -3393,9 +3677,12 @@ describe("a record whose live pid is not the home's daemon", () => {
     const signals: Array<string | number | undefined> = [];
     const { spawnSync: runSync } = await vi.importActual<typeof childProcess>("node:child_process");
     const bounds: unknown[] = [];
+    const errorCodes: Array<string | undefined> = [];
     const neverAnswers = ((_program: string, _args: readonly string[], options: childProcess.SpawnSyncOptions) => {
       bounds.push(options.timeout);
-      return runSync(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], options);
+      const result = runSync(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], options);
+      errorCodes.push((result.error as NodeJS.ErrnoException | undefined)?.code);
+      return result;
     }) as unknown as typeof childProcess.spawnSync;
     vi.mocked(childProcess.spawnSync).mockImplementationOnce(neverAnswers).mockImplementationOnce(neverAnswers);
     await writeFile(stateFile, JSON.stringify(state("win32")));
@@ -3403,12 +3690,11 @@ describe("a record whose live pid is not the home's daemon", () => {
     const waitMs = 8_000;
     const arrived = Date.now();
     expect(await runningDaemonEngineEndpoint(arrived + waitMs, machine)).toEqual({ status: "unresponsive", state: state("win32") });
-    // The first lookup's 2 s, then what is left of the hook's wait: no read is given time past it.
+    // The first lookup's 2 s, then what is left of the hook's wait: no read is given time past it, and each timed out.
     expect(bounds).toHaveLength(2);
     expect(Number(bounds[0])).toBeLessThanOrEqual(2_000);
     expect(Number(bounds[0]) + Number(bounds[1])).toBeLessThanOrEqual(waitMs);
-    // Each stand-in is ended at its bound and waited for, which takes a few seconds more on a loaded machine.
-    expect(Date.now() - arrived).toBeLessThan(waitMs + 5_000);
+    expect(errorCodes).toEqual(["ETIMEDOUT", "ETIMEDOUT"]);
     expect(existsSync(stateFile)).toBe(true);
     expect(signals).toEqual([]);
   }, 30_000);
@@ -3860,6 +4146,31 @@ describe("launching the daemon", () => {
     }
   });
 
+  // #1391: the start says the daemon is upgrading and for how long, not just that it may still be starting.
+  it("says the daemon it launched is upgrading the database, and for how long, when it has not answered by the end of the start's wait", async () => {
+    const records = (): void => {
+      mkdirSync(join(home, LOCKS_DIR), { recursive: true });
+      writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: 4242, starting: true }));
+      writeFileSync(join(home, "rerail.sqlite.upgrading"), JSON.stringify({ pid: 4242, since: Date.now(), what: "this Rerail's schema steps (audit-attribution)" }));
+    };
+    // The daemon's pid is alive, and it holds the home's lock.
+    const machine: DaemonMachine = { ...launchPastTheWait("linux", false, records), kill: () => true, homeDaemonLockHeld: () => true };
+    const control = { home, packageRoot: resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."), ensureSqlite: async (root: string) => ({ prefix: root, rebuilt: false }) };
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
+      const unanswered = await startDaemon(control, { dev: true, port: 0 }, machine).then(() => undefined, (error: unknown) => error);
+      expect(unanswered).toBeInstanceOf(DaemonStillStartingError);
+      expect(unanswered).toMatchObject({ pid: 4242 });
+      expect((unanswered as Error).message).toMatch(new RegExp(
+        "^Rerail daemon \\(pid 4242\\) is upgrading the database \\(1\\d s so far; this can take minutes\\); it was left running\\. "
+          + "Hook events are kept until it's ready\\. See .*daemon\\.log",
+        "u",
+      ));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Two states where the next start does not wait for the daemon a start launched and left running: one that has
   // written daemon.json and does not answer, which the next start names to stop at once, and on Windows one that holds
   // the home before its engine pipe is listed, beside which the next start launches another daemon. The start's line
@@ -4216,25 +4527,28 @@ describe("autostartDaemon", () => {
     await writeFile(claims.hung, String(process.pid));
     for (const claim of Object.values(claims)) await utimes(claim, long, long);
     const renewed = async (claim: string): Promise<boolean> => (await stat(claim)).mtimeMs > long.getTime() + 1_000;
-    // A start's waits for the start lock, a holder's record and the daemon run 15 s each: a launcher that started 31 s
-    // ago may be in its last one and keeps its claim; one that started 46 s ago has outlived them all, and does not.
-    const stops = [
-      keepAutostartClaim(own!, Date.now()),
-      keepAutostartClaim(other!, Date.now()),
-      keepAutostartClaim(late!, Date.now() - 31_000),
-      keepAutostartClaim(hung!, Date.now() - 46_000),
-    ];
+    let stops: Array<() => void> = [];
     try {
-      await until(async () => await renewed(claims.own), 5_000);
-      // Renewed again a second later, not only as it began: the lease of 5 s outlasts no start without it.
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: Date.now() });
+      // A start's waits for the start lock, a holder's record and the daemon run 15 s each: a launcher that started 31 s
+      // ago may be in its last one and keeps its claim; one that started 46 s ago has outlived them all, and does not.
+      stops = [
+        keepAutostartClaim(own!, Date.now()),
+        keepAutostartClaim(other!, Date.now()),
+        keepAutostartClaim(late!, Date.now() - 31_000),
+        keepAutostartClaim(hung!, Date.now() - 46_000),
+      ];
+      expect(await renewed(claims.own)).toBe(true);
+      // Renewed again on the renewal interval, not only as it began: the lease of 5 s outlasts no start without it.
       const first = (await stat(claims.own)).mtimeMs;
-      await delay(1_500);
+      vi.advanceTimersByTime(2_000);
       expect((await stat(claims.own)).mtimeMs).toBeGreaterThan(first);
       expect(await renewed(claims.late)).toBe(true);
       expect(await renewed(claims.other)).toBe(false);
       expect(await renewed(claims.hung)).toBe(false);
     } finally {
       for (const stop of stops) stop();
+      vi.useRealTimers();
       await Promise.all([own, other, late, hung].map(async home => await removeFolder(home!)));
     }
   }, 30_000);

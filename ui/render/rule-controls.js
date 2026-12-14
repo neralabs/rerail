@@ -13,8 +13,9 @@ let built = null;
 
 function build() {
   const search = h("input", { id: "q", type: "search", placeholder: "Search rules, ids or descriptions", "aria-label": "Search rules" });
+  const wheres = h("optgroup", { label: "Where it lives", hidden: true });
   const risks = h("optgroup", { label: "Risk", hidden: true });
-  const filter = h("select", { id: "filter", "aria-label": "Filter rules" }, PAGE_FILTERS.map(([v, label]) => h("option", { value: v }, label)), risks);
+  const filter = h("select", { id: "filter", "aria-label": "Filter rules" }, PAGE_FILTERS.map(([v, label]) => h("option", { value: v }, label)), wheres, risks);
   const filterCtl = h("label.sortctl", null, h("span", null, "Filter"), filter);
   const clear = h("button.btn.sm.ghost.link", { "data-act": "filterclear", title: "Show every rule" }, "Clear");
   const sort = h("select", { id: "sort", "aria-label": "Sort" }, PAGE_SORTS.map(([v, label]) => h("option", { value: v }, label)));
@@ -22,17 +23,21 @@ function build() {
   const root = h("div.controls", null,
     h("div.crow", null, h("div.search", null, searchIcon(14), search)),
     h("div.crow", null, h("span.filterctl", null, filterCtl, clear), h("label.sortctl", null, h("span", null, "Sort"), sort), h("span.grow"), slot));
-  built = { root, search, filter, risks, filterCtl, clear, sort, slot };
+  built = { root, search, filter, wheres, risks, filterCtl, clear, sort, slot };
 }
 
 /**
- * The Filter select: the page's risk choices (`riskFilters`, `pageRiskFilters`) under Risk, which none hides; the
+ * The Filter select: the page's choices for where its rules live (`whereFilters`, `pageWhereFilters`) under Where it
+ * lives and its risk choices (`riskFilters`, `pageRiskFilters`) under Risk, each group hidden while it has none; the
  * choice `ui.filter` names when the page offers it; and Clear while it narrows the list.
  */
-function syncFilter(riskFilters) {
-  setContent(built.risks, JSON.stringify(riskFilters), () => riskFilters.map(([v, label]) => h("option", { value: v }, label)));
+function syncFilter(riskFilters, whereFilters) {
+  const options = choices => choices.map(([v, label]) => h("option", { value: v }, label));
+  setContent(built.wheres, JSON.stringify(whereFilters), () => options(whereFilters));
+  setAttr(built.wheres, "hidden", whereFilters.length === 0);
+  setContent(built.risks, JSON.stringify(riskFilters), () => options(riskFilters));
   setAttr(built.risks, "hidden", riskFilters.length === 0);
-  const offered = [...PAGE_FILTERS, ...riskFilters].some(([v]) => v === ui.filter);
+  const offered = [...PAGE_FILTERS, ...whereFilters, ...riskFilters].some(([v]) => v === ui.filter);
   if (offered && built.filter.value !== ui.filter) built.filter.value = ui.filter;
   setClass(built.filterCtl, "on", ui.filter !== "all");
   setAttr(built.clear, "hidden", ui.filter === "all");
@@ -40,11 +45,11 @@ function syncFilter(riskFilters) {
 
 /**
  * The controls' element, built once, set to `ui`'s search, filter and sort; `slot` is the end of the Filter · Sort row.
- * `riskFilters` are the page's risk choices for the Filter (`syncFilter`).
+ * `riskFilters` and `whereFilters` are the page's risk and where-it-lives choices for the Filter (`syncFilter`).
  */
-export function ruleControls(riskFilters) {
+export function ruleControls(riskFilters, whereFilters = []) {
   if (built === null) build();
-  syncFilter(riskFilters);
+  syncFilter(riskFilters, whereFilters);
   if (built.sort.value !== ui.sort) built.sort.value = ui.sort;
   if (built.search.value.trim().toLowerCase() !== ui.query && document.activeElement !== built.search) built.search.value = ui.query;
   return { root: built.root, slot: built.slot };

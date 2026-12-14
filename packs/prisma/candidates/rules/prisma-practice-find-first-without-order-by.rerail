@@ -161,17 +161,17 @@ fff_dir(c, k + 1) :- fff_dir(p, k), k > 0, k < 6, dir_entry(p, n, 1), !fff_skip_
 fff_skip_dir(n) :- dir_entry(_, n, 1), (match("\\..*", n) ; n = "node_modules" ; n = "dist" ; n = "build" ;
     n = "coverage" ; n = "out").
 
-// The cases, `cases/prisma-practice-find-first-without-order-by/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-find-first-without-order-by/`, read as one repository:
+// each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-find-first-without-order-by/package.json"
-    .fixture "prisma/schema.prisma" from "../cases/prisma-practice-find-first-without-order-by/prisma/schema.prisma"
-    .fixture "prisma/seed.ts" from "../cases/prisma-practice-find-first-without-order-by/prisma/seed.ts"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-find-first-without-order-by/src/lib/db.ts"
-    .fixture "src/server/billing.ts" from "../cases/prisma-practice-find-first-without-order-by/src/server/billing.ts"
-    .fixture "src/server/projects.ts" from "../cases/prisma-practice-find-first-without-order-by/src/server/projects.ts"
-    .fixture "src/app/api/invites/route.ts" from "../cases/prisma-practice-find-first-without-order-by/src/app/api/invites/route.ts"
-    .fixture "src/server/billing.test.ts" from "../cases/prisma-practice-find-first-without-order-by/src/server/billing.test.ts"
+    .fixture "package.json" from "../../upstream/prisma-practice/authored/prisma-practice-find-first-without-order-by/package.json"
+    .fixture "prisma/schema.prisma" from "../../upstream/prisma-practice/authored/prisma-practice-find-first-without-order-by/prisma/schema.prisma"
+    .fixture "prisma/seed.ts" from "../../upstream/prisma-practice/authored/prisma-practice-find-first-without-order-by/prisma/seed.ts"
+    .fixture "src/lib/db.ts" from "../../upstream/prisma-practice/authored/prisma-practice-find-first-without-order-by/src/lib/db.ts"
+    .fixture "src/server/billing.ts" from "../../upstream/prisma-practice/authored/prisma-practice-find-first-without-order-by/src/server/billing.ts"
+    .fixture "src/server/projects.ts" from "../../upstream/prisma-practice/authored/prisma-practice-find-first-without-order-by/src/server/projects.ts"
+    .fixture "src/app/api/invites/route.ts" from "../../upstream/prisma-practice/authored/prisma-practice-find-first-without-order-by/src/app/api/invites/route.ts"
+    .fixture "src/server/billing.test.ts" from "../../upstream/prisma-practice/authored/prisma-practice-find-first-without-order-by/src/server/billing.test.ts"
     .expect _ at "src/server/billing.ts":5
     .expect _ at "src/server/billing.ts":10
     .expect _ at "src/server/projects.ts":5

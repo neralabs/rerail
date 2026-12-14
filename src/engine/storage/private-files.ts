@@ -7,12 +7,15 @@
 import { chmodSync, lstatSync, mkdirSync, readdirSync, type Stats } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   CLAUDE_STATUS_DATABASE_FILE,
+  CREATED_RULES_FOLDER,
   DAEMON_ACCESS_TOKEN_FILE,
+  DAEMON_BROWSER_KEYS_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
+  defaultRerailHome,
   MACHINE_ID_FILE,
   REMOTE_CONFIG_FILE,
   REMOTE_OUTBOX_FILE,
@@ -20,7 +23,7 @@ import {
   RERAIL_DATABASE_FILE,
   STATUS_LINES_FOLDER,
 } from "./rerail-home.js";
-import { UNTAKEN_EVENTS_DIR } from "./untaken-events.js";
+import { UNTAKEN_EVENTS_DIR } from "./hook-records/untaken-events.js";
 import { insideProfile, WINDOWS_ACL, type WindowsAcl } from "./windows-acl.js";
 
 /** The system a path is kept private on: its platform, Windows' access control and the profile folder; tests pass their own. */
@@ -259,7 +262,7 @@ export async function openToOthers(path: string, reader: AccessReader = {}): Pro
  * missing, a symlink, another user's, or neither a folder nor a regular file is left alone. Windows has no such modes;
  * there the folder's ACL does this ({@link keepFolderPrivate}).
  */
-function keepPrivate(path: string): void {
+export function keepPrivate(path: string): void {
   const stats = ownStats(path);
   if (stats === undefined || (stats.mode & 0o077) === 0) return;
   if (stats.isDirectory()) chmodSync(path, 0o700);
@@ -301,38 +304,100 @@ function ownStats(path: string): Stats | undefined {
 }
 
 /**
- * Each file in `folder` whose name starts with one of `prefixes`, kept private ({@link keepPrivate}): a database and
- * its sidecars. On Windows each inherits its folder's ACL, so this does nothing there.
+ * Each file in `folder` whose name starts with one of `prefixes`, kept private: a database and its sidecars. One named
+ * exactly as a prefix is kept private with all it holds ({@link keepTreePrivate}), as the home's `created-rules/`; one
+ * whose name only starts with one, as a folder of backups beside a database, is kept private itself and nothing in it
+ * changes ({@link keepPrivate}). A `folder` this user may not list fails the call: its mode is not changed here, so
+ * passing over it would leave what it holds open unseen. On Windows each inherits its folder's ACL, so this does
+ * nothing there.
  */
 export function keepFilesPrivate(folder: string, prefixes: readonly string[]): void {
   if (process.platform === "win32") return;
-  let names: string[];
+  for (const name of namesIn(folder, ["ENOENT"])) {
+    if (prefixes.includes(name)) keepTreePrivate(join(folder, name));
+    else if (prefixes.some(prefix => name.startsWith(prefix))) keepPrivate(join(folder, name));
+  }
+}
+
+/**
+ * The names in `folder`; none when listing it fails with a code in `noneOn`, as `ENOENT` for one removed since its
+ * parent was listed. Any other failure is thrown.
+ */
+function namesIn(folder: string, noneOn: readonly string[]): string[] {
   try {
-    names = readdirSync(folder);
+    return readdirSync(folder);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (noneOn.includes((error as NodeJS.ErrnoException).code ?? "")) return [];
     throw error;
   }
-  for (const name of names) if (prefixes.some(prefix => name.startsWith(prefix))) keepPrivate(join(folder, name));
+}
+
+/**
+ * Keeps `path` private ({@link keepPrivate}). When it is a folder open to others, as an earlier build left
+ * `created-rules/` (folders `0755`, files `0644`), it first keeps each folder and file in it private, so the folder
+ * turns `0700` only once all it holds is private, and a walk cut short is taken up again by the next call. A folder
+ * already `0700` is not listed: nobody else can reach what it holds. Nor is one this user may not list (`EACCES`, as
+ * `0311`) or one swapped for a file since its `lstat` (`ENOTDIR`): it is kept private all the same.
+ */
+function keepTreePrivate(path: string): void {
+  const stats = ownStats(path);
+  if (stats === undefined || (stats.mode & 0o077) === 0) return;
+  if (stats.isDirectory()) for (const name of namesIn(path, ["ENOENT", "EACCES", "ENOTDIR"])) keepTreePrivate(join(path, name));
+  keepPrivate(path);
 }
 
 /**
  * What the Rerail home holds that is the person's alone: the database and its WAL, journal and pre-update copies
- * (`rerail.sqlite*`), the coding-agent recovery database (`harness.sqlite*`), the daemon's state, capability and log,
+ * (`rerail.sqlite*`), the coding-agent recovery database (`harness.sqlite*`), the daemon's state, capability, log and
+ * the browsers it remembers (`browser-keys.json`: whoever can write it can add a browser),
  * the Claude Code status lines it keeps (`status/`), the events hooks left while the daemon did not read
- * (`untaken-events/`), and the remote sink's configuration, tokens, outbox and machine id (`remote.json`,
- * `remote-tokens/`, `remote-outbox.sqlite*`, `machine-id`).
+ * (`untaken-events/`), the files of the rules created by you written in `.rerail` (`created-rules/`), and the remote
+ * sink's configuration, tokens, outbox and machine id (`remote.json`, `remote-tokens/`, `remote-outbox.sqlite*`,
+ * `machine-id`).
  */
-const PRIVATE_HOME_FILES: readonly string[] = [RERAIL_DATABASE_FILE, CLAUDE_STATUS_DATABASE_FILE, DAEMON_STATE_FILE, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE,
-  STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR, REMOTE_CONFIG_FILE, REMOTE_TOKENS_FOLDER, REMOTE_OUTBOX_FILE, MACHINE_ID_FILE];
+const PRIVATE_HOME_FILES: readonly string[] = [RERAIL_DATABASE_FILE, CLAUDE_STATUS_DATABASE_FILE, DAEMON_STATE_FILE, DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE,
+  STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR, CREATED_RULES_FOLDER, REMOTE_CONFIG_FILE, REMOTE_TOKENS_FOLDER, REMOTE_OUTBOX_FILE, MACHINE_ID_FILE];
 
 /**
  * Creates the Rerail home (`0700`) when absent, and keeps it and the private files in it private
- * ({@link keepFolderPrivate}, {@link keepFilesPrivate}). On Windows a home it creates gets its ACL, which everything
- * later written in it inherits; the daemon launch repairs one an earlier release made.
+ * ({@link makeRerailFolder}, {@link keepRerailHomeFilesPrivate}). On Windows a home it creates gets its ACL, which
+ * everything later written in it inherits; the daemon launch repairs one an earlier release made.
  */
 export function makeRerailHome(home: string, machine: PrivateMachine = {}): void {
-  const created = mkdirSync(home, { recursive: true, mode: 0o700 });
-  keepFolderPrivate(home, { ...machine, made: created !== undefined });
-  keepFilesPrivate(home, PRIVATE_HOME_FILES);
+  makeRerailFolder(home, { narrowFound: true, machine });
+  keepRerailHomeFilesPrivate(home, []);
+}
+
+/** How {@link makeRerailFolder} treats a folder it finds, and the system it runs on. */
+interface RerailFolder {
+  /** Whether a folder already there is kept private too: yes for the Rerail home, no for a folder the person may share. */
+  readonly narrowFound: boolean;
+  readonly machine: PrivateMachine;
+}
+
+/**
+ * Makes a folder Rerail writes in. When absent, creates it `0700` and keeps it private ({@link keepFolderPrivate}),
+ * with its ACL on Windows. When found, keeps it private only when `narrowFound` asks. It changes no file in it.
+ */
+function makeRerailFolder(folder: string, { narrowFound, machine }: RerailFolder): void {
+  const made = mkdirSync(folder, { recursive: true, mode: 0o700 }) !== undefined;
+  if (made || narrowFound) keepFolderPrivate(folder, { ...machine, made });
+}
+
+/**
+ * Makes the folder a writer opens the Rerail database in ({@link makeRerailFolder}). The Rerail home is made, or kept
+ * private as it is found. Any other folder, as `--database <file>` names one, may be one the person shares with others
+ * (a team folder, a mounted volume): it is made `0700`, with its ACL on Windows, when absent, and keeps its own mode
+ * when found. The open keeps Rerail's own files private in either ({@link keepRerailHomeFilesPrivate}).
+ */
+export function makeDatabaseFolder(folder: string, machine: PrivateMachine = {}): void {
+  makeRerailFolder(folder, { narrowFound: resolve(folder) === resolve(defaultRerailHome()), machine });
+}
+
+/**
+ * The files half of {@link makeRerailHome}: each file and folder of `home` that is the person's alone, and each whose
+ * name starts with one of `also` (a database named otherwise and its sidecars), kept private in one listing of `home`.
+ */
+export function keepRerailHomeFilesPrivate(home: string, also: readonly string[]): void {
+  keepFilesPrivate(home, [...also, ...PRIVATE_HOME_FILES]);
 }

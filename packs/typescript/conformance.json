@@ -26,7 +26,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/ban-tslint-comment"
       },
-      "policy": "rules/typescript-eslint-ban-tslint-comment.json",
+      "policy": "rules/typescript-eslint-ban-tslint-comment.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -39,7 +39,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/consistent-type-definitions"
       },
-      "policy": "rules/typescript-eslint-consistent-type-definitions.json",
+      "policy": "rules/typescript-eslint-consistent-type-definitions.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -52,7 +52,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/default-param-last"
       },
-      "policy": "rules/typescript-eslint-default-param-last.json",
+      "policy": "rules/typescript-eslint-default-param-last.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -65,7 +65,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-array-constructor"
       },
-      "policy": "rules/typescript-eslint-no-array-constructor.json",
+      "policy": "rules/typescript-eslint-no-array-constructor.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -78,7 +78,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-confusing-non-null-assertion"
       },
-      "policy": "rules/typescript-eslint-no-confusing-non-null-assertion.json",
+      "policy": "rules/typescript-eslint-no-confusing-non-null-assertion.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -91,7 +91,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-dupe-class-members"
       },
-      "policy": "rules/typescript-eslint-no-dupe-class-members.json",
+      "policy": "rules/typescript-eslint-no-dupe-class-members.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -106,7 +106,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-duplicate-enum-values"
       },
-      "policy": "rules/typescript-eslint-no-duplicate-enum-values.json",
+      "policy": "rules/typescript-eslint-no-duplicate-enum-values.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -121,7 +121,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-empty-function"
       },
-      "policy": "rules/typescript-eslint-no-empty-function.json",
+      "policy": "rules/typescript-eslint-no-empty-function.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -135,7 +135,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-empty-object-type"
       },
-      "policy": "rules/typescript-eslint-no-empty-object-type.json",
+      "policy": "rules/typescript-eslint-no-empty-object-type.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -148,7 +148,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-extra-non-null-assertion"
       },
-      "policy": "rules/typescript-eslint-no-extra-non-null-assertion.json",
+      "policy": "rules/typescript-eslint-no-extra-non-null-assertion.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -161,7 +161,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-import-type-side-effects"
       },
-      "policy": "rules/typescript-eslint-no-import-type-side-effects.json",
+      "policy": "rules/typescript-eslint-no-import-type-side-effects.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -174,7 +174,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-namespace"
       },
-      "policy": "rules/typescript-eslint-no-namespace.json",
+      "policy": "rules/typescript-eslint-no-namespace.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -187,7 +187,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-non-null-asserted-optional-chain"
       },
-      "policy": "rules/typescript-eslint-no-non-null-asserted-optional-chain.json",
+      "policy": "rules/typescript-eslint-no-non-null-asserted-optional-chain.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -200,7 +200,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-non-null-assertion"
       },
-      "policy": "rules/typescript-eslint-no-non-null-assertion.json",
+      "policy": "rules/typescript-eslint-no-non-null-assertion.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -213,7 +213,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-unnecessary-type-constraint"
       },
-      "policy": "rules/typescript-eslint-no-unnecessary-type-constraint.json",
+      "policy": "rules/typescript-eslint-no-unnecessary-type-constraint.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -226,7 +226,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-unsafe-declaration-merging"
       },
-      "policy": "rules/typescript-eslint-no-unsafe-declaration-merging.json",
+      "policy": "rules/typescript-eslint-no-unsafe-declaration-merging.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -240,7 +240,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-unsafe-function-type"
       },
-      "policy": "rules/typescript-eslint-no-unsafe-function-type.json",
+      "policy": "rules/typescript-eslint-no-unsafe-function-type.rerail",
       "capabilities": [
         "scope",
         "suppression"
@@ -253,7 +253,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-unused-expressions"
       },
-      "policy": "rules/typescript-eslint-no-unused-expressions.json",
+      "policy": "rules/typescript-eslint-no-unused-expressions.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -266,7 +266,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-useless-empty-export"
       },
-      "policy": "rules/typescript-eslint-no-useless-empty-export.json",
+      "policy": "rules/typescript-eslint-no-useless-empty-export.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -279,7 +279,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-wrapper-object-types"
       },
-      "policy": "rules/typescript-eslint-no-wrapper-object-types.json",
+      "policy": "rules/typescript-eslint-no-wrapper-object-types.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -293,7 +293,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/prefer-as-const"
       },
-      "policy": "rules/typescript-eslint-prefer-as-const.json",
+      "policy": "rules/typescript-eslint-prefer-as-const.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -307,7 +307,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/prefer-enum-initializers"
       },
-      "policy": "rules/typescript-eslint-prefer-enum-initializers.json",
+      "policy": "rules/typescript-eslint-prefer-enum-initializers.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -320,7 +320,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/prefer-literal-enum-member"
       },
-      "policy": "rules/typescript-eslint-prefer-literal-enum-member.json",
+      "policy": "rules/typescript-eslint-prefer-literal-enum-member.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -333,7 +333,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/prefer-namespace-keyword"
       },
-      "policy": "rules/typescript-eslint-prefer-namespace-keyword.json",
+      "policy": "rules/typescript-eslint-prefer-namespace-keyword.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -346,7 +346,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/triple-slash-reference"
       },
-      "policy": "rules/typescript-eslint-triple-slash-reference.json",
+      "policy": "rules/typescript-eslint-triple-slash-reference.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -361,7 +361,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/adjacent-overload-signatures"
       },
-      "policy": "rules/typescript-eslint-adjacent-overload-signatures.json",
+      "policy": "rules/typescript-eslint-adjacent-overload-signatures.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -375,7 +375,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/array-type"
       },
-      "policy": "rules/typescript-eslint-array-type.json",
+      "policy": "rules/typescript-eslint-array-type.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -389,7 +389,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/ban-ts-comment"
       },
-      "policy": "rules/typescript-eslint-ban-ts-comment.json",
+      "policy": "rules/typescript-eslint-ban-ts-comment.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -402,7 +402,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/class-literal-property-style"
       },
-      "policy": "rules/typescript-eslint-class-literal-property-style.json",
+      "policy": "rules/typescript-eslint-class-literal-property-style.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -417,7 +417,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/class-methods-use-this"
       },
-      "policy": "rules/typescript-eslint-class-methods-use-this.json",
+      "policy": "rules/typescript-eslint-class-methods-use-this.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -431,7 +431,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/consistent-generic-constructors"
       },
-      "policy": "rules/typescript-eslint-consistent-generic-constructors.json",
+      "policy": "rules/typescript-eslint-consistent-generic-constructors.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -444,7 +444,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/consistent-indexed-object-style"
       },
-      "policy": "rules/typescript-eslint-consistent-indexed-object-style.json",
+      "policy": "rules/typescript-eslint-consistent-indexed-object-style.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -459,7 +459,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/consistent-type-assertions"
       },
-      "policy": "rules/typescript-eslint-consistent-type-assertions.json",
+      "policy": "rules/typescript-eslint-consistent-type-assertions.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -472,7 +472,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/consistent-type-imports"
       },
-      "policy": "rules/typescript-eslint-consistent-type-imports.json",
+      "policy": "rules/typescript-eslint-consistent-type-imports.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -485,7 +485,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/explicit-function-return-type"
       },
-      "policy": "rules/typescript-eslint-explicit-function-return-type.json",
+      "policy": "rules/typescript-eslint-explicit-function-return-type.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -498,7 +498,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/explicit-member-accessibility"
       },
-      "policy": "rules/typescript-eslint-explicit-member-accessibility.json",
+      "policy": "rules/typescript-eslint-explicit-member-accessibility.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -512,7 +512,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/explicit-module-boundary-types"
       },
-      "policy": "rules/typescript-eslint-explicit-module-boundary-types.json",
+      "policy": "rules/typescript-eslint-explicit-module-boundary-types.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -540,7 +540,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/max-params"
       },
-      "policy": "rules/typescript-eslint-max-params.json",
+      "policy": "rules/typescript-eslint-max-params.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -554,7 +554,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/member-ordering"
       },
-      "policy": "rules/typescript-eslint-member-ordering.json",
+      "policy": "rules/typescript-eslint-member-ordering.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -567,7 +567,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/method-signature-style"
       },
-      "policy": "rules/typescript-eslint-method-signature-style.json",
+      "policy": "rules/typescript-eslint-method-signature-style.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -580,7 +580,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-dynamic-delete"
       },
-      "policy": "rules/typescript-eslint-no-dynamic-delete.json",
+      "policy": "rules/typescript-eslint-no-dynamic-delete.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -593,7 +593,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-explicit-any"
       },
-      "policy": "rules/typescript-eslint-no-explicit-any.json",
+      "policy": "rules/typescript-eslint-no-explicit-any.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -606,7 +606,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-extraneous-class"
       },
-      "policy": "rules/typescript-eslint-no-extraneous-class.json",
+      "policy": "rules/typescript-eslint-no-extraneous-class.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -619,7 +619,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-inferrable-types"
       },
-      "policy": "rules/typescript-eslint-no-inferrable-types.json",
+      "policy": "rules/typescript-eslint-no-inferrable-types.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -632,7 +632,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-invalid-this"
       },
-      "policy": "rules/typescript-eslint-no-invalid-this.json",
+      "policy": "rules/typescript-eslint-no-invalid-this.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -646,7 +646,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-invalid-void-type"
       },
-      "policy": "rules/typescript-eslint-no-invalid-void-type.json",
+      "policy": "rules/typescript-eslint-no-invalid-void-type.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -661,7 +661,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-magic-numbers"
       },
-      "policy": "rules/typescript-eslint-no-magic-numbers.json",
+      "policy": "rules/typescript-eslint-no-magic-numbers.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -677,7 +677,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-misused-new"
       },
-      "policy": "rules/typescript-eslint-no-misused-new.json",
+      "policy": "rules/typescript-eslint-no-misused-new.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -690,7 +690,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-non-null-asserted-nullish-coalescing"
       },
-      "policy": "rules/typescript-eslint-no-non-null-asserted-nullish-coalescing.json",
+      "policy": "rules/typescript-eslint-no-non-null-asserted-nullish-coalescing.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -705,7 +705,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-redeclare"
       },
-      "policy": "rules/typescript-eslint-no-redeclare.json",
+      "policy": "rules/typescript-eslint-no-redeclare.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -718,7 +718,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-require-imports"
       },
-      "policy": "rules/typescript-eslint-no-require-imports.json",
+      "policy": "rules/typescript-eslint-no-require-imports.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -732,7 +732,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-shadow"
       },
-      "policy": "rules/typescript-eslint-no-shadow.json",
+      "policy": "rules/typescript-eslint-no-shadow.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -747,7 +747,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-this-alias"
       },
-      "policy": "rules/typescript-eslint-no-this-alias.json",
+      "policy": "rules/typescript-eslint-no-this-alias.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -760,7 +760,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-unnecessary-parameter-property-assignment"
       },
-      "policy": "rules/typescript-eslint-no-unnecessary-parameter-property-assignment.json",
+      "policy": "rules/typescript-eslint-no-unnecessary-parameter-property-assignment.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -775,7 +775,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-unused-private-class-members"
       },
-      "policy": "rules/typescript-eslint-no-unused-private-class-members.json",
+      "policy": "rules/typescript-eslint-no-unused-private-class-members.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -790,7 +790,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-unused-vars"
       },
-      "policy": "rules/typescript-eslint-no-unused-vars.json",
+      "policy": "rules/typescript-eslint-no-unused-vars.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -806,7 +806,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-use-before-define"
       },
-      "policy": "rules/typescript-eslint-no-use-before-define.json",
+      "policy": "rules/typescript-eslint-no-use-before-define.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -821,7 +821,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/no-useless-constructor"
       },
-      "policy": "rules/typescript-eslint-no-useless-constructor.json",
+      "policy": "rules/typescript-eslint-no-useless-constructor.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -836,7 +836,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/parameter-properties"
       },
-      "policy": "rules/typescript-eslint-parameter-properties.json",
+      "policy": "rules/typescript-eslint-parameter-properties.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -849,7 +849,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/prefer-for-of"
       },
-      "policy": "rules/typescript-eslint-prefer-for-of.json",
+      "policy": "rules/typescript-eslint-prefer-for-of.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -865,7 +865,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/prefer-function-type"
       },
-      "policy": "rules/typescript-eslint-prefer-function-type.json",
+      "policy": "rules/typescript-eslint-prefer-function-type.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -878,7 +878,7 @@
         "tool": "typescript-eslint",
         "rule": "@typescript-eslint/unified-signatures"
       },
-      "policy": "rules/typescript-eslint-unified-signatures.json",
+      "policy": "rules/typescript-eslint-unified-signatures.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -893,7 +893,7 @@
         "tool": "eslint-plugin-vitest",
         "rule": "vitest/expect-expect"
       },
-      "policy": "rules/vitest-expect-expect.json",
+      "policy": "rules/vitest-expect-expect.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -908,7 +908,7 @@
         "tool": "eslint-plugin-vitest",
         "rule": "vitest/no-disabled-tests"
       },
-      "policy": "rules/vitest-no-disabled-tests.json",
+      "policy": "rules/vitest-no-disabled-tests.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -923,7 +923,7 @@
         "tool": "eslint-plugin-vitest",
         "rule": "vitest/no-focused-tests"
       },
-      "policy": "rules/vitest-no-focused-tests.json",
+      "policy": "rules/vitest-no-focused-tests.rerail",
       "capabilities": [
         "syntax",
         "value",

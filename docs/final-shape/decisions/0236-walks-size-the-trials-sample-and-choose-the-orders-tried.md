@@ -110,3 +110,45 @@ Decision 0243 (2026-11-15) moves the wider search to the background, walking its
 - **The orders walked out are not tried, so the planner's correction (`put_tried`) learns nothing of them.** Their
   walked work is logged only.
 - **Comparisons and assignments are taken at 1** (0232).
+
+## Amendment (2026-12-02): a check's sample
+
+A check (an atom whose variables are all bound, or a negation) passed a binding on whether its sample drew a match.
+Once an index's bucket held other keys besides the probe's, a check bound on every column had 3 to 5 candidates;
+drawn 2 of them, the triangle's walk measured 0.67 of its work (`an_orders_work_by_a_walk_is_its_run_through_a_triangle`).
+Now:
+
+- **A positive check bound on every column** matches at most one row. It is drawn at its limit as before, and its
+  estimate of its matches is its chance to pass: the binding goes on at that weight.
+- **A negation, or a check with a column left to any value (`_`),** reads all its candidates: a yes or no is not
+  estimated from a sample without bias, and its key's columns bound make its candidates one bucket.
+- **A negation over a variable the walk does not bind** (a function's value: `fq = @dot(m, n)` before
+  `!declared_fq(fq)`) has no key to read by, and is drawn at its limit as before. Read whole, `reexport`'s 2,048
+  probes read 163 M rows on the data layer's idc_tree_new, 19 G instructions.
+
+## Amendment (2026-12-02): a walk's step plans its probes' reuse
+
+A walk probes a literal once a binding, and bindings often share its key: `reexport`'s `!declared_fq(fq)` had an
+empty key (`fq` a function's value, which a walk does not bind) and 2,048 probes; read whole, they read the same
+80 K rows each time.
+
+- **Planned, not guessed at each probe.** Before a step probes, it plans how its probes are reused (`Reuse::plan`),
+  from the order and the planner's statistics:
+  - **once:** its key reads no variable of the binding (constants, or variables the walk does not bind). One probe
+    answers every binding; no map.
+  - **by key:** its key's variables take `d` values together (the product of the planner's `ndv` of the columns
+    that bound them), and its bindings number at least `2d`. A probe a value, in a map of `d`, with no cap: the
+    map holds what the plan expects to save, and is dropped with the step.
+  - **each:** fewer than two bindings a key expected, or no count: a probe a binding, nothing hashed or kept.
+
+  A sampled outcome its key's bindings share is an unbiased estimate for each. Nothing is kept past its step, so a
+  walker's walks draw again (kept across them, 2,000 walks of the triangle were one draw's 0.84 of its work).
+  `probe_size`, read to thin a step's sample, follows the same plan. The walker reads the planner's `ndv` by atom and
+  column (`Walker::new`'s `ndv`, `WalkSnap::ndv`).
+- **Found:** each literal's line in the joins log (`walks HEAD: …`, from `Model::walk` too) counts its probes, those
+  its plan answered by a key probed before, and the rows read.
+
+Tests: `plan::joins::tests::a_walks_step_reuses_its_probes_as_planned` (the plan's three cases) and
+`a_walks_step_probes_once_a_key_its_plan_repeats` (100 bindings through `!d(7, _)`, `!d(g, _)` and `!d(a, _)`:
+99, 98 and 0 answered, the same work). idc_tree_new: `declared_fq: 2048 probes (2047 by a key probed before)
+reading 64 rows`; 516.5 G, rows unchanged (e991216e).

@@ -1,0 +1,19 @@
+object C {
+  val a: A =
+    new B[Id]
+      with C[Id]
+      with D[Id] {
+      def e = 1
+    }
+  final private val f
+    : G & H =
+    i
+  private implicit val j
+      : K[L, M] = {
+    case N => o
+  }
+  def p: Q = new:
+    def r = 1
+  inline given s[T](using inline m: M[T]): U[T] = v
+  val w = x[(erased y: Int) => Int]
+}

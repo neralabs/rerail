@@ -1,0 +1,10 @@
+#if os(iOS)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#else
+let x = 1
+#endif
+let p = #selector(foo(_:))
+let k = \Foo.bar.baz
+let l = #line

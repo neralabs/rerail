@@ -7,27 +7,31 @@ name: Release packs
 # The "Release" pull request (each pack's version and CHANGELOG.md, from its changesets, beside core's bump) is
 # opened by release-pr.yml; merging it is the release. On a push to main this workflow releases:
 #   Every pack whose package.json version has no `<name>@<version>` git tag is validated (the whole pack
-#   validation of test/engine/catalog/packs.test.ts), packed, checked to hold only what its `files` allows, and
-#   tagged. The release never waits on npm: the tag comes first, then the version's GitHub Release and its publish
-#   under `next` with trusted publishing, side by side. Nothing a push publishes reaches `latest` until a person
-#   approves it: the request-promotion job starts a run of this workflow that promotes exactly what was published,
-#   and waits for that approval once the release is tested on `next` (docs/release.md, "Promoting"). A version tagged
-#   but not on npm (a failed or unapproved publish) is planned again by every later run, so re-running the run or the
-#   next push publishes it. The dist-tags job then lists each published pack's dist-tags in the run summary and fails
-#   if one's `next` is not the version just published, or is older than its `latest`. A pack never published at all needs its first
-#   publish by hand; the run reports it and fails after publishing the others.
-# A pull request touching packs runs the validation and packing as a dry run and publishes nothing, and fails if it
-# changes what a published pack publishes without a changeset naming that pack, or if a changeset names a private pack
-# (the Release pull request is not checked). One of prose alone (scripts/check/ci/prose.mjs: changesets, changelog
-# entries, the root's and docs/'s Markdown) runs that check and no dry run, which reads none of them. Its
+#   validation of test/engine/catalog/packs.test.ts and packs-rerail/, with check 4's fixture scoring on a pool of
+#   worker processes), packed, checked to hold only what
+#   its `files` allows, and tagged. The release never waits on npm: the tag comes first, then the version's GitHub
+#   Release and its publish under `next` with trusted publishing, side by side. Nothing a push publishes reaches
+#   `latest` until a person approves it: the request-promotion job starts a run of this workflow that promotes exactly
+#   what was published, and waits for that approval once the release is tested on `next` (docs/release.md,
+#   "Promoting"). A version tagged but not on npm (a failed or unapproved publish) is planned again by every later run,
+#   so re-running the run or the next push publishes it. The dist-tags job then lists each published pack's dist-tags in
+#   the run summary and fails if one's `next` is not the version just published, or is older than its `latest`. A pack
+#   never published at all needs its first publish by hand; the run reports it and fails after publishing the others.
+# A pull request touching packs fails if it changes what a published pack publishes without a changeset naming that
+# pack, or if a changeset names a private pack (the Release pull request is not checked). The Release pull request
+# runs the validation and packing as a dry run that publishes nothing, and so does one that changes the packing itself
+# (this workflow, its test-data action, packs-pack.ts and what it runs), which no unit test runs. Other pull requests
+# run no dry run: ci.yml's unit tests already run the pack validation on one that changes a pack. Its
 # paths see only the git diff, not the packs' test data: a change to that data is a change to a tool-pack's
 # test-data.lock, under packs/**, and a pull request that checks data in adds it there too (CONTRIBUTING.md).
 # `workflow_dispatch` points `latest` at released pack versions. With `released`, as a release run starts it, it
 # promotes those versions. By hand with no inputs, every pack whose released version is not `latest` yet, less any held. Naming a pack and an older version puts it back and holds it there
 # (`held`), and naming the pack alone, at its package.json version, promotes it again and releases the hold.
-# The promote-plan job lists them in the run summary before the promote job, which needs the `release` environment's
-# approval, moves them all, moves each one's `next` up to it unless `next` is at a newer version, and then fails if a
-# promoted pack's `latest` is not the version or its `next` is older (docs/pack-format.md, "Release"). Once approved,
+# The promote-plan job lists them in the run summary, and the release journeys (journeys.yml) run on the candidate set
+# with core's `latest`, the core a promoted pack meets, before the promote job. That job needs the `release` environment's approval and the journeys'
+# pass on the set npm then holds, which must hold the versions it moves (a put-back at or below `latest` needs neither). It
+# moves them all, moves each one's `next` up to it unless `next` is at a newer version, and then fails if a promoted
+# pack's `latest` is not the version or its `next` is older (docs/pack-format.md, "Release"). Once approved,
 # the promote job refuses a pack whose `latest` is already newer or whose core range leaves out the core on `latest`,
 # and the promoted-releases job makes each promoted version's GitHub Release a full release.
 # Each pack version a push tags gets its GitHub Release on its tag, with the version's CHANGELOG.md section as its
@@ -94,7 +98,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -105,9 +109,8 @@ jobs:
           BASE: origin/${{ github.event.pull_request.base.ref }}
         run: node scripts/release/packs-changesets.mjs "$BASE"
 
-  # A pull request of prose alone (scripts/check/ci/prose.mjs: changesets, changelog entries, the root's and docs/'s
-  # Markdown) plans nothing, so it runs no dry run: no pack is validated or packed from prose, and the changesets job
-  # checks its changesets. The listing runs the dry run when it fails or cannot list the pull request whole.
+  # On a pull request it plans every pack, for the dry run, only for the Release pull request or a change to the
+  # packing; a listing that fails or cannot be whole plans them too.
   plan:
     name: Packs to publish
     if: github.event_name != 'workflow_dispatch'
@@ -119,6 +122,7 @@ jobs:
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
       first: ${{ steps.plan.outputs.first }}
+      packs: ${{ steps.plan.outputs.packs }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,20 +130,24 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - id: prose
-        name: Whether the pull request changes prose alone
-        if: github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000
-        continue-on-error: true
+      - id: packing
+        name: Whether the pull request changes the packing
+        if: github.event_name == 'pull_request' && github.head_ref != 'changeset-release/main'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt"
-          node scripts/check/ci/prose.mjs "$RUNNER_TEMP/changed.txt" >> "$GITHUB_OUTPUT"
-
-      - name: Skip the dry run for prose alone
-        if: steps.prose.outputs.prose == 'true'
-        run: echo "This pull request changes prose alone (scripts/check/ci/prose.mjs), so no pack is validated or packed." >> "$GITHUB_STEP_SUMMARY"
+          set -uo pipefail
+          packing='^(\.github/workflows/release-packs\.yml|\.github/actions/pack-test-data/.*|scripts/release/(packs-pack\.ts|packs-plan\.mjs|packs\.mjs)|conformance/pack-validation\.ts)$'
+          if [ "$CHANGED" -lt 3000 ] &&
+            changed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')" &&
+            [ -n "$changed" ] && ! grep -qE "$packing" <<< "$changed"; then
+            echo "dry-run=false" >> "$GITHUB_OUTPUT"
+            echo "No dry run: this pull request changes no pack's version and not the packing." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "dry-run=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # On a push, the plan reads from npm whether each tagged version is published, with the read-only
       # NPM_PACKS_READ_TOKEN, as the promote-plan job does. A pack it cannot read fails the
@@ -157,14 +165,14 @@ jobs:
 
       - id: plan
         name: List unpublished pack versions
-        if: steps.prose.outputs.prose != 'true'
+        if: steps.packing.outputs.dry-run != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NODE_AUTH_TOKEN: ${{ github.event_name == 'push' && secrets.NPM_PACKS_READ_TOKEN || '' }}
         run: node scripts/release/packs-plan.mjs ${{ github.event_name == 'pull_request' && '--all' || '' }}
 
-  # Uploads every pack's test data as this run's artifact for the pack job (.github/actions/pack-test-data,
+  # Uploads every pack's test data as this run's artifact for the validate jobs (.github/actions/pack-test-data,
   # `fetch: "true"`): from S3 under an OIDC token, which GitHub gives no fork's or Dependabot's pull request (those run
   # no dry run). It runs nothing but the pull and never downloads an artifact.
   test-data:
@@ -195,12 +203,14 @@ jobs:
         with:
           fetch: "true"
 
-  # The publish gate and the tarballs. The pack tests need the release native engine; as in ci.yml's build job, main's
-  # cached build is reused when the engine's inputs are unchanged. The pack validation reads every pack's test data,
-  # downloaded from what the test-data job uploaded; this job restores caches, so it holds no OIDC token.
-  pack:
-    name: Validate and pack
-    needs: [plan, test-data]
+  # The release native engine the pack tests need, handed to every validate job as this run's artifact, beside the
+  # test-data job. An engine an earlier trusted run (main's ci.yml/package.yml, or this branch's earlier push) built
+  # from the same inputs is downloaded directly (.github/actions/engine-artifact), skipping LFS, Rust setup and cargo
+  # altogether; otherwise it builds incrementally from main's saved cargo target (.github/actions/cargo-target) with
+  # the same release script ci.yml runs and uploads the engine for later runs. The Actions cache is not used.
+  engine:
+    name: Release native engine
+    needs: plan
     if: >-
       ${{
         needs.plan.outputs.publish != '' &&
@@ -211,6 +221,96 @@ jobs:
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # actions: read finds and downloads an earlier engine and main's cargo target.
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # An engine an earlier run built from the same inputs (main's, or this branch's last push): then no cargo at all.
+      - id: engine
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          mode: find
+          ref: main
+
+      - if: steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/lfs
+
+      - id: rust-toolchain
+        if: steps.engine.outputs.hit != 'true'
+        name: Read pinned Rust toolchain
+        run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned Rust toolchain
+        if: steps.engine.outputs.hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+
+      - if: steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/cargo-target
+        with:
+          name: cargo-target-x86_64-unknown-linux-gnu
+          mode: restore
+          ref: main
+
+      - uses: ./.github/actions/node-deps
+        if: steps.engine.outputs.hit != 'true'
+
+      - name: Build the native engine
+        if: steps.engine.outputs.hit != 'true'
+        run: node scripts/build/release-engine.mjs x86_64-unknown-linux-gnu
+
+      - name: Upload the engine for later runs
+        if: steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          mode: upload
+
+      # Kept as long as the test data, so re-running a failed validate job within that time finds both.
+      - name: Upload the native engine
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-engine
+          path: |
+            native/*.node
+            native/index.js
+            native/index.d.ts
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  # The publish gate, one job per pack the plan names, side by side: the whole pack validation of that pack against the
+  # engine job's native engine and every pack's test data (both this run's artifacts), then its tarball. Not fail-fast:
+  # one pack's failure cancels none of the others, so a run shows every pack that fails, and re-running the failed
+  # jobs validates only those. The pack job needs all of them, so any failure still blocks the tags and the publish.
+  # It restores caches, so it holds no OIDC token. Python's, the largest, takes about 9 minutes: its tests in under one,
+  # then its 1,968 fixture jobs on the runner's 3 workers in about 6.5 (scripts/release/packs-pack.ts).
+  validate:
+    name: Validate and pack
+    needs: [plan, test-data, engine]
+    if: >-
+      ${{
+        needs.plan.outputs.publish != '' &&
+        (
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        )
+      }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pack: ${{ fromJSON(needs.plan.outputs.packs) }}
+    runs-on: ubuntu-24.04-8-cores
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -226,54 +326,83 @@ jobs:
         with:
           fetch: "false"
 
-      - id: rust-toolchain
-        name: Read pinned Rust toolchain
-        run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-
-      - id: napi
-        name: Read the napi CLI version
-        run: echo "version=$(node -p "require('./package.json').devDependencies['@napi-rs/cli']")" >> "$GITHUB_OUTPUT"
-
-      - id: native-cache
-        name: Restore the release native engine
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Download the native engine
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: |
-            native/*.node
-            native/index.js
-            native/index.d.ts
-          key: rerail-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-toolchain.outputs.channel }}-napi${{ steps.napi.outputs.version }}-${{ hashFiles('native/**', '!native/*.node', '!native/index.js', '!native/index.d.ts', 'languages/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
-
-      - name: Install pinned Rust toolchain
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
-
-      - name: Cache cargo artifacts
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rerail-release-${{ runner.os }}-${{ steps.rust-toolchain.outputs.channel }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            rerail-release-${{ runner.os }}-${{ steps.rust-toolchain.outputs.channel }}-
+          name: native-engine
+          path: native
 
       - uses: ./.github/actions/node-deps
 
-      - name: Build the native engine
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        run: npm run build:native
+      - name: Validate and pack ${{ matrix.pack }}
+        env:
+          PACK: ${{ matrix.pack }}
+        run: node --import tsx scripts/release/packs-pack.ts --out "$RUNNER_TEMP/rule-packs" "$PACK"
 
-      - name: Validate and pack ${{ needs.plan.outputs.publish }}
+      - name: Upload the pack tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed-${{ matrix.pack }}
+          path: ${{ runner.temp }}/rule-packs
+          if-no-files-found: error
+          overwrite: true
+
+  # Once every validate job has passed, gathers the tarballs of the packs the plan named into the one artifact the tag
+  # and publish jobs read (collectTarballs in packs.mjs), failing unless each is there. It reads only those packs'
+  # folders: re-running every job plans fewer packs after a partial publish, and the run still holds the earlier
+  # attempt's artifacts of the others. A failed validate job skips it, and with it the tags and the publish. It records
+  # each file's sha256 as its output, `digests`, before the cores job runs a released core: any job in the run can
+  # replace the run's artifacts, but only this one sets its outputs, so every job that reads the tarballs back checks
+  # them against it first (folderDigests and checkDigests in packs.mjs). Never re-run it alone: without the validate
+  # jobs it records the packed-<id> artifacts as an earlier attempt's jobs left them, which its cores job could have
+  # replaced. Re-run all jobs, or the failed ones.
+  pack:
+    name: Collect the pack tarballs
+    needs: [plan, validate]
+    if: needs.plan.outputs.publish != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      digests: ${{ steps.digests.outputs.digests }}
+    steps:
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # One packed-<id> folder per validate job, each with its own manifest.json: no merge-multiple.
+      - name: Download each pack's tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packed-*
+          path: ${{ runner.temp }}/packed
+
+      - name: Collect the tarballs the plan named
         env:
           PACKS: ${{ needs.plan.outputs.publish }}
         run: |
           read -ra packs <<< "$PACKS"
-          node --import tsx scripts/release/packs-pack.ts --out "$RUNNER_TEMP/rule-packs" "${packs[@]}"
+          node --input-type=module -e 'import { collectTarballs } from "./scripts/release/packs.mjs"; collectTarballs(...process.argv.slice(1));' \
+            "$RUNNER_TEMP/packed" "$RUNNER_TEMP/rule-packs" "${packs[@]}"
+
+      - id: digests
+        name: Record each tarball's sha256
+        run: |
+          node --input-type=module -e '
+            import { appendFileSync } from "node:fs";
+            import { folderDigests } from "./scripts/release/packs.mjs";
+            const digests = folderDigests(process.argv[1]);
+            for (const [file, digest] of Object.entries(digests)) console.log(`${digest}  ${file}`);
+            appendFileSync(process.env.GITHUB_OUTPUT, `digests=${JSON.stringify(digests)}\n`);
+          ' "$RUNNER_TEMP/rule-packs"
 
       - name: Upload the pack tarballs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -281,14 +410,72 @@ jobs:
           name: rule-packs
           path: ${{ runner.temp }}/rule-packs
           if-no-files-found: error
+          overwrite: true
+
+  # The tarballs, loaded by each published core their core range admits with the loader `rerail packs update` runs
+  # (packedPackRefusals in core.mjs): the Release pull request raised the range for the commit it was opened on, and
+  # this can be a later one whose rules such a core refuses. A floor not on npm yet passes only on the commit that
+  # releases that core. Only a release runs it, a push or the Release pull request's dry run: another pull request
+  # holds packs whose range the next Release pull request has yet to raise. A released core is code this workflow did
+  # not build, so it runs here, after the pack job has recorded the tarballs' digests, in a job with a read-only token
+  # and no secret. Its code can still reach the run's token and replace `rule-packs`, which the tag and publish jobs
+  # then refuse. It checks the digests before any core runs, so the cores load the tarballs that are published. The
+  # token also writes the run's caches and other artifacts, so a released core is otherwise trusted as Rerail's own
+  # releases are.
+  cores:
+    name: Load each pack with the published cores its range admits
+    needs: [plan, pack]
+    if: needs.plan.outputs.publish != '' && (github.event_name == 'push' || github.head_ref == 'changeset-release/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/node-deps
+
+      - name: Download the pack tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rule-packs
+          path: ${{ runner.temp }}/rule-packs
+
+      - name: Check the tarballs are the ones the pack job packed
+        env:
+          PACK_DIGESTS: ${{ needs.pack.outputs.digests }}
+        run: |
+          node --input-type=module -e '
+            import { checkDigests } from "./scripts/release/packs.mjs";
+            checkDigests(process.argv[1], process.env.PACK_DIGESTS);
+            console.log("The tarballs are the ones the pack job packed.");
+          ' "$RUNNER_TEMP/rule-packs"
+
+      - name: Load each pack with each published core its range admits
+        env:
+          RERAIL_RELEASE_CORES: ${{ runner.temp }}/release-cores
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { packedPackRefusals } from "./scripts/release/core.mjs";
+            const coreVersion = JSON.parse(readFileSync("package.json", "utf8")).version;
+            const failures = packedPackRefusals(process.argv[1], { commit: process.env.GITHUB_SHA, coreVersion });
+            for (const failure of failures) console.log(`::error::${failure}`);
+            if (failures.length > 0) process.exit(1);
+          ' "$RUNNER_TEMP/rule-packs"
 
   # A pack's release is its tag and GitHub Release, and never waits on npm: once the publish gate passes, this job tags
-  # the released commit `<name>@<version>` for each pack the plan names (packs-tag.mjs), before anything is published.
+  # the released commit `<name>@<version>` for each pack the plan names (packs-tag.mjs), before anything is published,
+  # and only once the tarballs it reads are the ones the pack job packed.
   # A version already tagged is skipped, so the job can be run again. The GitHub Releases and the npm publish both
   # follow the tags, and neither waits on the other.
   tag:
     name: Tag each release
-    needs: [plan, pack]
+    needs: [plan, pack, cores]
     if: github.event_name == 'push' && needs.plan.outputs.publish != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -298,7 +485,7 @@ jobs:
       released: ${{ steps.tag.outputs.released }}
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -313,6 +500,16 @@ jobs:
         with:
           name: rule-packs
           path: ${{ runner.temp }}/rule-packs
+
+      - name: Check the tarballs are the ones the pack job packed
+        env:
+          PACK_DIGESTS: ${{ needs.pack.outputs.digests }}
+        run: |
+          node --input-type=module -e '
+            import { checkDigests } from "./scripts/release/packs.mjs";
+            checkDigests(process.argv[1], process.env.PACK_DIGESTS);
+            console.log("The tarballs are the ones the pack job packed.");
+          ' "$RUNNER_TEMP/rule-packs"
 
       - id: tag
         name: Tag each release
@@ -336,7 +533,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -353,12 +550,13 @@ jobs:
   # npm trusted publishing: npmjs lists this repository, `release-packs.yml` and the `release` environment as each
   # pack's trusted publisher, so no npm token exists anywhere. packs-publish.mjs passes `--provenance` here, so a pack
   # that npm cannot attach a provenance attestation to fails to publish instead of going out without one. It publishes
-  # the tagged versions and waits on nothing npm does after a publish. Should it fail, the tags and Releases stand:
-  # every later plan publishes again a version tagged but not on npm, so re-running the run (all jobs or failed jobs)
-  # or the next push recovers it, and a version npm already has counts as published.
+  # the tagged versions, once they are the tarballs the pack job packed, and waits on nothing npm does after a publish.
+  # Should it fail, the tags and Releases stand: every later plan publishes again a version tagged but not on npm, so
+  # re-running the run (all jobs or failed jobs) or the next push recovers it, and a version npm already has counts as
+  # published.
   publish:
     name: Publish to npmjs
-    needs: [plan, pack, tag]
+    needs: [plan, pack, cores, tag]
     if: github.event_name == 'push' && needs.plan.outputs.publish != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -370,7 +568,7 @@ jobs:
       released: ${{ steps.publish.outputs.released }}
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -392,6 +590,16 @@ jobs:
           name: rule-packs
           path: ${{ runner.temp }}/rule-packs
 
+      - name: Check the tarballs are the ones the pack job packed
+        env:
+          PACK_DIGESTS: ${{ needs.pack.outputs.digests }}
+        run: |
+          node --input-type=module -e '
+            import { checkDigests } from "./scripts/release/packs.mjs";
+            checkDigests(process.argv[1], process.env.PACK_DIGESTS);
+            console.log("The tarballs are the ones the pack job packed.");
+          ' "$RUNNER_TEMP/rule-packs"
+
       - id: publish
         name: Publish under next
         run: node scripts/release/packs-publish.mjs "$RUNNER_TEMP/rule-packs"
@@ -408,7 +616,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -466,6 +674,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       promote: ${{ steps.plan.outputs.promote }}
+      journeys: ${{ steps.plan.outputs.journeys }}
     steps:
       - name: Require the npm read token
         env:
@@ -477,7 +686,7 @@ jobs:
           fi
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -504,21 +713,54 @@ jobs:
           RELEASED: ${{ inputs.released }}
         run: node scripts/release/packs-promote-plan.mjs "$PACK" "$VERSION"
 
+  # The release journeys (journeys.yml) on the candidate set as it stands: core's `latest`, the core a pack promoted to
+  # `latest` meets, and each published pack at its `next` that runs on it, installed from npm. A pack whose core is
+  # still only on `next` is left out, so its promotion is refused until core's is approved (docs/release.md,
+  # "Promoting"). Core's own gate (release.yml) tests core's candidate with the packs' `next`. The promote job needs their pass on the set npm holds once it is approved
+  # (docs/release.md, "Before promoting"). It runs outside the `release` environment, so it starts without an approval.
+  # A put-back (every pack in the plan held at or below its `latest`: the plan's `journeys` output is false)
+  # runs none. Any other value, an empty one included, runs them.
+  journeys:
+    name: Release journeys
+    needs: promote-plan
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.promote-plan.outputs.promote != '' && needs.promote-plan.outputs.journeys != 'false' }}
+    # journeys.yml's summary reads main's nightly runs for the review's history.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/journeys.yml
+    with:
+      core: latest
+    secrets:
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+
+  # Once approved, it first refuses unless the journeys recorded a pass on the candidate set npm holds now, and that set
+  # holds each version it moves (scripts/release/candidates/journeys-record.mjs check): this run's journeys job, or a
+  # later run of journeys.yml on the same set, or core's release run once core's promotion moved `latest` to its version.
+  # A put-back at or below `latest` needs none; the check decides that from npm once approved, not from the plan, since
+  # `latest` can move while the approval waits.
   promote:
     name: Promote to latest
-    needs: promote-plan
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.promote-plan.outputs.promote != '' }}
+    needs: [promote-plan, journeys]
+    if: >-
+      ${{
+        !cancelled() && github.event_name == 'workflow_dispatch' && needs.promote-plan.outputs.promote != '' &&
+        (needs.journeys.result == 'success' || needs.promote-plan.outputs.journeys == 'false')
+      }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment: release
     outputs:
       promoted: ${{ steps.promote.outputs.promoted }}
     permissions:
       contents: read
       id-token: write
+      # The journeys' pass records are run artifacts.
+      actions: read
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -532,6 +774,19 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+
+      # journeys-record.mjs resolves the candidate set with candidate-set.mjs, which needs semver. No install script runs
+      # in this job, which can move dist-tags.
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      # Also refuses a pack promotion, other than a put-back, to a version the passing set does not hold: an earlier
+      # release's promotion approved after a later release moved that pack's `next`, or a hold above `latest`.
+      - name: Require the release journeys' pass on the candidate set
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTE: ${{ needs.promote-plan.outputs.promote }}
+        run: node scripts/release/candidates/journeys-record.mjs check --core latest --promote "$PROMOTE"
 
       # PROMOTE is the plan's JSON list of `{ id, version, hold, release }`.
       - id: promote

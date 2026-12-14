@@ -1,8 +1,11 @@
 # 0083: Typing and libraries run as phases of one engine in separate fact spaces; searches are a memoised program kind
 
-Status: proposed (2026-11-08). Draft for review. Numbered 0083: final-rerail-shape holds 0081, More-ergonomic-rule-syntax holds 0081 and 0082.
-It supersedes, for typing, the cross-file keys of 0065 §2 (one key per import component) and 0076. It keeps
-0065 §1 (no rounds), §2a (requests answered inside a fixpoint) and §3 (terms, instantiation by value).
+Status: partly built (audited 2026-11-23). Left: Run-path step 3 (imports read P1/P2); §4 searches (recast as demand
+rules by 0144); maintenance of stored fixpoint by deltas; Cranelift/Metal for searches. Proposed (2026-11-08). Draft
+for review. Its phases are on the run path since 2026-11-18 ("Built: the phases on the run path", steps 1 and 2 of 3).
+Numbered 0083: final-rerail-shape holds 0081, More-ergonomic-rule-syntax holds 0081 and 0082. It supersedes, for
+typing, the cross-file keys of 0065 §2 (one key per import component) and 0076. It keeps 0065 §1 (no rounds), §2a
+(requests answered inside a fixpoint) and §3 (terms, instantiation by value).
 
 ## Intro
 
@@ -449,6 +452,79 @@ Each step is measured on the 84 files (Jedi agreement, CPU, RSS) before the next
 6. The inferred-interface phase, if §8 shows it is needed.
 7. Cranelift, then Metal, for searches.
 8. The data layer's 9,010 files.
+
+## Built: the phases on the run path (2026-11-18)
+
+The user: "Put the phases on the run path (P0 → P1 → P2 → P3 → findings)." Before this, P0 (phase 0, the rule files)
+and P1 (`sources.rr`, the source files and the libraries their imports reach) ran on every run, and P2 (`struct.rr`,
+`types.rr`) ran whenever a program read an export. But no shipped rule read one: the rules' call targets and types
+came from the bridge (`corpus::bridge`), which ran `typing/programs/calls.rr` as a program of its own, beside the
+rules, in its own cross-file rounds over every library document it loaded, and handed its answers in as facts keyed
+by span (`typing_calls__*`). So the shipped run was P0, P1, then a second typing beside the analysis.
+
+The steps:
+
+1. **P3's typing is the analysis program's own** (done). `calls_p3.rr`'s rules are the library module
+   `lib/python/points-to.rr`: `core.rr`'s shape, its own relations named `pt_…`, its interface `call_target`,
+   `call_open`, `type_of`, `type_open`, `proven_type`, `possible_type`, `possible_open`. `python/calls.rr` and
+   `python/types.rr` include it in place of the bridged relations. A rule that reads them has P3's rules in its own
+   fixpoint, and the run runs `struct` and `types` first because the program reads their exports; a rule that reads
+   only the syntax helpers prunes them, and no phase runs. `typing/programs/calls_p3.rr` is now the module and its
+   outputs, for the oracle tests and the Jedi benchmark.
+   - One difference of shape: `core.rr`'s guest of grammar `annotation` is rooted at the expression, where T's
+     shape rooted it at a module of one statement `(…)`; `pt_qann` reads the root as the expression.
+   - The converter's check of an authored rule takes a phase's export, `env` and the file system's answers as the
+     runner's to give, as it took the bridged relations.
+   - Checked: `rules_read_the_python_program_through_lib_calls` (a rule through the library gives exactly
+     `calls_p3`'s edges, proven types and open calls, and no typing program runs), `leg_083_typed_…` and
+     `quoted_annotations_…` (their wanted rows, which the bridge gave), the analysis phase's oracle tests, the
+     phase tests, and the converter's.
+2. **The bridge goes** (done): no rule read `typing_<program>__<output>` any more. `corpus::bridge`, the run's
+   "typing programs" job beside phase 1, `Report::typing_runs` and the converter's and the combine's exceptions for
+   bridged names are gone; a run's report names the phases it ran (`phase_runs`). `typing/programs/calls.rr` and
+   `calls_rust.rr` stay as programs of their own (the oracle and Jedi tests, the golden plans), read by no rule.
+3. **The library's import resolution reads P1 and P2**: `python/imports.rr` resolves imports and re-exports across
+   files itself (`exports`, `resolve_export`, the module graph), which `sources.rr` and `types.rr` do once.
+
+**Measured on the run path (2026-11-18, M5 Max, debug build, strict).** The data-layer rules
+(`docs/rule-syntax/data-layer`) over corpus0's first 50 and 300 files, with `versioned-table-names` left out (Q283:
+the hub's inline pricing makes it run past 590 s, with or without the phases):
+
+| Run | Files | Wall | Findings | Notes |
+|---|---|---|---|---|
+| Cold | 50 | 103 s | 48 | P2's struct and types phases run first |
+| Warm | 50 | 0.24 s | 48 | nothing computed |
+| One-file edit | 50 | 16 s | 48 | equals a from-scratch run of the edited files |
+| Cold | 300 (83,863 lines) | 122 s | 59 | peak RSS 1.9 GB; `RERAIL_WRITE_QUEUE_MB=512` (Q284) |
+| One-file edit | 300 | 32 s | 59 | 299 of 300 files from the memo; the cross part 16.7 s, as cold |
+
+The analysis phase's typing on the 50 files (a probe rule over `possible_type` and `call_target`): 8,587 nodes
+typed, 985 calls resolved. `leg-083-typed` runs both phases and P3 in 22 s, and finds nothing in these files.
+
+## Built: an untyped library's bodies are typed as the workspace's (2026-11-27)
+
+§1 and §8 above say P1 reads no function body, that a library document never enters P3, and that untyped library
+`.py` files are read "only by P1". Those lines were a draft's (this record is "Proposed"), not the user's. Under them
+a call of an installed package's unannotated function (`version()`, whose body returns `"1.0"`) was open, where the
+program before P3 typed it `str`. Of three ways (only a body's literal returns; the bodies typed as the workspace's;
+left open), the user (2026-11-27): "do B", the second.
+
+- Phase 1 hands on the libraries read from their source (`sources.rerail`'s `source_library`, by path: the `untyped`
+  layer of python/modules.rerail, only under `python.untyped = read`).
+- A program that reads `sources__source_library` takes those documents as its own, and no other library's
+  (`corpus.rs`, beside `sources__library`'s every library). python/points-to-solve reads it, so the phase `points_to`
+  and `calls_p3` type those bodies as they type the workspace's: the package's module is one of the phase's
+  (`pt_wsmod`), a call of its function is a target, and the function's return is inferred from its body (`pt_fret`).
+- The interface (`call_target`, `type_of`, ...) is about the checked documents' calls and value positions alone
+  (`pt_chk`); the internal relations (`pt_call_target_all`, ...) hold the library's too, so a library function's
+  own calls feed the call graph. A rule that reads the answers (python/points-to) declares none of this and takes no
+  library as its document.
+- What is typed: every function of the untyped files the imports reach (phase 1 loads those alone). Narrowing it to
+  the functions the workspace's calls reach is the demand narrowing still to build (the policy's scope analysis).
+
+Tests: `declarations_and_installed_sources_type_calls_without_declared_ret_facts` expects `version()`'s `str` again,
+its call a target placed in `site-packages/vendor/__init__.py`; `a_rule_reads_an_untyped_librarys_return_through_the_phase`,
+the same through the phase a rule reads, no row about vendor's nodes; `a_reader_of_the_source_libraries_takes_those_alone`.
 
 ## Prior work consulted
 

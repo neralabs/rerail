@@ -1,0 +1,1 @@
+class A { async Task F() { switch (x) { case 1: case 2: G(); break; default: return; } try { await H(); } catch (E e) when (e.X) { } finally { } yield return 1; } }

@@ -1,0 +1,168 @@
+{
+  "format": "rerail.translation-parity/v1",
+  "pack": "javascript",
+  "differences": {
+    "fixes": {
+      "eslint-arrow-body-style": {
+        "right": "translation",
+        "reason": "ESLint's arrow-body-style autofixes unless the fix would create an ASI hazard (hasASIProblem in lib/rules/arrow-body-style.js, https://github.com/eslint/eslint/blob/main/lib/rules/arrow-body-style.js); at the translation-only places (no-setter-return/048, 057; prefer-template/027, 029; strict/059) the next token is ] or ), so ESLint fixes and the original offers none. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 5
+        }
+      },
+      "eslint-dot-notation": {
+        "right": "translation",
+        "reason": "One place (dot-notation 045, foo['bar']instanceof baz): ESLint's fixer inserts a space after the property when it would touch the next token (lib/rules/dot-notation.js, https://github.com/eslint/eslint/blob/main/lib/rules/dot-notation.js), as the translation does; the original's result does not parse.",
+        "observed": {
+          "fixtures different": 1
+        }
+      },
+      "eslint-no-array-constructor": {
+        "right": "translation",
+        "reason": "ESLint's no-array-constructor autofixes new Array(a, b) / Array(a, b) to [a, b] unless shouldSuggest (a call ESLint only suggests for) (lib/rules/no-array-constructor.js, https://github.com/eslint/eslint/blob/main/lib/rules/no-array-constructor.js). The fixes only the translation offers (fixtures 017, 077, 078, 079, 084, 085) are ESLint's own autofix outputs in its tests (tests/lib/rules/no-array-constructor.js, the output of those cases); the original offers none there. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 6
+        }
+      },
+      "eslint-no-lonely-if": {
+        "right": "translation",
+        "reason": "One place, curly/113.js, whose else block ends the file: ESLint's ASI guard declines only when a token follows the block (tokenAfterElseBlock && ... in lib/rules/no-lonely-if.js, https://github.com/eslint/eslint/blob/main/lib/rules/no-lonely-if.js), so ESLint autofixes it, as the translation does; the original offers no fix. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 1
+        }
+      },
+      "eslint-no-useless-rename": {
+        "right": "translation",
+        "reason": "All three kinds are ESLint's: (056, different) ESLint's output is ({foo} = obj) (tests/lib/rules/no-useless-rename.js), where the original's (foo) does not parse; (073, original only) ESLint gives no fix (output null in its tests), the original's (foo) = a is wrong; (132-136, translation only) ESLint fixes these (its tests) since the comments in the node and its replacement are as many (lib/rules/no-useless-rename.js, https://github.com/eslint/eslint/blob/main/lib/rules/no-useless-rename.js). The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures different": 1,
+          "fixtures originalOnly": 1,
+          "fixtures translationOnly": 5
+        }
+      },
+      "eslint-no-var": {
+        "right": "translation",
+        "reason": "The translation's fix is ESLint's autofix (var to let where it is safe): no-var sets meta.fixable: \"code\" (lib/rules/no-var.js, https://github.com/eslint/eslint/blob/main/lib/rules/no-var.js); the translation fixes a subset of the declarations ESLint fixes, each the same; the original has no fix. The run checks each: it parses and removes its finding; each was also compared with ESLint 9's own autofix (Linter.verify with default options) on the same fixture and is the same.",
+        "observed": {
+          "fixtures translationOnly": 237
+        }
+      },
+      "eslint-prefer-exponentiation-operator": {
+        "right": "translation",
+        "reason": "The translation-only fixes (fixtures 124-130, 180-189) are ESLint's autofix outputs in its own tests (tests/lib/rules/prefer-exponentiation-operator.js, e.g. foo\\n;/regex/**2): prefer-exponentiation-operator is meta.fixable: \"code\" and parenthesises or prefixes ; where the result needs it (lib/rules/prefer-exponentiation-operator.js, https://github.com/eslint/eslint/blob/main/lib/rules/prefer-exponentiation-operator.js); the original offers none there. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 16
+        }
+      },
+      "eslint-prefer-numeric-literals": {
+        "right": "translation",
+        "reason": "The translation also fixes calls where the literal must be spaced from the tokens around it: ESLint's prefer-numeric-literals is meta.fixable: \"code\" and its fixer adds a space before and after the literal where tokens would otherwise join (lib/rules/prefer-numeric-literals.js, https://github.com/eslint/eslint/blob/main/lib/rules/prefer-numeric-literals.js); the original offers no fix there. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 8
+        }
+      },
+      "eslint-prefer-object-has-own": {
+        "right": "translation",
+        "reason": "The translation-only fixes (fixtures 079, 080, 082, 084, 086) are ESLint's autofix outputs in its own tests (tests/lib/rules/prefer-object-has-own.js): the rule is meta.fixable: \"code\" and spaces the callee from a touching token, counting comments (getTokenBefore includeComments) (lib/rules/prefer-object-has-own.js, https://github.com/eslint/eslint/blob/main/lib/rules/prefer-object-has-own.js); the original offers none there. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 5
+        }
+      },
+      "eslint-sort-imports": {
+        "right": "translation",
+        "reason": "The translation's fix is ESLint's autofix: sort-imports sets meta.fixable: \"code\" and, for memberSyntaxSortOrder-independent member sorting, reorders the ImportSpecifiers inside one { } keeping the text between them, and declines when comments are among them (lib/rules/sort-imports.js, https://github.com/eslint/eslint/blob/main/lib/rules/sort-imports.js); the translation's sort_members does the same and also declines on a comment in the braces. The original has no fix. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 17,
+          "rerail-typescript translationOnly": 592
+        }
+      },
+      "eslint-sort-vars": {
+        "right": "translation",
+        "reason": "The translation's fix is ESLint's autofix: sort-vars sets meta.fixable: \"code\" and fixes the first reported declarator of a declaration whose declarators are all plainly named with literal initialisers (lib/rules/sort-vars.js, https://github.com/eslint/eslint/blob/main/lib/rules/sort-vars.js); the original has no fix. The run checks each: it parses and removes its finding; each was also compared with ESLint 9's own autofix (Linter.verify with default options) on the same fixture and is the same.",
+        "observed": {
+          "fixtures translationOnly": 54,
+          "rerail-typescript translationOnly": 1
+        }
+      },
+      "eslint-yoda": {
+        "right": "translation",
+        "reason": "The translation's fix is ESLint's autofix: yoda sets meta.fixable: \"code\" and fixes with fixer.replaceText(node, getFlippedString(node)), padding only where tokens would join (lib/rules/yoda.js, https://github.com/eslint/eslint/blob/main/lib/rules/yoda.js); the original has no fix. The run checks each: it parses and removes its finding; each was also compared with ESLint 9's own autofix (Linter.verify with default options) on the same fixture and is the same.",
+        "observed": {
+          "fixtures translationOnly": 162
+        }
+      },
+      "unicorn-no-null": {
+        "right": "translation",
+        "reason": "The translation's fix is eslint-plugin-unicorn's autofix: no-null sets meta.fixable: 'code' and autofixes only a loose x == null / x != null to undefined, suggesting elsewhere (rules/no-null.js, https://github.com/sindresorhus/eslint-plugin-unicorn/blob/main/rules/no-null.js); the original has no fix. The run checks each: it parses and removes its finding; each was also compared with ESLint 9's own autofix (Linter.verify with default options) on the same fixture and is the same.",
+        "observed": {
+          "fixtures translationOnly": 17
+        }
+      },
+      "unicorn-prefer-node-protocol": {
+        "right": "translation",
+        "reason": "The translation's fix is eslint-plugin-unicorn's autofix: prefer-node-protocol sets meta.fixable: 'code' and inserts node: in the module specifier (rules/prefer-node-protocol.js, https://github.com/sindresorhus/eslint-plugin-unicorn/blob/main/rules/prefer-node-protocol.js); the original has no fix. The run checks each: it parses and removes its finding; each was also compared with ESLint 9's own autofix (Linter.verify with default options) on the same fixture and is the same.",
+        "observed": {
+          "fixtures translationOnly": 82
+        }
+      }
+    },
+    "messages": {
+      "eslint-class-methods-use-this": {
+        "right": "translation",
+        "reason": "The template is the original's; the name follows ESLint's getFunctionNameWithKind and getStaticPropertyName (lib/rules/utils/ast-utils.js): number and bigint keys are normalised (1.0 and 0x1 are '1', 1e1 '10', 0x10 '16', 123n '123'), keys with no static name (['foo' + ''], [`foo${''}`]) read just \"method\", and set [function(){}](v){} is a \"setter\" (no-setter-return/056.js), where the original prints the source text or falls back to its generic message.",
+        "observed": {
+          "fixtures": 22
+        }
+      },
+      "eslint-func-name-matching": {
+        "right": "translation",
+        "reason": "One file (func-name-matching/104.js): the property key is '\\u1885'. ESLint's getKeyName returns node.key.value, the decoded character with no quotes (lib/rules/func-name-matching.js, https://github.com/eslint/eslint/blob/main/lib/rules/func-name-matching.js), as the translation prints it; the original prints the source text with its quotes.",
+        "observed": {
+          "fixtures": 2
+        }
+      },
+      "eslint-id-length": {
+        "right": "translation",
+        "reason": "One file (no-useless-rename/057.js): the identifier is written \\u0061. ESLint's id-length reports node.name, the decoded name 'a' (lib/rules/id-length.js, https://github.com/eslint/eslint/blob/main/lib/rules/id-length.js), as the translation does; the original prints the source text '\\u0061'.",
+        "observed": {
+          "fixtures": 4
+        }
+      },
+      "eslint-max-statements": {
+        "right": "translation",
+        "reason": "The original's message is meant to carry the count (\" ($NS2)\") but its count of $$$S comes out empty, so it prints no count. ESLint prints it: messages.exceed \"{{name}} has too many statements ({{count}}). Maximum allowed is {{max}}.\" (lib/rules/max-statements.js, https://github.com/eslint/eslint/blob/main/lib/rules/max-statements.js), and ESLint's own tests expect it (tests/lib/rules/max-statements.js, data: { name: \"Function 'foo'\", count: \"3\", max: 2 }). The translation renders upstream's text with the count.",
+        "observed": {
+          "rerail-typescript": 335
+        }
+      },
+      "eslint-no-empty-function": {
+        "right": "translation",
+        "reason": "The template is the original's; the name follows ESLint's getFunctionNameWithKind (lib/rules/utils/ast-utils.js, https://github.com/eslint/eslint/blob/main/lib/rules/utils/ast-utils.js): a function held by a class field is \"method\" with the field's key (class C { x = function y() {} } is method 'x', where the original says function 'y' or arrow function); static and private come first and a private name prints as #x without quotes; a computed key is named by getStaticPropertyName/getStaticStringValue ([null] 'null', [true] 'true', [/abc/] '/abc/', [('x')] 'x'), and a non-static key such as [x] gives no name. The original captured the source text in each of these.",
+        "observed": {
+          "fixtures": 45
+        }
+      },
+      "eslint-sort-keys": {
+        "right": "translation",
+        "reason": "Two places (src/cli/setup-menu.ts 20:3, 21:3) whose keys are \"\\n\", \"\\r\" and \"\\u0003\". ESLint names keys by getStaticPropertyName, the decoded values (lib/rules/sort-keys.js, https://github.com/eslint/eslint/blob/main/lib/rules/sort-keys.js), as the translation does; the original's engine shows a capture spanning lines as its first line plus \"…\".",
+        "observed": {
+          "rerail-typescript": 2
+        }
+      }
+    },
+    "lintConfig": {
+      "eslint-no-irregular-whitespace": {
+        "right": "translation",
+        "reason": "With all five skip options set the original cannot take the config: set-up's applyCodeRuleConfig refuses it (clauses.1.forbid.ast.rule.any: Too small: expected array to have >=1 items; note: option not mapped, it keeps its default options), as the options together empty one `any`. ESLint takes these options together (https://eslint.org/docs/latest/rules/no-irregular-whitespace#options), and the translation reads each by name and maps all five.",
+        "observed": {
+          "on": {
+            "original": [],
+            "translation": [
+              "[\"\",null,true,[[\"skipComments\",true],[\"skipJSXText\",true],[\"skipRegExps\",true],[\"skipStrings\",true],[\"skipTemplates\",true]]]"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

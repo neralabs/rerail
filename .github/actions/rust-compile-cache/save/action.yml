@@ -2,7 +2,8 @@ name: Save the Rust compile cache
 description: >-
   Saves the store `./.github/actions/rust-compile-cache` set up as an artifact of the run, for later runs to start from
   (they take the newest from main). Use it as the job's last step, on main only, in one job per store name and run
-  (an artifact's name is unique within a run). A store is 0.5 to 0.7 GB.
+  (an artifact's name is unique within a run). It saves only the objects the job read or wrote, so a store is what one
+  build of its kind uses, not every object earlier runs left in it.
 
 inputs:
   artifact:
@@ -19,6 +20,20 @@ runs:
     - name: Stop sccache
       shell: bash
       run: sccache --show-stats && sccache --stop-server || true
+
+    # The objects no newer than `<dir>.since` (set up's restore step) were restored and neither read nor written by
+    # this job: the next run of this kind would not read them either, and every job downloads the whole store. A store
+    # set up without a restore (`warm: false`, or none to start from) holds this job's objects alone.
+    - name: Keep only the objects this job used
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+      run: |
+        if [ ! -e "$DIR.since" ]; then exit 0; fi
+        before="$(du -sh "$DIR" | cut -f1)"
+        find "$DIR" -type f ! -newer "$DIR.since" -delete
+        find "$DIR" -mindepth 1 -type d -empty -delete
+        echo "The store holds what this job used: $(du -sh "$DIR" | cut -f1), of $before restored and made."
 
     - name: Upload the compile cache
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

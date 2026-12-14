@@ -1,27 +1,33 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Writable } from "node:stream";
-import { isConflictNotice, isSteerRule, type AdapterDelivery, type ConflictNotice, type RerailHost, type SteerRule } from "../engine/adapter-contract.js";
+import { isConflictNotice, isSteerRule, type AdapterDelivery, type ConflictNotice, type RerailEventLoop, type RerailHost, type SteerRule } from "../engine/adapter-contract.js";
 import { RULE_MODES, steers } from "../engine/catalog/rule-mode.js";
 import { processState } from "../engine/process-liveness.js";
 import { asLateSteer } from "../engine/code-rule/rerail-steer.js";
 import { heldOnWindows, nameTaken, removeWithRetry } from "../engine/file-replace.js";
 import { powershellLiteral, shellWord } from "../engine/command-line.js";
 import { ENTRY_POINTS, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
-import { scrubSecrets } from "../engine/secret-scrub.js";
-import { makeLedgerFolder, readLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
+import { makeLedgerFolder } from "../engine/storage/ledger-paths.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
-import { launcherRecordedNode } from "./launcher-node.js";
+import { launcherRecordedNode } from "../engine/node/launcher-node.js";
 import { exitWhenParentGone, type ParentWatch } from "./parent-watch.js";
+import { HELD_STEERS as HELD_STEERS_STORE, writeRecord } from "../runtime/session-records.js";
+import { heldList, pendingHost, readHeldList } from "./pending/held-file.js";
 
 export type HookInput = Record<string, unknown>;
 export type HookOutput = Record<string, unknown>;
 export type HookHost = Extract<RerailHost, "claude-code" | "codex" | "cursor">;
 export type EventTable = Readonly<Record<string, true>>;
+
+/** A daemon-backed hook can take its session lock when it needs to read or write session files. */
+export interface HookEventLoop extends RerailEventLoop {
+  readonly sessionLock?: SessionLock;
+}
 
 type ReceiptRecorder = (receiptId: string, ruleIds: readonly string[]) => void | Promise<void>;
 interface PreparedGuidance {
@@ -93,25 +99,28 @@ function isSteerRequest(requested: unknown): requested is AdapterDelivery["reque
   return RULE_MODES.includes(requested as AdapterDelivery["requested"]) && steers(requested as AdapterDelivery["requested"]);
 }
 
-/** Whether `value`, read back from a pending file, is a held steer: its session, mechanism, text and rule ids, and a mode that steers. */
+/**
+ * Whether `value`, read back from a pending file, is a held steer: its session, mechanism, text and rule ids, and a mode
+ * that steers; a subagent's names it (`agentId`), one without is the session's own agent's.
+ */
 function isHeldDeliveryShape(value: unknown): value is HeldDeliveryShape {
   if (value === null || typeof value !== "object") return false;
   const delivery = value as Partial<Record<keyof AdapterDelivery, unknown>>;
   return [delivery.sessionId, delivery.mechanism, delivery.content].every(field => typeof field === "string")
     && isSteerRequest(delivery.requested)
-    && Array.isArray(delivery.ruleIds) && delivery.ruleIds.every(id => typeof id === "string");
+    && Array.isArray(delivery.ruleIds) && delivery.ruleIds.every(id => typeof id === "string")
+    && (delivery.agentId === undefined || (typeof delivery.agentId === "string" && delivery.agentId !== ""));
 }
 
+/** The session's held steers: nothing else keeps them, so a damaged file's steers are dropped. */
+const HELD_STEERS = heldList("steers held for the coding agent's next turn", "the steers it held are lost");
+
 /**
- * The steers held at `path`; a symlink on the way to it under `.rerail` is refused (`readLedgerFile`). A steer held
- * at `Stop` is `late`; the 0.1.2 hook marked one `shown`, which a session updated mid-turn still holds.
+ * The steers held at `path` (`readHeldList`). A steer held at `Stop` is `late`; the 0.1.2 hook marked one `shown`,
+ * which a session updated mid-turn still holds. A file that does not parse holds none, and is named for the hook `event`.
  */
-export async function readPending(path: string): Promise<HeldDelivery[]> {
-  const text = await readLedgerFile(path, dirname(path));
-  if (text === undefined) return [];
-  const parsed = JSON.parse(text) as unknown;
-  if (!Array.isArray(parsed)) throw new Error("Pending delivery state must be an array");
-  return parsed
+export async function readPending(path: string, event = "unknown"): Promise<HeldDelivery[]> {
+  return (await readHeldList(path, HELD_STEERS, event))
     .filter(isHeldDeliveryShape)
     .map(({ late, shown, conflict, ...delivery }) => ({
       ...delivery,
@@ -123,21 +132,15 @@ export async function readPending(path: string): Promise<HeldDelivery[]> {
     }));
 }
 
-/**
- * Deliveries as a pending file holds them: each one's content scrubbed of secrets (`scrubSecrets`), as the session
- * ledger stores a delivery. The caller keeps the original, so a steer delivered now carries its text whole; one held
- * for a later event goes out as it was written here.
- */
-function pendingForDisk(deliveries: readonly HeldDelivery[]): HeldDelivery[] {
-  return deliveries.map(delivery => {
-    const content = scrubSecrets(delivery.content);
-    return content === delivery.content ? delivery : { ...delivery, content };
-  });
+/** Writes `steers` as the steers held at `path`, in their store's disk form (`HELD_STEERS_STORE`). */
+async function writePending(path: string, steers: readonly HeldDelivery[]): Promise<void> {
+  await writeRecord(HELD_STEERS_STORE, path, steers);
 }
 
-export async function persistPending(path: string, deliveries: readonly HeldDelivery[]): Promise<void> {
+/** Adds `deliveries` to the steers held at `path`; `event` is the hook's, which `readPending` names. */
+export async function persistPending(path: string, deliveries: readonly HeldDelivery[], event = "unknown"): Promise<void> {
   if (deliveries.length === 0) return;
-  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk([...(await readPending(path)), ...deliveries])));
+  await writePending(path, [...(await readPending(path, event)), ...deliveries]);
 }
 
 export async function takePending(path: string): Promise<HeldDelivery[]> {
@@ -151,58 +154,48 @@ export async function replacePending(path: string, deliveries: readonly HeldDeli
     await rm(path, { force: true });
     return;
   }
-  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk(deliveries)));
+  await writePending(path, deliveries);
 }
 
 /**
- * A pending file's text as `rerail scrub` rewrites it: each entry's `content` scrubbed of secrets, every other part of
- * the file as it was; undefined when nothing changes or the text is not a JSON array.
+ * The steers a hook of `agentId` (undefined for the session's own agent) carries: at a context event, the held ones and
+ * `deliveries`' that are that agent's; every other steer stays held for its own agent's next context event.
  */
-export function scrubbedPendingText(text: string): string | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(parsed)) return undefined;
-  let changed = false;
-  const scrubbed = parsed.map((entry: unknown) => {
-    if (entry === null || typeof entry !== "object" || !("content" in entry) || typeof entry.content !== "string") return entry;
-    const content = scrubSecrets(entry.content);
-    if (content === entry.content) return entry;
-    changed = true;
-    return { ...entry, content };
-  });
-  return changed ? JSON.stringify(scrubbed) : undefined;
-}
-
 export async function routeDeliveries(
   path: string,
   hook: string,
   deliveries: readonly AdapterDelivery[],
   contextEvents: EventTable,
+  agentId?: string,
+  lock?: SessionLock,
 ): Promise<HeldDelivery[]> {
-  const pendingSteers = [...await readPending(path), ...deliveries.filter(delivery => steers(delivery.requested))];
-  const carried = contextEvents[hook] === true;
-  await replacePending(path, carried ? [] : pendingSteers);
-  return carried ? pendingSteers : [];
+  const incoming = deliveries.filter(delivery => steers(delivery.requested));
+  if (lock !== undefined && incoming.length === 0 && !(lock.routingNeededAtAnswer?.() ?? sessionFilesMayExist(lock, path))) return [];
+  return await withSessionFiles(lock, async () => {
+    const pending = [...await readPending(path, hook), ...incoming];
+    const carried = contextEvents[hook] === true ? pending.filter(delivery => delivery.agentId === agentId) : [];
+    const remaining = pending.filter(delivery => !carried.includes(delivery));
+    if (lock === undefined || remaining.length > 0 || filePresent(path)) await replacePending(path, remaining);
+    return carried;
+  });
 }
 
-/** A steer held for the next context event; `late` once a `Stop` that did not carry it held it past the end of a turn. */
+/** A steer held for its agent's next context event; `late` once a `Stop` that did not carry it held it past the end of a turn. */
 export type HeldDelivery = AdapterDelivery & { readonly late?: true };
 
 /** The person's lines for `deliveries`, as the host draws them, in one `systemMessage`; nothing without a line. */
 export type SteerLines = (deliveries: readonly AdapterDelivery[]) => { systemMessage: string } | Record<string, never>;
 
 /**
- * Holds a `Stop`'s steers for the next context event, each marked `late`, where that `Stop` does not carry them: in
- * Codex, which records a `Stop` block's reason as the user's turn, and in Claude Code once Rerail has already kept the
- * turn going. Nothing goes out at that `Stop`, the person's lines included: they show, and the steer counts, when the
- * block reaches the agent.
+ * Holds a `Stop`'s steers for their agents' next context event, each marked `late`, where that `Stop` does not carry
+ * them: in Codex, which records a `Stop` block's reason as the user's turn, and in Claude Code once Rerail has already
+ * kept the turn (or a subagent) going. Nothing goes out at that `Stop`, the person's lines included: they show, and the
+ * steer counts, when the block reaches the agent. `hook` is the `Stop` or `SubagentStop` that holds them, which
+ * `readPending` names.
  */
-export async function holdStopSteers(path: string, deliveries: readonly AdapterDelivery[]): Promise<void> {
-  await persistPending(path, deliveries.filter(delivery => steers(delivery.requested)).map(delivery => ({ ...delivery, late: true as const })));
+export async function holdStopSteers(path: string, deliveries: readonly AdapterDelivery[], hook = "Stop", lock?: SessionLock): Promise<void> {
+  const held = deliveries.filter(delivery => steers(delivery.requested)).map(delivery => ({ ...delivery, late: true as const }));
+  if (held.length > 0) await withSessionFiles(lock, () => persistPending(path, held, hook));
 }
 
 /**
@@ -306,9 +299,16 @@ async function removeAbandoned(path: string, text: string, platform: NodeJS.Plat
 /** How long a hook waits for its session's lock before it gives up on its event. */
 const LOCK_WAIT_MS = 30_000;
 
+/** The session's lock stayed taken past the wait (`SessionLockOptions.waitMs`). */
+export class SessionLockTimeoutError extends Error {
+  override readonly name = "SessionLockTimeoutError";
+}
+
 interface LockTiming {
   platform: NodeJS.Platform;
   heartbeatMs: number;
+  waitMs: number;
+  lazy?: boolean | undefined;
 }
 
 /**
@@ -338,11 +338,11 @@ function hold(path: string, owner: string, heartbeatMs: number): () => void {
 
 /** Takes the lock at `path` for `owner` and holds it (`hold`); returns the function that stops holding it. */
 async function acquireLock(path: string, owner: string, label: string, timing: LockTiming): Promise<() => void> {
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = Date.now() + timing.waitMs;
   const abandoned = abandonmentJudge(timing.heartbeatMs * SILENT_BEATS);
   while (!await created(path, owner, timing.platform)) {
     if (await reclaimAbandoned(path, timing.platform, abandoned)) continue;
-    if (Date.now() >= deadline) throw new Error(`Timed out waiting for session lock: ${label}`);
+    if (Date.now() >= deadline) throw new SessionLockTimeoutError(`Timed out waiting for session lock: ${label}`);
     await delay(10);
   }
   return hold(path, owner, timing.heartbeatMs);
@@ -375,21 +375,53 @@ async function releaseLock(path: string, owner: string, platform: NodeJS.Platfor
 }
 
 /**
- * The lock a hook holds for its session, which guards the session's files: its held steers, and Cursor's transcript
- * sidecar. `released` lets go of it while `work` runs, for work that touches no session file, such as waiting for the
- * daemon's answer, and takes it again after. `kept` holds it while `work` runs, through every `released` within: for
- * work that reads a session file before such a wait and writes it after, as Cursor's transcript ingest does.
+ * Guards a session's files. `kept` takes the lock and holds it through any `released` calls inside `work`, as Cursor's
+ * transcript ingest needs. Otherwise `released` drops the lock while waiting for the daemon. It retakes the lock
+ * before returning an answer if the lock is eager or `needsRouting` says the answer has work to route.
  */
 export interface SessionLock {
-  released<T>(work: () => Promise<T>): Promise<T>;
+  released<T>(work: () => Promise<T>, needsRouting?: (answer: T) => boolean): Promise<T>;
   kept<T>(work: () => Promise<T>): Promise<T>;
+  /** A lock file is present but this hook does not hold it. */
+  contended?(): boolean;
+  /** The decision at the daemon's answer. An idle answer must not pick up a steer published after it returned. */
+  routingNeededAtAnswer?(): boolean | undefined;
+}
+
+/** Whether an entry exists without following a symlink at its name. */
+function filePresent(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+function lockFilePresent(path: string, platform: NodeJS.Platform): boolean {
+  try {
+    return filePresent(path);
+  } catch (error) {
+    // A Windows scanner can still hold the lock file while its owner is deleting it.
+    if (heldOnWindows(error, platform)) return true;
+    throw error;
+  }
+}
+
+/** Check for a writer before checking its files, in case it is about to publish one. */
+export function sessionFilesMayExist(lock: SessionLock | undefined, ...paths: readonly string[]): boolean {
+  return lock?.contended?.() === true || paths.some(filePresent);
+}
+
+/** Runs a session file operation under the hook's lock, if its caller supplied one. */
+export function withSessionFiles<T>(lock: SessionLock | undefined, work: () => Promise<T>): Promise<T> {
+  return lock === undefined ? work() : lock.kept(work);
 }
 
 export interface SessionLockOptions {
+  /** Skips taking the lock on entry. */
+  lazy?: boolean;
   /** The platform whose errors for a lock file being deleted count as the lock being taken; this process's by default. */
   platform?: NodeJS.Platform;
   /** How often the holder touches its lock file (`HEARTBEAT_MS` by default); every hook of a session must use the same. */
   heartbeatMs?: number;
+  /** How long to wait for another hook to let go of the lock ({@link LOCK_WAIT_MS} by default). */
+  waitMs?: number;
 }
 
 export async function withSessionLock<T>(
@@ -399,7 +431,12 @@ export async function withSessionLock<T>(
   operation: (lock: SessionLock) => Promise<T>,
   options: SessionLockOptions = {},
 ): Promise<T> {
-  const timing = { platform: options.platform ?? process.platform, heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS };
+  const timing = {
+    platform: options.platform ?? process.platform,
+    heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS,
+    waitMs: options.waitMs ?? LOCK_WAIT_MS,
+    lazy: options.lazy,
+  };
   return withLockFile(sessionFile(storageRoot, host, "locks", sessionId, "lock"), sessionId, operation, timing);
 }
 
@@ -409,13 +446,13 @@ export async function withSessionLock<T>(
  * so rewriting the file races no hook of that session.
  */
 export async function withPendingFileLock<T>(pendingFile: string, operation: () => Promise<T>): Promise<T> {
-  const folder = basename(dirname(pendingFile));
-  const host = /^(.+)-pending$/.exec(folder)?.[1];
+  const host = pendingHost(pendingFile);
   const digest = /^([0-9a-f]{64})\.json$/.exec(basename(pendingFile))?.[1];
   if (host === undefined || digest === undefined) throw new Error(`Not a pending steer file: ${pendingFile}`);
   return withLockFile(join(dirname(dirname(pendingFile)), `${host}-locks`, `${digest}.lock`), digest, operation, {
     platform: process.platform,
     heartbeatMs: HEARTBEAT_MS,
+    waitMs: LOCK_WAIT_MS,
   });
 }
 
@@ -425,13 +462,38 @@ async function withLockFile<T>(
   operation: (lock: SessionLock) => Promise<T>,
   timing: LockTiming,
 ): Promise<T> {
-  await makeLedgerFolder(dirname(path));
   const owner = JSON.stringify({ pid: process.pid, token: randomUUID() } satisfies LockOwner);
-  let stopHolding = await acquireLock(path, owner, label, timing);
-  let held = true;
+  let folderReady: Promise<void> | undefined;
+  let stopHolding: (() => void) | undefined;
+  let taking: Promise<void> | undefined;
+  const acquire = async (): Promise<void> => {
+    await (folderReady ??= makeLedgerFolder(dirname(path)));
+    stopHolding = await acquireLock(path, owner, label, timing);
+  };
+  const take = async (): Promise<void> => {
+    if (stopHolding !== undefined) return;
+    await (taking ??= acquire().finally(() => { taking = undefined; }));
+  };
+  const drop = async (stop: () => void): Promise<boolean> => {
+    stop();
+    try {
+      await releaseLock(path, owner, timing.platform);
+    } catch {
+      // The file would not go. Send the event while holding the lock rather than losing it.
+      stopHolding = hold(path, owner, timing.heartbeatMs);
+      return false;
+    }
+    stopHolding = undefined;
+    return true;
+  };
+  if (!timing.lazy) await take();
   let keeping = 0;
+  let needsRoutingAtAnswer: boolean | undefined;
   const lock: SessionLock = {
+    contended: () => stopHolding === undefined && lockFilePresent(path, timing.platform),
+    routingNeededAtAnswer: () => needsRoutingAtAnswer,
     async kept(work) {
+      await take();
       keeping += 1;
       try {
         return await work();
@@ -439,29 +501,26 @@ async function withLockFile<T>(
         keeping -= 1;
       }
     },
-    async released(work) {
-      if (!held || keeping > 0) return await work();
-      stopHolding();
+    async released(work, needsRouting) {
+      needsRoutingAtAnswer = undefined;
+      if (keeping > 0 || (stopHolding !== undefined && !await drop(stopHolding))) return await work();
+      let takeBeforeReturn = !timing.lazy;
       try {
-        await releaseLock(path, owner, timing.platform);
-      } catch {
-        // The lock file would not go: the work runs holding the lock, where its event was lost.
-        stopHolding = hold(path, owner, timing.heartbeatMs);
-        return await work();
-      }
-      held = false;
-      try {
-        return await work();
+        const answer = await work();
+        if (!takeBeforeReturn) {
+          needsRoutingAtAnswer = needsRouting?.(answer);
+          takeBeforeReturn = needsRoutingAtAnswer === true;
+        }
+        return answer;
       } finally {
-        stopHolding = await acquireLock(path, owner, label, timing);
-        held = true;
+        if (takeBeforeReturn) await take();
       }
     },
   };
   try {
     return await operation(lock);
   } finally {
-    if (held) {
+    if (stopHolding !== undefined) {
       stopHolding();
       // The hook's answer, or its failure, stands: the steers it carries are already gone from the pending file. A lock
       // file left behind names a holder that is about to end and beats no more, which the next hook takes.
@@ -498,10 +557,14 @@ async function emitSerializedHookOutput(output: HookOutput, serialized: string, 
   await prepared?.record?.(randomUUID(), prepared.ruleIds);
 }
 
+/**
+ * The event on stdin, as text. A leading byte order mark is dropped: PowerShell can write one before the event it pipes
+ * on to the hook (Cursor's on Windows, `cursorPowershellHookCommand`), and `JSON.parse` refuses it.
+ */
 export async function readStdin(stdin: AsyncIterable<Buffer | string> = process.stdin): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks).toString("utf8").replace(/^\uFEFF/u, "");
 }
 
 function launchedDirectly(moduleUrl: string): boolean {
@@ -543,21 +606,37 @@ function refreshStep(cli: string): string {
 }
 
 /**
+ * Answers whose hook stopped waiting for work it handed on (`endsOnceWritten`): the hook entry's process ends once one
+ * is written.
+ */
+const handedOn = new WeakSet<HookOutput>();
+
+/**
+ * `output`, for a hook that stopped waiting for the answer to work it handed on: the connection the answer would come
+ * on keeps the process alive, so the hook entry ends the process once `output` is written (`serveHookEntry`).
+ */
+export function endsOnceWritten(output: HookOutput): HookOutput {
+  handedOn.add(output);
+  return output;
+}
+
+/**
  * A hook on an older Node, the recorded one or, once that is gone, the `node` the recorded-first fallback found on
  * PATH, does nothing and says so in one line on stderr, which the coding agents keep out of the session: a hook must
- * never break it.
+ * never break it. Resolves to the answer written.
  */
 export async function serveHook(
   run: (input: HookInput) => Promise<HookOutput>,
   streams: HookStreams = process,
   nodeVersion: string = process.versions.node,
-): Promise<void> {
+): Promise<HookOutput> {
   const { output, serialized } = await hookAnswer(run, streams, nodeVersion);
   try {
     await emitSerializedHookOutput(output, serialized, streams.stdout);
   } catch (error) {
     sayHookFailed(streams, error);
   }
+  return output;
 }
 
 /** `run`'s answer to the event on stdin, serialized; `{}` where stdin is no JSON object, the Node is too old or `run` failed. */
@@ -604,7 +683,8 @@ export interface HookEntryOptions {
  * was started with, it watches the process that started it (`exitWhenParentGone`, which on Windows ends a hook the
  * agent gave up on, so it stops holding its session's lock) and then serves the hook. Imported, as by tests and the
  * package index, it does nothing. The watch runs until the process ends: its timer never keeps the process alive, and
- * a handle still open after the answer then ends with the agent too.
+ * a handle still open after the answer then ends with the agent too. A hook that stopped waiting for work it handed
+ * on (`endsOnceWritten`) ends once its answer is written.
  */
 export async function serveHookEntry(
   moduleUrl: string,
@@ -613,5 +693,5 @@ export async function serveHookEntry(
 ): Promise<void> {
   if (!launchedDirectly(moduleUrl)) return;
   exitWhenParentGone(options.watch);
-  await serveHook(run, options.streams);
+  if (handedOn.has(await serveHook(run, options.streams))) process.exit();
 }

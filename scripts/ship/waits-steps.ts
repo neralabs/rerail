@@ -10,7 +10,7 @@
 //   body     a statement added inside the file's first function
 //   comment  a comment line added before the file's first function
 //   import   an import added at the top of the file
-//   rule     one rule's document changed (its description), the pack added again and approved
+//   rule     one rule's document changed (its description), the pack added again (and approved, where the build has rule approval)
 //
 // Shapes, as the step benchmarks have them:
 //   full      the whole corpus, every rule the repository's packs turn on    cold warm append body comment import rule
@@ -76,8 +76,16 @@ export function editSource(step: Step, source: string, path: string): string {
   }
 }
 
-/** The rule step's edit of a rule document: its description changed, so its revision does, and its findings do not. */
+/**
+ * The rule step's edit of a rule document, JSON or `.rerail`: its description changed, so its revision does, and its
+ * findings do not.
+ */
 export function editRuleDocument(document: string): string {
+  if (!document.trimStart().startsWith("{")) {
+    const description = /^\.description "((?:[^"\\]|\\.)*)"/m;
+    if (!description.test(document)) throw new Error("the rule document has no description to edit");
+    return document.replace(description, (_line, text: string) => `.description "${text} (edited)"`);
+  }
   const parsed = JSON.parse(document) as { description?: string };
   if (typeof parsed.description !== "string") throw new Error("the rule document has no description to edit");
   parsed.description = `${parsed.description} (edited)`;

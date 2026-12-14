@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -239,6 +240,28 @@ describe("work links", () => {
     expect(reader.workLinks("unknown-session")).toEqual(expected);
     expect(reader.sessions()).toEqual([]);
     reader.close();
+  });
+
+  it("stores a link's URL with its password redacted, when it is linked and when it is linked again", async () => {
+    const path = await temporaryDatabase();
+    const store = new SqliteSessionStore(path);
+    const password = (): string => randomUUID().replaceAll("-", "").slice(0, 18);
+    const [first, second] = [password(), password()];
+    const redacted = (password: string): string => `[redacted:url-password:${createHash("sha256").update(password).digest("hex").slice(0, 6)}]`;
+    store.linkWork({ sessionId: "s1", kind: "github-pr", reference: "acme/app#7", url: `https://deploy:${first}@git.example.com/acme/app/pull/7` }, 10);
+    store.linkWork({ sessionId: "s1", kind: "git-branch", reference: "deploy", url: "https://git.example.com/acme/app/tree/deploy" }, 11);
+    store.linkWork({ sessionId: "s1", kind: "git-branch", reference: "deploy", url: `https://ci:${second}@git.example.com/acme/app/tree/deploy` }, 12);
+    store.close();
+
+    const reader = new SqliteSessionReader(path);
+    expect(reader.workLinks("s1").map(link => link.url)).toEqual([
+      `https://deploy:${redacted(first)}@git.example.com/acme/app/pull/7`,
+      `https://ci:${redacted(second)}@git.example.com/acme/app/tree/deploy`,
+    ]);
+    reader.close();
+    const bytes = [path, `${path}-wal`].filter(file => existsSync(file)).map(file => readFileSync(file).toString("latin1")).join("");
+    expect(bytes).not.toContain(first);
+    expect(bytes).not.toContain(second);
   });
 });
 

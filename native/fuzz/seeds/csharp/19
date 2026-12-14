@@ -1,0 +1,6 @@
+#if A
+#if B
+using X;
+class C { }
+#endif
+#endif

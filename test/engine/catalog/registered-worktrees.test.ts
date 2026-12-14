@@ -2,12 +2,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { recordCheckout, recordStartedWorktree } from "../../../src/engine/catalog/repository-registry.js";
-import { repositoryIdentityLocation } from "../../../src/engine/catalog/repository-identity.js";
-import { runGit } from "../../../src/engine/git.js";
+import { pruneCheckouts, recordCheckout, recordStartedWorktree } from "../../../src/engine/catalog/repository-registry.js";
+import { repositoryIdentityLocation, worktreeRegistry } from "../../../src/engine/catalog/repository-identity.js";
+import { runGit, runGitBytes } from "../../../src/engine/git.js";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { checkouts } from "../../../src/engine/storage/schema.js";
 import { setRepositoryStarted } from "../../../src/runtime/index.js";
@@ -16,7 +16,7 @@ import { runProgram } from "../../support/processes/run-program.js";
 
 vi.mock("../../../src/engine/git.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../../src/engine/git.js")>();
-  return { ...actual, runGit: vi.fn(actual.runGit) };
+  return { ...actual, runGit: vi.fn(actual.runGit), runGitBytes: vi.fn(actual.runGitBytes) };
 });
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -38,7 +38,7 @@ async function startedRepository() {
   git(main, "commit", "--quiet", "--allow-empty", "-m", "seed");
   const database = openRerailDatabase(join(root, "rerail.sqlite"));
   cleanups.push(async () => { database.$client.close(); });
-  setRepositoryStarted(database, recordCheckout(database, main).repositoryKey, true);
+  setRepositoryStarted(database, recordCheckout(database, main, "person").repositoryKey, true);
   const forged = join(main, "forged");
   await mkdir(forged);
   await writeFile(join(forged, ".git"), `gitdir: ${join(main, ".git")}\n`);
@@ -55,9 +55,40 @@ function caseInsensitiveFilesystem(): boolean {
   }
 }
 
-const worktreeLists = () => vi.mocked(runGit).mock.calls.filter(([, args]) => args[0] === "worktree").length;
+// The registry reads Git's list as bytes (`-z`), and as text where another reader asks.
+const worktreeLists = () => [...vi.mocked(runGit).mock.calls, ...vi.mocked(runGitBytes).mock.calls].filter(([, args]) => args[0] === "worktree").length;
 
 describe("recordStartedWorktree", () => {
+  it.skipIf(process.platform === "win32").each([false, true])("registers and preserves a worktree with a newline (legacy Git: %s)", async legacy => {
+    const { root, main, database } = await startedRepository();
+    const path = join(root, "feature\nsecond line");
+    git(main, "worktree", "add", "--quiet", "--detach", path);
+    const actual = (await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js")).runGitBytes;
+    await vi.mocked(runGitBytes).withImplementation((cwd, args, options) => legacy && args.includes("-z")
+      ? { status: 129, stdout: Buffer.alloc(0), stderr: "unknown switch" } : actual(cwd, args, options), async () => {
+      expect(worktreeRegistry(main)?.worktrees.map(entry => resolve(entry))).toEqual([main, path]);
+      expect(recordStartedWorktree(database, path, repositoryIdentityLocation(path))).toBe(true);
+      database.$client.prepare("INSERT INTO rule_settings(owner_kind,owner_id,folder,target_kind,target_id,\"on\",updated_at) VALUES ('checkout',?,'','rule','r',0,1)").run(path);
+      expect(await pruneCheckouts(database)).toEqual([]);
+      expect(database.$client.prepare("SELECT owner_id FROM rule_settings WHERE owner_kind='checkout'").pluck().all()).toEqual([path]);
+    });
+  });
+
+  it("reads the replacement checkout's common directory when a linked worktree path changes hands", async () => {
+    const a = await startedRepository(), b = await startedRepository();
+    const path = join(a.root, "linked"), moved = join(a.root, "moved");
+    git(a.main, "worktree", "add", "--quiet", "--detach", path);
+    const resolvedRegistry = (directory: string) => {
+      const registry = worktreeRegistry(directory);
+      return registry === undefined ? undefined : { ...registry, worktrees: registry.worktrees.map(entry => resolve(entry)) };
+    };
+    expect(resolvedRegistry(path)).toMatchObject({ commonDirectory: join(a.main, ".git"), worktrees: [a.main, path] });
+    git(a.main, "worktree", "move", path, moved);
+    expect(worktreeRegistry(path)).toBeUndefined();
+    git(b.main, "worktree", "add", "--quiet", "--detach", path);
+    expect(resolvedRegistry(path)).toMatchObject({ commonDirectory: join(b.main, ".git"), worktrees: [b.main, path] });
+    expect(resolvedRegistry(moved)).toMatchObject({ commonDirectory: join(a.main, ".git"), worktrees: [a.main, moved] });
+  });
   it("asks Git once for a .git file it does not list, however often that folder is looked at", async () => {
     const { database, forged } = await startedRepository();
     const location = repositoryIdentityLocation(forged);
@@ -120,20 +151,25 @@ describe("recordStartedWorktree", () => {
     expect(recordStartedWorktree(database, join(root, "real"), repositoryIdentityLocation(join(root, "real")))).toBe(true);
   });
 
-  it("records a worktree when a copy of its checkout made with its .git was recorded first", async () => {
+  it("records a worktree when a copy of its checkout made with its .git was recorded first, once a person accepted the checkout", async () => {
     const { root, main, database } = await startedRepository();
     const copy = join(root, "copy");
     execFileSync("cp", ["-a", main, copy]);
-    // The copy keeps the clone id; recorded again after it, the main checkout's row comes second.
-    expect(recordCheckout(database, copy).cloneId).toBe(recordCheckout(database, main).cloneId);
+    // The copy keeps the clone id; recorded again after it, the main checkout's row comes second. Sessions record both.
+    expect(recordCheckout(database, copy, "automatic").cloneId).toBe(recordCheckout(database, main, "automatic").cloneId);
     database.delete(checkouts).where(eq(checkouts.checkoutPath, main)).run();
-    const { cloneId } = recordCheckout(database, main);
+    // Recorded again by a session, the main checkout joins its repository by its clone id alone, as the copy did: no
+    // recording tells the two apart, so neither is accepted, and neither's registry vouches for a worktree.
+    const { cloneId } = recordCheckout(database, main, "automatic");
     // The select recordStartedWorktree makes has no order: this test covers the refusal only while the copy comes first.
     expect(database.select({ path: checkouts.checkoutPath }).from(checkouts).where(eq(checkouts.cloneId, cloneId)).all().map(row => row.path))
       .toEqual([copy, main]);
     const worktree = join(root, "w");
     git(main, "worktree", "add", "--quiet", "-b", "linked", worktree);
+    expect(recordStartedWorktree(database, worktree, repositoryIdentityLocation(worktree))).toBe(false);
 
+    // A person's recording there (`rerail start`) accepts it, and its registry vouches though the copy's row comes first.
+    recordCheckout(database, main, "person");
     expect(recordStartedWorktree(database, worktree, repositoryIdentityLocation(worktree))).toBe(true);
   });
 

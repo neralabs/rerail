@@ -7,8 +7,8 @@
 //! The pass needs no state of its own: it reads the module's declarations and builds the bodies of the
 //! hot reads the function reaches. The module defines its cold reads once, when it is made
 //! (`define_cold`).
-
-// The module's errors are Cranelift's `ModuleError`, as `Module` returns them: large, and passed up as they are.
+//!
+//! The functions here return Cranelift's own `ModuleError`, as `Module`'s methods do: its size is Cranelift's.
 #![allow(clippy::result_large_err)]
 
 use crate::reads::{self, READS, Read};
@@ -47,6 +47,12 @@ impl ReadIds {
             *id = declare(module, read)?;
         }
         Ok(Self { ids, call_conv: module.isa().default_call_conv() })
+    }
+
+    /// The read `name`'s external name in the module: what a check of a function's calls allows.
+    pub fn name(&self, name: &str) -> ir::UserExternalName {
+        let k = READS.iter().position(|read| read.name == name).expect("a read");
+        ir::UserExternalName { namespace: 0, index: self.ids[k].as_u32() }
     }
 
     /// `func`'s reference to the read `name`: its import of it, made the first time.
@@ -139,12 +145,31 @@ impl Inline for &Policy {
 /// and the hot reads its body calls, through the pass. A cold read stays a call, of the read the module
 /// defined once (`define_cold`). A function that calls no hot read is left as it is.
 pub fn reads<M: Module>(module: &mut M, context: &mut Context) -> Result<(), ModuleError> {
+    with_helpers(module, context, &HashMap::new())
+}
+
+/// `reads`, with the module's own hot helpers too (`helpers`, by id, each body legalized): every call of one
+/// inlined from its one body, as a hot read's is, and the hot reads and helpers its body calls, through the same
+/// pass. The policy is the helper's mark (that it is in `helpers`), never the call site's.
+pub fn with_helpers<M: Module>(module: &mut M, context: &mut Context, helpers: &HashMap<FuncId, Function>) -> Result<(), ModuleError> {
     let mut work: Vec<(FuncId, &Read)> = called(module, &context.func).into_iter().filter(|(_, read)| read.hot).collect();
-    if work.is_empty() {
+    for body in helpers.values() {
+        work.extend(called(module, body).into_iter().filter(|(_, read)| read.hot));
+    }
+    let calls_helper = |func: &Function| {
+        func.dfg.ext_funcs.values().any(|f| match &f.name {
+            ExternalName::User(name) => {
+                let name = &func.params.user_named_funcs()[*name];
+                name.namespace == 0 && helpers.contains_key(&FuncId::from_u32(name.index))
+            }
+            _ => false,
+        })
+    };
+    if work.is_empty() && !calls_helper(&context.func) {
         return Ok(());
     }
     // The hot reads the function reaches: their bodies call each other.
-    let mut bodies = HashMap::new();
+    let mut bodies: HashMap<FuncId, Function> = helpers.clone();
     while let Some((id, read)) = work.pop() {
         if bodies.contains_key(&id) {
             continue;
@@ -156,14 +181,32 @@ pub fn reads<M: Module>(module: &mut M, context: &mut Context) -> Result<(), Mod
     context.inline(&Policy { bodies }).map(|_| ()).map_err(ModuleError::Compilation)
 }
 
+/// What defines a cold read's function in a module (`define_cold`): the module's way to define a function.
+pub type Define<'a, M> = dyn FnMut(&mut M, FuncId, &mut Context) -> Result<(), Box<ModuleError>> + 'a;
+
 /// Every cold read defined in `module`, once, by `define` (the module's way to define a function), each
 /// through the pass: what a call the pass leaves calls.
-pub fn define_cold<M: Module>(module: &mut M, define: &mut dyn FnMut(&mut M, FuncId, &mut Context) -> Result<(), ModuleError>) -> Result<(), ModuleError> {
-    for read in READS.iter().filter(|read| !read.hot) {
+pub fn define_cold<M: Module>(module: &mut M, define: &mut Define<'_, M>) -> Result<(), ModuleError> {
+    let all: Vec<&str> = READS.iter().filter(|read| !read.hot).map(|read| read.name).collect();
+    define_cold_of(module, &all, define)
+}
+
+/// `define_cold`, of the cold reads named (those a module's functions still call after the pass,
+/// `reads_called`) and the cold reads their bodies call: a module whose code reaches few reads defines
+/// those alone.
+pub fn define_cold_of<M: Module>(module: &mut M, names: &[&str], define: &mut Define<'_, M>) -> Result<(), ModuleError> {
+    let mut work: Vec<&'static Read> = names.iter().filter_map(|name| reads::read(name)).filter(|read| !read.hot).collect();
+    let mut done: Vec<&str> = Vec::new();
+    while let Some(read) = work.pop() {
+        if done.contains(&read.name) {
+            continue;
+        }
+        done.push(read.name);
         let id = declare(module, read)?;
         let mut context = Context::for_function(body(module, id, read)?);
         reads(module, &mut context)?;
-        define(module, id, &mut context)?;
+        work.extend(called(module, &context.func).into_iter().map(|(_, read)| read).filter(|read| !read.hot && !done.contains(&read.name)));
+        define(module, id, &mut context).map_err(|e| *e)?;
     }
     Ok(())
 }

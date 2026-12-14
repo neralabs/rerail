@@ -33,7 +33,7 @@ describe("a repository's Follow .gitignore setting", () => {
     execFileSync("git", ["remote", "add", "origin", "git@github.com:acme/app.git"], { cwd: checkout, stdio: "ignore" });
     databasePath = join(root, "rerail.sqlite");
     stores = openStores();
-    repositoryKey = recordCheckout(stores.database(), checkout).repositoryKey;
+    repositoryKey = recordCheckout(stores.database(), checkout, "person").repositoryKey;
     app = createRerailApi(stores, operations, { version: "0.0.0-test" });
   });
 

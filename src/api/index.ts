@@ -4,7 +4,7 @@
  * The public surface of this layer: what code outside `src/` imports from it (`scripts/check/check-boundaries.mjs`).
  */
 export { createRerailApi, publicHostSet } from "./http.js";
-export { createRerailMcpHandler } from "./mcp.js";
+export { createRerailMcpHandler, mcpToolRegistration } from "./mcp.js";
 export { type RerailApiStores } from "./operation.js";
 export { auditControlsResponseSchema, operations } from "./operations.js";
 export { publishedRulePacksSchema, rulePackListSchema, rulePackRecommendationsSchema } from "./rule-pack-contracts.js";

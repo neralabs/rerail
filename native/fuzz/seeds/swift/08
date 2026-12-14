@@ -1,0 +1,5 @@
+let s = "a\(b + 1)c\n\u{20}"
+let m = """
+  line \(x)
+  """
+let r = #"raw\(x)"#

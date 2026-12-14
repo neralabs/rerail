@@ -49,7 +49,7 @@ function cloneWithRemovedWorktrees() {
   cleanups.push(() => { database.$client.close(); });
   const removed = ["one", "two"].map(name => join(root, name));
   for (const [index, worktree] of removed.entries()) git(main, "worktree", "add", "-q", "-b", `removed-${index}`, worktree);
-  for (const path of [main, ...removed]) recordCheckout(database, path);
+  for (const path of [main, ...removed]) recordCheckout(database, path, "person");
   for (const worktree of removed) git(main, "worktree", "remove", worktree);
   const recorded = (): string[] => listRepositories(database).flatMap(repository => repository.checkouts.map(row => row.checkoutPath)).sort();
   return { main, removed, database, recorded };

@@ -48,6 +48,7 @@ const PACKS = ["javascript", "typescript", "react", "node", "next", "vue"];
 let ruleCatalog: RuleCatalog;
 /** Each port with an oxlint name, with the oxlint rules it models by oxlint's own reading of its ESLint names. */
 let ports: { port: Port; rules: string[] }[];
+// Reading the packs' .rerail rules starts the engine's describe child, which takes many seconds on a loaded machine.
 beforeAll(() => {
   ruleCatalog = readRuleCatalog(PACKS.map(pack => fileURLToPath(new URL(`../../../../packs/${pack}`, import.meta.url))));
   ports = portsOf(ruleCatalog, PACKS).filter(port => port.suppress.oxlint.length > 0).map(port => ({
@@ -55,7 +56,7 @@ beforeAll(() => {
     rules: [...new Set(port.suppress.eslint.flatMap(name => expected.keys[name] ?? []))]
       .filter(rule => port.suppress.oxlint.includes(rule.slice(rule.lastIndexOf("/") + 1))),
   }));
-});
+}, 300_000);
 
 const temporaryDirectories: string[] = [];
 afterEach(async () => {

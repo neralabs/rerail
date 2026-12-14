@@ -59,9 +59,9 @@ describe("the Merge Assist operations", () => {
       origin: () => "http://127.0.0.1:4737",
       mergeAssist: service,
     });
-    repositoryKey = recordCheckout(stores.database(), checkout).repositoryKey;
-    recordCheckout(stores.database(), worktree);
-    recordCheckout(stores.database(), other);
+    repositoryKey = recordCheckout(stores.database(), checkout, "person").repositoryKey;
+    recordCheckout(stores.database(), worktree, "person");
+    recordCheckout(stores.database(), other, "person");
     app = createRerailApi(stores, operations, { version: "0.0.0-test" });
     mcp = createRerailMcpHandler(stores, operations, { version: "0.0.0-test" });
   });

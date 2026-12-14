@@ -41,48 +41,48 @@
   "rules": [
     {
       "id": "phpcs-generic-code-analysis-empty-statement",
-      "document": "rules/phpcs-generic-code-analysis-empty-statement.json",
+      "document": "rules/phpcs-generic-code-analysis-empty-statement.rerail",
       "title": "PHP_CodeSniffer Generic.CodeAnalysis.EmptyStatement: Empty statement",
       "group": "PHP_CodeSniffer",
       "on": false
     },
     {
       "id": "phpcs-generic-php-backtick-operator",
-      "document": "rules/phpcs-generic-php-backtick-operator.json",
+      "document": "rules/phpcs-generic-php-backtick-operator.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.BacktickOperator: Backtick operator",
       "group": "PHP_CodeSniffer",
       "on": false
     },
     {
       "id": "phpcs-generic-php-deprecated-functions",
-      "document": "rules/phpcs-generic-php-deprecated-functions.json",
+      "document": "rules/phpcs-generic-php-deprecated-functions.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.DeprecatedFunctions: Deprecated functions",
       "group": "PHP_CodeSniffer",
       "on": false
     },
     {
       "id": "phpcs-generic-php-forbidden-functions",
-      "document": "rules/phpcs-generic-php-forbidden-functions.json",
+      "document": "rules/phpcs-generic-php-forbidden-functions.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.ForbiddenFunctions: Forbidden functions",
       "group": "PHP_CodeSniffer",
       "on": false
     },
     {
       "id": "phpcs-generic-php-lower-case-constant",
-      "document": "rules/phpcs-generic-php-lower-case-constant.json",
+      "document": "rules/phpcs-generic-php-lower-case-constant.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.LowerCaseConstant: Lower-case constant",
       "group": "PHP_CodeSniffer"
     },
     {
       "id": "phpcs-generic-php-no-silenced-errors",
-      "document": "rules/phpcs-generic-php-no-silenced-errors.json",
+      "document": "rules/phpcs-generic-php-no-silenced-errors.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.NoSilencedErrors: No silenced errors",
       "group": "PHP_CodeSniffer",
       "on": false
     },
     {
       "id": "phpcs-squiz-php-disallow-size-functions-in-loops",
-      "document": "rules/phpcs-squiz-php-disallow-size-functions-in-loops.json",
+      "document": "rules/phpcs-squiz-php-disallow-size-functions-in-loops.rerail",
       "title": "PHP_CodeSniffer Squiz.PHP.DisallowSizeFunctionsInLoops: Size functions in loops",
       "group": "PHP_CodeSniffer",
       "on": false,
@@ -99,7 +99,7 @@
     },
     {
       "id": "phpcs-squiz-php-eval",
-      "document": "rules/phpcs-squiz-php-eval.json",
+      "document": "rules/phpcs-squiz-php-eval.rerail",
       "title": "PHP_CodeSniffer Squiz.PHP.Eval: Eval",
       "group": "PHP_CodeSniffer",
       "on": false,
@@ -116,7 +116,7 @@
     },
     {
       "id": "phpstan-argument-sprintf",
-      "document": "rules/phpstan-argument-sprintf.json",
+      "document": "rules/phpstan-argument-sprintf.rerail",
       "title": "PHPStan argument.sprintf: sprintf() argument count",
       "group": "PHPStan",
       "examples": {
@@ -132,40 +132,40 @@
     },
     {
       "id": "phpstan-argument-sscanf",
-      "document": "rules/phpstan-argument-sscanf.json",
+      "document": "rules/phpstan-argument-sscanf.rerail",
       "title": "PHPStan argument.sscanf: sscanf() argument count",
       "group": "PHPStan"
     },
     {
       "id": "phpstan-array-duplicate-key",
-      "document": "rules/phpstan-array-duplicate-key.json",
+      "document": "rules/phpstan-array-duplicate-key.rerail",
       "title": "PHPStan array.duplicateKey: Duplicate array key",
       "group": "PHPStan"
     },
     {
       "id": "phpstan-if-always-false",
-      "document": "rules/phpstan-if-always-false.json",
+      "document": "rules/phpstan-if-always-false.rerail",
       "title": "PHPStan if.alwaysFalse: If condition always false",
       "group": "PHPStan",
       "on": false
     },
     {
       "id": "phpstan-missing-function-return-type",
-      "document": "rules/phpstan-missing-function-return-type.json",
+      "document": "rules/phpstan-missing-function-return-type.rerail",
       "title": "PHPStan missingType.return: Missing function return type",
       "group": "PHPStan",
       "on": false
     },
     {
       "id": "phpstan-random-int-parameters",
-      "document": "rules/phpstan-random-int-parameters.json",
+      "document": "rules/phpstan-random-int-parameters.rerail",
       "title": "PHPStan argument.type: random_int() parameters",
       "group": "PHPStan",
       "on": false
     },
     {
       "id": "psalm-forbidden-code",
-      "document": "rules/psalm-forbidden-code.json",
+      "document": "rules/psalm-forbidden-code.rerail",
       "title": "Psalm ForbiddenCode: Forbidden code",
       "group": "Psalm"
     }

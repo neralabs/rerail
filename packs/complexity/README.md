@@ -45,9 +45,9 @@ rule details).
 
 ## Setting the ceiling
 
-Every rule declares one option, `ceiling` (an integer, default 6): the highest cyclomatic complexity a function may
-have. A repository that lists its packs in `.rerail/packs.json` sets it on the pack's entry, and it applies to all 8
-rules:
+Every rule takes one option, `ceiling` (a whole number of at least 1, written as a number; default 6): the highest
+cyclomatic complexity a function may have. Rerail refuses any other value, such as 0, 1.5 or "10", where it is set. A
+repository that lists its packs in `.rerail/packs.json` sets it on the pack's entry, and it applies to all 8 rules:
 
 ```json
 {

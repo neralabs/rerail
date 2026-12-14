@@ -18,33 +18,33 @@
   "rules": [
     {
       "id": "bladestan-if-always-true",
-      "document": "rules/bladestan-if-always-true.json",
+      "document": "rules/bladestan-if-always-true.rerail",
       "title": "Bladestan if.alwaysTrue: If condition always true",
       "group": "Bladestan",
       "on": false
     },
     {
       "id": "bladestan-identical-always-true",
-      "document": "rules/bladestan-identical-always-true.json",
+      "document": "rules/bladestan-identical-always-true.rerail",
       "title": "Bladestan identical.alwaysTrue: Strict comparison always true",
       "group": "Bladestan",
       "on": false
     },
     {
       "id": "tlint-no-dump-directives",
-      "document": "rules/tlint-no-dump-directives.json",
+      "document": "rules/tlint-no-dump-directives.rerail",
       "title": "tlint NoDumpDirectives: No @dd or @dump directive",
       "group": "tlint"
     },
     {
       "id": "tlint-no-ray-directive",
-      "document": "rules/tlint-no-ray-directive.json",
+      "document": "rules/tlint-no-ray-directive.rerail",
       "title": "tlint NoRayDirective: No @ray directive",
       "group": "tlint"
     },
     {
       "id": "tlint-space-after-blade-directives",
-      "document": "rules/tlint-space-after-blade-directives.json",
+      "document": "rules/tlint-space-after-blade-directives.rerail",
       "title": "tlint SpaceAfterBladeDirectives: Space after control structure directives",
       "group": "tlint",
       "examples": {
@@ -60,31 +60,31 @@
     },
     {
       "id": "tlint-spaces-around-blade-render-content",
-      "document": "rules/tlint-spaces-around-blade-render-content.json",
+      "document": "rules/tlint-spaces-around-blade-render-content.rerail",
       "title": "tlint SpacesAroundBladeRenderContent: One space inside echo delimiters",
       "group": "tlint"
     },
     {
       "id": "blade-parser-debug-directive",
-      "document": "rules/blade-parser-debug-directive.json",
+      "document": "rules/blade-parser-debug-directive.rerail",
       "title": "blade-parser DebugDirectiveValidator: No debug directive",
       "group": "blade-parser"
     },
     {
       "id": "blade-parser-for-else-structure",
-      "document": "rules/blade-parser-for-else-structure.json",
+      "document": "rules/blade-parser-for-else-structure.rerail",
       "title": "blade-parser ForElseStructureValidator: @forelse with one @empty",
       "group": "blade-parser"
     },
     {
       "id": "blade-parser-component-shorthand-variable-parameter",
-      "document": "rules/blade-parser-component-shorthand-variable-parameter.json",
+      "document": "rules/blade-parser-component-shorthand-variable-parameter.rerail",
       "title": "blade-parser ComponentShorthandVariableParameterValidator: Malformed component shorthand attribute",
       "group": "blade-parser"
     },
     {
       "id": "blade-parser-duplicate-condition-expressions",
-      "document": "rules/blade-parser-duplicate-condition-expressions.json",
+      "document": "rules/blade-parser-duplicate-condition-expressions.rerail",
       "title": "blade-parser DuplicateConditionExpressionsValidator: Duplicate @elseif condition",
       "group": "blade-parser"
     }

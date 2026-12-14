@@ -35,7 +35,7 @@ it("bridges real MCP writes with split UTF-8 input and no response to notificati
   });
   // A coding agent reaches only its own repository's sessions: the bridge's folder is the session's checkout.
   const database = openRerailDatabase(databasePath);
-  const { repositoryKey } = recordCheckout(database, root);
+  const { repositoryKey } = recordCheckout(database, root, "person");
   database.$client.close();
   const sessions = new SqliteSessionStore(databasePath);
   sessions.openSession({ host: "codex", sessionId: "unicode-session", cwd: root }, Date.now(), repositoryKey);

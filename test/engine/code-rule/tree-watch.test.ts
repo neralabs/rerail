@@ -44,10 +44,12 @@ async function noticeNaming(watch: TreeWatch, root: string, path: string): Promi
 describe("the engine's tree watch", () => {
   it("names a file written under a watched root, '/'-separated, and nothing once the root is unwatched", async () => {
     const root = scratch();
+    const sibling = scratch();
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "src", "a.txt"), "a");
     const watch = engineWatch();
     expect(watch.watch(root, ["", "src"])).toBe(true);
+    expect(watch.watch(sibling, [""])).toBe(true);
 
     writeFileSync(join(root, "src", "a.txt"), "written");
     const taken = await noticeNaming(watch, root, "src/a.txt");
@@ -56,52 +58,15 @@ describe("the engine's tree watch", () => {
     watch.unwatch(root);
     writeFileSync(join(root, "src", "a.txt"), "after");
     writeFileSync(join(root, "src", "b.txt"), "created");
-    await sleep(500);
-    expect(watch.take()).toEqual([]);
-  });
-
-  it("watches a spare root as any root while the watch budget has room", async () => {
-    const root = scratch();
-    mkdirSync(join(root, "src"));
-    const watch = engineWatch();
-    expect(watch.watch(root, ["", "src"], true)).toBe(true);
-
-    writeFileSync(join(root, "src", "a.txt"), "written");
-    const taken = await noticeNaming(watch, root, "src/a.txt");
-    expect(taken.some(notice => notice.ended)).toBe(false);
-  });
-
-  it("watches a spare root through the engine's spare watch, and not at all with an engine built before it", () => {
-    const calls: string[] = [];
-    class Spare {
-      watch(root: string): boolean {
-        calls.push(`watch ${root}`);
-        return true;
-      }
-      watchSpare(root: string): boolean {
-        calls.push(`spare ${root}`);
-        return true;
-      }
-      unwatch(): void {}
-      take(): TreeNotice[] {
-        return [];
-      }
-      close(): void {}
+    // Flush the OS watcher pipeline with a sentinel write on the still-watched sibling root.
+    writeFileSync(join(sibling, "sentinel.txt"), "flush");
+    const afterUnwatch: TreeNotice[] = [];
+    for (const started = Date.now(); Date.now() - started < 10_000; await sleep(20)) {
+      afterUnwatch.push(...watch.take());
+      if (afterUnwatch.some(notice => notice.root === sibling && notice.changed.includes("sentinel.txt"))) break;
     }
-    class Older {
-      watch = Spare.prototype.watch;
-      unwatch(): void {}
-      take(): TreeNotice[] {
-        return [];
-      }
-      close(): void {}
-    }
-    for (const TreeWatcher of [Spare, Older]) {
-      vi.mocked(loadNativeBinding).mockReturnValueOnce({ ...loadNativeBinding(), TreeWatcher });
-      const watch = nativeTreeWatch()!;
-      calls.push(`${watch.watch("/r", [""], true)} ${watch.watch("/w", [""])}`);
-    }
-    expect(calls).toEqual(["spare /r", "watch /w", "true true", "watch /w", "false true"]);
+    expect(afterUnwatch.some(notice => notice.root === sibling && notice.changed.includes("sentinel.txt"))).toBe(true);
+    expect(afterUnwatch.filter(notice => notice.root === root)).toEqual([]);
   });
 
   it("is undefined when the loaded engine was built before it", () => {

@@ -136,8 +136,10 @@ is open to others again.
 6. Open a pull request against `main` that links the issue (`Fixes #123`) and says how you tested the change. The pull
    request takes the issue's labels, except the triage ones such as `needs-triage`.
 7. A code owner reviews it, and the `neralabs-reviewer` bot may too (never on a pull request from a fork). The bot
-   approves when it finds nothing blocking and the pull request touches no high-risk path in
-   [REVIEW.md](REVIEW.md#high-risk-areas); that approval counts as the one main requires. Push fixes to the same
+   approves when it finds nothing blocking, the pull request touches no high-risk path in
+   [REVIEW.md](REVIEW.md#high-risk-areas), and it makes no user-facing change
+   ([REVIEW.md, "User-facing changes"](REVIEW.md#user-facing-changes)); that approval counts as the one main
+   requires. Otherwise a code owner approves. Push fixes to the same
    branch. Pack data the pull request stages is published by a maintainer first
    ([docs/upstream.md, "Publishing pack data"](docs/upstream.md#publishing-pack-data)); once it is approved and CI
    passes, it is squash-merged.
@@ -173,7 +175,7 @@ One repository holds everything: the core package at the root, rule packs under 
 language conformance fixtures under [`fixtures/`](fixtures/) (test data, never published).
 
 Install [Git LFS](https://git-lfs.com) before you clone, and run `git lfs install` once. The embedding model's weights
-(`model/model.safetensors`) and the engine's Unicode names table (`native/src/code_rule_dsl/value/names/names.bin`,
+(`model/model.safetensors`) and the engine's Unicode names table (`native/crates/adapters/src/code_rule_dsl/value/names/names.bin`,
 compiled into the engine) are stored in LFS (`.gitattributes`); without it a checkout holds pointer files, and neither
 the engine build nor the model works: `npm run build:native` and `rerail install --root` stop on a pointer, naming the
 file. In a checkout made without it, run `git lfs install && git lfs pull`.
@@ -258,7 +260,7 @@ runtime load an engine from another path instead.
 | --- | --- | --- | --- |
 | Runtime, CLI and coding-agent hosts | `src/` | `npm run build` | `npm run check`, `npm test` |
 | Native engine (Rust) | `native/` | `npm run build:native` | `npm run check:native`, `npm run test:native` |
-| Rule packs | `packs/` | none | `npm test` (the pack validation, `test/engine/catalog/packs.test.ts`), `npm run conformance:languages -- --pack <id>` |
+| Rule packs | `packs/` | none | `npm test` (the pack validation, `test/engine/catalog/packs.test.ts` and `packs-rerail/`), `npm run conformance:languages -- --pack <id>` |
 | Dashboard | `ui/` | `npm run build:ui` | `npm run check:ui-tokens` |
 | Integration suites | `integration/` | `npm run build` | `npm run test:integration:built` (needs a real OMP, below) |
 | Repository scripts | `scripts/` | none | `npm run test:scripts` |
@@ -269,8 +271,8 @@ Generated files are listed, with the command that rewrites each, in
 ### Development builds
 
 Everything run from a checkout (tests, benchmarks, `node dist/cli/cli.js`) is a development build: its policy content
-store is `<checkout>/.rerail/content-v5.sqlite`, private to that checkout or worktree. Only the managed installation
-under `~/.rerail/versions/` opens the machine-wide `~/.cache/rerail/content-v5.sqlite`, so a checkout on a newer store
+store is `<checkout>/.rerail/content-v11.sqlite`, private to that checkout or worktree. Only the managed installation
+under `~/.rerail/versions/` opens the machine-wide `~/.cache/rerail/content-v11.sqlite`, so a checkout on a newer store
 schema cannot break the installed Rerail. `RERAIL_CONTENT_STORE_PATH` overrides the location; the test setup gives
 every test file its own store that way. See [The content store](docs/how-setup-works.md#the-content-store).
 
@@ -466,7 +468,7 @@ and `/healthz` report it as `dev` rather than `bundled`.
 Open a pull request against `main` that links its issue, if it has one. Changes are squash-merged after review.
 
 - `npm run check` passes: the type check, the layer boundaries, the repository structure gate, Windows-safe paths,
-  child processes started only through `src/engine/child-process.ts`, renames only through `src/engine/file-replace.ts`,
+  child processes started only through `src/engine/child-process.ts`, renames and links only through `src/engine/file-replace.ts`,
   test folders removed only through `test/support/platform/remove-folder.ts`, checkout paths resolved only through
   `src/engine/catalog/checkout-control.ts`, opens that refuse a symlink only through `src/engine/no-follow.ts`, no
   internal references (ticket IDs, `nera-` names outside the public list), and `allowScripts` denying the install
@@ -487,7 +489,7 @@ Open a pull request against `main` that links its issue, if it has one. Changes 
   changed for the person upgrading, in plain language, in a sentence or two (at most 60 words), and leaves out commit
   hashes, ticket ids, pull request numbers and repository-internal maintenance; CI fails a pull request whose entry or
   summary says otherwise ([release notes](docs/release.md#release)).
-- Tests cover the behavior you changed.
+- Tests cover the behavior you changed ([writing and reviewing tests](docs/testing.md)).
 - Docs are updated in the same pull request, not a later one. A change to commands, coding agents or setup updates
   `README.md` and the pages under `docs/` that describe it, and `context7.json` where its rules or folders name what
   changed.
@@ -506,13 +508,19 @@ Open a pull request against `main` that links its issue, if it has one. Changes 
 - It carries only approved Rerail context ([Keeping private context out](#keeping-private-context-out)).
 - A change to what a package does keeps its npm page current: its `README.md`, and `keywords` and `repository` in its
   `package.json`, for core and for a pack.
+- `npm run report:hotspots -- --branch` says whether the change touches a refactor candidate: a code file that at
+  least 10 bug fixes changed on `main` in the last 21 days, when they were at least half of the pull requests that
+  changed it. When it names one, say so in the pull request; a coding agent also tells the person it works for. It
+  never blocks a merge, and the **Refactor candidates** check shows the same on the pull request. From a fork, pass
+  `--ref upstream/main` (or whatever remote names this repository), since `origin/main` is the fork's own.
 
 Whoever merges the Release pull request checks the same of the release as a whole
 ([docs/release.md](docs/release.md#before-merging)).
 
 If a coding agent builds your pull request, check it against the
 [pull request rubric](docs/pull-request-rubric/README.md) before you ask for review: it adds what the maintainers'
-reviews of agent-built pull requests asked for most often. It is a draft under the maintainers' review, and where it
+reviews of agent-built pull requests asked for most often, including a description of at most 800 words that tells
+what happened to a person and shows it before and after. It is a draft under the maintainers' review, and where it
 and this guide differ, this guide stands.
 
 ### Keeping private context out
@@ -553,6 +561,11 @@ Leave out secrets and code you cannot share; a smaller reproduction is better th
 
 Open an issue with the problem you have, the solution you would like, the alternatives you considered, and your
 context: the coding agent, the language and the kind of repository.
+
+A coding agent that files an issue with `gh issue create` skips the forms, so it writes the same parts itself: for a
+bug, what the person did, what happened and what they expected; for a feature, what they were trying to do and what
+got in the way. In either case it adds what that costs them and how often, in plain words someone who does not read
+code can follow. Code, logs and the agent's own diagnosis go below that, in a folded `<details>` section.
 
 ## Large changes
 

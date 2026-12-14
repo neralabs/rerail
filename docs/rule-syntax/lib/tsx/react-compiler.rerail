@@ -41,13 +41,14 @@
 
 // ---- functions ------------------------------------------------------------------------------------------------
 // Babel's Function: what the compiler compiles. Methods are not, and classes are skipped whole. Scopes, whose
-// code runs when called, are functions and methods: function_node.
+// code runs when called, are functions and methods: function_node. Only in a file of react_code (tsx/react-hooks):
+// what the compiler checks starts at a Hook call or JSX there.
 .decl rc_fn_kind(k: symbol)
 rc_fn_kind(k) :- function_kind(k), k != "method_definition".
 .decl rc_fn(f: node)
-rc_fn(f) :- kind(f, k), rc_fn_kind(k).
+rc_fn(f) :- kind(f, k), rc_fn_kind(k), docof(f, d), react_code(d).
 .decl rc_own(n: node, g: node)
-rc_own(n, g) :- nearest(n, g, function_kind).
+rc_own(n, g) :- docof(n, d), react_code(d), nearest(n, g, function_kind).
 
 // rc_name(f, n): getFunctionName. A declaration's id, or what the function is stored to:
 //   const Button = () => …     Button = function () {}     { Button: () => … }     ({ Button = () => … })
@@ -72,9 +73,13 @@ rc_hook_call(c) :- hook_call(c, f), rc_hook_ref(f).
 .decl rc_react_call(c: node, x: symbol)  // isReactAPI: x(…) or React.x(…)
 rc_react_call(c, x) :- kind(c, "call_expression"), field(c, "function", n), deps_name(n, x).
 
-// callsHooksOrCreatesJsx: in f's own code, nested functions skipped (methods are not).
+// callsHooksOrCreatesJsx: in f's own code, nested functions skipped (methods are not). The climb starts at the JSX
+// elements and Hook calls, not at every node as within_stop's would: a file without them climbs nowhere.
 .decl rc_hooks_or_jsx(f: node)
-rc_hooks_or_jsx(f) :- rc_fn(f), within_stop(n, f, rc_fn), (jsx_el(n) ; rc_hook_call(n)).
+rc_hooks_or_jsx(f) :- rc_marker_above(f), rc_fn(f).
+.decl rc_marker_above(a: node)  // a is above a JSX element or Hook call, at most up to that node's own function
+rc_marker_above(p) :- (jsx_el(n) ; rc_hook_call(n)), child(p, n, _).
+rc_marker_above(q) :- rc_marker_above(p), !rc_fn(p), child(q, p, _).
 
 // isValidComponentParams: none; one that is not a rest; or (props, ref) with the second a plain name holding
 // "ref" or "Ref". A props annotation of an array, tuple, function, literal or primitive type rules it out.
@@ -105,7 +110,7 @@ rc_bad_type_kind("constructor_type"). rc_bad_type_kind("template_literal_type").
 .decl rc_returns_non_node(f: node)
 rc_returns_non_node(f) :- kind(f, "arrow_function"), field(f, "body", b), !kind(b, "statement_block"),
     deparen(b, x), rc_non_node(x).
-rc_returns_non_node(f) :- rc_fn(f), i = max j : { rc_own_return(r, f), visit_index(r, j) }, rc_own_return(r, f),
+rc_returns_non_node(f) :- rc_fn(f), i = max j : { rc_own_return(r2, f), visit_index(r2, j) }, rc_own_return(r, f),
     visit_index(r, i), (!child(r, _, _) ; child(r, x0, 0), deparen(x0, x), rc_non_node(x)).
 .decl rc_own_return(r: node, f: node)
 rc_own_return(r, f) :- kind(r, "return_statement"), rc_own(r, f), rc_fn(f).
@@ -140,7 +145,7 @@ rc_bails(f) :- rc_candidate(f, _), has(f, c, "catch_clause"), field(c, "paramete
 
 // rc_file(d): React's runtime (react_doc), and mayContainReactCode: a top-level function declaration, or a
 // const of a function, with a component's or hook's name; an `export default` of an anonymous function counts.
-.decl rc_file(d: number)
+.decl rc_file(d: doc)
 rc_file(d) :- react_doc(d), kind(p, "program"), docof(p, d), child(p, s, _), rc_top_decl(s).
 .decl rc_top_decl(s: node)
 rc_top_decl(s) :- kind(s, "export_statement"), field(s, "declaration", x), rc_top_decl(x).
@@ -193,10 +198,12 @@ rc_effect_call(c) :- rc_react_call(c, x), effect_hook(x).
 //   JSX prop or hook argument, is in live code
 //     const get = () => Date.now(); return <b>{get}</b>;       live: what <b> does with it is unknown
 //     const load = () => Date.now(); useEffect(() => { load(); });   not: the only reference runs later
+.decl rc_fn_in_render(s: node, g: node, f: node)
+rc_fn_in_render(s, g, f) :- rc_fn_at(s, g), rc_render_fn(_, f), within(g, f).
 .decl rc_live_fn(g: node, f: node)
 rc_live_fn(g, f) :- function_node(g), !rc_fn_at(_, g), !rc_handed(g), !rc_memo_callback(g, _), rc_own(g, h),
     (rc_render_fn(h, f) ; rc_live_fn(h, f)).
-rc_live_fn(g, f) :- rc_fn_at(s, g), within(g, f), ref_site(r, s), !rc_later_ref(r), rc_own(r, h),
+rc_live_fn(g, f) :- rc_fn_in_render(s, g, f), ref_site(r, s), !rc_later_ref(r), rc_own(r, h),
     (rc_render_fn(h, f) ; rc_live_fn(h, f)).
 .decl rc_handed(g: node)  // g is written as a JSX prop's value or a hook's argument
 rc_handed(g) :- rc_fn(g), rc_later_slot(v), deparen(v, g).
@@ -244,7 +251,8 @@ rc_set_state(c) :- kind(c, "call_expression"), field(c, "function", n), kind(n, 
 .decl rc_ref_site(s: node)
 rc_ref_site(s) :- kind(s, "variable_declarator"), field(s, "value", c), rc_react_call(c, "useRef").
 rc_ref_site(s) :- ref_site(_, s), (kind(s, "variable_declarator"), field(s, "name", n) ; n = s), kind(n, k),
-    (k = "identifier" ; k = "shorthand_property_identifier_pattern"), (text(n, "ref") ; glob("**Ref", n)).
+    (k = "identifier" ; k = "shorthand_property_identifier_pattern"), (text(n, "ref") ; glob("**Ref", n)), docof(s, d),
+    react_code(d).
 
 // rc_current(m): m is `r.current` for a ref r.
 .decl rc_current(m: node)

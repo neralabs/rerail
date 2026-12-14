@@ -1,8 +1,9 @@
 /**
  * The `.test` blocks of a `.rerail` file that read a fixture file that is not there (`.fixture "<path>" from "<file>"`,
- * a pack's `cases/`, which it does not publish), and the file without them, so the engine runs the rest: it reads
- * every block's fixtures before it runs any test, so one missing file would stop them all. `rules add` and `rules
- * test` skip the same tests (`addedRuleTests` in `rule-draft.ts`).
+ * a pack's cases under `upstream/<tool>/authored/`, which it does not publish and a checkout holds only once pulled),
+ * and the file without them, so the engine runs the rest: it reads every block's fixtures before it runs any test, so
+ * one missing file would stop them all. `rules add` and `rules test` skip the same tests (`addedRuleTests` in
+ * `rule-draft.ts`).
  */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";

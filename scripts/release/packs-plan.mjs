@@ -6,7 +6,8 @@
 // A pack never published at all is reported as needing its first publish by hand (docs/publishing-a-new-pack.md) and left out.
 // Every pack publishes under `next`, so a pack held at an older `latest` (put back on purpose) stays held.
 // `--all` names every published pack without reading tags, for a pull request's dry run, which packs and checks but publishes
-// nothing. Writes `publish` and `first` (space-separated pack ids) to $GITHUB_OUTPUT when it is set.
+// nothing. Writes `publish` and `first` (space-separated pack ids), and `packs` (`publish` as a JSON array, the
+// release workflow's per-pack matrix), to $GITHUB_OUTPUT when it is set.
 //
 //   node scripts/release/packs-plan.mjs [--all]   (GH_REPO or the checkout's remote names the repository)
 import { appendFileSync } from "node:fs";
@@ -42,5 +43,5 @@ for (const id of first) {
 }
 if (publish.length === 0 && first.length === 0) console.log("Every pack's version is tagged and on npm.");
 if (process.env.GITHUB_OUTPUT !== undefined) {
-  appendFileSync(process.env.GITHUB_OUTPUT, `publish=${publish.join(" ")}\nfirst=${first.join(" ")}\n`);
+  appendFileSync(process.env.GITHUB_OUTPUT, `publish=${publish.join(" ")}\nfirst=${first.join(" ")}\npacks=${JSON.stringify(publish)}\n`);
 }

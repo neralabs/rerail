@@ -38,10 +38,11 @@ const PACKS = ["javascript", "typescript", "react", "node", "next", "vue"];
 let ruleCatalog: RuleCatalog;
 /** Each ported ESLint rule with its port. */
 let ports: [string, Port][];
+// Reading the packs' .rerail rules starts the engine's describe child, which takes many seconds on a loaded machine.
 beforeAll(() => {
   ruleCatalog = readRuleCatalog(PACKS.map(pack => fileURLToPath(new URL(`../../../../packs/${pack}`, import.meta.url))));
   ports = portsOf(ruleCatalog, PACKS).flatMap(port => port.suppress.eslint.map((key): [string, Port] => [key, port]));
-});
+}, 300_000);
 
 const temporaryDirectories: string[] = [];
 afterEach(async () => {

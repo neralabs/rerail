@@ -5,7 +5,7 @@ import { dirname, join, posix, resolve, win32 } from "node:path";
 import { getSystemErrorMap, promisify } from "node:util";
 import { MessageChannel, type MessagePort, receiveMessageOnPort, Worker } from "node:worker_threads";
 import { execFile, spawnSync } from "./child-process.js";
-import { endGitTree, runGitSync, startGit, type GitProcess } from "./git-start.js";
+import { endGitTree, runGitSyncBytes, startGit, type GitProcess } from "./git-start.js";
 import { fileStamp } from "./file-stamp.js";
 import { CallGuard, OLDER_GIT, READS_NO_WORKTREE, stdoutOrFailure, unanswered, type AskLater, type GitVariables } from "./git-guard/call-guard.js";
 import { guardedCall, inTurn, type StartLater } from "./git-guard/guarded-diff.js";
@@ -30,10 +30,11 @@ export interface GitSearch {
  * Rerail runs in" is the nearest folder with a `.git` above the current one, or above the folder {@link searchGitFrom}
  * named (the daemon runs in the Rerail home and names the repository it serves): an entry inside an outer checkout
  * (around a nested worktree or submodule), or any repository when Rerail runs from outside it, is not skipped. The Git
- * found first is kept for the process. The fixed locations come after `PATH`: the system ones, then the per-user installs
- * whose path only the person's account decides (Git for Windows installed for one user, scoop's Git, Linuxbrew's, a
- * Nix profile's), built from the account's home, never from the environment: `LOCALAPPDATA` can be set by a
- * repository as easily as PATH.
+ * found first is kept for the process; the daemon's, which serves every session, is looked for on the person's `PATH`,
+ * not on that of the session whose hook launched it (`daemonEnvironment` in daemon-control.ts). The fixed locations
+ * come after `PATH`: the system ones, then the per-user installs whose path only the person's account decides (Git for
+ * Windows installed for one user, scoop's Git, Linuxbrew's, a Nix profile's), built from the account's home, never
+ * from the environment: `LOCALAPPDATA` can be set by a repository as easily as PATH.
  */
 export function gitCandidates(search: GitSearch = currentSearch(), probe: GitPathProbe = machine): string[] {
   return [...candidateOrder(search, gitTrust(search, probe))];
@@ -145,14 +146,44 @@ function trustedFolder(folder: string, { windows, paths, repository, probe }: Gi
   return ![absolute, probe.realpath(absolute)].some(form => repository.some(root => within(root, form, paths)));
 }
 
-/** The Git on each `PATH` entry Rerail may run a program from, in order; each entry is resolved only when reached. */
-function* pathCandidates(search: GitSearch, trust: GitTrust): Generator<string> {
+/** The `PATH` entries Rerail may run a program from ({@link trustedFolder}), in order, as written; each is checked only when reached. */
+function* trustedEntries(search: GitSearch, trust: GitTrust): Generator<string> {
   if (search.path === undefined) return;
   for (const written of search.path.split(trust.windows ? ";" : ":")) {
     // Windows allows a quoted entry, which cmd.exe and CreateProcess unquote.
     const entry = trust.windows ? written.replace(/^"(.*)"$/, "$1") : written;
-    if (trustedFolder(entry, trust)) yield trust.paths.join(entry, trust.windows ? "git.exe" : "git");
+    if (trustedFolder(entry, trust)) yield entry;
   }
+}
+
+/** `program` (Git by default) on each `PATH` entry Rerail may run a program from, in order; each entry is resolved only when reached. */
+function* pathCandidates(search: GitSearch, trust: GitTrust, program = trust.windows ? "git.exe" : "git"): Generator<string> {
+  for (const entry of trustedEntries(search, trust)) yield trust.paths.join(entry, program);
+}
+
+/**
+ * The `PATH` entries Rerail may run a program from, by the trust Git's search applies ({@link trustedFolder}), in
+ * order: the `PATH` to hand a program Rerail starts that itself looks for programs on `PATH` (as `xdg-open` does), so
+ * none of those comes from the repository either. `search` overrides this process's own, as for
+ * {@link trustedProgramOnPath}.
+ */
+export function trustedPathEntries(search: Partial<GitSearch> = {}, probe: GitPathProbe = machine): string[] {
+  const full = { ...currentSearch(), ...search };
+  return [...trustedEntries(full, gitTrust(full, probe))];
+}
+
+/**
+ * The first runnable `name` on a `PATH` entry Rerail may run a program from, by the trust Git's search applies
+ * ({@link trustedFolder}): absolute, outside every `node_modules`, and outside the repository Rerail runs in; undefined
+ * when there is none. For a program Rerail hands something private to, such as the browser opener. `search` overrides
+ * this process's own (`PATH`, the platform, the folder it runs in).
+ */
+export function trustedProgramOnPath(name: string, search: Partial<GitSearch> = {}, probe: GitProbe & GitPathProbe = machine): string | undefined {
+  const full = { ...currentSearch(), ...search };
+  for (const candidate of pathCandidates(full, gitTrust(full, probe), name)) {
+    if (probe.runnable(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 /** The nearest folder at or above `folder` that holds a `.git` entry, read from disk without running Git. */
@@ -743,9 +774,10 @@ class HomeShare {
 
 /**
  * The Git a process runs: looked for at the first ask and kept, and looked for again only when starting it found no
- * program at its path ({@link afterMissing}), by the first look's own inputs. A daemon outlives an upgrade of Git, and
- * Git for Windows 2.56 removed the `mingw64\bin\git.exe` that a daemon started on 2.55 runs (it moved to `ucrt64\bin`):
- * every Git call it made then failed until it restarted.
+ * program it may run at its path ({@link afterMissing}), by the first look's own inputs. A daemon outlives an upgrade of
+ * Git, and Git for Windows 2.56 removed the `mingw64\bin\git.exe` that a daemon started on 2.55 runs (it moved to
+ * `ucrt64\bin`): every Git call it made then failed until it restarted. A Git stand-in a coding agent's session put
+ * first on `PATH` goes with the folder the session deletes, or loses its execute bit, in the same way.
  */
 export class ProcessGit {
   readonly #decide: () => GitLook;
@@ -806,16 +838,16 @@ export class ProcessGit {
   }
 
   /**
-   * The Git to start once more after a start of `failed`, the Git kept, found no program there (`ENOENT`): Git looked
-   * for again by the look the first ask made, with the folder, `PATH` and repository it read then ({@link gitLook}),
-   * and kept from then on. The look reads the disk off this thread, so a folder that does not answer delays the starts
-   * waiting for it and no other work. A start that failed on a Git another start has already replaced gets that one
-   * without a look, and every start that failed on the Git kept waits for the same look. Undefined when the look finds
-   * no Git, or `failed` again: that start's failure stands and the Git kept stays, so the next start that fails looks
-   * again, and no call starts the same missing program twice. With `limits`, the start waits for the look no longer
-   * than its time limit and only until its signal is aborted: past either it gets undefined, while the look goes on and
-   * keeps what it finds for the starts after it. Undefined with no look in a process that does not live on
-   * ({@link livesOn}).
+   * The Git to start once more after a start of `failed`, the Git kept, found no program there it may run (`ENOENT`,
+   * `EACCES`): Git looked for again by the look the first ask made, with the folder, `PATH` and repository it read then
+   * ({@link gitLook}), and kept from then on. The look reads the disk off this thread, so a folder that does not answer
+   * delays the starts waiting for it and no other work. A start that failed on a Git another start has already
+   * replaced gets that one without a look, and every start that failed on the Git kept waits for the same look.
+   * Undefined when the look finds no Git, or `failed` again: that start's failure stands and the Git kept stays, so the
+   * next start that fails looks again, and no call starts the same missing program twice. With `limits`, the start
+   * waits for the look no longer than its time limit and only until its signal is aborted: past either it gets
+   * undefined, while the look goes on and keeps what it finds for the starts after it. Undefined with no look in a
+   * process that does not live on ({@link livesOn}).
    */
   async afterMissing(failed: string, limits?: ReadLimits): Promise<string | undefined> {
     const kept = this.#kept;
@@ -906,9 +938,13 @@ export function prepareDaemonGit(folder: string): void {
   gitLivesOn();
 }
 
-/** Whether a Git start failed because no program was at the path it named: Node's `ENOENT` from the start itself. */
+/**
+ * Whether a Git start failed because the path it named holds no program this process may run: Node's `ENOENT` (none
+ * there, or a script whose interpreter is gone) or `EACCES` (no execute bit, or a folder on the way it may not search)
+ * from the start itself.
+ */
 function programMissing(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
+  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "EACCES");
 }
 
 /**
@@ -972,6 +1008,11 @@ export interface GitResult {
   /** The signal that ended Git, when one did and the start says which. */
   signal?: NodeJS.Signals;
   stdout: string;
+  /**
+   * The bytes Git wrote to stdout, where the call asked to keep them (`keepBytes`, {@link runGitWithoutBlockingBytes}):
+   * the raw names of a NUL-delimited listing, which `stdout` gives decoded as UTF-8.
+   */
+  stdoutBytes?: Buffer;
   stderr: string;
   /** Set when Git could not be started, timed out, was stopped by a signal, or overflowed `maxBuffer`. */
   error?: Error;
@@ -1006,7 +1047,13 @@ const DEFAULT_TIMEOUT_MS = 10_000;
  * 2.43.4 and 2.44.1; an older Git ignores it and may fetch from the remote.
  */
 function gitEnvironment(executable: string, overrides: RunGitOptions["env"] = {}): NodeJS.ProcessEnv {
-  return { ...processGit.startEnvironment(executable, { ...process.env, ...overrides }), GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" };
+  // Every caller names the directory to read. A Git hook can export its own checkout, index, object database and refs,
+  // which would override -C, in batch reads too: this process's are left out ({@link repositoryEnvironment}).
+  const inherited: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!isRepositoryVariable(key)) inherited[key] = value;
+  }
+  return { ...processGit.startEnvironment(executable, { ...inherited, ...overrides }), GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" };
 }
 
 /**
@@ -1017,6 +1064,33 @@ function gitEnvironment(executable: string, overrides: RunGitOptions["env"] = {}
 function timeLeft(limitMs: number): () => number {
   const deadline = performance.now() + limitMs;
   return () => Math.max(0, Math.floor(deadline - performance.now()));
+}
+
+/** The variables through which a Git hook names a repository of its own: never inherited by Rerail's Git calls. */
+const repositoryEnvironment = new Set([
+  "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE",
+  "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE",
+]);
+
+/**
+ * Whether `name` is one of the variables a Git hook names a repository by ({@link repositoryEnvironment}): never handed
+ * to a Git Rerail starts, so it moves no answer Git gives Rerail.
+ */
+export function isRepositoryVariable(name: string): boolean {
+  return repositoryEnvironment.has(process.platform === "win32" ? name.toUpperCase() : name);
+}
+
+/**
+ * Drops this process's repository variables ({@link repositoryEnvironment}): for a command whose arguments name the
+ * checkout it reads, run in a process of its own (a headless scan, from a Git hook too), so every Git it starts, and
+ * every placement it asks of Git or of the engine's reads, is of that checkout. A process serving other checkouts
+ * keeps them.
+ */
+export function leaveInheritedRepository(): void {
+  for (const key of Object.keys(process.env)) {
+    if (isRepositoryVariable(key)) delete process.env[key];
+  }
 }
 
 /**
@@ -1059,10 +1133,24 @@ export function runGit(cwd: string, args: readonly string[], options: RunGitOpti
  * error `spawnSync` gives a Git that ran past its limit, as {@link runGit} does.
  */
 export async function runGitWithoutBlocking(cwd: string, args: readonly string[], options: RunGitOptions = {}): Promise<GitResult> {
+  return await withoutBlocking(cwd, args, options);
+}
+
+/** {@link runGitWithoutBlocking}, the call's own Git keeping its stdout's bytes where `keepBytes` asks (the guard's questions never do). */
+async function withoutBlocking(cwd: string, args: readonly string[], options: RunGitOptions & { keepBytes?: boolean }): Promise<GitResult> {
   const git = laterWithinCallLimit(options.timeout ?? DEFAULT_TIMEOUT_MS);
   const guard = await callGuard.later({ cwd, args, env: options.env ?? {} }, async (question, asked) => stdoutOrFailure(await git(cwd, question, asked)));
   if (guard === READS_NO_WORKTREE || guard === OLDER_GIT) return await git(cwd, args, options);
   return "env" in guard ? await guardedCall(git, { cwd, args, options }, guard) : unanswered(guard);
+}
+
+/**
+ * {@link runGitWithoutBlocking} with stdout as the bytes Git wrote: the raw names of a NUL-delimited listing, a name
+ * that is no UTF-8 as it is. A name the guard adds (a submodule's path) is its UTF-8.
+ */
+export async function runGitWithoutBlockingBytes(cwd: string, args: readonly string[], options: RunGitOptions = {}): Promise<Omit<GitResult, "stdout" | "stdoutBytes"> & { stdout: Buffer }> {
+  const { stdoutBytes, ...result } = await withoutBlocking(cwd, args, { ...options, keepBytes: true });
+  return { ...result, stdout: stdoutBytes ?? Buffer.from(result.stdout, "utf8") };
 }
 
 /** The guard on this process's Git calls, which asks each Git this process runs its version once. */
@@ -1124,12 +1212,27 @@ function spentLimit(cwd: string, args: readonly string[]): GitResult {
 }
 
 /**
+ * {@link runGit} with stdout as the bytes Git wrote: the raw names of Git's NUL-delimited listings. Its calls read no
+ * worktree file (a ref, a revision's objects, the worktree list), which the guard runs as they are
+ * ({@link READS_NO_WORKTREE}): one start, as {@link startGitSync} makes it.
+ */
+export function runGitBytes(cwd: string, args: readonly string[], options: RunGitOptions = {}): Omit<GitResult, "stdout"> & { stdout: Buffer } {
+  return startGitBytes(cwd, args, options);
+}
+
+/** {@link startGitBytes} with stdout as text, as {@link runGit} answers. */
+function startGitSync(cwd: string, args: readonly string[], options: RunGitOptions = {}): GitResult {
+  const result = startGitBytes(cwd, args, options);
+  return { ...result, stdout: result.stdout.toString("utf8") };
+}
+
+/**
  * `git -C <cwd> <args>` as {@link runGit} makes every call, with no guard of its own: when the Git kept for the process
  * is gone, it runs once more with the Git found again ({@link ProcessGit.replacedNow}): the look and that second start
  * get what is left of the call's time limit ({@link timeLeft}), since the call blocks the thread and a look may wait on
  * a folder far longer; with none left, the call fails as its start did.
  */
-function startGitSync(cwd: string, args: readonly string[], options: RunGitOptions = {}): GitResult {
+function startGitBytes(cwd: string, args: readonly string[], options: RunGitOptions = {}): Omit<GitResult, "stdout"> & { stdout: Buffer } {
   const command = [...SAFE_CONFIG, "-C", cwd, ...args];
   const left = timeLeft(options.timeout ?? DEFAULT_TIMEOUT_MS);
   const executable = gitExecutable();
@@ -1139,13 +1242,13 @@ function startGitSync(cwd: string, args: readonly string[], options: RunGitOptio
   return again === undefined || rest === 0 ? result : runGitWith(again, command, { ...options, timeout: rest });
 }
 
-/** One blocking start of the Git at `executable` with `args`, as {@link runGit} makes it. */
-function runGitWith(executable: string, args: readonly string[], options: RunGitOptions): GitResult {
+/** One blocking start of the Git at `executable` with `args`, as {@link runGitBytes} makes it. */
+function runGitWith(executable: string, args: readonly string[], options: RunGitOptions): Omit<GitResult, "stdout"> & { stdout: Buffer } {
   const { env, ...limits } = options;
-  const result = runGitSync(executable, args, gitEnvironment(executable, env), { timeout: DEFAULT_TIMEOUT_MS, ...limits });
+  const result = runGitSyncBytes(executable, args, gitEnvironment(executable, env), { timeout: DEFAULT_TIMEOUT_MS, ...limits });
   // `spawnSync` gives "" for a signal Node has no name for (`GitRunResult`): no name to say.
   const signal = result.signal === null || result.signal === "" ? undefined : result.signal;
-  return { status: result.status, ...(signal === undefined ? {} : { signal }), stdout: result.stdout ?? "", stderr: result.stderr ?? "", ...(result.error === undefined ? {} : { error: result.error }) };
+  return { status: result.status, ...(signal === undefined ? {} : { signal }), stdout: result.stdout ?? Buffer.alloc(0), stderr: result.stderr ?? "", ...(result.error === undefined ? {} : { error: result.error }) };
 }
 
 /** What {@link runGitAsync} takes: {@link RunGitOptions}, {@link GitReadOptions}, and the text written to Git's stdin. */
@@ -1153,6 +1256,8 @@ type RunGitAsyncOptions = RunGitOptions & GitReadOptions & {
   input?: string;
   /** The most bytes Git may print to stderr; `maxBuffer` by default. */
   maxErrorBuffer?: number;
+  /** Whether the answer keeps the bytes Git wrote to stdout ({@link GitResult.stdoutBytes}). */
+  keepBytes?: boolean;
 };
 
 /**
@@ -1181,14 +1286,14 @@ async function runGitAsyncWith(executable: string, args: readonly string[], opti
   const { promise, resolve: settle } = Promise.withResolvers<GitResult>();
   const child = startOrError(() => startGit(executable, args, gitEnvironment(executable, options.env), "pipe"));
   if (child instanceof Error) return { status: null, stdout: "", stderr: "", error: child };
-  const printed = { stdout: [] as string[], stderr: [] as string[] };
+  const printed = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
   const most = { stdout: maxBuffer, stderr: maxErrorBuffer };
   let failure: Error | undefined;
   for (const stream of ["stdout", "stderr"] as const) {
     let bytes = 0;
-    child[stream].setEncoding("utf8");
-    child[stream].on("data", (chunk: string) => {
-      bytes += Buffer.byteLength(chunk);
+    // Kept as bytes and decoded once Git has ended: a name split between two chunks decodes whole.
+    child[stream].on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
       if (bytes <= most[stream]) printed[stream].push(chunk);
       else if (failure === undefined) {
         // `ENOBUFS`, as `spawnSync` names the same failure, and the stream Git printed past its cap.
@@ -1204,7 +1309,8 @@ async function runGitAsyncWith(executable: string, args: readonly string[], opti
   settleWhenDone(child, ended => {
     // Once answered, keeps no pipe open that a process Git started may still hold.
     child.stderr.destroy();
-    const output = { stdout: printed.stdout.join(""), stderr: printed.stderr.join("") };
+    const stdoutBytes = Buffer.concat(printed.stdout);
+    const output = { stdout: stdoutBytes.toString("utf8"), stderr: Buffer.concat(printed.stderr).toString("utf8"), ...(options.keepBytes === true ? { stdoutBytes } : {}) };
     if (ended) {
       settle({ status: null, ...output, error: endedError(signal?.aborted === true, timeout) });
     } else if (failure !== undefined || child.exitCode === null) {
@@ -1376,7 +1482,7 @@ async function startedWithin<T>(executable: string, limits: ReadLimits, start: (
  * Starts a Git with `start` and gives back its process, or the error the start threw. Node tells of a start that failed
  * with ENOENT, EACCES, EAGAIN, EMFILE or ENFILE through the process's `error` event, and throws any other: on Windows
  * EFTYPE for a git.exe that is not a program, such as one an installer is still writing, which a look for Git can find.
- * A call it ends so answers as one whose Git could not start, and only ENOENT looks for Git again.
+ * A call it ends so answers as one whose Git could not start, and only ENOENT and EACCES look for Git again.
  */
 function startOrError<T extends GitProcess>(start: () => T): T | Error {
   try {
@@ -1645,6 +1751,17 @@ export async function headMovedOnlyByCommits(cwd: string, from: string | undefin
 export async function gitBranchTips(cwd: string, options: GitReadOptions = {}): Promise<string[]> {
   const tips = await gitOutput(cwd, ["for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes"], options.signal);
   return tips === undefined || tips === "" ? [] : [...new Set(tips.split("\n"))];
+}
+
+/**
+ * The commits of the stash entry `ref` (`stash@{0}`): its own, whose tree is the worktree's tracked files as stashed, and
+ * that of its untracked files (`^3`) where it has one; empty when Git cannot name it.
+ */
+export async function gitStashCommits(cwd: string, ref: string, options: GitReadOptions = {}): Promise<string[]> {
+  const own = await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], options.signal);
+  if (own === undefined || own === "") return [];
+  const untracked = await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${own}^3`], options.signal);
+  return untracked === undefined || untracked === "" ? [own] : [own, untracked];
 }
 
 /** The commits reachable from `to` but not from `from` (`git rev-list from..to`); empty when Git cannot say. */

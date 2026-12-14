@@ -1,0 +1,1 @@
+class A { void F() { a = x is not ("a"); b = x is (1) or (A); c = x is (A.B.M()); d = x is (a + 1); e = x is (1 or 2); f = x is (var v); g = x is ((1)); h = x is (this.P); } }

@@ -42,8 +42,6 @@ import {
   SqliteAuditControlStore,
   STEER_STRATEGIES,
   upsertLibraryRule,
-  approve,
-  ruleSubject,
 } from "../src/engine/index.js";
 import { RerailDaemon } from "../src/daemon/index.js";
 import { setRepositoryStarted } from "../src/runtime/index.js";
@@ -189,9 +187,8 @@ export function parseArgs(argv: readonly string[]): Options {
 function seedRepository(databasePath: string, project: string, strategy: SteerStrategy): void {
   const database = openRerailDatabase(databasePath);
   try {
-    const stored = upsertLibraryRule(database, loadRuleCatalog(), RULE, "code");
-    approve(database, ruleSubject(stored.document.rule.id, stored.payloadHash));
-    const { repositoryKey } = recordCheckout(database, project);
+    upsertLibraryRule(database, loadRuleCatalog(), RULE, "code");
+    const { repositoryKey } = recordCheckout(database, project, "person");
     setUpRepository(database, repositoryKey, { packs: [], rules: [{ sourceKind: "library_rule", sourceId: RULE.id, folder: "" }] });
     setRepositoryStarted(database, repositoryKey, true);
   } finally {

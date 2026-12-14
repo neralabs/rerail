@@ -1,4 +1,3 @@
 {
-  "install": "sh scripts/dev/cursor-cloud/ci-build.sh",
-  "start": "if [ -x scripts/dev/cursor-cloud/ci-vm.sh ]; then scripts/dev/cursor-cloud/ci-vm.sh start; fi"
+  "install": "sh scripts/dev/cursor-cloud/ci-build.sh"
 }

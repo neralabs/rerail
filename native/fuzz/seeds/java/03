@@ -1,0 +1,1 @@
+class A { private int x = 1, y[] = {1, 2,}; A() { this(1); } <T> T f(T t) throws X { return t; } }

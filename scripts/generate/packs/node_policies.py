@@ -14,9 +14,12 @@ Data read from the pinned tools (through `node`):
 - eslint-plugin-n 18.4.1 `lib/rules/no-deprecated-api.js` rawModules and globals (the deprecation trace map);
 - globals 17.13.0 `node` (Node's globals).
 
-Writes (every other policy of the pack is hand-written: packs/node/rules/n-no-process-exit.json):
-- packs/node/rules/<id>.json: the ports in SHIPPED, the ones that pass the pack's conformance check on eslint-plugin-n's
-  tests and on the tool-pack's real-code samples (samples.lock); each one's candidates/rules copy removed;
+Writes JSON documents (every other policy of the pack is hand-written: the original
+docs/rule-syntax/packs/node/originals/n-no-process-exit.json):
+- docs/rule-syntax/packs/node/originals/<id>.json: the JSON originals of the ports in SHIPPED, the ones that pass the
+  pack's conformance check on eslint-plugin-n's tests and on the tool-pack's real-code samples (samples.lock); the pack
+  ships each as its hand-written translation, packs/node/rules/<id>.rerail, which a change to the original is carried
+  into by hand; each one's candidates/rules copy removed;
 - packs/node/candidates/rules/<id>.json: every other port. A candidate that passes joins SHIPPED, and the other way;
 - packs/node/candidates/probes/rules/<id>.json: the seven probes.
 The pack manifests, recordings and the probes' hand-labelled expectations are not written here.
@@ -24,7 +27,7 @@ The pack manifests, recordings and the probes' hand-labelled expectations are no
 Each port's violations name its rule under suppress.eslint and, for a rule oxlint 1.88.0 implements (OXLINT_NODE_RULES),
 under suppress.oxlint. suppress.biome belongs to scripts/generate/packs/biome-suppression.mjs: this script carries each
 violation's suppress.biome over from the committed document, and biome-suppression.mjs, run after it, updates it.
-A document keeps its committed revision when nothing else in it changes; a shipped one (packs/node/rules) that changes
+A document keeps its committed revision when nothing else in it changes; a shipped one (an original) that changes
 bumps it, as biome-suppression.mjs does. A document with no committed version starts at revision 1.
 
 The utilities emulate @eslint-community/eslint-utils' ReferenceTracker (legacy mode) and ESTree shapes over
@@ -40,8 +43,9 @@ import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-# The pack's directory, relative to the repository.
+# The pack's directory and its originals' directory, relative to the repository.
 PACK = os.path.join("packs", "node")
+ORIGINALS = os.path.join("docs", "rule-syntax", "packs", "node", "originals")
 PINS = {"eslint-plugin-n": "18.4.1", "globals": "17.13.0"}
 # The rules of oxlint 1.88.0's `node` plugin (`oxlint --rules --format json`, scope `node`; oxc tag oxlint_v1.88.0,
 # `rules::node::*` in crates/oxc_linter/src/generated/rules_enum.rs). The plugin ports eslint-plugin-node, of which
@@ -49,9 +53,10 @@ PINS = {"eslint-plugin-n": "18.4.1", "globals": "17.13.0"}
 # set-up's `oxlintRuleOfPort` maps it).
 OXLINT_NODE_RULES = {"callback-return", "exports-style", "global-require", "handle-callback-err", "no-exports-assign",
                      "no-mixed-requires", "no-new-require", "no-path-concat", "no-process-env", "no-sync", "no-top-level-await"}
-# The ports that pass the pack's conformance check on eslint-plugin-n's tests and on its real-code samples, written to
-# packs/node/rules/ (n-no-process-exit, hand-written, ships too); every other port is written to
-# packs/node/candidates/rules/. Each is removed from the other directory, so promoting a port moves its document.
+# The ports that pass the pack's conformance check on eslint-plugin-n's tests and on its real-code samples, whose JSON
+# originals are written to docs/rule-syntax/packs/node/originals/ (n-no-process-exit, hand-written, ships too); every
+# other port is written to packs/node/candidates/rules/. Each is removed from the other directory, so promoting a port
+# moves its document.
 SHIPPED = {"n-callback-return", "n-exports-style", "n-no-path-concat", "n-prefer-global-buffer", "n-prefer-global-process", "n-global-require", "n-handle-callback-err", "n-hashbang", "n-no-callback-literal",
            "n-no-deprecated-api", "n-no-exports-assign", "n-no-mixed-requires", "n-no-new-require", "n-no-process-env",
            "n-no-sync", "n-prefer-global-console", "n-prefer-global-text-decoder", "n-prefer-global-text-encoder",
@@ -1456,14 +1461,14 @@ def write(root, relative, doc, compact=False, shipped=False, other=None):
 
 
 def write_port(root, doc, compact=False):
-    """Writes a port to packs/node/rules when SHIPPED lists it, else to packs/node/candidates/rules, each repeated
-    sub-rule written once (`compact_doc`)."""
+    """Writes a port's original to docs/rule-syntax/packs/node/originals when SHIPPED lists it, else the port to
+    packs/node/candidates/rules, each repeated sub-rule written once (`compact_doc`)."""
     doc = compact_doc(doc)
-    rules, candidates = os.path.join(PACK, "rules"), os.path.join(PACK, "candidates", "rules")
+    candidates = os.path.join(PACK, "candidates", "rules")
     if doc["id"] in SHIPPED:
-        write(root, rules, doc, compact, shipped=True, other=candidates)
+        write(root, ORIGINALS, doc, compact, shipped=True, other=candidates)
     else:
-        write(root, candidates, doc, compact, other=rules)
+        write(root, candidates, doc, compact, other=ORIGINALS)
 
 
 def main():

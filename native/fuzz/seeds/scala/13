@@ -1,0 +1,35 @@
+trait A[V] {
+  self: Properties =>
+
+  import RB._
+  def b(c: Int)(using Context): Unit = ()
+  def d(using q: Quotes)(e: Int) = 1
+  val f = new G(h) with I {}
+  val g = new J(k, l) with M[N] {
+    def o = 1
+  }
+  def p(): Unit =
+    {
+      q()
+    }
+  def r: S[String] =
+    new S[String] {
+      def t = 1
+    }
+  def u: T[F[_]] = v[Map[K, *]]
+  def w = x(this)
+}
+
+object B {
+  self =>
+  type Erased = Int
+}
+
+class C(a: Int) {
+  self =>
+
+  def &&(that: C): C = this
+  /** doc
+    */
+  final def thenRun[N <: A]: Int = 1
+}

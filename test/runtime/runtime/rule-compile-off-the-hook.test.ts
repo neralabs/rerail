@@ -8,6 +8,7 @@ import { RerailRuntime } from "../../../src/runtime/index.js";
 import { sessionDatabaseQuery, temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 
 /**
  * The engine's rule compiles, as the daemon asks for them: each one run on the JS thread, the daemon's one thread, is
@@ -131,7 +132,7 @@ async function restartedDaemon(editFirst: boolean, siblingPack = "rcsibling") {
     const input = content === undefined ? { file_path: path } : { file_path: path, content };
     const toolName = content === undefined ? "Read" : "Write";
     const event = (kind: "call" | "result"): AdapterEvent => (kind === "call"
-      ? { kind, eventId: `${toolCallId}-call`, sessionId: session.sessionId, session, toolCallId, toolName, input }
+      ? { kind, eventId: `${toolCallId}-call`, sessionId: session.sessionId, session, toolCallId, toolName, input, effect: effectOf(toolName, input) }
       : { kind, eventId: `${toolCallId}-result`, sessionId: session.sessionId, session, toolCallId, toolName, output: "ok" });
     return {
       call: () => runtime.ingest(event("call")),
@@ -302,7 +303,7 @@ describe("a session's first edit in a started repository kept inside its folder"
 
       const path = join(nested, "api", "x.py");
       const input = { file_path: path, content: "NEEDLE = 1\n" };
-      await runtime.ingest({ kind: "call", eventId: "w-call", sessionId: session.sessionId, session, toolCallId: "w", toolName: "Write", input });
+      await runtime.ingest({ kind: "call", eventId: "w-call", sessionId: session.sessionId, session, toolCallId: "w", toolName: "Write", input, effect: effectOf("Write", input) });
       expect({ onThread: compiles.onThread, offThread: compiles.offThread }).toEqual({ onThread: 0, offThread: 0 });
       await writeFile(path, input.content);
       const result = await runtime.ingest({ kind: "result", eventId: "w-result", sessionId: session.sessionId, session, toolCallId: "w", toolName: "Write", output: "ok" });
@@ -367,7 +368,7 @@ function write(runtime: RerailRuntime, session: { host: "claude-code"; sessionId
   const toolCallId = `w${writes}`;
   const common = { sessionId: session.sessionId, session, toolCallId, toolName: "Write" } as const;
   return {
-    call: () => runtime.ingest({ kind: "call", eventId: `${toolCallId}-call`, ...common, input: { file_path: path, content } }),
+    call: () => runtime.ingest({ kind: "call", eventId: `${toolCallId}-call`, ...common, input: { file_path: path, content }, effect: { kind: "edit", files: [path] } }),
     result: async () => {
       await writeFile(path, content);
       return await runtime.ingest({ kind: "result", eventId: `${toolCallId}-result`, ...common, output: "ok" });

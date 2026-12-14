@@ -4,7 +4,8 @@
 // but not on npm is planned again by every later run (planPacks), so any re-run or the next push publishes it, which
 // npm's refusal to publish over a version it has makes safe.
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -353,6 +354,13 @@ export function coreRangeProblem(range, coreLatest) {
 }
 
 /**
+ * Whether a promotion to `version` puts the pack back: a hold at or below its `latest` (at it, the hold moves nothing).
+ * Only that needs no release journeys pass (journeys.yml); a hold at a newer version moves `latest` forward like any
+ * promotion.
+ */
+const isPutBack = (hold, version, latest) => hold && latest !== null && compareVersions(version, latest) <= 0;
+
+/**
  * Which packs a promotion moves to `latest`, given the release tags and `distTagsOf(name)`: the pack's `latest` and
  * `held` dist-tags (absent when npm has none), or null when npm could not be read. A pack is promoted when its
  * version is released (its tag exists) and is not `latest` already; one without its tag is `unreleased`. A sweep
@@ -382,9 +390,19 @@ export function planPromotions(packs, tags, distTagsOf, { named = false } = {}) 
       continue;
     }
     if (latest === pack.version && held === (hold ? pack.version : null)) continue;
-    plan.promote.push({ ...pack, latest, hold, release: !hold && held !== null });
+    plan.promote.push({ ...pack, latest, hold, putBack: isPutBack(hold, pack.version, latest), release: !hold && held !== null });
   }
   return plan;
+}
+
+/**
+ * The promote-plan job's outputs for `promotions` (each `{ id, version, hold, putBack, sweep }`): `promote`, the list
+ * packs-promote.mjs moves, empty for none; and `journeys`, whether the release journeys must run and pass first, which
+ * is so unless every promotion is a put-back to a version at or below the pack's `latest`.
+ */
+export function promotionOutputs(promotions) {
+  const journeys = promotions.some((promotion) => promotion.putBack !== true);
+  return `promote=${promotions.length === 0 ? "" : JSON.stringify(promotions)}\njourneys=${journeys}\n`;
 }
 
 /** Whether a sweep's pack is held where someone put it back (its `held` dist-tag is its `latest`), as `distTags` say. */
@@ -488,8 +506,9 @@ export function syncPackLockfile(lock, packs) {
 }
 
 /**
- * What a vitest JSON report of test/engine/catalog/packs.test.ts says against publishing `ids`: each pack's tests
- * ran, none failed, and at least `checkCount` checks passed (a filter matching nothing would otherwise pass).
+ * What a vitest JSON report of the pack validation (test/engine/catalog/packs.test.ts and packs-rerail/)
+ * says against publishing `ids`: each pack's tests ran, none failed, and at least `checkCount` checks passed (a filter
+ * matching nothing would otherwise pass).
  */
 export function gateFailures(report, ids, checkCount) {
   const results = report.testResults.flatMap((file) => file.assertionResults);
@@ -515,4 +534,81 @@ export function packIds(args, packs = listPacks()) {
   const unknown = args.filter((id) => !known.has(id));
   if (unknown.length > 0) throw new Error(`not a pack under packs/: ${unknown.join(", ")}`);
   return args;
+}
+
+/**
+ * Gathers the tarballs of the release workflow's validate jobs, downloaded into `parts` as one `packed-<id>` folder each
+ * (packs-pack.ts's tarball and one-entry manifest.json), into the one folder `out` the tag and publish jobs read: the
+ * tarball of each pack `ids` names, the plan's, and one manifest.json in that order. Reads only the planned packs'
+ * folders, since a run's artifacts outlive its attempts: re-running every job after a partial publish plans fewer
+ * packs, and the earlier attempt's folders of the others are downloaded too. Throws unless each planned pack's folder
+ * holds its own manifest and tarball.
+ */
+export function collectTarballs(parts, out, ...ids) {
+  const collected = ids.map((id) => packedEntry(join(parts, `packed-${id}`), id));
+  mkdirSync(out, { recursive: true });
+  for (const { folder, entry } of collected) {
+    copyFileSync(join(folder, entry.file), join(out, entry.file));
+    console.log(`collected ${entry.name}@${entry.version}`);
+  }
+  writeFileSync(join(out, "manifest.json"), `${JSON.stringify(collected.map(({ entry }) => entry), null, 2)}\n`);
+}
+
+/** The manifest entry of pack `id` in its validate job's `folder`; throws unless the folder holds that pack alone. */
+function packedEntry(folder, id) {
+  const manifestPath = join(folder, "manifest.json");
+  if (!existsSync(manifestPath)) throw new Error(`${id} was planned but not packed: no ${manifestPath}`);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  if (manifest.length !== 1 || manifest[0].id !== id) throw new Error(`${folder} holds ${manifest.map((entry) => entry.id).join(", ") || "no pack"}, not ${id} alone`);
+  if (!existsSync(join(folder, manifest[0].file))) throw new Error(`${id}: its manifest names ${manifest[0].file}, which ${folder} does not hold`);
+  return { folder, entry: manifest[0] };
+}
+
+const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+/**
+ * The sha256 of each file in `folder` by name: the pack job's `rule-packs` folder, its tarballs and the manifest.json
+ * packs-tag.mjs and packs-publish.mjs read. The pack job records it as its output before any released core runs, and
+ * each job that reads the folder back checks it with checkDigests first: any job in a run can replace the run's
+ * artifacts, but only the pack job sets its outputs. Throws on anything in the folder but a file.
+ */
+export function folderDigests(folder) {
+  return Object.fromEntries(
+    readdirSync(folder, { withFileTypes: true })
+      .sort((a, b) => (a.name < b.name ? -1 : 1))
+      .map((entry) => {
+        if (!entry.isFile()) throw new Error(`${join(folder, entry.name)} is not a file`);
+        return [entry.name, sha256(join(folder, entry.name))];
+      }),
+  );
+}
+
+/**
+ * Throws unless `folder` holds exactly the files `pinned` names, each with its sha256: `pinned` is folderDigests's JSON
+ * as the pack job recorded it. Names every file that differs, was not packed or is missing. An empty or unreadable
+ * `pinned` throws too, so a lost job output stops the job instead of passing it.
+ */
+export function checkDigests(folder, pinned) {
+  let digests;
+  try {
+    digests = JSON.parse(pinned);
+  } catch {
+    digests = null;
+  }
+  if (digests === null || typeof digests !== "object" || Array.isArray(digests) || Object.keys(digests).length === 0) {
+    throw new Error(`no digests from the pack job to check ${folder} against`);
+  }
+  const found = readdirSync(folder, { withFileTypes: true });
+  const problems = found.flatMap((entry) => {
+    if (!Object.hasOwn(digests, entry.name)) return [`${entry.name} was not packed by the pack job`];
+    return entry.isFile() && sha256(join(folder, entry.name)) === digests[entry.name] ? [] : [`${entry.name} is not the file the pack job packed`];
+  });
+  const names = new Set(found.map((entry) => entry.name));
+  for (const name of Object.keys(digests)) if (!names.has(name)) problems.push(`${name} is missing`);
+  if (problems.length > 0) {
+    throw new Error(
+      `${folder} is not what the pack job packed: ${problems.join("; ")}. A job of this run replaced it: find out which ` +
+        "before releasing. Then re-run all jobs, never the pack job alone, which would record artifacts that job could have replaced",
+    );
+  }
 }

@@ -1,1 +1,0 @@
-`rerail packs recommend` now ends with the one `rerail packs add` command that installs and adds the packs left to turn on in a checkout Rerail knows; elsewhere, the install command and then `rerail start`. It names a pack installed from a folder by its path, prints nothing once all are on, and no longer repeats packs already added.

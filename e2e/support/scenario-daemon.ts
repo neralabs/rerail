@@ -103,6 +103,19 @@ export function scenarioDashboardUrl(origin: string, repository: ScenarioReposit
   return url.href;
 }
 
+/**
+ * `page` with a one-time code the daemon at `origin` issued for it, as the link `rerail manage` opens: asked for with
+ * the capability (`POST /access/code`), exchanged once by the page for the capability.
+ */
+export async function oneTimeLink(origin: string, accessToken: string, page: string): Promise<string> {
+  const answer = await fetch(`${origin}/access/code`, { method: "POST", headers: { "x-rerail-access": accessToken } });
+  if (!answer.ok) throw new Error(`the scenario daemon issued no code: ${answer.status}`);
+  const { code } = await answer.json() as { code: string };
+  const link = new URL(page);
+  link.searchParams.set("rerail-access", code);
+  return link.href;
+}
+
 export interface RunningScenario {
   readonly manifest: ScenarioManifest;
   /** `http://127.0.0.1:<port>`. */
@@ -119,6 +132,11 @@ export interface DaemonStartOptions {
   readonly port?: number;
   /** Write the daemon's output to the terminal instead of `<root>/daemon.log`. */
   readonly inheritOutput?: boolean;
+  /**
+   * Run the daemon with an opener that appends each link it is handed to this file and opens nothing
+   * (`opener-daemon.ts`), for a spec that opens that link in its own browser as the person's would.
+   */
+  readonly openedFile?: string;
 }
 
 /** The daemon's origin and capability once it wrote its state file and answers `/healthz`; throws when it exits or times out first. */
@@ -156,10 +174,12 @@ async function terminate(child: ChildProcess): Promise<void> {
 export async function startScenarioDaemon(manifest: ScenarioManifest, options: DaemonStartOptions = {}): Promise<RunningScenario> {
   const logPath = join(manifest.root, "daemon.log");
   const stateFile = join(manifest.rerailHome, "daemon.json");
-  const args = ["--import", REGISTER_TSX, DAEMON_ENTRY, "--dev", "--port", String(options.port ?? 0), "--state-file", stateFile];
+  const entry = options.openedFile === undefined ? DAEMON_ENTRY : join(SUPPORT, "opener-daemon.ts");
+  const args = ["--import", REGISTER_TSX, entry, "--dev", "--port", String(options.port ?? 0), "--state-file", stateFile];
+  const environment = scenarioEnvironment(manifest.root, manifest.scenario);
   const child = spawn(process.execPath, args, {
     cwd: manifest.primary.checkoutPath,
-    env: scenarioEnvironment(manifest.root, manifest.scenario),
+    env: options.openedFile === undefined ? environment : { ...environment, RERAIL_E2E_OPENED: options.openedFile },
     stdio: options.inheritOutput === true ? ["ignore", "inherit", "inherit"] : ["ignore", "pipe", "pipe"],
   });
   if (options.inheritOutput !== true) {

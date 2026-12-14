@@ -181,7 +181,7 @@ async function rowRun(row: Row, context: TestContext) {
   const rowMade = made(context, root, row);
   const db = openRerailDatabase(join(root, "rerail.sqlite"));
   databases.push(db);
-  const recorded = recordCheckout(db, rowMade.asked);
+  const recorded = recordCheckout(db, rowMade.asked, "person");
   afterRecording(root, row.after);
   const answer = gitsAnswer(rowMade.asked);
   const location = repositoryIdentityLocation(rowMade.asked);
@@ -199,7 +199,7 @@ describe("a .git file's path in a form Git writes: Rerail answers, equal to Git"
     expect(read).toEqual({ git: placed, workspaceRoot: placed ? answer.top : resolve(asked), gitFolderGone: gone ? true : undefined });
     if (placed) expect(gitEntryFacts(asked), "the facts hold the Git folder's real path").toContain(`\n${checkoutRealpath(answer.gitDir!)}\n`);
     if (placed) expect(askedAgain(asked, true), "Git processes a second placement starts").toBe(0);
-    if (gone) expect(recordCheckout(db, asked).cloneId, "the recorded clone id is kept").toBe(recorded.cloneId);
+    if (gone) expect(recordCheckout(db, asked, "person").cloneId, "the recorded clone id is kept").toBe(recorded.cloneId);
 
     // The function against Git's answer, and the real paths it read to reach it.
     const before = realPathReads();

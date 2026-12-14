@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/kdisj.rerail",
+      "content": ".decl bad(n: node, f: node)\nbad(n, f) :- field(f, \"body\", b), within(n, b), (kind(n, \"for_statement\") ; kind(n, \"while_statement\") ; kind(n, \"with_statement\")).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/ktable.rerail",
+      "content": ".decl loop_k(k: symbol)\nloop_k(\"for_statement\"). loop_k(\"while_statement\"). loop_k(\"with_statement\").\n.decl ok(n: node, f: node)\nok(n, f) :- field(f, \"body\", b), within(n, b), kind(n, k), loop_k(k).\n"
+    }
+  ]
+}

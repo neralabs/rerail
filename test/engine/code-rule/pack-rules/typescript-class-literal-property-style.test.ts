@@ -7,47 +7,19 @@
  * files, so the rule cannot tell; it keeps reporting, as upstream does, and its message tells the agent to check for
  * overriding accessors first.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
-import { repositoryPath } from "../../../support/oracles.js";
-
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
-const RULE_PATH = repositoryPath("packs", "typescript", "rules", "typescript-eslint-class-literal-property-style.json");
-
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-async function compile(): Promise<NativeCompiledCodeRuleDsl> {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  return runtime.compile(await readFile(RULE_PATH, "utf8"), "json", capabilities);
-}
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 /** The 1-based lines the rule reports in `source`, each with its message. */
-function findings(compiled: NativeCompiledCodeRuleDsl, source: string): { line: number; message: string }[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "typescript", path: "src/mesh.ts", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => ({ line: violation.span.startLine + 1, message: violation.message })).sort((a, b) => a.line - b.line);
+async function findings(source: string): Promise<{ line: number; message: string }[]> {
+  const reported = await packRuleFindings("typescript", "typescript-eslint-class-literal-property-style", [{ path: "src/mesh.ts", source }]);
+  return reported.map(finding => ({ line: startOf(finding)[0], message: finding.message })).sort((a, b) => a.line - b.line);
 }
 
 const ts = (...lines: string[]) => [...lines, ""].join("\n");
 
-describe("typescript-eslint-class-literal-property-style", () => {
+describe("typescript-eslint-class-literal-property-style", { timeout: PACK_RULE_TIMEOUT }, () => {
   it("warns that a subclass accessor override keeps the base getter from becoming a field", async () => {
-    const compiled = await compile();
     const source = ts(
       "class AbstractMesh {",
       "  public get _isGaussianSplatting(): boolean { return false; }",
@@ -56,14 +28,13 @@ describe("typescript-eslint-class-literal-property-style", () => {
       "  public override get _isGaussianSplatting(): boolean { return true; }",
       "}",
     );
-    const reported = findings(compiled, source);
+    const reported = await findings(source);
     expect(reported.map(finding => finding.line)).toEqual([2]);
     expect(reported[0]?.message).toMatch(/readonly field/);
     expect(reported[0]?.message).toMatch(/unless a subclass overrides it with `override get`/);
   });
 
   it("still reports literal getters with no override, and still skips override and setter-paired getters", async () => {
-    const compiled = await compile();
     const source = ts(
       "class A {",
       "  get kind() { return 'a'; }",
@@ -76,6 +47,6 @@ describe("typescript-eslint-class-literal-property-style", () => {
       "  override get kind() { return 'b'; }",
       "}",
     );
-    expect(findings(compiled, source).map(finding => finding.line)).toEqual([2, 3]);
+    expect((await findings(source)).map(finding => finding.line)).toEqual([2, 3]);
   });
 });

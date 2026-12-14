@@ -1,5 +1,6 @@
-"""Checks that ruff-npy002-numpy-legacy-random.methods.rerail round-trips: each group's functions and message are the
-JSON clause's, and the string-annotation clause lists every function once."""
+"""Checks that packs/python/rules/lib/ruff-npy002-numpy-legacy-random.methods.rerail round-trips: each group's functions
+and message are the clause's of the JSON (the original originals/ruff-npy002-numpy-legacy-random.json), and the
+string-annotation clause lists every function once."""
 import importlib.util, json, os, re
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("gen", os.path.join(HERE, "gen-ruff-npy002-numpy-legacy-random.py"))

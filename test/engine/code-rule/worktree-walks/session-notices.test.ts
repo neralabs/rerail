@@ -12,6 +12,7 @@ import { WorktreeLooks } from "../../../../src/engine/code-rule/worktree-look.js
 import { RepositoryWorktreeWalks, WORKTREE_FULL_WALK_MS, WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { StampTreeWatch } from "./support/stamp-tree-watch.js";
+import { effectOf } from "../../../support/engine/tool-effects.js";
 
 /**
  * Every folder a walk listed, by its absolute path: a whole walk lists each folder of the session folder. `after` holds,
@@ -112,7 +113,8 @@ async function opened(root: string, watch: StampTreeWatch): Promise<{ bridge: Co
   const auditor: CodeRuleAuditor = {
     openWorkspace: async () => undefined,
     acceptsPath: () => true,
-    worktreeRoots: () => [],
+    // The session works in its own checkout alone: the walk of the other worktrees runs, with none to read.
+    workingCheckout: () => root,
     auditGeneratedEdits: async (_sessionId, batch) => {
       audits.push(batch);
       return { revision: batch.revision, disposition: "continue", violations: [], failures: [] };
@@ -136,7 +138,7 @@ async function opened(root: string, watch: StampTreeWatch): Promise<{ bridge: Co
 
 /** Runs a shell command whose effect is `write`, and answers its result. */
 async function command(bridge: CodeRuleBridge, id: string, write: () => Promise<void>): Promise<void> {
-  await bridge.begin(id, "Bash", { command: "python3 tools/rewrite.py" });
+  await bridge.begin(id, effectOf("Bash", { command: "python3 tools/rewrite.py" }), { command: "python3 tools/rewrite.py" });
   await write();
   await bridge.finish(id);
 }
@@ -205,7 +207,7 @@ describe("a shell command's result reads the session folder by its change notice
   it("checks at a command's own result a file it was still writing when another command's result read the folder", async () => {
     const root = await workspace();
     const { bridge, audits } = await opened(root, platformWatch());
-    await bridge.begin("shell-long", "Bash", { command: "python3 tools/rewrite.py" });
+    await bridge.begin("shell-long", effectOf("Bash", { command: "python3 tools/rewrite.py" }), { command: "python3 tools/rewrite.py" });
     await writeFile(join(root, "src", "pkg_1", "m.py"), "eval(x)\n");
     // The long command may be part way through writing m.py: the short one's result leaves it to the walk after.
     await command(bridge, "shell-short", async () => undefined);
@@ -219,7 +221,7 @@ describe("a shell command's result reads the session folder by its change notice
   it("reads at a command's own result the file another command's result left to it by name, not the whole folder", async () => {
     const root = await workspace();
     const { bridge, audits } = await opened(root, platformWatch());
-    await bridge.begin("shell-long", "Bash", { command: "python3 tools/rewrite.py" });
+    await bridge.begin("shell-long", effectOf("Bash", { command: "python3 tools/rewrite.py" }), { command: "python3 tools/rewrite.py" });
     await writeFile(join(root, "src", "pkg_1", "m.py"), "eval(x)\n");
     await command(bridge, "shell-short", async () => undefined);
     listed.folders.length = 0;
@@ -264,7 +266,7 @@ describe("a shell command's result reads the session folder by its change notice
     const root = await workspace();
     const { bridge, audits } = await opened(root, platformWatch());
     const path = join(root, "src", "pkg_2", "m.py");
-    await bridge.begin("edit-1", "Edit", { file_path: path });
+    await bridge.begin("edit-1", effectOf("Edit", { file_path: path }), { file_path: path });
     await writeFile(path, "def pkg_2():\n    return 2\n");
     await bridge.finish("edit-1");
     await command(bridge, "shell-1", async () => undefined);
@@ -759,7 +761,7 @@ describe("a shell command's result reads the session folder by its change notice
       return await read.promise;
     });
     try {
-      await bridge.begin("shell-1", "Bash", { command: "python3 tools/rewrite.py" });
+      await bridge.begin("shell-1", effectOf("Bash", { command: "python3 tools/rewrite.py" }), { command: "python3 tools/rewrite.py" });
       await writeFile(join(root, "src", "pkg_0", "new.py"), "x = 1\n");
       const finished = bridge.finish("shell-1").catch(() => []);
       await reading.promise;

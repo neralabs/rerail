@@ -29,10 +29,11 @@ const packDirectory = (id: string): string => fileURLToPath(new URL(`../../../..
 
 let ruleCatalog: RuleCatalog;
 let ports: ReadonlyMap<string, Port>;
+// Reading the pack's .rerail rules starts the engine's describe child, which takes many seconds on a loaded machine.
 beforeAll(() => {
   ruleCatalog = readRuleCatalog([packDirectory("javascript")]);
   ports = new Map(portsOf(ruleCatalog, ["javascript"]).map(port => [port.ruleId, port]));
-});
+}, 300_000);
 
 /** The javascript pack's port `ruleId`. */
 function port(ruleId: string): Port {

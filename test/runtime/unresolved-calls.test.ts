@@ -70,7 +70,7 @@ async function checkout(): Promise<Checkout> {
 /** A Write of `a.py`: its call only, as the test never sends its result. */
 const writeCall = (root: string, sessionId: string) => ({
   kind: "call" as const, eventId: "write-call", sessionId, toolCallId: "write", toolName: "Write",
-  input: { file_path: join(root, "a.py"), content: "NEEDLE\n" },
+  input: { file_path: join(root, "a.py"), content: "NEEDLE\n" }, effect: { kind: "edit" as const, files: [join(root, "a.py")] },
 });
 
 describe("a tool call whose result never comes", () => {
@@ -83,7 +83,10 @@ describe("a tool call whose result never comes", () => {
       // Refused, the write left the file as it was: there is nothing to check.
       expect(findings()).toEqual([]);
 
-      await runtime.ingest({ kind: "call", eventId: "shell-call", sessionId: "refused", toolCallId: "shell", toolName: "Bash", input: { command: "echo NEEDLE > a.py" } });
+      await runtime.ingest({
+        kind: "call", eventId: "shell-call", sessionId: "refused", toolCallId: "shell", toolName: "Bash", input: { command: "echo NEEDLE > a.py" },
+        effect: { kind: "command", command: "echo NEEDLE > a.py", shell: "posix", background: false },
+      });
       await writeFile(join(root, "a.py"), "NEEDLE\n");
       await runtime.ingest({ kind: "result", eventId: "shell-result", sessionId: "refused", toolCallId: "shell", toolName: "Bash", output: "" });
 
@@ -187,7 +190,10 @@ describe("a subagent's tool call still waiting when the main agent stops", () =>
       await runtime.ingest({ kind: "turn-end", eventId: "turn-2", sessionId: "parent", text: "" });
       expect(findings()).toEqual([]);
 
-      await runtime.ingest({ kind: "call", eventId: "shell-call", sessionId: "parent", toolCallId: "shell", toolName: "Bash", input: { command: "echo NEEDLE > a.py" } });
+      await runtime.ingest({
+        kind: "call", eventId: "shell-call", sessionId: "parent", toolCallId: "shell", toolName: "Bash", input: { command: "echo NEEDLE > a.py" },
+        effect: { kind: "command", command: "echo NEEDLE > a.py", shell: "posix", background: false },
+      });
       await writeFile(join(root, "a.py"), "NEEDLE\n");
       await runtime.ingest({ kind: "result", eventId: "shell-result", sessionId: "parent", toolCallId: "shell", toolName: "Bash", output: "" });
 

@@ -4,6 +4,50 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.2.4 (2026-12-09)
+
+28 rules, all on by default.
+
+### Added
+
+- `drf-practice-declared-field-meta-ignored` (starts in Steer): Put options on a DRF serializer's declared field itself, not in Meta's read_only_fields or extra_kwargs, which DRF ignores for declared fields.
+- `drf-practice-object-permission-skipped` (starts in Steer): Call check_object_permissions on the row a DRF handler reads or changes by its URL id when the view's permission classes check objects.
+- `drf-practice-page-size-uncapped` (starts in Steer): Cap the page size a client can request from a DRF paginator, so one request cannot load and serialise a whole table.
+- `drf-practice-validate-returns-value` (starts in Steer): Return the validated value from every path of a DRF serializer's validate_<field>() and validate() that does not raise.
+- `drf-practice-view-without-permission` (starts in Steer): Give every DRF view its permission classes when the project's settings leave the default permission open to everyone.
+- `drf-practice-related-field-not-prefetched` (starts in Log): Load every relation a DRF list view's serializer reads in the view's queryset (select or prefetch it), so a list request does not run one extra query per row.
+
+### Changed
+
+- Now ships the rules of the retired Django REST framework pack (`drf`), under the same rule ids, so each rule's settings and history carry over. They stay silent in a project that does not use DRF. `rerail packs update` removes the `drf` pack.
+
+## 0.2.3 (2026-12-08)
+
+22 rules, all on by default. No change to its rules.
+
+## 0.2.2 (2026-12-02)
+
+22 rules, all on by default.
+
+### Added
+
+- `django-practice-bulk-ignore-conflicts-used` (starts in Steer): Re-fetch the rows after bulk_create with ignore_conflicts before reading their keys, linking, mailing or counting them; the objects it returns are not the stored rows.
+- `django-practice-runpython-live-model` (starts in Steer): Keep RunPython migrations from calling helpers in other modules that use the app's live model classes; pass them historical models from apps.get_model.
+
+### Changed
+
+- Requires Rerail 0.2.3 or newer. The rules read models, managers, hooks and call targets by name, doing less work across files, and resolve model and task-base names through re-exports.
+
+### Removed
+
+- `django-practice-async-request-user`: no longer shipped. On apps it was not built on it reported FastAPI and Starlette handlers, whose `request.user` is already loaded, as Django views.
+- `django-practice-bulk-write-skips-hooks`: no longer shipped. On apps it was not built on, 21 of 30 matches were real: it also reported writes that already do the hook's work and models whose hooks only act on creation.
+- `django-practice-enqueue-on-commit`: no longer shipped. On apps it was not built on, it reported tasks queued inside a transaction on purpose, so a failure to queue rolls the write back.
+- `django-practice-get-handler-writes`: no longer shipped. It was off by default because about a quarter of its reports were not real, and it has too few reports on other apps to show that changed.
+- `django-practice-get-or-create-needs-unique`: no longer shipped. On apps it was not built on, it advised a unique constraint on tables that hold several rows per lookup on purpose.
+- `django-practice-host-header-without-get-host`: no longer shipped. It was off by default, and on apps it was not built on it reported a Starlette request as a Django one.
+- `django-practice-read-modify-write`: no longer shipped. On apps it was not built on, it reported counters that only one worker ever writes, where no update can be lost.
+
 ## 0.2.1 (2026-11-25)
 
 27 rules, 25 of them on by default.

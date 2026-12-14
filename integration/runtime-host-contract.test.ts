@@ -88,6 +88,7 @@ describe("shared host engine", () => {
         sessionId: session.sessionId,
         toolName: "write",
         input: { path: "api/route.py" },
+        effect: { kind: "edit", files: ["api/route.py"] },
       });
       await writeFile(join(root, "api", "route.py"), 'def route(cursor):\n    cursor.execute("SELECT 1")\n');
       const codeRule = await runtime.ingest({
@@ -140,6 +141,7 @@ describe("shared host engine", () => {
               sessionId: session.sessionId,
               toolName: "write",
               input: { path },
+              effect: { kind: "edit", files: [path] },
             },
           }),
         );
@@ -192,6 +194,7 @@ describe("shared host engine", () => {
         sessionId: session.sessionId,
         toolName: "Bash",
         input: { command: "write route" },
+        effect: { kind: "command", command: "write route", shell: "posix", background: false },
       });
       execFileSync(
         process.execPath,
@@ -306,6 +309,7 @@ describe("shared host engine", () => {
           sessionId: session.sessionId,
           toolName: "write",
           input: { path: `api/${name}.py` },
+          effect: { kind: "edit", files: [`api/${name}.py`] },
         });
         await writeFile(join(root, `api/${name}.py`), "def route(cursor):\n    cursor.execute('SELECT 1')\n");
       }

@@ -136,7 +136,7 @@ fn gaps() -> Vec<Gap> {
     out
 }
 
-/// What the corpus cannot show, from the grammar (`21-named-only.bitlex`): a setting's arguments
+/// What the corpus cannot show, from the grammar (`22-test-blocks.bitlex`): a setting's arguments
 /// and a declaration's or a functor's modifiers may be any punctuation (`punctuation`,
 /// `setting_punctuation`), or none. So the gaps around them imply the empty word, and every
 /// punctuation but a delimiter is kept under those kinds.
@@ -175,6 +175,9 @@ fn the_tape_follows_the_named_only_rule() {
     for k in FREE_KINDS {
         kept.entry(k).or_default().extend(PUNCTUATION.iter().filter(|p| !is_delimiter(p)));
     }
+    // Grammar choice absent from the current corpus (`rr.bitlex` / `syntax.rs`: `by (k) : {` without `sep`
+    // holds `:` beside a stored `)`, so `:` is stored everywhere under `aggregate`).
+    kept.entry("aggregate").or_default().insert(":");
     for g in &gaps {
         if implied[&g.key].as_deref() != Some(word(g).as_str()) {
             kept.entry(g.key.0.as_str()).or_default().extend(g.toks.iter().map(|t| t.text.as_str()).filter(|t| !is_delimiter(t)));

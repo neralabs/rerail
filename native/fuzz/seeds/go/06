@@ -1,0 +1,18 @@
+package a
+
+func f() {
+	switch x := v.(type) {
+	case int, nil:
+	default:
+	}
+	switch {
+	case a > b:
+		fallthrough
+	case c:
+	}
+	select {
+	case v := <-c:
+	case c <- 1:
+	default:
+	}
+}

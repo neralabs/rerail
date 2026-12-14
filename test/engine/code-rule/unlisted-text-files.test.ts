@@ -10,6 +10,7 @@ import { languageFor, NativeCodeRuleEnforcer } from "../../../src/engine/code-ru
 import { type CodeRule, codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(async path => await removeFolder(path))); });
@@ -148,15 +149,15 @@ describe("files no language lists", () => {
     const bridge = new CodeRuleBridge(root, enforcer);
     try {
       await bridge.openWorkspace("unlisted");
-      await bridge.begin("text", "write", { path: "Justfile" });
+      await bridge.begin("text", effectOf("write", { path: "Justfile" }), { path: "Justfile" });
       await writeFile(join(root, "Justfile"), "build:\n\techo NEEDLE\nNEEDLE\n");
       expect(await bridge.finish("text")).toEqual([expect.objectContaining({ failures: [] })]);
       expect(await settledViolationPaths(enforcer)).toEqual(["Justfile"]);
 
-      await bridge.begin("binary", "write", { path: "assets/logo.png" });
+      await bridge.begin("binary", effectOf("write", { path: "assets/logo.png" }), { path: "assets/logo.png" });
       await writeFile(join(root, "assets", "logo.png"), "\u0089PNG\0NEEDLE again\n");
       expect(await bridge.finish("binary")).toEqual([]);
-      await bridge.begin("shell", "bash", { command: "cp assets/logo.png assets/copy.png" });
+      await bridge.begin("shell", effectOf("bash", { command: "cp assets/logo.png assets/copy.png" }), { command: "cp assets/logo.png assets/copy.png" });
       await writeFile(join(root, "assets", "copy.png"), "\u0089PNG\0NEEDLE\n");
       expect((await bridge.finish("shell")).flatMap(response => response.failures)).toEqual([]);
       expect((await bridge.checkpoint("final")).failures).toEqual([]);
@@ -168,7 +169,7 @@ describe("files no language lists", () => {
     const bridge = new CodeRuleBridge(root, enforcer);
     try {
       await bridge.openWorkspace("unlisted");
-      await bridge.begin("text", "write", { path: "Justfile" });
+      await bridge.begin("text", effectOf("write", { path: "Justfile" }), { path: "Justfile" });
       await writeFile(join(root, "Justfile"), "build:\n\techo NEEDLE\nNEEDLE\n");
       expect(await bridge.finish("text")).toEqual([]);
     } finally { await bridge.close(); }
@@ -268,17 +269,17 @@ describe("unlisted files named like ones holding secrets", () => {
     try {
       await bridge.openWorkspace("secrets");
       for (const path of UNLISTED_SECRETS) {
-        await bridge.begin(path, "write", { path });
+        await bridge.begin(path, effectOf("write", { path }), { path });
         await writeFile(join(root, path), "NEEDLE again\n");
         expect(await bridge.finish(path)).toEqual([]);
       }
-      await bridge.begin("shell", "bash", { command: "cp keys/server.pem keys/client.pem" });
+      await bridge.begin("shell", effectOf("bash", { command: "cp keys/server.pem keys/client.pem" }), { command: "cp keys/server.pem keys/client.pem" });
       await writeFile(join(root, "keys", "client.pem"), "NEEDLE\n");
       expect((await bridge.finish("shell")).flatMap(response => response.failures)).toEqual([]);
       expect((await bridge.checkpoint("final")).failures).toEqual([]);
       expect(await settledViolationPaths(enforcer)).toEqual([]);
 
-      await bridge.begin("listed", "write", { path: "config/secrets.yaml" });
+      await bridge.begin("listed", effectOf("write", { path: "config/secrets.yaml" }), { path: "config/secrets.yaml" });
       await writeFile(join(root, "config", "secrets.yaml"), "NEEDLE: 2\n");
       expect(await bridge.finish("listed")).toEqual([expect.objectContaining({ failures: [] })]);
       expect(await settledViolationPaths(enforcer)).toEqual(["config/secrets.yaml"]);
@@ -301,12 +302,12 @@ describe("a violation about a whole file in a session", () => {
     const bridge = new CodeRuleBridge(root, enforcer);
     try {
       await bridge.openWorkspace("whole-file");
-      await bridge.begin("change", "write", { path: "old/pack.json" });
+      await bridge.begin("change", effectOf("write", { path: "old/pack.json" }), { path: "old/pack.json" });
       await writeFile(join(root, "old", "pack.json"), "{ \"a\": 1 }\n");
       await bridge.finish("change");
       expect(await settledViolationPaths(enforcer)).toEqual([]);
 
-      await bridge.begin("create", "write", { path: "packs/a/rules/pack.json" });
+      await bridge.begin("create", effectOf("write", { path: "packs/a/rules/pack.json" }), { path: "packs/a/rules/pack.json" });
       await mkdir(join(root, "packs", "a", "rules"), { recursive: true });
       await writeFile(join(root, "packs", "a", "rules", "pack.json"), "{}\n");
       await bridge.finish("create");

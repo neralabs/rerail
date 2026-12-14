@@ -1,0 +1,39 @@
+{
+  "format": "rerail.rule-pack/v1",
+  "id": "rr-tool-calls",
+  "name": "Tool calls in .rerail",
+  "category": "repository",
+  "covers": "A fixture pack whose one rule, written in .rerail, reads the commands a coding agent runs.",
+  "reason": "matches the Rerail repository",
+  "match": {
+    "any": [
+      {
+        "files": [
+          "packs/*/pack.json"
+        ],
+        "label": "packs/*/pack.json files"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "rerail-pack-data-through-publish",
+      "document": "rules/rerail-pack-data-through-publish.rerail",
+      "title": "Publish pack data through the publish workflow",
+      "group": "Release and pack data",
+      "dimensions": {
+        "risk": "security",
+        "layer": "config",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "text": "npm run fixtures:push -- --pack react --tool eslint-plugin-react"
+        },
+        "passes": {
+          "text": "npm run fixtures:stage -- --pack react --tool eslint-plugin-react --all"
+        }
+      }
+    }
+  ]
+}

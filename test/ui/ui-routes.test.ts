@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bootRoute, hashOf, parseRoute, repositoryUrl, urlFor, type Route } from "../../ui/routes.js";
+import { bootRoute, checkoutUrl, hashOf, parseRoute, repositoryUrl, urlFor, type Route } from "../../ui/routes.js";
 
 const PAGE = "http://127.0.0.1:4000/";
 
@@ -18,6 +18,8 @@ describe("a hash", () => {
     ["#history?outcome=logged&rule=lib:a", { view: "history", outcome: "logged", filterRule: "lib:a" }],
     ["#history?outcome=declined", { view: "history", outcome: "declined" }],
     ["#history?outcome=blocked", { view: "history" }],
+    ["#history?rule=lib:a&attribution=unattributed", { view: "history", filterRule: "lib:a", attribution: "unattributed" }],
+    ["#history?attribution=writer", { view: "history" }],
     ["#sessions", { view: "sessions" }],
     ["#sessions?filter=violations", { view: "sessions", sessionFilter: "corr" }],
     ["#sessions?filter=declined", { view: "sessions", sessionFilter: "declined" }],
@@ -71,6 +73,7 @@ describe("a hash", () => {
     { view: "history", filterRule: "lib:no db calls?" },
     { view: "history", outcome: "steered", filterRule: "lib:a" },
     { view: "history", outcome: "declined" },
+    { view: "history", filterRule: "lib:a", attribution: "unattributed" },
     { view: "sessions" },
     { view: "sessions", sessionFilter: "corr" },
     { view: "sessions", sessionFilter: "declined" },
@@ -136,5 +139,11 @@ describe("the page's URL", () => {
     expect([...url.searchParams]).toEqual([["repository", "B"]]);
     expect(url.hash).toBe("#overview");
     expect([...new URL(repositoryUrl(`${PAGE}?repository=A#history`, null)).searchParams]).toEqual([]);
+  });
+
+  it("choosing a checkout scopes the page to it on Overview and drops the session", () => {
+    const url = new URL(checkoutUrl(`${PAGE}?repository=A&checkout=%2Fw&sessionId=s1&host=pi#settings`, "B", "/w/b-tree"));
+    expect([...url.searchParams]).toEqual([["repository", "B"], ["checkout", "/w/b-tree"]]);
+    expect(url.hash).toBe("#overview");
   });
 });

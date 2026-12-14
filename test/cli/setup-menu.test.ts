@@ -305,4 +305,42 @@ describe("the terminal's input", () => {
     expect(await terminalInput(stdin, () => {}, interrupt).choose(menu)).toBeUndefined();
     expect(interrupt).toHaveBeenCalledOnce();
   });
+
+  it("aborts a waiting menu or line prompt cleanly when its signal fires, restoring raw mode without interrupting", async () => {
+    const stdin = fakeStdin([], { ends: false });
+    const written: string[] = [];
+    const interrupt = vi.fn();
+    const menuAbort = new AbortController();
+    const lineAbort = new AbortController();
+    const input = terminalInput(stdin, text => {
+      written.push(text);
+      if (text === menu.frame(0)) menuAbort.abort();
+      if (text === "Which packs? ") {
+        stdin.emit("data", "type");
+        lineAbort.abort();
+      }
+    }, interrupt);
+
+    // Already aborted before drawing: touches neither raw mode nor stdout.
+    const already = new AbortController();
+    already.abort();
+    expect(await input.choose(menu, already.signal)).toBeUndefined();
+    expect(stdin.raw).toEqual([]);
+    expect(written).toEqual([]);
+
+    // Aborted while waiting on the menu: writes a newline, restores raw mode, does not interrupt.
+    expect(await input.choose(menu, menuAbort.signal)).toBeUndefined();
+    expect(stdin.raw).toEqual([true, false]);
+    expect(written).toEqual([menu.frame(0), "\n"]);
+
+    // Aborted while waiting on a line prompt: clears partial text and writes a newline.
+    expect(await input.line("Which packs? ", lineAbort.signal)).toBeUndefined();
+    expect(written.slice(-2)).toEqual(["Which packs? ", "\n"]);
+    expect(interrupt).not.toHaveBeenCalled();
+
+    // Subsequent prompt reads fresh input with no leftover partial text from the aborted line.
+    stdin.press("next\n");
+    expect(await input.line("Again? ")).toBe("next");
+    input.close();
+  });
 });

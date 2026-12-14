@@ -73,8 +73,8 @@ describe("the engine service's walk of the other worktrees, with the engine's tr
       git(main, "commit", "--quiet", "-m", "seed");
       const databasePath = join(root, "rerail.sqlite");
       setUpTestRepository(main, { library: [{ kind: "code", rule: printRule }] }, databasePath);
-      // The session works in `w0`, so the main checkout, which holds the repository's `.git` folder, is one of the
-      // worktrees its walk watches.
+      // The session starts in `w0` and runs a command in the main checkout, which holds the repository's `.git` folder, and
+      // in `w1` and `w2`: each is a checkout it works in, so its walk watches them.
       const [w0, w1, w2] = ["w0", "w1", "w2"].map(name => join(root, name)) as [string, string, string];
       for (const worktree of [w0, w1, w2]) git(main, "worktree", "add", "--quiet", "--detach", worktree);
       // Installed packages, which Git ignores, are there before the session, as in a checkout someone works in.
@@ -96,10 +96,20 @@ describe("the engine service's walk of the other worktrees, with the engine's tr
           throw error;
         });
       try {
-        await service.ingest({ kind: "session-start", eventId: "s:start", session: { host: "claude-code", sessionId: "s", cwd: w0 } });
+        const session = { host: "claude-code" as const, sessionId: "s", cwd: w0 };
+        await service.ingest({ kind: "session-start", eventId: "s:start", session });
         await vi.waitFor(() => expect(opens.mock.results).toHaveLength(1), { timeout: 60_000, interval: 50 });
         await opens.mock.results[0]!.value;
         const bridge = opens.mock.contexts[0] as CodeRuleBridge;
+        // A call's own walk may read the checkout it registered before the first walks below run: what the first walks
+        // list is counted from the first call.
+        listed.paths.length = 0;
+        for (const [index, cwd] of [main, w1, w2].entries()) {
+          const toolCallId = `ls-${index}`;
+          const effect = { kind: "command" as const, command: "ls", shell: "posix" as const, background: false };
+          await service.ingest({ kind: "call", eventId: `${toolCallId}:call`, sessionId: "s", session, toolCallId, toolName: "Bash", input: { command: "ls" }, effect, cwd });
+          await service.ingest({ kind: "result", eventId: `${toolCallId}:result`, sessionId: "s", session, toolCallId, toolName: "Bash", output: "ok" });
+        }
         /** Lets the engine's notices in, then runs two walks of the other worktrees, a gap apart. */
         const walks = async (): Promise<void> => {
           await sleep(1_000);
@@ -115,9 +125,13 @@ describe("the engine service's walk of the other worktrees, with the engine's tr
           await walks();
           return listings();
         };
-        // The first walks read every worktree and watch it; on Linux the next read follows the folders the first walked.
+        // The calls' walks and the first walks after them read every worktree and watch it; on Linux the next read follows
+        // the folders the first walked. Each was read, so each is a checkout the session works in and the counts below are
+        // of walks that watch it.
         await walks();
+        const firstSight = listings();
         await walks();
+        expect(Object.values(firstSight).every(count => count > 0)).toBe(true);
 
         const idle = await after(() => {});
         const ignored = await after(() => files(w1, "node_modules/added", 300));

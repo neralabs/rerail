@@ -8,7 +8,7 @@ import { experimentOffMessage, PACKAGE_ROOT, type ExperimentalFeature } from "..
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
-withExperiments("HEADLESS_SCAN", "REMOTE_SINK", "EVENT_STREAM");
+withExperiments("REMOTE_SINK", "EVENT_STREAM");
 
 const REMOTE_USAGE = "Usage: rerail remote add <url> [--name <name>] [--label <machine label>] (--token-stdin | --token-file <file>) [--no-content] | list | remove <name|url> | status | push | exclude [--repo <dir>] | include [--repo <dir>]";
 const SESSION_USAGE = "Usage: rerail session [<host> [<session-id>]] [--open]; inside Codex, rerail session uses CODEX_THREAD_ID";
@@ -54,7 +54,6 @@ describe("rerail's command dispatch", () => {
   };
 
   it.each([
-    [["scan"], "HEADLESS_SCAN"],
     [["remote", "add", "https://remote.example"], "REMOTE_SINK"],
     [["remote", "push"], "REMOTE_SINK"],
     [["events"], "EVENT_STREAM"],
@@ -103,7 +102,7 @@ describe("rerail's command dispatch", () => {
     [["start", "--nope"], "Unknown start option: --nope"],
     [["state", "--nope"], "Unknown state option: --nope"],
     [["rules", "evidence", "--nope"], "Unknown rules evidence option: --nope"],
-    [["rules", "approve", "--nope"], "Unknown rules approve option: --nope"],
+    [["rules", "approve"], "Unknown rules action: approve"],
     [["rules", "test", "--nope"], "rules test needs a draft file; rerail rules test --help shows its format"],
     [["rules", "add", "--nope"], "rules add needs a draft file; rerail rules add --help shows its format"],
     [["rules", "nope"], "Unknown rules action: nope"],
@@ -128,6 +127,7 @@ describe("rerail's command dispatch", () => {
     [["install", "--nope"], "Unknown install option: --nope"],
     [["install", "--refresh", "--remove"], "install --refresh takes no other options"],
     [["install", "--delete-data"], "install --delete-data goes with --remove"],
+    [["install", "--keep-data"], "install --keep-data goes with --remove"],
     [["scan", "--nope"], "Unknown option: --nope"],
     [["scan", "--pack"], "--pack requires a value"],
     [["scan", "--paths-from"], "--paths-from requires a value"],
@@ -140,6 +140,21 @@ describe("rerail's command dispatch", () => {
     [["-v", "now"], "-v takes no arguments"],
   ])("%j says so, and only that, and exits 1", (args, message) => {
     refuses(args, message, false);
+  }, 60_000);
+
+  it.each([["--help"], ["-h"], ["help"]])("update %s prints the update lines of rerail help and exits 0", flag => {
+    const run = rerail(["update", flag]);
+    expect(run.stdout).toBe(`Usage:\n${usage.split("\n").filter(line => line.startsWith("  rerail update")).join("\n")}\n`);
+    expect(run.stdout).toContain("  rerail update check [--channel <tag>]\n");
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  }, 60_000);
+
+  it("bare rerail points a newcomer at rerail setup and rerail help, without the usage, and exits 1", () => {
+    const run = rerail([]);
+    expect(run.stderr).toBe("rerail: Missing command.\nTo get started, run rerail setup inside one of your repositories.\nrerail help lists every command.\n");
+    expect(run.stdout).toBe("");
+    expect(run.status).toBe(1);
   }, 60_000);
 
   it("scan asks for a Git checkout first, then refuses --base outside --scope git-diff", () => {

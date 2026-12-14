@@ -98,6 +98,10 @@ rs_pat_path(n) :- rs_walk(_, n), kind(n, "identifier"), text(n, "None").
 // Approximation: the item may be in any scope around the pattern; main also stops at a module boundary and at a
 // binding made later in the scope.
 rs_pat_path(n) :- rs_walk(_, n), kind(n, "identifier"), text(n, x), rs_path_item(s, x), within(n, s).
+// Walked from n's ancestors, then rs_path_item looked up by (s, x): from s, each item's scope would be read whole
+// (rr-walk-costs, RR301).
+.shape within bound n
+.shape rs_path_item bound s, x
 .decl rs_path_item(s: node, x: symbol)  // scope s holds an item that an identifier pattern of name x reads
 rs_path_item(s, x) :- rs_item(s, x, _, it, _), (kind(it, "const_item") ; kind(it, "static_item")).
 rs_path_item(s, x) :- rs_item(s, x, _, it, _), kind(it, "struct_item"), !rs_braced(it).
@@ -148,7 +152,7 @@ rs_use(s, x, n, u) :- rs_use_tree(u, t), kind(t, "use_as_clause"), field(t, "ali
 // the item or function it parameterises.
 .decl rs_tparam(s: node, x: symbol, n: node, tp: node)
 rs_tparam(s, x, n, tp) :- kind(tps, "type_parameters"), child(tps, tp, _),
-    (kind(tp, "type_parameter") ; kind(tp, "const_parameter") ; kind(tp, "lifetime_parameter")),
+    kind(tp, kk_1), ks_41b317_1(kk_1),
     field(tp, "name", n), text(n, x), rs_scope_of(tp, s).
 
 // ---- the bindings ---------------------------------------------------------------------------------------------------
@@ -182,3 +186,7 @@ site_scope(site, k) :- rs_bind(s, _, _, site, _), kind(s, sk), rs_scope_name(sk,
 binding_value(l, v) :- kind(l, "let_declaration"), field(l, "pattern", p), kind(p, "identifier"), rs_bind(_, _, p, l, _),
     field(l, "value", v).
 binding_value(it, v) :- (kind(it, "const_item") ; kind(it, "static_item")), rs_item(_, _, _, it, _), field(it, "value", v).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_41b317_1(k: symbol)
+ks_41b317_1("type_parameter"). ks_41b317_1("const_parameter"). ks_41b317_1("lifetime_parameter").

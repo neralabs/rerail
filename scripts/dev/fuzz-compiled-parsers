@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Run the Python, Kotlin and JSON compiled-parser comparisons on seeded source files."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import shutil
+import subprocess
+import tempfile
+
+NATIVE = Path(__file__).resolve().parents[2] / "native"
+SEED = 73129
+
+
+def generate(root, count):
+    rng = random.Random(SEED)
+    for ext in ("py", "kt", "json"):
+        (root / ext).mkdir()
+    for i in range(count):
+        expr = str(rng.randrange(100))
+        for _ in range(rng.randrange(1, 7)):
+            expr = f"({expr} {rng.choice(['+', '-', '*'])} {rng.randrange(100)})"
+        python = rng.choice([
+            f"x = {expr}\n", f"def f(x):\n    return x + {expr}\n",
+            f"x = [n + {expr} for n in xs]\n",
+        ])
+        kotlin = rng.choice([
+            f"fun f(x: Int): Int = x + {expr}\n", f"val x = {expr}\n",
+            f"class X {{ val x: Int = {expr} }}\n",
+        ])
+        data = {"index": i, "data": ["雪" * rng.randrange(180), rng.randrange(10000), expr, None, True]}
+        for ext, text in [("py", python), ("kt", kotlin), ("json", json.dumps(data, ensure_ascii=bool(i % 2)))]:
+            (root / ext / f"sample{i}.{ext}").write_text(text, encoding="utf-8")
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--cases", type=int, default=384, help="files per language")
+    cli.add_argument("--campaign", type=Path, help="replay corpus/ files saved by fuzz-parsers")
+    args = cli.parse_args()
+    if args.cases < 1:
+        cli.error("--cases must be positive")
+
+    comparisons = [
+        ("rerail-python-parser", "tests::corpus", "RERAIL_PYTHON_CORPUS", "py", True),
+        ("rerail-kotlin-parser", "tests::corpus", "RERAIL_KOTLIN_CORPUS", "kt", True),
+        ("rerail-parser-tests", "json_tests::json_rusts_tapes_are_the_jits", "RERAIL_JSON_CORPUS", "json", False),
+    ]
+    if args.campaign:
+        comparisons.insert(0, ("rerail-rr-parser", "rust_tests::corpus_edited_tapes_are_the_lean_tapes",
+                               "RERAIL_RR_CORPUS", "rerail", True))
+        for test in ["corpus_trees_equal_the_evaluator", "corpus_trees_compiled_equal_the_interpreters"]:
+            comparisons.append(("rerail-parser-tests", f"corpus_tests::{test}", "RERAIL_BITLEX_TREE_CORPUS",
+                                "json", False))
+    if platform.machine().lower() in {"arm64", "aarch64"} and os.name != "nt":
+        comparisons.extend([
+            ("rerail-json-lean", "tests::stage1_is_simdjsons", "RERAIL_JSON_CORPUS", "json", False),
+            ("rerail-json-lean", "tests::walk_is_the_kernels", "RERAIL_JSON_CORPUS", "json", False),
+        ])
+    else:
+        print("The rerail-json-lean reference checks require an arm64 Unix build.", flush=True)
+    failures = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        if args.campaign:
+            for dialect, ext in [("rr", "rerail"), ("python", "py"), ("kotlin", "kt"), ("json", "json")]:
+                dest = root / ext
+                dest.mkdir()
+                files = sorted((args.campaign / dialect / "corpus").iterdir())
+                if not files:
+                    raise SystemExit(f"Empty corpus for {dialect}")
+                for path in files:
+                    shutil.copyfile(path, dest / f"{path.name}.{ext}")
+                print(f"{dialect}: replaying {len(files)} corpus entries", flush=True)
+        else:
+            generate(root, args.cases)
+        for package, test, setting, ext, ignored in comparisons:
+            cmd = ["nice", "-n", "19", "cargo", "test", "-q", "-p", package, "--lib"]
+            if package != "rerail-json-lean":
+                cmd.extend(["--features", "test-hooks"])
+            cmd.extend(["--", "--exact", test, "--nocapture"])
+            if ignored:
+                cmd.append("--ignored")
+            result = subprocess.run(cmd, cwd=NATIVE, env={**os.environ, setting: str(root / ext)})
+            failures += result.returncode != 0
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -26,7 +26,7 @@
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { build, stop } from "esbuild";
 import { parse } from "yaml";
 import { globToRegExp } from "./check-structure/lib.mjs";
 
@@ -70,7 +70,7 @@ export function e2eInstalledPackReads(root) {
  */
 export const GROUPS = {
   conformance: {
-    jobs: ["conformance", "conformance-report"],
+    jobs: ["conformance", "tools", "conformance-report"],
     // cli.ts scores and judges; shards.ts forks worker.ts.
     entries: ["conformance/languages/cli.ts", "conformance/languages/worker.ts"],
     // The packs and their locks (the test data and samples they name), the lists `--base` compares, the engine.
@@ -86,9 +86,15 @@ export const GROUPS = {
   },
   e2e: {
     jobs: ["ui-e2e"],
-    // Playwright loads the config and the specs; each worker runs seed-scenario.ts and the daemon from source.
+    // Playwright loads the config and the specs; each worker runs seed-scenario.ts and the daemon from source. A
+    // scenario's pack copy reads its rule's JSON original (PACK_COPIES in e2e/support/scenarios.ts).
     entries: ["playwright.config.ts", "e2e/**/*.ts", "e2e/support/register-tsx.mjs", "src/cli/daemon-entry.ts", ...PACKAGE_BUILD],
-    reads: (root) => [...PACKAGE_READS, ...e2eInstalledPackReads(root)],
+    reads: (root) => [
+      ...PACKAGE_READS,
+      ...e2eInstalledPackReads(root),
+      "docs/rule-syntax/packs/complexity/originals/complexity-cyclomatic-python.json",
+      "docs/rule-syntax/packs/typescript/originals/typescript-eslint-no-explicit-any.json",
+    ],
   },
   integration: {
     jobs: ["integration", "installed-packs"],
@@ -120,8 +126,19 @@ export const GROUPS = {
     // The suite, and what product-run.ts imports at run time from the checkout it is given (src/engine/index.ts,
     // conformance/engine.ts and the runner): the product's path, which esbuild cannot follow from a computed import.
     entries: ["scripts/ship/translations.ts", "scripts/ship/product-run.ts", "src/engine/index.ts", "conformance/engine.ts", "conformance/languages/runner.ts"],
-    // The pack's rules, examples and declaration, the corpora pins, the engine's crate.
-    reads: ["packs/rerail/pack.json", "docs/rule-syntax/packs/rerail/equivalence.json", "scripts/ship/corpora.json", "native/Cargo.toml", "languages/python.json", "tsconfig.json"],
+    // The pack's rules (a .rerail rule and its parts, the JSON original it replaced), examples and declaration, the
+    // corpora pins, the engine's crate.
+    reads: [
+      "packs/rerail/pack.json",
+      "packs/rerail/rules/rerail-generator-placement.rerail",
+      "packs/rerail/rules/rerail-generator-placement.php.rerail",
+      "docs/rule-syntax/packs/rerail/originals/rerail-generator-placement.json",
+      "docs/rule-syntax/packs/rerail/equivalence.json",
+      "scripts/ship/corpora.json",
+      "native/Cargo.toml",
+      "languages/python.json",
+      "tsconfig.json",
+    ],
   },
 };
 
@@ -129,6 +146,7 @@ export const GROUPS = {
 export const UNGUARDED = {
   "release-pr": "whether this is the Release pull request, which its branch decides, no file path",
   rust: "the Rust jobs build and test crates; cargo's inputs are no TypeScript import closure",
+  fuzz: "the lean parser fuzzing builds crates with cargo-fuzz; cargo's inputs are no TypeScript import closure",
   "rust-all": "scripts/check/ci/rust-selection.mjs selects from cargo's packages and module trees, no import closure",
   "rust-packages": "scripts/check/ci/rust-selection.mjs, as rust-all",
   "rust-cargo-args": "scripts/check/ci/rust-selection.mjs, as rust-all",
@@ -148,6 +166,14 @@ function unsupportedGlob(glob) {
   return undefined;
 }
 
+/**
+ * The most entry points one esbuild build takes. A build keeps every entry's bundled output in memory until it ends
+ * (`write: false`), and a job here has about 400 entries (the package's sources alone are 387): test-selection.mjs's
+ * 647 test files took 8.2 GB in one build, enough to end esbuild's process on a Windows runner, and 1.6 GB in builds of
+ * 64.
+ */
+const ENTRIES_PER_BUILD = 64;
+
 /** Every file `entries` (repository-relative globs) import, as `{ path: importer }`, the entries mapped to null. */
 async function importClosure(root, entries) {
   const entryPoints = [];
@@ -157,20 +183,27 @@ async function importClosure(root, entries) {
     if (matched.length === 0) empty.push(entry);
     entryPoints.push(...matched);
   }
-  const { metafile } = await build({
-    absWorkingDir: root,
-    entryPoints: [...new Set(entryPoints)].sort(),
-    bundle: true,
-    packages: "external",
-    platform: "node",
-    format: "esm",
-    metafile: true,
-    write: false,
-    outdir: "out",
-    logLevel: "silent",
-  });
+  // A file's imports in the metafile are its own, the same in every build that reaches it, so the batches' inputs,
+  // each kept where first seen, are the inputs one build of every entry would list.
+  const sorted = [...new Set(entryPoints)].sort();
+  const inputs = new Map();
+  for (let at = 0; at < sorted.length; at += ENTRIES_PER_BUILD) {
+    const { metafile } = await build({
+      absWorkingDir: root,
+      entryPoints: sorted.slice(at, at + ENTRIES_PER_BUILD),
+      bundle: true,
+      packages: "external",
+      platform: "node",
+      format: "esm",
+      metafile: true,
+      write: false,
+      outdir: "out",
+      logLevel: "silent",
+    });
+    for (const [path, input] of Object.entries(metafile.inputs)) if (!inputs.has(path)) inputs.set(path, input);
+  }
   const importer = new Map();
-  for (const [path, input] of Object.entries(metafile.inputs)) {
+  for (const [path, input] of inputs) {
     if (!importer.has(path)) importer.set(path, null);
     for (const imported of input.imports) {
       if (imported.external || imported.path.startsWith("<")) continue;
@@ -266,7 +299,12 @@ export async function ciPathProblems(root, groups = GROUPS, unguarded = UNGUARDE
   }
   const filters = parse(step.with.filters);
   const problems = [...ciResultProblems(workflow), ...unknownOutputProblems(workflowText, groups, unguarded)];
-  for (const [name, group] of Object.entries(groups)) problems.push(...await groupProblems(root, { workflow, changes, filters }, name, group));
+  // esbuild's process keeps the builds' memory until it is stopped; a later build starts a new one.
+  try {
+    for (const [name, group] of Object.entries(groups)) problems.push(...await groupProblems(root, { workflow, changes, filters }, name, group));
+  } finally {
+    await stop();
+  }
   return problems;
 }
 

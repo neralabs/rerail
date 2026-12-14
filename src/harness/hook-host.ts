@@ -1,11 +1,14 @@
-import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, RerailEventLoop, RerailHost } from "../engine/adapter-contract.js";
+import { rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailHost } from "../engine/adapter-contract.js";
+import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import { readRepositoryState } from "../presentation/session-presentation.js";
 import { isRerailStarted } from "../runtime/repository-start.js";
 import { RerailRuntime } from "../runtime/runtime.js";
 import { engineLink, engineRequestBody, type EngineLink, type EngineRuntimeConfiguration } from "../runtime/engine-service.js";
 import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
-import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/untaken-events.js";
+import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
@@ -16,16 +19,21 @@ import {
   autostartOffLine,
   daemonEngineEndpoint,
   daemonLeftEventUntaken,
+  daemonUpgrading,
   engineEndpointAt,
   runningDaemonEngineEndpoint,
   type DaemonState,
+  type EngineEndpoint,
   type HookDaemon,
 } from "../runtime/daemon-control.js";
-import { HOOK_DAEMON_WAIT_MS } from "../runtime/daemon/daemon-waits.js";
-import { recordHookFailure } from "./hook-failures.js";
+import { HOOK_DAEMON_WAIT_MS, WAITED_START_FAILED_FILE, WAITED_START_RETRY_MS } from "../runtime/daemon/daemon-waits.js";
+import { recordHookFailure, thrownReason } from "../engine/storage/hook-records/hook-failures.js";
 import {
   bindSteerReceipt,
+  pendingPath,
+  sessionFilesMayExist,
   withSessionLock,
+  type HookEventLoop,
   type HookHost,
   type HookOutput,
   type SessionLock,
@@ -113,6 +121,14 @@ export interface HookOptions {
   daemonDeadline?: number;
   /** Epoch ms the hook's event arrived (`withDaemonDeadline`): an event left untaken is ordered by it. */
   arrivedAt?: number;
+  /**
+   * The hook waits for a daemon as a session's start does, starting one where none runs, instead of answering at once
+   * and losing its event: set by a hook on a machine where its coding agent sends no session start, a Cursor cloud
+   * agent's VM (`isCursorCloud`), so the first hooks there do not lose their events while the daemon boots. It says
+   * nothing of the session: what keys on `startsSession` (the line `answerAutostartOff` tells the person) keeps to the
+   * hook that starts one.
+   */
+  waitsForDaemon?: boolean;
 }
 
 /**
@@ -175,17 +191,18 @@ function autostartLine(error: unknown): string | undefined {
 
 /**
  * Runs a normal package hook against the engine service, or an explicit local test runtime. Only the hook that starts
- * a session (`startsSession`) waits for a daemon to start; any other hook that finds none running answers `{}` at
- * once, so a daemon that is down never stalls a tool call or shows as a hook error (design N11), records the lost event
- * in the hook failure log and starts a daemon in the background. One whose daemon runs but left its whole bounded wait
- * unanswered leaves the event in the home's untaken folder for the daemon to check when it reads again, and so does
- * every later hook while that event is still there, without asking the daemon (`leaveForDaemon`). A daemon that cannot
- * be reached throws
- * `DaemonUnreachableError`, so a coding agent without a footer can say so. Every failure, `event` named as the coding
- * agent names it, goes to the hook failure log (`hook-failures.ts`), which `rerail status` reads. Under
- * `RERAIL_AUTOSTART=0` a hook that finds no daemon logs nothing and starts none, since the person runs it themselves;
- * the session-start hook then throws, and its host answers with the line that says so (`answerAutostartOff`). A hook
- * that finds a daemon it may neither use nor replace logs the event it lost, and a session's start says so too.
+ * a session (`startsSession`), or one told to wait (`HookOptions.waitsForDaemon`), waits for a daemon to start; any
+ * other hook that finds none running answers `{}` at once, so a daemon that is down never stalls a tool call or shows
+ * as a hook error (design N11): it leaves its event in the home's untaken folder for the daemon it starts in the
+ * background, which checks the event as it starts (`leaveForStart`). One whose daemon runs but left its whole bounded
+ * wait unanswered leaves the event there too, for the daemon to check when it reads again, and so does every later
+ * hook while that event is still there, without asking the daemon (`leaveForDaemon`). A daemon that cannot be reached
+ * throws `DaemonUnreachableError`, so a coding agent without a footer can say so. Every failure, `event` named as the
+ * coding agent names it, goes to the hook failure log (`hook-failures.ts`) with its session, which `rerail status` and
+ * the session's status line read. Under `RERAIL_AUTOSTART=0` a hook that finds no daemon logs nothing, leaves nothing
+ * and starts none, since the person runs it themselves; the session-start hook then throws, and its host answers with
+ * the line that says so (`answerAutostartOff`). A hook that finds a daemon it may neither use nor replace logs the
+ * event it lost, and a session's start says so too.
  */
 export async function runHostHook(
   host: HookHost,
@@ -193,14 +210,14 @@ export async function runHostHook(
   sessionId: string,
   startsSession: boolean,
   options: HookOptions,
-  handle: (runtime: RerailEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>,
+  handle: (runtime: HookEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>,
   event = "unknown",
 ): Promise<HookOutput> {
   try {
     return await runHostHookOnce(host, workspace, sessionId, startsSession, options, handle, event);
   } catch (error) {
     // The coding agent keeps a hook's stderr out of the session; the failure log is where `rerail status` finds it.
-    if (!autostartTurnedOff(error)) recordHookFailure({ host, event, reason: error instanceof Error ? error.message : String(error) });
+    if (!autostartTurnedOff(error)) recordHookFailure({ host, event, reason: thrownReason(error), session: sessionId });
     throw error;
   }
 }
@@ -211,7 +228,7 @@ async function runHostHookOnce(
   sessionId: string,
   startsSession: boolean,
   options: HookOptions,
-  handle: (runtime: RerailEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>,
+  handle: (runtime: HookEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>,
   event: string,
 ): Promise<HookOutput> {
   const { storageRoot, modelPath } = resolveSessionPaths(workspace, options);
@@ -234,6 +251,10 @@ async function runHostHookOnce(
     configuration: { storageRoot, databasePath, modelPath, workspaceRoot: workspace },
     arrivedAt: options.arrivedAt ?? Date.now(),
   };
+  // A daemon upgrading in its start answers nothing for minutes, so every hook, a session's start too, leaves its event
+  // for it at once instead of waiting and losing it.
+  const upgrading = upgradingDaemon(options);
+  if (upgrading !== undefined) return await leaveForDaemon(hook, upgrading, "upgrading");
   // A daemon that left an earlier hook's event untaken has not read since that hook waited its whole wait for it: this
   // hook leaves its event behind that one at once, and waits for nothing.
   const untaken = await untakenDaemon(options, startsSession);
@@ -258,16 +279,24 @@ interface HookRun {
   configuration: EngineRuntimeConfiguration;
   /** Epoch ms the event arrived ({@link HookOptions.arrivedAt}). */
   arrivedAt: number;
-  handle: (runtime: RerailEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>;
+  handle: (runtime: HookEventLoop, storageRoot: string, lock: SessionLock) => Promise<HookOutput>;
 }
 
 /**
  * The daemon a hook leaves its event for without asking it (`daemonLeftEventUntaken`). A session's start still asks:
  * it is the hook that starts a daemon and tells the person when none runs. A socket named outright is asked as named.
+ * A hook that waits for its daemon (`HookOptions.waitsForDaemon`) leaves its event too: an event left is not lost, as
+ * the daemon checks it before any event sent to it after, and that daemon is known not to be reading, so asking it
+ * would hold every tool call its whole wait for nothing.
  */
 async function untakenDaemon(options: HookOptions, startsSession: boolean): Promise<DaemonState | undefined> {
   if (startsSession || namedEngineSocket(options) !== undefined) return undefined;
   return await daemonLeftEventUntaken();
+}
+
+/** The home's daemon upgrading the database in its start, if any; none when a socket is named outright. */
+function upgradingDaemon(options: HookOptions): Pick<DaemonState, "pid"> | undefined {
+  return namedEngineSocket(options) === undefined ? daemonUpgrading(defaultRerailHome()) : undefined;
 }
 
 function namedEngineSocket(options: HookOptions): string | undefined {
@@ -279,24 +308,41 @@ async function answerWith(daemon: HookDaemon, hook: HookRun): Promise<HookOutput
   if (daemon.status === "running") return await runWithDaemon(hook, engineLink(daemon.endpoint));
   // A daemon that runs but left the hook's whole wait unanswered takes the event when it reads again.
   if (daemon.status === "unresponsive" && daemon.state.untakenFolder !== undefined) return await leaveForDaemon(hook, daemon.state);
+  if (daemon.status === "absent") return await leaveForStart(hook);
   return lostEvent(daemon, hook);
 }
 
 /**
- * This event is lost, so say so where `rerail status` looks. A daemon that is gone (it crashed, or was stopped) is
- * started in the background for the next event; the start is handed to a detached process, so the tool call never
- * waits on it (design N11). A daemon that is alive is left alone: a start would find it and refuse to replace it, after
- * costing a Rerail process and, on Windows, loading the native engine to launch it. Under RERAIL_AUTOSTART=0 the
- * person runs the daemon themselves, so finding none is no failure and starts none.
+ * The pid an event is left for when no daemon runs: none has it, so no hook takes it for an event a running daemon left
+ * untaken and skips asking that daemon (`daemonLeftEventUntaken`). The daemon that starts next takes it at its start,
+ * as it takes every event the folder holds.
  */
-function lostEvent(daemon: Exclude<HookDaemon, { status: "running" }>, hook: HookRun): HookOutput {
-  if (daemon.status === "absent" && autostartOff()) return {};
-  recordHookFailure({ host: hook.host, event: hook.event, reason: lostEventReason(daemon) });
-  if (daemon.status === "absent") autostartDaemon();
+const NO_DAEMON: Pick<DaemonState, "pid"> = { pid: 0 };
+
+/**
+ * No daemon runs (it crashed, or was stopped): one is started in the background, handed to a detached process so the
+ * tool call never waits on it (design N11), and the event is left in the home's untaken folder for it, which checks it
+ * as it starts, before any event sent to it after: the first event after `rerail daemon stop` is checked, not lost, and
+ * what its check finds reaches the agent with the session's next answer. Under RERAIL_AUTOSTART=0 the person runs the
+ * daemon themselves, so finding none is no failure: nothing is left, logged or started.
+ */
+async function leaveForStart(hook: HookRun): Promise<HookOutput> {
+  if (autostartOff()) return {};
+  autostartDaemon();
+  return await leaveForDaemon(hook, NO_DAEMON, "no-daemon");
+}
+
+/**
+ * This event is lost, so say so where `rerail status` looks: the daemon is alive but neither answers nor reads its
+ * untaken folder, or refuses the capability. It is left alone: a start would find it and refuse to replace it, after
+ * costing a Rerail process and, on Windows, loading the native engine to launch it.
+ */
+function lostEvent(daemon: Exclude<HookDaemon, { status: "running" | "absent" }>, hook: HookRun): HookOutput {
+  recordHookFailure({ host: hook.host, event: hook.event, reason: lostEventReason(daemon), session: hook.session.sessionId });
   return {};
 }
 
-/** Runs the hook's handler under its session's lock with the daemon at `link` as its event loop. */
+/** Runs the hook with the daemon at `link` as its event loop. Only Cursor takes its session lock before handling it. */
 async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutput> {
   const { session, storageRoot, databasePath, configuration } = hook;
   return withSessionLock(storageRoot, hook.host, session.sessionId, async lock => {
@@ -305,7 +351,15 @@ async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutpu
     // subagents, which all carry the parent's session id, do not queue behind each other's checks until one gives up.
     // Each answer's facts are kept for the adapter, which then asks the daemon for none of them again.
     let facts: EventAnswerFacts = {};
-    const ingest = (adapterEvent: AdapterEvent) => lock.released(() => link.ingest(adapterEvent, configuration))
+    let hasSteer = false;
+    let pending: string | undefined;
+    const needsRouting = ({ deliveries }: Awaited<ReturnType<EngineLink["ingest"]>>): boolean => {
+      // Some hooks ingest several events before routing all of their steers together.
+      hasSteer ||= deliveries.some(delivery => steers(delivery.requested));
+      return hasSteer || sessionFilesMayExist(lock, pending ??= pendingPath(storageRoot, hook.host, session.sessionId));
+    };
+    const ingest = (adapterEvent: AdapterEvent, handover?: EventHandover) =>
+      lock.released(() => link.ingest(adapterEvent, configuration, handover?.written), needsRouting)
       .then(({ eventId: _eventId, deliveries, ...answered }) => {
         facts = { ...facts, ...answered };
         return deliveries;
@@ -313,27 +367,31 @@ async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutpu
       .catch((error: unknown) => {
         throw unreachable(error);
       });
-    const output = await hook.handle({ ingest, answerFacts: () => facts }, storageRoot, lock);
+    const output = await hook.handle({ ingest, answerFacts: () => facts, sessionLock: lock }, storageRoot, lock);
     return bindSteerReceipt(output, (receiptId, ruleIds) => recordReceipt(link, configuration, databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
-  });
+  }, { lazy: hook.host !== "cursor" });
 }
 
 /**
  * Runs the hook's handler with an `ingest` that leaves each event in the home's untaken folder for the daemon `daemon`
- * names, which runs but does not read (`untaken-events.ts`), and gives the coding agent the answer of a hook with
- * nothing to deliver: the handler touches none of the session's files then (`RerailEventLoop.untaken`) but one, which
- * it locks for that write alone once its event is left, so the hook holds no session lock through its run, waits for
- * another hook of its session only for that write, and loses no event to a lock it is not given. The daemon checks the
- * event as it reads again, before any event sent to it after, and what that check finds reaches the agent with the
- * session's next answer.
+ * names, which runs but does not read (`untaken-events.ts`), is upgrading the database, or is the one the hook starts
+ * ({@link NO_DAEMON}), as `leftFor` says, and gives the coding agent the answer of a hook with nothing to deliver: the
+ * handler writes the session's files then (`RerailEventLoop.untaken`) only under the lock it takes for those writes, so
+ * the hook holds no session lock through its run, waits for another hook of its session only for those writes, and
+ * loses no event to a lock it is not given. The daemon checks the event as it reads again, or as it starts, before any
+ * event sent to it after, and what that check finds reaches the agent with the session's next answer.
  */
-async function leaveForDaemon(hook: HookRun, daemon: DaemonState): Promise<HookOutput> {
-  return await hook.handle({ ingest: async adapterEvent => await leaveEvent(hook, daemon, adapterEvent), untaken: true }, hook.storageRoot, NO_LOCK);
+async function leaveForDaemon(hook: HookRun, daemon: Pick<DaemonState, "pid">, leftFor: LeftFor = "not-reading"): Promise<HookOutput> {
+  const ingest = async (adapterEvent: AdapterEvent) => await leaveEvent(hook, daemon, adapterEvent, leftFor);
+  return await hook.handle({ ingest, untaken: true }, hook.storageRoot, NO_LOCK);
 }
 
+/** Why a hook leaves its event: its daemon is not reading, is upgrading the database, or none runs and the hook starts one. */
+type LeftFor = "not-reading" | "upgrading" | "no-daemon";
+
 /**
- * The lock of a hook that leaves its event: it holds nothing, as such a hook touches none of its session's files but
- * the one it locks for itself (`RerailEventLoop.untaken`).
+ * The lock of a hook that leaves its event: it holds nothing, as such a hook writes its session's files only under the
+ * lock it takes for those writes (`RerailEventLoop.untaken`).
  */
 const NO_LOCK: SessionLock = {
   released: async work => await work(),
@@ -345,12 +403,17 @@ const NO_LOCK: SessionLock = {
  * withheld, since the hook cannot tell whether the call named a secret-like path, whose output the daemon never writes
  * down. An event that cannot be left is lost, and the failure log says why.
  */
-async function leaveEvent(hook: HookRun, daemon: DaemonState, adapterEvent: AdapterEvent): Promise<readonly AdapterDelivery[]> {
+async function leaveEvent(hook: HookRun, daemon: Pick<DaemonState, "pid">, adapterEvent: AdapterEvent, leftFor: LeftFor): Promise<readonly AdapterDelivery[]> {
   const lost = await leftOrWhyNot(hook, daemon, adapterEvent);
-  if (lost !== undefined) {
-    recordHookFailure({ host: hook.host, event: hook.event, reason: `the Rerail daemon (pid ${daemon.pid}) is running but not reading, and ${lost}, so this event was not recorded` });
-  }
+  if (lost !== undefined) recordHookFailure({ host: hook.host, event: hook.event, reason: unleftReason(daemon, leftFor, lost), session: hook.session.sessionId });
   return [];
+}
+
+/** What the failure log says of an event that could not be left for `daemon`, and why (`lost`). */
+function unleftReason(daemon: Pick<DaemonState, "pid">, leftFor: LeftFor, lost: string): string {
+  if (leftFor === "upgrading") return `event lost: the daemon (pid ${daemon.pid}) is upgrading the database, and ${lost}`;
+  if (leftFor === "no-daemon") return `no Rerail daemon was running, and ${lost}, so this event was not recorded`;
+  return `the Rerail daemon (pid ${daemon.pid}) is running but not reading, and ${lost}, so this event was not recorded`;
 }
 
 /**
@@ -358,7 +421,7 @@ async function leaveEvent(hook: HookRun, daemon: DaemonState, adapterEvent: Adap
  * the daemon would), a folder at its bound, or a write that failed. Said of the event itself, since a hook that leaves
  * its event behind an earlier one waited for nothing.
  */
-async function leftOrWhyNot(hook: HookRun, daemon: DaemonState, adapterEvent: AdapterEvent): Promise<string | undefined> {
+async function leftOrWhyNot(hook: HookRun, daemon: Pick<DaemonState, "pid">, adapterEvent: AdapterEvent): Promise<string | undefined> {
   try {
     await leaveUntaken(defaultRerailHome(), daemon.pid, engineRequestBody(untakenForm(adapterEvent), hook.configuration), hook.arrivedAt);
     return undefined;
@@ -386,17 +449,57 @@ function untakenForm(event: AdapterEvent): AdapterEvent {
   return scrubbed.kind === "result" ? { ...scrubbed, output: UNTAKEN_OUTPUT } : scrubbed;
 }
 
-/** The engine a hook sends its event to: the socket named outright, else the daemon's, or why no daemon takes it. */
+/**
+ * The engine a hook sends its event to: the socket named outright, else the daemon's, or why no daemon takes it. A
+ * session's start brings a daemon up and waits for it. So does a hook told to wait (`HookOptions.waitsForDaemon`) where
+ * none runs, unless such a start failed within {@link WAITED_START_RETRY_MS}: a start is not cut at the hook's deadline
+ * (`daemonEngineEndpoint`), so on a machine whose daemon fails to start every tool call would wait through one. Such a
+ * hook then answers as a later hook does, losing its event and starting a daemon in the background. One that runs but
+ * is busy past the wait is answered as any later hook's is, so its event is left untaken for it rather than failing the
+ * hook as the start's refusal to replace a live daemon would. Under `RERAIL_AUTOSTART=0` such a hook finds no daemon
+ * as any later hook does, which logs nothing and starts none.
+ */
 async function hookDaemon(options: HookOptions, startsSession: boolean): Promise<HookDaemon> {
   try {
     const named = namedEngineSocket(options);
     const { daemonDeadline } = options;
     if (named !== undefined) return { status: "running", endpoint: await engineEndpointAt(named, daemonDeadline) };
     if (startsSession) return { status: "running", endpoint: await daemonEngineEndpoint(true, daemonDeadline) };
-    return await runningDaemonEngineEndpoint(daemonDeadline);
+    const found = await runningDaemonEngineEndpoint(daemonDeadline);
+    if (options.waitsForDaemon !== true || found.status !== "absent" || autostartOff() || waitedStartFailedLately()) return found;
+    return { status: "running", endpoint: await waitedStart(daemonDeadline) };
   } catch (error) {
     throw new DaemonUnreachableError(error instanceof Error ? error.message : String(error), { cause: error });
   }
+}
+
+function waitedStartFailedLately(): boolean {
+  const failedAt = statSync(join(defaultRerailHome(), WAITED_START_FAILED_FILE), { throwIfNoEntry: false })?.mtimeMs;
+  return failedAt !== undefined && Date.now() - failedAt < WAITED_START_RETRY_MS;
+}
+
+/** A waiting hook's start of the daemon, which records its failure for {@link waitedStartFailedLately}, and clears it. */
+async function waitedStart(deadline: number | undefined): Promise<EngineEndpoint> {
+  const failed = join(defaultRerailHome(), WAITED_START_FAILED_FILE);
+  let endpoint: EngineEndpoint;
+  try {
+    endpoint = await daemonEngineEndpoint(true, deadline);
+  } catch (error) {
+    // The start's own failure is what the hook reports; a home that cannot take this file only waits again next time.
+    try {
+      writeFileSync(failed, `${new Date().toISOString()}\n`);
+    } catch {
+      // Nothing to add to the start's failure.
+    }
+    throw error;
+  }
+  // The daemon answers: a mark that cannot be removed only skips the next minute's waits, never this hook's event.
+  try {
+    rmSync(failed, { force: true });
+  } catch {
+    // The mark lapses on its own (WAITED_START_RETRY_MS).
+  }
+  return endpoint;
 }
 
 /** What the hook failure log says of an event no daemon took, a hook's or the event stream's. */

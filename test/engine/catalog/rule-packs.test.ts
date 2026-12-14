@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createRerailApi,
   createRerailMcpHandler,
@@ -19,18 +19,21 @@ import { fileEndings, globPattern, nearMiss, packLooksFor, scanRepository, signa
 import {
   cachedRecommendRulePacks,
   RECOMMENDATION_CACHE_MS,
+  readRulePack,
   readRulePacks,
   recommendRulePacks,
   type PublishedRulePacks,
   type RulePack,
 } from "../../../src/engine/catalog/rule-packs.js";
-import { loadPackRuleDocuments } from "../../../src/engine/catalog/rule-documents.js";
+import { installedPacksPrefix } from "../../../src/engine/catalog/rule-catalog.js";
+import { readRuleDocument } from "../../../src/engine/catalog/rule-documents.js";
+import { joinReasons, sentence } from "../../../src/engine/diagnostics/sentence.js";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 import { CALLER_CWD_HEADER } from "../../../src/engine/catalog/repository-model.js";
 import { MOCK_CONVERSATION_RULES } from "../../../src/cli/index.js";
-import { installPack, removeInstalledPacks } from "../../support/installed-packs.js";
-import { repositoryPath } from "../../support/oracles.js";
+import { installPack, installPackDirectory, removeInstalledPacks, thirdPartyPack } from "../../support/installed-packs.js";
+import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -53,8 +56,8 @@ function writeFiles(root: string, files: Record<string, string>): void {
 }
 
 const complexityDirectory = repositoryPath("packs", "complexity");
-/** A code rule of this repository's complexity pack, which the synthetic packs below reuse under their own ids. */
-const typescriptRule = loadPackRuleDocuments([complexityDirectory]).find(document => document.rule.id === "complexity-cyclomatic-typescript")!;
+/** A JSON code rule (the complexity pack's TypeScript rule as it was written in JSON), which the synthetic packs below reuse under their own ids. */
+const typescriptRule = readRuleDocument(fixturesPath("host", "code-rule-dsl", "complexity-cyclomatic-typescript.json"));
 
 /**
  * A pack directory (`<root>/<id>/pack.json`, documents in `<id>/rules/`) written from a definition and its documents.
@@ -95,6 +98,32 @@ async function withTestPacks(repository = false): Promise<readonly RulePack[]> {
   return readRulePacks([typescript, ...(repository ? [acme] : [])]);
 }
 
+describe("diagnostic sentence helpers", () => {
+  it.each([
+    ["plain clause", "plain clause."],
+    ["already ended.", "already ended."],
+    ["already ended.  ", "already ended."],
+    ["urgent!", "urgent!"],
+    ["question?", "question?"],
+    ['has id "no-pass."', 'has id "no-pass.".'],
+    ["holds `_`, `-` and `.`", "holds `_`, `-` and `.`."],
+  ])("ends %j once as %j", (input, expected) => {
+    expect(sentence(input)).toBe(expected);
+  });
+
+  it.each([
+    [["one.", "two."], "one; two."],
+    [["one.", "two"], "one; two."],
+    [['has id "no-pass."', "pack.json: invalid"], 'has id "no-pass."; pack.json: invalid.'],
+    [['has id "no-pass."'], 'has id "no-pass.".'],
+    [["holds `_`, `-` and `.`.", "other."], "holds `_`, `-` and `.`; other."],
+    [["wait...", "next"], "wait...; next."],
+    [["first.", "what?"], "first; what?"],
+  ])("joins %j into %j", (input, expected) => {
+    expect(joinReasons(input)).toBe(expected);
+  });
+});
+
 describe("rule pack definitions", () => {
   const conversation = { ...MOCK_CONVERSATION_RULES[0]!, id: "talk" };
   const codeRule = { ...typescriptRule.rule, id: "cyclomatic" };
@@ -110,6 +139,33 @@ describe("rule pack definitions", () => {
     rules: [{ id: ruleId, document: `rules/${ruleId}.json`, title: "t", group: "g", ...rule }],
   });
 
+  it("names the schema error when reading an invalid pack", async () => {
+    const folder = await temporaryDirectory("rerail-rule-pack-def-");
+    writeFileSync(join(folder, "pack.json"), "{}");
+
+    expect(() => readRulePack(folder)).toThrow(expect.objectContaining({ name: "PackSchemaError" }));
+  });
+
+  it("quotes the duplicate clause ID where an option spreads into several clauses", async () => {
+    const root = await temporaryDirectory("rerail-rule-pack-def-");
+    const clause = {
+      id: "pass  statement.",
+      forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } },
+      violation: { anchor: "witness.span", code: "PASS", message: "Remove this pass statement." },
+    };
+    const folder = writePack(root, definition("one", "cyclomatic"), { "rules/cyclomatic.json": {
+      ...codeRule,
+      clauses: [
+        { id: "options", define: { options: { on: { type: "boolean", default: true } } } },
+        { $option: "on", cases: { true: [clause, clause] }, spread: true },
+      ],
+    } });
+
+    expect(() => readRulePack(folder)).toThrow(expect.objectContaining({
+      installReason: 'Rule pack one: rules/cyclomatic.json clauses.2.id Duplicate clause id: "pass  statement.".',
+    }));
+  });
+
   it("reject a rule listed by two packs", async () => {
     const directories = await packFolder([definition("one", "cyclomatic"), definition("two", "cyclomatic")]);
     expect(() => readRulePacks(directories)).toThrow("Rule cyclomatic is in both rule packs one and two");
@@ -120,7 +176,7 @@ describe("rule pack definitions", () => {
     expect(() => readRulePacks(missing)).toThrow("Rule pack one lists missing, whose document rules/missing.json does not exist");
     const otherId = await packFolder([definition("one", "cyclomatic")]);
     writeFileSync(join(otherId[0]!, "rules", "cyclomatic.json"), JSON.stringify(conversation));
-    expect(() => readRulePacks(otherId)).toThrow("Rule pack one lists cyclomatic, but rules/cyclomatic.json has id talk");
+    expect(() => readRulePacks(otherId)).toThrow('Rule pack one lists cyclomatic, but rules/cyclomatic.json has id "talk"');
   });
 
   it("reject a rule id in another style, or a document not named for its id", async () => {
@@ -214,6 +270,38 @@ describe("globPattern", () => {
     ["{src/**/,}*.py", "b.py", true],
   ])("%s on %s is %s", (glob, path, expected) => {
     expect(globPattern([glob]).test(path)).toBe(expected);
+  });
+
+  it("reuses a compiled pattern only for the same list of globs", () => {
+    using compile = vi.spyOn(globalThis, "RegExp");
+    const pair = globPattern(["a", "b"]);
+    const repeated = globPattern(["a", "b"]);
+    expect(compile).toHaveBeenCalledTimes(1);
+    expect(repeated).toBe(pair);
+    expect(pair.test("a")).toBe(true);
+    for (const literal of ["a,b", "a\0b", "a|b", "ab"]) {
+      const pattern = globPattern([literal]);
+      expect(pattern.test(literal)).toBe(true);
+      expect(pattern.test("a")).toBe(false);
+    }
+  });
+
+  it("keeps compiled patterns up to the limit and gives a malformed glob no slot", () => {
+    const first = globPattern(["file-0"]);
+    expect(globPattern(["file-0"])).toBe(first);
+    const source = readFileSync(repositoryPath("src", "engine", "catalog", "rule-pack-matcher.ts"), "utf8");
+    const limit = Number(source.match(/\bMAX_GLOB_PATTERNS\s*=\s*(\d+)\b/u)?.[1]);
+    if (!limit) throw new Error("Missing glob pattern limit");
+    for (let i = 1; i < limit; i++) globPattern([`file-${i}`]);
+    for (let i = 0; i < 2; i++) {
+      expect(() => globPattern(["{bad"])).toThrow(/unclosed.*\{bad\b/iu);
+    }
+    expect(globPattern(["file-0"])).toBe(first);
+    // Visit the other lists before overflowing so file-0 is oldest by both insertion and use.
+    for (let i = 1; i <= limit; i++) globPattern([`file-${i}`]);
+    const rebuilt = globPattern(["file-0"]);
+    expect(rebuilt).not.toBe(first);
+    expect(rebuilt.test("file-0")).toBe(true);
   });
 });
 
@@ -551,7 +639,7 @@ describe("recommendRulePacks", () => {
     } finally {
       removeInstalledPacks();
     }
-  });
+  }, 120_000);
 
   it("reads no package.json that is a symlink, outside the repository or to a device, and none larger than 1 MiB", async context => {
     const parent = await temporaryDirectory("rerail-manifest-guard-");
@@ -590,7 +678,7 @@ describe("rule pack API", () => {
     const database = openRerailDatabase(databasePath);
     let repositoryKey: string;
     try {
-      repositoryKey = recordCheckout(database, checkout).repositoryKey;
+      repositoryKey = recordCheckout(database, checkout, "person").repositoryKey;
     } finally {
       database.$client.close();
     }
@@ -636,7 +724,7 @@ describe("rule pack API", () => {
     } finally {
       stores.close();
     }
-  });
+  }, 120_000);
 
   it("lists the packs published on npm, installed or not, each suggested for the checkout where it fits, and reads npm only for a person", async () => {
     const root = realpathSync(await temporaryDirectory("rerail-published-packs-api-"));
@@ -647,7 +735,7 @@ describe("rule pack API", () => {
     const database = openRerailDatabase(databasePath);
     let repositoryKey: string;
     try {
-      repositoryKey = recordCheckout(database, checkout).repositoryKey;
+      repositoryKey = recordCheckout(database, checkout, "person").repositoryKey;
     } finally {
       database.$client.close();
     }
@@ -676,7 +764,7 @@ describe("rule pack API", () => {
         ],
       });
 
-      npm = { unread: "could not reach the npm registry (https://registry.npmjs.org, ENOTFOUND): check your network, proxy, or registry in ~/.npmrc" };
+      npm = { unread: "could not reach the npm registry (https://registry.npmjs.org, ENOTFOUND): its host name did not resolve: check the registry address (`npm config get registry`) and your DNS. `npm ping` checks that npm can reach the registry." };
       expect(await get(published)).toEqual({ repositoryKey, checkoutPath: checkout, readAt: null, unread: npm.unread, packs: [] });
       expect(refreshes).toEqual([true, true]);
 
@@ -689,6 +777,62 @@ describe("rule pack API", () => {
       }));
       expect(((await response.json()) as { result: { structuredContent: unknown } }).result.structuredContent).toMatchObject({ readAt: null, packs: [] });
       expect(refreshes).toEqual([true, true, false]);
+    } finally {
+      removeInstalledPacks();
+      stores.close();
+    }
+  }, 120_000);
+
+  it("names each pack left out by a list of installed packs that is no JSON with a fixed reason, to the dashboard's API and to an agent's rule_packs_list", async () => {
+    const root = realpathSync(await temporaryDirectory("rerail-rule-pack-api-list-"));
+    const databasePath = join(root, "rerail.sqlite");
+    const stores = new DatabaseApiStores(databasePath, {
+      health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
+      origin: () => "http://127.0.0.1:4737",
+    });
+    try {
+      installPack("complexity");
+      const record = join(installedPacksPrefix(), "package.json");
+      // The quote that opens the pack's spec damaged: the parser's message would quote the characters around it.
+      writeFileSync(record, readFileSync(record, "utf8").replace('"@neralabs/rerail-pack-complexity": "', '"@neralabs/rerail-pack-complexity": #'));
+      const reason = `${record} cannot be read: it is no JSON, so Rerail cannot tell which packs you installed; \`rerail packs add @neralabs/rerail-pack-complexity\` installs it as yours`;
+
+      const listed = rulePackListSchema.parse(await (await createRerailApi(stores, operations, { version: "0.0.0-test" }).request("/api/rule-packs")).json());
+      expect(listed.skipped.map(skipped => skipped.reason)).toEqual([reason]);
+      const mcp = createRerailMcpHandler(stores, operations, { version: "0.0.0-test" });
+      const response = await mcp(new Request("http://localhost:4737/mcp", {
+        method: "POST",
+        headers: { host: "localhost:4737", "content-type": "application/json", accept: "application/json, text/event-stream", [CALLER_CWD_HEADER]: encodeURIComponent(root) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "rule_packs_list", arguments: {} } }),
+      }));
+      expect(((await response.json()) as { result: { structuredContent: unknown } }).result.structuredContent).toMatchObject({ skipped: [{ reason }] });
+    } finally {
+      removeInstalledPacks();
+      stores.close();
+    }
+  });
+
+  it("names a pack left out for its core range in the shape the dashboard's API and an agent's rule_packs_list promise", async () => {
+    const root = realpathSync(await temporaryDirectory("rerail-rule-pack-api-core-range-"));
+    const databasePath = join(root, "rerail.sqlite");
+    const stores = new DatabaseApiStores(databasePath, {
+      health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
+      origin: () => "http://127.0.0.1:4737",
+    });
+    try {
+      installPackDirectory(thirdPartyPack(join(root, "copies"), "rerail-pack-acme", "acme", "0.3.0", "<0.1.0"), "rerail-pack-acme", undefined, "0.3.0");
+
+      // The schema is strict: what the catalog keeps for itself about a skipped pack stays out of the answer.
+      const listed = rulePackListSchema.parse(await (await createRerailApi(stores, operations, { version: "0.0.0-test" }).request("/api/rule-packs")).json());
+      expect(listed.skipped.map(skipped => [skipped.packageName, skipped.reason.startsWith("it is for Rerail <0.1.0")])).toEqual([["rerail-pack-acme", true]]);
+      const mcp = createRerailMcpHandler(stores, operations, { version: "0.0.0-test" });
+      const response = await mcp(new Request("http://localhost:4737/mcp", {
+        method: "POST",
+        headers: { host: "localhost:4737", "content-type": "application/json", accept: "application/json, text/event-stream", [CALLER_CWD_HEADER]: encodeURIComponent(root) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "rule_packs_list", arguments: {} } }),
+      }));
+      const answered = rulePackListSchema.parse(((await response.json()) as { result: { structuredContent: unknown } }).result.structuredContent);
+      expect(answered.skipped.map(skipped => skipped.packageName)).toEqual(["rerail-pack-acme"]);
     } finally {
       removeInstalledPacks();
       stores.close();

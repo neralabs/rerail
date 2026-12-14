@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_core/src/a.rs",
+      "content": "#[repr(C)]\npub struct Run {\n    pub at: usize,\n    pub n: u32,\n}\nunsafe impl Pod for Run {}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_core/src/a.rs",
+      "content": "#[repr(C)]\npub struct Run {\n    pub at: u32,\n    pub n: u32,\n}\nunsafe impl Pod for Run {}\n"
+    }
+  ]
+}

@@ -20,7 +20,7 @@
   "rules": [
     {
       "id": "next-no-img-element",
-      "document": "rules/next-no-img-element.json",
+      "document": "rules/next-no-img-element.rerail",
       "title": "No img element",
       "group": "Next.js",
       "mode": "log",
@@ -37,14 +37,14 @@
     },
     {
       "id": "next-no-head-element",
-      "document": "rules/next-no-head-element.json",
+      "document": "rules/next-no-head-element.rerail",
       "title": "No head element",
       "group": "Next.js",
       "mode": "log"
     },
     {
       "id": "next-no-sync-scripts",
-      "document": "rules/next-no-sync-scripts.json",
+      "document": "rules/next-no-sync-scripts.rerail",
       "title": "No sync scripts",
       "group": "Next.js",
       "mode": "log",
@@ -61,42 +61,42 @@
     },
     {
       "id": "next-no-css-tags",
-      "document": "rules/next-no-css-tags.json",
+      "document": "rules/next-no-css-tags.rerail",
       "title": "No css tags",
       "group": "Next.js",
       "mode": "log"
     },
     {
       "id": "next-google-font-display",
-      "document": "rules/next-google-font-display.json",
+      "document": "rules/next-google-font-display.rerail",
       "title": "Google font display",
       "group": "Next.js",
       "mode": "log"
     },
     {
       "id": "next-google-font-preconnect",
-      "document": "rules/next-google-font-preconnect.json",
+      "document": "rules/next-google-font-preconnect.rerail",
       "title": "Google font preconnect",
       "group": "Next.js",
       "mode": "log"
     },
     {
       "id": "next-next-script-for-ga",
-      "document": "rules/next-next-script-for-ga.json",
+      "document": "rules/next-next-script-for-ga.rerail",
       "title": "Next script for ga",
       "group": "Next.js",
       "mode": "log"
     },
     {
       "id": "next-no-unwanted-polyfillio",
-      "document": "rules/next-no-unwanted-polyfillio.json",
+      "document": "rules/next-no-unwanted-polyfillio.rerail",
       "title": "No unwanted polyfillio",
       "group": "Next.js",
       "mode": "log"
     },
     {
       "id": "next-no-assign-module-variable",
-      "document": "rules/next-no-assign-module-variable.json",
+      "document": "rules/next-no-assign-module-variable.rerail",
       "title": "No assign module variable",
       "group": "Next.js",
       "examples": {
@@ -112,19 +112,19 @@
     },
     {
       "id": "next-no-document-import-in-page",
-      "document": "rules/next-no-document-import-in-page.json",
+      "document": "rules/next-no-document-import-in-page.rerail",
       "title": "No document import in page",
       "group": "Next.js"
     },
     {
       "id": "next-no-head-import-in-document",
-      "document": "rules/next-no-head-import-in-document.json",
+      "document": "rules/next-no-head-import-in-document.rerail",
       "title": "No head import in document",
       "group": "Next.js"
     },
     {
       "id": "next-no-styled-jsx-in-document",
-      "document": "rules/next-no-styled-jsx-in-document.json",
+      "document": "rules/next-no-styled-jsx-in-document.rerail",
       "title": "No styled jsx in document",
       "group": "Next.js",
       "mode": "log",
@@ -141,7 +141,7 @@
     },
     {
       "id": "next-no-title-in-document-head",
-      "document": "rules/next-no-title-in-document-head.json",
+      "document": "rules/next-no-title-in-document-head.rerail",
       "title": "No title in document head",
       "group": "Next.js",
       "mode": "log",
@@ -158,7 +158,7 @@
     },
     {
       "id": "next-no-script-component-in-head",
-      "document": "rules/next-no-script-component-in-head.json",
+      "document": "rules/next-no-script-component-in-head.rerail",
       "title": "No script component in head",
       "group": "Next.js",
       "examples": {
@@ -174,47 +174,47 @@
     },
     {
       "id": "next-inline-script-id",
-      "document": "rules/next-inline-script-id.json",
+      "document": "rules/next-inline-script-id.rerail",
       "title": "Inline script id",
       "group": "Next.js"
     },
     {
       "id": "next-no-async-client-component",
-      "document": "rules/next-no-async-client-component.json",
+      "document": "rules/next-no-async-client-component.rerail",
       "title": "No async client component",
       "group": "Next.js",
       "mode": "log"
     },
     {
       "id": "next-no-before-interactive-script-outside-document",
-      "document": "rules/next-no-before-interactive-script-outside-document.json",
+      "document": "rules/next-no-before-interactive-script-outside-document.rerail",
       "title": "No before interactive script outside document",
       "group": "Next.js",
       "mode": "log"
     },
     {
       "id": "next-no-duplicate-head",
-      "document": "rules/next-no-duplicate-head.json",
+      "document": "rules/next-no-duplicate-head.rerail",
       "title": "No duplicate head",
       "group": "Next.js"
     },
     {
       "id": "next-no-typos",
-      "document": "rules/next-no-typos.json",
+      "document": "rules/next-no-typos.rerail",
       "title": "No typos",
       "group": "Next.js",
       "mode": "log"
     },
     {
       "id": "next-no-page-custom-font",
-      "document": "rules/next-no-page-custom-font.json",
+      "document": "rules/next-no-page-custom-font.rerail",
       "title": "No page custom font",
       "group": "Next.js",
       "mode": "log"
     },
     {
       "id": "next-no-location-assign-relative-destination",
-      "document": "rules/next-no-location-assign-relative-destination.json",
+      "document": "rules/next-no-location-assign-relative-destination.rerail",
       "title": "No location assign relative destination",
       "group": "Next.js",
       "mode": "log"

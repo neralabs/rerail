@@ -1,8 +1,12 @@
+import { readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach } from "vitest";
 import {
+  bundledCodeRuleDslDirectory,
+  languageNotSupportedOf,
+  loadNativeBinding,
   openRerailDatabase,
   type RerailDatabase,
   codeRuleSchema,
@@ -119,3 +123,16 @@ export function checkout(checkoutPath: string, repositoryKey = REPOSITORY): Chec
 }
 
 export const RUNNING: RepositoryStatus = { started: true, setUp: true, startedBy: "repository" };
+
+/** The compiler's `language-not-supported` reason for `rule`, throwing if it compiles or fails for another reason. */
+export function unsupportedCompilerReason(rule: object): string {
+  const capabilities = readFileSync(join(bundledCodeRuleDslDirectory(), "capabilities.json"), "utf8");
+  try {
+    loadNativeBinding().CodeRuleDslRuntime.compile(JSON.stringify(rule), "json", capabilities);
+  } catch (error) {
+    const inactive = error instanceof Error ? languageNotSupportedOf(error.message) : undefined;
+    if (inactive !== undefined) return inactive.reason;
+    throw error;
+  }
+  throw new Error("Expected rule to fail compilation with language-not-supported");
+}

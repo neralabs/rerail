@@ -121,18 +121,18 @@ utq_deferring_call(c, w, cb) :- kind(c, "call_expression"), field(c, "function",
 utq_deferring_call(c, "process.nextTick", cb) :- kind(c, "call_expression"), field(c, "function", f),
     text(f, "process.nextTick"), field(c, "arguments", a), child(a, cb, 0), kind(cb, k), utq_fn_kind(k).
 
-// The cases, `cases/prisma-practice-unawaited-transaction-query/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-unawaited-transaction-query/`, read as one repository:
+// each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-unawaited-transaction-query/package.json"
-    .fixture "tsconfig.json" from "../cases/prisma-practice-unawaited-transaction-query/tsconfig.json"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-unawaited-transaction-query/src/lib/db.ts"
-    .fixture "src/app/admin/page.tsx" from "../cases/prisma-practice-unawaited-transaction-query/src/app/admin/page.tsx"
-    .fixture "src/app/cart/actions.ts" from "../cases/prisma-practice-unawaited-transaction-query/src/app/cart/actions.ts"
-    .fixture "src/server/orders.ts" from "../cases/prisma-practice-unawaited-transaction-query/src/server/orders.ts"
-    .fixture "src/server/mail.ts" from "../cases/prisma-practice-unawaited-transaction-query/src/server/mail.ts"
-    .fixture "src/server/ledger.ts" from "../cases/prisma-practice-unawaited-transaction-query/src/server/ledger.ts"
-    .fixture "src/server/__tests__/orders.test.ts" from "../cases/prisma-practice-unawaited-transaction-query/src/server/__tests__/orders.test.ts"
+    .fixture "package.json" from "../../upstream/prisma-practice/authored/prisma-practice-unawaited-transaction-query/package.json"
+    .fixture "tsconfig.json" from "../../upstream/prisma-practice/authored/prisma-practice-unawaited-transaction-query/tsconfig.json"
+    .fixture "src/lib/db.ts" from "../../upstream/prisma-practice/authored/prisma-practice-unawaited-transaction-query/src/lib/db.ts"
+    .fixture "src/app/admin/page.tsx" from "../../upstream/prisma-practice/authored/prisma-practice-unawaited-transaction-query/src/app/admin/page.tsx"
+    .fixture "src/app/cart/actions.ts" from "../../upstream/prisma-practice/authored/prisma-practice-unawaited-transaction-query/src/app/cart/actions.ts"
+    .fixture "src/server/orders.ts" from "../../upstream/prisma-practice/authored/prisma-practice-unawaited-transaction-query/src/server/orders.ts"
+    .fixture "src/server/mail.ts" from "../../upstream/prisma-practice/authored/prisma-practice-unawaited-transaction-query/src/server/mail.ts"
+    .fixture "src/server/ledger.ts" from "../../upstream/prisma-practice/authored/prisma-practice-unawaited-transaction-query/src/server/ledger.ts"
+    .fixture "src/server/__tests__/orders.test.ts" from "../../upstream/prisma-practice/authored/prisma-practice-unawaited-transaction-query/src/server/__tests__/orders.test.ts"
     .expect _ at "src/app/admin/page.tsx":8
     .expect _ at "src/app/cart/actions.ts":11
     .expect _ at "src/app/cart/actions.ts":14

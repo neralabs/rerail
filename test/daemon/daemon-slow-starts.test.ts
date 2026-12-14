@@ -11,6 +11,7 @@ import { DAEMON_STATE_FILE, ingestEngineEvent, readDaemonState, type DaemonState
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 import { daemonProcess, exitMessage, until, watchedEnvironment } from "../support/processes/daemon-home.js";
+import { effectOf } from "../support/engine/tool-effects.js";
 
 const ACCESS_HEADER = "x-rerail-access";
 
@@ -222,7 +223,10 @@ async function waitForRulesReady(harness: Harness, sessionId: string): Promise<v
   }, 15_000, `${sessionId} code-rule evaluator ready`);
 }
 
-/** A Write on `sessionId` as Claude Code's hooks send it (its call, the file written, its result), each hook within `timeoutMs`. */
+/**
+ * A Write on `sessionId` as Claude Code's hooks send it (its call, the file written, its result), each hook within
+ * `timeoutMs`. The call carries what the adapter reads it to do (`effectOf`): the core reads no tool's input for it.
+ */
 async function writeHook(input: {
   readonly harness: Harness;
   readonly sessionId: string;
@@ -233,8 +237,9 @@ async function writeHook(input: {
 }): Promise<readonly unknown[]> {
   const { harness, sessionId, file, toolCallId, content, timeoutMs } = input;
   const [endpoint, configuration, session] = [endpointOf(harness.state), configurationOf(harness), sessionOf(sessionId, harness.repo)];
+  const written = { file_path: file, content };
   await within(ingestEngineEvent(endpoint, {
-    kind: "call", eventId: `${toolCallId}-call`, sessionId, session, toolCallId, toolName: "Write", input: { file_path: file, content },
+    kind: "call", eventId: `${toolCallId}-call`, sessionId, session, toolCallId, toolName: "Write", input: written, effect: effectOf("Write", written),
   }, configuration), timeoutMs, `${toolCallId} call`);
   await writeFile(file, content);
   return await within(ingestEngineEvent(endpoint, {
@@ -259,12 +264,20 @@ describe("the daemon while process starts are slow", () => {
     await openSession(harness, "s2");
     await checkHealth(harness.state, 2_500, "the probe before the gate");
 
-    // A worktree added with a change in it: s1's next turn walks it and asks Git for its verdicts.
+    // A worktree added with a change in it. Only a checkout a call reaches is read: s1 runs a command in it, and the
+    // walk of s1's worktrees reads it and asks Git for its verdicts.
     const wt2 = join(harness.root, "wt2");
     git(harness.repo, "worktree", "add", "-q", "-b", "wt2", wt2);
     await writeFile(join(wt2, "src", "a.py"), "x = 2\n");
     await writeFile(`${harness.gate}.arm`, "");
-    const triggered = ingestEngineEvent(endpointOf(harness.state), { kind: "turn-end", eventId: "s1-trigger", sessionId: "s1", session: s1, text: "trigger" }, configuration);
+    const endpoint = endpointOf(harness.state);
+    const listing = { command: "ls src" };
+    const triggered = (async () => {
+      const tool = { sessionId: "s1", session: s1, toolCallId: "s1-reach", toolName: "Bash" };
+      await ingestEngineEvent(endpoint, { kind: "call", eventId: "s1-reach-call", ...tool, input: listing, effect: effectOf("Bash", listing), cwd: wt2 }, configuration);
+      await ingestEngineEvent(endpoint, { kind: "result", eventId: "s1-reach-result", ...tool, output: "a.py\n" }, configuration);
+      return await ingestEngineEvent(endpoint, { kind: "turn-end", eventId: "s1-trigger", sessionId: "s1", session: s1, text: "trigger" }, configuration);
+    })();
     triggered.catch(() => undefined);
 
     await until(() => existsSync(`${harness.gate}.held`), 20_000, "a Git read held at the gate");

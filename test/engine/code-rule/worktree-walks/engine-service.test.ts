@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
 import type * as FileSystem from "node:fs/promises";
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,10 +10,11 @@ import { CodeRuleBridge } from "../../../../src/engine/code-rule/code-rule-bridg
 import type * as WalkReads from "../../../../src/engine/code-rule/walk-read-buffers.js";
 import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
 import { nativeGitAccess } from "../../../../src/engine/native/git-access.js";
-import { runGit, runGitAsync } from "../../../../src/engine/git.js";
+import { runGit } from "../../../../src/engine/git.js";
 import { startEngineService } from "../../../../src/runtime/index.js";
 import { testEmbedder } from "../../../support/hook-events.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
+import { effectOf } from "../../../support/engine/tool-effects.js";
 
 /**
  * How many times a walk read each file whole (`WalkReadBuffers.lend`), by the path it was read at, and the listings held
@@ -43,16 +43,11 @@ vi.mock("node:fs/promises", async importOriginal => {
     },
   };
 });
-// Every runGit and runGitAsync another module calls passes through, so a case can count them; Git that git.ts starts
-// itself does not.
+// Every runGit another module calls passes through, so a case can count the Git the daemon's thread waits on; Git
+// that git.ts starts itself does not.
 vi.mock("../../../../src/engine/git.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../../../src/engine/git.js")>();
-  return { ...actual, runGit: vi.fn(actual.runGit), runGitAsync: vi.fn(actual.runGitAsync) };
-});
-// Every readdirSync passes through, so a case can count the registry's reads.
-vi.mock("node:fs", async importOriginal => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, readdirSync: vi.fn(actual.readdirSync) };
+  return { ...actual, runGit: vi.fn(actual.runGit) };
 });
 const { reads } = counted;
 
@@ -99,22 +94,8 @@ function socketPathIn(root: string, name: string): string {
   return process.platform === "win32" ? `\\\\.\\pipe\\rerail-${name}-${process.pid}` : join(root, "engine.sock");
 }
 
-/** How many of `calls` ran `git worktree list --porcelain`. */
-function worktreeLists(calls: ReadonlyArray<readonly [string, readonly string[], ...unknown[]]>): number {
-  return calls.filter(([, args]) => args.join(" ") === "worktree list --porcelain").length;
-}
-
-/**
- * How many times the registry of the repository at `main` was read whole: a listing of its `worktrees` folder with no
- * options, as the registry reads it (the registry folder's watch lists it with file types).
- */
-function registryReads(main: string): number {
-  const folder = join(main, ".git", "worktrees").toLowerCase();
-  return vi.mocked(readdirSync).mock.calls.filter(([path, options]) => options === undefined && String(path).toLowerCase() === folder).length;
-}
-
 describe("the engine service and the other worktrees of a repository", () => {
-  it("reads a worktree's files once for all the live sessions watching it, each in a worktree of its own", { timeout: 60_000 }, async () => {
+  it("reads a worktree's files once for all the live sessions that registered it, each in a worktree of its own", { timeout: 60_000 }, async () => {
     const root = await folder();
     const databasePath = join(root, "rerail.sqlite");
     const { worktrees } = repository(root, databasePath, ["w1", "w2", "w3", "w4"]);
@@ -125,15 +106,41 @@ describe("the engine service and the other worktrees of a repository", () => {
       for (const session of sessions) await service.ingest({ kind: "session-start", eventId: `${session.sessionId}:start`, session });
       await vi.waitFor(() => expect(opens.mock.results).toHaveLength(sessions.length), { timeout: 30_000, interval: 20 });
       await Promise.all(opens.mock.results.map(result => result.value));
+      // `w4` is no session's folder: a call of each session that ran there registers it for that session's walks.
+      for (const [index, bridge] of (opens.mock.contexts as CodeRuleBridge[]).entries()) {
+        await bridge.begin(`shell-${index}`, effectOf("Bash", { command: "python3 generate.py" }), { command: "python3 generate.py" }, undefined, worktrees[3]);
+        await bridge.finish(`shell-${index}`);
+      }
       // A turn waits for the session folder's walk, which then asks for a walk of the other worktrees that runs behind it.
       for (const bridge of opens.mock.contexts as CodeRuleBridge[]) {
         await bridge.checkpoint("turn");
         await bridge.settleWorktreeWalk();
       }
 
-      // `w4` is no session's folder, so every session watches it: each session's own walk of it read its file once per
-      // session, and the daemon held an observation of it per session.
+      // Every session registered `w4`: the walk they share read its file once, and the daemon held one observation of it.
       expect(counted.reads.get(join(worktrees[3]!, "src", "x.py"))).toBe(1);
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("reads no worktree no session registered", { timeout: 60_000 }, async () => {
+    const root = await folder();
+    const databasePath = join(root, "rerail.sqlite");
+    const { worktrees } = repository(root, databasePath, ["w1", "w2"]);
+    const opens = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
+    const service = await startEngineService({ socketPath: socketPathIn(root, "unregistered"), storageRoot: join(root, "sessions"), databasePath, embedder: testEmbedder });
+    const session = { host: "claude-code" as const, sessionId: "session-1", cwd: worktrees[0]! };
+    try {
+      await service.ingest({ kind: "session-start", eventId: "session-1:start", session });
+      await vi.waitFor(() => expect(opens.mock.results).toHaveLength(1), { timeout: 30_000, interval: 20 });
+      await opens.mock.results[0]!.value;
+      const bridge = opens.mock.contexts[0] as CodeRuleBridge;
+      await bridge.checkpoint("turn");
+      await bridge.settleWorktreeWalk();
+
+      // Git lists `main` and `w2` beside the session's `w1`; no call ran in them, so no walk reads them.
+      expect([join(root, "main", "src", "x.py"), join(worktrees[1]!, "src", "x.py")].map(path => reads.get(path))).toEqual([undefined, undefined]);
     } finally {
       await service.close();
     }
@@ -162,7 +169,7 @@ describe("the engine service and the other worktrees of a repository", () => {
       // A change in `w4`, which no session works in, by a command of each session that ran there: each session's runtime
       // audits its own in its own router, which asks Git's ignore rules there.
       for (const [index, bridge] of (opens.mock.contexts as CodeRuleBridge[]).entries()) {
-        await bridge.begin(`shell-${index}`, "Bash", { command: "python3 generate.py" }, undefined, worktrees[3]);
+        await bridge.begin(`shell-${index}`, effectOf("Bash", { command: "python3 generate.py" }), { command: "python3 generate.py" }, undefined, worktrees[3]);
         await writeFile(join(worktrees[3]!, "src", `x${index}.py`), "print(1)\n");
         await bridge.finish(`shell-${index}`);
       }
@@ -196,6 +203,9 @@ describe("the engine service and the other worktrees of a repository", () => {
         await opens.mock.results[index]!.value;
       }
       const [slowBridge, fastBridge] = opens.mock.contexts as CodeRuleBridge[];
+      // A call of the first session in its repository's worktree registers it, so the session's walks read it.
+      await slowBridge!.begin("shell-0", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, slow.worktrees[0]);
+      await slowBridge!.finish("shell-0");
       for (const bridge of [slowBridge!, fastBridge!]) {
         await bridge.checkpoint("turn");
         await bridge.settleWorktreeWalk();
@@ -212,7 +222,8 @@ describe("the engine service and the other worktrees of a repository", () => {
       await writeFile(join(slow.worktrees[0]!, "deep", "d.py"), "d = 1\n");
       await slowBridge!.checkpoint("turn");
       await entered.promise;
-      await fastBridge!.begin("shell-1", "shell", { command: "./run.sh" });
+      // The command runs in the second repository's worktree, which registers it for the session's walks.
+      await fastBridge!.begin("shell-1", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, fast.worktrees[0]);
       await writeFile(join(fast.worktrees[0]!, "src", "x.py"), "x = 2\n");
       await fastBridge!.finish("shell-1");
       await fastBridge!.checkpoint("turn");
@@ -221,21 +232,20 @@ describe("the engine service and the other worktrees of a repository", () => {
         fastBridge!.settleWorktreeWalk().then(() => true),
         new Promise<boolean>(wake => { setTimeout(() => wake(false), 20_000); }),
       ]);
-      const logged = audits.mock.calls.filter(([, batch]) => batch.mode === "log").flatMap(([, batch]) => batch.edits.map(edit => edit.path));
-      expect({ settled, logged }).toEqual({ settled: true, logged: ["../w1/src/x.py"] });
+      const audited = audits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path));
+      expect({ settled, audited }).toEqual({ settled: true, audited: ["../w1/src/x.py"] });
     } finally {
       releases.splice(0).forEach(release => release());
       await service.close();
     }
   });
 
-  it("lists Git's worktrees off the daemon's thread when a worktree is added while a session watches them", { timeout: 60_000 }, async () => {
+  it("walks a worktree added while a session runs once a call of the session runs there, placing it off the daemon's thread", { timeout: 60_000 }, async () => {
     const root = await folder();
     const databasePath = join(root, "rerail.sqlite");
     const { main, worktrees } = repository(root, databasePath, ["w1", "w2"]);
     const opens = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
-    const roots = vi.spyOn(CheckoutCodeRuleRouter.prototype, "worktreeRoots");
-    const service = await startEngineService({ socketPath: socketPathIn(root, "registry-off-thread"), storageRoot: join(root, "sessions"), databasePath, embedder: testEmbedder });
+    const service = await startEngineService({ socketPath: socketPathIn(root, "registered-off-thread"), storageRoot: join(root, "sessions"), databasePath, embedder: testEmbedder });
     const session = { host: "claude-code" as const, sessionId: "session-1", cwd: worktrees[0]! };
     try {
       await service.ingest({ kind: "session-start", eventId: "session-1:start", session });
@@ -246,74 +256,21 @@ describe("the engine service and the other worktrees of a repository", () => {
       await bridge.settleWorktreeWalk();
       const added = join(root, "w3");
       git(main, "worktree", "add", "--quiet", "--detach", added);
-      const [blocking, waiting] = [worktreeLists(vi.mocked(runGit).mock.calls), worktreeLists(vi.mocked(runGitAsync).mock.calls)];
+      // How many `git worktree list` the daemon's thread waited on.
+      const lists = () => vi.mocked(runGit).mock.calls.filter(([, args]) => args.join(" ") === "worktree list --porcelain").length;
+      const blocking = lists();
 
-      // The next walk names the added worktree, and Git's list it reads was asked as a process no thread waits on.
+      // Git's adding it asks for no walk of it: no call of the session ran there yet.
       await bridge.checkpoint("turn");
       await bridge.settleWorktreeWalk();
-      expect({
-        blocking: worktreeLists(vi.mocked(runGit).mock.calls) - blocking,
-        waiting: worktreeLists(vi.mocked(runGitAsync).mock.calls) > waiting,
-        named: roots.mock.results.at(-1)?.value,
-      }).toEqual({ blocking: 0, waiting: true, named: expect.arrayContaining([added]) });
-    } finally {
-      await service.close();
-    }
-  });
+      expect(reads.get(join(added, "src", "x.py"))).toBeUndefined();
 
-  it("lists Git's worktrees off the daemon's thread when a worktree is added and the registry's notice alone asks for the next walk", { timeout: 60_000 }, async () => {
-    const root = await folder();
-    const databasePath = join(root, "rerail.sqlite");
-    const { main, worktrees } = repository(root, databasePath, ["w1", "w2"]);
-    const opens = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
-    const roots = vi.spyOn(CheckoutCodeRuleRouter.prototype, "worktreeRoots");
-    const service = await startEngineService({ socketPath: socketPathIn(root, "registry-notice"), storageRoot: join(root, "sessions"), databasePath, embedder: testEmbedder });
-    const session = { host: "claude-code" as const, sessionId: "session-1", cwd: worktrees[0]! };
-    try {
-      await service.ingest({ kind: "session-start", eventId: "session-1:start", session });
-      await vi.waitFor(() => expect(opens.mock.results).toHaveLength(1), { timeout: 30_000, interval: 20 });
-      await opens.mock.results[0]!.value;
-      const bridge = opens.mock.contexts[0] as CodeRuleBridge;
+      // The first call that runs there registers it, placed by Git no thread waits on: the next walk reads it.
+      await bridge.begin("shell-1", effectOf("Bash", { command: "python3 generate.py" }), { command: "python3 generate.py" }, undefined, added);
+      await bridge.finish("shell-1");
       await bridge.checkpoint("turn");
       await bridge.settleWorktreeWalk();
-      const added = join(root, "w3");
-      const blocking = worktreeLists(vi.mocked(runGit).mock.calls);
-      git(main, "worktree", "add", "--quiet", "--detach", added);
-
-      // No event of the session follows: the walk that names the added worktree is the one the registry's notice asked for.
-      const named = () => roots.mock.results.some(result => result.type === "return" && result.value.includes(added));
-      await vi.waitFor(() => expect(named()).toBe(true), { timeout: 30_000, interval: 20 });
-      expect(worktreeLists(vi.mocked(runGit).mock.calls) - blocking).toBe(0);
-    } finally {
-      await service.close();
-    }
-  });
-
-  it("reads the registry once for each list of the other worktrees a walk makes while nothing changed, its learn step included", { timeout: 60_000 }, async () => {
-    const root = await folder();
-    const databasePath = join(root, "rerail.sqlite");
-    const { main, worktrees } = repository(root, databasePath, ["w1", "w2"]);
-    const opens = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
-    const roots = vi.spyOn(CheckoutCodeRuleRouter.prototype, "worktreeRoots");
-    // A session's walk lists them in turns (`worktreeRootsInTurns`), each list one read of the registry as well.
-    const inTurns = vi.spyOn(CheckoutCodeRuleRouter.prototype, "worktreeRootsInTurns");
-    const service = await startEngineService({ socketPath: socketPathIn(root, "registry-reads"), storageRoot: join(root, "sessions"), databasePath, embedder: testEmbedder });
-    const session = { host: "claude-code" as const, sessionId: "session-1", cwd: worktrees[0]! };
-    try {
-      await service.ingest({ kind: "session-start", eventId: "session-1:start", session });
-      await vi.waitFor(() => expect(opens.mock.results).toHaveLength(1), { timeout: 30_000, interval: 20 });
-      await opens.mock.results[0]!.value;
-      const bridge = opens.mock.contexts[0] as CodeRuleBridge;
-      await bridge.checkpoint("turn");
-      await bridge.settleWorktreeWalk();
-      const [read, listed] = [registryReads(main), roots.mock.calls.length + inTurns.mock.calls.length];
-
-      // A turn with nothing changed: the session folder's walk, then the shared walk of the other worktrees.
-      await bridge.checkpoint("turn");
-      await bridge.settleWorktreeWalk();
-      const lists = roots.mock.calls.length + inTurns.mock.calls.length - listed;
-      expect({ reads: registryReads(main) - read, walked: lists > 1, inTurns: inTurns.mock.calls.length > 0 })
-        .toEqual({ reads: lists, walked: true, inTurns: true });
+      expect({ blocking: lists() - blocking, read: reads.get(join(added, "src", "x.py")) }).toEqual({ blocking: 0, read: 1 });
     } finally {
       await service.close();
     }

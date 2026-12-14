@@ -1,4 +1,4 @@
-import { mkdtemp, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -22,13 +22,16 @@ async function heldStopSession(early?: string, host: RerailHost = "claude-code")
   onTestFinished(async () => {
     await removeFolder(root);
   });
+  // The session works in a folder of its own: Rerail's files beside it are no one's change in it.
+  const work = join(root, "work");
+  await mkdir(work);
   const settling = Promise.withResolvers<void>();
   const checks = Promise.withResolvers<void>();
   const steered = Promise.withResolvers<void>();
   let steers = 0;
   const runtime = new RerailRuntime({
     autostart: false,
-    workspaceRoot: root,
+    workspaceRoot: work,
     storageRoot: join(root, "sessions"),
     databasePath: join(root, "rerail.sqlite"),
     embedder: testEmbedder,
@@ -52,7 +55,7 @@ async function heldStopSession(early?: string, host: RerailHost = "claude-code")
     checks.resolve();
     await runtime.dispose();
   });
-  const session = { host, sessionId: "stop-gave-up", cwd: root };
+  const session = { host, sessionId: "stop-gave-up", cwd: work };
   await runtime.ingest({ kind: "session-start", eventId: "start", session });
   await runtime.codeRulesOpened(session.sessionId);
   /** Sends the turn's end with `signal` (none: an event that came from no hook's request); `answer` is what it answered. */

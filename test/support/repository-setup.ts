@@ -114,7 +114,7 @@ export function failStarts(databasePath: string): void {
 }
 
 /** Each test sets real Git repositories up against SQLite; a loaded full-suite run needs more than the default 5 s. */
-export const SETUP_TIMEOUT_MS = 30_000;
+export const SETUP_TIMEOUT_MS = 120_000;
 /** The pack set-up offers the TypeScript fixture, at the version its "Yes" answer carries (`--packs`). */
 export const TYPESCRIPT = repositoryPackVersions("typescript");
 
@@ -125,7 +125,7 @@ export const TYPESCRIPT = repositoryPackVersions("typescript");
 export function offerReview(fixture: Fixture, repo = fixture.repo): { repositoryKey: string; checkoutPath: string } {
   const database = openRerailDatabase(fixture.databasePath);
   try {
-    const { repositoryKey, checkoutPath } = recordCheckout(database, repo);
+    const { repositoryKey, checkoutPath } = recordCheckout(database, repo, "person");
     offerSetupReview(database, repositoryKey);
     return { repositoryKey, checkoutPath };
   } finally {

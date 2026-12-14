@@ -64,13 +64,17 @@ their actions, the files they edit) to check them against your rules?
 
 - **Yes** (`--answer allow`): kept in `~/.rerail/consent.json`, never asked again.
 - **No** (`--answer decline`): stops set-up. Rerail stays installed and off.
+- **Yes, from a script** (`--allow-sessions`): kept as the yes is, without using up the run's `--answer`, so the run
+  goes on to the next question in the same command ([Set-up in one command](#set-up-in-one-command)).
 
 <details>
 <summary>Consent details</summary>
 
 - The question comes before set-up reads a repository or connects an agent. A yes also lets Rerail show the
   sessions' events in the dashboard.
-- A yes is kept with the run's folder (`--repo`). Reading that folder is still asked.
+- A yes is kept with the run's folder (`--repo`). Reading that folder is still asked. With `--allow-sessions` the
+  run's `--repo` is the go-ahead to read it, as in any other run that names one.
+- `--allow-sessions` with `--answer allow` or `--answer decline` is an error, and nothing changes.
 - A no connects and starts nothing new, and clears an earlier yes so the next set-up asks again. Agents connected
   before stay until `rerail install --remove`. `rerail` stays on `PATH`; the screen says `rerail install --remove`
   takes it off the computer.
@@ -89,7 +93,7 @@ pack that fits is shown.
 <summary>What the recommendation shows</summary>
 
 - Each fit shows its rule count, why it matched and the folder it would be added in.
-- The agents to connect ("Will connect to: …"; `--agents` names others).
+- The agents to connect ("Will connect to: …"; `--agents` names others; `--agents none` connects none).
 - Pack rules that start on, start off or take options from the repository's own lint config, so the packs run the
   rules its linters run ([The repository's own lint config](rule-scoping.md#the-repositorys-own-lint-config)).
 - With no match, no pack is offered; the repository can still start and add packs in the dashboard later.
@@ -110,8 +114,9 @@ repository. Other repositories stay off.
 <details>
 <summary>What each coding agent gets</summary>
 
-Set-up connects all agents found, unless `--agents` names others. It starts every checkout of the repository not
-stopped on its own, this one included.
+Set-up connects all agents found, unless `--agents` names others. `--agents none` connects none and leaves every
+agent's config as it is, for a script or a throwaway Rerail home; `rerail install --agents <ids>` connects one later.
+It starts every checkout of the repository not stopped on its own, this one included.
 
 Registrations point at `~/.rerail/current`, so hooks follow an update unchanged. `rerail update` re-registers only
 agents already connected, to bring the new version's commands and skills.
@@ -125,7 +130,7 @@ agents already connected, to bring the new version's commands and skills.
   `~/.claude/commands/`. Windows hooks run without Git Bash. Set-up then runs the SessionStart hook once, as Claude
   Code will, from an empty temporary folder: a hook that does not exit 0 with a JSON answer within 30 seconds makes the
   connection a failed one, named in the summary ([troubleshooting](troubleshooting.md#couldnt-connect-claude-code-claude-codes-rerail-hook-)).
-- **Codex:** hooks in `~/.codex/hooks.json` (trusted once with `/hooks` in Codex); one skill per command in
+- **Codex:** hooks in `~/.codex/hooks.json` (trusted once in the Codex app's Settings > Hooks, or with `/hooks` in the Codex CLI); one skill per command in
   `~/.codex/skills/<name>/SKILL.md`, invoked as `$rerail`, `$rerail-manage` and so on.
 - **Cursor:** hooks in `~/.cursor/hooks.json`, commands in `~/.cursor/commands/`, permission denies in
   `~/.cursor/cli-config.json` if the Cursor CLI has written that file.
@@ -143,8 +148,9 @@ agents already connected, to bring the new version's commands and skills.
 
 </details>
 
-**6. Summary.** Set-up lists the packs and rules added, the dashboard link, and agents it could not connect. In a
-terminal it then opens the browser; run by a coding agent (`--relay`, `--json`), it shows the link alone.
+**6. Summary.** Set-up lists the packs and rules added, the dashboard link, and agents it could not connect. The run
+that starts the repository then has Rerail's daemon open the dashboard, in a terminal and when a coding agent runs it
+(`--relay`, `--json`); the link set-up shows is the plain one.
 
 <details>
 <summary>What the summary shows</summary>
@@ -153,12 +159,15 @@ terminal it then opens the browser; run by a coding agent (`--relay`, `--json`),
   the dashboard link (`#rules`, its Overview, scoped to repository and checkout), and agents that could not be
   connected.
 - Commands show as `$rerail-show-me` when Codex is the only agent, and in Codex's form beside the others' when it is
-  one of several. Once Codex's hooks are written, a line says to trust them with `/hooks` in Codex.
+  one of several. Once Codex's hooks are written, a line says to trust them in the Codex app's Settings > Hooks, or with `/hooks` in the Codex CLI: the app asks nothing in the chat.
 - With no agent found, it says so, names the supported ones, and says to rerun `rerail setup` once one is installed.
 - The daemon is the active install's and serves every repository; one from another version or port is replaced
   (`--port` picks the port).
-- In a terminal the browser opens unless `BROWSER=none`, the session is over SSH, or Linux has no display. A coding
-  agent's run opens none: it may run where no one watches the screen, or in a sandbox.
+- The daemon mints the link's one-time code and hands the link to its own opener, so it reaches neither set-up's
+  output nor a program set-up's environment chose, and the browser it connects is remembered across daemon restarts;
+  in Orca it opens as a tab in the Orca window, as `/rerail-manage` does. Set-up asks it to open nothing over SSH or
+  under `BROWSER=none`; whether a display or an opener is there is the daemon's to say. Where no browser opened, the
+  summary says to run `rerail manage` in a terminal.
 
 </details>
 
@@ -238,7 +247,9 @@ Starting one that is not set up runs steps 2 to 6 for it.
 <details>
 <summary>Details</summary>
 
-- **"Skip for now"** (no repository) connects the agents found and starts Rerail nowhere.
+- **"Skip for now"** (no repository) connects the agents found and starts Rerail nowhere. Its summary, and the
+  install line of a run that installed a new version, name the repository Rerail is already on in (or how many),
+  rather than saying nothing is on.
 - **In a set-up repository**, it connects the agents found since ("Now also connected" in the summary), then shows the
   summary, or says Rerail is stopped there.
 - **`~/.rerail/coding-agents.json`** lists every agent set-up or `rerail install` has seen, except one that could not
@@ -267,7 +278,11 @@ On macOS and Linux, a block between `# >>> rerail >>>` and `# <<< rerail <<<` go
 | other | `~/.profile` |
 
 The block adds the directory only when `PATH` lacks it, so a file sourced twice adds it once. On Windows the
-directory is appended to the user `Path` (`HKCU\Environment`), keeping that value's registry kind. The Windows
+directory goes first in the user `Path` (`HKCU\Environment`), keeping that value's registry kind and its `%VAR%`
+entries unexpanded. First, so PowerShell runs Rerail's `rerail.cmd` before the `rerail.ps1` an
+`npm install -g @neralabs/rerail` puts in `%APPDATA%\npm`, which PowerShell's default execution policy refuses to load
+([Troubleshooting](troubleshooting.md#windows-powershell-npxps1-or-rerailps1-cannot-be-loaded)). An entry already
+there, in any spelling, stays where it is. The Windows
 launcher is `rerail.cmd`, with an sh launcher `rerail` beside it for Git Bash, which runs neither `.cmd` nor `.bat`
 files by bare name. In Git Bash's own window (mintty), which gives Windows programs pipes instead of a console, that
 launcher starts node through winpty, so set-up shows a person its menu.
@@ -310,6 +325,7 @@ Set-up asks as a terminal menu, as text a coding agent relays, or as JSON for a 
   Enter answers.
 - **Relay:** otherwise, or with `--relay`, each run prints the next question and exits 0. The agent reruns set-up
   with the person's answer as flags.
+- **Script:** with `--allow-sessions`, a run that stops at a question exits 1 instead and says which flags answer it.
 - **JSON:** `--json` on `rerail setup` and `rerail start` prints one `{ step, screen, question }` object per run.
 
 <details>
@@ -324,9 +340,12 @@ with one command per answer. Answer flags:
 
 - `--answer <allow|decline|yes|other-folder|pick-myself|start|choose|not-now|folder|skip>`
 - `--repo <folder>`
-- `--agents <ids>` (`omp,pi,claude-code,codex,cursor`): works on its own or with any answer; no question asks for it.
+- `--agents <ids>` (`omp,pi,claude-code,codex,cursor`), or `none`: works on its own or with any answer; no question
+  asks for it.
 - `--packs <id@version,…>`: the exact versions an answer installs; a third party's pack by its package name
   (`@acme/rerail-pack-sql@1.0.0`); `none` for none.
+- `--allow-sessions`: the yes to reading sessions, without using up `--answer`. Never in an answer command: the run
+  that has it records the yes for good.
 
 Each answer run starts from what it is told, so running one twice repeats no earlier step's side effect. Claude
 Code's, Cursor's and Codex's `/rerail-start` runs `rerail start --relay`, and every answer command carries `--relay`,
@@ -350,7 +369,8 @@ rest, and a `%NAME%` in one would expand.
 The JSON object is the only thing on stdout.
 
 - **`step`**: `sessions`, `read-repo`, `confirm-packs`, `pick-packs` or `no-repo` at a question, else `done`,
-  `stopped`, or `error` (exit 1).
+  `stopped`, or `error` (exit 1). With `--allow-sessions` a question exits 1 too, its `screen` ending with the line
+  that says set-up stopped there.
 - **`screen`**: plain text for the person.
 - **`question`**: each option carries its answer key, label, `detail`, and the arguments that give it (`next.args`,
   starting with `setup` and carrying `--json`). An answer that needs a folder or agent ids also carries `input`, the
@@ -375,6 +395,22 @@ set-up ends. In a set-up repository the first step starts Rerail and says so, wi
 `rerail install` (see [Commands after set-up](#commands-after-set-up)) still connects coding agents on its own, with
 `--agents <list>`, `--root` and `--dry-run`.
 
+### Set-up in one command
+
+A script, such as the `install` of a Cursor cloud agent's `.cursor/environment.json`, sets a repository up in one run
+by giving every answer at once:
+
+```sh
+npx -y @neralabs/rerail@latest setup --agents cursor --repo "$PWD" --allow-sessions \
+  --answer pick-myself --packs react@0.1.12,rerail-pack-team@0.1.0
+```
+
+- `--allow-sessions` agrees to session reading; `--repo` names the repository and is the go-ahead to start there.
+- `--answer pick-myself --packs …` installs exactly those packs, reading no code; `--packs none` starts with none.
+- A run that starts Rerail exits 0. A run that still stops at a question (no `--packs`, or a pack or version npm
+  doesn't have, which asks for the packs again) exits 1, and its last line says set-up stopped at the question above
+  and which flags answer it.
+
 ## Which Git and Node Rerail runs
 
 Rerail runs the first safe `git` it finds, and the Node that ran set-up.
@@ -396,6 +432,14 @@ without its execute bit.
 With none on `PATH`, it falls back to the usual install locations: Homebrew, Linuxbrew and Nix on macOS and Linux;
 Git for Windows and scoop on Windows. On macOS the `/usr/bin/git` stub counts only with the Command Line Tools or
 Xcode installed.
+
+The daemon serves every session, so its `PATH` is yours, not that of the coding agent's session whose hook started it:
+a session can put a Git of its own first on `PATH`. A daemon start or stop you make yourself, in a terminal and not
+through a coding agent (`rerail daemon start`, `rerail daemon stop`, or set-up or `rerail update` where they start the
+daemon), records its `PATH` entries that pass the checks above in `~/.rerail/daemon-path.json`, owner-only and holding
+nothing else. A daemon a session starts runs with that `PATH`, or with the session's while no such start or stop has
+recorded one, and with none of the session's Git variables (`GIT_*`): every Git call the daemon makes, for any
+session, inherits its environment.
 
 </details>
 
@@ -454,22 +498,23 @@ rerail settings --session ID --mode log             # save this workspace's defa
 rerail update check      # is a newer version on the channel?
 rerail update            # install it
 rerail reset             # delete this repository's session history, across all worktrees; rules stay
-rerail scrub             # redact secrets from history earlier versions stored (database, ledgers, held steers, daemon.log)
-rerail rules approve     # list the rules and packs that run in Log, waiting for your approval
-rerail rules approve ID  # print a waiting rule's content and approve it so it steers
+rerail scrub             # redact secrets from history earlier versions stored (database, ledgers, held steers, daemon.log), and remove rule child folders a stopped process left
 rerail rules export      # dump your rules and every repository's configuration to ~/.rerail/rules.json
 rerail support-bundle    # write a file of diagnostics to attach to an issue, to ~/rerail-support-bundle.json
-rerail install --remove  # take Rerail out of every coding agent, stop the daemon, back up the database, delete the install
-rerail install --remove --delete-data  # the same, deleting the database, backups, cache, checkouts' session ledgers and the rest of the Rerail home instead
+rerail install --remove  # ask whether to keep your data, then take Rerail out of every coding agent, stop the daemon, delete the install
+rerail install --remove --keep-data    # the same without asking, keeping your data in the Rerail home
+rerail install --remove --delete-data  # the same without asking, deleting your data, cache, checkouts' session ledgers and the rest of the Rerail home too
 ```
 
 In a repository set up before, `rerail start` ends on the dashboard link, with or without `--json`. The link is the
 running daemon's, even one of another installed version, which a coding agent's next hook replaces. In OMP and Pi
 that comes as soon as `/rerail-start` ends, when the extension attaches its session again. The new daemon tries the
-port the old one had first, so the link still opens unless another program took that port. Where no daemon runs,
-`rerail start` starts the active version's, unless `RERAIL_AUTOSTART` is `0` or `false`; then it says, in place of the
-link, that the daemon is not running and how to start it, as a session's start does. Where no daemon could be had for
-another reason, it shows the link with the reason after it.
+port the old one had first, so the link still points at it unless another program took that port. Each start has a
+new access capability; a browser the daemon opened the dashboard in on that port before gets it by itself, and any
+other is asked to run `rerail manage` first. Where no daemon runs, `rerail start` starts the active version's, unless
+`RERAIL_AUTOSTART` is `0` or `false`; then it says, in place of the link, that the daemon is not running and how to
+start it, as a session's start does. Where no daemon could be had for another reason, it shows the link with the
+reason after it.
 
 Every coding agent also gets slash commands, from `/rerail` to `/rerail-bug-report`. Restart the coding agent after
 installing or rebuilding to load them.
@@ -479,8 +524,8 @@ installing or rebuilding to load them.
 
 The commands are `/rerail`, `/rerail-manage`, `/rerail-create`, `/rerail-start`, `/rerail-stop`, `/rerail-update`,
 `/rerail-uninstall`, `/rerail-help`, `/rerail-show-me` and `/rerail-bug-report` (`$rerail`, `$rerail-manage`, and so
-on in Codex). In Claude Code and Cursor, `/rerail-manage` opens the dashboard as a tab in the Orca or Cursor window it
-runs in, else in the system browser.
+on in Codex). In every coding agent `/rerail-manage` has the daemon open the dashboard (in OMP and Pi, Rerail's
+extension asks it): as a tab in the Orca window when running under Orca, else in the system browser.
 
 After activating a version, `rerail update` runs that version's `rerail install --refresh`: each connected agent gets
 its commands, skills and hooks and loses retired ones; an agent never connected is left alone. Generated command
@@ -506,6 +551,40 @@ the npm dist-tag (`latest`, `beta`, or `next`).
 new version starts, switching to it) and says when one runs long enough that npm may be stuck
 ([reference](reference.md#update)). Rule packs update with it: it ends by updating each installed pack to the newest
 version that fits the new core (`rerail packs update`; [rule packs](rule-packs.md#rerail-packs)).
+
+### Repository rules and format upgrades
+
+`rerail update` never writes or rewrites files inside your repositories or worktrees. It updates Rerail core, installed
+packs, connected coding-agent registrations, and the machine's SQLite database (`$RERAIL_HOME/rerail.sqlite`, backed up
+first to `rerail.sqlite.pre-update`). Rules in `.rerail/rules/` and custom rules kept on this computer continue running
+as before with no working-tree changes.
+
+- **Main checkouts and recorded copies:** Rerail stores copies of each main checkout's `.rerail/rules/` in the database
+  (`checkout_rule_files`) so worktrees and sibling clones run them, committed or not
+  ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)). Those stored copies are compiled again with the
+  active Rerail on every catalog load and are never deleted when you change Rerail versions. If an older Rerail cannot
+  load a rule file written for a newer version, that rule is skipped under its main checkout's path while the rest keep
+  running and its recorded row stays intact.
+- **Database backward compatibility:** Additive tables such as `checkout_rule_files` leave `PRAGMA user_version`
+  unchanged, so an older Rerail can still open the database, read and write its own tables, and delete checkouts cleanly
+  ([Database compatibility](#database-compatibility)).
+- **Breaking rule-format changes (`rerail.policy/v1` → `v2`):** When a future release introduces a breaking rule format,
+  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command. One
+  person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule
+  IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git
+  review; teammates and other checkouts pick up the change via `git pull`, never through an automatic rewrite across
+  checkouts.
+- **Personal rules on this computer (`$RERAIL_HOME`, planned):** Unlike team repositories (which `rerail update` never
+  writes), machine-local personal rules are planned to live under `$RERAIL_HOME` using the same `.rerail` folder layout
+  and loader (#1608), with upgrades/migrations running automatically on them once on first run if they have not already
+  been migrated. Until then, personal library rules remain experimental behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
+- **Repository version floor (planned):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=X" }`,
+  beside `.rerail/packs.json`) lets a repository declare the oldest Rerail its `.rerail/` folder needs. When absent, no
+  floor applies; when present and the running Rerail is older than `core`, sessions skip `.rerail/` and `rerail scan`
+  fails with one actionable message naming `rerail update`.
+- **Verification across releases:** Release journeys (`journeys/flows/update-and-leave.journey.ts`) verify `rerail update`
+  across a rolling window of recent published stable releases plus the oldest supported updater release (`0.2.1`),
+  checking that updates never touch repository files and keep rules, history, and worktree steering working.
 
 <details>
 <summary>Registry and credentials</summary>
@@ -569,9 +648,9 @@ database before the now-active version, to put back by hand (see [Database compa
 
 Policy evaluation caches parsed files and results in a content store; where the package lives, not a flag, picks which one.
 
-The managed installation uses `~/.cache/rerail/content-v5.sqlite`, and on Windows `%USERPROFILE%\AppData\Local\rerail\content-v5.sqlite`, out of
+The managed installation uses `~/.cache/rerail/content-v11.sqlite`, and on Windows `%USERPROFILE%\AppData\Local\rerail\content-v11.sqlite`, out of
 a roaming profile's reach (earlier releases kept it in `~/.cache/rerail` there too; the uninstall removes that copy); a
-build from a Git checkout uses `<checkout>/.rerail/content-v5.sqlite`. `RERAIL_CONTENT_STORE_PATH` overrides either location.
+build from a Git checkout uses `<checkout>/.rerail/content-v11.sqlite`. `RERAIL_CONTENT_STORE_PATH` overrides either location.
 
 Rerail 0.2.0, first published as 0.2.1, moved the store from `content-v1.sqlite` to `content-v5.sqlite`, so the first run after updating from an
 earlier version rebuilds it. The old file (with its `-wal` and `-shm`) is no longer read and stays beside the new one
@@ -581,9 +660,9 @@ until you delete it; the managed installation's goes when `rerail install --remo
 <summary>Which store a build uses</summary>
 
 - **Managed installation** (a package under `~/.rerail/versions/<version>/` or `$RERAIL_HOME/versions/`, normally
-  loaded through `current`): owns the machine-wide `~/.cache/rerail/content-v5.sqlite`.
+  loaded through `current`): owns the machine-wide `~/.cache/rerail/content-v11.sqlite`.
 - **Any build from a Git checkout** (source, `dist/`, tests, benchmarks, every worktree):
-  `<checkout>/.rerail/content-v5.sqlite` (`.rerail/` is gitignored), so a checkout on a newer store schema never
+  `<checkout>/.rerail/content-v11.sqlite` (`.rerail/` is gitignored), so a checkout on a newer store schema never
   changes the store the installed version reads.
 - **Neither** (say, an `npx` copy, or a package `npm install` put in a folder of its own): no store, so no code rule
   runs. The daemon reports its engine unavailable with the reason: `rerail status` prints it and exits 5, the session
@@ -681,6 +760,13 @@ only reads) runs the pending migration steps in one transaction. A failing step 
 that cannot write the file gets an error naming those steps, and the file is left as it was. Once the file has this
 version's shape, an open only reads it, so it does not wait while another process writes, as `rerail scrub` does.
 
+On a large history the steps can hold the write lock for minutes, and the daemon runs them in its start, before it
+answers anything. It logs `rerail: upgrading …` to `daemon.log` and records the upgrade in `rerail.sqlite.upgrading`
+until the steps commit or fail. Meanwhile hooks leave their events in `untaken-events` (up to 256 events and 16 MiB),
+and the daemon checks them once it answers. `rerail status` says the daemon is upgrading, for how long, and how many
+events wait; `rerail update` says it is replacing the daemon; a command that needs the steps, such as `rerail stop`,
+says to try again later ([troubleshooting](troubleshooting.md#the-database-is-being-upgraded-by-another-process)).
+
 Moving each audit's rule provenance to one shared copy is not part of a step: the step adds two tables and a column,
 and records the last audit the database holds; the daemon moves the provenance of the audits up to that one once it
 starts, on a thread of its own, so it keeps answering hooks during the move. Each transaction moves as many audits as
@@ -751,35 +837,64 @@ version but cannot take a copy removes the old one, which no longer holds the da
 
 ## Removing Rerail in detail
 
-There are two removals, and `/rerail-uninstall` in a coding agent offers both:
+`rerail install --remove` asks one question, and `/rerail-uninstall` in a coding agent asks the same one through the
+agent. Your data is the rules kept on this computer, the history and the settings.
 
-- **`rerail install --remove`** takes Rerail off a machine and keeps your rules and history in a backup.
-- **`rerail install --remove --delete-data`** takes Rerail off and deletes what it kept too. This cannot be undone.
+- **Uninstall and keep my data** takes Rerail off the machine and leaves your data where it is, in the Rerail home.
+- **Remove everything** takes Rerail off and deletes your data too. This cannot be undone.
 
 ```sh
 rerail rules export --output ~/rerail-rules.json   # optional: a portable copy of your rules
-rerail install --remove --dry-run                  # print what would change
-rerail install --remove                            # remove, keeping a backup
-rerail install --remove --delete-data --dry-run    # print what a full deletion would delete
-rerail install --remove --delete-data              # remove and delete everything
+rerail install --remove                            # ask which, then remove
+rerail install --remove --keep-data --dry-run      # print what keeping your data would change
+rerail install --remove --keep-data                # uninstall and keep your data
+rerail install --remove --delete-data --dry-run    # print what removing everything would delete
+rerail install --remove --delete-data              # remove everything
 ```
+
+At a terminal it asks before it changes anything, with keeping your data under the cursor. "Remove everything" lists
+what it deletes and asks once more, with changing nothing under the cursor. Ctrl-C or Ctrl-D at either question, or
+"No, change nothing", leaves Rerail as it was. Where nobody can be asked (stdin or stdout is not a terminal, as in a coding agent's shell, CI or a
+script) and neither flag is given, it keeps your data, which can be taken back, and says so on its first line. A dry
+run asks nothing and shows the uninstall that keeps your data unless `--delete-data` is given.
 
 Restart open harness sessions afterwards: their loaded hooks point at files that are about to go.
 
+### Getting your data back
+
+Set Rerail up again with `npx @neralabs/rerail setup`. Set-up opens the data where the uninstall left it, in the Rerail
+home, so your rules and history are back with no restore step. The uninstall's last lines name the folder, this command
+and the one that deletes the data instead (`npx @neralabs/rerail install --remove --delete-data`, since the `rerail`
+command is gone by then).
+
+An uninstall by Rerail 0.2.6 or earlier moved the database into `~/.rerail-clean-YYYYMMDD/rerail-home/` instead: its
+`rerail.sqlite`, with the `rerail.sqlite-wal` and `rerail.sqlite-shm` files beside it when there were any. To get it
+back:
+
+1. If you have set Rerail up again since, close your coding agents' sessions and run `rerail daemon stop`, so nothing
+   has the database open. Then move every `rerail.sqlite*` file in the Rerail home aside: they hold what Rerail
+   recorded since, and the backup replaces them.
+2. Move every `rerail.sqlite*` file in the backup's `rerail-home` folder into the Rerail home, together.
+3. Set Rerail up again with `npx @neralabs/rerail setup`.
+
+A release refuses a database a newer release wrote. To go back to an older release, remove everything, or move
+`rerail.sqlite` out of the Rerail home before you install it.
+
 ### What each removal leaves behind
 
-`rerail install --remove` leaves your data in place for you to restore or delete:
+Uninstalling and keeping your data leaves:
 
-- **Rerail home** (`~/.rerail`): Rerail's settings, logs and records, such as `consent.json`, `coding-agents.json`,
-  `daemon.log`, `access-token`, `locks`, `profiles` and `device-secrets`. The output names them.
-- **Backups:** `~/.rerail-clean-YYYYMMDD/`, holding your rules and history, and every earlier backup.
-- **Agent config copies:** a `<file>.<timestamp>.bak` beside each agent config file Rerail changed.
+- **Rerail home** (`~/.rerail`): your data. `rerail.sqlite` holds the rules kept on this computer and every
+  repository's history; the rest is Rerail's settings, logs and records, such as `consent.json`, `coding-agents.json`,
+  `daemon.log`, `access-token`, `locks`, `profiles` and `device-secrets`. The output names each.
 - **Session ledgers:** `<checkout>/.rerail/sessions` in every checkout, and ledgers under a custom `RERAIL_STORAGE_ROOT`.
+- **Backups** an uninstall by Rerail 0.2.6 or earlier made: `~/.rerail-clean-*`. The output names each.
+- **Agent config copies:** a `<file>.<timestamp>.bak` beside each agent config file Rerail changed.
 - **Device secrets** of `rerail activate` profiles, in the system credential store.
 - **The content cache**, only while another Rerail home's daemon holds it.
 
-`rerail install --remove --delete-data` leaves nothing Rerail wrote in its home, and deletes the home once it is empty.
-It leaves only what it cannot reach, and names each in its output with the command that deletes it:
+Removing everything leaves nothing Rerail wrote in its home, and deletes the home once it is empty. It leaves only what
+it cannot reach, and names each in its output with the command that deletes it:
 
 - **Agent config copies:** each `<file>.<timestamp>.bak`. They hold your own settings from before Rerail changed them.
 - **Unrecorded checkouts:** `.rerail/sessions` in a checkout the database never recorded.
@@ -800,8 +915,8 @@ It leaves only what it cannot reach, and names each in its output with the comma
   - the Pi package entry (an `npm:@neralabs/rerail` one too, when it removes the managed install);
   - a folder that held only what it removed: each `~/.codex/skills/rerail*` (and `~/.codex/skills` when those were
     all it held), and `~/.omp/agent/extensions` when the link was all it held.
-- **Backs up the database:** stops the daemon and moves `rerail.sqlite` (with its `-wal`/`-shm`) into
-  `~/.rerail-clean-YYYYMMDD/rerail-home/` (`-YYYYMMDD-HHMMSS` when one from today exists).
+- **Stops the daemon**, which closes the database and checkpoints its write-ahead log. Keeping your data, it moves
+  nothing: `rerail.sqlite` stays in the Rerail home.
 - **Removes the `PATH` entry** set-up added from every shell startup file (or the Windows user `Path`).
 - **Deletes the installation**, last: `~/.rerail/current`, the launcher's `~/.rerail/bin`, every version under
   `~/.rerail/versions` with `update-state.json`, the rule packs in `~/.rerail/packs`, and the cache `~/.cache/rerail`
@@ -816,9 +931,9 @@ It leaves only what it cannot reach, and names each in its output with the comma
 In `bin`, `versions` and `packs` it deletes only what Rerail put there. A folder that also holds other files (a Rerail
 home shared with them, as with `RERAIL_HOME=$HOME`) is kept with those files, and named.
 
-It prints each path it removed, and what it kept in the Rerail home (settings such as `consent.json`, logs, records),
-which you can delete if you will not install Rerail again, or delete with `--delete-data`. A home that also holds other
-files is never offered for deletion whole; only Rerail's files in it are named.
+It prints each path it removed and, keeping your data, ends on where it is: the Rerail home, `rerail.sqlite` and
+Rerail's settings, logs and records in it, then the command that brings them back and the one that deletes them. In a
+home that also holds other files, only Rerail's files in it are named.
 
 </details>
 
@@ -836,8 +951,8 @@ finishes the job once that session is closed. The rest of the uninstall has happ
 
 ### Removing everything, data included
 
-`rerail install --remove --delete-data` does all of the above but deletes instead of backing up, then deletes the rest
-of the Rerail home, printing each path it deletes.
+`rerail install --remove --delete-data`, or the answer **Remove everything**, does all of the above but deletes your
+data instead of keeping it, then deletes the rest of the Rerail home, printing each path it deletes.
 
 Nothing it deletes can be restored, so export your rules first if you may want them back.
 `rerail install --remove --delete-data --dry-run` lists what it would delete.
@@ -846,8 +961,11 @@ Nothing it deletes can be restored, so export your rules first if you may want t
 <summary>What it deletes</summary>
 
 - **Databases:** `rerail.sqlite` and `harness.sqlite` in the Rerail home, with every file named after them (`-wal`,
-  `-shm`, journals).
-- **Backups:** every earlier backup, `~/.rerail-clean-*`.
+  `-shm`, journals). Set-up keeps `harness.sqlite`, the coding agents' recovery records, in `~/.rerail` whatever the
+  Rerail home, so with `RERAIL_HOME` elsewhere it is deleted from `~/.rerail`, and `~/.rerail` too once it held nothing
+  else. When `~/.rerail` is another Rerail home (it holds `rerail.sqlite` or `current`), the records stay for that
+  home's own uninstall, and the output says so.
+- **Backups:** every `~/.rerail-clean-*` an uninstall by Rerail 0.2.6 or earlier made.
 - **Session ledgers:** `<checkout>/.rerail/sessions` of every checkout the database recorded (read before the
   database goes), and the checkout's `.rerail` when the ledgers were all it held. A checkout that no longer exists is
   skipped. Links are never followed: a `.rerail` that is a link is left alone, and a `sessions` link is removed as a

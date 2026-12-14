@@ -1,0 +1,1 @@
+class A { void F() { a = this with { P = 1 }; b = this switch { { } => 1 }; c = y with { }; d = from b in c orderby b.P descending, b.D select b; e = (ref readonly int p) => 0; f = (scoped ref int q) => 0; } }

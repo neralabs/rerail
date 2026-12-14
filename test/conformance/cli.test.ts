@@ -13,4 +13,21 @@ describe("parseCli", () => {
     // The directory as given, made absolute on this platform.
     expect(parseCli(["--pack-dir", "/tmp/some-pack"]).directories).toEqual([resolve("/tmp/some-pack")]);
   });
+
+  it("takes --request-limit in minutes with --check, as milliseconds", () => {
+    expect(parseCli(["--check", "--request-limit", "10"]).requestLimitMs).toBe(600_000);
+    expect(parseCli(["--check", "--request-limit", "0.5"]).requestLimitMs).toBe(30_000);
+    expect(parseCli(["--check"]).requestLimitMs).toBeUndefined();
+  });
+
+  it("refuses a --request-limit that is no minutes above 0, or past what a Node timer holds, which would fire at once", () => {
+    for (const limit of ["0", "-1", "abc", "", "Infinity", "35792"]) {
+      expect(() => parseCli(["--check", `--request-limit=${limit}`]), limit).toThrow(/--request-limit takes a number of minutes above 0 and at most 35791/u);
+    }
+    expect(parseCli(["--check", "--request-limit", "35791"]).requestLimitMs).toBe(35_791 * 60_000);
+  });
+
+  it("refuses --request-limit without --check", () => {
+    expect(() => parseCli(["--pack-dir", "/tmp/some-pack", "--request-limit", "10"])).toThrow(/--request-limit go with --check/u);
+  });
 });

@@ -30,7 +30,7 @@ LIBS = [
     ("python/imports", "datalog", "What each import binds and loads, the import-time module graph, and module exports."),
     ("python/calls", "datalog", "Call targets and call chains: which function a call can reach, with unknown targets kept as unknown, joined from the typing program's answers; and the call syntax helpers."),
     ("python/types", "datalog", "What class each expression may hold: type_of, proven_type, possible_type and their open sides, joined from the typing program's answers."),
-    ("typing/python", "program", "The Python typing program: points-to, call targets, method lookup through bases, and types, in .rerail. The engine runs it before the rules, file by file and then in bounded cross-file rounds.", "typing/programs/calls.rerail"),
+    ("typing/python", "program", "The Python typing program, the analysis phase's: points-to, call targets, method lookup through bases, and types, keyed by terms and symbols (decision 0677). These are its cross-file rules; python/points-to-file holds the per-file ones. The engine runs them as the phase points_to, and as the program calls_p3.", "lib/python/points-to-solve.rerail"),
     ("python/ast", "datalog", "Python as CPython's ast sees it: Name and context, frames with decorators inside the def, parameters by kind, assignments, constants, qualified names, and visit order."),
     ("python/flow", "datalog", "Statement order within a body, and blocks that always raise. Tree arithmetic only."),
     ("data-layer/signing", "datalog", "The data-layer repository's signed allowlists and ratchet baselines, verified in Datalog: the signed bytes rebuilt with join, checked with @ed25519_ok."),
@@ -121,12 +121,14 @@ def add_hand_written(entry, name, rid, hand, totals):
     entry["h"] = read(hand)
     totals.hand_rules += 1
     totals.hand_rr += len("\n".join(l for l in entry["h"].split("\n") if not l.lstrip().startswith("//")))
-    entry["hx"] = {os.path.basename(x)[len(rid) + 1:-3]: read(x)
-                   for x in sorted(glob.glob(os.path.join(RS, "packs", name, rid + ".*.rerail")))}
+    # Its parts beside it (<id>.<part>.rerail) and the fact tables it includes from lib/ (<id>.<table>.rerail).
+    rules = os.path.join(ROOT, "packs", name, "rules")
+    extra = glob.glob(os.path.join(rules, rid + ".*.rerail")) + glob.glob(os.path.join(rules, "lib", rid + ".*.rerail"))
+    entry["hx"] = {os.path.basename(x)[len(rid) + 1:-len(".rerail")]: read(x) for x in sorted(extra)}
 
 
 def pack_rule(name, f, shown, totals):
-    """One pack rule's entry: its JSON, its generated view and any hand-written form, adding to `totals`."""
+    """One pack rule's entry: its JSON original, its generated view and its shipped form, adding to `totals`."""
     doc = json.loads(read(f))
     rr, u, ug = shown[os.path.basename(f)[:-5]]
     totals.ungrounded += ug
@@ -134,8 +136,8 @@ def pack_rule(name, f, shown, totals):
     rid = doc.get("id", os.path.basename(f))
     entry = {"id": rid, "d": doc.get("description", ""), "m": doc.get("mode", "log"),
              "j": compact(doc), "r": rr, "u": u, "jl": pretty.count("\n") + 1, "rl": rr.count("\n")}
-    # The hand-written rule: docs/rule-syntax/packs/<pack>/<id>.rerail, plus <id>.<part>.rerail files (a fact table).
-    hand = os.path.join(RS, "packs", name, rid + ".rerail")
+    # The shipped rule, written by hand: packs/<pack>/rules/<id>.rerail, with its parts and fact tables.
+    hand = os.path.join(ROOT, "packs", name, "rules", rid + ".rerail")
     if os.path.exists(hand):
         add_hand_written(entry, name, rid, hand, totals)
     totals.total_json += len(pretty)
@@ -145,14 +147,15 @@ def pack_rule(name, f, shown, totals):
 
 
 def build_packs(out):
-    """Writes out/data/pack-<name>.json for each pack with rules; returns the packs, largest first, and the totals."""
+    """Writes out/data/pack-<name>.json for each pack whose rules have JSON originals
+    (docs/rule-syntax/packs/<name>/originals); returns the packs, largest first, and the totals."""
     packs = []
     totals = types.SimpleNamespace(total_json=0, total_rr=0, atom_rules=0, n_rules=0, ungrounded=0,
                                    hand_rules=0, hand_rr=0)   # hand-written pack rules and their size, code only (tables excluded)
     for pdir in sorted(glob.glob(os.path.join(ROOT, "packs", "*", "rules"))):
         name = pdir.split(os.sep)[-2]
         rules = []
-        files = sorted(glob.glob(os.path.join(pdir, "*.json")))
+        files = sorted(glob.glob(os.path.join(RS, "packs", name, "originals", "*.json")))
         shown = display(files) if files else {}
         for f in files:
             rules.append(pack_rule(name, f, shown, totals))
@@ -229,16 +232,12 @@ def main():
     packs, totals = build_packs(a.out)
 
     hand_meta, hand_data = [], {}
-    router_path = os.path.join(RS, "nested-routers.json")
-    router_json = json.loads(read(router_path))
     b1, b2 = read(os.path.join(RS, "nested-routers.b1.rerail")), read(os.path.join(RS, "nested-routers.b2.rerail"))
-    hand_data["router"] = {"json": compact(router_json), "gen": display([router_path])["nested-routers"][0], "b1": b1, "b2": b2}
+    hand_data["router"] = {"b1": b1, "b2": b2}
     hand_meta.append({"key": "router", "title": "no-nested-routers", "tags": ["worked example", "typescript"],
-                      "summary": "A react-router router nested inside another. Today's JSON, its generated form, the same meaning written by hand, and a more accurate version that follows components across files.",
+                      "summary": "A react-router router nested inside another. The single-file version in .rerail beside a more accurate version that follows components across files.",
                       "views": [
-                          {"label": "More accurate", "panes": [{"title": "Accurate version .rerail", "src": "b2", "lang": "rr"}, {"title": "Same meaning as the JSON .rerail", "src": "b1", "lang": "rr"}]},
-                          {"label": "Today vs .rerail", "panes": [{"title": "Today: JSON", "src": "json", "lang": "json"}, {"title": "Same meaning .rerail", "src": "b1", "lang": "rr"}]},
-                          {"label": "Today vs generated", "panes": [{"title": "Today: JSON", "src": "json", "lang": "json"}, {"title": "Generated .rerail", "src": "gen", "lang": "rr"}]},
+                          {"label": "More accurate", "panes": [{"title": "Accurate version .rerail", "src": "b2", "lang": "rr"}, {"title": "Single-file .rerail", "src": "b1", "lang": "rr"}]},
                       ]})
 
     fli1, fli2 = read(os.path.join(RS, "function-level-imports.b1.rerail")), read(os.path.join(RS, "function-level-imports.b2.rerail"))
@@ -260,9 +259,8 @@ def main():
 
     dl_py, dl_rr = data_layer_sizes(hand_data)
     lib_lines = lambda fam: sum(code_lines(l["src"]) for m, l in libs.items() if m.startswith(fam))
-    router_pretty = json.dumps(router_json, indent=2, ensure_ascii=False)
     stats = {"rules": f"{totals.n_rules:,}", "hand_rules": f"{totals.hand_rules:,}", "hand_mb": f"{totals.hand_rr / 1e6:.1f} MB",
-             "router_json_lines": str(router_pretty.count("\n") + 1), "router_b1_code": str(code_lines(b1)),
+             "router_b1_code": str(code_lines(b1)),
              "dl_py_lines": f"{dl_py:,}", "dl_rr_code": f"{dl_rr:,}",
              "lib_py_lines": f"{lib_lines('python/'):,}", "lib_tsx_lines": f"{lib_lines('tsx/'):,}", "json_mb": f"{totals.total_json / 1e6:.1f} MB", "rr_mb": f"{totals.total_rr / 1e6:.1f} MB",
              "atom_rules": f"{totals.atom_rules:,}", "ungrounded": f"{totals.ungrounded:,}", "lib_native": str(n_native), "lib_datalog": str(n_datalog)}
@@ -274,7 +272,7 @@ def main():
     page = (page.replace("__LIBS__", embed(libs)).replace("__HAND__", embed(hand_meta)).replace("__PACKS__", embed(packs))
             .replace("__STATS__", embed(stats)).replace("__SYNTAX__", read(os.path.join(HERE, "syntax.html")))
             .replace("__INTRO__", read(os.path.join(HERE, "intro.html"))
-                     .replace("@@router_json@@", html.escape(router_pretty)).replace("@@router_b1@@", html.escape(b1.rstrip("\n")))))
+                     .replace("@@router_b1@@", html.escape(b1.rstrip("\n")))))
     with open(os.path.join(a.out, "index.html"), "w", encoding="utf-8") as fh:
         fh.write(page)
     print(json.dumps({"rules": totals.n_rules, "packs": len(packs), "hand": len(hand_meta), **stats}))

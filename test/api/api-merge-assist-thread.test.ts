@@ -45,8 +45,8 @@ describe("the Merge Assist operations for a repository", () => {
       mergeAssist: service,
     });
     try {
-      const { repositoryKey } = recordCheckout(stores.database(), worktree);
-      recordCheckout(stores.database(), checkout);
+      const { repositoryKey } = recordCheckout(stores.database(), worktree, "person");
+      recordCheckout(stores.database(), checkout, "person");
       const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
       const starters = [vi.mocked(spawnSync), vi.mocked(execFileSync)];
       for (const starter of starters) starter.mockClear();
@@ -78,13 +78,13 @@ describe("the Merge Assist operations for a repository", () => {
       mergeAssist: service,
     });
     try {
-      const { repositoryKey } = recordCheckout(stores.database(), worktree);
-      recordCheckout(stores.database(), checkout);
+      const { repositoryKey } = recordCheckout(stores.database(), worktree, "person");
+      recordCheckout(stores.database(), checkout, "person");
       // The worktree's Git folder moves with the main checkout, so Git refuses it; a session there records it again.
       const moved = join(root, "app-moved");
       await rename(checkout, moved);
-      recordCheckout(stores.database(), moved);
-      expect(recordCheckout(stores.database(), worktree).repositoryKey).toBe(repositoryKey);
+      recordCheckout(stores.database(), moved, "person");
+      expect(recordCheckout(stores.database(), worktree, "person").repositoryKey).toBe(repositoryKey);
       const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
 
       const response = await app.request(`/api/merge-assist?${new URLSearchParams({ repository: repositoryKey })}`);

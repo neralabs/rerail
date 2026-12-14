@@ -15,12 +15,8 @@
  * a `.git` entry or of a folder the read walked (each change among a folder's entries comes as a notice of its own), or
  * a path in or under what the read did not walk or observe (an ignored file or folder, another worktree). A notice the
  * system says it lost, a watch that ended, and every notice that arrives while a read runs count.
- *
- * The folder where Git registers a repository's linked worktrees (`worktrees` in its common Git folder) is watched too
- * (`watchRegistry`): `git worktree add`, `remove`, `move`, `repair` and `prune` change an entry there, so a notice of one
- * tells the walks that Git's list may name a worktree it did not, such as one removed and added again at its path.
  */
-import { type BigIntStats, readdirSync } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import type { TreeNotice, TreeWatch } from "./tree-watch.js";
 
@@ -144,26 +140,6 @@ export class FollowedFolders {
   }
 }
 
-/** The files of a worktree's entry in Git's registry that say where it is (`gitdir`) and whether Git is still making it (`locked`). */
-const REGISTRY_FILES = new Set(["gitdir", "locked"]);
-
-/**
- * Whether a notice of `event` for `path` (relative to the folder where Git registers the worktrees) may change what Git
- * lists: an entry came or went, or its `gitdir` or `locked` file did or was written. Git writes the rest of an entry
- * (`HEAD`, `index`, `logs`) as it works in that worktree, which moves nothing it lists.
- */
-export function registryNoticeCounts(event: "change" | "rename", path: string): boolean {
-  const parts = path.split("/");
-  if (parts.length === 1) return event === "rename";
-  return parts.length === 2 && REGISTRY_FILES.has(parts[1]!);
-}
-
-/** Whether a notice of a registry folder may change what Git lists (`registryNoticeCounts`); one that lost its paths or ended may. */
-function registryCounts(notice: TreeNotice): boolean {
-  if (notice.ended || notice.lost) return true;
-  return notice.renamed.some(path => registryNoticeCounts("rename", path)) || notice.changed.some(path => registryNoticeCounts("change", path));
-}
-
 /**
  * What `folderAt` gives for a folder on a file system that records no birth time (ext3, for one): there a folder made
  * again may take the file number of one just removed, so it is never taken for the folder that stood there before.
@@ -203,15 +179,6 @@ export function folderIdentity(info: Pick<BigIntStats, "dev" | "ino" | "birthtim
   return info.birthtimeNs === 0n ? UNKNOWN_FOLDER : `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 }
 
-/** The folders a watch of the registry `folder` follows on Linux: its own, and each worktree's entry, where Git writes `gitdir` and `locked`. */
-function registryFolders(folder: string): string[] {
-  try {
-    return ["", ...readdirSync(folder, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()];
-  } catch {
-    return [""];
-  }
-}
-
 interface Watched {
   /** The folders the watch follows (Linux). */
   readonly followed: FollowedFolders;
@@ -246,12 +213,7 @@ export class WorktreeNotices {
   readonly #refusing = new Map<string, Promise<void>>();
   /** The watch of each worktree that last ended. */
   readonly #ended = new Map<string, Ended>();
-  /** The folders where Git registers the worktrees that are watched (`watchRegistry`), each with the folders it follows on Linux. */
-  readonly #registries = new Map<string, readonly string[]>();
-  /**
-   * The watched worktrees a notice counted in since a read of each began, and the registry folders a notice counted in
-   * (`registryNoticeCounts`), until `noticed` hands them on.
-   */
+  /** The watched worktrees a notice counted in since a read of each began, until `noticed` hands them on. */
   readonly #noticed = new Set<string>();
   /** The worktrees the last `retain` kept; undefined before the first. */
   #retained: ReadonlySet<string> | undefined;
@@ -302,28 +264,14 @@ export class WorktreeNotices {
     return this.#watched.has(root);
   }
 
-  /** Whether any worktree, or a folder where Git registers them, is watched now, so a notice may come. */
+  /** Whether any worktree is watched now, so a notice may come. */
   watchingAny(): boolean {
-    return this.#watched.size > 0 || this.#registries.size > 0;
-  }
-
-  /**
-   * Watches `folder` (physical), where Git registers a repository's linked worktrees, unless it is watched; on Linux with
-   * each worktree's entry, so Git's writing of an entry's `gitdir` and `locked` is a notice too. Once a notice there may
-   * change what Git lists (`registryNoticeCounts`), `noticed` hands on `folder`. A folder that is not there, or that the
-   * watch refuses, is tried again at the next call. It is watched spare (`TreeWatch.watch`): on Linux it takes only room
-   * the watch budget has left, so every worktree fits as it would with no registry watched, and its watch ends once a
-   * worktree needs that room.
-   */
-  watchRegistry(folder: string): void {
-    if (this.#watch === undefined || this.#registries.has(folder)) return;
-    this.#followRegistry(folder);
+    return this.#watched.size > 0;
   }
 
   /**
    * Takes the worktrees a notice counted in since the last call, and since a read of each began: each may hold a
-   * change no read has seen, which a notice taken as the read began, or while it ran, would not. With them, each
-   * registry folder (`watchRegistry`) a notice counted in since the last call: Git's list may name another worktree.
+   * change no read has seen, which a notice taken as the read began, or while it ran, would not.
    */
   noticed(): Set<string> {
     const noticed = new Set(this.#noticed);
@@ -352,26 +300,17 @@ export class WorktreeNotices {
     if (this.#byFolder) this.#follow(root, watched, seen.folders);
   }
 
-  /**
-   * Stops watching each worktree, and each registry folder (`watchRegistry`), not in `roots`, releasing every handle the
-   * watch held on it.
-   */
+  /** Stops watching each worktree not in `roots`, releasing every handle the watch held on it. */
   retain(roots: ReadonlySet<string>): void {
     this.#retained = roots;
-    this.#unwatchOthers(this.#watched, roots);
-    this.#unwatchOthers(this.#registries, roots);
+    for (const root of this.#watched.keys()) {
+      if (roots.has(root)) continue;
+      this.#watched.delete(root);
+      this.#watch?.unwatch(root);
+    }
     forgetOthers(this.#failed, roots);
     forgetOthers(this.#ended, roots);
     forgetOthers(this.#noticed, roots);
-  }
-
-  /** Stops watching each root of `watched` not in `roots`. */
-  #unwatchOthers(watched: Map<string, unknown>, roots: ReadonlySet<string>): void {
-    for (const root of watched.keys()) {
-      if (roots.has(root)) continue;
-      watched.delete(root);
-      this.#watch?.unwatch(root);
-    }
   }
 
   /**
@@ -399,31 +338,14 @@ export class WorktreeNotices {
   /**
    * The engine refused to watch `root`: it is tried again after `WATCH_RETRY_MS`, unless a read of its path found no
    * folder there, the read before the watch (`nothingBefore`) or one after the refusal: the folder went after the walk
-   * listed or read it, or came only after the read before the watch, and the walk Git's registry asks for once the
-   * worktree is made again watches it. A read that rejected says nothing of what stands there: with the other finding a
+   * listed or read it, or came only after the read before the watch, and the next walk that reads it once it is made
+   * again watches it. A read that rejected says nothing of what stands there: with the other finding a
    * folder or rejecting too, the watch failed. A `retain` that let go of `root` meanwhile forgot it, so nothing is
    * recorded.
    */
   async #refused(root: string, nothingBefore: boolean): Promise<void> {
     const gone = nothingBefore || (await foundNothing(this.#folderAt(root)));
     if (!gone && !this.#letGo(root)) this.#failed.set(root, this.#now());
-  }
-
-  /** Watches the registry `folder`, spare, with the folders it follows now (`registryFolders` on Linux); one the watch refuses is let go. */
-  #followRegistry(folder: string): void {
-    const folders = this.#byFolder ? registryFolders(folder) : [""];
-    if (this.#watch!.watch(folder, folders, true)) this.#registries.set(folder, folders);
-    else this.#registries.delete(folder);
-  }
-
-  /**
-   * A notice of a registry folder: once its watch ended, it is watched again at the next `watchRegistry`; on Linux an
-   * entry that came or went, or a notice that lost its paths, has the watch follow the entries there now.
-   */
-  #registryNotice(notice: TreeNotice): void {
-    if (notice.ended) this.#registries.delete(notice.root);
-    else if (this.#byFolder && (notice.lost || notice.renamed.some(path => !path.includes("/")))) this.#followRegistry(notice.root);
-    if (registryCounts(notice)) this.#noticed.add(notice.root);
   }
 
   /**
@@ -475,10 +397,6 @@ export class WorktreeNotices {
   }
 
   #notice(notice: TreeNotice): void {
-    if (this.#registries.has(notice.root)) {
-      this.#registryNotice(notice);
-      return;
-    }
     const watched = this.#watched.get(notice.root);
     if (watched === undefined) return;
     // The watch let go (the worktree or a folder above it moved or went, a watch error): read it whole, and watch it
@@ -521,22 +439,15 @@ function mergedNotice(queued: TreeNotice | undefined, notice: TreeNotice): TreeN
   return { root: notice.root, changed, renamed, lost: false, ended };
 }
 
-/** What one user of a `SharedTreeWatch` asked of a root: the folders it follows, and whether it watches the root spare. */
-interface Asked {
-  readonly folders: readonly string[];
-  readonly spare: boolean;
-}
-
 /**
  * One engine `TreeWatch` shared by the walks of every repository of an engine service (`RepositoryWorktreeWalks`):
  * each walk watches through a user of its own and takes only the notices of the roots it watches. A root several users
- * watch is watched once, with every folder any of them follows, spare while each of them watches it spare, until the
- * last lets go of it.
+ * watch is watched once, with every folder any of them follows, until the last lets go of it.
  */
 export class SharedTreeWatch {
   readonly #watch: TreeWatch;
-  /** By root, what each user watching it asked. */
-  readonly #roots = new Map<string, Map<object, Asked>>();
+  /** By root, the folders each user watching it follows. */
+  readonly #roots = new Map<string, Map<object, readonly string[]>>();
   /**
    * By user, the notices taken from the watch for it and not yet taken by it, one per root as the engine's take hands
    * them: a walk that takes them rarely holds no more than the engine would. A user that watches nothing and has taken
@@ -554,13 +465,13 @@ export class SharedTreeWatch {
   /**
    * A `TreeWatch` for one walk; closing it lets go of every root it watches. `flagsOnly`: the user reads only whether a
    * root's notices were lost or its watch ended, so it is queued no paths, and nothing for a root whose notices only
-   * name entries: the daemon's places (`FolderPlaces`) take every root's notices after each walk.
+   * name entries: the daemon's places (`FolderPlaces`), which take the notices only as they look a folder up.
    */
   user(options: { readonly flagsOnly?: boolean } = {}): TreeWatch {
     const user = {};
     if (options.flagsOnly === true) this.#flagsOnly.add(user);
     return {
-      watch: (root, folders, spare) => this.#watchFor(user, root, { folders, spare: spare === true }),
+      watch: (root, folders) => this.#watchFor(user, root, folders),
       unwatch: root => this.#unwatchFor(user, root),
       take: () => this.#takeFor(user),
       close: () => this.#closeFor(user),
@@ -576,10 +487,10 @@ export class SharedTreeWatch {
     this.#watch.close();
   }
 
-  #watchFor(user: object, root: string, asked: Asked): boolean {
+  #watchFor(user: object, root: string, folders: readonly string[]): boolean {
     if (this.#closed) return false;
-    const users = this.#roots.get(root) ?? new Map<object, Asked>();
-    users.set(user, asked);
+    const users = this.#roots.get(root) ?? new Map<object, readonly string[]>();
+    users.set(user, folders);
     this.#roots.set(root, users);
     if (this.#engineWatch(root, users)) {
       if (!this.#queues.has(user)) this.#queues.set(user, new Map());
@@ -602,7 +513,7 @@ export class SharedTreeWatch {
   }
 
   /** Watches `root` with the folders of the `users` left on it, or lets go of it when none is. */
-  #release(root: string, users: ReadonlyMap<object, Asked>): void {
+  #release(root: string, users: ReadonlyMap<object, readonly string[]>): void {
     if (users.size > 0) {
       this.#watchLeft(root, users);
       return;
@@ -615,16 +526,16 @@ export class SharedTreeWatch {
    * Watches `root` with the folders of the `users` left on it; true when the engine holds it. When it refuses, it let go
    * of the root and of its notices: no user holds the root any more, and each is told its watch ended.
    */
-  #watchLeft(root: string, users: ReadonlyMap<object, Asked>): boolean {
+  #watchLeft(root: string, users: ReadonlyMap<object, readonly string[]>): boolean {
     if (this.#engineWatch(root, users)) return true;
     this.#roots.delete(root);
     this.#queue(users.keys(), lostNotice(root, true));
     return false;
   }
 
-  /** Watches `root` with every folder its `users` follow, spare while each of them watches it spare. */
-  #engineWatch(root: string, users: ReadonlyMap<object, Asked>): boolean {
-    return this.#watch.watch(root, unionOf(users), [...users.values()].every(asked => asked.spare));
+  /** Watches `root` with every folder its `users` follow. */
+  #engineWatch(root: string, users: ReadonlyMap<object, readonly string[]>): boolean {
+    return this.#watch.watch(root, unionOf(users));
   }
 
   /**
@@ -669,8 +580,8 @@ export class SharedTreeWatch {
 }
 
 /** Every folder any user watches a root with. */
-function unionOf(users: ReadonlyMap<object, Asked>): string[] {
-  return [...new Set([...users.values()].flatMap(asked => asked.folders))];
+function unionOf(users: ReadonlyMap<object, readonly string[]>): string[] {
+  return [...new Set([...users.values()].flat())];
 }
 
 /** A notice that `root`'s queued notices were lost, and with `ended` that its watch ended. */

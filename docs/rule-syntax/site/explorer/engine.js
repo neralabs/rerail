@@ -154,19 +154,17 @@ export function nest(flat) {
   return root;
 }
 
-// A rule run as the explorer shows it: the rule (with its part files) beside its includes in /lib, the sources under
-// /w/src, outputs under /w/out and the run's profile under /w/prof; then the program it ran, flattened (kept while
-// the rule's files are the same: the library does not change under a page).
+// A rule run as the explorer shows it: the rule (with its part files, and the tables it includes from lib/ beside it,
+// as the pack lays them out: "lib/<table>.rerail") beside its includes in /lib, the sources under /w/src, outputs under
+// /w/out and the run's profile under /w/prof; then the program it ran, flattened (kept while the rule's files are the
+// same: the library does not change under a page).
 export function explore(engine, { id, rr, parts, sources, lib: libFiles, full = false }) {
   if (engine.lib !== libFiles) {
     engine.mount("/lib", nest(libFiles));
     engine.lib = libFiles;
   }
-  const rule = { [`${id}.rerail`]: rr, ...parts };
-  // A few rules include their part files as the repository lays them out ("../packs/python/<id>.<part>.rerail",
-  // from the rule's folder), so the parts are also mounted there.
-  const packs = { python: { ...parts } };
-  engine.mount("/w", { rule, packs, src: sources, out: {}, prof: {} });
+  const rule = nest({ [`${id}.rerail`]: rr, ...parts });
+  engine.mount("/w", { rule, src: sources, out: {}, prof: {} });
   // A full run (`--full`) compiles and evaluates afresh, outside the session, so its profile shows every step.
   const run = engine.command(["logic", `/w/rule/${id}.rerail`, "/w/src", "/w/out", ...(full ? ["--full"] : [])]);
   const key = JSON.stringify([id, rr, parts]);

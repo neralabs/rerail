@@ -38,6 +38,24 @@ function removedMessage(id) {
 /** Keep or switch off pack `id` during the review of a repository not set up yet. */
 export const keepPack = (id, keep) => writes.keepPack(id, keep, keptMessage(id, keep), `Couldn’t turn ${packName(id)} ${keep ? "on" : "off"}`);
 
+/**
+ * Runs again rule `id`, or every rule of the repository, that Rerail turned off because a run of it passed its budget:
+ * at its next check.
+ */
+async function tryAgain(id) {
+  const stored = id === undefined ? undefined : data.rules.get(id);
+  const key = data.repository?.repositoryKey;
+  if ((id !== undefined && !stored) || key === undefined) return;
+  const what = stored === undefined ? "These rules" : titleOf(stored);
+  try {
+    await send("POST", "/api/repository/rules/try-again", { repository: key, ...(id === undefined ? {} : { ruleId: id }) });
+    toast(`${what} ${stored === undefined ? "run" : "runs"} again at the next check.`);
+  } catch (error) {
+    toast(failed(`Couldn’t run ${stored === undefined ? "these rules" : what} again`, error));
+  }
+  await refreshNow();
+}
+
 /** Start or stop every checkout of a repository (people only; it clears each checkout's own value). */
 async function setRepository(key, verb) {
   // Settings lists every repository, so the one acted on is named from that list, not from the repository shown.
@@ -53,21 +71,6 @@ async function setRepository(key, verb) {
   await refreshNow();
 }
 
-/**
- * Approve `subject` (the rule by its id, or the pack by package name, at the digest this page read), for this worktree
- * when the page names one, where its own rules are read. Content that changed since is refused, and the page reloads.
- */
-async function approveContent(subject) {
-  const checkout = ui.scope?.checkout;
-  try {
-    await send("POST", "/api/rule-approvals", { ...subject, ...(checkout === undefined ? {} : { checkout }) });
-    toast(`${subject.id} is approved: it runs in the mode it is set to from the coding agent’s next turn.`);
-  } catch (error) {
-    toast(failed(`Couldn’t approve ${subject.id}`, error));
-  }
-  await refreshNow();
-}
-
 export const commonActions = {
   /** `data-i` is a view's hash (`routes.js`): "overview", "pack/<id>", "packs", "create", "history"… */
   nav: hash => { const route = parseRoute(hash); if (route.view !== null) go(route); },
@@ -75,6 +78,8 @@ export const commonActions = {
   viewpack: id => openPack(id),
   close: () => closePanel(),
   toggle: id => toggleRule(id),
+  tryagain: id => tryAgain(id),
+  tryagainall: () => tryAgain(undefined),
   // During the review of a repository not set up yet, Add and Remove are the review's switch.
   addpack: id => (reviewing() ? keepPack(id, true) : writes.addPacks([id], `${packName(id)} added. ${addedRulesText(packById(id))}`, `Couldn’t add ${packName(id)}`)),
   removepack: id => {
@@ -94,6 +99,4 @@ export const commonActions = {
   repostop: key => setRepository(key, "stop"),
   /** The Undo on a deleted rule's toast. */
   ruleundo: id => restoreRule(id),
-  /** Approve a rule's or pack's content as this page read it (`data-kind`, `data-digest`): it then runs in its mode. */
-  approve: (id, element) => approveContent({ kind: element.dataset.kind, id, digest: element.dataset.digest }),
 };

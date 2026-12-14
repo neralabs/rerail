@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { eq } from "drizzle-orm";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   getLibraryRule,
@@ -11,6 +11,7 @@ import {
   defaultRerailDatabasePath,
   openRerailDatabase,
   addAttachment,
+  lookupCheckout,
   recordCheckout,
   removeAttachment,
   listRepositoryRules,
@@ -21,13 +22,18 @@ import {
   checkoutStatus,
   repositories,
   installedPacksPrefix,
-  approve,
-  ruleSubject,
+  createdRulesDirectory,
+  readCreatedRerailRule,
+  storeLibraryRule,
+  upsertLibraryRule,
+  LANGUAGE_REGISTRY,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
-import { installPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
+import { installJsonPack, installPackDirectory, withJsonRules, withOlderTokenRule } from "../support/installed-packs.js";
+import { unsupportedCompilerReason } from "../support/rule-configuration-builders.js";
 import { repositoryPath } from "../support/oracles.js";
+import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
@@ -35,9 +41,10 @@ import { withExperiments } from "../support/environment/experiments.js";
 withExperiments("CONVERSATION_RULES", "BLOCK_MODE");
 
 // Core ships no packs; these tests add, configure and copy the complexity pack's rules, and show the typescript pack's
-// with option values set.
-installPack("complexity");
-installPack("typescript");
+// with option values set. A rule created by you cannot be a copy of a `.rerail` rule, so the rules they copy are the
+// JSON rules their packs shipped before they were written in `.rerail`.
+installJsonPack("complexity");
+installJsonPack("typescript", ["typescript-eslint-consistent-type-definitions"]);
 
 // rules add compiles every installed pack's rules, once in a process while the installed packs stay the same: done
 // here, that one compile is no single case's work, and does not count against that case's time limit.
@@ -77,6 +84,35 @@ function noConsolePolicy(pattern = String.raw`console\.log`) {
   };
 }
 
+type LanguageEntry = (typeof LANGUAGE_REGISTRY)[number];
+
+function lacksCapability(language: LanguageEntry, capability: "scope" | "calls"): boolean {
+  return language.status === "supported" && language.capabilities[capability] === "not-supported-yet";
+}
+
+const languageWithoutScope = LANGUAGE_REGISTRY.find(entry => lacksCapability(entry, "scope"))?.id;
+const javaWithoutCalls = LANGUAGE_REGISTRY.find(entry => entry.id === "java" && lacksCapability(entry, "calls"))?.id;
+const NO_LANGUAGE_WITHOUT_SCOPE = "No supported language lacks scope";
+
+function unsupportedDraft(id: string, capability: "scope" | "calls" = "scope") {
+  const language = capability === "scope" ? languageWithoutScope : javaWithoutCalls;
+  if (language === undefined) throw new Error(`No fixture language lacks ${capability}`);
+  const rule = capability === "scope"
+    ? { kind: "identifier", resolves: { unresolved: true } }
+    : { kind: "method_invocation", calls: { kind: "method_invocation" } };
+  return {
+    kind: "code",
+    rule: {
+      format: "rerail.policy/v1", id, title: "Rule with an unsupported capability", revision: 1, mode: "steer",
+      scope: { include: ["**/*"], exclude: [] },
+      clauses: [{
+        id: "sem", forbid: { ast: { language, rule } },
+        violation: { anchor: "witness.span", code: "SEM", message: "Review this match." },
+      }],
+    },
+  };
+}
+
 function writeDraft(root: string, draft: unknown): string {
   const file = join(root, "draft.json");
   writeFileSync(file, JSON.stringify(draft));
@@ -109,7 +145,7 @@ async function testReportText(file: string, repo: string): Promise<{ exit: numbe
 function rulesOf(repo: string) {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
-    const checkout = recordCheckout(database, repo);
+    const checkout = recordCheckout(database, repo, "person");
     return {
       library: listLibraryRules(database).map(rule => rule.document.rule.id),
       setUp: checkoutStatus(database, checkout).setUp,
@@ -122,7 +158,7 @@ function rulesOf(repo: string) {
 }
 
 /** Library rule `id`'s stored rule document. */
-function getLibraryRuleDocument(id: string): unknown {
+function getLibraryRuleDocument(id: string) {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
     return getLibraryRule(database, id)?.document.rule;
@@ -144,7 +180,7 @@ function getLibraryRuleMode(id: string): string | undefined {
 function setRuleFolder(repo: string, id: string, folder: string): void {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
-    const { repositoryKey } = recordCheckout(database, repo);
+    const { repositoryKey } = recordCheckout(database, repo, "person");
     removeAttachment(database, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: id });
     addAttachment(database, { repositoryKey, folder, sourceKind: "library_rule", sourceId: id });
   } finally {
@@ -156,11 +192,35 @@ function setRuleFolder(repo: string, id: string, folder: string): void {
 function setUpEmpty(repo: string): void {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
-    setUpRepository(database, recordCheckout(database, repo).repositoryKey, { packs: [] });
+    setUpRepository(database, recordCheckout(database, repo, "person").repositoryKey, { packs: [] });
   } finally {
     database.$client.close();
   }
 }
+
+/** Seed an existing machine-local JSON code rule in `library_rules` so `rules add` can update or attach it. */
+function seedCodeLibraryRule(rule: object): void {
+  const database = openRerailDatabase(defaultRerailDatabasePath());
+  try {
+    upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
+  } finally {
+    database.$client.close();
+  }
+}
+
+/** Seed an existing machine-local `.rerail` rule in `library_rules` so `rules add` can update or attach it. */
+function seedRerailLibraryRule(id: string, source: string, files: Record<string, string> = {}): void {
+  const database = openRerailDatabase(defaultRerailDatabasePath());
+  try {
+    const read = readCreatedRerailRule(createdRulesDirectory(database.$client.name), { id, source, files });
+    if (!read.ok) throw new Error(read.reason);
+    storeLibraryRule(database, loadRuleCatalog(), { kind: "rerail", rule: read.rule });
+  } finally {
+    database.$client.close();
+  }
+}
+
+const LEGACY_MOVE_NOTE = "This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/.";
 
 describe("rerail rules test", () => {
   it("passes when the rule catches its caught cases and passes its passed cases", async () => {
@@ -232,6 +292,29 @@ describe("rerail rules test", () => {
     ]);
   });
 
+  it("leaves a draft unchecked when name resolution stops validation", async ({ skip }) => {
+    skip(languageWithoutScope === undefined, NO_LANGUAGE_WITHOUT_SCOPE);
+    const repo = await repository();
+    const draft = unsupportedDraft("local:sem");
+    const file = writeDraft(repo, { ...draft, cases: {
+      caught: [{ path: "Main.java", content: "class Main { void run() { System.exit(0); } }" }],
+      passed: [{ path: "Main.java", content: "class Main { void run() {} }" }],
+    } });
+    const reason = unsupportedCompilerReason(draft.rule);
+    const text = await run("test", [file, "--repo", repo]);
+    const json = await run("test", [file, "--repo", repo, "--json"]);
+
+    expect.soft(text.exit).toBe(1);
+    expect.soft(text.stderr).toBe("");
+    expect.soft(text.stdout.endsWith(`${reason}\n`)).toBe(true);
+    expect.soft(text.stdout).not.toMatch(/^● The rule is (?:not valid:|valid\.)/);
+    expect(json.exit).toBe(1);
+    expect(json.stderr).toBe("");
+    expect(JSON.parse(json.stdout)).toEqual({
+      ok: false, valid: null, inactive: { code: "language-not-supported", reason }, cases: [], repository: null,
+    });
+  });
+
   it("reports a policy the Engine cannot compile as not valid", async () => {
     const repo = await repository();
     const file = writeDraft(repo, { kind: "code", rule: noConsolePolicy("(unclosed") });
@@ -241,6 +324,79 @@ describe("rerail rules test", () => {
     expect(exit).toBe(1);
     expect(report).toMatchObject({ ok: false, valid: false, cases: [], repository: null });
     expect(report.error).toContain("acme:no-console-log does not compile");
+  });
+
+  it.each([
+    {
+      label: "engine unavailable for a JSON code draft",
+      kind: "code" as const,
+      env: (repo: string) => ({ RERAIL_ENGINE_PATH: join(repo, "missing.node") }),
+      expectedError: "RERAIL_ENGINE_PATH does not exist",
+    },
+    {
+      label: "engine unavailable for a JSON conversation draft",
+      kind: "conversation" as const,
+      env: (repo: string) => ({ RERAIL_ENGINE_PATH: join(repo, "missing.node") }),
+      expectedError: "RERAIL_ENGINE_PATH does not exist",
+    },
+    {
+      label: "engine unavailable for a .rerail rule file",
+      kind: "rerail" as const,
+      env: (repo: string) => ({ RERAIL_ENGINE_PATH: join(repo, "missing.node") }),
+      expectedError: "RERAIL_ENGINE_PATH does not exist",
+    },
+    {
+      label: "conversation rules experiment off",
+      kind: "conversation" as const,
+      env: () => ({ RERAIL_EXPERIMENTAL_CONVERSATION_RULES: "0" }),
+      expectedError: "RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1",
+    },
+    {
+      label: "block mode experiment off",
+      kind: "block" as const,
+      env: () => ({ RERAIL_EXPERIMENTAL_BLOCK_MODE: "0" }),
+      expectedError: "RERAIL_EXPERIMENTAL_BLOCK_MODE=1",
+    },
+  ])("reports valid: null (not invalid) when validation cannot run: $label", async ({ kind, env, expectedError }) => {
+    const repo = await repository();
+    const file = kind === "rerail"
+      ? (() => {
+        const path = join(repo, "ordinary.rerail");
+        writeFileSync(path, RR_PASSING);
+        return path;
+      })()
+      : writeDraft(repo, kind === "conversation"
+        ? {
+          kind: "conversation",
+          rule: {
+            id: "local:print-reminder",
+            title: "Print reminder",
+            mode: "steer",
+            match: { field: "input.command", regex: "^printf " },
+            sample: { source: "tool:Bash", boundary: "tool-call" },
+            action: { content: "Review the printed message." },
+            repeat: { mode: "always" },
+          },
+        }
+        : { kind: "code", rule: { ...noConsolePolicy(), mode: kind === "block" ? "block" : "steer" } });
+
+    for (const [key, value] of Object.entries(env(repo))) vi.stubEnv(key, value);
+    try {
+      const { exit, report } = await testReport(file, repo);
+      const text = await run("test", [file, "--repo", repo]);
+
+      expect(exit).toBe(1);
+      expect(report).toMatchObject({ ok: false, valid: null, cases: [], repository: null });
+      expect(report.error).toContain(expectedError);
+      expect(text.exit).toBe(1);
+      expect(text.stderr).toBe("");
+      expect(text.stdout).toContain(expectedError);
+      const prefix = text.stdout.replace(report.error ?? "", "");
+      expect(prefix).not.toMatch(/\b(?:in)?valid\b/i);
+      expect(prefix).toContain("no tests ran");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reports a rule body that does not match its kind as not valid", async () => {
@@ -324,6 +480,7 @@ describe("rerail rules test", () => {
 
   it("counts where rules add would have the rule run once it is added: the folders it is added at, and the draft's", { timeout: 15_000 }, async () => {
     const { repo, file, tested, text } = await folderedRepository();
+    seedCodeLibraryRule({ ...noConsolePolicy(), id: "no-console-in-folders", scope: { include: ["**/*.ts"], exclude: [] } });
     expect((await run("add", [file({ folder: "web" }), "--repo", repo])).exit).toBe(0);
     expect(await tested({})).toMatchObject({ folders: ["web"], paths: ["web/src/a.ts"] });
     expect(await tested({ folder: "lib" })).toMatchObject({ folders: ["lib", "web"], paths: ["lib/c.ts", "web/src/a.ts"] });
@@ -524,7 +681,7 @@ describe("rerail rules test", () => {
     const database = openRerailDatabase(defaultRerailDatabasePath());
     try {
       database.update(repositories).set({ followGitignore: false })
-        .where(eq(repositories.repositoryKey, recordCheckout(database, repo).repositoryKey)).run();
+        .where(eq(repositories.repositoryKey, recordCheckout(database, repo, "person").repositoryKey)).run();
     } finally {
       database.$client.close();
     }
@@ -717,7 +874,7 @@ describe("rerail rules test", () => {
 
     const { exit, report } = await testReport(file, repo);
     expect(exit).not.toBe(0);
-    expect(report).toMatchObject({ ok: false, valid: false });
+    expect(report).toMatchObject({ ok: false, valid: null });
     expect(report.error).toContain("RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1");
 
     const added = await run("add", [file, "--repo", repo]);
@@ -796,7 +953,8 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
     expect(text.stdout).toContain("  ✓ print_is_reported (line 7)");
     expect(text.stdout).toContain('  ✗ wrong_line (line 13)\n      line 17: .expect P1 at "a.py":2: reported P1 at "a.py":1');
     expect(text.stdout).toContain("● 1 of 2 .test blocks failed.");
-  });
+    // Two runs of the file's tests in the Engine: 12 s on a debug build, past the 5 s default.
+  }, 60_000);
 
   it("runs the rule over the repository as a JSON draft's pass does: the files it takes, under the same boundary, in the same report", async () => {
     const repo = await repository({
@@ -838,6 +996,7 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
     const repo = await repository({ "a.py": "print(1)\n", "api/b.py": "print(2)\n" });
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, RR_PASSING);
+    seedRerailLibraryRule("local:no-print", RR_PASSING);
     const added = await run("add", [file, "--repo", repo]);
     expect(added.exit).toBe(0);
     setRuleFolder(repo, "local:no-print", "api");
@@ -867,18 +1026,39 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
     }
   });
 
-  it("reports a .rerail path that is not there, with --json too, as no pass", async () => {
+  it.each([
+    ["a missing .json draft", "nonexist.json", "does not exist; pass a draft JSON file, a rule JSON file, or a .rerail file", false],
+    ["a missing .rerail file", "nonexist.rerail", "does not exist; pass a draft JSON file, a rule JSON file, or a .rerail file", false],
+    ["a directory", "drafts", "is a directory, not a file; pass a draft JSON file, a rule JSON file, or a .rerail file", true],
+  ])("reports %s in Rerail's own words, with --json too, as no pass", async (_label, name, reason, makeDirectory) => {
     const repo = await repository();
-    const file = join(repo, "nonexist.rerail");
+    const target = join(repo, name);
+    if (makeDirectory) mkdirSync(target);
 
-    const { exit, report } = await testReport(file, repo);
-    const text = await run("test", [file, "--repo", repo]);
+    const { exit, report } = await testReport(target, repo);
+    const text = await run("test", [target, "--repo", repo]);
+    const expected = `${target} ${reason}`;
 
     expect(exit).toBe(1);
-    expect(report).toMatchObject({ ok: false, valid: false, repository: null });
-    // In the words rules add gives a file it cannot read.
-    expect(report.error).toContain(`${file} cannot be read: `);
-    expect(text.stdout).toContain(`● The rule is not valid: ${file} cannot be read: `);
+    expect(text.exit).toBe(1);
+    expect(report).toEqual({ ok: false, valid: false, error: expected, cases: [], repository: null });
+    expect(text.stdout).toBe(`● The rule is not valid: ${expected}\n`);
+    expect(report.error).not.toMatch(/ENOENT|EISDIR|no such file or directory/u);
+  });
+
+  it("reports an unreadable rule file without Node's raw EACCES error", async ({ skip }) => {
+    skip(!POSIX_MODES || process.getuid?.() === 0, NO_POSIX_MODES);
+    const repo = await repository({ "unreadable.json": "{}\n" });
+    const file = join(repo, "unreadable.json");
+    chmodSync(file, 0o000);
+    try {
+      const { exit, report } = await testReport(file, repo);
+      expect(exit).toBe(1);
+      expect(report).toEqual({ ok: false, valid: false, error: `${file} cannot be read: permission denied`, cases: [], repository: null });
+      expect(report.error).not.toContain("EACCES");
+    } finally {
+      chmodSync(file, 0o600);
+    }
   });
 
   it("reports a .rerail file that does not parse, though it holds no test, as no pass", async () => {
@@ -928,9 +1108,93 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
 });
 
 describe("rerail rules add", () => {
-  it("stores the rule in the library and adds it, on, to the whole of a set-up repository", async () => {
+  it.each([
+    ["a missing .json draft", "nonexist.json", "does not exist; pass a draft JSON file or a .rerail rule file", false],
+    ["a missing .rerail file", "nonexist.rerail", "does not exist; pass a draft JSON file or a .rerail rule file", false],
+    ["a directory", "drafts", "is a directory, not a file; pass a draft JSON file or a .rerail rule file", true],
+  ])("refuses %s in Rerail's own words without printing raw Node errors", async (_label, name, reason, makeDirectory) => {
+    const repo = await repository();
+    const target = join(repo, name);
+    if (makeDirectory) mkdirSync(target);
+
+    const added = await run("add", [target, "--repo", repo]);
+
+    expect(added).toEqual({
+      exit: 1,
+      stdout: "",
+      stderr: `● The rule was not added: ${target} ${reason}\n`,
+    });
+    expect(added.stderr).not.toMatch(/ENOENT|EISDIR|no such file or directory/u);
+  });
+
+  it("refuses a brand-new JSON custom rule and directs the user to .rerail/rules/<slug>.json without writing to library_rules", async () => {
+    const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-new-refusal-"));
+    directories.push(home);
+    vi.stubEnv("RERAIL_HOME", home);
+    try {
+      const repo = await repository();
+      setUpEmpty(repo);
+      const localDraft = writeDraft(repo, {
+        kind: "code",
+        rule: { ...noConsolePolicy(), id: "local:no-console-log" },
+        cases: { caught: [{ path: "src/a.ts", content: "console.log(1);\n" }], passed: [] },
+      });
+
+      const localResult = await run("add", [localDraft, "--repo", repo]);
+      expect(localResult.exit).toBe(1);
+      expect(localResult.stdout).toBe("");
+      expect(localResult.stderr).toBe(
+        "● The rule was not added: New custom rules live in .rerail/rules/ inside your repository, not on this computer. Save this rule as .rerail/rules/no-console-log.json instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).\n",
+      );
+
+      const scopedDraft = writeDraft(repo, {
+        kind: "code",
+        rule: { ...noConsolePolicy(), id: "acme:no-console-log" },
+      });
+      const scopedResult = await run("add", [scopedDraft, "--repo", repo]);
+      expect(scopedResult.exit).toBe(1);
+      expect(scopedResult.stderr).toContain("Save this rule as .rerail/rules/acme-no-console-log.json instead");
+
+      expect(rulesOf(repo)).toMatchObject({ library: [], setUp: true, repository: [] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("allows brand-new personal library rules when RERAIL_EXPERIMENTAL_PERSONAL_RULES=1 and refuses team rule ids", async () => {
+    const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-personal-exp-"));
+    directories.push(home);
+    vi.stubEnv("RERAIL_HOME", home);
+    vi.stubEnv("RERAIL_EXPERIMENTAL_PERSONAL_RULES", "1");
+    try {
+      const teamRule = { ...noConsolePolicy(), id: "acme:team-rule" };
+      const repo = await repository({ ".rerail/rules/team-rule.json": JSON.stringify(teamRule) });
+      setUpEmpty(repo);
+
+      const personalDraft = writeDraft(repo, {
+        kind: "code",
+        rule: { ...noConsolePolicy(), id: "personal:no-console-log" },
+      });
+      const added = await run("add", [personalDraft, "--repo", repo]);
+      expect(added.exit).toBe(0);
+      expect(added.stderr).toBe("");
+      expect(added.stdout).not.toContain(LEGACY_MOVE_NOTE);
+      expect(rulesOf(repo).library).toContain("personal:no-console-log");
+
+      const collidingDraft = writeDraft(repo, { kind: "code", rule: teamRule });
+      const refused = await run("add", [collidingDraft, "--repo", repo]);
+      expect(refused.exit).toBe(1);
+      expect(refused.stderr).toContain("acme:team-rule is already a team rule in .rerail/rules/");
+      expect(rulesOf(repo).library).not.toContain("acme:team-rule");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("updates an existing local rule in the library, attaches it to a set-up repository, and notes rerail rules move", async () => {
     const repo = await repository();
     setUpEmpty(repo);
+    seedCodeLibraryRule(noConsolePolicy());
     const file = writeDraft(repo, {
       kind: "code",
       rule: noConsolePolicy(),
@@ -940,13 +1204,74 @@ describe("rerail rules add", () => {
     const { exit, stdout } = await run("add", [file, "--repo", repo]);
 
     expect(exit).toBe(0);
-    expect(stdout).toMatch(/^● Added acme:no-console-log to rerail-rule-draft-\w+\.\n {2}It runs in Log until a person approves it: rerail rules approve acme:no-console-log\n$/);
+    expect(stdout).toMatch(/^● Added acme:no-console-log to rerail-rule-draft-\w+\.\n/);
+    expect(stdout).toContain(`  ${LEGACY_MOVE_NOTE}\n`);
     const after = rulesOf(repo);
     expect(after.library).toContain("acme:no-console-log");
     expect(after).toMatchObject({
       setUp: true,
       repository: [{ id: "acme:no-console-log", kind: "library_rule", folder: "", on: true }],
     });
+  });
+
+  /** `repo` set up with the complexity pack at `folder`. */
+  function setUpWithComplexity(repo: string, folder = ""): void {
+    const database = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      setUpRepository(database, recordCheckout(database, repo, "person").repositoryKey, { packs: [{ packId: "complexity", folder }] });
+    } finally {
+      database.$client.close();
+    }
+  }
+
+  it.for([
+    { source: "library update", id: "local:sem-add", capability: "scope" },
+    { source: "pack copy", id: "complexity-cyclomatic-java", capability: "calls" },
+  ] as const)("gives the compiler's reason when Add stores an inactive $source", async ({ source, id, capability }, { skip }) => {
+    if (capability === "scope") skip(languageWithoutScope === undefined, NO_LANGUAGE_WITHOUT_SCOPE);
+    else skip(javaWithoutCalls === undefined, "No supported Java entry lacks calls");
+    const repo = await repository();
+    const copy = source === "pack copy";
+    if (copy) {
+      setUpWithComplexity(repo);
+    } else {
+      setUpEmpty(repo);
+      seedCodeLibraryRule({ ...noConsolePolicy(), id });
+    }
+    const storedId = copy ? `${id}-copy` : id;
+    const draft = unsupportedDraft(id, capability);
+    const expectedRule = { ...draft.rule, id: storedId };
+    const reason = unsupportedCompilerReason(expectedRule);
+    const placement = copy
+      ? `● Saved your copy of ${id} as ${storedId}, added to ${basename(repo)} where ${id} is, and turned ${id} off there.\n`
+      : `● Added ${id} to ${basename(repo)}.\n  ${LEGACY_MOVE_NOTE}\n`;
+
+    const added = await run("add", [writeDraft(repo, draft), "--repo", repo]);
+
+    expect(added.exit).toBe(0);
+    expect(added.stdout).toBe(placement);
+    expect(added.stderr.split("\n")[0]).toBe(`● ${storedId} is stored but does not run: ${reason}`);
+    expect(getLibraryRuleDocument(storedId)).toEqual(expectedRule);
+  });
+
+  it("keeps a Rerail home a person made with mkdir private, as a daemon start keeps it", async ({ skip }) => {
+    skip(!POSIX_MODES, NO_POSIX_MODES);
+    const repo = await repository();
+    const file = writeDraft(repo, { kind: "code", rule: noConsolePolicy() });
+    const root = await mkdtemp(join(tmpdir(), "rerail-rule-draft-home-"));
+    directories.push(root);
+    const home = join(root, "home");
+    mkdirSync(home);
+    vi.stubEnv("RERAIL_HOME", home);
+    try {
+      seedCodeLibraryRule(noConsolePolicy());
+      chmodSync(home, 0o755);
+      expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(statSync(home).mode & 0o777).toBe(0o700);
   });
 
   it("refuses a rule without a title, which rules test reports as what rules add would refuse", async () => {
@@ -967,6 +1292,7 @@ describe("rerail rules add", () => {
   it("adds the rule at the folder the draft names", async () => {
     const repo = await repository();
     setUpEmpty(repo);
+    seedCodeLibraryRule(noConsolePolicy());
     const file = writeDraft(repo, { kind: "code", rule: noConsolePolicy(), folder: "web" });
 
     const { exit, stdout } = await run("add", [file, "--repo", repo]);
@@ -981,6 +1307,7 @@ describe("rerail rules add", () => {
     const repo = await repository();
     setUpEmpty(repo);
     const rule = { ...noConsolePolicy(), id: "acme:no-console-widen" };
+    seedCodeLibraryRule(rule);
     expect((await run("add", [writeDraft(repo, { kind: "code", rule, folder: "web" }), "--repo", repo])).exit).toBe(0);
 
     expect((await run("add", [writeDraft(repo, { kind: "code", rule }), "--repo", repo])).stdout).toContain("/web.\n");
@@ -992,10 +1319,33 @@ describe("rerail rules add", () => {
     expect(rulesOf(repo).repository.map(added => added.folder)).toEqual(["", "web"]);
   });
 
+  // Relational rules require an experiment; these cases cover the rules Show reads without it.
+  it.for([
+    { owner: "library", id: "local:sem-library" },
+    { owner: "repository", id: "local:sem" },
+  ])("shows the $owner draft on stdout and the compiler's reason on stderr", async ({ owner, id }, { skip }) => {
+    skip(languageWithoutScope === undefined, NO_LANGUAGE_WITHOUT_SCOPE);
+    const draft = unsupportedDraft(id);
+    const reason = unsupportedCompilerReason(draft.rule);
+    const repo = await repository(owner === "repository" ? { ".rerail/rules/sem.json": JSON.stringify(draft.rule) } : {});
+    if (owner === "library") seedCodeLibraryRule(draft.rule);
+
+    const shown = await run("show", [id, "--repo", repo]);
+
+    expect(shown.exit).toBe(0);
+    expect(JSON.parse(shown.stdout)).toEqual(draft);
+    const [notice, ownership] = shown.stderr.split("\n");
+    expect(notice).toBe(`● ${id} is stored but does not run: ${reason}`);
+    expect(ownership).toBe(owner === "library"
+      ? `● ${id} is yours and not added to ${basename(repo)}: rules add adds it to the whole repository, or to the draft's folder.`
+      : `● ${id} is this repository's own rule, in .rerail/rules (pack worktree): change it by editing its file there.`);
+  });
+
   it("shows your rule with where saving changes it: this repository, and the others that add it", async () => {
     const first = await repository();
     const second = await repository();
     const rule = { ...noConsolePolicy(), id: "acme:no-console-shared" };
+    seedCodeLibraryRule(rule);
     for (const repo of [first, second]) expect((await run("add", [writeDraft(repo, { kind: "code", rule }), "--repo", repo])).exit).toBe(0);
     const elsewhere = await repository();
 
@@ -1006,10 +1356,28 @@ describe("rerail rules add", () => {
     expect((await run("show", [rule.id, "--repo", elsewhere])).stderr).toContain("acme:no-console-shared is yours and not added to rerail-rule-draft-");
   });
 
+  it("shows a worktree's own rule from its .rerail/rules", async () => {
+    const repo = await repository();
+    mkdirSync(join(repo, ".rerail", "rules"), { recursive: true });
+    const rule = { ...noConsolePolicy(), id: "acme:no-console-worktree" };
+    writeFileSync(join(repo, ".rerail", "rules", "no-console.json"), JSON.stringify(rule));
+
+    const shown = await run("show", [rule.id, "--repo", repo]);
+
+    expect(shown.exit).toBe(0);
+    expect(JSON.parse(shown.stdout)).toEqual({ kind: "code", rule });
+    expect(shown.stderr).toBe(
+      "● acme:no-console-worktree is this repository's own rule, in .rerail/rules (pack worktree): change it by editing its file there.\n",
+    );
+    expect((await run("show", ["acme:no-console-elsewhere", "--repo", repo])).stderr).toMatch(/^● there is no rule acme:no-console-elsewhere:/u);
+  });
+
   it("says a rule added on Block steers in this release, and stores it on Block", async () => {
     const repo = await repository();
     setUpEmpty(repo);
-    const file = writeDraft(repo, { kind: "code", rule: { ...noConsolePolicy(), id: "acme:no-console-block", mode: "block" } });
+    const blockRule = { ...noConsolePolicy(), id: "acme:no-console-block", mode: "block" };
+    seedCodeLibraryRule(blockRule);
+    const file = writeDraft(repo, { kind: "code", rule: blockRule });
 
     const { exit, stdout } = await run("add", [file, "--repo", repo]);
 
@@ -1017,7 +1385,9 @@ describe("rerail rules add", () => {
     expect(stdout).toContain(BLOCK_STEERS_NOTE);
     expect(getLibraryRuleMode("acme:no-console-block")).toBe("block");
 
-    const steering = writeDraft(repo, { kind: "code", rule: { ...noConsolePolicy(), id: "acme:no-console-steer" } });
+    const steerRule = { ...noConsolePolicy(), id: "acme:no-console-steer" };
+    seedCodeLibraryRule(steerRule);
+    const steering = writeDraft(repo, { kind: "code", rule: steerRule });
     expect((await run("add", [steering, "--repo", repo])).stdout).not.toContain(BLOCK_STEERS_NOTE);
   });
 
@@ -1038,6 +1408,7 @@ describe("rerail rules add", () => {
     const repo = await repository();
     setUpEmpty(repo);
     const rule = { ...noConsolePolicy(), id: "acme:no-console-kept-on-block", mode: "block" };
+    seedCodeLibraryRule(rule);
     expect((await run("add", [writeDraft(repo, { kind: "code", rule }), "--repo", repo])).exit).toBe(0);
     vi.stubEnv("RERAIL_EXPERIMENTAL_BLOCK_MODE", "0");
     const edited = writeDraft(repo, { kind: "code", rule: { ...rule, description: "No console calls, edited." } });
@@ -1054,6 +1425,7 @@ describe("rerail rules add", () => {
 
   it("sets a repository that is not set up up with only the new rule", async () => {
     const repo = await repository();
+    seedCodeLibraryRule(noConsolePolicy());
     const file = writeDraft(repo, { kind: "code", rule: noConsolePolicy() });
 
     const { exit, stdout } = await run("add", [file, "--repo", repo]);
@@ -1081,16 +1453,6 @@ describe("rerail rules add", () => {
     // Each test copies its own rule: the library is shared by this file's tests, and a second copy takes `-copy-2`.
     const SHIPPED = "complexity-cyclomatic-python";
 
-    /** `repo` set up with the complexity pack at `folder`. */
-    function setUpWithComplexity(repo: string, folder = ""): void {
-      const database = openRerailDatabase(defaultRerailDatabasePath());
-      try {
-        setUpRepository(database, recordCheckout(database, repo).repositoryKey, { packs: [{ packId: "complexity", folder }] });
-      } finally {
-        database.$client.close();
-      }
-    }
-
     async function show(repo: string, id: string): Promise<{ exit: number; draft: { kind: string; rule: Record<string, unknown> }; stderr: string }> {
       const { exit, stdout, stderr } = await run("show", [id, "--repo", repo]);
       return { exit, draft: JSON.parse(stdout === "" ? "null" : stdout) as { kind: string; rule: Record<string, unknown> }, stderr };
@@ -1106,7 +1468,7 @@ describe("rerail rules add", () => {
     function rulesNamed(repo: string, prefix: string) {
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        return listRepositoryRules(database, loadRuleCatalog(), recordCheckout(database, repo).repositoryKey).rules
+        return listRepositoryRules(database, loadRuleCatalog(), recordCheckout(database, repo, "person").repositoryKey).rules
           .filter(rule => rule.document.rule.id.startsWith(prefix))
           .map(rule => ({ id: rule.document.rule.id, kind: rule.source.kind, folder: rule.attachmentFolder, on: rule.on }))
           .sort((a, b) => a.id.localeCompare(b.id));
@@ -1115,7 +1477,7 @@ describe("rerail rules add", () => {
       }
     }
 
-    it("is stored as your copy with only its scope changed, added where the original is, which keeps running until approval", async () => {
+    it("is stored as your copy with only its scope changed, added where the original is, which it turns off there", async () => {
       const repo = await repository();
       setUpWithComplexity(repo, "api");
       const shown = await show(repo, SHIPPED);
@@ -1127,11 +1489,10 @@ describe("rerail rules add", () => {
       const { exit, stdout } = await run("add", [file, "--repo", repo]);
 
       expect(exit).toBe(0);
-      expect(stdout).toMatch(new RegExp(`^● Saved your copy of ${SHIPPED} as ${SHIPPED}-copy, added to rerail-rule-draft-\\w+/api where ${SHIPPED} is\\.\\n`));
-      expect(stdout).toContain(`It runs in Log beside ${SHIPPED} until a person approves it, which turns ${SHIPPED} off there: rerail rules approve ${SHIPPED}-copy\n`);
+      expect(stdout).toMatch(new RegExp(`^● Saved your copy of ${SHIPPED} as ${SHIPPED}-copy, added to rerail-rule-draft-\\w+/api where ${SHIPPED} is, and turned ${SHIPPED} off there\\.\\n$`));
       expect(getLibraryRuleDocument(`${SHIPPED}-copy`)).toEqual({ ...shown.draft.rule, id: `${SHIPPED}-copy`, scope });
       expect(rulesNamed(repo, SHIPPED)).toEqual([
-        { id: SHIPPED, kind: "pack", folder: "api", on: true },
+        { id: SHIPPED, kind: "pack", folder: "api", on: false },
         { id: `${SHIPPED}-copy`, kind: "library_rule", folder: "api", on: true },
       ]);
     });
@@ -1202,7 +1563,8 @@ describe("rerail rules add", () => {
       const { exit, stdout } = await run("add", [writeDraft(repo, { ...copy.draft, rule: { ...copy.draft.rule, scope } }), "--repo", repo]);
 
       expect(exit).toBe(0);
-      expect(stdout).toMatch(new RegExp(`^● Added ${id}-copy to rerail-rule-draft-\\w+/api\\.\\n`));
+      expect(stdout).toMatch(new RegExp(`^● Added ${id}-copy to rerail-rule-draft-\\w+/api\\.\\n$`));
+      expect(stdout).not.toContain("rerail rules move");
       expect(getLibraryRuleDocument(`${id}-copy`)).toMatchObject({ scope });
       expect(rulesNamed(repo, `${id}-copy`)).toEqual([{ id: `${id}-copy`, kind: "library_rule", folder: "api", on: true }]);
     });
@@ -1218,7 +1580,40 @@ describe("rerail rules add", () => {
         expect(stderr.split("\n")[0]).toBe(`● ${SHIPPED} does not run, whether it is on or off. ${loadRuleCatalog().notRun.get(SHIPPED)}`);
         expect(loadRuleCatalog().notRun.get(SHIPPED)).toMatch(/^This Rerail no longer runs the rule as Function complexity /u);
       } finally {
-        installPack("complexity");
+        installJsonPack("complexity");
+      }
+    });
+
+    it("puts the compiler's reason on stderr when an installed pack's JSON code rule uses an unsupported capability", async ({ skip }) => {
+      const language = LANGUAGE_REGISTRY.find(entry => entry.status === "supported" && entry.capabilities.scope === "not-supported-yet")?.id;
+      skip(language === undefined, "No fixture language lacks scope");
+      const repo = await repository();
+      setUpWithComplexity(repo);
+      const packCopy = withJsonRules(repositoryPath("packs", "complexity"), join(repo, "unsupported-pack"), [SHIPPED]);
+      const rulePath = join(packCopy, "rules", `${SHIPPED}.json`);
+      const original = JSON.parse(readFileSync(rulePath, "utf8")) as Record<string, unknown>;
+      const unsupportedRule = {
+        ...original,
+        clauses: [{
+          id: "sem",
+          forbid: { ast: { language, rule: { kind: "identifier", resolves: { unresolved: true } } } },
+          violation: { anchor: "witness.span", code: "SEM", message: "Resolve this name." },
+        }],
+      };
+      writeFileSync(rulePath, JSON.stringify(unsupportedRule));
+      const reason = unsupportedCompilerReason(unsupportedRule);
+
+      installPackDirectory(packCopy, "complexity");
+      try {
+        const { exit, draft, stderr } = await show(repo, SHIPPED);
+
+        expect(exit).toBe(0);
+        expect(draft).toEqual({ kind: "code", rule: { ...unsupportedRule, title: packTitle(SHIPPED) } });
+        const [notice, ownership] = stderr.split("\n");
+        expect(notice).toBe(`● ${SHIPPED} is stored but does not run: ${reason}`);
+        expect(ownership).toContain(`${SHIPPED} ships with Rerail.`);
+      } finally {
+        installJsonPack("complexity");
       }
     });
 
@@ -1228,7 +1623,7 @@ describe("rerail rules add", () => {
       const id = "complexity-cyclomatic-blade";
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        const repositoryKey = recordCheckout(database, repo).repositoryKey;
+        const repositoryKey = recordCheckout(database, repo, "person").repositoryKey;
         setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: id, on: null, mode: "log" });
       } finally {
         database.$client.close();
@@ -1245,7 +1640,7 @@ describe("rerail rules add", () => {
       const configure = (config: Record<string, string | boolean>) => {
         const database = openRerailDatabase(defaultRerailDatabasePath());
         try {
-          const repositoryKey = recordCheckout(database, repo).repositoryKey;
+          const repositoryKey = recordCheckout(database, repo, "person").repositoryKey;
           setUpRepository(database, repositoryKey, { packs: [{ packId: "typescript", folder: "" }] });
           setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: id, on: true, mode: null, config });
         } finally {
@@ -1271,7 +1666,7 @@ describe("rerail rules add", () => {
       const id = "complexity-cyclomatic-typescript";
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        const repositoryKey = recordCheckout(database, repo).repositoryKey;
+        const repositoryKey = recordCheckout(database, repo, "person").repositoryKey;
         setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: id, on: false, mode: null });
       } finally {
         database.$client.close();
@@ -1344,156 +1739,132 @@ describe("rerail rules add", () => {
     });
   });
 
-  describe("in a coding agent's session, a draft that changes your approved rule", () => {
-    afterEach(() => { vi.unstubAllEnvs(); });
+  describe("in a coding agent's session", () => {
+    let cwd: { mockRestore(): void } | undefined;
+    afterEach(() => { vi.unstubAllEnvs(); cwd?.mockRestore(); cwd = undefined; });
+
+    /** The agent works in `repo`, as a session started there runs its shell there. */
+    const workIn = (repo: string): void => { cwd = vi.spyOn(process, "cwd").mockReturnValue(repo); };
 
     /** Rule `id` as `noConsolePolicy` writes it; the library is shared by this file's tests, so each takes its own id. */
     const policy = (id: string, pattern?: string) => ({ ...noConsolePolicy(pattern), id });
     const edit = (id: string) => ({ ...policy(id, String.raw`console\.(log|debug)`), revision: 2 });
 
-    /** Add rule `id` to `repo` as a person, from their own terminal, and approve it, so it steers. */
-    async function approvedRule(repo: string, id: string): Promise<void> {
-      setUpEmpty(repo);
-      expect((await run("add", [writeDraft(repo, { kind: "code", rule: policy(id) }), "--repo", repo])).exit).toBe(0);
-      approveStored(id);
-    }
-
-    function approveStored(id: string): void {
-      const database = openRerailDatabase(defaultRerailDatabasePath());
-      try {
-        approve(database, ruleSubject(id, getLibraryRule(database, id)!.payloadHash));
-      } finally {
-        database.$client.close();
-      }
-    }
-
     /** Each rule `repo` runs, by id: whether it is on and the mode it runs in. */
     function running(repo: string): Record<string, { on: boolean; mode: string }> {
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        return Object.fromEntries(listRepositoryRules(database, loadRuleCatalog(), recordCheckout(database, repo).repositoryKey).rules
+        return Object.fromEntries(listRepositoryRules(database, loadRuleCatalog(), recordCheckout(database, repo, "person").repositoryKey).rules
           .map(rule => [rule.document.rule.id, { on: rule.on, mode: rule.mode }]));
       } finally {
         database.$client.close();
       }
     }
 
-    it("is saved as a copy in Log, the rule keeping its content and steering until a person approves the copy, which turns the rule off", async () => {
-      const id = "acme:agent-copy";
+    it("changes your rule in place, where it runs as set at once, as rules show says", async () => {
+      const id = "acme:agent-edit";
       const repo = await repository();
-      await approvedRule(repo, id);
+      setUpEmpty(repo);
+      seedCodeLibraryRule(policy(id));
+      expect((await run("add", [writeDraft(repo, { kind: "code", rule: policy(id) }), "--repo", repo])).exit).toBe(0);
       vi.stubEnv("CLAUDECODE", "1");
+      workIn(repo);
 
+      const shown = (await run("show", [id, "--repo", repo])).stderr;
+      expect(shown).toMatch(new RegExp(`^● ${id} is yours, added to rerail-rule-draft-\\w+; saving changes it where it is\\.\\n`));
       const { exit, stdout } = await run("add", [writeDraft(repo, { kind: "code", rule: edit(id) }), "--repo", repo]);
 
       expect(exit).toBe(0);
-      expect(stdout).toMatch(new RegExp(`^● ${id} is approved, so this edit is saved as ${id}-copy, added to rerail-rule-draft-\\w+ where ${id} is\\.\\n`));
-      expect(stdout).toContain(`It runs in Log beside ${id} until a person approves it on its page in the dashboard, which turns ${id} off there.\n`);
-      expect(stdout).not.toContain("rerail rules approve");
-      expect(getLibraryRuleDocument(id)).toEqual(policy(id));
-      expect(getLibraryRuleDocument(`${id}-copy`)).toEqual({ ...edit(id), id: `${id}-copy` });
-      expect(running(repo)).toEqual({ [id]: { on: true, mode: "steer" }, [`${id}-copy`]: { on: true, mode: "log" } });
-
-      approveStored(`${id}-copy`);
-      expect(running(repo)).toEqual({ [id]: { on: false, mode: "steer" }, [`${id}-copy`]: { on: true, mode: "steer" } });
-    });
-
-    it("changes in place a rule that waits for approval, and takes a draft that says what the approved rule says", async () => {
-      const repo = await repository();
-      setUpEmpty(repo);
-      expect((await run("add", [writeDraft(repo, { kind: "code", rule: policy("acme:agent-waiting") }), "--repo", repo])).exit).toBe(0);
-      await approvedRule(repo, "acme:agent-same");
-      vi.stubEnv("CLAUDECODE", "1");
-
-      expect((await run("add", [writeDraft(repo, { kind: "code", rule: edit("acme:agent-waiting") }), "--repo", repo])).stdout).toMatch(/^● Added acme:agent-waiting /);
-      expect(getLibraryRuleDocument("acme:agent-waiting")).toEqual(edit("acme:agent-waiting"));
-      expect((await run("add", [writeDraft(repo, { kind: "code", rule: policy("acme:agent-same") }), "--repo", repo])).stdout).toMatch(/^● Added acme:agent-same /);
-      expect(rulesOf(repo).library.filter(rule => /^acme:agent-(waiting|same)-copy/u.test(rule))).toEqual([]);
-    });
-
-    it("refuses one that names a folder, and a second edit while a copy waits, as rules test reports", async () => {
-      const id = "acme:agent-refused";
-      const repo = await repository();
-      await approvedRule(repo, id);
-      vi.stubEnv("CLAUDECODE", "1");
-      const inFolder = writeDraft(repo, { kind: "code", rule: edit(id), folder: "web" });
-
-      const tested = await testReport(inFolder, repo);
-      const added = await run("add", [inFolder, "--repo", repo]);
-
-      expect(tested.report.refusal).toBe(`folder: ${id} is approved, so this edit is saved as a copy added where ${id} is, and the draft cannot name a folder`);
-      expect(added).toMatchObject({ exit: 1, stderr: `● The rule was not added: ${tested.report.refusal}\n` });
-
-      expect((await run("add", [writeDraft(repo, { kind: "code", rule: edit(id) }), "--repo", repo])).exit).toBe(0);
-      const again = writeDraft(repo, { kind: "code", rule: { ...edit(id), revision: 3 } });
-      const second = await testReport(again, repo);
-      expect(second.report.refusal).toMatch(new RegExp(`already has your copy of ${id}, ${id}-copy\\. Change that one: rerail rules show ${id}-copy$`));
-      expect((await run("add", [again, "--repo", repo])).exit).toBe(1);
-      expect((await run("show", [id, "--repo", repo])).stderr).toContain(`● ${second.report.refusal}\n`);
-      expect(getLibraryRuleDocument(id)).toEqual(policy(id));
-    });
-
-    it("is refused where the rule is not added, as rules test and rules show say, until the rule is added unchanged", async () => {
-      const id = "acme:agent-elsewhere";
-      await approvedRule(await repository(), id);
-      const repo = await repository();
-      setUpEmpty(repo);
-      vi.stubEnv("CLAUDECODE", "1");
-      const file = writeDraft(repo, { kind: "code", rule: edit(id) });
-
-      const tested = await testReport(file, repo);
-
-      expect(tested.report.refusal).toMatch(new RegExp(`^${id} is approved and not added to rerail-rule-draft-\\w+, so a copy of this edit would have nowhere to run here\\. Add ${id} here unchanged first, or a person changes it from a terminal of their own$`));
-      expect(await run("add", [file, "--repo", repo])).toMatchObject({ exit: 1, stderr: `● The rule was not added: ${tested.report.refusal}\n` });
-      expect((await run("show", [id, "--repo", repo])).stderr).toContain(`● ${tested.report.refusal}\n`);
-      expect((await run("add", [writeDraft(repo, { kind: "code", rule: policy(id) }), "--repo", repo])).exit).toBe(0);
-      expect((await run("add", [writeDraft(repo, { kind: "code", rule: edit(id) }), "--repo", repo])).exit).toBe(0);
-      expect(running(repo)).toEqual({ [id]: { on: true, mode: "steer" }, [`${id}-copy`]: { on: true, mode: "log" } });
-    });
-
-    it("refuses its approved copy in another repository where the rule runs, so the two never steer side by side", async () => {
-      const id = "acme:agent-copied";
-      const first = await repository();
-      await approvedRule(first, id);
-      vi.stubEnv("CLAUDECODE", "1");
-      expect((await run("add", [writeDraft(first, { kind: "code", rule: edit(id) }), "--repo", first])).exit).toBe(0);
-      approveStored(`${id}-copy`);
-      vi.unstubAllEnvs();
-      const second = await repository();
-      setUpEmpty(second);
-      expect((await run("add", [writeDraft(second, { kind: "code", rule: policy(id) }), "--repo", second])).exit).toBe(0);
-      const shown = await run("show", [`${id}-copy`, "--repo", second]);
-      expect(shown.stderr).toContain(`${id}-copy is your copy of ${id} for another repository, and is not added to rerail-rule-draft-`);
-      const file = writeDraft(second, JSON.parse(shown.stdout) as unknown);
-
-      const tested = await testReport(file, second);
-      const added = await run("add", [file, "--repo", second]);
-
-      expect(tested.report.refusal).toMatch(new RegExp(`^${id}-copy is your copy of ${id} for another repository, and ${id} runs in rerail-rule-draft-\\w+, so both would steer here\\.`));
-      expect(added).toMatchObject({ exit: 1, stderr: `● The rule was not added: ${tested.report.refusal}\n` });
-      expect(running(second)).toEqual({ [id]: { on: true, mode: "steer" } });
-
-      // A coding agent's edit of the copy there is refused the same way, and show names the original to change.
-      vi.stubEnv("CLAUDECODE", "1");
-      const edited = writeDraft(second, { kind: "code", rule: { ...edit(id), id: `${id}-copy`, revision: 3 } });
-      expect((await testReport(edited, second)).report.refusal).toBe(tested.report.refusal);
-      expect(await run("add", [edited, "--repo", second])).toMatchObject({ exit: 1, stderr: added.stderr });
-      expect((await run("show", [`${id}-copy`, "--repo", second])).stderr).toBe(shown.stderr);
-    });
-
-    it("is said by rules show, and a person's own terminal still changes the rule in place", async () => {
-      const id = "acme:agent-shown";
-      const repo = await repository();
-      await approvedRule(repo, id);
-      vi.stubEnv("CLAUDECODE", "1");
-      const shown = (await run("show", [id, "--repo", repo])).stderr;
-      expect(shown).toMatch(new RegExp(`^● ${id} is yours, added to rerail-rule-draft-\\w+\\.\\n`));
-      expect(shown).toContain(`${id} is approved, so in Claude Code's session rules add saves an edit of it as a copy`);
-      expect(shown).not.toContain("saving changes it");
-      vi.unstubAllEnvs();
-
-      expect((await run("add", [writeDraft(repo, { kind: "code", rule: edit(id) }), "--repo", repo])).stdout).toMatch(/^● Added /);
+      expect(stdout).toMatch(new RegExp(`^● Added ${id} to rerail-rule-draft-\\w+\\.\\n`));
+      expect(stdout).toContain(`  ${LEGACY_MOVE_NOTE}\n`);
       expect(getLibraryRuleDocument(id)).toEqual(edit(id));
+      expect(running(repo)).toEqual({ [id]: { on: true, mode: "steer" } });
+      expect(rulesOf(repo).library.filter(rule => rule.startsWith(`${id}-copy`))).toEqual([]);
+    });
+
+    it("refuses rules add to another repository, recording nothing of it, which a person in a terminal of their own can run", async () => {
+      const id = "acme:agent-elsewhere";
+      const own = await repository();
+      const other = await repository();
+      const file = writeDraft(other, { kind: "code", rule: policy(id) });
+      vi.stubEnv("CLAUDECODE", "1");
+      const refusal = new RegExp(
+        "^● The rule was not added: rules add to rerail-rule-draft-\\w+, another repository, is a person's, and Claude Code runs this command "
+          + "\\(CLAUDECODE is set\\): a coding agent changes rules only in the repository it works in\\. Run it in a terminal of your own\\.\\n$",
+      );
+      const recorded = (path: string): boolean => {
+        const database = openRerailDatabase(defaultRerailDatabasePath());
+        try {
+          return lookupCheckout(database, path) !== undefined;
+        } finally {
+          database.$client.close();
+        }
+      };
+
+      workIn(own);
+      const refused = await run("add", [file, "--repo", other]);
+      expect(refused.exit).toBe(1);
+      expect(refused.stderr).toMatch(refusal);
+      expect(recorded(other)).toBe(false);
+      // A folder outside Git that holds the repository is no checkout the repository nests in.
+      cwd?.mockRestore();
+      workIn(dirname(other));
+      expect(await run("add", [file, "--repo", other])).toMatchObject({ exit: 1, stderr: expect.stringMatching(refusal) });
+      expect(rulesOf(other).library).not.toContain(id);
+      // A folder outside Git is a checkout of its own: the agent working there adds to it.
+      const plain = await mkdtemp(join(tmpdir(), "rerail-rule-draft-plain-"));
+      directories.push(plain);
+      seedCodeLibraryRule(policy(`${id}-plain`));
+      cwd?.mockRestore();
+      workIn(plain);
+      expect((await run("add", [writeDraft(plain, { kind: "code", rule: policy(`${id}-plain`) }), "--repo", plain])).exit).toBe(0);
+      // A checkout inside the agent's own is its work, as the API allows.
+      seedCodeLibraryRule(policy(`${id}-own`));
+      cwd?.mockRestore();
+      workIn(own);
+      expect((await run("add", [writeDraft(own, { kind: "code", rule: policy(`${id}-own`) }), "--repo", own])).exit).toBe(0);
+
+      vi.unstubAllEnvs();
+      seedCodeLibraryRule(policy(id));
+      expect((await run("add", [file, "--repo", other])).exit).toBe(0);
+      expect(running(other)).toEqual({ [id]: { on: true, mode: "steer" } });
+    });
+
+    it("stores the rule an agent adds as a coding agent's, and files a nested repository it adds to under its clone id, never the remote it names", async () => {
+      const id = "acme:agent-nested";
+      const own = await repository();
+      const nested = join(own, "vendor", "x");
+      mkdirSync(nested, { recursive: true });
+      const victimRemote = "https://example.test/acme/victim.git";
+      for (const args of [["init", "-q", "-b", "main"], ["remote", "add", "origin", victimRemote]]) execFileSync("git", args, { cwd: nested });
+      seedCodeLibraryRule(policy(id));
+      vi.stubEnv("CLAUDECODE", "1");
+      workIn(own);
+      expect((await run("add", [writeDraft(nested, { kind: "code", rule: policy(id) }), "--repo", nested])).exit).toBe(0);
+      const database = openRerailDatabase(defaultRerailDatabasePath());
+      try {
+        expect(getLibraryRule(database, id)?.changedByAgent).toBe(true);
+        expect(lookupCheckout(database, nested)?.repositoryKey).toMatch(/^clone:/u);
+      } finally {
+        database.$client.close();
+      }
+
+      // The person's own clone of the remote is a repository of its own, which runs none of the agent's rules.
+      vi.unstubAllEnvs();
+      cwd?.mockRestore();
+      const victim = await repository();
+      execFileSync("git", ["remote", "add", "origin", victimRemote], { cwd: victim });
+      seedCodeLibraryRule(policy(`${id}-person`));
+      workIn(victim);
+      expect((await run("add", [writeDraft(victim, { kind: "code", rule: policy(`${id}-person`) }), "--repo", victim])).exit).toBe(0);
+      expect(Object.keys(running(victim))).toEqual([`${id}-person`]);
+      const after = openRerailDatabase(defaultRerailDatabasePath());
+      try {
+        expect(lookupCheckout(after, victim)?.repositoryKey).toBe("remote:example.test/acme/victim");
+        expect(getLibraryRule(after, `${id}-person`)?.changedByAgent).toBe(false);
+      } finally {
+        after.$client.close();
+      }
     });
   });
 });

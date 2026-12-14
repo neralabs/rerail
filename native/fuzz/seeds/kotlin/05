@@ -1,0 +1,8 @@
+package a.b
+
+import c.d.*
+
+class A<T>(private val x: T?) : B(), I {
+    fun f(y: Int = 1): String? = x?.toString() ?: null
+    companion object { const val N = 2 }
+}

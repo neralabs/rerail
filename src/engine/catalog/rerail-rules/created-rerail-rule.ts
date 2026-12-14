@@ -3,8 +3,10 @@
  * keeps it as its file's text and the files it includes from beside it (a pack rule's `lib/<name>.rerail`), by their
  * paths relative to it. The `.rerail` runner reads a rule from its files, so each is written out by its content under
  * `created-rules/` beside the database, and the engine reads it there as it reads a pack's rule (`describeRerailRules`):
- * its includes resolve against core's library first, then beside it, and it has the limits a pack's `.rerail` rule has
- * (`unsupportedRerailRule`).
+ * its includes resolve against core's library first, then beside it. The engine's reading of it is kept beside its
+ * folder, per engine build, as a pack's readings are kept (`describeCreated`). It has the limits a pack's `.rerail`
+ * rule has (`unsupportedRerailRule`), and two more ({@link unsupportedOutsidePack}): it reads no tool calls and offers
+ * no fix.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
@@ -12,11 +14,15 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { RrDescription } from "../../rr/rr-runner.js";
+import { isBeingRead, READING_IN_BACKGROUND } from "../../rr/rr-rule-reads.js";
 import { replaceFileSync } from "../../file-replace.js";
 import { physicalPath } from "../checkout-control.js";
 import { PACKAGE_ROOT } from "../../package-root.js";
 import { stableJsonText } from "../../stable-json.js";
-import { keptRerailDescriber } from "./kept-rerail-descriptions.js";
+import { keepPrivate } from "../../storage/private-files.js";
+import { CREATED_RULES_FOLDER } from "../../storage/rerail-home.js";
+import { engineBuild, KEPT_BUILDS } from "../pack-compile-checks.js";
+import { keptDescriptionSchema, keptRerailDescriber } from "./kept-rerail-descriptions.js";
 import {
   RERAIL_DOCUMENT_EXTENSION,
   rerailRuleOf,
@@ -25,9 +31,6 @@ import {
   type RerailDescription,
   type RerailRule,
 } from "./rerail-rule.js";
-
-/** Beside the database: the files of each rule created by you written in `.rerail`, one folder per content. */
-export const CREATED_RULES_FOLDER = "created-rules";
 
 /**
  * The name of a created rule's file in its folder, whatever its id: an id is any text (`local:no-print`), never a file
@@ -80,7 +83,9 @@ function textAt(path: string): string | undefined {
 /**
  * The path of `stored`'s rule file, written out with the files it includes under `directory`, in a folder named by its
  * content. A file already there with other bytes (a hand edit) is written again, so the engine reads what is stored.
- * `stored` is checked first (`storedRerailRuleSchema`), so every file written is inside that folder.
+ * `stored` is checked first (`storedRerailRuleSchema`), so every file written is inside that folder. Each folder it
+ * makes is `0700` and each file `0600`, as every other file of the Rerail home (`docs/threat-model.md`, B6), and a file
+ * it leaves because its text matches loses any group or other access an earlier build gave it.
  */
 export function writtenRerailRule(directory: string, stored: StoredRerailRule): string {
   const checked = storedRerailRuleSchema.parse(stored);
@@ -88,9 +93,12 @@ export function writtenRerailRule(directory: string, stored: StoredRerailRule): 
   for (const [path, text] of [[RULE_FILE, checked.source] as const, ...Object.entries(checked.files)]) {
     const target = join(folder, ...path.split("/"));
     if (relative(folder, target).startsWith("..")) throw new Error(`${path} is not inside the rule's folder`);
-    if (textAt(target) === text) continue;
-    mkdirSync(dirname(target), { recursive: true });
-    replaceFileSync(target, text, { mode: 0o644 });
+    if (textAt(target) === text) {
+      keepPrivate(target);
+      continue;
+    }
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    replaceFileSync(target, text, { mode: 0o600 });
   }
   return join(folder, RULE_FILE);
 }
@@ -108,7 +116,7 @@ export function coreRerailLibrary(): string {
 
 /**
  * Each file `described` includes that is neither below its rule file's folder nor in core's library: a rule created by
- * you stores the first and leaves the second to core, so it can neither keep such a file nor have it approved.
+ * you stores the first and leaves the second to core, so it cannot keep such a file.
  */
 export function includesOutside(described: Pick<RerailDescription, "path" | "files">): string[] {
   const folder = physicalPath(dirname(described.path));
@@ -126,16 +134,6 @@ export function includesOutside(described: Pick<RerailDescription, "path" | "fil
  */
 export function ownRerailFiles(described: Pick<RerailDescription, "path" | "files">): Record<string, string> {
   return Object.fromEntries(ownFilesNow(described).flatMap(file => file.bytes === undefined ? [] : [[file.path, file.bytes.toString("utf8")]]));
-}
-
-/**
- * {@link ownRerailFiles} as the engine read them: undefined where one of them can't be read now, or its bytes are not
- * the ones whose SHA-256 the engine's reading holds, so a person is never shown other text than the one they approve.
- */
-export function ownRerailFilesAsRead(described: Pick<RerailDescription, "path" | "files">): Record<string, string> | undefined {
-  const files = ownFilesNow(described);
-  if (files.some(file => file.bytes === undefined || createHash("sha256").update(file.bytes).digest("hex") !== file.sha256)) return undefined;
-  return Object.fromEntries(files.map(file => [file.path, file.bytes!.toString("utf8")]));
 }
 
 /** Each file `described` reads from beside its rule file, by its `/` path relative to that folder, with its bytes now. */
@@ -156,15 +154,6 @@ function bytesAt(path: string): Buffer | undefined {
   } catch {
     return undefined;
   }
-}
-
-/**
- * `rule` as `rules approve` shows it before a person approves it: as the library stores it, its own files the bytes
- * the engine read ({@link ownRerailFilesAsRead}); undefined where one changed or went since.
- */
-export function shownRerailRuleOf(rule: Pick<RerailRule, "id" | "source" | "path" | "sha256" | "includes">): StoredRerailRule | undefined {
-  const files = ownRerailFilesAsRead({ path: rule.path, files: [{ path: rule.path, sha256: rule.sha256 }, ...rule.includes] });
-  return files === undefined ? undefined : { id: rule.id, source: rule.source, files };
 }
 
 /** `rule` as the library stores it: its file's text and the files it includes from beside it. */
@@ -188,23 +177,41 @@ export function policyIdOf(source: string): string | undefined {
   }
 }
 
-/** What reading a `.rerail` rule gives: the rule, or why it cannot run outside a pack. */
-export type CreatedRerailRuleRead = { readonly ok: true; readonly rule: RerailRule } | { readonly ok: false; readonly reason: string };
+/**
+ * What reading a `.rerail` rule gives: the rule, or why it cannot run outside a pack. `beingRead`: the daemon is still
+ * reading its file off its thread (`isBeingRead`), so nothing is wrong with it yet; it runs once that read lands.
+ */
+export type CreatedRerailRuleRead =
+  | { readonly ok: true; readonly rule: RerailRule }
+  | { readonly ok: false; readonly reason: string; readonly beingRead?: true };
+
+/**
+ * Why `described`, a rule outside a pack, cannot run where a pack's could, or undefined. A pack's rule reads tool calls
+ * and offers fixes (decisions 0720, 0721); a rule of yours or a worktree's does neither yet, since your rules' library
+ * and conversation runs take a `.rerail` rule as a code rule without fixes.
+ */
+function unsupportedOutsidePack(described: RerailDescription): string | undefined {
+  if (described.scope.toolCalls) return "a .rerail rule that reads tool calls (.scope tool_calls) is supported only in a rule pack yet";
+  if (described.violations.some(violation => violation.fixes.length > 0)) return "a .rerail rule whose findings carry a fix is supported only in a rule pack yet";
+  return undefined;
+}
 
 /**
  * The engine's reading of `described`'s rule, a rule outside a pack (yours or a worktree's), or why it is refused: the
- * engine's words, a limit a pack's `.rerail` rule has too, or a file it includes outside its folder and core's library
- * ({@link includesOutside}), which `rules approve` would not show. The engine refuses such an include already.
+ * engine's words, a limit a pack's `.rerail` rule has too or one outside a pack ({@link unsupportedOutsidePack}), or a
+ * file it includes outside its folder and core's library ({@link includesOutside}), which the library would not store.
+ * The engine refuses such an include already.
  */
 export function createdRerailRuleOf(described: RrDescription, source: string): CreatedRerailRuleRead {
+  if (isBeingRead(described)) return { ok: false, reason: READING_IN_BACKGROUND, beingRead: true };
   if (!described.ok) return { ok: false, reason: described.error };
   const outside = includesOutside(described);
   if (outside.length > 0) {
     return { ok: false, reason: `it includes ${outside.join(", ")}, outside its own folder and core's .rerail library: put the file beside the rule, under a folder of its own such as lib/` };
   }
-  const unsupported = unsupportedRerailRule(described, undefined);
+  const unsupported = unsupportedRerailRule(described, undefined) ?? unsupportedOutsidePack(described);
   if (unsupported !== undefined) return { ok: false, reason: unsupported };
-  return { ok: true, rule: rerailRuleOf(described, source) };
+  return { ok: true, rule: rerailRuleOf([{ described, source }]) };
 }
 
 /**
@@ -215,13 +222,69 @@ const readings = new Map<string, RerailDescription>();
 
 /**
  * Reads `.rerail` rules as `describeRerailRules` does, from this process's earlier reading of a path where none of the
- * files it came from changed: a rule created by you, or a worktree's own rule.
+ * files it came from changed: a worktree's own rule.
  */
 export const describeKept: RerailDescriber = keptRerailDescriber(readings, (path, description) => readings.set(path, description));
 
+/** The engine's readings of a created rule's file, by engine build (`engineBuild`), the latest first. */
+const keptReadingsSchema = z.array(z.object({ build: z.string(), description: keptDescriptionSchema }));
+type KeptReadings = z.infer<typeof keptReadingsSchema>;
+
+/**
+ * Where the readings of the created rule at `path` are kept: beside its folder, which is named by its content, so no
+ * file the rule includes from beside it can be at that path.
+ */
+function keptReadingsFile(path: string): string {
+  return `${dirname(path)}.readings.json`;
+}
+
+function readKeptReadings(path: string): KeptReadings {
+  try {
+    return keptReadingsSchema.parse(JSON.parse(readFileSync(keptReadingsFile(path), "utf8")));
+  } catch {
+    // Missing, unreadable or not ours: the engine reads the rule again, and its reading replaces the file.
+    return [];
+  }
+}
+
+/** Keeps `description`, the reading of the created rule at `path` under the engine `build`, beside its folder. */
+function keepReading(path: string, build: string, description: RerailDescription): void {
+  const others = readKeptReadings(path).filter(kept => kept.build !== build).slice(0, KEPT_BUILDS - 1);
+  try {
+    replaceFileSync(keptReadingsFile(path), `${JSON.stringify([{ build, description }, ...others], null, 2)}\n`, { mode: 0o600 });
+  } catch {
+    // A reading not kept costs the next process a read, never a wrong answer; replaceFileSync removed its new file.
+  }
+}
+
+/**
+ * Reads rules created by you as {@link describeKept} does, and where this process has no reading of one, from the
+ * reading kept beside its folder under this engine build (`keepReading`), as a pack's readings are kept
+ * (`pack-compile-checks.ts`). Each reading the engine makes is kept there: the reading `rerail rules add` makes is the
+ * daemon's at once, which reads rule files off its thread and would otherwise leave the rule out as being read until
+ * its own read lands, and a daemon started again reads none of them again.
+ */
+const describeCreated: RerailDescriber = paths => {
+  let build: string | undefined;
+  const buildOnce = (): string | undefined => (build ??= engineBuild());
+  for (const path of paths) {
+    if (readings.has(path)) continue;
+    const current = buildOnce();
+    const kept = current === undefined ? undefined : readKeptReadings(path).find(reading => reading.build === current)?.description;
+    if (kept?.path === path) readings.set(path, kept);
+  }
+  return keptRerailDescriber(readings, (path, description) => {
+    if (readings.get(path) === description) return;
+    readings.set(path, description);
+    const current = buildOnce();
+    if (current !== undefined) keepReading(path, current, description);
+  })(paths);
+};
+
 /**
  * `stored` written out under `directory` and read by the engine there, as {@link createdRerailRuleOf} says. `describe`
- * replaces the engine's reading, for tests; without it, a reading this process made of the same files is reused.
+ * replaces the engine's reading, for tests; without it, a reading of the same files this process made or another kept
+ * (`describeCreated`) is reused.
  */
 export function readCreatedRerailRule(directory: string, stored: StoredRerailRule, describe?: RerailDescriber): CreatedRerailRuleRead {
   const checked = storedRerailRuleSchema.safeParse(stored);
@@ -232,7 +295,7 @@ export function readCreatedRerailRule(directory: string, stored: StoredRerailRul
   } catch (error) {
     return { ok: false, reason: `its file could not be written for the engine to read: ${error instanceof Error ? error.message : String(error)}` };
   }
-  const [described] = (describe ?? describeKept)([path]);
+  const [described] = (describe ?? describeCreated)([path]);
   const read = createdRerailRuleOf(described!, stored.source);
   if (read.ok && read.rule.id !== stored.id) return { ok: false, reason: `its .policy id is ${read.rule.id}, not ${stored.id}` };
   return read;

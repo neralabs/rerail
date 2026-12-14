@@ -12,7 +12,8 @@ import {
   type LanguageEntry,
 } from "../../../scripts/generate/languages/registry.js";
 import { languageFor } from "../../../src/engine/code-rule/code-rule-enforcer.js";
-import { generatedEditPaths } from "../../../src/engine/code-rule/code-rule-bridge.js";
+import { writtenFiles } from "../../../src/engine/adapter-contract.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 import {
   LANGUAGE_REGISTRY,
   CODE_RULE_AST_LANGUAGES,
@@ -174,7 +175,7 @@ describe("the language registry", () => {
           const path = `src/file${suffix}`;
           expect(codeRuleDialectForPath(path)).toBeUndefined();
           expect(languageFor(path)).toBe("text");
-          expect(generatedEditPaths("write", { path })).toEqual([path]);
+          expect(writtenFiles(effectOf("write", { path }))).toEqual([path]);
         }
       }
     }

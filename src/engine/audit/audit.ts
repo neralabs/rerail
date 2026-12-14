@@ -1,6 +1,7 @@
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import { folderContains, type Decider, type RepositoryKey, type RuleSourceKind, type RuleSuppressions } from "../catalog/repository-model.js";
 import type { RuleMode } from "../catalog/rule-mode.js";
+import type { AgentRef } from "../adapter-contract.js";
 
 export const AUDIT_SCOPES = ["repository", "touched-files", "ai-output"] as const;
 export const AUDIT_MODES = ["steer", "log"] as const;
@@ -15,6 +16,20 @@ export type AuditStatus = (typeof AUDIT_STATUSES)[number];
  */
 export const AUDIT_ORIGINS = ["ongoing", "scan"] as const;
 export type AuditOrigin = (typeof AUDIT_ORIGINS)[number];
+/**
+ * Who an ongoing audit's change is attributed to (docs/attribution-registry.md). `writer`: one agent's change, its
+ * claimant. `tie`: two or more agents claimed it; the audit is owned by no session and steers each claimant.
+ * `unattributed`: no agent claimed it; the audit is the repository's, steers no one, and stays out of the rule's
+ * figures. Audits recorded before attribution have none (null), and count as before.
+ */
+export const AUDIT_ATTRIBUTIONS = ["writer", "tie", "unattributed"] as const;
+export type AuditAttribution = (typeof AUDIT_ATTRIBUTIONS)[number];
+/**
+ * Why an audit ran in Log mode: its rules' mode (`rule`), a rule waiting for approval (`approval`), a change no agent
+ * claimed (`unattributed`), or a change rewound (`rewind`). Null for a Steer audit and for audits recorded before it.
+ */
+export const LOG_REASONS = ["rule", "approval", "unattributed", "rewind"] as const;
+export type LogReason = (typeof LOG_REASONS)[number];
 
 /** Audits recorded before repository-owned rules: the rule's project-catalog applicability. */
 export interface LegacyAuditRuleProvenance {
@@ -35,6 +50,7 @@ export interface RulePlacementDecision {
   on: boolean;
   mode: RuleMode;
   onFrom: Decider;
+  /** Audits recorded while rule approval existed may hold `{ by: "awaiting-approval" }`, which no rule is decided by now. */
   modeFrom: Decider;
   suppressions?: RuleSuppressions;
   suppressionsFrom?: Decider;
@@ -86,7 +102,7 @@ export type AuditBlindReason = (typeof AUDIT_BLIND_REASONS)[number];
  */
 export const AUDIT_FAILURE_CODES = [
   "budget-exceeded", "file-budget-exceeded", "witness-limit", "input-limit", "missing-capability", "source-incomplete",
-  "source-partial", "adapter-error",
+  "source-partial", "adapter-error", "cache-unavailable",
 ] as const;
 
 export interface AuditFailure {
@@ -121,9 +137,16 @@ export function isFileWorkStopped(failure: AuditFailure): boolean {
 }
 
 /**
+ * The clause a failure of a whole `.rerail` rule names (`rr-violations.ts`): the rule did not run, so no clause of it
+ * did. Its `budget-exceeded` failure with no path is a rule whose run over the checkout a budget stopped, or that never
+ * got the turn to run (decision 0781): a rule out of work, counted apart (`AuditSummary.outOfBudgetRuleCount`).
+ */
+export const RERAIL_RUN_CLAUSE = "run";
+
+/**
  * The head of the message every AST clause fails with (`source-incomplete`) on a file the parser did not read: its
  * syntax-error regions cover half of its bytes or more. The full message follows it with `: error regions cover N% of
- * it, first at line L, column C` (`native/src/code_rule_dsl/soundness.rs` `UNREAD`).
+ * it, first at line L, column C` (`native/crates/matcher/src/code_rule_dsl/soundness.rs` `UNREAD`).
  */
 export const UNREAD_FAILURE_HEAD = "file did not parse";
 
@@ -202,10 +225,23 @@ export interface ClauseCoverage {
  */
 export type AuditOwner = "session" | "repository";
 
+/**
+ * Who the change an audit checks is attributed to, decided once as its reader handed it and carried with the edit to
+ * the audit's start (`AuditInput.attribution`, `AuditInput.claimants`), with why it runs in Log where attribution says
+ * (`unattributed`).
+ */
+export type AuditAttributed = Pick<AuditInput, "attribution" | "claimants" | "logReason">;
+
 export interface AuditInput {
-  /** The session whose evaluator runs the audit, and with owner `session` the session it belongs to. */
+  /**
+   * The session whose evaluator runs the audit, and with owner `session` the session it belongs to, unless a `writer`
+   * attribution names another session's agent (`claimants`).
+   */
   sessionId: string;
-  /** `session` when absent. With `repository`, the repository of `workspaceRoot` owns the audit (`AuditRecord`). */
+  /**
+   * `session` when absent. With `repository`, the repository of `workspaceRoot` owns the audit (`AuditRecord`). A `tie`
+   * or `unattributed` attribution makes the repository the owner whatever this says.
+   */
   owner?: AuditOwner;
   workspaceRoot: string;
   scope: AuditScope;
@@ -219,6 +255,15 @@ export interface AuditInput {
   ruleRevisions: Array<{ ruleId: string; revision: number }>;
   paths: string[];
   ruleProvenance?: AuditRuleProvenance[];
+  /** Who the change is attributed to; absent for an audit attribution did not decide, recorded as null. */
+  attribution?: AuditAttribution;
+  /** Why the audit ran in Log mode; absent for a Steer audit or an unknown reason. */
+  logReason?: LogReason;
+  /**
+   * The agents the audit steers: the writer for `writer`, which then owns the audit with its session, and each tied
+   * agent for `tie`. Ignored for `unattributed`. A `writer` audit without them claims for `sessionId`'s own agent.
+   */
+  claimants?: readonly AgentRef[];
 }
 
 export interface AuditResult {
@@ -229,13 +274,18 @@ export interface AuditResult {
   unlistedFailureCount?: number;
 }
 
-export interface AuditRecord extends Omit<AuditInput, "ruleProvenance" | "origin" | "sessionId" | "owner"> {
+export interface AuditRecord extends Omit<AuditInput, "ruleProvenance" | "origin" | "sessionId" | "owner" | "attribution" | "logReason" | "claimants"> {
   /** The session the audit belongs to; null for one the repository owns. */
   sessionId: string | null;
   /** Of an audit the repository owns, the repository's key (`checkouts.repository_key`); null for a session's. */
   repositoryId: string | null;
-  /** Of an audit the repository owns, the session whose evaluator ran it; null for a session's. */
+  /** The session whose evaluator ran the audit, where that is not the session it belongs to; null otherwise. */
   recordedBy: string | null;
+  /** Null for an audit recorded before attribution, or one it did not decide. */
+  attribution: AuditAttribution | null;
+  logReason: LogReason | null;
+  /** The agents the audit steered, in the order recorded; empty for an unattributed or older audit. */
+  claimants: AgentRef[];
   origin: AuditOrigin;
   ruleProvenance: AuditRuleProvenance[];
   auditId: string;
@@ -269,8 +319,15 @@ export interface AuditSummary {
   gapCount: number;
   /** The rules that ran out of work on some file without leaving it blind; each keeps a listed failure. */
   outOfWorkRuleCount: number;
+  /**
+   * Of `outOfWorkRuleCount`, the `.rerail` rules a budget kept from the whole checkout (`RERAIL_RUN_CLAUSE`): their run
+   * passed its deadline or memory cap, or never got its turn within its wait.
+   */
+  outOfBudgetRuleCount: number;
   /** The rules the file's work stopped (`file-budget-exceeded`) on some file without leaving it blind. */
   fileWorkStoppedRuleCount: number;
+  /** The audit's one failure, where it had exactly one and lists it: the file it names (null for none) and why. */
+  onlyFailure: { path: string | null; message: string } | null;
 }
 
 /** Audit bookkeeping is separate from code-rule violations. */
@@ -281,6 +338,9 @@ export interface AuditRecorder {
   progress(auditId: string, result: Pick<AuditResult, "violations" | "failures" | "unlistedFailureCount">): void;
   appendResultPage?(auditId: string, pageIndex: number, result: Pick<AuditResult, "violations" | "failures">): void;
   finishResultPages?(auditId: string, status: AuditStatus, unlistedFailureCount?: number): void;
-  /** Marks interrupted the audits left running that `sessionId` ran: its own, and those it ran for the repository. */
+  /**
+   * Marks interrupted the audits left running that `sessionId` runs: its own, and those it runs for the repository or
+   * for another session's change. A writer audit another session runs for `sessionId`'s change is that session's run.
+   */
   interrupt(sessionId: string): void;
 }

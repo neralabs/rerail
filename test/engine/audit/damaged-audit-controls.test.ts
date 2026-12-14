@@ -1,7 +1,6 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteAuditControlStore } from "../../../src/engine/audit/audit-control.js";
@@ -81,21 +80,28 @@ function holdWriteLock(path: string): { release: () => void } {
   };
 }
 
-/** The message `JSON.parse` gives for `text`, as the line that names its row quotes it. */
-function parseError(text: string): string {
+/** Stores `text` as the paths of the `audit_requests` row `id`, with the CHECKs off for the one write, as a damaged file leaves it. */
+function storePaths(path: string, id: string, text: string): void {
+  const client = new Database(path);
   try {
-    JSON.parse(text);
-  } catch (error) {
-    return (error as SyntaxError).message;
+    client.pragma("ignore_check_constraints = ON");
+    client.prepare("UPDATE audit_requests SET paths_json = ? WHERE id = ?").run(text, id);
+  } finally {
+    client.close();
   }
-  throw new Error(`${text} parses`);
 }
+
+/**
+ * A stored value with the quote before it changed to `#`, as one damaged byte leaves it: the parser's message quotes the
+ * characters on each side of the `#`, which a line naming the row must not copy.
+ */
+const BESIDE_THE_DAMAGE = "#a-value-stored-beside-the-damage\"";
 
 describe("a checkout's saved scan settings whose stored text does not read", () => {
   it("read as the defaults, which a session's start and `rerail settings` get, are named once, and a write saves over them", async () => {
     const { root, path, controls } = await fixture();
     controls.updateSettings("a", { mode: "log" });
-    const left = cutShort(path, "audit_settings", "settings_json");
+    cutShort(path, "audit_settings", "settings_json");
     const logged = spyOnStderr();
 
     const read = controls.getSettings("a");
@@ -103,11 +109,24 @@ describe("a checkout's saved scan settings whose stored text does not read", () 
     expect(controls.getWorkspaceSettings(root)).toBeUndefined();
     expect(logged().match(/rerail: /gu)).toHaveLength(1);
     expect(logged()).toContain(`: the scan settings saved for ${read.workspaceRoot} read as the defaults: the settings_json of its `
-      + `audit_settings row is not JSON (${parseError(left)}).`);
+      + "audit_settings row is not a JSON object (it is no JSON).");
 
     expect(controls.updateSettings("a", { mode: "log" })).toEqual({ ...DEFAULT_AUDIT_SETTINGS, mode: "log" });
     expect(controls.getSettings("a").settings).toEqual({ ...DEFAULT_AUDIT_SETTINGS, mode: "log" });
     expect(logged().match(/rerail: /gu)).toHaveLength(1);
+    controls.close();
+  });
+
+  it("are named by a fixed reason, never the characters stored beside the damage", async () => {
+    const { path, controls } = await fixture();
+    controls.updateSettings("a", { mode: "log" });
+    storeSettings(path, `{"mode":"log","note":${BESIDE_THE_DAMAGE}}`);
+    const logged = spyOnStderr();
+
+    const read = controls.getSettings("a");
+    expect(read.settings).toEqual(DEFAULT_AUDIT_SETTINGS);
+    expect(logged()).toBe(`rerail: ${path}: the scan settings saved for ${read.workspaceRoot} read as the defaults: the settings_json of `
+      + "its audit_settings row is not a JSON object (it is no JSON). A `rerail settings --session <id> --mode <mode>` there saves new ones over it.\n");
     controls.close();
   });
 
@@ -141,7 +160,7 @@ describe("a checkout's saved scan settings whose stored text does not read", () 
       await vi.waitFor(() => expect(controls.getSettings("a").active).toBe(true), { timeout: 10_000, interval: 20 });
       expect(controls.getSettings("a").settings).toEqual(DEFAULT_AUDIT_SETTINGS);
       expect(logged().match(/rerail: /gu)).toHaveLength(1);
-      expect(logged()).toContain("read as the defaults: the settings_json of its audit_settings row is not JSON");
+      expect(logged()).toContain("read as the defaults: the settings_json of its audit_settings row is not a JSON object");
     } finally {
       lock.release();
       controls.close();
@@ -248,7 +267,7 @@ describe("a checkout's saved scan settings that do not read whole, saved in the 
     {
       row: "is not JSON",
       text: "{\"scope\":\"repository\",\"mode\":\"log\"",
-      line: "read as the defaults: the settings_json of its audit_settings row is not JSON (",
+      line: "read as the defaults: the settings_json of its audit_settings row is not a JSON object (",
       saved: { ...DEFAULT_AUDIT_SETTINGS, mode: "log" },
       stored: { scope: "ai-output", mode: "log" },
     },
@@ -270,18 +289,21 @@ describe("a checkout's saved scan settings that do not read whole, saved in the 
       holder.pragma("ignore_check_constraints = ON");
       holder.exec("BEGIN IMMEDIATE");
       holder.prepare("UPDATE audit_settings SET settings_json = ?").run(text);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       let made: unknown;
       const saving = records.writeWhenFree(database => { made = controls.updateSettings("a", { mode: "log" }, database); }, stop.signal);
       // The issue's hold: 2 s, across the writer's tries.
-      await delay(2_000);
+      await vi.advanceTimersByTimeAsync(2_000);
       expect(made).toBeUndefined();
       holder.exec("COMMIT");
+      await vi.advanceTimersByTimeAsync(100);
       expect(await saving).toBe(true);
       expect(made).toEqual(saved);
       expect(JSON.parse(settingsText(path) as string)).toEqual(stored);
       expect(logged().match(/rerail: /gu)).toHaveLength(1);
       expect(logged()).toContain(line);
     } finally {
+      vi.useRealTimers();
       stop.abort(); records.close(); holder.close(); controls.close();
     }
   }, 20_000);
@@ -299,8 +321,8 @@ describe("a session's scan requests whose stored text does not read", () => {
 
   it("are left out of the session's scan list, each named once, and a new scan still queues", async () => {
     const { path, controls, ids: [first, second, third] } = await threeQueued();
-    const paths = cutShort(path, "audit_requests", "paths_json", first);
-    const auditIds = cutShort(path, "audit_requests", "audit_ids_json", second);
+    cutShort(path, "audit_requests", "paths_json", first);
+    cutShort(path, "audit_requests", "audit_ids_json", second);
     const logged = spyOnStderr();
 
     expect(controls.listAuditRequests("a").map(request => request.id)).toEqual([third]);
@@ -309,15 +331,26 @@ describe("a session's scan requests whose stored text does not read", () => {
     expect(controls.listAuditRequests("a").map(request => request.id)).toContain(asked.id);
     expect(logged().match(/rerail: /gu)).toHaveLength(2);
     expect(logged()).toContain(`: scan request ${first} of session a is left out of the session's scans: the paths_json of its audit_requests row `
-      + `is not a JSON array of strings (${parseError(paths)})`);
+      + "is not a JSON array of strings (it is no JSON)");
     expect(logged()).toContain(`: scan request ${second} of session a is left out of the session's scans: the audit_ids_json of its `
-      + `audit_requests row is not a JSON array of strings (${parseError(auditIds)})`);
+      + "audit_requests row is not a JSON array of strings (it is no JSON)");
+    controls.close();
+  });
+
+  it("are named by a fixed reason, never the characters stored beside the damage", async () => {
+    const { path, controls, ids: [first, second, third] } = await threeQueued();
+    storePaths(path, first, `["src/app.ts",${BESIDE_THE_DAMAGE}]`);
+    const logged = spyOnStderr();
+
+    expect(controls.listAuditRequests("a").map(request => request.id)).toEqual([second, third]);
+    expect(logged()).toBe(`rerail: ${path}: scan request ${first} of session a is left out of the session's scans: the paths_json of its `
+      + "audit_requests row is not a JSON array of strings (it is no JSON), which only a damaged file or a hand edit leaves.\n");
     controls.close();
   });
 
   it("fail when they come first in the queue, named once as failed with why, and the next one is claimed", async () => {
     const { path, controls, claim, ids: [first, second, third] } = await threeQueued();
-    const paths = cutShort(path, "audit_requests", "paths_json", first);
+    cutShort(path, "audit_requests", "paths_json", first);
     const logged = spyOnStderr();
 
     expect(controls.listAuditRequests("a").map(request => request.id)).toEqual([second, third]);
@@ -332,7 +365,7 @@ describe("a session's scan requests whose stored text does not read", () => {
     expect(logged().match(/rerail: /gu)).toHaveLength(2);
     expect(logged()).toContain(`: scan request ${first} of session a is left out of the session's scans: the paths_json of its audit_requests row `);
     expect(logged()).toContain(`: scan request ${first} of session a failed in place of running: the paths_json of its audit_requests row `
-      + `is not a JSON array of strings (${parseError(paths)})`);
+      + "is not a JSON array of strings (it is no JSON)");
     controls.close();
   });
 

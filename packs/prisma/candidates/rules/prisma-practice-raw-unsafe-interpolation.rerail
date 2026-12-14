@@ -355,19 +355,19 @@ rui_checked(p) :- rui_string_param(p), ref_site(u, p), kind(b, "binary_expressio
     (op(b, "===") ; op(b, "!==") ; op(b, "==") ; op(b, "!=") ; op(b, "in")), (field(b, "left", v) ; field(b, "right", v)),
     deparen(v, u).
 
-// The cases, `cases/prisma-practice-raw-unsafe-interpolation/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/`, read as one repository:
+// each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-raw-unsafe-interpolation/package.json"
-    .fixture "tsconfig.json" from "../cases/prisma-practice-raw-unsafe-interpolation/tsconfig.json"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-raw-unsafe-interpolation/src/lib/db.ts"
-    .fixture "src/app/api/search/route.ts" from "../cases/prisma-practice-raw-unsafe-interpolation/src/app/api/search/route.ts"
-    .fixture "src/server/reports.ts" from "../cases/prisma-practice-raw-unsafe-interpolation/src/server/reports.ts"
-    .fixture "src/server/tenancy.ts" from "../cases/prisma-practice-raw-unsafe-interpolation/src/server/tenancy.ts"
-    .fixture "src/server/placeholders.ts" from "../cases/prisma-practice-raw-unsafe-interpolation/src/server/placeholders.ts"
-    .fixture "src/server/sorting.ts" from "../cases/prisma-practice-raw-unsafe-interpolation/src/server/sorting.ts"
-    .fixture "src/server/__tests__/reports.test.ts" from "../cases/prisma-practice-raw-unsafe-interpolation/src/server/__tests__/reports.test.ts"
-    .fixture "src/server/drizzle-raw.ts" from "../cases/prisma-practice-raw-unsafe-interpolation/src/server/drizzle-raw.ts"
+    .fixture "package.json" from "../../upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/package.json"
+    .fixture "tsconfig.json" from "../../upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/tsconfig.json"
+    .fixture "src/lib/db.ts" from "../../upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/src/lib/db.ts"
+    .fixture "src/app/api/search/route.ts" from "../../upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/src/app/api/search/route.ts"
+    .fixture "src/server/reports.ts" from "../../upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/src/server/reports.ts"
+    .fixture "src/server/tenancy.ts" from "../../upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/src/server/tenancy.ts"
+    .fixture "src/server/placeholders.ts" from "../../upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/src/server/placeholders.ts"
+    .fixture "src/server/sorting.ts" from "../../upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/src/server/sorting.ts"
+    .fixture "src/server/__tests__/reports.test.ts" from "../../upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/src/server/__tests__/reports.test.ts"
+    .fixture "src/server/drizzle-raw.ts" from "../../upstream/prisma-practice/authored/prisma-practice-raw-unsafe-interpolation/src/server/drizzle-raw.ts"
     .expect _ at "src/server/placeholders.ts":26
     .expect _ at "src/server/placeholders.ts":27
     .expect _ at "src/server/placeholders.ts":28

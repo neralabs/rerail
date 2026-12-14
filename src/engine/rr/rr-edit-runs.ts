@@ -1,27 +1,31 @@
 /**
- * A session's `.rerail` runs after its edits in one checkout. A write in the scope of one of the checkout's active
- * `.rerail` rules is gathered; the checkout's queue (`rr-run-queue.ts`) runs the rules that take the gathered files
- * over the whole checkout, on the files on disk, one run at a time. The edit's own check never waits for it: its
- * findings are recorded as an audit of their own and steer at the session's next boundary, as a late steer does.
+ * A session's `.rerail` runs after its edits in one checkout, where the checkout's resident session cannot check them
+ * at the edit (`rr-edit-checks.ts`, decision 0727): it was lost, or a file's text on disk is not its edit's. Such a
+ * write is gathered; the checkout's queue (`rr-run-queue.ts`) runs the rules that take the gathered files over the
+ * whole checkout, on the files on disk, one run at a time. The edit's own check never waits for it: its findings are
+ * recorded as an audit of their own and steer at the session's next boundary, as a late steer does.
  *
  * A finding's position is read in the file on disk, while the lines an edit wrote are measured in the text it wrote.
  * So a file whose findings are kept by those lines runs only while the file on disk still holds that text, checked
  * when the run's turn comes and again once it has ended; a file another writer changed meanwhile waits for this
- * session's next write of it.
+ * session's next write of it. A checkout removed by the turn, or while its run ran (`rr-removed-checkout.ts`), runs
+ * nothing more: its files are dropped.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { AuditFailure, AuditMode, AuditRecorder, AuditResult, AuditScope } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import type { RrClaim, RrRunOwner, RrRunQueue, RrRunTiming } from "./rr-run-queue.js";
-import type { RrRunOutcome } from "./rr-runner.js";
-import { leftRun, type RrRunEnd } from "./rr-run-slots.js";
+import { rrRunOptions, rrRunPolicies, type RrRunOutcome } from "./rr-runner.js";
+import { leftRun, type RrRunEnd, type RrWaited } from "./rr-run-slots.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { unchangedRules } from "./rr-rule-files.js";
+import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { stableJsonText } from "../stable-json.js";
 
 /**
  * The deadline of a run after an edit: 5 minutes. A steer later than that reaches an agent that has moved on, so a
@@ -60,7 +64,7 @@ export function editRunTiming(environment: NodeJS.ProcessEnv = process.env): RrR
 }
 
 /** A written file waiting for a run: its newest edit, the text its generated lines are measured from, and how it is audited. */
-interface Gathered {
+export interface Gathered {
   readonly edit: CodeRuleEdit;
   /** The preimage of the oldest edit of the file since its last run, whose generated lines no run has reported. */
   readonly base: ReportBase;
@@ -104,7 +108,7 @@ function newest(files: readonly Gathered[]): number {
 }
 
 /** The scope `file`'s violations are taken in: in a repository audit's edit, as in touched-files scope, its file's. */
-function reportScope(file: Gathered): AuditScope {
+export function reportScope(file: Gathered): AuditScope {
   return file.scope === "repository" ? "touched-files" : file.scope;
 }
 
@@ -112,7 +116,7 @@ function reportScope(file: Gathered): AuditScope {
  * Whether the file of `file` in the checkout at `root` holds the text its edit wrote, where its findings are kept by
  * the lines it wrote: their positions are read in the file on disk. One whose findings are all kept needs no check.
  */
-function asWritten(root: string, file: Gathered): boolean {
+export function asWritten(root: string, file: Gathered): boolean {
   if (reportsWholeFile(reportScope(file), file.edit, file.base)) return true;
   try {
     return readFileSync(resolve(root, file.edit.path), "utf8") === file.edit.generatedText;
@@ -151,6 +155,16 @@ export class RerailEditRuns implements RrRunOwner {
   }
 
   /**
+   * Takes `files` an edit check could not report (`rr-edit-checks.ts`) for the next run, each behind any newer edit of
+   * it gathered here and keeping the older preimage, and asks the queue for one; returns at once.
+   */
+  fallBack(files: readonly Gathered[]): void {
+    if (this.#closed || files.length === 0) return;
+    for (const file of files) this.#regather(file);
+    this.#host.queue.want(this);
+  }
+
+  /**
    * After the checkout's rules were read again: where the rules that take a running run's files changed (one of them
    * changed or left, or another now takes them), that run is left (killed when no other session is in it) and its
    * files wait for the next run, with the new rules. A change to rules the run does not carry leaves it running.
@@ -180,11 +194,26 @@ export class RerailEditRuns implements RrRunOwner {
   }
 
   /**
+   * The run this session waited for did not start within its wait (decision 0781): the files gathered by now are
+   * recorded as not checked, as an audit of their own whose rules each record the wait, and dropped; the session's next
+   * write of one gathers it again.
+   */
+  missed(waited: RrWaited): void {
+    const files = [...this.#gathered.values()];
+    this.#gathered.clear();
+    const taken = this.#takenBy(files);
+    if (this.#closed || taken.length === 0) return;
+    this.#finish({ auditId: this.#startAudit(files, taken) }, { status: "completed", violations: [], failures: rrStoppedFailures(waited, taken) });
+  }
+
+  /**
    * The files gathered by now, handed to a run as its turn comes, with the rules that take them: a rule whose file
-   * changed since the catalog read it is left out, with a failure, so the child never reads text nobody approved.
+   * changed since the catalog read it is left out, with a failure, so the child never reads text the catalog did not read.
+   * None where the checkout was removed by then (`#removed`).
    */
   claim(): RrClaim | undefined {
     if (this.#closed) return undefined;
+    if (checkoutRemoved(this.#host.workspaceRoot)) return this.#removed();
     const files = this.#takeAsWritten();
     const taken = this.#takenBy(files);
     if (taken.length === 0) return undefined;
@@ -195,7 +224,7 @@ export class RerailEditRuns implements RrRunOwner {
       return undefined;
     }
     this.#flight = flight;
-    return { policies: rules.map(rule => rule.path), settle: outcome => this.#settle(flight, outcome) };
+    return { policies: rrRunPolicies(rules), options: rrRunOptions(rules), settle: outcome => this.#settle(flight, outcome) };
   }
 
   /** The checkout's rules now that take one of `files`. */
@@ -213,6 +242,19 @@ export class RerailEditRuns implements RrRunOwner {
     return ready;
   }
 
+  /**
+   * The checkout was removed before the run's turn came (a finished agent's worktree): nothing is left there to run,
+   * so no child starts, the gathered files are dropped, and their audit ends `interrupted`, saying the checkout was
+   * removed.
+   */
+  #removed(): undefined {
+    const files = [...this.#gathered.values()];
+    this.#gathered.clear();
+    const taken = this.#takenBy(files);
+    if (taken.length > 0) this.#finish({ auditId: this.#startAudit(files, taken) }, removedCheckoutResult(this.#host.workspaceRoot));
+    return undefined;
+  }
+
   /** A file of a flight that was left goes back to wait, behind any newer edit of it, keeping the older preimage. */
   #regather(file: Gathered): void {
     const newer = this.#gathered.get(file.edit.path);
@@ -221,12 +263,17 @@ export class RerailEditRuns implements RrRunOwner {
 
   /**
    * Records how `flight`'s run ended and steers its findings. A file another writer changed while it ran goes back to
-   * wait and reports nothing from this run: its findings' positions are in the other writer's text.
+   * wait and reports nothing from this run: its findings' positions are in the other writer's text. A run that gave no
+   * findings in a checkout removed meanwhile ends `interrupted`, its files dropped.
    */
   #settle(flight: Flight, outcome: RrRunEnd): void {
     if (this.#flight === flight) this.#flight = undefined;
     if (leftRun(outcome)) {
       this.#finish(flight, { status: flight.requeued ? "superseded" : "interrupted" });
+      return;
+    }
+    if (outcome.status !== "completed" && checkoutRemoved(this.#host.workspaceRoot)) {
+      this.#finish(flight, removedCheckoutResult(this.#host.workspaceRoot));
       return;
     }
     const reported = flight.files.filter(file => asWritten(this.#host.workspaceRoot, file));
@@ -236,10 +283,15 @@ export class RerailEditRuns implements RrRunOwner {
     if (!this.#closed) void this.#steer(flight, reported, result.violations);
   }
 
-  /** The violations each of `files`' edits reports (`editViolations`), and the rules' failures. */
-  #results(flight: Flight, files: readonly Gathered[], outcome: RrRunOutcome): AuditResult & Pick<Required<AuditResult>, "violations" | "failures"> {
-    if (outcome.status !== "completed")
-      return { status: "failed", violations: [], failures: [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)] };
+  /**
+   * The violations each of `files`' edits reports (`editViolations`), and the rules' failures. A run that passed a
+   * budget, or did not start within its wait, leaves each rule a coverage gap, which fails no audit by itself.
+   */
+  #results(flight: Flight, files: readonly Gathered[], outcome: RrRunOutcome | RrWaited): AuditResult & Pick<Required<AuditResult>, "violations" | "failures"> {
+    if (outcome.status !== "completed") {
+      const failures = [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)];
+      return { status: failures.every(isCoverageGap) ? "completed" : "failed", violations: [], failures };
+    }
     const nested = this.#host.nestedCheckouts();
     const found = rrViolations(outcome.findings, flight.rules, path => !insideAny(nested, path));
     const violations = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
@@ -276,7 +328,7 @@ export class RerailEditRuns implements RrRunOwner {
     }));
   }
 
-  #finish(flight: Flight, result: AuditResult): void {
+  #finish(flight: Pick<Flight, "auditId">, result: AuditResult): void {
     if (flight.auditId !== undefined) this.#record(() => this.#host.audits.finish(flight.auditId!, result));
   }
 
@@ -291,7 +343,7 @@ export class RerailEditRuns implements RrRunOwner {
   }
 }
 
-/** What identifies a set of rules for a run: each rule's file, content and placement. */
+/** What identifies a set of rules for a run: each rule's files, content, placement and option values. */
 function rulesKey(rules: readonly RerailRuleEntry[]): string {
-  return JSON.stringify(rules.map(rule => [rule.id, rule.path, rule.provenance.payloadHash, rule.placement]));
+  return JSON.stringify(rules.map(rule => [rule.id, rrRunPolicies([rule]), rule.provenance.payloadHash, rule.placement, stableJsonText(rule.config) ?? ""]));
 }

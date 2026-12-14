@@ -1,2 +1,0 @@
-FROM node:22-alpine
-CMD ["npx", "prisma", "migrate", "reset", "--force"]

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { RerailRuleDocument } from "./catalog/rerail-rules/rerail-rule.js";
 import type { RuleDocument } from "./catalog/rule-store.js";
 
 /** A JSON-representable value. */
@@ -61,12 +62,13 @@ export function stableJsonText(value: unknown): string | undefined {
 /**
  * What a rule document's digest covers: a JSON rule's body, and for a `.rerail` rule its id, its text and the bytes of
  * every file it includes (their SHA-256 each), wherever it is installed, so that a change to an included file, core's
- * library after an update among them, moves the digest.
+ * library after an update among them, moves the digest; and the same of each of its parts, where it has any.
  */
 function digested(document: RuleDocument): unknown {
   if (document.kind !== "rerail") return { kind: document.kind, rule: document.rule };
-  const { id, source, includes } = document.rule;
-  return { kind: document.kind, rule: { id, source, includes: includes.map(file => file.sha256).sort(compareDeterministicStrings) } };
+  const { id, parts } = document.rule;
+  const read = ({ source, includes }: RerailRuleDocument) => ({ source, includes: includes.map(file => file.sha256).sort(compareDeterministicStrings) });
+  return { kind: document.kind, rule: { id, ...read(document.rule), ...(parts.length === 0 ? {} : { parts: parts.map(read) }) } };
 }
 
 /**

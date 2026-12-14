@@ -54,7 +54,7 @@ describe.runIf(process.platform === "win32")("On Windows, the status line in a f
     expect(repositoryIdentityLocation(spelled).git).toBe(false);
     const database = openRerailDatabase(defaultRerailDatabasePath());
     try {
-      const { repositoryKey, checkoutPath } = recordCheckout(database, spelled);
+      const { repositoryKey, checkoutPath } = recordCheckout(database, spelled, "person");
       expect(realpathSync(spelled)).not.toBe(checkoutPath);
       database.$client.prepare("UPDATE repositories SET started = 1, configured_at = 1 WHERE repository_key = ?").run(repositoryKey);
       database.$client.prepare("UPDATE checkouts SET checkout_path = ?, started = 0 WHERE checkout_path = ?").run(realpathSync(spelled), checkoutPath);
@@ -118,7 +118,7 @@ describe.runIf(process.platform === "win32")("On Windows, the status line in a f
       // A stop 0.1.4 saved for the folder below under its spelling, for the same repository as the session's folder, so
       // only which folder the spelling is read for tells the two apart.
       const recorded = database.$client.prepare("SELECT repository_key, clone_id FROM checkouts WHERE checkout_path = ?").get(realpathSync(spelled)) as { repository_key: string; clone_id: string };
-      database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at) VALUES (?, ?, ?, 0, 1, 1)")
+      database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at, accepted) VALUES (?, ?, ?, 0, 1, 1, 1)")
         .run(realpathSync(spelledBelow), recorded.repository_key, recorded.clone_id);
     } finally {
       database.$client.close();

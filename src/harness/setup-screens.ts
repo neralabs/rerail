@@ -84,19 +84,28 @@ const SETUP_COMMAND: SetupCommand = { words: ["rerail", "setup"], shell: "posix"
  * The flags the agent lane's answer commands use; set-up's argument parser reads the same ones. `relay` picks the
  * agent lane even when a coding agent runs commands in a terminal: `/rerail-start` and every answer pass it.
  * `powershell` says the coding agent runs them in PowerShell (Codex and Cursor on Windows), so they are written for it.
+ * `allowSessions` is set-up in a script: it agrees to session reading as `--answer allow` does without using up the
+ * run's `--answer`, and no answer command carries it, since the run that has it records the agreement for good.
  */
-export const SETUP_FLAGS = { answer: "--answer", repo: "--repo", agents: "--agents", packs: "--packs", relay: "--relay", powershell: "--powershell" } as const;
+export const SETUP_FLAGS = {
+  answer: "--answer", repo: "--repo", agents: "--agents", packs: "--packs", relay: "--relay", powershell: "--powershell", allowSessions: "--allow-sessions",
+} as const;
 
 /** Answer keys in the order each question numbers its answers (answer 1 is index 0). */
 export const READ_REPO_ANSWERS = ["yes", "other-folder", "pick-myself"] as const;
+/** The repository's own `.rerail` configuration: use it as it is, or scan the repository to suggest packs. */
+export const REPO_CONFIG_ANSWERS = ["use-config", "scan"] as const;
 export const CONFIRM_PACKS_ANSWERS = ["start", "choose", "not-now"] as const;
 export const NO_REPO_ANSWERS = ["folder", "skip"] as const;
 /** "Skip, I’ll pick packs": pick some of every pack set-up fetched, or start with none. */
 export const PICK_PACKS_ANSWERS = ["choose", "none"] as const;
 /** `--packs none`: the answer that starts Rerail with no rule pack. */
 export const NO_PACKS = "none";
+/** `--agents none`: set-up connects no coding agent and changes no coding agent's config. */
+export const NO_AGENTS = "none";
 export const SESSIONS_ANSWERS = ["allow", "decline"] as const;
 export type ReadRepoAnswer = (typeof READ_REPO_ANSWERS)[number];
+export type RepoConfigAnswer = (typeof REPO_CONFIG_ANSWERS)[number];
 export type ConfirmPacksAnswer = (typeof CONFIRM_PACKS_ANSWERS)[number];
 export type NoRepoAnswer = (typeof NO_REPO_ANSWERS)[number];
 export type SessionsAnswer = (typeof SESSIONS_ANSWERS)[number];
@@ -244,14 +253,14 @@ export interface QuestionStep {
 export function renderQuestion(form: QuestionForm, lane: SetupLane, step?: QuestionStep): string {
   // The blank line the other lanes put between the lead and the question stays between the lead and the trail.
   if (lane === "json") return lines([...form.lead, ...(form.lead.length === 0 || form.trail.length === 0 ? [] : [""]), ...form.trail]);
-  if (lane === "terminal") return `${renderQuestionHead(form, step)}${lines(choiceRows(form, TERMINAL_STYLE, 0))}`;
+  if (lane === "terminal") return `${renderQuestionHead(form, step)}${lines(choiceRows(form.choices, TERMINAL_STYLE, 0))}`;
   const style = styleFor(lane);
   return lines([
     AGENT_QUESTION_INTRO,
     "",
     ...questionBody(form, style, form.prompt),
     "",
-    ...form.choices.map((choice, index) => answerText(form, choice, index, style)),
+    ...form.choices.map((choice, index) => answerText(form.choices, choice, index, style)),
     "",
     AGENT_QUESTION_OUTRO,
     ...form.choices.map((choice, index) => `${index + 1}. ${agentCommand(form, choice)}`),
@@ -263,16 +272,19 @@ function questionBody(form: QuestionForm, style: Style, prompt: string): string[
   return [...form.lead, ...(form.lead.length === 0 ? [] : [""]), style.bold(prompt), ...form.trail];
 }
 
+/** What a menu shows of one answer: its label, and a hint after it. */
+export type MenuChoice = Pick<Choice, "label" | "hint">;
+
 /** One answer, numbered; its hint lines up in one column, past the longest answer. */
-function answerText(form: QuestionForm, choice: Choice, index: number, style: Style): string {
-  const width = Math.max(...form.choices.map((other, otherIndex) => `${otherIndex + 1}. ${other.label}`.length)) + 4;
+function answerText(choices: readonly MenuChoice[], choice: MenuChoice, index: number, style: Style): string {
+  const width = Math.max(...choices.map((other, otherIndex) => `${otherIndex + 1}. ${other.label}`.length)) + 4;
   const text = `${index + 1}. ${choice.label}`;
   return choice.hint === undefined ? text : `${text.padEnd(width)}${style.dim(choice.hint)}`;
 }
 
 /** Terminal: the answers, with the cursor on `highlight`. */
-function choiceRows(form: QuestionForm, style: Style, highlight: number): string[] {
-  return form.choices.map((choice, index) => `${index === highlight ? style.brand("❯") : " "} ${answerText(form, choice, index, style)}`);
+function choiceRows(choices: readonly MenuChoice[], style: Style, highlight: number): string[] {
+  return choices.map((choice, index) => `${index === highlight ? style.brand("❯") : " "} ${answerText(choices, choice, index, style)}`);
 }
 
 /**
@@ -289,7 +301,23 @@ export function renderQuestionHead(form: QuestionForm, step?: QuestionStep): str
  * line to answer on, without a line break after it. The menu draws it again in place each time the cursor moves.
  */
 export function renderMenu(form: QuestionForm, highlight: number): string {
-  return [...choiceRows(form, TERMINAL_STYLE, highlight), "", `${TERMINAL_STYLE.dim("↑↓ to move, Enter to choose, or type a number:")} `].join("\n");
+  return renderChoiceMenu(form.choices, highlight);
+}
+
+/** The keys under a menu. */
+const MENU_KEYS = "↑↓ to move, Enter to choose, or type a number:";
+
+/** {@link MENU_KEYS} for a question that may be left unanswered: Ctrl-C there changes nothing. */
+export const MENU_KEYS_WITH_CANCEL = "↑↓ to move, Enter to choose, Ctrl-C to cancel, or type a number:";
+
+/** {@link renderMenu} for the answers of a question asked outside set-up, as the uninstall's is, over `keys`. */
+export function renderChoiceMenu(choices: readonly MenuChoice[], highlight: number, keys: string = MENU_KEYS): string {
+  return [...choiceRows(choices, TERMINAL_STYLE, highlight), "", `${TERMINAL_STYLE.dim(keys)} `].join("\n");
+}
+
+/** {@link renderQuestionHead} for a question asked outside set-up: a blank line, the question, the lines under it, a blank line. */
+export function renderPromptHead(prompt: string, trail: readonly string[]): string {
+  return lines(["", TERMINAL_STYLE.bold(prompt), ...trail, ""]);
 }
 
 /** The question as `--json` reports it. `baseArgs` start every answer's arguments: `setup`, `--port`, `--json`. */
@@ -329,11 +357,30 @@ export function renderBanner(input: BannerInput, lane: SetupLane): string {
 
 // ── T2 · Installed ─────────────────────────────────────────────────────────
 
-/** T2's finished line (terminal), under the banner that names the version; the line C3 opens with (agent, json). */
-export function renderInstalled(lane: SetupLane): string {
-  if (lane !== "terminal") return lines(["Rerail is installed. Nothing is on yet, and your code is untouched."]);
+/**
+ * Where Rerail is on already, for a run that turned it on nowhere: the repo when it is one, how many when more; undefined
+ * when it is on nowhere.
+ */
+function onAlready(startedRepos: readonly string[]): string | undefined {
+  if (startedRepos.length === 0) return undefined;
+  return `on in ${startedRepos.length === 1 ? clean(startedRepos[0]!) : plural(startedRepos.length, "repo")}`;
+}
+
+/**
+ * T2's finished line (terminal), under the banner that names the version; the line C3 opens with (agent, json).
+ * `startedRepos`: the repos Rerail is on in already, as an install over an earlier version run outside them finds
+ * them; with none, the first run's words; undefined where they could not be read, so the line claims neither. No
+ * default: a default would turn that undefined into none, the claim it must not make.
+ */
+export function renderInstalled(lane: SetupLane, startedRepos: readonly string[] | undefined): string {
+  const on = startedRepos === undefined ? undefined : onAlready(startedRepos);
+  if (lane !== "terminal") {
+    if (startedRepos === undefined) return lines(["Rerail is installed."]);
+    return lines([on === undefined ? "Rerail is installed. Nothing is on yet, and your code is untouched." : `Rerail is installed. It is already ${on}.`]);
+  }
   const style = styleFor(lane);
-  return lines([`${style.brand(MASCOT_HAPPY)}  Rerail installed ${style.dim("· nothing is on yet, your code is untouched")}`]);
+  const clause = startedRepos === undefined ? "" : ` ${style.dim(on === undefined ? "· nothing is on yet, your code is untouched" : `· already ${on}`)}`;
+  return lines([`${style.brand(MASCOT_HAPPY)}  Rerail installed${clause}`]);
 }
 
 // ── T2 · On PATH ───────────────────────────────────────────────────────────
@@ -481,6 +528,78 @@ export function renderReadRepoQuestion(input: ReadRepoInput, lane: SetupLane): s
   return renderQuestion(readRepoQuestion(input), lane);
 }
 
+// ── T3a · The repository's own configuration ───────────────────────────────
+
+/** One pack the repository's `.rerail/packs.json` lists, as the question shows it. */
+export interface ConfiguredPackLine {
+  /** `complexity@0.1.9`, or the folder for a pack kept in the repository. */
+  readonly label: string;
+  /** Where it comes from and what it holds: `from npm`, `8 rules`. */
+  readonly detail: string;
+  /** The folders it judges; absent for the whole repository. */
+  readonly folders?: readonly string[];
+}
+
+export interface RepoConfigInput {
+  readonly repoName: string;
+  readonly repoPath: string;
+  /** The rule documents in `.rerail/rules/`. */
+  readonly ownRules: number;
+  readonly packs: readonly ConfiguredPackLine[];
+  /** Why the configuration cannot be used as it is; "use it" is then not offered. */
+  readonly problems: readonly string[];
+  /** Overrides `rerail setup` in the agent lane's answer commands. */
+  readonly setupCommand?: SetupCommand;
+}
+
+const ruleCountText = (count: number): string => count === 1 ? "1 rule" : `${count} rules`;
+
+/** The configuration's rows: its own rules, then each listed pack, with where it applies. */
+function configurationRows(input: RepoConfigInput): string[] {
+  const rows = [
+    ...(input.ownRules === 0 ? [] : [{ label: ".rerail/rules", detail: `${ruleCountText(input.ownRules)} of the repo’s own` }]),
+    ...input.packs.map(pack => ({ label: clean(pack.label), detail: `${clean(pack.detail)}${pack.folders === undefined ? "" : ` · in ${pack.folders.map(clean).join(", ")}`}` })),
+  ];
+  const width = Math.max(0, ...rows.map(row => row.label.length)) + 2;
+  return rows.map(row => `    ${row.label.padEnd(width)}${row.detail}`);
+}
+
+/**
+ * T3a, before set-up asks to scan the repository: the repository keeps its own Rerail configuration in `.rerail`, so
+ * set-up offers to use it, and only it, or to scan for packs to suggest as it does elsewhere.
+ */
+export function repoConfigQuestion(input: RepoConfigInput): QuestionForm {
+  const repo = clean(input.repoName);
+  const repoFlag = [SETUP_FLAGS.repo, clean(input.repoPath)];
+  const usable = input.problems.length === 0;
+  return {
+    id: "repo-config",
+    lead: [],
+    prompt: `${repo} has its own Rerail configuration. Use it?`,
+    trail: [
+      "  Found in .rerail:",
+      ...configurationRows(input),
+      "",
+      ...(usable
+        ? [
+          "  Using it runs these rules and packs only. Rerail suggests no others and",
+          "  doesn’t read your code to choose them. The packs from npm are installed",
+          "  at the versions listed.",
+        ]
+        : [
+          "  It can’t be used as it is:",
+          ...input.problems.map(problem => `    ${clean(problem)}`),
+          "  Fix .rerail/packs.json and run set-up again, or scan to suggest packs.",
+        ]),
+    ],
+    choices: [
+      ...(usable ? [{ answer: "use-config", label: "Yes, use this configuration", args: [SETUP_FLAGS.answer, "use-config", ...repoFlag] }] : []),
+      { answer: "scan", label: "Scan instead to suggest packs", hint: "Rerail asks before it reads", args: [SETUP_FLAGS.answer, "scan", ...repoFlag] },
+    ],
+    ...(input.setupCommand === undefined ? {} : { setupCommand: input.setupCommand }),
+  };
+}
+
 // ── T4 / C4 · Recommended rule packs and the confirm question ──────────────
 
 /** What set-up takes from the repository's own lint config: `repository-lint-config.ts`'s result. */
@@ -515,6 +634,8 @@ export interface RecommendedPacksInput {
   readonly withoutRules?: readonly string[];
   /** The coding agents "Yes" connects. */
   readonly agentsFound: readonly CodingAgent[];
+  /** `--agents none`: "Yes" connects no coding agent, whichever are found. */
+  readonly connectsNone?: boolean;
   readonly setupCommand?: SetupCommand;
   /** The rule settings starting Rerail takes from the repository's lint config; nothing shown when empty. */
   readonly lintConfig?: LintConfigInput;
@@ -599,8 +720,8 @@ function packTable(packs: readonly RecommendedPack[], style: Style): string[] {
 
 /**
  * The packs "Yes" would add that Rerail has not reviewed, a third party's or one installed from a folder or tarball:
- * they run in Log until a person approves them, and then their steer text reaches the coding agent, so the person sees
- * that before saying yes.
+ * their rules run as they are set, so their steer text reaches the coding agent, and the person sees that before saying
+ * yes.
  */
 function unreviewedLines(packs: readonly RecommendedPack[], style: Style): string[] {
   return packs.flatMap(pack => {
@@ -608,7 +729,7 @@ function unreviewedLines(packs: readonly RecommendedPack[], style: Style): strin
       : pack.thirdParty !== undefined ? `is by ${clean(pack.thirdParty)}, not Rerail`
       : undefined;
     if (what === undefined) return [];
-    return [`  ${style.yellow("△")} ${clean(pack.packageName)} ${what}. Rerail has not reviewed it: its rules run in Log until you approve them (rerail rules approve ${clean(pack.packageName)}), then their steer text reaches the coding agent.`];
+    return [`  ${style.yellow("△")} ${clean(pack.packageName)} ${what}. Rerail has not reviewed it: its rules run as they are set, and their steer text reaches the coding agent.`];
   });
 }
 
@@ -766,7 +887,9 @@ function recommendationLines(input: RecommendedPacksInput, lane: SetupLane): str
   const scanned = count === 0
     ? `Scanned ${repo}. No rule pack matches what it’s built with.`
     : `Scanned ${repo}. ${count === 1 ? "1 rule pack" : `${count} rule packs`} suggested for what it’s built with:`;
-  const connecting = input.agentsFound.length === 0
+  const connecting = input.connectsNone === true
+    ? [`  Will connect to: no coding agent (${SETUP_FLAGS.agents} ${NO_AGENTS})`]
+    : input.agentsFound.length === 0
     ? ["  Will connect to: no coding agents found"]
     : [`  Will connect to: ${agentNames(input.agentsFound).join(", ")}`, `  Adds ${sigilIn(input.agentsFound)}rerail commands and a status line to each. Connecting is free.`, "  The commands load Rerail’s skills: instructions your agent follows to write rules and to work out what went wrong."];
   return [
@@ -916,6 +1039,8 @@ export interface AgentsConnection {
   readonly ompPlugin?: boolean;
   /** cmd.exe ran no command at set-up, so Claude Code's hooks start with `node` from its PATH. */
   readonly nodeHookFallback?: boolean;
+  /** At least one coding agent's hooks or commands were written or updated: open sessions need a new session / reload. */
+  readonly restartRequired?: boolean;
   /** Whether any coding agent was found on this computer. */
   readonly anyFound: boolean;
   /** Every coding agent Rerail works with, named when none is connected. */
@@ -976,9 +1101,14 @@ function connectionNotes(agents: AgentsConnection, style: Style): string[] {
   ];
 }
 
-/** Codex runs no hook the person has not trusted: once its hooks are written, how to trust them. */
+/**
+ * Codex runs no hook the person has not trusted: once its hooks are written, how to trust them. The Codex app asks
+ * nothing in the chat (its Settings > Hooks page only lists them as needing review), so the app's path comes first.
+ */
 function codexTrustRows(agents: AgentsConnection): string[] {
-  return agents.codexTrust === true ? summaryRow("Codex", ["Open Codex and run /hooks once to trust Rerail’s hooks.", "Codex runs none of them until you do."]) : [];
+  return agents.codexTrust === true
+    ? summaryRow("Codex", ["Trust Rerail’s hooks once, or Codex runs none of them:", "in the Codex app, Settings > Hooks; in the Codex CLI, /hooks."])
+    : [];
 }
 
 /** OMP loads its plugin install of Rerail beside the one set-up connected: how to remove it. */
@@ -1000,9 +1130,18 @@ function nodeHookRows(agents: AgentsConnection): string[] {
     : [];
 }
 
-/** What the person does in a coding agent after set-up connected it: trust Codex's hooks, and the like. */
+/** Coding agents load hooks and commands at session start (Cursor also caches commands per window), so say so once written. */
+function restartRows(agents: AgentsConnection): string[] {
+  if (agents.restartRequired !== true || agents.connected.length === 0) return [];
+  const hasCursor = agents.connected.some(agent => agent.id === "cursor");
+  return summaryRow("Restart", hasCursor
+    ? ["Open a new agent session (in Cursor, reload the window or restart Cursor)", "so newly installed hooks and commands appear."]
+    : ["Open a new agent session so newly installed hooks and commands appear."]);
+}
+
+/** What the person does in a coding agent after set-up connected it: trust Codex's hooks, restart/reload, and the like. */
 function agentStepRows(agents: AgentsConnection): string[] {
-  return [...codexTrustRows(agents), ...ompPluginRows(agents), ...nodeHookRows(agents)];
+  return [...codexTrustRows(agents), ...ompPluginRows(agents), ...nodeHookRows(agents), ...restartRows(agents)];
 }
 
 /**
@@ -1028,8 +1167,9 @@ function manageRows(link: DashboardLink, style: Style): string[] {
   const url = clean(link.url);
   if (link.browserOpened) return [url, style.dim("Opening in your browser.")];
   if (link.linkOnly === true) return [url];
-  // The reason (a remote session, BROWSER=none) means nothing to the person, so the line leaves it out.
-  return [url, `${style.yellow("△")} Couldn’t open your browser. Copy the link instead.`];
+  // The reason (a remote session, BROWSER=none) means nothing to the person, so the line leaves it out. The plain link
+  // connects no browser the daemon does not remember; `rerail manage` at a terminal opens it, or prints a link that does.
+  return [url, `${style.yellow("△")} Couldn’t open your browser. Run rerail manage in a terminal to open it.`];
 }
 
 function otherReposLine(repo: string, others: readonly string[], start: string): string {
@@ -1062,7 +1202,7 @@ function summaryLines(input: SummaryInput, style: Style): string[] {
     "",
     // Without a coding agent there is no session to type a command in: the terminal's command instead.
     otherReposLine(repo, input.otherStartedRepos ?? [], connected.length === 0 ? "run rerail start" : `type ${commandIn(connected, "rerail-start")}`),
-    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any session for help and every command.`]),
+    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any new session for help and every command.`]),
     "",
   ];
 }
@@ -1319,22 +1459,27 @@ export function pickPacksQuestion(input: PickPacksInput, lane: SetupLane): Quest
 
 // ── E5 · Skip for now ──────────────────────────────────────────────────────
 
-/** E5: installed and connected, on in no repo; how to start it later. */
-export function renderSkipped(agents: AgentsConnection, lane: SetupLane): string {
+/**
+ * E5: installed and connected, on in no repo here; how to start it later. `startedRepos`: the repos Rerail is on in
+ * already, which a run from a folder outside them (the home folder) still names; undefined where they could not be
+ * read, so the summary claims neither that it is on somewhere nor that it is on nowhere.
+ */
+export function renderSkipped(agents: AgentsConnection, lane: SetupLane, startedRepos: readonly string[] | undefined): string {
   const style = styleFor(lane);
   const { connected } = agents;
   const start = connected.length === 0
     ? summaryRow("Start", ["Run rerail start in one of your repos.", "Rerail asks, suggests rule packs, and starts there."])
-    : summaryRow("Start", [`Open a session in one of your repos and type ${commandIn(connected, "rerail-start")}.`, "Rerail asks, suggests rule packs, and starts there.", ...otherFormLines(connected, "rerail-start")]);
+    : summaryRow("Start", [`Open a new session in one of your repos and type ${commandIn(connected, "rerail-start")}.`, "Rerail asks, suggests rule packs, and starts there.", ...otherFormLines(connected, "rerail-start")]);
+  const where = startedRepos === undefined ? undefined : onAlready(startedRepos) ?? "not on in any repo yet";
   const summary = [
-    bullet("Rerail is installed · not on in any repo yet", style),
+    bullet(where === undefined ? "Rerail is installed" : `Rerail is installed · ${where}`, style),
     ...connectionNotes(agents, style),
     "",
     ...agentStepRows(agents),
     ...noAgentRows(agents),
     ...start,
     "",
-    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any session for help and every command.`, ""]),
+    ...(connected.length === 0 ? [] : [`  Type ${commandIn(connected, "rerail")} in any new session for help and every command.`, ""]),
   ];
   if (lane === "terminal") return lines(["", ...summary]);
   return lines(lane === "agent" ? [AGENT_SUMMARY_INTRO, "", ...summary] : summary);

@@ -1,10 +1,15 @@
 # Notes: batch django (Rerail's own Django practice rules)
 
 27 rules, written by hand as .rerail (2,274 lines before their `.test` blocks, 24-188 per rule), over one library,
-`rules/lib/django.rerail` (482 lines). None is a port, so there is no upstream to score against: each rule is checked by its cases
-(`cases/<id>/`, run by each rule file's own test, `.test cases exactly`) and by a run on the 31
-pinned apps of [README.md](README.md#the-corpus), whose matches were read. What each rule matches, leaves alone and
-misses, with its corpus numbers and sources, is in README.md's "Rule details".
+`rules/lib/django.rerail` (482 lines). None is a port, so there is no upstream to score against: each rule is checked by
+its cases (`upstream/django-practice/authored/<id>/`, run by each rule file's own test, `.test cases exactly`) and by a
+run on the 31 pinned apps of [README.md](README.md#the-corpus), whose matches were read. What each rule matches, leaves
+alone and misses, with its corpus numbers and sources, is in README.md's "Rule details".
+
+Seven of the 27 left the pack on 2026-11-30, below the release bar on apps they were not tuned on, and are candidates
+([candidates/README.md](candidates/README.md), which holds their details now): async-request-user,
+bulk-write-skips-hooks, enqueue-on-commit, get-handler-writes, get-or-create-needs-unique,
+host-header-without-get-host and read-modify-write. These notes keep naming them as they were written.
 
 ## Dropped candidates
 
@@ -95,7 +100,8 @@ What it gives the rules, by group (its header is the full interface):
 - Side effects: `dj_side_effect` (a task enqueued or a mail sent), `dj_task_waits_for_commit` (a task class that
   defers to on_commit), `dj_dispatch_in_failing_handler`, `dj_dispatch_result_used`: what enqueue-on-commit and
   dispatch-in-atomic-request share.
-- Views: `dj_view_lib` (Django and DRF view classes, their `…Mixin` classes excluded), `dj_view_class`.
+- Views: `dj_view_class` and `dj_drf_view_class`, a class with a Django or DRF view class (not a `…Mixin`) among its
+  library ancestors (`dj_lib_view`, through the phase py_names, decision 0677).
 - Files: `dj_migration_doc`; `dj_test_doc` (tests/test/testing/unittests directories, test_*.py, *_tests.py,
   *_test.py, tests.py, test.py, conftest.py); `dj_django_doc` (the file imports django or rest_framework).
 - Settings: `dj_settings` (django.conf.settings).
@@ -117,7 +123,8 @@ Open proposals, each written rule-locally today (checked against the current dja
 - `dj_settings_module_doc(d)`: d is a project settings module. Now settings-module-import's `smi_doc`/`smi_resolves`.
 - `dj_in_async(n)`: n's nearest def, lambda or class is an `async def`. Now async-request-user's `aru_in_async`.
 - `dj_drf_q(q)`: q is a Django REST framework class (or a vendored copy's `ViewSetMixin`), through the run's classes.
-  Two rules hold their own: function-decorator-on-method's `fdm_drf_q`/`fdm_drf` and get-handler-writes' `ghw_drf_q`.
+  function-decorator-on-method's `fdm_drf` reads python/django's `dj_drf_view_class`; get-handler-writes holds its own
+  `ghw_drf_q`.
 - python (not django), `log_call_arg(n)`: n is in the arguments of a `<…log…>.debug/info/warning/…(…)` call. Now
   host-header-without-get-host's `hhg_logged`.
 - `dj_receiver(mq, signal, fname, f, at)`: a pre_save/post_save receiver for model sender mq (`@receiver(sig,
@@ -185,7 +192,7 @@ unset (the store keyed by the working directory), a fresh `TMPDIR` for the first
 `/usr/bin/time rerail-engine run-policies . <out> packs/django/rules/*.rerail`. Steps, in order on one store: (a) the
 first run; (b) the same run again; (c) after appending `settings.DEBUG = True` (a settings-runtime-assignment
 violation) to one Python file that imports `django.conf.settings`, then reverting it; the same edit with the 23 rules
-that are not call-graph rules, and with the 4 that are (get-handler-writes, dispatch-in-atomic-request,
+that are not call-graph rules, and with the 4 that are (get-handler-writes, a candidate since 2026-11-30, dispatch-in-atomic-request,
 select-for-update-outside-atomic, sync-orm-reached-from-async), each group run once unchanged first. Every rule's
 scope is `**/*.py`, so every rule takes the edited file: a run of only the rules whose scope takes it is (c). The apps
 are pinned commits of [the corpus](README.md#the-corpus); the edited files were `bookmarks/services/assets.py`,
@@ -241,7 +248,9 @@ fall below that, so they ship with `"on": false` and log when a repository turns
 use half the machine's memory, so with less than about 10 GB a run over netbox is stopped and its rules reported as
 not run, and below about 16 GB a run over edx-platform. Open when this was written: without a store, netbox stalled at
 4 threads, and a 16-thread edx-platform run reported fewer findings than a 4-thread one (95, most of them
-get-handler-writes); both are being fixed in the engine.
+get-handler-writes); both are being fixed in the engine. Since 2026-11-30 both off rules, and five that started on
+(async-request-user, bulk-write-skips-hooks, enqueue-on-commit, get-or-create-needs-unique, read-modify-write), are
+candidates: below the release bar on apps they were not tuned on. The pack ships the other 20, all on.
 
 ## Overlap with existing tools (partial)
 

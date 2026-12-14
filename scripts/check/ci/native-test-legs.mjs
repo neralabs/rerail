@@ -22,7 +22,7 @@
 // NATIVE_TESTS_REPORT_TIME=1 has `run` add libtest's unstable `--report-time` (under RUSTC_BOOTSTRAP=1), each test's
 // time, to rebalance the legs from a run's log.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,32 +31,93 @@ const SELF = fileURLToPath(import.meta.url);
 /** zstd's window for the artifact, both ways (decompression needs it named too). */
 const LONG = "--long=31";
 
+const WAVES_MATCHES_SPLIT = [
+  "code_rule_dsl::waves::matches::tests::the_wave_finds_ws_matches_from_the_sql_fallback",
+  "code_rule_dsl::waves::matches::tests::the_wave_runs_chunk_by_chunk",
+];
+const PYTHON_MAIN_PACK_SPLIT_1 = [
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_0",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_1",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_2",
+];
+const PYTHON_MAIN_PACK_SPLIT_2 = [
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_3",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_4",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_5",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_6",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_7",
+];
+
 /**
  * One leg: the tests whose path holds any of `filters` (every test when empty) and none of `skip`, in the test binaries
  * `binaries` names (by crate or test target: the binary's name without its hash), or in every binary but those
  * `exclude` names.
  */
 const SELECTED = [
-  // Nine tests hold 25 of the 108 test-minutes, two of them 8 minutes each (scratch run 44354698909, `--report-time`):
-  // the slowest leg, at 7.5 minutes. The legs run 4.7 to 7.5 minutes each (scratch run 44360932319); logic and typing
-  // with the SQL executor and slice in one leg ran 9.
-  { id: "waves", name: "tests, waves", filters: ["code_rule_dsl::waves::"], skip: [] },
+  // Split the two 8-minute wave oracle tests across two legs (with parallelized oracle checks inside each).
+  { id: "waves-matches", name: "tests, waves SQL fallback and chunks", filters: WAVES_MATCHES_SPLIT, skip: [] },
+  { id: "waves", name: "tests, waves", filters: ["code_rule_dsl::waves::"], skip: WAVES_MATCHES_SPLIT },
   {
     id: "workspace",
     name: "tests, workspace, anchors and transducer",
     filters: ["code_rule_dsl::workspace::", "code_rule_dsl::matcher::anchors::", "code_rule_dsl::transducer::"],
     skip: [],
   },
-  { id: "logic-rules", name: "tests, logic rules and converters", filters: ["code_rule_dsl::logic::rr::", "code_rule_dsl::logic::convert::"], skip: [] },
+  {
+    id: "logic-rr",
+    name: "tests, logic rules",
+    filters: ["code_rule_dsl::logic::rr::"],
+    skip: ["code_rule_dsl::logic::rr::tests::rule_files_pass_their_own_tests"],
+  },
+  // Every .test block of every rule file, sharded across 8 parallel tests so all 4 runner cores run them at once.
+  {
+    id: "rule-file-tests",
+    name: "tests, rule files' own tests",
+    filters: ["code_rule_dsl::logic::rr::tests::rule_files_pass_their_own_tests"],
+    skip: [],
+  },
+  // The replay sample spawns its own worker threads; running it in its own leg gives it the runner's cores uncontested.
+  {
+    id: "logic-convert-replay",
+    name: "tests, converter replay sample",
+    filters: ["code_rule_dsl::logic::convert::tests::a_sample_of_the_replay_gives_the_recorded_findings"],
+    skip: [],
+  },
+  {
+    id: "logic-convert",
+    name: "tests, converters and reference graph",
+    filters: ["code_rule_dsl::logic::convert::"],
+    skip: ["code_rule_dsl::logic::convert::tests::a_sample_of_the_replay_gives_the_recorded_findings"],
+  },
+  { id: "typing", name: "tests, typing", filters: ["code_rule_dsl::typing::"], skip: [] },
+  { id: "logic-plan", name: "tests, logic plan", filters: ["code_rule_dsl::logic::plan::"], skip: [] },
   {
     id: "logic",
-    name: "tests, logic and typing",
-    filters: ["code_rule_dsl::logic::", "code_rule_dsl::typing::"],
-    skip: ["code_rule_dsl::logic::rr::", "code_rule_dsl::logic::convert::"],
+    name: "tests, logic",
+    filters: ["code_rule_dsl::logic::"],
+    skip: ["code_rule_dsl::logic::rr::", "code_rule_dsl::logic::convert::", "code_rule_dsl::logic::plan::"],
   },
   { id: "sql", name: "tests, SQL executor and slice", filters: ["code_rule_dsl::sql_executor::", "code_rule_dsl::slice::"], skip: [] },
+  // Each pack's split checked for declared crossings: the 16 Python pack tests split evenly across 3 legs (5, 5, 6).
+  { id: "pack-splits-python-1", name: "tests, Python packs' splits (1/3)", filters: PYTHON_MAIN_PACK_SPLIT_1, skip: [] },
+  { id: "pack-splits-python-2", name: "tests, Python packs' splits (2/3)", filters: PYTHON_MAIN_PACK_SPLIT_2, skip: [] },
+  {
+    id: "pack-splits-python-3",
+    name: "tests, Python packs' splits (3/3)",
+    filters: ["code_rule_dsl::tools::pack_split_tests::the_python"],
+    skip: [...PYTHON_MAIN_PACK_SPLIT_1, ...PYTHON_MAIN_PACK_SPLIT_2],
+  },
+  {
+    id: "pack-splits",
+    name: "tests, other packs' splits",
+    filters: ["code_rule_dsl::tools::pack_split_tests::"],
+    skip: ["code_rule_dsl::tools::pack_split_tests::the_python"],
+  },
   // The rr parser's corpus checks: 4.3 and 1.5 of the last leg's 10 minutes (CI run 44383070532), two tests 2.6 and 2.2.
   { id: "parsers", name: "tests, rr parser corpora", filters: [], skip: [], binaries: ["rerail_parser_tests", "rerail_rr_parser"] },
+  // The delta device and executor tests: 10.7 and 2.8 of the last leg's 21 test-minutes (CI run 48252660225), which
+  // pushed the last leg past the job's 35-minute timeout with artifact unpacking.
+  { id: "delta", name: "tests, delta exec and device", filters: [], skip: [], binaries: ["rerail_delta_device", "rerail_delta_exec"] },
 ];
 
 /** The legs, in order; the last runs every test the others do not select. */
@@ -151,7 +212,7 @@ function hostTriple() {
 
 function list(binary, args) {
   const run = spawnSync(binary.exe, [...args, "--list", "--format", "terse"], {
-    cwd: binary.cwd, env: { ...process.env, ...binary.env }, encoding: "utf8", maxBuffer: 1 << 28,
+    cwd: binary.cwd, env: { ...process.env, ...binary.env, RERAIL_TEST_TIMEOUT: "0" }, encoding: "utf8", maxBuffer: 1 << 28,
   });
   if (run.status !== 0) throw new Error(`${binary.exe} --list failed (${run.status ?? run.signal}):\n${run.stderr}`);
   return new Set(parseList(run.stdout));
@@ -167,6 +228,41 @@ function cargoSelection() {
   return selected.length === 0 ? ["--workspace"] : selected;
 }
 
+/**
+ * Workspace members compiled in their own `cargo test` invocations so their extra dependency features do not unify
+ * into the engine crates' build (which otherwise makes PR `-p rerail-engine` builds miss main's `--workspace` sccache
+ * store across ~160 crates): `rerail-tray` adds `syn/visit-mut` and `linux-raw-sys` net/netlink features via `zbus`,
+ * and `rerail-rr-aot` depends on `rerail-rr-parser` as a build-dependency, unifying host features across `serde_json`,
+ * `zerocopy`, `hashbrown`, `regex-automata`, etc.
+ */
+export const ISOLATED_PACKAGES = ["rerail-tray", "rerail-rr-aot"];
+
+/**
+ * Splits cargo package-selection args (`["--workspace"]` or `["-p", pkg, ...]`) into separate `cargo test` batches so
+ * `ISOLATED_PACKAGES` compile apart from the rest of the workspace while keeping identical test coverage.
+ */
+export function cargoBatches(selected) {
+  if (selected.length === 1 && selected[0] === "--workspace") {
+    return [
+      ["--workspace", ...ISOLATED_PACKAGES.flatMap((pkg) => ["--exclude", pkg])],
+      ...ISOLATED_PACKAGES.map((pkg) => ["-p", pkg]),
+    ];
+  }
+  const packages = [];
+  for (let i = 0; i < selected.length; i += 2) {
+    if (selected[i] !== "-p" || selected[i + 1] === undefined) return [selected];
+    packages.push(selected[i + 1]);
+  }
+  if (packages.length === 0) return [selected];
+  const isolated = new Set(ISOLATED_PACKAGES);
+  const main = packages.filter((pkg) => !isolated.has(pkg));
+  const separate = packages.filter((pkg) => isolated.has(pkg));
+  return [
+    ...(main.length > 0 ? [main.flatMap((pkg) => ["-p", pkg])] : []),
+    ...separate.map((pkg) => ["-p", pkg]),
+  ];
+}
+
 /** Runs `cargo test` with this script as the target runner, which records each test binary; returns the record's path. */
 function compileCaptured(dir) {
   mkdirSync(dir, { recursive: true });
@@ -177,8 +273,10 @@ function compileCaptured(dir) {
   const env = { ...process.env, [runner]: `node ${SELF} capture`, NATIVE_TESTS_CAPTURE: captured, NATIVE_TESTS_PARENT_ENV: parentEnv };
   writeFileSync(parentEnv, JSON.stringify(env));
   const started = Date.now();
-  const cargo = spawnSync("cargo", ["test", "--manifest-path", "Cargo.toml", ...cargoSelection()], { cwd: ROOT, stdio: "inherit", env });
-  if (cargo.status !== 0) process.exit(cargo.status ?? 1);
+  for (const batch of cargoBatches(cargoSelection())) {
+    const cargo = spawnSync("cargo", ["test", "--manifest-path", "Cargo.toml", ...batch], { cwd: ROOT, stdio: "inherit", env });
+    if (cargo.status !== 0) process.exit(cargo.status ?? 1);
+  }
   console.log(`cargo test (compile, doc tests): ${((Date.now() - started) / 60000).toFixed(1)} min`);
   return captured;
 }
@@ -227,7 +325,16 @@ function pack(dir, binaries, all, byLeg) {
     })),
   };
   writeFileSync(join(ROOT, "target", "native-tests.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  const files = ["target/native-tests.json", ...manifest.binaries.map((binary) => relative(ROOT, binary.exe))];
+  // Integration tests that invoke `env!("CARGO_BIN_EXE_rerail-engine")` need the compiled CLI beside the test binaries.
+  const binFiles = new Set();
+  const engineBin = join(ROOT, "target", "debug", process.platform === "win32" ? "rerail-engine.exe" : "rerail-engine");
+  if (existsSync(engineBin)) binFiles.add(relative(ROOT, engineBin));
+  for (const binary of manifest.binaries) {
+    for (const [key, value] of Object.entries(binary.env)) {
+      if (key.startsWith("CARGO_BIN_EXE_") && existsSync(value)) binFiles.add(relative(ROOT, value));
+    }
+  }
+  const files = ["target/native-tests.json", ...manifest.binaries.map((binary) => relative(ROOT, binary.exe)), ...binFiles];
   // The binaries share most of their code (each links the dependencies): a 2 GB window finds it across files, 1.25 GB to
   // 0.79 GB for 44383070532's (level 3; level 9 saves 0.07 GB more at twice the time).
   const tar = spawnSync("tar", ["-I", `zstd -T0 -3 ${LONG}`, "-cf", join(dir, "native-tests.tar.zst"), ...files], { cwd: ROOT, stdio: "inherit" });
@@ -249,8 +356,8 @@ function build(dir) {
   writeLegs(pack(dir, binaries, all, byLeg));
 }
 
-function runBinary(binary, args) {
-  const env = { ...process.env, ...binary.env };
+function runBinary(binary, args, extraEnv) {
+  const env = { ...process.env, ...binary.env, ...extraEnv };
   const extra = [];
   if (process.env.NATIVE_TESTS_REPORT_TIME === "1") {
     env.RUSTC_BOOTSTRAP = "1";
@@ -303,13 +410,21 @@ function binaryFailure(binary, expected, { code, signal, result }) {
 }
 
 /** Runs each binary with a test in `leg`, in turn; returns the failures and the summed counts. */
-async function runLeg(leg, binaries) {
+async function runLeg(leg, binaries, dir) {
   const args = legArgs(leg);
+  const extraEnv = {};
+  if (process.platform !== "win32") {
+    // Give every test binary (including integration targets) a private user-owned TMPDIR (decision 0574).
+    const tmp = join(dir, "tmp");
+    mkdirSync(tmp, { recursive: true, mode: 0o700 });
+    chmodSync(tmp, 0o700);
+    extraEnv.TMPDIR = tmp;
+  }
   const failures = [];
   const totals = { passed: 0, failed: 0, ignored: 0 };
   for (const binary of binaries.filter((candidate) => candidate.tests[leg.id] > 0)) {
     console.log(`     Running ${relative(ROOT, binary.exe)} (${relative(ROOT, binary.cwd) || "."})`);
-    const outcome = await runBinary(binary, args);
+    const outcome = await runBinary(binary, args, extraEnv);
     addTotals(totals, outcome.result);
     const failure = binaryFailure(binary, binary.tests[leg.id], outcome);
     if (failure !== undefined) failures.push(failure);
@@ -319,7 +434,7 @@ async function runLeg(leg, binaries) {
 
 async function run(id, dir) {
   const leg = findLeg(id);
-  const { failures, totals } = await runLeg(leg, unpack(dir));
+  const { failures, totals } = await runLeg(leg, unpack(dir), dir);
   console.log(`\n${leg.name}: ${totals.passed} passed; ${totals.failed} failed; ${totals.ignored} ignored`);
   if (failures.length > 0) {
     console.error(`\nFailed:\n${failures.join("\n")}`);

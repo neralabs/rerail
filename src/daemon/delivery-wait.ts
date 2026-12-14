@@ -9,19 +9,19 @@
  */
 export class DeliveryWait {
   #due = true;
-  #held = 0;
-  #wake = Promise.withResolvers<void>();
+  /** How each ask held now is answered; an ask whose client goes away takes its own out, so nothing of it stays. */
+  readonly #answers = new Set<() => void>();
 
   /** Whether an ask is held now: its client is still connected, so the session's lease does not run out under it. */
   get held(): boolean {
-    return this.#held > 0;
+    return this.#answers.size > 0;
   }
 
   /** The session has deliveries, or is closing: every ask held now is answered. */
   wake(): void {
     this.#due = true;
-    this.#wake.resolve();
-    this.#wake = Promise.withResolvers<void>();
+    for (const answer of this.#answers) answer();
+    this.#answers.clear();
   }
 
   /** A poll begins taking the session's deliveries; a gain after this point makes the next ask due again. */
@@ -32,15 +32,15 @@ export class DeliveryWait {
   /** Settles once the session is due, at once when it already is, or when `signal` (the client's connection) ends. */
   async until(signal: AbortSignal | undefined): Promise<void> {
     if (this.#due || signal?.aborted === true) return;
-    const gone = Promise.withResolvers<void>();
-    const leave = (): void => gone.resolve();
-    signal?.addEventListener("abort", leave, { once: true });
-    this.#held += 1;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const answer = (): void => resolve();
+    this.#answers.add(answer);
+    signal?.addEventListener("abort", answer, { once: true });
     try {
-      await Promise.race([this.#wake.promise, gone.promise]);
+      await promise;
     } finally {
-      this.#held -= 1;
-      signal?.removeEventListener("abort", leave);
+      this.#answers.delete(answer);
+      signal?.removeEventListener("abort", answer);
     }
   }
 }

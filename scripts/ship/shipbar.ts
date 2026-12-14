@@ -2,11 +2,13 @@
 // The shippability bar: a candidate engine is no worse than main's on every rule pack main ships. One run gives two
 // verdicts, one per candidate, each PASS, FAIL, INCOMPLETE or PARTIAL (docs in scripts/README.md, "ship/"):
 //
-//   ships  the candidate checkout's engine on its packs as they ship (packs/<pack>/rules/*.json), through the product's
-//          own path (conformance/languages/runner.ts evaluateWorkspace, as the candidate has it: product-run.ts);
-//   rr     the candidate's engine on the hand-written `.rerail` rewrites, docs/rule-syntax/packs/<pack>/<id>.rerail, through
+//   ships  the candidate checkout's engine on its packs as they ship (packs/<pack>/rules: each rule's document, `.rerail`
+//          or JSON, its parts and the rules/lib/ tables they include), through the product's own path
+//          (conformance/languages/runner.ts evaluateWorkspace, as the candidate has it: product-run.ts);
+//   rr     the candidate's engine on its shipped `.rerail` rules, packs/<pack>/rules/<id>.rerail and its parts
+//          <id>.<part>.rerail (their #include "lib/<file>.rerail" read beside them), through
 //          `rerail-engine run-policies <corpus> <out> <rule.rerail>...`;
-//   main   the baseline: main's checkout on its shipped packs/<pack>/rules/*.json, through its own product path.
+//   main   the baseline: main's checkout on its shipped packs/<pack>/rules, through its own product path.
 //
 // Commands (each prints what it refuses and why; nothing is measured unpinned):
 //
@@ -21,13 +23,14 @@
 //   node --import tsx scripts/ship/shipbar.ts run --baseline <dir | ref> --out <dir> [--candidate <dir>] [--corpora <dir>]
 //       [--packs a,b] [--corpus fixtures|real|all] [--runs 1] [--rule-runs 2] [--file-runs 3] [--confirm 3]
 //       [--cpus 8-11] [--mem-cap 24G] [--time-cap 2700] [--pack-cap <pack>=<memory>,<seconds>]... [--rr-chunk 50]
-//       [--candidates ships] [--gate ships] [--build]
-//       Measures the three slices of every pack it is given, always (Method), for each candidate: the shipped packs
+//       [--candidates ships] [--gate ships] [--slices A,B,C] [--build]
+//       Measures the three slices of every pack it is given (Method), for each candidate: the shipped packs
 //       only by default, `--candidates ships,rr` for the `.rerail` rewrites too (rr needs the candidate's
 //       `rerail-engine` release binary as well).
 //       Linux, macOS or Windows (platform.ts: how each pins, caps and measures, recorded in every run row): prepares what
 //       is missing, measures every pack and corpus, then writes the report. Resumable: a run already in a cell's logs is
-//       not made again. --packs and --corpus narrow the run: its verdict is then PARTIAL, never PASS.
+//       not made again. --packs and --corpus narrow the run: its verdict is then PARTIAL, never PASS. --slices A
+//       measures the whole-pack figures alone, for a performance history: every pack is then INCOMPLETE.
 //       --pack-cap raises (or lowers) one pack's caps for both sides, say python=56G,14400 so a slow run that finishes
 //       gives a number; every run records the caps it ran under. Mind the box's memory: a 56G cap leaves no room for
 //       another heavy stream on a 64 GB box.
@@ -114,7 +117,8 @@
 // one-rule-confirm.jsonl; C: the file, confirm.jsonl): a figure passing them is noisy, reported and not counted. Every
 // run must complete where main's does, and every rule main ships must run on the candidate. Every failing item names
 // the phase that moved (load, compile, evaluate, store, startup: verdict.ts locate), from product-run.ts's phases and
-// the empty rule set's runs. A pack missing any slice is INCOMPLETE and never passes. Each product side also runs an
+// the empty rule set's runs. A pack missing any slice is INCOMPLETE and never passes: a `run --slices A` (the whole-pack
+// figures alone, as the nightly performance history keeps them) is INCOMPLETE by design. Each product side also runs an
 // empty rule set over each A corpus, cold and warm (fixed.jsonl), and each corpus's workload is counted once
 // (workload/): the report shows start-up, net times, phases and workload beside the gross figures, never judged
 // (metric.ts). The report (report-model.ts, schema ship-no-ship/report/v2) is rendered as Markdown by report.ts.
@@ -137,7 +141,7 @@ import { engineJson } from "./engine-json.js";
 import { claimName, detached, type Done, mergeTrees, oneRuleTag, type PackInput, type Plan, planFanout, type PlannedUnit, remoteShell, retry, rsync as rsyncOver, ssh as sshOver } from "./fanout.js";
 import { cachedWorkload, type CellCost, cellCost, engineBinary, type Phases, readPhases, readWorkload, ruleSet } from "./metric.js";
 import { busiest, cpuList, LINUX_METHOD, type MachineInfo, type Measured, methodCounts, openPlatform, parseProcStat, type Platform, type RunMethod } from "./platform.js";
-import { buildReport, type RunMeta } from "./report-model.js";
+import { buildReport, type RunMeta, type Slice } from "./report-model.js";
 import { renderReport } from "./report.js";
 import { hashTree, listFiles } from "./corpus-tree.js";
 import { SCENARIOS, scenarioId } from "./waits-model.js";
@@ -351,9 +355,22 @@ function releasedEngines(core: string, out: string, destination: string): string
   return addons;
 }
 
+/** The rules a checkout's pack ships: each rule its pack.json lists (`rules[].id`), its document packs/<pack>/rules/<id>.rerail or <id>.json. */
 function shippedRules(checkout: string, pack: string): string[] {
-  const directory = join(checkout, "packs", pack, "rules");
-  return existsSync(directory) ? readdirSync(directory).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).sort() : [];
+  const manifest = join(checkout, "packs", pack, "pack.json");
+  if (!existsSync(manifest)) return [];
+  return (readJson<{ rules?: { id: string }[] }>(manifest).rules ?? []).map((rule) => rule.id).sort();
+}
+
+/**
+ * A rule's files of a pack's rules directory copied into `destination`: its JSON document, or its `.rerail` document and
+ * parts (`<id>.rerail`, `<id>.<part>.rerail`) with the directory's lib/ tables beside them, as their #include reads them.
+ */
+function copyRuleFiles(rulesDir: string, rule: string, destination: string): void {
+  const ofRule = (name: string): boolean =>
+    name === `${rule}.json` || (name.startsWith(`${rule}.`) && name.endsWith(".rerail") && !name.slice(rule.length + 1, -".rerail".length).includes("."));
+  for (const name of readdirSync(rulesDir).filter(ofRule)) copyFileSync(join(rulesDir, name), join(destination, name));
+  if (existsSync(join(rulesDir, "lib"))) cpSync(join(rulesDir, "lib"), join(destination, "lib"), { recursive: true });
 }
 
 /** Main's packs (every packs/<id>/ that ships a rule), and the candidate's packs main has none of. */
@@ -572,12 +589,12 @@ interface RrRules {
 }
 
 /**
- * Each rule main ships, mapped to its `.rerail` translation on the candidate, before `check-rr` (what a plan can know):
- * every `.rerail` of docs/rule-syntax/packs/<pack>/ whose `.policy` line names the rule id. A file with no `.policy`
- * line is a table others #include, never run alone.
+ * Each rule main ships, mapped to its `.rerail` rule on the candidate, before `check-rr` (what a plan can know): every
+ * `.rerail` of packs/<pack>/rules/ whose `.policy` line names the rule id (its document and its parts). The tables in
+ * rules/lib/ have no `.policy` line: the rules #include them, they never run alone.
  */
 function rrRewrites(candidate: string, mainRules: readonly string[], pack: string): RrRules {
-  const directory = join(candidate, "docs", "rule-syntax", "packs", pack);
+  const directory = join(candidate, "packs", pack, "rules");
   const byPolicy = rrFilesByPolicy(directory);
   const rules: RrRules["rules"] = {};
   for (const rule of mainRules) {
@@ -1298,7 +1315,7 @@ function productOneRuleProcess(chunk: OneRuleChunk, side: Side, rule: string, ba
   const rulesDir = join(chunk.scratch, `${side}.rules`);
   rmSync(rulesDir, { recursive: true, force: true });
   mkdirSync(rulesDir, { recursive: true });
-  if (rule !== NO_RULE) copyFileSync(join(side === "main" ? chunk.settings.baseline.dir : chunk.settings.candidate.dir, "packs", chunk.pack, "rules", `${rule}.json`), join(rulesDir, `${rule}.json`));
+  if (rule !== NO_RULE) copyRuleFiles(join(side === "main" ? chunk.settings.baseline.dir : chunk.settings.candidate.dir, "packs", chunk.pack, "rules"), rule, rulesDir);
   return { ...base, rulesDir };
 }
 
@@ -2340,6 +2357,7 @@ function parseCommandLine() {
       out: { type: "string" },
       packs: { type: "string" },
       corpus: { type: "string", default: "all" },
+      slices: { type: "string", default: "A,B,C" },
       runs: { type: "string", default: "1" },
       cpus: { type: "string", default: "8-11" },
       "mem-cap": { type: "string", default: "24G" },
@@ -2441,6 +2459,8 @@ interface CommandOptions {
   candidates: Candidate[];
   gate: Candidate[];
   corpusKinds: Corpus[];
+  /** The slices `run` measures; fewer than all three leave each pack INCOMPLETE. */
+  slices: Slice[];
   runs: number;
   confirm: number;
   ruleRuns: number;
@@ -2458,6 +2478,7 @@ function commandOptions(values: Values): CommandOptions {
     candidates,
     gate,
     corpusKinds: corpusKindsOf(values.corpus),
+    slices: slicesOf(values.slices),
     runs: countOption("runs", values.runs, 1),
     confirm: countOption("confirm", values.confirm, 0),
     ruleRuns: countOption("rule-runs", values["rule-runs"], 2),
@@ -2469,6 +2490,18 @@ function commandOptions(values: Values): CommandOptions {
 /** --corpus: fixtures, real, or both (all). */
 function corpusKindsOf(corpus: string): Corpus[] {
   return corpus === "all" ? [...CORPORA] : corpus === "fixtures" || corpus === "real" ? [corpus] : fail(`--corpus ${corpus}: fixtures, real or all`);
+}
+
+/** --slices: some of A, B and C, each once. */
+function slicesOf(text: string): Slice[] {
+  const slices = text.split(",").map((s) => s.trim());
+  for (const s of slices) if (s !== "A" && s !== "B" && s !== "C") fail(`--slices ${text}: some of A, B and C`);
+  return [...new Set(slices)] as Slice[];
+}
+
+/** The slices `slices` leaves out. */
+function missingSlices(slices: readonly Slice[]): Slice[] {
+  return (["A", "B", "C"] as const).filter((s) => !slices.includes(s));
 }
 
 /** An option that counts something: an integer of at least `least`. */
@@ -2487,6 +2520,7 @@ function measureOptions(values: Values, o: CommandOptions, cpus: string): Measur
 function fanoutCommand(values: Values, out: string, o: CommandOptions): void {
   const hosts = values.hosts?.split(",").map((h) => h.trim()).filter((h) => h !== "") ?? [];
   if (hosts.length === 0) fail("fanout: --hosts h1,h2 is required");
+  if (missingSlices(o.slices).length > 0) fail("fanout measures every slice; --slices is for run");
   const name = values.name ?? `shipbar-${new Date().toISOString().slice(0, 10)}`;
   const candidateDir = resolve(values.candidate);
   void fanoutRun({
@@ -2547,6 +2581,7 @@ function partialNotes(values: Values, mainPacks: readonly string[], packs: reado
   return [
     ...(mainPacks.some((pack) => !packs.includes(pack)) ? [`--packs ${values.packs}: ${packs.length} of main's ${mainPacks.length} packs`] : []),
     ...(corpusKinds.length < CORPORA.length ? [`--corpus ${values.corpus}: slice A and B on ${corpusKinds.join(", ")} only${corpusKinds.includes("real") ? "" : ", no slice C"}`] : []),
+    ...(missingSlices(slicesOf(values.slices)).length > 0 ? [`--slices ${values.slices}: ${missingSlices(slicesOf(values.slices)).join(", ")} not measured`] : []),
   ];
 }
 
@@ -2676,25 +2711,31 @@ function runCommand(values: Values, base: SettingsBase, selected: PackSelection,
   for (const pack of packs) measurePack(settings, lock, pack, o, engine);
 }
 
-/** One pack's slices: A (and the empty rule set beside it) and B per corpus, then C on its real-code files. */
+/** One pack's slices (--slices): A and B per corpus, with the empty rule set both read, then C on its real-code files. */
 function measurePack(settings: Settings, lock: CorporaLock, pack: string, o: CommandOptions, engine: string | undefined): void {
   const rr = o.candidates.includes("rr") ? packRrRules(settings, pack) : undefined;
-  for (const corpus of o.corpusKinds) measurePackCorpus(settings, lock, pack, corpus, o.candidates, rr, engine);
-  if (o.corpusKinds.includes("real")) for (const file of pickOneFiles(settings, pack)) measureOneFile(settings, pack, file, o.candidates, rr);
+  for (const corpus of o.corpusKinds) measurePackCorpus(settings, lock, pack, corpus, o.candidates, o.slices, rr, engine);
+  if (o.slices.includes("C") && o.corpusKinds.includes("real")) for (const file of pickOneFiles(settings, pack)) measureOneFile(settings, pack, file, o.candidates, rr);
 }
 
-/** Slice A (confirmed where over the bar, its workload counted once) and B of a pack on one corpus, where it has that corpus. */
-function measurePackCorpus(settings: Settings, lock: CorporaLock, pack: string, corpus: Corpus, candidates: readonly Candidate[], rr: RrRules | undefined, engine: string | undefined): void {
+/**
+ * Slice A (confirmed where over the bar, its workload counted once) and B of a pack on one corpus, where it has that
+ * corpus. The empty rule set (fixed.jsonl) runs with either: A's report reads it for its start-up, net figures and the
+ * phase that moved, and B's fixed cost is it.
+ */
+function measurePackCorpus(settings: Settings, lock: CorporaLock, pack: string, corpus: Corpus, candidates: readonly Candidate[], slices: readonly Slice[], rr: RrRules | undefined, engine: string | undefined): void {
   const fixtures = lock.fixtures[pack];
   if (corpus === "fixtures" && fixtures !== undefined && "absent" in fixtures) return;
   const dir = corpusDirectory(settings.corpora, pack, corpus);
   const cell = join(settings.out, "runs", pack, corpus);
   const sides: Side[] = ["main", ...candidates];
-  cachedWorkload(settings.out, relative(settings.corpora, dir), dir, engine ?? engineBinary(settings.candidate.dir));
-  measureCell(settings, cell, dir, pack, repetitions(settings.runs), sides, rr);
-  measureFixed(settings, pack, corpus, sides, repetitions(settings.runs));
-  confirmCell(settings, cell, dir, pack, candidates, rr);
-  measureOneRule(settings, pack, corpus, candidates, rr);
+  if (slices.includes("A")) {
+    cachedWorkload(settings.out, relative(settings.corpora, dir), dir, engine ?? engineBinary(settings.candidate.dir));
+    measureCell(settings, cell, dir, pack, repetitions(settings.runs), sides, rr);
+  }
+  if (slices.includes("A") || slices.includes("B")) measureFixed(settings, pack, corpus, sides, repetitions(settings.runs));
+  if (slices.includes("A")) confirmCell(settings, cell, dir, pack, candidates, rr);
+  if (slices.includes("B")) measureOneRule(settings, pack, corpus, candidates, rr);
 }
 
 /** The report of the runs under --out (a directory with waits and no pack runs reports the waits alone); the exit status 0 only when every gated candidate passes. */

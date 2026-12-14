@@ -127,6 +127,12 @@ export const ruleRowSchema = z.object({
   ),
   falsePositives: z.array(pointSchema),
   falseNegatives: z.array(pointSchema),
+  /**
+   * Only when the run asks for them (`RunOptions.cases`, as the parity checks do): the rule's cases, every fixture unit
+   * it is scored on (originals and rename variants, by key) or every sample judged for it (by path), and those it fails:
+   * an unexplained FP or FN, or an engine failure, in the case (or one naming no file).
+   */
+  cases: z.object({ scored: z.number().int().nonnegative(), failing: z.array(z.string()) }).optional(),
 });
 export type RuleRow = z.infer<typeof ruleRowSchema>;
 

@@ -20,7 +20,8 @@ npm run test:ui:e2e                  # every spec; add `-- e2e/smoke.spec.ts` or
   the daemon's `origin` and the scenario's `manifest` (repository keys, packs, rule ids with violations, session ids).
 - `page`, with its clock frozen at `SEED_NOW` (Oct 22 2026, 15:00 UTC), so Today / 7 days / 30 days and relative
   times read the same on every run. Timers keep running, so polling works. `test.use({ freezeClock: false })` turns
-  it off.
+  it off. Its routes come off (`unrouteAll({ behavior: "ignoreErrors" })`) as the test ends, before the page closes,
+  so a poll still in a route's handler then cannot fail the test, and a spec needs no `unrouteAll` of its own for it.
 
 Import `test` and `expect` from `./dashboard-test.js` (it is not named `fixtures`: the structure gate reserves that
 name for recorded data):
@@ -49,9 +50,10 @@ is the primary one in every scenario.
 | `multi-repo` | storefront (3 weeks of history, 10 sessions, one open), `acme/billing` (set up, no sessions), `acme/docs-site` (known, never set up or started). |
 | `not-set-up` | Started 20 minutes ago, never set up: nothing runs. |
 | `stopped` | Set up 10 days ago with `typescript` and `javascript`, two sessions, stopped 2 days ago. |
-| `awaiting-approval` | Set up an hour ago with `typescript`, started, no sessions; three rules a coding agent added to the library (as `/rerail-create` adds the rules it finds) and a rule in the checkout's own `.rerail/rules`, none approved, so all run in Log. |
 | `merge-assist` | storefront set up 6 hours ago with `typescript`, started, no sessions, Merge Assist turned on with `gh` signed out: an open conflict with PR #398 (Sam) in `src/cart/cart.ts`, a quiet one in `package-lock.json` with a branch whose link points at another repository, a quiet one in `CHANGELOG.md` with PR #402 whose link is a `javascript:` URL, and one dismissed whose other side has a hostile label, author and `javascript:` URL; their summary, hunk and the dismissed title carry markup as text. `acme/billing` set up with Merge Assist off. Its processes run with `RERAIL_EXPERIMENTAL_MERGE_ASSIST=1`, every other scenario's without (Merge Assist's page then says it is experimental and off), and get a `gh` that exits 1 and no GitHub environment. |
 | `pack-rule-not-running` | Set up an hour ago with `complexity`, started, no sessions; the installed complexity pack is one published for an earlier Rerail, whose `complexity-cyclomatic-python` tests a token parsed files now leave out, so that rule is on but does not run. |
+| `shared-violation` | storefront set up yesterday with `typescript` and `javascript`, started; two sessions today, each with one steered violation of `typescript-eslint-no-unused-expressions` of its own, and one more found in a change both made (attribution `tie`), steered to the newer session only. |
+| `quiet-today` | storefront set up 3 days ago with `typescript` and `javascript`, started; two sessions 2 days ago, each with one violation of `typescript-eslint-no-unused-expressions` then; the newer is still open, its last prompt two minutes ago, so Today has a session and no violations. |
 
 Pick the smallest scenario that shows the state under test. Add one only for a state none of these has: a new
 `case` in `plansFor`, its name in `SCENARIO_NAMES` (`support/scenario-manifest.ts`) and a row here.

@@ -3,31 +3,29 @@
  * under packs/complexity/upstream/lizard/fixtures/<language>/ is scored by lizard once, by hand (that directory's
  * generate.mjs), into lizard-<release>.tsv beside it; lizard is never a test or runtime dependency. Each rule must
  * report exactly the in-scope functions lizard scores above 6, with lizard's number in the message, apart from the
- * deviations listed here; a measuring variant of each rule (same counting, no threshold) must give every function
+ * deviations listed here; each rule measuring (same counting, its `ceiling` option at 0) must give every function
  * lizard's number, so functions at the limit and below are checked too. Test files are out of scope even where lizard
  * scores them over the limit. The conformance check judges the same rules on the findings alone
  * (fixtures.expected.json, with packs/complexity/divergences.json); this test checks every number.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { languageFor } from "../../../src/engine/code-rule/code-rule-enforcer.js";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../src/engine/native/native.js";
-import { loadPackRuleDocuments } from "../../../src/engine/catalog/rule-documents.js";
+import { describeRerailRules, type RerailDescription } from "../../../src/engine/catalog/rerail-rules/rerail-rule.js";
+import { inRuleScope } from "../../../src/engine/rr/rr-rule-scope.js";
 import { requirePackFixture } from "../../../scripts/s3/pack-fixtures.mjs";
 import { repositoryPath } from "../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, packRulePolicies, startOf } from "../../support/engine/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../native/src/code_rule_dsl/", import.meta.url));
 const LIZARD = repositoryPath("packs", "complexity", "upstream", "lizard");
 // Pack test data, not in git (the corpus authored, in S3; the TSV derived): a checkout without it fails here, saying to
 // run `npm run fixtures:pull` and `npm run fixtures:derive`.
 const CORPUS = requirePackFixture(repositoryPath("packs", "complexity", "upstream", "lizard", "fixtures"));
-const capabilities = readFileSync(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
 
 const LIMIT = 6;
+/** The `ceiling` that makes a rule measure: every function is over it, so each is a finding carrying its number. */
+const MEASURING = 0;
 const RULES = {
   python: "complexity-cyclomatic-python",
   typescript: "complexity-cyclomatic-typescript",
@@ -41,17 +39,17 @@ const RULES = {
 type CorpusLanguage = keyof typeof RULES;
 const LANGUAGES = Object.keys(RULES) as CorpusLanguage[];
 
-/** The steer for a function scored `ccn`: named as `name` (in backticks), or "This function" when it has none. */
-function message(language: CorpusLanguage, name: string | undefined, ccn: number): string {
+/** The steer for a function scored `ccn` against `ceiling`: named as `name` (in backticks), or "This function" when it has none. */
+function message(name: string | undefined, ccn: number, ceiling = LIMIT): string {
   const subject = name === undefined ? "This function" : `\`${name}\``;
-  return `${subject} has cyclomatic complexity ${ccn}, over the ceiling of ${LIMIT}. Decompose it into smaller functions.`;
+  return `${subject} has cyclomatic complexity ${ccn}, over the ceiling of ${ceiling}. Decompose it into smaller functions.`;
 }
 
-/** The number a steer carries; every message must be one `message` would write. */
-function ccnOf(language: CorpusLanguage, text: string): number {
+/** The number a steer against `ceiling` carries; every message must be one `message` would write. */
+function ccnOf(text: string, ceiling: number): number {
   const ccn = /has cyclomatic complexity (\d+),/u.exec(text)?.[1];
   const name = /^`([^`]+)` has/u.exec(text)?.[1];
-  expect(text).toBe(message(language, name, Number(ccn)));
+  expect(text).toBe(message(name, Number(ccn), ceiling));
   return Number(ccn);
 }
 
@@ -139,11 +137,6 @@ const lizardRows = readFileSync(requirePackFixture(join(LIZARD, `lizard-${releas
     return lizardRowSchema.parse({ path, name, line: Number(start), ccn: Number(ccn) });
   });
 
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ code: z.string(), path: z.string(), message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
 const key = (path: string, line: number) => `${path}:${line}`;
 
 /** Rerail's expected number for a function lizard scored: lizard's, or the deviation's (null: not a function). */
@@ -174,75 +167,67 @@ function corpusFiles(language: CorpusLanguage): { path: string; source: string }
     .map(path => ({ path, source: readFileSync(join(CORPUS, path), "utf8") }));
 }
 
-/** Findings by `path:line` (1-based, as lizard prints it), each mapped to its message. */
-function messages(compiled: NativeCompiledCodeRuleDsl, files: { path: string; source: string }[]): Record<string, string> {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: files.map(file => ({ language: languageFor(file.path) ?? "text", path: file.path, source: file.source })),
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  expect(result.violations.map(violation => violation.code).filter(code => code !== "CYCLOMATIC_COMPLEXITY")).toEqual([]);
-  const keys = result.violations.map(violation => key(violation.path, violation.span.startLine + 1));
+/** Findings of `language`'s rule over `files` by `path:line` (1-based, as lizard prints it), each mapped to its message; `ceiling` sets the rule's option. */
+async function messages(language: CorpusLanguage, files: { path: string; source: string }[], ceiling?: number): Promise<Record<string, string>> {
+  const reported = await packRuleFindings("complexity", RULES[language], files, ceiling === undefined ? undefined : { ceiling });
+  expect(reported.map(finding => finding.code).filter(code => code !== "CYCLOMATIC_COMPLEXITY")).toEqual([]);
+  const keys = reported.map(finding => key(finding.path, startOf(finding)[0]));
   expect(new Set(keys).size, "one finding per function").toBe(keys.length);
-  return Object.fromEntries(result.violations.map(violation => [key(violation.path, violation.span.startLine + 1), violation.message]));
+  return Object.fromEntries(reported.map((finding, index) => [keys[index]!, finding.message]));
 }
 
-/** Findings by `path:line`, each mapped to the number its message carries. */
-function findings(language: CorpusLanguage, compiled: NativeCompiledCodeRuleDsl, files: { path: string; source: string }[]): Record<string, number> {
-  return Object.fromEntries(Object.entries(messages(compiled, files)).map(([at, text]) => [at, ccnOf(language, text)]));
+/** Findings by `path:line`, each mapped to the number its message carries; `ceiling` sets the rule's option (none: its default). */
+async function findings(language: CorpusLanguage, files: { path: string; source: string }[], ceiling?: number): Promise<Record<string, number>> {
+  return Object.fromEntries(Object.entries(await messages(language, files, ceiling)).map(([at, text]) => [at, ccnOf(text, ceiling ?? LIMIT)]));
 }
 
-const documents = loadPackRuleDocuments([repositoryPath("packs", "complexity")]).filter(document => document.rule.id.startsWith("complexity-"));
-function ruleJson(language: CorpusLanguage): string {
-  const document = documents.find(candidate => candidate.rule.id === RULES[language]);
-  if (document === undefined) throw new Error(`${RULES[language]} is not bundled`);
-  return JSON.stringify(document.rule);
+/** What each language's shipped rule states of itself, read once for the file (one engine child for all of them). */
+const DESCRIPTIONS = new Map(
+  describeRerailRules(LANGUAGES.map(language => packRulePolicies("complexity", RULES[language])[0]!)).map((row, index) => {
+    if (!row.ok) throw new Error(`${RULES[LANGUAGES[index]!]}: ${row.error}`);
+    return [LANGUAGES[index]!, row] as const;
+  }),
+);
+
+/** `language`'s shipped rule, as the engine describes it. */
+function described(language: CorpusLanguage): RerailDescription {
+  const description = DESCRIPTIONS.get(language);
+  if (description === undefined) throw new Error(`${RULES[language]} was not described`);
+  return description;
 }
 
-/** The shipped rule with its threshold removed: every function is a finding whose message carries its number. */
-function measuringJson(language: CorpusLanguage): string {
-  const shipped = ruleJson(language);
-  const measuring = shipped.replace(/"min":6(?=[,}])/u, '"min":0,"max":1000000');
-  expect(measuring, "the shipped count must read min 6").not.toBe(shipped);
-  return measuring;
-}
+/** Whether `language`'s shipped rule reads `path`, as its run selects files. */
+const inScope = (language: CorpusLanguage) => (path: string): boolean => inRuleScope(described(language), path);
 
-function compile(json: string): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  return runtime.compile(json, "json", capabilities);
-}
-
-describe("complexity rule pack", () => {
+describe("complexity rule pack", { timeout: PACK_RULE_TIMEOUT }, () => {
   it("records the deviations against lizard's own numbers", () => {
     for (const deviation of DEVIATIONS) {
       expect(lizardRows.find(row => row.path === deviation.path && row.line === deviation.line)?.ccn ?? null, key(deviation.path, deviation.line)).toBe(deviation.lizard);
     }
   });
 
-  it.each(LANGUAGES)("%s: reports exactly the in-scope functions lizard scores over the limit, with lizard's number", language => {
-    const compiled = compile(ruleJson(language));
+  it.each(LANGUAGES)("%s: reads the ceiling it measures against from its `ceiling` option", language => {
+    expect(described(language).options).toContain("ceiling");
+  });
+
+  it.each(LANGUAGES)("%s: reports exactly the in-scope functions lizard scores over the limit, with lizard's number", async language => {
     const expected = Object.fromEntries(
-      Object.entries(expectedNumbers(language, path => compiled.inScope(path))).filter(([, ccn]) => ccn > LIMIT),
+      Object.entries(expectedNumbers(language, inScope(language))).filter(([, ccn]) => ccn > LIMIT),
     );
     expect(Object.keys(expected).length, `${language} corpus has functions over the limit`).toBeGreaterThan(0);
-    expect(findings(language, compiled, corpusFiles(language))).toEqual(expected);
+    expect(await findings(language, corpusFiles(language))).toEqual(expected);
   });
 
-  it.each(LANGUAGES)("%s: measures every in-scope function as lizard does, apart from the listed deviations", language => {
-    const compiled = compile(measuringJson(language));
-    expect(findings(language, compiled, corpusFiles(language))).toEqual(expectedNumbers(language, path => compiled.inScope(path)));
+  it.each(LANGUAGES)("%s: measures every in-scope function as lizard does, apart from the listed deviations", async language => {
+    expect(await findings(language, corpusFiles(language), MEASURING)).toEqual(expectedNumbers(language, inScope(language)));
   });
 
-  it.each(LANGUAGES)("%s: leaves test files out even where lizard scores them over the limit", language => {
-    const compiled = compile(ruleJson(language));
-    const excluded = lizardRows.filter(row => row.path.startsWith(`${language}/`) && !compiled.inScope(row.path));
+  it.each(LANGUAGES)("%s: leaves test files out even where lizard scores them over the limit", async language => {
+    const excluded = lizardRows.filter(row => row.path.startsWith(`${language}/`) && !inScope(language)(row.path));
     expect(excluded.length, `${language} corpus has excluded test files`).toBeGreaterThan(0);
     for (const row of excluded) expect(row.ccn, key(row.path, row.line)).toBeGreaterThan(LIMIT);
     const files = corpusFiles(language);
-    expect(findings(language, compiled, files.filter(file => excluded.some(row => row.path === file.path)))).toEqual({});
+    expect(await findings(language, files.filter(file => excluded.some(row => row.path === file.path)))).toEqual({});
   });
 
   it.each([
@@ -253,15 +238,14 @@ describe("complexity rule pack", () => {
     ["rust", "rust/tests/excluded.rs", ["tests/excluded.rs", "crates/core/tests/excluded.rs", "src/tests.rs", "src/excluded_test.rs", "src/excluded_tests.rs"], "src/excluded.rs"],
     ["vue", "vue/__tests__/excluded.vue", ["src/__tests__/Widget.vue", "src/Widget.spec.vue", "src/Widget.test.vue"], "src/Widget.vue"],
     ["java", "java/src/test/java/ExcludedTest.java", ["src/test/java/com/example/Grade.java", "app/src/integrationTest/java/com/example/Grade.java", "lib/src/testFixtures/java/com/example/Grade.java", "src/main/java/com/example/GradeTest.java", "src/main/java/com/example/GradeTests.java", "src/main/java/com/example/GradeTestCase.java", "src/main/java/com/example/GradeIT.java", "src/main/java/com/example/GradeITCase.java"], "src/main/java/com/example/Grade.java"],
-  ] as const)("%s: excludes test files, and scores the same source elsewhere", (language, fixture, testPaths, sourcePath) => {
-    const compiled = compile(ruleJson(language));
+  ] as const)("%s: excludes test files, and scores the same source elsewhere", async (language, fixture, testPaths, sourcePath) => {
     const source = readFileSync(join(CORPUS, fixture), "utf8");
     for (const path of testPaths) {
-      expect(compiled.inScope(path), path).toBe(false);
-      expect(findings(language, compiled, [{ path, source }]), path).toEqual({});
+      expect(inScope(language)(path), path).toBe(false);
+      expect(await findings(language, [{ path, source }]), path).toEqual({});
     }
-    expect(compiled.inScope(sourcePath)).toBe(true);
-    expect(findings(language, compiled, [{ path: sourcePath, source }])).toEqual({ [key(sourcePath, 3)]: 8 });
+    expect(inScope(language)(sourcePath)).toBe(true);
+    expect(await findings(language, [{ path: sourcePath, source }])).toEqual({ [key(sourcePath, 3)]: 8 });
   });
 
   // slapkit scores min(lizard's standard count, its modified count): a switch with a case, or a match, adds 1 however
@@ -278,7 +262,7 @@ describe("complexity rule pack", () => {
     java: { file: "java/Branches.java", scores: { "Branches::switchCountsOnce": 2, "Branches::nestedSwitches": 3, "Branches::switchDefaultOnly": 1, "Branches::switchOverLimit": 8 } },
   };
 
-  it.each(LANGUAGES)("%s: a switch or match counts once however many cases it has, and only the functions over the limit are flagged", language => {
+  it.each(LANGUAGES)("%s: a switch or match counts once however many cases it has, and only the functions over the limit are flagged", async language => {
     const { file, scores } = SWITCHES[language];
     const at = (name: string) => {
       const row = lizardRows.find(candidate => candidate.path === file && candidate.name === name);
@@ -287,10 +271,10 @@ describe("complexity rule pack", () => {
       return key(file, row.line);
     };
     const files = corpusFiles(language).filter(candidate => candidate.path === file);
-    const measured = findings(language, compile(measuringJson(language)), files);
+    const measured = await findings(language, files, MEASURING);
     for (const name of Object.keys(scores)) expect(measured[at(name)], name).toBe(scores[name]);
     const flagged = Object.keys(scores).filter(name => scores[name]! > LIMIT).map(at);
-    expect(Object.keys(findings(language, compile(ruleJson(language)), files)).filter(found => Object.keys(scores).map(at).includes(found)).sort()).toEqual(flagged.sort());
+    expect(Object.keys(await findings(language, files)).filter(found => Object.keys(scores).map(at).includes(found)).sort()).toEqual(flagged.sort());
   });
 
   /** `body`'s decisions, enough to put any function holding them over the limit (ccn 7). */
@@ -401,7 +385,7 @@ describe("complexity rule pack", () => {
     ["rust", "src/names.rs", NAMED_RUST, ["declared", "method", "area"]],
     ["vue", "src/Names.vue", NAMED_VUE, ["declared", "method", "assigned", undefined]],
     ["java", "src/main/java/Names.java", NAMED_JAVA, ["Box", "method", "make", "deferred", "Range", "area"]],
-  ] as const)("%s: names the function in the steer, or says 'This function' when it has no name", (language, path, lines, names) => {
+  ] as const)("%s: names the function in the steer, or says 'This function' when it has no name", async (language, path, lines, names) => {
     // A function starts on its `def` line in Python, and on the line holding its decisions in the one-line sources.
     const opens = (line: string) => (language === "python" ? /^\s*def /u.test(line) : line.includes("%D%"));
     const starts: number[] = [];
@@ -413,8 +397,8 @@ describe("complexity rule pack", () => {
     }
     const source = written.join("\n") + "\n";
     expect(starts.length).toBe(names.length);
-    const expected = Object.fromEntries(starts.map((line, index) => [key(path, line), message(language, names[index], 7)]));
-    expect(messages(compile(ruleJson(language)), [{ path, source }])).toEqual(expected);
+    const expected = Object.fromEntries(starts.map((line, index) => [key(path, line), message(names[index], 7)]));
+    expect(await messages(language, [{ path, source }])).toEqual(expected);
   });
 
   it("scopes each rule to its own language's sources outside dependency and build output", () => {
@@ -433,9 +417,8 @@ describe("complexity rule pack", () => {
       },
     };
     for (const language of LANGUAGES) {
-      const compiled = compile(ruleJson(language));
-      for (const path of scopes[language].inside) expect(compiled.inScope(path), `${language} ${path}`).toBe(true);
-      for (const path of scopes[language].outside) expect(compiled.inScope(path), `${language} ${path}`).toBe(false);
+      for (const path of scopes[language].inside) expect(inScope(language)(path), `${language} ${path}`).toBe(true);
+      for (const path of scopes[language].outside) expect(inScope(language)(path), `${language} ${path}`).toBe(false);
     }
   });
 });

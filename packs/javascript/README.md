@@ -1,6 +1,6 @@
 # Rerail rule pack: JavaScript
 
-Install it with Rerail ([`@neralabs/rerail`](https://www.npmjs.com/package/@neralabs/rerail)), not with npm: `rerail packs add javascript`, then add it to a repository in the dashboard. It needs Rerail 0.2.1 or newer.
+Install it with Rerail ([`@neralabs/rerail`](https://www.npmjs.com/package/@neralabs/rerail)), not with npm: `rerail packs add javascript`, then add it to a repository in the dashboard. It needs Rerail 0.2.3 or newer.
 
 **Linter-equivalent to ESLint 10.11.0 and eslint-plugin-unicorn 76.0.0.** Each rule flags what the original flags, bar declared differences. [What this means](../../docs/rule-packs.md#linter-equivalent).
 
@@ -20,7 +20,7 @@ It is checked by `npx vitest run test/engine/catalog/packs.test.ts -t "pack java
 | Path | What |
 |---|---|
 | `pack.json` | The pack (`rerail.rule-pack/v1`): each rule's document, title and group, and when the pack is recommended |
-| `rules/` | The code-rule documents (`rerail.policy/v1`) |
+| `rules/` | The rules, written in `.rerail`, one `<id>.rerail` per rule, and in `lib/` the generated table one of them includes; the JSON rules they replaced are kept, for the translation suite, in `docs/rule-syntax/packs/javascript/originals/` |
 | `conformance.json` | Each ported rule's (and candidate's) upstream tool and rule, how findings compare, and the capabilities it exercises; the pinned tools |
 | `divergences.json` | Declared disagreements with ESLint |
 | `upstream/eslint/` | ESLint's copied test cases (`fixtures/`, their rename variants under `fixtures/renamed/`), its expected findings (`fixtures.expected.json`), and the lock naming its real-code samples (`samples.lock`, fetched by `npm run fixtures:pull`) with their sources and licences (`SAMPLES.md`) |

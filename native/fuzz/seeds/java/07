@@ -1,0 +1,1 @@
+class A { int f() { return switch (x) { case 1, 2 -> 3; case P(int a, _) when a > 0 -> { yield a; } default -> throw new E(); }; } }

@@ -1,0 +1,192 @@
+{
+  "format": "rerail.rule-pack/v1",
+  "id": "alembic",
+  "name": "Alembic",
+  "category": "framework",
+  "covers": "Rerail's own Alembic rules, from the PostgreSQL, Alembic and SQLAlchemy docs, for migrations that deploy and roll back cleanly: concurrent index builds left in the migration's transaction, forked revision histories, ORM models imported into migrations and empty downgrades.",
+  "reason": "matches Alembic",
+  "match": {
+    "any": [
+      {
+        "dependencies": {
+          "ecosystem": "pypi",
+          "names": [
+            "alembic"
+          ]
+        }
+      },
+      {
+        "files": [
+          "**/alembic.ini"
+        ],
+        "label": "alembic.ini files"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "alembic-practice-concurrent-index-outside-autocommit",
+      "document": "rules/alembic-practice-concurrent-index-outside-autocommit.rerail",
+      "title": "Alembic practice: a concurrent index build or drop left in the migration's transaction",
+      "group": "Alembic practice",
+      "dimensions": {
+        "risk": "availability",
+        "layer": "migrations",
+        "severity": "high",
+        "hazard": "pg.concurrently-in-transaction"
+      },
+      "mode": "steer",
+      "on": true,
+      "examples": {
+        "caught": {
+          "path": "migrations/versions/b2c3d4e5f6a7_users_email_index.py",
+          "text": "\"\"\"add an index on users.email\"\"\"\nfrom alembic import op\n\nrevision = \"b2c3d4e5f6a7\"\ndown_revision = \"a1b2c3d4e5f6\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.create_index(\"ix_users_email\", \"users\", [\"email\"], postgresql_concurrently=True)\n\n\ndef downgrade():\n    op.drop_index(\"ix_users_email\", table_name=\"users\", postgresql_concurrently=True)\n"
+        },
+        "passes": {
+          "path": "migrations/versions/b2c3d4e5f6a7_users_email_index.py",
+          "text": "\"\"\"add an index on users.email\"\"\"\nfrom alembic import op\n\nrevision = \"b2c3d4e5f6a7\"\ndown_revision = \"a1b2c3d4e5f6\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    with op.get_context().autocommit_block():\n        op.create_index(\"ix_users_email\", \"users\", [\"email\"], postgresql_concurrently=True)\n\n\ndef downgrade():\n    with op.get_context().autocommit_block():\n        op.drop_index(\"ix_users_email\", table_name=\"users\", postgresql_concurrently=True)\n"
+        }
+      }
+    },
+    {
+      "id": "alembic-practice-multiple-heads",
+      "document": "rules/alembic-practice-multiple-heads.rerail",
+      "title": "Alembic practice: revisions that leave one migration directory with two heads",
+      "group": "Alembic practice",
+      "dimensions": {
+        "risk": "availability",
+        "layer": "migrations",
+        "severity": "high",
+        "hazard": "migrations.multiple-heads"
+      },
+      "mode": "steer",
+      "on": true,
+      "examples": {
+        "caught": {
+          "path": "migrations/versions/c2_add_orders.py",
+          "text": "\"\"\"add orders\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"c2\"\ndown_revision = \"b1\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.create_table(\"orders\", sa.Column(\"id\", sa.Integer(), primary_key=True))\n\n\ndef downgrade():\n    pass\n",
+          "with": [
+            {
+              "path": "migrations/versions/b1_init.py",
+              "text": "\"\"\"init\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"b1\"\ndown_revision = None\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.create_table(\"users\", sa.Column(\"id\", sa.Integer(), primary_key=True))\n\n\ndef downgrade():\n    pass\n"
+            },
+            {
+              "path": "migrations/versions/c1_add_email.py",
+              "text": "\"\"\"add users.email\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"c1\"\ndown_revision = \"b1\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"users\", sa.Column(\"email\", sa.String(255)))\n\n\ndef downgrade():\n    pass\n"
+            }
+          ]
+        },
+        "passes": {
+          "path": "migrations/versions/c2_add_orders.py",
+          "text": "\"\"\"add orders\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"c2\"\ndown_revision = \"c1\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.create_table(\"orders\", sa.Column(\"id\", sa.Integer(), primary_key=True))\n\n\ndef downgrade():\n    pass\n",
+          "with": [
+            {
+              "path": "migrations/versions/b1_init.py",
+              "text": "\"\"\"init\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"b1\"\ndown_revision = None\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.create_table(\"users\", sa.Column(\"id\", sa.Integer(), primary_key=True))\n\n\ndef downgrade():\n    pass\n"
+            },
+            {
+              "path": "migrations/versions/c1_add_email.py",
+              "text": "\"\"\"add users.email\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"c1\"\ndown_revision = \"b1\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"users\", sa.Column(\"email\", sa.String(255)))\n\n\ndef downgrade():\n    pass\n"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "alembic-practice-model-import-in-migration",
+      "document": "rules/alembic-practice-model-import-in-migration.rerail",
+      "title": "Alembic practice: a migration imports the application's ORM models",
+      "group": "Alembic practice",
+      "dimensions": {
+        "risk": "availability",
+        "layer": "migrations",
+        "severity": "high",
+        "hazard": "orm.model-in-migration"
+      },
+      "mode": "steer",
+      "on": true,
+      "examples": {
+        "caught": {
+          "path": "migrations/versions/b2_group_slug.py",
+          "text": "\"\"\"add groups.slug and fill it\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\nfrom sqlalchemy.orm import Session\n\nfrom app.models import Group\n\nrevision = \"b2\"\ndown_revision = \"b1\"\n\n\ndef upgrade():\n    op.add_column(\"groups\", sa.Column(\"slug\", sa.String(80)))\n    session = Session(bind=op.get_bind())\n    for group in session.query(Group):\n        group.slug = group.name.lower()\n    session.commit()\n\n\ndef downgrade():\n    op.drop_column(\"groups\", \"slug\")\n",
+          "with": [
+            {
+              "path": "app/models.py",
+              "text": "from sqlalchemy import String\nfrom sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass Group(Base):\n    __tablename__ = \"groups\"\n    id: Mapped[int] = mapped_column(primary_key=True)\n    name: Mapped[str] = mapped_column(String(80))\n    slug: Mapped[str | None] = mapped_column(String(80))\n"
+            }
+          ]
+        },
+        "passes": {
+          "path": "migrations/versions/b2_group_slug.py",
+          "text": "\"\"\"add groups.slug and fill it\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"b2\"\ndown_revision = \"b1\"\n\ngroups = sa.table(\"groups\", sa.column(\"id\", sa.Integer), sa.column(\"name\", sa.String), sa.column(\"slug\", sa.String))\n\n\ndef upgrade():\n    op.add_column(\"groups\", sa.Column(\"slug\", sa.String(80)))\n    op.execute(groups.update().values(slug=sa.func.lower(groups.c.name)))\n\n\ndef downgrade():\n    op.drop_column(\"groups\", \"slug\")\n",
+          "with": [
+            {
+              "path": "app/models.py",
+              "text": "from sqlalchemy import String\nfrom sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass Group(Base):\n    __tablename__ = \"groups\"\n    id: Mapped[int] = mapped_column(primary_key=True)\n    name: Mapped[str] = mapped_column(String(80))\n    slug: Mapped[str | None] = mapped_column(String(80))\n"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "alembic-practice-empty-downgrade",
+      "document": "rules/alembic-practice-empty-downgrade.rerail",
+      "title": "Alembic practice: a revision's downgrade() does nothing while its upgrade() changes the schema",
+      "group": "Alembic practice",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "migrations",
+        "severity": "medium",
+        "hazard": "pg.irreversible-migration"
+      },
+      "mode": "log",
+      "on": true,
+      "examples": {
+        "caught": {
+          "path": "migrations/versions/e5_add_email.py",
+          "text": "\"\"\"add users.email\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"e5\"\ndown_revision = \"e4\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"users\", sa.Column(\"email\", sa.String(255), nullable=True))\n\n\ndef downgrade():\n    pass\n",
+          "with": [
+            {
+              "path": "migrations/versions/e1_add_c1.py",
+              "text": "\"\"\"add t1.c1\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"e1\"\ndown_revision = None\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"t1\", sa.Column(\"c1\", sa.Integer(), nullable=True))\n\n\ndef downgrade():\n    op.drop_column(\"t1\", \"c1\")\n"
+            },
+            {
+              "path": "migrations/versions/e2_add_c2.py",
+              "text": "\"\"\"add t2.c2\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"e2\"\ndown_revision = \"e1\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"t2\", sa.Column(\"c2\", sa.Integer(), nullable=True))\n\n\ndef downgrade():\n    op.drop_column(\"t2\", \"c2\")\n"
+            },
+            {
+              "path": "migrations/versions/e3_add_c3.py",
+              "text": "\"\"\"add t3.c3\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"e3\"\ndown_revision = \"e2\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"t3\", sa.Column(\"c3\", sa.Integer(), nullable=True))\n\n\ndef downgrade():\n    op.drop_column(\"t3\", \"c3\")\n"
+            },
+            {
+              "path": "migrations/versions/e4_add_c4.py",
+              "text": "\"\"\"add t4.c4\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"e4\"\ndown_revision = \"e3\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"t4\", sa.Column(\"c4\", sa.Integer(), nullable=True))\n\n\ndef downgrade():\n    op.drop_column(\"t4\", \"c4\")\n"
+            }
+          ]
+        },
+        "passes": {
+          "path": "migrations/versions/e5_add_email.py",
+          "text": "\"\"\"add users.email\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"e5\"\ndown_revision = \"e4\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"users\", sa.Column(\"email\", sa.String(255), nullable=True))\n\n\ndef downgrade():\n    op.drop_column(\"users\", \"email\")\n",
+          "with": [
+            {
+              "path": "migrations/versions/e1_add_c1.py",
+              "text": "\"\"\"add t1.c1\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"e1\"\ndown_revision = None\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"t1\", sa.Column(\"c1\", sa.Integer(), nullable=True))\n\n\ndef downgrade():\n    op.drop_column(\"t1\", \"c1\")\n"
+            },
+            {
+              "path": "migrations/versions/e2_add_c2.py",
+              "text": "\"\"\"add t2.c2\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"e2\"\ndown_revision = \"e1\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"t2\", sa.Column(\"c2\", sa.Integer(), nullable=True))\n\n\ndef downgrade():\n    op.drop_column(\"t2\", \"c2\")\n"
+            },
+            {
+              "path": "migrations/versions/e3_add_c3.py",
+              "text": "\"\"\"add t3.c3\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"e3\"\ndown_revision = \"e2\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"t3\", sa.Column(\"c3\", sa.Integer(), nullable=True))\n\n\ndef downgrade():\n    op.drop_column(\"t3\", \"c3\")\n"
+            },
+            {
+              "path": "migrations/versions/e4_add_c4.py",
+              "text": "\"\"\"add t4.c4\"\"\"\nimport sqlalchemy as sa\nfrom alembic import op\n\nrevision = \"e4\"\ndown_revision = \"e3\"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    op.add_column(\"t4\", sa.Column(\"c4\", sa.Integer(), nullable=True))\n\n\ndef downgrade():\n    op.drop_column(\"t4\", \"c4\")\n"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

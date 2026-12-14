@@ -53,13 +53,15 @@ function nameFindings(repo, dir, name) {
   ];
 }
 
-/** Every document pack.json lists must exist; what it lists goes into `listed`. */
+/** Every document pack.json lists, a `.rerail` rule's `parts` among them, must exist; what it lists goes into `listed`. */
 function listedDocumentFindings(repo, dir, manifest, listed) {
   const problems = [];
   for (const rule of Array.isArray(manifest?.rules) ? manifest.rules : []) {
-    if (typeof rule?.document !== "string") continue;
-    listed.add(`${dir}/${rule.document}`);
-    if (!repo.has(`${dir}/${rule.document}`)) problems.push(finding(`${dir}/pack.json`, `lists missing document ${rule.document}`));
+    const documents = [rule?.document, ...(Array.isArray(rule?.parts) ? rule.parts : [])].filter((document) => typeof document === "string");
+    for (const document of documents) {
+      listed.add(`${dir}/${document}`);
+      if (!repo.has(`${dir}/${document}`)) problems.push(finding(`${dir}/pack.json`, `lists missing document ${document}`));
+    }
   }
   return problems;
 }

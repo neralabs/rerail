@@ -1,0 +1,11 @@
+object A {
+  val c = new P(x) {
+    f(a) = b
+  }
+  val d = new P(x) {
+    g = b
+  }
+  val e = new P {
+    f(a) = b
+  }
+}

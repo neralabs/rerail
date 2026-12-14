@@ -12,45 +12,13 @@
  * Each case is one file; the test asserts exactly which lines the rule reports. The divergences are declared in
  * each rule's description and, where the pinned corpus has one, in packs/python/divergences.json.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
-import { loadPackRuleDocuments } from "../../../../src/engine/catalog/rule-documents.js";
-import { repositoryPath } from "../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
-
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ path: z.string(), message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-/** Every rule document of packs/python and its candidates, read once for the file rather than once for each rule. */
-const PYTHON_DOCUMENTS = loadPackRuleDocuments([repositoryPath("packs", "python"), repositoryPath("packs", "python", "candidates")]);
-
-function compile(ruleId: string): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const document = PYTHON_DOCUMENTS.find(candidate => candidate.rule.id === ruleId);
-  if (document === undefined) throw new Error(`${ruleId} is not in packs/python or its candidates`);
-  return runtime.compile(JSON.stringify(document.rule), "json", capabilities);
-}
-
-/** The sorted 1-based lines `rule` reports in `source`, one entry per finding. */
-function reportedLines(rule: NativeCompiledCodeRuleDsl, source: string): number[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "python", path: "src/module.py", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(rule.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => violation.span.startLine + 1).sort((a, b) => a - b);
+/** The sorted 1-based lines python pack rule `ruleId` reports in `source`, one entry per finding. */
+async function reportedLines(ruleId: string, source: string): Promise<number[]> {
+  const findings = await packRuleFindings("python", ruleId, [{ path: "src/module.py", source }]);
+  return findings.map(finding => startOf(finding)[0]).sort((a, b) => a - b);
 }
 
 const py = (...lines: string[]) => [...lines, ""].join("\n");
@@ -113,9 +81,8 @@ describe.each([
   ["bandit-b406-import-xml-sax", B406],
   ["bandit-b610-django-extra-used", B610],
   ["ruff-f722-forward-annotation-syntax-error", F722],
-] as const)("%s", (ruleId, cases) => {
-  const rule = compile(ruleId);
-  it.each(cases)("%s", (_name, source, lines) => {
-    expect(reportedLines(rule, source)).toEqual(lines);
+] as const)("%s", { timeout: PACK_RULE_TIMEOUT }, (ruleId, cases) => {
+  it.each(cases)("%s", async (_name, source, lines) => {
+    expect(await reportedLines(ruleId, source)).toEqual(lines);
   });
 });

@@ -124,6 +124,7 @@ export interface NativeCodeRuleDslEditor {
 export interface NativeStorageAttachment {
   attached: boolean;
   reason?: string;
+  cacheUnavailable?: boolean;
   /** Wall time the attach spent discovering the Git checkout (0 if it did not get that far). */
   discoveryMilliseconds: number;
   /** Wall time the attach spent opening the store and publishing the checkout's snapshot (0 if that phase did not run). */
@@ -153,7 +154,7 @@ export interface NativeCodeRuleDslWorkspace {
    * binding never chooses a store itself and refuses an empty path. A file `secretNames` names is evaluated but never
    * written to the store (not its source, syntax trees or results): it stays in the workspace's memory instead.
    */
-  enableStorageAsync(root: string, storePath: string, secretNames: NativeSecretNames): Promise<NativeStorageAttachment>;
+  enableStorageAsync(root: string, storePath: string, secretNames: NativeSecretNames, analysis?: NativeAnalysisScopeRun, generation?: number, home?: string, expectedStore?: string): Promise<NativeStorageAttachment>;
   /**
    * `placement`, when given, is a JSON `CodeRulePlacement` (repository-model.ts): this workspace runs the code rule per folder
    * at the entry's mode (`null` is off there), and a linter's suppression comment silences its violations there unless the
@@ -175,12 +176,14 @@ export interface NativeCodeRuleDslWorkspace {
   applyAsync(requestJson: string): Promise<string>;
   applyBufferAsync(request: Buffer): Promise<string>;
   /** One bounded chunk of a repository index over the attached Git worktree; call until `done`. */
+  enableRevisionStorageAsync(source: NativeGitRevisionSource, storePath: string, secretNames: NativeSecretNames, analysis?: NativeAnalysisScopeRun): Promise<NativeStorageAttachment>;
   indexRepositoryAsync(options: NativeRepositoryIndexOptions): Promise<string>;
   /** Records the current revision as reusable in the content store, off the JS thread. */
   completeStorageRevisionAsync(): Promise<void>;
+  retainAnalysisScopeAsync(): Promise<void>;
   memoryProfile(): string;
   /** One page of ordered results, computed off the JS thread; the last page releases the result index. */
-  resultPageAsync(cursor: number, maximumBytes: number): Promise<string>;
+  resultPageAsync(cursor: number, maximumBytes: number, includeMatchText?: boolean): Promise<string>;
   evictInactive(): boolean;
   /** A snapshot-qualified reference to the deepest node spanning exactly the range, or null. */
   nodeReference(path: string, startByte: number, endByte: number): string | null;
@@ -193,10 +196,35 @@ export interface NativeCodeRuleDslWorkspace {
    * targets resolve among the files the workspace holds.
    */
   setRoot(root: string): void;
+  setScanFingerprintPrefix(prefix: string): void;
   close(): void;
 }
 
-/** The bounds of one repository index; every chunk call carries the same. */
+export type GitPathSkipReason = "absent" | "symlink" | "gitlink" | "not-directory" | "unsupported-mode";
+export interface GitPathIdentity { encoding: "utf8" | "hex"; value: string }
+
+/** One pinned Git tree, with its optional commit and source selection. */
+export interface NativeGitRevisionSource {
+  restrictPaths(paths: string[]): void;
+  setSourceLanguages(json: string): void;
+  readonly tree: string;
+  readonly commit: string | null;
+  containsPath(path: string): boolean;
+  pathStatus(path: string): { status: "selected" | GitPathSkipReason; mode?: number };
+  invalidPaths(): string[];
+  sourceFailures(): { path: string; message: string; pathIdentity: GitPathIdentity }[];
+  /** Legacy nullable shorthand for a read with a 32,000,000-byte limit. */
+  readSource(path: string): Buffer | null;
+  /** A required Git object that is unavailable or corrupt raises an error. */
+  readSourceChecked(path: string, limit: number): { status: "ok"; bytes: Buffer } | { status: "absent" } | { status: "too-large" };
+  /** A missing directory gives no entries. An unreadable object throws. */
+  readDirectory(path: string): { name?: string; nameBytes?: Buffer; mode: number }[] | null;
+  /** A file above the byte limit gives no result. A read failure throws. */
+  readFile(path: string, limit: number): Buffer | null;
+  /** Release pinned Git directory and repository handles immediately instead of waiting for GC. */
+  close?(): void;
+}
+
 export interface NativeRepositoryIndexOptions {
   maxFiles: number;
   maxSourceBytes: number;
@@ -210,6 +238,7 @@ export interface NativeRepositoryIndexOptions {
   nestedCheckouts: string[];
   /** Leave out what Git ignores (nested `.gitignore`s, `.git/info/exclude`, `core.excludesFile`); never a tracked file. */
   followGitignore: boolean;
+  paths?: string[];
 }
 
 /**
@@ -301,6 +330,8 @@ export interface NativePackageFactsReader {
 /**
  * A workspace request. A file without a `package` that the engine reads manifests for gets the nearest `package.json`
  * among the workspace's files (a `{ path: ".../package.json", language: "json", source }` entry, sent in any request).
+ * `carryReplaced`, with `deferGlobal`, has the engine report this request's paths, global findings included, in the
+ * answer of the next request that does not defer.
  */
 export function encodeCodeRuleWorkspaceRequest(request: {
   revision: number;
@@ -308,29 +339,35 @@ export function encodeCodeRuleWorkspaceRequest(request: {
   removed: readonly string[];
   deferGlobal?: boolean;
   quiet?: boolean;
+  carryReplaced?: boolean;
 }): Buffer {
-  const sources = request.files.map((file) => Buffer.from(file.source, "utf8"));
+  // Each source is encoded once, straight into the request: no per-source Buffer, no concatenation.
+  const sourceBytes = request.files.map((file) => Buffer.byteLength(file.source, "utf8"));
   const metadata = Buffer.from(
     JSON.stringify({
       revision: request.revision,
       files: request.files.map((file, index) => ({
         path: file.path,
         language: file.language,
-        sourceBytes: sources[index]!.byteLength,
+        sourceBytes: sourceBytes[index]!,
         ...(file.module === undefined ? {} : { module: file.module }),
         ...(file.package === undefined ? {} : { package: file.package }),
       })),
       removed: request.removed,
       deferGlobal: request.deferGlobal ?? false,
       quiet: request.quiet ?? false,
+      carryReplaced: request.carryReplaced ?? false,
     }),
     "utf8",
   );
-  const header = Buffer.allocUnsafe(12);
-  header.write("RERAILB1", 0, "ascii");
-  header.writeUInt32LE(metadata.byteLength, 8);
-  const length = 12 + metadata.byteLength + sources.reduce((sum, source) => sum + source.byteLength, 0);
-  return Buffer.concat([header, metadata, ...sources], length);
+  const length = 12 + metadata.byteLength + sourceBytes.reduce((sum, bytes) => sum + bytes, 0);
+  const encoded = Buffer.allocUnsafe(length);
+  encoded.write("RERAILB1", 0, "ascii");
+  encoded.writeUInt32LE(metadata.byteLength, 8);
+  let offset = 12 + metadata.copy(encoded, 12);
+  for (const [index, file] of request.files.entries()) offset += encoded.write(file.source, offset, sourceBytes[index]!, "utf8");
+  if (offset !== length) throw new Error("workspace request sources did not encode to their measured length");
+  return encoded;
 }
 
 export type NativeCodeRuleDslWorkspaceConstructor = new () => NativeCodeRuleDslWorkspace;
@@ -368,20 +405,55 @@ export type RrDescription =
       description: string | null;
       mode: "block" | "steer" | "log";
       language: string | null;
-      /** The files it reads, as its run selects them: `text` names those read as text whatever their language. */
-      scope: { include: string[]; exclude: string[]; text: string[]; toolCalls: boolean };
+      /** Optional `.engine "<semver>"` header declared by the rule or its includes (highest version), or null when omitted. */
+      engine?: string | null | undefined;
+      /** Non-null warning when `.engine` targets an older Rerail engine than the running build. */
+      engineWarning?: string | null | undefined;
+      /**
+       * Whether every finding of this policy for an edited file depends only on that file (plus options and repository
+       * settings): running it with `inputFiles: [file]` produces identical findings to running over the whole checkout.
+       * Omitted by older engine builds (treated as false).
+       */
+      fileLocal?: boolean | undefined;
+      /**
+       * The files it reads, as its run selects them: `text` names those read as text whatever their language. `calls`:
+       * of a rule that reads tool calls, the calls a finding of it can be at in a run given one call (one of `tools`, with
+       * one of `inputs` among its string arguments; null leaves either open); null for one that reads files.
+       */
+      scope: { include: string[]; exclude: string[]; text: string[]; toolCalls: boolean; calls: { tools: string[] | null; inputs: string[] | null } | null };
       /** The codes its findings can have, sorted. */
       codes: string[];
       /** How many `.test` blocks it holds. */
       tests: number;
-      /** Whether a `.violation` carries a `suppress` line. */
-      suppresses: boolean;
-      /** Whether a `.violation` carries a `fix` line. */
-      fixes: boolean;
+      /**
+       * Each `.violation`, in the order the file and its includes state them: its name, its `suppress` lines (the
+       * linter's comments that silence it: the tool and its rule names) and the fix relations its `fix` lines offer.
+       */
+      violations: { name: string; suppress: { tool: string; rules: string[] }[]; fixes: string[] }[];
+      /** The options it takes: the names its rules read `option` and `option_item` by, sorted. Nothing declares them. */
+      options: string[];
+      /** Of `options`, those it reads by `option_item` alone: it reads their value only as a list's items, so a value that is no list reaches it as nothing. */
+      listOptions: string[];
+      /** Whether it reads an option by a name its own facts do not give, so `options` cannot list every name it takes. */
+      anyOption: boolean;
+      /** The names of a run's own settings, which share the object a run's option values come in: no option takes one. */
+      runSettings: string[];
+      /**
+       * What the rule states an option of it takes (core.rerail's `option_takes` facts): a value whose JSON text the
+       * regex `pattern` matches whole, `what` saying which in words. Any other value of that option is refused.
+       */
+      optionTakes: { name: string; pattern: string; what: string }[];
       /** The rule file, then each file it includes: canonical path and the SHA-256 (hex) of its bytes. */
       files: { path: string; sha256: string }[];
     }
   | { path: string; ok: false; error: string };
+
+/** A coding agent's tool call as a `.rerail` run is given it: its id, the tool's name and its arguments. */
+export interface RrToolCall {
+  id: string;
+  tool: string;
+  input: Record<string, unknown>;
+}
 
 /** A `runRr` request: the policies (absolute paths) over the corpus at `root`, written into the empty directory `out`. */
 export interface RrRunRequest {
@@ -390,6 +462,10 @@ export interface RrRunRequest {
   out: string;
   /** Root-relative files the run reads alone; omitted: the whole corpus. */
   inputFiles?: string[];
+  /** Option values by policy (its absolute path, as in `policies`): a policy not named runs with no option set. */
+  options?: Record<string, Record<string, unknown>>;
+  /** The tool calls a `.scope tool_calls` policy reads (decision 0721); a finding of one is at its call, in no file. */
+  toolCalls?: RrToolCall[];
 }
 
 /** A finding of a `.rerail` run. `span` has `CodeRuleViolation.span`'s bases; null only for a finding in no file. */
@@ -403,6 +479,8 @@ export interface RrFinding {
   span: CodeRuleSourceSpan | null;
   tag: string | null;
   parameters: Record<string, string>;
+  /** The finding's first fix whose edits all apply, as one replacement: `text` replaces `span`. Null for none. */
+  fix: { span: CodeRuleSourceSpan; text: string } | null;
 }
 
 /** A `runRr` result. A failure's `policy` is the path of the policy whose run failed; the others ran without it. */
@@ -411,6 +489,19 @@ export interface RrRunResult {
   failures: { policy: string | null; message: string }[];
   /** The files the largest of the run's runs read. */
   files: number;
+  /** A session's run (`NativeRrSession.run`) only: the corpus's files as its start listed them. */
+  paths?: string[];
+}
+
+/**
+ * An engine session's `.rerail` runs (`RrSession`): each a `runRr` request, run as a run of the session, which parses and
+ * evaluates again only the files changed since its last run and reruns only the cross-file strata their changes reach.
+ */
+export interface NativeRrSession {
+  /** `runRr` of `requestJson`, as a run of this session, off the JavaScript thread: a JSON `RrRunResult`. */
+  run(requestJson: string): Promise<string>;
+  /** Release this output's records even if its files are still on disk. */
+  retireOutput(directory: string): Promise<void>;
 }
 
 /** One test of a `.rerail` file, as `testRr` reports it. */
@@ -534,17 +625,29 @@ export interface NativeTreeWatcher {
    * adapter). Watching a root already watched replaces its folder set.
    */
   watch(root: string, folders: readonly string[]): boolean;
-  /**
-   * Watches `root` as `watch` does, but only with room the Linux watch budget has left: a root `watch` asks for that
-   * needs the room takes it, and this root's watch ends. Elsewhere, as `watch`. An engine built before it lacks it.
-   */
-  watchSpare?(root: string, folders: readonly string[]): boolean;
   /** Stops watching `root` and releases every handle on it, so `git worktree remove` and renames work at once. */
   unwatch(root: string): void;
   /** Takes every notice since the last take, at most one per root. Never blocks on the OS. */
   take(): NativeTreeNotice[];
   /** Stops the adapter's thread and releases every handle. Idempotent; a later `watch` is false. */
   close(): void;
+}
+
+export interface NativeAnalysisScopeRun {
+  readonly storeIdentity: string;
+  readonly acquisition: string;
+  readonly publication: "published" | "released" | "aborted" | "unavailable" | null;
+  selectSource(root: string, source?: NativeGitRevisionSource): void;
+  finish(succeeded: boolean): string | null;
+  warn(message: string): void;
+}
+
+export interface NativeLoadedRrPolicies {
+  load(path: string, source?: NativeGitRevisionSource): string;
+  /** The policy a failed `load` of `path` names: the one `.policy` its own text declares, read without lowering it. */
+  failedPolicy(path: string, source?: NativeGitRevisionSource): string | null;
+  /** Drop cached policies (and any pinned Git sources they retain) immediately. */
+  close?(): void;
 }
 
 /** The process holding the server end of a Windows named pipe ({@link NativeBinding.namedPipeServer}). */
@@ -558,6 +661,16 @@ export interface NativeNamedPipeServer {
 }
 
 export interface NativeBinding {
+  AnalysisScopeRun: new (store: string, scope: string, directory: boolean, id: string, generation: number, home?: string, expectedStore?: string) => NativeAnalysisScopeRun;
+  prepareAnalysisStoreAsync(store: string): Promise<void>;
+  prepareAnalysisStoreRegistrationAsync(store: string, directory: string, home: string, recorded?: boolean): Promise<{ identity: string; cutoff?: number }>;
+  prepareDirectoryAnalysisStoreAsync(store: string, directory: string, home: string): Promise<number | null>;
+  collectAnalysisCacheAsync(store: string, identities?: string[]): Promise<void>;
+  inspectRrPolicy(path: string, source?: NativeGitRevisionSource): string;
+  LoadedRrPolicies: new (store?: string) => NativeLoadedRrPolicies;
+  GitRevisionSource: new (root: string, revision: string, analysisScope: string, invocation?: string) => NativeGitRevisionSource;
+  /** `target`: the policy files, the checkout's root, the content store, the output directory and the source paths the scan is held to. */
+  scanRrPoliciesAsync(target: { paths: string[]; root: string; store: string; output: string; sourcePaths?: string[] }, analysis?: NativeAnalysisScopeRun, source?: NativeGitRevisionSource, policySource?: NativeGitRevisionSource, loaded?: NativeLoadedRrPolicies): Promise<string>;
   CodeRuleDslExecution: new () => NativeCodeRuleDslExecution;
   CodeRuleSqlExecutor: NativeCodeRuleSqlExecutorConstructor;
   executeSqlRequest(storePath: string, requestJson: string): string;
@@ -636,8 +749,15 @@ export interface NativeBinding {
    * says no pipe of that name exists, and on every other system. A binary built before it lacks it.
    */
   namedPipeServer?(path: string, timeoutMs: number): Promise<NativeNamedPipeServer | null>;
-  /** The content-store file name this binary's store schema owns (`content-v5.sqlite` at store floor 5). */
+  /** The content-store file name this binary's store schema owns (`content-v11.sqlite` at store floor 11). */
   contentStoreFileName(): string;
+  deleteAnalysisScope(storePath: string, value: string, directory: boolean, release?: string, expectedStore?: string, recorded?: boolean): void;
+  releaseNamedAnalysisScope(store: string, name: string, expectedIdentities: string[]): { identity: string; hadMembers: boolean } | null;
+  namedAnalysisAcquisitionState(store: string, name: string, identity: string, acquisition: string, scan: string): "published" | "pending" | "absent";
+  legacyNamedAnalysisRouteState(store: string, name: string, identity: string): "published" | "pending" | "absent";
+  owningDirectoryAnalysisStore(storePath: string, directory: string, home: string, recorded?: boolean): string | null;
+  existingDirectoryAnalysisOwnership(storePath: string, directory: string, home: string): boolean;
+  retireUpkeepUnder?(directory: string): void;
   /** Locks `path` exclusively, creating the file; null while any other handle, in any process, holds it. */
   tryLockExclusive(path: string): NativeExclusiveFileLock | null;
   /**
@@ -657,6 +777,11 @@ export interface NativeBinding {
   CodeRuleDslRuntime: NativeCodeRuleDslRuntimeConstructor;
   CodeRuleDslWorkspace: NativeCodeRuleDslWorkspaceConstructor;
   CodeRuleSlice: NativeCodeRuleSliceConstructor;
+  /**
+   * A long-lived engine session over one checkout's `.rerail` rules, its store in `dir` (decision 0727): the resident
+   * session child (`rr-child.ts --session`) makes one. An engine built before it lacks it.
+   */
+  RrSession?: new (dir: string) => NativeRrSession;
   /**
    * `policies` lowered and dumped as `rir` without a store (`rerail engine dump`): every clause, or only `clause`
    * (`policy/clause` or a clause id); `fused` adds the packs and groups, `setplan` the set plan.

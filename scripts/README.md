@@ -5,14 +5,16 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
 - `build/`: steps of `npm run build` and `npm pack` (copy the UI, require cargo, repair SQLite, stamp plugin
   versions), and the documentation site GitHub Pages serves (`docs-site.mjs`, `npm run build:docs-site`: `docs/` as
   pages in `dist-docs-site/`, with each page's Markdown twin, `llms.txt` and the code rule's JSON Schema for agents;
-  `.github/workflows/docs-site.yml` publishes it).
+  `.github/workflows/docs-site.yml` publishes it from the tag `latest` points at, with main's latest journey review).
 - `check/`: the checks `npm run check` and `check:*` run, including the layer boundary lint
   (`check-boundaries.mjs`), the Windows checkout check (`check-windows-paths.mjs`: every tracked path short
   enough and named so Windows can check it out), the owned built-ins check (`check-owned-builtins.mjs`: one table of
   the Node built-ins only one module in `src/` may use, each in the module that makes it safe on Windows: child
   processes through `src/engine/child-process.ts`, which hides their windows and starts a program only by its
-  absolute path; renames through `src/engine/file-replace.ts`, which retries a rename while another process holds the
-  file; in the modules that key records by a checkout path, realpath through
+  absolute path; renames and links through `src/engine/file-replace.ts`, which retries a rename while another process
+  holds the file and syncs a file to the disk before it puts the file in place (session records alone skip the sync,
+  in `src/engine/storage/ledger-paths.ts`), and its own `renameWithRetry` outside the files the check's `LEFT_OUT`
+  table names; in the modules that key records by a checkout path, realpath through
   `src/engine/catalog/checkout-control.ts`, which spells a Windows path as Git does; and `O_NOFOLLOW` through
   `src/engine/no-follow.ts`, which refuses a symlink on Windows too), the folder removal check
   (`check-folder-removal.mjs`: tests remove the folders they make only through `test/support/platform/remove-folder.ts`,
@@ -29,9 +31,10 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   `ci/rust-selection.mjs` maps a pull request's changed files to the Rust packages whose tests it can affect, for
   the `changes` job.
 - `deps/`: pins that follow a dependency (`sync-pins.mjs`, `npm run deps:sync`): the OMP host and its release digests
-  follow the OMP SDK, the ast-grep differential test's reference follows the ast-grep CLI, and `reviewer.yml`'s
-  `reviewer_ref` follows the commit its `uses:` pins. `.github/workflows/dependabot-pins.yml` runs it on Dependabot's
-  npm pull requests; `npm run check` fails on drift.
+  follow the OMP SDK, the ast-grep differential test's reference follows the ast-grep CLI, and each Reviewer caller's
+  `reviewer_ref` (`reviewer.yml`, `release-prep.yml`, `reviewer-check.yml`; `REVIEWER_CALLERS`) follows the commit its
+  `uses:` pins. `.github/workflows/dependabot-pins.yml` runs it on Dependabot's npm pull requests; `npm run check`
+  fails on drift.
 - `dev/`: a development install from this checkout (`just rerail-dev`), its restore, nuke and smoke runs, the
   dashboard scenario launcher for design review (`ui-scenario.ts`, `just ui-scenario <scenario>`), and the pre-commit
   hook's installer (`install-git-hooks.mjs`, run by `npm install`'s `prepare`).
@@ -49,11 +52,26 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   it every Monday; `--print` prints the digest instead.
 - `generate/`: generators of committed engine and host data and the DSL reference page (manifest: `generate/README.md`).
 - `host/`: real-host runs: OMP install, host smoke, lifecycle and auth checks, the Windows install smoke.
+- `hotspots/`: the bug-fix heatmap (`hotspots.mjs`, `npm run report:hotspots`): where main's bug fixes landed in the
+  last 21 days, as Markdown. A fix is a squashed pull request that adds a `.changelog/fixed-*` entry. It prints the
+  code files and folders by the number of fixes that changed them (tests, generated and vendored files are not
+  counted), then every fix with its commit and the listed files it changed. `--until <yyyy-mm-dd>` prints it as of a
+  past day. It is the input of an architecture review: give it to a coding agent in a checkout of main and ask what in
+  the architecture keeps producing these fixes, and for the proper architecture. `--branch` says whether a branch
+  changes a refactor candidate, a file that at least 10 fixes changed when they were at least half of its pull
+  requests, and names each with its latest fixes. It is the last step of a ticket (the pull request template and
+  CONTRIBUTING.md, "Before you open a pull request", ask for it): a coding agent that gets a candidate tells the person
+  it works for. `.github/workflows/hotspots.yml` runs it on each pull request (`--json`) and, when the pull request
+  changes a candidate, posts the result as the neutral **Refactor candidates** check, with a notice on each such file;
+  it never blocks a merge.
 - `pack-data/`: the derivation of the packs' derived test data from their pins (`derive.ts`, `npm run fixtures:derive`),
   with one recipe per pack in `recipes/`, the runtimes it installs (`runtimes/`, `runtimes.ts`), the ESLint
   expected-findings helper the ESLint-based generators share (`eslint-expected.mjs`) and the renamer that writes the
   ECMA rename variants (`rename/`), and the writer of each tool's `provenance.json` and `LICENSES.md` the generators
   call last (`provenance.mjs`); a maintainer's sandbox and the bump workflow run it, never pull request CI.
+- `perf/`: the nightly performance runner's infrastructure (benchmark/README.md, "Every night"): the CloudFormation
+  stack `rerail-perf` (`perf-runner.yml`: the dedicated runner, the history bucket, the workflow's role) and the
+  runner's set-up (`runner-setup.sh`, run as root over Session Manager).
 - `release/`: the release. The Release pull request (`.github/workflows/release-pr.yml`): every package's version,
   core's when what it ships changed, and core's tag on merge. The rule packs' release
   (`.github/workflows/release-packs.yml`): which packs to release, the publish gate and packing, tagging each
@@ -87,9 +105,10 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   consumers give in Python (`pack_fixtures.py`).
 - `ship/`: the shippability bar (`shipbar.ts`, `npm run bench:ship -- prepare|run|verdict …`): whether a candidate
   engine is no worse than main's on every rule pack main ships, as two verdicts, the candidate's packs as they ship
-  through the product's path (`product-run.ts`) and the hand-written `.rerail` rewrites through `rerail-engine
-  run-policies`. The benchmark is three slices per pack, always all three, candidate against main on the same pinned
-  cores under the same memory and time caps, the side order alternating: A, all rules × all files (per corpus: its
+  (`packs/<pack>/rules`, the rules its `pack.json` lists) through the product's path (`product-run.ts`) and its shipped
+  `.rerail` rules through `rerail-engine run-policies`. The benchmark is three slices per pack, always all three,
+  candidate against main on the same pinned cores under the same memory and time caps, the side order alternating: A,
+  all rules × all files (per corpus: its
   fixtures and the real-code corpus `corpora.json` pins, `--runs` times cold then warm); B, one rule × all files (per
   corpus, the empty rule set and every rule main ships that the candidate has, each alone, `--rule-runs` cold runs per
   side on a fresh store); C, all rules × one file (the largest, the median and a 5th-percentile file by bytes among the
@@ -101,9 +120,10 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   C: each file's the same set); every run main completes completed; every rule main ships runnable. Anything over the
   bar runs `--confirm` (3) more repetitions per side (a figure passing them is noisy: reported, not counted), and every
   failing item names the phase that moved (load, compile, evaluate, store or startup). A pack whose runs lack a slice is
-  INCOMPLETE and never passes; a run narrowed by `--packs` or `--corpus` is PARTIAL, never PASS. The `.rerail` rewrites
-  (`--candidates ships,rr`) are measured and judged in all three slices too: a rule's translation is every `.rerail` of
-  `docs/rule-syntax/packs/<pack>/` whose `.policy` names the rule id, run together; in B each rule alone through
+  INCOMPLETE and never passes; a run narrowed by `--packs` or `--corpus` is PARTIAL, never PASS. The `.rerail` rules
+  (`--candidates ships,rr`) are measured and judged in all three slices too: a rule's files are every `.rerail` of
+  `packs/<pack>/rules/` whose `.policy` names the rule id (its document and its parts, which read their
+  `rules/lib/` tables beside them), run together; in B each rule alone through
   `run-policies`, its time its net wall (its cold wall less the median of an empty policy's, run-policies reporting no
   phases) against main's compile + evaluate, its fixed cost the empty policy's cold wall. Their verdict on a pack counts
   toward the exit status only where the candidate's `docs/rule-syntax/packs/<pack>/equivalence.json`
@@ -141,8 +161,10 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   the p50 and p95 ratio, single waits by the median, absolute limits from `waits.json`) into the report's `waits`
   section, ids `wait/<W>/<scenario>`.
 - `ship/translations.ts`: the translation suite (`npm run translations:check -- --pack <pack> | --packs a,b | --all`;
-  the decisions in `translations-model.ts`): for each pack with `.rerail` translations, whether each rule's translation
-  (every `docs/rule-syntax/packs/<pack>/*.rerail` whose `.policy` names the rule) reports the same findings as its
+  the decisions in `translations-model.ts`): for each pack with JSON originals
+  (`docs/rule-syntax/packs/<pack>/originals/<id>.json`; a pack whose rules were written in `.rerail` has none and is
+  not checked), whether each rule's shipped translation (every `packs/<pack>/rules/*.rerail` whose `.policy` names the
+  rule, run where it ships so its `#include "lib/…"` tables resolve) reports the same findings as its
   JSON original (through `product-run.ts`), compared per rule as sets of (rule, path, line, code), with the column where
   both sides give one, on the pack's examples, its recorded fixtures and its real-code corpora (`corpora.json`
   `translations[<pack>]`, else the benchmark's `packs[<pack>]`; a git corpus is exported and checked against its pin,
@@ -153,5 +175,17 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   `equivalence.json` declares its differences; one declaring `equivalent: true` fails the run when the run disagrees
   (docs/rule-syntax/packs/CONVENTIONS.md, "Checking against the original"); `--write-differences` rewrites the lists.
   CI's `translations` job runs it for the `rerail` pack.
+- `ship/parity/parity.ts`: the parity checks (`npm run parity:check -- --pack <pack> | --packs a,b | --all [--checks …]`; the
+  decisions in `parity/parity-model.ts`, where a pack's originals and translations are in `parity/parity-layout.ts`): what the
+  translation suite does not compare, each pack's `.rerail` rules against their JSON originals. `conformance` scores
+  the pack's upstream cases both ways (conformance/languages, every fixture unit and judged sample a case); `messages`
+  and `fixes` compare the findings both sides report at one place on the suite's corpora, the fixes applied to their
+  files and each non-equal result checked (it parses, the rule no longer reports there); `options` checks every option
+  an original declares is one its translation reads and runs both sides with each option at each of its values;
+  `metadata`, `suppression` and `lintConfig` compare the two sides' catalogs (`readRuleCatalog`), their ports'
+  suppression names, and set-up's reading of a repository's lint configs that name every ported rule. Both sides run
+  through `product-run.ts`. Each difference must be listed, right on the translation's side, in the pack's
+  `docs/rule-syntax/packs/<pack>/parity.json` (decision 0723); `--record` rewrites the lists, `--out` gets each pack's
+  JSON and Markdown.
 - `upstream/`: the upstream release check (`releases.ts`, `npm run upstream:releases`) and the pin bump (`bump.ts`,
   `npm run upstream:bump`) the upstream workflows run (docs/upstream.md).

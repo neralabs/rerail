@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runRemoteCommand, type RemoteCliOptions } from "../../src/cli/remote-cli.js";
+import { repositoryIdentityLocation } from "../../src/engine/index.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
@@ -141,6 +142,18 @@ describe("rerail remote", () => {
     await expect(run(["exclude", "--nope"])).rejects.toThrow(/^Unknown option: --nope\nUsage: /u);
     await expect(run(["exclude", "--repo", home])).rejects.toThrow(`Rerail has not seen the repository at ${home} yet, and it has no Git remote to name it by`);
     await expect(run(["include", "--nope"])).rejects.toThrow(/^Unknown option: --nope\nUsage: /u);
+  });
+
+  it("exclude names a clone whose id file Rerail refuses by its remote, and with no remote gives the refusal's words", async () => {
+    const checkout = join(home, "checkout");
+    mkdirSync(checkout);
+    execFileSync("git", ["init", "--quiet"], { cwd: checkout, stdio: "ignore" });
+    const { identityPath } = repositoryIdentityLocation(checkout);
+    writeFileSync(identityPath, "");
+    await expect(run(["exclude", "--repo", checkout])).rejects.toThrow(`malformed Rerail repository identity at ${identityPath}`);
+    execFileSync("git", ["remote", "add", "origin", "git@github.com:acme/app.git"], { cwd: checkout, stdio: "ignore" });
+    expect(await run(["exclude", "--repo", checkout])).toBe(0);
+    expect(output).toBe("No remote receives anything of remote:github.com/acme/app from now on; what was sent already stays sent.\n");
   });
 
   it("exclude stops a repository going to any remote, and include lets it go again", async () => {

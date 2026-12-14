@@ -1,0 +1,9 @@
+@objc public final class A: B, C {
+  private(set) var x = 1 {
+    didSet { print(x) }
+  }
+  var y: Int { get { 1 } set { } }
+  init?(a: Int) { super.init() }
+  deinit {}
+  subscript(i: Int) -> Int { return i }
+}

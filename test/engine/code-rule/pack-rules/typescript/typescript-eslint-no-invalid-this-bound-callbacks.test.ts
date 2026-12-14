@@ -9,56 +9,25 @@
  *
  * Each case is a whole file; the test asserts the reported lines (1-based) and which message each carries.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../../src/engine/native/native.js";
-import { readRuleCatalog } from "../../../../../src/engine/catalog/rule-catalog.js";
-import { configureBundledCodeRule } from "../../../../../src/engine/catalog/rule-config.js";
 import type { RuleConfig } from "../../../../../src/engine/catalog/repository-model.js";
-import { repositoryPath } from "../../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/engine/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
 const RULE_ID = "typescript-eslint-no-invalid-this";
 const CODE = "@typescript-eslint/no-invalid-this";
-const catalog = readRuleCatalog([repositoryPath("packs", "typescript")]);
-
-const evaluationSchema = z.object({
-  status: z.string(),
-  violations: z.array(z.object({ code: z.string(), message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-function compile(config: RuleConfig = {}): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const configured = configureBundledCodeRule(catalog, RULE_ID, config);
-  if (!configured.ok) throw new Error(configured.reason);
-  return runtime.compile(JSON.stringify(configured.rule), "json", capabilities);
-}
-
-const rule = compile();
 
 type Steer = "callback" | "general";
 
-/** What the rule reports in a TypeScript module at `path`: the line (1-based) and which message, sorted by line. */
-function reported(source: string, compiled = rule, path = "test/toolbox.test.ts"): [number, Steer][] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "typescript", path, source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.status).toBe("completed");
-  expect(result.failures).toEqual([]);
-  return result.violations
-    .map(violation => {
-      expect(violation.code).toBe(CODE);
-      return [violation.span.startLine + 1, steer(violation.message)] as [number, Steer];
+/**
+ * What the rule reports in a TypeScript test module, with option values `config` (none: its defaults): the line
+ * (1-based) and which message, sorted by line.
+ */
+async function reported(source: string, config?: RuleConfig): Promise<[number, Steer][]> {
+  const findings = await packRuleFindings("typescript", RULE_ID, [{ path: "test/toolbox.test.ts", source }], config);
+  return findings
+    .map(finding => {
+      expect(finding.code).toBe(CODE);
+      return [startOf(finding)[0], steer(finding.message)] as [number, Steer];
     })
     .sort((a, b) => a[0] - b[0]);
 }
@@ -129,17 +98,17 @@ const NEIGHBOURS: ReadonlyArray<[string, string, [number, Steer][]]> = [
   ["a capitalised function passed as an argument (a constructor)", "wrap(function Foo() { this.a = 1; });\n", []],
 ];
 
-describe(RULE_ID, () => {
-  it.each(CALLBACKS)("steers %s to declare `this`", (_name, source, expected) => {
-    expect(reported(source)).toEqual(expected);
+describe(RULE_ID, { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(CALLBACKS)("steers %s to declare `this`", async (_name, source, expected) => {
+    expect(await reported(source)).toEqual(expected);
   });
 
-  it.each(NEIGHBOURS)("keeps its answer on %s", (_name, source, expected) => {
-    expect(reported(source)).toEqual(expected);
+  it.each(NEIGHBOURS)("keeps its answer on %s", async (_name, source, expected) => {
+    expect(await reported(source)).toEqual(expected);
   });
 
-  it("with capIsConstructor off, steers a capitalised callback and keeps the general message elsewhere", () => {
+  it("with capIsConstructor off, steers a capitalised callback and keeps the general message elsewhere", async () => {
     const source = "wrap(function Foo() { this.a = 1; });\nfunction Bar() { this.b = 1; }\n";
-    expect(reported(source, compile({ capIsConstructor: false }))).toEqual([[1, "callback"], [2, "general"]]);
+    expect(await reported(source, { capIsConstructor: false })).toEqual([[1, "callback"], [2, "general"]]);
   });
 });

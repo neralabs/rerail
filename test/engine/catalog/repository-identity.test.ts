@@ -6,16 +6,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   normalizeRemoteAddress,
   readCloneId,
+  readCloneIdAt,
   readRemoteAddress,
   resolveCloneId,
 } from "../../../src/engine/catalog/repository-identity.js";
+import { refuseFileOperation, watchPublication } from "../../support/platform/durable-writes.js";
 import { linkFolder, symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 /** When set, the next `mkdirSync` of a `.rerail` folder loses a race: another process creates it first. */
 const race = vi.hoisted(() => ({ armed: false }));
+/** A call a case can make fail once. */
+type FailingCall = "openSync" | "readSync";
+/** When set, the next call it names throws this error, as the system (a code) or a fault (none) would. */
+const failing = vi.hoisted(() => ({ next: undefined as { readonly call: FailingCall; readonly error: Error } | undefined }));
 vi.mock("node:fs", async importOriginal => {
-  const fs = await importOriginal<typeof import("node:fs")>();
+  const { observingFs } = await import("../../support/platform/durable-writes.js");
+  const fs = observingFs(await importOriginal<typeof import("node:fs")>());
+  const fail = (call: FailingCall): void => {
+    const next = failing.next;
+    if (next?.call !== call) return;
+    failing.next = undefined;
+    throw next.error;
+  };
   const mkdirSync = ((path: Parameters<typeof fs.mkdirSync>[0], options?: Parameters<typeof fs.mkdirSync>[1]) => {
     if (race.armed && String(path).endsWith(".rerail")) {
       race.armed = false;
@@ -24,7 +37,16 @@ vi.mock("node:fs", async importOriginal => {
     }
     return fs.mkdirSync(path, options);
   }) as typeof fs.mkdirSync;
-  return { ...fs, mkdirSync, default: { ...fs, mkdirSync } };
+  const openSync = ((...parameters: Parameters<typeof fs.openSync>) => {
+    fail("openSync");
+    return fs.openSync(...parameters);
+  }) as typeof fs.openSync;
+  const readSync = ((...parameters: Parameters<typeof fs.readSync>) => {
+    fail("readSync");
+    return fs.readSync(...parameters);
+  }) as typeof fs.readSync;
+  const own = { mkdirSync, openSync, readSync };
+  return { ...fs, ...own, default: { ...fs, ...own } };
 });
 
 describe("normalizeRemoteAddress", () => {
@@ -89,6 +111,7 @@ describe("readRemoteAddress", () => {
 describe("clone identity files", () => {
   const roots: string[] = [];
   afterEach(() => {
+    failing.next = undefined;
     for (const root of roots.splice(0)) removeFolderSync(root);
   });
   const folder = (): string => {
@@ -96,6 +119,38 @@ describe("clone identity files", () => {
     roots.push(root);
     return root;
   };
+
+  it.each([
+    ["a Git clone", [".git", "rerail-repository-id"]],
+    ["a folder outside Git", [".rerail", "repository-id"]],
+  ] as const)("makes the whole id durable before its name appears for %s", (kind, parts) => {
+    const root = folder();
+    if (kind === "a Git clone") execFileSync("git", ["init", "-q"], { cwd: root });
+    const target = join(root, ...parts);
+    const crash = watchPublication(root, target);
+
+    const { cloneId } = resolveCloneId(root);
+
+    expect(crash.publication()?.hadTarget).toBe(false);
+    expect(crash.publication()?.recovered?.toString()).toBe(`${cloneId}\n`);
+    expect(readCloneId(root)).toBe(cloneId);
+  });
+
+  // Nothing in Rerail removes a file left beside the id file later.
+  it.for([
+    ["writing", "ENOSPC: no space left on device", "write"],
+    ["making durable", "EIO: i/o error", "flush"],
+  ] as const)("throws a failure while %s a clone's new id and leaves no file of it in .git", ([, message, operation]) => {
+    const root = folder();
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    const gitDir = join(root, ".git");
+    const before = readdirSync(gitDir).sort();
+    const error = Object.assign(new Error(message), { code: message.slice(0, message.indexOf(":")) });
+    refuseFileOperation(gitDir, operation, error);
+
+    expect(() => resolveCloneId(root)).toThrow(error);
+    expect(readdirSync(gitDir).sort()).toEqual(before);
+  });
 
   it("refuses an identity that is a symlink, malformed, or kept in a symlinked .rerail, and never follows one", context => {
     const outside = folder();
@@ -129,11 +184,60 @@ describe("clone identity files", () => {
     expect(resolveCloneId(root).cloneId).toBe(cloneId);
   });
 
+  it("checks the complete identity file at the byte limit", () => {
+    const root = folder();
+    mkdirSync(join(root, ".rerail"));
+    const path = join(root, ".rerail", "repository-id");
+    const id = "short-id".padEnd(128, " ");
+    writeFileSync(path, id);
+    expect(resolveCloneId(root).cloneId).toBe("short-id");
+    for (const suffix of [" ", "trailing-content"]) {
+      writeFileSync(path, id + suffix);
+      expect(() => resolveCloneId(root)).toThrow(/malformed/u);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("rejects a pipe without waiting for a writer", () => {
+    const root = folder();
+    mkdirSync(join(root, ".rerail"));
+    execFileSync("mkfifo", [join(root, ".rerail", "repository-id")]);
+    const reader = new URL("../../../src/engine/catalog/repository-identity.ts", import.meta.url);
+    const out = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      const {resolveCloneId} = await import(process.argv[1]);
+      try { resolveCloneId(process.argv[2]); } catch (error) { process.stdout.write(error.message); }
+    `, reader.href, root], { encoding: "utf8", timeout: 4000 });
+    expect(out).toMatch(/not a regular file/u);
+  });
+
   it("creates a well-formed id once and reads the same id back", () => {
     const root = folder();
     const { cloneId } = resolveCloneId(root);
     expect(cloneId).toMatch(/^[0-9a-f-]{36}$/u);
     expect(resolveCloneId(root).cloneId).toBe(cloneId);
     expect(readCloneId(root)).toBe(cloneId);
+  });
+
+  it.for(["git:myproject", "git:42", "git:cafe", "git:deadbeef", "deadbeef-0"])("adopts a clone's rerail.repository-id config value %s, which starts as an id Rerail makes but is none, and reads it back", id => {
+    const root = folder();
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["config", "rerail.repository-id", id], { cwd: root });
+    expect(resolveCloneId(root).cloneId).toBe(id);
+    expect(readCloneId(root)).toBe(id);
+  });
+
+  it("names the system's code where the id file's open fails for any reason but a link or a folder", () => {
+    const path = join(folder(), "id");
+    writeFileSync(path, "legacy-id\n");
+    failing.next = { call: "openSync", error: Object.assign(new Error(`EMFILE: too many open files, open '${path}'`), { code: "EMFILE" }) };
+    expect(readCloneIdAt(path)).toEqual({ kind: "refused", reason: `Rerail repository identity at ${path} cannot be read: EMFILE` });
+  });
+
+  it.for(["openSync", "readSync"] as const)("throws on an error with no system code from %s, a fault in Rerail rather than a refused file", call => {
+    const path = join(folder(), "id");
+    writeFileSync(path, "legacy-id\n");
+    const fault = new TypeError("a fault");
+    failing.next = { call, error: fault };
+    expect(() => readCloneIdAt(path)).toThrow(fault);
+    expect(readCloneIdAt(path)).toEqual({ kind: "id", cloneId: "legacy-id" });
   });
 });

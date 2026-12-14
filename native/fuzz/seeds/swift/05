@@ -1,0 +1,8 @@
+switch x {
+case .a(let b), .c:
+  foo()
+case let y where y > 2:
+  break
+default:
+  bar()
+}

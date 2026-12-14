@@ -7,16 +7,20 @@
  * (`rr-run-slots.ts`) once the checkout has had no further write for the quiet period, or at once when the agent's
  * turn ends (`flush`). Its owners hand over their edits only when that turn comes, so writes made while it waits for
  * the turn (behind a scan's run, say) join it, and a queued run is never run in a form newer edits made stale. Writes
- * made while it runs go to the next run.
+ * made while it runs go to the next run. A run waits for its turn no longer than its deadline (decision 0781): where
+ * it did not start by then, each owner waiting for it records its gathered edits as not checked (`missed`).
  */
 import { resolve } from "node:path";
+import { turnWaitMs } from "./rr-budgets.js";
 import type { RrRun } from "./rr-runner.js";
-import { LEFT_RUN, PROCESS_SLOTS, type RrRunEnd, type RrRunSlots } from "./rr-run-slots.js";
+import { LEFT_RUN, PROCESS_SLOTS, type RrRunEnd, type RrRunSlots, type RrWaited } from "./rr-run-slots.js";
 
 /** What an owner hands a run as its turn comes: the policies its files need, and where the run's end goes. */
 export interface RrClaim {
   /** The rule files to run (absolute). */
   readonly policies: readonly string[];
+  /** The repository's option values, by rule file, for the rules it sets any for (`rrRunOptions`). */
+  readonly options: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** Called once, with how the run ended; `left` when the owner left the run before it ended. */
   settle(end: RrRunEnd): void;
 }
@@ -25,6 +29,8 @@ export interface RrClaim {
 export interface RrRunOwner {
   /** What the owner has gathered for a run starting now; undefined when it has nothing to run now. */
   claim(): RrClaim | undefined;
+  /** The run it waited for did not start within its wait (`waited`): what it gathered is not run. */
+  missed(waited: RrWaited): void;
 }
 
 /** When a queue's runs start and how long each may take. */
@@ -127,8 +133,9 @@ export class RrRunQueue {
   }
 
   async #runOnce(running: Running): Promise<void> {
-    const turn = { signal: running.controller.signal, start: () => this.#request(running) };
+    const turn = { signal: running.controller.signal, waitMs: turnWaitMs(this.#timing.deadlineMs), start: () => this.#request(running) };
     const outcome = await this.#slots.run(turn).catch((error: unknown): RrRunEnd => ({ status: "failed", message: String(error) }));
+    if (outcome.status === "waited") return this.#missed(outcome);
     // Each claim settles on its own: one that throws leaves the others' audits to finish.
     for (const claim of running.claims.values()) {
       try {
@@ -139,13 +146,29 @@ export class RrRunQueue {
     }
   }
 
+  /** The run did not start within its wait: each owner waiting for it records what it gathered as not checked. */
+  #missed(waited: RrWaited): void {
+    process.stderr.write(`rerail: .rerail: ${this.#root}: a run after edits waited ${Math.round(waited.waitedMs / 1000)} s behind ${waited.behind} .rerail runs, its whole wait of ${waited.waitMs} ms (its deadline): it was not run\n`);
+    for (const owner of this.#waiting) {
+      try {
+        owner.missed(waited);
+      } catch (error) {
+        report("a .rerail run's outcome was not recorded", error);
+      }
+    }
+    this.#waiting.clear();
+  }
+
   /** The run of what the waiting owners hand over now its turn has come; undefined when none has a policy to run. */
   #request(running: Running): RrRun | undefined {
     running.started = true;
     this.#claim(running);
-    const policies = [...new Set([...running.claims.values()].flatMap(claim => claim.policies))].sort();
+    const claims = [...running.claims.values()];
+    const policies = [...new Set(claims.flatMap(claim => claim.policies))].sort();
     if (policies.length === 0) return undefined;
-    return { root: this.#root, policies, deadlineMs: this.#timing.deadlineMs, signal: running.controller.signal };
+    // Every session of the checkout reads one repository's settings, so a rule's values are the same in each claim.
+    const options = Object.assign({}, ...claims.map(claim => claim.options)) as Record<string, Readonly<Record<string, unknown>>>;
+    return { root: this.#root, policies, options, deadlineMs: this.#timing.deadlineMs, signal: running.controller.signal };
   }
 }
 

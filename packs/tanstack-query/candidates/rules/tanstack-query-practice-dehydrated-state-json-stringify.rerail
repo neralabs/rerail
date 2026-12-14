@@ -155,22 +155,22 @@ dsj_html_at(n) :- dsj_up(n, j), kind(j, "jsx_expression"), child(e, j, _), kind(
 dsj_reaches_html(c) :- dsj_stringify(c, _, _), dsj_html_at(c).
 dsj_reaches_html(c) :- dsj_stringify(c, _, _), dsj_up(c, v), binding_value(s, v), ref_site(r, s), dsj_html_at(r).
 
-// The cases, `cases/tanstack-query-practice-dehydrated-state-json-stringify/`, read as one repository: each line
-// ending in `// caught` is reported, and no other line.
+// The cases, `upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/`, read
+// as one repository: each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/package.json"
-    .fixture "app/document.tsx" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/app/document.tsx"
-    .fixture "packages/apollo-ssr/package.json" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/packages/apollo-ssr/package.json"
-    .fixture "packages/apollo-ssr/src/html.ts" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/packages/apollo-ssr/src/html.ts"
-    .fixture "pages/products/[id].tsx" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/pages/products/[id].tsx"
-    .fixture "server/render.test.ts" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/server/render.test.ts"
-    .fixture "server/render.ts" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/server/render.ts"
-    .fixture "server/vite-ssr.ts" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/server/vite-ssr.ts"
-    .fixture "src/App.tsx" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/src/App.tsx"
-    .fixture "src/escape.ts" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/src/escape.ts"
-    .fixture "src/queries.ts" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/src/queries.ts"
-    .fixture "src/store.ts" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/src/store.ts"
-    .fixture "tsconfig.json" from "../cases/tanstack-query-practice-dehydrated-state-json-stringify/tsconfig.json"
+    .fixture "package.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/package.json"
+    .fixture "app/document.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/app/document.tsx"
+    .fixture "packages/apollo-ssr/package.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/packages/apollo-ssr/package.json"
+    .fixture "packages/apollo-ssr/src/html.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/packages/apollo-ssr/src/html.ts"
+    .fixture "pages/products/[id].tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/pages/products/[id].tsx"
+    .fixture "server/render.test.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/server/render.test.ts"
+    .fixture "server/render.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/server/render.ts"
+    .fixture "server/vite-ssr.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/server/vite-ssr.ts"
+    .fixture "src/App.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/src/App.tsx"
+    .fixture "src/escape.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/src/escape.ts"
+    .fixture "src/queries.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/src/queries.ts"
+    .fixture "src/store.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/src/store.ts"
+    .fixture "tsconfig.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-dehydrated-state-json-stringify/tsconfig.json"
     .expect _ at "app/document.tsx":14
     .expect _ at "app/document.tsx":22
     .expect _ at "app/document.tsx":27

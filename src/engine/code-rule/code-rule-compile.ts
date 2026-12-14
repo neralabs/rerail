@@ -39,9 +39,9 @@ export function bundledCodeRuleDslDirectory(): string {
 }
 
 /**
- * Experimental: `relational` clauses, which carry SQL over the engine's relations (internal testing). Off, a rule that
- * has one is refused where it is written and does not run where it is stored, with this reason; undefined when `rule`
- * may run. `RERAIL_EXPERIMENTAL_RELATIONAL_RULES`.
+ * Internal testing: `relational` clauses, which carry SQL over the engine's relations. Off, a rule that has one is
+ * refused where it is written and does not run where it is stored, with this reason; undefined when `rule` may run.
+ * `RERAIL_EXPERIMENTAL_RELATIONAL_RULES`.
  */
 export function relationalRulesOff(rule: Pick<CodeRule, "clauses">): string | undefined {
   if (experimentEnabled("RELATIONAL_RULES") || !rule.clauses.some(clause => "relational" in clause)) return undefined;
@@ -75,13 +75,44 @@ export function readsLeftOutToken(reason: string): boolean {
  */
 export const READS_LEFT_OUT_TOKEN_CODE = "reads-left-out-token";
 
-/** Why a code rule is kept but never evaluated: the engine does not read its language yet, or no longer reads its form. */
+/**
+ * The stable code of a `.rerail` rule whose file the daemon is still reading off its thread (`rr-rule-reads.ts`): left
+ * out until that read lands, then run. Not a broken rule, so no check fails for it.
+ */
+export const BEING_READ_CODE = "being-read";
+
+/**
+ * Why a code rule is kept but never evaluated: the engine does not read its language yet, no longer reads its form, or
+ * has not read its `.rerail` file yet.
+ */
 export interface InactiveCodeRule {
-  code: typeof LANGUAGE_NOT_SUPPORTED | typeof READS_LEFT_OUT_TOKEN_CODE;
+  code: typeof LANGUAGE_NOT_SUPPORTED | typeof READS_LEFT_OUT_TOKEN_CODE | typeof BEING_READ_CODE;
   reason: string;
 }
 
-export const INACTIVE_CODE_RULE_CODES = [LANGUAGE_NOT_SUPPORTED, READS_LEFT_OUT_TOKEN_CODE] as const;
+export const INACTIVE_CODE_RULE_CODES = [LANGUAGE_NOT_SUPPORTED, READS_LEFT_OUT_TOKEN_CODE, BEING_READ_CODE] as const;
+
+type BundledCompileOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly kind: "engine-unavailable" | "compile-error"; readonly reason: string };
+
+/** Compile serialized JSON `sourceText` with the bundled capabilities; does not check experimental feature gates. */
+function compileSourceWithBundledCapabilities(sourceText: string): BundledCompileOutcome {
+  let binding: NativeBinding;
+  let capabilities: string;
+  try {
+    binding = loadNativeBinding();
+    capabilities = capabilitiesJson();
+  } catch (error) {
+    return { ok: false, kind: "engine-unavailable", reason: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    binding.CodeRuleDslRuntime.compile(sourceText, "json", capabilities);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, kind: "compile-error", reason: error instanceof Error ? error.message : String(error) };
+  }
+}
 
 /**
  * Compile a schema-valid code rule exactly as the live catalog will (same source text, same bundled capabilities),
@@ -94,19 +125,10 @@ export function assertCodeRuleCompiles(rule: CodeRule): void {
   if (sourceText === undefined) throw new CodeRuleCompileError(rule.id, NOT_JSON_REPRESENTABLE);
   const relationalOff = relationalRulesOff(rule);
   if (relationalOff !== undefined) throw new CodeRuleCompileError(rule.id, relationalOff);
-  let binding: NativeBinding;
-  let capabilities: string;
-  try {
-    binding = loadNativeBinding();
-    capabilities = capabilitiesJson();
-  } catch (error) {
-    throw new EngineUnavailableError(rule.id, error instanceof Error ? error.message : String(error));
-  }
-  try {
-    binding.CodeRuleDslRuntime.compile(sourceText, "json", capabilities);
-  } catch (error) {
-    throw new CodeRuleCompileError(rule.id, error instanceof Error ? error.message : String(error));
-  }
+  const outcome = compileSourceWithBundledCapabilities(sourceText);
+  if (outcome.ok) return;
+  if (outcome.kind === "engine-unavailable") throw new EngineUnavailableError(rule.id, outcome.reason);
+  throw new CodeRuleCompileError(rule.id, outcome.reason);
 }
 
 /** A code rule the catalog may store, and why it stays inactive when the engine does not read it yet. */
@@ -130,4 +152,15 @@ export function storableCodeRule(input: unknown): StorableCodeRule {
     return { rule, inactive };
   }
   return { rule };
+}
+
+/**
+ * The compiler's `language-not-supported` reason for `rule`, or undefined when the rule compiles, fails for another
+ * reason, or the engine is unavailable.
+ */
+export function compiledCodeRuleLanguageNotSupported(rule: CodeRule): CodeRuleLanguageNotSupported | undefined {
+  const sourceText = stableJsonText(rule);
+  if (sourceText === undefined) return undefined;
+  const outcome = compileSourceWithBundledCapabilities(sourceText);
+  return !outcome.ok && outcome.kind === "compile-error" ? languageNotSupportedOf(outcome.reason) : undefined;
 }

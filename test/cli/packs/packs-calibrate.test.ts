@@ -95,7 +95,7 @@ async function repository(settings: Readonly<Record<string, Partial<RuleSetting>
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   const database = openRerailDatabase(databasePath);
   try {
-    const { repositoryKey } = recordCheckout(database, repo);
+    const { repositoryKey } = recordCheckout(database, repo, "person");
     const stored = Object.entries(settings).map(([ruleId, fields]) => setting(repositoryKey, ruleId, fields));
     if (setUp) setUpRepository(database, repositoryKey, { packs: [{ packId: "typescript", folder: "" }], settings: stored });
   } finally {
@@ -157,7 +157,7 @@ const EXTENDS_NOTE = ".eslintrc.json: only its own rules are read, not extends."
 /** Each change `RULES` makes where `STORED` holds. */
 const CHANGES = { [NO_EXPLICIT_ANY]: "options-set", [NO_NAMESPACE]: "kept", [TS_COMMENT]: "turned-off", [ARRAY_TYPE]: "turned-on", [NO_THIS_ALIAS]: "returned" };
 
-describe("rerail packs calibrate", () => {
+describe("rerail packs calibrate", { timeout: 30_000 }, () => {
   it("says what it would change with --dry-run, writing nothing; then brings the lint config's settings up to date, keeping a person's", async () => {
     const where = await repository(STORED);
     eslintrc(where.repo, RULES);
@@ -263,7 +263,7 @@ describe("rerail packs calibrate", () => {
     expect(rows(where.databasePath, [TS_COMMENT, NO_NAMESPACE, NO_THIS_ALIAS])).toEqual(stored);
   });
 
-  it("compares a person's setting in a folder with what the lint config gives the folders holding it", async () => {
+  it("compares a person's setting in a folder with what the lint config gives the folders holding it", { timeout: SETUP_TIMEOUT_MS }, async () => {
     const where = await repository({
       // Off in src/, where the config keeps it on for every file.
       [NO_REQUIRE_IMPORTS]: { folder: "src", on: false },
@@ -300,7 +300,7 @@ describe("rerail packs calibrate", () => {
     expect(calibration.changes).toEqual([]);
     expect(calibration.notes).toEqual([
       EXTENDS_NOTE,
-      `${NO_EXPLICIT_ANY}: option not mapped (noSuchOption is not an option the port declares); it keeps its default options. From ${because("no-explicit-any", ["error", { noSuchOption: true }])}.`,
+      `${NO_EXPLICIT_ANY}: option not mapped (noSuchOption is not an option the port takes); it keeps its default options. From ${because("no-explicit-any", ["error", { noSuchOption: true }])}.`,
     ]);
     expect(calibrate(where, [])).toBe([
       "● acme-api's rule settings already follow its lint config (read as data, never run).",

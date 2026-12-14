@@ -1,0 +1,5 @@
+trait T:
+  def a: Int
+  def b = 1
+// c
+object O

@@ -11,23 +11,28 @@ import { basename, dirname, join, resolve } from "node:path";
 import semver from "semver";
 import { CodeRuleCompileError, EngineUnavailableError, readsLeftOutToken, relationalRulesOff, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import type { CodeRule } from "../code-rule/code-rule-schema.js";
-import { describeRerailRules } from "./rerail-rules/rerail-rule.js";
-import { sha256Of } from "./rerail-rules/kept-rerail-descriptions.js";
+import { describeRerailRules, rerailRuleFiles } from "./rerail-rules/rerail-rule.js";
 import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../package-root.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
 import { CURRENT_LINK, defaultRerailHome } from "../storage/rerail-home.js";
-import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
+import { ruleFileSha256, ruleFilesGeneration } from "../rr/rr-rule-reads.js";
+import { packCoreRange, packInstallReason, type RuleCatalog, type SkippedRulePack } from "./repository-model.js";
 import {
   compareRulePacks,
+  mergedPackSuccessor,
+  PackSchemaError,
   packIdOfPackage,
   readRulePack,
   RERAIL_PUBLISHER,
   RULE_PACK_PACKAGE_NAME,
   rulePackPublisher,
+  RulePackBeingReadError,
   type LoadedRulePack,
+  type RulePack,
   type RulePackLocalSource,
 } from "./rule-packs.js";
 import { packCompileChecks, type PackCompileChecks, type PackVerdict } from "./pack-compile-checks.js";
+import { readRuleFileText } from "./rule-documents.js";
 import { engineRegexIssues } from "./rule-regexes.js";
 import type { ConversationRule } from "./rule-schema.js";
 import type { RuleDocument } from "./rule-store.js";
@@ -63,18 +68,33 @@ const recordFile = (home: string): string => join(installedPacksPrefix(home), "p
  * The pack packages the person installed, each with the spec npm recorded: what the prefix's `package.json` lists.
  * `problem` says why that list could not be read, when it could not (lost or broken), and the list is then empty.
  */
-function readRecorded(home: string): { readonly dependencies: ReadonlyMap<string, string>; readonly problem?: string } {
-  const file = recordFile(home);
-  let manifest: unknown;
+function readRecorded(home: string): { readonly dependencies: ReadonlyMap<string, string>; readonly problem?: string | undefined } {
+  const { value: manifest, problem } = readList(recordFile(home));
+  const dependencies = typeof manifest === "object" && manifest !== null && "dependencies" in manifest ? manifest.dependencies : undefined;
+  if (typeof dependencies !== "object" || dependencies === null) return { dependencies: new Map(), problem };
+  return { dependencies: new Map(Object.entries(dependencies).flatMap(([name, spec]) => (typeof spec === "string" ? [[name, spec] as const] : []))) };
+}
+
+/**
+ * The JSON value of the list of installed packs at `file`, or, with no value (`JSON.parse` never gives undefined), the
+ * problem that kept it from being read. A list that is no JSON gets a fixed reason: the parser's message quotes the
+ * list's characters around where it stopped (a package's name, the folder or tarball a pack came from), and the reason
+ * goes to `daemon.log`, `rerail packs list`, `GET /api/rule-packs` and `rerail support-bundle`'s file. A file that
+ * cannot be read keeps its own error's message, which quotes none of its text.
+ */
+function readList(file: string): { readonly value: unknown; readonly problem?: string } {
+  let text: string;
   try {
-    manifest = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    text = readFileSync(file, "utf8");
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-    return { dependencies: new Map(), problem: missing ? `${file} is missing` : `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}` };
+    return { value: undefined, problem: missing ? `${file} is missing` : `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}` };
   }
-  const dependencies = typeof manifest === "object" && manifest !== null && "dependencies" in manifest ? manifest.dependencies : undefined;
-  if (typeof dependencies !== "object" || dependencies === null) return { dependencies: new Map() };
-  return { dependencies: new Map(Object.entries(dependencies).flatMap(([name, spec]) => (typeof spec === "string" ? [[name, spec] as const] : []))) };
+  try {
+    return { value: JSON.parse(text) as unknown };
+  } catch {
+    return { value: undefined, problem: `${file} cannot be read: it is no JSON` };
+  }
 }
 
 function recordedDependencies(home: string): ReadonlyMap<string, string> {
@@ -178,11 +198,40 @@ export interface RuleCatalogOptions {
    * nothing is compiled here; the checkout catalog quarantines such rules.
    */
   readonly compile?: boolean;
-  /** With `compile`, verdicts kept from earlier reads: a pack with one is not compiled again, and one compiled adds its own. */
+  /**
+   * With `compile`, verdicts kept from earlier reads: a pack with one is not compiled again, and one compiled adds its
+   * own. With or without it, the engine's kept readings of the packs' `.rerail` rules answer for those unchanged.
+   */
   readonly compileChecks?: PackCompileChecks;
   /** The folder or tarball a pack directory was installed from, where it was (`localSources`). */
   readonly localSources?: ReadonlyMap<string, RulePackLocalSource>;
 }
+
+/**
+ * The oldest core release whose `.rerail` rule packs this engine loads: 0.3.0 made breaking changes to the `.rerail`
+ * language (declared cross-file placement, typed `doc`/`place`/`line`/`token` columns, explicit guest relations, and
+ * removal of legacy line helpers). Earlier packs published open ranges (`>=0.2.3-0`), so semver alone admits 0.3.0
+ * even though this engine refuses their rules.
+ */
+export const RERAIL_PACK_CORE_FLOOR = "0.3.0";
+
+/** Whether `range` admits a Rerail core older than `RERAIL_PACK_CORE_FLOOR` (a pack targeting pre-0.3.0 `.rerail`). */
+export function admitsPreBreakingCore(range: string): boolean {
+  return semver.validRange(range) !== null && semver.intersects(range, `<${RERAIL_PACK_CORE_FLOOR}-0`, { includePrerelease: true });
+}
+
+/** Whether `coreVersion` is at or past `RERAIL_PACK_CORE_FLOOR` (including its prereleases). */
+export function atOrPastBreakingCore(coreVersion: string): boolean {
+  return semver.valid(coreVersion) !== null && semver.gte(coreVersion, `${RERAIL_PACK_CORE_FLOOR}-0`);
+}
+
+/** Why a `.rerail` pack carrying pre-0.3.0 `range` cannot load in this Rerail, in words for the person. */
+function preBreakingCoreProblem(range: string): string {
+  return `it was written for an earlier Rerail (${range}) before ${RERAIL_PACK_CORE_FLOOR}'s rule-language changes; \`rerail packs update\` installs a ${RERAIL_PACK_CORE_FLOOR}+ pack`;
+}
+
+/** Whether `loaded` ships at least one rule written in `.rerail`. */
+const shipsRerailRules = (loaded: LoadedRulePack): boolean => loaded.documents.some(document => document.kind === "rerail");
 
 /**
  * Why a core `version` outside `range` cannot load a pack, in words for the person: which Rerail the pack is for, and
@@ -206,25 +255,39 @@ function packProblem(
   directory: string,
   claims: { readonly holders: ReadonlyMap<string, string>; readonly owner: ReadonlyMap<string, string>; readonly reserved: ReadonlyMap<string, string> },
   options: RuleCatalogOptions,
-): string | undefined {
+): { readonly reason: string; readonly coreRange?: true } | undefined {
   const { pack, packageJson } = loaded;
   const { holders, owner, reserved } = claims;
   // A package.json that names another package than npm installed would borrow that package's publisher and precedence.
   const as = installedAs(directory);
-  if (as !== undefined && packageJson?.name !== as) return `it is installed as ${as}, but its package.json names ${packageJson?.name ?? "no package"}`;
+  if (as !== undefined && packageJson?.name !== as) return { reason: `it is installed as ${as}, but its package.json names ${packageJson?.name ?? "no package"}` };
   const holder = holders.get(pack.id);
-  if (holder !== undefined) return `pack id ${pack.id} is taken by ${holder}`;
+  if (holder !== undefined) return { reason: `pack id ${pack.id} is taken by ${holder}` };
   // Repositories add packs by id: while Rerail's own pack for an id is installed, no other pack runs in its place.
   const keeper = reserved.get(pack.id);
-  if (keeper !== undefined && pack.publisher !== RERAIL_PUBLISHER) return `pack id ${pack.id} is kept for ${keeper}, which is installed but left out`;
+  if (keeper !== undefined && pack.publisher !== RERAIL_PUBLISHER) return { reason: `pack id ${pack.id} is kept for ${keeper}, which is installed but left out` };
   if (options.coreVersion !== undefined) {
-    if (packageJson === undefined) return `pack ${pack.id} has no package.json naming the core versions it fits`;
+    if (packageJson === undefined) return { reason: `pack ${pack.id} has no package.json naming the core versions it fits` };
     const range = packageJson.peerDependencies[RERAIL_PACKAGE_NAME];
-    if (range === undefined || !semver.satisfies(options.coreVersion, range, { includePrerelease: true })) return coreRangeProblem(range, options.coreVersion);
+    if (range === undefined || !semver.satisfies(options.coreVersion, range, { includePrerelease: true })) return { reason: coreRangeProblem(range, options.coreVersion), coreRange: true };
+    if (atOrPastBreakingCore(options.coreVersion) && shipsRerailRules(loaded) && admitsPreBreakingCore(range)) return { reason: preBreakingCoreProblem(range), coreRange: true };
   }
+  const clash = ruleClash(pack, holders, owner);
+  return clash === undefined ? undefined : { reason: clash };
+}
+
+/**
+ * Why `pack` cannot load beside the packs whose rules `owner` maps to their pack's id (`holders` naming each), when one
+ * of its rule ids is taken: for a retired pack of Rerail's own beside the pack its rules moved into, that it is replaced.
+ */
+function ruleClash(pack: RulePack, holders: ReadonlyMap<string, string>, owner: ReadonlyMap<string, string>): string | undefined {
   const taken = pack.rules.find(rule => owner.has(rule.id));
-  if (taken !== undefined) return `rule ${taken.id} is already in ${holders.get(owner.get(taken.id)!)}`;
-  return undefined;
+  if (taken === undefined) return undefined;
+  const into = owner.get(taken.id)!;
+  if (pack.packageName !== null && mergedPackSuccessor(pack.packageName) === into) {
+    return `its rules are in the ${into} pack now, which replaces it; \`rerail packs update\` removes it`;
+  }
+  return `rule ${taken.id} is already in ${holders.get(into)}`;
 }
 
 /**
@@ -336,17 +399,29 @@ export function packsWithRulesNotRun(catalog: RuleCatalog): { readonly name: str
  * rule documents this core cannot read: a pack made for a newer Rerail, which is then told so and not shown the
  * schema's refusal of what it does not know.
  */
-function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined): string | undefined {
+function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined, errorMessage?: string): string | undefined {
   if (coreVersion === undefined) return undefined;
   let range: unknown;
   try {
-    const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as { peerDependencies?: Record<string, unknown> } | null;
+    const manifest = JSON.parse(readRuleFileText(join(directory, "package.json"))) as { peerDependencies?: Record<string, unknown> } | null;
     range = manifest?.peerDependencies?.[RERAIL_PACKAGE_NAME];
   } catch {
     return undefined;
   }
   if (typeof range !== "string" || semver.validRange(range) === null) return undefined;
-  return semver.satisfies(coreVersion, range, { includePrerelease: true }) ? undefined : coreRangeProblem(range, coreVersion);
+  if (!semver.satisfies(coreVersion, range, { includePrerelease: true })) return coreRangeProblem(range, coreVersion);
+  // A 0.2.x pack published with an open range (`>=0.2.3-0`) whose `.rerail` rules this 0.3.0 engine refuses: tell the
+  // person it predates 0.3.0's rule-language changes rather than showing raw compiler diagnostics. Never mislabel a
+  // runner timeout, memory stop, or child-process failure as a pre-0.3.0 rule-language mismatch.
+  if (
+    errorMessage !== undefined
+    && /\.rerail the engine refuses:/u.test(errorMessage)
+    && !/(?:was stopped past its|did not finish reading it|it was not read|deadline|memory|child process)/iu.test(errorMessage)
+    && admitsPreBreakingCore(range)
+  ) {
+    return preBreakingCoreProblem(range);
+  }
+  return undefined;
 }
 
 /**
@@ -357,7 +432,7 @@ function skippedPack(path: string, reason: string): SkippedRulePack {
   let packageName: string | null = null;
   let version: string | null = null;
   try {
-    const manifest = JSON.parse(readFileSync(join(path, "package.json"), "utf8")) as unknown;
+    const manifest = JSON.parse(readRuleFileText(join(path, "package.json"))) as unknown;
     if (typeof manifest === "object" && manifest !== null) {
       if ("name" in manifest && typeof manifest.name === "string") packageName = manifest.name;
       if ("version" in manifest && typeof manifest.version === "string") version = manifest.version;
@@ -366,6 +441,10 @@ function skippedPack(path: string, reason: string): SkippedRulePack {
     // A pack without a readable package.json is reported by its path alone.
   }
   return { path, packageName: installedAs(path) ?? packageName, version, reason };
+}
+
+function installReasonOf(coreRange: string | undefined, error: unknown): { [packInstallReason]?: string } {
+  return coreRange === undefined && error instanceof PackSchemaError ? { [packInstallReason]: error.installReason } : {};
 }
 
 /**
@@ -406,7 +485,8 @@ function engineVerdict(loaded: LoadedRulePack, options: RuleCatalogOptions, engi
  * it was made for a newer Rerail, which is why this one cannot read it. Two packs may not share a pack id or a rule
  * id: Rerail's own pack loads and the other is skipped, and between two others the first by package name loads
  * (`comparePackPrecedence`), wherever each was found. While Rerail's own pack for an id is there but left out, no
- * other pack takes that id. A skipped pack is listed with its reason, in the order given, and the others load.
+ * other pack takes that id. A skipped pack is listed with its reason, in the order given, and the others load; one
+ * skipped only while the daemon reads a `.rerail` document of it (`RulePackBeingReadError`) is marked `beingRead`.
  */
 export function readRuleCatalog(packDirectories: readonly string[], options: RuleCatalogOptions = {}): RuleCatalog {
   const read: { at: number; directory: string; loaded: LoadedRulePack }[] = [];
@@ -424,9 +504,12 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
       const localSource = options.localSources?.get(directory);
       read.push({ at, directory, loaded: localSource === undefined ? loaded : { ...loaded, pack: { ...loaded.pack, localSource } } });
     } catch (error) {
-      const entry = skippedPack(directory, unreadCoreRangeProblem(directory, options.coreVersion) ?? (error instanceof Error ? error.message : String(error)));
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const coreRange = unreadCoreRangeProblem(directory, options.coreVersion, errorMessage);
+      const reason = coreRange ?? errorMessage;
+      const entry = coreRange === undefined && error instanceof RulePackBeingReadError ? { ...skippedPack(directory, reason), beingRead: true as const } : skippedPack(directory, reason);
       reserve(directory, entry.packageName);
-      skipped.push({ at, entry });
+      skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error), ...(coreRange === undefined ? {} : { [packCoreRange]: true as const }) } });
     }
   });
   const loaded: LoadedRulePack[] = [];
@@ -437,10 +520,10 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
   for (const { at, directory, loaded: pack } of read.sort((left, right) => comparePackPrecedence(left.loaded, right.loaded))) {
     const claimed = packProblem(pack, directory, { holders, owner, reserved }, options);
     const verdict = claimed === undefined ? engineVerdict(pack, options, engine) : undefined;
-    const problem = claimed ?? verdict?.problem ?? undefined;
+    const problem = claimed?.reason ?? verdict?.problem ?? undefined;
     if (problem !== undefined) {
       reserve(directory, pack.pack.packageName);
-      skipped.push({ at, entry: skippedPack(directory, problem) });
+      skipped.push({ at, entry: { ...skippedPack(directory, problem), ...(claimed?.coreRange === true ? { [packCoreRange]: true as const } : {}) } });
       continue;
     }
     holders.set(pack.pack.id, pack.pack.packageName ?? directory);
@@ -484,18 +567,17 @@ function installedStamp(home: string, directories: readonly string[], coreVersio
 
 /**
  * A stamp of every file the catalog's `.rerail` rules were read from: each rule file and each file it includes. The
- * `.rerail` runner reads them from disk, so an edit to any of them reloads the catalog, which gives the rule, and its
- * pack's approval, a new digest: an edit someone has not approved runs in Log, as a JSON rule's would.
+ * `.rerail` runner reads them from disk, so an edit to any of them reloads the catalog, which gives the rule a new
+ * digest, as an edit of a JSON rule does.
  */
 function rerailFilesStamp(catalog: RuleCatalog): string {
-  const paths = new Set([...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? [document.rule.path, ...document.rule.includes.map(file => file.path)] : [])));
+  const paths = new Set([...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? rerailRuleFiles(document.rule).map(file => file.path) : [])));
   return [...paths].map(path => `${path}\0${fileStamp(path)}`).join("\0");
 }
 
 /** Whether every `.rerail` rule file of `catalog`, and every file it includes, still has the bytes the engine read. */
 function rerailFilesAsRead(catalog: RuleCatalog): boolean {
-  return [...catalog.documents.values()].every(document => document.kind !== "rerail"
-    || [{ path: document.rule.path, sha256: document.rule.sha256 }, ...document.rule.includes].every(file => sha256Of(file.path) === file.sha256));
+  return [...catalog.documents.values()].every(document => document.kind !== "rerail" || rerailRuleFiles(document.rule).every(file => ruleFileSha256(file.path) === file.sha256));
 }
 
 /**
@@ -508,7 +590,7 @@ function readRerailFilesStamp(catalog: RuleCatalog): string {
   return rerailFilesAsRead(catalog) ? stamp : "";
 }
 
-let installed: { readonly stamp: string; readonly rerailFiles: string; readonly catalog: RuleCatalog } | undefined;
+let installed: { readonly stamp: string; readonly rerailFiles: string; readonly readings: number; readonly catalog: RuleCatalog } | undefined;
 
 /**
  * The catalog of the packs installed in the Rerail home `home`, checked against its active core and the engine. It is
@@ -523,11 +605,14 @@ export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog
   const directories = installedPackDirectories(home);
   const coreVersion = activeCoreVersion(home);
   const stamp = installedStamp(home, packDirectoriesOnDisk(home), coreVersion);
-  if (installed?.stamp !== stamp || installed.rerailFiles !== rerailFilesStamp(installed.catalog)) {
+  // A reading the daemon took off its thread landed since (`ruleFilesGeneration`): a rule left out as being read loads
+  // now, and every catalog built on this one is read again with it.
+  if (installed?.stamp !== stamp || installed.rerailFiles !== rerailFilesStamp(installed.catalog) || installed.readings !== ruleFilesGeneration()) {
+    const readings = ruleFilesGeneration();
     const compileChecks = packCompileChecks(home);
     const catalog = readRuleCatalog(directories, { coreVersion, compile: true, compileChecks, localSources: localSources(home, directories) });
     compileChecks.save();
-    installed = { stamp, rerailFiles: readRerailFilesStamp(catalog), catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] } };
+    installed = { stamp, rerailFiles: readRerailFilesStamp(catalog), readings, catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] } };
   }
   return installed.catalog;
 }

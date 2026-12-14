@@ -1,0 +1,183 @@
+[package]
+name = "rerail-lean-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "cargo-fuzz targets for the hand-written `*_lean` parsers: each feeds the fuzzer's bytes to one parser's `tape`. Run them with run.sh."
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+rerail-c-lean = { path = "../crates/c_lean" }
+rerail-csharp-lean = { path = "../crates/csharp_lean" }
+rerail-css-lean = { path = "../crates/css_lean" }
+rerail-ecma-lean = { path = "../crates/ecma_lean" }
+rerail-go-lean = { path = "../crates/go_lean" }
+rerail-html-lean = { path = "../crates/html_lean" }
+rerail-java-lean = { path = "../crates/java_lean" }
+rerail-kotlin-lean = { path = "../crates/kotlin_lean" }
+rerail-markdown-lean = { path = "../crates/markdown_lean" }
+rerail-markdown-inline-lean = { path = "../crates/markdown_inline_lean" }
+rerail-php-lean = { path = "../crates/php_lean" }
+rerail-python-lean = { path = "../crates/python_lean" }
+rerail-rust-lean = { path = "../crates/rust_lean" }
+rerail-scala-lean = { path = "../crates/scala_lean" }
+rerail-sql-lean = { path = "../crates/sql_lean" }
+rerail-swift-lean = { path = "../crates/swift_lean" }
+rerail-vue-lean = { path = "../crates/vue_lean" }
+# The parse guard's `Stop`: a refusal for a runaway token buffer is a finding (src/lib.rs).
+rerail-tape-format = { path = "../crates/tape_format" }
+
+# A workspace of its own, as the profiling labs keep (the root Cargo.toml excludes it): cargo-fuzz needs a nightly
+# toolchain (rust-toolchain.toml here) and builds with sanitizer flags no other crate takes.
+[workspace]
+members = ["."]
+
+# cargo-fuzz builds with `--release`. Every arithmetic overflow and `debug_assert!` in the parsers is a finding, so
+# both stay on, and line tables keep a crash's stack readable.
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "c"
+path = "fuzz_targets/c.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cpp"
+path = "fuzz_targets/cpp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "csharp"
+path = "fuzz_targets/csharp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "css"
+path = "fuzz_targets/css.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "go"
+path = "fuzz_targets/go.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html"
+path = "fuzz_targets/html.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "java"
+path = "fuzz_targets/java.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "javascript"
+path = "fuzz_targets/javascript.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kotlin"
+path = "fuzz_targets/kotlin.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "markdown"
+path = "fuzz_targets/markdown.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "markdown_inline"
+path = "fuzz_targets/markdown_inline.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "php"
+path = "fuzz_targets/php.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "python"
+path = "fuzz_targets/python.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rust"
+path = "fuzz_targets/rust.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scala"
+path = "fuzz_targets/scala.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sql"
+path = "fuzz_targets/sql.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "swift"
+path = "fuzz_targets/swift.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsx"
+path = "fuzz_targets/tsx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "typescript"
+path = "fuzz_targets/typescript.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vue"
+path = "fuzz_targets/vue.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,7 @@
+object A {
+  f(
+    a { case y =>
+      h(y) // c
+    }
+  )
+}

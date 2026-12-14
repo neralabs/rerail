@@ -1,7 +1,7 @@
 #!/bin/sh
 # A Cursor hook of the Cursor cloud CI test (docs/cursor-cloud-agents-prd.md, "Pre-merge test plan"), which
 # ci-build.sh writes into the Build's .cursor/hooks.json: a cloud agent reads its hooks once, as its VM boots, so they
-# must be in the Build, before the environment's `start` sets up the Rerail under test.
+# must be in the Build, before the test's agent sets up the Rerail under test (ci-vm.sh).
 #
 #   ci-hook.sh rerail   Rerail's Cursor hook, as that set-up installed it
 #   ci-hook.sh log      the CI's payload logger (scripts/dev/cursor-cloud/log-hook.sh)

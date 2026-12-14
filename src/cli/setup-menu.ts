@@ -144,7 +144,8 @@ export class TerminalInput {
     /** The terminal's width, to count the rows a menu's wrapped lines take; undefined when unknown. */
     private readonly columns: () => number | undefined = () => undefined,
     /** The drop's wait for stdin to bring nothing more. */
-    private readonly quiet: () => Promise<unknown> = () => sleep(QUIET_MS),
+    private readonly quiet: (signal?: AbortSignal) => Promise<unknown> = signal =>
+      sleep(QUIET_MS, undefined, signal === undefined ? undefined : { signal }).catch(() => {}),
   ) {
     input.setEncoding("utf8");
     input.on("data", this.onData);
@@ -165,6 +166,23 @@ export class TerminalInput {
     if (this.buffer.startsWith("\n")) this.buffer = this.buffer.slice(1);
   }
 
+  /** Waits for one quiet window, waking early when `signal` aborts. */
+  private async waitQuiet(signal?: AbortSignal): Promise<void> {
+    if (signal === undefined) {
+      await this.quiet();
+      return;
+    }
+    if (signal.aborted) return;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const onAbort = (): void => { resolve(); };
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      await Promise.race([this.quiet(signal), promise]);
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
   /**
    * Drops everything typed before a question is on screen. What came while no question waited is already dropped, and
    * what is left of the last read goes here. A line typed without Enter, or keys typed while set-up held the event
@@ -172,9 +190,10 @@ export class TerminalInput {
    * until a quiet wait brings nothing more, or {@link QUIET_WAITS} have passed. True when Ctrl-C was read meanwhile: the
    * caller interrupts set-up, as the terminal's own Ctrl-C would have outside raw mode.
    */
-  private async dropTypedAhead(raw: boolean): Promise<boolean> {
+  private async dropTypedAhead(raw: boolean, signal?: AbortSignal): Promise<boolean> {
     this.buffer = "";
     this.interrupted = false;
+    if (signal?.aborted) return false;
     if (!raw) this.input.setRawMode(true);
     this.dropping = true;
     try {
@@ -183,9 +202,9 @@ export class TerminalInput {
       this.input.pause();
       await nextTurn();
       this.input.resume();
-      for (let wait = 0; wait < QUIET_WAITS && !this.interrupted; wait++) {
+      for (let wait = 0; wait < QUIET_WAITS && !this.interrupted && !signal?.aborted; wait++) {
         this.heard = false;
-        await this.quiet();
+        await this.waitQuiet(signal);
         if (!this.heard) break;
       }
       return this.interrupted;
@@ -210,33 +229,42 @@ export class TerminalInput {
     this.wake?.();
   };
 
-  /** Waits for more input. */
-  private async more(): Promise<void> {
+  /** Waits for more input, or for `signal` to abort. */
+  private async more(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
     const { promise, resolve } = Promise.withResolvers<void>();
+    const onAbort = (): void => { resolve(); };
     this.wake = resolve;
-    await promise;
-    this.wake = undefined;
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await promise;
+    } finally {
+      this.wake = undefined;
+      signal?.removeEventListener("abort", onAbort);
+    }
   }
 
   /**
    * One line, without its line break: CR (Enter in raw mode), LF or CRLF. At end of input the last unfinished line, or
-   * undefined.
+   * undefined; undefined when `signal` aborts.
    */
-  async line(prompt: string): Promise<string | undefined> {
-    if (await this.dropTypedAhead(false)) {
+  async line(prompt: string, signal?: AbortSignal): Promise<string | undefined> {
+    if (signal?.aborted) return undefined;
+    if (await this.dropTypedAhead(false, signal)) {
       this.interrupt();
       return undefined;
     }
+    if (signal?.aborted) return undefined;
     this.write(prompt);
     this.asking = true;
     try {
-      return await this.readLine();
+      return await this.readLine(signal);
     } finally {
       this.asking = false;
     }
   }
 
-  private async readLine(): Promise<string | undefined> {
+  private async readLine(signal?: AbortSignal): Promise<string | undefined> {
     for (;;) {
       this.settle();
       const end = this.buffer.search(/[\r\n]/u);
@@ -250,24 +278,31 @@ export class TerminalInput {
         this.buffer = "";
         return rest === "" ? undefined : rest;
       }
-      await this.more();
+      if (signal?.aborted) {
+        this.buffer = "";
+        this.write("\n");
+        return undefined;
+      }
+      await this.more(signal);
     }
   }
 
-  /** The menu, in raw mode until an answer is taken: its index, or undefined on Ctrl-D, end of input or Ctrl-C. */
-  async choose(menu: ChoiceMenu): Promise<number | undefined> {
+  /** The menu, in raw mode until an answer is taken: its index, or undefined on Ctrl-D, end of input, Ctrl-C or `signal` abort. */
+  async choose(menu: ChoiceMenu, signal?: AbortSignal): Promise<number | undefined> {
+    if (signal?.aborted) return undefined;
     const restore = (): void => {
       this.input.setRawMode(false);
     };
     this.input.setRawMode(true);
     process.once("exit", restore);
     try {
-      if (await this.dropTypedAhead(true)) {
+      if (await this.dropTypedAhead(true, signal)) {
         restore();
         this.interrupt();
         return undefined;
       }
-      return await this.answer(menu, restore);
+      if (signal?.aborted) return undefined;
+      return await this.answer(menu, restore, signal);
     } finally {
       this.asking = false;
       restore();
@@ -275,14 +310,19 @@ export class TerminalInput {
     }
   }
 
-  /** Draws the menu and moves its cursor key by key until a key ends it; end of input cancels it. */
-  private async answer(menu: ChoiceMenu, restore: () => void): Promise<number | undefined> {
+  /** Draws the menu and moves its cursor key by key until a key or `signal` ends it; end of input cancels it. */
+  private async answer(menu: ChoiceMenu, restore: () => void, signal?: AbortSignal): Promise<number | undefined> {
     let highlight = 0;
     let frame = menu.frame(highlight);
     this.write(frame);
     this.asking = true;
     for (;;) {
-      const key = await this.nextKey();
+      const key = await this.nextKey(signal);
+      if (key === undefined && signal?.aborted) {
+        this.buffer = "";
+        this.write("\n");
+        return undefined;
+      }
       const action: MenuAction = key === undefined ? { type: "cancel" } : menuAction(key, highlight, menu.count);
       if (action.type === "none") continue;
       if (action.type !== "move") return this.end(action, restore);
@@ -291,8 +331,8 @@ export class TerminalInput {
     }
   }
 
-  /** The next key, waiting for it; undefined at end of input. */
-  private async nextKey(): Promise<MenuKey | undefined> {
+  /** The next key, waiting for it; undefined at end of input or when `signal` aborts. */
+  private async nextKey(signal?: AbortSignal): Promise<MenuKey | undefined> {
     for (;;) {
       this.settle();
       const read = readKey(this.buffer);
@@ -300,8 +340,8 @@ export class TerminalInput {
         this.consume(read.length);
         return read.key;
       }
-      if (this.ended) return undefined;
-      await this.more();
+      if (this.ended || signal?.aborted) return undefined;
+      await this.more(signal);
     }
   }
 

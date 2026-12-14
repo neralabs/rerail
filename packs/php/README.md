@@ -24,7 +24,7 @@ It follows the [pack structure and validation contract](../../docs/pack-format.m
 | Path | What |
 |---|---|
 | `pack.json` | The pack (`rerail.rule-pack/v1`): its match definition, and each rule's document, title, group and, for a rule that starts off, `on`; three rules carry examples |
-| `rules/` | The code-rule documents (`rerail.policy/v1`) |
+| `rules/` | The rules, written in `.rerail`, one `<id>.rerail` per rule, and in `lib/` the generated table one of them includes; the JSON rules they replaced are kept, for the translation suite, in `docs/rule-syntax/packs/php/originals/` |
 | `candidates/rules/` | The candidates' code-rule documents (`rerail.policy/v1`), scored but never shipped |
 | `candidates/README.md` | What each candidate is waiting on and its rule details; not published |
 | `conformance.json` | Every port (shipped under `rules/`, or a candidate under `candidates/rules/`): its upstream tool and rule, how findings compare, and the capabilities it exercises; the pinned tools |

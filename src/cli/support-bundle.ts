@@ -18,7 +18,7 @@ import { dirname, join, resolve } from "node:path";
 import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
 import { SqliteAuditReader } from "../engine/audit/audit-store.js";
-import type { AuditRecord } from "../engine/audit/audit.js";
+import type { AuditAttribution, AuditRecord, LogReason } from "../engine/audit/audit.js";
 import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
 import {
@@ -139,6 +139,11 @@ export interface SupportBundleAudit {
   failures: SupportBundleFailure[];
   failuresOmitted: number;
   blindFileCount: number;
+  /** Whose change it read (`writer`, `tie`, `unattributed`); null for an audit from before attribution. */
+  attribution: AuditAttribution | null;
+  logReason: LogReason | null;
+  /** How many agents the change is attributed to; their sessions are not named. */
+  claimantCount: number;
 }
 
 export interface SupportBundleSession {
@@ -624,6 +629,9 @@ function reportedAudit(audit: AuditRecord): SupportBundleAudit {
     // The record lists at most 20 failures and counts the rest; the cap here cuts no further.
     failuresOmitted: audit.failureCount - Math.min(audit.failures.length, MAX_AUDIT_ENTRIES),
     blindFileCount: audit.blindFileCount,
+    attribution: audit.attribution,
+    logReason: audit.logReason,
+    claimantCount: audit.claimants.length,
   };
 }
 

@@ -1,0 +1,25 @@
+package a
+
+func f() {
+	x := 1
+	x += 2
+	x++
+	c <- x
+	go g()
+	defer h()
+	if x := f(); x > 0 {
+	} else if y {
+	} else {
+	}
+	for i := 0; i < n; i++ {
+	}
+	for k, v := range m {
+	}
+	for range c {
+	}
+L:
+	for {
+		break L
+	}
+	goto L
+}

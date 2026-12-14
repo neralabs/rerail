@@ -8,6 +8,14 @@
   "evidence": "A Stencil component: `import { h } from '@stencil/core'` makes Stencil's `h` the file's JSX factory, so its JSX is not React's. eslint-plugin-react, enabled on every file by the generator's config, reports the keyless `<div>` in `items.map`; every React port runs only where the file's JSX runtime is React or unknown (`file.jsxRuntime`), and this file's is another library's."
  },
  {
+  "rule": "react-jsx-no-constructed-context-values",
+  "source": "fixtures",
+  "path": "jsx-no-constructed-context-values/rerail-react-compiler-package/src/theme.tsx",
+  "line": 7,
+  "kind": "not-comparable",
+  "evidence": "The file's package.json lists babel-plugin-react-compiler in devDependencies, so the React Compiler memoizes `ThemeProvider` and the `{ dark, setDark }` value it passes to `ThemeContext.Provider`, and the project leaves out hand-written useMemo. eslint-plugin-react does not look for the compiler and reports the object; the port skips a file whose package lists babel-plugin-react-compiler or react-compiler-runtime among any kind of dependency (`compiled`, lib/tsx/react.rerail), by design (#1384). The same file in a package without the compiler is reported at 7:40, as ESLint reports it here."
+ },
+ {
   "rule": "react-hooks-rules-of-hooks",
   "source": "fixtures",
   "path": "rules-of-hooks/rerail-vue-package/src/use-field.js",

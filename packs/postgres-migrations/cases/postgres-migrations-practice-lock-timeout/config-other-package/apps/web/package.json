@@ -1,1 +1,0 @@
-{ "name": "web", "private": true, "dependencies": { "pg": "^8.13.0" } }

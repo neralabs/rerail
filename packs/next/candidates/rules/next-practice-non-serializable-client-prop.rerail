@@ -199,34 +199,34 @@ nscp_file(b, d2) :- doc(d2, f, _), nscp_ext(x), k = strlen(f) - strlen(x), k > 0
 nscp_ext(".tsx"). nscp_ext(".ts"). nscp_ext(".jsx"). nscp_ext(".js"). nscp_ext(".mjs").
 nscp_ext("/index.tsx"). nscp_ext("/index.ts"). nscp_ext("/index.jsx"). nscp_ext("/index.js").
 
-// The cases, `cases/next-practice-non-serializable-client-prop/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/next-practice/authored/next-practice-non-serializable-client-prop/`, read as one repository:
+// each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "apps/mobile/app/_layout.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/mobile/app/_layout.tsx"
-    .fixture "apps/mobile/package.json" from "../cases/next-practice-non-serializable-client-prop/apps/mobile/package.json"
-    .fixture "apps/web/app/about/page.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/app/about/page.tsx"
-    .fixture "apps/web/app/dashboard/error.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/app/dashboard/error.tsx"
-    .fixture "apps/web/app/layout.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/app/layout.tsx"
-    .fixture "apps/web/app/settings/actions.ts" from "../cases/next-practice-non-serializable-client-prop/apps/web/app/settings/actions.ts"
-    .fixture "apps/web/app/settings/page.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/app/settings/page.tsx"
-    .fixture "apps/web/components/columns.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/components/columns.tsx"
-    .fixture "apps/web/components/index.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/components/index.tsx"
-    .fixture "apps/web/components/like-button.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/components/like-button.tsx"
-    .fixture "apps/web/components/picker.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/components/picker.tsx"
-    .fixture "apps/web/components/product-card.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/components/product-card.tsx"
-    .fixture "apps/web/components/shared-row.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/components/shared-row.tsx"
-    .fixture "apps/web/lib/format.ts" from "../cases/next-practice-non-serializable-client-prop/apps/web/lib/format.ts"
-    .fixture "apps/web/next.config.mjs" from "../cases/next-practice-non-serializable-client-prop/apps/web/next.config.mjs"
-    .fixture "apps/web/package.json" from "../cases/next-practice-non-serializable-client-prop/apps/web/package.json"
-    .fixture "apps/web/app/docs/pages/[slug]/page.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/app/docs/pages/[slug]/page.tsx"
-    .fixture "apps/web/pages/app/page.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/pages/app/page.tsx"
-    .fixture "apps/web/pages/legacy.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/web/pages/legacy.tsx"
-    .fixture "apps/web/tsconfig.json" from "../cases/next-practice-non-serializable-client-prop/apps/web/tsconfig.json"
-    .fixture "package.json" from "../cases/next-practice-non-serializable-client-prop/package.json"
-    .fixture "apps/rr-app/package.json" from "../cases/next-practice-non-serializable-client-prop/apps/rr-app/package.json"
-    .fixture "apps/rr-app/react-router.config.ts" from "../cases/next-practice-non-serializable-client-prop/apps/rr-app/react-router.config.ts"
-    .fixture "apps/rr-app/app/components/picker.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/rr-app/app/components/picker.tsx"
-    .fixture "apps/rr-app/app/routes/dashboard/page.tsx" from "../cases/next-practice-non-serializable-client-prop/apps/rr-app/app/routes/dashboard/page.tsx"
+    .fixture "apps/mobile/app/_layout.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/mobile/app/_layout.tsx"
+    .fixture "apps/mobile/package.json" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/mobile/package.json"
+    .fixture "apps/web/app/about/page.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/app/about/page.tsx"
+    .fixture "apps/web/app/dashboard/error.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/app/dashboard/error.tsx"
+    .fixture "apps/web/app/layout.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/app/layout.tsx"
+    .fixture "apps/web/app/settings/actions.ts" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/app/settings/actions.ts"
+    .fixture "apps/web/app/settings/page.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/app/settings/page.tsx"
+    .fixture "apps/web/components/columns.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/components/columns.tsx"
+    .fixture "apps/web/components/index.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/components/index.tsx"
+    .fixture "apps/web/components/like-button.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/components/like-button.tsx"
+    .fixture "apps/web/components/picker.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/components/picker.tsx"
+    .fixture "apps/web/components/product-card.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/components/product-card.tsx"
+    .fixture "apps/web/components/shared-row.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/components/shared-row.tsx"
+    .fixture "apps/web/lib/format.ts" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/lib/format.ts"
+    .fixture "apps/web/next.config.mjs" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/next.config.mjs"
+    .fixture "apps/web/package.json" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/package.json"
+    .fixture "apps/web/app/docs/pages/[slug]/page.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/app/docs/pages/[slug]/page.tsx"
+    .fixture "apps/web/pages/app/page.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/pages/app/page.tsx"
+    .fixture "apps/web/pages/legacy.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/pages/legacy.tsx"
+    .fixture "apps/web/tsconfig.json" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/web/tsconfig.json"
+    .fixture "package.json" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/package.json"
+    .fixture "apps/rr-app/package.json" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/rr-app/package.json"
+    .fixture "apps/rr-app/react-router.config.ts" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/rr-app/react-router.config.ts"
+    .fixture "apps/rr-app/app/components/picker.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/rr-app/app/components/picker.tsx"
+    .fixture "apps/rr-app/app/routes/dashboard/page.tsx" from "../../upstream/next-practice/authored/next-practice-non-serializable-client-prop/apps/rr-app/app/routes/dashboard/page.tsx"
     .expect _ at "apps/web/app/about/page.tsx":13
     .expect _ at "apps/web/app/docs/pages/[slug]/page.tsx":5
     .expect _ at "apps/web/app/about/page.tsx":22

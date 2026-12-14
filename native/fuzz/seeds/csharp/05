@@ -1,0 +1,1 @@
+class A { void F() { var a = new int[3]; var l = new List<string> { "a" }; x = (int)y; Func<int, int> f = x => x + 1; var t = (1, "b"); var o = new { A = 1 }; c = typeof(A); s = a?.b ?? c; } }

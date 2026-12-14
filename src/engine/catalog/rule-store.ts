@@ -35,7 +35,8 @@ export type StoredRule = StoredCodeRule | StoredConversationRule;
 /**
  * A rule body with its kind, as a pack ships it or `rerail rules export` dumps it. A `rerail` rule is a rule written in
  * `.rerail` (`rerail-rule.ts`), in a pack, created by you or in a worktree's `.rerail/rules/`, as the engine read it; it
- * checks source files, so its rule kind is `code` (`ruleKindOf`).
+ * checks source files, so its rule kind is `code`, or it reads the coding agent's tool calls (`.scope tool_calls`), so
+ * its rule kind is `conversation` (`ruleKindOf`).
  */
 export type RuleDocument =
   | { kind: "code"; rule: CodeRule }
@@ -44,7 +45,8 @@ export type RuleDocument =
 
 /** The kind of rule `document` is, code or conversation, whatever language it is written in. */
 export function ruleKindOf(document: RuleDocument): RuleKind {
-  return document.kind === "conversation" ? "conversation" : "code";
+  if (document.kind === "rerail") return document.rule.toolCalls ? "conversation" : "code";
+  return document.kind;
 }
 
 /** A rule document written in JSON, the only kind a rules dump holds. */

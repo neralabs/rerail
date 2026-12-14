@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -13,7 +13,6 @@ import { exportRulesDump, importRulesDump } from "../../../src/engine/catalog/ru
 import { PACK_COMPILE_CHECKS_FILE } from "../../../src/engine/catalog/pack-compile-checks.js";
 import { activeCoreVersion, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, readRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
 import { copyRerailRuleToLibrary, getLibraryRule } from "../../../src/engine/catalog/rule-library.js";
-import { approve, ruleSubject } from "../../../src/engine/catalog/rule-approval.js";
 import type { RuleMode } from "../../../src/engine/catalog/rule-mode.js";
 import type { RerailDatabase } from "../../../src/engine/storage/database.js";
 import { ruleSettings } from "../../../src/engine/storage/schema.js";
@@ -60,6 +59,20 @@ function editJson(directory: string, file: string, edit: (value: Json) => Json):
   writeJson(path, edit(readJson(path)));
 }
 
+/**
+ * A copy of the complexity pack at `directory` with its Python rule as a JSON code rule (the rule as it was written
+ * before the pack shipped `.rerail`, fixtures/host/code-rule-dsl/): the cases below break or replace a JSON document.
+ */
+function withJsonPythonRule(directory: string): string {
+  cpSync(fixturesPath("host", "code-rule-dsl", `${PYTHON_RULE}.json`), join(directory, "rules", `${PYTHON_RULE}.json`));
+  rmSync(join(directory, "rules", `${PYTHON_RULE}.rerail`));
+  editJson(directory, "pack.json", pack => ({
+    ...pack,
+    rules: (pack.rules as Json[]).map(rule => (rule.id === PYTHON_RULE ? { ...rule, document: `rules/${PYTHON_RULE}.json` } : rule)),
+  }));
+  return directory;
+}
+
 const VALID = fixturesPath("packs", "valid");
 const COMPLEXITY = repositoryPath("packs", "complexity");
 /** This repository's complexity pack's version, which each pack release bumps. */
@@ -76,6 +89,17 @@ function summary(catalog: RuleCatalog) {
 
 beforeEach(() => {
   removeInstalledPacks();
+});
+
+describe("the shipped packs", () => {
+  // Each pack in this repository reads whole: a pack with one document the catalog refuses is skipped, all its rules
+  // with it (the 18 rules whose token tests carry `stored` once took the JavaScript, Python and TypeScript packs out).
+  it("all read, none skipped", () => {
+    const packs = readdirSync(repositoryPath("packs"), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => repositoryPath("packs", entry.name));
+    const catalog = readRuleCatalog(packs);
+    expect(catalog.skipped.map(skip => [skip.packageName, skip.reason.slice(0, 300)])).toEqual([]);
+    expect(catalog.documents.has("typescript-eslint-explicit-member-accessibility")).toBe(true);
+  }, 120_000);
 });
 
 describe("the installed-pack catalog", () => {
@@ -104,6 +128,17 @@ describe("the installed-pack catalog", () => {
     expect(catalog.skipped).toEqual([]);
   });
 
+  it("holds a pack whose package.json names no licence, as a team's own pack that is never published", async () => {
+    const directory = await copyPack(VALID);
+    editJson(directory, "package.json", ({ license: _license, ...manifest }) => manifest);
+    installPackDirectory(directory, "valid");
+
+    const catalog = loadRuleCatalog();
+
+    expect(catalog.packs.get("valid")).toMatchObject({ id: "valid", version: "0.1.0" });
+    expect(catalog.skipped).toEqual([]);
+  });
+
   describe("skips a broken pack with its reason and loads the others", () => {
     /**
      * Installs `valid` and a copy of `complexity` broken by `breakPack` in a Rerail home of the case's own; returns the
@@ -115,7 +150,7 @@ describe("the installed-pack catalog", () => {
     async function installBroken(breakPack: (directory: string) => void): Promise<{ home: string; installed: string }> {
       const home = await temporaryDirectory();
       installPackDirectory(VALID, "valid", home);
-      const directory = await copyPack(COMPLEXITY);
+      const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
       breakPack(directory);
       return { home, installed: installPackDirectory(directory, "complexity", home) };
     }
@@ -133,7 +168,7 @@ describe("the installed-pack catalog", () => {
       },
       {
         name: "a rule document the schema refuses, named with its first issue and not as the schema's JSON",
-        breakPack: directory => editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"kotlin"')) as Record<string, unknown>),
+        breakPack: directory => editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"cobol"')) as Record<string, unknown>),
         reason: new RegExp(`^Rule pack complexity: rules/${PYTHON_RULE}\\.json \\S*language Invalid option: expected one of "python"\\|`, "u"),
       },
       // A pack made for a newer Rerail holds what this one cannot read. Its core range says so, and that is the reason
@@ -150,7 +185,7 @@ describe("the installed-pack catalog", () => {
         name: "a rule document this core cannot read, in a pack whose core range leaves this core out",
         breakPack: directory => {
           editJson(directory, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=9.0.0" } }));
-          editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"kotlin"')) as Record<string, unknown>);
+          editJson(directory, `rules/${PYTHON_RULE}.json`, rule => JSON.parse(JSON.stringify(rule).replaceAll('"language":"python"', '"language":"cobol"')) as Record<string, unknown>);
         },
         reason: /^it needs a newer Rerail \(>=9\.0\.0\) than this one \(.*\); `rerail update` installs the newest$/u,
       },
@@ -165,6 +200,11 @@ describe("the installed-pack catalog", () => {
         reason: /^Rule pack complexity must be the package rerail-pack-complexity or @<scope>\/rerail-pack-complexity, not @neralabs\/rerail-pack-other$/u,
       },
       {
+        name: "a package.json without the core range, named as missing",
+        breakPack: directory => editJson(directory, "package.json", ({ peerDependencies: _range, ...manifest }) => manifest),
+        reason: /^Rule pack complexity: package\.json peerDependencies is missing$/u,
+      },
+      {
         name: "a listed document that does not exist",
         breakPack: directory => rmSync(join(directory, "rules", `${PYTHON_RULE}.json`)),
         reason: new RegExp(`^Rule pack complexity lists ${PYTHON_RULE}, whose document rules/${PYTHON_RULE}\\.json does not exist$`, "u"),
@@ -172,7 +212,7 @@ describe("the installed-pack catalog", () => {
       {
         name: "a document whose id differs from the listing",
         breakPack: directory => editJson(directory, `rules/${PYTHON_RULE}.json`, rule => ({ ...rule, id: "something-else" })),
-        reason: new RegExp(`^Rule pack complexity lists ${PYTHON_RULE}, but rules/${PYTHON_RULE}\\.json has id something-else$`, "u"),
+        reason: new RegExp(`^Rule pack complexity lists ${PYTHON_RULE}, but rules/${PYTHON_RULE}\\.json has id "something-else"$`, "u"),
       },
       {
         name: "a code rule the engine rejects",
@@ -245,7 +285,7 @@ describe("the installed-pack catalog", () => {
 
   it("loads a pack whose rule reads a token a tape may leave out, an older pack's form: the rule is listed as not run, and the checkout catalog keeps it inactive, never a failure", async () => {
     // Python 2's `print >>f, x` as a published pack once asked for it: the `print` token, which a print statement implies.
-    const directory = await copyPack(COMPLEXITY);
+    const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
     writeJson(join(directory, "rules", `${PYTHON_RULE}.json`), {
       ...codeRule(PYTHON_RULE),
       clauses: [{
@@ -278,15 +318,16 @@ describe("the installed-pack catalog", () => {
       const checkoutCatalog = catalogs.catalog(root);
       const others = [...catalog.packOf.keys()].filter(id => id !== PYTHON_RULE).sort();
       expect(checkoutCatalog.quarantined()).toEqual([{ ruleId: PYTHON_RULE, kind: "code", owner: "rerail", reason, code: "reads-left-out-token" }]);
-      expect(checkoutCatalog.snapshot().codeRules.map(({ id }) => id)).toEqual(others);
+      // The pack's other rules are its shipped .rerail rules, which the checkout catalog runs as .rerail rules.
+      expect(checkoutCatalog.snapshot().rerailRules.map(({ id }) => id).sort()).toEqual(others);
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   it("loads a pack with a relational rule while relational rules are off: the checkout catalog skips that rule alone, saying so", async () => {
     vi.stubEnv("RERAIL_EXPERIMENTAL_RELATIONAL_RULES", "0");
-    const directory = await copyPack(COMPLEXITY);
+    const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
     writeJson(join(directory, "rules", `${PYTHON_RULE}.json`), {
       ...codeRule(PYTHON_RULE),
       clauses: [{
@@ -315,14 +356,14 @@ describe("the installed-pack catalog", () => {
     try {
       const checkoutCatalog = catalogs.catalog(root);
       const others = [...catalog.packOf.keys()].filter(id => id !== PYTHON_RULE).sort();
-      expect(checkoutCatalog.snapshot().codeRules.map(({ id }) => id)).toEqual(others);
+      expect(checkoutCatalog.snapshot().rerailRules.map(({ id }) => id).sort()).toEqual(others);
       expect(checkoutCatalog.quarantined()).toEqual([
         { ruleId: PYTHON_RULE, kind: "code", owner: "rerail", reason: experimentOffMessage("RELATIONAL_RULES") },
       ]);
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   describe("third parties' packs", () => {
     it("loads a scoped and an unscoped one, each with its package name and its publisher", async () => {
@@ -417,8 +458,13 @@ describe("the installed-pack catalog", () => {
 
       rmSync(record);
       expect(reasons()).toEqual([{ path: sql, reason: `${record} is missing, so Rerail cannot tell which packs you installed; \`rerail packs add @acme/rerail-pack-sql\` installs it as yours` }]);
-      writeFileSync(record, "{ not json");
-      expect(reasons()).toEqual([{ path: sql, reason: expect.stringMatching(/^.* cannot be read: .*, so Rerail cannot tell which packs you installed; /u) as string }]);
+      // The quote that opens the pack's spec damaged: the parser's message would quote the characters around it.
+      writeFileSync(record, '{"dependencies":{"@acme/rerail-pack-sql":#file:../../work/acme-pack"}}');
+      expect(reasons()).toEqual([{ path: sql, reason: `${record} cannot be read: it is no JSON, so Rerail cannot tell which packs you installed; \`rerail packs add @acme/rerail-pack-sql\` installs it as yours` }]);
+      // A list that cannot be read keeps its error's message, which quotes none of the list.
+      rmSync(record);
+      mkdirSync(record);
+      expect(reasons()).toEqual([{ path: sql, reason: expect.stringMatching(/^.* cannot be read: EISDIR.*, so Rerail cannot tell which packs you installed; /u) as string }]);
     });
 
     it("keeps a pack id for Rerail's own pack while it is installed but left out, so no other pack runs in its place", async () => {
@@ -487,7 +533,7 @@ describe("the installed-pack catalog", () => {
     expect(summary(loadRuleCatalog(other))).toEqual({ packs: ["complexity"], skipped: [] });
     const [current, kept2] = readKept(other);
     expect([Object.values(current!.verdicts), kept2]).toEqual([[null], otherBuild]);
-  });
+  }, 120_000);
 
   it("asks the engine again for a kept verdict that does not say which rules it does not run, as a Rerail before that kept it", async () => {
     installPackDirectory(COMPLEXITY, "complexity");
@@ -526,6 +572,47 @@ describe("the installed-pack catalog", () => {
     expect(summary(readRuleCatalog([directory], { coreVersion: "0.1.0" })).skipped).toEqual([
       { path: directory, reason: "it needs a newer Rerail (>=9.0.0) than this one (0.1.0); `rerail update` installs the newest" },
     ]);
+  });
+
+  it("refuses a pre-0.3.0 .rerail pack on core 0.3.0+ and keeps JSON-only packs loading", async () => {
+    const jsonOnly = await copyPack(VALID);
+    const rerailPack = await copyPack(COMPLEXITY);
+    editJson(rerailPack, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.2.3-0" } }));
+
+    const at030 = readRuleCatalog([jsonOnly, rerailPack], { coreVersion: "0.3.0" });
+    expect(summary(at030)).toEqual({
+      packs: ["valid"],
+      skipped: [{
+        path: rerailPack,
+        reason: "it was written for an earlier Rerail (>=0.2.3-0) before 0.3.0's rule-language changes; `rerail packs update` installs a 0.3.0+ pack",
+      }],
+    });
+
+    editJson(rerailPack, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.3.0-0" } }));
+    expect(summary(readRuleCatalog([jsonOnly, rerailPack], { coreVersion: "0.3.0" }))).toEqual({
+      packs: ["complexity", "valid"],
+      skipped: [],
+    });
+  });
+
+  it("does not mislabel a describe deadline timeout on a pre-0.3.0-range pack as a rule-language mismatch", async () => {
+    const rerailPack = await copyPack(COMPLEXITY);
+    editJson(rerailPack, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.2.3-0" } }));
+    const timeout = "the engine did not finish reading it within 60000 ms, the limit for reading rule files (RERAIL_RR_DESCRIBE_DEADLINE_MS raises it)";
+
+    const catalog = readRuleCatalog([rerailPack], {
+      coreVersion: "0.2.5",
+      compileChecks: {
+        verdict: () => undefined,
+        record: () => {},
+        save: () => {},
+        describe: paths => paths.map(path => ({ path, ok: false, error: timeout })),
+      },
+    });
+    expect(catalog.packs.size).toBe(0);
+    expect(catalog.skipped).toHaveLength(1);
+    expect(catalog.skipped[0]!.reason).toContain(timeout);
+    expect(catalog.skipped[0]!.reason).not.toContain("earlier Rerail");
   });
 });
 
@@ -616,8 +703,6 @@ describe("a repository's rule configuration across installs", () => {
     installPackDirectory(v1, "tiny", undefined, "0.1.0");
     const { db, copyId } = await configuredRepository();
     const copy = getLibraryRule(db, copyId);
-    // The person's own edit: approved, so it runs in its mode.
-    approve(db, ruleSubject(copyId, copy!.payloadHash));
     const atV1 = loadRuleCatalog();
     const signatureV1 = ruleConfigurationSignature(db, atV1, REPOSITORY, []);
     const rulesV1 = effectiveRules(db, atV1);

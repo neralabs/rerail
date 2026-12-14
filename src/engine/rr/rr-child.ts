@@ -3,21 +3,36 @@
  * addon, answers the request with `describeRr` or `runRr`, writes the answer to the result file and exits. While it
  * runs it reports its resident memory to its parent, which kills it past its budget, and it ends itself when its
  * parent is gone. It runs in the checkout it reads.
+ *
+ * `node rr-child.js --session <directory>` is a repository's resident session child (`rr-session.ts`, decisions 0727,
+ * 0790): it runs in `directory`, never in a checkout, opens an engine session with its store there and answers each run
+ * its parent sends over the IPC channel as a run of that session (each run names the checkout it reads, one of the
+ * repository's), until its parent is gone.
  */
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Worker } from "node:worker_threads";
-import { loadNativeBinding } from "../native/native.js";
-import type { RrChildRequest, RrChildResult, RrMemoryReport } from "./rr-messages.js";
+import { loadNativeBinding, type NativeRrSession, type RrRunRequest } from "../native/native.js";
+import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES } from "../path-boundary.js";
+import type { RrChildRequest, RrChildResult, RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
 
 /** How often the child reports its resident memory: often enough that a run growing by gigabytes a second is caught. */
 const MEMORY_REPORT_MS = 200;
+
+/**
+ * `run` as the engine is given it: with the names of files that hold secrets, which no policy of the run reads. A
+ * rule's message and fix can quote any file its run reads, whatever file its finding is at, so judging a finding by
+ * its own path cannot keep a secret out of it; a file no run reads can.
+ */
+function engineRequest(run: RrRunRequest): string {
+  return JSON.stringify({ ...run, secretNames: { files: SENSITIVE_FILE_NAMES, folders: SENSITIVE_FOLDER_NAMES } });
+}
 
 /** The addon's answer to `request`, parsed. */
 async function answer(request: RrChildRequest): Promise<unknown> {
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
   if (request.kind === "describe") return JSON.parse(runtime.describeRr(JSON.stringify(request.paths)));
-  return JSON.parse(await runtime.runRr(JSON.stringify(request.run)));
+  return JSON.parse(await runtime.runRr(engineRequest(request.run)));
 }
 
 /** The process's peak resident memory so far (`maxRSS` is in kibibytes). */
@@ -54,7 +69,7 @@ const PARENT_WATCH_MS = 1000;
 /**
  * The watch thread's code: every `PARENT_WATCH_MS`, it looks for the parent, by signal 0 and, on Linux, by its state
  * (a parent killed and not reaped yet answers signal 0 as a zombie). Once it is gone, the temporary directory goes and
- * the child ends. A thread of its own, for a child with no IPC channel (`describeRerailPoliciesSync`), whose main
+ * the child ends. A thread of its own, for a child with no IPC channel (`runChildSync`), whose main
  * thread the synchronous `describeRr` holds for as long as it runs.
  */
 const PARENT_WATCH = `
@@ -89,7 +104,44 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function main([requestFile, resultFile]: string[]): Promise<void> {
+/** The child creates the folder it writes to. Only the parent knows which other folders are free to remove. */
+async function sessionAnswer(session: NativeRrSession, request: RrSessionRequest): Promise<RrSessionAnswer> {
+  try {
+    if ("retireOutput" in request) {
+      await session.retireOutput(request.retireOutput);
+      return { id: request.id, ok: true, value: null };
+    }
+    mkdirSync(request.run.out, { recursive: true });
+    return { id: request.id, ok: true, value: JSON.parse(await session.run(engineRequest(request.run))) as unknown };
+  } catch (error) {
+    return { id: request.id, ok: false, message: messageOf(error) };
+  }
+}
+
+/**
+ * The resident session child: its session opened with its store in `directory`, and each run its parent sends answered
+ * once it ends (the session runs them one after another). It never returns: the child ends when its parent is gone.
+ */
+async function serveSession(directory: string | undefined): Promise<never> {
+  if (directory === undefined) throw new Error("usage: rr-child --session <directory>");
+  reportToParent(directory);
+  endWithParent(directory);
+  const Session = loadNativeBinding().RrSession;
+  if (Session === undefined) throw new Error("this build of the engine keeps no .rerail session (it has no RrSession)");
+  const session = new Session(directory);
+  if (typeof session.retireOutput !== "function") throw new Error("this build of the engine cannot release .rerail outputs (it has no retireOutput)");
+  process.on("message", (request: RrSessionRequest) => {
+    void sessionAnswer(session, request).then(answer => process.send?.(answer));
+  });
+  return await new Promise<never>(() => {});
+}
+
+async function main(args: string[]): Promise<void> {
+  // What the child and the engine in it write (the answer, a run's outputs, a session's store) holds source text and
+  // findings: this user's alone, whatever umask the parent had.
+  process.umask(0o077);
+  if (args[0] === "--session") return await serveSession(args[1]);
+  const [requestFile, resultFile] = args;
   if (requestFile === undefined || resultFile === undefined) throw new Error("usage: rr-child <request file> <result file>");
   reportToParent(dirname(requestFile));
   endWithParent(dirname(requestFile));

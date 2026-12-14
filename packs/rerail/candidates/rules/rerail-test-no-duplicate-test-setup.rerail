@@ -1,0 +1,400 @@
+.policy "rerail-test-no-duplicate-test-setup" revision 1
+.description "Avoid copy-pasting multi-line setup blocks between tests or test files; reuse a shared support helper or extract a local one."
+.language typescript
+.mode log
+.scope include "test/**/*.ts", "integration/**/*.ts"
+.scope exclude "**/node_modules/**", "**/fixtures/**"
+
+// Reports a run of consecutive statements in one function body (a test, a helper or a hook callback) that is copied
+// in another function body, in this file or in another test file.
+// - Statements are compared by shape: the statement kind plus the functions and properties it calls, in order.
+//   Variable names and literal values are ignored, so a copy with renamed locals or another temp-dir prefix counts.
+// - The run must do raw setup work: temp folders, file writes, spawned processes, servers, databases, environment
+//   variables, clocks, vi mock implementations or hand-written fake objects.
+// - It must create its own base (temp root, process, server, database, environment, mock) and repeat at least one
+//   setup statement with the same literal values. A helper re-defined under the same name elsewhere always qualifies.
+// - Size: 2+ setup statements over 5+ lines, 3+ over 4+ lines, or 1+ over 4+ lines when the run is the whole body
+//   apart from its assertions.
+// One finding per run, at its first setup statement copied verbatim (else at its first setup statement).
+//
+// Not reported, because these are not the copy-paste the requirement is about:
+// - repeats inside one body (a test that restarts a daemon or edits a file twice is testing that repetition);
+// - file top-level statements (vi.mock / vi.hoisted, constants, the afterEach that empties a cleanup list);
+// - copies that only call helpers with per-test data, make plain vi.fn() / vi.spyOn() handles, or clean up: that is
+//   the reuse the requirement asks for;
+// - a local helper that merely resembles other code (it is the extraction the requirement asks for);
+// - tests that only add files on top of a root a helper made (no root, process, server or mock of their own);
+// - copies whose setup statements all use different literal values (each test stubbing its own scenario);
+// - afterEach / afterAll teardown bodies (restoring the environment, closing stores);
+// - code inside support/ folders (the shared helpers themselves);
+// - an outer run when a copied run nested inside it is reported.
+
+// ---- statements and their shapes -------------------------------------------------------------------------------
+
+// fn_body(b): b is the body block of a function, arrow function or method.
+.decl fn_body(b: node)
+fn_body(b) :- kind(b, "statement_block"), field(f, "body", b),
+    (kind(f, "function_declaration") ; kind(f, "arrow_function") ; kind(f, "function_expression") ;
+     kind(f, "function") ; kind(f, "method_definition") ; kind(f, "generator_function_declaration")).
+
+// stmt_block(b): a function body, or a try body (setup is often wrapped in try/finally).
+.decl stmt_block(b: node)
+stmt_block(b) :- fn_body(b).
+stmt_block(b) :- kind(b, "statement_block"), field(t, "body", b), kind(t, "try_statement").
+
+// stmt(b, s, i): s is a statement (not a comment or punctuation) at child index i of block b.
+.decl stmt(b: node, s: node, i: number)
+stmt(b, s, i) :- stmt_block(b), child(b, s, i),
+    !kind(s, "comment"), !kind(s, "{"), !kind(s, "}"), !kind(s, ";"), !kind(s, "empty_statement").
+
+// next_stmt(s, t): t is the statement right after s in the same block.
+.decl next_stmt(s: node, t: node)
+next_stmt(s, t) :- stmt(b, s, i), j = min k : { stmt(b, _, k), k > i }, stmt(b, t, j).
+
+// assertion(s): an expect(...) statement; a check, not setup.
+.decl assertion(s: node)
+assertion(s) :- stmt(_, s, _), kind(s, "expression_statement"), (prefix("expect", s) ; prefix("await expect", s)).
+
+// small_stmt(s): a statement of at most 2000 bytes (a whole describe() is not a setup block).
+.decl small_stmt(s: node)
+small_stmt(s) :- stmt(_, s, _), node(_, s, _, a, b), b - a <= 2000.
+
+// shape_token(s, y, x): a function or property name x (at node y) that s calls or reads; variables and literals
+// are left out.
+.decl shape_token(s: node, y: node, x: symbol)
+shape_token(s, y, x) :- small_stmt(s), within(y, s), kind(y, "property_identifier"), text(y, x).
+shape_token(s, y, x) :- small_stmt(s), within(y, s), kind(y, "identifier"), field(c, "function", y),
+    kind(c, "call_expression"), text(y, x).
+shape_token(s, y, x) :- small_stmt(s), within(y, s), kind(y, "identifier"), field(c, "constructor", y),
+    kind(c, "new_expression"), text(y, x).
+
+// kind_name(s, k): a short name for the statement's kind.
+.decl kind_name(s: node, k: symbol)
+kind_name(s, "decl") :- small_stmt(s), (kind(s, "lexical_declaration") ; kind(s, "variable_declaration")).
+kind_name(s, "expr") :- small_stmt(s), kind(s, "expression_statement").
+kind_name(s, "ret") :- small_stmt(s), kind(s, "return_statement").
+kind_name(s, "if") :- small_stmt(s), kind(s, "if_statement").
+kind_name(s, "try") :- small_stmt(s), kind(s, "try_statement").
+kind_name(s, "loop") :- small_stmt(s), (kind(s, "for_statement") ; kind(s, "for_in_statement") ; kind(s, "while_statement")).
+kind_name(s, "other") :- small_stmt(s), !kind(s, "lexical_declaration"), !kind(s, "variable_declaration"),
+    !kind(s, "expression_statement"), !kind(s, "return_statement"), !kind(s, "if_statement"),
+    !kind(s, "try_statement"), !kind(s, "for_statement"), !kind(s, "for_in_statement"), !kind(s, "while_statement").
+
+// shape(s, k): the statement's kind name followed by its tokens in source order.
+.decl shape(s: node, k: symbol)
+shape(s, k) :- kind_name(s, ks), count : { shape_token(s, _, _) } > 0,
+    t = join x by st sep "," : { shape_token(s, y, x), node(_, y, _, st, _) }, k = cat(ks, ":", t).
+shape(s, ks) :- kind_name(s, ks), count : { shape_token(s, _, _) } = 0.
+
+// ---- setup statements ------------------------------------------------------------------------------------------
+
+// setup_name: raw APIs that build fixtures, daemons, servers, databases, environments, clocks or mock implementations.
+.decl setup_name(x: symbol)
+setup_name("mkdtemp"). setup_name("mkdtempSync"). setup_name("writeFile"). setup_name("writeFileSync").
+setup_name("mkdir"). setup_name("mkdirSync"). setup_name("cpSync"). setup_name("cp"). setup_name("copyFile").
+setup_name("copyFileSync"). setup_name("symlink"). setup_name("symlinkSync"). setup_name("spawn").
+setup_name("spawnSync"). setup_name("fork"). setup_name("execFile"). setup_name("execFileSync").
+setup_name("execSync"). setup_name("env"). setup_name("stubEnv"). setup_name("stubGlobal"). setup_name("mocked").
+setup_name("doMock"). setup_name("mockResolvedValue"). setup_name("mockResolvedValueOnce").
+setup_name("mockReturnValue"). setup_name("mockReturnValueOnce"). setup_name("mockImplementation").
+setup_name("mockImplementationOnce"). setup_name("mockRejectedValue"). setup_name("mockRejectedValueOnce").
+setup_name("useFakeTimers"). setup_name("createServer"). setup_name("listen"). setup_name("Database").
+setup_name("exec"). setup_name("prepare"). setup_name("openRerailDatabase"). setup_name("setSystemTime").
+setup_name("defineProperty"). setup_name("chdir").
+
+// has_setup(s): s uses a setup API outside teardown, or builds a hand-written fake.
+.decl has_setup(s: node)
+has_setup(s) :- small_stmt(s), within(y, s), (kind(y, "identifier") ; kind(y, "property_identifier")),
+    text(y, x), setup_name(x), !teardown_token(y).
+has_setup(s) :- small_stmt(s), within(o, s), fake_obj(o).
+
+// teardown_token(y): a name inside an afterEach / afterAll body.
+.decl teardown_token(y: node)
+teardown_token(y) :- teardown_body(b), within(y, b), (kind(y, "identifier") ; kind(y, "property_identifier")).
+
+// fake_obj(o): a hand-written fake: an object literal with two or more function members.
+.decl fake_obj(o: node)
+fake_obj(o) :- kind(o, "object"), count : { fn_member(o, _) } >= 2.
+.decl fn_member(o: node, p: node)
+fn_member(o, p) :- kind(o, "object"), child(o, p, _), kind(p, "method_definition").
+fn_member(o, p) :- kind(o, "object"), child(o, p, _), kind(p, "pair"), field(p, "value", v), kind(v, "arrow_function").
+fn_member(o, p) :- kind(o, "object"), child(o, p, _), kind(p, "pair"), field(p, "value", v), kind(v, "function_expression").
+
+// has_root(s): s creates the base of a setup itself (temp root, process, server, database, environment, clock,
+// mock), rather than adding files to a root a helper made.
+.decl root_name(x: symbol)
+root_name("mkdtemp"). root_name("mkdtempSync"). root_name("spawn"). root_name("spawnSync"). root_name("fork").
+root_name("createServer"). root_name("Database"). root_name("openRerailDatabase"). root_name("env").
+root_name("stubEnv"). root_name("stubGlobal"). root_name("mocked"). root_name("doMock"). root_name("useFakeTimers").
+root_name("mockResolvedValue"). root_name("mockResolvedValueOnce"). root_name("mockReturnValue").
+root_name("mockReturnValueOnce"). root_name("mockImplementation"). root_name("mockImplementationOnce").
+root_name("mockRejectedValue"). root_name("mockRejectedValueOnce").
+root_name("setSystemTime"). root_name("defineProperty"). root_name("chdir").
+.decl has_root(s: node)
+has_root(s) :- has_setup(s), within(y, s), (kind(y, "identifier") ; kind(y, "property_identifier")),
+    text(y, x), root_name(x).
+has_root(s) :- has_setup(s), within(o, s), fake_obj(o).
+
+// same_data_elsewhere(y): setup statement y appears in another block with the same shape and literal values (variable
+// names still ignored): the same data, not a per-test scenario that happens to use the same API.
+.decl literal_token(s: node, y: node, x: symbol)
+literal_token(s, y, x) :- has_setup(s), shape_token(s, y, x).
+literal_token(s, y, x) :- has_setup(s), within(y, s), (kind(y, "string") ; kind(y, "number") ;
+    kind(y, "template_string") ; kind(y, "true") ; kind(y, "false")), text(y, x).
+.decl literal_shape(s: node, k: symbol)
+literal_shape(s, k) :- has_setup(s), shape(s, k0), count : { literal_token(s, _, _) } > 0,
+    t = join x by st sep "," : { literal_token(s, y, x), node(_, y, _, st, _) }, k = cat(k0, "#", t).
+.decl same_data_elsewhere(y: node)
+same_data_elsewhere(y) :- literal_shape(y, k), stmt(b, y, _), literal_shape(y2, k), stmt(b2, y2, _), b2 != b.
+
+// verbatim_elsewhere(y): setup statement y is copied verbatim (names and literals) in another block.
+.decl digest(s: node, d: symbol)
+digest(s, d) :- has_setup(s), d = @tree_digest(s).
+.decl verbatim_elsewhere(y: node)
+verbatim_elsewhere(y) :- digest(y, d), stmt(b, y, _), digest(y2, d), stmt(b2, y2, _), b2 != b.
+
+// ---- bodies ----------------------------------------------------------------------------------------------------
+
+// named_helper(b, x): b is the body of a helper named x (a function declaration, or a const holding a function).
+.decl named_helper(b: node, x: symbol)
+named_helper(b, x) :- fn_body(b), field(f, "body", b), kind(f, "function_declaration"), field(f, "name", n), text(n, x).
+named_helper(b, x) :- fn_body(b), field(f, "body", b), kind(v, "variable_declarator"), field(v, "value", f),
+    field(v, "name", n), kind(n, "identifier"), text(n, x).
+
+// teardown_body(b): b is the callback body of an afterEach / afterAll hook.
+.decl teardown_body(b: node)
+teardown_body(b) :- fn_body(b), field(f, "body", b), field(c, "arguments", a), child(a, f, _),
+    kind(c, "call_expression"), field(c, "function", g), (text(g, "afterEach") ; text(g, "afterAll")).
+
+// ---- copied runs -----------------------------------------------------------------------------------------------
+
+// window(b, s, t, key): two consecutive statements of block b, not both assertions, keyed by their shapes.
+.decl window(b: node, s: node, t: node, key: symbol)
+window(b, s, t, key) :- next_stmt(s, t), stmt(b, s, _), shape(s, k1), shape(t, k2), !(assertion(s), assertion(t)),
+    key = cat(k1, "|", k2).
+
+// copied_window(s, t): the window s, t also appears in another block. Inside a named helper it counts only when
+// another helper of the same name holds it (a helper re-defined in another file).
+.decl copied_window(s: node, t: node)
+copied_window(s, t) :- window(b, s, t, key), !named_helper(b, _), !teardown_body(b), window(b2, _, _, key), b2 != b.
+copied_window(s, t) :- window(b, s, t, key), named_helper(b, x), window(b2, _, _, key), b2 != b, named_helper(b2, x).
+
+// A copied run is a chain of overlapping copied windows. run_start(r): its first statement;
+// run_stmt(r, x): every statement in it.
+.decl run_start(r: node)
+run_start(r) :- copied_window(r, _), !(next_stmt(p, r), copied_window(p, r)).
+.decl run_window(r: node, s: node)
+run_window(r, r) :- run_start(r).
+run_window(r, t) :- run_window(r, s), copied_window(s, t), copied_window(t, _).
+.decl run_stmt(r: node, x: node)
+run_stmt(r, x) :- run_window(r, x).
+run_stmt(r, t) :- run_window(r, x), copied_window(x, t).
+
+// whole_body(r): the run holds every statement of its block apart from assertions.
+.decl whole_body(r: node)
+whole_body(r) :- run_start(r), stmt(b, r, _), count : { stmt(b, y, _), !assertion(y), !run_stmt(r, y) } = 0.
+
+// rooted(r): the run builds its own base and repeats a setup step with the same data, or it is in a re-defined helper.
+.decl rooted(r: node)
+rooted(r) :- run_start(r), run_stmt(r, x), has_root(x), run_stmt(r, y), same_data_elsewhere(y).
+rooted(r) :- run_start(r), stmt(b, r, _), named_helper(b, _).
+
+// reportable(r): a rooted run large enough to report (line span is end line minus start line).
+.decl reportable(r: node)
+reportable(r) :- rooted(r), line(r, a), e = max l : { run_stmt(r, x), end_line(x, l) }, e - a >= 4,
+    count : { run_stmt(r, x), has_setup(x) } >= 2.
+reportable(r) :- rooted(r), line(r, a), e = max l : { run_stmt(r, x), end_line(x, l) }, e - a >= 3,
+    count : { run_stmt(r, x), has_setup(x) } >= 3.
+reportable(r) :- whole_body(r), rooted(r), line(r, a), e = max l : { run_stmt(r, x), end_line(x, l) }, e - a >= 3,
+    count : { run_stmt(r, x), has_setup(x) } >= 1.
+
+// report_at(r, x): the run's first verbatim-copied setup statement, else its first setup statement.
+.decl report_at(r: node, x: node)
+report_at(r, x) :- reportable(r), s0 = min st : { run_stmt(r, y), has_setup(y), verbatim_elsewhere(y), node(_, y, _, st, _) },
+    run_stmt(r, x), node(_, x, _, s0, _).
+report_at(r, x) :- reportable(r), count : { run_stmt(r, y), has_setup(y), verbatim_elsewhere(y) } = 0,
+    s0 = min st : { run_stmt(r, y), has_setup(y), node(_, y, _, st, _) }, run_stmt(r, x), node(_, x, _, s0, _).
+
+// contains_reported_run(r): a reportable run starts inside one of r's statements; that inner run is reported instead.
+.decl contains_reported_run(r: node)
+contains_reported_run(r) :- reportable(r), run_stmt(r, x), within(y, x), reportable(y).
+
+// in_support(x): x is in a shared support module (a support/ folder).
+.decl in_support(x: node)
+in_support(x) :- docof(x, d), path_part(d, "support").
+
+.violation DUPLICATE_TEST_SETUP(at: node) "This multi-line setup repeats one in another test or test file. Move it into one helper and call that instead: a function in test/support/ (or the folder's shared support module) when other test files repeat it, or a local function when only tests in this file do. Pass what differs between copies (names, paths, file contents, mock values) as parameters. Leave it only if the repetition itself is what the test checks."
+DUPLICATE_TEST_SETUP(x) :- reportable(r), !contains_reported_run(r), report_at(r, x), !in_support(x).
+
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
+
+// ---- own cases -----------------------------------------------------------------------------------------------
+
+// A mock/environment setup copied between two tests of one file.
+.test caught_same_file_tests exactly
+    .fixture "test/cli/run.test.ts" ```
+        import { it, expect, vi } from "vitest";
+        import { run } from "../../src/cli/run.js";
+
+        it("runs once", async () => {
+          const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+          vi.stubGlobal("fetch", fetchMock);
+          process.env.RERAIL_HOME = "/tmp/rerail-home";
+          process.env.BROWSER = "none";
+          expect(await run(["status"])).toBe(0);
+        });
+
+        it("runs twice", async () => {
+          const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+          // the same environment as above
+          vi.stubGlobal("fetch", fetchMock);
+          process.env.RERAIL_HOME = "/tmp/rerail-home";
+          process.env.BROWSER = "none";
+          expect(await run(["status"])).toBe(0);
+          expect(await run(["status"])).toBe(0);
+        });
+        ```
+    .expect DUPLICATE_TEST_SETUP at "test/cli/run.test.ts":6
+    .expect DUPLICATE_TEST_SETUP at "test/cli/run.test.ts":15
+.end
+
+// A beforeAll fixture copied across two integration files, with another temp-dir prefix.
+.test caught_across_files exactly
+    .fixture "integration/a.test.ts" ```
+        import { beforeAll, it } from "vitest";
+        import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
+        import { join } from "node:path";
+        import { tmpdir } from "node:os";
+        let root: string;
+        beforeAll(async () => {
+          root = await mkdtemp(join(tmpdir(), "rerail-a-"));
+          await mkdir(join(root, "src"), { recursive: true });
+          await writeFile(join(root, "src", "a.py"),
+            "def f():\n    return 1\n");
+        });
+        it("a", () => {});
+        ```
+    .fixture "integration/b.test.ts" ```
+        import { beforeAll, it } from "vitest";
+        import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
+        import { join } from "node:path";
+        import { tmpdir } from "node:os";
+        let root: string;
+        beforeAll(async () => {
+          root = await mkdtemp(join(tmpdir(), "rerail-b-"));
+          await mkdir(join(root, "src"), { recursive: true });
+          await writeFile(join(root, "src", "a.py"),
+            "def f():\n    return 1\n");
+        });
+        it("b", () => {});
+        ```
+    .expect DUPLICATE_TEST_SETUP at "integration/a.test.ts":8
+    .expect DUPLICATE_TEST_SETUP at "integration/b.test.ts":8
+.end
+
+// Near miss: both files call the shared helper; their short setup lines repeat, which is fine.
+.test passed_shared_helper exactly
+    .fixture "test/support/fixture.ts" ```
+        import { mkdtemp, writeFile } from "node:fs/promises";
+        import { join } from "node:path";
+        import { tmpdir } from "node:os";
+        export async function fixture(files: Record<string, string>): Promise<string> {
+          const root = await mkdtemp(join(tmpdir(), "rerail-"));
+          for (const [name, text] of Object.entries(files)) {
+            await writeFile(join(root, name), text);
+          }
+          return root;
+        }
+        ```
+    .fixture "test/a.test.ts" ```
+        import { it, expect } from "vitest";
+        import { fixture } from "./support/fixture.js";
+        it("a", async () => {
+          const root = await fixture({ "a.py": "x = 1\n" });
+          expect(root).toBeTruthy();
+        });
+        ```
+    .fixture "test/b.test.ts" ```
+        import { it, expect } from "vitest";
+        import { fixture } from "./support/fixture.js";
+        it("b", async () => {
+          const root = await fixture({ "a.py": "x = 1\n" });
+          expect(root).toBeTruthy();
+        });
+        ```
+.end
+
+// Near miss: the same shape with different data in each test is not a copied setup block.
+.test passed_different_data exactly
+    .fixture "test/c.test.ts" ```
+        import { it, expect } from "vitest";
+        import { parse } from "../src/parse.js";
+        it("reads a", () => {
+          const input = [
+            "alpha = 1",
+            "beta = 2",
+          ].join("\n");
+          const parsed = parse(input);
+          expect(parsed.size).toBe(2);
+        });
+        it("reads b", () => {
+          const input = [
+            "gamma = 3",
+            "delta = 4",
+          ].join("\n");
+          const parsed = parse(input);
+          expect(parsed.size).toBe(2);
+        });
+        ```
+.end
+
+// Near miss: each test starts from a shared helper's root and writes the files its own scenario needs.
+.test passed_writes_on_helper_root exactly
+    .fixture "test/engine/head.test.ts" ```
+        import { writeFileSync, mkdirSync } from "node:fs";
+        import { join } from "node:path";
+        import { it, expect } from "vitest";
+        import { repository } from "../support/git.js";
+        import { readHead } from "../../src/engine/head.js";
+        it("reads a branch head", () => {
+          const root = repository();
+          mkdirSync(join(root, ".git", "refs"), { recursive: true });
+          writeFileSync(join(root, ".git", "HEAD"),
+            "ref: refs/heads/main\n");
+          expect(readHead(root)).toBe("main");
+        });
+        it("reads a detached head", () => {
+          const root = repository();
+          mkdirSync(join(root, ".git", "refs"), { recursive: true });
+          writeFileSync(join(root, ".git", "HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n");
+          expect(readHead(root)).toBe("0123456789abcdef0123456789abcdef01234567");
+        });
+        ```
+.end
+
+// Near miss: two describe blocks restore the environment the same way in their afterEach teardown.
+.test passed_after_hooks exactly
+    .fixture "test/api/env-restore.test.ts" ```
+        import { afterEach, describe, it } from "vitest";
+        const original = process.env.RERAIL_HOME;
+        describe("a", () => {
+          afterEach(() => {
+            if (original === undefined) delete process.env.RERAIL_HOME;
+            else process.env.RERAIL_HOME = original;
+            process.env.BROWSER = "none";
+            process.env.RERAIL_DEV = "";
+          });
+          it("a", () => {});
+        });
+        describe("b", () => {
+          afterEach(() => {
+            if (original === undefined) delete process.env.RERAIL_HOME;
+            else process.env.RERAIL_HOME = original;
+            process.env.BROWSER = "none";
+            process.env.RERAIL_DEV = "";
+          });
+          it("b", () => {});
+        });
+        ```
+.end

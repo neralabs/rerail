@@ -11,8 +11,9 @@ sensitive-fields-to-client 4 of 7, bulk-write-without-where 0 of 1, and dev-migr
 query-in-loop (48 of 67 judged, 72%) and raw-unsafe-interpolation (0 of 3) shipped off until 2026-11-30, when the pack
 stopped shipping a rule under the bar at all; their numbers per set are in their details below.
 
-Each rule file keeps its `.test` blocks; their case paths (`../cases/<id>/…`) resolve to `candidates/cases/<id>/`, and
-their `#include`s are the engine's own `tsx/` libraries. Run one with `rerail rules test candidates/rules/<id>.rerail`.
+Each rule file keeps its `.test` blocks; their case paths (`../../upstream/prisma-practice/authored/<id>/…`) are pack
+test data in S3 beside the shipped rules' cases (`npm run fixtures:pull -- --pack prisma`), and their `#include`s are
+the engine's own `tsx/` libraries. Run one with `rerail rules test candidates/rules/<id>.rerail`.
 
 ## Candidates
 

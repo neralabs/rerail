@@ -10,9 +10,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { changesPackage, coreChanges, lockChangesCore, matrixChanges, publishRetryRefusal, retrySummary, shipsWithCore } from "../../scripts/release/core-paths.mjs";
-import { admitsRefusingCore, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
+import { admitsRefusingCore, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
 import { RELEASE_NOTE_WORDS, releaseNoteRefusal } from "../../scripts/release/release-notes.mjs";
 import { compareVersions, distTagReport, nextTrails, parseDistTagList, parseExpectation, publishRefusal, raiseNext, readDistTagsOrNone, releaseChannel } from "../../scripts/release/dist-tags.mjs";
 import { linkFolder } from "../support/platform/links.ts";
@@ -25,7 +25,7 @@ describe("shipsWithCore", () => {
     for (const path of ["src/cli/cli.ts", "native/src/lib.rs", "languages/python.json", "ui/src/App.tsx", "package.json", "Cargo.lock", "scripts/build/copy-ui.mjs", "skills/rerail/SKILL.md", "README.md"]) {
       expect(shipsWithCore(path), path).toBe(true);
     }
-    for (const path of ["packs/python/rules/x.json", "docs/pack-format.md", "scripts/build/docs-site.mjs", ".github/workflows/ci.yml", ".changeset/a.md", ".changelog/a.md", "test/scripts/x.test.mjs", "integration/x.test.ts", "e2e/smoke.spec.ts", "scripts/release/core.mjs", "scripts/dev/rerail-dev.mjs", "scripts/pack-data/derive.ts", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", ".cursor-plugin/marketplace.json"]) {
+    for (const path of ["packs/python/rules/x.rerail", "packs/python/rules/lib/x.rerail", "packs/python/candidates/rules/x.json", "docs/pack-format.md", "scripts/build/docs-site.mjs", ".github/workflows/ci.yml", ".changeset/a.md", ".changelog/a.md", "test/scripts/x.test.mjs", "integration/x.test.ts", "e2e/smoke.spec.ts", "scripts/release/core.mjs", "scripts/dev/rerail-dev.mjs", "scripts/pack-data/derive.ts", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", ".cursor-plugin/marketplace.json", ".claude/skills/release-prep/SKILL.md", ".claude/agents/release-prep.md"]) {
       expect(shipsWithCore(path), path).toBe(false);
     }
   });
@@ -34,7 +34,7 @@ describe("shipsWithCore", () => {
     for (const path of ["docs/rule-syntax/lib/core.rerail", "docs/rule-syntax/lib/python/calls.rerail", "native/src/code_rule_dsl/typing/programs/sources.rerail"]) {
       expect(shipsWithCore(path), path).toBe(true);
     }
-    for (const path of ["docs/rule-syntax/packs/python/bandit-b308-mark-safe.rerail", "docs/rule-syntax/README.md", "docs/rule-syntax/library.md", "docs/rule-syntax/lib-notes.md"]) {
+    for (const path of ["docs/rule-syntax/packs/rr/rr-input-outside-repository.rerail", "docs/rule-syntax/packs/python/originals/bandit-b308-mark-safe.json", "docs/rule-syntax/README.md", "docs/rule-syntax/library.md", "docs/rule-syntax/lib-notes.md"]) {
       expect(shipsWithCore(path), path).toBe(false);
     }
   });
@@ -316,37 +316,47 @@ describe("release notes: the lead, the entries, and what a note may say", () => 
     }
   });
 
-  describe("core-changelog-check.mjs", () => {
+  // One checkout for every case, built once: each case only rewrites .changelog/ and moves `base`. A checkout of its own
+  // for each check (copying the scripts, git init) took a case past vitest's 5 s default on a slow runner (#1471); the
+  // timeout is the Windows one, which the checks' process starts need on any slow runner.
+  describe("core-changelog-check.mjs", { timeout: 30_000 }, () => {
     const LONG = `${"word ".repeat(RELEASE_NOTE_WORDS + 1).trim()}\n`;
+    let root = "";
 
-    /** The check's result on a checkout whose base holds `base` in .changelog/ and that holds `after` there. */
+    /** Git in the checkout, quiet. */
+    const git = (...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: root, stdio: "ignore" });
+
+    /** .changelog/ holding `files` and its README, and nothing else. */
+    const write = (files) => {
+      removeFolderSync(join(root, ".changelog"));
+      mkdirSync(join(root, ".changelog"));
+      writeFileSync(join(root, ".changelog", "README.md"), "# Changelog entries\n");
+      for (const [file, text] of Object.entries(files)) writeFileSync(join(root, ".changelog", file), text);
+    };
+
+    beforeAll(() => {
+      root = mkdtempSync(join(tmpdir(), "rerail-changelog-check-"));
+      // A copy of the scripts, since the check reads the checkout that holds it.
+      cpSync(join(ROOT, "scripts", "release"), join(root, "scripts", "release"), { recursive: true });
+      cpSync(join(ROOT, "scripts", "check", "check-internal-refs.mjs"), join(root, "scripts", "check", "check-internal-refs.mjs"));
+      // core.mjs installs a released core beside its engine package, whose table reaches the build's npm command.
+      cpSync(join(ROOT, "scripts", "build", "ensure-sqlite.mjs"), join(root, "scripts", "build", "ensure-sqlite.mjs"));
+      linkFolder(join(ROOT, "node_modules"), join(root, "node_modules"));
+      writeFileSync(join(root, "CHANGELOG.md"), "# Changelog\n\n## 0.1.0 (2026-10-27)\n\nA lead.\n");
+      git("init", "-q");
+    }, 30_000);
+    afterAll(() => {
+      if (root !== "") removeFolderSync(root);
+    });
+
+    /** The check's result on the checkout whose `base` holds `base` in .changelog/ and that holds `after` there. */
     function check(base, after) {
-      const root = mkdtempSync(join(tmpdir(), "rerail-changelog-check-"));
-      try {
-        // A copy of the scripts, since the check reads the checkout that holds it.
-        cpSync(join(ROOT, "scripts", "release"), join(root, "scripts", "release"), { recursive: true });
-        cpSync(join(ROOT, "scripts", "check", "check-internal-refs.mjs"), join(root, "scripts", "check", "check-internal-refs.mjs"));
-        // core.mjs installs a released core beside its engine package, whose table reaches the build's npm command.
-        cpSync(join(ROOT, "scripts", "build", "ensure-sqlite.mjs"), join(root, "scripts", "build", "ensure-sqlite.mjs"));
-        linkFolder(join(ROOT, "node_modules"), join(root, "node_modules"));
-        const git = (...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: root, stdio: "ignore" });
-        const write = (files) => {
-          removeFolderSync(join(root, ".changelog"));
-          mkdirSync(join(root, ".changelog"));
-          writeFileSync(join(root, ".changelog", "README.md"), "# Changelog entries\n");
-          for (const [file, text] of Object.entries(files)) writeFileSync(join(root, ".changelog", file), text);
-        };
-        writeFileSync(join(root, "CHANGELOG.md"), "# Changelog\n\n## 0.1.0 (2026-10-27)\n\nA lead.\n");
-        write(base);
-        git("init", "-q");
-        git("add", "CHANGELOG.md", ".changelog");
-        git("commit", "-q", "-m", "base");
-        git("branch", "base");
-        write(after);
-        return spawnSync(process.execPath, [join("scripts", "release", "core-changelog-check.mjs"), "base"], { cwd: root, encoding: "utf8" });
-      } finally {
-        removeFolderSync(root);
-      }
+      write(base);
+      git("add", "-A", "CHANGELOG.md", ".changelog");
+      git("commit", "-q", "--allow-empty", "-m", "base");
+      git("branch", "-f", "base");
+      write(after);
+      return spawnSync(process.execPath, [join("scripts", "release", "core-changelog-check.mjs"), "base"], { cwd: root, encoding: "utf8" });
     }
 
     it("does not read an entry as new for being renamed to give it a type, or to change its type", () => {
@@ -371,6 +381,19 @@ describe("release notes: the lead, the entries, and what a note may say", () => 
 
     it("passes a new entry with a type", () => {
       expect(check({}, { "added-new.md": "A new entry.\n" }).status).toBe(0);
+    });
+
+    it("refuses a section that holds one change type's heading twice, as a stored edit reapplied on a rebuilt Release commit leaves it", () => {
+      const changelog = join(root, "CHANGELOG.md");
+      const before = readFileSync(changelog, "utf8");
+      try {
+        writeFileSync(changelog, "# Changelog\n\n## 0.1.1 (2026-10-28)\n\nA lead.\n\n### Changed\n\n- One.\n\n### Changed\n\n- Two.\n\n## 0.1.0 (2026-10-27)\n\nA lead.\n");
+        const result = check({}, {});
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain("the 0.1.1 (2026-10-28) section has `### Changed` 2 times (lines 7, 11)");
+      } finally {
+        writeFileSync(changelog, before);
+      }
     });
   });
 
@@ -630,6 +653,21 @@ describe("coreFloor", () => {
     expect(coreFloor([], ["python"], [], [], ["django-practice-enqueue-on-commit"])).toBe(DIMENSIONS_SINCE);
     expect(coreFloor([], ["python"], [], ["django-practice-enqueue-on-commit"], ["django-practice-enqueue-on-commit"])).toBe(DIMENSIONS_SINCE);
   });
+
+  it("is the core a pack's package.json states its .rerail rules need, where that is the newest", () => {
+    expect(coreFloor([], ["typescript"], [], ["eslint-curly"], [], "0.2.3")).toBe("0.2.3");
+    expect(coreFloor(["held"], ["java"], [], [], [], "0.1.0")).toBe([HELD_OFF_SINCE, java].sort(semver.compare).at(-1));
+  });
+});
+
+describe("statedCore", () => {
+  it("is package.json's rerail.core, or undefined without one", () => {
+    expect(statedCore({ rerail: { core: "0.2.3" } })).toBe("0.2.3");
+    expect(statedCore({ peerDependencies: { "@neralabs/rerail": ">=0.2.1-0" } })).toBeUndefined();
+    expect(statedCore(undefined)).toBeUndefined();
+    // A value check 5 refuses states nothing, so no range is raised to it.
+    expect(statedCore({ rerail: { core: "0.2" } })).toBeUndefined();
+  });
 });
 
 describe("admitsRefusingCore", () => {
@@ -775,12 +813,20 @@ describe("shippedRuleKeys", () => {
   // 0.1.5 fails here until RULE_KEY_SINCE names the release that first reads it.
   it("names the release that first reads each ast rule key added after 0.1.5", () => {
     const readSince015 = ["pattern", "kind", "regex", "nthChild", "all", "any", "not", "matches", "inside", "has", "precedes", "follows", "compare", "count", "resolves", "value", "arguments", "binds", "parse", "capture", "formatArgs", "layout", "calls", "embedded", "host", "importTarget"];
-    const source = readFileSync(join(ROOT, "native/src/code_rule_dsl/compile/ast_rule.rs"), "utf8");
+    const source = readFileSync(join(ROOT, "native/crates/rules_base/src/code_rule_dsl/compile/ast_rule.rs"), "utf8");
     // The first list is the product's; the second, under cfg(test), adds a test-only key.
     const list = /const AST_RULE_KEYS: &\[&str\] = &\[([^\]]*)\];/u.exec(source);
     expect(list).not.toBeNull();
     const keys = [...list[1].matchAll(/"([^"]+)"/gu)].map((match) => match[1]);
     expect(keys).toEqual(expect.arrayContaining(readSince015));
     expect([...RULE_KEY_SINCE.keys()].toSorted()).toEqual(keys.filter((key) => !readSince015.includes(key)).toSorted());
+  });
+});
+
+describe("setRustEngineVersion", () => {
+  it("updates CURRENT in engine_version.rs to the release triple", () => {
+    const source = readFileSync(join(ROOT, RUST_ENGINE_VERSION_FILE), "utf8");
+    const updated = setRustEngineVersion(source, "0.4.2-next.1");
+    expect(updated).toContain('pub const CURRENT: &str = "0.4.2";');
   });
 });

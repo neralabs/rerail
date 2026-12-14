@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { engineSources, isEngineInput } from "../../../scripts/check/ci/engine-inputs.mjs";
 import { affected, namedPaths, names, outputs, SHARDS, seen, select, shards, stringLiterals } from "../../../scripts/check/ci/test-selection.mjs";
 import { fixturesPath } from "../../support/oracles.ts";
@@ -15,8 +15,11 @@ import { UNIT_TEST_TIMES } from "../../support/shards/unit-test-times.generated.
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 // On this repository: its tracked files and engine sources, vitest's list and every test file's import closure, which
-// take seconds, and up to 51 s in a Windows checkout's first run on a busy machine.
-const ON_THE_REPOSITORY = { timeout: 120_000 };
+// take seconds here and grow with the repository and the runner's load: on CI's Windows runners 78 s for the prose
+// case on main, past 110 s once the four packs-rerail files (each importing the pack validation for vitest's list)
+// joined packs.test.ts, and past 230 s for the script under plain Node on a busy runner. So each such case waits for
+// its answer with no limit of its own (vitest's 0): the answer decides, and CI's job limit ends a read that never ends.
+const ON_THE_REPOSITORY = { timeout: 0 };
 
 const literals = (text) => stringLiterals(ts, "x.ts", text);
 const named = (file, text, top = ["packs", "native", "src", "test", ".rerail"]) => namedPaths(file, literals(text), new Set(top));
@@ -96,6 +99,46 @@ describe("affected", () => {
   });
 });
 
+describe("the import closures", () => {
+  // Use an empty folder so no file names another path to bundle.
+  async function withEsbuild(build) {
+    const stop = vi.fn(async () => {});
+    vi.doMock("esbuild", () => ({ build, stop }));
+    vi.resetModules();
+    onTestFinished(() => {
+      vi.doUnmock("esbuild");
+      vi.resetModules();
+    });
+    const { closures } = await import("../../../scripts/check/ci/test-selection.mjs");
+    const root = mkdtempSync(join(tmpdir(), "rerail-test-selection-"));
+    onTestFinished(() => removeFolderSync(root));
+    return { stop, closures: (entries) => closures(root, entries) };
+  }
+
+  it("stop esbuild's service after a successful build", async () => {
+    const { promise: started, resolve: start } = Promise.withResolvers();
+    const { promise: built, resolve: finish } = Promise.withResolvers();
+    const build = vi.fn(() => {
+      start();
+      return built;
+    });
+    const { closures, stop } = await withEsbuild(build);
+    const selection = closures(["a.test.ts"]);
+    await started;
+    expect.soft(stop).not.toHaveBeenCalled();
+    finish({ metafile: { outputs: {} } });
+    await selection;
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("stop esbuild's service after a failed build", async () => {
+    const error = new Error("build failed");
+    const { closures, stop } = await withEsbuild(vi.fn().mockRejectedValue(error));
+    await expect(closures(["a.test.ts"])).rejects.toThrow(error.message);
+    expect(stop).toHaveBeenCalledOnce();
+  });
+});
+
 describe("shards and outputs", () => {
   // Ten files, 1,000 ms on each platform: one heavy file and nine light ones.
   const light = ["l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9"].map((name) => `${name}.test.ts`);
@@ -108,24 +151,27 @@ describe("shards and outputs", () => {
   ];
 
   it("run as many shards as the larger of the selection's share of the files and of the job's time needs, at least one", () => {
-    expect(shards("windows", ["h.test.ts"], 10, TIMES)).toEqual([1, 2, 3, 4, 5]);
-    expect(shards("linux", ["h.test.ts"], 10, TIMES)).toEqual([1, 2, 3]);
-    expect(shards("windows", light.slice(0, 5), 10, TIMES)).toEqual([1, 2, 3]);
-    expect(shards("linux", light.slice(0, 5), 10, TIMES)).toEqual([1, 2]);
+    const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
+    expect(shards("windows", ["h.test.ts"], 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.windows * 910) / 1000)));
+    expect(shards("linux", ["h.test.ts"], 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.linux * 910) / 1000)));
+    expect(shards("windows", light.slice(0, 5), 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.windows * 5) / 10)));
+    expect(shards("linux", light.slice(0, 5), 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.linux * 5) / 10)));
     expect(shards("windows", [], 10, TIMES)).toEqual([1]);
-    expect(shards("windows", Object.keys(files), 10, TIMES)).toEqual([1, 2, 3, 4, 5]);
+    expect(shards("windows", Object.keys(files), 10, TIMES)).toEqual(seq(SHARDS.windows));
   });
 
   it("count each job by its own platform's times", () => {
+    const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
     const swapped = { ...TIMES, win32: { firstShardExtraMs: 0, files: { ...files, "h.test.ts": 10, "l1.test.ts": 910 } } };
-    expect(shards("windows", ["h.test.ts"], 10, swapped)).toEqual([1]);
-    expect(shards("windows", ["l1.test.ts"], 10, swapped)).toEqual([1, 2, 3, 4, 5]);
-    expect(shards("linux", ["l1.test.ts"], 10, swapped)).toEqual([1]);
+    expect(shards("windows", ["h.test.ts"], 20, swapped)).toEqual([1]);
+    expect(shards("windows", ["l1.test.ts"], 20, swapped)).toEqual(seq(Math.ceil((SHARDS.windows * 910) / 1000)));
+    expect(shards("linux", ["l1.test.ts"], 20, swapped)).toEqual([1]);
   });
 
   it("run every shard when the times give the whole run no time", () => {
+    const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
     const zero = { firstShardExtraMs: 0, files: Object.fromEntries(Object.keys(files).map((path) => [path, 0])) };
-    expect(shards("windows", ["h.test.ts"], 10, { linux: zero, win32: zero })).toEqual([1, 2, 3, 4, 5]);
+    expect(shards("windows", ["h.test.ts"], 10, { linux: zero, win32: zero })).toEqual(seq(SHARDS.windows));
   });
 
   // The 186 of 552 test files CI selected for a change to the daemon's tests: a third of the files and three fifths of
@@ -167,7 +213,9 @@ describe("shards and outputs", () => {
     expect(outputs({ unit: "none", tests: [], all: 449, windowsExtra: true })).toEqual({ unit: "none", "unit-tests": "", "unit-shards": "[]", "windows-shards": "[1]" });
     expect(outputs({ unit: "none", tests: [], all: 449, windowsExtra: false })["windows-shards"]).toBe("[]");
     expect(outputs({ unit: "some", tests: ["test/a.test.ts"], all: 449, windowsExtra: false })).toEqual({ unit: "some", "unit-tests": "test/a.test.ts", "unit-shards": "[1]", "windows-shards": "[1]" });
-    expect(outputs({ unit: "all", tests: [], all: 449, windowsExtra: true })["unit-shards"]).toBe("[1,2,3]");
+    expect(outputs({ unit: "all", tests: [], all: 449, windowsExtra: true })["unit-shards"]).toBe(
+      JSON.stringify(Array.from({ length: SHARDS.linux }, (_, i) => i + 1)),
+    );
   });
 
   it("run Linux's shards and no Windows shard for prose alone", () => {
@@ -186,20 +234,21 @@ describe("shards and outputs", () => {
 
   // CI's select-tests job starts the script with plain Node, which strips the types of the .ts files it imports but,
   // unlike vitest, finds no .ts file for a .js import: an import it cannot find fails the script, and the job's fallback
-  // runs every shard. spawnSync holds the worker's event loop, where vitest's limit runs, so the script gets its own
-  // limit, 10 s inside the case's: a script that hangs is ended and the case says so.
+  // runs every shard. The case waits for the script's exit, as the job does: its exit status and output decide. The
+  // script also falls back to every shard itself when it fails, with exit 0 and its error on stderr, so each check
+  // prints the exit, stderr and stdout.
   it("come from the script under plain Node as CI starts it, for a change of prose alone", ON_THE_REPOSITORY, () => {
     const dir = mkdtempSync(join(tmpdir(), "rerail-test-selection-"));
     onTestFinished(() => removeFolderSync(dir));
     const list = join(dir, "changed.txt");
     writeFileSync(list, "CHANGELOG.md\n");
-    const options = { cwd: ROOT, encoding: "utf8", timeout: ON_THE_REPOSITORY.timeout - 10_000 };
+    const options = { cwd: ROOT, encoding: "utf8" };
     const run = spawnSync(process.execPath, ["scripts/check/ci/test-selection.mjs", list, "--github"], options);
-    const said = `exit status ${run.status}, signal ${run.signal}, spawn error ${run.error?.message ?? "none"}, stderr:\n${run.stderr}`;
+    const said = `exit status ${run.status}, signal ${run.signal}, spawn error ${run.error?.message ?? "none"}, stderr:\n${run.stderr}\nstdout:\n${run.stdout}`;
     expect(run.status, said).toBe(0);
     const lines = run.stdout.split(/\r?\n/u);
-    expect(lines.filter((line) => /^unit-shards=\[[\d,]*\]$/u.test(line)), run.stdout).toHaveLength(1);
-    expect(lines, run.stdout).toContain("windows-shards=[]");
+    expect(lines.filter((line) => /^unit-shards=\[[\d,]*\]$/u.test(line)), said).toHaveLength(1);
+    expect(lines, said).toContain("windows-shards=[]");
     expect(run.stderr.split(/\r?\n/u).filter((line) => line !== "" && !line.startsWith("test-selection: ")), said).toEqual([]);
   });
 });

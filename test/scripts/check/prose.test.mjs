@@ -1,4 +1,4 @@
-// scripts/check/ci/prose.mjs: which pull requests change prose alone, so run no Windows shard and no pack dry run.
+// scripts/check/ci/prose.mjs: which pull requests change prose alone, so run no Windows shard.
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { engineSources } from "../../../scripts/check/ci/engine-inputs.mjs";

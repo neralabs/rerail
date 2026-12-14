@@ -22,7 +22,7 @@ body[data-page="sessions"] #content,body[data-page="sessions"] #content > div{fl
 .ltrow[hidden]{display:none}
 .ltoggle{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;color:var(--muted-foreground);font-size:12px;white-space:nowrap}
 .ltoggle:hover{background:var(--subtle);color:var(--foreground)}
-.sess{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px 32px;align-items:stretch;margin-top:8px;flex:1;min-height:0}
+.sess{display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px 32px;align-items:stretch;margin-top:8px;flex:1;min-height:0}
 .sess[hidden]{display:none}
 .sess.nolist{grid-template-columns:minmax(0,1fr)}
 .sess.nolist > aside{display:none}
@@ -33,9 +33,9 @@ body[data-page="sessions"] #content,body[data-page="sessions"] #content > div{fl
 .sess > section .shead{position:sticky;top:0;z-index:2;background:var(--card)}
 .sess > section .scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .spick{display:none}
-/* Under 1180px the sidebar and the 300px list leave the transcript too little room (at 901px a message got about 20px
+/* Under 1240px the sidebar and the 360px list leave the transcript too little room (at 901px a message got about 20px
  * and split every word), so the list folds into the Session picker, as it does beside an open sheet. */
-@media (max-width:1180px){
+@media (max-width:1240px){
   .sess{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
   .sess > aside,.sess > section{min-width:0}
   .sess > aside .ssearch,.sess > aside .chips,.sess > aside .slist,.sess > aside .empty{display:none}
@@ -51,12 +51,23 @@ body[data-panel="open"] .sess > aside{display:none}
 .slist .srow[aria-current="true"] + .srow{border-top-color:transparent}
 .slist .srow .l{display:flex;flex-direction:column;gap:2px;min-width:0}
 .slist .srow .t{font-weight:500;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/*
+ * "<start> · <end>" on one line, or the end alone on the next when both don't fit: each part's separator sits in the
+ * 16px before it, and the row clips the 16px left of its start, so a part that wraps to a new line shows none.
+ */
+.slist .srow .when{font-size:12px;color:var(--muted-foreground);overflow:hidden}
+.slist .srow .when .wi{display:flex;flex-wrap:wrap;align-items:center;row-gap:2px;margin-left:-16px}
+.slist .srow .when .wi > span{white-space:nowrap}
+.slist .srow .when .wi > span::before{content:"·";display:inline-block;width:16px;text-align:center;opacity:.6}
+.slist .srow .m[hidden]{display:none}
 .slist .srow .m{font-size:12px;color:var(--muted-foreground);display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px}
 .slist .srow .m > span{white-space:nowrap}
-/* "N steered · N declined" after the state, as one unit: a narrow list wraps it whole onto a line of its own. */
+/* "N steers · N declined · N shared", under the start and end, as one unit: a narrow list wraps it whole. */
 .slist .srow .m .dc:empty{display:none}
 .slist .srow .m .dc::before{content:"·";margin:0 6px;color:var(--muted-foreground);opacity:.6}
 .slist .srow .m .dc{color:var(--danger-foreground)}
+.slist .srow .m .sh:empty{display:none}
+.slist .srow .m .sh::before{content:"·";margin:0 6px;color:var(--muted-foreground);opacity:.6}
 .slist .srow .c{display:flex;flex-direction:column;align-items:flex-end;line-height:1.15;white-space:nowrap}
 .slist .srow .c b{font-size:16px;color:var(--foreground);font-weight:600}
 .slist .srow .c.zero b{color:var(--muted-foreground);font-weight:400}
@@ -127,8 +138,8 @@ body[data-panel="open"] .sess > aside{display:none}
 .rail .line{position:absolute;left:11px;top:0;bottom:0;width:2px;background:var(--border)}
 .rail .tick{position:absolute;left:6px;width:12px;height:12px;border-radius:50%;background:var(--steer-fg);border:2px solid var(--card);box-shadow:0 0 0 1px var(--steer-fg);cursor:pointer;transform:translateY(-6px)}
 .rail .tick:hover{transform:translateY(-6px) scale(1.25)}
-/* A tick takes its card's outcome: yellow for steered, the quiet grey of a logged card. */
-.rail .tick[data-outcome="logged"]{background:var(--log-fg);box-shadow:0 0 0 1px var(--log-fg)}
+/* A tick takes its card's outcome: yellow for steered, the quiet grey of a logged or not-sent card. */
+.rail .tick:is([data-outcome="logged"],[data-outcome="unsent"]){background:var(--log-fg);box-shadow:0 0 0 1px var(--log-fg)}
 .tl{grid-column:2;padding:6px 16px 16px 8px;display:flex;flex-direction:column;gap:4px;min-width:0}
 .tl .turns{display:flex;flex-direction:column;gap:4px}
 .bound{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted-foreground);text-transform:uppercase;letter-spacing:.05em;padding:8px 0}
@@ -153,7 +164,7 @@ body[data-panel="open"] .sess > aside{display:none}
 /* On the card's first title line (its 13px padding, a 20px line), where the rail's tick centres too. */
 .corr > .spk{top:13px;line-height:20px}
 .corr{position:relative;margin:6px 0 6px 48px;border-radius:var(--radius-xl);background:var(--card);padding:13px 15px;scroll-margin-top:90px}
-.corr[data-outcome="logged"]{background:var(--log-bg)}
+.corr:is([data-outcome="logged"],[data-outcome="unsent"]){background:var(--log-bg)}
 .corr[data-outcome="steered"]{background:var(--steer-bg)}
 .corr.hit{animation:hit 1.2s ease-out}
 @keyframes hit{0%{box-shadow:0 0 0 6px var(--brand-subtle-hover)}100%{box-shadow:0 0 0 0 transparent}}
@@ -238,3 +249,8 @@ body[data-panel="open"] .out .tn{display:none}
 .fold:hover{background:var(--subtle)}
 .fold svg{transition:transform .15s}
 .fold[aria-expanded="true"] svg{transform:rotate(90deg)}
+/* After the path, the checkout or worktree the check ran in. */
+.beats dd.where .ck{margin-left:8px;font-size:12px;color:var(--muted-foreground);white-space:nowrap}
+.beats dd.where .ck:empty{display:none}
+.beats dd.shared{display:flex;flex-wrap:wrap;gap:2px 12px}
+.beats dd.shared .open{font-size:12px;color:var(--brand-foreground);white-space:nowrap}

@@ -1,7 +1,0 @@
-{
-  "name": "legacy",
-  "private": true,
-  "scripts": { "db:deploy": "prisma migrate deploy" },
-  "dependencies": { "@prisma/client": "^6.19.0" },
-  "devDependencies": { "prisma": "^6.19.0" }
-}

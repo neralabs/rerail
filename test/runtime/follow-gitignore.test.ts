@@ -2,14 +2,17 @@ import { execFileSync } from "node:child_process";
 import { appendFile, mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { codeRuleSchema, NativeCodeRuleEnforcer, openRerailDatabase, repositories, SqliteAuditStore } from "../../src/engine/index.js";
 import { RerailRuntime, SqliteSessionReader } from "../../src/runtime/index.js";
 import { temporaryDirectories, testEmbedder } from "../support/hook-events.js";
 import { testCodeRuleCatalog } from "../support/repository-rules.js";
 import { startTestRepository } from "../support/started-repository.js";
+import { effectOf } from "../support/engine/tool-effects.js";
+import { stubUserHome } from "../support/user-home.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-follow-gitignore-");
+afterEach(() => { vi.unstubAllEnvs(); });
 
 function needleCatalog() {
   return testCodeRuleCatalog([codeRuleSchema.parse({
@@ -46,7 +49,7 @@ async function withSession(
 ): Promise<void> {
   const root = await realpath(await temporaryDirectory({ started: false }));
   // Git reads the test's home, so the developer's own global excludes file plays no part.
-  vi.stubEnv("HOME", join(root, "home"));
+  stubUserHome(join(root, "home"));
   vi.stubEnv("XDG_CONFIG_HOME", "");
   vi.stubEnv("GIT_CONFIG_GLOBAL", join(root, "home", "gitconfig"));
   const databasePath = join(root, "rerail.sqlite");
@@ -122,7 +125,7 @@ async function toolCall(
   input: unknown,
   act: () => Promise<void>,
 ): Promise<void> {
-  await runtime.ingest({ kind: "call", eventId: `${id}-call`, sessionId, toolCallId: id, toolName, input });
+  await runtime.ingest({ kind: "call", eventId: `${id}-call`, sessionId, toolCallId: id, toolName, input, effect: effectOf(toolName, input) });
   await act();
   await runtime.ingest({ kind: "result", eventId: `${id}-result`, sessionId, toolCallId: id, toolName, output: "" });
 }

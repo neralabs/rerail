@@ -16,6 +16,17 @@
 //   file-replace    rename and renameSync of node:fs, anywhere in src/. On Windows renaming onto or from a file another
 //                   process holds open fails with EPERM, EACCES or EBUSY for a moment; one unretried rename failed the
 //                   daemon's start and another left an agent's edit in place after a rewind.
+//   file-link       link and linkSync of node:fs, anywhere in src/ but the files LEFT_OUT names. A file linked into
+//                   place with no sync before the link can be left empty by a power cut or a crash just after it, as
+//                   the link may reach the disk before the text: the clone's id file was, and Rerail then refused it.
+//   file-place      renameWithRetry and renameWithRetrySync of src/engine/file-replace.ts, anywhere in src/ but the
+//                   files LEFT_OUT names. A writer that opens its own new file and hands it to them puts it in place
+//                   unsynced, as session records were: writeLedgerFile kept its own copy of replaceFile's write, and
+//                   the copy missed the sync replaceFile gained. Each helper of the owner that puts a file in place
+//                   syncs it first, except for the separate session-record writer.
+//   unsynced-replace  Only file-replace.ts and ledger-paths.ts may load the private async writer. One exports the
+//                   replacement that always syncs; the other takes the unsynced entry for session records a hook
+//                   rewrites while its coding agent waits.
 //   checkout-paths  realpath and realpathSync of node:fs, in the modules that key records by a checkout path or look
 //                   a caller's folder up in its checkout (KEYED). On Windows the JS realpath keeps the caller's
 //                   spelling (`c:\work\app`, VS Code's, or 8.3 short names, `C:\Users\RUNNER~1`) while Git prints
@@ -26,16 +37,36 @@
 //                   (a spread, a variable), anywhere in src/; any other rm is free. That rm repeats the retries at every
 //                   level of the folder, each try at a folder removing its contents with a full set again: a file
 //                   Windows held one folder down kept a removal trying for minutes rather than 5.5 s.
+//   held-files      A `JSON.parse` of a file's text in the code a hook runs (src/hosts/, src/harness/), the text read
+//                   by node:fs's readFile or readFileSync, a FileHandle's readFile or readLedgerFile, and followed
+//                   through variables, `??`, `||`, `+`, templates, trims and slices, and the parameters of the file's
+//                   own functions. Every file a host's hooks keep for a session between its events (`<host>-pending/`)
+//                   is read by src/harness/pending/held-file.ts, which names a damaged one once, never by its text,
+//                   and puts it right. Each reader that decoded such a file itself picked its own way: one threw and
+//                   stopped every later hook of a Codex session, others read damage as nothing and named nothing. The
+//                   lines of a file read one by one (split) are records of another kind, and are not followed. EXEMPT
+//                   names the functions left to decode a file of their own, each with the reason.
+//   session-records writeLedgerFile and openLedgerFile of src/engine/storage/ledger-paths.ts, anywhere in src/: the
+//                   writes into a session's records, which follow no symbolic link below `.rerail`. Each file there
+//                   (the ledger, the watermarks, the held steers and each file hooks keep beside them) is written
+//                   through its store in src/runtime/session-records.ts, in the store's disk form, and `rerail scrub`
+//                   scrubs each store that list names with the same form. Each writer that called these itself chose
+//                   what to scrub alone: the watermarks and four files beside the held steers went to disk raw, and the
+//                   scrub, which kept its own list of files, never read them. In session-records.ts itself, each
+//                   store made through `listed()`, which every writer takes, must be named in SESSION_RECORD_STORES,
+//                   the list the scrub reads (`unlistedStoreProblems`).
 //
 // One walk of each file finds every way to reach a name: an `import` (named, default or namespace), `import x =
 // require(...)`, the module's name as an argument of any call (`require`, `import()`, a `createRequire` result,
 // `module.require`, `process.getBuiltinModule`), then member access, destructuring and aliases of those
 // (`fs.promises.rename`, `const { renameSync } = fs`, `(await import("node:fs/promises")).rename`). Handing a name on
 // is a finding too: `export ... from` the module (named, `*` or `* as`), or a local `export` of a binding that holds
-// it. Type-only imports and `typeof import(...)` load nothing.
+// it. Type-only imports and `typeof import(...)` load nothing. For a relative specifier, rules match the repository
+// path from the importing file: the TypeScript source path for session-records, or the path without an extension
+// for file-place and unsynced-replace.
 //
 //   node scripts/check/check-owned-builtins.mjs   (npm run check:owned-builtins; part of npm run check)
-import { dirname, resolve } from "node:path";
+import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { CODE, codeFiles, eachNode, FS_MODULES as FS, lineOf, originalName, parseSource } from "./source-files.mjs";
@@ -57,12 +88,53 @@ export const KEYED = [
 ];
 
 const inSrc = path => path.startsWith("src/");
+const inHookCode = path => path.startsWith("src/hosts/") || path.startsWith("src/harness/");
+
+/** The module of src/ that reads and writes session record files, by its repository path. */
+const LEDGER_PATHS = "src/engine/storage/ledger-paths.ts";
 const keyed = path => KEYED.some(entry => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
+
+/** The module that puts files in place, as a rule names a module of the repository. */
+const FILE_REPLACE = "src/engine/file-replace";
+
+/** Why the remote sink's configuration module is left out: it is the whole of the sink's own writes. */
+const REMOTE_SINK = "the remote sink's machine id, written to its own file and linked or renamed into place unsynced:"
+  + " the sink is in internal testing, and nothing writes the file unless RERAIL_EXPERIMENTAL_REMOTE_SINK is set"
+  + " (docs/internal-testing.md)";
+
+/**
+ * The files a rule leaves out, each with its reason: each moves a file or folder as it is, whose files it did not write
+ * or wrote through the owner first, or writes one only for a feature a regular install does not run. Each path names a
+ * file in src/, which the check's tests hold.
+ */
+export const LEFT_OUT = {
+  "file-link": {
+    "src/runtime/remote-config.ts": REMOTE_SINK,
+  },
+  "file-place": {
+    "src/runtime/remote-config.ts": REMOTE_SINK,
+    "src/engine/code-rule/code-rule-bridge.ts": "the rollback of a person's file (#writeSource), written to its own file"
+      + " and renamed over it unsynced: only the rewind steer strategy runs it, in internal testing behind"
+      + " RERAIL_EXPERIMENTAL_STEER_STRATEGIES (docs/internal-testing.md)",
+    "src/cli/setup-cli.ts": "the uninstall moves Rerail's database files into its backup as they are",
+    "src/engine/storage/hook-records/hook-failures.ts": "moves the full hook failure log aside as it is",
+    "src/engine/file-replace/async.ts": "the shared implementation that performs the ordinary synced replacement and"
+      + " the separate session-record replacement; only their two callers may load it",
+    "src/engine/native/file-lock.ts": "moves the folder that holds a lock into place once replaceFile has written and synced"
+      + " the owner file in it: a folder, which no helper of the owner places",
+    "src/setup/updater.ts": "moves an installed version's folder and the current link into place: npm wrote that"
+      + " version's files and nothing syncs them, so a crash just after the move can leave one empty; no helper of the"
+      + " owner places a folder",
+  },
+};
+
+/** A rule's files: src/, but the owner and the files {@link LEFT_OUT} names for it. */
+const outside = id => path => inSrc(path) && !Object.hasOwn(LEFT_OUT[id], path);
 
 /**
  * One owned built-in: `names` are dotted paths inside each of `modules` (`constants.O_NOFOLLOW`); without them every
- * value use of the module is the owner's. With `options`, reaching the names is free and only a call of one given any of
- * those options is the owner's. `covers` picks the files the rule reads, the owner aside.
+ * value use of the module is the owner's. With `options`, reaching the names is free and only a call with one of those
+ * options in its second argument is the owner's. `covers` picks the files the rule reads, the owner aside.
  */
 export const RULES = [
   {
@@ -79,7 +151,30 @@ export const RULES = [
     modules: FS,
     names: ["rename", "renameSync"],
     covers: inSrc,
-    message: "renames a file directly; use replaceFile, replaceFileSync, renameWithRetry or renameWithRetrySync from src/engine/file-replace.ts, which retry a file Windows holds for a moment",
+    message: "renames a file directly; use replaceFile or replaceFileSync from src/engine/file-replace.ts, which sync the new file to the disk first and retry a file Windows holds for a moment, or placeFileSync for a file another writer made",
+  },
+  {
+    id: "file-link",
+    owner: "src/engine/file-replace.ts",
+    modules: FS,
+    names: ["link", "linkSync"],
+    covers: outside("file-link"),
+    message: "links a file into place directly; use linkNewFileSync from src/engine/file-replace.ts, which syncs the new file to the disk before the link and removes it whatever fails",
+  },
+  {
+    id: "file-place",
+    owner: "src/engine/file-replace.ts",
+    modules: [FILE_REPLACE],
+    names: ["renameWithRetry", "renameWithRetrySync"],
+    covers: outside("file-place"),
+    message: "puts a file in place with renameWithRetry, which syncs nothing; write it with src/engine/file-replace.ts's replaceFile, replaceFileSync or linkNewFileSync, or place a file another writer made with placeFileSync, each of which syncs it first; a move of what this file did not just write goes in LEFT_OUT with its reason",
+  },
+  {
+    id: "unsynced-replace",
+    owner: "src/engine/storage/ledger-paths.ts",
+    modules: ["src/engine/file-replace/async"],
+    covers: path => inSrc(path) && path !== "src/engine/file-replace.ts",
+    message: "loads the private async file writer; use replaceFile from src/engine/file-replace.ts, which always syncs. The unsynced entry is only for src/engine/storage/ledger-paths.ts",
   },
   {
     id: "checkout-paths",
@@ -105,6 +200,26 @@ export const RULES = [
     options: ["maxRetries"],
     covers: inSrc,
     message: "gives rm maxRetries, which rm repeats at every level of the folder, so a file Windows holds a folder down stalls the removal for minutes; use removeWithRetry from src/engine/file-replace.ts, which counts its own tries",
+  },
+  {
+    id: "session-records",
+    owner: "src/runtime/session-records.ts",
+    modules: [LEDGER_PATHS],
+    names: ["writeLedgerFile", "openLedgerFile"],
+    covers: inSrc,
+    message: "writes a session record file itself; write it through its store in src/runtime/session-records.ts, whose disk form rerail scrub writes back from the same list of stores, adding the store there if it is new",
+  },
+  {
+    id: "held-files",
+    owner: "src/harness/pending/held-file.ts",
+    modules: [...FS, LEDGER_PATHS],
+    names: ["readFile", "readFileSync", "readLedgerFile"],
+    decodes: true,
+    covers: inHookCode,
+    exempt: new Map([
+      ["src/harness/hook-adapter.ts#foundLock", "reads the holder a session's lock file names, in <host>-locks/: a file a hook makes empty and fills, so text that does not parse is a holder not yet written, not damage"],
+    ]),
+    message: "parses a file's text itself; a file a hook keeps for its session (`<host>-pending/`) is read with readHeldFile or readHeldList from src/harness/pending/held-file.ts, which names a damaged one once, never by its text, and puts it right",
   },
 ].map(rule => ({ ...rule, names: rule.names?.map(name => name.split(".")) }));
 
@@ -174,12 +289,26 @@ function loadsValues(node) {
   return ts.isExportDeclaration(node) ? exportLoadsValues(node) : importLoadsValues(node.importClause);
 }
 
-/** The module an import, export or `import = require` declaration names, when it is one of `modules`. */
-function declaredModule(node, modules) {
+/**
+ * What `specifier` names from the file at `from`: a module of the repository by its path from the root with no
+ * extension (`../file-replace.js` from `src/engine/storage/a.ts` is `src/engine/file-replace`), anything else as written.
+ */
+function moduleNamed(specifier, from) {
+  return specifier.startsWith(".") ? posix.join(posix.dirname(from), specifier).replace(CODE, "") : specifier;
+}
+
+/** The watched module an import, export or `import = require` declaration names, as `watched` gives it. */
+function declaredModule(node, watched) {
   const specifier = ts.isImportEqualsDeclaration(node)
     ? (ts.isExternalModuleReference(node.moduleReference) ? node.moduleReference.expression : undefined)
     : node.moduleSpecifier;
-  return specifier !== undefined && ts.isStringLiteralLike(specifier) && modules.has(specifier.text) ? specifier.text : undefined;
+  return specifier !== undefined && ts.isStringLiteralLike(specifier) ? watched(specifier.text) : undefined;
+}
+
+/** A module as session-records names it: a relative import by its TypeScript source path, any other as written. */
+function specifierModule(specifier, importer) {
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) return specifier;
+  return posix.normalize(posix.join(posix.dirname(importer), specifier)).replace(/\.js$/u, ".ts");
 }
 
 const isImport = node => ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node);
@@ -242,6 +371,163 @@ const WRAPPERS = new Set([
   ts.SyntaxKind.TypeAssertionExpression,
 ]);
 
+/** The nodes that hold their own names: a function's parameters and the variables and functions of its body. */
+const SCOPES = new Set([
+  ts.SyntaxKind.SourceFile,
+  ts.SyntaxKind.FunctionDeclaration,
+  ts.SyntaxKind.FunctionExpression,
+  ts.SyntaxKind.ArrowFunction,
+  ts.SyntaxKind.MethodDeclaration,
+  ts.SyntaxKind.Constructor,
+  ts.SyntaxKind.GetAccessor,
+  ts.SyntaxKind.SetAccessor,
+]);
+
+/** The operators whose value holds an operand's text: `a ?? b`, `a || b`, `a + b`. */
+const TEXT_JOINS = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.PlusToken]);
+
+/** The string methods whose value holds the text they are called on. */
+const TEXT_METHODS = new Set(["trim", "trimStart", "trimEnd", "slice", "substring", "replace", "replaceAll", "toString"]);
+
+const isJsonParse = call => ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "parse"
+  && ts.isIdentifier(call.expression.expression) && call.expression.expression.text === "JSON";
+
+/** Adds each name a binding pattern binds to `names`. */
+function addBound(name, names) {
+  if (ts.isIdentifier(name)) names.add(name.text);
+  else for (const element of name.elements) if (!ts.isOmittedExpression(element)) addBound(element.name, names);
+}
+
+/** The names `scope` declares itself: its parameters, and the variables and functions of its body outside inner functions. */
+function declaredNames(scope) {
+  const names = new Set();
+  for (const parameter of scope.parameters ?? []) addBound(parameter.name, names);
+  const visit = (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name !== undefined) names.add(node.name.text);
+    if (ts.isVariableDeclaration(node)) addBound(node.name, names);
+    if (!SCOPES.has(node.kind)) ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(scope, visit);
+  return names;
+}
+
+/** A variable whose value is a function written there: `const f = () => ...`, `const f = function () {...}`. */
+const isFunctionVariable = node => ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined
+  && SCOPES.has(node.initializer.kind);
+
+/** The name `node` gives the function it declares: a function's or method's own, or the variable's it is the value of. */
+function ownName(node) {
+  if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.name !== undefined) return node.name.getText();
+  return isFunctionVariable(node) ? node.name.text : undefined;
+}
+
+/** The name of the function `node` is in, for an EXEMPT key; "" at a file's top level. */
+function functionName(node) {
+  for (let at = node.parent; at !== undefined; at = at.parent) {
+    const name = ownName(at);
+    if (name !== undefined) return name;
+  }
+  return "";
+}
+
+/** How {@link FileTexts#isFileText} reads a node of each kind but the wrappers, which it reads through. */
+const TEXT_OF = new Map([
+  [ts.SyntaxKind.Identifier, (texts, node) => texts.keys.has(texts.keyOf(node))],
+  [ts.SyntaxKind.CallExpression, (texts, node) => texts.isRead(node) || texts.isTextMethod(node)],
+  [ts.SyntaxKind.BinaryExpression, (texts, node) => TEXT_JOINS.has(node.operatorToken.kind) && texts.eitherIsFileText(node.left, node.right)],
+  [ts.SyntaxKind.ConditionalExpression, (texts, node) => texts.eitherIsFileText(node.whenTrue, node.whenFalse)],
+  [ts.SyntaxKind.TemplateExpression, (texts, node) => node.templateSpans.some(span => texts.isFileText(span.expression))],
+]);
+
+/**
+ * Which values of one file hold the text a file read returned, for the rules that refuse decoding it (`decodes`): a
+ * name is tracked in the function that declares it, so two functions' `text` are two names.
+ */
+class FileTexts {
+  constructor(walk, rules) {
+    this.walk = walk;
+    this.rules = rules;
+    /** @type {Map<ts.Node, Set<string>>} */
+    this.scopes = new Map();
+    /** @type {Set<string>} each tracked name as `<scope position>:<name>` */
+    this.keys = new Set();
+    /** @type {Map<string, ts.SignatureDeclaration>} the file's functions by name, whose parameters an argument reaches */
+    this.functions = new Map();
+  }
+
+  /** Finds every name holding a file's text, repeating until it finds no more: a use can come above its binding. */
+  bind() {
+    eachNode(this.walk.source, node => this.noteFunction(node));
+    for (let size = -1; size !== this.keys.size;) {
+      size = this.keys.size;
+      eachNode(this.walk.source, node => this.bindNode(node));
+    }
+  }
+
+  noteFunction(node) {
+    if (ts.isFunctionDeclaration(node) && node.name !== undefined) this.functions.set(node.name.text, node);
+    if (isFunctionVariable(node)) this.functions.set(node.name.text, node.initializer);
+  }
+
+  /** A variable given a file's text, an assignment of one, or a call of the file's own function handing one on. */
+  bindNode(node) {
+    if (ts.isVariableDeclaration(node)) this.bindValue(node.name, node.initializer);
+    else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) this.bindValue(node.left, node.right);
+    else if (ts.isCallExpression(node)) this.bindArguments(node);
+  }
+
+  /** `name` holding `value`; an argument past a function's last parameter has no name. */
+  bindValue(name, value) {
+    if (name === undefined || value === undefined) return;
+    if (ts.isIdentifier(name) && this.isFileText(value)) this.keys.add(this.keyOf(name));
+  }
+
+  /** Binds each argument to its parameter. A rest parameter holds a list of arguments, and no list is followed, `[text]` included. */
+  bindArguments(call) {
+    const target = ts.isIdentifier(call.expression) ? this.functions.get(call.expression.text) : undefined;
+    if (target === undefined) return;
+    call.arguments.forEach((argument, index) => {
+      const parameter = target.parameters[index];
+      if (parameter?.dotDotDotToken === undefined) this.bindValue(parameter?.name, argument);
+    });
+  }
+
+  /** A name as tracked: the position of the function (or file) that declares it, and the name. */
+  keyOf(name) {
+    for (let at = name.parent; at !== undefined; at = at.parent) {
+      if (SCOPES.has(at.kind) && this.namesOf(at).has(name.text)) return `${at.pos}:${name.text}`;
+    }
+    return `:${name.text}`;
+  }
+
+  namesOf(scope) {
+    if (!this.scopes.has(scope)) this.scopes.set(scope, declaredNames(scope));
+    return this.scopes.get(scope);
+  }
+
+  /** Whether `node` evaluates to text a file read returned, or text that holds it. */
+  isFileText(node) {
+    if (WRAPPERS.has(node.kind)) return this.isFileText(node.expression);
+    return TEXT_OF.get(node.kind)?.(this, node) ?? false;
+  }
+
+  eitherIsFileText(one, other) {
+    return this.isFileText(one) || this.isFileText(other);
+  }
+
+  /** A call that reads a file whole: a FileHandle's readFile, or a read name of a rule's module. */
+  isRead(call) {
+    if (ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "readFile") return true;
+    const reach = this.walk.resolve(call.expression);
+    return reach !== undefined && this.rules.some(rule => reaches(rule, reach));
+  }
+
+  isTextMethod(call) {
+    const callee = call.expression;
+    return ts.isPropertyAccessExpression(callee) && TEXT_METHODS.has(callee.name.text) && this.isFileText(callee.expression);
+  }
+}
+
 /** The checks {@link Walk#check} runs at a node of each kind, by method name, in this order. */
 const CHECKS = new Map([
   [ts.SyntaxKind.ImportDeclaration, ["checkBindings", "checkLoad"]],
@@ -255,7 +541,7 @@ const CHECKS = new Map([
   [ts.SyntaxKind.ExportSpecifier, ["checkLocalExport"]],
   [ts.SyntaxKind.ExportAssignment, ["checkExportAssignment"]],
   [ts.SyntaxKind.VariableStatement, ["checkExportedVariables"]],
-  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkOptions"]],
+  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkOptions", "checkDecode"]],
 ]);
 
 /** A file's walk: what each local name reaches inside a watched module, and every finding. */
@@ -263,8 +549,11 @@ class Walk {
   constructor(source, rules) {
     this.source = source;
     /** The rules on reaching a module or a name; {@link optionRules} are on the options a call of a name passes. */
-    this.rules = rules.filter(rule => rule.options === undefined);
+    this.rules = rules.filter(rule => rule.options === undefined && rule.decodes === undefined);
     this.optionRules = rules.filter(rule => rule.options !== undefined);
+    /** The rules on decoding a file's text ({@link FileTexts}). */
+    this.decodeRules = rules.filter(rule => rule.decodes === true);
+    this.texts = new FileTexts(this, this.decodeRules);
     this.modules = new Set(rules.flatMap(rule => rule.modules));
     /** @type {Map<string, { module: string, path: string[] }>} */
     this.bindings = new Map();
@@ -288,9 +577,17 @@ class Walk {
     for (const rule of this.rules) if (rule.names === undefined && reaches(rule, { module, path: [] })) this.report(node, rule);
   }
 
+  /** The watched module `specifier` names from this file, if it names one. */
+  watched(specifier) {
+    const module = moduleNamed(specifier, this.source.fileName);
+    if (module !== LEDGER_PATHS && this.modules.has(module)) return module;
+    return this.modules.has(LEDGER_PATHS) && specifierModule(specifier, this.source.fileName) === LEDGER_PATHS
+      ? LEDGER_PATHS : undefined;
+  }
+
   /** Whether `node` is a string naming a watched module. */
   namesModule(node) {
-    return ts.isStringLiteralLike(node) && this.modules.has(node.text);
+    return ts.isStringLiteralLike(node) && this.watched(node.text) !== undefined;
   }
 
   /** What `node` evaluates to inside a watched module, if the walk can tell. */
@@ -313,7 +610,7 @@ class Walk {
   /** The watched module a call loads by naming it as an argument (`require`, `import()`, `process.getBuiltinModule`). */
   loaded(call) {
     const named = call.arguments.find(argument => this.namesModule(argument));
-    return named === undefined ? undefined : { module: named.text, path: [] };
+    return named === undefined ? undefined : { module: this.watched(named.text), path: [] };
   }
 
   /** What a variable's value reaches inside a watched module, if it has one the walk can tell. */
@@ -332,6 +629,7 @@ class Walk {
       size = this.bindings.size;
       eachNode(this.source, node => this.bindDeclaration(node, ignore));
     }
+    if (this.decodeRules.length > 0) this.texts.bind();
   }
 
   /** Binds what an import, `import = require` or variable declaration names, calling `seen` with each binding. */
@@ -342,7 +640,7 @@ class Walk {
   /** Each name an import, `import = require` or variable binds to a watched module, with what it reaches there. */
   declared(node) {
     if (ts.isVariableDeclaration(node)) return this.initialized(node);
-    const module = isImport(node) ? declaredModule(node, this.modules) : undefined;
+    const module = isImport(node) ? declaredModule(node, specifier => this.watched(specifier)) : undefined;
     return module === undefined ? [] : importBindings(node).map(([name, path]) => [name, { module, path }]);
   }
 
@@ -390,7 +688,7 @@ class Walk {
 
   /** An import, export or `import = require` that loads a watched module as a value, and what an export hands on. */
   checkLoad(node) {
-    const module = declaredModule(node, this.modules);
+    const module = declaredModule(node, specifier => this.watched(specifier));
     if (module === undefined || !loadsValues(node)) return;
     this.reportLoad(node, module);
     if (ts.isExportDeclaration(node)) this.checkReexport(node, module);
@@ -404,7 +702,7 @@ class Walk {
   /** A watched module named as an argument of any call loads it, reported at the statement the call is in. */
   checkLoadingArgument(node) {
     if (!this.namesModule(node) || !isArgument(node)) return;
-    this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, node.text);
+    this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, this.watched(node.text));
   }
 
   /** A member read of an owned name: `fs.rename`, `fs["rename"]`, `fs.promises.rename`. */
@@ -440,6 +738,19 @@ class Walk {
     }
   }
 
+  /** A `JSON.parse` of a file's text, outside the functions a decoding rule exempts. */
+  checkDecode(call) {
+    if (!this.parsesFileText(call)) return;
+    const at = `${this.source.fileName}#${functionName(call)}`;
+    for (const rule of this.decodeRules) if (rule.exempt?.has(at) !== true) this.report(call, rule);
+  }
+
+  /** Whether `call` is a `JSON.parse` of a file's text, in a file a rule on decoding covers. */
+  parsesFileText(call) {
+    const [text] = call.arguments;
+    return this.decodeRules.length > 0 && isJsonParse(call) && text !== undefined && this.texts.isFileText(text);
+  }
+
   /** A call that names its program without a folder, reported as program-path under each rule with `programPath`. */
   checkProgram(call) {
     if (!startsBareProgram(call)) return;
@@ -468,9 +779,55 @@ export function ownedBuiltinProblems(files, rules = RULES) {
   return problems;
 }
 
+/** The module that makes each store of a session's records, the list of them `rerail scrub` reads, and its maker. */
+const RECORDS_OWNER = RULES.find(rule => rule.id === "session-records").owner;
+const STORE_LIST = "SESSION_RECORD_STORES";
+const STORE_MAKER = "listed";
+const UNLISTED_MESSAGE = `makes a store through ${STORE_MAKER}() that ${STORE_LIST} does not name, so a writer takes the store while rerail scrub never reads its files; make it the whole value of a const and name that const in ${STORE_LIST}`;
+
+/** The names the array that is `STORE_LIST`'s value holds, when `node` declares it. */
+function storeListNames(node) {
+  const isList = ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === STORE_LIST;
+  const array = isList ? node.initializer : undefined;
+  if (array === undefined || !ts.isArrayLiteralExpression(array)) return [];
+  return array.elements.filter(element => ts.isIdentifier(element)).map(element => element.text);
+}
+
+/** The `const` whose whole value is the call of `maker`, an identifier: its name, or undefined. */
+function madeStoreName(maker) {
+  const call = maker.parent;
+  if (!ts.isCallExpression(call) || call.expression !== maker) return undefined;
+  const declaration = call.parent;
+  return ts.isVariableDeclaration(declaration) && declaration.initializer === call && ts.isIdentifier(declaration.name) ? declaration.name.text : undefined;
+}
+
+/** Whether `node` names `STORE_MAKER` where it is used, not where it is declared. */
+const usesMaker = node => ts.isIdentifier(node) && node.text === STORE_MAKER && !(ts.isFunctionDeclaration(node.parent) && node.parent.name === node);
+
+/**
+ * Each use of `STORE_MAKER` in the records module that makes no store `STORE_LIST` names, as `{ path, line, rule,
+ * message }`: a store its call makes that the list leaves out, a call that is not the whole value of a `const`, which
+ * the list cannot name, and the maker handed on rather than called. A store the maker brands is one every writer of a
+ * session's records takes, and `rerail scrub` reads only the stores the list names.
+ */
+export function unlistedStoreProblems(files) {
+  const owner = files.find(file => file.path === RECORDS_OWNER);
+  if (owner === undefined) return [];
+  const source = parseSource(owner.path, owner.text);
+  const listed = new Set();
+  eachNode(source, node => storeListNames(node).forEach(name => listed.add(name)));
+  const problems = [];
+  eachNode(source, node => {
+    if (usesMaker(node) && !listed.has(madeStoreName(node))) {
+      problems.push({ path: owner.path, line: lineOf(source, node), rule: "session-records", message: UNLISTED_MESSAGE });
+    }
+  });
+  return problems;
+}
+
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const files = codeFiles(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."), "src");
-  const problems = ownedBuiltinProblems(files);
+  const problems = [...ownedBuiltinProblems(files), ...unlistedStoreProblems(files)];
   for (const { path, line, rule, message } of problems) console.error(`${path}:${line}: [${rule}] ${message}`);
   console.log(problems.length === 0
     ? `check-owned-builtins: ${files.length} files reach ${RULES.map(rule => rule.id).join(", ")} only through their owners`

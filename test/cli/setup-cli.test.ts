@@ -14,6 +14,11 @@ const daemonRun = vi.hoisted(() => ({
   found: undefined as undefined | DaemonLookup | Error,
   replace: undefined as undefined | ((control: { packageRoot: string }, options: DaemonLaunchOptions) => Promise<{ started: boolean; daemon: { state: DaemonState; health: DaemonHealth } }>),
 }));
+/** Every page set-up asked the daemon to open, with the home it named, and what the daemon answers. */
+const daemonOpen = vi.hoisted(() => ({
+  asked: [] as Array<{ page: string; home: string }>,
+  answer: { opening: "system-browser" } as { opening: "system-browser" | "none" | "unanswered"; reason?: string },
+}));
 vi.mock("../../src/runtime/daemon-control.js", async () => {
   const actual = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
   return {
@@ -41,14 +46,19 @@ vi.mock("../../src/runtime/daemon-control.js", async () => {
       // Set-up reads the started daemon's state alone and passes its health on unread.
       return { started: true, daemon: { state, health: found.status === "running" ? found.health : undefined } };
     },
+    openDashboardThroughDaemon: async (page: string, home: string) => {
+      daemonOpen.asked.push({ page, home });
+      return daemonOpen.answer;
+    },
   };
 });
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { CONSENT_FILE, cleanupCommand, runInstallCommand, setupEnvironment, type SetupContext } from "../../src/cli/setup-cli.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
+import { holdHomeAsDaemon } from "../support/processes/home-lock.js";
 import {
   CLAUDE_STATUS_DATABASE_FILE,
   CURRENT_LINK,
@@ -56,6 +66,7 @@ import {
   LAUNCHER_PATH_FILE,
   launcherPathMarker,
   ManagedUpdater,
+  registrationRoot as packageRegistrationRoot,
   SEEN_AGENTS_FILE,
   UPDATE_CHECK_FILE,
   UPDATE_LOCK_DIR,
@@ -64,13 +75,16 @@ import {
 } from "../../src/setup/index.js";
 import { ACTIVE_PROFILE_FILE, DEVICE_SECRETS_DIR, PROFILES_DIR } from "../../src/activation/index.js";
 import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
-import { INSTALLED_PACKS_DIR, LOCKS_DIR, openRerailDatabase, RERAIL_DATABASE_FILE, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
+import { INSTALLED_PACKS_DIR, LOCKS_DIR, openRerailDatabase, RERAIL_DATABASE_FILE, RR_CHILDREN_FOLDER, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
+import { CURSOR_CLOUD_MARKER } from "../../src/hosts/cursor/index.js";
 import {
   AUTOSTART_CLAIM_FILE,
   DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
+  DaemonStillStartingError,
   START_LOCK_DIR,
+  WAITED_START_FAILED_FILE,
   type DaemonHealth,
   type DaemonLaunchOptions,
   type DaemonLookup,
@@ -79,7 +93,7 @@ import {
 import { POSIX_MODES } from "../support/platform/file-mode.js";
 import { stubUserHome } from "../support/user-home.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
-import { installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
+import { installPackDirectory, thirdPartyPack, withOlderTokenRule } from "../support/installed-packs.js";
 import { fixturesPath } from "../support/oracles.js";
 
 const temporaryDirectories: string[] = [];
@@ -143,7 +157,7 @@ function recordCheckouts(home: string, checkouts: readonly string[]): void {
   const database = openRerailDatabase(join(home, "rerail.sqlite"));
   try {
     database.$client.exec("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0)");
-    const insert = database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES (?, 'repo', ?, 0, 0)");
+    const insert = database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES (?, 'repo', ?, 0, 0, 1)");
     checkouts.forEach((path, index) => insert.run(path, `clone-${index}`));
   } finally {
     database.$client.close();
@@ -202,7 +216,7 @@ describe("rerail install --root", () => {
     expect(existsSync(context.home)).toBe(false);
   });
 
-  it("backs up rules and history on uninstall, and keeps them when only one coding agent is removed", async () => {
+  it("keeps rules and history in the Rerail home on the uninstall that keeps the data, and when only one coding agent is removed", async () => {
     const { context, hostConfigHome, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
     const files = { "rerail.sqlite": "rules and history", "rerail.sqlite-wal": "wal" };
@@ -211,39 +225,149 @@ describe("rerail install --root", () => {
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code", "--remove"], context);
     for (const name of Object.keys(files)) expect(existsSync(join(context.home, name))).toBe(true);
 
-    await runInstallCommand(["--root", packageRoot, "--remove"], context);
-    const backups = (await readdir(hostConfigHome)).filter(name => name.startsWith(".rerail-clean-"));
-    expect(backups).toEqual([expect.stringMatching(/^\.rerail-clean-\d{8}$/u)]);
-    for (const [name, text] of Object.entries(files)) {
-      expect(existsSync(join(context.home, name))).toBe(false);
-      expect(await readFile(join(hostConfigHome, backups[0]!, "rerail-home", name), "utf8")).toBe(text);
-    }
-
-    // A second uninstall the same day, after installing again, never overwrites the first backup.
-    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
-    await writeFile(join(context.home, "rerail.sqlite"), "later");
-    await runInstallCommand(["--root", packageRoot, "--remove"], context);
-    const later = (await readdir(hostConfigHome)).filter(name => /^\.rerail-clean-\d{8}-\d{6}$/u.test(name));
-    expect(later).toHaveLength(1);
-    expect(await readFile(join(hostConfigHome, later[0]!, "rerail-home", "rerail.sqlite"), "utf8")).toBe("later");
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--keep-data"], context)).toBe(0);
+    for (const [name, text] of Object.entries(files)) expect(await readFile(join(context.home, name), "utf8")).toBe(text);
+    // Nothing is moved aside: set-up run again opens the data where it is.
+    expect((await readdir(hostConfigHome)).filter(name => name.startsWith(".rerail-clean-"))).toEqual([]);
   });
 
-  it("backs up every file a running daemon leaves once it has stopped and checkpointed its write-ahead log", async () => {
-    const { context, hostConfigHome, packageRoot } = await fixture();
+  it("says where the kept data is, what brings it back and what deletes it, as the daemon's stop left the home", async () => {
+    const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
-    const files = { "rerail.sqlite": "rules and history", "rerail.sqlite-wal": "wal", "rerail.sqlite-shm": "shm" };
-    for (const [name, text] of Object.entries(files)) await writeFile(join(context.home, name), text);
+    for (const name of ["rerail.sqlite", "rerail.sqlite-wal", "rerail.sqlite-shm", "consent.json"]) await writeFile(join(context.home, name), name);
     // SQLite deletes the sidecars when the daemon's last connection closes.
     daemonStop.beforeStopped = async home => {
       await rm(join(home, "rerail.sqlite-wal"));
       await rm(join(home, "rerail.sqlite-shm"));
     };
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
 
-    expect(await runInstallCommand(["--root", packageRoot, "--remove"], context)).toBe(0);
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--keep-data"], context)).toBe(0);
 
-    const [backup] = (await readdir(hostConfigHome)).filter(name => name.startsWith(".rerail-clean-"));
-    expect(await readdir(join(hostConfigHome, backup!, "rerail-home"))).toEqual(["rerail.sqlite"]);
-    expect((await readdir(context.home)).filter(name => name.includes(".sqlite"))).toEqual([]);
+    const text = output.mock.calls.join("");
+    expect(text.slice(text.indexOf(`Kept your data in ${context.home}`))).toBe([
+      `Kept your data in ${context.home}:`,
+      "  rerail.sqlite: the rules kept on this computer and every repository's history",
+      "  coding-agents.json, consent.json, locks: Rerail's settings, logs and records",
+      "Each repository's session ledgers stay in its .rerail/sessions folder.",
+      "To get your data back, set Rerail up again: npx @neralabs/rerail setup",
+      "To delete it instead: npx @neralabs/rerail install --remove --delete-data",
+      "",
+    ].join("\n"));
+    expect(text).not.toContain("Nobody to ask");
+  });
+
+  it("asks at a terminal, before anything changes, and does what the person answers", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    const settingsPath = join(hostConfigHome, ".claude", "settings.json");
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const asked: string[] = [];
+    const listed: Array<readonly string[]> = [];
+    const answering = (answer: "keep" | "delete" | undefined): SetupContext => ({
+      ...context,
+      askUninstall: async (home, deletes) => {
+        asked.push(home);
+        // Asked before the coding agents are disconnected, with what removing everything would delete.
+        expect(await readFile(settingsPath, "utf8")).toContain("rerail");
+        listed.push(deletes());
+        return answer;
+      },
+    });
+
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    await writeFile(join(context.home, "rerail.sqlite"), "rules and history");
+    expect(await runInstallCommand(["--root", packageRoot, "--remove"], answering("keep"))).toBe(0);
+    expect(await readFile(join(context.home, "rerail.sqlite"), "utf8")).toBe("rules and history");
+    expect(existsSync(context.updater.currentLink)).toBe(false);
+
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    expect(await runInstallCommand(["--root", packageRoot, "--remove"], answering("delete"))).toBe(0);
+    expect(existsSync(context.home)).toBe(false);
+    expect(asked).toEqual([context.home, context.home]);
+    for (const deletes of listed) {
+      expect(deletes).toContain(`${join(context.home, "rerail.sqlite")} (rules and every repository's history)`);
+      expect(deletes.at(-1)).toBe(`${context.home} (the Rerail home, with Rerail's settings, logs and records)`);
+    }
+  });
+
+  it("changes nothing when the person cancels the question", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    await writeFile(join(context.home, "rerail.sqlite"), "rules and history");
+    const settingsPath = join(hostConfigHome, ".claude", "settings.json");
+    const settings = await readFile(settingsPath, "utf8");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove"], { ...context, askUninstall: async () => undefined })).toBe(1);
+
+    expect(output.mock.calls.join("")).toBe("Nothing changed: Rerail is still installed.\n");
+    expect(await readFile(settingsPath, "utf8")).toBe(settings);
+    expect(existsSync(context.updater.currentLink)).toBe(true);
+    expect(await readFile(join(context.home, "rerail.sqlite"), "utf8")).toBe("rules and history");
+  });
+
+  it.each([
+    [["--remove", "--keep-data"], true],
+    [["--remove", "--delete-data"], false],
+    [["--remove", "--dry-run"], true],
+  ] as const)("asks nothing when %j gives the answer or changes nothing", async (args, kept) => {
+    const { context, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    await writeFile(join(context.home, "rerail.sqlite"), "rules and history");
+    const askUninstall = vi.fn(async () => "delete" as const);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, ...args], { ...context, askUninstall })).toBe(0);
+
+    expect(askUninstall).not.toHaveBeenCalled();
+    expect(existsSync(join(context.home, "rerail.sqlite"))).toBe(kept);
+    const dryRun = "A dry run asks nothing, so this one shows the uninstall that keeps your data; add --delete-data to see what removing everything deletes.\n";
+    expect(output.mock.calls.join("").includes(dryRun)).toBe((args as readonly string[]).includes("--dry-run"));
+  });
+
+  it("keeps the data, and says so first, where nobody can be asked and no flag answers", async () => {
+    const { context, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    await writeFile(join(context.home, "rerail.sqlite"), "rules and history");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove"], { ...context, askUninstall: null })).toBe(0);
+
+    expect(await readFile(join(context.home, "rerail.sqlite"), "utf8")).toBe("rules and history");
+    expect(output.mock.calls[0]?.[0]).toBe("Nobody to ask at a terminal, and neither --keep-data nor --delete-data given: the uninstall keeps your data. Run it with --delete-data to remove everything.\n");
+    expect(output.mock.calls.join("")).toContain(`Kept your data in ${context.home}:\n`);
+  });
+
+  it("refuses --keep-data with --delete-data, and either without --remove, before changing anything", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const settingsPath = join(hostConfigHome, ".claude", "settings.json");
+    const settings = await readFile(settingsPath, "utf8");
+
+    await expect(runInstallCommand(["--root", packageRoot, "--remove", "--keep-data", "--delete-data"], context)).rejects.toThrow("install --keep-data and --delete-data answer one question: give one of them");
+    await expect(runInstallCommand(["--root", packageRoot, "--keep-data"], context)).rejects.toThrow("install --keep-data goes with --remove");
+
+    expect(await readFile(settingsPath, "utf8")).toBe(settings);
+  });
+
+  // The kept data's own line says to delete it with npx once the `rerail` command is gone: that uninstall runs from a
+  // package outside the Rerail home, finds no installation, and deletes what the first one kept.
+  it("deletes the kept data with the command its line names, run from another package once Rerail is uninstalled", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    await writeFile(join(context.home, "rerail.sqlite"), "rules and history");
+    await writeFile(join(context.home, "consent.json"), "{}");
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--keep-data"], context)).toBe(0);
+    expect(existsSync(join(context.home, "rerail.sqlite"))).toBe(true);
+
+    const npxPackage = join(dirname(hostConfigHome), "npx", "node_modules", "@neralabs", "rerail");
+    await mkdir(npxPackage, { recursive: true });
+    const npx: SetupContext = { home: context.home, packageRoot: npxPackage, updater: new ManagedUpdater({ home: context.home, packageRoot: npxPackage, packageVersion: "1.0.0" }) };
+    expect(await runInstallCommand(["--remove", "--delete-data"], npx)).toBe(0);
+
+    expect(existsSync(context.home)).toBe(false);
   });
 
   // A record naming a live process that is not the home's daemon was removed, and nothing ran: no daemon was running.
@@ -254,14 +378,14 @@ describe("rerail install --root", () => {
     ["not-running", "The Rerail daemon was not running.\n"],
     ["not-daemon", "The Rerail daemon was not running.\n"],
     ["record-changed", undefined],
-  ] as const)("says what its stop came to before it backs up or deletes the data (%s)", async (result, line) => {
+  ] as const)("says what its stop came to before it keeps or deletes the data (%s)", async (result, line) => {
     const { context, packageRoot } = await fixture();
     const { STOP_ANSWERS } = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
     daemonStop.beforeStopped = async () => undefined;
     daemonStop.result = result;
     const lines = ["Stopped the Rerail daemon.\n", "The Rerail daemon was not running.\n", STOP_ANSWERS["record-changed"]];
     const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    for (const remove of [["--remove"], ["--remove", "--delete-data"]]) {
+    for (const remove of [["--remove", "--keep-data"], ["--remove", "--delete-data"]]) {
       await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
       output.mockClear();
       expect(await runInstallCommand(["--root", packageRoot, ...remove], context)).toBe(0);
@@ -277,7 +401,7 @@ describe("rerail install --root", () => {
     const { MACHINE_WITHOUT_ENGINE } = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
     daemonStop.beforeStopped = async () => undefined;
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    for (const remove of [["--remove"], ["--remove", "--delete-data"]]) {
+    for (const remove of [["--remove", "--keep-data"], ["--remove", "--delete-data"]]) {
       await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
       daemonStop.machines.length = 0;
       expect(await runInstallCommand(["--root", packageRoot, ...remove], context)).toBe(0);
@@ -321,15 +445,17 @@ describe("rerail install --root", () => {
     await writeFile(`${store}-wal`, "cached");
     await writeFile(`${store}.collection.lock`, "");
     // The engine's segments, in folders beside the store.
-    const segments = [".frames", ".memo", ".objects"].map(suffix => `${store}${suffix}`);
+    const segments = [".frames", ".memo", ".objects", ".atoms", ".facts", ".files.cookies"].map(suffix => `${store}${suffix}`);
     for (const folder of segments) {
       await mkdir(folder);
       await writeFile(join(folder, "1.seg"), "cached");
     }
+    // The file observer's own store.
+    await writeFile(`${store}.files`, "observed");
     await writeFile(join(dirname(store), "beside.txt"), "not Rerail's to delete");
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", store);
     const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const deleted = [join(plain, ".rerail"), join(linked, ".rerail", "sessions"), backup, cache, store, `${store}-wal`, `${store}.collection.lock`, ...segments];
+    const deleted = [join(plain, ".rerail"), join(linked, ".rerail", "sessions"), backup, cache, store, `${store}-wal`, `${store}.collection.lock`, `${store}.files`, ...segments];
 
     expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
     expect(output.mock.calls.join("")).toContain(`Would delete ${join(plain, ".rerail", "sessions")}`);
@@ -391,12 +517,118 @@ describe("rerail install --root", () => {
     expect(text).not.toContain("delete it if you will not install Rerail again");
   });
 
-  it("deletes the pack verdicts a catalog read keeps and the remote sink's files with --delete-data, then the home", async () => {
+  it("deletes the coding agents' recovery records in ~/.rerail with --delete-data when the Rerail home is elsewhere, then ~/.rerail", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const shared = join(hostConfigHome, ".rerail");
+    const records = join(shared, CLAUDE_STATUS_DATABASE_FILE);
+    // Set-up keeps them in `~/.rerail` whatever the Rerail home, so set-up with another home still finds them.
+    expect(existsSync(records)).toBe(true);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+    expect(output.mock.calls.join("")).toContain(`Would delete ${records} (the coding agents' recovery records).`);
+    expect(existsSync(records)).toBe(true);
+    output.mockClear();
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(output.mock.calls.join("")).toContain(`Deleted ${records} (the coding agents' recovery records).`);
+    expect(existsSync(shared)).toBe(false);
+    expect(existsSync(context.home)).toBe(false);
+  });
+
+  it("keeps another Rerail home's recovery records in ~/.rerail with --delete-data, and says so", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    // `~/.rerail` is another Rerail home: its own uninstall reads the records, and its history is not this one's.
+    const shared = join(hostConfigHome, ".rerail");
+    const records = join(shared, CLAUDE_STATUS_DATABASE_FILE);
+    await writeFile(join(shared, RERAIL_DATABASE_FILE), "another home's history");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const kept = `Kept ${records} (the coding agents' recovery records): ${shared} is another Rerail home, whose uninstall reads them.`;
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+    expect(output.mock.calls.join("")).toContain(kept);
+    output.mockClear();
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(output.mock.calls.join("")).toContain(kept);
+    expect((await readdir(shared)).sort()).toEqual([CLAUDE_STATUS_DATABASE_FILE, RERAIL_DATABASE_FILE]);
+    expect(await readFile(join(shared, RERAIL_DATABASE_FILE), "utf8")).toBe("another home's history");
+  });
+
+  it("deletes only the recovery records' own files in ~/.rerail with --delete-data when the Rerail home is elsewhere", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const shared = join(hostConfigHome, ".rerail");
+    await writeFile(join(shared, `${CLAUDE_STATUS_DATABASE_FILE}.bak`), "the person's copy");
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(await readdir(shared)).toEqual([`${CLAUDE_STATUS_DATABASE_FILE}.bak`]);
+  });
+
+  it.skipIf(process.platform === "win32")("names the recovery records once with --delete-data when RERAIL_HOME is a link to ~/.rerail", async () => {
+    const { hostConfigHome, packageRoot } = await fixture();
+    const shared = join(hostConfigHome, ".rerail");
+    await mkdir(shared);
+    const home = join(dirname(hostConfigHome), "home-link");
+    await symlink(shared, home);
+    const context: SetupContext = { home, packageRoot, updater: new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0" }) };
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+
+    // Each file once, by the home's own path: none again by the path the link leads to.
+    const planned = output.mock.calls.join("");
+    expect(planned.split(`Would delete ${join(home, CLAUDE_STATUS_DATABASE_FILE)} `)).toHaveLength(2);
+    expect(planned).not.toContain(`Would delete ${join(shared, CLAUDE_STATUS_DATABASE_FILE)}`);
+  });
+
+  it.skipIf(process.platform === "win32")("follows no ~/.rerail link with --delete-data when the Rerail home is elsewhere", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    const target = join(dirname(hostConfigHome), "linked-rerail");
+    await mkdir(target);
+    await symlink(target, join(hostConfigHome, ".rerail"));
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    expect(existsSync(join(target, CLAUDE_STATUS_DATABASE_FILE))).toBe(true);
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(await readlink(join(hostConfigHome, ".rerail"))).toBe(target);
+    expect(existsSync(join(target, CLAUDE_STATUS_DATABASE_FILE))).toBe(true);
+  });
+
+  it("names the recovery records once with --delete-data when the Rerail home is ~/.rerail", async () => {
+    const { hostConfigHome, packageRoot } = await fixture();
+    const home = join(hostConfigHome, ".rerail");
+    const context: SetupContext = { home, packageRoot, updater: new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0" }) };
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const records = join(home, CLAUDE_STATUS_DATABASE_FILE);
+    expect(existsSync(records)).toBe(true);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+    expect(output.mock.calls.join("").split(`Would delete ${records} `)).toHaveLength(2);
+    output.mockClear();
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(output.mock.calls.join("").split(`Deleted ${records} `)).toHaveLength(2);
+    expect(existsSync(home)).toBe(false);
+  });
+
+  it("deletes the pack verdicts a catalog read keeps, the .rerail rule sets turned off for their budget and the remote sink's files with --delete-data, then the home", async () => {
     const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
     // By the names on disk: what every command that reads the rule packs writes, and what `rerail remote add` and the
     // daemon's sender write, a token included.
-    const written = ["pack-compile-checks.json", "remote.json", "machine-id", "remote-outbox.sqlite", "remote-outbox.sqlite-wal"];
+    const written = ["pack-compile-checks.json", "rr-budget-stops.json", "remote.json", "machine-id", "remote-outbox.sqlite", "remote-outbox.sqlite-wal"];
     for (const name of written) await writeFile(join(context.home, name), "");
     await mkdir(join(context.home, "remote-tokens"));
     await writeFile(join(context.home, "remote-tokens", "acme"), "token");
@@ -429,6 +661,12 @@ describe("rerail install --root", () => {
     expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
     expect(output.mock.calls.join("")).toContain(`Would keep ${context.home}, which also holds files that are not Rerail's.`);
     expect(output.mock.calls.join("")).not.toContain(`Would delete ${bin} `);
+    // The terminal's confirmation of removing everything says the same: Rerail's files go, the home stays.
+    let listed: readonly string[] = [];
+    const cancelling: SetupContext = { ...context, askUninstall: async (_home, deletes) => { listed = deletes(); return undefined; } };
+    expect(await runInstallCommand(["--root", packageRoot, "--remove"], cancelling)).toBe(1);
+    expect(listed.at(-1)).toBe(`Rerail's settings, logs and records in ${context.home}, which also holds files that are not Rerail's: those stay`);
+    expect(listed.some(each => each.startsWith(`${context.home} (`))).toBe(false);
     output.mockClear();
 
     expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
@@ -477,7 +715,7 @@ describe("rerail install --root", () => {
     expect(existsSync(ledgers)).toBe(true);
   });
 
-  it("backs up without --delete-data, leaving earlier backups and the checkouts' session ledgers", async () => {
+  it("keeps the data with --keep-data, the checkouts' session ledgers and the backups an earlier release's uninstall made, naming those", async () => {
     const { context, hostConfigHome, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
     const checkout = join(dirname(hostConfigHome), "repo");
@@ -485,25 +723,26 @@ describe("rerail install --root", () => {
     recordCheckouts(context.home, [checkout]);
     const earlier = join(hostConfigHome, ".rerail-clean-20260101");
     await mkdir(join(earlier, "rerail-home"), { recursive: true });
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
 
-    expect(await runInstallCommand(["--root", packageRoot, "--remove"], context)).toBe(0);
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--keep-data"], context)).toBe(0);
 
     expect(existsSync(join(checkout, ".rerail", "sessions"))).toBe(true);
     expect(existsSync(earlier)).toBe(true);
-    const [backup] = (await readdir(hostConfigHome)).filter(name => name.startsWith(".rerail-clean-") && name !== basename(earlier));
-    expect(await readdir(join(hostConfigHome, backup!, "rerail-home"))).toEqual(["rerail.sqlite"]);
-    expect(existsSync(join(context.home, "rerail.sqlite"))).toBe(false);
+    expect((await readdir(hostConfigHome)).filter(name => name.startsWith(".rerail-clean-"))).toEqual([basename(earlier)]);
+    expect(existsSync(join(context.home, "rerail.sqlite"))).toBe(true);
+    expect(output.mock.calls.join("")).toContain(`Also kept ${earlier}: rules and history an uninstall before this release moved there.\n`);
   });
 
-  it("refuses --delete-data short of the whole uninstall, before changing anything", async () => {
+  it.each(["--delete-data", "--keep-data"])("refuses %s short of the whole uninstall, before changing anything", async (flag) => {
     const { context, hostConfigHome, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
     await writeFile(join(context.home, "rerail.sqlite"), "rules and history");
     const settingsPath = join(hostConfigHome, ".claude", "settings.json");
     const settings = await readFile(settingsPath, "utf8");
 
-    await expect(runInstallCommand(["--root", packageRoot, "--delete-data"], context)).rejects.toThrow("--delete-data");
-    await expect(runInstallCommand(["--root", packageRoot, "--remove", "--agents", "claude-code", "--delete-data"], context)).rejects.toThrow("--delete-data");
+    await expect(runInstallCommand(["--root", packageRoot, flag], context)).rejects.toThrow(`install ${flag} goes with --remove`);
+    await expect(runInstallCommand(["--root", packageRoot, "--remove", "--agents", "claude-code", flag], context)).rejects.toThrow(`install ${flag} `);
 
     expect(await readFile(settingsPath, "utf8")).toBe(settings);
     expect(await readFile(join(context.home, "rerail.sqlite"), "utf8")).toBe("rules and history");
@@ -537,7 +776,7 @@ describe("rerail install --root", () => {
     expect(text).toContain(`Removed ${dirname(updater.launcherPath)} (the rerail command).`);
     expect(text).toContain(`Removed ${cache} (the cache).`);
     // A home only Rerail uses, activated or not, may go as a whole.
-    expect(text).toContain(`Kept ${context.home}: active-profile, coding-agents.json, consent.json, daemon.json.4242.tmp, device-secrets, locks, profiles, rules.json (Rerail's settings, logs and records; delete it if you will not install Rerail again).`);
+    expect(text).toContain(`Kept your data in ${context.home}:\n  active-profile, coding-agents.json, consent.json, daemon.json.4242.tmp, device-secrets, locks, profiles, rules.json: Rerail's settings, logs and records\n`);
   });
 
   it("deletes only Rerail's own files from a Rerail home shared with other files, and says what it kept", async () => {
@@ -582,8 +821,8 @@ describe("rerail install --root", () => {
     expect(text).toContain(`Kept ${bin} (the rerail command): it holds files that are not Rerail's: deploy.`);
     expect(text).toContain(`Kept ${updater.versionsRoot} (the installed versions): it holds files that are not Rerail's: notes.`);
     // Never "delete it" for a home that holds the person's own files.
-    expect(text).toContain(`Kept ${context.home}, which also holds files that are not Rerail's. Rerail's settings, logs and records in it: coding-agents.json, locks; delete those if you will not install Rerail again.`);
-    expect(text).not.toContain("delete it if you will not install Rerail again");
+    // Rerail's files alone, never the folder that holds the person's own.
+    expect(text).toContain(`Kept your data in ${context.home}, which also holds files that are not Rerail's:\n  coding-agents.json, locks: Rerail's settings, logs and records\n`);
   });
 
   it("removes the cache a daemon Windows ended still names, once no Rerail engine pipe is left on the machine", async () => {
@@ -610,7 +849,7 @@ describe("rerail install --root", () => {
     expect(await runInstallCommand(["--root", packageRoot, "--remove"], context)).toBe(0);
 
     const text = output.mock.calls.join("");
-    expect(text).toContain(`Kept ${context.home}: access-token, coding-agents.json, daemon.log, locks (Rerail's settings, logs and records; delete it if you will not install Rerail again).`);
+    expect(text).toContain(`Kept your data in ${context.home}:\n  access-token, coding-agents.json, daemon.log, locks: Rerail's settings, logs and records\n`);
     expect(text).not.toContain("not Rerail's");
   });
 
@@ -626,6 +865,20 @@ describe("rerail install --root", () => {
 
     expect(existsSync(status)).toBe(false);
     expect(output.mock.calls.join("")).toContain(`Removed ${status} (the Claude Code status lines).`);
+  });
+
+  // Every Cursor hook of the home reads the mark: left behind, it would put the next install's Cursor hooks in cloud mode.
+  it("removes the mark rerail start --cursor-cloud left, so Cursor's hooks no longer run in cloud mode", async () => {
+    const { context, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "cursor"], context);
+    const marker = join(context.home, CURSOR_CLOUD_MARKER);
+    await writeFile(marker, "{}\n");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove"], context)).toBe(0);
+
+    expect(existsSync(marker)).toBe(false);
+    expect(output.mock.calls.join("")).toContain(`Removed ${marker} (the mark rerail start --cursor-cloud left for Cursor's hooks).`);
   });
 
   it("removes only the status lines from a status lines folder that holds files that are not Rerail's", async () => {
@@ -646,11 +899,12 @@ describe("rerail install --root", () => {
   it("counts every name a Rerail writer gives an entry in its home as Rerail's, and what a write cut short leaves beside it", async () => {
     const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
-    const folders = [PROFILES_DIR, DEVICE_SECRETS_DIR, LOCKS_DIR, START_LOCK_DIR, UPDATE_LOCK_DIR, VERSIONS_DIR, INSTALLED_PACKS_DIR, LAUNCHER_DIR];
+    const folders = [PROFILES_DIR, DEVICE_SECRETS_DIR, LOCKS_DIR, START_LOCK_DIR, UPDATE_LOCK_DIR, VERSIONS_DIR, INSTALLED_PACKS_DIR, LAUNCHER_DIR, RR_CHILDREN_FOLDER];
     const files = [
       CONSENT_FILE, SEEN_AGENTS_FILE, LAUNCHER_PATH_FILE, DAEMON_STATE_FILE, DAEMON_PORT_FILE, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, AUTOSTART_CLAIM_FILE,
       RULES_DUMP_FILE, ACTIVE_PROFILE_FILE, UPDATE_STATE_FILE, RERAIL_DATABASE_FILE, `${RERAIL_DATABASE_FILE}-wal`, `${RERAIL_DATABASE_FILE}.pre-update`,
       CLAUDE_STATUS_DATABASE_FILE, `${CLAUDE_STATUS_DATABASE_FILE}-shm`, `${DAEMON_ACCESS_TOKEN_FILE}.4242.tmp`, `${CURRENT_LINK}.4242.0b8f6a3e-6d1c.old`,
+      WAITED_START_FAILED_FILE,
     ];
     for (const name of folders) await mkdir(join(context.home, name), { recursive: true });
     for (const name of files) if (!existsSync(join(context.home, name))) await writeFile(join(context.home, name), "");
@@ -660,7 +914,7 @@ describe("rerail install --root", () => {
     expect(await runInstallCommand(["--root", packageRoot, "--remove"], context)).toBe(0);
 
     const text = output.mock.calls.join("");
-    expect(text).toContain("delete it if you will not install Rerail again");
+    expect(text).toContain(`Kept your data in ${context.home}:\n`);
     expect(text).not.toContain("not Rerail's");
   });
 
@@ -821,6 +1075,60 @@ describe("rerail install --refresh", () => {
     expect(await runInstallCommand(["--refresh"], context)).toBe(0);
 
     expect(output.stdout()).toContain("This Rerail does not run 1 rule of Valid 0.1.0 (1): it tests a token parsed files now leave out. The pack's next version runs it again; rerail packs list names it.\n");
+  });
+
+  // `rerail update` from 0.1.x runs 0.1.x's updater, which only names the packs the new core leaves out; this refresh is
+  // the one step of it the new version runs. From 0.2.1 on, the updater runs `rerail packs update` after it.
+  it.each([["0.1.0", true], ["0.1.5", true], ["0.2.1", false]])("after an update from %s, names the packs this version leaves out with rerail packs update: %s", async (previous, named) => {
+    const { context, packageRoot } = await fixture();
+    installPackDirectory(thirdPartyPack(join(context.home, "copy"), "rerail-pack-acme", "acme", "0.3.0", "<1.0.0"), "rerail-pack-acme", context.home, "0.3.0");
+    await writeFile(join(context.home, UPDATE_STATE_FILE), JSON.stringify({
+      schemaVersion: 1,
+      channel: "latest",
+      current: { version: "1.0.0", packageRoot },
+      previous: { version: previous, packageRoot: join(dirname(packageRoot), "older") },
+    }));
+    const output = captureOutput();
+
+    expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+    const lines = [
+      "Rerail 1.0.0 leaves out this rule pack, so repositories that add it run none of its rules:\n  rerail-pack-acme@0.3.0: ",
+      `Rerail ${previous}'s update does not move rule packs: run \`rerail packs update\` to move each one to the newest version that fits; one with no such version stays left out. \`rerail packs add <id>\` keeps the version installed.\n`,
+    ];
+    for (const line of lines) expect(output.stdout().includes(line)).toBe(named);
+    // The update state keeps `previous` past this refresh: the next one, or an update that finds nothing new, says it no more.
+    const again = captureOutput();
+    expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+    expect(again.stdout()).not.toContain("leaves out this rule pack");
+  });
+
+  it("names the packs left out after an update from 0.1.x when the record of saying so cannot be read", async () => {
+    const { context, packageRoot } = await fixture();
+    installPackDirectory(thirdPartyPack(join(context.home, "copy"), "rerail-pack-acme", "acme", "0.3.0", "<1.0.0"), "rerail-pack-acme", context.home, "0.3.0");
+    await writeFile(join(context.home, UPDATE_STATE_FILE), JSON.stringify({
+      schemaVersion: 1,
+      channel: "latest",
+      current: { version: "1.0.0", packageRoot },
+      previous: { version: "0.1.0", packageRoot: join(dirname(packageRoot), "older") },
+    }));
+    await writeFile(join(context.home, "old-updater-packs-hint.json"), "");
+    const output = captureOutput();
+
+    expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+    expect(output.stdout()).toContain("Rerail 1.0.0 leaves out this rule pack, so repositories that add it run none of its rules:\n");
+  });
+
+  it("asks to scrub what earlier versions stored last, set apart, so the update's other lines cannot bury it", async () => {
+    const { context } = await fixture();
+    await mkdir(context.home, { recursive: true });
+    await writeFile(join(context.home, RERAIL_DATABASE_FILE), "");
+    const output = captureOutput();
+
+    expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+    expect(output.stdout()).toMatch(/\n\nRun `rerail scrub` once to redact secrets [^\n]+\n$/u);
   });
 
   it("says so and writes nothing when no coding agent is connected", async () => {
@@ -1133,6 +1441,87 @@ describe("rerail install --refresh", () => {
 
       expect(output.stderr()).toContain(said);
     });
+
+    // #1392: the new daemon is upgrading and has no daemon.json yet. While its pid runs, the replacement is under way.
+    it("says the replacement is under way while the daemon the start left running still runs, never to start one", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      const starting = "Rerail daemon (pid 4343) has not answered within 15s and may still be starting; this start leaves it running. "
+        + "Once it answers, rerail status shows it running. See ~/.rerail/daemon.log";
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        throw new DaemonStillStartingError(starting, process.pid);
+      };
+      const output = captureOutput();
+
+      expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+      expect(output.stderr()).toContain(`rerail: Rerail is replacing the daemon of Rerail 0.9.0. ${starting}\n`);
+      expect(output.stderr()).not.toContain("run rerail daemon start");
+    });
+
+    it("says the new daemon is upgrading the database, and for how long, when it is", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      // The test's parent process stands in for the new daemon, upgrading in its start; this process holds the home for it.
+      const upgrader = process.ppid;
+      const releaseHome = holdHomeAsDaemon(context.home);
+      writeFileSync(join(context.home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: upgrader, starting: true }));
+      writeFileSync(join(context.home, "rerail.sqlite.upgrading"), JSON.stringify({ pid: upgrader, since: Date.now() - 15_000, what: "this Rerail's schema steps (audit-attribution)" }));
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        throw new DaemonStillStartingError("unused", upgrader);
+      };
+      const output = captureOutput();
+      try {
+        expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+      } finally {
+        releaseHome();
+      }
+
+      expect(output.stderr().replace(/\(1[56] s so far/u, "(15 s so far")).toContain(
+        `rerail: Replacing the Rerail 0.9.0 daemon. The new one (pid ${upgrader}) is upgrading the database (15 s so far; this can take minutes). `
+          + `Hook events are kept until it's ready. See ${join(context.home, DAEMON_LOG_FILE)}\n`,
+      );
+    });
+
+    it("says none runs once the daemon the start left running has exited too", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        // No process holds a pid this high.
+        throw new DaemonStillStartingError("Rerail daemon (pid 2147483646) has not answered within 15s", 2_147_483_646);
+      };
+      const output = captureOutput();
+
+      expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+      expect(output.stderr()).toContain("rerail: Rerail could not replace the daemon (Rerail daemon (pid 2147483646) has not answered within 15s), and none is running now; run rerail daemon start.\n");
+    });
+  });
+});
+
+describe("set-up's connection of coding agents", () => {
+  // `--agents none`: Pi holding both set-up's entry and Rerail's npm source is the one agent a run naming no agent
+  // still writes to, so it is the one that shows nothing is written.
+  it("changes no coding agent's config with --agents none, and records every one found as seen", async () => {
+    const { context, hostConfigHome } = await fixture();
+    const pi = join(hostConfigHome, ".pi", "agent", "settings.json");
+    await mkdir(dirname(pi), { recursive: true });
+    const settings = JSON.stringify({ packages: [packageRegistrationRoot(context.home, context.packageRoot), "npm:@neralabs/rerail@0.1.0"] });
+    await writeFile(pi, settings);
+    const claude = await readdir(join(hostConfigHome, ".claude"));
+
+    const result = await setupEnvironment(context).connect([], undefined, { onlyNamed: true });
+    expect(result).toMatchObject({ changed: [], failures: [] });
+    expect(await readFile(pi, "utf8")).toBe(settings);
+    expect(await readdir(join(hostConfigHome, ".claude"))).toEqual(claude);
+    expect(JSON.parse(await readFile(join(context.home, SEEN_AGENTS_FILE), "utf8"))).toEqual({ seen: ["pi", "claude-code"] });
+
+    // A run that names no agent without --agents none swaps Pi's npm source, as set-up run again does.
+    await setupEnvironment(context).connect([], undefined);
+    expect(await readFile(pi, "utf8")).not.toBe(settings);
   });
 });
 
@@ -1165,10 +1554,39 @@ describe("the daemon set-up links the dashboard to", () => {
     daemonStop.lookup = foundDaemon(await realpath(packageRoot), older);
     daemonStop.beforeStopped = async () => undefined;
     daemonStop.starts = [];
-    const link = await setupEnvironment(context, port).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, "active");
+    const link = await setupEnvironment(context, port).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", "link", "active");
     expect(daemonStop.machines).toHaveLength(starts.length);
     expect(daemonStop.starts).toEqual(starts);
     expect(link).toMatchObject({ url: expect.stringMatching(new RegExp(`^http://127\\.0\\.0\\.1:${port ?? 4737}/.*#rules$`, "u")), linkOnly: true });
+  });
+
+  // Set-up's output can be a coding agent's to read, and its environment the agent's: the daemon opens the page with a
+  // code it mints and hands its own opener, and set-up shows the plain link, opened or not. Whether a display or an
+  // opener is there is the daemon's to say, not this process's environment; over SSH the daemon is remote too.
+  it("has the daemon open the page, shows the link without a code, and asks nothing over SSH", async () => {
+    const { context, packageRoot } = await fixture();
+    vi.stubEnv("RERAIL_AUTOSTART", "1");
+    for (const [name, value] of Object.entries({ BROWSER: "", DISPLAY: "", WAYLAND_DISPLAY: "", SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "" })) vi.stubEnv(name, value);
+    daemonStop.lookup = foundDaemon(await realpath(packageRoot), false);
+    daemonStop.beforeStopped = async () => undefined;
+    daemonStop.starts = [];
+    daemonOpen.asked = [];
+    const scope = { repositoryKey: "repo", checkoutPath: null };
+    const plain = expect.stringMatching(/^http:\/\/127\.0\.0\.1:4737\/(?:(?!rerail-access)[^#])*#rules$/u);
+    const open = async () => await setupEnvironment(context).dashboard(scope, "rules", "open", "active");
+
+    daemonOpen.answer = { opening: "system-browser" };
+    expect(await open()).toEqual({ url: plain, browserOpened: true });
+    daemonOpen.answer = { opening: "none", reason: "no opener could start" };
+    expect(await open()).toEqual({ url: plain, browserOpened: false, noBrowserReason: "the Rerail daemon could not open a browser (no opener could start)" });
+    daemonOpen.answer = { opening: "unanswered" };
+    expect(await open()).toEqual({ url: plain, browserOpened: false, noBrowserReason: "the Rerail daemon did not open the dashboard" });
+    expect(daemonOpen.asked).toEqual(Array.from({ length: 3 }, () => ({ page: plain, home: context.home })));
+
+    vi.stubEnv("SSH_CONNECTION", "10.0.0.1 22 10.0.0.2 22");
+    expect(await open()).toEqual({ url: plain, browserOpened: false, noBrowserReason: "this looks like a remote session" });
+    expect(daemonOpen.asked).toHaveLength(3);
+    expect(daemonStop.starts).toEqual([]);
   });
 
   // `rerail start` in a repository set up before keeps the daemon that answers, one of another package too, which a
@@ -1184,7 +1602,7 @@ describe("the daemon set-up links the dashboard to", () => {
     daemonStop.lookup = foundDaemon("/nowhere/rerail", older);
     daemonStop.beforeStopped = async () => undefined;
     daemonStop.starts = [];
-    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, daemon);
+    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", "link", daemon);
     expect(daemonStop.machines).toHaveLength(starts.length);
     expect(daemonStop.starts).toEqual(starts);
     expect(link).toMatchObject({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:4737\/.*#rules$/u), linkOnly: true });
@@ -1206,7 +1624,7 @@ describe("the daemon set-up links the dashboard to", () => {
     daemonStop.lookup = older === undefined ? undefined : foundDaemon("/nowhere/rerail", older);
     daemonStop.beforeStopped = async () => undefined;
     daemonStop.starts = [];
-    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, daemon);
+    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", "link", daemon);
     expect(daemonStop.starts).toEqual([]);
     expect(link.notRunning).toBe(line);
   });
@@ -1218,7 +1636,7 @@ describe("the daemon set-up links the dashboard to", () => {
     vi.stubEnv("RERAIL_AUTOSTART", "0");
     daemonRun.found = { status: "unresponsive", state: foundDaemon("/nowhere/rerail", false).state };
     daemonStop.starts = [];
-    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, "running");
+    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", "link", "running");
     expect(daemonStop.starts).toEqual([]);
     expect(link).toEqual({
       url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:4737\/.*#rules$/u),

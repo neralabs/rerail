@@ -9,7 +9,7 @@ import { nameOnce } from "../storage/stored-list.js";
 import {
   readStoredCodeRule, stderrRowLog, storedObject, unknownRuleKind, type QuarantinedRule, type StoredRowLog,
 } from "./rule-quarantine.js";
-import { storableCodeRule } from "../code-rule/code-rule-compile.js";
+import { BEING_READ_CODE, storableCodeRule, type InactiveCodeRule } from "../code-rule/code-rule-compile.js";
 import type { RuleCatalog, LibraryRule, RepositoryKey } from "./repository-model.js";
 import { assertEngineRegexes } from "./rule-regexes.js";
 import { parseConversationRule, type ConversationRule } from "./rule-schema.js";
@@ -65,6 +65,8 @@ export interface LibraryRuleWriteOptions {
    * bundled its id, and the library rule wins. Without it only a rule already in the library may keep such an id.
    */
   readonly shadowBundled?: boolean;
+  /** A coding agent writes the rule (`library_rules.changed_by_agent`); omitted, a person does, which clears it. */
+  readonly changedByAgent?: boolean;
 }
 
 export interface LibraryRuleQuery {
@@ -73,7 +75,7 @@ export interface LibraryRuleQuery {
 
 export interface CopiedRule {
   readonly rule: LibraryRule;
-  /** Folders of the repository where the copy was added; its first approval switches the original off there. */
+  /** Folders of the repository where the copy was added; the original is switched off there. */
   readonly folders: readonly string[];
 }
 
@@ -145,9 +147,9 @@ function storedDocumentOf(document: RuleDocument): StoredLibraryDocument {
 }
 
 /**
- * The digest a library rule is approved at: a JSON rule's (`ruleDocumentDigest`); a `.rerail` rule's over what the
- * library stores of it, its text and the files it includes from beside it. Core's library is not the person's rule: a
- * core update leaves your approved `.rerail` rule approved, as it leaves your approved JSON rule.
+ * A library rule's payload hash: a JSON rule's (`ruleDocumentDigest`); a `.rerail` rule's over what the library stores
+ * of it, its text and the files it includes from beside it. Core's library is not the person's rule: a core update
+ * leaves a `.rerail` rule's hash as it is, as it leaves a JSON rule's.
  */
 export function libraryRuleDigest(document: RuleDocument): string {
   if (document.kind !== "rerail") return ruleDocumentDigest(document);
@@ -166,6 +168,7 @@ function storedRow(document: RuleDocument, options: LibraryRuleWriteOptions, exi
     copiedFromRuleId: copiedFromOf(options, existing),
     createdAt: existing?.createdAt ?? options.createdAt ?? now,
     updatedAt: now,
+    changedByAgent: options.changedByAgent ?? false,
   };
 }
 
@@ -221,20 +224,22 @@ export function readLibraryRow(row: StoredLibraryRow, databaseFile: string, name
   if (unknown !== undefined) return quarantine(row, unknown.reason, unknown.kind);
   const document = validDocument(row.kind, stored, databaseFile);
   if (typeof document === "string") return quarantine(row, document);
-  const { revision, payloadHash, copiedFromRuleId, createdAt, updatedAt } = row;
-  return { ok: true, rule: { document, revision, payloadHash, copiedFromRuleId, createdAt, updatedAt } };
+  if ("code" in document) return quarantine(row, document.reason, row.kind, document.code);
+  const { revision, payloadHash, copiedFromRuleId, createdAt, updatedAt, changedByAgent } = row;
+  return { ok: true, rule: { document, revision, payloadHash, copiedFromRuleId, createdAt, updatedAt, changedByAgent } };
 }
 
-/** `row` quarantined for `reason`, under its own kind unless `kind` says another. */
-function quarantine(row: StoredLibraryRow, reason: string, kind: RuleKind = row.kind): LibraryRowRead {
-  return { ok: false, quarantined: { ruleId: row.ruleId, kind, owner: LIBRARY_OWNER, reason } };
+/** `row` quarantined for `reason`, under its own kind unless `kind` says another, with `code` where it is inactive by design. */
+function quarantine(row: StoredLibraryRow, reason: string, kind: RuleKind = row.kind, code?: InactiveCodeRule["code"]): LibraryRowRead {
+  return { ok: false, quarantined: { ruleId: row.ruleId, kind, owner: LIBRARY_OWNER, reason, ...(code === undefined ? {} : { code }) } };
 }
 
 /**
  * A stored document of `kind` as a rule document, validated as a write validates it, or why it is not one. A code rule
- * stored as written in `.rerail` is read by the engine from its files beside `databaseFile`.
+ * stored as written in `.rerail` is read by the engine from its files beside `databaseFile`; one whose file the daemon
+ * is still reading is inactive for now (`being-read`), not refused.
  */
-function validDocument(kind: RuleKind, stored: Record<string, unknown>, databaseFile: string): RuleDocument | string {
+function validDocument(kind: RuleKind, stored: Record<string, unknown>, databaseFile: string): RuleDocument | InactiveCodeRule | string {
   const rule = stored.rule;
   if (kind === "code" && stored.kind === "rerail") return validRerailDocument(rule, databaseFile);
   if (kind === "code") {
@@ -253,12 +258,13 @@ function validConversationDocument(rule: unknown): RuleDocument | string {
   }
 }
 
-/** A stored `.rerail` rule read by the engine from its files beside `databaseFile`, or why it does not run. */
-function validRerailDocument(rule: unknown, databaseFile: string): RuleDocument | string {
+/** A stored `.rerail` rule read by the engine from its files beside `databaseFile`, or why it does not run (yet). */
+function validRerailDocument(rule: unknown, databaseFile: string): RuleDocument | InactiveCodeRule | string {
   const parsed = storedRerailRuleSchema.safeParse(rule);
   if (!parsed.success) return `its .rerail rule is not stored as Rerail stores one: ${parsed.error.issues[0]?.message ?? "invalid"}`;
   const read = readCreatedRerailRule(createdRulesDirectory(databaseFile), parsed.data);
-  return read.ok ? { kind: "rerail", rule: read.rule } : read.reason;
+  if (read.ok) return { kind: "rerail", rule: read.rule };
+  return read.beingRead === true ? { code: BEING_READ_CODE, reason: read.reason } : read.reason;
 }
 
 /** Names, once in `named`'s log, the library rule whose stored document is no JSON object, and why. */
@@ -373,9 +379,8 @@ export function libraryHoldsId(db: Pick<Queries, "select">, id: string): boolean
 /**
  * Store an edited By Rerail rule as a library copy, in one transaction (`edited`: a JSON rule's body, or a `.rerail`
  * rule's file as a {@link RerailEdit}): wherever the original is present in the repository (its pack or the rule
- * itself is attached), the copy is added at the same folder. The copy's first
- * approval switches the original off there (`approve` in `rule-approval.ts`); until then the original keeps running.
- * The original stays a reference to the rule catalog.
+ * itself is attached), the copy is added at the same folder and the original is switched off there, with a repository
+ * setting, as the copy replaces it. The original stays a reference to the rule catalog.
  */
 export function copyRerailRuleToLibrary(
   db: RerailDatabase,
@@ -383,30 +388,11 @@ export function copyRerailRuleToLibrary(
   repositoryKey: RepositoryKey,
   sourceId: string,
   edited: unknown,
-  options: { readonly id?: string; readonly now?: number } = {},
+  options: { readonly id?: string; readonly now?: number; readonly changedByAgent?: boolean } = {},
 ): CopiedRule {
   const original = ruleCatalog.documents.get(sourceId);
   if (original === undefined) throw new Error(`${sourceId} is not a By Rerail rule`);
   return storeCopy(db, ruleCatalog, original, sourceId, edited, tx => rerailRuleFolders(tx, ruleCatalog, repositoryKey, sourceId), { repositoryKey, ...options });
-}
-
-/**
- * Store a coding agent's edit of your approved rule `sourceId` as a library copy, in one transaction, as
- * {@link copyRerailRuleToLibrary} does for a By Rerail rule: the copy is added where the original is in the repository,
- * runs in Log until a person approves it, and that first approval switches the original off there. Until then the
- * approved original keeps running, unchanged in every repository it is added to.
- */
-export function copyLibraryRuleToLibrary(
-  db: RerailDatabase,
-  ruleCatalog: RuleCatalog,
-  repositoryKey: RepositoryKey,
-  sourceId: string,
-  edited: unknown,
-  options: { readonly now?: number } = {},
-): CopiedRule {
-  const original = getLibraryRule(db, sourceId);
-  if (original === undefined) throw new Error(`${sourceId} is not a rule created by you`);
-  return storeCopy(db, ruleCatalog, original.document, sourceId, edited, tx => libraryRuleFolders(tx, repositoryKey, sourceId), { repositoryKey, ...options });
 }
 
 /** How many times a copy is read again under a new id, when other writers keep taking the one it was read under. */
@@ -435,7 +421,8 @@ function copyDocument(original: RuleDocument, edited: unknown, id: string): Rule
 }
 
 /**
- * Write `edited` as the copy of `original`, and add it at the folders `foldersOf` reads in the same transaction. The
+ * Write `edited` as the copy of `original`, add it at the folders `foldersOf` reads and switch the original off at
+ * each of them, in the same transaction. The
  * copy is read first, outside it: a `.rerail` copy is read by the engine and its tests run, which must not hold the
  * database's write lock. A copy whose id another writer took meanwhile is read again under the next free one.
  */
@@ -446,7 +433,7 @@ function storeCopy(
   sourceId: string,
   edited: unknown,
   foldersOf: (tx: Queries) => string[],
-  options: { readonly repositoryKey: RepositoryKey; readonly id?: string; readonly now?: number },
+  options: { readonly repositoryKey: RepositoryKey; readonly id?: string; readonly now?: number; readonly changedByAgent?: boolean },
 ): CopiedRule {
   const now = options.now ?? Date.now();
   const { repositoryKey } = options;
@@ -455,12 +442,20 @@ function storeCopy(
     const document = copyDocument(original, edited, id);
     const stored = db.transaction(tx => {
       if (options.id === undefined && copyIdTaken(tx, ruleCatalog, id)) return undefined;
-      writeLibraryRule(tx, ruleCatalog, document, { copiedFromRuleId: sourceId, now });
+      writeLibraryRule(tx, ruleCatalog, document, { copiedFromRuleId: sourceId, now, ...(options.changedByAgent === undefined ? {} : { changedByAgent: options.changedByAgent }) });
       const folders = foldersOf(tx);
       for (const folder of folders) {
         tx.insert(ruleAttachments)
           .values({ repositoryKey, folder, sourceKind: "library_rule", sourceId: id, createdAt: now })
           .onConflictDoNothing().run();
+        // A person's setting (no origin), so calibrating the repository's lint config never turns the original back on.
+        tx.insert(ruleSettings)
+          .values({ ownerKind: "repository", ownerId: repositoryKey, folder, targetKind: "rule", targetId: sourceId, on: false, mode: null, origin: null, updatedAt: now })
+          .onConflictDoUpdate({
+            target: [ruleSettings.ownerKind, ruleSettings.ownerId, ruleSettings.folder, ruleSettings.targetKind, ruleSettings.targetId],
+            set: { on: false, origin: null, updatedAt: now },
+          })
+          .run();
       }
       return { rule: readRequired(tx, id, db.$client.name), folders };
     }, { behavior: "immediate" });

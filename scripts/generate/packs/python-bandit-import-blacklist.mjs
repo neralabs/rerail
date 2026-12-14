@@ -1,9 +1,12 @@
-// Writes the Python pack's 13 ports of Bandit 1.9.4's import blacklist (bandit/blacklists/imports.py, B401 to B415):
-// packs/python/rules/bandit-b4*-import-*.json, and packs/python/candidates/rules/<id>.json for a port marked
-// `candidate` (listed in scripts/generate/README.md; edit this script, not the JSON). Every port is one matcher built
-// from its blacklist entry's qualnames; only the description, the message, the candidate flag and B406's declared
-// saxutils divergence differ. It reads no tools; run offline by a maintainer, never in CI; the output is deterministic,
-// and test/scripts/generate/python-bandit-import-blacklist.test.mjs fails when a committed document differs from it.
+// Writes the Python pack's 13 ports of Bandit 1.9.4's import blacklist (bandit/blacklists/imports.py, B401 to B415) as
+// JSON documents: docs/rule-syntax/packs/python/originals/bandit-b4*-import-*.json, the JSON originals of the shipped
+// rules, which the pack ships as their hand-written translations, packs/python/rules/bandit-b4*-import-*.rerail; and
+// packs/python/candidates/rules/<id>.json for a port marked `candidate` (listed in scripts/generate/README.md; edit this
+// script, not the JSON; a change to an original is carried into its translation by hand). Every port is one matcher
+// built from its blacklist entry's qualnames; only the description, the message, the candidate flag and B406's
+// declared saxutils divergence differ. It reads no tools; run offline by a maintainer, never in CI; the output is
+// deterministic, and test/scripts/generate/python-bandit-import-blacklist.test.mjs fails when a committed document
+// differs from it.
 //
 // Usage (from the repository root): node scripts/generate/packs/python-bandit-import-blacklist.mjs
 //
@@ -15,14 +18,16 @@
 //
 // A document keeps its committed revision when nothing else changes; one that changes gets the next revision, a
 // candidate's too; a document with no committed version starts at revision 1. A port whose `candidate` flag flips
-// moves between rules/ and candidates/rules/ and leaves no copy behind. Only the document moves: the rest of a
-// promotion or demotion (the port's `policy` path in packs/python/conformance.json, the pack.json entry, the README
-// section, the changeset, the native anchors pin) is done by hand, as docs/adding-rules-to-a-pack.md lists.
+// moves between the originals and candidates/rules/ and leaves no copy behind. Only the JSON document moves: the rest of
+// a promotion or demotion (the translation in packs/python/rules/, the port's `policy` path in
+// packs/python/conformance.json, the pack.json entry, the README section, the changeset, the native anchors pin) is done
+// by hand, as docs/adding-rules-to-a-pack.md lists.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const PACK_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packs", "python");
+/** The repository root, which documentPath's paths are relative to. */
+export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 /**
  * B406's declared divergence (packs/python/README.md): an import of only xml.sax.saxutils, which holds XML writing and
@@ -156,8 +161,9 @@ export const BLACKLIST = [
 /** The rule id of a blacklist entry: `bandit-b401-import-telnetlib`. */
 export const ruleId = entry => `bandit-${entry.code.toLowerCase()}-${entry.name.replaceAll("_", "-")}`;
 
-/** The document's path relative to the pack: under candidates/ for a candidate. */
-export const documentPath = entry => join(...(entry.candidate ? ["candidates"] : []), "rules", `${ruleId(entry)}.json`);
+/** The document's path relative to the repository: the original, or under the pack's candidates/rules/ for a candidate. */
+export const documentPath = entry =>
+  entry.candidate ? join("packs", "python", "candidates", "rules", `${ruleId(entry)}.json`) : join("docs", "rule-syntax", "packs", "python", "originals", `${ruleId(entry)}.json`);
 
 /** A dotted name as source text spells it: tree-sitter keeps any whitespace around each dot in the node's text. */
 const dotted = name => name.split(".").join("\\s*\\.\\s*");
@@ -221,8 +227,8 @@ export function render(entry, committed) {
 
 function write() {
   for (const entry of BLACKLIST) {
-    const path = join(PACK_DIRECTORY, documentPath(entry));
-    const other = join(PACK_DIRECTORY, documentPath({ ...entry, candidate: !entry.candidate }));
+    const path = join(ROOT, documentPath(entry));
+    const other = join(ROOT, documentPath({ ...entry, candidate: !entry.candidate }));
     // A port that moved keeps its revision line: the committed document is wherever it was.
     const previous = [path, other].find(candidate => existsSync(candidate));
     const committed = previous === undefined ? undefined : JSON.parse(readFileSync(previous, "utf8"));

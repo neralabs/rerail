@@ -1,0 +1,13 @@
+object A {
+  val a = <a href="x" id='y'>text {b} more<br/><!-- c --><![CDATA[d]]><?pi e?>{{f}}</a>
+  val g = <p:q r={s}>
+    <t/>
+  </p:q>
+  x match {
+    case <a>{y}</a> => y
+    case <b>{ys @ _*}</b> => ys
+    case <c/> => 1
+  }
+  def h =
+    if (i) <j/> else <k>{l}</k>
+}

@@ -73,6 +73,10 @@ no_force_push(c) :-
 - In a test, `.tool_call "<tool>" <fenced JSON object>`: the test's calls, ids `"1"`, `"2"`, … in order; a fixture
   set may hold them too. `.expect CODE` and `.expect no CODE` check the findings; one at a call prints as
   `CODE at call "2"`. `rerail rules test <file>.rerail` runs them.
+- `describeRr` states, of a `.scope tool_calls` policy, the calls a finding of it can be at in a run given one call
+  (`scope.calls`): `tools`, the tools one of which the call is of, and `inputs`, the arguments one of which it has as a
+  string, each read from the positive `tool_call` and `tool_input` atoms its findings derive from; `null` where a key
+  is read by a variable, or only under a negation. The product starts no run at a call outside them.
 
 ## From JSON
 

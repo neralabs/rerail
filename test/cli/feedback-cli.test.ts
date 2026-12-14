@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -102,6 +103,19 @@ describe("rerail feedback", () => {
     expect(output).toMatch(/^Rerail kept your note on bandit-b101-assert-used on this computer and sends it nowhere\. Nothing more to do\. /u);
     // Sharing is the person's to do, through an issue, with the command that prints the note.
     expect(output).toContain(`\`rerail feedback list --rule ${RULE}\` prints it for a rule misfire issue (https://github.com/neralabs/rerail/issues/new?template=2-rule-misfire.yml)`);
+  });
+
+  // The coding agent's line may quote a key it read or a command it was told to keep, and `rerail feedback list` prints
+  // the note for a public issue.
+  it("keeps a reason that quotes a key with the key redacted, and lists it so", async () => {
+    const { run, notes } = await steeredRepository();
+    const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
+
+    await run(RULE, "Kept the assert: the user runs", `GITHUB_TOKEN=${token}`, "pytest");
+
+    const reason = /^Kept the assert: the user runs GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\] pytest$/u;
+    expect(notes()).toEqual([expect.objectContaining({ ruleId: RULE, reason: expect.stringMatching(reason) })]);
+    expect(await run("list")).not.toContain(token);
   });
 
   it.each([

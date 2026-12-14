@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_exec/src/l1.rs",
+      "content": "fn read_docs(l: &Launch) -> Vec<u32> {\n    let r = Runs::new(l.block(0));\n    (0..r.len()).map(|i| r.get(i, 4) as u32).collect()\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_exec/src/l1.rs",
+      "content": "fn copy_miss(miss: &[usize]) -> Vec<usize> {\n    let mut out = Vec::new();\n    for i in 0..miss.len() { out.push(miss[i]); }\n    out\n}\n"
+    }
+  ]
+}

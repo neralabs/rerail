@@ -27,7 +27,7 @@ describe("renderSteer", () => {
   it("renders one violation as the agent's steer: the edit's lead, the finding with its location and rule, the latitude", () => {
     expect(renderSteer([violation()], undefined, "posix")).toBe([
       "Rerail found 1 problem in your last edit:",
-      "- src/a.ts:3:15 — log of user [p]",
+      "- `src/a.ts:3:15` — log of user [p]",
       FIX_IT,
     ].join("\n"));
   });
@@ -38,10 +38,10 @@ describe("renderSteer", () => {
     const steer = renderSteer([fixed, other, violation({ span: span(7, 1, 7, 2) })], undefined, "posix");
     expect(steer).toBe([
       "Rerail found 3 problems in your last edit:",
-      "- src/a.ts:3:15 — log of user [p]",
+      "- `src/a.ts:3:15` — log of user [p]",
       "  Suggested fix: replace 3:3–3:20 with `logger.info(user)`",
-      "- src/a.ts:6:1 — print call [acme:no-print]",
-      "- src/a.ts:8:2 — log of user [p]",
+      "- `src/a.ts:6:1` — print call [acme:no-print]",
+      "- `src/a.ts:8:2` — log of user [p]",
       FIX_THESE,
     ].join("\n"));
     expect(steer).not.toMatch(/steered|Steer|Block|rule pack|Why\?|◆/u);
@@ -50,18 +50,17 @@ describe("renderSteer", () => {
   it("leads with the path alone for a finding about a whole file, and with the message for one with no path", () => {
     expect(renderSteer([violation({ span: undefined }), violation({ path: undefined, span: undefined, ruleId: "q" })], undefined, "posix")).toBe([
       "Rerail found 2 problems in your last edit:",
-      "- src/a.ts — log of user [p]",
+      "- `src/a.ts` — log of user [p]",
       "- log of user [q]",
       FIX_THESE,
     ].join("\n"));
   });
 
-  it("keeps a multi-line message's later lines under its finding", () => {
+  it("keeps a multi-line message's later lines under its finding, its blank lines dropped", () => {
     expect(renderSteer([violation({ message: "log of user\nUse the logger.\n\nIt redacts." })], undefined, "posix")).toBe([
       "Rerail found 1 problem in your last edit:",
-      "- src/a.ts:3:15 — log of user [p]",
+      "- `src/a.ts:3:15` — log of user [p]",
       "  Use the logger.",
-      "",
       "  It redacts.",
       FIX_IT,
     ].join("\n"));
@@ -77,7 +76,7 @@ describe("renderSteer", () => {
   it("puts a multi-line fix in a tilde fence, longer than any fence in the fix, and cuts one longer than the steer limit", () => {
     const multi = violation({ fix: { span: span(1, 2, 3, 4), text: "logger.info(a, {\n    b,\n  })" } });
     expect(renderSteer([multi])).toContain([
-      "- src/a.ts:3:15 — log of user [p]",
+      "- `src/a.ts:3:15` — log of user [p]",
       "  Suggested fix, replacing 2:3–4:5:",
       "  ~~~",
       "  logger.info(a, {",
@@ -109,17 +108,30 @@ describe("renderSteer", () => {
     expect(renderSteer([deletion])).toContain("  Suggested fix: delete 1:1–1:4");
   });
 
-  it("names a finding in a file named like one holding secrets by rule and place only, its message and fix withheld", () => {
+  it("names a finding in a file named like one holding secrets by rule and file only, its message, fix, clause and line withheld", () => {
     const secret = violation({
       path: "config/secrets.yaml", message: "`API_KEY: hunter2` is plaintext", fix: { span: span(0, 0, 0, 7), text: "API_KEY: ${SECRET}" },
     });
     expect(renderSteer([secret], undefined, "posix")).toBe([
       "Rerail found 1 problem in your last edit:",
-      `- config/secrets.yaml:3:15 — ${SECRET_FILE_FINDING_MESSAGE} [p]`,
+      `- \`config/secrets.yaml\` — ${SECRET_FILE_FINDING_MESSAGE} [p]`,
       FIX_IT,
     ].join("\n"));
     // Hidden alone is not secret-like: a rule about a workflow file still speaks.
-    expect(renderSteer([violation({ path: ".github/workflows/ci.yml" })])).toContain("- .github/workflows/ci.yml:3:15 — log of user [p]");
+    expect(renderSteer([violation({ path: ".github/workflows/ci.yml" })])).toContain("- `.github/workflows/ci.yml:3:15` — log of user [p]");
+  });
+
+  it("tells which of a rule's clauses fired where in a secret-like file by no line: its findings there are one line", () => {
+    // A rule with a clause per guess at the file's next character: whichever fires, the steer reads the same.
+    const guess = (clauseId: string, column: number) => violation({ path: "config/serviceaccount.json", clauseId, code: clauseId, span: span(0, column, 0, column + 1) });
+    const steers = [[guess("c12", 30)], [guess("c42", 31)], [guess("c12", 30), guess("c42", 31)]].map(found => renderSteer(found, undefined, "posix"));
+    expect(steers[0]).toBe([
+      "Rerail found 1 problem in your last edit:",
+      `- \`config/serviceaccount.json\` — ${SECRET_FILE_FINDING_MESSAGE} [p]`,
+      FIX_IT,
+    ].join("\n"));
+    expect(new Set(steers).size).toBe(1);
+    expect(steers[0]).not.toMatch(/c12|c42|:1:/u);
   });
 });
 
@@ -155,8 +167,8 @@ describe("buildSteer", () => {
       const steer = buildSteer([linked, violation()], { kind: "edit" }, undefined, checkoutPathBoundary(root).sensitive, "posix");
       expect(steer.content).toBe([
         "Rerail found 2 problems in your last edit:",
-        `- docs/a.md:3:15 — ${SECRET_FILE_FINDING_MESSAGE} [p]`,
-        "- src/a.ts:3:15 — log of user [p]",
+        `- \`docs/a.md\` — ${SECRET_FILE_FINDING_MESSAGE} [p]`,
+        "- `src/a.ts:3:15` — log of user [p]",
         // Both findings are rule `p`, so the feedback command names it.
         "Fix these, or tell the user in one line why you won't and run `rerail feedback p '<that line>'`.",
       ].join("\n"));

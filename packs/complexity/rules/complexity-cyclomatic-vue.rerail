@@ -1,0 +1,20 @@
+.policy "complexity-cyclomatic-vue" revision 3
+.engine "0.3.0"
+.description "Keep the functions of a Vue component's scripts to 6 or fewer paths (cyclomatic complexity), counting each if, loop, catch, switch, ternary and && or ||, so they stay easy to read and test."
+.language vue
+.mode steer
+.scope include "**/*.vue"
+.scope exclude "**/node_modules/**", "**/dist/**", "**/build/**", "**/out/**", "**/.nuxt/**", "**/.output/**"
+.scope exclude "**/coverage/**", "**/generated/**", "**/__generated__/**", "**/*.test.*", "**/*.spec.*", "**/__tests__/**"
+
+#include "vue/component.rerail"
+//   the component's <script> and <script setup> blocks in `.context script` (decision 0597)
+#include "complexity/ecma.rerail"
+//   cc_report(f, msg)   function f has cyclomatic complexity over 6 (lizard's decision points; nested ones apart)
+
+.violation complexity(at: node, msg: symbol) code "CYCLOMATIC_COMPLEXITY" "{msg}"
+.decl cc_vue_script(f: node, msg: symbol)
+cc_vue_script(f, msg) :- cc_report(f, msg).
+.context script of vue roots vscript_root exports cc_vue_script
+.from script cc_vue_script
+complexity(f, msg) :- cc_vue_script(f, msg).

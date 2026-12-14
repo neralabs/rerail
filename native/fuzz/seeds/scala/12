@@ -1,0 +1,33 @@
+import a.{b as c, d}
+import e.F as G
+import cats.~>
+
+class H(x: Int)(using ec: Executor) {
+  def i = 1
+}
+
+class J(y: Int)(using Executor, Scheduler):
+  def k = 2
+
+object L:
+  given M[Int] = N
+  given o: P[String] with
+    def q = 3
+  given R[S] = T(1)
+
+enum Color:
+  case Red, Green
+  case Mixed(a: Int)
+
+enum Dir(val v: Int):
+  case Up extends Dir(1)
+
+trait U:
+  extension (s: String)
+    def w: Int = 4
+  extension (t: Int) def z: Int = 5
+
+object V:
+  def a =
+    try f()
+    catch case e: Throwable => false

@@ -248,10 +248,19 @@ Rerail runs Git for Windows' own `git.exe`, not its launcher, and reads Git's gl
 
 ## Renames and removals
 
-Every rename in `src/` goes through `src/engine/file-replace.ts`, and the `file-replace` row of
-`npm run check:owned-builtins` fails on any other. To make text the whole of a file, Rerail calls `replaceFile` or
-`replaceFileSync`; `renameWithRetry` and `renameWithRetrySync` move a file or folder that already exists, or a file a
-writer must open itself. A removal that waits out a held file calls `removeWithRetry`, and the `folder-removal` row
+Every rename in `src/` goes through `src/engine/file-replace.ts`, and so does every link but the remote sink's machine
+id: the `file-replace` and `file-link` rows of `npm run check:owned-builtins` fail on any other. `replaceFile`,
+`replaceFileSync` and `linkNewFileSync` sync the file before the rename or link. A crash can lose the new name, but on
+a file system that honors the sync, a surviving name points at the whole file. `placeFileSync` also tries to sync a
+file another writer made. If that sync fails, it still puts the file in place.
+
+Session records skip the sync while a coding agent waits for its hook. `writeLedgerFile` uses a separate entry in
+`file-replace/async.ts`. Only `ledger-paths.ts` and `file-replace.ts` may load that module (`unsynced-replace`). The
+async replacement exported by `file-replace.ts` always syncs, whatever options a caller passes.
+
+`renameWithRetry` and `renameWithRetrySync` move a file or
+folder the caller did not just write, and the `file-place` row fails on them outside the files its `LEFT_OUT` table
+names, each with its reason. A removal that waits out a held file calls `removeWithRetry`, and the `folder-removal` row
 fails on an `rm` given `maxRetries` anywhere else.
 
 On Windows, renaming a file onto or from one another process holds open fails with `EPERM`, `EACCES` or `EBUSY`. The
@@ -610,8 +619,11 @@ fallback (`fallbackPipe`), and whether a listed pipe is an engine's (`isEnginePi
 <summary>The proof, and the fallback pipe</summary>
 
 - When the name is held (libuv reports `EACCES` or `EADDRINUSE`), the start sends the holder a random challenge on
-  `POST /proof` (`engineHoldsCapability` in `src/runtime/daemon/engine-proof.ts`). Only an engine holding this home's access
-  capability can answer: the answer is an HMAC-SHA256 of the challenge keyed by the capability, which tells the holder
+  `POST /proof` (`engineHoldsCapability` in `src/runtime/daemon/engine-proof.ts`). Every start mints its own access
+  capability, so the answer is checked against this start's and each one an earlier start of this home recorded (the
+  access-token file's and `daemon.json`'s): a daemon of this home still running, such as an older build's, which takes
+  no lock, proves itself with its own. Only an engine holding one of them can answer: the answer is an HMAC-SHA256 of
+  the challenge keyed by the capability it holds, which tells the holder
   nothing about it. The capability never leaves the daemon. An answer that is not a proof as the engine writes one
   (another type, another length, a character outside lowercase hex, such as a multibyte one) is refused before the
   comparison, and a comparison that throws counts as a refusal, so such a holder does not hold the capability.
@@ -713,7 +725,8 @@ capability, refused every start as "alive but not answering", and `rerail daemon
   hook about 32 s before it gives up and logs its event as lost, and `daemon.json` is kept; `rerail status` says
   `alive but not answering` within the limit, and `rerail daemon stop` ends that daemon. The request never
   goes over the pipe opened as a file: a write its holder never reads would then hold the process until the holder
-  ends. macOS and Linux treat `EPERM` as another user's.
+  ends. On macOS and Linux a pid this user may signal is the daemon; an `EPERM` must pass the same proof, with no pipe
+  to list.
 - `recordedDaemonAlive` (`src/runtime/daemon-control.ts`) makes both checks above, and every reader of `daemon.json`
   asks it before it sends the capability the file records to the URL it records: `lookupDaemon`, the MCP bridge
   (`src/api/mcp-bridge.ts`), and the status line, the rules link and the start check

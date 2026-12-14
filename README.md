@@ -29,11 +29,11 @@ npx @neralabs/rerail setup
 
 That needs Node.js 24 or later; `npx` comes with Node. Check with `node --version`: `command not found` means Node is not installed, so set-up cannot start to say so. Install it from [nodejs.org](https://nodejs.org) or with Homebrew (`brew install node`), nvm, fnm or Volta, then run the command in a new terminal.
 
-In Windows PowerShell, if that says `npx.ps1 cannot be loaded`, run `npx.cmd @neralabs/rerail setup` ([why](docs/troubleshooting.md#windows-powershell-npxps1-cannot-be-loaded)).
+In Windows PowerShell, if that says `npx.ps1 cannot be loaded`, run `npx.cmd @neralabs/rerail setup`; if `rerail` says `rerail.ps1 cannot be loaded` (after `npm install -g @neralabs/rerail`), run `rerail.cmd`, or open a new terminal after set-up ([why](docs/troubleshooting.md#windows-powershell-npxps1-or-rerailps1-cannot-be-loaded)).
 
 Then, in a new terminal, which has `rerail` on its `PATH`, open the dashboard with `rerail manage`.
 
-Set-up asks before it reads the repository, shows the rule packs suggested for what it is built with and the reason for each, or why none matches, and installs only the ones you confirm. It connects the coding agents it finds (or only the ones you name with `--agents`), puts `~/.rerail/bin` on your `PATH`, and starts Rerail in this repository only. Everywhere else Rerail stays off until you run `/rerail-start` (or `rerail start`) there. To have a coding agent install it for you, ask it to; it runs `setup --relay` and asks you each question in the session. [Installing Rerail](docs/installation.md) says what set-up changes on your machine and how to update and remove Rerail.
+Set-up asks before it reads the repository, shows the rule packs suggested for what it is built with and the reason for each, or why none matches, and installs only the ones you confirm. It connects the coding agents it finds (or only the ones you name with `--agents`, or none with `--agents none`), puts `~/.rerail/bin` on your `PATH`, and starts Rerail in this repository only. Everywhere else Rerail stays off until you run `/rerail-start` (or `rerail start`) there. To have a coding agent install it for you, ask it to; it runs `setup --relay` and asks you each question in the session. [Installing Rerail](docs/installation.md) says what set-up changes on your machine and how to update and remove Rerail.
 
 Then start a new Claude Code, Codex, Cursor, OMP or Pi session in the repository. To watch Rerail catch a broken rule and steer the fix, run:
 
@@ -63,7 +63,7 @@ The agent drafts the rule from your description, tests it against the repository
 
 ![An OMP session: the agent writes isGuest(user) with user == null; under the edit, the line "◆ R E R A I L · eslint-eqeqeq steered · why?" shows the steer, and the agent rewrites the check with === null and === undefined and says why. Below, the Rerail footer reads "R E R A I L ● 25 rules · steered 1×"; each part links to Rerail's dashboard.](docs/images/session-steer.png)
 
-A session in OMP: Rerail steers the agent on `eslint-eqeqeq` from the `javascript` pack, and the line under the edit says so, with `why?` opening the rule on your local dashboard. The agent fixes its edit in the same turn, and the footer counts the steer; `R E R A I L`, the rule count and the steer count link to the session and the rules on the dashboard.
+A session in OMP: Rerail steers the agent on `eslint-eqeqeq` from the `javascript` pack, and the line under the edit says so, with `why?` opening the rule on your local dashboard. The agent fixes its edit in the same turn, and the footer counts the steer; `R E R A I L` links to the session on the dashboard, and the rule count and the steer count to the dashboard's Overview.
 
 In short:
 
@@ -76,14 +76,14 @@ In short:
 
 ## Capabilities
 
-- **Code rules.** A rule you write is a JSON `rerail.policy/v1` document, which `/rerail-create`, `rerail rules add` and a worktree's `.rerail/rules/` take. Rule packs can also ship rules in Rerail's new rule language, `.rerail`, as the Django pack does ([rules written in .rerail](docs/pack-format.md#rules-written-in-rerail)). Each JSON clause is `forbid`, `require_each` or `budget`, built from regex, syntax-tree and relational queries; the [code-rule DSL reference](https://neralabs.github.io/rerail/code-rule-dsl-reference.html) documents every construct. The native engine runs both kinds the same way every time. A JSON rule's limits count work and file size, not time; a `.rerail` run also has a time budget, and a run that hits it records a gap instead of findings ([how Rerail checks](docs/how-rerail-checks.md#is-it-a-model-or-deterministic-checks)).
+- **Code rules.** A rule you write is a `.rerail` file, in Rerail's rule language, or a JSON `rerail.policy/v1` document. `/rerail-create` writes `.rerail`, and `rerail rules add` and a worktree's `.rerail/rules/` take either ([adding a rule written in .rerail](docs/writing-rules.md#testing-a-draft)). A `.rerail` rule cannot yet Block, and one you write cannot yet carry a `fix` or check the commands the agent runs, so those rules stay JSON ([what it cannot do yet](docs/pack-format.md#rules-written-in-rerail)). Every rule pack ships its rules in `.rerail`. Each JSON clause is `forbid`, `require_each` or `budget`, built from regex, syntax-tree and relational queries; the [code-rule DSL reference](https://neralabs.github.io/rerail/code-rule-dsl-reference.html) documents every JSON construct. The native engine runs both kinds the same way every time. A JSON rule's limits count work and file size, not time; a `.rerail` run also has a time budget, and a run that hits it records a gap instead of findings ([how Rerail checks](docs/how-rerail-checks.md#is-it-a-model-or-deterministic-checks)).
 - **Only the agent's new work is judged.** Code rules report only the lines the agent changed in the session, so existing code does not bury the signal.
 - **Runtime steering.** Violations go back into the live session while the change is still being made, not later in review.
 - **Rules belong to the repository.** Every clone and worktree of a remote shares its rules. Turn a rule or pack on, off or to log-only per repository, folder or checkout, and choose whether linters' suppression comments (`eslint-disable`, `noqa`, ...) silence it; changes apply on the next tool call. See [Rule scoping](docs/rule-scoping.md).
-- **Rules in your own words.** `/rerail-create` has your coding agent draft a rule, test it with `rerail rules test`, and add it with `rerail rules add` after you confirm. `rerail rules evidence` shows what recent sessions suggest a rule for.
-- **You approve what steers.** A rule Rerail did not publish (one you or a coding agent wrote, a worktree's own, a third party's pack) runs in Log until you approve what it says, with `rerail rules approve` or in the dashboard, and again after each edit or new version. See [Approval](docs/rule-scoping.md#approval).
+- **Rules in your own words.** `/rerail-create` has your coding agent draft a rule, test it with `rerail rules test`, and after you confirm write it in the repo's `.rerail/rules/`, or keep it on this computer only with `rerail rules add`. `rerail rules evidence` shows what recent sessions suggest a rule for.
+- **Every rule runs as it is set.** A rule you or a coding agent adds, a repository's own rules and a third party's pack run as they are set at once, and their messages reach the coding agent. The dashboard lists every rule and sets any one to Log or off. Rules kept in the repository show in pull requests, where review is the check on them. See [Coding agents](docs/rule-scoping.md#coding-agents).
 - **Local and multi-agent.** One daemon serves Claude Code, Codex, Cursor, OMP and Pi, with a dashboard on your own machine.
-- **Explicit updates.** Nothing updates on its own. `rerail update` backs up the database and validates the new version before switching to it, then moves each installed rule pack to the newest version that fits it. Once a day the daemon asks npm whether a newer Rerail is out, and the dashboard says so; `RERAIL_UPDATE_CHECK=0` turns that off.
+- **Explicit updates.** Nothing updates on its own. `rerail update` backs up the database and validates the new version before switching to it, then moves each installed rule pack to the newest version that fits it. An update from 0.1.x leaves the packs as they are: run `rerail packs update` after it. Once a day the daemon asks npm whether a newer Rerail is out, and the dashboard says so; `RERAIL_UPDATE_CHECK=0` turns that off.
 
 ## Rule packs
 
@@ -101,13 +101,13 @@ Install one into `~/.rerail/packs` and add it to this repository:
 rerail packs add complexity
 ```
 
-Run in a repository Rerail is set up or started in, `rerail packs add` adds the pack to that repository, for the whole repository, setting it up if it is not yet. Run in a folder Rerail does not know, a pack from a folder or tarball inside such a repository is added to that repository: `rerail packs add ./web-client/.rerail`, run in the folder holding the `web-client` repository, adds it there. Run anywhere else, it only installs the pack. A pack runs only in the repositories it is added to; add it to another one from that repository, or on the dashboard's **Rule packs** page (`rerail manage`).
+Run in a Git repository, `rerail packs add` adds the pack to that repository, for the whole repository, setting it up if it is not yet, from your terminal or a coding agent's (a coding agent's is refused in a clone no person accepted with `rerail start`). Run in a folder outside Git that Rerail does not know, a pack from a folder or tarball inside a repository Rerail knows is added to that repository: `rerail packs add ./web-client/.rerail`, run in the folder holding the `web-client` repository, adds it there. Run anywhere else, it only installs the pack. A pack runs only in the repositories it is added to; add it to another one from that repository, or on the dashboard's **Rule packs** page (`rerail manage`).
 
 Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equivalent) to it.
 
 | Pack | Linter-equivalent to |
 | --- | --- |
-| `python` | Ruff v0.16, Bandit v1 |
+| `python` | Ruff v0.16, Bandit v1; also Rerail's own rules for HTTP calls without a timeout, request data run as code and JWTs trusted without verification |
 | `javascript` | ESLint v10, eslint-plugin-unicorn v76 |
 | `typescript` | typescript-eslint v8, @vitest/eslint-plugin v1 |
 | `next` | @next/eslint-plugin-next v16; also Rerail's own App Router rules for swallowed redirects and revalidation paths |
@@ -119,22 +119,28 @@ Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equiv
 | `blade` | Bladestan v0.11, tlint v9, stillat/blade-parser v2 |
 | `php` | PHP_CodeSniffer v4, PHPStan v2, Psalm v6 |
 | `complexity` | none: counts like lizard v1, for cyclomatic complexity above 6 in Python, TypeScript, JavaScript, PHP, Blade, Rust, Vue and Java |
-| `django` | none: Rerail's own rules for Django models, querysets, transactions, views and settings, from the Django docs and maintainers' review advice |
+| `django` | none: Rerail's own rules for Django models, querysets, transactions, views and settings, and Django REST framework serializers, permissions, querysets and pagination, from the Django and DRF docs and maintainers' review advice |
 | `tanstack-query` | none: Rerail's own rules for copied query state, unchecked fetch responses and Server Actions used as query functions |
 | `prisma` | none: Rerail's own rules for client reuse, unchecked request data and side effects in transactions |
 | `postgres-migrations` | none: Rerail's own rules for scans and blocking indexes on existing PostgreSQL tables, and missing lock timeouts |
+| `fastapi` | none: Rerail's own rules for FastAPI dependencies, sessions, routes, lifespans and async endpoints |
+| `pydantic` | none: Rerail's own rules for Pydantic 2 models, validators, settings and serialization |
+| `sqlalchemy` | none: Rerail's own rules for SQLAlchemy sessions, transactions and relationship loading |
+| `alembic` | none: Rerail's own rules for Alembic migrations that deploy and roll back cleanly |
+| `celery` | none: Rerail's own rules for Celery tasks dispatched after commit, serializable, retry-safe and registered |
+| `pytest` | none: Rerail's own rules for mocks that patch what the code uses |
 
 A ported rule ships only once it passes the conformance check: it is scored against the original tool's own findings on the tool's tests, at the exact release the pack pins, and on real-code samples. Ports that are not ready yet sit in each pack's `candidates/`, scored but never shipped. Each pack is versioned with changesets and released separately from core. See [Rule packs](docs/rule-packs.md), the [pack format](docs/pack-format.md) and [the conformance check](conformance/README.md#the-gate).
 
 Set-up reads the repository's own linter config, as data, and turns pack rules on and off to match it: the same rules on, the same rules off. `rerail packs calibrate` reads it again after the config changes, and keeps any setting you made yourself ([the repository's own lint config](docs/rule-scoping.md#the-repositorys-own-lint-config)).
 
-A worktree can also carry rules of its own: each rule document in its `.rerail/rules/` folder runs in that worktree only, with nothing to install or add, and `rerail packs list` there shows what loaded ([a rule for one worktree only](docs/writing-rules.md#a-rule-for-one-worktree-only)). `/rerail-create` writes a rule there when you ask for this worktree only.
+A repository can also carry rules of its own: each JSON or `.rerail` rule file in its `.rerail/rules/` folder runs as soon as it is there, and for everyone using Rerail in the repository once committed, with nothing to install or add. `rerail packs list` shows what loaded ([a repository's own rules](docs/writing-rules.md#a-repositorys-own-rules)). `/rerail-create` writes a rule there when you ask for it in the repo.
 
 Rules can target Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Java, C, C++, C#, Go, HTML, CSS, Markdown and JSON; regex rules and `file` rules read every text file in their scope, `Justfile`, `LICENSE` and lock files included ([Writing path and text rules](docs/path-and-text-rules.md)). Move your own rules between machines with `rerail rules export` and `rerail rules import`.
 
 ## Supported coding agents
 
-Rerail works with five coding agents: Claude Code, Codex, Cursor, OMP (Oh My Pi) and Pi. Set-up connects the ones it finds, or the ones you name (`--agents claude-code,codex,cursor,omp,pi`). It backs up each config before changing it, and `rerail install --remove` takes everything out again.
+Rerail works with five coding agents: Claude Code, Codex, Cursor, OMP (Oh My Pi) and Pi. Set-up connects the ones it finds, or the ones you name (`--agents claude-code,codex,cursor,omp,pi`). It backs up each config before changing it, and `rerail install --remove` takes everything out again, asking first whether to keep your data.
 
 Pi's [package gallery](https://pi.dev/packages) installs Rerail too, with `pi install npm:@neralabs/rerail`; `/rerail-start` in a Pi session then finishes set-up and swaps that entry for the managed install, so `rerail update` governs the version. See [Installing Rerail](docs/installation.md#from-pis-package-gallery).
 
@@ -156,9 +162,9 @@ Every agent gets the same commands; Codex has them as `$rerail-*` skills:
 | `/rerail-bug-report` | Work out what went wrong: fix your own rule, or report a Rerail bug in an issue |
 | `/rerail-manage` | Open the dashboard |
 | `/rerail-update` | Update Rerail to the newest version |
-| `/rerail-uninstall` | Remove Rerail from this computer, keeping your rules and history in a backup or deleting everything |
+| `/rerail-uninstall` | Uninstall Rerail from this computer, keeping your data or removing everything |
 
-Everything else is a `rerail` terminal command: `rerail status`, `rerail version`, `rerail update check`, `rerail reset`. Run `rerail --help` for the full list. In Claude Code, OMP and Pi the status line shows `R E R A I L ● <n> rules`, and how many times Rerail steered, while Rerail is on; see [In-session surfaces](docs/in-session-surfaces.md).
+Everything else is a `rerail` terminal command: `rerail status`, `rerail version`, `rerail update check`, `rerail reset`. Run `rerail --help` for the full list; `rerail` on its own only points you to `rerail setup` and `rerail help`. In Claude Code, OMP and Pi the status line shows `R E R A I L ● <n> rules`, and how many times Rerail steered, while Rerail is on; see [In-session surfaces](docs/in-session-surfaces.md).
 
 When the agent decides not to follow a steer, it records its one-line reason with `rerail feedback`. Rerail keeps the note on your machine and sends it nowhere; to tell us a rule keeps getting pushed back on, attach the output of `rerail feedback list --rule <rule-id>` to a [Rule misfire](https://github.com/neralabs/rerail/issues/new?template=2-rule-misfire.yml) issue. See [Steer feedback](docs/reference.md#steer-feedback).
 
@@ -212,7 +218,7 @@ Each is off until its `RERAIL_EXPERIMENTAL_<FEATURE>` variable is set. Their lis
 - [docs/reference.md](docs/reference.md): rules and their configuration, the database, updates, the daemon and its API.
 - [docs/code-rule-dsl-reference.html](https://neralabs.github.io/rerail/code-rule-dsl-reference.html): every construct of the `rerail.policy/v1` rule language.
 - [docs/rule-packs.md](docs/rule-packs.md) and [docs/pack-format.md](docs/pack-format.md): how packs work and what each must prove.
-- [packs/complexity/rules/](packs/complexity/rules/) and [docs/architecture-rule-examples.md](docs/architecture-rule-examples.md): real rules to copy when writing your own.
+- [packs/django/rules/](packs/django/rules/) (`.rerail`, written by hand) and [docs/architecture-rule-examples.md](docs/architecture-rule-examples.md): real rules to copy when writing your own.
 - [src/README.md](src/README.md): the layers and which may import which.
 
 ## Contributing

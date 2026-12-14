@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cone Join Health — Rerail vs SQLite, Postgres &amp; Soufflé</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#ffffff,#0b0e17);
+  --panel:light-dark(#f8f9fc,#121726);
+  --ink:light-dark(#10131c,#e9ecf5);
+  --mute:light-dark(#5b6170,#9aa1b3);
+  --rule:light-dark(#e3e6ee,#232838);
+  --zone:light-dark(#eef2ff,#141a2e);
+  --strip:#1240e0; --strip-ink:#ffffff;
+  --c-eng:light-dark(#257de0,#4da3ff);
+  --c-cmp:light-dark(#7c3aed,#a78bfa);
+  --c-sq:light-dark(#f47230,#f9844a);
+  --c-souf:light-dark(#00a884,#2dd4bf);
+  --c-soufc:light-dark(#007a5a,#10b981);
+  --c-pg:light-dark(#d97706,#fbbf24);
+  --c-pgs:light-dark(#db2777,#f472b6);
+  --bad:light-dark(#c8371e,#ff8a73);
+  --good:light-dark(#0b7a3b,#34d399);
+}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(24px,3.2vw,38px);text-wrap:balance;max-width:34ch}
+h2{font-size:21px;margin:0 0 10px}
+h3{font-size:16px;margin:16px 0 6px}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12.5px}
+.band{padding:clamp(18px,2.8vw,34px) max(3vw,16px)}
+.strip{background:var(--strip);color:var(--strip-ink)}
+.strip p{max-width:86ch;margin:10px 0 0;opacity:.92}
+.suite-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.suite-tabs button{font:600 13.5px "Space Grotesk",sans-serif;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.1);color:#fff;padding:7px 13px;border-radius:8px;cursor:pointer}
+.suite-tabs button[aria-pressed=true]{background:#fff;color:var(--strip);border-color:#fff}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5em,1fr));gap:10px;margin-top:18px}
+.fig1{border-top:2px solid rgba(255,255,255,.45);padding-top:8px}
+.fig1 b{display:block;font:700 clamp(18px,2.1vw,26px)/1.1 "Space Grotesk",sans-serif;white-space:nowrap}
+.fig1 span{font-size:12.5px;opacity:.9}
+.scorecard{background:var(--panel);border-bottom:1px solid var(--rule)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule);vertical-align:middle}
+th{font-weight:600;color:var(--mute);font-size:12px;white-space:nowrap}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.run-row{cursor:pointer}
+tr.run-row:hover{background:var(--zone)}
+tr.run-row.primary{background:var(--zone);font-weight:600}
+.pill{display:inline-block;font-size:11.5px;padding:2px 6px;border-radius:4px;background:var(--zone);color:var(--ink);font-family:"JetBrains Mono",monospace}
+.pill.bad{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
+.pill.good{background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--good)}
+.ctl{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 12px}
+.ctl label{font-size:12.5px;color:var(--mute);display:inline-flex;align-items:center;gap:6px}
+select,input[type=search]{font:500 13.5px Inter,sans-serif;padding:6px 9px;min-height:34px;border:1px solid var(--rule);border-radius:7px;background:var(--bg);color:var(--ink)}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:7px;overflow:hidden}
+.seg button{font:500 13px Inter,sans-serif;background:none;color:var(--ink);border:0;padding:6px 11px;min-height:34px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mute);align-items:center}
+.legend label{cursor:pointer;display:inline-flex;align-items:center;gap:5px;user-select:none}
+.dot-sw{display:inline-block;width:10px;height:10px;border-radius:50%}
+.dot-sw.ring{background:none!important;border:2.5px solid var(--c-cmp)}
+.grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:24px;align-items:start}
+@media(max-width:980px){.grid{grid-template-columns:minmax(0,1fr)}}
+.ladder{border-top:1px solid var(--rule)}
+.axis{display:grid;grid-template-columns:15.5em minmax(0,1fr);font-size:12px;color:var(--mute);position:sticky;top:0;background:var(--bg);z-index:2;border-bottom:1px solid var(--rule)}
+.axis .ticks{position:relative;height:24px}
+.axis .ticks span{position:absolute;top:4px;transform:translateX(-50%);white-space:nowrap}
+.row{display:grid;grid-template-columns:15.5em minmax(0,1fr);align-items:center;min-height:25px;border-bottom:1px solid var(--rule);cursor:pointer;font-size:12.5px}
+.row:hover,.row.sel{background:var(--zone)}
+.row.loss .lab b{color:var(--bad)}
+.row .lab{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px}
+.row .lab b{font-weight:600;margin-right:5px;font-variant-numeric:tabular-nums}
+.row .lab .delta{font-size:11px;margin-left:4px;font-variant-numeric:tabular-nums}
+.track{position:relative;height:22px}
+.track .gl{position:absolute;top:0;bottom:0;width:1px;background:var(--rule)}
+.dot{position:absolute;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;box-shadow:0 0 0 1.5px var(--bg)}
+.dot.ring{background:var(--bg)!important;border:2.5px solid var(--c-cmp);width:12px;height:12px;margin:-6px 0 0 -6px;box-shadow:none;z-index:2}
+.dot.primary{width:11px;height:11px;margin:-5.5px 0 0 -5.5px;z-index:3}
+.sheet{position:sticky;top:12px;border:1px solid var(--rule);border-radius:10px;padding:16px;background:var(--bg)}
+@media(max-width:980px){.sheet{position:static}}
+.sub{color:var(--mute);font-size:13px;overflow-wrap:anywhere;margin:4px 0 8px}
+.stack{display:flex;height:18px;border-radius:4px;overflow:hidden;gap:1.5px;margin:6px 0}
+.stack div{height:100%}
+.panes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:8px}
+@media(max-width:1320px){.panes{grid-template-columns:minmax(0,1fr)}}
+.pane{border:1px solid var(--rule);border-radius:8px;padding:10px;max-height:560px;overflow:auto}
+.tree{font-size:12.5px;line-height:1.35}
+.node{padding:3px 0;border-top:1px dotted var(--rule)}
+.node .k{font-weight:600}
+.node .d{color:var(--mute);overflow-wrap:anywhere}
+.node .m{font-variant-numeric:tabular-nums;color:var(--mute)}
+.node .m b{color:var(--ink)}
+.bad{color:var(--bad)} .good{color:var(--good)}
+.step{font:600 12.5px Inter,sans-serif;margin:10px 0 4px;color:var(--mute)}
+.ram{white-space:pre;overflow-x:auto;background:var(--panel);padding:8px;border-radius:6px;margin:6px 0;font-size:11.5px;line-height:1.35}
+.tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);font-size:12.5px;padding:5px 8px;border-radius:6px;z-index:10;display:none;max-width:340px}
+</style></head><body>
+<section class="band strip">
+  <div class="suite-tabs" id="suite-tabs"></div>
+  <h1 id="finding">Loading cone join health…</h1>
+  <p id="lede"></p>
+  <div class="figs" id="figs"></div>
+</section>
+
+<section class="band scorecard">
+  <h2>Engine iterations &amp; execution shapes</h2>
+  <p class="sub">Click a row to set it as the primary engine run; use the dropdown below to compare any two iterations/shapes side by side on the cone ladder. Engine CPU comes from <code>RERAIL_STRATA_TRACE</code> (kept-plan edit chain, largest sighting per stratum, best of N runs).</p>
+  <div class="scroll"><table id="score-tbl"></table></div>
+</section>
+
+<section class="band">
+  <div class="ctl">
+    <label>Primary <select id="sel-primary"></select></label>
+    <label>Compare vs <select id="sel-compare"></select></label>
+    <div class="seg" id="stage-seg" role="group" aria-label="Stage"></div>
+    <label>Order <select id="sel-order">
+      <option value="sq-gap">By SQLite gap (losses first)</option>
+      <option value="soufc-gap">By Soufflé-C gap</option>
+      <option value="souf-gap">By Soufflé gap</option>
+      <option value="delta">By iteration Δ (regressions first)</option>
+      <option value="eng">By engine CPU</option>
+      <option value="pg-gap">By Postgres gap</option>
+      <option value="n">By cone ID</option>
+    </select></label>
+    <input type="search" id="search" placeholder="Filter exits / relations…">
+  </div>
+  <div class="legend" id="legend"></div>
+  <div class="grid" style="margin-top:12px">
+    <div class="ladder" id="ladder"></div>
+    <aside class="sheet" id="sheet"><p class="sub">Pick a cone on the left.</p></aside>
+  </div>
+</section>
+<div class="tip" id="tip"></div>
+
+<script src="data-bundle.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=v=>v==null?'–':v>=1000?(v/1000).toFixed(v>=10000?1:2)+' s':v>=10?v.toFixed(1)+' ms':v>=1?v.toFixed(2)+' ms':v.toFixed(3)+' ms';
+const SERIES=[
+  {id:'primary',label:'Primary engine',color:'var(--c-eng)',on:true},
+  {id:'compare',label:'Compare engine',color:'var(--c-cmp)',ring:true,on:true},
+  {id:'sqlite',label:'SQLite',color:'var(--c-sq)',on:true},
+  {id:'souffle-c',label:'Soufflé-C (compiled)',color:'var(--c-soufc)',on:true},
+  {id:'souffle',label:'Soufflé (interp)',color:'var(--c-souf)',on:true},
+  {id:'pg-nojit',label:'Postgres (JIT off)',color:'var(--c-pg)',on:true},
+  {id:'pg-steps-nojit',label:'Postgres per step',color:'var(--c-pgs)',on:false},
+];
+const PHASE_COLORS=['#257de0','#7c3aed','#f47230','#00a884','#db2777','#d97706','#64748b','#0891b2'];
+
+let MANIFEST=null, SUITE=null, suiteId=null, primaryId=null, compareId='', stage='all', order='sq-gap', query='', sel=null;
+let leftPlan='primary', rightPlan='sqlite';
+const PLAN_CACHE={};
+
+const getRun=id=>SUITE&&SUITE.runs.find(r=>r.id===id)||null;
+const valOf=(c,sid)=>{
+  if(sid==='primary'){const r=getRun(primaryId);return r&&r.cones[c.n]?r.cones[c.n].cpu:null}
+  if(sid==='compare'){const r=getRun(compareId);return r&&r.cones[c.n]?r.cones[c.n].cpu:null}
+  const e=c.engines[sid];
+  return e&&e.second!=null?e.second:null;
+};
+const visibleCones=()=>{
+  const q=query.trim().toLowerCase();
+  return SUITE.cones.filter(c=>{
+    if(stage!=='all'&&c.stage!==stage)return false;
+    if(q&&!(c.n.toLowerCase().includes(q)||c.exits.join(' ').toLowerCase().includes(q)||c.rels.join(' ').toLowerCase().includes(q)))return false;
+    return true;
+  });
+};
+const statsAgainst=(run,refKey,cones)=>{
+  let eng=0,ref=0,n=0,lost=0,excess=0,ratios=[];
+  for(const c of cones){
+    const rv=run&&run.cones[c.n]?run.cones[c.n].cpu:null;
+    const bv=c.engines[refKey]&&c.engines[refKey].second!=null?c.engines[refKey].second:null;
+    if(rv!=null&&bv!=null){
+      n++;eng+=rv;ref+=bv;
+      if(rv>bv){lost++;excess+=(rv-bv)}
+      if(rv>0)ratios.push(bv/rv);
+    }
+  }
+  ratios.sort((a,b)=>a-b);
+  return {n,eng,ref,lost,excess,med:ratios.length?ratios[ratios.length>>1]:null};
+};
+
+function renderTabs(){
+  $('suite-tabs').innerHTML=MANIFEST.suites.map(s=>`<button data-s="${esc(s.id)}" aria-pressed="${s.id===suiteId}">${esc(s.short||s.id)} (${s.cones})</button>`).join('');
+  $('suite-tabs').querySelectorAll('button').forEach(b=>b.onclick=()=>loadSuite(b.dataset.s));
+}
+
+function renderHeader(){
+  const cs=visibleCones();
+  const pr=getRun(primaryId);
+  const sq=statsAgainst(pr,'sqlite',cs);
+  const sc=statsAgainst(pr,'souffle-c',cs);
+  const sf=statsAgainst(pr,'souffle',cs);
+  const pg=statsAgainst(pr,'pg-nojit',cs);
+  const pgs=statsAgainst(pr,'pg-steps-nojit',cs);
+  if(pr){
+    $('finding').textContent=`${pr.label}: loses ${sq.lost}/${sq.n} to SQLite (${fmt(sq.excess)} over)`+(sc.n?`, ${sc.lost}/${sc.n} to Soufflé-C`:'')+(pg.n?`, ${pg.lost}/${pg.n} to Postgres`:'');
+  }else{
+    $('finding').textContent=`${SUITE.title}: ${cs.length} cones (no engine snapshot yet)`;
+  }
+  $('lede').textContent=`${SUITE.description} · Host: ${pr?.host||SUITE.host||'-'} · Primary: ${pr?`${pr.label} (${pr.git?.worktree||''} ${pr.git?.sha||''}, ${pr.trace_format||''})`:'none'}`;
+  const cards=[
+    ['Primary engine',pr?fmt(sq.n?sq.eng:cs.reduce((s,c)=>s+(valOf(c,'primary')||0),0)):'–',pr&&pr.process_cpu_ms?`process CPU ${fmt(pr.process_cpu_ms)} · ${sq.n} cones`:`${cs.length} cones`],
+    ['SQLite',sq.n?fmt(sq.ref):'–',sq.n?`median ${sq.med?.toFixed(1)}× engine · ${sq.lost} losses`:'no data'],
+    ['Soufflé-C (compiled)',sc.n?fmt(sc.ref):'–',sc.n?`median ${sc.med?.toFixed(1)}× engine · ${sc.lost}/${sc.n} losses`:'not run'],
+    ['Soufflé (interp)',sf.n?fmt(sf.ref):'–',sf.n?`median ${sf.med?.toFixed(1)}× engine · ${sf.lost}/${sf.n} losses`:'not run'],
+    ['Postgres (JIT off)',pg.n?fmt(pg.ref):'–',pg.n?`median ${pg.med?.toFixed(1)}× engine · ${pg.lost}/${pg.n} losses`:'not run'],
+    ['Postgres per step',pgs.n?fmt(pgs.ref):'–',pgs.n?`median ${pgs.med?.toFixed(1)}× engine · ${pgs.lost}/${pgs.n} losses`:'not run'],
+  ];
+  $('figs').innerHTML=cards.map(([k,v,s])=>`<div class="fig1"><b>${v}</b><span>${esc(k)} · ${esc(s)}</span></div>`).join('');
+}
+
+function renderScorecard(){
+  const cs=SUITE.cones;
+  const cmp=getRun(compareId);
+  if(!SUITE.runs.length){
+    $('score-tbl').innerHTML='<tbody><tr><td class="sub">No engine runs recorded for this suite yet. Use <code>conelab.py measure</code> to add one.</td></tr></tbody>';
+    return;
+  }
+  const rows=SUITE.runs.map(r=>{
+    const sq=statsAgainst(r,'sqlite',cs);
+    const sc=statsAgainst(r,'souffle-c',cs);
+    const sf=statsAgainst(r,'souffle',cs);
+    const pg=statsAgainst(r,'pg-nojit',cs);
+    let delta='–';
+    if(cmp&&cmp.id!==r.id){
+      let a=0,b=0;
+      for(const c of cs){const x=r.cones[c.n]?.cpu,y=cmp.cones[c.n]?.cpu;if(x!=null&&y!=null){a+=x;b+=y}}
+      if(b>0){const pct=100*(a-b)/b;delta=`<span class="pill ${pct<=0?'good':'bad'}">${pct>=0?'+':''}${pct.toFixed(1)}%</span>`}
+    }
+    const nTraced=Object.keys(r.cones||{}).length;
+    const envStr=Object.entries(r.env||{}).map(([k,v])=>`${k.replace(/^RERAIL_/,'')}=${v}`).join(' ');
+    return `<tr class="run-row${r.id===primaryId?' primary':''}" data-r="${esc(r.id)}">
+      <td>${esc(r.label)}<div class="sub" style="margin:0;font-size:11.5px">${esc(r.git?.worktree||'')} · <code>${esc(r.git?.sha||'')}</code>${envStr?' · '+esc(envStr):''}${r.notes?' · '+esc(r.notes):''}</div></td>
+      <td class="n">${r.process_cpu_ms!=null?fmt(r.process_cpu_ms):'–'}</td>
+      <td class="n">${sq.n?fmt(sq.eng):'–'} <span class="sub" style="font-size:11px">(${nTraced})</span></td>
+      <td class="n">${delta}</td>
+      <td class="n">${sq.n?`<span class="pill ${sq.lost===0?'good':'bad'}">${sq.lost}/${sq.n}</span> ${fmt(sq.excess)}`:'–'}</td>
+      <td class="n">${sc.n?`<span class="pill ${sc.lost===0?'good':'bad'}">${sc.lost}/${sc.n}</span> ${fmt(sc.excess)}`:'–'}</td>
+      <td class="n">${sf.n?`${sf.lost}/${sf.n} · ${sf.med?.toFixed(1)||'-'}×`:'–'}</td>
+      <td class="n">${pg.n?`<span class="pill ${pg.lost===0?'good':'bad'}">${pg.lost}/${pg.n}</span>`:'–'}</td>
+      <td><span class="pill">${esc(r.trace_format||'')}</span></td>
+    </tr>`;
+  }).join('');
+  $('score-tbl').innerHTML=`<thead><tr><th>Iteration / Shape</th><th class="n">Process CPU</th><th class="n">Cones CPU</th><th class="n">Δ vs compare</th><th class="n">vs SQLite (lost · over)</th><th class="n">vs Soufflé-C</th><th class="n">vs Soufflé</th><th class="n">vs PG</th><th>Trace</th></tr></thead><tbody>${rows}</tbody>`;
+  $('score-tbl').querySelectorAll('tr.run-row').forEach(tr=>tr.onclick=()=>{primaryId=tr.dataset.r;$('sel-primary').value=primaryId;drawAll()});
+}
+
+function renderControls(){
+  const opts=SUITE.runs.map(r=>`<option value="${esc(r.id)}">${esc(r.label)}</option>`).join('');
+  $('sel-primary').innerHTML=opts||'<option value="">(none)</option>';
+  $('sel-primary').value=primaryId||'';
+  $('sel-compare').innerHTML='<option value="">(none)</option>'+opts;
+  $('sel-compare').value=compareId||'';
+  const stages=Array.from(new Set(SUITE.cones.map(c=>c.stage))).sort((a,b)=>Number(a)-Number(b));
+  $('stage-seg').innerHTML=`<button data-st="all" aria-pressed="${stage==='all'}">All (${SUITE.cones.length})</button>`+
+    stages.map(s=>{const lbl=SUITE.stages[s]?SUITE.stages[s].split(':')[0]:`Stage ${s}`;return `<button data-st="${esc(s)}" aria-pressed="${stage===s}">${esc(lbl)}</button>`}).join('');
+  $('stage-seg').querySelectorAll('button').forEach(b=>b.onclick=()=>{stage=b.dataset.st;drawAll()});
+  $('legend').innerHTML=SERIES.map(s=>`<label><input type="checkbox" data-ser="${s.id}" ${s.on?'checked':''}><span class="dot-sw${s.ring?' ring':''}" style="background:${s.color}"></span>${esc(s.label)}</label>`).join('');
+  $('legend').querySelectorAll('input').forEach(inp=>inp.onchange=()=>{const s=SERIES.find(x=>x.id===inp.dataset.ser);if(s){s.on=inp.checked;renderLadder()}});
+}
+
+function renderLadder(){
+  const cs=[...visibleCones()];
+  const active=SERIES.filter(s=>s.on&&(s.id!=='compare'||compareId));
+  const allVals=cs.flatMap(c=>active.map(s=>valOf(c,s.id))).filter(v=>v!=null&&v>0);
+  if(!allVals.length){$('ladder').innerHTML='<p class="sub">No measurements match this filter.</p>';return}
+  const lo=Math.pow(10,Math.floor(Math.log10(Math.min(...allVals))));
+  const hi=Math.pow(10,Math.ceil(Math.log10(Math.max(...allVals))));
+  const x=v=>100*(Math.log10(v)-Math.log10(lo))/Math.max(1e-9,Math.log10(hi)-Math.log10(lo));
+
+  const sortKey=c=>{
+    const e=valOf(c,'primary'), cm=valOf(c,'compare'), sq=valOf(c,'sqlite'), sc=valOf(c,'souffle-c'), sf=valOf(c,'souffle'), pg=valOf(c,'pg-nojit');
+    if(order==='sq-gap')return -((e!=null&&sq!=null)?(e-sq):-1e9);
+    if(order==='soufc-gap')return -((e!=null&&sc!=null)?(e-sc):-1e9);
+    if(order==='souf-gap')return -((e!=null&&sf!=null)?(e-sf):-1e9);
+    if(order==='delta')return -((e!=null&&cm!=null)?(e-cm):-1e9);
+    if(order==='pg-gap')return -((e!=null&&pg!=null)?(e-pg):-1e9);
+    if(order==='eng')return -(e??-1);
+    const [a,b]=c.n.split('.');return Number(a)*10000+Number(b);
+  };
+  cs.sort((a,b)=>sortKey(a)-sortKey(b));
+
+  const ticks=[];for(let v=lo;v<=hi*1.001;v*=10)ticks.push(v);
+  const gl=ticks.map(v=>`<span class="gl" style="left:${x(v)}%"></span>`).join('');
+  $('ladder').innerHTML=`<div class="axis"><span style="padding:4px 0">Cone · CPU (log scale)</span><div class="ticks">${ticks.map(v=>`<span style="left:${x(v)}%">${fmt(v)}</span>`).join('')}</div></div>`+
+    cs.map(c=>{
+      const e=valOf(c,'primary'), sq=valOf(c,'sqlite'), cm=valOf(c,'compare');
+      const loss=e!=null&&sq!=null&&e>sq;
+      let dTag='';
+      if(e!=null&&cm!=null&&cm>0){const pct=100*(e-cm)/cm;dTag=`<span class="delta ${pct<=0?'good':'bad'}">${pct>=0?'+':''}${pct.toFixed(0)}%</span>`}
+      const dots=active.map(s=>{
+        const v=valOf(c,s.id);if(v==null||v<=0)return '';
+        const cls=s.id==='primary'?'dot primary':s.ring?'dot ring':'dot';
+        return `<span class="${cls}" style="left:${x(v)}%;background:${s.color}" data-t="${esc(s.label)}: ${fmt(v)}"></span>`;
+      }).join('');
+      return `<div class="row${sel===c.n?' sel':''}${loss?' loss':''}" data-n="${esc(c.n)}" tabindex="0"><span class="lab" title="${esc(c.exits.join(', '))}"><b>${esc(c.n)}</b>${esc(c.exits.join(' '))}${dTag}</span><div class="track">${gl}${dots}</div></div>`;
+    }).join('');
+}
+
+const fetchPlans=(sid,st)=>{
+  const k=`${sid}:${st}`;
+  if(PLAN_CACHE[k])return PLAN_CACHE[k];
+  const loadScript=()=>new Promise(resolve=>{
+    if(window.__CONELAB_PLANS__&&window.__CONELAB_PLANS__[k])return resolve(window.__CONELAB_PLANS__[k]);
+    const s=document.createElement('script');
+    s.src=`plans-${sid}-${st}.js`;
+    s.onload=()=>resolve((window.__CONELAB_PLANS__&&window.__CONELAB_PLANS__[k])||{});
+    s.onerror=()=>resolve({});
+    document.head.appendChild(s);
+  });
+  return PLAN_CACHE[k]=(location.protocol==='file:'
+    ? loadScript()
+    : fetch(`plans-${sid}-${st}.json`).then(r=>r.ok?r.json():loadScript()).catch(()=>loadScript()));
+};
+
+function renderTree(node,depth,max,pg){
+  const [k,d,est,act,loops,ms,kids]=node;
+  const off=est!=null&&act!=null&&(act+1)/(est*(loops||1)+1)>10;
+  return `<div class="node" style="padding-left:${depth*12}px"><span class="k">${esc(k)}</span>${d?` <span class="d">${esc(d)}</span>`:''}`+
+    (pg?`<div class="m">est <b>${Math.round(est)}</b> · actual <b class="${off?'bad':''}">${act}</b>${loops>1?` · ${loops}×`:''} · <b>${ms.toFixed(2)} ms</b></div>`:'')+
+    `</div>`+(kids||[]).map(ch=>renderTree(ch,depth+1,max,pg)).join('');
+}
+
+function renderPlanPane(c,pmap,key){
+  if(key==='primary'||key==='compare'){
+    const rid=key==='primary'?primaryId:compareId;
+    const p=pmap[`run:${rid}`]||pmap['rerail'];
+    if(!p||!p.length)return '<p class="sub">No Rerail EXPLAIN plan captured for this cone/run.</p>';
+    return p.map(s=>`<div class="step">Stratum ${esc(s.stratum)}</div>`+s.rules.map(r=>`<div class="node"><span class="k">rule #${esc(r.rule)}</span> <span class="d">${esc(r.kind)} ${esc(r.head)}</span></div>`+
+      r.steps.map(st=>`<div class="node" style="padding-left:12px"><span class="k">${esc(st[1])}</span> <span class="d">${esc(st[0])}</span><div class="m">est <b>${Math.round(st[2])}</b> · actual <b class="${(st[4]+1)/(st[2]+1)>10?'bad':''}">${st[3]} → ${st[4]}</b> · <b>${st[5].toFixed(2)} ms</b></div></div>`).join('')).join('')).join('');
+  }
+  const p=pmap[key];
+  if(!p)return '<p class="sub">No plan recorded for this engine on this cone.</p>';
+  if(key==='sqlite')return p.map(s=>`<div class="step">${s.step==='out'?'Statement':'Step: '+esc(s.step)}</div>`+s.tree.map(n=>renderTree(n,0,0,false)).join('')).join('');
+  if(key.startsWith('souffle')){
+    const rels=(p.relations||[]).sort((a,b)=>(b.runtime_ms+b.copy_ms)-(a.runtime_ms+a.copy_ms));
+    const head=`<div class="step">Soufflé (${esc(p.engine)}) · compute <b>${p.compute_ms.toFixed(3)} ms</b> · load ${p.load_ms.toFixed(2)} ms${p.compile_ms?` · compile ${(p.compile_ms/1000).toFixed(2)} s`:''}</div>`;
+    const rHtml=rels.map(r=>`<div class="node"><span class="k">${esc(r.name)}</span> <span class="m"><b>${(r.runtime_ms+r.copy_ms).toFixed(3)} ms</b> (run ${r.runtime_ms.toFixed(3)}, copy ${r.copy_ms.toFixed(3)}) · ${r.tuples} tuples${r.iters?` · ${r.iters} iters`:''}</span>`+
+      (r.rules||[]).map(ru=>`<div class="node" style="padding-left:12px"><span class="d">${esc(ru.rule)}</span><div class="m"><b>${ru.ms.toFixed(3)} ms</b> · ${ru.tuples} tuples</div></div>`).join('')+`</div>`).join('');
+    const ram=p.ram&&p.ram.length?`<details style="margin-top:8px"><summary class="step" style="cursor:pointer">Transformed RAM &amp; indexes (${p.ram.length} lines)</summary><pre class="ram">${esc(p.ram.join('\n'))}</pre></details>`:'';
+    return head+rHtml+ram;
+  }
+  return p.map(s=>`<div class="step">${s.step==='out'?'Statement':'Step: '+esc(s.step)} · plan ${s.plan_ms?.toFixed(2)??'–'} ms · exec ${s.exec_ms?.toFixed(2)??'–'} ms${s.jit?` · JIT ${s.jit.functions} fns, ${s.jit.ms} ms`:''}</div>`+renderTree(s.tree,0,s.tree[5],true)).join('');
+}
+
+function renderSheet(){
+  const c=SUITE.cones.find(x=>x.n===sel);
+  if(!c){$('sheet').innerHTML='<p class="sub">Pick a cone on the left.</p>';return}
+  const pr=getRun(primaryId), cm=getRun(compareId);
+  const pRec=pr&&pr.cones[c.n], cRec=cm&&cm.cones[c.n];
+  const base=pRec?pRec.cpu:null;
+
+  const trows=[];
+  if(pr){
+    trows.push(`<tr><td><span class="dot-sw" style="background:var(--c-eng);margin-right:6px"></span>${esc(pr.label)}</td><td class="n">–</td><td class="n"><b>${fmt(pRec?.cpu)}</b></td><td class="n">1.0×</td><td>${pRec?`${pRec.strata.length} strata`:'not traced'}</td></tr>`);
+  }
+  if(cm&&cm.id!==primaryId){
+    const d=(pRec?.cpu!=null&&cRec?.cpu>0)?`${((pRec.cpu-cRec.cpu)/cRec.cpu*100).toFixed(1)}%`:'–';
+    trows.push(`<tr><td><span class="dot-sw ring" style="margin-right:6px"></span>${esc(cm.label)}</td><td class="n">–</td><td class="n">${fmt(cRec?.cpu)}</td><td class="n">${d}</td><td>${cRec?`${cRec.strata.length} strata`:'not traced'}</td></tr>`);
+  }
+  const refRows=[['sqlite','SQLite','var(--c-sq)'],['souffle-c','Soufflé-C (compiled)','var(--c-soufc)'],['souffle','Soufflé (interp)','var(--c-souf)'],['pg-nojit','Postgres (JIT off)','var(--c-pg)'],['pg-steps-nojit','Postgres per step','var(--c-pgs)'],['pg','Postgres (JIT on)','var(--c-pg)']];
+  for(const [k,name,col] of refRows){
+    const x=c.engines[k]; if(!x)continue;
+    const ratio=base&&x.second?`${(x.second/base).toFixed(2)}×`:'–';
+    const cls=base&&x.second&&x.second<base?'bad':'';
+    trows.push(`<tr><td><span class="dot-sw" style="background:${col};margin-right:6px"></span>${esc(name)}</td><td class="n">${fmt(x.first)}</td><td class="n ${cls}"><b>${fmt(x.second)}</b></td><td class="n ${cls}">${ratio}</td><td>${esc((x.check||'').replace(/^ok/,'✓'))}${x.rows!=null?` (${x.rows} rows)`:''}</td></tr>`);
+  }
+
+  let phaseHtml='';
+  if(pRec&&pRec.parts){
+    const entries=Object.entries(pRec.parts).filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]);
+    const tot=entries.reduce((s,[,v])=>s+v,0);
+    if(tot>0){
+      phaseHtml=`<h3>Primary phase breakdown (${fmt(pRec.cpu)} · ${pRec.strata.length} strata)</h3>
+        <div class="stack">${entries.map(([k,v],i)=>`<div style="width:${100*v/tot}%;background:${PHASE_COLORS[i%PHASE_COLORS.length]}" data-t="${esc(k)}: ${v.toFixed(3)} ms"></div>`).join('')}</div>
+        <p class="sub">${entries.map(([k,v])=>`${esc(k)} <b>${v.toFixed(2)}</b> ms`).join(' · ')}</p>`;
+    }
+  }
+
+  const pOpts=[['primary','Primary Rerail'],...(compareId?[['compare','Compare Rerail']]:[]),['sqlite','SQLite'],['souffle-c','Soufflé-C'],['souffle','Soufflé (interp)'],['pg-nojit','Postgres (JIT off)'],['pg-steps-nojit','Postgres per step'],['pg','Postgres (JIT on)']];
+  const optHtml=pOpts.map(([k,n])=>`<option value="${k}">${esc(n)}</option>`).join('');
+
+  $('sheet').innerHTML=`<h3 style="margin-top:0">Cone ${esc(c.n)}: ${esc(c.exits.join(', '))}</h3>
+    <p class="sub">${esc(SUITE.stages[c.stage]||`Stage ${c.stage}`)} · ${c.rels.length} relations (${esc(c.found)}): <code>${esc(c.rels.join(' '))}</code></p>
+    <div class="scroll"><table><thead><tr><th>Engine</th><th class="n">First</th><th class="n">Warm CPU</th><th class="n">vs Primary</th><th>Status</th></tr></thead><tbody>${trows.join('')}</tbody></table></div>
+    ${phaseHtml}
+    <h3>Plans side by side</h3>
+    <div class="ctl" style="margin-bottom:6px"><select id="pl">${optHtml}</select><select id="pr">${optHtml}</select></div>
+    <div class="panes"><div class="pane tree" id="pane-l">Loading…</div><div class="pane tree" id="pane-r">Loading…</div></div>`;
+  $('pl').value=leftPlan; $('pr').value=rightPlan;
+  const drawPanes=()=>{
+    fetchPlans(suiteId,c.stage).then(all=>{
+      if(sel!==c.n)return;
+      const pm=all[c.n]||{};
+      $('pane-l').innerHTML=renderPlanPane(c,pm,leftPlan);
+      $('pane-r').innerHTML=renderPlanPane(c,pm,rightPlan);
+    });
+  };
+  $('pl').onchange=e=>{leftPlan=e.target.value;drawPanes()};
+  $('pr').onchange=e=>{rightPlan=e.target.value;drawPanes()};
+  drawPanes();
+}
+
+function drawAll(){renderHeader();renderScorecard();renderControls();renderLadder();renderSheet()}
+
+async function loadSuite(id){
+  suiteId=id; stage='all'; sel=null;
+  renderTabs();
+  SUITE=(window.__CONELAB__&&window.__CONELAB__.suites&&window.__CONELAB__.suites[id])
+    ? window.__CONELAB__.suites[id]
+    : await fetch(`suite-${id}.json`).then(r=>r.json());
+  // Default Primary to the newest/improved run, and Compare vs to the Step-0 (or earliest) baseline so improvements show immediately.
+  primaryId=SUITE.runs.length?SUITE.runs[SUITE.runs.length-1].id:null;
+  const step0=SUITE.runs.find(r=>r.id.includes('step0'))||SUITE.runs[0];
+  compareId=(step0&&step0.id!==primaryId)?step0.id:'';
+  sel=SUITE.cones[0]?.n||null;
+  drawAll();
+}
+
+$('sel-primary').onchange=e=>{primaryId=e.target.value;drawAll()};
+$('sel-compare').onchange=e=>{compareId=e.target.value;drawAll()};
+$('sel-order').onchange=e=>{order=e.target.value;renderLadder()};
+$('search').oninput=e=>{query=e.target.value;renderLadder()};
+$('ladder').addEventListener('click',e=>{const r=e.target.closest('.row');if(r){sel=r.dataset.n;renderLadder();renderSheet()}});
+const tip=$('tip');
+document.addEventListener('mousemove',e=>{const t=e.target.closest('[data-t]');if(!t){tip.style.display='none';return}tip.textContent=t.dataset.t;tip.style.display='block';tip.style.left=Math.min(e.clientX+12,innerWidth-350)+'px';tip.style.top=(e.clientY+14)+'px'});
+
+const bootManifest=m=>{
+  MANIFEST=m;
+  if(m.suites.length)loadSuite(m.suites[0].id);
+};
+if(window.__CONELAB__&&window.__CONELAB__.manifest){
+  bootManifest(window.__CONELAB__.manifest);
+}else{
+  fetch('manifest.json').then(r=>r.json()).then(bootManifest)
+    .catch(err=>{$('finding').textContent='Failed to load manifest.json: '+err});
+}
+}
+</script></body></html>

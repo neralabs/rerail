@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { makePlace, otherPackage, PACKAGE_ROOT, recorded, removePlaces, rerail, type Place } from "../support/rerail-place.js";
+import { stubUserHome } from "../../test/support/user-home.js";
 
 /** Up to two daemon starts and three launcher runs, a few seconds each on a loaded Windows machine. */
 const TEST_TIMEOUT_MS = 120_000;
@@ -39,7 +40,8 @@ afterEach(async () => {
  * kept; every other call of the API does nothing.
  */
 async function openSession(place: Place, entry: string, hasUI: boolean): Promise<Session> {
-  for (const name of ["RERAIL_HOME", "HOME", "USERPROFILE", "BROWSER", "RERAIL_AUTOSTART"] as const) vi.stubEnv(name, place.env[name]);
+  stubUserHome(place.user);
+  for (const name of ["RERAIL_HOME", "BROWSER", "RERAIL_AUTOSTART"] as const) vi.stubEnv(name, place.env[name]);
   const handlers = new Map<string, Handler>();
   const commands = new Map<string, Command>();
   const shown: string[] = [];

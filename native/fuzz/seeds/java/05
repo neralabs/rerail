@@ -1,0 +1,1 @@
+class A { void f() { int[] a = new int[3]; var l = new ArrayList<String>(); x = (int) y; r = (a, b) -> a + b; m = List<String>::size; c = A.class; } }

@@ -1,5 +1,6 @@
 import * as childProcess from "node:child_process";
 import { EventEmitter, once } from "node:events";
+import { realpathSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
@@ -59,7 +60,7 @@ describe("withHiddenWindow", () => {
 
   it("starts a child with the caller's options after an undefined argument list", () => {
     const result = spawnSync(process.execPath, undefined, { encoding: "utf8", input: "process.stdout.write(process.cwd())", cwd: tmpdir() });
-    expect(result.stdout).toBe(tmpdir());
+    expect(result.stdout).toBe(realpathSync(tmpdir()));
   });
 });
 
@@ -272,9 +273,23 @@ describe("Git runs with its window hidden", () => {
   it("and a read whose launcher exits answers soon after, without waiting for the Git it left running", async () => {
     const root = await repository();
     vi.mocked(childProcess.spawn).mockImplementationOnce(launcherWhoseGitOutlivesIt).mockImplementationOnce(launcherWhoseGitOutlivesIt);
-    const started = performance.now();
-    expect((await readGitBlobs(root, ["HEAD:a.txt"], { maxBlobBytes: 1024 })).size).toBe(0);
-    expect((await readGitBlobIds(root, ["HEAD:a.txt"])).size).toBe(0);
-    expect(performance.now() - started).toBeLessThan(3_000);
+    // Each wait set while the reads run, recorded and then waited as asked. Neither stand-in ever closes its output, so
+    // a read that waited for the close would never answer: each answers on the wait it sets once its launcher exits,
+    // and the case decides by that wait, not by how long this machine took.
+    const waits: number[] = [];
+    const onTime = globalThis.setTimeout;
+    const asked = vi.spyOn(globalThis, "setTimeout").mockImplementation(((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      waits.push(ms ?? 0);
+      return onTime(callback, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      expect((await readGitBlobs(root, ["HEAD:a.txt"], { maxBlobBytes: 1024 })).size).toBe(0);
+      expect((await readGitBlobIds(root, ["HEAD:a.txt"])).size).toBe(0);
+    } finally {
+      asked.mockRestore();
+    }
+    // For each read: its launcher's exit 10 ms in, then the read's 500 ms for the output after that exit
+    // (EXIT_DRAIN_MS of src/engine/git.ts).
+    expect(waits).toEqual([10, 500, 10, 500]);
   }, 10_000);
 });

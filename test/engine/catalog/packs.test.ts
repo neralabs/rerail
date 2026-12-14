@@ -1,25 +1,27 @@
 /**
  * The pack validation contract (docs/pack-format.md): every packs/<id>/ directory passes checks 1 to 8, one test per
- * check, and reports each rule's status; a rule core cannot read yet is skipped as not supported yet. Check 4 scores
- * ported rules on the tools' fixtures, unless `RERAIL_PACK_FIXTURES_IN_CONFORMANCE=1`: CI's unit tests set it, since
- * the conformance job scores the same fixtures and fails on the same failures, so the fixtures are scored once.
+ * check, and reports each rule's status (test/engine/support/pack-suite.ts). This file validates the packs with no rule
+ * written in `.rerail`; packs-rerail/share-<n>.test.ts validate the rest, so CI's shards can place them apart.
  *
  * The validator's own tests run it over the fixture packs in fixtures/packs/: `valid` passes, each negative
  * breaks one check of a copy of it, `exemplar`, for the test-only planned language, passes with its rule not supported
  * yet, and `empty`, whose ports are all candidates, passes with no rules.
  */
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, test, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { dimensionsRangeFailure, heldOffRangeFailure, languageRangeFailure, PACK_CHECKS, packedFileFailures, rerailRangeFailure, ruleKeyRangeFailure, textFailures, validatePack, type PackCheckName, type PackValidation } from "../../../conformance/pack-validation.js";
+import { dimensionsRangeFailure, heldOffRangeFailure, languageRangeFailure, packedFileFailures, rerailRangeFailure, ruleKeyRangeFailure, scorePortFixtures, statedCoreRangeFailure, textFailures, validatePack, type PackCheckName, type PackValidation } from "../../../conformance/pack-validation.js";
 import { gatedToolPacks, readGatesManifest } from "../../../conformance/languages/manifest.js";
-import { coreFloor, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, raisedCoreRange, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys } from "../../../scripts/release/core.mjs";
+import { runPack } from "../../../conformance/languages/runner.js";
+import type { PlanOptions } from "../../../conformance/languages/shards.js";
+import { coreFloor, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, raisedCoreRange, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys } from "../../../scripts/release/core.mjs";
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
+import { describePacks, listedRules, PACKS, packs, RERAIL_PACK_FILES, rerailPackShare, rerailRuleCount } from "../support/pack-suite.js";
 
 // The exemplar is a language only tests plan: the registry module lists it for this file, and the engine refuses it as a
 // planned language (test/engine/support/exemplar-registry.ts, exemplar-engine.ts).
@@ -28,62 +30,62 @@ vi.mock("../../../src/engine/code-rule/code-rule-language-registry.generated.js"
 vi.mock("../../../src/engine/native/native.js", async importOriginal =>
   (await import("../support/exemplar-engine.js")).nativeRefusingExemplar(await importOriginal()));
 
-const PACKS = fileURLToPath(new URL("../../../packs/", import.meta.url));
 const FIXTURES = fixturesPath("packs");
-const TIMEOUT = 600_000;
-const FIXTURES_IN_CONFORMANCE = process.env.RERAIL_PACK_FIXTURES_IN_CONFORMANCE === "1";
 
-const packs = existsSync(PACKS)
-  ? readdirSync(PACKS, { withFileTypes: true })
-      .filter(entry => entry.isDirectory())
-      .map(entry => entry.name)
-      .sort(compareDeterministicStrings)
-  : [];
+describePacks(packs.filter(id => rerailRuleCount(id) === 0));
 
-/** The rule ids pack.json lists, read when tests are collected; an unreadable pack.json lists none and fails check 1. */
-function listedRules(id: string): string[] {
-  try {
-    const parsed = z.object({ rules: z.array(z.object({ id: z.string() })) }).safeParse(JSON.parse(readFileSync(join(PACKS, id, "pack.json"), "utf8")));
-    return parsed.success ? parsed.data.rules.map(rule => rule.id) : [];
-  } catch {
-    return [];
-  }
-}
-
-describe.each(packs)("pack %s", id => {
-  let validation: Promise<PackValidation> | undefined;
-  const validated = (): Promise<PackValidation> => (validation ??= validatePack(join(PACKS, id), { fixtures: !FIXTURES_IN_CONFORMANCE }));
-
-  it.each(PACK_CHECKS)("check $number: $name", { timeout: TIMEOUT }, async ({ name }) => {
-    expect((await validated()).checks[name]).toEqual([]);
-  });
-
-  test.for(listedRules(id))("rule %s", { timeout: TIMEOUT }, async (ruleId, { skip }) => {
-    const rule = (await validated()).rules.find(entry => entry.id === ruleId);
-    if (rule?.status === "not-supported-yet") skip(`not supported yet: ${rule.reason}`);
-    expect(rule?.status, rule?.reason).toBe("ok");
+describe("the packs with rules written in .rerail", () => {
+  it("are validated, each once, by the files of packs-rerail/, one for each share", () => {
+    const files = readdirSync(join(dirname(fileURLToPath(import.meta.url)), "packs-rerail"));
+    const shares = Array.from({ length: RERAIL_PACK_FILES }, (_, at) => rerailPackShare(at + 1));
+    expect(files.sort(compareDeterministicStrings)).toEqual(shares.map((_, at) => `share-${at + 1}.test.ts`).sort(compareDeterministicStrings));
+    expect(shares.flat().sort(compareDeterministicStrings)).toEqual(packs.filter(id => rerailRuleCount(id) > 0));
   });
 });
 
-/** Every rule document in `packs/<id>/`, shipped or candidate (any `rules/` directory outside `upstream/`), by pack-relative path. */
+/**
+ * Every rule document in `packs/<id>/`, shipped or candidate (any `rules/` directory outside `upstream/`), JSON or
+ * `.rerail`, by pack-relative path. A `.rerail` table a pack's rules include sits in `rules/lib/`, outside them.
+ */
 function ruleDocuments(id: string): string[] {
   const directory = join(PACKS, id);
   return readdirSync(directory, { recursive: true, encoding: "utf8" })
     .map(file => file.split(sep).join("/"))
-    .filter(file => file.endsWith(".json") && !file.startsWith("upstream/") && file.split("/").at(-2) === "rules")
+    .filter(file => (file.endsWith(".json") || file.endsWith(".rerail")) && !file.startsWith("upstream/") && file.split("/").at(-2) === "rules")
     .sort(compareDeterministicStrings);
+}
+
+/**
+ * The id of the rule document `file` of pack `id` and the rule it belongs to: a JSON document's `id`; a `.rerail`
+ * file's `.policy` name, whose rule is that name in the file's directory, so a rule's parts (`<id>.<part>.rerail`,
+ * the same `.policy` name) are one rule with its document.
+ */
+function ruleOf(id: string, file: string): { ruleId: string; rule: string } {
+  const text = readFileSync(join(PACKS, id, file), "utf8");
+  if (file.endsWith(".json")) return { ruleId: z.object({ id: z.string() }).parse(JSON.parse(text)).id, rule: `packs/${id}/${file}` };
+  const ruleId = /^\.policy "([^"]+)"/mu.exec(text)?.[1];
+  if (ruleId === undefined) throw new Error(`packs/${id}/${file} has no .policy line`);
+  return { ruleId, rule: `packs/${id}/${dirname(file)}/${ruleId}.rerail` };
 }
 
 describe("rule ids across packs", () => {
   it("gives every rule, shipped or candidate, an id no other document in any pack has", () => {
-    const owners = new Map<string, string[]>();
+    const owners = new Map<string, Set<string>>();
     for (const id of packs) {
       for (const file of ruleDocuments(id)) {
-        const ruleId = z.object({ id: z.string() }).parse(JSON.parse(readFileSync(join(PACKS, id, file), "utf8"))).id;
-        owners.set(ruleId, [...(owners.get(ruleId) ?? []), `packs/${id}/${file}`]);
+        const { ruleId, rule } = ruleOf(id, file);
+        owners.set(ruleId, (owners.get(ruleId) ?? new Set()).add(rule));
       }
     }
-    expect([...owners].filter(([, files]) => files.length > 1)).toEqual([]);
+    expect([...owners].filter(([, rules]) => rules.size > 1).map(([ruleId, rules]) => [ruleId, [...rules]])).toEqual([]);
+  });
+
+  it("reads the document of every rule a pack.json lists", () => {
+    const unread = packs.flatMap(id => {
+      const read = new Set(ruleDocuments(id).map(file => ruleOf(id, file).ruleId));
+      return listedRules(id).map(rule => rule.id).filter(ruleId => !read.has(ruleId)).map(ruleId => `packs/${id}: ${ruleId}`);
+    });
+    expect(unread).toEqual([]);
   });
 });
 
@@ -272,6 +274,36 @@ describe("validatePack", () => {
     expect(failing(validation)).toEqual({});
     expect(validation.pass).toBe(true);
     expect(validation.rules).toEqual([]);
+  });
+
+  // The release's publish gate validates with `fixtures: false` and scores the fixtures apart with scorePortFixtures
+  // (scripts/release/packs-pack.ts).
+  describe("scorePortFixtures", () => {
+    const noDivergences = (directory: string): void => writeFileSync(join(directory, "divergences.json"), "[]\n");
+    const unexplained = 'assert-used (fixtures): 1 unexplained FP, first {"path":"asserts.py","line":5,"column":5}';
+
+    it("scores check 4's fixtures with check 4's options, every port supported yet, no samples", async () => {
+      const asked: PlanOptions[] = [];
+      const failures = await scorePortFixtures(join(FIXTURES, "valid"), (loaded, options) => {
+        asked.push(options);
+        return runPack(loaded, options);
+      });
+      expect(failures).toEqual([]);
+      expect(asked).toEqual([{ rules: ["assert-used"], fixtures: true, samples: false, date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u) }]);
+    });
+
+    it("reports the scoring failure check 4 reports, which validatePack without fixtures leaves out", async () => {
+      const directory = changed("valid", noDivergences);
+      expect(await scorePortFixtures(directory, runPack)).toEqual([unexplained]);
+      expect(failing(await validatePack(directory))).toEqual({ ports: [unexplained] });
+      expect(failing(await validatePack(directory, { fixtures: false }))).toEqual({});
+    });
+
+    it("scores nothing for a pack with no conformance.json", async () => {
+      const score = vi.fn(runPack);
+      expect(await scorePortFixtures(changed("valid", directory => rmSync(join(directory, "conformance.json"))), score)).toEqual([]);
+      expect(score).not.toHaveBeenCalled();
+    });
   });
 
   const cases: [string, (directory: string) => void, Partial<Record<PackCheckName, string[]>>][] = [
@@ -748,152 +780,6 @@ describe("validatePack", () => {
     });
   });
 
-  describe("rules written in .rerail", () => {
-    const ASSERT = "rr-sample-assert";
-    /** Rewrites the text of the pack's `.rerail` rule `id`. */
-    const editRule = (id: string, edit: (text: string) => string) => (directory: string): void => {
-      const path = join(directory, "rules", `${id}.rerail`);
-      writeFileSync(path, edit(readFileSync(path, "utf8")));
-    };
-    /** Rewrites rule `id`'s entry in pack.json. */
-    const editEntry = (id: string, edit: (rule: Record<string, unknown>) => Record<string, unknown>) => (directory: string): void =>
-      editJson(join(directory, "pack.json"), pack => ({
-        ...pack,
-        rules: z.array(z.record(z.string(), z.unknown())).parse(pack.rules).map(rule => (rule.id === id ? edit(rule) : rule)),
-      }));
-    const examples = (caught: unknown, passes: unknown) => (rule: Record<string, unknown>): Record<string, unknown> => ({ ...rule, examples: { caught, passes } });
-    const passes = { path: "src/a.py", text: "x = 1\n" };
-    const unparsed = "pack.json does not parse; see check 1";
-
-    it("passes a pack of .rerail rules, one including the pack's own library file under rules/, one reading another file, every rule ok", { timeout: TIMEOUT }, async () => {
-      const validation = await validatePack(join(FIXTURES, "rr-sample"));
-      expect(failing(validation)).toEqual({});
-      expect(validation.rules.map(({ id, status }) => [id, status])).toEqual([[ASSERT, "ok"], ["rr-sample-print-call", "ok"], ["rr-sample-deprecated-call", "ok"]]);
-    });
-
-    const rerailCases: [string, (directory: string) => void, Partial<Record<PackCheckName, unknown[]>>][] = [
-      [
-        "a .rerail file in rules/ that no rule lists or includes",
-        directory => writeFileSync(join(directory, "rules", "lib", "unused.rerail"), "// read by no rule\n"),
-        { rules: ["rules/lib/unused.rerail is not listed in pack.json"] },
-      ],
-      [
-        "a rule the engine refuses",
-        editRule(ASSERT, text => text.replace('kind(a, "assert_statement")', "no_such_relation(a)")),
-        { rules: [expect.stringMatching(/^rr-sample-assert: rules\/rr-sample-assert\.rerail is refused by the engine: \S/u)] },
-      ],
-      [
-        "a rule whose .policy id is not its entry's",
-        editRule(ASSERT, text => text.replace('.policy "rr-sample-assert"', '.policy "rr-sample-other"')),
-        { rules: ["rr-sample-assert: rules/rr-sample-assert.rerail has id rr-sample-other"] },
-      ],
-      [
-        "a rule on block mode",
-        editRule(ASSERT, text => text.replace(".mode steer", ".mode block")),
-        { rules: ["rr-sample-assert: rules/rr-sample-assert.rerail cannot ship in a pack yet: block mode is not supported yet for a .rerail rule; use steer or log"] },
-      ],
-      [
-        "a rule pack.json starts on block mode",
-        editEntry(ASSERT, rule => ({ ...rule, mode: "block" })),
-        { rules: ["rr-sample-assert: rules/rr-sample-assert.rerail cannot ship in a pack yet: block mode is not supported yet for a .rerail rule; use steer or log"] },
-      ],
-      [
-        "a rule that sets suppress",
-        editRule(ASSERT, text => text.replace('runs with -O."\n', 'runs with -O."\n    suppress nosec "B101"\n')),
-        { proof: ["rr-sample-assert: a violation sets suppress; a pack's own rule has no upstream tool's comments to honour"] },
-      ],
-      [
-        "a rule with no .test block",
-        editRule(ASSERT, text => text.slice(0, text.indexOf(".test "))),
-        { proof: ["rr-sample-assert: has no .test block; a rule written in .rerail proves itself with at least one"] },
-      ],
-      [
-        "a rule with no examples",
-        editEntry(ASSERT, ({ examples: _examples, ...rule }) => rule),
-        { proof: [`rr-sample-assert: no examples and no port entry in conformance.json`] },
-      ],
-      [
-        "a caught example the rule does not catch",
-        editEntry(ASSERT, examples(passes, passes)),
-        { examples: ["rr-sample-assert: the caught example (src/a.py) produces no A001 finding"] },
-      ],
-      [
-        "a caught example whose only finding is in a file it is read with",
-        editEntry(ASSERT, examples({ ...passes, with: [{ path: "src/b.py", text: "assert x\n" }] }, passes)),
-        { examples: ["rr-sample-assert: the caught example (src/a.py) produces no A001 finding"] },
-      ],
-      [
-        "a passes example the rule catches",
-        editEntry(ASSERT, examples({ path: "src/a.py", text: "assert x\n" }, { path: "src/a.py", text: "assert y\n" })),
-        { examples: ["rr-sample-assert: the passes example (src/a.py) produces A001"] },
-      ],
-      [
-        "an example outside the rule's scope",
-        editEntry(ASSERT, examples({ path: "src/a.js", text: "assert x\n" }, passes)),
-        { examples: ["rr-sample-assert: the caught example's path src/a.js is outside the rule's scope"] },
-      ],
-      [
-        "a .test block that fails",
-        editRule(ASSERT, text => text.replace('.expect A001 at "app/views.py":2', '.expect A001 at "app/views.py":3')),
-        { examples: [expect.stringMatching(/^rr-sample-assert: its \.test asserts_are_reported \(line \d+\) fails: \S/u)] },
-      ],
-      [
-        "an example read with its own file",
-        editEntry(ASSERT, examples({ path: "src/a.py", text: "assert x\n", with: [{ path: "./src/a.py", text: "x = 1\n" }] }, passes)),
-        { rules: [expect.stringContaining("is the example's own path")], proof: [unparsed], examples: [unparsed] },
-      ],
-      [
-        "an example read with a file outside its repository",
-        editEntry(ASSERT, examples({ path: "src/a.py", text: "assert x\n", with: [{ path: "../b.py", text: "x = 1\n" }] }, passes)),
-        { rules: [expect.stringContaining("must stay inside the example's repository")], proof: [unparsed], examples: [unparsed] },
-      ],
-      [
-        "an example whose own file is outside its repository",
-        editEntry(ASSERT, examples({ path: "../../a.py", text: "assert x\n" }, passes)),
-        { rules: [expect.stringContaining("must stay inside the example's repository")], proof: [unparsed], examples: [unparsed] },
-      ],
-      [
-        "a description with code in it",
-        editRule(ASSERT, text => text.replace("instead of asserting", "instead of `assert`")),
-        { text: ["rules/rr-sample-assert.rerail: description holds code (backticks): Raise an exception instead of `assert`, since Python strips asserts when it runs with optimization."] },
-      ],
-    ];
-
-    it.each(rerailCases)("fails %s", { timeout: TIMEOUT }, async (_name, change, expected) => {
-      const validation = await validatePack(changed("rr-sample", change));
-      expect(failing(validation)).toEqual(expected);
-      expect(validation.pass).toBe(false);
-    });
-
-    it("fails a JSON rule whose example names files to be read with", async () => {
-      const validation = await validatePack(changed("valid", editEntry("pass-statement", examples(
-        { path: "src/a.py", text: "def f():\n    pass\n", with: [{ path: "src/b.py", text: "x = 1\n" }] },
-        { path: "src/a.py", text: "def f():\n    return 1\n" },
-      ))));
-      expect(failing(validation).rules).toEqual([expect.stringContaining("with is for a rule written in .rerail")]);
-    });
-
-    // Check 5 judges the core range at core's version: the repository's own unless a case passes one, which the Release
-    // pull request moves when it bumps core. The fixture's range starts at RERAIL_DOCUMENTS_SINCE, so check 5 passes it
-    // at any version; these cases pass the version on each side of that release, so a bump changes none of them.
-    const refusal = `package.json: the core range >=0.1.0-0 admits Rerail older than ${RERAIL_DOCUMENTS_SINCE}, which reads no rule written in .rerail (rr-sample-assert, rr-sample-print-call, rr-sample-deprecated-call); raise it to >=${RERAIL_DOCUMENTS_SINCE}-0`;
-    /** A copy of the fixture whose core range admits every core, as a pack's did before it shipped a .rerail rule. */
-    const admittingOlderCores = (): string =>
-      changed("rr-sample", directory => editJson(join(directory, "package.json"), manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.1.0-0" } })));
-    const fixture = (): string => join(FIXTURES, "rr-sample");
-    const coreRangeCases: [string, () => string, string, Partial<Record<PackCheckName, string[]>>][] = [
-      ["passes a range admitting older cores while core is before the release that first reads .rerail rules", admittingOlderCores, "0.2.0", {}],
-      ["fails that range once core is at that release", admittingOlderCores, RERAIL_DOCUMENTS_SINCE, { package: [refusal] }],
-      ["fails it at a later release too", admittingOlderCores, "1.0.0", { package: [refusal] }],
-      ["passes the fixture's own range at that release", fixture, RERAIL_DOCUMENTS_SINCE, {}],
-      ["passes the fixture's own range at a later release", fixture, "1.0.0", {}],
-    ];
-
-    it.each(coreRangeCases)("check 5 %s", { timeout: TIMEOUT }, async (_name, directory, coreVersion, expected) => {
-      expect(failing(await validatePack(directory(), { coreVersion }))).toEqual(expected);
-    });
-  });
-
   describe("check 8: text", () => {
     it("reads no sentence end in an abbreviation or quoted text, and no tool name in a quoted value", () => {
       const document = { description: "Use field init shorthand, e.g. Point { x } for Point { x: x }, not 'eslint' style.", clauses: [] };
@@ -1136,6 +1022,25 @@ describe("ruleKeyRangeFailure", () => {
   });
 });
 
+// A pack whose .rerail rules need engine work newer than the release that first reads one states that core, rerail.core
+// (decision 0720): the same hazard once core is at it.
+describe("statedCoreRangeFailure", () => {
+  it.each([
+    ["a core before the stated one passes the old range", ">=0.2.1-0", "0.2.3", "0.2.2", false],
+    ["the stated release fails a range admitting older cores", ">=0.2.1-0", "0.2.3", "0.2.3", true],
+    ["a range starting at its prereleases passes", ">=0.2.3-0", "0.2.3", "0.2.4", false],
+    ["a pack that states no core passes", ">=0.2.1-0", undefined, "0.2.4", false],
+  ])("%s", (_, range, stated, core, fails) => {
+    expect(statedCoreRangeFailure(range, stated, core) !== undefined).toBe(fails);
+  });
+
+  it("names the stated core and the range to raise to", () => {
+    expect(statedCoreRangeFailure(">=0.2.1-0", "0.2.3", "0.2.3")).toBe(
+      "package.json: the core range >=0.2.1-0 admits Rerail older than 0.2.3, which rerail.core says its rules need; raise it to >=0.2.3-0",
+    );
+  });
+});
+
 // The Release pull request raises a pack's core range with the same rule check 5 judges it by (scripts/release/core.mjs): the
 // range it writes must pass both checks, for every pack an older core refuses.
 describe("the core range the release writes", () => {
@@ -1151,25 +1056,15 @@ describe("the core range the release writes", () => {
     return floor === undefined ? [] : [{ id, heldOff, languages, ruleKeys, rerail, dimensioned, floor }];
   });
 
-  // react ships a utility named `stored`, which is no rule key: its range stays.
+  // Every pack that ships code rules ships them in .rerail, so each is due; none ships a JSON rule, so no ast rule key holds one back.
   it("is due for the packs holding a rule off, shipping a rule in a language or with an ast rule key added since, shipping a .rerail rule, or giving rules dimensions", () => {
-    expect(floors.map(({ id }) => id)).toEqual([
-      "complexity",
-      "django",
-      "javascript",
-      "next",
-      "postgres-migrations",
-      "prisma",
-      "python",
-      "rerail",
-      "tanstack-query",
-      "typescript",
-    ]);
-    expect(floors.filter(({ ruleKeys }) => ruleKeys.length > 0).map(({ id, ruleKeys }) => [id, ruleKeys])).toEqual([
-      ["javascript", ["stored"]],
-      ["python", ["stored"]],
-      ["typescript", ["stored"]],
-    ]);
+    const shipping = [
+      "alembic", "blade", "celery", "complexity", "django", "fastapi", "javascript", "next", "node", "php", "postgres-migrations", "prisma",
+      "pydantic", "pytest", "python", "react", "rerail", "rust", "sql", "sqlalchemy", "tanstack-query", "typescript", "vue",
+    ];
+    expect(floors.map(({ id }) => id)).toEqual(shipping);
+    expect(floors.filter(({ rerail }) => rerail.length > 0).map(({ id }) => id)).toEqual(shipping);
+    expect(floors.filter(({ ruleKeys }) => ruleKeys.length > 0).map(({ id, ruleKeys }) => [id, ruleKeys])).toEqual([]);
   });
 
   it.each(floors)("passes check 5's range checks for pack $id at the release that first loads it", ({ heldOff, languages, ruleKeys, rerail, dimensioned, floor }) => {

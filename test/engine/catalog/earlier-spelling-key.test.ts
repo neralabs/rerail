@@ -51,7 +51,7 @@ async function plainFolder(name: string): Promise<{ database: RerailDatabase; da
 describe.runIf(process.platform === "win32")("On Windows, the key Rerail 0.1.4 recorded a folder outside Git under", () => {
   it("is resolved once per spelling, not on each start check a daemon makes for a session's event", async () => {
     const { database, stored, spelled } = await plainFolder("Notes");
-    recordCheckout(database, stored);
+    recordCheckout(database, stored, "person");
     const resolve = createCheckoutResolver(database);
     jsRealpaths.calls = 0;
     expect(checkoutStatus(database, resolve(spelled)).started).toBe(false);
@@ -62,7 +62,7 @@ describe.runIf(process.platform === "win32")("On Windows, the key Rerail 0.1.4 r
 
   it("is held for at most EARLIER_KEYS_HELD spellings, the first added dropped first and resolved again once when asked about", async () => {
     const { database, stored } = await plainFolder("Notebooks");
-    const checkout = recordCheckout(database, stored);
+    const checkout = recordCheckout(database, stored, "person");
     // The folder's name in each mix of letter cases but the one the disk stores: one folder, as many spellings.
     const name = "notebooks";
     const spellings = Array.from({ length: 2 ** name.length }, (_, mix) => join(dirname(stored), [...name].map((letter, at) => (mix >> at) & 1 ? letter.toUpperCase() : letter).join("")))
@@ -90,7 +90,7 @@ describe.runIf(process.platform === "win32")("On Windows, the key Rerail 0.1.4 r
       }
     }, config)) as typeof database.transaction);
     jsRealpaths.inWrite = 0;
-    expect(recordCheckout(database, spelled).earlierCheckoutPath).toBe(realpathSync(spelled));
+    expect(recordCheckout(database, spelled, "person").earlierCheckoutPath).toBe(realpathSync(spelled));
     expect(jsRealpaths.inWrite).toBe(0);
   });
 
@@ -98,7 +98,7 @@ describe.runIf(process.platform === "win32")("On Windows, the key Rerail 0.1.4 r
     const { database, stored, spelled } = await plainFolder("Scratch");
     jsRealpaths.failing = true;
     try {
-      const recorded = recordCheckout(database, spelled);
+      const recorded = recordCheckout(database, spelled, "person");
       expect(recorded).toMatchObject({ checkoutPath: stored, git: false });
       expect(recorded).not.toHaveProperty("earlierCheckoutPath");
       const found = createCheckoutResolver(database)(spelled);
@@ -112,7 +112,7 @@ describe.runIf(process.platform === "win32")("On Windows, the key Rerail 0.1.4 r
   it("is looked for in a Git checkout's audit settings once per spelling, not on each read", async () => {
     const { database, databasePath, stored, spelled } = await plainFolder("Factory");
     execFileSync("git", ["init", "-q", stored]);
-    const { repositoryKey } = recordCheckout(database, spelled);
+    const { repositoryKey } = recordCheckout(database, spelled, "person");
     database.insert(auditSettings).values({ workspaceRoot: realpathSync(spelled), settings: { scope: "ai-output", mode: "log" }, updatedAt: 1 }).run();
     const sessions = new SqliteSessionStore(databasePath);
     cleanups.push(() => sessions.close());

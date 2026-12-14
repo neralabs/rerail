@@ -1,7 +1,7 @@
 import * as childProcess from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:child_process", { spy: true });
@@ -47,6 +47,7 @@ import { testEmbedder } from "../../support/hook-events.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 import { startTestRepository } from "../../support/started-repository.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 
 const printRule = codeRuleSchema.parse({
   format: "rerail.policy/v1", id: "test:print", revision: 1, mode: "steer", scope: { include: ["**/*.py"], exclude: [] },
@@ -138,7 +139,7 @@ describe("a repository's first events in a daemon", () => {
           await Promise.all([
             runtime.ingest({ kind: "session-start", eventId: `${sessionId}-start`, session: { host: "claude-code", sessionId, cwd } }),
             // Sent before the start is answered: it waits for its session, in order.
-            runtime.ingest({ kind: "call", eventId: `${sessionId}-call`, ...call }),
+            runtime.ingest({ kind: "call", eventId: `${sessionId}-call`, ...call, effect: effectOf(call.toolName, call.input) }),
           ]);
           writeFileSync(file, "x = 1\n");
           await runtime.ingest({ kind: "result", eventId: `${sessionId}-result`, ...call, output: "" });
@@ -155,50 +156,42 @@ describe("a repository's first events in a daemon", () => {
     });
   });
 
-  it("answers a session's start once its own checkout is placed, and places the other worktrees after it", { timeout: 30_000 }, async () => {
+  it("answers a session's start once its own checkout is placed, and places another worktree only once a call reaches it", { timeout: 30_000 }, async () => {
     const { root, checkouts, databasePath } = startedRepository(3);
-    const [main] = checkouts as [string];
+    const [main, worktree] = checkouts as [string, string];
     const runtime = new RerailRuntime({ storageRoot: join(root, "sessions"), databasePath, workspaceRoot: main, autostart: false, embedder: testEmbedder });
-    // The pass over the other worktrees waits here, at each linked worktree, until the case lets it go.
-    const pass = Promise.withResolvers<void>();
-    const [learnt, held]: [string[], string[]] = [[], []];
-    submoduleReads.before = async checkout => {
-      if (basename(checkout).startsWith("wt-")) {
-        held.push(basename(checkout));
-        await pass.promise;
-      }
+    // Each placement learns the submodules of the checkout it places.
+    const learnt: string[] = [];
+    submoduleReads.before = checkout => {
       learnt.push(basename(checkout));
+      return undefined;
     };
-    let timer: NodeJS.Timeout | undefined;
     try {
-      const opening = runtime.ingest({ kind: "session-start", eventId: "own-start", session: { host: "claude-code", sessionId: "own", cwd: main } });
-      const bound = new Promise<string>(resolve => (timer = setTimeout(() => resolve("still waiting after 10 s"), 10_000)));
-      expect(await Promise.race([opening.then(() => "answered"), bound])).toBe("answered");
-      // The pass reached the linked worktrees and waits there, the start answered.
-      await vi.waitFor(() => expect(held.length).toBeGreaterThan(0), { timeout: 10_000, interval: 20 });
-      pass.resolve();
-      await vi.waitFor(() => expect(learnt.toSorted()).toEqual(["main", ...checkouts.map(checkout => basename(checkout))].toSorted()), { timeout: 10_000, interval: 20 });
+      await runtime.ingest({ kind: "session-start", eventId: "own-start", session: { host: "claude-code", sessionId: "own", cwd: main } });
+      expect(learnt).toEqual(["main"]);
+      const call = { sessionId: "own", toolCallId: "call-there", toolName: "Bash", input: { command: "ls" }, cwd: worktree };
+      await runtime.ingest({ kind: "call", eventId: "own-call", ...call, effect: effectOf(call.toolName, call.input) });
+      expect(learnt.toSorted()).toEqual(["main", basename(worktree)].toSorted());
     } finally {
-      clearTimeout(timer);
-      pass.resolve();
       submoduleReads.before = () => undefined;
       await runtime.dispose();
     }
   });
 
-  // The walks join the pass that places the other worktrees; once the walk of them reads the worktree the shell
-  // command ran in, the write there is that session's own (`cwd`), as a write by one of its calls is.
-  it("takes a shell write in a worktree the pass is placing as the session's own whose command ran there, and starts no Git the daemon waits on", { timeout: 60_000 }, async () => {
+  // The call that first reaches a worktree waits for its placement, off the daemon's thread; once the walk of the
+  // checkouts the session works in reads it, the write there is that session's own (`cwd`), as a write by one of its
+  // calls is.
+  it("takes a shell write in a worktree a call first reaches as the session's own whose command ran there, and starts no Git the daemon waits on", { timeout: 60_000 }, async () => {
     const { root, checkouts, databasePath } = startedRepository(2);
     const [main, worktree] = checkouts as [string, string];
     setUpTestRepository(main, { library: [{ kind: "code", rule: printRule }] }, databasePath);
     const runtime = new RerailRuntime({ storageRoot: join(root, "sessions"), databasePath, workspaceRoot: main, autostart: false, embedder: testEmbedder });
-    const pass = Promise.withResolvers<void>();
+    const placing = Promise.withResolvers<void>();
     const held: string[] = [];
     submoduleReads.before = async checkout => {
       if (!basename(checkout).startsWith("wt-")) return;
       held.push(basename(checkout));
-      await pass.promise;
+      await placing.promise;
     };
     audited.calls.length = 0;
     const file = join(worktree, "shell_there.py");
@@ -206,20 +199,21 @@ describe("a repository's first events in a daemon", () => {
     const call = { sessionId: "own", toolCallId: "call-shell", toolName: "Bash", input: { command: "python3 write.py" }, cwd: worktree };
     try {
       await runtime.ingest({ kind: "session-start", eventId: "own-start", session: { host: "claude-code", sessionId: "own", cwd: main } });
-      await vi.waitFor(() => expect(held.length).toBeGreaterThan(0), { timeout: 10_000, interval: 20 });
+      await runtime.codeRulesOpened("own");
       const blocking = await blockingGitStarts(async () => {
-        await runtime.ingest({ kind: "call", eventId: "own-call", ...call });
+        // The call is answered once the worktree it reaches is placed, which waits here until the case lets it go.
+        const calling = runtime.ingest({ kind: "call", eventId: "own-call", ...call, effect: effectOf(call.toolName, call.input) });
+        await vi.waitFor(() => expect(held).toEqual([basename(worktree)]), { timeout: 10_000, interval: 20 });
+        placing.resolve();
+        await calling;
         writeFileSync(file, "print(1)\n");
-        // The session folder's walk at the result joins the pass too, so the result is answered once the pass is let go.
-        const result = runtime.ingest({ kind: "result", eventId: "own-result", ...call, output: "" });
-        pass.resolve();
-        await result;
+        await runtime.ingest({ kind: "result", eventId: "own-result", ...call, output: "" });
         await vi.waitFor(() => expect(audited.calls.some(([, batch]) => writes(batch))).toBe(true), { timeout: 30_000, interval: 20 });
       }, false);
       const owners = audited.calls.filter(([, batch]) => writes(batch)).map(([sessionId, batch]) => [sessionId, batch.owner ?? "session"]);
       expect({ blocking, owners }).toEqual({ blocking: [], owners: [["own", "session"]] });
     } finally {
-      pass.resolve();
+      placing.resolve();
       submoduleReads.before = () => undefined;
       await runtime.dispose();
     }
@@ -297,35 +291,26 @@ describe("a repository's first events in a daemon", () => {
     expect(await disposedAtGit(opened, () => true)).toEqual({ running: [], spawned: 0, blocked: 0 });
   });
 
-  // The pass over the other worktrees waits at each linked worktree until the session's open has answered and the session
-  // has ended, so the Git disposed at is one the pass started in a linked worktree after both. With no session left to
-  // close, dispose returns only as soon as it has waited for the pass: a session's close outlasts a stopped Git's exit.
-  // The open ends once that Git started, as the helper takes an open to.
-  it("ends the pass over the other worktrees, its Git exited, and starts no Git once it is disposed while that pass runs after a session's open and end", { timeout: 30_000 }, async () => {
-    const pass = Promise.withResolvers<void>();
-    submoduleReads.before = async checkout => {
-      if (basename(checkout).startsWith("wt-")) await pass.promise;
-    };
-    let ended = false;
+  // A call's placement of the worktree it first reaches asks Git there (each worktree's own config is read), and the
+  // runtime is disposed at that Git: the placement ends with it, and the call looks nothing up after, which would ask Git
+  // on the daemon's thread. The open ends once that Git started, as the helper takes an open to.
+  it("ends the placement of a worktree a call reaches, its Git exited, and starts no Git once it is disposed while that placement runs", { timeout: 30_000 }, async () => {
     const chosen = Promise.withResolvers<void>();
     const inWorktree = (args: readonly string[]): boolean => {
-      const picked = ended && args.some((arg, i) => args[i - 1] === "-C" && basename(arg).startsWith("wt-"));
+      const picked = args.some((arg, i) => args[i - 1] === "-C" && basename(arg).startsWith("wt-"));
       if (picked) chosen.resolve();
       return picked;
     };
     const opened = async (runtime: RerailRuntime, main: string): Promise<void> => {
       const session = { host: "claude-code", sessionId: "own", cwd: main } as const;
       await runtime.ingest({ kind: "session-start", eventId: "own-start", session });
-      await runtime.ingest({ kind: "session-end", eventId: "own-end", sessionId: "own", session });
-      ended = true;
-      pass.resolve();
+      // The evaluator opens, and the turn's end waits for the session folder's walk: the Git they ask is no placement's.
+      await runtime.codeRulesOpened("own");
+      await runtime.ingest({ kind: "turn-end", eventId: "own-turn", sessionId: "own", session, text: "" });
+      const call = { sessionId: "own", toolCallId: "call-there", toolName: "Bash", input: { command: "ls" }, cwd: join(dirname(main), "wt-0") };
+      void runtime.ingest({ kind: "call", eventId: "own-call", ...call, effect: effectOf(call.toolName, call.input) }).catch(() => undefined);
       await chosen.promise;
     };
-    try {
-      expect(await disposedAtGit(opened, inWorktree)).toEqual({ running: [], spawned: 0, blocked: 0 });
-    } finally {
-      pass.resolve();
-      submoduleReads.before = () => undefined;
-    }
+    expect(await disposedAtGit(opened, inWorktree)).toEqual({ running: [], spawned: 0, blocked: 0 });
   });
 });

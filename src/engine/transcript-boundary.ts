@@ -321,9 +321,10 @@ export function callNamesSecretPath(input: unknown, root?: string): boolean {
 /**
  * How a coding agent sees each stored event kind: the conversation (the adapter's events: `session-start` through
  * `turn-end`) and Rerail's own bookkeeping (what `SessionStore` records: HUD tracking, steering deliveries, dropped
- * events, pending checks, rule coverage) pass `whole`; a `result` passes without its `output`; a `call` passes without
- * its `input` when that names a path outside the boundary. A kind not listed here is withheld whole, so a kind added
- * later reaches an agent only once it is listed; what Git's ignore rules left unchecked, and changes to them, are
+ * events, pending checks, rule coverage) pass `whole`; a `result` passes without its `output` and what its adapter read
+ * from it (`reported`); a `call` passes without its `input` and `effect` when either names a path outside the boundary.
+ * A kind not listed here is withheld whole, as the subagent and background-command events are, so a kind added later
+ * reaches an agent only once it is listed; what Git's ignore rules left unchecked, and changes to them, are
  * withheld, since they quote hidden ignore files. A map, not a record, so a stored kind such as `constructor` finds no
  * prototype member.
  */
@@ -349,12 +350,23 @@ const AGENT_EVENT_VIEW: ReadonlyMap<string, "whole" | "without output" | "withou
 
 /**
  * A stored transcript event's payload as a coding agent may see it ({@link AGENT_EVENT_VIEW}); with the checkout the
- * session ran in (`root`), a call's input is judged by where its paths lead too ({@link callNamesDeniedPath}).
+ * session ran in (`root`), a call's input is judged by where its paths lead too ({@link callNamesDeniedPath}). A call's
+ * `effect` (the files it writes, the command it runs) names what its input names, so it is judged the same way, and
+ * either naming a denied path withholds both.
  */
 export function agentTranscriptPayload(kind: string, payload: unknown, root?: string): unknown {
   const view = AGENT_EVENT_VIEW.get(kind);
   if (view === undefined) return WITHHELD_PAYLOAD;
   if (view === "whole" || typeof payload !== "object" || payload === null || Array.isArray(payload)) return payload;
-  if (view === "without output") return "output" in payload ? { ...payload, output: WITHHELD_OUTPUT } : payload;
-  return "input" in payload && callNamesDeniedPath(payload.input, root) ? { ...payload, input: WITHHELD_INPUT } : payload;
+  if (view === "without output") return withoutOutput(payload);
+  const denied = ("input" in payload && callNamesDeniedPath(payload.input, root))
+    || ("effect" in payload && callNamesDeniedPath(payload.effect, root));
+  if (!denied) return payload;
+  return { ...payload, ...("input" in payload ? { input: WITHHELD_INPUT } : {}), ...("effect" in payload ? { effect: WITHHELD_INPUT } : {}) };
+}
+
+/** A result without its output, nor what its adapter read from it (`reported`: the text the files it wrote held). */
+function withoutOutput(payload: object): object {
+  if (!("output" in payload) && !("reported" in payload)) return payload;
+  return { ...payload, ...("output" in payload ? { output: WITHHELD_OUTPUT } : {}), ...("reported" in payload ? { reported: WITHHELD_OUTPUT } : {}) };
 }

@@ -1,0 +1,15 @@
+class A(x: Int)
+    extends B
+    with C {
+  def f = 1
+}
+
+object D:
+  val a = 1
+
+  def g(x: Int): Int =
+    x + 1
+
+class E extends F:
+  def h = 2
+end E

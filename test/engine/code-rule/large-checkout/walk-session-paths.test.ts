@@ -230,7 +230,11 @@ describe("the path a walk hands on for each entry it finds", () => {
       expect(handed.folders.toSorted(), given).toEqual([named("src"), named("src", "a"), named("built")].toSorted());
       expect(handed.files.toSorted(), given).toEqual(found.toSorted());
       expect(handed.grouped, given).toEqual(expect.arrayContaining([named("top.py"), named("src", "a", "new.py")]));
-      for (const path of [...handed.accepted, ...handed.grouped, ...handed.lookedUp, ...handed.audited]) expect(every, `${given}: ${path}`).toContain(path);
+      for (const path of [...handed.accepted, ...handed.grouped, ...handed.audited]) expect(every, `${given}: ${path}`).toContain(path);
+      // The checkout of each change's folder, which the repository's claims weigh, is looked up as a file in that folder
+      // would be: a name in a folder the walk could name.
+      const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+      for (const path of handed.lookedUp) expect(every, `${given}: ${path}`).toContain(every.has(path) ? path : folderOf(path));
     }
   }, 120_000);
 });

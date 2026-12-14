@@ -1,22 +1,26 @@
 import { existsSync, statSync } from "node:fs";
+import type { Progress } from "../runtime/progress.js";
 import { readRemoteConfig } from "../runtime/remote-config.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { and, eq } from "drizzle-orm";
-import { physicalPath } from "../engine/catalog/checkout-control.js";
+import { isHomeFolder } from "../engine/catalog/checkout-control.js";
 import type { RulesDashboardScope } from "../api/session-contracts.js";
+import { databaseChangeFeed, type ChangeFeedOptions } from "../api/change-feed.js";
 import { CODING_AGENT_NAMES, type ConnectResult } from "../setup/coding-agents.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { HARNESSES, type Harness } from "../setup/harness-registration.js";
 import type { CheckoutContext, RepositoryKey, RepositoryStartState, RuleSetting } from "../engine/catalog/repository-model.js";
-import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
-import { listRepositories, lookupCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { readCloneIdOrThrow, repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
+import { cliRecordedBy, lookupCheckout, recordCheckout, refuseUnacceptedForAgent, startedRepositoryNames } from "../engine/catalog/repository-registry.js";
 import {
   checkoutName,
   checkoutStatus,
+  createWorkspaceStartProbe,
   onRuleCount,
   checkoutRulesNotRun,
   setStarted,
+  startedRepositories,
   startSetUpRepository,
   stateOf,
   workspaceStartState,
@@ -43,6 +47,7 @@ import { setupReviewOffered } from "../engine/catalog/setup-review.js";
 import {
   CONFIRM_PACKS_ANSWERS,
   confirmPacksAnswers,
+  NO_AGENTS,
   NO_PACKS,
   NO_REPO_ANSWERS,
   PACKS_NOT_DOWNLOADED_ANSWERS,
@@ -52,6 +57,8 @@ import {
   noRepoQuestion,
   READ_REPO_ANSWERS,
   readRepoQuestion,
+  REPO_CONFIG_ANSWERS,
+  repoConfigQuestion,
   SESSIONS_ANSWERS,
   sessionsQuestion,
   SETUP_FLAGS,
@@ -76,9 +83,15 @@ import {
   type DashboardLink,
   type QuestionForm,
   type QuestionStep,
+  type ConfiguredPackLine,
   type RecommendedPacksInput,
   type SetupCommand,
 } from "../harness/setup-screens.js";
+import { configurationProblems, repositoryConfiguration, type ConfiguredPack, type RepositoryConfiguration } from "../setup/repository-configuration.js";
+import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
+import { packAttachmentFolders, PACKS_FILE, PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
+import { listedPackCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
+import { sentence } from "../engine/diagnostics/sentence.js";
 import type { SetupQuestion, SetupQuestionId, SetupStep } from "../harness/setup-step.js";
 
 /**
@@ -104,11 +117,13 @@ export function parseCodingAgents(list: string): Harness[] {
 }
 
 /**
- * `--agents` as set-up takes it. A fresh run fails on a bad list before anything changes. An answer's bad list
- * (`--answer`, relayed from a person's typing) becomes `agentsError`, and set-up asks its confirm question again.
+ * `--agents` as set-up takes it, or `none` to connect none. A fresh run fails on a bad list before anything changes. An
+ * answer's bad list (`--answer`, relayed from a person's typing) becomes `agentsError`, and set-up asks its confirm
+ * question again. `rerail install --agents` takes no `none`: it would do nothing.
  */
 export function setupAgents(list: string | undefined, answer: string | undefined): Pick<RepositorySetupOptions, "agents" | "agentsError"> {
   if (list === undefined) return {};
+  if (list.trim().toLowerCase() === NO_AGENTS) return { agents: [] };
   try {
     return { agents: parseCodingAgents(list) };
   } catch (error) {
@@ -142,6 +157,13 @@ export type DashboardPage = "rules";
  */
 export type DashboardDaemon = "active" | "running";
 
+/**
+ * How set-up shows a dashboard page. `link`: the link alone. `open`: the daemon also opens it, with a code it mints and
+ * hands its own opener, so the code reaches neither set-up's output (which a coding agent may read) nor an opener its
+ * environment chose, the link set-up prints carries none, and the browser it connects is remembered.
+ */
+export type DashboardOpen = "link" | "open";
+
 /** What set-up needs from the machine; the CLI builds it (`setupEnvironment`), tests fake it. */
 export interface SetupEnvironment {
   /** Coding agents installed on this computer. */
@@ -153,26 +175,29 @@ export interface SetupEnvironment {
   agentsSeen(): readonly Harness[] | undefined;
   /**
    * Connect these coding agents, each on its own, and record every one found or named as seen, but one that could not
-   * be connected, which leaves the record. `repoRoot` is the repository the person said yes to, if any.
+   * be connected, which leaves the record. `repoRoot` is the repository the person said yes to, if any. `onlyNamed`
+   * (`--agents none`): change no coding agent's config but those in `agents` (`connectCodingAgents`).
    */
-  connect(agents: readonly Harness[], repoRoot: string | undefined): Promise<ConnectResult>;
+  connect(agents: readonly Harness[], repoRoot: string | undefined, options?: { onlyNamed?: boolean }): Promise<ConnectResult>;
   /** Whether the person has let Rerail read their coding agent sessions on this computer (T2b, asked once). */
   sessionsApproved(): boolean;
   /** Record their answer: yes is kept, no takes back an earlier yes. */
   setSessionsApproved(approved: boolean): Promise<void>;
   /**
-   * A dashboard page scoped to `scope`'s repository and checkout; the link is always returned. `open`: try a
-   * browser (E6 says why none opened). False when an earlier run already opened it, so a re-run shows the link alone,
-   * and whenever a coding agent runs set-up (the agent lane and `--json`). `daemon`: which running daemon it keeps.
+   * A dashboard page scoped to `scope`'s repository and checkout; the link is always returned. `open`: how to show it
+   * ({@link DashboardOpen}); where a browser was tried and none opened, E6 says why. `daemon`: which running daemon it
+   * keeps.
    */
-  dashboard(scope: RulesDashboardScope, page: DashboardPage, open: boolean, daemon: DashboardDaemon): Promise<DashboardLink>;
+  dashboard(scope: RulesDashboardScope, page: DashboardPage, open: DashboardOpen, daemon: DashboardDaemon): Promise<DashboardLink>;
   /** Where rule packs are fetched from and installed to: npm, into the Rerail home. */
   readonly packs: PackStore;
+  /** Progress for steps that wait on npm (pack discovery); silent when absent. */
+  readonly progress?: Progress;
 }
 
 export interface RepositorySetupOptions {
   databasePath?: string;
-  /** `--agents`: the coding agents to connect. Those found on this computer when absent. */
+  /** `--agents`: the coding agents to connect. Those found on this computer when absent; none with `--agents none`. */
   agents?: readonly Harness[];
   /** An answer's `--agents` that `parseCodingAgents` rejected: set-up asks its confirm question again, with this error. */
   agentsError?: string;
@@ -193,7 +218,16 @@ export interface RepositorySetupOptions {
   nextArgs?: readonly string[];
   /** `--json`: the question a run stopped at. */
   onQuestion?: (question: SetupQuestion) => void;
+  /** Watch overrides for tests observing external dashboard/CLI starts while a terminal prompt waits. */
+  externalStartWatch?: ExternalStartWatchOptions;
   environment: SetupEnvironment;
+}
+
+export interface ExternalStartWatchOptions {
+  /** `node:fs`'s `watch` by default; tests pass one to drive notices without waiting on the OS. */
+  readonly watch?: ChangeFeedOptions["watch"];
+  /** Fallback poll interval while a terminal question waits; {@link EXTERNAL_START_BEAT_MS} by default. */
+  readonly beatMs?: number;
 }
 
 export interface SetupRequest extends RepositorySetupOptions {
@@ -201,6 +235,11 @@ export interface SetupRequest extends RepositorySetupOptions {
   cwd: string;
   /** `--repo`: the folder the person named. Naming it is the go-ahead to read it. */
   repo?: string;
+  /**
+   * `--allow-sessions`: set-up in a script. The yes to reading sessions, recorded before anything else so the run's own
+   * `--answer` goes on to the next question instead of being used up on that one.
+   */
+  allowSessions?: boolean;
 }
 
 /**
@@ -228,7 +267,7 @@ export interface RepositoryStartReport {
 
 const DEFAULT_NEXT_ARGS: readonly string[] = ["setup", "--json"];
 
-const ANSWERS: readonly string[] = [...new Set<string>([...SESSIONS_ANSWERS, ...READ_REPO_ANSWERS, ...CONFIRM_PACKS_ANSWERS, ...NO_REPO_ANSWERS])];
+const ANSWERS: readonly string[] = [...new Set<string>([...SESSIONS_ANSWERS, ...REPO_CONFIG_ANSWERS, ...READ_REPO_ANSWERS, ...CONFIRM_PACKS_ANSWERS, ...NO_REPO_ANSWERS])];
 
 interface Repository {
   root: string;
@@ -243,13 +282,114 @@ interface Run {
   readonly steps: readonly SetupQuestionId[];
 }
 
+const EXTERNAL_START_BEAT_MS = 1_000;
+
+type ExternalStartState = Exclude<RepositoryStartState, "stopped">;
+
+type ChoiceResult<K extends string> =
+  | { readonly kind: "picked"; readonly key: K }
+  | { readonly kind: "halted" }
+  | { readonly kind: "external"; readonly state: ExternalStartState };
+
+type PacksResult =
+  | { readonly kind: "picked"; readonly packs: PackVersion[] }
+  | { readonly kind: "halted" }
+  | { readonly kind: "external"; readonly state: ExternalStartState };
+
+const isInteractiveTerminal = (io: RepositorySetupIo): boolean =>
+  io.lane === "terminal" && (io.choose !== undefined || io.ask !== undefined);
+
 /**
- * The main flow's questions: whether Rerail may see sessions (asked once), whether to scan the repo (or, without one,
- * which project), and the confirm question, which a repository set up already never gets.
+ * Watches `databasePath` for another process (the dashboard, another CLI, a coding agent) starting or setting up
+ * `root` while a terminal prompt waits. Always fires `onExternal("started")` when `root` becomes `started` (set up
+ * and started). When `resolveOnNotSetUp` is true (the final start confirmation prompt), also fires
+ * `onExternal("not-set-up")` once `root` has been observed `stopped` and then transitions to `not-set-up` (as
+ * `POST /api/repository/start` leaves a recorded-but-not-set-up repository). Returns the stop function that closes the
+ * feed and any read-only DB handle.
  */
-function mainSteps(environment: SetupEnvironment, readRepo: boolean, confirmPacks = true): SetupQuestionId[] {
+function watchRepositoryStart(
+  root: string,
+  databasePath: string,
+  onExternal: (state: ExternalStartState) => void,
+  options: ExternalStartWatchOptions & { readonly resolveOnNotSetUp?: boolean } = {},
+): () => void {
+  const probe = createWorkspaceStartProbe(databasePath, root);
+  const resolveOnNotSetUp = options.resolveOnNotSetUp === true;
+  let closed = false;
+  let sawStopped = false;
+  let stopListening: (() => void) | undefined;
+
+  const stop = (): void => {
+    if (closed) return;
+    closed = true;
+    stopListening?.();
+    stopListening = undefined;
+    feed.close();
+    probe.close();
+  };
+
+  const check = (): void => {
+    if (closed) return;
+    const state = probe.state();
+    if (state === undefined) return;
+    if (state === "stopped") {
+      sawStopped = true;
+      return;
+    }
+    if (state === "started" || (resolveOnNotSetUp && sawStopped)) {
+      stop();
+      onExternal(state);
+    }
+  };
+
+  const feed = databaseChangeFeed(databasePath, () => probe.dataVersion(), {
+    beatMs: options.beatMs ?? EXTERNAL_START_BEAT_MS,
+    ...(options.watch === undefined ? {} : { watch: options.watch }),
+  });
+  stopListening = feed.listen(notice => {
+    if (notice === "data" || notice === "beat") check();
+  });
+  // Read once immediately: catches an already-started repo, records `stopped` as the baseline, and establishes SQLite's snapshot.
+  check();
+  return stop;
+}
+
+/**
+ * Runs a terminal prompt for `repository`, aborting it cleanly when another process starts or sets up `repository`
+ * while it waits. Non-terminal lanes and prompts without a repository run with no watcher.
+ */
+async function promptWhileWatching<T>(
+  run: Run,
+  repository: Repository | undefined,
+  resolveOnNotSetUp: boolean,
+  prompt: (signal?: AbortSignal) => Promise<T>,
+): Promise<{ readonly kind: "answered"; readonly value: T } | { readonly kind: "external"; readonly state: ExternalStartState }> {
+  if (!isInteractiveTerminal(run.io) || repository === undefined) return { kind: "answered", value: await prompt(undefined) };
+  const controller = new AbortController();
+  let external: ExternalStartState | undefined;
+  const stop = watchRepositoryStart(repository.root, run.databasePath, state => {
+    external = state;
+    controller.abort();
+  }, { ...run.request.externalStartWatch, resolveOnNotSetUp });
+  try {
+    if (external !== undefined) return { kind: "external", state: external };
+    const value = await prompt(controller.signal);
+    if (external !== undefined) return { kind: "external", state: external };
+    return { kind: "answered", value };
+  } finally {
+    stop();
+  }
+}
+
+/**
+ * The main flow's questions: whether Rerail may see sessions (asked once), whether to use the repo's own `.rerail`
+ * configuration (when it has one), whether to scan the repo (or, without one, which project), and the confirm
+ * question, which a repository set up already never gets.
+ */
+function mainSteps(environment: SetupEnvironment, readRepo: boolean, confirmPacks = true, repoConfig = false): SetupQuestionId[] {
   return [
     ...(environment.sessionsApproved() ? [] : ["sessions" as const]),
+    ...(repoConfig ? ["repo-config" as const] : []),
     ...(readRepo ? ["read-repo" as const] : []),
     ...(confirmPacks ? ["confirm-packs" as const] : []),
   ];
@@ -264,7 +404,7 @@ function stepsFor(environment: SetupEnvironment, databasePath: string, repositor
   if (repository === undefined || isHomeFolder(repository.root)) return mainSteps(environment, true);
   const state = setUpState(repository.root, databasePath);
   if (state === "set-up") return mainSteps(environment, false, false);
-  return mainSteps(environment, !chosen && state === "not-set-up");
+  return mainSteps(environment, !chosen && state === "not-set-up", true, repositoryConfiguration(repository.root) !== undefined);
 }
 
 /** The Rerail home set-up installs packs into, and so reads them back from: its pack store's. */
@@ -301,8 +441,8 @@ async function approveSessions(run: Run, answer: string | undefined, repo: strin
   }
   if (environment.sessionsApproved()) return { answer };
   const picked = await choose(run, sessionsForm(run, repo), SESSIONS_ANSWERS);
-  if (picked === undefined) return halted(run.io);
-  return approveSessions(run, picked, repo);
+  if (picked.kind !== "picked") return halted(run.io);
+  return approveSessions(run, picked.key, repo);
 }
 
 /** T2b's question; a relayed run asks it of the person reading it in a coding agent session. */
@@ -332,27 +472,45 @@ function pickAnswer<K extends string>(line: string, keys: readonly K[]): K | und
   return keys.find(key => key === text);
 }
 
-/** Say the question; in the terminal, wait for a valid answer (a menu at a real terminal). Undefined: the agent lane stops here, or input ended. */
-async function choose<K extends string>(run: Run, form: QuestionForm, keys: readonly K[]): Promise<K | undefined> {
+/** Say the question; in the terminal, wait for a valid answer (a menu at a real terminal) or an external start of `repository`. */
+async function choose<K extends string>(
+  run: Run,
+  form: QuestionForm,
+  keys: readonly K[],
+  repository?: Repository,
+  resolveOnNotSetUp = false,
+): Promise<ChoiceResult<K>> {
   const { io } = run;
   // The no-repo question stands where the read-repo question would: a folder typed there is read without asking.
   const index = run.steps.indexOf(form.id === "no-repo" ? "read-repo" : form.id);
   const step: QuestionStep | undefined = index < 0 ? undefined : { index: index + 1, total: run.steps.length };
-  if (io.lane === "terminal" && io.choose !== undefined) {
-    say(io, renderQuestionHead(form, step));
-    const index = await io.choose({ count: keys.length, frame: highlight => renderMenu(form, highlight) });
-    return index === undefined ? undefined : keys[index];
+  const chooseMenu = io.choose;
+  if (io.lane === "terminal" && chooseMenu !== undefined) {
+    const result = await promptWhileWatching(run, repository, resolveOnNotSetUp, async signal => {
+      say(io, renderQuestionHead(form, step));
+      return await chooseMenu({ count: keys.length, frame: highlight => renderMenu(form, highlight) }, signal);
+    });
+    if (result.kind === "external") return result;
+    return result.value === undefined ? { kind: "halted" } : { kind: "picked", key: keys[result.value]! };
   }
-  say(io, renderQuestion(form, io.lane, step));
-  if (io.lane === "json") run.request.onQuestion?.(setupQuestion(form, run.request.nextArgs ?? DEFAULT_NEXT_ARGS));
-  if (io.ask === undefined) return undefined;
-  for (;;) {
-    const line = await io.ask(renderAnswerPrompt());
-    if (line === undefined) return undefined;
-    const picked = pickAnswer(line, keys);
-    if (picked !== undefined) return picked;
-    io.say(renderAnswerHint(keys.length));
+  const askLine = io.ask;
+  if (askLine === undefined) {
+    say(io, renderQuestion(form, io.lane, step));
+    if (io.lane === "json") run.request.onQuestion?.(setupQuestion(form, run.request.nextArgs ?? DEFAULT_NEXT_ARGS));
+    return { kind: "halted" };
   }
+  const result = await promptWhileWatching(run, repository, resolveOnNotSetUp, async signal => {
+    say(io, renderQuestion(form, io.lane, step));
+    for (;;) {
+      const line = await askLine(renderAnswerPrompt(), signal);
+      if (line === undefined) return undefined;
+      const picked = pickAnswer(line, keys);
+      if (picked !== undefined) return picked;
+      io.say(renderAnswerHint(keys.length));
+    }
+  });
+  if (result.kind === "external") return result;
+  return result.value === undefined ? { kind: "halted" } : { kind: "picked", key: result.value };
 }
 
 /**
@@ -381,14 +539,6 @@ function repositoryAt(folder: string): Repository | undefined {
 }
 
 const HOME_FOLDER_REFUSED = "Start Rerail inside a repository, not your home folder.";
-
-/**
- * Whether `root` is the home folder, by any path that leads to it: compared as stored, since Windows paths ignore case
- * and a home spelled `c:\users\me` is still the home folder, and through links.
- */
-export function isHomeFolder(root: string, home: string = homedir()): boolean {
-  return physicalPath(root) === physicalPath(home);
-}
 
 /** The Git repository set-up ran in, if any. A plain folder, or the home folder, is no repository to offer. */
 function repositoryHere(cwd: string): Repository | undefined {
@@ -426,15 +576,21 @@ export function pickPacks(line: string, available: readonly AvailablePack[]): Pa
   return picked;
 }
 
-async function askPacks(io: RepositorySetupIo, available: readonly AvailablePack[]): Promise<PackVersion[] | undefined> {
-  if (io.ask === undefined) return undefined;
-  for (;;) {
-    const line = await io.ask(renderPacksPrompt({ available }));
-    if (line === undefined) return undefined;
-    const picked = pickPacks(line, available);
-    if (typeof picked !== "string") return picked;
-    say(io, picked);
-  }
+async function askPacks(run: Run, repository: Repository, available: readonly AvailablePack[]): Promise<PacksResult> {
+  const { io } = run;
+  const askLine = io.ask;
+  if (askLine === undefined) return { kind: "halted" };
+  const result = await promptWhileWatching(run, repository, false, async signal => {
+    for (;;) {
+      const line = await askLine(renderPacksPrompt({ available }), signal);
+      if (line === undefined) return undefined;
+      const picked = pickPacks(line, available);
+      if (typeof picked !== "string") return picked;
+      say(io, picked);
+    }
+  });
+  if (result.kind === "external") return result;
+  return result.value === undefined ? { kind: "halted" } : { kind: "picked", packs: result.value };
 }
 
 
@@ -456,8 +612,14 @@ function readDatabase<T>(run: Run, read: (database: RerailDatabase) => T): T | u
  */
 function withCheckout<T>(run: Run, repository: Repository, action: (database: RerailDatabase, checkout: CheckoutContext) => T): T {
   const database = openRerailDatabase(run.databasePath);
+  const by = cliRecordedBy();
   try {
-    return database.transaction(() => action(database, recordCheckout(database, repository.root)), { behavior: "immediate" });
+    return database.transaction(() => {
+      const checkout = recordCheckout(database, repository.root, by);
+      // Rolled back with the recording where a coding agent would set up a repository its checkout only names.
+      refuseUnacceptedForAgent(database, checkout, by);
+      return action(database, checkout);
+    }, { behavior: "immediate" });
   } finally {
     database.$client.close();
   }
@@ -471,10 +633,11 @@ function attachedPacks(database: RerailDatabase, repositoryKey: RepositoryKey): 
 }
 
 /** Each added pack once, by name, with the folders it is added in: "TSLint", "Python in api". */
-function packLabels(packs: readonly { packId: string; folder: string }[]): string[] {
+function packLabels(packs: readonly { packId: string; folder: string }[], listed: readonly RulePack[] = []): string[] {
   const folders = new Map<string, string[]>();
   for (const { packId, folder } of packs) folders.set(packId, [...(folders.get(packId) ?? []), folder]);
-  const names = new Map(loadRulePacks().map(pack => [pack.id, pack.name]));
+  for (const pack of listed) for (const folder of pack.checkoutFolders ?? []) folders.set(pack.id, [...(folders.get(pack.id) ?? []), folder]);
+  const names = new Map([...loadRulePacks(), ...listed].map(pack => [pack.id, pack.name]));
   return [...folders].map(([packId, at]) => {
     const name = names.get(packId) ?? packId;
     return at.includes("") ? name : `${name} in ${at.join(", ")}`;
@@ -498,12 +661,9 @@ function lintConfigSettings(database: RerailDatabase, home: string, root: string
     .map(({ ruleId, folder, on, config }) => ({ owner: { kind: "repository", repositoryKey }, folder, targetKind: "rule", targetId: ruleId, on, mode: null, config, origin: "lint-config" }));
 }
 
-/** Names of the other set-up repositories Rerail is on in: as a whole, or in one of their checkouts. */
-function otherStartedRepositories(database: RerailDatabase, repositoryKey: RepositoryKey): string[] {
-  return listRepositories(database)
-    .filter(known => known.repositoryKey !== repositoryKey && known.configuredAt !== null
-      && (known.started || known.checkouts.some(checkout => checkout.started === true)))
-    .map(known => known.displayName);
+/** The packs `.rerail/packs.json` at `root` keeps in the repository, as its sessions run them. */
+function listedPacks(home: string, root: string): RulePack[] {
+  return [...listedPackCatalog(loadRuleCatalog(home), root).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
 }
 
 /**
@@ -533,18 +693,18 @@ function dashboardScope(run: Run, repository: Repository): RulesDashboardScope {
 
 /**
  * Step 6: what is on, how to try it, the link to manage rules, and the other started repos. `firstStart`: this run
- * started the repository, so a person at a terminal gets the dashboard in their browser. A coding agent's run (the
- * agent lane and `--json`) gets the link alone, since it may run where no one watches the screen, or in a sandbox.
+ * started the repository, so the person gets the dashboard in their browser, which the daemon opens in every lane.
  */
 async function summary(run: Run, repository: Repository, firstStart: boolean, agents: AgentsConnection): Promise<SetupOutcome> {
-  const open = firstStart && run.io.lane === "terminal";
+  const open: DashboardOpen = firstStart ? "open" : "link";
   const scope = dashboardScope(run, repository);
   const { packNames, ruleCount, others, notRun } = readDatabase(run, database => {
     const checkout = lookupCheckout(database, repository.root);
     return {
-      packNames: packLabels(attachedPacks(database, scope.repositoryKey)),
+      // The packs the repository's `.rerail/packs.json` keeps in it run without an attachment row (`checkout-packs.ts`).
+      packNames: packLabels(attachedPacks(database, scope.repositoryKey), listedPacks(packsHome(run), repository.root)),
       ruleCount: checkout === undefined ? 0 : onRuleCount(database, checkout),
-      others: otherStartedRepositories(database, scope.repositoryKey),
+      others: startedRepositoryNames(database, scope.repositoryKey),
       // Set-up keeps a pack at the version installed, so it says which rules on here those versions have that this
       // Rerail does not run. Neither these nor `ruleCount` count a rule whose options do not apply, or a conversation
       // rule while conversation rules are off.
@@ -569,14 +729,15 @@ async function summary(run: Run, repository: Repository, firstStart: boolean, ag
  * the others are connected. `again`: set-up ran again where it was set up, so without `--agents` it connects only the
  * agents found since an earlier run saw any, never one the person removed or left out. With no record to go by (an
  * install from before there was one) it connects none: what is found now is recorded, and the next agent installed is
- * the first new one.
+ * the first new one. `--agents none` changes no coding agent's config, and records every one found as seen, as a list
+ * that leaves them out does.
  */
 async function connect(run: Run, repository: Repository | undefined, again = false): Promise<AgentsConnection> {
   const { environment, agents: named } = run.request;
   const found = environment.agentsFound();
   const seen = again ? environment.agentsSeen() : undefined;
   const agents = named ?? (!again ? found : seen === undefined ? [] : found.filter(id => !seen.includes(id)));
-  const result = await environment.connect(agents, repository?.root);
+  const result = await environment.connect(agents, repository?.root, { onlyNamed: named?.length === 0 });
   // A registration written whose hook then failed is changed and failed at once: it is named only as failed.
   const failed = new Set(result.failures.map(({ agent }) => agent));
   return {
@@ -591,6 +752,7 @@ async function connect(run: Run, repository: Repository | undefined, again = fal
     codexTrust: result.codexTrust,
     ompPlugin: result.ompPlugin,
     nodeHookFallback: result.nodeHookFallback,
+    restartRequired: result.restartRequired,
     anyFound: found.length > 0,
     worksWith: codingAgents(HARNESSES),
   };
@@ -604,7 +766,12 @@ type StartWith =
    * Exactly the packs the person chose. `readRepository`: whether the repository's lint config may be read for them;
    * not when the person said Rerail may not read the repository.
    */
-  | { readonly kind: "chosen"; readonly packs: readonly RulePackRecommendation[]; readonly readRepository: boolean };
+  | { readonly kind: "chosen"; readonly packs: readonly RulePackRecommendation[]; readonly readRepository: boolean }
+  /**
+   * The repository's own `.rerail/packs.json`: each published pack it lists at its folders, with the option values it
+   * sets for their rules. The repository is not read for them; its packs kept in the repository need no attachment.
+   */
+  | { readonly kind: "configured"; readonly attachments: readonly { packId: string; folder: string }[]; readonly configs: readonly DeclaredRuleConfig[] };
 
 const recommended = (packs: readonly RulePackRecommendation[]): StartWith => ({ kind: "recommended", packs });
 const chosenPacks = (packs: readonly RulePackRecommendation[], readRepository: boolean): StartWith => ({ kind: "chosen", packs, readRepository });
@@ -616,25 +783,32 @@ const chosenPacks = (packs: readonly RulePackRecommendation[], readRepository: b
  * up already (another set-up run, the dashboard, `rerail rules add`) and so is left as it is.
  */
 function turnOn(run: Run, repository: Repository, startWith: StartWith): number | undefined {
-  const readRepository = startWith.kind === "recommended" || startWith.readRepository;
-  const adding = startWith.packs.map(({ pack, folder }) => ({ packId: pack.id, folder }));
+  const readRepository = startWith.kind === "recommended" || (startWith.kind === "chosen" && startWith.readRepository);
+  const adding = startWith.kind === "configured" ? startWith.attachments : startWith.packs.map(({ pack, folder }) => ({ packId: pack.id, folder }));
   return withCheckout(run, repository, (database, checkout) => {
     const { repositoryKey } = checkout;
     if (checkoutStatus(database, checkout).setUp) return undefined;
+    const configured = startWith.kind !== "configured" ? [] : startWith.configs.map(({ ruleId, config }): RuleSetting =>
+      ({ owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: ruleId, on: null, mode: null, config }));
     recordSetUp(database, repositoryKey, {
       packs: adding,
-      settings: readRepository ? lintConfigSettings(database, packsHome(run), repository.root, repositoryKey, adding.map(({ packId }) => packId)) : [],
+      settings: readRepository ? lintConfigSettings(database, packsHome(run), repository.root, repositoryKey, adding.map(({ packId }) => packId)) : configured,
     });
     startSetUpRepository(database, checkout, run.request.repository === true);
     return new Set(attachedPacks(database, repositoryKey).map(({ packId }) => packId)).size;
   });
 }
 
+async function externalAlreadySetUp(run: Run, repository: Repository): Promise<SetupOutcome> {
+  say(run.io, `Rerail was started in ${repository.name} outside this terminal.`);
+  return alreadySetUp(run, repository, await connect(run, repository));
+}
+
 /** Steps 5 and 6. */
-async function start(run: Run, repository: Repository, startWith: StartWith): Promise<SetupOutcome> {
+async function start(run: Run, repository: Repository, startWith: StartWith, openBrowser = true): Promise<SetupOutcome> {
   const agents = await connect(run, repository);
   if (turnOn(run, repository, startWith) === undefined) return alreadySetUp(run, repository, agents);
-  return summary(run, repository, true, agents);
+  return summary(run, repository, openBrowser, agents);
 }
 
 /** E4 with no pack: on, without reading any code, and every rule pack off. */
@@ -652,7 +826,7 @@ async function pickMyself(run: Run, repository: Repository): Promise<SetupOutcom
 async function pickPacksMyself(run: Run, repository: Repository): Promise<SetupOutcome> {
   const { packs, packsError } = run.request;
   if (packsError === undefined && packs !== undefined) return startPicked(run, repository, packs);
-  const discovery = await discoverPacks(undefined, run.request.environment.packs);
+  const discovery = await discoverPacks(undefined, run.request.environment.packs, run.request.environment.progress);
   const offered = discoveryOffering(discovery);
   // Nothing to pick, and nothing went wrong: on with none. When packs could not be fetched or installed, the person
   // is told why and asked, rather than started without the packs they wanted.
@@ -669,13 +843,15 @@ async function pickPacksMyself(run: Run, repository: Repository): Promise<SetupO
   // Only "None for now" when nothing could be fetched; the keys follow the choices the question shows.
   const keys = offered.available.length === 0 ? (["none"] as const) : PICK_PACKS_ANSWERS;
   for (;;) {
-    const picked = await choose(run, question, keys);
-    if (picked === undefined) return halted(run.io);
-    if (picked === "none") return pickMyself(run, repository);
-    const chosen = await askPacks(run.io, offered.available);
-    if (chosen === undefined) return halted(run.io);
-    const problem = await installAnswered(run, chosen);
-    if (problem === undefined) return start(run, repository, chosenPacks(chosenRecommendations(run, repository, chosen, false), false));
+    const picked = await choose(run, question, keys, repository);
+    if (picked.kind === "external") return externalAlreadySetUp(run, repository);
+    if (picked.kind === "halted") return halted(run.io);
+    if (picked.key === "none") return pickMyself(run, repository);
+    const chosen = await askPacks(run, repository, offered.available);
+    if (chosen.kind === "external") return externalAlreadySetUp(run, repository);
+    if (chosen.kind === "halted") return halted(run.io);
+    const problem = await installAnswered(run, chosen.packs);
+    if (problem === undefined) return start(run, repository, chosenPacks(chosenRecommendations(run, repository, chosen.packs, false), false));
     say(run.io, problem);
   }
 }
@@ -720,9 +896,10 @@ function notNow(run: Run): SetupOutcome {
   return { status: "not-now" };
 }
 
-/** E5: installed and connected, on in no repo. */
+/** E5: installed and connected, on in no repo here; where it is on already, if anywhere. */
 async function skip(run: Run): Promise<SetupOutcome> {
-  say(run.io, renderSkipped(await connect(run, undefined), run.io.lane));
+  const agents = await connect(run, undefined);
+  say(run.io, renderSkipped(agents, run.io.lane, startedRepositories(run.databasePath)));
   return { status: "skipped" };
 }
 
@@ -841,6 +1018,7 @@ function packsInput(run: Run, repository: Repository, offering: Offering): Recom
     unavailable: offering.unavailable,
     withoutRules: offering.withoutRules,
     agentsFound: codingAgents(connecting),
+    ...(run.request.agents?.length === 0 ? { connectsNone: true } : {}),
     ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
     lintConfig: readRepositoryLintConfig(repository.root, offering.catalog, offering.offers.map(({ recommendation }) => recommendation.pack.id)),
     ...(offering.nothingFits === undefined ? {} : { nothingFits: offering.nothingFits }),
@@ -867,7 +1045,7 @@ async function confirm(run: Run, repository: Repository, answer: string | undefi
   if (errors.length === 0 && answer === "start") return start(run, repository, recommended([]));
   // A bad answer's coding agents or rule packs: the same question again, as the terminal asks again after one.
   for (const error of errors) say(run.io, error);
-  const discovery = await discoverPacks(repository.root, run.request.environment.packs);
+  const discovery = await discoverPacks(repository.root, run.request.environment.packs, run.request.environment.progress);
   if (discovery.downloadFailures !== undefined && discovery.available.length === 0) return packsNotDownloaded(run, repository, discovery.downloadFailures);
   const offering = discoveryOffering(discovery);
   return confirmLoop(run, repository, offering, recommendedPacksQuestion(packsInput(run, repository, offering), run.io.lane));
@@ -884,26 +1062,43 @@ async function packsNotDownloaded(run: Run, repository: Repository, reasons: rea
     reasons,
     ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
   }, run.io.lane);
-  const picked = await choose(run, question, PACKS_NOT_DOWNLOADED_ANSWERS);
-  if (picked === undefined) return halted(run.io);
-  if (picked === "not-now") return notNow(run);
-  return confirm(run, repository, picked);
+  const picked = await choose(run, question, PACKS_NOT_DOWNLOADED_ANSWERS, repository);
+  if (picked.kind === "external") return externalAlreadySetUp(run, repository);
+  if (picked.kind === "halted") return halted(run.io);
+  if (picked.key === "not-now") return notNow(run);
+  return confirm(run, repository, picked.key);
 }
 
 /**
  * The confirm question until the person answers it; each answer that installs installs first, then starts. Packs that
- * cannot be installed change nothing: the person is told why and asked again.
+ * cannot be installed change nothing: the person is told why and asked again. An external start (the dashboard's Start
+ * Rerail or another terminal) resolves the prompt: keeping any external set-up, or completing set-up with the offered
+ * packs without opening a second browser tab.
  */
 async function confirmLoop(run: Run, repository: Repository, offering: Offering, question: QuestionForm): Promise<SetupOutcome> {
+  const finishExternalConfirm = async (state: ExternalStartState): Promise<SetupOutcome | undefined> => {
+    if (state === "started") return externalAlreadySetUp(run, repository);
+    say(run.io, `Rerail was started in ${repository.name} outside this terminal. Finishing set-up…`);
+    const problem = await installAnswered(run, offeredVersions(offering));
+    if (problem === undefined) return start(run, repository, recommended(recommendationsOf(offering)), false);
+    say(run.io, problem);
+    return undefined;
+  };
   for (;;) {
-    const picked = await choose(run, question, confirmPacksAnswers(offering.available));
-    if (picked === undefined) return halted(run.io);
-    if (picked === "not-now") return notNow(run);
-    if (picked === "choose") {
-      const chosen = await askPacks(run.io, offering.available);
-      if (chosen === undefined) return halted(run.io);
-      const problem = await installAnswered(run, chosen);
-      if (problem === undefined) return start(run, repository, chosenPacks(chosenRecommendations(run, repository, chosen, true), true));
+    const picked = await choose(run, question, confirmPacksAnswers(offering.available), repository, true);
+    if (picked.kind === "external") {
+      const done = await finishExternalConfirm(picked.state);
+      if (done !== undefined) return done;
+      continue;
+    }
+    if (picked.kind === "halted") return halted(run.io);
+    if (picked.key === "not-now") return notNow(run);
+    if (picked.key === "choose") {
+      const chosen = await askPacks(run, repository, offering.available);
+      if (chosen.kind === "external") return externalAlreadySetUp(run, repository);
+      if (chosen.kind === "halted") return halted(run.io);
+      const problem = await installAnswered(run, chosen.packs);
+      if (problem === undefined) return start(run, repository, chosenPacks(chosenRecommendations(run, repository, chosen.packs, true), true));
       say(run.io, problem);
       continue;
     }
@@ -916,9 +1111,10 @@ async function confirmLoop(run: Run, repository: Repository, offering: Offering,
 
 /**
  * Steps 3 to 6 for one repository. `chosen`: the person named it, which is the go-ahead to read it. The home folder,
- * named or typed, is no repository: set-up says so and asks which project instead.
+ * named or typed, is no repository: set-up says so and asks which project instead. A repository with its own `.rerail`
+ * configuration is first offered that (`askToUseConfiguration`); `pastConfiguration`: the person chose to scan instead.
  */
-async function setUpOneRepository(run: Run, repository: Repository, chosen: boolean, answer: string | undefined): Promise<SetupOutcome> {
+async function setUpOneRepository(run: Run, repository: Repository, chosen: boolean, answer: string | undefined, pastConfiguration = false): Promise<SetupOutcome> {
   if (isHomeFolder(repository.root)) {
     say(run.io, HOME_FOLDER_REFUSED);
     return noRepository(run);
@@ -929,6 +1125,18 @@ async function setUpOneRepository(run: Run, repository: Repository, chosen: bool
   // An earlier set-up offered the dashboard's review here, so it had the go-ahead to read: never back to the read-repo question.
   const reviewOffered = state === "review-offered";
   const { agentsError, ...request } = run.request;
+  if (answer === "use-config") {
+    if (agentsError === undefined) return useConfiguration(run, repository, chosen);
+    // A bad list of coding agents asks the configuration question again, with why, as the confirm question does.
+    const configuration = repositoryConfiguration(repository.root);
+    if (configuration !== undefined) return askToUseConfiguration({ ...run, request }, repository, chosen, configuration, agentsError);
+  }
+  // The repository's own configuration is offered before set-up asks to scan it; "scan" goes on past it.
+  if (answer === undefined && agentsError === undefined && !pastConfiguration) {
+    const configuration = repositoryConfiguration(repository.root);
+    if (configuration !== undefined) return askToUseConfiguration(run, repository, chosen, configuration);
+  }
+  if (answer === "scan") return setUpOneRepository(run, repository, chosen, undefined, true);
   if (answer === "pick-myself") {
     if (agentsError === undefined) return pickPacksMyself(run, repository);
     // "Rerail reads no code": a bad list asks again the question that offers it, and leaves the repository unread.
@@ -940,15 +1148,79 @@ async function setUpOneRepository(run: Run, repository: Repository, chosen: bool
   return askToRead(run, repository);
 }
 
+/**
+ * Whether an answer run's `--repo` is the person's naming of the repository, the go-ahead to read it: not the allow
+ * answer's, which carries the folder the run was for, nor "scan instead", which goes on to ask before reading.
+ */
+const namedByAnswer = (answer: string | undefined): boolean => answer !== "allow" && answer !== "scan";
+
+/** How the question shows a pack the configuration lists. */
+function configuredPackLine(configured: ConfiguredPack): ConfiguredPackLine {
+  const folders = configured.pack.folders === undefined ? {} : { folders: configured.pack.folders };
+  if (configured.kind === "published") {
+    const options = configured.pack.config === undefined ? "" : ` · ${Object.entries(configured.pack.config).map(([option, value]) => `${option} ${JSON.stringify(value)}`).join(", ")}`;
+    return { label: `${rulePackShortName(configured.pack.packageName)}@${configured.pack.version}`, detail: `from npm${options}`, ...folders };
+  }
+  const rules = configured.ruleCount === undefined ? "can’t be read" : configured.ruleCount === 1 ? "1 rule" : `${configured.ruleCount} rules`;
+  return { label: configured.pack.path, detail: `${configured.id === undefined ? "" : `pack ${configured.id} · `}${rules}`, ...folders };
+}
+
+/** Step 3a: the repository keeps its own configuration in `.rerail`; use it, or scan for packs to suggest? */
+async function askToUseConfiguration(run: Run, repository: Repository, chosen: boolean, configuration: RepositoryConfiguration, problem?: string): Promise<SetupOutcome> {
+  const problems = configurationProblems(configuration);
+  if (problem !== undefined) say(run.io, problem);
+  const picked = await choose(run, repoConfigQuestion({
+    repoName: repository.name,
+    repoPath: repository.root,
+    ownRules: configuration.ownRules,
+    packs: configuration.packs.map(configuredPackLine),
+    problems,
+    ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
+  }), problems.length === 0 ? REPO_CONFIG_ANSWERS : (["scan"] as const), repository);
+  if (picked.kind === "external") return externalAlreadySetUp(run, repository);
+  if (picked.kind === "halted") return halted(run.io);
+  if (picked.key === "use-config") return useConfiguration(run, repository, chosen);
+  return setUpOneRepository(run, repository, chosen, undefined, true);
+}
+
+/**
+ * "Yes, use this configuration": the published packs `.rerail/packs.json` lists are installed at their versions and
+ * added at their folders, with the option values it sets; the packs it keeps in the repository and `.rerail/rules/`
+ * run without being added. Nothing else is suggested, and the repository's code and lint config are not read. A pack
+ * that cannot be installed, or an option its rules refuse, adds nothing to the repository: the question again, with
+ * why. The option values are checked against the packs' rules once they are installed, so a refused one leaves the
+ * packs installed in the Rerail home, and the question says so.
+ */
+async function useConfiguration(run: Run, repository: Repository, chosen: boolean): Promise<SetupOutcome> {
+  const configuration = repositoryConfiguration(repository.root);
+  if (configuration === undefined) return setUpOneRepository(run, repository, chosen, undefined, true);
+  if (configurationProblems(configuration).length > 0) return askToUseConfiguration(run, repository, chosen, configuration);
+  const published = configuration.packs.flatMap(configured => configured.kind === "published" ? [configured.pack] : []);
+  const problem = published.length === 0 ? undefined : await installAnswered(run, published.map(({ packageName, id, version }) => ({ packageName, id, version })));
+  if (problem !== undefined) return askToUseConfiguration(run, repository, chosen, configuration, problem);
+  const catalog = loadRuleCatalog(packsHome(run));
+  let configs: DeclaredRuleConfig[];
+  try {
+    configs = published.flatMap(pack => declaredPackRuleConfigs(catalog, pack, pack.id, PACKS_FILE));
+  } catch (error) {
+    if (!(error instanceof PacksFileError)) throw error;
+    return askToUseConfiguration(run, repository, chosen, configuration,
+      `${sentence(error.message)} The packs it lists are installed in Rerail, but none was added to ${repository.name}.`);
+  }
+  const attachments = published.flatMap(pack => packAttachmentFolders(pack).map(folder => ({ packId: pack.id, folder })));
+  return start(run, repository, { kind: "configured", attachments, configs });
+}
+
 /** Step 3: may Rerail read the repository? Each answer goes on as `--answer` would. */
 async function askToRead(run: Run, repository: Repository): Promise<SetupOutcome> {
   const picked = await choose(run, readRepoQuestion({
     repoName: repository.name,
     repoPath: repository.root,
     ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
-  }), READ_REPO_ANSWERS);
-  if (picked === undefined) return halted(run.io);
-  if (picked !== "other-folder") return setUpOneRepository(run, repository, false, picked);
+  }), READ_REPO_ANSWERS, repository);
+  if (picked.kind === "external") return externalAlreadySetUp(run, repository);
+  if (picked.kind === "halted") return halted(run.io);
+  if (picked.key !== "other-folder") return setUpOneRepository(run, repository, false, picked.key);
   const other = await askFolder(run.io);
   return other === undefined ? halted(run.io) : setUpOneRepository(run, other, true, undefined);
 }
@@ -956,27 +1228,40 @@ async function askToRead(run: Run, repository: Repository): Promise<SetupOutcome
 /** E3: no repository where set-up ran. Choosing a folder is the go-ahead to read it. */
 async function noRepository(run: Run): Promise<SetupOutcome> {
   const picked = await choose(run, noRepoQuestion(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }, run.io.lane), NO_REPO_ANSWERS);
-  if (picked === undefined) return halted(run.io);
-  if (picked === "skip") return skip(run);
+  if (picked.kind !== "picked") return halted(run.io);
+  if (picked.key === "skip") return skip(run);
   const repository = await askFolder(run.io);
   return repository === undefined ? halted(run.io) : setUpOneRepository(run, repository, true, undefined);
 }
 
-/** `--answer` must be one of the answer keys the questions print; callers check it before changing anything. */
-export function checkSetupAnswer(answer: string | undefined): string | undefined {
+/**
+ * `--answer` must be one of the answer keys the questions print; callers check it before changing anything. With
+ * `--allow-sessions`, which answers the sessions question itself, that question's own answers are refused: allow says
+ * it twice, and decline says the opposite.
+ */
+export function checkSetupAnswer(answer: string | undefined, allowSessions = false): string | undefined {
+  if (allowSessions && (SESSIONS_ANSWERS as readonly string[]).includes(answer ?? "")) {
+    throw new Error(`${SETUP_FLAGS.allowSessions} already answers whether Rerail may read your sessions, so it can’t go with ${SETUP_FLAGS.answer} ${answer}. Leave out one of them.`);
+  }
   if (answer === undefined || ANSWERS.includes(answer)) return answer;
   throw new Error(`Unknown answer: ${answer} (expected one of ${ANSWERS.join(", ")})`);
 }
 
-/** `rerail setup` after the install: T2b once, then steps 3 to 6 for the repository named or found, or E3 and E5 without one. */
+/**
+ * `rerail setup` after the install: T2b once, then steps 3 to 6 for the repository named or found, or E3 and E5 without
+ * one. `--allow-sessions` records the yes to T2b before anything else, so the run goes on with its own `--answer`, and
+ * its `--repo` is the go-ahead to read that folder as in any run that names one.
+ */
 export async function runSetup(io: RepositorySetupIo, request: SetupRequest): Promise<SetupOutcome> {
+  const checked = checkSetupAnswer(request.answer, request.allowSessions === true);
+  if (request.allowSessions === true) await request.environment.setSessionsApproved(true);
   const databasePath = request.databasePath ?? defaultRerailDatabasePath();
   // The allow answer's `--repo` is not the person's naming of it (below).
   const steps = request.repo === undefined
     ? stepsFor(request.environment, databasePath, repositoryHere(request.cwd), false)
-    : stepsFor(request.environment, databasePath, repositoryAt(request.repo), request.answer !== "allow");
+    : stepsFor(request.environment, databasePath, repositoryAt(request.repo), namedByAnswer(request.answer));
   const run: Run = { io, request, databasePath, steps };
-  const approval = await approveSessions(run, checkSetupAnswer(request.answer), request.repo);
+  const approval = await approveSessions(run, checked, request.repo);
   if ("status" in approval) return approval;
   const { answer } = approval;
   if (answer === "skip") return skip(run);
@@ -985,7 +1270,7 @@ export async function runSetup(io: RepositorySetupIo, request: SetupRequest): Pr
     const named = repositoryAt(request.repo);
     // The allow answer's `--repo` is the folder the run was for, which `rerail start` may have found itself: set-up
     // still asks before reading it. Only a folder the person named in this run is the go-ahead.
-    if (named !== undefined) return setUpOneRepository(run, named, request.answer !== "allow", answer);
+    if (named !== undefined) return setUpOneRepository(run, named, namedByAnswer(request.answer), answer);
     say(io, renderFolderNotFound({ folder: request.repo }, io.lane));
     return noRepository(run);
   }
@@ -1038,6 +1323,9 @@ const rulesNoun = (count: number): string => `${count} ${count === 1 ? "rule is"
  */
 export async function startRerail(workspace: string, io: RepositorySetupIo, options: RepositorySetupOptions): Promise<RepositoryStartReport> {
   const databasePath = options.databasePath ?? defaultRerailDatabasePath();
+  // A clone id file Rerail refuses names no clone, so starting cannot record one: its words go out before any question,
+  // which would otherwise be set-up's as for a new repository, failing only once answered.
+  readCloneIdOrThrow(workspace);
   // Read-only: a repository that is not set up gets no identity until the person says yes.
   if (setUpState(workspace, databasePath) !== "set-up") return runRepositorySetup(workspace, io, options);
   const wholeRepository = options.repository === true;
@@ -1046,7 +1334,11 @@ export async function startRerail(workspace: string, io: RepositorySetupIo, opti
   let ruleCount: number;
   let scope: RulesDashboardScope;
   try {
-    const checkout = recordCheckout(database, workspace);
+    // Run by a coding agent (its `/rerail-start`), a recording no person asked for: it accepts no checkout into a
+    // repository Rerail knew by what is in the folder alone, and starts nothing in one that names it so.
+    const by = cliRecordedBy();
+    const checkout = recordCheckout(database, workspace, by);
+    refuseUnacceptedForAgent(database, checkout, by);
     previous = stateOf(checkoutStatus(database, checkout));
     setStarted(database, checkout, true, wholeRepository);
     ruleCount = onRuleCount(database, checkout);
@@ -1058,7 +1350,7 @@ export async function startRerail(workspace: string, io: RepositorySetupIo, opti
   io.say(previous === "started"
     ? `● Rerail is already on in ${name}. ${rulesNoun(ruleCount)}.`
     : `● Rerail is on in ${name}. ${rulesNoun(ruleCount)}, as you left them.`);
-  const link = await options.environment.dashboard(scope, "rules", false, "running");
+  const link = await options.environment.dashboard(scope, "rules", "link", "running");
   for (const line of dashboardLines(link)) io.say(line);
   return { previous, setUpRan: false, repositoryName: name, ruleCount, cancelled: false, status: "started" };
 }

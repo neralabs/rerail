@@ -10,6 +10,9 @@
 // `packs/<id>/upstream/` (the fixtures convention, fixtures/README.md); generated files there are not
 // scanned for headers.
 // Exemption `engine-layout`: the engine line's generators ENGINE_LAYOUT lists by exact path, with what each writes.
+// Exemption `translation-tables`: a translation's table script, `docs/rule-syntax/packs/<pack>/gen-*.py`, sits beside
+// the JSON originals it reads (`originals/`) and the check script that compares the two; it writes the table its pack's
+// `.rerail` rule includes, `packs/<pack>/rules/lib/<file>.rerail`, marked and listed in the manifest (#20, #25).
 
 import { basename, finding, sortFindings } from "../lib.mjs";
 import { isGeneratorLocation, namedGenerators } from "../generated.mjs";
@@ -38,11 +41,16 @@ const ENGINE_LAYOUT = new Map([
   ["native/crates/rust_lean/gen_kinds.py", "writes its crate's src/kinds.rs from the grammar and the automata tables beside it"],
   ["native/crates/sql_lean/gen_kinds.py", "writes its crate's src/kinds.rs from the grammar and the automata tables beside it"],
   ["native/crates/vue_lean/gen_kinds.py", "writes its crate's src/kinds.rs from the grammar and the automata tables beside it"],
-  ["native/crates/clif/src/reads.rs", "the CLIF reads' Rust and MSL sources, written by the rerail-clif tests that compare them (RERAIL_WRITE_READS=1)"],
+  ["native/crates/compiler/src/bitlex_lex_rust.rs", "the Bitlex compiler's tier-1 Rust (native/crates/kotlin_aot/src/tier1.rs), written by rerail-kotlin-parser's rust_is_current (RERAIL_BLESS=1)"],
+  ["native/crates/compiler/src/bitlex_rust.rs", "the Bitlex compiler's tier-2 Rust (native/crates/kotlin_aot/src/tier2.rs), written by rerail-kotlin-parser's rust_is_current (RERAIL_BLESS=1)"],
+  ["native/crates/clif/src/reads.rs","the CLIF reads' Rust and MSL sources, written by the rerail-clif tests that compare them (RERAIL_WRITE_READS=1)"],
   ["tools/cratify/hosts.py", "the crate split's test hosts (tools/cratify/test-hosts.tsv), one step of tools/cratify/regenerate.sh"],
   ["tools/cratify/packgen.py", "the language pack interface (language/adapter/pack.rs), one step of the crate split"],
   ["tools/cratify/runtime_hosts.py", "the crate split's runtime hosts (tools/cratify/runtime-hosts.tsv), from a split's test run"],
 ]);
+
+/** Exemption `translation-tables`: a translation's table script beside the originals it reads. */
+const TRANSLATION_TABLE_SCRIPT = /^docs\/rule-syntax\/packs\/[^/]+\/gen-[^/]+\.py$/u;
 
 const GENERATOR = /^generate(?:[-_][^/]*)?\.(mjs|cjs|js|ts|mts|py|php)$/;
 const WHERE = "outside scripts/generate/ (engine/host/pack data) or fixtures/, packs/<id>/upstream/ (expected findings)";
@@ -56,7 +64,7 @@ export function check(repo) {
     findings.push(finding(path, `generator ${WHERE}`));
   }
   for (const { generator, path, line } of namedGenerators(repo)) {
-    if (isGeneratorLocation(generator) || ENGINE_LAYOUT.has(generator)) continue;
+    if (isGeneratorLocation(generator) || ENGINE_LAYOUT.has(generator) || TRANSLATION_TABLE_SCRIPT.test(generator)) continue;
     misplaced.add(generator);
     findings.push(finding(path, `names generator ${generator}, ${WHERE}`, line));
   }

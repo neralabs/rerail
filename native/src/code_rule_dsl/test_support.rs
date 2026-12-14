@@ -1,22 +1,25 @@
 //! Helpers shared by the code-rule DSL's unit tests.
 
+use super::CompiledCodeRuleDsl;
 use super::matcher::GrammarMatcher;
 use super::model::{ClauseKind, Query};
-use super::{CodeRuleDslRuntime, CompiledCodeRuleDsl};
 use napi::Result;
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 pub(super) const CAPABILITIES: &str = include_str!("capabilities.json");
 
 /// Pack test data at `relative` (a repository path under `packs/<id>/upstream/<tool>/`), which is not in
 /// git (scripts/s3/pack-fixtures.mjs): its path in the checkout, or a failure saying to fetch and derive it.
+/// The data-layer packs are disabled (`packs/data-layer/DISABLED.md`): their data is refused, so a test of them run by
+/// name stops saying why rather than running.
 pub(super) fn pack_test_data(relative: &str) -> PathBuf {
-    let path = std::path::PathBuf::from(
-        std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"),
-    )
-    .join("..")
-    .join(relative);
+    assert!(
+        !relative.starts_with("packs/data-layer/"),
+        "{relative}: the data-layer packs are disabled and not run (packs/data-layer/DISABLED.md)"
+    );
+    let path = crate::source_tree::native().join("..").join(relative);
     assert!(
         path.exists(),
         "{relative} is missing: pack test data is not in git: run `npm run fixtures:pull` (each \
@@ -24,6 +27,108 @@ pub(super) fn pack_test_data(relative: &str) -> PathBuf {
          data\")"
     );
     path
+}
+
+/// The repository's root, above the engine's crate.
+pub(super) fn repository() -> PathBuf {
+    crate::source_tree::native().join("..")
+}
+
+/// The rules directories (`packs/<pack>/rules`) of the packs whose rules are translations of JSON
+/// rules, by pack name: the packs whose JSON originals the rule syntax's workbench keeps
+/// (`docs/rule-syntax/packs/<pack>/originals`).
+pub(super) fn translated_packs() -> Vec<PathBuf> {
+    let root = repository();
+    let workbench = root.join("docs/rule-syntax/packs");
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root.join("packs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|pack| {
+            pack.file_name()
+                .is_some_and(|name| workbench.join(name).join("originals").is_dir())
+        })
+        .map(|pack| pack.join("rules"))
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// A translated pack's JSON rules as the pack shipped them before its rules were `.rerail`, its
+/// originals (`docs/rule-syntax/packs/<pack>/originals`): the pack's whole JSON catalog, for the
+/// tests of the JSON engine that read every rule of a pack.
+pub(super) fn json_originals(pack: &str) -> PathBuf {
+    repository()
+        .join("docs/rule-syntax/packs")
+        .join(pack)
+        .join("originals")
+}
+
+/// The files directly in `dir` whose extension is `ext`, sorted (none when it is not there).
+pub(super) fn files_in(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == ext))
+        .collect();
+    files.sort();
+    files
+}
+
+/// The JSON rule documents of the pack at `pack` (a directory under `packs/`), in the order the
+/// tests read them while a pack's JSON rules were its `rules/` (`candidates/` sorts before
+/// `rules/`): its candidates (`candidates/rules`), then its rules, `rules/` (none where its rules
+/// are `.rerail`) or its JSON catalog (`json_originals`).
+pub(super) fn json_rule_documents(pack: &Path) -> Vec<PathBuf> {
+    let name = pack.file_name().unwrap_or_default().to_string_lossy();
+    let mut catalog = files_in(&pack.join("rules"), "json");
+    catalog.extend(files_in(&json_originals(&name), "json"));
+    let mut documents = files_in(&pack.join("candidates/rules"), "json");
+    documents.extend(catalog);
+    documents
+}
+
+/// A rule file's place in a walk of the packs: its pack (the directory under the workbench's
+/// `docs/rule-syntax/packs/`, or `<pack>` of `packs/<pack>/rules`), then its name, so a pack's
+/// tables (`rules/lib/`) sit among its rules as they did beside them in the workbench; a file of
+/// no pack by its path.
+pub(super) fn pack_order(file: &Path) -> (Option<OsString>, PathBuf) {
+    let mut dir = file.parent().unwrap_or(file);
+    if dir.ends_with("lib") {
+        dir = dir.parent().unwrap_or(dir);
+    }
+    let in_workbench = dir
+        .parent()
+        .is_some_and(|p| p.ends_with("rule-syntax/packs"));
+    let pack = match (dir.ends_with("rules"), in_workbench) {
+        (true, _) => dir.parent(),
+        (false, true) => Some(dir),
+        (false, false) => None,
+    };
+    match (pack.and_then(Path::file_name), file.file_name()) {
+        (Some(pack), Some(name)) => (Some(pack.to_owned()), PathBuf::from(name)),
+        _ => (None, file.to_owned()),
+    }
+}
+
+/// The pack rule files: those directly in each pack directory of the workbench
+/// (`docs/rule-syntax/packs/<pack>/`) and in each translated pack's rules and tables
+/// (`translated_packs`, and its `lib/`), in `pack_order`.
+pub(super) fn pack_rule_files() -> Vec<PathBuf> {
+    let workbench = std::fs::read_dir(repository().join("docs/rule-syntax/packs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|dir| dir.is_dir());
+    let shipped = translated_packs()
+        .into_iter()
+        .flat_map(|rules| [rules.join("lib"), rules]);
+    let mut files: Vec<PathBuf> = workbench
+        .chain(shipped)
+        .flat_map(|dir| files_in(&dir, "rerail"))
+        .collect();
+    files.sort_by_key(|file| pack_order(file));
+    files
 }
 
 /// Runs `test` (its whole path, an ignored test of this binary) alone in a child process of this binary. Every test
@@ -64,11 +169,7 @@ pub(super) fn compile_typescript_rule(rule: Value) -> Result<CompiledCodeRuleDsl
             "violation": { "anchor": "witness.span", "code": "AST_MATCH", "message": "match" },
         }],
     });
-    CodeRuleDslRuntime::compile(
-        document.to_string(),
-        "json".to_owned(),
-        CAPABILITIES.to_owned(),
-    )
+    crate::code_rule_dsl::rule_api::compile(&document.to_string(), "json", CAPABILITIES)
 }
 
 pub(super) fn evaluate_file(
@@ -103,10 +204,10 @@ pub(super) fn compile_document_with(
     document: Value,
     capabilities: &Value,
 ) -> Result<CompiledCodeRuleDsl> {
-    CodeRuleDslRuntime::compile(
-        document.to_string(),
-        "json".to_owned(),
-        capabilities.to_string(),
+    crate::code_rule_dsl::rule_api::compile(
+        &document.to_string(),
+        "json",
+        &capabilities.to_string(),
     )
 }
 
@@ -439,4 +540,46 @@ pub(super) fn pattern_for<D: 'static>(
     } else {
         unfiltered_pattern(text, lang)
     }
+}
+
+/// This test binary as a child process at the lowest priority (AGENTS.md: every test run at a high nice value):
+/// at nice 19 on Unix, set in the child before it runs (`nice -n 19`'s `setpriority`), the binary itself the program
+/// started: a runner that knows its own executable (Relax runs a spawn of it as the same program) sees it, where
+/// `nice <binary>` is a spawn of another program. On Windows, which has no `nice`, started in the idle priority class.
+pub(crate) fn niced_self() -> std::process::Command {
+    let exe = std::env::current_exe().expect("the test binary's path");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let mut c = std::process::Command::new(exe);
+        // SAFETY: runs in the child between fork and exec, calling only `setpriority` (async-signal-safe). Lowering
+        // a process's own priority needs no privilege; where it fails the child runs at its parent's.
+        unsafe {
+            c.pre_exec(|| {
+                libc::setpriority(libc::PRIO_PROCESS as _, 0, 19);
+                Ok(())
+            });
+        }
+        c
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        use windows_sys::Win32::System::Threading::{
+            BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS,
+        };
+        let mut c = std::process::Command::new(exe);
+        // Windows' classes are strict where Unix's nice is a share: a child in a class below the tests beside it
+        // (the farm runs them below normal) gets no core while they run (a 15 s graph took 37 s under the quick
+        // tier). A test already below normal hands its class on (a child inherits it); one at normal or above starts
+        // its child below normal.
+        // SAFETY: the process's pseudo-handle; no arguments otherwise.
+        let mine = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        if mine != BELOW_NORMAL_PRIORITY_CLASS && mine != IDLE_PRIORITY_CLASS {
+            c.creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
+        }
+        c
+    }
+    #[cfg(not(any(unix, windows)))]
+    std::process::Command::new(exe)
 }

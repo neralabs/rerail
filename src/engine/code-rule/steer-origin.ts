@@ -64,7 +64,7 @@ export function steerOrigin(ruleId: string, source?: SteerRuleSource, packs: () 
     return `From the ${pack.name} rule pack${by}${from}, which Rerail has not reviewed.`;
   }
   // Only the checkout's own catalog holds its rules: an installed pack that took the id would have been found above.
-  if (pack === undefined && source?.kind === "pack" && packId === WORKTREE_PACK_ID) return "From this worktree's own rules.";
+  if (pack === undefined && source?.kind === "pack" && packId === WORKTREE_PACK_ID) return "From this repository's own rules.";
   if (source?.kind === "library_rule") return "From your rule library.";
   if (source?.kind === "rerail_rule") return "From Rerail's own rules.";
   if (packId !== null) return `From the ${pack?.name ?? packId} rule pack.`;

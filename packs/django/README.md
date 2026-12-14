@@ -1,97 +1,131 @@
 # Rerail rule pack: Django
 
-Install it with Rerail ([`@neralabs/rerail`](https://www.npmjs.com/package/@neralabs/rerail)), not with npm: `rerail packs add django`, then add it to a repository in the dashboard. It needs Rerail 0.2.2 or newer.
+Install it with Rerail ([`@neralabs/rerail`](https://www.npmjs.com/package/@neralabs/rerail)), not with npm: `rerail packs add django`, then add it to a repository in the dashboard. It needs Rerail 0.2.3 or newer.
 
-The 27 `django-practice-*` rules are Rerail's own; none is a port of a linter rule. Each is advice that the Django docs
+The 22 `django-practice-*` rules are Rerail's own; none is a port of a linter rule. Each is advice that the Django docs
 give, or that Django maintainers give again and again in code review, and that no linter checks. A rule was kept when
 at least two independent sources gave the advice, one of them the Django docs or a Django core developer or Fellow;
 when public apps held real violations of it; and when no existing lint rule makes the same check. The tools checked
 were Ruff (its DJ, DTZ, INT, S and ASYNC rules among them), flake8-django, pylint-django, Bandit, django-upgrade,
 django-migration-linter and Django's system checks; the Semgrep registry and orm-lens were read too, and their partial
-overlaps are listed in [NOTES-django.md](NOTES-django.md).
+overlaps are listed in [NOTES-django.md](NOTES-django.md). The first 20 rules were measured on 31 public Django apps;
+the two later ones (`bulk_create` and data migrations: [the second table](#the-two-later-rules)) on 10 Django
+repositories of a second corpus, listed in their details. Twelve more written with them did not pass the release bar
+and are [candidates](candidates/README.md), not shipped.
 
 Each rule reads the repository's Python files through the pack's own library
-[`rules/lib/django.rerail`](rules/lib/django.rerail). Most rules read one file at a time; many also follow names into the
-repository's other files. The model rules follow a model's bases, so fields, Meta options and save()/delete()
+[`rules/lib/django.rerail`](rules/lib/django.rerail). Most rules read one file at a
+time; many also follow names into the repository's other files. The model rules follow a model's bases, so fields,
+Meta options and save()/delete()
 overrides declared on a base in another module count (fk-id-not-relation, select-related-in-loop, model-init-override,
-save-ignores-update-fields, bulk-write-skips-hooks, read-modify-write, get-or-create-needs-unique, which also reads the
-model's managers); bulk-write-skips-hooks also finds a model's pre_save/post_save receivers in any file.
-function-decorator-on-method follows view bases; clean-field-returns-value and modelform-clean-calls-super follow
-form bases; default-called-once follows the project's field classes derived from Django's; enqueue-on-commit and
-task-arg-model-instance follow Celery tasks and task classes into the modules that define them; settings-module-import
-finds the project's settings modules among all its files; dispatch-in-atomic-request and
-select-for-update-outside-atomic read the ATOMIC_REQUESTS setting wherever the project sets it. Four rules follow calls across
-files through the call graph of `python/calls`: get-handler-writes (from a GET handler to the writes it reaches),
-dispatch-in-atomic-request (from a view to the dispatches it reaches), select-for-update-outside-atomic (from a lock up
-to the callers that run it outside a transaction) and sync-orm-reached-from-async (from an `async def` to the queries
-it reaches). These four do the most work across files ([what a run costs](#starting-values-and-what-a-run-costs)).
-Each rule's details below list what it misses.
+save-ignores-update-fields). function-decorator-on-method follows view bases; clean-field-returns-value and
+modelform-clean-calls-super follow form bases; default-called-once follows the project's field classes derived from
+Django's; task-arg-model-instance follows Celery tasks and task classes into the modules that define them;
+settings-module-import finds the project's settings modules among all its files; dispatch-in-atomic-request and
+select-for-update-outside-atomic read the ATOMIC_REQUESTS setting wherever the project sets it. Three rules follow
+calls across files through the call graph of `python/calls`: dispatch-in-atomic-request (from a view to the dispatches
+it reaches), select-for-update-outside-atomic (from a lock up to the callers that run it outside a transaction) and
+sync-orm-reached-from-async (from an `async def` to the queries it reaches). These three do the most work across files
+([what a run costs](#starting-values-and-what-a-run-costs)). Each rule's details below list what it misses.
 
-Each rule is proven three ways: by its cases in `cases/<id>/`, where a line ending in `# caught` must be reported and no
-other line may be, run by the rule file's own test (`.test cases exactly`, which reads the case directory as one
-repository and expects each `# caught` line; `rerail rules test <file>.rerail`); by a run on 31 open-source Django apps
-at pinned commits ([the corpus](#the-corpus)), whose matches were read and judged real or not (every match where a rule
-had at most 80, otherwise a spread sample of at least 80 with every matching repository represented); and by an
-independent review of each rule that tried counterexamples against it, which were added to its cases.
+Each rule is proven three ways: by its cases in `upstream/django-practice/authored/<id>/`, where a line ending in
+`# caught` must be reported and no other line may be, run by the rule file's own test (`.test cases exactly`, which
+reads the case directory as one repository and expects each `# caught` line; `rerail rules test <file>.rerail`); by a
+run on 31 open-source Django apps at pinned commits ([the corpus](#the-corpus)), whose matches were read and judged real
+or not (every match where a rule had at most 80, otherwise a spread sample of at least 80 with every matching repository
+represented); and by an independent review of each rule that tried counterexamples against it, which were added to its
+cases.
 
-| Rule | Mode | Catches | Matches (repos) on 31 apps | Precision of read matches |
-|---|---|---|---|---|
-| `django-practice-exists-for-existence` | Steer | an inline queryset counted, loaded or truth-tested only to learn whether it has rows | 42 (17) | 100% (42 of 42) |
-| `django-practice-count-not-len` | Steer | `len()` of an inline queryset whose rows are thrown away | 2 (2) | 100% (2 of 2) |
-| `django-practice-fk-id-not-relation` | Steer | `<obj>.<fk>.id` or `.pk` where the row already holds `<fk>_id` | 149 (25) | 99.3% (148 of 149) |
-| `django-practice-select-related-in-loop` | Steer | a loop over an inline queryset that reads a relation of every row | 46 (17) | 100% (46 of 46) |
-| `django-practice-bulk-not-loop` | Log | one create, save or get query per loop iteration | 1,533 (31) | 98.9% (89 of 90 read, a spread sample) |
-| `django-practice-bulk-write-skips-hooks` | Steer | a queryset bulk write on a model whose save()/delete() override or pre/post_save receiver it skips | 340 (20) | 100% (89 of 89 read, a spread sample) |
-| `django-practice-read-modify-write` | Steer | a numeric field read into Python, changed and saved back instead of updated with `F()` | 18 (8) | 100% (18 of 18) |
-| `django-practice-get-or-create-needs-unique` | Steer | `get_or_create()`/`update_or_create()` whose lookup no unique field or constraint covers | 92 (19) | 100% (82 of 82 read, a spread sample) |
-| `django-practice-atomic-around-caught-db-error` | Steer | a database error caught inside atomic, around queries with no savepoint of their own | 5 (4) | 100% (5 of 5) |
-| `django-practice-select-for-update-outside-atomic` | Log | a `select_for_update()` in a function that a caller chain or a framework runs with no transaction open | 2 (2) | 100% (2 of 2) |
-| `django-practice-enqueue-on-commit` | Steer | a task enqueued or a mail sent inside `transaction.atomic` | 30 (6) | 100% (30 of 30) |
-| `django-practice-dispatch-in-atomic-request` | Steer | a task enqueued or a mail sent from a view, or code it calls, while ATOMIC_REQUESTS wraps the request in a transaction | 22 (2) | 100% (22 of 22) |
-| `django-practice-task-arg-model-instance` | Steer | a model instance passed as an argument to a Celery task | 5 (2) | 100% (5 of 5) |
-| `django-practice-default-called-once` | Steer | a model field default that calls uuid4, random, now and the like once, at import | 1 (1) | 100% (1 of 1) |
-| `django-practice-model-init-override` | Steer | a model `__init__` that reads a field or changes the calling signature | 12 (10) | 100% (12 of 12) |
-| `django-practice-save-ignores-update-fields` | Steer | a model `save()` that sets a field and forwards `**kwargs` without handling `update_fields` | 155 (20) | 100% (155 of 155) |
-| `django-practice-lazy-translation-at-import` | Steer | non-lazy `gettext` called when the module is imported | 1,699 (14) | 100% (82 of 82 read, a spread sample) |
-| `django-practice-clean-field-returns-value` | Steer | a form `clean_<field>()` that can end without returning the cleaned value | 21 (6) | 100% (21 of 21) |
-| `django-practice-modelform-clean-calls-super` | Steer | a `clean()` override on a ModelForm or model formset that never calls the parent's `clean()` | 30 (9) | 100% (30 of 30) |
-| `django-practice-function-decorator-on-method` | Steer | a view decorator put on a method without `method_decorator` | 8 (2) | 100% (8 of 8) |
-| `django-practice-get-handler-writes` | Log, starts off | a GET/HEAD handler that writes rows, itself or through what it calls | 122 (12) | 72% (61 of 85 read, a spread sample) |
-| `django-practice-host-header-without-get-host` | Log, starts off | the Host or X-Forwarded-Host header read directly instead of `request.get_host()` | 12 (5) | 83% (10 of 12) |
-| `django-practice-middleware-ignores-streaming` | Steer | middleware reading `response.content` without handling streaming responses | 1 (1) | 100% (1 of 1) |
-| `django-practice-settings-runtime-assignment` | Steer | a runtime write to `django.conf.settings` | 92 (11) | 100% (92 of 92) |
-| `django-practice-settings-module-import` | Steer | an import of the project's settings module instead of `django.conf.settings` | 49 (11) | 100% (49 of 49) |
-| `django-practice-async-request-user` | Steer | `request.user` read inside `async def` instead of `await request.auser()` | 45 (1) | 100% (45 of 45) |
-| `django-practice-sync-orm-reached-from-async` | Log | a blocking ORM query in an `async def`, written there or reached through the sync functions it calls | 12 (1) | 100% (12 of 12) |
+| Rule | Mode | Catches | Matches (repos) on 31 apps | Precision of read matches | Unseen apps (benchmark): judged matches real |
+|---|---|---|---|---|---|
+| `django-practice-exists-for-existence` | Steer | an inline queryset counted, loaded or truth-tested only to learn whether it has rows | 42 (17) | 100% (42 of 42) | 13 of 13 (5 apps) |
+| `django-practice-count-not-len` | Steer | `len()` of an inline queryset whose rows are thrown away | 2 (2) | 100% (2 of 2) | no match |
+| `django-practice-fk-id-not-relation` | Steer | `<obj>.<fk>.id` or `.pk` where the row already holds `<fk>_id` | 149 (25) | 99.3% (148 of 149) | 15 of 15 (4 apps) |
+| `django-practice-select-related-in-loop` | Steer | a loop over an inline queryset that reads a relation of every row | 46 (17) | 100% (46 of 46) | 11 of 11 (2 apps) |
+| `django-practice-bulk-not-loop` | Log | one create, save or get query per loop iteration | 1,533 (31) | 98.9% (89 of 90 read, a spread sample) | 29 of 30 (8 apps) |
+| `django-practice-atomic-around-caught-db-error` | Steer | a database error caught inside atomic, around queries with no savepoint of their own | 5 (4) | 100% (5 of 5) | no match |
+| `django-practice-select-for-update-outside-atomic` | Log | a `select_for_update()` in a function that a caller chain or a framework runs with no transaction open | 2 (2) | 100% (2 of 2) | no match |
+| `django-practice-dispatch-in-atomic-request` | Steer | a task enqueued or a mail sent from a view, or code it calls, while ATOMIC_REQUESTS wraps the request in a transaction | 22 (2) | 100% (22 of 22) | 14 of 14 (2 apps) |
+| `django-practice-task-arg-model-instance` | Steer | a model instance passed as an argument to a Celery task | 5 (2) | 100% (5 of 5) | no match |
+| `django-practice-default-called-once` | Steer | a model field default that calls uuid4, random, now and the like once, at import | 1 (1) | 100% (1 of 1) | no match |
+| `django-practice-model-init-override` | Steer | a model `__init__` that reads a field or changes the calling signature | 12 (10) | 100% (12 of 12) | 1 of 1 (1 app) |
+| `django-practice-save-ignores-update-fields` | Steer | a model `save()` that sets a field and forwards `**kwargs` without handling `update_fields` | 155 (20) | 100% (155 of 155) | 21 of 23, 91% (7 apps) |
+| `django-practice-lazy-translation-at-import` | Steer | non-lazy `gettext` called when the module is imported | 1,699 (14) | 100% (82 of 82 read, a spread sample) | 30 of 30 (6 apps) |
+| `django-practice-clean-field-returns-value` | Steer | a form `clean_<field>()` that can end without returning the cleaned value | 21 (6) | 100% (21 of 21) | 3 of 3 (1 app) |
+| `django-practice-modelform-clean-calls-super` | Steer | a `clean()` override on a ModelForm or model formset that never calls the parent's `clean()` | 30 (9) | 100% (30 of 30) | no match |
+| `django-practice-function-decorator-on-method` | Steer | a view decorator put on a method without `method_decorator` | 8 (2) | 100% (8 of 8) | no match |
+| `django-practice-middleware-ignores-streaming` | Steer | middleware reading `response.content` without handling streaming responses | 1 (1) | 100% (1 of 1) | 1 of 1 (1 app) |
+| `django-practice-settings-runtime-assignment` | Steer | a runtime write to `django.conf.settings` | 92 (11) | 100% (92 of 92) | 4 of 4 (1 app) |
+| `django-practice-settings-module-import` | Steer | an import of the project's settings module instead of `django.conf.settings` | 49 (11) | 100% (49 of 49) | 28 of 28 (3 apps) |
+| `django-practice-sync-orm-reached-from-async` | Log | a blocking ORM query in an `async def`, written there or reached through the sync functions it calls | 12 (1) | 100% (12 of 12) | 14 of 14 (1 app) |
 
 Matches are the engine's findings; a line that holds two matched shapes counts once per shape. In distinct lines:
 lazy-translation-at-import 1,671, fk-id-not-relation 147, settings-module-import 48, select-related-in-loop 43,
-exists-for-existence 41, get-handler-writes 121 and task-arg-model-instance 4; every other rule's matches are on
-distinct lines.
+exists-for-existence 41 and task-arg-model-instance 4; every other rule's matches are on distinct lines.
 
 A match is real when the file holds the pattern, even if code elsewhere (a caller, a middleware, a settings wrapper,
 a task class) makes it harmless there; a repository that disagrees turns the rule off. A rule steers where nearly
 every read match was real in that sense. It logs where many matches do not hold the pattern, or where the pattern
 holds but the advised rewrite is often unsafe in ways one file cannot show; each Log rule's details give the reason.
-A rule starts on only when at least 90% of its read matches were real.
+A rule ships, and starts on, only when more than 90% of its judged matches on apps it was not tuned or fixed on are
+real, with at least 5 such matches in at least 2 apps; under that floor, only when no false match of it is known. For
+the first 20 rules the tuning apps are the 31 of the corpus, and the unseen ones the other repositories of the benchmark
+run on #1120's engine, whose matches were judged one by one (`bench/judge/<rule>.tsv` under
+`~/rerail-bench/python-arch/`, one row per judged match): the last column above. For the two later rules the tuning
+apps are the second corpus's 10 ([the second table](#the-two-later-rules)). The rules below the bar left the pack on
+2026-11-30 and are [candidates](candidates/README.md).
 
 Each rule also says what it guards against (its risk, such as data safety or performance), where its code lives
 and how badly a violation can go. The Django pack's page in the dashboard filters its rules by risk and shows each
 rule's risk and severity ([rule dimensions](../../docs/rule-dimensions.md)).
 
+### The two later rules
+
+Measured on the 10 Django repositories of a second corpus (linkding, healthchecks, paperless-ngx, label-studio, plane,
+InvenTree, pretix, addons-server, DefectDojo, saleor), every match read. "Real" is judged per rule, by the
+consequence; each rule's details give the criterion and the commits. Five more rules written with them (settings,
+settings writes in tests and migrations) left the pack on 2026-11-30, below the release bar on the benchmark's
+repositories: they are [candidates](candidates/README.md).
+
+| Rule | Mode | Catches | Matches (repos) on 10 apps | Precision of read matches | Unseen apps (benchmark): judged matches real |
+|---|---|---|---|---|---|
+| `django-practice-bulk-ignore-conflicts-used` | Steer | objects from `bulk_create(ignore_conflicts=True)` used as the inserted rows, on a model a row can conflict on | 8 (3) | 100% (8 of 8) | no match |
+| `django-practice-runpython-live-model` | Steer | RunPython code that reaches live model classes through a helper in another module | 8 (3) | 100% (8 of 8) | no match |
+
+On #1120's engine, a benchmark on more repositories left both unchanged, with no match on its new repositories: still
+100%.
+
+## Django REST framework rules
+
+The six `drf-practice-*` rules are Rerail's own Django REST framework rules, from the DRF docs and maintainers' review
+advice, for safe serializers, permissions, querysets and pagination. They were the `drf` pack; their rule ids are
+unchanged. They read DRF through [`rules/lib/drf.rerail`](rules/lib/drf.rerail), which includes `lib/django`, and stay
+silent in a project that does not use DRF.
+
+In reading order, by the harm each prevents. Every rule is on. Precision is the share of read corpus matches a
+reviewer would ask to fix, from the re-measured runs in each rule's details. The DRF rules under the release bar left
+the `drf` pack on 2026-11-30 and are candidates ([candidates/README.md](candidates/README.md)).
+
+| Rule | Mode | Catches | Precision (read) |
+|---|---|---|--:|
+| `drf-practice-object-permission-skipped` | Steer | DRF practice: a handler that reads or changes its row itself, skipping the view's object permission | 3 of 3 |
+| `drf-practice-view-without-permission` | Steer | DRF practice: a view that sets no permission classes in a project whose default permission is AllowAny | 9 of 9 |
+| `drf-practice-declared-field-meta-ignored` | Steer | DRF practice: read_only_fields or extra_kwargs naming a declared serializer field | 8 of 8 |
+| `drf-practice-validate-returns-value` | Steer | DRF practice: serializer validate_<field>() or validate() that can end without returning | 5 of 5 |
+| `drf-practice-page-size-uncapped` | Steer | DRF practice: pagination that lets the client choose the page size with no upper bound | 6 of 6 |
+| `drf-practice-related-field-not-prefetched` | Log | DRF practice: a list view's serializer reads a relation its queryset does not load | 31 of 31 |
+
 ## Starting values and what a run costs
 
-25 of 27 rules start on, in the mode the table above gives them: 22 steer and 3 log. get-handler-writes (72%) and
-host-header-without-get-host (83%) start off (`"on": false`), because their read-match precision is below 90%; they
-ship in the pack and log when turned on. To turn one on, use its switch in the On/off column of the Django pack's
-page in the dashboard, or set `on: true` for it with `repository_settings_set` (`PUT /api/repository/settings`) for a
-repository or a checkout ([rule scoping](../../docs/rule-scoping.md#management-surfaces)); the same turns any rule off
-or changes its mode.
+All 28 rules start on, in the mode the tables above give them: 24 steer and 4 log. To turn one off, use its switch in
+the On/off column of the Django pack's page in the dashboard, or set `on: false` for it with `repository_settings_set`
+(`PUT /api/repository/settings`) for a repository or a checkout
+([rule scoping](../../docs/rule-scoping.md#management-surfaces)); the same turns a rule back on or changes its mode.
 
 The rules are written in `.rerail`, so they run apart from JSON rules: in the background, once the coding agent's
 writes have settled (no write for 10 seconds, or the end of its turn), and in audits and `rerail scan` (internal testing). Each run reads
-every Python file of the checkout, so an edit costs a whole run. Measured with all 27 rules on, the 2 that start off
-included (get-handler-writes is one of the four call-graph rules), on a 32-core machine, 16 threads:
+every Python file of the checkout, so an edit costs a whole run. Measured with the first 27 rules on (seven of them,
+one a call-graph rule, are candidates now), on a 32-core machine, 16 threads:
 
 | App | Python files | Time | Peak memory |
 |---|--:|--:|--:|
@@ -280,8 +314,8 @@ the newest row per group, which needs a Subquery or window query rather than in_
 `zerver/migrations/0509_fix_emoji_metadata.py`, kiwitcms `tcms/testcases/migrations/0006_merge_text_field_into_testcase_model.py`);
 a `.save()` whose loop moves a number field of the target from its old value (`v.hits -= 1`, `v.hits = v.hits + n`,
 with a number literal step or a field some model of the run declares numeric): bulk_update would write the
-Python-computed values and keep the lost update, and `django-practice-read-modify-write` gives the
-`update(hits=F("hits") - 1)` fix (1 corpus line, openedx `lms/djangoapps/lti_provider/signals.py`; a string built on
+Python-computed values and keep the lost update; the fix is
+`update(hits=F("hits") - 1)` (1 corpus line, openedx `lms/djangoapps/lti_provider/signals.py`; a string built on
 its old value, `v.name = v.name + suffix`, stays reported); test code (including `test.py`, `testing/` and `unittests/`).
 
 **Gaps:** the commonest bulk_create shape, `book = Book(...); book.save()` (only the loop's own target's save() is
@@ -313,110 +347,6 @@ would change behaviour; felixxm's caveat says the same. Many loops are also smal
 rows in a migration). The rule records where per-row queries are; a Steer variant could be limited to migrations
 using `apps.get_model` (historical models have no custom save()), which hold 628 of the 1,533 matches.
 
-### `django-practice-bulk-write-skips-hooks`
-
-Rerail's own rule, not a port. It matches a queryset bulk write, `update()`, `bulk_create()` or `bulk_update()`, on a
-chain that starts at `M.objects` (or `_default_manager`, `_base_manager`), when M or a base class of M in the run
-(abstract bases and mixins in other modules included) overrides `save()` with more than a bare base-class call, or a
-`pre_save`/`post_save` receiver for `sender=M` is connected in any non-test file of the run
-(`@receiver(sig, sender=M)`, sig maybe a list or tuple; `sig.connect(fn, sender=M)`); and a queryset `delete()` when M
-or a base overrides `delete()` (a bulk delete still sends pre_delete/post_delete). Signals and senders resolve through
-imports to `django.db.models.signals`. The message names every hook the write skips, with its path and line, and says
-to do their work at the call site or save the objects one by one, with `F()` for a counter.
-
-It leaves alone: an `update()` whose every value is `F("x") ± n` on its own field x, an atomic counter bump, the write
-Django documents for counters and `django-practice-read-modify-write` recommends (pretix `orders.py`, zulip
-`stream_subscription.py`); an override whose body, docstring aside, is only `super().save(…)` or the old style
-`models.Model.save(self, …)`; a write inside M's own save()/delete() or inside one of M's receivers, decorated or
-named by `.connect(fn, …)` (they write in bulk on purpose, to avoid recursion); migrations; test code.
-
-**Gaps:** querysets not rooted at a manager name (related managers, custom manager names, `self.get_queryset()`, a
-queryset held in a variable); string senders (`sender="app.Model"`); hooks in base classes outside the run; a counter
-bump wrapped in a function (pretix `Greatest(0, F('redeemed') - usage_count)` is reported); a counter bump whose
-model's hooks do depend on that counter is left alone. Many matches are deliberate (comments such as "QuerySet.update()
-bypasses Django signals — intentional"); they hold the pattern. Examples: sissbruecker/linkding
-`bookmarks/services/bookmarks.py` (`Bookmark…update()` skips Bookmark.save(), which recomputes `url_normalized`),
-pretix/pretix `src/pretix/base/models/event.py` (`Checkin…delete()` skips Checkin.delete(), which touches the order and
-the check-in list), zulip/zulip `zerver/lib/alert_words.py` (`AlertWord…bulk_create()` skips the post_save receiver
-`flush_alert_word`), ansible/awx `awx/main/scheduler/task_manager.py` (`bulk_update()` skips
-CreatedModifiedModel.save(), which maintains `modified`). By method: update 177, bulk_create 109, bulk_update 40,
-delete 14. The precision is from a spread sample of 89 matches, 4-5 per repository, every repository represented.
-
-**Sources:**
-- Django docs, [Overriding predefined model methods](https://docs.djangoproject.com/en/5.2/topics/db/models/#overriding-predefined-model-methods): "Note that the delete() method for an object is not necessarily called when deleting objects in bulk using a QuerySet or as a result of a cascading delete. To ensure customized delete logic gets executed, you can use pre_delete and/or post_delete signals. Unfortunately, there isn’t a workaround when creating or updating objects in bulk, since none of save(), pre_save, and post_save are called."
-- Django docs, [QuerySet API reference](https://docs.djangoproject.com/en/5.2/ref/models/querysets/): bulk_create: "The model’s save() method will not be called, and the pre_save and post_save signals will not be sent."; update(): "Finally, realize that update() does an update at the SQL level and, thus, does not call any save() methods on your models, nor does it emit the pre_save or post_save signals (which are a consequence of calling Model.save())."; delete(): "The delete() method does a bulk delete and does not call any delete() methods on your models. It does, however, emit the pre_delete and post_delete signals for all deleted objects (including cascaded deletions)."
-- djangoproject.in, [Django bulk_create and bulk_update: Performance and the …](https://djangoproject.in/blog/django-bulk-operations): "But bulk_create bypasses Django's save machinery entirely: no pre_save , no post_save , no auto_now update for existing rows. If your application depends on those signals for correctness — not just performance — bulk_create introduces silent data inconsistency."
-- Stack Overflow, [How can i use signals in django bulk create](https://stackoverflow.com/a/30632974), accepted answer: "As mentioned bulk_create does not trigger these signals"
-
-### `django-practice-read-modify-write`
-
-Rerail's own rule, not a port. In one function (outside test code), it matches `o.x += n`, `o.x -= n`,
-`o.x = o.x ± n` or `o.x = n + o.x`, followed later in the same function (not a nested def) by `o.save(...)`, where o
-is a plain name, x is a numeric field (IntegerField and its small, big and positive variants, DecimalField,
-FloatField, DurationField) that o's model declares in its body or in a base class of the run, and o's model is
-known: `self` in a method of model M; or o bound in the function by `M.objects….get()/first()/last()/latest()/
-earliest()`, `o, created = M.objects….get_or_create(...)` (or update_or_create), `get_object_or_404(M or
-M.objects…, ...)`, or `for o in M.objects…:`, M resolved across files. The message offers both F() forms:
-`o.x = F("x") + n` before save(), which still runs save() and its signals, and
-`M.objects.filter(pk=o.pk).update(x=F("x") + n)`, which skips them (`django-practice-bulk-write-skips-hooks` leaves
-such a counter update alone); or a row lock with select_for_update() inside transaction.atomic().
-
-It leaves alone: a function that calls `select_for_update()` anywhere; `o.x = F("x") + n`; a new instance
-(`o = M(...)`), which is inserted, not updated; a non-numeric field (`a.title = a.title + "!"`); a change with no
-later save() of the same name; test code.
-
-**Gaps:** o as an attribute chain (`self.object.hits += 1` in a DetailView); a parameter whose model only callers
-know; a save() in a helper; a row the caller locks: a model method is reported even when every caller holds
-select_for_update(), since the method itself holds the pattern (14 of the 18 matches are model methods). Examples:
-django-oscar/django-oscar `src/oscar/apps/voucher/abstract_models.py` (`self.num_orders += 1; self.save()`),
-healthchecks/healthchecks `hc/api/models.py` (token bucket `obj.tokens -= …`, under the file's own comment "Race
-condition: two concurrent authorize calls can overwrite each other's changes"), allegro/ralph
-`src/ralph/accessories/models.py` (after get_or_create), openedx/edx-platform
-`common/djangoapps/student/models/user.py` (login failure counter), inventree/InvenTree
-`src/backend/InvenTree/stock/models.py` (stock quantity). pretix and saleor, which lock with select_for_update(), have
-no match.
-
-**Sources:**
-- Django docs, [Avoiding race conditions using F()](https://docs.djangoproject.com/en/stable/ref/models/expressions/#avoiding-race-conditions-using-f): "If two Python threads execute the code in the first example above, one thread could retrieve, increment, and save a field's value after the other has retrieved it from the database. The value that the second thread saves will be based on the original value; the work of the first thread will be lost."
-- freeCodeCamp, [How to Prevent Race Conditions in Django](https://www.freecodecamp.org/news/how-to-prevent-race-conditions-in-django): "Imagine two requests try to increase a post’s view count from 100. Both read 100 before either saves a change. Each adds one and writes 101. The counter should have reached 102, so one update disappears. This is a lost update, …".
-
-### `django-practice-get-or-create-needs-unique`
-
-Rerail's own rule, not a port. It matches `M.objects.get_or_create(...)` or `update_or_create(...)` (also after
-`.all()`, `.using()` or `.select_for_update()`, and `cls.objects…` in a method of a model whose own Meta is not
-abstract), outside test code, where M is a model class of the run, every lookup keyword (all but `defaults` and
-`create_defaults`) names a field M declares in its body or a base class of the run (`x_id` read as relation x), and
-the database keeps none of them unique: no lookup is `pk` or `id`, a OneToOneField, or a field with `unique=` or
-`primary_key=` other than False, and no `unique_together` group (flat or nested) or `UniqueConstraint(fields=[...])`
-without a condition lies within the lookup. M's Meta options are read as Django inherits them: M's own Meta; an
-abstract base's when M declares no Meta or its Meta subclasses the base's (`class Meta(Base.Meta)`); and a concrete
-base's (multi-table inheritance or a proxy: that table's constraints hold for M's rows too). The message names the
-lookup and suggests the UniqueConstraint to add.
-
-It leaves alone, as unknown: a `__` lookup or any keyword that is not a field the run declares (a field from a base
-outside the run such as AbstractUser.username), `**kwargs`, a positional Q; a conditional UniqueConstraint within
-the lookup (the row may meet the condition: Weblate's MachineryExclusion, Mathesar's Server); a Meta whose
-unique_together or constraints are not literal lists, an expression UniqueConstraint (`Lower("name")`), `fields=`
-not a literal; an unmanaged model (`managed = False`: its table and indexes are made outside Django); a manager the
-model sets itself whose class, queryset class (`as_manager()`, `from_queryset()`) or the class its `get_queryset()`
-returns overrides the method in the run (Read the Docs' BuildConfigManager turns `get_or_create(data=...)` into a
-lookup on a unique `data_hash`). Related managers (`author.book_set.get_or_create(...)`) and querysets after
-`filter()`/`exclude()` are not followed.
-
-**Gaps:** related managers and custom manager names; uniqueness added only in a migration (RunSQL, an AddConstraint
-not mirrored in Meta) or enforced only by `validate_unique()` (nautobot Device names) is not read, so such a call is
-reported. Many matches are in management commands and data generators; they hold the pattern. Examples:
-django/djangoproject.com `fundraising/views.py` (the model says `# TODO: Make this unique.`), DefectDojo/django-DefectDojo
-`dojo/finding/ui/views.py` (catches MultipleObjectsReturned right after), LibrePhotos/librephotos
-`apps/backend/api/models/cluster.py` (same), goauthentik/authentik `authentik/sources/telegram/api/source.py`,
-openedx/edx-platform `common/djangoapps/student/models/user.py`. Borderline but real: taigaio/taiga-back Points looked
-up by (project, value) under unique (project, name), whose IntegrityError path re-gets the row. The precision is from
-a spread sample of 82 matches, every repository represented, each checked against its model's fields and Meta.
-
-**Sources:**
-- Django docs, [get_or_create()](https://docs.djangoproject.com/en/stable/ref/models/querysets/#get-or-create): "This method is atomic assuming that the database enforces uniqueness of the keyword arguments (see unique or unique_together). If the fields used in the keyword arguments do not have a uniqueness constraint, concurrent calls to this method may result in multiple rows with the same parameters being inserted."
-- BaoDev.studio, [Django get_or_create: the race condition nobody expects](https://baodev.studio/blog/django-get-or-create-race-condition): "get_or_create is SELECT-then-INSERT with a gap, not atomic on its own. Under concurrency both callers miss the get and both insert. A DB UniqueConstraint on the lookup fields is the real fix; the method's error handling is built to rely on it." and "update_or_create carries the same risk."
-
 ### `django-practice-atomic-around-caught-db-error`
 
 Rerail's own rule, not a port. It matches an `except` clause of a `try` that runs inside an atomic region (a
@@ -442,7 +372,7 @@ usually log and re-raise); test files. On the corpus this leaves alone archespro
 (`select_for_update().update_or_create(...)`).
 
 **Gaps:** `ATOMIC_REQUESTS` and an atomic in a caller, helpers that write, and wrappers such as Saleor's
-`traced_atomic_transaction()` (not treated as atomic here, unlike enqueue-on-commit).
+`traced_atomic_transaction()` (not treated as atomic here).
 Handlers that re-raise inside a nested `try`/`with`/`match` count as not re-raising. Matches (all real):
 archesproject/arches `arches/management/commands/packages.py` (map layer `save()` in a loop, IntegrityError printed,
 loop continues), goauthentik/authentik `authentik/core/api/users.py` (`service_account`: creates inside
@@ -511,54 +441,6 @@ kind. Most `select_for_update()` calls written outside a lexical atomic block ar
 the transaction (293 such calls in non-test code of the 32 cloned apps, 155 of them PostHog's); the rule reports only
 the ones it can show to run bare, and the bare path it shows may not be one production takes.
 
-### `django-practice-enqueue-on-commit`
-
-Rerail's own rule, not a port. It matches, inside an atomic region (a `with transaction.atomic():` body or an
-`@transaction.atomic` function, or the body of a `with` whose item calls a function whose name contains `atomic`, e.g.
-Saleor's `traced_atomic_transaction()`; no nested def, lambda or class in between): `<x>.delay(...)`,
-`<x>.apply_async(...)`, `<x>.send_task(...)`, `<x>.enqueue(...)`/`<x>.aenqueue(...)` (Django 6 tasks; also
-`task.using(...).enqueue`), django-q `async_task(...)`, `django.core.mail.send_mail`/`send_mass_mail`/`mail_admins`/
-`mail_managers`, and `.send()` on an `EmailMessage`/`EmailMultiAlternatives` built inline or bound to a name in the
-same function. The message names the call. A task method needs a receiver that can be a task: a name an import
-binds and `sym_of` resolves, or an attribute of one, other than a plain undecorated function of the run, or a call on
-one (`t.s(...)`, `t.using(...)`).
-
-It leaves alone: what a `transaction.on_commit(...)` argument defers (`partial(...)`, a lambda, `task.s(...).delay`;
-a call written as the argument itself, `on_commit(task.delay(1))`, runs at once and is reported);
-`.delay_on_commit()`/`apply_async_on_commit()`; calls after the atomic block; nested defs; signal `.send(...)`; test
-files; and tasks that already wait for the commit: a task declared `@app.task(base=X)` where X's own or inherited
-`apply_async`/`delay` calls `transaction.on_commit` (pretix's `TransactionAwareTask`,
-`TransactionAwareProfiledEventTask`), and every `.delay`/`.apply_async` in a run whose app is
-`Celery(..., task_cls=X)` for such an X (mozilla/addons-server's `AMOTask`). Also left alone: calls in an except
-handler whose every path re-raises (the block rolls back, so an on_commit callback would never run: a failure mail
-belongs there); `r = t.apply_async(...)` / `r = t.delay(...)` whose result the function reads afterwards (Weblate
-`weblate/trans/views/create.py`, which stores `task.id` for a progress page: on_commit returns nothing, so the call
-cannot simply move); `.delay()` on a parameter or local (`client.delay(2.0)`). Cache writes and HTTP calls inside
-atomic are not matched ([NOTES-django.md](NOTES-django.md)).
-
-**Gaps:** `ATOMIC_REQUESTS` (`django-practice-dispatch-in-atomic-request` takes those views) and a caller's atomic
-(the saleor#18906 source below: the atomic wraps the whole `perform_mutation`); signal receivers that run inside
-`save()`; tasks called through helpers; a task kept in a local before `.delay()`; `task_cls` given as a string
-(`Celery("saleor", task_cls="saleor.core.tasks:RestrictWriterDBTask")` is not resolved; there it would not matter, as
-that class does not defer). Harmless in context: saleor/saleor
-`saleor/webhook/transport/asynchronous/transport.py` (the atomic is
-`transaction.atomic(using=<replica>, savepoint=False)`, a read-only snapshot on a replica, so there is nothing to
-commit first) and ansible/awx `awx/main/models/inventory.py` (`delete_inventory.delay` comes from
-`dispatcherd.publish.task`, not Celery; whether its broker waits for the commit is not visible from the repo). The
-rest: WeblateOrg/weblate (5, `@transaction.atomic` views and `billing/tasks.py`; its `OriginTask` offers
-`delay_on_commit` but these calls do not use it), makeplane/plane (2, batch reschedules inside
-`with transaction.atomic()`), mozilla/pontoon (2), pretix/pretix (16: `tickets.invalidate_cache` on `EventTask`,
-`send_webhook` on `ProfiledTask`, scheduled exports; none of these task classes defers), saleor/saleor (3 inside
-`traced_atomic_transaction()`).
-
-**Sources:**
-- Django docs, [Performing actions after commit](https://docs.djangoproject.com/en/5.2/topics/db/transactions/#performing-actions-after-commit): "Sometimes you need to perform an action related to the current database transaction, but only if the transaction successfully commits. Examples might include a background task, an email notification, or a cache invalidation."
-- Django 6.0 docs, [Tasks](https://docs.djangoproject.com/en/6.0/topics/tasks/) (Transactions): "When using a transaction, without waiting for it to commit, workers could start to process a Task which uses objects it can't access yet."
-- Celery docs, [First steps with Django](https://docs.celeryq.dev/en/stable/django/first-steps-with-django.html): "A common pitfall with Django is triggering a task immediately and not wait until the end of the database transaction, which means that the Celery task may run before all changes are persisted to the database."
-- Simon Charette (core), [django#18627](https://github.com/django/django/pull/18627#discussion_r2353820975): "encourage usage of `transaction.on_commit(partial(tasks.enqueue, ...), alias)` instead of providing `ENQUEUE_ON_COMMIT` at first?"
-- korycins, [saleor#18906](https://github.com/saleor/saleor/pull/18906#discussion_r2894325732): "You're inside transaction here. This needs to be called as `on_commit` action. (till end of the transaction block, created for the whole `perform_mutation`, your changes are isolated and not visible by other queries.)"
-- Adam Johnson, [Common Celery issues on Django projects](https://adamj.eu/tech/2020/02/03/common-celery-issues-on-django-projects/): "If you enqueue a task from within a database transaction, it might execute before the database commits the transaction. … The solution is to enqueue your tasks after the transaction commits, using Django's transaction.on_commit."
-
 ### `django-practice-dispatch-in-atomic-request`
 
 Rerail's own rule, not a port. It reports nothing unless a non-test file of the run (in practice a settings module)
@@ -571,15 +453,14 @@ nor the inner `def middleware(request)` of a function-style middleware `def m(ge
 resolved view in the transaction), or any method of a Django or DRF view class; not an async def, and not a view
 marked non-atomic: `@non_atomic_requests` on the def or the class (`method_decorator` included),
 `non_atomic_requests(...)` anywhere in the class body (on a method, or allegro/ralph's and addons-server's `as_view`
-overrides), or a urls-level `non_atomic_requests(views.f)`. A dispatch is what `django-practice-enqueue-on-commit`
+overrides), or a urls-level `non_atomic_requests(views.f)`. A dispatch is what lib/django's side-effect vocabulary
 matches: `.delay()`, `.apply_async()`, `.send_task()`, `.enqueue()`/`.aenqueue()` on a receiver that can be a task,
 django-q `async_task()`, `send_mail`/`send_mass_mail`/`mail_admins`/`mail_managers`, and `.send()` on an
 `EmailMessage`. The message names the call.
 
 It leaves alone: calls in a lambda or def written inside `transaction.on_commit(...)` or `<connection>.on_commit(...)`
 (a call that is the argument itself runs at once and is reported); `.delay_on_commit()`;
-calls inside an atomic block (enqueue-on-commit reports those, so no line is reported twice); and, as
-enqueue-on-commit does, tasks that already wait for the commit (`@app.task(base=X)` where X's `apply_async`/`delay`
+calls inside an atomic block; and tasks that already wait for the commit (`@app.task(base=X)` where X's `apply_async`/`delay`
 calls `transaction.on_commit`, every send of a run whose app is `Celery(..., task_cls=X)` for such an X, as
 addons-server's `AMOTask`), calls in an except handler whose every path re-raises (the request rolls back, so an
 on_commit callback would drop the failure mail), `r = t.apply_async(...)` whose result the function reads afterwards,
@@ -888,90 +769,6 @@ dead code that suggests the view is exempt, reported with the "remove it" messag
 - Luke Plant (core developer), [ticket #15794](https://code.djangoproject.com/ticket/15794#comment:1): "I agree that we should fix the documentation to say that you should decorate the dispatch method. In some cases, it may be possible to decorate the get/post/etc methods etc. but that depends on the nature of the decorator."
 - Django fix commit [16056] for that ticket: "Corrected an error in the docs which indicated applying decorators to any of the view-like methods would work when it will only work reliably with dispatch."
 
-### `django-practice-get-handler-writes`
-
-Rerail's own rule, not a port. The handlers it reads, outside test code: for each view class K (Django's View and
-generic views, DRF views and viewsets, through the run's classes), the method K resolves `get` or `head` to, its own
-or inherited, and for a DRF class (a `rest_framework` base, or a vendored copy's `ViewSetMixin` such as taiga's
-`taiga.base.api`) also `list` and `retrieve`; and a function decorated `@require_GET`, `@require_safe`,
-`@require_http_methods([...])` or DRF's `@api_view([...])` listing only GET, HEAD or OPTIONS (any case), or a bare
-`@api_view()`. It matches such a handler when it, or a function it reaches through the call graph (python/calls,
-across files), runs a QuerySet write (`create`, `update`, `delete`, `get_or_create`, `update_or_create`,
-`bulk_create`, `bulk_update`, or their async twins) or `save()`/`delete()` on a model instance: `self` in a model
-method, a name bound to `M(...)`, to a fetch (`M.objects….get()/first()/…`, `get_object_or_404(M, …)`), to
-`self.get_object()` in a view class with `model = M` or `queryset = M.objects…`, a for-loop target over
-`M.objects…`, or a receiver the type program proves is a model; where the call graph has no target for `obj.m()` on
-such an instance, it runs M's method m. `self.m()` in K's methods goes to what K resolves m to, so a base view's get
-is judged with the overrides of the class that inherits it. One finding per handler, naming one write: at the def for
-a view's own method or a function view, at `class K` when K inherits the handler and only K's overrides make it
-write.
-
-It leaves alone: handlers of unsafe methods (`post`, `@require_POST`, `@require_http_methods(["GET", "POST"])`);
-`list`/`retrieve` on a plain Django View, which never routes to them; a `get` on a class that is not a view; test
-code.
-
-**Gaps:** writes through related managers (`obj.tags.add`), custom managers, `form.save()` or raw SQL; handlers chosen
-by URLconf or `http_method_names`; calls the call graph cannot resolve; views whose base only a two-dot relative
-import names (`from .. import BaseAPIView`, makeplane/plane: [ENGINE-BUGS.md](ENGINE-BUGS.md) #4). A call resolved
-late-bound, to whichever class runs at run time, may lead to a write this request never runs: goauthentik/authentik's
-flow views reach every flow stage's writes through `plan.to_redirect()` and `executor.stage_ok()`/`stage_invalid()`
-(18 of its 41 matches are unclear for that reason, e.g. `authentik/sources/telegram/views.py`,
-`authentik/stages/consent/stage.py`). The write the message names is any one of those reachable, not the nearest:
-zulip/zulip `zerver/views/auth.py` (`api_get_server_settings`) names a push-device registration reached through its
-queue workers, while its real write is `process_client`'s lazy `get_client` row. Real examples: python-discord/site
-`pydis_site/apps/home/views.py` (`get` refreshes cached repository metadata with bulk_create), taigaio/taiga-back
-`taiga/projects/settings/api.py` (`list` lazily creates per-user settings), archesproject/arches
-`arches/app/views/api/search.py` (`get` saves a SearchExportHistory row), inventree/InvenTree
-`src/backend/InvenTree/users/api.py` (`get` deletes and creates an API token), WeblateOrg/weblate
-`weblate/accounts/views.py` (an AuditLog row on viewing recovery codes; a TOTP device on GET), openedx/edx-platform
-`lms/djangoapps/user_tours/v1/views.py` (bulk_create on GET) and its lazy writes on read: anonymous user ids, cohort
-assignment, course grades, user activity (59 matches). The precision is from 85 matches read: all 63 outside
-openedx/edx-platform and a random 22 of its 59, every repository represented; the 24 not counted are unclear, not
-wrong. The 122 matches fall on 121 lines: taigaio/taiga-back `taiga/projects/notifications/api.py` reports one class for
-both its inherited list and retrieve.
-
-**Sources:**
-- Django docs, [Cross Site Request Forgery protection](https://docs.djangoproject.com/en/stable/ref/csrf/): "The first defense against CSRF attacks is to ensure that GET requests (and other 'safe' methods, as defined by :rfc:`9110#section-9.2.1`) are side effect free." and "It deliberately ignores GET and QUERY requests (and other requests that are defined as 'safe' by :rfc:`9110#section-9.2.1`). These requests ought never to have any potentially dangerous side effects, and so a CSRF attack with a GET request ought to be harmless."
-- RFC 9110, [§9.2.1 Safe Methods](https://www.rfc-editor.org/rfc/rfc9110#section-9.2.1): "Request methods are considered "safe" if their defined semantics are essentially read-only; i.e., the client does not request, and does not expect, any state change on the origin server as a result of applying a safe method to a target resource." The same section allows incidental effects: "most servers append request information to access log files at the completion of every response, regardless of the method, and that is considered safe".
-
-Why Log: the handler-to-write chains go through the call graph, which follows late-bound calls to every class that
-may run; in plugin-style code (authentik's flow stages, zulip's queue workers) that reaches writes a given request
-never makes, and 24 of the 85 read could not be shown to write. Many real matches are deliberate lazy writes on read
-(openedx's anonymous ids, cohort assignment and grade caching; read tracking in Misago; audit rows in Weblate), which
-RFC 9110's allowance for incidental effects covers in spirit and a team may keep. The rule records where GET
-handlers write.
-
-Why it starts off: 61 of the 85 read matches (72%) were real, below the 90% a rule needs to start on.
-
-### `django-practice-host-header-without-get-host`
-
-Rerail's own rule, not a port. It matches a load of `<x>.META["HTTP_HOST"]`, `<x>.META.get("HTTP_HOST")`,
-`<x>.headers["host"]`, `<x>.headers.get("Host")` and the X-Forwarded-Host spellings (`HTTP_X_FORWARDED_HOST`,
-`x-forwarded-host`, `x_forwarded_host`), the key a string literal in any case. django-upgrade's `headers` fixer
-rewrites the META form to the headers form, so both are matched.
-
-It leaves alone: stores and `del` (`request.META["HTTP_HOST"] = ...`, test and RequestFactory setup); reads in the
-arguments of a logger call (`<…log…>.warning/info/error/…(…)`), such as pretix `src/pretix/control/views/auth.py`
-lines 140 and 177, which log the raw header in an origin-mismatch warning; test files.
-
-**Gaps:** keys built dynamically; WSGI `environ["HTTP_HOST"]`; `"HTTP_HOST" in request.META` (only a presence test).
-Not real: pretix `src/pretix/multidomain/middlewares.py:144` shows the raw X-Forwarded-Host on a 400 "unknown host"
-page, and taiga-back `taiga/feedback/api.py:36` puts the raw header in a feedback email's metadata: both diagnostics.
-Harmless in context but real: pretix `src/pretix/multidomain/middlewares.py:75,77`, which resolves custom domains
-itself and raises DisallowedHost for unknown ones. Real: DefectDojo `dojo/reports/ui/views.py` (URL built from the
-header), edx-platform `common/djangoapps/util/cache.py` (cache key), `lms/djangoapps/branding/views.py`,
-`xmodule/util/xmodule_django.py`, Misago `misago/core/utils.py` (four reads in the referrer check).
-
-**Sources:**
-- Django docs, [Host header validation](https://docs.djangoproject.com/en/5.2/topics/security/#host-header-validation): "Django validates Host headers against the ALLOWED_HOSTS setting in the django.http.HttpRequest.get_host() method. This validation only applies via get_host(); if your code accesses the Host header directly from request.META you are bypassing this security protection."
-- David Cramer (Sentry), [commit b5c36ac "Use request.get_host instead of HTTP_HOST"](https://github.com/getsentry/sentry/commit/b5c36accdb6448ecb9493ca4ae2a20fb3bef05b4): `member.get_dsn(request.META['HTTP_HOST'], …)` replaced by `member.get_dsn(request.get_host(), …)`.
-
-Why Log: 2 of 12 matches are diagnostics that show the raw header on purpose (an error page, a feedback email), which
-one file cannot tell from a host used to build links or keys; the message says to leave the raw read for logging or
-diagnostics.
-
-Why it starts off: 10 of the 12 read matches (83%) were real, below the 90% a rule needs to start on.
-
 ### `django-practice-middleware-ignores-streaming`
 
 Rerail's own rule, not a port. It matches `<r>.content` where r is the response of a middleware's response phase: the
@@ -1062,34 +859,6 @@ netbox `netbox/utilities/templatetags/helpers.py:11` imports two settings on one
 - Django docs, [Settings: Using settings in Python code](https://docs.djangoproject.com/en/5.2/topics/settings/#using-settings-in-python-code): "Also note that your code should *not* import from either `global_settings` or your own settings file. `django.conf.settings` abstracts the concepts of default settings and site-specific settings; it presents a single interface. It also decouples the code that uses settings from the location of your settings."
 - Adam Johnson, [Django settings patterns to avoid: Don't import your project settings module](https://adamj.eu/tech/2022/11/24/django-settings-patterns-to-avoid/): "It's possible to directly import your settings module and read from it directly, bypassing Django's settings machinery ... You should avoid doing so though. If settings are loaded from a different place, or overridden with override_settings etc., they won't be reflected in the original module. You should always import and use Django's settings object"; "It can occasionally be legitimate to import your settings modules directly, such as when testing them".
 
-### `django-practice-async-request-user`
-
-Rerail's own rule, not a port. It matches, outside test code, a load of the attribute `user` on `request` or
-`self.request`, and `getattr(request, "user", …)`, where `request` is a name whose lookup lands on a function
-parameter named `request` (any position, so closures over an outer view's `request` count), and the read's nearest
-def, lambda or class is an `async def`.
-
-It leaves alone: files that import neither Django nor DRF (a Starlette or FastAPI `async def me(request)` handler is
-not a Django view); `await request.auser()`; writes (`request.user = …` in middleware); reads inside a nested sync def
-or lambda (code handed to `sync_to_async`); `request.user` passed whole as an argument of `sync_to_async(f)(…)` /
-`database_sync_to_async(f)(…)`, where only the lazy object crosses into the thread; a `request` that is not a
-parameter (a module global); test code.
-
-**Gaps:** a request passed to a helper coroutine under another name (`req.user`); templates rendered from async views
-that read `user`; `request.user` passed whole to an ordinary call (`await service.asearch(unit, request.user)`) is
-matched although passing it does not evaluate the lazy object (the callee then uses it in async code, which is the
-same problem one call later). All 45 matches are in WeblateOrg/weblate (`weblate/vcs/views.py`,
-`weblate/accounts/views.py`, `weblate/screenshots/views.py`, …), whose own
-`weblate.accounts.middleware.AuthenticationMiddleware` resolves the user in a thread
-(`sync_to_async(self.prepare_request)`) and stores a loaded user in `request.user`, so these reads are harmless in
-context; chained relations on it (`request.user.profile.watched`, `request.user.subscription_set`) still query
-lazily. The message names this case.
-
-**Sources:**
-- Django docs, [Authentication in web requests](https://docs.djangoproject.com/en/5.2/topics/auth/default/#authentication-in-web-requests): "These provide a request.user attribute and a request.auser async method on every request which represents the current user." followed by "Or in an asynchronous view: `user = await request.auser()`".
-- Django docs, [HttpRequest.auser()](https://docs.djangoproject.com/en/5.2/ref/request-response/#django.http.HttpRequest.auser): "This is similar to the user attribute but it works in async contexts."
-- Carlton Gibson (former Django fellow), [Django Forum: Workaround for SynchronousOnlyOperation when using AuthenticationMiddleware](https://forum.djangoproject.com/t/workaround-for-synchronousonlyoperation-when-using-authenticationmiddleware/22889) (post #5): "I'm going to assume — but guessing — it's this issue that you're hitting: https://code.djangoproject.com/ticket/31920 Unwrapping request.user in an async view… So is there a workaround? — You can use one of the examples from the report (Cases 4 and 5 from the description there.)"
-
 ### `django-practice-sync-orm-reached-from-async`
 
 Rerail's own rule, not a port. It reports, in an `async def`'s own frame (not a nested def or lambda) and outside test
@@ -1125,6 +894,816 @@ query itself.
 Why Log: the call graph follows every branch of the reached code, and every corpus match reaches its query only on a
 branch its arguments do not take, behind caches the coroutine fills first (Weblate's `aprepare_permissions`); one rule
 cannot tell a cached path from a querying one, so offloading is often unneeded there.
+
+### `django-practice-bulk-ignore-conflicts-used`
+
+Rerail's own rule, not a port. `bulk_create(objs, ignore_conflicts=True)` (and `abulk_create`) sets no primary key on
+the objects and skips the objects that conflict without saying which. With a serial key the objects keep `pk=None`.
+With a UUID default key they carry a key that may name no row. A skipped object's other values may differ from the
+stored row's (plane mails an invitation token the database never stored). That matters only where a row can conflict
+on something other than a key the code gave, so the rule first resolves the model the call inserts and what is unique
+on it.
+
+It matches a `bulk_create`/`abulk_create` call passing `ignore_conflicts=True` on a Django queryset or manager
+(`M.objects`, `M.tags.through.objects`), on a manager of a model of the run by any name (`Issue.issue_objects`), or in a
+file that imports Django. It then follows the objects in the same def: the call itself (`for o in
+M.objects.bulk_create(...)`), a name assigned its result (awaited or not), and the name of its input list. A read of one
+of these names counts when it comes after the call, with no rebinding of the name in between and not in an except
+handler of a try around the call. A def that returns the objects hands them to its callers through the run's call graph
+(python/calls), one level deep. It reports the read when the objects are used as the inserted rows:
+
+- a primary key read on an element, `o.pk` or `o.id`, where `o` is `objs[k]` or a `for` or comprehension variable over
+  the objects or a copy, reordering or slice of them (`list`, `sorted`, `reversed`, `objs[a:b]`), the second target
+  over `enumerate(...)`, or the target at their position in `zip(...)`;
+- an element passed to a model class of the run (`IssueSequence(issue=issue)`), to a queryset's `create`,
+  `get_or_create` or `update_or_create`, or to a related manager's `add`; or the objects to `x.rel.add(*objs)` or
+  `x.rel.set(objs)`;
+- an element assigned to an attribute that a class of the run declares as a ForeignKey, OneToOneField or ParentalKey
+  (`line.invite = inv`);
+- an element passed to a signal send (`post_save.send(sender=M, instance=o, created=True)`, any `Signal`'s `send` or
+  `send_robust` with `sender=`);
+- an element read in the arguments of a task dispatch (`.delay()`, `.apply_async()`, `.send_task()`, `.enqueue()`) or
+  of a mail call (`send_mail`, `EmailMessage.send()`, as lib/django's `dj_side_effect`);
+- the objects handed to a serializer (`XSerializer(objs, many=True)`, `django.core.serializers.serialize`);
+- `len()` of the call's result read as a number (not only tested for being 0), with its own message: it counts the
+  objects, not the rows inserted.
+
+The model is resolved through imports, aliases and re-exports, from the receiver or from the objects' constructor
+(`[M(...) for ...]`, `objs.append(M(...))`), so `self.model.objects` resolves too. Its fields and Meta are read in its
+body and in every class of the run among its bases, in any file, and a field by its arguments, whatever its class. It
+leaves alone:
+
+- **keyed objects** (uses; `len()` is still reported): the key is a Django field the code fills
+  (`name = CharField(primary_key=True)`, `OneToOneField(primary_key=True)`), or the def gives the key (`Event(id=k)`,
+  `pk=`, the key field's name, `event.pk = k`). A conflict on that key means the row with that key exists, so the
+  object names the stored row either way.
+- **models no row can conflict on**: the key is generated (an auto id, an AutoField, a key with `default=` or
+  `db_default=`), no other field is `unique=` or a OneToOneField, no Meta (the model's or a base's) has
+  `unique_together`, a UniqueConstraint or `constraints` given by a name, and every base is a class of the run or
+  Django's `Model`. Plane's `Page` and `Issue` (`BaseModel`'s UUID key, nothing else unique) and its
+  `ProjectMemberInvite` are such models: `ignore_conflicts` there is dead and the objects are the stored rows.
+
+It also leaves alone: a re-fetch of the stored rows by the conflicting fields (label-studio's `filter(label_id__in=...)`
+after the call, plane `project/member.py`'s rebinding to a `filter()`); reads before the call; reads after the name is
+rebound (DefectDojo's `batch = []` loops); values the code set itself (`{ref.location_id for ref in refs}`); `len()` of
+the input list (`created += len(batch)` in DefectDojo `migrate_cwe.py` counts objects processed); `update_conflicts=True`,
+which sets keys on PostgreSQL; `ignore_conflicts=False`; a truth test (`if created:`); a def returning the objects that
+no caller reads; reads in an except handler of a try around the call; test code; a `bulk_create` of a non-Django class
+in a file that does not import Django.
+
+**Gaps:** objects passed to a helper of the run are not followed into it (saleor's
+`update_line_info_cached_discounts(lines_info, new_line_discounts, ...)`); a loop over a combined list (`objs + others`,
+`chain(objs, others)`) or a nested target (`for i, (a, b) in enumerate(zip(...))`) yields no element; a caller's caller
+is not followed; a read in a branch that excludes the call's branch still counts as after it; a model the rule cannot
+resolve (a through table, objects built by a helper) and a model with a third-party key class
+(`ShortUUIDField(primary_key=True)`) are never left alone; a unique index made only in a migration (RunSQL, or an
+AddConstraint with no Meta twin) is not seen, so its model counts as one no row can conflict on; the constructor or key
+assignment that marks objects keyed is any of the model's in the def, not followed into the list.
+
+**Sources:**
+- Django docs, [QuerySet API: `bulk_create`](https://docs.djangoproject.com/en/5.2/ref/models/querysets/#bulk-create):
+  "Enabling the ignore_conflicts parameter disables setting the primary key on each model instance (if the database
+  normally supports it)."
+- Django Forum, [Get count of rows actually inserted using bulk_create with ignore_conflicts](https://forum.djangoproject.com/t/get-count-of-rows-actually-inserted-using-bulk-create-with-ignore-conflicts/38435):
+  the returned list is the input list, not the inserted rows.
+- Django ticket [#34698](https://code.djangoproject.com/ticket/34698): primary keys are returned for
+  `update_conflicts`, not for `ignore_conflicts`.
+- Code comments that work around it: plane `apps/api/plane/api/views/issue.py:2762` ("bulk_create with
+  ignore_conflicts=True may not return PKs"), label-studio `label_studio/labels_manager/serializers.py:76` ("bulk_create
+  with ignore_conflicts doesn't return ids, reloading links"), DefectDojo `dojo/vulnerability/manager.py:50`.
+
+**Overlap:** none in Ruff, Bandit, pylint-django or django-upgrade. The rule resolves the model and its constraints
+across files and follows the objects after the call, and across a returning def into its callers.
+
+**Corpus:** every match read. The review's measurement (`review-django-six-<repo>`) was 13 matches, 9 real (69%); the
+rework's runs are `django-fix-bulk-ignore-conflicts-used-<repo>-2` (DefectDojo and pretix: `-3`) under
+`~/rerail-bench/python-arch/runs/`.
+
+| Repository | Commit | Matches | Real |
+|---|---|--:|--:|
+| makeplane/plane | `723bb178` | 6 | 6 |
+| mozilla/addons-server | `7e3374fe` | 1 | 1 |
+| DefectDojo/django-DefectDojo | `cd0a4483` | 1 | 1 |
+| HumanSignal/label-studio | `2f42caec` | 0 | |
+| pretix/pretix | `40ea9097` | 0 | |
+| TandoorRecipes/recipes | `22b5841a` | 2 | 2 |
+
+The review's other Django repositories (linkding, healthchecks, paperless-ngx, InvenTree, saleor) had 0 matches before
+the rework; the rework only removes matches on model grounds and adds uses, and was not re-run on them.
+
+Real matches:
+- plane `apps/api/plane/app/views/workspace/invite.py:120`: each returned invitation is mailed with its token, though a
+  conflicting invitation (`WorkspaceMemberInvite`: `unique_together` and a UniqueConstraint on email and workspace) was
+  not stored and the database keeps its old token.
+- plane `apps/api/plane/app/views/issue/label.py:115`, `app/views/issue/relation.py:307,312`,
+  `api/views/cycle.py:1059`, `api/views/module.py:780`: the response or the activity payload serializes the objects,
+  ids included, as the created rows; `Label`, `IssueRelation`, `CycleIssue` and `ModuleIssue` have UniqueConstraints,
+  so a conflicting object's id names no row.
+- DefectDojo `dojo/tags/utils.py:161`: `len(actually_created)` is added to the tag's count as the rows created.
+- addons-server `src/olympia/users/tasks.py:274`: logs `len(created_objects)` "of" `len(batch)`, always the same
+  number (`DisposableEmailDomainRestriction` is unique on domain and restriction type).
+- Tandoor `cookbook/integration/mealie1.py:294`: links each returned `Property` (UniqueConstraint on space, property
+  type and slug) to its recipe by `p.pk`, unset for a serial key; `cookbook/helper/open_data_importer.py:523`: reports
+  `len(objs_created)` to the user as rows created.
+
+No longer matched, by the model check: plane `bgtasks/dummy_data_task.py:244,334,351,372` (`Page`, `Issue`: only the
+generated UUID key is unique; the review's 4 not-real matches) and `app/views/project/invite.py:120`
+(`ProjectMemberInvite` has no unique constraint in its model or its migrations, so no invitation can conflict and the
+mailed tokens are stored; the review counted it real under the old reading).
+
+Precision: 10 of 10 read matches are real (100%), so the rule is `steer` and on.
+
+**On #1120's engine (benchmark).** The 8 findings on the measured repositories it ran on are unchanged, and the
+benchmark's new repositories have no match: still 100%.
+
+### `django-practice-runpython-live-model`
+
+Rerail's own rule, not a port. A `RunPython` function receives `apps`, whose `get_model()` returns each model as it
+stood at that migration. Django's migration docs ("Historical models"): "If you import models directly rather than
+using the historical models, your migrations may work initially but will fail in the future." The live class has
+today's fields: once a later migration adds a column, a fresh database (a new install, CI from an empty database, a
+teammate's database) runs this old migration with a model that selects or inserts a column that does not exist yet,
+and the migration fails. label-studio's `tasks/functions.py` says so in a comment on the helper its migrations call:
+"Don't load full Organization objects bc some columns ... aren't created until after a migration calls this code".
+
+The rule follows a migration's RunPython code (its `code` and its `reverse_code`, and the migration-file defs they
+call) out of the migration and through the cross-file call graph. It reports the call that leaves the migration's
+code for a def in another, non-migration module (or the `RunPython(helper)` argument itself, when the helper is the
+code), when that def or a def it reaches uses a model class of the run in its own frame:
+
+- its manager: `M.objects…`, `M._default_manager…`, `M._base_manager…`;
+- a saved instance: `M(...).save()`, or `m = M(...)` and `m.save()` in the same function.
+
+M must resolve to the class (an import, a local import inside the function, a module attribute such as
+`common.tasks.rebuild_attachment`), not to a parameter. A def of the run passed as an argument
+(`start_job_async_or_sync(fill_counts)`, a job runner that calls what it is given) counts as called, unless the call
+connects a signal receiver (`post_migrate.connect(fill)`, which saleor uses to run its search backfills once
+`migrate` has finished, on the full schema). Imports written relative to an import root inside the repository
+(`from tasks.functions import x` for `label_studio/tasks/functions.py`) resolve by the end of the qualified name
+when the call graph has no target. The message names the helper the migration calls, the model, and the file and
+line of the use.
+
+It leaves alone:
+
+- the live model written in the migration file itself (`from shop.models import Book` and `Book.objects` in the
+  RunPython function): django-migration-linter's `RUNPYTHON_MODEL_IMPORT` reports that shape from the function's own
+  source; this rule adds what it cannot see, the helper in another module;
+- helpers that use only their parameters (`normalize_url(url)` in linkding's
+  `bookmarks/migrations/0047_populate_url_normalized_field.py`), and helpers that receive the historical model
+  (`fill(apps.get_model("shop", "Book"))`, plane's `migrate_models_filters_to_rich_filters(models_to_migrate, ...)`)
+  and use nothing else (DefectDojo's `clean_hosts_run(apps, ...)` uses the models it is given but calls
+  `endpoint_filter`, which queries the live `Endpoint`, and is reported);
+- a model class used only for `isinstance`, a constant or its exceptions (`Book.STATUS_DONE`, `Book.DoesNotExist`),
+  and an unsaved instance (DefectDojo's `Endpoint.from_uri()` builds an `Endpoint(...)` to parse a URL);
+- a query that runs only when the caller leaves a parameter out: a call or use in an `if p is None:` body, `p` a
+  parameter of its function, is not followed when the call into that function passes `p` (not `None`), by keyword or
+  by position, counted after `self`/`cls` for a method called on an object (addons-server's `get_review_due_date`
+  passes `target_per_day=1` so the staggering generator skips its `Config` lookup). The walk is kept per call out of
+  the migration, so one call's arguments never stand in for another's;
+- raw SQL (DefectDojo's `dojo.vulnerability.backfill.run_backfill`), a task dispatched with `.delay()` (it runs later,
+  in a worker, on the current schema), models outside the run (`django.contrib.auth`'s `User`), helpers in test code
+  and migrations under a test directory.
+
+**Gaps:** a call the call graph cannot resolve (`getattr`, a method on an instance, a callable from a registry), a
+management command run with `call_command`, operations a factory builds at import (label-studio's
+`make_sql_migration(...)`), the global `django.apps.apps.get_model`, and related managers or instance methods reached
+from a row are not followed. A None test written other than `p is None` (`if not p:`, `p or …`) is not read. The
+use the message names is the first one in the helper's chain; it can be a narrow one (label-studio's
+`Organization.objects…values_list("id")`) while a wider one sits further down the same chain.
+
+**Sources:** Django documentation, "Migrations" → "Historical models", and the `RunPython` operation reference (the
+function receives `apps` with historical models); django-migration-linter's `RUNPYTHON_MODEL_IMPORT` check (the
+single-file form).
+
+**Corpus** (10 Django repositories of the BRIEF corpus, at the commits in `MANIFEST.tsv`; re-run after the per-exit
+walk and the positional None guard as `django-fix-fin-<repo>` and `django-fix-mig4-<repo>`, the same 8 matches as the
+review's run; every match read). "Real" means the code runs today's model inside an old migration.
+
+| Repository | Commit | Matches | Real |
+|---|---|--:|--:|
+| sissbruecker/linkding | `27b7303b` | 0 | |
+| healthchecks/healthchecks | `c1039ad2` | 0 | |
+| paperless-ngx/paperless-ngx | `faa6f09f` | 0 | |
+| HumanSignal/label-studio | `2f42caec` | 5 | 5 |
+| makeplane/plane | `723bb178` | 0 | |
+| inventree/InvenTree | `939df605` | 2 | 2 |
+| pretix/pretix | `40ea9097` | 0 | |
+| mozilla/addons-server | `7e3374fe` | 0 | |
+| DefectDojo/django-DefectDojo | `cd0a4483` | 1 | 1 |
+| saleor/saleor | `e1ccf4d5` | 0 | |
+
+8 matches, 8 real (100%), so the rule starts in `steer`. The matches:
+
+- label-studio `data_manager/migrations/0008_manual_counters_update.py:27` and
+  `tasks/migrations/0024_manual_migrate_counters_again.py:27` (`calculate_stats_all_orgs` → `Organization.objects`,
+  then `Project.objects…values(...)`), `tasks/migrations/0030_auto_20221102_1118.py:8` (`fill_annotations_project`),
+  `0042_auto_20230810_2304.py:7` and `0043_auto_20230825.py:7` (`fill_predictions_project`, whose
+  `AsyncMigrationStatus.objects.create(...)` inserts every column today's model has). Three of these queries name
+  only columns that exist at that migration, so they work today and the finding is latent; the `create(...)` and
+  full-row loads can fail now.
+- InvenTree `common/migrations/0043_auto_20260518_1206.py:47` (`common.tasks.rebuild_attachment` loads and saves the
+  live `Attachment`) and `0041_auto_20251203_1244.py:18` (`convert_physical_value` → `CustomUnit.objects.all()`
+  inside `try/except Exception`; on PostgreSQL a failed query aborts the migration's transaction, so the `except`
+  does not save it).
+- DefectDojo `dojo/db_migrations/0105_endpoint_host_migration.py:7`: `clean_hosts_run(apps=apps, …)` calls
+  `endpoint_filter` (`dojo/endpoint/utils.py`), which queries the live `Endpoint.objects`.
+
+**On #1120's engine (benchmark).** The 7 findings on the measured repositories it ran on are unchanged, and the
+benchmark's new repositories have no match: still 100%.
+
+### `drf-practice-object-permission-skipped`
+
+Rerail's own rule, not a port. Django REST framework runs a permission class's `has_object_permission` only inside
+`get_object()` and `check_object_permissions(request, obj)`. A handler that fetches the row it acts on itself
+(`get_object_or_404(Book, pk=pk)`, `Book.objects.get(pk=pk)`) and calls neither lets any user who passes the
+view-level `has_permission` (usually: any signed-in user) read, change or delete any row by its id: OWASP API1,
+broken object level authorization.
+
+It reports, in a handler whose permission classes check objects, a single-row fetch and a write without a fetch:
+
+- **The handler's permission classes check objects.** A permission class checks objects when its
+  `has_object_permission` (its own or a base's) reads its `obj` argument, or it is (derives from)
+  `DjangoObjectPermissions`. The classes are the view's `permission_classes`, its own or a base view's in another
+  module (also `api_settings.DEFAULT_PERMISSION_CLASSES + [...]`), a `get_permissions()` with one return of a list of
+  instances (`return [IsOwner()]`), else the settings' `DEFAULT_PERMISSION_CLASSES`, which may name the class by a
+  dotted string. `@action(permission_classes=[...])` replaces them for its handler. An `@api_view` function uses its
+  `@permission_classes([...])`, else the settings default. Classes resolve through lib/drf's `drf_cls_q`: across the
+  project's import root and package re-exports.
+- **The handler acts on one row:** `get`, `put`, `patch`, `delete`, `retrieve`, `update`, `partial_update`,
+  `destroy`, an `@action(detail=True)`, or an `@api_view` function.
+- **A fetch reads one of the view's rows:** `get_object_or_404(M, …)`, `get_object_or_404(<queryset>, …)`,
+  `<queryset>.get(…)`, or a filtered chain ended by `.get()`, `.first()`, `.last()`, `.latest(…)`, `.earliest(…)` or
+  `[0]`. Or **a write skips the fetch:** `<queryset>.filter(<URL kwarg>).delete()` or `.update(…)`. Querysets are the
+  view's model's (`M.objects`, `_default_manager`, a manager the model declares, `QS.as_manager()`), `self.queryset`,
+  `self.get_queryset()`, `self.filter_queryset(…)`, any chain from one, and a local name bound to one. In a view
+  without a model and in a function view: any model's, when the lookup reads a URL kwarg (a handler parameter other
+  than `self`, `request` and `format`, `self.kwargs`, `kwargs[...]`, or a local bound to one).
+- **Nothing checks the row:** neither the handler nor a method of the view it calls through `self.<name>(…)` calls
+  `get_object()`, `check_object_permissions()`, `has_object_permission()`, a DRF detail handler of the view
+  (`super().update()`, `self.retrieve()` of a mixin, which call `get_object()`), or a permission function given the
+  requester (`project.has_permission(request.user)`, `request.user.has_perm("change_book", book)`,
+  `has_perms_owner_aware(user, …, doc)` with `user = request.user`), and the handler does not refuse requests itself
+  (raises `PermissionDenied`, answers 403 or `HttpResponseForbidden`).
+
+The messages lead with `self.check_object_permissions(request, obj)`, which never changes behaviour for an allowed
+user (`get_object()` also applies `filter_queryset()` and `lookup_field`, so swapping a lookup for it can change the row
+found). A function view gets its own message: DRF never runs `has_object_permission` for one, so the fix is comparing
+the row's owner to `request.user`, or filtering by it.
+
+```python
+class NoteDetail(APIView):
+    permission_classes = [IsOwner]
+    def delete(self, request, pk):
+        Note.objects.filter(pk=pk).delete()                 # reported: deletes any user's note
+
+class NoteReader(APIView):
+    permission_classes = [IsOwnerOrReadOnly]                # True for SAFE_METHODS before reading obj
+    def get(self, request, pk):
+        note = get_object_or_404(Note, pk=pk)               # not reported: the skipped check allows every GET
+```
+
+It leaves alone: lookups that pass `request.user`, an attribute of it (`organization=request.user.active_organization`)
+or a name bound to one (in a write: in the filter chain, not in the new values); views whose `get_queryset()` reads
+`request.user`, or a method of which (NetBox's `initial()`) sets `self.queryset` from an expression reading it; list
+and create handlers; a handler that serves only safe methods (`get`, `head`, `options`, `retrieve`, a GET-only
+`@action` or `@api_view`) when every object permission on it answers `True` for safe methods first: its
+`has_object_permission` (own or inherited) starts with `if request.method in SAFE_METHODS: return True` or
+`return request.method in SAFE_METHODS or …`, `SAFE_METHODS` by any alias, a literal list or a constant. That is read
+from the body, never from the class name, and `DjangoObjectPermissions` counts as read-open unless a subclass sets
+`perms_map`. Also left alone: views whose permission classes check no objects, or whose `has_object_permission`
+never reads the object (Tandoor's `CustomIsGuest`); plain Django views; test files.
+
+**Gaps:** a fetch of another model than the view's in a view with a model (a project row fetched to authorise a task
+row) is not reported; a lookup in a helper the handler calls is not reported (only the handler's own body is read);
+a check in a module-level helper is seen only when its name says permission (`perm`, `access`, `allow`, `authori`)
+and it is given the requester; a `get_permissions()` with several returns (branching on `self.action`) and a
+`permission_classes` property are not read; reads that stop at the queryset (`.values()`, `.exists()`) are not
+reported; managers inherited from abstract bases are not seen; a lookup scoped by tenant (`space=request.space`)
+counts as unscoped.
+
+**Sources:** DRF API guide, [Permissions](https://www.django-rest-framework.org/api-guide/permissions/) ("Object
+level permissions are run by REST framework's generic views when `.get_object()` is called"; "the view code should
+explicitly call `.check_object_permissions(request, obj)` … Function-based views will need to check object
+permissions explicitly"); TestDriven.io, [Permissions in Django REST Framework](https://testdriven.io/blog/drf-permissions/)
+(the `get_object_or_404` + `check_object_permissions` example); OWASP API Security Top 10 2023,
+[API1 Broken Object Level Authorization](https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/);
+Stack Overflow, [has_object_permission not called](https://stackoverflow.com/questions/54783424/has-object-permission-not-called).
+No linter models DRF permissions; the django pack has no permission rule.
+
+**Corpus** (`~/rerail-bench/python-arch/corpus`, commits from `MANIFEST.tsv`; the review's runs of 2026-11-25, and runs
+`drf-fix-ops-<repo>` of the reworked rule on Tandoor, label-studio and paperless-ngx, which gave the same numbers):
+
+| Repository | Commit | Matches | Read | Real |
+|---|---|--:|--:|--:|
+| `babybuddy__babybuddy` | `1638cfb02e` | 0 | 0 | 0 |
+| `TandoorRecipes__recipes` | `22b5841a78` | 3 | 3 | 3 |
+| `paperless-ngx__paperless-ngx` | `faa6f09f28` | 0 | 0 | 0 |
+| `inventree__InvenTree` | `939df605f4` | 0 | 0 | 0 |
+| `wger-project__wger` | `f903c66d3c` | 0 | 0 | 0 |
+| `HumanSignal__label-studio` | `2f42caecbf` | 0 | 0 | 0 |
+| `makeplane__plane` | `723bb178f9` | 0 | 0 | 0 |
+| `netbox-community__netbox` | `6997809981` | 0 | 0 | 0 |
+| `mozilla__addons-server` | `7e3374fe53` | 0 | 0 | 0 |
+| `DefectDojo__django-DefectDojo` | `cd0a4483a2` | 0 | 0 | 0 |
+| **Total** | | **3** | **3** | **3** (100%) |
+
+The three matches are one mixin, Tandoor's `DeleteRelationMixing` (`cookbook/views/api.py:577`, `:607`, `:639`: the
+`protecting`, `cascading` and `nulling` detail actions). Each fetches `self.queryset.filter(pk=pk,
+space=request.space).first()` and never runs the view's object permission; `RecipeBookViewSet` (`CustomIsOwner |
+(CustomIsShared & IsReadOnlyDRF)`) and `RecipeViewSet` (`CustomRecipePermission`) mix it in, so any member of a space
+can list the objects that protect, cascade from or point to another member's private recipe book or recipe, by id.
+
+A diagnostic copy of the rule, run through `corpus-run` on four repositories, reported each fetch the rule reaches
+and why it stays silent: label-studio 89 views with an object permission, 4 fetches silenced by a check
+(`tasks/api.py:571` and `:754` call `task.project.has_permission(request.user)`, `ml/api.py:420`,
+`organizations/api.py:311`) and 11 that fetch rows other than the view's (mostly projects looked up from a query
+parameter, followed by `check_object_permissions`); paperless-ngx 20 views, 7 fetches silenced by
+`has_perms_owner_aware(request.user, …)` with `HttpResponseForbidden`, 3 by another model; Tandoor 22 views, its three
+`@api_view` functions that call `CustomRecipePermission().has_object_permission(...)` themselves, `UserSpaceViewSet.destroy`
+(`super().destroy()`); wger 43 views and no fetch of a row in their handlers. NetBox's API viewsets fetch from
+`self.queryset`, which `BaseViewSet.initial()` restricts by `request.user`; `DataSourceViewSet.sync` checks
+`request.user.has_perm(...)`.
+
+The write shape is rare in mature code: a search of label-studio, paperless-ngx, netbox, wger and babybuddy for
+`.filter(pk|id=…).delete()/.update()` found one hit, a netbox signal helper, not a handler. The reviewer's
+counterexample repository gives 5 findings on the reworked rule: the `IsOwnerOrReadOnly` GET is silent, and the
+`filter().delete()`, `filter().update()`, `filter()[0]` and `get_permissions()` shapes are reported.
+
+Mode: `steer`, on (3 of 3 read matches real). The sample is small: the corpus apps mostly use `get_object()`, which is
+the point of the rule; it is meant to catch new handlers that do not.
+
+### `drf-practice-view-without-permission`
+
+Rerail's own rule, not a port. DRF's `DEFAULT_PERMISSION_CLASSES` defaults to `AllowAny`, and a view's
+`permission_classes` replaces the default, so in a project whose settings never set a default (or set `AllowAny`
+only) a view that names no permission classes is open to anonymous users. The rule reads the project's
+`REST_FRAMEWORK` settings in every non-test file of the run (a dict literal, `dict(...)`, `REST_FRAMEWORK["k"] = v`,
+`REST_FRAMEWORK.update(...)`, across `settings/base.py`, `settings/production.py` and the rest) and, when they leave the
+default open, reports at the name of:
+
+- a concrete DRF view class (APIView, generic view, viewset; a subscripted base such as `GenericAPIView[Any]`
+  counts) that neither assigns `permission_classes` nor defines `get_permissions()`, itself or through a base view or
+  mixin of the run in any module. Concrete: no class of the run derives from it and its name does not start with
+  `Base` or `Abstract`; a base view is reported through its subclasses;
+- an `@api_view` function without a `@permission_classes(...)` decorator.
+
+It leaves alone: views that set `permission_classes` to anything (`[AllowAny]` and `()` are a deliberate public
+endpoint, not this rule) or define `get_permissions()`; views whose (inherited) `authentication_classes` is empty (no
+request is ever authenticated: public on purpose, as addons-server's `TagListView`); a viewset whose only handlers are
+`@action(permission_classes=[...])`s and whose DRF bases route nothing else (addons-server's `AddonReviewerViewSet`);
+views with a base class outside the run that is not a rest_framework class, directly or through a run base
+(dj-rest-auth's `LoginView`, drf-spectacular's `SpectacularAPIView`, oauth2_provider's views, Django's
+`LoginRequiredMixin`: their package decides); every view of a project whose settings set a default other than
+`AllowAny` in any non-test settings module (dev/prod splits count as set), or one the rule cannot read (a variable,
+a concatenation, an `env.list(...)` call, a `{**BASE}` splice); runs with no `REST_FRAMEWORK` assignment; test code.
+
+**Gaps:** a reusable app (no `REST_FRAMEWORK` in the run) is never reported, though its views inherit whatever the
+host project sets; a view that checks `request.user` by hand or overrides `check_permissions()`/`initial()` is
+reported; a third-party view class that itself sets no permissions hides the view; a function view wrapped by a
+project decorator that calls `api_view` itself (addons-server's `bigquery_api_view`) is not seen.
+
+**Corpus** (commits from `MANIFEST.tsv`; runs `drf-fix-vwp-paperless` and `drf-fix-vwp-addons` of the final rule gave
+the same 2 and 7 matches):
+
+| Repository | Commit | Default permission | Matches | Read | Real |
+|---|---|---|--:|--:|--:|
+| paperless-ngx/paperless-ngx | `faa6f09f` | unset | 2 | 2 | 2 |
+| mozilla/addons-server | `7e3374fe` | unset | 7 | 7 | 7 |
+| sissbruecker/linkding | `27b7303b` | IsAuthenticated | 0 | 0 | 0 |
+| babybuddy/babybuddy | `1638cfb0` | BabyBuddyDjangoModelPermissions | 0 | 0 | 0 |
+| TandoorRecipes/recipes | `22b5841a` | IsAuthenticated | 0 | 0 | 0 |
+| HumanSignal/label-studio | `2f42caec` | set (list) | 0 | 0 | 0 |
+
+Precision 9 of 9 read matches: each view names no permission classes in a project that sets no default, so
+anonymous callers reach it. Examples: paperless-ngx `src/documents/views.py` `RemoteVersionView` and
+`ReleaseNotesView`: every other API view of paperless-ngx names `IsAuthenticated` itself; these two do not, so
+anonymous callers reach `/api/remote_version/` and `/api/release_notes/`, which fetch from api.github.com on their
+behalf. addons-server `src/olympia/accounts/views.py` (`LoginStartView`, `AuthenticateView`),
+`src/olympia/hero/views.py` (3), `src/olympia/blocklist/views.py` (`BlockViewSet`), `src/olympia/addons/views.py`
+(`CompatOverrideView`): public catalog and login endpoints, open on purpose but saying so nowhere; the fix there is
+the explicit `permission_classes = [AllowAny]` the message names. paperless-ngx's two look unintended; the 7 of
+addons-server are public by design: the rule's value there is making public endpoints explicit, so that every new view
+in such a project gets a decision. A hand listing of addons-server (Python `ast`) also has `TagListView`,
+`ReplacementAddonView`, `AddonBrowserMappingView` (`authentication_classes = []`: public by design) and
+`AddonReviewerViewSet` (every action names `AllowAnyKindOfReviewer`); the rule leaves both shapes alone, and both are
+cases.
+
+Mode: `steer`, on.
+
+**Sources:**
+- DRF API guide, [Permissions](https://www.django-rest-framework.org/api-guide/permissions/): "If not specified,
+  this setting defaults to allowing unrestricted access: `'rest_framework.permissions.AllowAny'`".
+- DRF API guide, [Settings](https://www.django-rest-framework.org/api-guide/settings/): `DEFAULT_PERMISSION_CLASSES`
+  defaults to `AllowAny`.
+- OWASP [Django REST Framework Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Django_REST_Framework_Cheat_Sheet.html):
+  "unless the default permission class is changed, everybody can access every view by default"; change the default.
+- OWASP API Security Top 10 2023, [API5 Broken Function Level Authorization](https://owasp.org/API-Security/editions/2023/en/0xa5-broken-function-level-authorization/).
+
+### `drf-practice-declared-field-meta-ignored`
+
+Rerail's own rule, not a port. ModelSerializer applies `Meta.read_only_fields` and `Meta.extra_kwargs` only to the
+fields it builds from the model. A field the serializer declares itself (`username = serializers.CharField()`), in its
+own body or in a base serializer, ignores both options, and DRF says nothing. A field listed read-only stays writable,
+so any client can set it (OWASP API3, mass assignment). `extra_kwargs = {"password": {"write_only": True}}` on a
+declared `password` leaves the password in every response.
+
+The rule matches a serializer outside test code (ModelSerializer, HyperlinkedModelSerializer, or a plain Serializer,
+which ignores its whole Meta) when all of these hold:
+
+- it declares field `x` as a field call: a rest_framework field or a subclass, a nested serializer of the run, or a
+  `…Field`/`…Serializer` class from another package. The declaration is its own, or the nearest base serializer's in
+  any module of the run, when no class in between reassigns `x` (`x = None` removes the field). Classes resolve
+  through lib/drf's `drf_cls_q`: across the project's import root and package re-exports.
+- its Meta names `x`. The Meta can be its own, inherited through `class Meta(Base.Meta)`, or its base's when it has
+  no Meta of its own. The name counts in `read_only_fields` (a list or tuple, `+`, `*splat`, a module constant here
+  or imported, or `Other.Meta.read_only_fields`) or as a key of `extra_kwargs` (a dict literal, `dict(...)` or a
+  module constant).
+
+Each serializer and field is reported once:
+
+- at the name in the Meta option when the name is written in the serializer's own Meta;
+- otherwise at the field's declaration when the serializer declares the field;
+- otherwise (both inherited) at the class name, unless a base serializer already has the same name and declaration.
+  That base is reported, and its subclasses are not.
+
+The fix starts at the reported place. For `read_only_fields` there are two messages. When a serializer that carries
+the entry (the serializer, a run base whose Meta lists the field, or a run subclass with the same entry) writes the
+field on purpose, the message says to drop the entry: a `validate_<x>` method, a `create`, `update`, `validate`, `save`
+or `to_internal_value` that reads `x` from its input (`validated_data["x"]`, `.get`, `.pop`, `self.validated_data`),
+or a declared field class of the run that parses input (its own `to_internal_value`). Otherwise the message offers
+both: `read_only=True` on the declared field if clients must not write it, else drop the entry; it never tells an
+agent to set `read_only=True` unconditionally, which would break a serializer that writes the field (linkding's
+`tag_names`). A plain Serializer gets its own message. The message for `extra_kwargs` says to pass those arguments to
+the declared field.
+
+It leaves alone:
+
+- `read_only_fields` entries for fields that are read-only anyway: `read_only=True` written out or through `**RO` (a
+  module-level dict, here or imported), a SerializerMethodField, ReadOnlyField, HiddenField, HyperlinkedIdentityField,
+  StringRelatedField or a subclass of one; an `__init__` or `get_fields` of the serializer or a run base that sets
+  `self.fields["x"].read_only = True` (directly or in a loop over literal names): the entry is dead but harmless;
+- `extra_kwargs` entries whose every option the declared call already passes with the same text. `read_only: True` on
+  a read-only field also counts as passed, and so does `required: False` on a field with a `default=` (label-studio's
+  `created_by`). An empty entry is left alone too;
+- a serializer whose own or a run base's `__init__` or `get_fields` reads the option by name. Such a mixin applies the
+  option to declared fields itself (addons-server's version serializer sets `fields[name].read_only` from
+  `Meta.read_only_fields`);
+- for `read_only_fields`, a serializer that refuses all input: its own or a run base's `validate`,
+  `to_internal_value` or `run_validation` raises unconditionally, as pretix's `OrderPositionSerializer` does;
+- a run class that is not a DRF field (InvenTree's `OptionalField` placeholder), names a plain Serializer's
+  `read_only_fields` lists that it does not declare, fields named in a ModelSerializer's Meta but not declared (DRF
+  honours both options for those), and test code.
+
+A field named in both options is reported for `read_only_fields` only.
+
+**Gaps:**
+
+- With a diamond of base serializers, the rule takes the nearest declaration along each path instead of DRF's MRO.
+- A project field class whose own `__init__` forces `read_only` is reported.
+- `extra_kwargs` built by a call other than `dict()` or by a comprehension is not read.
+- Writes made outside the serializer (a view's `perform_update` reading `serializer.validated_data["x"]`) or through a
+  helper are not seen, so such a field gets the two-option message; an `__init__` loop over a constant is not read.
+
+**Corpus** (commits from `MANIFEST.tsv`; the review's runs of 2026-11-25 over 13 repositories, and runs
+`drf-fix-dfm-<repo>` of the reworked rule on InvenTree, Tandoor, linkding, paperless-ngx and netbox, which gave the
+same 8 matches):
+
+| Repository | Commit | Matches | Read | Real | Message |
+|---|---|--:|--:|--:|---|
+| inventree/InvenTree | `939df605` | 6 | 6 | 6 | 5 two-option, 1 written on purpose |
+| TandoorRecipes/recipes | `22b5841a` | 1 | 1 | 1 | two-option |
+| sissbruecker/linkding | `27b7303b` | 1 | 1 | 1 | written on purpose |
+| the other 10 DRF repositories of the review | | 0 | 0 | 0 | |
+
+Precision 8 of 8 read matches (100%): each is a dead Meta entry a reviewer would ask to fix, and 5 are bugs today.
+The two writes-intended matches the review named are handled: linkding's `tag_names` (popped in `create()` and
+`update()`) and InvenTree's `email` (validated by `ExtendedUserSerializer.validate_email`) get "drop the entry";
+InvenTree's `username` has no write evidence in the run and gets the two-option message. Of the reviewer's
+counterexamples, `SlugField(**RO)` and the `__init__` that sets `read_only` are silent; the plain Serializer, the
+`READONLY` constant, the `extra_kwargs` `max_length` and the `CurrentUserDefault` author are reported.
+
+Examples of real matches:
+
+- InvenTree `src/backend/InvenTree/users/serializers.py:607`: `UserCreateSerializer` lists `is_staff` and
+  `is_superuser` in its read_only_fields to "prevent creation of users with superuser or staff permissions". Both are
+  writable BooleanFields declared on `ExtendedUserSerializer`, so `is_staff` is writable on create; `is_superuser` is
+  still guarded by `validate_is_superuser`. Two matches.
+- InvenTree `users/serializers.py:214`: `UserSerializer` lists `username` and `email` read-only and declares both as
+  writable fields; the staff user-edit view's `ExtendedUserSerializer` inherits the entry and edits both, so the fix
+  there is dropping the entry.
+- InvenTree `part/serializers.py:577`: `creation_user` is a writable `PrimaryKeyRelatedField`, listed read-only;
+  `create()` sets it from `request.user`, but an update accepts any user. InvenTree `common/serializers.py:860`
+  declares `filename` with `source='basename'`, a read-only property, so an update that sends it fails on save.
+- Tandoor `cookbook/serializer.py:843`: `RecipeImportSerializer` (WritableNestedModelSerializer) lists `storage`
+  read-only, and `storage` is a writable nested `StorageSerializer`, so a client can create or change storage backends
+  through a recipe import.
+- linkding `bookmarks/api/serializers.py:90`: `tag_names` is listed read-only, but `create()`/`update()` read it from
+  `validated_data`. The entry is dead and misleading; the message says to drop it.
+
+Mode: `steer`, on.
+
+**Sources:**
+- DRF API guide, [Serializers](https://www.django-rest-framework.org/api-guide/serializers/): "if a field has already
+  been explicitly declared on the serializer class (or a parent class), then the read_only_fields option will not apply
+  to that field. Set read_only=True on the field itself instead"; "if the field has already been explicitly declared on
+  the serializer class, then the extra_kwargs option will be ignored".
+- DRF issue [#3533](https://github.com/encode/django-rest-framework/issues/3533), closed as intended, and
+  [#3460](https://github.com/encode/django-rest-framework/issues/3460), answered with the docs note.
+- Stack Overflow, [read_only_fields not working properly](https://stackoverflow.com/questions/68946823/django-drf-read-only-fields-not-working-properly).
+- OWASP API Security Top 10 2023, [API3 Broken Object Property Level Authorization](https://owasp.org/API-Security/editions/2023/en/0xa3-broken-object-property-level-authorization/)
+  (mass assignment).
+
+### `drf-practice-validate-returns-value`
+
+Rerail's own rule, not a port. `Serializer.to_internal_value` stores whatever a field hook `validate_<field>(value)`
+returns as the field's validated value. A path that falls off the end of the hook, or a bare `return`, turns the value
+into None, and `save()` writes None. DRF raises no error. `Serializer.run_validation` asserts that `validate(attrs)`
+returned something (".validate() should return the validated data"). A `validate()` that can end without a value
+fails every request that takes that path with an AssertionError, a 500.
+
+The rule matches a method in a class that derives from a rest_framework serializer, through the run's classes in any
+file, outside test code:
+
+- `validate_<x>(self, value)`, with exactly two positional parameters, when DRF runs it for `x`. That holds when the
+  serializer declares `x`, itself or in a base serializer of the run, when its Meta.fields names `x` (its own Meta or
+  an inherited one), or when `fields = "__all__"` and `x` is a field of its Meta.model in the run. A field of a run
+  serializer deriving from the class counts too: a base serializer's `validate_slug` runs for the subclass that
+  declares `slug`.
+- `validate(self, attrs)`, with exactly two positional parameters.
+
+It reports the method's name when a path can reach the end of the body, each bare `return`, and each `return None` in
+`validate()` (DRF's `assert value is not None` rejects it every time). The flow analysis is the one of the django
+pack's `django-practice-clean-field-returns-value`: `if`/`elif`/`else`, `try`/`except`/`else`/`finally`, `with`,
+loops with `else` and `break`, `while True`, and `match` with or without a catch-all case. A statement that only calls
+something that always raises ends its path: `self.fail("key")` (DRF's `Field.fail` raises `ValidationError`, unless
+the class or a run base defines its own `fail`), and a call of a function or method of the run whose every path raises
+(`reject("bad")` imported from another module, `self._reject()`), resolved through imports and the class's methods.
+
+It leaves alone:
+
+- a method whose every path returns or raises, a body that only raises (`raise NotImplementedError`), a path that
+  ends in `self.fail(...)` or in a call of a run function that always raises;
+- `return None` written out in a `validate_<x>`, as a value chosen on purpose;
+- a `validate_<x>` for an `x` that is not a field of the serializer. DRF never calls it, so it is a helper:
+  paperless-ngx's `validate_parameters_remove_password`, DefectDojo's `validate_findings_not_accepted_elsewhere`,
+  addons-server's `validate_name_for_scanner`;
+- a `validate_<x>` that the class or one of its run bases calls itself (`self.validate_x(...)`);
+- in a drf-writable-nested serializer, the hook of a `many=True` nested serializer field. That library pops the field
+  from `validated_data` and saves the related rows from the request's initial data, so the hook's return value is never
+  used (Tandoor's `RecipeSerializer.validate_steps`). A single nested field stays reported: a None there is saved;
+- `validate_<x>` with any other signature, classes that are not serializers (a field's `validate_empty_values`), and
+  test code.
+
+**Gaps:**
+
+- Fields added at run time (`self.fields["x"] = ...` in `__init__`), fields that come from `Meta.exclude`, and
+  `"__all__"` with a model outside the run are not read, so their hooks are not checked.
+- A serializer whose `to_internal_value` or `run_validation` skips the hooks is still checked.
+- A helper that raises only through another helper, or only on some paths, does not end the caller's path.
+- A hook on a mixin class that does not itself derive from a serializer is not checked.
+
+**Overlap:** none in the DRF ecosystem. Ruff's RET503 (implicit return) is not among the python pack's ports
+(`packs/python/pack.json` ports RET501, RET502 and RET505-RET508). RET503 would flag every function that returns a
+value on some path, without knowing which methods DRF reads the value of. RET502 (in the python pack) flags a bare
+`return` only in a function that also returns a value elsewhere, and says nothing about a hook that falls off the end.
+
+**Corpus** (commits from `MANIFEST.tsv`; the review's runs of 2026-11-25 over 13 repositories, and runs
+`drf-fix-vrv-<repo>` of the final rule on escriptorium, label-studio, paperless-ngx, Tandoor and InvenTree, which gave
+the same matches):
+
+| Repository | Commit | Matches | Read | Real |
+|---|---|--:|--:|--:|
+| UB-Mannheim/escriptorium | `7e06bd31` | 3 | 3 | 3 |
+| HumanSignal/label-studio | `2f42caec` | 1 | 1 | 1 |
+| paperless-ngx/paperless-ngx | `faa6f09f` | 1 | 1 | 1 |
+| the other 10 DRF repositories of the review | | 0 | 0 | 0 |
+
+Precision 5 of 5 read matches (100%); 1 is a bug today, 4 are latent. The fix (`return value`) cannot break working
+code: the field keeps the value it arrived with. No corpus serializer has `return None` in `validate()` or ends a
+hook in `self.fail(...)`; the reviewer's counterexamples (`reject("bad")`, `self.fail("invalid")`) are now silent.
+
+Examples of real matches:
+
+- label-studio `label_studio/projects/serializers.py:583`: `GetFieldsSerializer.validate_filter` returns the value only
+  when it is one of `all`, `pinned_only` or `exclude_pinned`, and falls off the end otherwise. An unknown filter value
+  becomes None instead of a 400, and the projects list is served as if no filter had been given.
+- paperless-ngx `src/documents/serialisers.py:2407`: `PostDocumentSerializer.validate_created` returns
+  `created.date()` only when the value is a datetime, and None otherwise. The field is a DateTimeField, so today only
+  a null value takes that path, and None stays None. Any other value would be dropped silently: latent, but the
+  pattern the rule names.
+- escriptorium `app/apps/api/serializers.py:1181`, `:1189`, `:1199`: `validate_iiif_uri`, `validate_mets_uri` and
+  `validate_upload_file` never return; they set `self.file`, and the three fields become None in `validated_data`,
+  which `validate()` and `process()` only test with `'x' in data`: latent.
+
+Mode: `steer`, on.
+
+The first Tandoor run (before the drf-writable-nested exemption) reported `cookbook/serializer.py:1243`
+(`StepSerializer.validate_ingredients`) and `:1417` (`RecipeSerializer.validate_steps`). Both hooks fall off the end,
+but both fields are `many=True` nested serializers of a WritableNestedModelSerializer, which saves them from
+`get_initial()`, so the None never reaches the database. The rule now leaves that shape alone.
+
+A hand probe (Python `ast`, under Python 3.9, which cannot parse every file) listed every `validate`/`validate_<x>`
+method with two parameters in a class with a `…Serializer` base that can fall off its end or has a bare `return`, in
+the twelve repositories. Outside the two real matches above, it found only the helpers the rule leaves alone
+(paperless-ngx, addons-server, DefectDojo). The probe candidates in plane (`app/serializers/page.py:205`) and
+addons-server (`accounts/serializers.py:169`) return or raise on every path.
+
+**Sources:**
+- DRF API guide, [Serializers](https://www.django-rest-framework.org/api-guide/serializers/#field-level-validation):
+  "Your `validate_<field_name>` methods should return the validated value or raise a `serializers.ValidationError`";
+  object-level `validate()` "should return the validated values".
+- DRF source, [`rest_framework/serializers.py`](https://github.com/encode/django-rest-framework/blob/master/rest_framework/serializers.py):
+  `to_internal_value` sets each field to `validate_method(validated_value)`; `run_validation` asserts
+  `value is not None, '.validate() should return the validated data'`.
+- TestDriven.io, [Effectively Using Django REST Framework Serializers](https://testdriven.io/blog/drf-serializers/).
+- Stack Overflow, [65420838](https://stackoverflow.com/questions/65420838).
+- drf-writable-nested, [`mixins.py`](https://github.com/beda-software/drf-writable-nested/blob/master/drf_writable_nested/mixins.py):
+  `_extract_relations` pops nested list fields from `validated_data`; `update_or_create_reverse_relations` reads
+  `get_initial()`.
+
+### `drf-practice-page-size-uncapped`
+
+Rerail's own rule, not a port. DRF's paginators take the page size from the query string when the class names a
+parameter for it, and cap it only by `max_limit` (`LimitOffsetPagination`) or `max_page_size`
+(`PageNumberPagination`, `CursorPagination`). Both default to `None`, so `?limit=100000000` or
+`?page_size=100000000` makes one request load and serialise every row of the table. The rule reads the project's
+`REST_FRAMEWORK` settings, its views and its pagination classes across files and reports, outside test code:
+
+- the built-in `rest_framework.pagination.LimitOffsetPagination` named as `DEFAULT_PAGINATION_CLASS` (a dotted
+  string or a class reference, reported at the value), as a pagination class: a class body's
+  `pagination_class = ...`, `self.pagination_class = ...`, `@action(pagination_class=...)` (reported at the value), or
+  instantiated in code (`paginator = LimitOffsetPagination()` in an `@api_view`, reported at the call);
+- a project class deriving from `LimitOffsetPagination`, directly or through the run's classes in any module, with
+  no `max_limit` of its own or of a run base (`max_limit = None` counts as none) and no capping `get_limit()`
+  (reported at the class name);
+- a project class deriving from `PageNumberPagination` or `CursorPagination` whose own or inherited
+  `page_size_query_param` is a string, with no `max_page_size` and no capping `get_page_size()` (reported at the
+  class name).
+
+It leaves alone: a `max_limit`/`max_page_size` set to any value other than `None`, however large, assigned in
+`__init__` (`self.max_limit = ...`) or defined as a property; a `get_limit()`/`get_page_size()` override, its own or a
+run base's (netbox's `NetBoxPagination` caps in `get_limit()`), unless it hands the client's value back unchecked: a
+`return super().get_page_size(request)` in a method that neither raises nor calls `min()`; a `paginate_queryset()`
+override, its own or a run base's, that calls `min()` or raises (it clamps the size itself:
+`self.limit = min(self.get_limit(request) or 50, 500)`);
+`limit_query_param = None` and `page_size_query_param = None`; `PageNumberPagination` and `CursorPagination` without
+`page_size_query_param` (the client cannot change the size), built-in or subclassed; a setting or `pagination_class`
+that names a project class (the class is judged where it is written); a project class used only as a base (a run class
+derives from it, and no setting, `pagination_class` or call names it), whose subclasses are judged instead; test code.
+
+**Gaps:** a cap read from configuration (`max_page_size = settings.TASK_API_PAGE_SIZE_MAX`) is trusted even when the
+configured value is `None` or huge; a cap far above any real page is left alone (paperless-ngx's `StandardPagination`
+has `max_page_size = 100000`); `page_size_query_param` set in `__init__` is not seen; an override that clamps through a
+helper but also returns `super().get_page_size(...)` unchanged on some path is reported, and so is a
+`paginate_queryset()` that clamps through a helper without `min()`; pagination classes of third-party packages are
+not followed.
+
+**Corpus** (commits from `MANIFEST.tsv`; runs `drf-fix-psu-<repo>` of the final rule on linkding, babybuddy,
+label-studio, netbox, InvenTree, Tandoor and paperless-ngx gave the same matches; DefectDojo's row is the review's run,
+its rerun was stopped with the machine's other engine runs):
+
+| Repository | Commit | Matches | Read | Real |
+|---|---|--:|--:|--:|
+| sissbruecker/linkding | `27b7303b` | 1 | 1 | 1 |
+| babybuddy/babybuddy | `1638cfb0` | 1 | 1 | 1 |
+| TandoorRecipes/recipes | `22b5841a` | 0 | 0 | 0 |
+| paperless-ngx/paperless-ngx | `faa6f09f` | 0 | 0 | 0 |
+| inventree/InvenTree | `939df605` | 1 | 1 | 1 |
+| wger-project/wger | `f903c66d` | 0 | 0 | 0 |
+| HumanSignal/label-studio | `2f42caec` | 1 | 1 | 1 |
+| pretix/pretix | `40ea9097` | 0 | 0 | 0 |
+| mozilla/addons-server | `7e3374fe` | 0 | 0 | 0 |
+| netbox-community/netbox | `69978099` | 1 | 1 | 1 |
+| DefectDojo/django-DefectDojo | `cd0a4483` | 1 | 1 | 1 |
+
+Precision 6 of 6 read matches. Examples: linkding `bookmarks/settings/base.py:151`, babybuddy
+`babybuddy/settings/base.py:362`, InvenTree `src/backend/InvenTree/InvenTree/settings.py:615` and DefectDojo
+`dojo/settings/settings.dist.py:856` set the built-in `LimitOffsetPagination` as the default for every list endpoint,
+so an authenticated `?limit=100000000` serialises a whole table (bookmarks, child events, parts, findings).
+label-studio `label_studio/organizations/api.py:86` (`OrganizationMemberListPagination`) takes `page_size` from the
+client with no `max_page_size`; its `get_page_size()` turns `-1` into 1000000 and otherwise returns
+`super().get_page_size(request)` unchanged. netbox `netbox/netbox/api/pagination.py:200`
+(`LimitOffsetListPagination`, instantiated by the superuser-only background-task list views) has no `max_limit`;
+its list is already in memory, so the cost is serialising all of it: real, low impact. The corpus's capped shapes
+stay silent, and each shape is a case: wger's `WgerLimitOffsetPagination` (`max_limit = 999`, named by dotted string
+in its settings) and `IngredientCursorPagination` (`max_page_size = 1000`), pretix's and addons-server's capped
+`PageNumberPagination` subclasses, Tandoor's `DefaultPagination` (`max_page_size = 200`), label-studio's
+`TaskPagination` (`max_page_size = settings.TASK_API_PAGE_SIZE_MAX`) and netbox's `NetBoxPagination` and
+`StripCountAnnotationsPaginator` (capped in `get_limit()`). Of the reviewer's counterexamples, the class that clamps in
+`paginate_queryset()` is silent and the built-in class instantiated in an `@api_view` is reported; `max_limit = 10 ** 9`
+stays silent by design.
+
+Mode: `steer`, on.
+
+**Sources:**
+- DRF API guide, [Pagination](https://www.django-rest-framework.org/api-guide/pagination/): `max_limit` is "the
+  maximum allowable limit that may be requested by the client. Defaults to `None`"; `max_page_size` is "the maximum
+  allowable requested page size", "only valid if `page_size_query_param` is also set".
+- OWASP [Django REST Framework Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Django_REST_Framework_Cheat_Sheet.html),
+  `DEFAULT_PAGINATION_CLASS`: "Without proper pagination, Denial of Service (DoS) problems or attacks could occur if
+  there's a lot of data."
+- OWASP API Security Top 10 2023, [API4 Unrestricted Resource Consumption](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/):
+  an API is vulnerable when it sets no limit on the "Number of records per page to return in a single
+  request-response".
+
+### `drf-practice-related-field-not-prefetched`
+
+Rerail's own rule, not a port. A list view serialises every row of its queryset; a serializer field that reads a
+related object (or collection) of the row runs one query per row unless the queryset loaded it. The view, the
+serializer and the model usually sit in three modules, which no single-file check joins.
+
+It matches a DRF list view (`ListAPIView`, `ListCreateAPIView`, `ModelViewSet`, `ReadOnlyModelViewSet`,
+`ListModelMixin`, or a viewset's own `list`) outside test code whose (inherited) `serializer_class` is a ModelSerializer
+of the run with model `mc`, when a field of that serializer reads relation `r` of `mc` for each row:
+
+- a declared nested serializer on `r` (by its name or `source="r"`), or a declared field with a dotted `source="r.x"`;
+- a declared field that renders the related object (`StringRelatedField`, `SlugRelatedField`, `CharField(source="r")`):
+  every rest_framework field but `PrimaryKeyRelatedField` and `HyperlinkedRelatedField`, which read the key;
+- any field on a many relation (a ManyToManyField, a reverse ForeignKey), `PrimaryKeyRelatedField(many=True)` included;
+- a ManyToManyField or reverse relation named in `Meta.fields`, or any forward relation with `Meta.depth >= 1`.
+
+The queryset must be one the rule can read: the view's (inherited) `queryset`, and every `get_queryset()` it runs,
+return chains from `mc.objects`, `self.model.objects` (the view's `model = mc`), `self.queryset`,
+`super().get_queryset()` or `self.filter_queryset(...)` of one; and no `select_related(...)`/`prefetch_related(...)`
+of the view or its run bases loads `r` (a lookup `r` or `r__…`, `Prefetch("r")`, a string of a module-level list
+splatted in, or `select_related()` for a forward one-row relation).
+
+It reports once per view and serializer, listing every relation the view misses as the call that loads them, where
+the fix goes: the view's own `get_queryset()`, else its `queryset =`, else its `serializer_class =`, else the class
+name (unless a run base view listing with the same serializer is reported instead).
+
+```python
+class BookSerializer(serializers.ModelSerializer):
+    author = AuthorSerializer(read_only=True)
+    class Meta:
+        model = Book
+        fields = ["id", "author", "tags"]        # tags: ManyToManyField
+
+class BookViewSet(viewsets.ModelViewSet):
+    queryset = Book.objects.all()                # reported once: select_related("author") and prefetch_related("tags")
+    serializer_class = BookSerializer
+```
+
+It leaves alone:
+
+- a plain ForeignKey in `Meta.fields` (`PrimaryKeyRelatedField` reads `author_id`), write-only fields;
+- a list that is not the serializer's: a `list()` of the view or a run base that never calls `self.get_serializer(...)`
+  or `super().list(...)` (`return Response(BookLiteSerializer(qs, many=True).data)`), and a `get_serializer_class()` or
+  `get_serializer()` of the view or a run base;
+- relations loaded elsewhere: `prefetch_related_objects(...)` (Django's, by import) in the view's or a run base's
+  `list()`, `paginate_queryset()`, `get_queryset()` or `filter_queryset()`; a `select_related`/`prefetch_related`
+  argument the rule cannot read (a variable, `*self.related`);
+- a list of one row: the queryset filters a field of `mc` that is a OneToOneField (any `…OneToOneField`), `unique=True`
+  or `primary_key=True`, or `pk`/`id` (`UserPreference.objects.filter(user=self.request.user)`);
+- querysets the rule cannot see (a helper, a custom manager or QuerySet method, a related manager, a manager of the run
+  with its own `get_queryset`, another root model), serializers with their own or a run base's `to_representation`,
+  detail-only views and test code.
+
+**Gaps:** `SerializerMethodField` bodies are not read, so `get_author_name(self, obj): return obj.author.name` is a
+miss, and no rule of this pack covers it; a `list()` serialising `BookSerializer(self.get_queryset(), many=True)`
+directly is left alone; one unique-field filter on any path counts as one row; `prefetch_related_objects` counts as
+loading every relation; only a source's first step is checked (`source="author.country.name"` is satisfied by
+loading `author`); a `Prefetch("r", to_attr="x")` counts as loading `r`; nested serializers' own relations are not
+followed; a string relation target resolves by class name. plane gives no match: most of its viewsets import their
+base through `from .. import BaseViewSet` in directories without `__init__.py`, which the core name resolution does
+not place, and the rest serialise with request-dependent serializers (`DynamicBaseSerializer`, own
+`to_representation`), which the rule leaves alone by design.
+
+**Corpus** (runs `drf-fix-rnp-<repo>` of the reworked rule, and `drf-final-<repo>` of the whole pack on the Junction
+fleet for the repositories under 1,000 files; every match read against its view, serializer and queryset; "before" is
+the review's per-field count):
+
+| Repository | Matches (before) | Real |
+|---|--:|--:|
+| TandoorRecipes/recipes | 15 (45) | 15 |
+| paperless-ngx/paperless-ngx | 2 (21) | 2 |
+| inventree/InvenTree | 4 (7) | 4 |
+| DefectDojo/django-DefectDojo | 2 (5) | 2 |
+| wger-project/wger | 2 (2) | 2 |
+| UB-Mannheim/escriptorium | 6 (0) | 6 |
+| makeplane/plane | 0 (0) | 0 |
+| HumanSignal/label-studio | 0 (0) | 0 |
+
+Precision 31 of 31 read matches (100%), one finding per view. escriptorium's 6 are new: its views import their models
+and serializers through its import root (`app/apps/core/models.py` as `core.models`), which `drf_cls_q` now resolves; each is a real
+per-row query (`DocumentMetadataViewSet` and `PartMetadataViewSet` nest `key`, `ImageAnnotationViewSet` and
+`TextAnnotationViewSet` nest `components` many, `TextualWitnessViewSet` and `VirtualCollectionViewSet` read
+`owner.username`). The review's 7 false positives (Tandoor's
+`UserPreferenceViewSet` and `SearchPreferenceViewSet`, one row per user through an `AutoOneToOneField`) are gone.
+Examples: Tandoor `cookbook/views/api.py:705` `SpaceViewSet` (12 forward relations and an M2M), `:1690` `StepViewSet`;
+paperless-ngx `src/documents/views.py:5236` `WorkflowActionViewSet` prefetches the `assign_*` M2Ms but not the
+`remove_*` ones, `email` or `webhook`; DefectDojo `dojo/notes/api/views.py:30` (`author`, `editor`, `note_type`,
+`history`). Of the reviewer's counterexamples only the plain `Book.objects.all()` is reported; the splat, lighter
+`list()` and `prefetch_related_objects` shapes are silent.
+
+Mode: `log`, on. Precision is high, but a steer would pull agents into querysets on unrelated edits.
+
+**Sources:** DRF API guide, [Generic views](https://www.django-rest-framework.org/api-guide/generic-views/)
+(`get_queryset`, "Avoiding N+1 Queries"); Haki Benita,
+[Improve Serialization Performance in Django Rest Framework](https://hakibenita.com/django-rest-framework-slow);
+Django, [`select_related` and `prefetch_related`](https://docs.djangoproject.com/en/stable/ref/models/querysets/#prefetch-related).
+No static linter joins view, serializer and model; nplusone and django-zen-queries catch it at run time in tests. The
+django pack's `select-related-in-loop` covers explicit loops only.
 
 ## The corpus
 
@@ -1173,8 +1752,15 @@ working tree; main runs the whole pack over netbox with it in 164 s.
 
 | Path | What it is |
 |---|---|
-| `rules/django-practice-<id>.rerail` | The 27 rules, written by hand. Each opens with a comment on what it matches and leaves alone, with an example of each |
-| [`rules/lib/django.rerail`](rules/lib/django.rerail) | `lib/django`, the shared vocabulary: models and their fields, querysets, transactions, views, test and migration files, settings |
-| `cases/<id>/` | Each rule's cases, a small repository: a line ending in `# caught` must be reported, no other line may be (the rule file's `.test cases`). Not published |
-| [`NOTES-django.md`](NOTES-django.md) | The batch notes: dropped candidates, open library proposals, overlaps with other tools |
+| `rules/django-practice-<id>.rerail` | The 22 rules, written by hand. Each opens with a comment on what it matches and leaves alone, with an example of each |
+| `rules/drf-practice-<id>.rerail` | The six Django REST framework rules, written by hand |
+| [`rules/lib/drf.rerail`](rules/lib/drf.rerail) | `lib/drf`, DRF's views, serializers, permissions, pagination and settings, over `lib/django` |
+| [`rules/lib/django.rerail`](rules/lib/django.rerail) | `lib/django`, the shared vocabulary: models and their fields, querysets, transactions, views, test and migration files, migration history (a field's definition at a point, through renames and squashes; a relation's key type), one-row tables, settings |
+| `upstream/django-practice/authored/<id>/`, `upstream/drf-practice/authored/<id>/` | Each rule's cases, a small repository: a line ending in `# caught` must be reported, no other line may be (the rule file's `.test cases`). Pack test data in S3 (`npm run fixtures:pull -- --pack django`), not in git |
+| [`candidates/`](candidates/README.md) | Rules below the release bar, not published and not in `pack.json`: their rule files, copies of `lib/django` and `lib/drf`, and `lib/django_tests`, which only they read |
+| [`NOTES-django.md`](NOTES-django.md) | The batch notes of the first 27 rules (seven of them candidates now): dropped candidates, open library proposals, overlaps with other tools |
+| [`NOTES-django-stack.md`](NOTES-django-stack.md) | The notes of the six later rules: the two the pack ships and four of the candidates |
+| [`REVIEW-django-stack.md`](REVIEW-django-stack.md) | The independent review of the six later rules, and what was applied |
+| [`NOTES-drf.md`](NOTES-drf.md), [`REVIEW-drf.md`](REVIEW-drf.md) | The sources and verdicts of the Django REST framework rules, and their independent review |
 | [`ENGINE-BUGS.md`](ENGINE-BUGS.md) | Engine and library bugs found while writing and measuring these rules |
+

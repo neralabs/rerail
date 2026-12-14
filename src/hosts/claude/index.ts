@@ -6,3 +6,4 @@
 export { claudeHookEvents, createClaudeEventHandler } from "./claude-event-adapter.js";
 export { claudeHookOutput } from "./claude-hook-adapter.js";
 export { runClaudeHook } from "./claude-hook.js";
+export { claudeCodeReportedPreimage } from "./claude-reported-preimage.js";

@@ -12,7 +12,9 @@
 // data), `gate-pins` (the conformance gate's lists: `conformance/languages/ungated-rules.json` and
 // `conformance/languages/pending.json`, the not-gated rules and pending tool-packs it reads; and
 // `scripts/pack-data/runtimes/**`, the manifests that pin each runtime the derivation runs upstream on) and, for
-// code-rule documents only, the shipped rule directories `packs/<id>/rules/` and `code-rule-dsl/rules/`.
+// code-rule documents only, the shipped rule directories `packs/<id>/rules/` and `code-rule-dsl/rules/`, and
+// `translation-originals`, the JSON originals of the shipped packs' `.rerail` rules
+// (`docs/rule-syntax/packs/<pack>/originals/`, lib.mjs `isTranslationOriginal`), kept for the translation suite's proof.
 // Two more declared exemptions list each path with its reason (KEPT below): `kept-records`, the `.rerail` workbench's and
 // the design notes' records, kept in git as they are (docs/repository-structure.md, "Kept as they are"), and
 // `engine-layout`, the engine line's test inputs beside the code that reads them, until that layout is settled with
@@ -26,6 +28,7 @@
 // Usage: node scripts/check/check-structure/fixtures.mjs   (prints the table; exits 1 on data outside or an unmapped feature)
 
 import { pathToFileURL } from "node:url";
+import { isTranslationOriginal } from "./lib.mjs";
 import { compare, loadRepo } from "./repo.mjs";
 
 /** Groups a fixtures/<family>/<feature> may name instead of an engine module. */
@@ -34,6 +37,7 @@ export const NON_ENGINE_GROUPS = Object.freeze(["upstream", "licenses"]);
 export const NON_ENGINE_FAMILIES = Object.freeze(["host", "packs"]);
 
 const ENGINE = "native/src/code_rule_dsl/";
+const CRATE_ENGINE = /^native\/crates\/[^/]+\/src\/code_rule_dsl\/(.+)$/;
 /** Files of the engine's root module that are no feature module. */
 const NOT_MODULES = new Set(["mod", "test_support"]);
 const TEST_ROOTS = ["test/", "integration/", "conformance/", "benchmark/"];
@@ -44,12 +48,19 @@ const FIXTURE_NAME = /(?:^|[-_.])fixtures?(?:[-_.]|$)/iu;
 const EXPECTED_DATA = /\.(?:expected|cases)\.json$/u;
 const RULE_FORMAT = "rerail.policy/v1";
 
-/** The engine's top-level modules: `native/src/code_rule_dsl/<name>.rs` and `<name>/` directories holding Rust. */
+/** The engine's top-level modules: `native/(crates/<crate>/)?src/code_rule_dsl/<name>.rs` and `<name>/` directories holding Rust. */
 export function engineModules(repo) {
   const modules = new Set();
   for (const path of repo.files) {
-    if (!path.startsWith(ENGINE) || !path.endsWith(".rs")) continue;
-    const [first, ...rest] = path.slice(ENGINE.length).split("/");
+    if (!path.endsWith(".rs")) continue;
+    let rel = null;
+    if (path.startsWith(ENGINE)) rel = path.slice(ENGINE.length);
+    else {
+      const m = CRATE_ENGINE.exec(path);
+      if (m) rel = m[1];
+    }
+    if (rel === null) continue;
+    const [first, ...rest] = rel.split("/");
     const name = rest.length === 0 ? first.slice(0, -".rs".length) : first;
     if (!NOT_MODULES.has(name)) modules.add(name);
   }
@@ -82,15 +93,23 @@ function fixtureKind(repo, path) {
 const KEPT = new Map([
   // kept-records
   ["docs/rule-syntax/packs/python-main/source/", "main's 537 Python rules as the workbench translated them: the source of each `.rerail` rule beside it"],
-  ["docs/rule-syntax/nested-routers.json", "the source rule of the workbench's nested-routers drafts beside it (nested-routers.b1.rerail, .b2.rerail)"],
   // engine-layout
   ["accel/src/ane/fixtures/", "the 2 KB coremltools outputs the Neural Engine writer's test embeds (`include_bytes!`), and the script that wrote them"],
-  ["native/src/code_rule_dsl/logic/profile/fixtures/outer-binding.tsv", "the profile analysis's test table, embedded by `include_str!` beside its test"],
+  ["native/crates/prof/src/code_rule_dsl/logic/profile/fixtures/outer-binding.tsv", "the profile analysis's test table, embedded by `include_str!` beside its test"],
   ["benchmark/sql-executor.py", "the SQL execution benchmark's harness (benchmark/README.md): Python code, not data"],
+  ["benchmark/parser-expression-boundaries.json", "recorded parser expression-boundary measurements from the parser-fuzzing campaign"],
+  ["benchmark/parser-fuzzing-findings.zip", "archived verified replay inputs from the parser-fuzzing campaign (scripts/dev/parser_fuzz/README.md)"],
+  ["benchmark/parser-fuzzing-libfuzzer.json", "recorded libFuzzer parser campaign findings"],
+  ["benchmark/parser-fuzzing-results.json", "recorded parser fuzzing survey results (scripts/dev/fuzz-parser-survey)"],
+  ["benchmark/parser-large-trees.json", "recorded million-child and deep-expression parser measurements"],
+  ["benchmark/parser-large-trees.zip", "archived replay inputs for benchmark/parser-large-trees.json"],
+  ["benchmark/parser-scaling-samples.jsonl.gz", "archived malformed-file scaling samples for benchmark/parser-scaling.json"],
+  ["benchmark/parser-scaling.json", "recorded malformed-file parser scaling measurements"],
 ]);
 
+/** Exemptions `kept-records`, `engine-layout` and `translation-originals` (see the header). */
 function isKept(path) {
-  return [...KEPT.keys()].some((kept) => (kept.endsWith("/") ? path.startsWith(kept) : path === kept));
+  return isTranslationOriginal(path) || [...KEPT.keys()].some((kept) => (kept.endsWith("/") ? path.startsWith(kept) : path === kept));
 }
 
 /** Exemption `gate-pins`: the conformance gate's lists and the derivation's runtimes (see the header). */

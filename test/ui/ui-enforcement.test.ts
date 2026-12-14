@@ -23,17 +23,12 @@ describe("a rule's enforcement, shown read-only", () => {
     // Switched off, it shows the mode it would run in, as any rule switched off does.
     expect(enforcementOf(stored("steer", { enabled: false, inactive: { code: "reads-left-out-token", reason } }))).toMatchObject({ kind: "steer" });
   });
-
-  it("shows a rule that waits for approval as Log only, whatever its mode", () => {
-    expect(enforcementOf(stored("steer", { approval: { approved: false } }))).toMatchObject({ kind: "log" });
-    expect(enforcementOf(stored("steer", { approval: { approved: true } }))).toMatchObject({ kind: "steer" });
-  });
 });
 
 describe("the counts line", () => {
-  it("counts the rules that steer, log only and are off, leaving out zeros", () => {
+  it("counts the rules in each mode, leaving out zeros", () => {
     const rules = [stored("steer"), stored("steer"), stored("log"), stored("steer", { enabled: false })];
-    expect(enforcementCounts(rules)).toBe("2 steer · 1 log only · 1 off");
-    expect(enforcementCounts([stored("log")])).toBe("1 log only");
+    expect(enforcementCounts(rules)).toBe("2 steer · 1 Log only · 1 off");
+    expect(enforcementCounts([stored("log")])).toBe("1 Log only");
   });
 });

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RerailDaemon } from "../../src/daemon/index.js";
-import { addRemote, machineId, SqliteSessionStore } from "../../src/runtime/index.js";
+import { addRemote, machineId, RemoteOutbox, SqliteSessionStore } from "../../src/runtime/index.js";
 import { startFakeSink, storedRecords, type FakeSink } from "../support/fake-sink.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
@@ -12,6 +12,8 @@ withExperiments("REMOTE_SINK");
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -38,7 +40,13 @@ describe("the daemon's remote sink", () => {
     cleanups.push(() => store.close());
     store.openSession({ host: "claude-code", sessionId: "s-1", cwd: home }, Date.now());
     store.append({ sessionId: "s-1", eventId: "e-1", kind: "user-prompt", observedAt: Date.now(), payload: { text: "hello" } });
-    await new Promise(resolve => setTimeout(resolve, 300));
+    const syncedOnce = Promise.withResolvers<void>();
+    const realSync = RemoteOutbox.prototype.sync;
+    const syncSpy = vi.spyOn(RemoteOutbox.prototype, "sync").mockImplementation(function (this: RemoteOutbox, ...args) {
+      return realSync.apply(this, args).finally(() => syncedOnce.resolve());
+    });
+    await syncedOnce.promise;
+    syncSpy.mockRestore();
     expect(sink.requests).toHaveLength(0);
 
     addRemote({ url: sink.url, token: "test-token", content: true }, home);
@@ -62,6 +70,8 @@ describe("the daemon's remote sink", () => {
 
   it("sends nothing to a remote added earlier while the remote sink is off in the daemon, and says so in /healthz", async () => {
     vi.stubEnv("RERAIL_EXPERIMENTAL_REMOTE_SINK", "0");
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const syncSpy = vi.spyOn(RemoteOutbox.prototype, "sync");
     const home = mkdtempSync(join(tmpdir(), "rerail-remote-daemon-off-"));
     cleanups.push(() => removeFolderSync(home));
     const sink: FakeSink = await startFakeSink();
@@ -76,7 +86,8 @@ describe("the daemon's remote sink", () => {
     cleanups.push(() => store.close());
     store.openSession({ host: "claude-code", sessionId: "s-1", cwd: home }, Date.now());
     store.append({ sessionId: "s-1", eventId: "e-1", kind: "user-prompt", observedAt: Date.now(), payload: { text: "hello" } });
-    await new Promise(resolve => setTimeout(resolve, 600));
+    await vi.advanceTimersByTimeAsync(600);
+    expect(syncSpy).not.toHaveBeenCalled();
     expect(sink.requests).toHaveLength(0);
   });
 });

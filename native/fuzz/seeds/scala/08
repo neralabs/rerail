@@ -1,0 +1,21 @@
+@InternalApi
+private[akka] class A
+
+package object boo extends C {
+  val x = 1
+}
+
+object B {
+  def f(using c: Ctx): Int = 1
+  def g(x: Int)(implicit c: Ctx, d: D): Int = 2
+  val m = new M[Int] with N[Int] {
+    def h = 3
+  }
+  /** doc
+   */
+  final def i[S <: T]: Int = 4
+  protected val j: String = "x"
+  def k: Int
+  val l: Int =
+    5
+}

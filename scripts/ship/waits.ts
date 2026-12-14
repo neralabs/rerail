@@ -6,7 +6,7 @@
 // Each side runs in its own throwaway HOME and Rerail home (RERAIL_HOME), with its own database and content store
 // (RERAIL_CONTENT_STORE_PATH: the checkout is no managed installation, so it names the store a release keeps in
 // ~/.cache/rerail, under the file name the side's engine gives it), set up as a person sets a repository up: each pack
-// added from the side's own packs/ and approved, then `rerail start --packs …` answered as the agent lane asks. The
+// added from the side's own packs/ (and approved, on a build from before rule approval was removed), then `rerail start --packs …` answered as the agent lane asks. The
 // repository is a fresh git repository of a pinned real-code corpus, with a branch `switch` holding the replayed
 // session's edits (W5's branch switch). Every process runs on the pinned CPUs (taskset); the daemon inherits them.
 //
@@ -175,12 +175,16 @@ class Home {
     return join(this.dir, "packs-src", pack);
   }
 
-  /** `rerail packs add` from the home's copy of `pack`, then `rerail rules approve` of it; its version. */
+  /**
+   * `rerail packs add` from the home's copy of `pack`, then `rerail rules approve` of it where the side's build still has
+   * that command (a baseline from before rule approval was removed, whose pack would otherwise run in Log); its version.
+   */
   addPack(pack: string): string {
     const folder = this.packSource(pack);
     const added = this.cli(["packs", "add", folder]);
     if (added.status !== 0) throw new Error(`rerail packs add ${pack}: ${lastLine(added.stderr || added.stdout)}`);
     const manifest = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { name: string; version: string };
+    if (!existsSync(join(this.checkout, "src", "cli", "rule-approval-cli.ts"))) return manifest.version;
     const approved = this.cli(["rules", "approve", manifest.name]);
     if (approved.status !== 0) throw new Error(`rerail rules approve ${manifest.name}: ${lastLine(approved.stderr || approved.stdout)}`);
     return manifest.version;
@@ -642,6 +646,15 @@ function stepFile(settings: WaitsSettings): string {
   return file;
 }
 
+/** The installed pack holding `rule` and the rule's document there: packs-src/<pack>/rules/<rule>.rerail, or <rule>.json. */
+function installedRuleDocument(home: Home, rule: string): [string, string] {
+  for (const pack of readdirSync(join(home.dir, "packs-src"))) {
+    const document = [`${rule}.rerail`, `${rule}.json`].map((name) => join(home.packSource(pack), "rules", name)).find((path) => existsSync(path));
+    if (document !== undefined) return [pack, document];
+  }
+  throw new Error(`no installed pack holds rule ${rule}`);
+}
+
 /**
  * The step benchmarks' sequence (waits-steps.ts) in one shape, on a fresh home with the page cache dropped: each step,
  * then a repository scan (W5, its wall time and findings); a file edit is made as the agent's Write through the hooks
@@ -669,9 +682,7 @@ function stepsGroup(settings: WaitsSettings, side: WaitSide, rep: number, phase:
         const { verdict, late, unmatched, failure } = editVerdicts(home, [timing(file, pre, post)], since);
         out.push(measured("W1", scenario, { verdict_ms: unmatched > 0 ? [] : verdict }, { late: late[0] === 1, steered: post.steered }, null, failure ?? (unmatched > 0 ? "the edit had no finished check within 60 s" : null)));
       } else if (step === "rule") {
-        const pack = readdirSync(join(home.dir, "packs-src")).find((p) => existsSync(join(home.packSource(p), "rules", `${rule}.json`)));
-        if (pack === undefined) throw new Error(`no installed pack holds rule ${rule}`);
-        const document = join(home.packSource(pack), "rules", `${rule}.json`);
+        const [pack, document] = installedRuleDocument(home, rule);
         writeFileSync(document, editRuleDocument(readFileSync(document, "utf8")));
         const t0 = performance.now();
         home.addPack(pack);
@@ -801,7 +812,7 @@ export function waitsSection(out: string): WaitsSection | null {
       repos: { [s.repo.name]: { corpus: s.repo.corpus, packs: s.repo.packs, files: s.repo.files, sha256: s.repo.sha256 } },
     },
     method: [
-      `each side in its own fresh HOME, Rerail home and content store, set up through \`rerail packs add\`, \`rerail rules approve\` and \`rerail start --packs ${s.repo.packs.join(",")}\``,
+      `each side in its own fresh HOME, Rerail home and content store, set up through \`rerail packs add\` (then \`rerail rules approve\` on a build that has it) and \`rerail start --packs ${s.repo.packs.join(",")}\``,
       `entry points: the Claude Code hook (\`node dist/hosts/claude/claude-hook.js\`, one process per event), \`node dist/cli/cli.js\`, and the daemon they start; all on CPUs ${s.cpus}`,
       `single waits: median of ${s.runs} runs per side, interleaved; distributions: ${s.replays} replays per side pooled, p50 and p95 fail only when the bootstrap 95% CI of the ratio lies above the bar`,
       `confirmation: a failing scenario runs ${s.confirm} more repetitions (distributions: ${s.replays} more replays)`,

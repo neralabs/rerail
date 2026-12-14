@@ -1,0 +1,10 @@
+package main
+
+import (
+	"fmt"
+	. "strings"
+	_ "embed"
+	m "math"
+)
+
+import "os"

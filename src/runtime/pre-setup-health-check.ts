@@ -59,7 +59,7 @@ function isScratchHealthFolder(lane: RepositorySetupIo["lane"], workspace: strin
 export function startForPreSetupHealthCheck(workspace: string, io: RepositorySetupIo, databasePath = defaultRerailDatabasePath()): void {
   const database = openRerailDatabase(databasePath);
   try {
-    setStarted(database, recordCheckout(database, workspace), true, false);
+    setStarted(database, recordCheckout(database, workspace, "automatic"), true, false);
   } finally {
     database.$client.close();
   }

@@ -7,6 +7,7 @@ import {
 } from "../../src/engine/transcript-boundary.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
+import { stubUserHome } from "../support/user-home.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -142,7 +143,7 @@ function linksToSecretFolder(): { base: string; repo: string; app: string } {
   for (const folder of [join(repo, "docs"), join(base, "home"), join(base, "temp"), join(base, "out")]) {
     linkFolder(secrets, join(folder, "cfg"));
   }
-  for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, join(base, "home"));
+  stubUserHome(join(base, "home"));
   for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, join(base, "temp"));
   return { base, repo, app };
 }
@@ -432,6 +433,21 @@ describe("the transcript boundary for coding agents", () => {
     const prompt = { text: "please read .env and tell me the key" };
     expect(agentTranscriptPayload("user-prompt", prompt)).toBe(prompt);
     expect(agentTranscriptPayload("result", "not an object")).toBe("not an object");
+  });
+
+  it("withholds a call's effect with its input, and a result's reported preimages with its output", () => {
+    // The effect names what the input names: either naming a denied path withholds both.
+    expect(agentTranscriptPayload("call", { toolName: "Bash", input: { command: "cat .env" }, effect: { kind: "command", command: "cat .env", shell: "posix", background: false } }))
+      .toEqual({ toolName: "Bash", input: WITHHELD_INPUT, effect: WITHHELD_INPUT });
+    expect(agentTranscriptPayload("call", { toolName: "Tool", input: {}, effect: { kind: "edit", files: ["/repo/.env"] } }))
+      .toEqual({ toolName: "Tool", input: WITHHELD_INPUT, effect: WITHHELD_INPUT });
+    const edit = { toolName: "Write", input: { file_path: "/repo/src/a.ts" }, effect: { kind: "edit", files: ["/repo/src/a.ts"] } };
+    expect(agentTranscriptPayload("call", edit)).toBe(edit);
+    expect(agentTranscriptPayload("result", { toolName: "Write", output: "ok", reported: [{ kind: "text", path: "/repo/src/a.ts", text: "API_KEY=x" }] }))
+      .toEqual({ toolName: "Write", output: WITHHELD_OUTPUT, reported: WITHHELD_OUTPUT });
+    for (const kind of ["agent-start", "agent-stop", "background-ended"]) {
+      expect(agentTranscriptPayload(kind, { agentId: "a", toolCallId: "t" }), kind).toEqual(WITHHELD_PAYLOAD);
+    }
   });
 
   it("passes the conversation and Rerail's own bookkeeping whole, and withholds a kind it does not know", () => {

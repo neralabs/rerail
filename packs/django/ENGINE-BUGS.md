@@ -4,6 +4,8 @@ Found while running the `django-practice-*` rules over 32 open-source Django app
 (a release build of the engine at `91c2df8863`, 2026-11-14).
 Paths are relative to the repository root. Each section is self-contained: symptom, reproduction, where it is in the
 code, evidence, the workaround used, and a suggested fix. "Not confirmed" marks what was inferred and not proven.
+Three rules the sections name, enqueue-on-commit, get-handler-writes and get-or-create-needs-unique, left the pack on
+2026-11-30 and are candidates ([candidates/README.md](candidates/README.md)); the sections stay as they were written.
 
 The last column is each bug on main after the final-shape engine landed (2026-11-19): read from the code, and for 3, 4,
 7, 8 and 10 run as a probe rule with its own test (`rerail-engine test-rr`), and for 2, 6 and 9 measured with release

@@ -8,11 +8,16 @@ description: >-
   compiles cold; it never fails for want of it. The Actions cache is not used. cc-rs wraps its C and C++ compiler
   in RUSTC_WRAPPER when that is sccache, so CC and CXX stay as they are. Use it after the Rust toolchain's set-up and
   before the first cargo or napi command; the job needs `actions: read` to find main's store. Its post-job step prints
-  the hit statistics.
+  the hit statistics. On Windows it sets LINK to `-Brepro`, so a proc macro links to the same bytes in every build and
+  the crates using it hit.
 
   Upstream sccache caches what rustc does not link: libraries (rlib, staticlib) and C objects. A crate rustc links
   (the engine's cdylib with its thin LTO, proc macros, build scripts, test harnesses, binaries) compiles every time,
   and a build script runs every time. Incremental compiles are never cached, so CARGO_INCREMENTAL is 0.
+
+  The save step keeps only the objects the job read or wrote (`./.github/actions/rust-compile-cache/save`): a store
+  carried from run to run otherwise keeps every object any earlier run made until it reaches `size`, and each job
+  then downloads that whole store (4.3 GB) to read the fraction it needs.
 
 inputs:
   name:
@@ -52,6 +57,17 @@ runs:
 
     # The server would stop after 10 idle minutes and lose the job's statistics (a long link or test run is idle for
     # sccache), so it never stops.
+    #
+    # On Windows, link.exe writes the time of the link into every DLL it makes unless it is given `/Brepro`, which it
+    # reads from LINK before its command line. sccache keys a crate on the bytes of every `--extern` it is given, a
+    # proc macro's DLL among them, and a proc macro is linked anew in every build: every crate that uses one directly
+    # (each crate with napi-derive) missed in every Windows build. In release-cache.yml's run 47994137238, Windows x64
+    # (job 147233236566, 19 minutes) spent 45 to 85 s on each of rerail-rr, rerail-transducer and rerail-logic before
+    # the next crate started, where Linux x64 (job 147233236218, 4 minutes) started all of them within 2 s; the lean
+    # parsers, which use no proc macro, went by within a second on both. Its Windows store grew from 500 MB to 691 MB,
+    # its Linux one by 38 MB. It is spelled `-Brepro`, which link.exe takes as it takes `/Brepro`: Git Bash, which runs
+    # cargo in ci.yml's Windows jobs, rewrites an environment value starting with `/` into a Windows path, and link.exe
+    # then read `C:\Program Files\Git\Brepro` and failed (LNK1181, job 147572366264).
     - id: env
       name: Route compiles through sccache
       shell: bash
@@ -67,13 +83,18 @@ runs:
           echo "SCCACHE_CACHE_SIZE=$SIZE"
           echo "SCCACHE_IDLE_TIMEOUT=0"
           echo "CARGO_INCREMENTAL=0"
+          if [ "$RUNNER_OS" = Windows ]; then echo "LINK=-Brepro"; fi
         } >> "$GITHUB_ENV"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         echo "artifact=rust-compile-cache-$RUNNER_OS-$RUNNER_ARCH-$NAME" >> "$GITHUB_OUTPUT"
 
     # The newest unexpired artifact of that name from a push, schedule or dispatch on `ref` in this repository
     # (scripts/check/ci/trusted-artifact.mjs): a pull request whose head branch is named main is never read, so what
-    # its workflow uploads never reaches a release. Any failure leaves the store empty.
+    # its workflow uploads never reaches a release. The download gets 5 minutes: GitHub's artifact downloads ran 15 to 25
+    # minutes at times (main's Windows engine job in 741e8e5d2c, aed154016a and 4a3ad89f22), and a job that waits that
+    # long has no time left to compile. Any failure leaves the store empty. Then `<dir>.since` is touched: every object
+    # restored is no newer than it, and sccache sets an object's time when it reads or writes it, so the save step knows
+    # which objects this job used.
     - name: Start from the branch's store
       if: inputs.warm == 'true'
       shell: bash
@@ -85,11 +106,27 @@ runs:
       run: |
         read -r id _ <<< "$(node scripts/check/ci/trusted-artifact.mjs "$ARTIFACT" "$REF")" || true
         if [ -z "$id" ]; then echo "No store from $REF: compiling cold."; exit 0; fi
-        if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/sccache.zip" \
+        # curl sends the token to the API alone, not to the storage host the API redirects to.
+        started=$SECONDS
+        if curl -fsSL --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$RUNNER_TEMP/sccache.zip" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
           && { unzip -q -o "$RUNNER_TEMP/sccache.zip" -d "$DIR" || 7z x -y -o"$DIR" "$RUNNER_TEMP/sccache.zip" > /dev/null; }; then
-          echo "Store from $REF's artifact $id: $(du -sh "$DIR" | cut -f1)."
+          echo "Store from $REF's artifact $id: $(du -sh "$DIR" | cut -f1), in $((SECONDS - started)) s."
         else
-          echo "::warning::rust-compile-cache: $REF's store $id did not download; compiling cold."
+          echo "::warning::rust-compile-cache: $REF's store $id did not download in $((SECONDS - started)) s; compiling cold."
           rm -rf "$DIR" && mkdir -p "$DIR"
         fi
         rm -f "$RUNNER_TEMP/sccache.zip"
+        touch "$DIR.since"
+
+    # The server starts here, after the restore and outside every build. On Windows, a server a compile under
+    # `node scripts/build/release-engine.mjs` started was in the job object napi's Node.js puts cargo in, which ends
+    # every process in it when napi exits: the server was gone before any later step read its statistics
+    # (`Compile requests 0`, after a new server's 2 s start, in job 147233236566's save step and in package.yml's job
+    # 147531614915), and the objects it had not finished writing were lost. ci.yml's Windows tests, whose cargo no
+    # Node.js starts, kept theirs (90.87 % hits, job 145365184961). The server started here serves every later step; one
+    # that does not start leaves the first compile to start its own, as before.
+    - name: Start the sccache server
+      shell: bash
+      run: |
+        sccache --start-server || echo "::warning::rust-compile-cache: the sccache server did not start here; the first compile starts one."

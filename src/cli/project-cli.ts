@@ -1,5 +1,5 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
-import { renameWithRetrySync, replaceFileSync } from "../engine/file-replace.js";
+import { placeFileSync, replaceFileSync } from "../engine/file-replace.js";
 import { dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -14,6 +14,7 @@ import { SqliteSessionReader } from "../runtime/session-store.js";
 import { parseJsonWithoutDuplicateKeys } from "../engine/json-duplicate-keys.js";
 import { listRepositories, lookupCheckout, repositoryHistoryIds } from "../engine/catalog/repository-registry.js";
 import { defaultRulesDumpPath, exportRulesDump, importRulesDump } from "../engine/catalog/rule-bootstrap.js";
+import { recordEveryRepositoryRules } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { agentRunsText, agentSession } from "../engine/agent-session.js";
 
 /** Where `rerail update` leaves a consistent copy of the Rerail database before it switches versions. */
@@ -104,8 +105,12 @@ export async function updateWithSnapshot(
 }
 
 /**
- * After a version change, the copy `staged` before it becomes `rerail.sqlite.pre-update`. With no copy, or one that
- * cannot be kept, the last one is removed: it is not the database as it was before this change.
+ * After a version change, the copy `staged` before it becomes `rerail.sqlite.pre-update`. SQLite has synced it already:
+ * `VACUUM INTO` commits its copy at the source's sync level, and the read-only source `stageSnapshot` opens keeps
+ * SQLite's default, which syncs. It goes in through {@link placeFileSync} all the same, the one function that puts a
+ * file another writer made in place, so the check's `file-place` row holds here too; that costs one more sync of the
+ * copy, and a sync that fails there leaves the copy to go in as SQLite synced it. With no copy, or one that cannot be
+ * kept, the last one is removed: it is not the database as it was before this change.
  */
 function keepSnapshot(staged: string | undefined, databasePath: string): void {
   if (staged === undefined) {
@@ -114,9 +119,8 @@ function keepSnapshot(staged: string | undefined, databasePath: string): void {
   }
   const target = preUpdateSnapshotPath(databasePath);
   try {
-    renameWithRetrySync(staged, target);
+    placeFileSync(staged, target);
   } catch (error) {
-    removeQuietly(staged);
     process.stderr.write(`rerail: could not keep the copy of ${databasePath} taken before the update: ${(error as Error).message}\n`);
     discardSnapshot(databasePath);
     return;
@@ -125,10 +129,28 @@ function keepSnapshot(staged: string | undefined, databasePath: string): void {
 }
 
 /**
- * `rerail rules export|import`: the library and every repository's configuration, as a rules dump. `import --approve`
- * approves each imported rule as it is imported (`rule-approval.ts`): the person's own dump, so never pre-approved.
- * Importing is a person's: it replaces rules created by you, approved ones included, so a coding agent's session
- * (`agent-session.ts`) is refused.
+ * Read a UTF-8 file passed on the command line, turning common filesystem failures into messages in Rerail's own
+ * words (naming `file` and `expected`, what to pass) instead of Node's raw `ENOENT` / `EISDIR` / `EACCES` text.
+ */
+export function readCliFile(file: string, expected: string): string {
+  try {
+    return readFileSync(resolve(file), "utf8");
+  } catch (error) {
+    throw new Error(cliFileReadError(file, error, expected));
+  }
+}
+
+function cliFileReadError(file: string, error: unknown, expected: string): string {
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  if (code === "ENOENT" || code === "ENOTDIR") return `${file} does not exist; pass ${expected}`;
+  if (code === "EISDIR") return `${file} is a directory, not a file; pass ${expected}`;
+  if (code === "EACCES" || code === "EPERM") return `${file} cannot be read: permission denied`;
+  return `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+/**
+ * `rerail rules export|import`: the library and every repository's configuration, as a rules dump. Importing is a
+ * person's: it replaces rules created by you, so a coding agent's session (`agent-session.ts`) is refused.
  */
 export function runRulesCommand(
   args: readonly string[],
@@ -149,7 +171,10 @@ export function runRulesCommand(
     const output = rawOutput === undefined ? defaultRulesDumpPath(database) : resolve(rawOutput);
     const db = openRerailDatabase(database);
     let dump;
+    let leftOut;
     try {
+      // The rules in each accepted main checkout's `.rerail/rules/` as they are now, committed or not, go in the dump.
+      leftOut = recordEveryRepositoryRules(db, loadRuleCatalog());
       dump = exportRulesDump(db);
     } finally {
       db.$client.close();
@@ -157,30 +182,43 @@ export function runRulesCommand(
     mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
     replaceFileSync(output, `${JSON.stringify(dump, null, 2)}\n`, { mode: 0o600 });
     stdout.write(`Exported ${dump.library.length} rules created by you and ${dump.repositories.length} repositories from ${database} to ${output}\n`);
+    const own = dump.repositories.reduce((count, repository) => count + (repository.rules?.length ?? 0), 0);
+    if (own > 0) stdout.write(`Exported ${own} ${plural(own, "rule")} from repositories' .rerail/rules\n`);
+    for (const file of leftOut) stdout.write(`Left out ${file.path}: ${file.reason}\n`);
     return 0;
   }
   if (action === "import") {
     const session = agentSession(env);
-    if (session !== undefined) throw new Error(`${agentRunsText("rules import", session)}: it replaces your rules, approved ones included. Run it in a terminal of your own.`);
+    if (session !== undefined) throw new Error(`${agentRunsText("rules import", session)}: it replaces your rules. Run it in a terminal of your own.`);
     const file = args[1];
     if (file === undefined || file.startsWith("--")) throw new Error(`rules import needs a dump file\n\n${usage()}`);
-    const { flags } = parseArguments(args.slice(2), { flags: ["--approve"], options: [] }, argument => `Unknown rules import option: ${argument}\n\n${usage()}`);
+    const parsed = parseArguments(args.slice(2), { flags: ["--replace"], options: [] }, argument => `Unknown rules import option: ${argument}\n\n${usage()}`);
+    const replace = parsed.flags.has("--replace");
     const source = resolve(file);
-    const value = parseJsonWithoutDuplicateKeys(readFileSync(source, "utf8"), source);
+    const value = parseJsonWithoutDuplicateKeys(readCliFile(file, "a rules dump file from rerail rules export"), source);
     const db = openRerailDatabase(database);
+    let refusedCount = 0;
     try {
-      const report = importRulesDump(db, loadRuleCatalog(), value, { approve: flags.has("--approve") });
+      const report = importRulesDump(db, loadRuleCatalog(), value, { replace });
       stdout.write(`Imported ${report.library} rules created by you and ${report.repositories} repositories from ${source} into ${database}\n`);
-      if (report.onBlock.length > 0) stdout.write(`On Block: ${report.onBlock.join(", ")}. ${BLOCK_STEERS_NOTE}\n`);
-      for (const id of report.approved) stdout.write(`● Approved ${id}: it runs in the mode it is set to from the next edit.\n`);
-      const waiting = report.waiting.length;
-      if (waiting > 0) {
-        stdout.write(`${waiting} imported ${plural(waiting, "rule")} ${waiting === 1 ? "runs" : "run"} in Log until a person approves ${waiting === 1 ? "it" : "them"}: rerail rules approve\n`);
+      for (const rule of report.repositoryRules.written) {
+        stdout.write(rule.files.length === 0
+          ? `${rule.ruleId}: already in ${rule.repositoryKey}'s .rerail/rules\n`
+          : `${rule.ruleId}: wrote ${rule.files.join(", ")}\n`);
       }
+      for (const rule of report.repositoryRules.keptExisting) {
+        stdout.write(`${rule.ruleId}: kept existing ${rule.files.join(", ")} (pass --replace to overwrite)\n`);
+      }
+      for (const rule of report.repositoryRules.onThisComputer) {
+        stdout.write(`${rule.ruleId}: kept on this computer for ${rule.repositoryKey}, which has no main checkout here; \`rerail rules move\` there moves it into .rerail/rules\n`);
+      }
+      for (const rule of report.repositoryRules.refused) stdout.write(`${rule.ruleId}: not written for ${rule.repositoryKey}: ${rule.reason}\n`);
+      refusedCount = report.repositoryRules.refused.length;
+      if (report.onBlock.length > 0) stdout.write(`On Block: ${report.onBlock.join(", ")}. ${BLOCK_STEERS_NOTE}\n`);
     } finally {
       db.$client.close();
     }
-    return 0;
+    return refusedCount > 0 ? 1 : 0;
   }
   throw new Error(`Unknown rules action: ${action ?? "(none)"}\n\n${usage()}`);
 }

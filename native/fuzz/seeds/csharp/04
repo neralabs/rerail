@@ -1,0 +1,4 @@
+enum E : byte { A, B = 2, }
+record R(int A, string B) : S(A);
+struct S { public static S operator +(S a, S b) => a; public static implicit operator int(S s) => 0; }
+interface I { void F(); int this[int i] { get; } event System.Action E; }

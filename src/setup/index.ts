@@ -17,7 +17,7 @@ export {
 } from "./updater.js";
 export { UPDATE_CHECK_FILE } from "./update-check.js";
 export { codingAgentHome, codingAgentStates, registrationRoot, SEEN_AGENTS_FILE } from "./coding-agents.js";
-export { CLAUDE_HOOK_EVENTS, registerHarnesses } from "./harness-registration.js";
+export { CLAUDE_HOOK_EVENTS, CURSOR_HOOK_EVENTS, registerHarnesses } from "./harness-registration.js";
 export { missingClaudeHookScripts } from "./registered-hooks.js";
 export { LAUNCHER_PATH_FILE, launcherPathMarker } from "./shell-path.js";
 export { type Harness } from "./harness-registration.js";
@@ -29,7 +29,10 @@ export {
   installPackVersions,
   newerPackVersions,
   npmPackStore,
+  PACK_DISCOVERY_FETCH_TIMEOUT_MS,
+  PACK_DISCOVERY_PROBE_TIMEOUT_MS,
   PACK_FALLBACK_TAG,
+  PACK_INSTALL_TIMEOUT_MS,
   packsLeftOutByCore,
   parsePackVersions,
   updatePacks,

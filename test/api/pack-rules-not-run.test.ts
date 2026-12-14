@@ -116,7 +116,8 @@ describe("an installed pack's rule this Rerail no longer runs", () => {
         expect(activity[RULE]).toMatchObject({ measured: false, inactive: INACTIVE });
       }
 
-      // The count set-up and `rerail start` say is the one the session note says: the compiled rules.
+      // The count set-up and `rerail start` say is the one the session note says: the rules the catalog built, JSON
+      // and `.rerail`.
       const running = rules.filter(entry => entry.on && entry.inactive === undefined).length;
       const database = openRerailDatabase(databasePath);
       try {
@@ -130,7 +131,7 @@ describe("an installed pack's rule this Rerail no longer runs", () => {
       }
       const catalogs = new CheckoutCatalogs(databasePath);
       try {
-        expect(catalogs.catalog(checkout).snapshot().codeRules).toHaveLength(running);
+        expect(catalogs.catalog(checkout).status.ruleCount).toBe(running);
       } finally {
         catalogs.close();
       }

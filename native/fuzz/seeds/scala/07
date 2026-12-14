@@ -1,0 +1,13 @@
+object A {
+  val x = () => 1
+  f(() => g(1))
+  self.f(1)
+}
+trait B { self: C =>
+  def f = 1
+}
+trait D { this: E with F =>
+}
+class G { g =>
+  val a = 1
+}

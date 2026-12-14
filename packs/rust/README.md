@@ -9,7 +9,7 @@ This pack follows the [pack structure and validation contract](../../docs/pack-f
 | Path | What |
 |---|---|
 | `pack.json` | The pack (`rerail.rule-pack/v1`): its match definition, and each shipped rule's document, title, group and whether it is on |
-| `rules/` | The code-rule documents (`rerail.policy/v1`) of the ports that pass the conformance check |
+| `rules/` | The rules of the ports that pass the conformance check, written in `.rerail`, one `<id>.rerail` per rule; the JSON rules they replaced are kept, for the translation suite, in `docs/rule-syntax/packs/rust/originals/` |
 | `candidates/rules/` | The code-rule documents of the other ports, scored and judged but never shipped |
 | `candidates/README.md` | What each candidate is waiting on and its rule details; not published |
 | `conformance.json` | Each ported lint's upstream tool and rule, how findings compare, and the capabilities it exercises; the pinned Clippy tool |

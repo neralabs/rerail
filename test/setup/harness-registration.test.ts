@@ -30,7 +30,7 @@ import {
 import { MANAGED_SKILL_MARKER, RERAIL_COMMANDS, readRepoQuestion, renderQuestion } from "../../src/harness/index.js";
 import { runInstallCommand, setupAnswerCommand } from "../../src/cli/index.js";
 import { ManagedUpdater } from "../../src/setup/updater.js";
-import { pinnedNodePath } from "../../src/setup/node-path.js";
+import { pinnedNodePath } from "../../src/engine/index.js";
 import { stubUserHome } from "../support/user-home.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -276,6 +276,8 @@ describe("Claude Code settings.json", () => {
         "SessionStart",
         "Stop",
         "StopFailure",
+        "SubagentStart",
+        "SubagentStop",
         "UserPromptSubmit",
       ].sort(),
     );
@@ -898,7 +900,7 @@ describe("Claude Code settings.json", () => {
   /** `foreign`'s hooks, then one group per Claude Code event that runs `entry`, laid out as 0.1.3 and later write them. */
   function hooksWith(entry: unknown): Record<string, unknown[]> {
     const tools = ["PreToolUse", "PostToolUse", "PostToolUseFailure"];
-    const events = ["SessionStart", "SessionEnd", "UserPromptSubmit", "MessageDisplay", ...tools, "Stop", "StopFailure"];
+    const events = ["SessionStart", "SessionEnd", "UserPromptSubmit", "MessageDisplay", ...tools, "Stop", "StopFailure", "SubagentStart", "SubagentStop"];
     const theirs: Record<string, unknown[]> = foreign.hooks;
     const ours = (event: string) => (tools.includes(event) ? { matcher: "", hooks: [entry] } : { hooks: [entry] });
     return Object.fromEntries(events.map(event => [event, [...(theirs[event] ?? []), ours(event)]]));
@@ -1605,9 +1607,9 @@ describe("Claude Code commands", () => {
       const text = await readFile(join(directory, file), "utf8");
       // Enumerated per invocation: no command may run `daemon`, `mcp-bridge` or anything else the launcher offers.
       expect(text).not.toContain(`Bash(${command} *)`);
-      // `rules import --approve` approves every rule of a dump, and approving is the person's: no grant reaches it.
+      // `rules import` replaces the person's rules, and is theirs: no grant reaches it.
       const allowed = [...(text.match(/^allowed-tools: (.*)$/mu)?.[1] ?? "").matchAll(/Bash\((.*?)\)(?:, |$)/gu)].map(match => match[1]!);
-      for (const line of [`${command} rules import rules.json`, `${command} rules import rules.json --approve`]) {
+      for (const line of [`${command} rules import rules.json`]) {
         expect(allowed.filter(pattern => pattern.endsWith(" *") ? line.startsWith(pattern.slice(0, -1)) : line === pattern)).toEqual([]);
       }
     }
@@ -1629,26 +1631,30 @@ describe("Claude Code commands", () => {
     expect(start).not.toContain("recommended rule packs");
     const manage = await read("rerail-manage");
     expect(manage).toContain(`allowed-tools: Bash(${command} manage --print), Bash(${command} manage)\n`);
-    expect(manage).toContain(`Under Orca (\`ORCA_TAB_ID\` set): run \`${command} manage\`.`);
-    // The URL the agent reads carries no access capability: it is never handed on as the link to the dashboard.
-    expect(manage).toContain("Say where it opened, without the URL");
+    // One `manage` for every case: the daemon opens the page, as an Orca tab under Orca, else in the desktop browser.
+    expect(manage).toContain(`\n${command} manage\n`);
+    expect(manage).toContain("Under Orca (`ORCA_TAB_ID` set) the page opens as a tab in the Orca window, else in the desktop browser.");
+    // The command's own words, whether the page opened or not; the URL it prints carries no access code.
+    expect(manage).toContain("Relay exactly what that command printed, word for word");
     expect(manage).toContain("For another browser, run `rerail manage` in a terminal.");
     const create = await read("rerail-create");
     expect(create).toContain(
       `allowed-tools: Bash(${command} rules evidence *), Bash(${command} rules show *), Bash(${command} rules test *), Bash(${command} rules add *)\n`,
     );
-    // Approving a rule is the person's: Claude Code asks them before the agent runs it.
-    expect(create).not.toMatch(/allowed-tools:.*rules approve/u);
     expect(create).toContain("\"$ARGUMENTS\"");
     expect(create).toContain(`Read ${root}/skills/rerail-create/SKILL.md and follow it.`);
     // The removal is never pre-approved: Claude Code asks the person before it runs.
     const uninstall = await read("rerail-uninstall");
-    expect(uninstall).toContain(`allowed-tools: Bash(${command} install --remove --dry-run), Bash(${command} install --remove --delete-data --dry-run), Bash(${command} stop)\n`);
-    expect(uninstall).toContain(`\n${command} install --remove\n`);
+    expect(uninstall).toContain(`allowed-tools: Bash(${command} install --remove --keep-data --dry-run), Bash(${command} install --remove --delete-data --dry-run)\n`);
+    // Each answer runs with its own flag, so the removal never falls back on a default the person did not pick.
+    expect(uninstall).toContain(`\n${command} install --remove --keep-data\n`);
     expect(uninstall).toContain(`\n${command} install --remove --delete-data\n`);
-    expect(uninstall).toContain("Remove Rerail from this computer?\n\n  Removes   /rerail commands, hooks and the status line\n");
-    expect(uninstall).toContain("  2. Remove and delete everything cannot be undone; also deletes:\n");
-    expect(uninstall).toContain("  3. Only stop it in this repo    Rerail stays everywhere else\n");
+    expect(uninstall).not.toContain(`\n${command} install --remove\n`);
+    expect(uninstall).toContain("Uninstall Rerail from this computer?\n\n  Removes   /rerail commands, hooks and the status line\n");
+    expect(uninstall).toContain("Your data is the rules kept on this computer, the history and the settings, in <Rerail home>.\n");
+    expect(uninstall).toContain("  1. Uninstall and keep my data\n     it stays in <Rerail home>; set Rerail up again to get it back\n");
+    expect(uninstall).toContain("  2. Remove everything\n     deletes it too; this cannot be undone; it deletes:\n");
+    expect(uninstall).toContain("Do not choose for them.");
     expect(uninstall).toContain("  Restart your coding agents to finish.\n");
     const showMe = await read("rerail-show-me");
     expect(showMe).toContain(`allowed-tools: Bash(${command} show-me --json), Bash(${command} show-me --cleanup)\n`);
@@ -1748,13 +1754,12 @@ describe("Claude Code commands", () => {
     const cursorStart = await readFile(join(home, ".cursor", "commands", "rerail-start.md"), "utf8");
     const claudeStart = await readFile(join(home, ".claude", "commands", "rerail-start.md"), "utf8");
     expect(codexManage).toContain(`${powershell} manage`);
-    expect(codexManage).toContain("After its output, add: The URL shows the dashboard only in a browser already connected to Rerail.");
+    expect(codexManage).toContain("After its output, add: The URL shows the dashboard only in a browser connected to Rerail since its daemon last started.");
     expect(cursorStart).toContain(`${powershell} start --relay --powershell`);
     expect(claudeStart).toContain(`'${nodePath}' '${cli}' start --relay\n`);
     expect(claudeStart).not.toContain("--powershell");
     const codexShowMe = await readFile(join(home, ".codex", "skills", "rerail-show-me", "SKILL.md"), "utf8");
-    expect(codexShowMe).not.toContain("<<'EOF'");
-    expect(codexShowMe).toContain("Set-Content -NoNewline -LiteralPath '<file>' -Value @'");
+    expect(codexShowMe).toContain(`${powershell} show-me --json`);
   });
 
   it("writes Claude Code's Windows commands with words Git Bash reads as they are: a `$`, a backtick, a UNC path", async () => {
@@ -1992,7 +1997,7 @@ describe("Codex hooks.json", () => {
 
   it("asks to trust the hook only when registration changes Codex's hooks", async () => {
     const { home, root, nodePath } = await fixture();
-    const trust = expect.stringContaining("run /hooks to trust the rerail hook");
+    const trust = expect.stringContaining("trust the rerail hooks in the Codex app's Settings > Hooks");
     expect((await registerHarnesses({ root, home, nodePath, harnesses: ["codex"] })).notes).toContainEqual(trust);
     await removeFolder(join(home, ".codex", "skills", "rerail-show-me"));
     const again = await registerHarnesses({ root, home, nodePath, harnesses: ["codex"] });
@@ -2158,8 +2163,8 @@ describe("Codex Rerail skills", () => {
       expect(text).toContain(`---\nname: ${name}\ndescription: ${description}.\n---\n`);
       expect(text).toContain("require_escalated");
     }
-    // Codex's hooks see a shell write, not apply_patch, so its demo writes the file with one shell command.
-    expect(await readFile(skillPath(options.home, "rerail-show-me"), "utf8")).toContain("with one shell command");
+    // Codex's hooks show its apply_patch, so its demo writes the file with it.
+    expect(await readFile(skillPath(options.home, "rerail-show-me"), "utf8")).toContain("with your file edit or write tool");
     expect(await readFile(path, "utf8")).toContain(`\n${options.nodePath} ${join(options.root, "dist", "cli", "cli.js")} session\n`);
     await registerHarnesses({ ...options, harnesses: ["codex"] });
     expect(await backups(path)).toEqual([]);
@@ -2339,7 +2344,9 @@ describe("Cursor hooks.json", () => {
     }
     expect(await readFile(join(directory, "rerail.md"), "utf8")).toContain(`\n${command} session cursor\n`);
     const manage = await readFile(join(directory, "rerail-manage.md"), "utf8");
-    expect(manage).toContain("Cursor with a built-in browser tool");
+    // The daemon opens the page with the code a browser needs; a built-in browser given the URL alone gets the access page.
+    expect(manage).toContain(`\n${command} manage\n`);
+    expect(manage).toContain("Do not open the URL in a built-in browser");
     expect(manage).not.toContain("Orca");
 
     await unregisterHarnesses({ root, home, nodePath, harnesses: ["cursor"] });

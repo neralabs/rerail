@@ -15,13 +15,14 @@ broken app (`rename-as-drop-and-add`, `dropped-column-still-used`). Every one re
 `dropped-column-still-used`, which reads `schema.prisma`, Drizzle `pgTable` declarations and raw SQL in the app's
 TypeScript to find a dropped column's live uses.
 
-Each keeps its rule in `rules/<id>.rerail` and its cases in `cases/<id>/` here. The engine reads an `#include` only
-beside the including file, so `rules/lib/postgres-migrations.rerail` here is a copy of the pack's library
-(`../../rules/lib/postgres-migrations.rerail`), kept identical to it. The tests read the shared `../../cases/_git/`
-(the one-commit `.git`) and `../../cases/_other-databases/` beside the shipped rules' cases. Run one with `rerail
-rules test candidates/rules/<id>.rerail`. To ship one, add its entry back to `pack.json`, move its file and cases back
-to `rules/` and `cases/` (its shared fixtures back to `../cases/`), and move its details to the README; delete the
-copy of the library once no candidate is left.
+Each keeps its rule in `rules/<id>.rerail` here; its cases are pack test data in S3 beside the shipped rules', in
+`../upstream/postgres-migrations-practice/authored/<name>/` (`npm run fixtures:pull -- --pack postgres-migrations`). The
+engine reads an `#include` only beside the including file, so `rules/lib/postgres-migrations.rerail` here is a copy of
+the pack's library (`../../rules/lib/postgres-migrations.rerail`), kept identical to it. The tests read the shared
+`authored/_git/` (the one-commit `.git`) and `authored/_other-databases/` there too. Run one with `rerail rules test
+candidates/rules/<id>.rerail`. To ship one, add its entry back to `pack.json`, move its file back to `rules/` (its
+fixture paths from `../../upstream/` to `../upstream/`), and move its details to the README; delete the copy of the
+library once no candidate is left.
 
 Columns: the three test sets (no Git base, every candidate on; a test set a candidate was fixed against is marked so);
 the 8 held-out apps of the generalization pass (the nine SQL rules, no Git base); and the corpus runs the

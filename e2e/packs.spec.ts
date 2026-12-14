@@ -180,12 +180,12 @@ test.describe("rule pack pages and the catalog over mature", () => {
     await page.goto(url);
 
     const group = (title: string) => page.locator("#content .groups > .ghead.grp", { hasText: title }).locator("xpath=following-sibling::div[1]");
-    const django = group("Other rule packs").locator(".prow2.pub").filter({ has: page.locator("b", { hasText: /^Django$/u }) });
+    const django = group("Other rule packs").locator(".pcard.pub").filter({ has: page.locator("b", { hasText: /^Django$/u }) });
     await expect(django.locator(".pstate")).toHaveText("v0.2.0Not installed");
     await expect(django).toContainText("25 rules");
     await expect(django).toContainText("Install it with rerail packs add django@0.2.0, then add it here.");
     await expect(django.getByRole("button", { name: "Copy command" })).toHaveAttribute("data-i", "rerail packs add django@0.2.0");
-    const react = group("Suggested for").locator(".prow2.pub").filter({ has: page.locator("b", { hasText: /^React$/u }) });
+    const react = group("Suggested for").locator(".pcard.pub").filter({ has: page.locator("b", { hasText: /^React$/u }) });
     await expect(react.locator(".whybox")).toContainText("matches the react dependency in package.json");
     // Not installed, so no sheet: its rules are read once it is.
     await react.locator("b", { hasText: /^React$/u }).click();
@@ -194,7 +194,7 @@ test.describe("rule pack pages and the catalog over mature", () => {
     answer = { repositoryKey: "unused", checkoutPath: "/unused", readAt: null, unread: "could not reach the npm registry (ENOTFOUND)", packs: [] };
     await page.reload();
     await expect(page.locator("#content .pubnote")).toHaveText("Couldn’t read the other rule packs published on npm. Could not reach the npm registry (ENOTFOUND).");
-    await expect(page.locator("#content .prow2.pub")).toHaveCount(0);
+    await expect(page.locator("#content .pcard.pub")).toHaveCount(0);
 
     // A read that failed is tried again on the next visit.
     answer = read;
@@ -207,6 +207,8 @@ test.describe("rule pack pages and the catalog over mature", () => {
   test("a catalog row asks on a line of its own, then reads Removed with Undo until the page is left", async ({ page, rerail }) => {
     const url = await rerail.dashboard("mature", { hash: "packs" });
     await page.goto(url);
+    // The catalog opens as cards; this is its list, which the page keeps until it is reloaded.
+    await page.locator('#content .viewctl [data-i="list"]').click();
     const row = page.locator("#content .prow2").filter({ has: page.locator("b", { hasText: /^Python$/u }) });
     await row.getByRole("button", { name: "Add pack" }).click();
     await expect.poll(async () => (await packRulesAt(rerail, url, "python")).length).toBeGreaterThan(0);
@@ -229,6 +231,38 @@ test.describe("rule pack pages and the catalog over mature", () => {
     await page.locator('#sidenav [data-i="overview"]').click();
     await page.locator('#sidenav [data-i="packs"]').click();
     await expect(row.getByRole("button", { name: "Add pack" })).toBeVisible();
+  });
+
+  test("pack sheet waits for a held /api/repository/rules reply before showing Add pack or Start on, then updates to Remove pack (#1526)", async ({ page, rerail }) => {
+    const packsUrl = await rerail.dashboard("mature", { hash: "packs" });
+    const rulesGate = Promise.withResolvers<void>();
+    const rulesHeld = Promise.withResolvers<void>();
+    const packsDone = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === "/api/repository/rules", async route => {
+      rulesHeld.resolve();
+      await rulesGate.promise;
+      await route.continue().catch(() => undefined);
+    });
+    await page.route(url => url.pathname === "/api/rule-packs", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response });
+      packsDone.resolve();
+    });
+    await page.goto(packsUrl);
+    await Promise.all([packsDone.promise, rulesHeld.promise]);
+    await page.locator("#navToggle").click();
+    const tsCard = page.locator("#content [data-act=viewpack]").filter({ has: page.locator("b", { hasText: /^TypeScript$/u }) });
+    await expect(tsCard).toBeVisible();
+    await expect(page.locator("#content").getByRole("button", { name: "Add pack" })).toHaveCount(0);
+    await tsCard.click();
+    const sheet = page.locator("#panel");
+    await expect(sheet.getByRole("heading", { name: "TypeScript" })).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Add pack" })).toHaveCount(0);
+    await expect(sheet).not.toContainText("On as soon as the pack is added.");
+
+    rulesGate.resolve();
+    await expect(sheet.getByRole("button", { name: "Remove pack" })).toBeVisible();
+    await page.locator("#navToggle").click();
   });
 });
 
@@ -274,7 +308,7 @@ test("multi-repo: switching repository while the published packs are read asks a
   await pill.click();
   await page.locator(`#repolayer .repomenu [role="option"][data-i="${billing.repositoryKey}"]`).click();
   await page.locator('#sidenav [data-i="packs"]').click();
-  await expect(page.locator("#content .prow2.pub").filter({ has: page.locator("b", { hasText: /^Django$/u }) })).toBeVisible();
+  await expect(page.locator("#content .pcard.pub").filter({ has: page.locator("b", { hasText: /^Django$/u }) })).toBeVisible();
   await expect(page.locator("#content .pubnote")).toHaveCount(0);
   release();
 });

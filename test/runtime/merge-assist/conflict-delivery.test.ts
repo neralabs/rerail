@@ -210,7 +210,10 @@ describe("conflict delivery", { timeout: 60_000 }, () => {
       try {
         const deliveries = [...await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "claude-code", sessionId, cwd: ws.repo } })];
         const file = join(ws.repo, FILE);
-        deliveries.push(...await runtime.ingest({ kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Write", input: { file_path: file, content: body("retry", { 23: "  const retry23 = \"mine\";" }) } }));
+        deliveries.push(...await runtime.ingest({
+          kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Write",
+          input: { file_path: file, content: body("retry", { 23: "  const retry23 = \"mine\";" }) }, effect: { kind: "edit", files: [file] },
+        }));
         writeFiles(ws.repo, { [FILE]: body("retry", { 23: "  const retry23 = \"mine\";" }) });
         deliveries.push(...await runtime.ingest({ kind: "result", eventId: "edited", sessionId, toolCallId: "1", toolName: "Write", output: "ok" }));
         deliveries.push(...await runtime.ingest({ kind: "user-prompt", eventId: "next", sessionId, text: "Go on." }));
@@ -282,7 +285,10 @@ describe("conflict delivery", { timeout: 60_000 }, () => {
       await vi.waitFor(async () => expect((await service.status(ws.repo)).lastScan).not.toBeNull(), { timeout: 20_000, interval: 100 });
       expect((await service.status(ws.repo)).conflicts).toEqual([]);
       const edit = async (): Promise<AdapterDelivery[]> => {
-        await runtime.ingest({ kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Edit", input: { file_path: join(ws.repo, FILE), old_string: "22;", new_string: "\"mine\";" } });
+        await runtime.ingest({
+          kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Edit",
+          input: { file_path: join(ws.repo, FILE), old_string: "22;", new_string: "\"mine\";" }, effect: { kind: "edit", files: [join(ws.repo, FILE)] },
+        });
         writeFiles(ws.repo, { [FILE]: body("retry", { 22: "  const retry22 = \"mine\";" }) });
         return [...await runtime.ingest({ kind: "result", eventId: "edited", sessionId, toolCallId: "1", toolName: "Edit", output: "ok" })];
       };
@@ -330,12 +336,11 @@ describe("conflict delivery", { timeout: 60_000 }, () => {
     });
 
     it("answers the edit's result within the session's bound on Merge Assist, though the command still holds the note", async () => {
-      const { ws, service, runtime, hook, sessionId, edit } = await editSession("held", { noteWaitMs: ROOMY, mergeAssistWaitMs: 200 });
+      // `noteWaitMs` exceeds the 60 s describe timeout so waiting on the note bound instead of `mergeAssistWaitMs` fails the test.
+      const { ws, service, runtime, hook, sessionId, edit } = await editSession("held", { noteWaitMs: 120_000, mergeAssistWaitMs: 200 });
       try {
-        const started = performance.now();
+        // The command answers only once released below: the edit's result returned before it answered.
         const deliveries = await edit();
-        // Far below the command's own bound: the result did not wait for it.
-        expect(performance.now() - started).toBeLessThan(2_500);
         expect(overlapNotes(deliveries)).toEqual([]);
         expect(hook.steps()).not.toContain("answer detected");
         // Once the command answers, the note and the hook's note go out together at the next boundary.

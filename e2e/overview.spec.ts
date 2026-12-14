@@ -8,14 +8,16 @@ const topRows = (page: Page) => content(page).locator(".ovtop .row");
 const recentRows = (page: Page) => content(page).locator(".ovrecent .sesrow");
 
 /**
- * The mature scenario's figures per range, as GET /api/rules/activity measures them at SEED_NOW (e2e harness). Steered
- * leaves out the open session's declined steer, which every range holds.
+ * The mature scenario's figures per range, as GET /api/rules/activity measures them at SEED_NOW (e2e harness): the
+ * steers that reached an agent (events, as the status lines count them) and the violations they were for, the open
+ * session's declined one included. One steer covers every violation of its rule one check found, so a range can hold
+ * fewer steers than steered violations (decision 0793).
  */
 const MATURE = [
-  { days: 0, steered: 13, total: 21, sessions: 4 },
-  { days: 7, steered: 30, total: 53, sessions: 12 },
-  { days: 30, steered: 41, total: 97, sessions: 27 },
-  { days: 9999, steered: 44, total: 106, sessions: 30 },
+  { days: 0, steers: 13, violations: 14, sessions: 4 },
+  { days: 7, steers: 29, violations: 31, sessions: 12 },
+  { days: 30, steers: 38, violations: 42, sessions: 27 },
+  { days: 9999, steers: 41, violations: 45, sessions: 30 },
 ];
 
 const sinceOf = (days: number) => (days === 0 ? Date.UTC(2026, 9, 22) : days === 9999 ? 0 : SEED_NOW - days * DAY);
@@ -27,14 +29,14 @@ async function api<T>(rerail: RerailScenarios, url: string, path: string): Promi
 }
 
 test.describe("mature", () => {
-  test("tiles follow the range: steered of all violations, sessions with violations", async ({ page, rerail }) => {
+  test("tiles follow the range: steers for the violations they were for, sessions with violations", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature"));
 
-    for (const { days, steered, total, sessions } of MATURE) {
+    for (const { days, steers, violations, sessions } of MATURE) {
       await rangeButton(page, days).click();
       await expect(rangeButton(page, days)).toHaveAttribute("aria-pressed", "true");
-      await expect(tileValue(page, "steered")).toHaveText(`${steered} of ${total}`);
-      // Every mature session logs a violation.
+      await expect(tileValue(page, "steered")).toHaveText(`${steers} for ${violations} violations`);
+      // Every mature session has a violation.
       await expect(tileValue(page, "sessions")).toHaveText(`${sessions} of ${sessions}`);
     }
     await expect(content(page).locator(".welcome")).toHaveCount(0);
@@ -42,35 +44,40 @@ test.describe("mature", () => {
 
   test("tiles land on the list that produced their number", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature"));
-    await expect(tileValue(page, "steered")).toHaveText("30 of 53");
+    await expect(tileValue(page, "steered")).toHaveText("29 for 31 violations");
 
-    // Violations steered: History by rule with Steered chosen, whose rules add up to the tile's figure.
+    // Steers: History by rule, every violation, each row with its steers.
     await content(page).locator('[data-tile="steered"]').click();
-    await expect(page).toHaveURL(/#history\?outcome=steered$/u);
-    await expect(content(page).locator('.hchips [aria-pressed="true"]')).toHaveText("Steered");
-    await expect.poll(async () => (await content(page).locator(".hrow .c b").allTextContents()).reduce((sum, n) => sum + Number(n), 0)).toBe(30);
+    await expect(page).toHaveURL(/#history$/u);
+    await expect(content(page).locator('.hchips [aria-pressed="true"]')).toHaveText("All");
     await page.goto(await rerail.dashboard("mature"));
     await content(page).locator('[data-tile="sessions"]').click();
     await expect(page).toHaveURL(/#sessions\?filter=violations$/u);
     await expect(content(page).locator('.sess aside .chip[aria-pressed="true"]')).toHaveText("With violations");
     await page.goto(await rerail.dashboard("mature"));
-    // Two rules created by you: Rules on opens them, the first rule source in the sidebar.
+    // Two rules created by you: Rules on opens them, the first rule source in the sidebar. The tile links to the
+    // catalog until the rules are read, so wait for its link before following it.
+    await expect(content(page).locator('[data-tile="on"]')).toHaveAttribute("data-i", "created");
     await content(page).locator('[data-tile="on"]').click();
     await expect(page).toHaveURL(/#created$/u);
+    // They are listed as Custom rules: named for what the list holds, not for who wrote a rule.
+    await expect(content(page).locator(".ppage h2")).toHaveText("Custom rules");
+    await expect(page.locator('#sidenav [data-i="created"]')).toContainText("Custom rules");
 
     // The wordmark in the top bar goes back to Overview.
     await page.locator(".topbar h1").getByRole("button", { name: "Rerail" }).click();
     await expect(page).toHaveURL(/#overview$/u);
   });
 
-  test("Most violations logged ranks the range's rules and opens a rule's sheet", async ({ page, rerail }) => {
+  test("the Most violations list ranks the range's rules and opens a rule's sheet", async ({ page, rerail }) => {
     const url = await rerail.dashboard("mature");
     const { manifest } = await rerail.scenario("mature");
-    const activity = await api<{ rules: Record<string, { distinctViolations: number }> }>(rerail, url,
+    const activity = await api<{ rules: Record<string, { violations: number }> }>(rerail, url,
       `/api/rules/activity?since=${sinceOf(7)}&repository=${encodeURIComponent(manifest.primary.repositoryKey)}`);
-    const counts = Object.values(activity.rules).map(a => a.distinctViolations).filter(n => n > 0).sort((a, b) => b - a);
+    const counts = Object.values(activity.rules).map(a => a.violations).filter(n => n > 0).sort((a, b) => b - a);
 
     await page.goto(url);
+    await expect(content(page).getByRole("heading", { name: "Most violations", exact: true })).toBeVisible();
     await expect(topRows(page)).toHaveCount(Math.min(10, counts.length));
     const shown = (await topRows(page).locator(".count b").allTextContents()).map(Number);
     expect(shown).toEqual(counts.slice(0, 10));
@@ -148,6 +155,31 @@ test("packs-no-session: the welcome banner, dismissed for good, and rules waitin
   await expect(content(page).locator(".welcome")).toHaveCount(0);
 });
 
+test("quiet-today: a range without violations says so and still lists the sessions active in it", async ({ page, rerail }) => {
+  await page.goto(await rerail.dashboard("quiet-today"));
+  const { manifest } = await rerail.scenario("quiet-today");
+  const [ended, open] = manifest.primary.sessionIds;
+
+  // The open session started two days ago and logged its violation then; today it is active and logs none.
+  await rangeButton(page, 0).click();
+  await expect(rangeButton(page, 0)).toHaveAttribute("aria-pressed", "true");
+  await expect(content(page).locator(".ovempty .empty h3")).toHaveText("No violations found today.");
+  await expect(content(page).locator(".ovempty .empty p").first()).toHaveText("Rerail found none in 1 session today.");
+  await expect(content(page).locator(".ovtop")).toBeHidden();
+  await expect(content(page).locator(".ovrecent")).toBeVisible();
+  await expect(recentRows(page)).toHaveCount(1);
+  await expect(recentRows(page).first()).toHaveAttribute("data-i", open!);
+  await expect(recentRows(page).first().locator(".when")).toHaveClass(/live/u);
+  await expect(content(page).locator(".ovrecent .ghead .act button")).toHaveText("View all 1");
+
+  // Since install both sessions logged a violation: the two lists, and no empty block.
+  await rangeButton(page, 9999).click();
+  await expect(content(page).locator(".ovempty")).toBeHidden();
+  await expect(topRows(page)).toHaveCount(1);
+  await expect(recentRows(page)).toHaveCount(2);
+  expect(await recentRows(page).evaluateAll(rows => rows.map(r => r.getAttribute("data-i")))).toEqual([open, ended]);
+});
+
 test("no-packs: no banner; the empty block offers Add rule packs and Create a rule", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("no-packs"));
   const empty = content(page).locator(".ovempty .empty");
@@ -171,13 +203,21 @@ test("stopped: the banner starts Rerail, and it stays started", async ({ page, r
   await expect(content(page).locator(".welcome.warn")).toHaveCount(0);
 });
 
-test("not-set-up: set up in the page with the recommended packs", async ({ page, rerail }) => {
+test("not-set-up: its one button opens Add rule packs, where adding the suggested packs sets the repo up", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("not-set-up"));
-  const setup = content(page).locator('[data-act="setup"]');
 
   await expect(content(page).locator(".notsetup")).toBeVisible();
-  await expect(content(page).locator('.notsetup [data-act="nav"][data-i="packs?review=1"]')).toBeVisible();
-  await setup.click();
+  await expect(content(page).locator(".notsetup button")).toHaveCount(1);
+  await content(page).locator('.notsetup [data-act="nav"][data-i="packs"]').click();
+  await expect(page).toHaveURL(/#packs$/u);
+  // Add rule packs opens as cards, and none of the suggested packs is added yet.
+  await expect(content(page).locator('.viewctl [data-i="cards"]')).toHaveAttribute("aria-pressed", "true");
+  const addAll = content(page).locator('[data-act="addsuggested"]');
+  await expect(addAll).toHaveText(/^Add all \d+$/u);
+  await addAll.click();
+  await expect(addAll).toHaveCount(0);
+  await expect(content(page).locator(".pcard .added").first()).toBeVisible();
+  await page.locator('#sidenav [data-i="overview"]').click();
   await expect(content(page).locator(".notsetup")).toHaveCount(0);
   await page.reload();
   await expect(content(page).locator(".rollup")).toBeVisible();

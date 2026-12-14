@@ -88,7 +88,7 @@ pcg_prisma(r) :- pcg_base(r, o), kind(o, "identifier"), ref_site(o, s), pcg_pris
 pcg_prisma(r) :- pcg_base(r, o), kind(o, "identifier"), ref_site(o, sp), import_binding(sp, _, src, _),
     pcg_prisma_spec(src).
 pcg_prisma(r) :- pcg_base(r, o), kind(o, "identifier"), ref_site(o, sp), import_binding(sp, _, src, _), docof(o, d),
-    pcg_target(d, src, dt), pcg_prisma_mod(dt).
+    pcg_target_prisma(d, src).
 pcg_prisma(r) :- pcg_base(r, o), kind(o, "this"), pcg_this_prop(r, o, x), kind(cb, "class_body"), within(o, cb),
     within(s, cb), pcg_member_named(s, x), pcg_prisma_site(s).
 .decl pcg_other(r: node)
@@ -96,7 +96,7 @@ pcg_other(r) :- pcg_base(r, o), kind(o, "identifier"), ref_site(o, s), pcg_other
 pcg_other(r) :- pcg_base(r, o), kind(o, "identifier"), ref_site(o, sp), import_binding(sp, _, src, _),
     pcg_other_spec(src).
 pcg_other(r) :- pcg_base(r, o), kind(o, "identifier"), ref_site(o, sp), import_binding(sp, _, src, _), docof(o, d),
-    pcg_target(d, src, dt), pcg_other_mod(dt).
+    pcg_target_other(d, src).
 .decl pcg_client(r: node)
 pcg_client(r) :- pcg_prisma(r), !pcg_other(r).
 pcg_client(r) :- pcg_ask(r), !pcg_prisma(r), !pcg_other(r), pcg_named(r), docof(r, d), pcg_prisma_repo(d).
@@ -144,22 +144,28 @@ pcg_prisma_spec(s) :- import_binding(_, _, s, _), match("(?i)(?:.*/)?[^/]*prisma
 pcg_other_spec(s) :- import_binding(_, _, s, _),
     match("(?:drizzle-orm|kysely|knex|typeorm|sequelize|sequelize-typescript|mongoose|objection|@mikro-orm/[^/]+)(?:/.*)?", s).
 // pcg_prisma_mod(d), pcg_other_mod(d): file d makes a PrismaClient or imports a Prisma module; imports another ORM.
-.decl pcg_prisma_mod(d: number)
+.decl pcg_prisma_mod(d: doc)
 pcg_prisma_mod(d) :- kind(n, "new_expression"), field(n, "constructor", c), text(c, "PrismaClient"), docof(n, d).
 pcg_prisma_mod(d) :- import_binding(sp, _, s, _), pcg_prisma_spec(s), docof(sp, d).
-.decl pcg_other_mod(d: number)
+.decl pcg_other_mod(d: doc)
 pcg_other_mod(d) :- import_binding(sp, _, s, _), pcg_other_spec(s), docof(sp, d).
+.decl pcg_doc_path(d: doc, p: symbol)
+pcg_doc_path(d, p) :- doc(d, p, _).
 // pcg_target(d, s, d2): specifier s imported by d names file d2 of the run: relative to d, or `@/x`, `~/x`, `#/x`
 // matched by the path's end (tsconfig `paths` are not read), or `@scope/pkg/x` as /pkg/x or /pkg/src/x.
-.decl pcg_spec(d: number, s: symbol)
-pcg_spec(d, s) :- pcg_base(_, o), ref_site(o, sp), import_binding(sp, _, s, _), docof(o, d).
-.decl pcg_target(d: number, s: symbol, d2: number)
-pcg_target(d, s, d2) :- pcg_spec(d, s), prefix(".", s), doc(d, p, _), b = @join(@dir(p), s), pcg_ext(e),
-    doc(d2, cat(b, e), _).
-pcg_target(d, s, d2) :- pcg_spec(d, s), match("[@~#]/(?<r>.+)", s), pcg_ext(e), t = cat("/", r, e), doc(d2, f, _),
+.decl pcg_spec(d: doc, p: symbol, s: symbol)
+pcg_spec(d, p, s) :- pcg_base(_, o), ref_site(o, sp), import_binding(sp, _, s, _), docof(o, d), doc(d, p, _).
+.decl pcg_target(d: doc, s: symbol, d2: doc) cross_file
+pcg_target(d, s, d2) :- pcg_spec(d, p, s), prefix(".", s), b = @join(@dir(p), s), pcg_ext(e),
+    pcg_doc_path(d2, cat(b, e)).
+pcg_target(d, s, d2) :- pcg_spec(d, _, s), match("[@~#]/(?<r>.+)", s), pcg_ext(e), t = cat("/", r, e), pcg_doc_path(d2, f),
     (suffix(t, f) ; f = cat(r, e)).
-pcg_target(d, s, d2) :- pcg_spec(d, s), match("@[^/]+/(?<k>[^/]+)/(?<r>.+)", s), pcg_ext(e), doc(d2, f, _),
+pcg_target(d, s, d2) :- pcg_spec(d, _, s), match("@[^/]+/(?<k>[^/]+)/(?<r>.+)", s), pcg_ext(e), pcg_doc_path(d2, f),
     (suffix(cat("/", k, "/", r, e), f) ; suffix(cat("/", k, "/src/", r, e), f)).
+.decl pcg_target_prisma(d: doc, s: symbol) cross_file staged
+pcg_target_prisma(d, s) :- pcg_target(d, s, dt), pcg_prisma_mod(dt).
+.decl pcg_target_other(d: doc, s: symbol) cross_file staged
+pcg_target_other(d, s) :- pcg_target(d, s, dt), pcg_other_mod(dt).
 .decl pcg_ext(e: symbol)
 pcg_ext(".ts"). pcg_ext(".tsx"). pcg_ext(".js"). pcg_ext(".jsx"). pcg_ext(".mts"). pcg_ext(".mjs").
 pcg_ext("/index.ts"). pcg_ext("/index.tsx"). pcg_ext("/index.js").
@@ -331,23 +337,23 @@ rmwp_fn_decl(g, x) :- kind(g, "function_declaration"), field(g, "name", n), text
 rmwp_fn_decl(g, x) :- kind(s, "variable_declarator"), field(s, "name", n), kind(n, "identifier"), text(n, x),
     field(s, "value", v), deparen(v, g), (kind(g, "arrow_function") ; kind(g, "function_expression")).
 
-// The cases, `cases/prisma-practice-read-modify-write/`, read as one repository: each line ending in `// caught` is
-// reported, and no other line.
+// The cases, `upstream/prisma-practice/authored/prisma-practice-read-modify-write/`, read as one repository: each line
+// ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/prisma-practice-read-modify-write/package.json"
-    .fixture "tsconfig.json" from "../cases/prisma-practice-read-modify-write/tsconfig.json"
-    .fixture "prisma/schema.prisma" from "../cases/prisma-practice-read-modify-write/prisma/schema.prisma"
-    .fixture "src/lib/db.ts" from "../cases/prisma-practice-read-modify-write/src/lib/db.ts"
-    .fixture "src/app/api/orders/route.ts" from "../cases/prisma-practice-read-modify-write/src/app/api/orders/route.ts"
-    .fixture "src/server/wallet.ts" from "../cases/prisma-practice-read-modify-write/src/server/wallet.ts"
-    .fixture "src/server/board.ts" from "../cases/prisma-practice-read-modify-write/src/server/board.ts"
-    .fixture "src/server/jobs.ts" from "../cases/prisma-practice-read-modify-write/src/server/jobs.ts"
-    .fixture "src/server/stock.ts" from "../cases/prisma-practice-read-modify-write/src/server/stock.ts"
-    .fixture "src/server/wallet.test.ts" from "../cases/prisma-practice-read-modify-write/src/server/wallet.test.ts"
-    .fixture "src/server/locks.ts" from "../cases/prisma-practice-read-modify-write/src/server/locks.ts"
-    .fixture "src/server/inventory.ts" from "../cases/prisma-practice-read-modify-write/src/server/inventory.ts"
-    .fixture "src/db/drizzle.ts" from "../cases/prisma-practice-read-modify-write/src/db/drizzle.ts"
-    .fixture "src/drizzle/stock.ts" from "../cases/prisma-practice-read-modify-write/src/drizzle/stock.ts"
+    .fixture "package.json" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/package.json"
+    .fixture "tsconfig.json" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/tsconfig.json"
+    .fixture "prisma/schema.prisma" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/prisma/schema.prisma"
+    .fixture "src/lib/db.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/lib/db.ts"
+    .fixture "src/app/api/orders/route.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/app/api/orders/route.ts"
+    .fixture "src/server/wallet.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/wallet.ts"
+    .fixture "src/server/board.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/board.ts"
+    .fixture "src/server/jobs.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/jobs.ts"
+    .fixture "src/server/stock.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/stock.ts"
+    .fixture "src/server/wallet.test.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/wallet.test.ts"
+    .fixture "src/server/locks.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/locks.ts"
+    .fixture "src/server/inventory.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/server/inventory.ts"
+    .fixture "src/db/drizzle.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/db/drizzle.ts"
+    .fixture "src/drizzle/stock.ts" from "../../upstream/prisma-practice/authored/prisma-practice-read-modify-write/src/drizzle/stock.ts"
     .expect _ at "src/app/api/orders/route.ts":13
     .expect _ at "src/app/api/orders/route.ts":25
     .expect _ at "src/server/board.ts":8

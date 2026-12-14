@@ -11,7 +11,7 @@ import { attachmentWrites } from "./attachments.js";
 import { data, ui, panelRuleId, readScope, setScope, repoName, packById, packRuleOf, isAttached } from "./state.js";
 import { isWorktreePack } from "./derive.js";
 import { refreshNow, changeScope } from "./poll.js";
-import { bootRoute, parseRoute, repositoryUrl, urlFor } from "./routes.js";
+import { bootRoute, checkoutUrl, parseRoute, repositoryUrl, urlFor } from "./routes.js";
 import { resetPanelScroll } from "./render/panel.js";
 
 /* ---------- the page's render pass ---------- */
@@ -205,7 +205,7 @@ export function closePanel() {
 /* ---------- navigation ---------- */
 
 /** What a route can carry within its view, each of which runs the view's `enter(route)` again. */
-const CARRIED = ["filterRule", "outcome", "session", "sessionFilter", "conflict", "section"];
+const CARRIED = ["filterRule", "outcome", "attribution", "session", "sessionFilter", "conflict", "section"];
 
 /** Whether `route` leaves the view shown: another view, or another pack's page. */
 const leavesView = route => route.view !== ui.view || (route.view === "pack" && route.pack !== ui.pack);
@@ -242,7 +242,10 @@ let pendingRule = null;
 /** Mirror the page into the URL (`replaceState`): the view, its pack, rule or chip, the open rule sheet and the selected session. */
 export function syncUrl() {
   if (pendingSession !== null) return; // the deep link is still to be applied; a render must not overwrite it
-  const route = { view: ui.view, pack: ui.pack ?? undefined, filterRule: ui.actRule ?? undefined, outcome: ui.histOutcome, sessionFilter: ui.sessFilter, rule: panelRuleId() ?? undefined };
+  const route = {
+    view: ui.view, pack: ui.pack ?? undefined, filterRule: ui.actRule ?? undefined, outcome: ui.histOutcome, attribution: ui.histAttribution ?? undefined,
+    sessionFilter: ui.sessFilter, rule: panelRuleId() ?? undefined,
+  };
   const href = urlFor(location.href, route, ui.view === "sessions" ? ui.selectedSession : null);
   if (href !== location.href) history.replaceState(null, "", href);
 }
@@ -252,13 +255,17 @@ function resetRepositoryView() {
   ui.welcomeDismissed = false;
   ui.actRule = null;
   ui.histOutcome = "all";
+  ui.histAttribution = null;
   pendingRule = null;
   closePanel();
 }
 
-/** Show repository `key`'s Overview, or with `null` the page that asks for a repository, as a new history entry. */
-export function showRepository(key) {
-  history.pushState(null, "", repositoryUrl(location.href, key));
+/**
+ * Show repository `key`'s Overview, scoped to its checkout at `checkout` when given, or with `null` the page that asks
+ * for a repository, as a new history entry.
+ */
+export function showRepository(key, checkout = null) {
+  history.pushState(null, "", checkout === null ? repositoryUrl(location.href, key) : checkoutUrl(location.href, key, checkout));
   pendingSession = null;
   resetRepositoryView();
   ui.view = "overview";
@@ -348,6 +355,7 @@ export function startRouting() {
   // A session link is entered once the first sessions list is in, so a missing session can fall back.
   if (route.session !== undefined) pendingSession = route.session; else hooks.enter(route);
   window.addEventListener("popstate", onPopState);
-  window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
+  // A render can replace the address before the browser delivers the hash change.
+  window.addEventListener("hashchange", event => applyRoute(parseRoute(new URL(event.newURL).hash)));
   invalidate();
 }

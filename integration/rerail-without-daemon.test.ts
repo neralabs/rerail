@@ -168,7 +168,7 @@ describe("Rerail with a daemon that does not answer", () => {
 describe("Rerail with a daemon that answers", () => {
   /**
    * A started, set-up checkout and a listener that answers as its daemon: the presentation read with the repository and
-   * checkout it is in, a session `abc` with one rule waiting for approval, and the health and repository reads too.
+   * checkout it is in, a session `abc` with two rules on, and the health and repository reads too.
    */
   async function answeringDaemon(): Promise<{ root: string; env: NodeJS.ProcessEnv; rulesPage: string; daemon: Awaited<ReturnType<typeof listenAsDaemon>> }> {
     const { root, env } = await checkout();
@@ -177,7 +177,7 @@ describe("Rerail with a daemon that answers", () => {
     const checkoutPath = await realpath(root);
     const scope = { repositoryKey: "remote:example.com/acme/web", checkoutPath };
     const facts = { pid: process.pid, database: { path: join(home, "rerail.sqlite"), exists: true }, native: { ok: true } };
-    const session = { session: { sessionId: "abc", host: "claude-code", cwd: checkoutPath }, hud: { activeRuleCount: 2, steeringCount: 0, awaitingApproval: 1 }, audit: null };
+    const session = { session: { sessionId: "abc", host: "claude-code", cwd: checkoutPath }, hud: { activeRuleCount: 2, steeringCount: 0 }, audit: null };
     const daemon = await listenAsDaemon(home, {
       "/api/presentation": url => ({
         presence: "compact", repositoryState: "started", scope,
@@ -199,7 +199,7 @@ describe("Rerail with a daemon that answers", () => {
       const { stdout: cursor } = await run(process.execPath, [cli, "session", "cursor"], { cwd: root, env });
       expect(cursor).toContain(`  Manage rules → ${rulesPage}\n`);
       const { stdout: claude } = await run(process.execPath, [cli, "session", "claude-code", "abc"], { cwd: root, env });
-      expect(claude).toContain(`  1 to approve, running in Log → ${rulesPage}\n`);
+      expect(claude).toContain("  2 rules · nothing steered yet in this session\n");
       expect(daemon.asked).toEqual(["/api/presentation", "/api/presentation"]);
     } finally {
       await daemon.close();
@@ -325,7 +325,7 @@ describe("rerail scan with no daemon", () => {
   test("lists a changed submodule whose Git folder's config holds no entry as it lists one whose config is whole", async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-no-daemon-"));
     roots.push(root);
-    const env = { ...process.env, RERAIL_HOME: join(root, ".rerail-home"), RERAIL_AUTOSTART: "0", RERAIL_EXPERIMENTAL_HEADLESS_SCAN: "1" };
+    const env = { ...process.env, RERAIL_HOME: join(root, ".rerail-home"), RERAIL_AUTOSTART: "0" };
 
     const scans = [await scannedPaths(await checkoutWithSubmodule(root, "whole"), env), await scannedPaths(await checkoutWithSubmodule(root, "empty"), env)];
 
@@ -336,7 +336,7 @@ describe("rerail scan with no daemon", () => {
   test("answers in a checkout with 150 checked-out submodules, as Git's own diff does there within Git's time limit", async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-no-daemon-"));
     roots.push(root);
-    const env = { ...process.env, RERAIL_HOME: join(root, ".rerail-home"), RERAIL_AUTOSTART: "0", RERAIL_EXPERIMENTAL_HEADLESS_SCAN: "1" };
+    const env = { ...process.env, RERAIL_HOME: join(root, ".rerail-home"), RERAIL_AUTOSTART: "0" };
 
     const scanned = await scannedPaths(await checkoutWithSubmodules(root, 150), env);
 

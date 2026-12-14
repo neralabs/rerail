@@ -1,0 +1,19 @@
+// SIMD-group operations: every lane of a group calls each one together.
+// The library picks the backend's own form (Metal's simd_prefix_exclusive_sum,
+// CUDA's __shfl_up_sync) or its reference form, built on shuffles.
+#include <ukl/simd.h>
+
+UKL_DEFINE_KERNEL(explorer, simd_scan,
+                  ROBUFFER, uint32_t, in,     "[n]",
+                  RWBUFFER, uint32_t, offset, "[n]",   // where each lane writes
+                  RWBUFFER, uint32_t, total,  "[n / UKL_SIMD_WIDTH]",
+                  GID0,     uint32_t, i,      ,
+                  LANE,     uint32_t, lane,   )        // lane in the SIMD group
+{
+    uint32_t v = in[i];
+    uint32_t before = ukl_sg_exclusive_sum(v, lane __UKL_ARGS);
+    uint32_t sum = ukl_sg_sum(v __UKL_ARGS);
+    offset[i] = before;
+    if (lane == 0u)
+        total[i / UKL_SIMD_WIDTH] = sum;
+}

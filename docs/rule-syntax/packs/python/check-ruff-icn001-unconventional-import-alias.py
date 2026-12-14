@@ -1,4 +1,5 @@
-"""Checks that ruff-icn001-unconventional-import-alias.aliases.rerail round-trips: rebuilding the JSON's module regexes
+"""Checks that packs/python/rules/lib/ruff-icn001-unconventional-import-alias.aliases.rerail round-trips: rebuilding the
+module regexes of the JSON (the original originals/ruff-icn001-unconventional-import-alias.json)
 from the table gives the JSON's transforms, in order."""
 import importlib.util, json, os, re
 HERE = os.path.dirname(os.path.abspath(__file__))

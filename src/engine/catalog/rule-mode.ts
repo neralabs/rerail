@@ -13,7 +13,7 @@ export function steers(mode: RuleMode): boolean {
 }
 
 /**
- * What Rerail says wherever a person or a coding agent puts a rule on `block` (a CLI or API write, an approval, a
+ * What Rerail says wherever a person or a coding agent puts a rule on `block` (a CLI or API write, an import, a
  * listing), until block enforcement lands: the rule is stored as `block` and steers.
  */
 export const BLOCK_STEERS_NOTE = "Block does not block in this release: a rule on Block steers instead, exactly like a rule on Steer.";

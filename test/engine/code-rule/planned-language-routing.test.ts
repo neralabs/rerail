@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { languageFor } from "../../../src/engine/code-rule/code-rule-enforcer.js";
-import { generatedEditPaths } from "../../../src/engine/code-rule/code-rule-bridge.js";
+import { writtenFiles } from "../../../src/engine/adapter-contract.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 import {
   CODE_RULE_DIALECTS,
   CODE_RULE_PLANNED_LANGUAGES,
@@ -34,7 +35,7 @@ describe("a planned language in the host", () => {
           const path = `src/file${suffix}`;
           expect(codeRuleDialectForPath(path)).toBeUndefined();
           expect(languageFor(path)).toBe("text");
-          expect(generatedEditPaths("write", { path })).toEqual([path]);
+          expect(writtenFiles(effectOf("write", { path }))).toEqual([path]);
         }
       }
     }

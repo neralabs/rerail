@@ -34,7 +34,7 @@
 // es_builtin: the `globals` package's es2026 set, which ESLint 9.39 ships as ECMASCRIPT_GLOBALS, plus the four
 // names ESLint 10.11 (the recorded tool) adds: AsyncDisposableStack, DisposableStack, SuppressedError, Temporal.
 // A fact table, not a list in a rule: no-extend-native reads the capitalised ones, no-eval reads eval and
-// globalThis. The engine's es_global has these too; rrlab has no es_global rows, so they are written out here.
+// globalThis. Which of them is a global variable is es_global's (tsx/names), by the run's ecmaVersion.
 .decl es_builtin(x: symbol)
 es_builtin("AggregateError"). es_builtin("Array"). es_builtin("ArrayBuffer"). es_builtin("Atomics").
 es_builtin("AsyncDisposableStack"). es_builtin("BigInt"). es_builtin("BigInt64Array").
@@ -55,7 +55,6 @@ es_builtin("undefined"). es_builtin("unescape"). es_builtin("URIError"). es_buil
 es_builtin("WeakRef"). es_builtin("WeakSet").
 
 .decl global_var(d: number, x: symbol)
-global_var(d, x) :- program(d, _), es_builtin(x).
 global_var(d, x) :- program(d, _), es_global(x).
 global_var(d, x) :- directive_global(d, x).
 // ESLint gives a CommonJS file four more globals of its own (conf/globals.js).
@@ -97,7 +96,7 @@ global_this(t) :- this_owner(t, f), kind(f, k), function_kind(k), !strict_scope(
     default_this(f).
 // top_this_global(d): ESLint's isTopLevelOfScript: any file that is not a module, unless the parser's globalReturn
 // is set. A CommonJS file counts, though Node runs it with this = module.exports.
-.decl top_this_global(d: number)
+.decl top_this_global(d: doc)
 top_this_global(d) :- source_type(d, t), t != "module", !option("globalReturn", "true").
 
 // default_this(f): ESLint's isDefaultThisBinding, with capIsConstructor. f's this is the default binding unless
@@ -112,8 +111,7 @@ top_this_global(d) :- source_type(d, t), t != "module", !option("globalReturn", 
 default_this(f) :- kind(f, k), function_kind(k), k != "arrow_function", !bound_this(f).
 .decl bound_this(f: node)
 bound_this(f) :- field(f, "parameters", ps), child(ps, p, _), field(p, "pattern", t), kind(t, "this").
-bound_this(f) :- (kind(f, "function_declaration") ; kind(f, "function_expression") ;
-    kind(f, "generator_function") ; kind(f, "generator_function_declaration")),
+bound_this(f) :- kind(f, kk_1), ks_4a06fb_1(kk_1),
     field(f, "name", n), capital_id(n).
 bound_this(f) :- this_tag(f).
 bound_this(f) :- reaches(f, n), bound_context(f, n).
@@ -130,7 +128,7 @@ reaches(f, c) :- reaches(f, n), field(a, "body", w), deparen(w, n), kind(a, "arr
 // { m: function () {} }, class A { m = function () {} }; a method_definition is never a default binding either.
 bound_context(f, f) :- kind(f, "method_definition").
 bound_context(f, n) :- reaches(f, n), field(p, "value", w), deparen(w, n),
-    (kind(p, "pair") ; kind(p, "field_definition") ; kind(p, "public_field_definition")).
+    kind(p, kk_2), ks_4a06fb_2(kk_2).
 // o.m = function () {};   Foo = function () {};   var Foo = function () {};
 bound_context(f, n) :- reaches(f, n), field(a, "right", w), deparen(w, n),
     (kind(a, "assignment_expression") ; kind(a, "assignment_pattern")), field(a, "left", l),
@@ -180,3 +178,9 @@ jsdoc_target(f, x) :- kind(f, k), function_kind(k), kind(v, "variable_declarator
 .decl in_global_scope(n: node)
 in_global_scope(n) :- nearest(n, s, lex_scope), program(d, s), source_type(d, "script").
 
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_4a06fb_1(k: symbol)
+ks_4a06fb_1("function_declaration"). ks_4a06fb_1("function_expression"). ks_4a06fb_1("generator_function"). ks_4a06fb_1("generator_function_declaration").
+.decl ks_4a06fb_2(k: symbol)
+ks_4a06fb_2("pair"). ks_4a06fb_2("field_definition"). ks_4a06fb_2("public_field_definition").

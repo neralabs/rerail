@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { callToolLabel, mcpToolLabel, placeCorrections, resumeCommand, sessionTurns, type Correction } from "../../ui/sessions-model.js";
-import { titleFromPrompts } from "../../ui/poll.js";
+import { titleFromEvents, titleFromPrompts } from "../../ui/poll.js";
 import { sinceFor } from "../../ui/state.js";
 
 const T0 = 1_700_000_000_000;
@@ -108,6 +108,17 @@ describe("sessionTurns", () => {
     const shell = "<bash-input>git status</bash-input><bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>";
     const turns = sessionTurns(events([mentions, unclosed, quoted, shell].flatMap(text => [prompt(text), turnEnd()])));
     expect(turns.map(t => t.u)).toEqual([mentions, unclosed, quoted, shell]);
+  });
+
+  it("shows a prompt Rerail could not record as its turn's prompt, with that turn's calls", () => {
+    const placeholder = "Rerail could not record this prompt.";
+    const [first, ...rest] = sessionTurns(events([
+      { kind: "user-prompt", payload: { text: placeholder, captured: false } },
+      call("c1", "Read", { file_path: "src/a.ts" }),
+      turnEnd("Read it."),
+    ]));
+    expect(rest).toEqual([]);
+    expect([first!.u, first!.tools.length, first!.a]).toEqual([placeholder, 1, "Read it."]);
   });
 });
 
@@ -260,6 +271,14 @@ describe("titleFromPrompts", () => {
     expect(titleFromPrompts([`${TASK_NOTIFICATION}\n${SYSTEM_REMINDER}`, "Also cover the empty input case."])).toBe("Also cover the empty input case.");
     expect(titleFromPrompts([`${SYSTEM_REMINDER}\nRefactor the login flow please`])).toBe("Refactor the login flow please");
     expect(titleFromPrompts([TASK_NOTIFICATION, AGENT_MESSAGE])).toBeNull();
+  });
+});
+
+describe("titleFromEvents", () => {
+  it("never takes a title from a prompt Rerail could not record", () => {
+    const placeholder = { kind: "user-prompt", payload: { text: "Rerail could not record this prompt: it came before the hooks ran.", captured: false } };
+    expect(titleFromEvents([placeholder, { kind: "call", payload: {} }])).toBeNull();
+    expect(titleFromEvents([placeholder, { kind: "user-prompt", payload: { text: "Now cover the empty input case." } }])).toBe("Now cover the empty input case.");
   });
 });
 

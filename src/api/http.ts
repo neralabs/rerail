@@ -4,6 +4,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { duplicateJsonKeyError } from "../engine/json-duplicate-keys.js";
+import type { RememberedBrowsers } from "./remembered-browsers.js";
 import {
   codeRuleAstRelationSchema,
   codeRuleAstRuleSchema,
@@ -20,11 +21,20 @@ import { semanticSchemaComponents } from "../engine/code-rule/code-rule-schema-s
 
 import { conversationRuleSchema, matchConditionSchema, sampleSourceSchema } from "../engine/catalog/rule-schema.js";
 import { auditControlsSchema, auditRequestSchema } from "../engine/audit/audit-control-schema.js";
-import { DAEMON_ACCESS_HEADER, sameSecret } from "../runtime/daemon-control.js";
+import {
+  DAEMON_ACCESS_CHALLENGE_PATH,
+  DAEMON_ACCESS_CODE_HEADER,
+  DAEMON_ACCESS_EXCHANGE_PATH,
+  DAEMON_ACCESS_HEADER,
+  DAEMON_ACCESS_RESUME_PATH,
+  DASHBOARD_CODE_TTL_MS,
+  sameSecret,
+} from "../runtime/daemon-control.js";
 import { ApiError, invokeOperation, type Operation, type RerailApiStores } from "./operation.js";
 import { eventRecordSchema, auditRecordSchema, presentationPreferenceSchema } from "./operations.js";
 import { deciderSchema, effectiveRuleSchema, libraryRuleRecordSchema, repositorySummarySchema } from "./repository-contracts.js";
-import { checkoutAt, checkoutRuleCatalog } from "./repository-operations.js";
+import { checkoutAt, checkoutRuleCatalog, repositoryKeyOf, stoppedCheckoutsDigest } from "./repository-operations.js";
+import { budgetStopsVersion } from "../engine/rr/rr-over-budget.js";
 import { mountChangeStream } from "./change-stream.js";
 import { sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
@@ -185,26 +195,131 @@ const ACCESS_REQUIRED = "Every request to the Rerail daemon needs its access cap
  */
 const PUBLIC_PAGE_FILE = /^\/(?:index\.html)?$|^\/(?!api\/)[\w./-]*\.(?:js|mjs|css|svg|png|ico|woff2?|map|txt)$/u;
 
+/** The most one-time codes kept at once; issuing past it forgets the oldest, whose link then fails. */
+const MAX_DASHBOARD_CODES = 64;
+
+/** What the exchange answers for a code it does not hold. */
+const ACCESS_CODE_INVALID = "This dashboard link was used already or has expired. Run rerail manage for a new one.";
+
 /**
- * The capability every request must carry as `x-rerail-access`, but the page's own files. `Host` and `Origin` say
- * where a request claims to come from, which any client can write, and on loopback another user of the machine or a
- * sandboxed process allowed localhost reaches the socket too; this says the caller was given the capability, which
- * lives in the person's 0600 home. A header and not a cookie: a cookie is sent to every server on the same host
- * whatever its port, so another localhost server would receive it, and a browser cannot send a custom header to
- * another origin without a CORS preflight, which this daemon never answers, so no other site can forge one either.
- * The page keeps the capability in its origin's storage, from the link that opened it.
+ * The one-time codes a dashboard link carries in place of the capability. Each is exchanged at most once, within
+ * `ttlMs` of its issue, and then forgotten: a link a browser's history, sync or an extension kept opens nothing later,
+ * and a page sent to a link with a code the daemon never issued gets nothing to store. Codes are kept by their digest.
+ *
+ * A code is issued to `remember` the browser that exchanges it ({@link RememberedBrowsers}) only where no caller ever
+ * sees it: the daemon hands its link to its own opener. A code a caller is given (`POST /access/code`, for a link a
+ * command prints) connects a browser until the daemon stops, and registers no key: whoever holds the capability or
+ * reads such a code could otherwise register a key of its own and keep access past every restart.
  */
-export function accessCapability(token: string): MiddlewareHandler {
+export class DashboardAccessCodes {
+  /** Each live code's digest, when it expires and whether it remembers its browser, oldest first. */
+  readonly #codes = new Map<string, { expires: number; remember: boolean }>();
+  readonly #ttlMs: number;
+  readonly #now: () => number;
+
+  constructor({ ttlMs = DASHBOARD_CODE_TTL_MS, now = Date.now }: { ttlMs?: number; now?: () => number } = {}) {
+    this.#ttlMs = ttlMs;
+    this.#now = now;
+  }
+
+  /** A fresh code, exchangeable once within the lifetime; `remember` only for a link no caller sees. */
+  issue({ remember = false }: { remember?: boolean } = {}): string {
+    this.#forgetExpired();
+    const code = randomBytes(32).toString("base64url");
+    this.#codes.set(codeDigest(code), { expires: this.#now() + this.#ttlMs, remember });
+    if (this.#codes.size > MAX_DASHBOARD_CODES) this.#codes.delete(this.#codes.keys().next().value!);
+    return code;
+  }
+
+  /**
+   * `code`, when it is one this issued and has not expired or been redeemed: whether it remembers its browser.
+   * Undefined otherwise. It is forgotten either way.
+   */
+  redeem(code: string | undefined): { readonly remember: boolean } | undefined {
+    this.#forgetExpired();
+    if (code === undefined || code === "") return undefined;
+    const digest = codeDigest(code);
+    const issued = this.#codes.get(digest);
+    this.#codes.delete(digest);
+    return issued === undefined ? undefined : { remember: issued.remember };
+  }
+
+  #forgetExpired(): void {
+    const now = this.#now();
+    for (const [digest, { expires }] of this.#codes) if (expires <= now) this.#codes.delete(digest);
+  }
+}
+
+function codeDigest(code: string): string {
+  return createHash("sha256").update(code).digest("hex");
+}
+
+/** How the access check reaches the browsers a loopback daemon remembers: the store, and the dashboard's own origin. */
+export interface RememberedBrowserAccess {
+  readonly browsers: RememberedBrowsers;
+  origin(): string;
+}
+
+/**
+ * The capability every request must carry as `x-rerail-access`, but the page's own files and the exchange of a
+ * dashboard link's one-time code. `Host` and `Origin` say where a request claims to come from, which any client can
+ * write, and on loopback another user of the machine or a sandboxed process allowed localhost reaches the socket too;
+ * this says the caller was given the capability, which lives in the person's 0600 home. A header and not a cookie: a
+ * cookie is sent to every server on the same host whatever its port, so another localhost server would receive it, and
+ * a browser cannot send a custom header to another origin without a CORS preflight, which this daemon never answers,
+ * so no other site can forge one either. The page keeps the capability in its origin's storage, from the exchange of
+ * the code in the link that opened it (`POST` {@link DAEMON_ACCESS_EXCHANGE_PATH} with the code in
+ * {@link DAEMON_ACCESS_CODE_HEADER}), which answers the capability once per code `codes` issued and 401 otherwise.
+ *
+ * Where `remembered` is given (a loopback daemon of a home), a page on the dashboard's own origin opened by a link the
+ * daemon handed its own opener (a code issued to `remember`, never one a caller was given) also gives the public half
+ * of its browser's key with the code, and the answer names the key (`browserKey`). After a restart, that page gets the
+ * new capability from a challenge ({@link DAEMON_ACCESS_CHALLENGE_PATH}) its key signs
+ * ({@link DAEMON_ACCESS_RESUME_PATH}), with no link ({@link RememberedBrowsers}). Both answer only a request whose
+ * `Origin` is the dashboard's own; any other is refused (403). `Origin` keeps browsers on other sites out; a process
+ * can write it, which is why only a code no process saw registers a key.
+ */
+export function accessCapability(token: string, codes: DashboardAccessCodes, remembered?: RememberedBrowserAccess): MiddlewareHandler {
   return async (context, next) => {
+    if (context.req.method === "POST" && context.req.path === DAEMON_ACCESS_EXCHANGE_PATH) {
+      context.header("cache-control", "no-store");
+      const redeemed = codes.redeem(context.req.header(DAEMON_ACCESS_CODE_HEADER));
+      if (redeemed === undefined) return context.json({ error: "access-code-invalid", message: ACCESS_CODE_INVALID }, 401);
+      let browserKey: string | undefined;
+      if (redeemed.remember && remembered !== undefined && context.req.header("origin") === remembered.origin()) {
+        const body = await requestBody(context);
+        browserKey = await remembered.browsers.remember(body?.publicKey, remembered.origin(), body?.replaces);
+      }
+      return context.json(browserKey === undefined ? { accessToken: token } : { accessToken: token, browserKey });
+    }
+    if (remembered !== undefined && context.req.method === "POST"
+      && (context.req.path === DAEMON_ACCESS_CHALLENGE_PATH || context.req.path === DAEMON_ACCESS_RESUME_PATH)) {
+      context.header("cache-control", "no-store");
+      const origin = remembered.origin();
+      if (context.req.header("origin") !== origin) return context.json({ error: "access-origin-forbidden" }, 403);
+      if (context.req.path === DAEMON_ACCESS_CHALLENGE_PATH) return context.json({ challenge: remembered.browsers.challenge() });
+      const refused = await remembered.browsers.resume(await requestBody(context), origin);
+      if (refused !== undefined) return context.json({ error: refused, message: ACCESS_RESUME_REFUSED }, 401);
+      return context.json({ accessToken: token });
+    }
     const pageFile = (context.req.method === "GET" || context.req.method === "HEAD") && PUBLIC_PAGE_FILE.test(context.req.path);
     if (pageFile || sameSecret(context.req.header(DAEMON_ACCESS_HEADER), token)) {
       await next();
-      // The address that opened the page may still carry the capability: no request from it names that address.
+      // The address that opened the page may still carry a code: no request from it names that address.
       if (pageFile) context.header("referrer-policy", "no-referrer");
       return;
     }
     return context.json({ error: "access-required", message: ACCESS_REQUIRED }, 401);
   };
+}
+
+/** What a resume that was refused is told: the browser has to be connected again from a fresh link. */
+const ACCESS_RESUME_REFUSED = "This browser is not one the Rerail daemon remembers. Run rerail manage to connect it.";
+
+/** A request's JSON body as an object's fields, or undefined when it has none. */
+async function requestBody(context: Context): Promise<Record<string, unknown> | undefined> {
+  const body: unknown = await context.req.json().catch(() => undefined);
+  return typeof body === "object" && body !== null ? body as Record<string, unknown> : undefined;
 }
 
 /**
@@ -272,9 +387,11 @@ export function createRerailApi(
     await next();
   });
 
-  // The framework parses bodies with JSON.parse, which keeps the last of repeated keys; check the raw text first.
+  // The framework parses bodies with JSON.parse, which keeps the last of repeated keys; check the raw text first, for
+  // every request with a body, whatever `Content-Type` it names: the framework reads `application/JSON` as JSON too.
+  // A body that is not JSON passes, and the route's own parse refuses it.
   app.use("/api/*", async (context, next) => {
-    if (context.req.method !== "GET" && context.req.method !== "HEAD" && (context.req.header("content-type") ?? "").includes("json")) {
+    if (context.req.method !== "GET" && context.req.method !== "HEAD") {
       const duplicate = duplicateJsonKeyError(await context.req.text(), "request body");
       if (duplicate !== undefined) return context.json({ error: "duplicate-key", message: duplicate }, 400);
     }
@@ -321,18 +438,39 @@ export function createRerailApi(
         if (DATABASE_ETAG_OPERATIONS.has(operation.id)) {
           // `dataVersion()` is a `PRAGMA data_version` read plus a local write counter, so it
           // catches commits from other processes as well as this daemon's own, at constant cost. A read for one
-          // checkout also depends on that checkout's own rules (`.rerail/rules`).
+          // checkout or one repository also depends on the rules its main checkouts hold (`.rerail/rules`), which the
+          // digest reads after recording them.
           const checkout = typeof input.checkout === "string" ? checkoutAt(stores, input.checkout, false).checkout : undefined;
-          const digest = checkoutRuleCatalog(stores, checkout).digest;
+          const repositoryKey = checkout === undefined && typeof input.repository === "string" ? repositoryKeyOf(stores, input.repository) : undefined;
+          // `.rerail` rules Rerail turned off for their budget (decision 0796) are kept apart from the database.
+          // The repository view also reads, for a rule turned off, each checkout that turned it off as it holds it now.
+          const stopped = repositoryKey === undefined ? "" : stoppedCheckoutsDigest(stores, repositoryKey);
+          const digest = `${checkoutRuleCatalog(stores, checkout, repositoryKey).digest}:${budgetStopsVersion()}:${stopped}`;
           const unchanged = conditional(entityTag(operation.id, instanceSalt, normalizedInput(input), stores.dataVersion(), digest));
           if (unchanged !== undefined) return unchanged;
         }
         if (RESULT_ETAG_OPERATIONS.has(operation.id)) {
           const key = `${operation.id}\u0000${normalizedInput(input)}`;
-          // The history a result reads, and the rule catalog (`rules_activity` lists the installed packs' rules), so
-          // a pack installed or removed shows without waiting for a session to write.
+          // The history a result reads, and the rule catalog (`rules_activity` lists the installed packs' and
+          // repository's `.rerail/rules` rules), so a pack or `.rerail/rules` edit shows without waiting for a session
+          // write. Read the scoped catalog before `historyVersion()` so any rule recording it performs is reflected in
+          // the cached version key.
+          let catalogDigest = stores.ruleCatalog().digest;
+          if (operation.id === "rules_activity") {
+            const repositoryKey = typeof input.repository === "string" ? repositoryKeyOf(stores, input.repository) : undefined;
+            let checkout;
+            if (typeof input.checkout === "string") {
+              try {
+                const found = checkoutAt(stores, input.checkout, false).checkout;
+                if (repositoryKey === undefined || found.repositoryKey === repositoryKey) checkout = found;
+              } catch {
+                checkout = undefined;
+              }
+            }
+            catalogDigest = checkoutRuleCatalog(stores, checkout, repositoryKey).digest;
+          }
           const history = stores.historyVersion();
-          const version = history === undefined ? undefined : `${history}\u0000${stores.ruleCatalog().digest}`;
+          const version = history === undefined ? undefined : `${history}\u0000${catalogDigest}`;
           const known = remembered.get(key);
           if (known !== undefined && known.version === version) {
             return conditional(known.etag) ?? context.json(known.result, 200);

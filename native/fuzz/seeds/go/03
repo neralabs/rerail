@@ -1,0 +1,26 @@
+package a
+
+const (
+	A = iota
+	B
+	C, D = 1, 2
+)
+
+var x, y int = 1, 2
+var (
+	z = []int{1, 2,}
+	w map[string]chan<- *T
+)
+
+type T struct {
+	A, B int `json:"a"`
+	*E
+	pkg.F
+}
+
+type I interface {
+	M(a int) (b string, err error)
+	~int | ~string
+}
+
+type U = T

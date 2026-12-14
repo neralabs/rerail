@@ -7,7 +7,10 @@ import { pathToFileURL } from "node:url";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
 import { execFile } from "../../engine/child-process.js";
+import { markAgentShell, OMP_AGENT_VARIABLE } from "../../engine/agent-session.js";
 import type * as RepositoryStart from "../../runtime/repository-start.js";
+import type * as OffHere from "../../harness/off-here.js";
+import { offHereLine } from "../../harness/off-here-line.js";
 import {
   assistantAbortEvent,
   assistantAborted,
@@ -17,7 +20,6 @@ import {
   sendNativeDeliveries,
   resultWithSteers,
   STEER_LINE_MESSAGE_TYPE,
-  callEvent,
   resultEvent,
   turnEndEvent,
   userPromptEvent,
@@ -44,6 +46,8 @@ import { SESSION_NOTE_MESSAGE_TYPE, sessionStartNote, type SessionNoteRules } fr
 import { registerConversationRulesTool } from "./tool.js";
 import { conversationRulesEnabled, semanticToolsEnabled } from "../../engine/experimental-features.js";
 import { registerOmpSteerRenderer } from "./steer-renderer.js";
+import { ompCallEvent, ompSession } from "./omp-events.js";
+import { noteSubagentSpawn } from "./omp-lineage.js";
 export { EVENTS_DROPPED_ENTRY_TYPE, MATCH_ENTRY_TYPE, MUTATION_ENTRY_TYPE, TURN_ENTRY_TYPE } from "../../runtime/session-state.js";
 
 
@@ -60,14 +64,14 @@ const execFileAsync = promisify(execFile);
 const STATE_CHECK_TIMEOUT_MS = 15_000;
 
 /**
- * The built package's start module under Node, loaded at run time so this bundle never links the SQLite binding;
- * undefined on Bun (OMP), which cannot load that binding, and without a built `dist/`.
+ * The built package's module at `entryPoint` under Node, loaded at run time so this bundle never links the SQLite
+ * binding; undefined on Bun (OMP), which cannot load that binding, and without a built `dist/`.
  */
-async function databaseReader(): Promise<typeof RepositoryStart | undefined> {
-  const readerPath = join(PACKAGE_ROOT, ENTRY_POINTS.repositoryStart);
+async function builtReader<T>(entryPoint: string): Promise<T | undefined> {
+  const readerPath = join(PACKAGE_ROOT, entryPoint);
   if (process.versions.bun !== undefined || !existsSync(readerPath)) return undefined;
   // Runtime-selected on purpose: a static import would link better-sqlite3 into the Bun-loaded bundle.
-  return await import(pathToFileURL(readerPath).href) as typeof RepositoryStart;
+  return await import(pathToFileURL(readerPath).href) as T;
 }
 
 /**
@@ -76,7 +80,7 @@ async function databaseReader(): Promise<typeof RepositoryStart | undefined> {
  * is given. Without a built CLI, Rerail is off.
  */
 async function rerailStarted(cwd: string, databasePath: string | undefined): Promise<boolean> {
-  const reader = await databaseReader();
+  const reader = await builtReader<typeof RepositoryStart>(ENTRY_POINTS.repositoryStart);
   if (reader !== undefined) return reader.isRerailStarted(cwd, databasePath);
   if (databasePath === undefined) {
     const answered = await readRepositoryState(cwd, "omp");
@@ -95,7 +99,7 @@ async function rerailStarted(cwd: string, databasePath: string | undefined): Pro
  * so with a configured one the CLI answers under Node instead (set up or not; the count is left out).
  */
 async function sessionNoteRulesFor(session: AdapterSession, databasePath: string | undefined): Promise<SessionNoteRules> {
-  const reader = await databaseReader();
+  const reader = await builtReader<typeof RepositoryStart>(ENTRY_POINTS.repositoryStart);
   if (reader !== undefined) return reader.sessionNoteRules(session.cwd, databasePath);
   if (databasePath === undefined) return presentedSessionNoteRules(session);
   const cli = join(PACKAGE_ROOT, ENTRY_POINTS.cli);
@@ -104,6 +108,22 @@ async function sessionNoteRulesFor(session: AdapterSession, databasePath: string
     cwd: session.cwd, timeout: STATE_CHECK_TIMEOUT_MS,
   });
   return stdout.trim() === "set-up" ? { setUp: true, ruleCount: null } : { setUp: false };
+}
+
+/**
+ * The note a session starting in `cwd` shows where Rerail was never started (`offHereNote`), else undefined. Under Node
+ * the built package reads the database itself; on Bun the CLI does under Node (`rerail state --never-started`), since a
+ * daemon answers only a start state, in which never started and stopped are both stopped. Without a built CLI the
+ * person is told nothing.
+ */
+async function offHereNoteFor(cwd: string, databasePath: string | undefined): Promise<string | undefined> {
+  const reader = await builtReader<typeof OffHere>(ENTRY_POINTS.offHere);
+  if (reader !== undefined) return reader.offHereNote("omp", cwd, databasePath);
+  const cli = join(PACKAGE_ROOT, ENTRY_POINTS.cli);
+  if (!existsSync(cli)) return undefined;
+  const databaseArgs = databasePath === undefined ? [] : ["--database", databasePath];
+  const { stdout } = await execFileAsync(nodeExecutable(), [cli, "state", "--never-started", "--repo", cwd, ...databaseArgs], { cwd, timeout: STATE_CHECK_TIMEOUT_MS });
+  return stdout.trim() === "never-started" ? offHereLine("omp") : undefined;
 }
 
 function streamId(message: AgentMessage): string {
@@ -125,15 +145,6 @@ interface InitializeOptions {
   onlyIfCurrent?: boolean;
 }
 
-/** A repository indexed within this never shows `indexing` in the footer, so a quick open does not flicker it. */
-const INDEXING_SHOWN_AFTER_MS = 500;
-
-/** The live runtime's repository indexing, which the footer shows while it lasts. */
-interface Indexing {
-  client: NativeSessionClient;
-  done: boolean;
-}
-
 /** The OMP adapter's delivery boundary, shared by live detection and local previews. */
 export function deliverOmpGuidance(pi: Pick<ExtensionAPI, "sendMessage">, delivery: AdapterDelivery): Promise<void> {
   // A preview bypasses detection; it records no steer receipt because no runtime session owns it.
@@ -142,6 +153,9 @@ export function deliverOmpGuidance(pi: Pick<ExtensionAPI, "sendMessage">, delive
 
 export function createConversationRulesExtension(options: ConversationRulesOptions = {}): ExtensionFactory {
   return function conversationRulesExtension(pi: ExtensionAPI): void {
+    // OMP's shell tool inherits OMP's environment and sets no variable of its own that says an agent runs the command:
+    // without one, `rerail start` the agent runs reads as the person's (`agentSession`).
+    markAgentShell(process.env, OMP_AGENT_VARIABLE);
     pi.setLabel("Cosine Rules");
     registerOmpSteerRenderer(pi);
 
@@ -156,9 +170,10 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
     const codeRuleTools = new Map<string, string>();
     let semantic: NativeSemanticToolRuntime | undefined;
     let remote: NativeSessionClient | undefined;
-    let indexing: Indexing | undefined;
     /** The session OMP is in: set when a session event delivers it, so a runtime of a session OMP left cannot write into this one. */
     let liveSessionId: string | undefined;
+    /** Each session this extension built, so a rebuild keeps the lineage its first build took. */
+    const builtSessions = new Map<string, AdapterSession & { host: "omp" }>();
 
     const activeSemantic = (): NativeSemanticToolRuntime => {
       if (semantic === undefined) throw new Error("rerail semantic tools received an event before session_start");
@@ -171,8 +186,7 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
       remote = undefined;
       activeSession = undefined;
       semantic = undefined;
-      indexing = undefined;
-      presentation.indexing(false);
+      presentation.clearIndexing();
       // The runtime that replaces this one saw none of the deltas of the messages streaming now, so each is marked dropped
       // for its end to send the whole text again; the deltas still in flight settle against a runtime that is no longer live.
       for (const messageId of streamedMessages) droppedDeltaMessages.add(messageId);
@@ -316,6 +330,34 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
       return attachRetry.attach(ctx);
     };
 
+    // The sessions whose start already asked whether Rerail is off there (`noteOffHere`), so each asks, and shows it, once.
+    const offHereNoted = new Set<string>();
+    /**
+     * Tells the person, once per session, that Rerail is off in the repository the session started in and how to turn
+     * it on, where Rerail was never started there (`offHereNoteFor`). Without it a session there shows no sign of
+     * Rerail, which records nothing, though the person installed it to run there. It is a notification rather than the
+     * footer, which a repository Rerail is off in leaves empty (#298). An answer holds for the session, note or not, a
+     * database that could not be read included (it answers no note), so a later turn or a re-initialisation of it (a
+     * branch, a tree move, a switch back) neither repeats the note nor checks again, which on Bun would run the CLI each
+     * time. Nothing waits for the check: only one whose run failed, or that answered after OMP moved on to another
+     * session, is asked again at that session's next start.
+     */
+    const noteOffHere = (ctx: ExtensionContext, databasePath: string | undefined): void => {
+      const sessionId = ctx.sessionManager.getSessionId();
+      if (offHereNoted.has(sessionId)) return;
+      offHereNoted.add(sessionId);
+      void offHereNoteFor(ctx.cwd, databasePath).then(note => {
+        const current = currentContext;
+        if (current?.sessionManager.getSessionId() !== sessionId || current.cwd !== ctx.cwd) {
+          offHereNoted.delete(sessionId);
+          return;
+        }
+        if (note !== undefined) current.ui.notify(note, "info");
+      }).catch(() => {
+        offHereNoted.delete(sessionId);
+      });
+    };
+
     /**
      * The session an event belongs to, or undefined when this extension instance owns no session.
      * OMP loads the extension once per agent; a secondary agent (the one that carries a steer
@@ -392,13 +434,17 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
 
     const initializeNow = async (ctx: ExtensionContext, options_: InitializeOptions = {}): Promise<void> => {
       if (options_.onlyIfCurrent === true && currentContext !== ctx) return;
-      const session = { host: "omp", sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd } satisfies AdapterSession;
+      const sessionId = ctx.sessionManager.getSessionId();
+      const built = builtSessions.get(sessionId);
+      const session = built === undefined ? ompSession(sessionId, ctx.cwd) : { ...built, cwd: ctx.cwd };
+      builtSessions.set(sessionId, session);
       const databasePath = options.databasePath === undefined ? undefined : resolve(ctx.cwd, options.databasePath);
       if (!await rerailStarted(ctx.cwd, databasePath)) {
         // Nothing runs here; the footer still says so, without a daemon to ask.
         await closeRuntimeNow();
         currentContext = ctx;
         presentation.start(ctx, { off: true });
+        noteOffHere(ctx, databasePath);
         return;
       }
       const activation = await createNativeSession(nativeHost, ctx, session, options_.rebuild === true, {
@@ -410,26 +456,8 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
       guardCompactions();
       presentation.start(ctx);
       // A rebuilt session indexes again behind its new evaluator.
-      if (remote !== undefined && (options_.rebuild === true || indexing?.client !== remote)) watchIndexing(remote);
-    };
-
-    /**
-     * Shows `indexing` in the footer while the daemon indexes the repository the attached runtime checks. Nothing waits
-     * for it: until it ends, the session's tool calls, results and turn ends go on without code rules.
-     */
-    const watchIndexing = (client: NativeSessionClient): void => {
-      const watched: Indexing = { client, done: false };
-      const shown = setTimeout(() => {
-        if (indexing === watched && !watched.done) presentation.indexing(true);
-      }, INDEXING_SHOWN_AFTER_MS);
-      shown.unref();
-      // A daemon that cannot say clears the footer: its runtime reports its own faults.
-      void client.awaitCodeRules().catch(() => undefined).finally(() => {
-        watched.done = true;
-        clearTimeout(shown);
-        if (indexing === watched) presentation.indexing(false);
-      });
-      indexing = watched;
+      const client = remote;
+      if (client !== undefined) presentation.watchIndexing(client, () => client.awaitCodeRules(), { rebuild: options_.rebuild === true });
     };
 
     // Internal testing: each family of tools and `/cosine-rules` only while its experiment is on in OMP's process.
@@ -587,17 +615,16 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
     });
 
     // Awaited hooks bracket the actual tool; execution notifications can arrive after the write.
-    pi.on("tool_call", (event) => {
+    pi.on("tool_call", (event, ctx) => {
       codeRuleTools.set(event.toolCallId, event.toolName);
       return contained("tool_call", sequenceCodeRuleEvent(async () => {
-        await ingestEvent(sessionId => callEvent(
-          sessionId,
-          `tool-call:${event.toolCallId}`,
-          event.toolCallId,
-          event.toolName,
-          event.input,
-        ), undefined, { quietAttachFailure: true });
+        await ingestEvent(sessionId => ompCallEvent(sessionId, event, ctx.cwd), undefined, { quietAttachFailure: true });
       }));
+    });
+    // A `task` subagent starts a session of its own in this process; the spawn tells that session whose it is.
+    pi.on("before_subagent_spawn", () => {
+      if (activeSession !== undefined) noteSubagentSpawn(activeSession.sessionId);
+      return undefined;
     });
     pi.on("tool_result", async (event) => {
       codeRuleTools.delete(event.toolCallId);

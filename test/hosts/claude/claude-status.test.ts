@@ -23,6 +23,16 @@ import { removeFolder, runningIn } from "../../support/platform/remove-folder.js
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
+/** Whether the process `pid` still runs. */
+function runs(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Waits until `done` holds, asking every 100 ms, for at most `ms`. */
 async function waitUntil(done: () => boolean, ms: number): Promise<void> {
   const deadline = Date.now() + ms;
@@ -192,14 +202,7 @@ describe("composed Claude status", () => {
       ));
       expect((await render()).toString()).toBe("slow status\nRerail | 2 rules | steered 1×\n");
       const pid = Number(await readFile(pidFile, "utf8"));
-      const alive = (): boolean => {
-        try {
-          process.kill(pid, 0);
-          return true;
-        } catch {
-          return false;
-        }
-      };
+      const alive = (): boolean => runs(pid);
       // The status returns once it has asked for the tree's end, and the tree goes a moment later. On Windows taskkill
       // ends node, the real bash and Git Bash's launcher one after another, and this process hears of the launcher's
       // exit only after Windows has ended it, so the launcher, the shell this test started, can outlive node by tens of
@@ -218,13 +221,23 @@ describe("composed Claude status", () => {
   }, 15_000);
 
   it("returns within its budget when the prior command leaves a process holding its output", async () => {
-    // The grandchild leaves the command's process group and keeps the stdout pipe for 10 s.
-    const script = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], "
-      + "{ detached: true, stdio: ['ignore', 'inherit', 'ignore'] }).unref(); process.stdout.write('held status')";
+    const folder = await mkdtemp(join(tmpdir(), "rerail-claude-status-"));
+    roots.push(folder);
+    const pidFile = join(folder, "holder-pid");
+    // The grandchild leaves the command's process group and keeps the stdout pipe for 10 s. The command writes its id
+    // to `pidFile`, with forward slashes, which Git Bash does not read as escapes.
+    const script = "const holder = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], "
+      + "{ detached: true, stdio: ['ignore', 'inherit', 'ignore'] }); holder.unref(); "
+      + `require('node:fs').writeFileSync(${JSON.stringify(pidFile.replaceAll("\\", "/"))}, String(holder.pid)); `
+      + "process.stdout.write('held status')";
     mocks.command.mockReturnValue(nodePredecessor(script));
-    const started = performance.now();
     const result = (await render()).toString();
-    expect(performance.now() - started).toBeLessThan(5_000);
+    // The pipe closes only once the grandchild exits, 10 s on, so a render that waited for it would find it gone. Its
+    // still running shows the render answered at its budget without waiting for the pipe, however slow the machine.
+    const holder = Number(await readFile(pidFile, "utf8"));
+    const holding = runs(holder);
+    if (holding) process.kill(holder);
+    expect(holding).toBe(true);
     expect(result).toBe("held status\nRerail | 2 rules | steered 1×\n");
   }, 15_000);
 

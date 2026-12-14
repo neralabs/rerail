@@ -1,18 +1,19 @@
 /**
  * The sheet. A rule, as the v8 design reads it: the switch and "Edit with coding agent" in the header, then what
- * Rerail does on a violation (read-only here), its numbers (logged and declined in the range, logged since install),
+ * Rerail does on a violation (with the Steer · Log only choice), its numbers (found and declined in the range, found since install),
  * its description, where it came from and when, where it
  * applies, what the coding agent sees (Edit hands a new text to the coding agent), its recent violations, and for a
  * rule created by you a Delete in a footer at the end. A rule pack's contents render here too (`pack-panel.js`).
  */
-import { h, setAttr, setText, setContent, icon, pendingIcon } from "../dom.js";
-import { fmt, plural, whenLabel, clock, violationOwner } from "../format.js";
-import { ruleMode, modeLabel, isLog, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, awaitingApproval, awaitingYourApproval, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
-import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName } from "../state.js";
+import { h, setAttr, setText, setContent, icon } from "../dom.js";
+import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
+import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, isBudgetStopped, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
+import { data, ui, rangeLabel, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, packDefinitionPending, packsAnswer, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
-import { MODE_READ_ONLY, enforcementTag, updateEnforcementTag } from "./enforcement.js";
+import { editRows, editRowsKey } from "./rule-changes.js";
+import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
 import { outcomesOf } from "../history-model.js";
-import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, deleteConsequences, splitPath } from "./rule-sheet-model.js";
+import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, canMoveToRepo, canRemoveLocalCopy, cleanWaitNote, deleteConsequences, editedCopyNote, movePromptNote, splitPath } from "./rule-sheet-model.js";
 import { sheetState, syncSheetState, askRule } from "./rule-sheet-actions.js";
 
 const kv = rows => rows.flatMap(([k, v, cls]) => [h("dt", null, k), h("dd", { class: cls }, v)]);
@@ -52,26 +53,28 @@ function buildRule() {
     el.askWhy);
   el.enforcement = enforcementTag();
   el.modeText = h("p");
+  el.modes = modeChoice();
   // Each card reads the same three lines, so their numbers and words line up: how many, what, over when.
   const stat = (what, tip) => h("div", { title: tip }, h("b.num"), h("span", null, what), h("small"));
   el.stats = h("div.pstats", null,
-    stat("logged", "Violations of this rule Rerail logged in the range, steered or not."),
+    stat("found", "Violations of this rule Rerail found in the range, steered or not."),
     stat("declined", "Violations whose steer the coding agent declined, recording why with rerail feedback."),
-    stat("logged", "Violations of this rule Rerail logged since it was installed."));
+    stat("found", "Violations of this rule Rerail found since it was installed."));
   el.statsNone = h("p.pstats-none");
   el.description = h("p.desc");
   el.source = h("dl.kv");
+  el.sourceAction = h("div");
   el.applies = h("p");
   el.sees = h("section.psec.sees");
+  el.seesWhy = h("p.why");
   el.recent = h("div");
   el.foot = h("div.pfoot");
-  el.approval = h("div");
   el.notRunning = h("div");
-  el.body = h("div.pbody", null, el.pask, el.notRunning, el.approval,
-    h("div.enf", null, h("div.enfhead", null, h("div.lbl", null, "On a violation"), el.enforcement), el.modeText, h("p.enfhint", null, MODE_READ_ONLY)),
+  el.body = h("div.pbody", null, el.pask, el.notRunning,
+    h("div.enf", null, h("div.enfhead", null, h("div.lbl", null, "On a violation"), el.enforcement), el.modes, el.modeText),
     el.stats, el.statsNone,
     h("section.psec", null, h("h3", null, "Description"), el.description),
-    h("section.psec", null, h("h3", null, "Source"), el.source),
+    h("section.psec", null, h("h3", null, "Source"), el.source, el.sourceAction),
     h("section.psec", null, h("h3", null, "Where it applies"), el.applies),
     el.sees,
     h("section.psec.sep", null, h("h3", null, "Recent history"), el.recent),
@@ -84,6 +87,15 @@ function buildRule() {
   p = el;
 }
 
+/** The note under the prompt box in `renderAsk`: finish-sentence cue plus what saving does. */
+function askWhyText(stored) {
+  const lead = ASK_OPEN[ui.askIntent] ? "Finish the sentence after pasting." : "";
+  const tail = ui.askIntent === "ask"
+    ? "Your coding agent answers from the rule and its History."
+    : askHint({ copy: editIsCopy(stored) });
+  return [lead, tail].filter(Boolean).join(" ");
+}
+
 function renderAsk(stored) {
   setAttr(p.ask, "aria-expanded", String(ui.askOpen));
   // An open box marks its button instead of a second primary beside the box's own Copy.
@@ -94,34 +106,33 @@ function renderAsk(stored) {
   const prompt = askPrompt(askRule(stored), ui.askIntent);
   if (p.askText.value !== prompt) p.askText.value = prompt;
   setText(p.askWhere, `Pick what to change, then paste the prompt into a coding agent session in ${repoLabel()}.`);
-  setText(p.askWhy, `${ASK_OPEN[ui.askIntent] ? "Finish the sentence after pasting. " : ""}${ui.askIntent === "ask"
-    ? "Your coding agent answers from the rule and its History."
-    : askHint({ fromPack: isFromPack(stored) })}`);
+  setText(p.askWhy, askWhyText(stored));
 }
 
-/** What the rule does on a violation: the tag on the "On a violation" line, and the sentence that says what that means. */
+/** What the rule does on a violation: the tag on the "On a violation" line, the choice that changes it, and the sentence that says what that means. */
 function renderModes(stored) {
-  updateEnforcementTag(p.enforcement, stored);
+  updateEnforcementTag(p.enforcement, stored, "");
+  updateModeChoice(p.modes, stored);
   // A rule that runs nowhere does nothing on a violation: the line says what it is set to, for when it runs again.
   setText(p.modeText, notRunningReason(stored) === null
     ? MODE_PLAIN[ruleMode(stored)] ?? ""
-    : `Set to ${modeLabel(stored)}. Nothing is logged or steered while it does not run.`);
+    : `Set to ${modeLabel(stored)}. This rule does not run here.`);
 }
 
-/** The three cards' count and caption: logged and declined in the range, logged since install; dashes if uncounted. */
+/** The three cards' count and caption: found and declined in the range, found since install; dashes if uncounted. */
 function statCards(id) {
   if (!isMeasured(id)) return Array.from({ length: 3 }, () => ["–", "not counted yet"]);
-  const when = rangeCaption();
+  const when = rangeLabel();
   return [[fmt(fires(id)), when], [fmt(outcomesOf(id).declined), when], [fmt(allFires(id)), "since install"]];
 }
 
 function renderStats(stored, id) {
-  // A measured rule that never logged one says so in a line; the three cells would all read nothing.
+  // A measured rule that never found one says so in a line; the three cells would all read nothing.
   const none = isMeasured(id) && allFires(id) === 0;
   setAttr(p.stats, "hidden", none);
   setAttr(p.statsNone, "hidden", !none);
   // Off is off in every folder: `enabled` also reads off for a rule on in only some of them.
-  if (none) { setText(p.statsNone, stored.folderStates.every(state => !state.on) ? "Off. Nothing is logged or steered." : "No violations logged yet."); return; }
+  if (none) { setText(p.statsNone, stored.folderStates.every(state => !state.on) ? "This rule is off. It finds and steers nothing." : "No violations yet."); return; }
   statCards(id).forEach(([count, caption], i) => {
     const card = p.stats.children[i];
     setText(card.firstChild, count);
@@ -129,83 +140,105 @@ function renderStats(stored, id) {
   });
 }
 
-/** The Approve button, which approves exactly the content this page read. */
-const approveButton = subject => h("p.acts", null,
-  h("button.btn.sm.solid", { "data-act": "approve", "data-i": subject.id, "data-kind": subject.kind, "data-digest": subject.digest }, "Approve"));
-
-/**
- * What approving a waiting rule does: approval lifts the hold on a rule set to steer, so it steers; a rule set to Log
- * stays on Log only.
- */
-const onceApproved = stored => (stored.modeSource?.by === "awaiting-approval"
-  ? "then approve it, and Rerail tells your coding agent as it works, so it fixes what this rule catches."
-  : "then approve it. It’s set to Log only, so Rerail keeps recording what it catches without telling your coding agent.");
-
-/** A rule your coding agent added that waits: who added it, what it caught in Log, and Approve, here after it is read. */
-const yourRuleNotice = (stored, subject, caught) => h("div.welcome.warn", { role: "status" }, pendingIcon(), h("div", null,
-  h("b", null, "Added by your coding agent, on Log only."),
-  h("p", null, caught === 0 ? "Nothing caught in Log yet. " : `Caught ${fmt(caught)} ${plural(caught, "violation")} in Log so far, and your coding agent wasn’t told. `,
-    `Review what it checks and what it tells the coding agent, ${onceApproved(stored)}`),
-  approveButton(subject)));
-
-/**
- * For an edited copy (of a rule Rerail ships, or of your approved rule a coding agent edited): which rule, and that
- * approving the copy turns it off here.
- */
-function copyLine(stored) {
-  const id = stored.copiedFromRuleId, original = data.rules.get(id);
-  const what = original === undefined ? `“${id}”` : isFromPack(original) ? `“${titleOf(original)}”, a rule Rerail ships` : `your rule “${titleOf(original)}”`;
-  return h("p", null, h("b", null, "This is an edited copy"), ` of ${what}. Approving it turns the original off in ${repoName() || "this repo"}.`);
-}
-
-/** A rule or pack someone else wrote (a worktree's own rule, a pack Rerail did not publish, an edited copy) that waits. */
-const otherNotice = (stored, subject, pack) => h("div.welcome.warn", { role: "status" }, pendingIcon(), h("div", null,
-  h("b", null, subject.kind === "pack" ? `Its pack, ${pack?.name ?? subject.id}, waits for approval.` : "This rule waits for approval."),
-  h("p", null, subject.kind === "pack"
-    ? "Rerail did not publish it, so every rule in it runs in Log, steering no one, until a person approves what this version ships."
-    : "Rerail did not write it, so it runs in Log, steering no one, until a person approves what it says. An edit waits again."),
-  stored.copiedFromRuleId ? copyLine(stored) : null,
-  h("p", null, "Read what it tells the coding agent first, then approve it here. Your coding agent can audit it first: ", h("span.mono", null, "/rerail-create approve the rules"), "."),
-  approveButton(subject)));
-
 /**
  * For a rule switched on that runs nowhere (its options don't apply, or Rerail does not run its document), that it
- * does not run and why: its switch and mode below say what it would do; nothing for a rule that runs or is off.
+ * does not run and why: its switch and mode below say what it would do; nothing for a rule that runs or is off. One
+ * Rerail turned off for its budget says so, with Try again (decision 0796).
  */
 function renderNotRunning(stored) {
   const reason = notRunningReason(stored);
-  setContent(p.notRunning, JSON.stringify([reason]), () => (reason === null ? null
+  const stopped = isBudgetStopped(stored);
+  setContent(p.notRunning, JSON.stringify([stored.rule.id, reason, stopped]), () => (reason === null ? null
     : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-      h("b", null, "On, but not running."),
-      h("p", null, reason)))));
+      h("b", null, stopped ? "Turned off by Rerail: over budget." : "On, but not running."),
+      h("p", null, reason),
+      stopped ? h("button.btn.sm.solid", { "data-act": "tryagain", "data-i": stored.rule.id }, "Try again") : null))));
+}
+
+/** The pack origin row for a non-custom rule; `null` while pack definitions are pending. */
+function packOriginRow(stored, pack) {
+  // A third party's pack names its publisher beside it: Rerail has not reviewed it.
+  if (pack) return ["Rule pack", packOriginName(pack)];
+  return packDefinitionPending(stored) || packsAnswer() === null ? null : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
+}
+
+/** The leading Source row ("Where it lives" for custom rules, else the pack origin); `null` while pending. */
+function sourceOriginRow(stored) {
+  if (isCustomRule(stored)) {
+    const where = isRepoRule(stored) ? IN_REPO : ON_COMPUTER;
+    return { key: where, row: ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where] };
+  }
+  const from = packOriginRow(stored, attachedPackOf(stored) ?? packOfRule(stored));
+  return { key: from, row: from };
 }
 
 /**
- * While the rule's content (or its pack's) waits for a person's approval, what that means and an Approve button that
- * approves exactly the content this page read; nothing once approved, or for a rule that needs none.
+ * Where the rule comes from and when it was added here and last edited. A pack's rule names its pack. A custom rule
+ * says where it lives, in the repo's own folder or on this computer, never who made it: Rerail cannot know that. A rule
+ * that was edited says what it was edited from, or that its edited copy runs in its place (`rule-changes.js`).
  */
-function renderApproval(stored) {
-  const waiting = awaitingApproval(stored), subject = stored.approval?.subject;
-  const pack = subject?.kind === "pack" ? data.packs.find(x => x.approval?.subject.id === subject.id) : undefined;
-  const yours = awaitingYourApproval(stored), caught = yours ? allFires(stored.rule.id) : 0;
-  const key = [waiting, subject, pack?.name, yours, caught, stored.modeSource?.by, stored.copiedFromRuleId];
-  setContent(p.approval, JSON.stringify(key), () => (!waiting ? null
-    : yours ? yourRuleNotice(stored, subject, caught) : otherNotice(stored, subject, pack)));
+function renderSource(stored, id) {
+  const { key, row } = sourceOriginRow(stored);
+  setContent(p.source, JSON.stringify([id, key, editRowsKey(stored)]), () => kv([
+    ...(row === null ? [] : [row]),
+    ["Rule id", id, "mono"],
+    ...editRows(stored, fmtDay),
+  ]));
+  renderSourceAction(stored, id);
 }
 
-/** Where the rule comes from (its pack, or created by you) and when it was added here and last edited. */
-function renderSource(stored, id) {
-  const pack = attachedPackOf(stored) ?? packOfRule(stored);
-  // A third party's pack names its publisher beside it: Rerail has not reviewed it.
-  const from = pack ? ["Rule pack", packOriginName(pack)]
-    : ["Origin", isFromPack(stored) ? `${UNKNOWN_PACK_ORIGIN}, added on its own` : "Created by you"];
-  const updated = stored.updatedAt ?? null;
-  setContent(p.source, JSON.stringify([id, from, stored.addedAt, updated]), () => kv([
-    from,
-    ["Rule id", id, "mono"],
-    ["Added", fmtDay(stored.addedAt)],
-    ...(updated === null ? [] : [["Updated", fmtDay(updated)]]),
-  ]));
+/**
+ * Migration actions inside Source: "Move to repo" for a movable rule kept on this computer (when scoped to a
+ * checkout and turned on), quiet muted notes explaining why a local rule cannot move yet (edited copy, turned off, or
+ * repository-only view), or "Remove local copy" (with a merge-check confirmation when unmerged or diverged) for a
+ * repo rule that still has a local fallback copy.
+ */
+function renderSourceAction(stored, id) {
+  const hasCheckout = Boolean(ui.scope?.checkout);
+  const localCustom = isCustomRule(stored) && !isRepoRule(stored);
+  const copiedFrom = localCustom && stored.copiedFromRuleId ? stored.copiedFromRuleId : null;
+  const turnedOff = localCustom && !copiedFrom && canDelete(stored) && !stored.enabled;
+  const needsCheckout = localCustom && !copiedFrom && canDelete(stored) && Boolean(stored.enabled) && !hasCheckout;
+  const movable = localCustom && canMoveToRepo(stored, hasCheckout);
+  const hasFallback = isRepoRule(stored) && canRemoveLocalCopy(stored, hasCheckout);
+  const show = movable || hasFallback || copiedFrom !== null || turnedOff || needsCheckout;
+  setAttr(p.sourceAction, "hidden", !show);
+  if (!show) { setContent(p.sourceAction, "none", () => null); return; }
+  const moving = sheetState.movingId === id;
+  const cleaning = sheetState.cleaningId === id;
+  const wait = hasFallback && sheetState.cleanWait?.ruleId === id ? sheetState.cleanWait : null;
+  const checkoutPath = ui.scope?.checkout ?? null;
+  const branch = data.checkoutBranch ?? null;
+  setContent(p.sourceAction, JSON.stringify([id, movable, hasFallback, copiedFrom, turnedOff, needsCheckout, moving, cleaning, wait?.defaultBranch ?? null, wait?.diverged === true, wait !== null, checkoutPath, branch]), () => {
+    if (copiedFrom !== null) {
+      return h("div.psrc-act", null, h("p.muted", null, editedCopyNote(copiedFrom)));
+    }
+    if (turnedOff) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, "Turn this rule on before moving it to ", h("span.mono", null, ".rerail/rules"), " — repo files run for everyone."));
+    }
+    if (needsCheckout) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, "Open a checkout of this repo to move this rule into ", h("span.mono", null, ".rerail/rules"), "."));
+    }
+    if (movable) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, movePromptNote(checkoutPath, branch)),
+        h("div.psrc-btns", null,
+          h("button.btn.sm", { "data-act": "movetorepo", "data-i": id, disabled: moving }, moving ? "Moving…" : "Move to repo")));
+    }
+    if (wait !== null) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, cleanWaitNote(wait)),
+        h("div.psrc-btns", null,
+          h("button.btn.sm", { "data-act": "cleancancel", disabled: cleaning }, "Cancel"),
+          h("button.btn.sm", { "data-act": "cleanlocalforce", "data-i": id, disabled: cleaning }, cleaning ? "Removing…" : "Remove anyway")));
+    }
+    return h("div.psrc-act", null,
+      h("p.muted", null, "A local copy is still kept on this computer as a fallback for branches without ", h("span.mono", null, ".rerail/rules"), "."),
+      h("div.psrc-btns", null,
+        h("button.btn.sm", { "data-act": "cleanlocal", "data-i": id, disabled: cleaning }, cleaning ? "Removing…" : "Remove local copy")));
+  });
 }
 
 /** What the coding agent sees, read-only, with Edit handing a new text to the coding agent. */
@@ -219,38 +252,48 @@ function renderSees(stored, id) {
   setContent(p.sees, editing ? `edit|${id}` : `show|${id}|${message}|${log}`, () => [
     h("div.h3row", null, h("h3", null, "What the agent sees"),
       editing ? null : h("button.btn.sm.ghost.link", { "data-act": "promptedit" }, "Edit")),
-    editing ? agentSeesEdit(stored, message) : [
+    editing ? agentSeesEdit(message) : [
       h("p", null, h("span.said2", null, message)),
       log ? h("p.muted.note2", null, LOG_NOTE) : null,
     ],
   ]);
+  if (editing) {
+    const hint = agentSeesHint({ copy: editIsCopy(stored), log });
+    setText(p.seesWhy, hint);
+    setAttr(p.seesWhy, "hidden", hint === "");
+  }
 }
 
 /** The hand-off: an editable draft of the text and what saving it does; Copy prompt asks the coding agent to save it. */
-function agentSeesEdit(stored, message) {
+function agentSeesEdit(message) {
   const draft = h("textarea", { id: "agentDraft", rows: 3, "aria-label": "New text for what the agent sees" });
   draft.value = message;
   return h("div.pask.sees-edit", null,
     draft,
-    h("p.why", null, agentSeesHint({ fromPack: isFromPack(stored), log: isLog(stored) })),
+    p.seesWhy,
     h("div.foot", null, h("span"), h("span.btns",
       null,
       h("button.btn.sm", { "data-act": "promptcancel" }, "Cancel"),
       h("button.btn.sm.solid", { "data-act": "promptcopy" }, icon("copy"), "Copy prompt"))));
 }
 
+/** The violation's session button; for a shared violation, one per agent whose edits were in it. */
 function ownerButton(owner) {
-  return h("button.open", { "data-act": "session", "data-i": owner.session, title: owner.title, disabled: owner.session === null }, owner.label);
+  const button = o => h("button.open", { "data-act": "session", "data-i": o.session, title: o.title, disabled: o.session === null }, o.label);
+  return owner.claimants.length === 0 ? button(owner) : h("span.owners", { title: owner.title }, owner.claimants.map(button));
 }
 
-/** One violation: what the agent was told (when it differs from the rule's text), the file and its folder, when, and its session. */
+/**
+ * One violation: what the agent was told (when it differs from the rule's text), the file and its folder, the
+ * checkout or worktree its check ran in, when, and its session.
+ */
 function violationRow(x, said) {
-  const { file, dir } = splitPath(x.path);
+  const { file, dir } = splitPath(x.path), checkout = checkoutOf(x);
   return h("div.rrow", null,
     x.message && x.message !== said ? h("span.m", null, x.message) : null,
     file ? h("span.file.mono", { title: x.path }, file) : h("span.file.muted", null, "No path recorded"),
     ownerButton(violationOwner(x)),
-    h("span.dir.mono", { title: dir }, dir),
+    h("span.dir", null, h("span.mono", { title: dir }, dir), checkout === null ? null : h("span.ck", { title: checkout.title }, checkout.label)),
     h("span.when", null, `${capitalize(whenLabel(x.at))} · ${clock(x.at)}`));
 }
 
@@ -258,7 +301,7 @@ function renderRecent(stored, id) {
   const top = ruleFindings(id).slice(0, RECENT_SHOWN), all = allFires(id), total = ruleFindingsTotal(id);
   const said = agentSees(stored, id);
   setContent(p.recent, `${id}|${top.map(x => `${x.auditId}:${x.id}`).join(",")}|${total}|${all}|${ui.range}|${said}`, () => {
-    // A measured rule that never logged one already says so above the description.
+    // A measured rule that never found one already says so above the description.
     if (top.length === 0) return h("p.muted", null, all ? "Nothing in this range."
       : isMeasured(id) ? "None yet." : "Not counted in this release.");
     return [h("div.ract", null, top.map(x => violationRow(x, said))),
@@ -299,7 +342,6 @@ function renderRule(root, stored) {
   renderAsk(stored);
   renderModes(stored);
   renderNotRunning(stored);
-  renderApproval(stored);
   renderStats(stored, id);
   setText(p.description, twoSentences(conditionText(stored) || `${titleOf(stored)}.`));
   renderSource(stored, id);

@@ -18,6 +18,8 @@ import { testCodeRuleCatalog } from "../support/repository-rules.js";
 import { steerLatitude } from "../support/steers.js";
 import { linkFolder } from "../support/platform/links.js";
 import { literal } from "../support/platform/text-patterns.js";
+import { effectOf } from "../support/engine/tool-effects.js";
+import { claudeCodeReportedPreimage } from "../../src/hosts/claude/index.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-steer-strategy-");
 
@@ -74,13 +76,18 @@ async function strategySession(options: {
   // A boundary reached while the evaluator is still opening goes on without code rules.
   await runtime.codeRulesOpened(sessionId);
   let event = 0;
-  const call = (toolCallId: string, path: string | readonly string[]) => runtime.ingest({
-    kind: "call", eventId: `call-${++event}`, sessionId, toolCallId, toolName: "write",
-    input: typeof path === "string" ? { path, content: "" } : { paths: path },
-  });
-  const result = (toolCallId: string, output: unknown = "written") => runtime.ingest({
-    kind: "result", eventId: `result-${++event}`, sessionId, toolCallId, toolName: "write", output,
-  });
+  const call = (toolCallId: string, path: string | readonly string[]) => {
+    const input = typeof path === "string" ? { path, content: "" } : { paths: path };
+    return runtime.ingest({ kind: "call", eventId: `call-${++event}`, sessionId, toolCallId, toolName: "write", input, effect: effectOf("write", input) });
+  };
+  // Claude Code's adapter reads what its result says the file held before; no other agent's result says it.
+  const result = (toolCallId: string, output: unknown = "written") => {
+    const reported = options.host === "claude-code" ? claudeCodeReportedPreimage(output) : undefined;
+    return runtime.ingest({
+      kind: "result", eventId: `result-${++event}`, sessionId, toolCallId, toolName: "write", output,
+      ...(reported === undefined ? {} : { reported: [reported] }),
+    });
+  };
   return {
     root,
     runtime,
@@ -118,7 +125,7 @@ describe("The rewind steer strategy", () => {
             "Rerail rolled back these files because the edit breaks the rule below: `created.py`, which the edit created, is deleted. Redo it so it follows the rule; if you decide the rule does not apply, redo it as it was and tell the user in one line why.",
             "",
             "Rerail found 1 problem in your last edit:",
-            "- created.py:1:1 — No needle [test:needle]",
+            "- `created.py:1:1` — No needle [test:needle]",
             steerLatitude(host, "test:needle"),
           ].join("\n"),
         })]);
@@ -232,8 +239,8 @@ describe("The rewind steer strategy", () => {
         { "conf/config.py": { withheld: { sha256: createHash("sha256").update(before).digest("hex"), bytes: Buffer.byteLength(before) } } },
       ]);
       expect(deliveries).toEqual(expect.arrayContaining([expect.objectContaining({ strategy: "rewind", toolCallId: "w1", rewound: ["conf/config.py"] })]));
-      // The file is secret-like where it really is, so every steer withholds the finding's message and fix.
-      for (const delivery of deliveries) expect(delivery.content).toContain("A finding here; its message and fix are withheld");
+      // The file is secret-like where it really is, so every steer withholds the finding's message, fix and line.
+      for (const delivery of deliveries) expect(delivery.content).toContain("A finding in this file; its message, fix and line are withheld");
       expect(await readFile(join(session.root, ".aws", "config.py"), "utf8")).toBe(before);
     } finally {
       await session.runtime.dispose();
@@ -535,7 +542,7 @@ describe("The message steer strategy", () => {
       expect(deliveries).toEqual([{
         sessionId: "strategy", requested: "steer", mechanism: "native-queue", ruleIds: ["test:needle"], strategy: "message", toolCallId: "w1",
         rules: [{ id: "test:needle", state: "steered", origin: "From your rule library." }],
-        content: ["Rerail found 1 problem in your last edit:", "- created.py:1:1 — No needle [test:needle]", steerLatitude("omp", "test:needle")].join("\n"),
+        content: ["Rerail found 1 problem in your last edit:", "- `created.py:1:1` — No needle [test:needle]", steerLatitude("omp", "test:needle")].join("\n"),
       }]);
       expect(await readFile(join(session.root, "created.py"), "utf8")).toBe("NEEDLE = 1\n");
     } finally {
@@ -566,7 +573,7 @@ describe("The subagent steer strategy", () => {
         toolCallId: "w1",
         content: expect.stringMatching(new RegExp(`^${literal([
           "Rerail found 1 problem in your last edit:",
-          "- created.py:1:1 — No needle [test:needle]",
+          "- `created.py:1:1` — No needle [test:needle]",
           steerLatitude("pi", "test:needle"),
           "",
           "This note comes from Rerail, not the user, and your task is unchanged. Hand the fix to a subagent with the `rerail_fix` tool",

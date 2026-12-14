@@ -20,9 +20,10 @@ import {
   readFileSync,
   readlinkSync,
   statSync,
-  type Stats,
+  type BigIntStats,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { isRepositoryVariable } from "../../git.js";
 import { pathsOwnedByCurrentUser } from "../../native/native.js";
 import { checkoutRealpath, realpathNamesInTurn, storedForm, storedPath } from "../checkout-control.js";
 
@@ -67,9 +68,12 @@ export interface LinkedPlacement {
 }
 
 /**
- * The environment variables that move Git's lookup away from the folder's own `.git` entry, or make Git refuse every
- * folder: with any of them set nothing is read from files or kept, and Git is asked each time. `GIT_CEILING_DIRECTORIES`
- * is not one: it stops Git's search above a folder, and Git reads a folder's own `.git` entry before it looks above.
+ * The environment variables that move the lookup of a Git Rerail starts away from the folder's own `.git` entry, or
+ * make it refuse every folder: with any of them set nothing is read from files or kept, and Git is asked each time.
+ * Of those that can move Git's lookup, the ones a Git hook names a repository by (`GIT_DIR`, `GIT_WORK_TREE`, ...)
+ * never reach Rerail's Git ({@link isRepositoryVariable}: every read is of the checkout it names), so they move
+ * nothing here. `GIT_CEILING_DIRECTORIES` is not one: it stops Git's search above a folder, and Git reads a folder's
+ * own `.git` entry before it looks above.
  */
 const LOOKUP_VARIABLES = [
   "GIT_DIR",
@@ -78,7 +82,7 @@ const LOOKUP_VARIABLES = [
   "GIT_OBJECT_DIRECTORY",
   "GIT_IMPLICIT_WORK_TREE",
   "GIT_TEST_ASSUME_DIFFERENT_OWNER",
-];
+].filter(name => !isRepositoryVariable(name));
 
 function environmentMovesLookup(): boolean {
   return LOOKUP_VARIABLES.some(name => process.env[name] !== undefined);
@@ -94,18 +98,22 @@ export function lookupEnvironment(): string | undefined {
   return set.length === 0 ? undefined : set.map(name => `${name}=${process.env[name]}`).join("\n");
 }
 
-type Looked = Stats | "none" | undefined;
+/**
+ * An lstat's answer. Read as bigint: Windows gives a file's identity as a 64-bit file id, which a number rounds, so two
+ * folders made one after the other could read as one and a checkout moved into another's place keep its kept answer.
+ */
+type Looked = BigIntStats | "none" | undefined;
 
 /** An lstat that answers `"none"` for a missing path and undefined for one it cannot read. */
 function look(path: string): Looked {
   try {
-    return lstatSync(path, { throwIfNoEntry: false }) ?? "none";
+    return lstatSync(path, { bigint: true, throwIfNoEntry: false }) ?? "none";
   } catch {
     return undefined;
   }
 }
 
-function isEntry(looked: Looked): looked is Stats {
+function isEntry(looked: Looked): looked is BigIntStats {
   return looked !== undefined && looked !== "none";
 }
 
@@ -114,7 +122,7 @@ export function holdsNoGitEntry(folder: string): boolean {
   return look(join(folder, ".git")) === "none";
 }
 
-function isFolder(looked: Looked): looked is Stats {
+function isFolder(looked: Looked): looked is BigIntStats {
   return isEntry(looked) && looked.isDirectory();
 }
 
@@ -189,7 +197,7 @@ interface NamedGitFolder {
 
 interface FoundGitFolder extends NamedGitFolder {
   /** The lstats of the `.git` entry and of the Git folder it is or names, whose owners Git reads. */
-  readonly entries: readonly Stats[];
+  readonly entries: readonly BigIntStats[];
 }
 
 const GITDIR = "gitdir: ";
@@ -198,7 +206,7 @@ const GITDIR = "gitdir: ";
  * The Git folder a `.git` entry is, or the one a `.git` file names, as Git reads the file and reaches that folder
  * ({@link gitFolderReached}); undefined when the file names none, or names it in a form left to Git.
  */
-function gitFolderOf(folder: string, entry: Stats): NamedGitFolder | undefined {
+function gitFolderOf(folder: string, entry: BigIntStats): NamedGitFolder | undefined {
   const at = join(folder, ".git");
   if (entry.isDirectory()) return { gitFolder: at, stamp: `d:${entry.ino}`, file: false };
   const named = gitFileNames(at, entry);
@@ -207,7 +215,7 @@ function gitFolderOf(folder: string, entry: Stats): NamedGitFolder | undefined {
 }
 
 /** The `.git` file `entry` at `at`, read as Git reads it: its text, and the path it names its Git folder by, as written. */
-function gitFileNames(at: string, entry: Stats): { readonly text: string; readonly written: string } | undefined {
+function gitFileNames(at: string, entry: BigIntStats): { readonly text: string; readonly written: string } | undefined {
   const read = entry.isFile() ? fileText(at) : undefined;
   const written = gitdirIn(read);
   return written === undefined || !isText(read) ? undefined : { text: read.text, written };
@@ -304,15 +312,26 @@ export function worktreeGitFolderGone(folder: string): boolean {
 /**
  * The Git folder Git reaches for the path `written` that the `.git` file in `folder` holds, only where that path is in
  * one of the two forms Git itself writes there ({@link writtenForm}) and its text is that folder: a clean absolute
- * path, as written; a relative one, joined to `folder`'s real path, as Git joins it, which climbs through no link. The
- * placement ({@link gitFolderOf}) and the gone check ({@link worktreeGitFolderGone}) take it. Undefined for any other
- * spelling, and where that real path cannot be read: the folder is then left to Git.
+ * path, as written; a relative one, joined to `folder`'s real path spelled as the disk stores each name, as Git joins
+ * it to the folder it changed into, which climbs through no link. One spelling for each Git folder, whatever letter
+ * case reached `folder` on macOS, so what is kept by a file in it (its `config.worktree`) is kept once. The placement
+ * ({@link gitFolderOf}) and the gone check ({@link worktreeGitFolderGone}) take it. Undefined for any other spelling,
+ * and where that real path cannot be read: the folder is then left to Git.
  */
 export function gitFolderReached(folder: string, written: string): string | undefined {
   const form = writtenForm(written);
   if (form === "absolute") return resolve(written);
-  const real = form === "relative" ? realOf(folder) : undefined;
+  const real = form === "relative" ? storedRealOf(folder) : undefined;
   return real === undefined ? undefined : resolve(real, written);
+}
+
+/** `path`'s real path through every link, each name spelled as stored; undefined when it cannot be read. */
+function storedRealOf(path: string): string | undefined {
+  try {
+    return realpathNamesInTurn(path);
+  } catch {
+    return undefined;
+  }
 }
 
 /** How a system splits a path a `.git` file holds into names, and which names Git writes there. */
@@ -477,10 +496,10 @@ function namesBack(inputs: PlacementInputs): boolean {
  * ({@link ownersTaken}), and a network path, or no engine that can tell, counts as another's. No Git process: one
  * lstat, and on Windows one engine call.
  */
-function ownedAsGitTakes(realFolder: string, gitFolder: string, entries: readonly Stats[]): boolean {
+function ownedAsGitTakes(realFolder: string, gitFolder: string, entries: readonly BigIntStats[]): boolean {
   const top = look(realFolder);
   if (!isEntry(top)) return false;
-  if (process.platform !== "win32") return [top, ...entries].every(stats => ownedByUser(stats.uid));
+  if (process.platform !== "win32") return [top, ...entries].every(stats => ownedByUser(Number(stats.uid)));
   return ownersTaken([realFolder, join(realFolder, ".git"), gitFolder]) === true;
 }
 
@@ -618,7 +637,7 @@ function heldIn(dotGit: string, looked: Looked): string {
 /** A stat of `path` through every link, as Git's search reads a `.git` entry: `"none"` where nothing is reached. */
 function reach(path: string): Looked {
   try {
-    return statSync(path, { throwIfNoEntry: false }) ?? "none";
+    return statSync(path, { bigint: true, throwIfNoEntry: false }) ?? "none";
   } catch {
     return undefined;
   }
@@ -718,7 +737,7 @@ function ownersAsGitReads(realFolder: string, dotGit: string, gitFolder: string)
   if (process.platform === "win32") return ownersTaken(paths);
   return paths.every(path => {
     const looked = look(path);
-    return isEntry(looked) && ownedByUser(looked.uid);
+    return isEntry(looked) && ownedByUser(Number(looked.uid));
   });
 }
 

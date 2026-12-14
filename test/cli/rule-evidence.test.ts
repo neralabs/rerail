@@ -48,7 +48,7 @@ const DAY = 24 * HOUR;
 async function sessionDatabase(repo: string): Promise<{ databasePath: string; store: SqliteSessionStore }> {
   const databasePath = join(await temporary("rerail-rule-evidence-db-"), "rerail.sqlite");
   const database = openRerailDatabase(databasePath);
-  const { repositoryKey } = recordCheckout(database, repo);
+  const { repositoryKey } = recordCheckout(database, repo, "person");
   database.$client.close();
   return { databasePath, store: new SqliteSessionStore(databasePath, { repositoryId: repositoryKey }) };
 }
@@ -204,8 +204,8 @@ describe("rerail rules evidence", () => {
     const databasePath = await recordedSession(repo);
     const database = openRerailDatabase(databasePath);
     try {
-      adoptRemote(database, recordCheckout(database, repo).repositoryKey, "remote:github.com/acme/web");
-      expect(recordCheckout(database, repo).repositoryKey).toBe("remote:github.com/acme/web");
+      adoptRemote(database, recordCheckout(database, repo, "person").repositoryKey, "remote:github.com/acme/web");
+      expect(recordCheckout(database, repo, "person").repositoryKey).toBe("remote:github.com/acme/web");
     } finally {
       database.$client.close();
     }
@@ -334,6 +334,23 @@ describe("rerail rules evidence", () => {
     expect(more.result.corrections.map(correction => correction.before)).toEqual(Array.from({ length: 12 }, () => ["Edit src/a.ts"]));
     // Ten more sessions, each started in the window, and not one more statement.
     expect(more.statements).toBe(fewer.statements);
+  });
+
+  it("counts a prompt Rerail could not record as the session's task, and never reads its text as a correction", async () => {
+    const repo = await repository();
+    const { databasePath, store } = await sessionDatabase(repo);
+    try {
+      store.openSession({ host: "cursor", sessionId: "cloud", cwd: repo }, NOW - HOUR);
+      store.append({ sessionId: "cloud", kind: "user-prompt", payload: { text: "Add the logging", captured: false }, observedAt: NOW - HOUR + MINUTE });
+      store.append({ sessionId: "cloud", kind: "call", payload: { toolName: "Edit", input: { file_path: "src/a.ts" } }, observedAt: NOW - HOUR + 2 * MINUTE });
+      store.append({ sessionId: "cloud", kind: "user-prompt", payload: { text: "Don't stop now", captured: false }, observedAt: NOW - HOUR + 3 * MINUTE });
+      store.append({ sessionId: "cloud", kind: "user-prompt", payload: { text: "Don't use console.log" }, observedAt: NOW - HOUR + 4 * MINUTE });
+    } finally {
+      store.close();
+    }
+    const result = await collectRuleEvidence(repo, { databasePath, now: NOW, days: 1 });
+    expect(result.window.prompts).toBe(3);
+    expect(result.corrections.map(correction => correction.text)).toEqual(["Don't use console.log"]);
   });
 
   it("takes a session's event written last as its newest, whatever time the clock gave it", async () => {

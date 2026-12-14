@@ -1,5 +1,5 @@
-import { h, setAttr, setText, setClass, chevron, syncChildren } from "../dom.js";
-import { fmt, plural, ago, clockSeconds, shortPath, truncate } from "../format.js";
+import { h, setAttr, setText, setClass, setContent, chevron, syncChildren } from "../dom.js";
+import { checkoutOf, fmt, plural, ago, clockSeconds, sharedTitle, shortPath, truncate, violationOwner } from "../format.js";
 import { violationOutcome } from "../derive.js";
 import { ui, titleOf, packRuleOf } from "../state.js";
 import { openState, lastEventAt, droppedEvents, lostEvents, uncheckedBoundaries, codeRulesPendingBoundaries, ignoredEdits, ignoreRuleChanges, discoveryGaps, discoveryGapsMore, discoveryGapPlaces, outputText, describeInput, callToolLabel } from "../sessions-model.js";
@@ -18,7 +18,7 @@ let t = null;
 
 function build(tl) {
   t = {
-    empty: h("div.empty", { style: "padding:48px 20px", hidden: true }, h("h3", null, "No violations logged."), h("p"), h("p", { style: "margin-top:12px" }, h("button.btn.sm", { "data-act": "showall" }, "Show all events"))),
+    empty: h("div.empty", { style: "padding:48px 20px", hidden: true }, h("h3", null, "No violations."), h("p"), h("p", { style: "margin-top:12px" }, h("button.btn.sm", { "data-act": "showall" }, "Show all events"))),
     loading: h("div.empty", { hidden: true }, h("p", null, "Loading…")),
     earlier: h("div.smore", { hidden: true }, h("button.btn.sm", { "data-act": "earlier" })),
     start: h("div.bound", null, "Session started"),
@@ -185,16 +185,21 @@ function updateEvent(node, ev, who = null) {
   updatePayload(node.lastChild, ev, isOpen);
 }
 
-/** A violation's card: its rule's title, which opens the rule, the rule id, then its badges, over what Rerail said. */
+/**
+ * A violation's card: its rule's title, which opens the rule, the rule id, then its badges, over what Rerail said (or,
+ * for one that never reached the agent, found), the agent's reasons, where, and a shared violation's agents.
+ */
 function createCorr(item) {
   return h("div.corr", { id: `c-${item.key}`, "data-key": item.key },
     h("span.spk", { hidden: true }),
     h("div.ch", null, h("button.ctitle"), h("span.mono"),
       h("span.badges", null, h("span.badge.outcome"),
-        h("span.badge.declined", { hidden: true, title: "The coding agent didn’t follow this steer and recorded why with rerail feedback." }, "Declined"))),
+        h("span.badge.declined", { hidden: true, title: "The coding agent didn’t follow this steer and recorded why with rerail feedback." }, "Declined"),
+        h("span.badge.shared", { hidden: true }, "Shared"))),
     h("dl.beats", null, h("dt.nera", null, "Rerail said"), h("dd.said"),
       h("dt.reason", { hidden: true }, "Agent said"), h("dd.reason", { hidden: true }),
-      h("dt.where", null, "Where"), h("dd.where", null, h("code"))));
+      h("dt.where", null, "Where"), h("dd.where", null, h("code"), h("span.ck")),
+      h("dt.shared", { hidden: true }, "Shared by"), h("dd.shared", { hidden: true })));
 }
 
 /** A declined steer's badge and the agent's reasons under Rerail's message, one per line; hidden for a card no note answers. */
@@ -205,6 +210,22 @@ function updateDeclined(node, reasons) {
   const said = node.querySelector("dd.reason");
   setAttr(said, "hidden", !declined);
   setText(said, declined ? reasons.join("\n") : "");
+}
+
+/**
+ * A shared violation (attribution `tie`): its Shared badge, saying what that means on hover, and a button for each
+ * agent whose edits were in it, each opening that agent's session.
+ */
+function updateShared(node, f) {
+  const shared = f.attribution === "tie", claimants = shared ? violationOwner(f).claimants : [];
+  const badge = node.querySelector(".badge.shared");
+  setAttr(badge, "hidden", !shared);
+  setAttr(badge, "title", shared ? sharedTitle(f) : null);
+  setAttr(node.querySelector("dt.shared"), "hidden", claimants.length === 0);
+  const who = node.querySelector("dd.shared");
+  setAttr(who, "hidden", claimants.length === 0);
+  setContent(who, JSON.stringify(claimants), () => claimants.map(c =>
+    h("button.open", { "data-act": "session", "data-i": c.session, title: c.title }, c.label)));
 }
 
 /** A path as text that a narrow card breaks after a `/` first (`<wbr>`), so a folder name stays whole where it can. */
@@ -239,22 +260,38 @@ function updateTitle(title, rule, ruleId) {
   setAttr(title, "disabled", false);
 }
 
+/** A card's outcome badge (`violationOutcome`): its text, and what it means on hover. */
+const OUTCOME_BADGES = {
+  logged: ["Log only", "Found on Log only, so the coding agent wasn't told."],
+  steered: ["Steered", "Found and sent to the coding agent."],
+  unsent: ["Not sent", "No steer of it reached the coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it."],
+};
+export const outcomeBadge = result => OUTCOME_BADGES[result];
+
+/** A card's outcome (`violationOutcome`): Steered, beside Declined, for one a note declined, as History's row reads Declined. */
+export const cardOutcome = c => (c.declined === null ? violationOutcome(c.finding) : "steered");
+
 function updateCorr(node, item) {
   const c = item.c, f = c.finding;
   setSpeaker(node, item.who);
   updateTitle(node.querySelector(".ctitle"), c.rule, f.ruleId);
   setText(node.querySelector(".mono"), f.ruleId);
-  const result = violationOutcome(f);
+  const result = cardOutcome(c);
   node.dataset.outcome = result;
-  const badge = node.querySelector(".badge.outcome");
-  setText(badge, result === "logged" ? "Logged" : "Steered");
-  setAttr(badge, "title", result === "logged" ? "Rerail recorded it; the coding agent wasn’t told." : "Rerail told the coding agent.");
+  const badge = node.querySelector(".badge.outcome"), [text, tip] = outcomeBadge(result);
+  setText(badge, text);
+  setAttr(badge, "title", tip);
   updateDeclined(node, c.declined);
+  // "Said" only where the message reached the agent; a Log only or unsent one was found and never told.
+  setText(node.querySelector("dt.nera"), result === "steered" ? "Rerail said" : "Rerail found");
   setText(node.querySelector(".said"), f.message);
-  const where = whereText(f);
+  updateShared(node, f);
+  const where = whereText(f), checkout = checkoutOf(f), ck = node.querySelector("dd.where .ck");
   setPath(node.querySelector("dd.where code"), where);
-  setAttr(node.querySelector("dt.where"), "hidden", where === "");
-  setAttr(node.querySelector("dd.where"), "hidden", where === "");
+  setText(ck, checkout?.label ?? "");
+  setAttr(ck, "title", checkout?.title ?? null);
+  setAttr(node.querySelector("dt.where"), "hidden", where === "" && checkout === null);
+  setAttr(node.querySelector("dd.where"), "hidden", where === "" && checkout === null);
 }
 
 /* ---------- turns ---------- */
@@ -444,7 +481,7 @@ export function renderTimeline(tl, rail, sess, turns, cs, page) {
   if (t === null || tl.firstChild !== t.empty) build(tl);
   const { loaded, total, earlier } = page;
   const quietEmpty = !ui.showAll && cs.length === 0;
-  // Audited clean: no violation logged in the whole session, not just none among the loaded events.
+  // Audited clean: no violation found in the whole session, not just none among the loaded events.
   const clean = quietEmpty && total === 0;
   const gaps = coverageGaps(sess);
   renderCleanNote(sess, gaps, loaded, clean);

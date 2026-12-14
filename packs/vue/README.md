@@ -35,7 +35,7 @@ npm run test:conformance
 | Path | What |
 |---|---|
 | `pack.json` | The pack (`rerail.rule-pack/v1`): its match definition and its 23 shipped rules, 21 on and 2 off |
-| `rules/` | The 23 shipped code-rule documents (`rerail.policy/v1`) |
+| `rules/` | The 23 shipped rules, written in `.rerail`, one `<id>.rerail` per rule; the JSON rules they replaced are kept, for the translation suite, in `docs/rule-syntax/packs/vue/originals/` |
 | `candidates/rules/` | The candidate code-rule document (`rerail.policy/v1`), scored but never shipped |
 | `candidates/README.md` | What each candidate is waiting on and its rule details; not published |
 | `conformance.json` | Each port's upstream rule, how findings compare, and the capabilities it exercises; the pinned parser stack |
