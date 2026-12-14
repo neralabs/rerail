@@ -637,7 +637,7 @@ pub struct Texts<'a> {
     /// The source texts of the run inside which this one runs (phase 1's: the outer run's, decision 0300), which its
     /// builder borrows.
     pub sources: Option<&'a texts::Sources>,
-    reads: std::cell::RefCell<Vec<crate::code_rule_dsl::logic::rr::TextRead>>,
+    reads: std::cell::RefCell<Option<Vec<crate::code_rule_dsl::logic::rr::TextRead>>>,
     names: std::cell::OnceCell<Vec<crate::code_rule_dsl::logic::rr::TextNames>>,
 }
 
@@ -647,23 +647,47 @@ impl<'a> Texts<'a> {
     pub fn of_read(key: &'a [&'a str], read: &'a front::Program) -> Self {
         let names = std::cell::OnceCell::new();
         let _ = names.set(vec![crate::code_rule_dsl::logic::rr::TextNames::of_program(read)]);
-        Texts { programs: key, graphs: vec![None], derived: Vec::new(), read: Some(read), sources: None, reads: std::cell::RefCell::new(Vec::new()), names }
+        Texts { programs: key, graphs: vec![None], derived: Vec::new(), read: Some(read), sources: None, reads: std::cell::RefCell::new(Some(Vec::new())), names }
     }
 
-    /// `programs`, each parsed once, and phase 0's graphs derived for those that include something.
+    /// `programs`, each parsed once (or taken from the session's seed cache), and phase 0's graphs derived for those that include something.
     pub fn of(programs: &'a [&'a str]) -> Result<Self> {
-        let reads: Vec<crate::code_rule_dsl::logic::rr::TextRead> = programs.iter().map(|t| crate::code_rule_dsl::logic::rr::read_seed(t)).collect::<std::result::Result<_, _>>()?;
-        let seeds: Vec<phase0::Seed> = reads.iter().filter_map(|r| r.seed.clone()).collect();
+        use sha2::Digest as _;
+        let in_session = session::generation().is_some();
+        let mut seeds_each: Vec<Option<phase0::Seed>> = Vec::with_capacity(programs.len());
+        let mut parsed: Option<Vec<crate::code_rule_dsl::logic::rr::TextRead>> = if in_session { None } else { Some(Vec::with_capacity(programs.len())) };
+        for t in programs {
+            if in_session && !phase0::active() {
+                let digest: [u8; 32] = sha2::Sha256::digest(t.as_bytes()).into();
+                if let Some(seed) = session::kept_text_seed(&digest) {
+                    seeds_each.push(seed);
+                    continue;
+                }
+                let read = crate::code_rule_dsl::logic::rr::read_seed(t)?;
+                session::keep_text_seed(digest, read.seed.clone());
+                seeds_each.push(read.seed);
+            } else {
+                let read = crate::code_rule_dsl::logic::rr::read_seed(t)?;
+                seeds_each.push(read.seed.clone());
+                if let Some(list) = parsed.as_mut() {
+                    list.push(read);
+                }
+            }
+        }
+        let seeds: Vec<phase0::Seed> = seeds_each.iter().filter_map(Clone::clone).collect();
         let derived = if phase0::active() { Vec::new() } else { phase0::graphs(&seeds)? };
         let mut at = derived.iter();
-        let graphs = reads.iter().map(|r| r.seed.as_ref().and_then(|_| at.next()).map(|g| g.digest())).collect();
-        Ok(Texts { programs, graphs, derived, read: None, sources: None, reads: std::cell::RefCell::new(reads), names: std::cell::OnceCell::new() })
+        let graphs = seeds_each.iter().map(|s| s.as_ref().and_then(|_| at.next()).map(|g| g.digest())).collect();
+        Ok(Texts { programs, graphs, derived, read: None, sources: None, reads: std::cell::RefCell::new(parsed), names: std::cell::OnceCell::new() })
     }
 
     /// Each text's library files, declared relations and phase (`rr::TextRead::resolved`).
     pub fn names(&self) -> Result<&[crate::code_rule_dsl::logic::rr::TextNames]> {
         if self.names.get().is_none() {
-            let reads = std::mem::take(&mut *self.reads.borrow_mut());
+            let reads = match self.reads.borrow_mut().take() {
+                Some(reads) => reads,
+                None => self.programs.iter().map(|t| crate::code_rule_dsl::logic::rr::read_seed(t)).collect::<std::result::Result<Vec<_>, _>>()?,
+            };
             let names = reads.into_iter().map(crate::code_rule_dsl::logic::rr::TextRead::resolved).collect::<std::result::Result<Vec<_>, _>>()?;
             let _ = self.names.set(names);
         }
@@ -829,6 +853,44 @@ pub struct Prepared {
     /// the part and the old rows its kept part held (by digest, `olds_signature`): a later run of the same selects
     /// from them.
     pub(in crate::code_rule_dsl) general: std::sync::OnceLock<((u64, u64), std::result::Result<Arc<maintain::GeneralForms>, String>)>,
+    /// Session generations whose ContentStore atoms already matched `interned` (session atoms are monotonic).
+    pub(in crate::code_rule_dsl) verified_sessions: Arc<parking_lot::Mutex<Vec<u64>>>,
+    /// Derived per-program preparation metadata independent of options, phases, or corpus files.
+    pub(in crate::code_rule_dsl) static_prep: std::sync::OnceLock<Arc<StaticPrep>>,
+    /// Per-run memo identities and guest slice identities cached by `(options_key, phased_digest, phase_name)`.
+    pub(in crate::code_rule_dsl) run_prep: Arc<parking_lot::Mutex<Option<(RunPrepKey, Arc<RunPrep>)>>>,
+}
+
+/// Pure functions of a [`Prepared`] program cached once across repeat edit checks.
+pub(in crate::code_rule_dsl) struct StaticPrep {
+    pub memo_local: [u8; 32],
+    pub reads_options: bool,
+    pub local_reaching: Vec<String>,
+    pub read: BTreeSet<String>,
+    pub projection: syntax::Projection,
+    pub base_rows: [u8; 32],
+    pub settings_scopes: BTreeMap<String, memo::SettingsScope>,
+    pub slice: Option<lower::Lowered>,
+    pub slice_reads_options: bool,
+    pub slice_reads: BTreeSet<String>,
+    pub constants: BTreeMap<(String, String), BTreeSet<i64>>,
+    pub unlocated: Vec<String>,
+    pub local_outputs: Vec<String>,
+    pub reads_declared: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::code_rule_dsl) struct RunPrepKey {
+    pub options_key: Option<String>,
+    pub phased_digest: [u8; 32],
+    pub phase_name: Option<String>,
+}
+
+/// Cached memo and guest-slice identities for a [`Prepared`] program under a specific `(options, phased, phase_name)`.
+pub(in crate::code_rule_dsl) struct RunPrep {
+    pub memo_ids: Arc<BTreeMap<String, [u8; 32]>>,
+    pub memo_space: [u8; 32],
+    pub slice_ids: BTreeMap<String, [u8; 32]>,
 }
 
 impl Prepared {
@@ -2700,17 +2762,22 @@ fn run_handed(
         // module once; comments can conservatively request preparation. Missing
         // or malformed modules remain the parser's error, not a proof of no demand.
         let uses_components = |text: &str| text.contains("cross-memo") || text.contains("rr_cx_");
-        let modules: BTreeSet<_> = graphs.iter().flat_map(|g| g.digests.keys()).collect();
+        let modules: BTreeSet<(&std::path::PathBuf, [u8; 32])> = graphs.iter().flat_map(|g| g.digests.iter().map(|(p, d)| (p, *d))).collect();
         // A handed program, by its own settings and relations: its key is no text to search.
         let read_uses = |p: &front::Program| {
             p.settings.iter().any(|(k, v)| k == "pragma" && v.contains("cross-memo"))
                 || p.decls.keys().any(|r| r.starts_with("rr_cx_"))
                 || p.rules.iter().any(|r| r.body.iter().filter_map(front::Literal::atom).any(|a| a.rel.starts_with("rr_cx_")))
         };
-        component_seeded = read.map_or_else(|| programs.iter().any(|t| uses_components(t)), read_uses) || modules.into_iter().any(|path| {
-            observe(|o| o.read(path)).is_none_or(|(bytes, _)| {
+        component_seeded = read.map_or_else(|| programs.iter().any(|t| uses_components(t)), read_uses) || modules.into_iter().any(|(path, digest)| {
+            if let Some(cached) = session::kept_component_scan(path, digest) {
+                return cached;
+            }
+            let uses = observe(|o| o.read(path)).is_none_or(|(bytes, _)| {
                 std::str::from_utf8(&bytes).map_or(true, uses_components)
-            })
+            });
+            session::keep_component_scan(path.clone(), digest, uses);
+            uses
         });
         if component_seeded
             && let Ok(components) = dunce::canonicalize(crate::code_rule_dsl::logic::rr::library().join("components.rerail")) {
@@ -3570,11 +3637,31 @@ fn run_observed(
         hash.finalize().into()
     };
     // The lowered program's atoms are the store's: the same strings must still be the same atoms.
+    // A session's ContentStore assigns atoms monotonically, so once verified for a session generation it stays valid.
     let holds = |p: &Prepared| {
-        p.interned.iter().all(|(strings, atoms)| {
+        if let Some(session_gen) = across
+            && session.is_some()
+            && p.verified_sessions.lock().contains(&session_gen)
+        {
+            return true;
+        }
+        let ok = p.interned.iter().all(|(strings, atoms)| {
             let strings: Vec<&str> = strings.iter().map(String::as_str).collect();
             store.intern_atoms(&strings).is_ok_and(|got| got.iter().copied().eq(atoms.iter().copied()))
-        })
+        });
+        if ok
+            && let Some(session_gen) = across
+            && session.is_some()
+        {
+            let mut verified = p.verified_sessions.lock();
+            if !verified.contains(&session_gen) {
+                if verified.len() >= 16 {
+                    verified.remove(0);
+                }
+                verified.push(session_gen);
+            }
+        }
+        ok
     };
     drop(section.take()); section = Some(crate::code_rule_dsl::logic::profile::span(|| "the prepared program, kept or stored".into()));
     let kept = with_prepared(|kept| kept.used(&prepared_key).and_then(|all| all.iter().find(|p| holds(p)).cloned()));
@@ -3857,7 +3944,7 @@ fn run_observed(
             // One prepared program, shared by the process's cache, the store's writer and this run (each a copy before:
             // three of a 16 k-rule program's four forms at once, about 0.4 GB of the Python pack's peak).
             let decided = deciding.close();
-            let prepared = Arc::new(Prepared { prog, vocabulary: Arc::new(vocabulary), lowered, sets, matchers, demanded, pushed, factorized, located, merged, split, interned, documents: Default::default(), cone: Default::default(), maintained: Default::default(), parts: Default::default(), decided, memo_strata, general: Default::default() });
+            let prepared = Arc::new(Prepared { prog, vocabulary: Arc::new(vocabulary), lowered, sets, matchers, demanded, pushed, factorized, located, merged, split, interned, documents: Default::default(), cone: Default::default(), maintained: Default::default(), parts: Default::default(), decided, memo_strata, general: Default::default(), verified_sessions: Default::default(), static_prep: Default::default(), run_prep: Default::default() });
             if std::env::var_os("RERAIL_PREPARED_TRACE").is_some() {
                 eprintln!("RERAIL_PREPARED_TRACE ({}) {} {label}: prepared, durable {:?}", phases::current().unwrap_or_else(|| "main".into()), prepared_key[..6].iter().map(|b| format!("{b:02x}")).collect::<String>(), durable.map(|d| d.is_some()));
             }
@@ -3873,10 +3960,9 @@ fn run_observed(
         (false, _) if durable.is_some() => "prepared, and stored for later processes (decision 0073)".to_owned(),
         (false, _) => "prepared".to_owned(),
     });
-    let Prepared { prog, vocabulary, lowered, sets, matchers, demanded, pushed, factorized, located, merged: (remerged, reshared), split: shared_split, interned: _, documents: _, cone: shared_cone, maintained: shared_maintained, parts: shared_parts, decided: _, memo_strata: shared_strata, general: shared_general } = &*prepared;
+    let Prepared { prog, vocabulary, lowered, sets, matchers, demanded, pushed, factorized, located, merged: (remerged, reshared), split: shared_split, interned: _, documents: _, cone: shared_cone, maintained: shared_maintained, parts: shared_parts, decided: _, memo_strata: shared_strata, general: shared_general, verified_sessions: _, static_prep: shared_static_prep, run_prep: shared_run_prep } = &*prepared;
     let (remerged, reshared) = (*remerged, *reshared);
-    // The run takes the split's programs apart (`part` below): its own copy, the kept one shared.
-    let split = shared_split.clone();
+    let split = shared_split;
     // The prepared program's fields, read from its version (decision 0281's path, step 4): no reader below reads its
     // tree's declarations.
     let prepared_placed = lowered.placed()?;
@@ -3947,9 +4033,74 @@ fn run_observed(
     if remerged > 0 {
         crate::code_rule_dsl::logic::profile::decision("merged after the joins were pushed", || format!("{remerged} relations merged into an identical one ({reshared} classes shared across programs)"));
     }
-    let unlocated: Vec<&str> = split.exports.iter().map(String::as_str).chain(local_f.outputs()).filter(|r| split.locations.get(*r).is_none_or(Vec::is_empty)).collect();
-    // A file-local part reading the run's options (`file_local::option_input`) is memoised under them too.
     drop(section.take()); section = Some(crate::code_rule_dsl::logic::profile::span(|| "the memo's program and the components' plan".into()));
+    let static_prep: Arc<StaticPrep> = match shared_static_prep.get() {
+        Some(cached) => {
+            crate::code_rule_dsl::prof::count("corpus.prepared_static_reused", 1);
+            Arc::clone(cached)
+        }
+        None => {
+            let memo_local = shared_strata.get().map(|(d, _)| *d).unwrap_or_else(|| memo::program_digest(&local_v));
+            let reads_options = local_v.rules().flat_map(|r| r.reads()).any(|a| crate::code_rule_dsl::typing::file_local::option_input(local_v.rel_name(a.rel())));
+            let constant = &split.constants;
+            let mut kept_rels: BTreeSet<&str> = split.exports.iter().map(String::as_str).chain(local_v.outputs().map(|a| local_v.text(a))).filter(|r| !constant.contains(*r)).collect();
+            let mut todo: Vec<&str> = kept_rels.iter().copied().collect();
+            let mut reaching: BTreeSet<&str> = BTreeSet::new();
+            while let Some(rel) = todo.pop() {
+                let Some(id) = local_v.rel(rel) else { continue };
+                for rule in local_v.heads(id) {
+                    for a in rule.reads() {
+                        let r = local_v.rel_name(a.rel());
+                        reaching.insert(r);
+                        if kept_rels.insert(r) {
+                            todo.push(r);
+                        }
+                    }
+                }
+            }
+            let local_reaching: Vec<String> = reaching.into_iter().map(str::to_owned).collect();
+            let read: BTreeSet<String> = prepared_placed.v.rules().flat_map(|r| r.reads().map(|a| prepared_placed.v.rel_name(a.rel()).to_owned()).collect::<Vec<_>>()).collect();
+            let projection = syntax::Projection::of(prog, read.clone()).with_long_text(prog, matchers);
+            let base_rows = projection.rows_digest();
+            let memo_rels: BTreeSet<String> = split.exports.iter().cloned().chain(local_v.outputs().map(|o| local_v.text(o).to_owned())).collect();
+            let strata_keys: BTreeSet<String> = match shared_strata.get().filter(|(d, _)| *d == memo_local) {
+                Some((_, s)) => s.by_rel.keys().cloned().collect(),
+                None => {
+                    let made = memo::strata(&local_placed, &memo_rels).map_err(Error::Plan)?;
+                    let keys = made.by_rel.keys().cloned().collect();
+                    let _ = shared_strata.set((memo_local, made));
+                    keys
+                }
+            };
+            let settings_scopes = memo::settings_scopes(&local_placed, &strata_keys);
+            let slice = embed_slice(&prepared_placed.v)?.map(|v| lowered.with_version(v));
+            let slice_reads: BTreeSet<String> = slice.iter().map(|s| &s.version).flat_map(|v| v.rules().flat_map(|r| r.reads().map(|a| v.rel_name(a.rel()).to_owned()).collect::<Vec<_>>()).collect::<Vec<_>>()).collect();
+            let slice_reads_options = slice_reads.iter().any(|r| crate::code_rule_dsl::typing::file_local::option_input(r));
+            let constants = Own::constants_of(&prepared_placed.v);
+            let unlocated: Vec<String> = split.exports.iter().map(String::as_str).chain(local_f.outputs()).filter(|r| split.locations.get(*r).is_none_or(Vec::is_empty)).map(str::to_owned).collect();
+            let local_outputs: Vec<String> = local_f.outputs().map(str::to_owned).collect();
+            let reads_declared = prog.rules.iter().flat_map(|r| &r.body).filter_map(|l| l.atom()).any(|a| a.rel == "declared_ret");
+            let built = Arc::new(StaticPrep {
+                memo_local,
+                reads_options,
+                local_reaching,
+                read,
+                projection,
+                base_rows,
+                settings_scopes,
+                slice,
+                slice_reads_options,
+                slice_reads,
+                constants,
+                unlocated,
+                local_outputs,
+                reads_declared,
+            });
+            let _ = shared_static_prep.set(Arc::clone(&built));
+            built
+        }
+    };
+    let unlocated = &static_prep.unlocated;
     // A digest under the rows of the phases' exports among `reads`, which are not in the program's text. Those read as
     // settings (`file_local::Setting`, `tsx_names`'s) key each file's entry by the rows it can read of them
     // instead (`memo::settings_scopes`), not every file's by all of them.
@@ -3957,71 +4108,78 @@ fn run_observed(
         let by_rows: BTreeSet<&str> = reads.iter().copied().filter(|r| phased.contains_key(*r) && !crate::code_rule_dsl::typing::file_local::setting_input(prog, r)).collect();
         if by_rows.is_empty() { digest } else { memo::with_rows(digest, by_rows.iter().map(|r| (*r, &phased[*r]))) }
     };
-    let memo_local = memo::program_digest(&local_v);
+    let memo_local = static_prep.memo_local;
     let memo_program = {
-        let digest = memo_local;
-        let reads_options = local_v.rules().flat_map(|r| r.reads()).any(|a| crate::code_rule_dsl::typing::file_local::option_input(local_v.rel_name(a.rel())));
-        let digest = if reads_options { memo::with_options(digest, options) } else { digest };
-        // Under the earlier phases' rows only those rules read that a memoised row depends on (an export's or an
-        // output's): a constant the per-file part derives for nothing it keeps (phase 1's keys) does not change a
-        // file's entry. Nor does a constant the cross-file part reads (phase 1's `py_own`): its rows name no document,
-        // and a file's entry holds none of them; one a per-file rule reads is reached through that rule.
-        // The constants are the split's (`Programs::constants`): on the file-local part's relations, the part's own
-        // (its rules read no cross-file relation).
-        // (Checked against the part's own in a debug build, where the split is made: `file_local::assemble`.)
-        let constant = &split.constants;
-        let mut kept: BTreeSet<&str> = split.exports.iter().map(String::as_str).chain(local_v.outputs().map(|a| local_v.text(a))).filter(|r| !constant.contains(*r)).collect();
-        // What the rules of every kept relation read, reached from the kept ones.
-        let mut todo: Vec<&str> = kept.iter().copied().collect();
-        let mut reaching: BTreeSet<&str> = BTreeSet::new();
-        while let Some(rel) = todo.pop() {
-            let Some(id) = local_v.rel(rel) else { continue };
-            for rule in local_v.heads(id) {
-                for a in rule.reads() {
-                    let read = local_v.rel_name(a.rel());
-                    reaching.insert(read);
-                    if kept.insert(read) {
-                        todo.push(read);
-                    }
-                }
-            }
+        let digest = if static_prep.reads_options { memo::with_options(memo_local, options) } else { memo_local };
+        if phased.is_empty() {
+            digest
+        } else {
+            let reaching: BTreeSet<&str> = static_prep.local_reaching.iter().map(String::as_str).collect();
+            under_phased(digest, &reaching)
         }
-        under_phased(digest, &reaching)
     };
-    // Each relation a file's entry holds, by its identity (decision 0225 §2): a rule's edit misses only the relations
-    // derived from it, in every file; the others are read from the entry.
-    // The tree's projection: `core.rerail`'s for a program that includes it, T's for one that declares its base relations
-    // itself (decision 0046); relations no rule reads are not made. Made before the memo's identities: an entry's
-    // rows are its relations' only under the projection they were made under (`Projection::rows_digest`).
-    let read: BTreeSet<String> = prepared_placed.v.rules().flat_map(|r| r.reads().map(|a| prepared_placed.v.rel_name(a.rel()).to_owned()).collect::<Vec<_>>()).collect();
-    let projection = syntax::Projection::of(prog, read.clone()).with_long_text(prog, matchers);
-    let base_rows = projection.rows_digest();
-    let memo_ids = {
-        let rels: BTreeSet<String> = split.exports.iter().cloned().chain(local_v.outputs().map(|o| local_v.text(o).to_owned())).collect();
-        // The strata are the prepared program's, for its file-local part: made once, kept with it.
-        let kept = shared_strata.get().filter(|(digest, _)| *digest == memo_local).map(|(_, s)| s);
-        let made;
-        let strata = match kept {
-            Some(s) => {
-                crate::code_rule_dsl::prof::count("corpus.memo_strata_kept", 1);
-                s
-            }
-            None => {
-                crate::code_rule_dsl::prof::count(if shared_strata.get().is_some() { "corpus.memo_strata_other_part" } else { "corpus.memo_strata_made" }, 1);
-                made = memo::strata(&local_placed, &rels).map_err(Error::Plan)?;
-                let _ = shared_strata.set((memo_local, made.clone()));
-                &made
-            }
+    let read = &static_prep.read;
+    let projection = &static_prep.projection;
+    let base_rows = static_prep.base_rows;
+    let run_prep_key = {
+        let phased_digest = if phased.is_empty() {
+            [0u8; 32]
+        } else {
+            memo::with_rows([0u8; 32], phased.iter().map(|(r, rows)| (r.as_str(), rows)))
         };
-        debug_assert!(phased.keys().all(|r| local_v.rel(r).is_none_or(|id| local_v.heads(id).next().is_none())), "an earlier phase's export the file-local part derives");
-        strata.identities(options, &phased, &base_rows, &|r| crate::code_rule_dsl::typing::file_local::setting_input(prog, r))
+        let options_key = (static_prep.reads_options || static_prep.slice_reads_options).then(|| options.to_string());
+        RunPrepKey { options_key, phased_digest, phase_name: phases::current() }
     };
-    let memo_space = memo::space_digest(&memo_ids, &local_placed, phases::current().as_deref());
-    // The components' stored rows are a function of the phases' exports the cross-file rules read too (P3's
-    // `types__attr`, `types__tmap`: a library's stubs, which no component's documents hold), so the plan is digested
-    // under those as well. Coarse: an export that changes misses every component, not only those that read the rows
-    // that changed.
-    let cross_digest = {
+    let cached_run_prep: Option<Arc<RunPrep>> = shared_run_prep.lock().as_ref().filter(|(k, _)| *k == run_prep_key).map(|(_, v)| Arc::clone(v));
+    let run_prep: Arc<RunPrep> = match cached_run_prep {
+        Some(cached) => {
+            crate::code_rule_dsl::prof::count("corpus.prepared_run_reused", 1);
+            cached
+        }
+        None => {
+            let memo_ids = {
+                let rels: BTreeSet<String> = split.exports.iter().cloned().chain(local_v.outputs().map(|o| local_v.text(o).to_owned())).collect();
+                let kept = shared_strata.get().filter(|(digest, _)| *digest == memo_local).map(|(_, s)| s);
+                let made;
+                let strata = match kept {
+                    Some(s) => {
+                        crate::code_rule_dsl::prof::count("corpus.memo_strata_kept", 1);
+                        s
+                    }
+                    None => {
+                        crate::code_rule_dsl::prof::count(if shared_strata.get().is_some() { "corpus.memo_strata_other_part" } else { "corpus.memo_strata_made" }, 1);
+                        made = memo::strata(&local_placed, &rels).map_err(Error::Plan)?;
+                        let _ = shared_strata.set((memo_local, made.clone()));
+                        &made
+                    }
+                };
+                debug_assert!(phased.keys().all(|r| local_v.rel(r).is_none_or(|id| local_v.heads(id).next().is_none())), "an earlier phase's export the file-local part derives");
+                strata.identities(options, &phased, &base_rows, &|r| crate::code_rule_dsl::typing::file_local::setting_input(prog, r))
+            };
+            let memo_space = memo::space_digest(&memo_ids, &local_placed, run_prep_key.phase_name.as_deref());
+            let slice_ids: BTreeMap<String, [u8; 32]> = match &static_prep.slice {
+                Some(s) => {
+                    let rels: BTreeSet<String> = guests::LIBRARY.iter().chain(&guests::DEMANDS).map(|r| (*r).to_owned()).collect();
+                    memo::identities(&s.placed()?, &rels, options, &phased, &base_rows).map_err(Error::Plan)?.into_iter().map(|(r, id)| {
+                        use sha2::{Digest as _, Sha256};
+                        let mut h = Sha256::new();
+                        h.update(b"rerail.embed-slice-identity/v1\0");
+                        h.update(id);
+                        (r, h.finalize().into())
+                    }).collect()
+                }
+                None => BTreeMap::new(),
+            };
+            let built = Arc::new(RunPrep { memo_ids: Arc::new(memo_ids), memo_space, slice_ids });
+            *shared_run_prep.lock() = Some((run_prep_key, Arc::clone(&built)));
+            built
+        }
+    };
+    let memo_ids = &*run_prep.memo_ids;
+    let memo_space = run_prep.memo_space;
+    let cross_digest = if phased.is_empty() {
+        memo_program
+    } else {
         let reads: BTreeSet<&str> = cross_v.rules().flat_map(|r| r.reads()).map(|a| cross_v.rel_name(a.rel())).collect();
         under_phased(memo_program, &reads)
     };
@@ -4042,10 +4200,10 @@ fn run_observed(
         (Some(_), Some(plan)) => format!("{} relations memoised per import component ({}){}", plan.memo.len(), plan.memo.keys().cloned().collect::<Vec<_>>().join(", "), if cross_mode == cross_memo::Mode::Verify { "; verifying: derived afresh and compared" } else { "" }),
     });
     // The file-local outputs, whose memo entries hold lines (recorded for a SQL session below).
-    let local_outputs: Vec<String> = local_f.outputs().map(str::to_owned).collect();
+    let local_outputs = static_prep.local_outputs.clone();
     // `declared_ret` rows come from outside the memo's key (`corpus::typing`): a program whose rules still read them
     // after pruning is not memoised (a round of `world` does not read them).
-    let reads_declared = prog.rules.iter().flat_map(|r| &r.body).filter_map(|l| l.atom()).any(|a| a.rel == "declared_ret");
+    let reads_declared = static_prep.reads_declared;
     // The memo: the session's, in memory, or the tape cache's (decision 0052).
     let memo = match (&session, &tapes) {
         (Some(s), _) => Some(memo::Memo::Held(&s.memo)),
@@ -4063,7 +4221,7 @@ fn run_observed(
     });
     // The reference graph's relations, for a program that reads them: its files are summarized as the chunks are
     // built, and linked once they all are (`references`). W's graph is Python's.
-    let references = match CROSS_FILE.get() { Some(make) => make(label, prog, &read, &docs.iter().map(|(_, p)| p.clone()).filter(|p| !text_document(p, label)).collect::<Vec<_>>())?, None => None };
+    let references = match CROSS_FILE.get() { Some(make) => make(label, prog, read, &docs.iter().map(|(_, p)| p.clone()).filter(|p| !text_document(p, label)).collect::<Vec<_>>())?, None => None };
     let part_of = |version| lowered.with_version(version);
     crate::code_rule_dsl::logic::profile::decision("file-local split", || {
         format!(
@@ -4218,23 +4376,9 @@ fn run_observed(
         crate::code_rule_dsl::logic::version_trace::note_versions("run.cross", &shared_split.versions.cross, &cross.version);
     }
     drop(section.take()); section = Some(crate::code_rule_dsl::logic::profile::span(|| "guests and the tree's projection".into()));
-    let slice = embed_slice(&prepared_placed.v)?.map(part_of);
-    // The embed slice's requests' identities (decision 0225 §2), apart from the file-local part's: an entry holds a
-    // file's requests under them (`memo::GUESTS`).
-    let slice_ids: BTreeMap<String, [u8; 32]> = match &slice {
-        Some(s) => {
-            let rels: BTreeSet<String> = guests::LIBRARY.iter().chain(&guests::DEMANDS).map(|r| (*r).to_owned()).collect();
-            memo::identities(&s.placed()?, &rels, options, &phased, &base_rows).map_err(Error::Plan)?.into_iter().map(|(r, id)| {
-                use sha2::{Digest as _, Sha256};
-                let mut h = Sha256::new();
-                h.update(b"rerail.embed-slice-identity/v1\0");
-                h.update(id);
-                (r, h.finalize().into())
-            }).collect()
-        }
-        None => BTreeMap::new(),
-    };
-    let slice_reads: BTreeSet<String> = slice.iter().map(|s| &s.version).flat_map(|v| v.rules().flat_map(|r| r.reads().map(|a| v.rel_name(a.rel()).to_owned()).collect::<Vec<_>>()).collect::<Vec<_>>()).collect();
+    let slice = &static_prep.slice;
+    let slice_ids = &run_prep.slice_ids;
+    let slice_reads = &static_prep.slice_reads;
     crate::code_rule_dsl::logic::profile::decision("guests", || match &slice {
         Some(s) => format!("an embed slice of {} rules runs per chunk, up to {} rounds, before the file-local part (decision 0055)", s.version.size(), guests::DEPTH),
         None => "no rule asks for a guest".into(),
@@ -4299,7 +4443,7 @@ fn run_observed(
     if let Some(n) = std::env::var("RERAIL_SAMPLE_EVERY").ok().filter(|n| n != "1") {
         crate::code_rule_dsl::logic::profile::decision("sampling", || format!("every {n}th file only (RERAIL_SAMPLE_EVERY): findings are a sample's"));
     }
-    let constants = Own::constants_of(&prepared_placed.v);
+    let constants = &static_prep.constants;
     let mut own_totals = Own::default();
     // Measured once per mix (`Own::measure` and `syntax::statistics` read every row, sorting every column): the
     // first chunk of a mix, with its nodes or rows, scaled to each later chunk of that mix. A chunk's mix is the file
@@ -4408,7 +4552,7 @@ fn run_observed(
     // its own (its package's, its tsconfig's) or every file's (`memo::settings_scopes`), so an edit of a package's
     // `package.json` misses the files under it alone, and a source file's edit none. A file's ids are made once per
     // digest of its own settings. The phases' exports read as settings (`tsx_names`'s) are bound by now, below.
-    let settings_scopes = memo::settings_scopes(&local_placed, &memo_ids.keys().cloned().collect());
+    let settings_scopes = &static_prep.settings_scopes;
     let settings = {
         let bound: Vec<(&str, crate::code_rule_dsl::typing::file_local::Setting, &dyn crate::code_rule_dsl::facts::vtab::Source)> =
             repository
@@ -4417,7 +4561,7 @@ fn run_observed(
                 .collect();
         memo::SettingsDigests::of(&bound)
     };
-    let all_ids = Arc::new(memo_ids.clone());
+    let all_ids = Arc::clone(&run_prep.memo_ids);
     let by_settings: parking_lot::Mutex<HashMap<[u8; 32], Arc<BTreeMap<String, [u8; 32]>>>> = Default::default();
     // A file's ids: `memo_ids`, each relation reading the settings under those it reads of them.
     let ids_of = |path: &str| -> Arc<BTreeMap<String, [u8; 32]>> {
@@ -4427,7 +4571,7 @@ fn run_observed(
         // A path the store cannot name holds no settings rows: its own are none.
         let atom = store.intern_atoms(&[path]).ok().and_then(|a| a.first().map(|&a| i64::from(a))).unwrap_or(i64::MIN);
         let own = settings.digest(memo::SettingsScope::OwnFile, atom);
-        Arc::clone(by_settings.lock().entry(own).or_insert_with(|| Arc::new(settings.identities(&memo_ids, &settings_scopes, atom))))
+        Arc::clone(by_settings.lock().entry(own).or_insert_with(|| Arc::new(settings.identities(memo_ids, settings_scopes, atom))))
     };
     drop(section.take()); section = Some(crate::code_rule_dsl::logic::profile::span(|| "the base relations' columns".into()));
     for rel in split.base.iter().filter(|rel| !REFERENCE_RELATIONS.contains(&rel.as_str()) && !repository.iter().any(|(r, _, _)| r == *rel)) {
@@ -5442,7 +5586,7 @@ fn run_observed(
                 (!keys.is_empty() && keys.iter().all(|k| held.contains_key(k))).then(|| docs.iter().flat_map(|d| missing_of(&held[&i64::from(d.key)], &d.path)).collect::<BTreeSet<String>>())
             };
             let narrowed = coned.map(|wanted| cone_projection(&wanted));
-            syntax::with_matchers(store, docs, sets, &chunk_matchers, &vocabulary, binding, narrowed.as_deref().unwrap_or(&projection)).map_err(|e| Error::Plan(e.to_string()))
+            syntax::with_matchers(store, docs, sets, &chunk_matchers, &vocabulary, binding, narrowed.as_deref().unwrap_or(projection)).map_err(|e| Error::Plan(e.to_string()))
         };
         let now = thread_usage();
         (built, (now.0 - from.0, now.1 - from.1))
@@ -5996,13 +6140,13 @@ fn run_observed(
                     // Made from the entries, the batch is built once, after the last round: no slice reads it between.
                     if replay.is_none() {
                         let _rebuild = crate::code_rule_dsl::logic::profile::span(|| "batch with guests".into());
-                        sources = syntax::with_matchers(store, docs.clone(), sets, &chunk_matchers, &vocabulary, binding, &projection).map_err(|e| Error::Plan(e.to_string()))?;
+                        sources = syntax::with_matchers(store, docs.clone(), sets, &chunk_matchers, &vocabulary, binding, projection).map_err(|e| Error::Plan(e.to_string()))?;
                     }
                 }
                 if replay.is_some() && docs.len() > documents_len {
                     let _rebuild = crate::code_rule_dsl::logic::profile::span(|| "batch with guests".into());
                     let narrowed = cone.as_ref().map(cone_projection);
-                    sources = syntax::with_matchers(store, docs.clone(), sets, &chunk_matchers, &vocabulary, binding, narrowed.as_deref().unwrap_or(&projection)).map_err(|e| Error::Plan(e.to_string()))?;
+                    sources = syntax::with_matchers(store, docs.clone(), sets, &chunk_matchers, &vocabulary, binding, narrowed.as_deref().unwrap_or(projection)).map_err(|e| Error::Plan(e.to_string()))?;
                 }
                 host_of = std::mem::take(&mut made.host_of);
                 askers = made.askers();
@@ -6014,7 +6158,7 @@ fn run_observed(
                     let postings = match once.as_ref() {
                         Some((first, p)) if *first > 0 => p.iter().map(|(k, n)| (k.clone(), (*n as f64 * chunk_nodes_built as f64 / *first as f64).round() as i64)).collect(),
                         _ => {
-                            let p = Own::postings(&sources, &constants, |r| guests::READS.contains(&r));
+                            let p = Own::postings(&sources, constants, |r| guests::READS.contains(&r));
                             guest_postings_once.lock().insert(mix.clone(), (chunk_nodes_built, p.clone()));
                             p
                         }
@@ -6317,7 +6461,7 @@ fn run_observed(
                         Some((first, measured)) if *first > 0 => measured.scaled(chunk_nodes_built as f64 / *first as f64),
                         _ => {
                             let _measure = crate::code_rule_dsl::logic::profile::span(|| format!("measure constants ({mix})"));
-                            let measured = Own::measure(&sources, &constants);
+                            let measured = Own::measure(&sources, constants);
                             own_once.insert(mix.clone(), (chunk_nodes_built, measured.clone()));
                             measured
                         }
@@ -7559,7 +7703,7 @@ fn run_observed(
     (parse_cpu.0, parse_cpu.1, batch_cpu.0, batch_cpu.1) = (worker_cpu.0.0, worker_cpu.0.1, worker_cpu.1.0, worker_cpu.1.1);
     // The reference graph over every chunk's files, bound for the cross-file part with its statistics.
     if let Some(references) = references {
-        for (rel, columns, values) in references.relations(store, &read)? {
+        for (rel, columns, values) in references.relations(store, read)? {
             let source = crate::code_rule_dsl::logic::native::component::columns_source(columns, values);
             totals.add(rel, source.len(), &syntax::statistics(source.as_ref()));
             cross_inputs.push((rel.to_owned(), Arc::clone(&source)));

@@ -129,8 +129,55 @@ pub struct Handle {
     /// Each phase program's text and program (`phases::parsed`, decision 0729), by its file, with the files it reads
     /// as they read: each of a check's programs read and lowered the phase programs it reads again.
     phases: Arc<Mutex<std::collections::HashMap<PathBuf, KeptPhase>>>,
+    /// Each policy file's expanded text (`settings::program_texts`), by path, with every file it read or probed.
+    policy_texts: Arc<Mutex<BoundedCache<PathBuf, KeptPolicyText>>>,
+    /// Each program text's parsed phase-0 seed (`corpus::Texts::of`), by text SHA-256 digest.
+    text_seeds: Arc<Mutex<BoundedCache<[u8; 32], Option<super::phase0::Seed>>>>,
+    /// Whether an observed module text references cross-file components (`corpus::run_with_options`), by `(path, digest)`.
+    component_scans: Arc<Mutex<BoundedCache<(PathBuf, [u8; 32]), bool>>>,
     /// The session's memo (`Session::memo`).
     memo: Arc<memo::Held>,
+}
+
+/// A policy file's expanded text as a session keeps it, keyed by its path and validated against every file it read or probed.
+#[derive(Clone)]
+pub(in crate::code_rule_dsl) struct KeptPolicyText {
+    pub files: Vec<crate::code_rule_dsl::logic::rr::LibraryFile>,
+    pub text: String,
+}
+
+/// A small bounded map with oldest-access eviction so per-policy session caches never grow without limit.
+struct BoundedCache<K, V> {
+    bound: usize,
+    tick: u64,
+    entries: std::collections::HashMap<K, (V, u64)>,
+}
+
+impl<K: Eq + std::hash::Hash + Clone, V> BoundedCache<K, V> {
+    fn new(bound: usize) -> Self {
+        Self { bound, tick: 0, entries: std::collections::HashMap::new() }
+    }
+
+    fn get(&mut self, key: &K) -> Option<&V> {
+        let (value, used) = self.entries.get_mut(key)?;
+        self.tick += 1;
+        *used = self.tick;
+        Some(value)
+    }
+
+    fn contains(&self, key: &K) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.bound
+            && let Some(oldest) = self.entries.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+        self.tick += 1;
+        self.entries.insert(key, (value, self.tick));
+    }
 }
 
 /// A policy text's grouping as a session keeps it: the library files it includes, as they read, and the grouping.
@@ -181,7 +228,17 @@ impl Handle {
             stats: Mutex::new(Default::default()),
             connections: Arc::new(parking_lot::Mutex::new(super::connections::Connections::kept())),
         };
-        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default(), groupings: Default::default(), phases: Default::default(), memo })
+        Ok(Handle {
+            generation,
+            session: Arc::new(parking_lot::Mutex::new(session)),
+            phase_exports: Default::default(),
+            groupings: Default::default(),
+            phases: Default::default(),
+            policy_texts: Arc::new(Mutex::new(BoundedCache::new(2048))),
+            text_seeds: Arc::new(Mutex::new(BoundedCache::new(4096))),
+            component_scans: Arc::new(Mutex::new(BoundedCache::new(4096))),
+            memo,
+        })
     }
 
     /// A check of this session begins where none is under way (`PhaseExports::begin`): its memo and the process count it.
@@ -248,7 +305,7 @@ impl Kept {
 }
 
 /// The generation of the session this thread's next run is a run of (`None`: no session, or a full run).
-pub(super) fn generation() -> Option<u64> {
+pub(in crate::code_rule_dsl) fn generation() -> Option<u64> {
     if super::phase0::active() || FULL.with(std::cell::Cell::get) {
         return None;
     }
@@ -302,7 +359,7 @@ pub fn check() -> Check {
 
 /// The grouping this thread's session keeps for the policy text of digest `key`, where `fresh` takes it (its library
 /// files read as they did); `None` outside a session.
-pub(in crate::code_rule_dsl) fn kept_grouping(key: &[u8; 32], fresh: impl Fn(&KeptGrouping) -> bool) -> Option<crate::code_rule_dsl::logic::rr::Grouping> {
+pub(in crate::code_rule_dsl) fn kept_grouping(key: &[u8; 32], mut fresh: impl FnMut(&KeptGrouping) -> bool) -> Option<crate::code_rule_dsl::logic::rr::Grouping> {
     let handle = BOUND.with(|b| b.borrow().clone())?;
     let kept = handle.groupings.lock().expect("the session's groupings");
     kept.get(key).filter(|k| fresh(k)).map(|(_, grouping)| grouping.clone())
@@ -316,6 +373,54 @@ pub(in crate::code_rule_dsl) fn keep_grouping(key: [u8; 32], grouping: KeptGroup
             kept.clear();
         }
         kept.insert(key, grouping);
+    }
+}
+
+/// The expanded policy text this thread's session keeps for `path`, validated by `fresh`; `None` outside a session.
+pub(in crate::code_rule_dsl) fn kept_policy_text(path: &Path, mut fresh: impl FnMut(&KeptPolicyText) -> bool) -> Option<String> {
+    let handle = generation().and_then(|_| BOUND.with(|b| b.borrow().clone()))?;
+    let mut kept = handle.policy_texts.lock().expect("the session's policy texts");
+    let entry = kept.get(&path.to_path_buf())?.clone();
+    drop(kept);
+    fresh(&entry).then_some(entry.text)
+}
+
+/// Whether `path` has a kept policy text entry in this thread's session (not yet validated against disk).
+pub fn has_policy_text(path: &Path) -> bool {
+    let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) else { return false };
+    handle.policy_texts.lock().expect("the session's policy texts").contains(&path.to_path_buf())
+}
+
+/// Keeps `kept` for policy `path` in this thread's session.
+pub(in crate::code_rule_dsl) fn keep_policy_text(path: PathBuf, kept: KeptPolicyText) {
+    if let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) {
+        handle.policy_texts.lock().expect("the session's policy texts").insert(path, kept);
+    }
+}
+
+/// The parsed phase-0 seed this thread's session keeps for a program text of digest `key`.
+pub(in crate::code_rule_dsl) fn kept_text_seed(key: &[u8; 32]) -> Option<Option<super::phase0::Seed>> {
+    let handle = generation().and_then(|_| BOUND.with(|b| b.borrow().clone()))?;
+    handle.text_seeds.lock().expect("the session's text seeds").get(key).cloned()
+}
+
+/// Keeps `seed` for a program text of digest `key` in this thread's session.
+pub(in crate::code_rule_dsl) fn keep_text_seed(key: [u8; 32], seed: Option<super::phase0::Seed>) {
+    if let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) {
+        handle.text_seeds.lock().expect("the session's text seeds").insert(key, seed);
+    }
+}
+
+/// Whether module `path` at `digest` was already scanned for cross-file component keywords in this session.
+pub(in crate::code_rule_dsl) fn kept_component_scan(path: &Path, digest: [u8; 32]) -> Option<bool> {
+    let handle = generation().and_then(|_| BOUND.with(|b| b.borrow().clone()))?;
+    handle.component_scans.lock().expect("the session's component scans").get(&(path.to_path_buf(), digest)).copied()
+}
+
+/// Keeps the component-keyword scan verdict for module `path` at `digest` in this session.
+pub(in crate::code_rule_dsl) fn keep_component_scan(path: PathBuf, digest: [u8; 32], uses: bool) {
+    if let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) {
+        handle.component_scans.lock().expect("the session's component scans").insert((path, digest), uses);
     }
 }
 

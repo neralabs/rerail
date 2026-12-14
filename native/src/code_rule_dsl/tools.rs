@@ -405,9 +405,14 @@ pub fn run_policies(
     // One run for the file observer: each root asked of the journal once for the batch.
     let _observed = super::logic::plan::corpus::ObservedBatch::begin();
     // Every policy's includes resolved by one run of phase 0 (`bootstrap.rerail`) over all of them, each graph kept for
-    // the policy's own read: not one run a policy. A path phase 0 cannot read is the policy's own error, below.
-    let seeds: Vec<super::logic::plan::corpus::phase0::Seed> =
-        paths.iter().filter_map(|p| dunce::canonicalize(p).ok()).map(super::logic::plan::corpus::phase0::Seed::File).collect();
+    // the policy's own read: not one run a policy. Policies already kept by the session's policy text cache are checked
+    // inside `program_texts` without re-canonicalizing or re-validating phase-0 graphs here.
+    let seeds: Vec<super::logic::plan::corpus::phase0::Seed> = paths
+        .iter()
+        .filter(|p| !super::logic::plan::corpus::session::has_policy_text(p))
+        .filter_map(|p| dunce::canonicalize(p).ok())
+        .map(super::logic::plan::corpus::phase0::Seed::File)
+        .collect();
     if seeds.len() > 1 && !super::logic::plan::corpus::phase0::active() {
         let _ = super::logic::plan::corpus::phase0::graphs(&seeds);
     }
@@ -529,9 +534,10 @@ struct PolicyGroup {
 fn policy_groups(texts: &[String], root: &std::path::Path, options: &serde_json::Value) -> Vec<PolicyGroup> {
     let listing: std::cell::OnceCell<super::logic::plan::corpus::CorpusFiles> = std::cell::OnceCell::new();
     let files = || listed(&listing, root, options);
+    let mut looked: std::collections::HashMap<std::path::PathBuf, Option<[u8; 32]>> = std::collections::HashMap::new();
     let mut groups: Vec<(&'static str, PolicyGroup)> = Vec::new();
     for (k, text) in texts.iter().enumerate() {
-        let Some(joined) = Joined::of(text, root, options, &files) else { continue };
+        let Some(joined) = Joined::of(text, root, options, &files, &mut looked) else { continue };
         if groups.iter().any(|(_, g)| g.ids.contains(&joined.id)) {
             continue;
         }
@@ -574,9 +580,15 @@ struct Joined {
 impl Joined {
     /// Policy `text`'s, over `root` (listed by `files`) with `options`; `None` where its header does not read or it
     /// declares no findings.
-    fn of(text: &str, root: &std::path::Path, options: &serde_json::Value, files: &dyn Fn() -> super::logic::plan::Result<super::logic::plan::corpus::CorpusFiles>) -> Option<Joined> {
+    fn of(
+        text: &str,
+        root: &std::path::Path,
+        options: &serde_json::Value,
+        files: &dyn Fn() -> super::logic::plan::Result<super::logic::plan::corpus::CorpusFiles>,
+        looked: &mut std::collections::HashMap<std::path::PathBuf, Option<[u8; 32]>>,
+    ) -> Option<Joined> {
         use super::logic::{plan::corpus, rr};
-        let rr::Grouping { header: own, asks, alone, libraries } = rr::grouping(text).ok()?;
+        let rr::Grouping { header: own, asks, alone, libraries } = rr::grouping_checked(text, looked).ok()?;
         let language = corpus::run_language(root, &own, &with_reuse(options)).ok()?;
         // A language of several dialects (`.language typescript` over `.ts`, `.tsx` and `.js` files) is a run per
         // dialect with files in the policy's scope, as `run_program` makes them.

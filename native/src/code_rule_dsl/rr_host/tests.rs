@@ -1356,3 +1356,134 @@ fn run_kept_with_input_files_lists_only_non_secret_input_files_and_matches_full_
     let kept_a: Vec<&Value> = kept["findings"].as_array().unwrap().iter().collect();
     assert_eq!(kept_a, full_a, "{kept:#} vs {full:#}");
 }
+
+/// Settled policy files and their includes are not re-read on repeat edit checks in a resident session,
+/// while modifying a policy file, modifying an included library file, or changing policy options
+/// immediately invalidates the cache and produces the updated findings.
+#[test]
+fn session_caches_policy_reads_and_re_reads_on_policy_or_include_change() {
+    // 1. Settled pack rules: repeat edit check reads and hashes only the edited source file (zero policy/library reads).
+    let pack_root = folder("rr-host-policy-cache-pack", &[("a.js", "debugger;\n")]);
+    let pack_dir = rerail_store::source_tree::root().expect("source tree root").join("packs/javascript/rules");
+    let pack_policies = vec![
+        dunce::canonicalize(pack_dir.join("eslint-no-debugger.rerail")).unwrap(),
+        dunce::canonicalize(pack_dir.join("eslint-no-eval.rerail")).unwrap(),
+    ];
+    let pack_session = pack_root.with_extension("policy-cache-pack-session");
+    let _ = std::fs::remove_dir_all(&pack_session);
+    {
+        let handle = Handle::open(&pack_session).unwrap();
+        let _bound = handle.bind();
+        let run_pack_edit = |tag: &str| -> (Value, crate::content_store::observe::Counts) {
+            let out = pack_root.with_extension(format!("policy-cache-pack-out-{tag}"));
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir_all(&out).unwrap();
+            let before = crate::code_rule_dsl::logic::plan::corpus::observe(|o| o.counts);
+            let req = json!({"root": pack_root, "policies": pack_policies, "out": out, "inputFiles": ["a.js"]});
+            let ans: Value = serde_json::from_str(&run::run_kept(&req.to_string()).unwrap()).unwrap();
+            let after = crate::code_rule_dsl::logic::plan::corpus::observe(|o| o.counts);
+            let _ = std::fs::remove_dir_all(&out);
+            (ans, after.since(&before))
+        };
+        let (cold, _) = run_pack_edit("1");
+        assert_eq!(cold["findings"].as_array().unwrap().len(), 1, "{cold:#}");
+        std::fs::write(pack_root.join("a.js"), "debugger;\n(0, eval)(\"x\");\n").unwrap();
+        let (warm, counts) = run_pack_edit("2");
+        assert_eq!(warm["findings"].as_array().unwrap().len(), 2, "{warm:#}");
+        let non_validated = counts.hashed.saturating_sub(counts.validated);
+        assert!(
+            non_validated <= 4,
+            "warm edit of 1 file hashed {non_validated} non-validated files (total {}, validated {}, {} bytes; counts: {counts})",
+            counts.hashed,
+            counts.validated,
+            counts.bytes
+        );
+
+        // Changing a policy option in the same session must invalidate RunPrep and update findings.
+        let out_opt = pack_root.with_extension("policy-cache-pack-out-opt");
+        let _ = std::fs::remove_dir_all(&out_opt);
+        std::fs::create_dir_all(&out_opt).unwrap();
+        let eval_key = pack_policies[1].to_string_lossy().into_owned();
+        let req_opt = json!({
+            "root": pack_root,
+            "policies": pack_policies,
+            "out": out_opt,
+            "inputFiles": ["a.js"],
+            "options": { eval_key: { "allowIndirect": true } },
+        });
+        let with_opt: Value = serde_json::from_str(&run::run_kept(&req_opt.to_string()).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&out_opt);
+        let codes: Vec<&str> = with_opt["findings"].as_array().unwrap().iter().filter_map(|f| f["code"].as_str()).collect();
+        assert_eq!(codes, vec!["no-debugger"], "allowIndirect=true should suppress indirect eval, got {with_opt:#}");
+
+        // Restoring default options must report indirect eval again.
+        let (restored, _) = run_pack_edit("3");
+        assert_eq!(restored["findings"].as_array().unwrap().len(), 2, "{restored:#}");
+    }
+    let _ = (std::fs::remove_dir_all(&pack_root), std::fs::remove_dir_all(&pack_session));
+
+    // 2. Mutable temp policies and local includes: editing either invalidates the session cache immediately.
+    let second_policy = ".policy \"rr-host-whisper\" revision 1
+.description \"Calls of whisper().\"
+.language python
+.mode log
+.scope include \"**/*.py\"
+
+#include \"lib/calls.rerail\"
+
+.violation Whisper(at: node) \"whisper() is called here\"
+Whisper(c) :- kind(c, \"call\"), field(c, \"function\", f), text(f, \"whisper\").
+";
+    let root = folder("rr-host-policy-cache-root", &[("a.py", "shout(1)\n")]);
+    let rules = folder(
+        "rr-host-policy-cache-rules",
+        &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT), ("whisper.rerail", second_policy)],
+    );
+    let session_dir = root.with_extension("policy-cache-session");
+    let _ = std::fs::remove_dir_all(&session_dir);
+    let handle = Handle::open(&session_dir).unwrap();
+    let _bound = handle.bind();
+    let policies = vec![rules.join("shout.rerail"), rules.join("whisper.rerail")];
+
+    let run_edit = |tag: &str| -> (Value, crate::content_store::observe::Counts) {
+        let out = root.with_extension(format!("policy-cache-out-{tag}"));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let before = crate::code_rule_dsl::logic::plan::corpus::observe(|o| o.counts);
+        let req = json!({"root": root, "policies": policies, "out": out, "inputFiles": ["a.py"]});
+        let ans: Value = serde_json::from_str(&run::run_kept(&req.to_string()).unwrap()).unwrap();
+        let after = crate::code_rule_dsl::logic::plan::corpus::observe(|o| o.counts);
+        let _ = std::fs::remove_dir_all(&out);
+        (ans, after.since(&before))
+    };
+
+    let (first, _) = run_edit("1");
+    assert_eq!(first["findings"].as_array().unwrap().len(), 1, "{first:#}");
+
+    // Warm edit skips reading settled shared library files (72 KB -> < 2 KB).
+    std::fs::write(root.join("a.py"), "shout(2)\nwhisper(3)\n").unwrap();
+    let (second, counts) = run_edit("2");
+    assert_eq!(second["findings"].as_array().unwrap().len(), 2, "{second:#}");
+    assert!(
+        counts.bytes < 2048,
+        "warm edit re-read {} bytes of settled library files (counts: {counts})",
+        counts.bytes
+    );
+
+    // Editing a policy file must invalidate the cache and report the updated message.
+    let updated_shout = SHOUT.replace("shout() is called here", "shout() updated message");
+    std::fs::write(rules.join("shout.rerail"), updated_shout).unwrap();
+    let (third, _) = run_edit("3");
+    let messages: Vec<&str> = third["findings"].as_array().unwrap().iter().filter_map(|f| f["message"].as_str()).collect();
+    assert!(messages.contains(&"shout() updated message"), "expected updated policy message, got {messages:?}");
+
+    // Editing an included library file must also invalidate the cache and update findings.
+    let updated_calls = CALLS.replace("\"shout\"", "\"yell\"");
+    std::fs::write(rules.join("lib/calls.rerail"), updated_calls).unwrap();
+    std::fs::write(root.join("a.py"), "yell(4)\n").unwrap();
+    let (fourth, _) = run_edit("4");
+    let fourth_codes: Vec<&str> = fourth["findings"].as_array().unwrap().iter().filter_map(|f| f["code"].as_str()).collect();
+    assert_eq!(fourth_codes, vec!["Shout"], "expected updated include to match yell(), got {fourth:#}");
+
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules), std::fs::remove_dir_all(&session_dir));
+}

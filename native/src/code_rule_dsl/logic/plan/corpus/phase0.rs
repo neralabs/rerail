@@ -162,8 +162,14 @@ pub fn graphs(seeds: &[Seed]) -> std::result::Result<Vec<Arc<Graph>>, Error> {
         let map = kept.lock().expect("phase 0's graphs");
         seeds.iter().map(|s| map.get(s).cloned()).collect()
     };
+    let mut looked_kept: HashMap<PathBuf, Option<[u8; 32]>> = HashMap::new();
+    let mut missing_kept: HashMap<PathBuf, bool> = HashMap::new();
     for g in found.iter_mut() {
-        if g.as_ref().is_some_and(|g| !g.holds()) {
+        let valid = g.as_ref().is_some_and(|g| {
+            g.digests.iter().chain(&g.rules).all(|(p, d)| looked_kept.entry(p.clone()).or_insert_with(|| super::observe(|o| o.digest(p))).as_ref() == Some(d))
+                && g.absent.iter().all(|p| *missing_kept.entry(p.clone()).or_insert_with(|| super::observe(|o| o.kind(p)) == crate::content_store::observe::Kind::Missing))
+        });
+        if !valid {
             *g = None;
         }
     }

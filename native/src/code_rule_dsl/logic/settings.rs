@@ -7,21 +7,50 @@ pub fn program_text(path: &std::path::Path) -> Result<String, String> {
 }
 
 /// [`program_text`] for each of `paths`: phase 0 resolves all their `#include`s in one run of `bootstrap.rerail`
-/// (`plan::corpus::phase0`), not one run each.
+/// (`plan::corpus::phase0`), not one run each. In a resident session (`session::generation`), unchanged policy files
+/// and their includes reuse their kept expanded texts after verifying each dependency's observer digest once per batch.
 pub fn program_texts(paths: &[&std::path::Path]) -> Result<Vec<String>, String> {
-    use crate::code_rule_dsl::logic::plan::corpus::{observe, phase0};
-    let read = |path: &std::path::Path| -> Result<String, String> {
-        let (bytes, _) = observe(|o| o.read(path)).ok_or_else(|| format!("{}: cannot read the file", path.display()))?;
-        String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.display()))
+    use crate::code_rule_dsl::logic::plan::corpus::{observe, phase0, session};
+    use crate::code_rule_dsl::logic::rr::LibraryFile;
+    let in_session = session::generation().is_some();
+    let mut cached: Vec<Option<String>> = vec![None; paths.len()];
+    let mut missed: Vec<usize> = Vec::new();
+    if in_session {
+        let mut looked: std::collections::HashMap<std::path::PathBuf, Option<[u8; 32]>> = std::collections::HashMap::new();
+        for (i, path) in paths.iter().enumerate() {
+            let hit = session::kept_policy_text(path, |kept| {
+                kept.files.iter().all(|f| *looked.entry(f.path.clone()).or_insert_with(|| observe(|o| o.digest(&f.path))) == f.sha256)
+            });
+            if let Some(text) = hit {
+                crate::code_rule_dsl::prof::count("rr.policy_text_reused", 1);
+                cached[i] = Some(text);
+            } else {
+                missed.push(i);
+            }
+        }
+        if missed.is_empty() {
+            return Ok(cached.into_iter().map(|t| t.expect("every policy cached")).collect());
+        }
+    } else {
+        missed.extend(0..paths.len());
+    }
+    let miss_paths: Vec<&std::path::Path> = missed.iter().map(|&i| paths[i]).collect();
+    let read_digested = |path: &std::path::Path| -> Result<(String, [u8; 32]), String> {
+        let (bytes, digest) = observe(|o| o.read(path)).ok_or_else(|| format!("{}: cannot read the file", path.display()))?;
+        let text = String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok((text, digest))
     };
+    let read = |path: &std::path::Path| -> Result<String, String> { read_digested(path).map(|(text, _)| text) };
     // A JSON policy (decision 0175) is its translation: a text whose `#include`s are library files, read as a text's.
-    let json: Vec<bool> = paths.iter().map(|p| crate::code_rule_dsl::logic::json_rules::is_policy_path(p)).collect();
+    let json: Vec<bool> = miss_paths.iter().map(|p| crate::code_rule_dsl::logic::json_rules::is_policy_path(p)).collect();
     let translator = json.iter().any(|j| *j).then(crate::code_rule_dsl::logic::json_rules::Translator::new);
-    let texts: Vec<String> = paths
+    let mut raw_digests: Vec<[u8; 32]> = Vec::with_capacity(miss_paths.len());
+    let texts: Vec<String> = miss_paths
         .iter()
         .zip(&json)
         .map(|(p, j)| {
-            let text = read(p)?;
+            let (text, digest) = read_digested(p)?;
+            raw_digests.push(digest);
             if !j {
                 return Ok(text);
             }
@@ -34,7 +63,7 @@ pub fn program_texts(paths: &[&std::path::Path]) -> Result<Vec<String>, String> 
     let policy = |text: &str| text.lines().map(str::trim_start).any(|l| l.starts_with(".policy") || l.starts_with(".language"));
     let includes = |text: &str| text.lines().any(|l| l.trim_start().starts_with("#include"));
     let mut seeds = Vec::new();
-    for ((path, text), j) in paths.iter().zip(&texts).zip(&json) {
+    for ((path, text), j) in miss_paths.iter().zip(&texts).zip(&json) {
         if includes(text) && !j {
             seeds.push(phase0::Seed::File(dunce::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?));
         }
@@ -45,26 +74,42 @@ pub fn program_texts(paths: &[&std::path::Path]) -> Result<Vec<String>, String> 
     // The library and the phase programs' directories, found once for every text: each was a search for the checkout
     // (`source_tree::root`, 1.9 M instructions), 0.6 G of a 317-file pack's texts when asked per text.
     let dirs = phase0::Dirs::here();
-    let mut out = Vec::with_capacity(texts.len());
-    for ((path, text), j) in paths.iter().zip(texts).zip(json) {
-        if j || !includes(&text) {
-            out.push(if policy(&text) && !includes(&text) { format!("#include \"core.rerail\"\n{text}") } else { text });
-            continue;
+    for (((&idx, path), (text, raw_digest)), j) in missed.iter().zip(&miss_paths).zip(texts.into_iter().zip(raw_digests)).zip(json) {
+        let canonical = dunce::canonicalize(path).ok();
+        let (own, files): (String, Vec<LibraryFile>) = if j || !includes(&text) {
+            let own = if policy(&text) && !includes(&text) { format!("#include \"core.rerail\"\n{text}") } else { text };
+            let own_path = canonical.unwrap_or_else(|| path.to_path_buf());
+            (own, vec![LibraryFile { path: own_path, sha256: Some(raw_digest) }])
+        } else {
+            let graph = graphs.next().expect("a graph per seed");
+            // The program as modules (decision 0089): the library files it includes stay `#include`s, read once by a
+            // run however many of its programs include them; a file beside it is written in. A policy reads `core.rerail`.
+            let canonical = canonical.ok_or_else(|| format!("{}: cannot canonicalize", path.display()))?;
+            let library = dirs.as_ref().map(|d| d.lib.as_path()).ok_or_else(|| "the rule library does not canonicalize".to_owned())?;
+            let own = module_text(&canonical, &text, &graph, library, &mut Vec::new(), &read)?;
+            let own = if policy(&text) && !includes(&own) { format!("#include \"core.rerail\"\n{own}") } else { own };
+            // The text's own graph is the file's, cut to what the text includes: kept, so no second run derives it.
+            if let (Ok(Some(seed)), Some(dirs)) = (crate::code_rule_dsl::logic::rr::text_seed(&own), &dirs) {
+                phase0::keep_text(&seed, &graph, dirs);
+            }
+            let mut files: Vec<LibraryFile> = Vec::with_capacity(1 + graph.digests.len() + graph.rules.len() + graph.absent.len());
+            files.push(LibraryFile { path: canonical.clone(), sha256: Some(raw_digest) });
+            for (p, d) in graph.digests.iter().chain(&graph.rules) {
+                if *p != canonical {
+                    files.push(LibraryFile { path: p.clone(), sha256: Some(*d) });
+                }
+            }
+            for p in &graph.absent {
+                files.push(LibraryFile { path: p.clone(), sha256: None });
+            }
+            (own, files)
+        };
+        if in_session {
+            session::keep_policy_text(path.to_path_buf(), session::KeptPolicyText { files, text: own.clone() });
         }
-        let graph = graphs.next().expect("a graph per seed");
-        // The program as modules (decision 0089): the library files it includes stay `#include`s, read once by a
-        // run however many of its programs include them; a file beside it is written in. A policy reads `core.rerail`.
-        let canonical = dunce::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let library = dirs.as_ref().map(|d| d.lib.as_path()).ok_or_else(|| "the rule library does not canonicalize".to_owned())?;
-        let own = module_text(&canonical, &text, &graph, library, &mut Vec::new(), &read)?;
-        let own = if policy(&text) && !includes(&own) { format!("#include \"core.rerail\"\n{own}") } else { own };
-        // The text's own graph is the file's, cut to what the text includes: kept, so no second run derives it.
-        if let (Ok(Some(seed)), Some(dirs)) = (crate::code_rule_dsl::logic::rr::text_seed(&own), &dirs) {
-            phase0::keep_text(&seed, &graph, dirs);
-        }
-        out.push(own);
+        cached[idx] = Some(own);
     }
-    Ok(out)
+    Ok(cached.into_iter().map(|t| t.expect("every policy read")).collect())
 }
 
 /// The run's settings (t21 E4): `key=value` lines of `<root>/rerail.env` (blank lines and `#` comments

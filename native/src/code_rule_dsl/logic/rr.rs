@@ -1589,10 +1589,18 @@ pub struct Grouping {
 /// it includes reads as it did (one `stat` each, `LibraryFile::now`): a resident session's every check reads the same
 /// policies, and read each again, three times, at every check (decision 0728). Outside a session, read each time.
 pub fn grouping(src: &str) -> Result<Grouping, Error> {
-    use super::plan::corpus::session;
+    let mut looked = std::collections::HashMap::new();
+    grouping_checked(src, &mut looked)
+}
+
+/// [`grouping`], reusing `looked` across policies in one batch so shared library files are statted at most once.
+pub fn grouping_checked(src: &str, looked: &mut std::collections::HashMap<PathBuf, Option<[u8; 32]>>) -> Result<Grouping, Error> {
+    use super::plan::corpus::{observe, session};
     use sha2::Digest as _;
     let key: [u8; 32] = sha2::Sha256::digest(src.as_bytes()).into();
-    if let Some(kept) = session::kept_grouping(&key, |(files, _)| files.iter().all(|file| LibraryFile::now(&file.path) == *file)) {
+    if let Some(kept) = session::kept_grouping(&key, |(files, _)| {
+        files.iter().all(|file| *looked.entry(file.path.clone()).or_insert_with(|| observe(|o| o.digest(&file.path))) == file.sha256)
+    }) {
         return Ok(kept);
     }
     let text = read_text(src)?;
