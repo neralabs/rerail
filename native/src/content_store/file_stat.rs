@@ -85,13 +85,11 @@ mod platform {
     use super::FileStat;
     use crate::git_workspace::VolumeAnswers;
     use std::path::Path;
-    use std::sync::LazyLock;
 
-    /// Each volume's answer to whether it keeps a change time to trust, for the process.
-    static VOLUMES: LazyLock<VolumeAnswers> = LazyLock::new(VolumeAnswers::default);
-
+    /// Each stat asks the file's volume whether it keeps a change time to trust: an answer kept
+    /// for the process would be a map of its own, which decision 0104 keeps as facts.
     pub(super) fn read(path: &Path) -> Option<(std::fs::Metadata, FileStat)> {
-        read_with(path, &VOLUMES)
+        read_with(path, &VolumeAnswers::default())
     }
 
     /// One attributes handle answers the metadata and the change time, opened as `metadata` opens
