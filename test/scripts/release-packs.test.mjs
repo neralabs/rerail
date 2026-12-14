@@ -150,10 +150,11 @@ describe("changesetSummary and changesetNotes", () => {
 describe("the rule summary of a released pack version", () => {
   const rule = (id, start, description = `${id} wants this.`) => ({ id, start, description });
 
-  it("reads how each rule starts, off, else pack.json's mode, else its document's, and its description from its document", () => {
-    const pack = { rules: [{ id: "a", on: false, mode: "log" }, { id: "b", mode: "log" }, { id: "c" }] };
-    expect(packRules(pack, (entry) => ({ mode: "steer", description: `${entry.id} wants this.` }))).toEqual([rule("a", "off"), rule("b", "log"), rule("c", "steer")]);
-    expect(packRules({ rules: [{ id: "a", on: false }] }, () => undefined)).toEqual([{ id: "a", start: "off", description: undefined }]);
+  it("reads how each rule starts, off, else pack.json's mode, else its document's, its title from pack.json and its description from its document", () => {
+    const pack = { rules: [{ id: "a", on: false, mode: "log", title: "A" }, { id: "b", mode: "log", title: "B" }, { id: "c", title: "C" }] };
+    const titled = (id, start) => ({ ...rule(id, start), title: id.toUpperCase() });
+    expect(packRules(pack, (entry) => ({ mode: "steer", description: `${entry.id} wants this.` }))).toEqual([titled("a", "off"), titled("b", "log"), titled("c", "steer")]);
+    expect(packRules({ rules: [{ id: "a", on: false, title: "A" }] }, () => undefined)).toEqual([{ id: "a", start: "off", title: "A", description: undefined }]);
   });
 
   it("gives each new, dropped and restarted rule an entry of its own against the last release, whatever changesets said on the way", () => {
@@ -181,8 +182,13 @@ describe("the rule summary of a released pack version", () => {
     expect(entries[15].entry).toBe("- `r00` (starts off): r00 wants this.");
   });
 
-  it("refuses a new rule with no description, which pack validation requires", () => {
-    expect(() => packRuleNotes(packRuleChanges([], [{ id: "a", start: "off" }]))).toThrow("a's document gives it no description");
+  it("says what a new conversation rule wants in its title, as it has no description", () => {
+    const conversation = { id: "a", start: "steer", title: "Publish pack data through the publish workflow", description: undefined };
+    expect(packRuleNotes(packRuleChanges([], [conversation])).entries).toEqual([{ type: "Added", entry: "- `a` (starts in Steer): Publish pack data through the publish workflow." }]);
+  });
+
+  it("refuses a new rule with neither a description nor a title, which pack validation requires", () => {
+    expect(() => packRuleNotes(packRuleChanges([], [{ id: "a", start: "off" }]))).toThrow("a has no description in its document and no title in pack.json");
   });
 
   it("leads with the rule count, all on, all off or none", () => {
