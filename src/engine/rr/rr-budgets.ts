@@ -148,12 +148,13 @@ export function localWorkerBudgets(environment: NodeJS.ProcessEnv = process.env)
 }
 
 /**
- * How many 1-thread file-local `.rerail` workers the pool keeps at most: `RERAIL_RR_LOCAL_WORKERS` when set, else a
- * quarter of the machine's cores clamped to 1..4, so concurrent agent edits run in parallel without taking more than
- * half the machine beside the cross-file index lane.
+ * How many 1-thread file-local `.rerail` workers the pool starts at most: `RERAIL_RR_LOCAL_WORKERS` when set, else one
+ * per core up to 8. Eight sessions editing at once then each check on a worker of their own, where a quarter of the
+ * cores queued their checks for seconds; workers start only as checks ask for them, and the pool closes the ones past
+ * two after a minute without a check (`rr-local-pool.ts`).
  */
 export function localWorkerCount(environment: NodeJS.ProcessEnv = process.env): number {
-  return positive(environment, RR_LOCAL_WORKERS) ?? Math.max(1, Math.min(4, Math.floor(availableParallelism() / 4)));
+  return positive(environment, RR_LOCAL_WORKERS) ?? Math.max(1, Math.min(8, availableParallelism()));
 }
 
 /**
