@@ -796,7 +796,8 @@ async function runSession(
     // Shell write right before Stop so Stop's source walk and settle have a real generated edit to discover and check.
     const shellEdit = shellViolatingSource(session.index, t);
     const bashHooks = makeBashHooks(host, session, t, `tool-bash-${session.index}-${t}`, shellEdit.relPath);
-    await runHook(host, session, root, env, t, "pre-bash", bashHooks.pre);
+    const preBash = await runHook(host, session, root, env, t, "pre-bash", bashHooks.pre);
+    recordDeliveredFindings(session, preBash, "later");
     mkdirSync(dirname(bashHooks.absolute), { recursive: true });
     writeFileSync(bashHooks.absolute, shellEdit.content);
     session.expectations.push({
@@ -815,9 +816,11 @@ async function runSession(
     // in Codex, a shell command still open at Stop finishes in Stop's checkpoint walk.
     const turnEndEdit = turnEndViolatingSource(session.index, t);
     const turnEndBash = makeBashHooks(host, session, t, `tool-te-${session.index}-${t}`, turnEndEdit.relPath, host === "claude-code");
-    await runHook(host, session, root, env, t, "pre-turnend", turnEndBash.pre);
+    const preTurnEnd = await runHook(host, session, root, env, t, "pre-turnend", turnEndBash.pre);
+    recordDeliveredFindings(session, preTurnEnd, "later");
     if (host === "claude-code") {
-      await runHook(host, session, root, env, t, "post-turnend", turnEndBash.post);
+      const postTurnEnd = await runHook(host, session, root, env, t, "post-turnend", turnEndBash.post);
+      recordDeliveredFindings(session, postTurnEnd, "later");
     }
     mkdirSync(dirname(turnEndBash.absolute), { recursive: true });
     writeFileSync(turnEndBash.absolute, turnEndEdit.content);
