@@ -906,4 +906,29 @@ describe("issue #1613: bare-clone layouts and committed branch deletions/renames
     expect(modeIn(db, other.path, "local:no-console-log")).toBeUndefined();
     expect(modeIn(db, other.path, "local:uncommitted")).toBe("log");
   });
+
+  it("clears the recorded-rule memo on re-insert after an external checkout deletion cascades checkout_rule_files", async () => {
+    const db = await temporaryDatabase();
+    const { main } = await repository(db);
+    const mainCtx = recordCheckout(db, main, "person");
+    writeRule(main, "local.json", jsonRule("local:reinsert-check", "steer"));
+    const installed = testBundle();
+    let clock = 1_000;
+    const cache = new RecordedRuleCache(db, () => clock);
+    // Warm both the in-process memo and `#siblingsReadAt` for `main`.
+    cache.files(installed, mainCtx);
+    expect(db.select().from(checkoutRuleFiles).where(eq(checkoutRuleFiles.checkoutPath, main)).all()).toHaveLength(1);
+
+    // Simulate another process deleting the checkout row directly in SQLite (cascading `checkout_rule_files`).
+    db.$client.prepare("DELETE FROM checkouts WHERE checkout_path = ?").run(main);
+    expect(db.select().from(checkoutRuleFiles).where(eq(checkoutRuleFiles.checkoutPath, main)).all()).toEqual([]);
+
+    // Re-inserting via `recordCheckout` must clear the stale memo so the fast-path `RecordedRuleCache` read
+    // (still within `SIBLING_READ_INTERVAL_MS`) immediately repopulates `checkout_rule_files`.
+    const reinserted = recordCheckout(db, main, "person");
+    clock += 500;
+    cache.files(installed, reinserted);
+    expect(db.select().from(checkoutRuleFiles).where(eq(checkoutRuleFiles.checkoutPath, main)).all()
+      .map(row => row.ruleId)).toEqual(["local:reinsert-check"]);
+  });
 });

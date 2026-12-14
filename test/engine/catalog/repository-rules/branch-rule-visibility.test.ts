@@ -12,7 +12,7 @@ import {
 import { RecordedRuleCache, recordedRuleFiles, ruleFilesRecordedFor } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { setUpRepository } from "../../../../src/engine/catalog/rule-configuration.js";
 import { checkouts } from "../../../../src/engine/storage/schema.js";
-import { runGit, runGitBytes } from "../../../../src/engine/git.js";
+import { GitUnavailableError, runGit, runGitBytes } from "../../../../src/engine/git.js";
 import { runProgram } from "../../../support/processes/run-program.js";
 import { codeRule, temporaryDatabase, temporaryDirectory, testBundle } from "../../../support/rule-configuration-builders.js";
 
@@ -140,6 +140,71 @@ describe("branch-rule-visibility hot-path performance and packed-refs resolution
 
     // Once Git recovers, the very next call with the exact same baseFiles and HEAD suppresses the deleted rule.
     expect(filterRecordedRulesForCheckout(linkedCtx.checkoutPath, baseFiles)).toEqual([]);
+  });
+
+  it("caches permanent fail-open outcomes (oversized tree and GitUnavailableError) with zero Git spawns on subsequent reads", { timeout: 30_000 }, async () => {
+    const db = await temporaryDatabase();
+    const parent = physicalPath(await temporaryDirectory());
+    const main = join(parent, "main");
+    mkdirSync(main);
+    git(main, "init", "--quiet", "-b", "main");
+    writeRule(main, "committed.json", "local:committed");
+    git(main, "add", ".");
+    git(main, "commit", "--quiet", "-m", "init with rule");
+
+    const linked = join(parent, "drop");
+    git(main, "worktree", "add", "--quiet", "-b", "drop", linked);
+    git(linked, "rm", "--quiet", ".rerail/rules/committed.json");
+    git(linked, "commit", "--quiet", "-m", "delete rule on branch");
+
+    const mainCtx = recordCheckout(db, main, "person");
+    setUpRepository(db, mainCtx.repositoryKey, { packs: [] });
+    const linkedCtx = recordCheckout(db, linked, "person");
+    const installed = testBundle();
+    recordedRuleFiles(db, installed, mainCtx);
+
+    const realRunGitBytes = vi.mocked(runGitBytes).getMockImplementation()!;
+    // Case A: ls-tree reports > MAX_TREE_ENTRIES (5,000) entries -> permanent fail-open, cached with zero repeat Git spawns.
+    clearBranchVisibilityCaches();
+    const oversizedTree = Buffer.from(
+      Array.from({ length: 5_001 }, (_, i) => `100644 blob ${"a".repeat(40)} 10\t.rerail/rules/r${i}.json\0`).join(""),
+      "utf8",
+    );
+    vi.mocked(runGitBytes).mockImplementation((cwd, args, options) => {
+      if (args.includes("ls-tree")) return { status: 0, stdout: oversizedTree, stderr: "" };
+      return realRunGitBytes(cwd, args, options);
+    });
+    try {
+      const cache = new RecordedRuleCache(db, () => 1_000);
+      const first = cache.files(installed, linkedCtx);
+      expect(first.map(file => file.recorded?.ruleId)).toEqual(["local:committed"]);
+      const afterFirst = gitCallCount();
+      for (let i = 0; i < 5; i += 1) {
+        expect(cache.files(installed, linkedCtx)).toBe(first);
+      }
+      expect(gitCallCount() - afterFirst).toBe(0);
+    } finally {
+      vi.mocked(runGitBytes).mockImplementation(realRunGitBytes);
+    }
+
+    // Case B: GitUnavailableError -> permanent fail-open, cached with zero repeat Git spawns.
+    clearBranchVisibilityCaches();
+    vi.mocked(runGitBytes).mockImplementation((cwd, args, options) => {
+      if (args.includes("ls-tree")) throw new GitUnavailableError(["/usr/bin/git"]);
+      return realRunGitBytes(cwd, args, options);
+    });
+    try {
+      const cache = new RecordedRuleCache(db, () => 2_000);
+      const first = cache.files(installed, linkedCtx);
+      expect(first.map(file => file.recorded?.ruleId)).toEqual(["local:committed"]);
+      const afterFirst = gitCallCount();
+      for (let i = 0; i < 5; i += 1) {
+        expect(cache.files(installed, linkedCtx)).toBe(first);
+      }
+      expect(gitCallCount() - afterFirst).toBe(0);
+    } finally {
+      vi.mocked(runGitBytes).mockImplementation(realRunGitBytes);
+    }
   });
 
   it("preserves an existing bare-clone primary checkout when worktree listing transiently fails", { timeout: 30_000 }, async () => {

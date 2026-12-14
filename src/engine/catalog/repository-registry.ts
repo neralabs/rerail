@@ -546,6 +546,16 @@ function refuseUnboundedFolder(located: RepositoryIdentityLocation): void {
   }
 }
 
+/** Demotes stale off-disk `main = true` rows of `cloneId` and clears their recorded-rule memos. */
+function demoteStaleBareMains(tx: Writer & FileReader, cloneId: string, staleMainPaths: readonly string[]): void {
+  if (staleMainPaths.length === 0) return;
+  for (const run of statementRuns(staleMainPaths)) {
+    tx.update(checkouts).set({ main: false })
+      .where(and(eq(checkouts.cloneId, cloneId), inArray(checkouts.checkoutPath, run))).run();
+  }
+  for (const stale of staleMainPaths) clearRecordedMemo(tx.$client.name, stale);
+}
+
 /**
  * The checkout row of `seen`, touched when it is there and written when not; a row of another clone id goes with its
  * settings, but for an automatic recording ({@link RecordedBy}), which leaves it and fails. A person's recording
@@ -557,15 +567,6 @@ function refuseUnboundedFolder(located: RepositoryIdentityLocation): void {
  * joins a repository Rerail knew by its remote takes back what recordings no person asked for accepted there
  * ({@link unacceptAutomaticClones}). Its repository; the caller forms the context after the write, outside its lock.
  */
-function demoteStaleBareMains(tx: Writer & FileReader, cloneId: string, staleMainPaths: readonly string[]): void {
-  if (staleMainPaths.length === 0) return;
-  for (const run of statementRuns(staleMainPaths)) {
-    tx.update(checkouts).set({ main: false })
-      .where(and(eq(checkouts.cloneId, cloneId), inArray(checkouts.checkoutPath, run))).run();
-  }
-  for (const stale of staleMainPaths) clearRecordedMemo(tx.$client.name, stale);
-}
-
 function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey {
   const { location, checkoutPath, cloneId, now, by } = seen;
   const person = by === "person";
@@ -614,6 +615,7 @@ function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey
   tx.insert(checkouts).values({
     checkoutPath, repositoryKey, cloneId, started: null, createdAt: now, lastSeenAt: now, accepted, acceptedByPerson, main: isMain,
   }).run();
+  clearRecordedMemo(tx.$client.name, checkoutPath);
   if (person) demoteStaleBareMains(tx, cloneId, seen.staleMainPaths);
   if (accepted && seen.verifiedMainPath !== undefined) {
     ensureMainCheckoutRow(tx, seen.verifiedMainPath, repositoryKey, cloneId, now, person);
@@ -624,7 +626,7 @@ function recordCheckoutRow(tx: Writer & FileReader, seen: SeenAt): RepositoryKey
 
 /** Auto-records a verified main checkout for an accepted linked worktree so `main` inherits the repository's on/off state. */
 function ensureMainCheckoutRow(
-  tx: Writer, mainPath: string, repositoryKey: RepositoryKey, cloneId: string, now: number, person: boolean,
+  tx: Writer & FileReader, mainPath: string, repositoryKey: RepositoryKey, cloneId: string, now: number, person: boolean,
 ): void {
   const existing = tx.select().from(checkouts).where(eq(checkouts.checkoutPath, mainPath)).get();
   if (existing === undefined) {
@@ -632,6 +634,7 @@ function ensureMainCheckoutRow(
       checkoutPath: mainPath, repositoryKey, cloneId, started: null, createdAt: now, lastSeenAt: now,
       accepted: true, acceptedByPerson: person, main: true,
     }).run();
+    clearRecordedMemo(tx.$client.name, mainPath);
     return;
   }
   if (existing.cloneId === cloneId && existing.repositoryKey === repositoryKey) {

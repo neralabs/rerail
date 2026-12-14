@@ -472,10 +472,10 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
     },
   },
   {
-    // Clears `sessions.checkout_path` back to NULL for rows whose backfilled path matches no recorded checkout
-    // (written by `sessions-checkout-path` in earlier releases before unmatched sessions stayed NULL), so
-    // `sessionInCheckout`'s read-time `cwd` fallback matches them once their checkout is recorded. No floor: an older
-    // build ignores it.
+    // Clears `sessions.checkout_path` back to NULL for every session whose path matches no recorded checkout
+    // (regardless of whether `sessions-checkout-path` or runtime recording wrote it, including checkouts later
+    // forgotten), so `sessionInCheckout`'s read-time `cwd` fallback matches them once their checkout is recorded. No
+    // floor: an older build ignores it.
     id: "sessions-checkout-path-unmatched-null",
     up(database) {
       const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));

@@ -77,12 +77,33 @@ export interface HeadState {
   readonly sparse: boolean;
 }
 
+/** Outcome of reading a commit's `.rerail/rules/` IDs: resolved IDs, a permanent fail-open (oversized tree or missing Git), or a transient subprocess error. */
+export type CommittedRuleIdsResult =
+  | { readonly kind: "ids"; readonly ids: ReadonlySet<string> }
+  | { readonly kind: "permanent-fail-open" }
+  | { readonly kind: "transient-error" };
+
+type BlobRuleIdResult =
+  | { readonly kind: "id"; readonly id: string | null }
+  | { readonly kind: "permanent-fail-open" }
+  | { readonly kind: "transient-error" };
+
+type MergeBaseResult =
+  | { readonly kind: "oid"; readonly oid: string | null }
+  | { readonly kind: "permanent-fail-open" }
+  | { readonly kind: "transient-error" };
+
+type HistoryPriorResult =
+  | { readonly kind: "answer"; readonly prior: boolean }
+  | { readonly kind: "permanent-fail-open" }
+  | { readonly kind: "transient-error" };
+
 const packedRefsCache = new Map<string, { readonly stamp: string; readonly refs: ReadonlyMap<string, string> }>();
 const reftableHeadCache = new Map<string, { readonly stamp: string; readonly oid: string | null }>();
-const commitRuleIdsCache = new Map<string, ReadonlySet<string>>();
+const commitRuleIdsCache = new Map<string, ReadonlySet<string> | "permanent-fail-open">();
 const blobRuleIdCache = new Map<string, string | null>();
-const mergeBaseCache = new Map<string, string | null>();
-const historyPriorCache = new Map<string, boolean>();
+const mergeBaseCache = new Map<string, string | null | "permanent-fail-open">();
+const historyPriorCache = new Map<string, boolean | "permanent-fail-open">();
 
 interface FilteredCheckoutCacheEntry {
   readonly baseFiles: readonly RuleFile[];
@@ -220,59 +241,68 @@ function isRuleFileName(fileName: string): boolean {
 
 /**
  * Extracts the rule id from a single Git blob OID (`cat-file blob`), cached immutably by `(commonDir, blobOid, ext)`.
- * Returns `undefined` on transient Git failure (never cached) and `null` when the blob names no rule id.
+ * Distinguishes `GitUnavailableError` (`permanent-fail-open`) from transient Git failures (`transient-error`, never cached).
  */
-function ruleIdOfBlob(commonDir: string, blobOid: string, fileName: string): string | null | undefined {
+function ruleIdOfBlob(commonDir: string, blobOid: string, fileName: string): BlobRuleIdResult {
   const ext = fileName.endsWith(RERAIL_DOCUMENT_EXTENSION) ? "r" : "j";
   const key = `${commonDir}\0${blobOid}\0${ext}`;
   const cached = lruGet(blobRuleIdCache, key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) return { kind: "id", id: cached };
   let result;
   try {
     result = runGitBytes(commonDir, [`--git-dir=${commonDir}`, "cat-file", "blob", blobOid], {
       maxBuffer: MAX_RULE_DOCUMENT_BYTES + 4096,
     });
   } catch (error) {
-    if (error instanceof GitUnavailableError) return undefined;
+    if (error instanceof GitUnavailableError) return { kind: "permanent-fail-open" };
     throw error;
   }
-  if (result.status !== 0 || result.error !== undefined) return undefined;
+  if (result.status !== 0 || result.error !== undefined) return { kind: "transient-error" };
   if (result.stdout.length > MAX_RULE_DOCUMENT_BYTES) {
     lruSet(blobRuleIdCache, key, null, MAX_BLOB_ID_CACHE);
-    return null;
+    return { kind: "id", id: null };
   }
   const id = ruleIdOfText(fileName, result.stdout.toString("utf8"));
   const resolved = typeof id === "string" ? id : null;
   lruSet(blobRuleIdCache, key, resolved, MAX_BLOB_ID_CACHE);
-  return resolved;
+  return { kind: "id", id: resolved };
 }
 
 /**
  * The set of rule IDs committed in `<commitOid>:.rerail/rules/` in `commonDir`, cached immutably by
  * `(commonDir, commitOid)`. Symlinks (`120000`) and oversized blobs (> 1 MiB) are ignored, matching `worktree-pack.ts`.
- * Returns `undefined` when Git fails or is unavailable (caller fails open).
+ * Permanent fail-open outcomes (tree exceeding `MAX_TREE_ENTRIES` or `GitUnavailableError`) are cached so steady-state
+ * events never re-spawn Git; transient subprocess failures stay uncached so callers retry on the next read.
  */
-export function committedRuleIds(commonDir: string, commitOid: string): ReadonlySet<string> | undefined {
+export function committedRuleIds(commonDir: string, commitOid: string): CommittedRuleIdsResult {
   const key = `${commonDir}\0${commitOid}`;
   const cached = lruGet(commitRuleIdsCache, key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    return cached === "permanent-fail-open" ? { kind: "permanent-fail-open" } : { kind: "ids", ids: cached };
+  }
   let result;
   try {
     result = runGitBytes(commonDir, [`--git-dir=${commonDir}`, "ls-tree", "-l", "-z", commitOid, "--", `${WORKTREE_RULES_FOLDER}/`]);
   } catch (error) {
-    if (error instanceof GitUnavailableError) return undefined;
+    if (error instanceof GitUnavailableError) {
+      lruSet(commitRuleIdsCache, key, "permanent-fail-open", MAX_COMMIT_RULES_CACHE);
+      return { kind: "permanent-fail-open" };
+    }
     throw error;
   }
-  if (result.status !== 0 || result.error !== undefined) return undefined;
-  const ids = new Set<string>();
+  if (result.status !== 0 || result.error !== undefined) return { kind: "transient-error" };
   const prefix = `${WORKTREE_RULES_FOLDER}/`;
   const stdout = result.stdout;
+  const blobs: Array<{ readonly blobOid: string; readonly fileName: string }> = [];
   let entries = 0;
   for (let start = 0; start < stdout.length;) {
     const end = stdout.indexOf(0, start);
     if (end < 0) break;
     entries += 1;
-    if (entries > MAX_TREE_ENTRIES) return undefined;
+    if (entries > MAX_TREE_ENTRIES) {
+      lruSet(commitRuleIdsCache, key, "permanent-fail-open", MAX_COMMIT_RULES_CACHE);
+      return { kind: "permanent-fail-open" };
+    }
     const record = stdout.subarray(start, end).toString("utf8");
     start = end + 1;
     const tab = record.indexOf("\t");
@@ -287,78 +317,102 @@ export function committedRuleIds(commonDir: string, commitOid: string): Readonly
     if (!path.startsWith(prefix)) continue;
     const fileName = path.slice(prefix.length);
     if (!isRuleFileName(fileName)) continue;
-    const ruleId = ruleIdOfBlob(commonDir, blobOid!, fileName);
-    if (ruleId === undefined) return undefined;
-    if (ruleId !== null) ids.add(ruleId);
+    blobs.push({ blobOid: blobOid!, fileName });
+  }
+  const ids = new Set<string>();
+  for (const { blobOid, fileName } of blobs) {
+    const blobResult = ruleIdOfBlob(commonDir, blobOid, fileName);
+    if (blobResult.kind === "transient-error") return { kind: "transient-error" };
+    if (blobResult.kind === "permanent-fail-open") {
+      lruSet(commitRuleIdsCache, key, "permanent-fail-open", MAX_COMMIT_RULES_CACHE);
+      return { kind: "permanent-fail-open" };
+    }
+    if (blobResult.id !== null) ids.add(blobResult.id);
   }
   lruSet(commitRuleIdsCache, key, ids, MAX_COMMIT_RULES_CACHE);
-  return ids;
+  return { kind: "ids", ids };
 }
 
 /**
  * The merge-base commit OID of `oidA` and `oidB` in `commonDir`: returns `oidA` with zero Git calls when equal,
- * `null` when unrelated or either commit is absent from `commonDir`, and `undefined` on transient Git failure.
+ * `null` when unrelated or either commit is absent from `commonDir`, `permanent-fail-open` when Git is unavailable,
+ * and `transient-error` on transient Git failure.
  */
-function mergeBaseOid(commonDir: string, oidA: string, oidB: string): string | null | undefined {
-  if (oidA === oidB) return oidA;
+function mergeBaseOid(commonDir: string, oidA: string, oidB: string): MergeBaseResult {
+  if (oidA === oidB) return { kind: "oid", oid: oidA };
   const [lo, hi] = oidA < oidB ? [oidA, oidB] : [oidB, oidA];
   const key = `${commonDir}\0${lo}\0${hi}`;
   const cached = lruGet(mergeBaseCache, key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    return cached === "permanent-fail-open" ? { kind: "permanent-fail-open" } : { kind: "oid", oid: cached };
+  }
   let result;
   try {
     result = runGit(commonDir, [`--git-dir=${commonDir}`, "merge-base", "--end-of-options", oidA, oidB]);
   } catch (error) {
-    if (error instanceof GitUnavailableError) return undefined;
+    if (error instanceof GitUnavailableError) {
+      lruSet(mergeBaseCache, key, "permanent-fail-open", MAX_MERGE_BASE_CACHE);
+      return { kind: "permanent-fail-open" };
+    }
     throw error;
   }
-  if (result.error !== undefined) return undefined;
+  if (result.error !== undefined) return { kind: "transient-error" };
   if (result.status === 0) {
     const base = result.stdout.trim().split("\n")[0] ?? "";
-    if (!OID_RE.test(base)) return undefined;
+    if (!OID_RE.test(base)) return { kind: "transient-error" };
     const normalized = base.toLowerCase();
     lruSet(mergeBaseCache, key, normalized, MAX_MERGE_BASE_CACHE);
-    return normalized;
+    return { kind: "oid", oid: normalized };
   }
   if (result.status === 1 || result.status === 128) {
     // 1 = no common ancestor; 128 = unknown commit in a separate clone's object store (caller runs clone fallback).
     if (result.status === 1) lruSet(mergeBaseCache, key, null, MAX_MERGE_BASE_CACHE);
-    return null;
+    return { kind: "oid", oid: null };
   }
-  return undefined;
+  return { kind: "transient-error" };
 }
 
 /**
  * Separate-clone fallback: when `headM` is not in `commonW`'s object store, checks whether `headW`'s own commit
  * history previously committed `ruleId` at `.rerail/rules/<fileName>` (and has since deleted/renamed it).
- * Returns `undefined` on transient Git failure (never cached) so the caller fails open without poisoning its cache.
+ * Returns `permanent-fail-open` when Git is unavailable or an ancestor tree exceeds `MAX_TREE_ENTRIES` (cached), and
+ * `transient-error` on transient Git failure (never cached) so the caller fails open without poisoning its cache.
  */
-function wasCommittedBeforeInHistory(commonW: string, headW: string, fileName: string, ruleId: string): boolean | undefined {
+function wasCommittedBeforeInHistory(commonW: string, headW: string, fileName: string, ruleId: string): HistoryPriorResult {
   const key = `${commonW}\0${headW}\0${fileName}\0${ruleId}`;
   const cached = lruGet(historyPriorCache, key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    return cached === "permanent-fail-open" ? { kind: "permanent-fail-open" } : { kind: "answer", prior: cached };
+  }
   let result;
   try {
     // `headW` no longer holds `fileName`, so the first commit returned by `rev-list -n 2` is the deletion commit and
     // the second is the most recent commit where the file existed in `headW`'s ancestry.
     result = runGit(commonW, [`--git-dir=${commonW}`, "rev-list", "-n", "2", headW, "--", `${WORKTREE_RULES_FOLDER}/${fileName}`]);
   } catch (error) {
-    if (error instanceof GitUnavailableError) return undefined;
+    if (error instanceof GitUnavailableError) {
+      lruSet(historyPriorCache, key, "permanent-fail-open", MAX_HISTORY_CACHE);
+      return { kind: "permanent-fail-open" };
+    }
     throw error;
   }
-  if (result.status !== 0 || result.error !== undefined) return undefined;
+  if (result.status !== 0 || result.error !== undefined) return { kind: "transient-error" };
   const oids = result.stdout.trim().split("\n").map(line => line.trim()).filter(line => OID_RE.test(line));
   let deleted = false;
   for (const priorOid of oids) {
     const priorIds = committedRuleIds(commonW, priorOid.toLowerCase());
-    if (priorIds === undefined) return undefined;
-    if (priorIds.has(ruleId)) {
+    if (priorIds.kind === "transient-error") return { kind: "transient-error" };
+    if (priorIds.kind === "permanent-fail-open") {
+      lruSet(historyPriorCache, key, "permanent-fail-open", MAX_HISTORY_CACHE);
+      return { kind: "permanent-fail-open" };
+    }
+    if (priorIds.ids.has(ruleId)) {
       deleted = true;
       break;
     }
   }
   lruSet(historyPriorCache, key, deleted, MAX_HISTORY_CACHE);
-  return deleted;
+  return { kind: "answer", prior: deleted };
 }
 
 /**
@@ -389,13 +443,9 @@ export function filterRecordedRulesForCheckout(checkoutPath: string, recorded: R
   if (cached !== undefined && cached.baseFiles === recorded && cached.stamp === stamp) {
     return cached.filtered;
   }
-  let targetCommitted: ReadonlySet<string> | undefined;
-  let targetCommittedRead = false;
-  const readTargetCommitted = (): ReadonlySet<string> | undefined => {
-    if (!targetCommittedRead) {
-      targetCommittedRead = true;
-      targetCommitted = committedRuleIds(targetHead.commonDir, targetHead.oid!);
-    }
+  let targetCommitted: CommittedRuleIdsResult | undefined;
+  const readTargetCommitted = (): CommittedRuleIdsResult => {
+    targetCommitted ??= committedRuleIds(targetHead.commonDir, targetHead.oid!);
     return targetCommitted;
   };
   let anySuppressed = false;
@@ -413,23 +463,23 @@ export function filterRecordedRulesForCheckout(checkoutPath: string, recorded: R
       continue;
     }
     const mainCommitted = committedRuleIds(mainHead.commonDir, mainHead.oid);
-    if (mainCommitted === undefined) {
-      indeterminate = true;
+    if (mainCommitted.kind !== "ids") {
+      if (mainCommitted.kind === "transient-error") indeterminate = true;
       filtered.push(file);
       continue;
     }
-    if (!mainCommitted.has(ruleId)) {
+    if (!mainCommitted.ids.has(ruleId)) {
       // Uncommitted in main (untracked, gitignored, staged-only, or newly ID-renamed locally) -> always spreads.
       filtered.push(file);
       continue;
     }
     const inTarget = readTargetCommitted();
-    if (inTarget === undefined) {
-      indeterminate = true;
+    if (inTarget.kind !== "ids") {
+      if (inTarget.kind === "transient-error") indeterminate = true;
       filtered.push(file);
       continue;
     }
-    if (inTarget.has(ruleId)) {
+    if (inTarget.ids.has(ruleId)) {
       if (!targetHead.sparse) {
         // Target's own HEAD already holds this rule: its working tree copy runs if present, and local deletion stays deleted.
         anySuppressed = true;
@@ -438,20 +488,20 @@ export function filterRecordedRulesForCheckout(checkoutPath: string, recorded: R
       filtered.push(file);
       continue;
     }
-    const baseOid = mergeBaseOid(targetHead.commonDir, mainHead.oid, targetHead.oid);
-    if (baseOid === undefined) {
-      indeterminate = true;
+    const baseResult = mergeBaseOid(targetHead.commonDir, mainHead.oid, targetHead.oid);
+    if (baseResult.kind !== "oid") {
+      if (baseResult.kind === "transient-error") indeterminate = true;
       filtered.push(file);
       continue;
     }
-    if (baseOid !== null) {
-      const baseCommitted = committedRuleIds(targetHead.commonDir, baseOid);
-      if (baseCommitted === undefined) {
-        indeterminate = true;
+    if (baseResult.oid !== null) {
+      const baseCommitted = committedRuleIds(targetHead.commonDir, baseResult.oid);
+      if (baseCommitted.kind !== "ids") {
+        if (baseCommitted.kind === "transient-error") indeterminate = true;
         filtered.push(file);
         continue;
       }
-      if (baseCommitted.has(ruleId)) {
+      if (baseCommitted.ids.has(ruleId)) {
         // Present at common ancestor B and absent from target HEAD -> deleted or ID-renamed on target's branch.
         anySuppressed = true;
         continue;
@@ -462,12 +512,12 @@ export function filterRecordedRulesForCheckout(checkoutPath: string, recorded: R
     }
     if (mainHead.commonDir !== targetHead.commonDir) {
       const prior = wasCommittedBeforeInHistory(targetHead.commonDir, targetHead.oid, file.name, ruleId);
-      if (prior === undefined) {
-        indeterminate = true;
+      if (prior.kind !== "answer") {
+        if (prior.kind === "transient-error") indeterminate = true;
         filtered.push(file);
         continue;
       }
-      if (prior) {
+      if (prior.prior) {
         anySuppressed = true;
         continue;
       }
