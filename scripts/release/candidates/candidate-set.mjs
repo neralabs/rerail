@@ -55,10 +55,19 @@ export function publishedPackNames(root = ROOT) {
 /** Runs `git <args>` in `cwd` and answers its standard output; a failure rejects with git's message. */
 const runGit = async (cwd, args) => (await run("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).stdout;
 
-/** How many times a fetch is tried: another process fetching into the same repository can hold its shallow file's lock. */
-const FETCH_ATTEMPTS = 3;
+/**
+ * How many times a fetch is tried: another process fetching into the same repository can hold its shallow file's lock.
+ * In a branch's run every journey file resolves main's head, which the checkout lacks, at once (#1638).
+ */
+const FETCH_ATTEMPTS = 5;
 
-/** Fetches `commit` from `origin` into the object store alone: no ref and no FETCH_HEAD written, so runs side by side do not contend. */
+/** Whether the repository's objects hold `commit`. */
+const hasCommit = (root, commit, git) => git(root, ["cat-file", "-e", commit]).then(() => true, () => false);
+
+/**
+ * Fetches `commit` from `origin` into the object store alone: no ref and no FETCH_HEAD written, so runs side by side do
+ * not contend. A fetch refused because another process holds the lock is done once that process has fetched the commit.
+ */
 async function fetchCommit(root, commit, git) {
   // A shallow checkout (CI's) stays shallow; a full one is never made shallow.
   const depth = (await git(root, ["rev-parse", "--is-shallow-repository"])).trim() === "true" ? ["--depth=1"] : [];
@@ -67,6 +76,7 @@ async function fetchCommit(root, commit, git) {
       await git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ...depth, "origin", commit]);
       return;
     } catch (error) {
+      if (await hasCommit(root, commit, git)) return;
       if (attempt === FETCH_ATTEMPTS) throw new Error(`git fetch origin ${commit} failed ${FETCH_ATTEMPTS} times: ${error instanceof Error ? error.message : String(error)}`);
       await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
     }
@@ -85,8 +95,7 @@ export async function remoteCommit(root, ref, git = runGit) {
   const listed = new Map((await git(root, ["ls-remote", "origin", ref])).split("\n").map((line) => line.split("\t")).filter((parts) => parts.length === 2).map(([sha, name]) => [name.trim(), sha.trim()]));
   const named = listed.get(`${ref}^{}`) ?? listed.get(ref);
   if (named === undefined || !/^[0-9a-f]{40,64}$/u.test(named)) throw new Error(`git ls-remote origin ${ref} named no commit`);
-  const present = await git(root, ["cat-file", "-e", named]).then(() => true, () => false);
-  if (!present) await fetchCommit(root, named, git);
+  if (!(await hasCommit(root, named, git))) await fetchCommit(root, named, git);
   return (await git(root, ["rev-parse", `${named}^{commit}`])).trim();
 }
 

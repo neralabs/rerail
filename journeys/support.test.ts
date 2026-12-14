@@ -223,15 +223,20 @@ describe("npm view as the candidate set reads it", () => {
 describe("main's list of published packs", () => {
   const HEAD = "a".repeat(40);
   /** git, answering as a repository whose main has these pack folders; `present` says whether main's head is fetched already. */
-  function fakeGit(folders: Record<string, { name: string; private?: boolean } | undefined>, { present = true, shallow = false } = {}) {
+  function fakeGit(folders: Record<string, { name: string; private?: boolean } | undefined>, { present = true, shallow = false, locked = false } = {}) {
     const calls: string[][] = [];
+    let held = present;
     const git = async (_cwd: string, args: string[]): Promise<string> => {
       calls.push(args);
       switch (args[0]) {
         case "ls-remote": return `${HEAD}\trefs/heads/main\n`;
-        case "cat-file": if (present) return ""; throw new Error("fatal: Not a valid object name");
+        case "cat-file": if (held) return ""; throw new Error("fatal: Not a valid object name");
         case "rev-parse": return args[1] === "--is-shallow-repository" ? (shallow ? "true\n" : "false\n") : `${HEAD}\n`;
-        case "fetch": return "";
+        case "fetch":
+          // `locked`: another process holds the shallow file's lock, and has fetched the commit by the time git refuses.
+          held = true;
+          if (locked) throw new Error("fatal: Unable to create '.git/shallow.lock': File exists.");
+          return "";
         case "ls-tree": return Object.keys(folders).map((id) => `packs/${id}\n`).join("");
         case "show": {
           const manifest = folders[/^[0-9a-f]+:packs\/([^/]+)\/package\.json$/u.exec(args[1]!)![1]!];
@@ -258,6 +263,12 @@ describe("main's list of published packs", () => {
     const full = fakeGit({ react: { name: "@neralabs/rerail-pack-react" } }, { present: false });
     await mainPackNames("/nowhere", full.git);
     expect(full.calls.find((args) => args[0] === "fetch")).toEqual(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", HEAD]);
+  });
+
+  it("takes main's head from another process's fetch when that one holds the shallow file's lock", async () => {
+    const { git, calls } = fakeGit({ react: { name: "@neralabs/rerail-pack-react" } }, { present: false, shallow: true, locked: true });
+    expect(await mainPackNames("/nowhere", git)).toEqual(["@neralabs/rerail-pack-react"]);
+    expect(calls.filter((args) => args[0] === "fetch")).toHaveLength(1);
   });
 });
 
