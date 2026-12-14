@@ -1543,6 +1543,8 @@ export interface SteerMetadata {
   /** The rules behind the content, for the person's line (`buildSteer`); absent with `ruleIds`. */
   rules?: readonly SteerRule[];
   background?: boolean;
+  /** Check lane that produced this steer, kept in memory so dropped-steer queries stay isolated per lane. */
+  lane?: string;
   /** Marks a steer produced by the session's generated edits settling, with the findings it renders. */
   generatedEdit?: GeneratedEditFindings;
 }
@@ -1568,9 +1570,9 @@ export interface RuleSteerDelivery {
   undelivered?(sessionId: string, path: string): boolean;
   /**
    * Whether a steer or held finding for `path` at or after `revision` was dropped before reaching the agent.
-   * Non-consuming, so every check lane for the file can independently observe the drop.
+   * Non-consuming, and isolated to `lane` when provided, so one lane's drop never causes another delivered lane to duplicate-steer.
    */
-  wasUndelivered?(sessionId: string, path: string, revision: number): boolean;
+  wasUndelivered?(sessionId: string, path: string, revision: number, lane?: string): boolean;
   /**
    * A note to the session's agent naming no finding: `.rerail` rules Rerail turned off because a run of them passed
    * its budget (decision 0796). It rides the agent's next answer, as a steer does, and is said once.

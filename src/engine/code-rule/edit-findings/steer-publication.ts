@@ -30,6 +30,8 @@ export interface SteerRequest {
   readonly sourceOf: SteerSourceOf;
   /** Whether the findings are of the session's generated edits (`SteerMetadata.generatedEdit`). */
   readonly generatedEdit: boolean;
+  /** Check lane that produced this steer, used to isolate per-lane dropped-steer queries. */
+  readonly lane?: string;
 }
 
 /**
@@ -70,6 +72,7 @@ export async function deliverSteer(target: SteerTarget, request: SteerRequest): 
     ruleIds: steer.ruleIds,
     rules: steer.rules,
     background: true,
+    ...(request.lane === undefined ? {} : { lane: request.lane }),
     ...(request.generatedEdit ? { generatedEdit: { violations: steerable, sourceOf: request.sourceOf } } : {}),
   });
   return outcome === "discarded" ? "discarded" : "queued";

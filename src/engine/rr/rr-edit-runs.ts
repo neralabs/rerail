@@ -172,7 +172,7 @@ export class RerailEditRuns implements RrRunOwner {
   #wasDropped(path: string, revision: number): boolean {
     const { delivery, sessionId, presentPath } = this.#host.steerTarget;
     const presented = presentPath(path);
-    if (delivery.wasUndelivered !== undefined) return delivery.wasUndelivered(sessionId, presented, revision);
+    if (delivery.wasUndelivered !== undefined) return delivery.wasUndelivered(sessionId, presented, revision, "rr-edit-runs");
     return delivery.undelivered?.(sessionId, presented) ?? false;
   }
 
@@ -345,7 +345,7 @@ export class RerailEditRuns implements RrRunOwner {
     const own = violations.filter(violation => violation.path !== undefined && paths.has(violation.path));
     if (own.length === 0) return;
     const sourceOf = steerSourceOf(flight.rules.map(rule => rule.provenance));
-    const request = { revision: newest(steering), sourceScope: [...paths], violations: own, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
+    const request = { revision: newest(steering), sourceScope: [...paths], violations: own, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true, lane: "rr-edit-runs" };
     let delivered: "queued" | "discarded" | "none" | "failed";
     try {
       delivered = await deliverSteer(this.#host.steerTarget, request);

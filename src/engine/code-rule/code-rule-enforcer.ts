@@ -1934,7 +1934,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const presented = this.#presentPath(path);
     const dropped = this.#sessionId !== undefined && (
       this.#steerDelivery.wasUndelivered !== undefined
-        ? outstanding?.revision !== undefined && this.#steerDelivery.wasUndelivered(this.#sessionId, presented, outstanding.revision)
+        ? outstanding?.revision !== undefined && this.#steerDelivery.wasUndelivered(this.#sessionId, presented, outstanding.revision, "native")
         : (this.#steerDelivery.undelivered?.(this.#sessionId, presented) ?? false)
     );
     if (outstanding === undefined) return edit;
@@ -2734,6 +2734,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   /** The findings `revision` holds for the sources it still speaks for, as the answer and, steering, as a steer. */
   async #publishRevision(revision: number, byPath: ReadonlyMap<string, CodeRuleViolation[]>): Promise<void> {
+    for (const [path] of byPath) {
+      if (this.#versions.get(path) !== revision) this.#markUnreported(path, revision);
+    }
     const current = [...byPath].filter(([path]) => this.#versions.get(path) === revision);
     if (current.length === 0) return;
     const violations = current.flatMap(([, pathViolations]) => pathViolations);
@@ -2776,6 +2779,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     );
   }
 
+  /** Marks a published preimage unreported when its steer was skipped or discarded before queueing. */
+  #markUnreported(path: string, revision: number): void {
+    const entry = this.#unreported.get(path);
+    if (entry !== undefined && entry.published && entry.revision === revision) {
+      this.#unreported.set(path, { base: entry.base, published: false });
+    }
+  }
+
   async #publish(
     revision: number,
     sourceScope: readonly string[],
@@ -2785,9 +2796,15 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     generatedEdit = false,
   ): Promise<void> {
     const sessionId = this.#sessionId;
-    if (sessionId === undefined || !this.#steersNow(mode, revision, sourceScope)) return;
+    if (sessionId === undefined || !this.#steersNow(mode, revision, sourceScope)) {
+      if (mode === "steer") for (const path of sourceScope) this.#markUnreported(path, revision);
+      return;
+    }
     const sourceOf = this.#steerSourceOf();
-    await deliverSteer(this.#steerTarget(sessionId), { revision, sourceScope, violations, trigger, sourceOf, generatedEdit });
+    const outcome = await deliverSteer(this.#steerTarget(sessionId), { revision, sourceScope, violations, trigger, sourceOf, generatedEdit, lane: "native" });
+    if (outcome === "discarded") {
+      for (const path of sourceScope) this.#markUnreported(path, revision);
+    }
   }
 
   /** Whether a steer goes out for `revision` of `sourceScope` in `mode`: the session is open, steering, and nothing newer came. */

@@ -167,7 +167,7 @@ export class RerailEditChecks {
   #wasDropped(path: string, revision: number): boolean {
     const { delivery, sessionId, presentPath } = this.#host.steerTarget;
     const presented = presentPath(path);
-    if (delivery.wasUndelivered !== undefined) return delivery.wasUndelivered(sessionId, presented, revision);
+    if (delivery.wasUndelivered !== undefined) return delivery.wasUndelivered(sessionId, presented, revision, "rr-edit-checks");
     return delivery.undelivered?.(sessionId, presented) ?? false;
   }
 
@@ -286,7 +286,7 @@ export class RerailEditChecks {
     if (check.owner !== "session" || steering.length === 0 || steered.length === 0) return "none";
     const sourceOf = steerSourceOf(check.rules.map(rule => rule.provenance));
     const revision = Math.max(...steering.map(file => file.revision));
-    const request = { revision, sourceScope: steering.map(file => file.edit.path), violations: steered, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
+    const request = { revision, sourceScope: steering.map(file => file.edit.path), violations: steered, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true, lane: "rr-edit-checks" };
     try {
       return await deliverSteer(this.#host.steerTarget, request);
     } catch (error: unknown) {

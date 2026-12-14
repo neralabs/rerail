@@ -311,4 +311,159 @@ describe("exact finding delivery in RerailRuntime", () => {
       await runtime.dispose();
     }
   });
+
+  it("isolates dropped steer state per check lane so a drop in one lane does not cause another delivered lane to duplicate-steer", async () => {
+    const { root, runtime, session, delivery } = await openDeliverySession(undefined, { "a.py": "assert x\n" });
+    try {
+      const vLocal = violation("a.py", 0, "assert x");
+      const vCross: CodeRuleViolation = { ...violation("a.py", 0, "assert x"), id: "cross:a.py:0", ruleId: "cross-rule" };
+
+      // Lane rr-local queues at rev 0 and delivers on the next tool call.
+      expect(await delivery.requestSteer(session.sessionId, "steer", renderSteer([vLocal]), {
+        revision: 0,
+        scope: ["a.py"],
+        lane: "rr-local",
+        ruleIds: [vLocal.ruleId],
+        rules: [{ id: vLocal.ruleId, state: "steered" }],
+        background: true,
+        generatedEdit: { violations: [vLocal], sourceOf: () => undefined },
+      })).toBe("queued");
+
+      const input = { file_path: join(root, "a.py"), content: "assert x\ny = 1\n" };
+      const atCall = await runtime.ingest({
+        kind: "call",
+        eventId: "c-lane",
+        sessionId: session.sessionId,
+        toolCallId: "t-lane",
+        toolName: "Write",
+        input,
+        effect: effectOf("Write", input),
+      });
+      expect(atCall.map(d => d.content).join("\n")).toContain("a.py");
+
+      // Lane rr-edit-checks finishes slower at rev 0, then PostToolUse advances a.py to rev 1 and drops rr-edit-checks' steer.
+      expect(await delivery.requestSteer(session.sessionId, "steer", renderSteer([vCross]), {
+        revision: 0,
+        scope: ["a.py"],
+        lane: "rr-edit-checks",
+        ruleIds: [vCross.ruleId],
+        rules: [{ id: vCross.ruleId, state: "steered" }],
+        background: true,
+        generatedEdit: { violations: [vCross], sourceOf: () => undefined },
+      })).toBe("queued");
+
+      await writeFile(join(root, "a.py"), "assert x\ny = 1\n", "utf8");
+      await runtime.ingest({
+        kind: "result",
+        eventId: "r-lane",
+        sessionId: session.sessionId,
+        toolCallId: "t-lane",
+        toolName: "Write",
+        output: { filePath: join(root, "a.py") },
+      });
+
+      // Only rr-edit-checks saw its rev 0 steer dropped; rr-local delivered rev 0 and must not re-steer it.
+      expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 0, "rr-edit-checks")).toBe(true);
+      expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 0, "rr-local")).toBe(false);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("trims a late-arriving multi-file steer in place when one file was already revised before requestSteer", async () => {
+    const { root, runtime, session, delivery } = await openDeliverySession(undefined, {
+      "a.py": "assert a\n",
+      "b.py": "assert b\n",
+    });
+    try {
+      const vA = violation("a.py", 0, "assert a");
+      const vB = violation("b.py", 0, "assert b");
+
+      // Revise a.py to rev 1 BEFORE the multi-file rev 0 check finishes and calls requestSteer.
+      const input = { file_path: join(root, "a.py"), content: "x = 1\n" };
+      await runtime.ingest({
+        kind: "call", eventId: "c-late-1", sessionId: session.sessionId, toolCallId: "t-late-1",
+        toolName: "Write", input, effect: effectOf("Write", input),
+      });
+      await writeFile(join(root, "a.py"), "x = 1\n", "utf8");
+      await runtime.ingest({
+        kind: "result", eventId: "r-late-1", sessionId: session.sessionId, toolCallId: "t-late-1",
+        toolName: "Write", output: { filePath: join(root, "a.py") },
+      });
+
+      // Multi-file check at rev 0 now finishes: a.py is stale, b.py is untouched and still broken.
+      const placed = await delivery.requestSteer(session.sessionId, "steer", renderSteer([vA, vB]), {
+        revision: 0,
+        scope: ["a.py", "b.py"],
+        lane: "rr-local",
+        ruleIds: ["bandit-b101-assert-used"],
+        rules: [{ id: "bandit-b101-assert-used", state: "steered" }],
+        background: true,
+        generatedEdit: { violations: [vA, vB], sourceOf: () => undefined },
+      });
+      expect(placed).toBe("queued");
+      expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 0, "rr-local")).toBe(true);
+      expect(delivery.wasUndelivered?.(session.sessionId, "b.py", 0, "rr-local")).toBe(false);
+
+      // Next context event must deliver b.py's finding immediately and omit stale a.py.
+      const next = await runtime.ingest({
+        kind: "call", eventId: "c-late-2", sessionId: session.sessionId, toolCallId: "t-late-2",
+        toolName: "Read", input: { file_path: join(root, "b.py") },
+        effect: effectOf("Read", { file_path: join(root, "b.py") }),
+      });
+      const text = next.map(d => d.content).join("\n");
+      expect(text).toContain("b.py");
+      expect(text).not.toContain("a.py");
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("trims a multi-file steer returned by returnUndelivered when one file was revised before redelivery", async () => {
+    const { root, runtime, session, delivery } = await openDeliverySession(undefined, {
+      "a.py": "assert a\n",
+      "b.py": "assert b\n",
+    });
+    try {
+      const vA = violation("a.py", 0, "assert a");
+      const vB = violation("b.py", 0, "assert b");
+      expect(await delivery.requestSteer(session.sessionId, "steer", renderSteer([vA, vB]), {
+        revision: 0,
+        scope: ["a.py", "b.py"],
+        lane: "rr-local",
+        ruleIds: ["bandit-b101-assert-used"],
+        rules: [{ id: "bandit-b101-assert-used", state: "steered" }],
+        background: true,
+        generatedEdit: { violations: [vA, vB], sourceOf: () => undefined },
+      })).toBe("queued");
+
+      // Event 1 collects the steer (simulating a hook that timed out before hearing the answer).
+      const input = { file_path: join(root, "a.py"), content: "x = 1\n" };
+      const unheard = await runtime.ingest({
+        kind: "call", eventId: "c-ret-1", sessionId: session.sessionId, toolCallId: "t-ret-1",
+        toolName: "Write", input, effect: effectOf("Write", input),
+      });
+      expect(unheard).toHaveLength(1);
+
+      // a.py is revised to rev 1 before returnUndelivered puts the unheard steer back.
+      await writeFile(join(root, "a.py"), "x = 1\n", "utf8");
+      await runtime.ingest({
+        kind: "result", eventId: "r-ret-1", sessionId: session.sessionId, toolCallId: "t-ret-1",
+        toolName: "Write", output: { filePath: join(root, "a.py") },
+      });
+      await runtime.returnUndelivered(session.sessionId, unheard);
+
+      // Next event must still deliver untouched b.py (and omit revised a.py).
+      const redelivered = await runtime.ingest({
+        kind: "call", eventId: "c-ret-2", sessionId: session.sessionId, toolCallId: "t-ret-2",
+        toolName: "Read", input: { file_path: join(root, "b.py") },
+        effect: effectOf("Read", { file_path: join(root, "b.py") }),
+      });
+      const text = redelivered.map(d => d.content).join("\n");
+      expect(text).toContain("b.py");
+      expect(text).not.toContain("a.py");
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });
