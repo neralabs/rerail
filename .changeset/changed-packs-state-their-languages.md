@@ -15,6 +15,7 @@
 "@neralabs/rerail-pack-pytest": patch
 "@neralabs/rerail-pack-python": patch
 "@neralabs/rerail-pack-react": patch
+"@neralabs/rerail-pack-rerail": patch
 "@neralabs/rerail-pack-rust": patch
 "@neralabs/rerail-pack-sql": patch
 "@neralabs/rerail-pack-sqlalchemy": patch
