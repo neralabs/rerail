@@ -63,8 +63,8 @@ import type { StepContext } from "../review/recorder.js";
 import { sandboxReview } from "../review/sandbox-review.js";
 import { reviewedSetUp } from "../review/setup-steps.js";
 import { journeyCandidate } from "../support/run-config.js";
-import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
+import { createSandbox, pollUntil, type Sandbox } from "../support/sandbox.js";
+import { scriptedSession, steerFor, type Host, type TurnResult } from "../support/scripted-agent.js";
 import { gitAsPerson } from "../support/situations.js";
 import { withCurrentNames, type EffectiveRule, type RuleActivity } from "../support/state-checks.js";
 
@@ -218,6 +218,12 @@ function running(pid: number): boolean {
   }
 }
 
+/**
+ * How long a release before FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT may take to open a new session's rules and
+ * steer at a later call. They opened about 4 s after the session started on 0.2.4 and 0.2.5 (#1638).
+ */
+const LATE_STEER_WITHIN_MS = 30_000;
+
 /** How long the old daemon may take to end once a hook of the candidate has started its own. */
 const OLD_DAEMON_ENDS_WITHIN_MS = 20_000;
 
@@ -267,14 +273,20 @@ async function buildStart(rerail: Sandbox, previous: CandidateSet): Promise<void
   }
 
   // A session breaks it once, and is steered: in the write's own turn from FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT.
-  // An older release may still be opening the new session's rules at its first write (#623), and steers at its next call.
+  // An older release may still be opening the new session's rules at its first write (#623), and steers at a later
+  // call once they are open, so the session keeps making calls until it is steered.
   const session = scriptedSession(rerail, "claude-code", "update-before");
   await session.start();
-  const broken = await session.write("src/debug.ts", BREAKS_RULE);
-  const steersLate = predatesRelease(previous.core, FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT);
-  const next = steersLate && steerFor("src/debug.ts", broken) === undefined ? await session.shell("git status --short") : undefined;
-  const steer = steerFor("src/debug.ts", broken, next);
-  expect(steer, `${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+  const turns: TurnResult[] = [await session.write("src/debug.ts", BREAKS_RULE)];
+  const steered = (): boolean => steerFor("src/debug.ts", ...turns) !== undefined;
+  if (!steered() && predatesRelease(previous.core, FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT)) {
+    await pollUntil(async () => {
+      turns.push(await session.shell("git status --short"));
+      return steered();
+    }, LATE_STEER_WITHIN_MS);
+  }
+  const steer = steerFor("src/debug.ts", ...turns);
+  expect(steer, turns.map((turn) => turn.output).join("\n")).toBeDefined();
   expect(steer!.text).toContain(RULE_ID);
   await session.stop();
 }

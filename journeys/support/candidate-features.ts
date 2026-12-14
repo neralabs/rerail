@@ -125,7 +125,8 @@ export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.6";
 /**
  * The first core release whose new session's first edit waits for the session's code rules and is steered in the
  * answer to its own result (PR #1549, da9ed56bab, first tagged in v0.2.6). On an older one the rules may still be
- * opening (`code-rules-pending` in the session's events, #623), and the steer comes at the session's next call.
+ * opening (`code-rules-pending` in the session's events, #623) for a few seconds, and the steer comes at the first
+ * call after they open.
  */
 export const FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT = "0.2.6";
 
