@@ -8,9 +8,8 @@ states each rule Rerail keeps on Windows, the defect behind it, and the module o
 
 ## Where Windows is tested
 
-CI runs the unit suite on Windows in one job, `unit-windows` in `.github/workflows/ci.yml`, and every other test job
-on Linux or macOS. So each Windows rule is also held by a check, or by a test that fails on Linux when its Windows code
-is reverted.
+CI runs the JavaScript unit suite and selected Rust tests on Windows. Checks and tests on Linux also catch changes
+that break Windows rules.
 
 - **Checks.** `npm run check` runs the ones below on every platform: Windows-safe paths, and the built-ins only one
   module may use (child processes, renames, checkout keys and no-follow opens).
@@ -20,8 +19,10 @@ is reverted.
   `src/runtime/daemon-control.ts`, `RerailDaemonOptions.enginePlatform`. `openNoFollow` takes the no-follow flag, and
   its test passes `0` to run the Windows path against a real symlink on Linux.
 - **On Windows itself.** `build-windows` builds the native engine on Windows once per run and hands it to the
-  `unit-windows` shards, which take the JavaScript package (dist/) from the Linux build job, and `rust-windows` runs the
-  engine's `#[cfg(windows)]` Rust tests whenever the change selects the engine's tests. `package.yml`, which
+  `unit-windows` shards, which take the JavaScript package (dist/) from the Linux build job. When a change selects the
+  engine's tests, `rust-windows` runs the modules and individual tests named in its `cargo test` filter in
+  [ci.yml](../.github/workflows/ci.yml), including the observer and inventory cases. `#[cfg(windows)]` alone does not
+  select a test. `package.yml`, which
   `release.yml` and the environment matrix call, builds the engine for Windows x64 and arm64 and refuses one that
   imports the Visual C++ runtime (`scripts/check/check-windows-runtime.mjs`); `release.yml` then installs the package
   on a Windows x64 runner with `scripts/host/windows-install-smoke.ps1`. The [environment matrix](environment-matrix.md)
