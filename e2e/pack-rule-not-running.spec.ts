@@ -36,7 +36,7 @@ test("its sheet says it is on but not running, and why", async ({ page, rerail }
   await expect(notice).toBeVisible();
   await expect(notice).toContainText(REASON);
   await expect(sheet(page).locator('[role="switch"]')).toHaveAttribute("aria-checked", "true");
-  await expect(sheet(page)).toContainText("Nothing is logged or steered while it does not run.");
+  await expect(sheet(page)).toContainText("This rule does not run here.");
 });
 
 test("a pack rule that runs has no such notice in its sheet", async ({ page, rerail }) => {
