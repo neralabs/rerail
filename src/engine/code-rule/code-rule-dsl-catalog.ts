@@ -817,6 +817,7 @@ interface CheckoutEntry {
 export class CheckoutCatalogs {
   readonly databasePath: string;
   readonly database: RerailDatabase;
+  readonly #ownsDatabase: boolean;
   readonly #ruleCatalog: RuleCatalog | undefined;
   readonly #listedPacks: boolean;
   readonly #capabilities: CodeRuleCapabilities;
@@ -832,9 +833,13 @@ export class CheckoutCatalogs {
    * checkout's own rules are added to its catalog, and, unless `options.listedPacks` is false, the packs its
    * `.rerail/packs.json` keeps in the repository (`sessionRuleCatalog`): a scan chooses its packs itself.
    */
-  constructor(databasePath: string = defaultRerailDatabasePath(), options: { capabilities?: CodeRuleCapabilities; ruleCatalog?: RuleCatalog; listedPacks?: boolean } = {}) {
+  constructor(
+    databasePath: string = defaultRerailDatabasePath(),
+    options: { capabilities?: CodeRuleCapabilities; ruleCatalog?: RuleCatalog; listedPacks?: boolean; database?: RerailDatabase } = {},
+  ) {
     this.databasePath = resolve(databasePath);
-    this.database = openRerailDatabase(this.databasePath);
+    this.#ownsDatabase = options.database === undefined;
+    this.database = options.database ?? openRerailDatabase(this.databasePath);
     this.#ruleCatalog = options.ruleCatalog;
     this.#listedPacks = options.listedPacks ?? true;
     this.#capabilities = options.capabilities ?? loadCodeRuleCapabilities();
@@ -1037,7 +1042,7 @@ export class CheckoutCatalogs {
   close(): void {
     this.#closed = true;
     this.#entries.clear();
-    this.database.$client.close();
+    if (this.#ownsDatabase) this.database.$client.close();
   }
 
   #entry(root: string, read = true): CheckoutEntry {

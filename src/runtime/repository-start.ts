@@ -320,14 +320,17 @@ export function createWorkspaceStartProbe(databasePath: string, workspace: strin
  * over a connection held for the runtime's life.
  */
 export class RepositoryStartWatch {
-  readonly #database: RerailDatabase;
+  readonly #database: Pick<RerailDatabase, "select">;
+  readonly #owned: RerailDatabase | undefined;
   readonly #workspace: string;
   readonly #resolveCheckout: (workspace: string) => CheckoutContext | undefined;
 
-  constructor(databasePath: string, workspace: string) {
+  constructor(databasePath: string, workspace: string, database?: RerailDatabase) {
     this.#workspace = workspace;
-    this.#database = openRerailDatabase(databasePath, { readonly: true });
-    this.#resolveCheckout = createCheckoutResolver(this.#database);
+    const reader = database ?? openRerailDatabase(databasePath, { readonly: true });
+    if (database === undefined) this.#owned = reader;
+    this.#database = reader;
+    this.#resolveCheckout = createCheckoutResolver(reader);
   }
 
   /**
@@ -344,7 +347,7 @@ export class RepositoryStartWatch {
   }
 
   close(): void {
-    this.#database.$client.close();
+    this.#owned?.$client.close();
   }
 }
 

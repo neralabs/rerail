@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { deserialize, serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -832,6 +832,28 @@ export function decodeEventPayload(payload: Uint8Array): unknown {
   return deserialize(payload);
 }
 
+const runtimeDatabases = new Map<string, { database: RerailDatabase; users: number }>();
+
+/** Each runtime borrows the file's connection until its stores close. The queued record writer keeps its own. */
+export function openRuntimeDatabase(path: string): { database: RerailDatabase; close(): void } {
+  const key = resolve(path);
+  const entry = runtimeDatabases.get(key) ?? { database: openRerailDatabase(key), users: 0 };
+  runtimeDatabases.set(key, entry);
+  entry.users += 1;
+  let closed = false;
+  return {
+    database: entry.database,
+    close() {
+      if (closed) return;
+      closed = true;
+      entry.users -= 1;
+      if (entry.users !== 0) return;
+      runtimeDatabases.delete(key);
+      entry.database.$client.close();
+    },
+  };
+}
+
 /**
  * Append-only, process-safe session and event persistence. Raw event payloads remain local to the
  * configured database. Sessions are attributed to the repository key given when they open, else to the
@@ -842,6 +864,7 @@ export function decodeEventPayload(payload: Uint8Array): unknown {
 export class SqliteSessionStore {
   readonly path: string;
   readonly #database: RerailDatabase;
+  readonly #ownsDatabase: boolean;
   readonly #records: RecordWriter;
   readonly #repositoryId: string | null;
   /**
@@ -858,14 +881,16 @@ export class SqliteSessionStore {
    * `onRowPutBack` is told the session's id each time a write finds the session's row gone and writes it again
    * (`append`), so the process that holds the session can write again what it recorded at the open beside the row.
    */
-  constructor(path: string, { repositoryId, onRowPutBack }: {
+  constructor(path: string, { repositoryId, onRowPutBack, database }: {
     repositoryId?: string | undefined;
     onRowPutBack?: ((sessionId: string) => void) | undefined;
+    database?: RerailDatabase | undefined;
   } = {}) {
     this.path = path;
     this.#repositoryId = repositoryId ?? null;
     this.#onRowPutBack = onRowPutBack;
-    this.#database = openRerailDatabase(path);
+    this.#ownsDatabase = database === undefined;
+    this.#database = database ?? openRerailDatabase(path);
     this.#records = openRecordWriter(path);
   }
 
@@ -1183,7 +1208,7 @@ export class SqliteSessionStore {
 
   close(): void {
     this.#records.close();
-    this.#database.$client.close();
+    if (this.#ownsDatabase) this.#database.$client.close();
   }
 }
 
