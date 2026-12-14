@@ -1,7 +1,8 @@
 import { dirname, resolve, sep } from "node:path";
 
 type Removed = (path: string) => boolean;
-type Release = (removed: Removed) => void;
+type Removal = "missing" | "pruned";
+type Release = (removed: Removed, reason: Removal) => void;
 
 /** The daemon prunes on a different connection from the sessions. A folder's lifetime spans both. */
 const holders = new Set<Release>();
@@ -25,7 +26,7 @@ function keyOf(path: string): string {
 }
 
 /** Test each stored path once, not once per checkout in a large pruning pass. No disk access. */
-export function releaseCheckouts(roots: Iterable<string>): void {
+export function releaseCheckouts(roots: Iterable<string>, reason: Removal): void {
   const gone = new Set(Array.from(roots, keyOf));
   if (gone.size === 0) return;
   const removed = (path: string): boolean => {
@@ -34,5 +35,5 @@ export function releaseCheckouts(roots: Iterable<string>): void {
       if (dirname(here) === here) return false;
     }
   };
-  for (const release of holders) release(removed);
+  for (const release of holders) release(removed, reason);
 }

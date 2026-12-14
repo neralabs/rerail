@@ -13,8 +13,13 @@ A repeated computation is fixed by flow (computed once where first needed and pa
 fact), never by a memo map behind the callers. `facts_only`'s tests check the whole tree; this checks a commit in
 under a second, before it is made.
 
-Usage: check_no_new_caches.py [--all] [--command '<the git commit command>']
+For TypeScript, a new module or field Map or Set must follow checkout removal or say what else it holds.
+The commit hook runs just that check with --checkouts-only.
+
+Usage: check_no_new_caches.py [--all] [--checkouts-only] [--command '<the git commit command>']
 """
+import json
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -42,6 +47,32 @@ def is_test(path):
     return "/tests/" in path or name == "tests.rs" or name.endswith("_tests.rs")
 
 
+def prior_text(parent, path):
+    try:
+        return git("show", f"{parent}:{path}")
+    except subprocess.CalledProcessError:
+        return ""  # A new file has no previous declarations.
+
+
+def checkouts(parents, every):
+    # Compare declarations, not added lines: deleting only a subscription must fail too.
+    files = []
+    changes = [] if every else ["--cached"]
+    paths = git("diff", *changes, "HEAD", "--name-only", "--no-renames", "--diff-filter=AM", "-z", "--", "src")
+    for path in paths.split("\0"):
+        if path.endswith((".ts", ".cts", ".mts", ".tsx")):
+            text = Path(path).read_text(encoding="utf-8") if every else git("show", f":{path}")
+            files.append(dict(path=path, text=text, parents=[prior_text(p, path) for p in parents]))
+    if not files:
+        return 0
+    check = subprocess.run(["node", "scripts/check/ci/checkout-records.mjs"], input=json.dumps(files),
+                           text=True, stdout=subprocess.PIPE, check=True)
+    if not check.stdout:
+        return 0
+    print(check.stdout, end="", file=sys.stderr)
+    return 2
+
+
 def main():
     every = "--all" in sys.argv
     command = sys.argv[sys.argv.index("--command") + 1] if "--command" in sys.argv else ""
@@ -50,6 +81,9 @@ def main():
         parents = ["HEAD", *git("rev-parse", "-q", "--verify", "MERGE_HEAD").split()]
     except subprocess.CalledProcessError:
         parents = ["HEAD"]
+    result = checkouts(parents, every)
+    if result or "--checkouts-only" in sys.argv:
+        return result
     added = None  # path -> {new line numbers}
     for parent in parents:
         diff = git("diff", *([parent] if every else ["--cached", parent]), "-U0", "--no-color", "--", "native/src")

@@ -1908,7 +1908,7 @@ export async function pruneCheckouts(
   const gone = await unlessAborted(looking, signal);
   if (gone === undefined || gone.length === 0 || !await seenTimesMade(db.$client.name, signal)) return [];
   const forgotten = db.transaction(tx => forgetCheckouts(tx, gone, now), { behavior: "immediate" });
-  releaseCheckouts(forgotten);
+  releaseCheckouts(forgotten, "pruned");
   return forgotten;
 }
 

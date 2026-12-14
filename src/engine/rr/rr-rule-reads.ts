@@ -26,6 +26,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { dirname, sep } from "node:path";
+import { checkoutRecords } from "../catalog/checkouts/checkout-removal.js";
 import { MAX_RULE_FILE_BYTES } from "../catalog/rule-documents.js";
 import type { RrDescription } from "../native/native.js";
 import { describeRerailPoliciesOutcome, describeRerailPoliciesOutcomeSync, type RrDescribed } from "./rr-runner.js";
@@ -73,8 +74,10 @@ export const DEADLINE_RETRY_PAUSES_MS: readonly number[] = [5_000, 30_000];
 let background = false;
 /** The readings kept, by path: in a command only those of files the engine was stopped on, in the daemon every one. */
 const readings = new Map<string, Reading>();
+checkoutRecords(readings);
 /** The files being read in the background, each with the end of its read (it never rejects). */
 const reading = new Map<string, Promise<void>>();
+checkoutRecords(reading);
 /**
  * The daemon's reads not started yet, by the folder they read (`folderOf`), each folder's oldest first; the folders in
  * the order their next read gets a turn. A folder whose read runs (`busy`) starts no other until it ends.
@@ -125,18 +128,20 @@ function digestsOf(paths: readonly string[], digest: (path: string) => string | 
 
 /**
  * What `described`, a describe of `paths` begun when they held `before`, leaves kept: every row the engine was stopped
- * on, for the bytes of all of `paths`; in the daemon (`all`), each other row too, for the bytes of the rule file as
+ * on, for the bytes of all of `paths`; in the daemon, each other row too, for the bytes of the rule file as
  * asked and, of a reading, of each file the engine read it from. Gives the readings kept for a stop, by path.
  */
-function keep(paths: readonly string[], described: RrDescribed, before: Digests, all: boolean): Map<string, Reading> {
+function keep(paths: readonly string[], described: RrDescribed, before: Digests, owner?: Promise<void>): Map<string, Reading> {
   const stops = new Map<string, Reading>();
   paths.forEach((path, at) => {
+    // A checkout removed during the read may already have a new read at the same path.
+    if (owner !== undefined && reading.get(path) !== owner) return;
     const row: RrDescription = described.rows[at] ?? { path, ok: false, error: "the engine gave no reading of it" };
     if (described.stopped !== null) {
       const kept = { row, digests: before };
       readings.set(path, kept);
       stops.set(path, kept);
-    } else if (all) {
+    } else if (owner !== undefined) {
       readings.set(path, { row, digests: new Map<string, string | undefined>([[path, before.get(path)], ...(row.ok ? row.files.map(file => [file.path, file.sha256] as const) : [])]) });
     }
   });
@@ -203,12 +208,14 @@ function readInBackground(paths: readonly string[], attempt = 1): void {
   for (const path of paths) reading.set(path, done);
   const folder = folderOf(paths);
   queued.set(folder, [...(queued.get(folder) ?? []), async () => {
-    // The bytes the child reads: taken as it starts, which may be well after the read was asked for.
-    const before = digestsOf(paths, digests());
     try {
-      const described = await describeRerailPoliciesOutcome([...paths]);
-      const stops = keep(paths, described, before, true);
-      if (described.stopped === "deadline") readAgainLater(paths, stops, attempt);
+      // A checkout can disappear while this read waits for its turn.
+      const current = paths.filter(path => reading.get(path) === done);
+      if (current.length === 0) return;
+      const before = digestsOf(current, digests());
+      const described = await describeRerailPoliciesOutcome(current);
+      const stops = keep(current, described, before, done);
+      if (described.stopped === "deadline" && stops.size > 0) readAgainLater([...stops.keys()], stops, attempt);
     } catch (error) {
       // A child that could not be started at all (no folder for it) keeps nothing: the next read of the files tries again.
       process.stderr.write(`rerail: could not read ${paths.length === 1 ? paths[0] : `${paths.length} rule files`}: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -250,7 +257,7 @@ export function describeRuleFiles(paths: readonly string[]): RrDescription[] {
   if (missing.length > 0 && !background) {
     const before = digestsOf(missing, digest);
     const described = describeRerailPoliciesOutcomeSync(missing);
-    keep(missing, described, before, false);
+    keep(missing, described, before);
     missing.forEach((path, at) => found.set(path, described.rows[at] ?? { path, ok: false, error: "the engine gave no reading of it" }));
   } else if (missing.length > 0) {
     const unread = missing.filter(path => !reading.has(path));

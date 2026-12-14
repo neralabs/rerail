@@ -2943,9 +2943,12 @@ export class CodeRuleBridge {
       commandDuringPass: false,
       quiet: new Map(),
       passes: 0,
-      stopFollowingRemovals: onCheckoutRemoval(removed => {
+      stopFollowingRemovals: onCheckoutRemoval((removed, reason) => {
         const reading = this.#readingOf(discovery);
-        if (reading !== undefined) reading.#releaseRemovedWorktrees(discovery, removed);
+        if (reading === undefined) return;
+        reading.#releaseRemovedWorktrees(discovery, removed);
+        // A walk may have unregistered the checkout already, or this pruning pass just did.
+        if (reason === "pruned") reading.#forgetPrunedReturns(discovery, removed);
       }),
     };
     return discovery;
@@ -4416,7 +4419,7 @@ export class CodeRuleBridge {
       if (state === "gone") gone.add(checkout);
       if (state === "present" && this.#readsReachedCheckout(root, checkout)) worktrees.push(checkout);
     }
-    if (gone.size > 0) releaseCheckouts(gone);
+    if (gone.size > 0) releaseCheckouts(gone, "missing");
     return worktrees;
   }
 
@@ -4482,6 +4485,13 @@ export class CodeRuleBridge {
     if (this.#closing !== undefined || this.#releasedCheckouts.get(checkout) !== release) return;
     this.#checkouts.register(checkout);
     this.#releasedCheckouts.delete(checkout);
+  }
+
+  #forgetPrunedReturns(discovery: SourceDiscovery, removed: (path: string) => boolean): void {
+    for (const member of this.#membersOf(discovery)) {
+      const released = member.#releasedCheckouts;
+      for (const root of released.keys()) if (removed(root)) released.delete(root);
+    }
   }
 
   /** Git can prune between walks. Invalidate the listing now so an outstanding walk cannot hand back old files. */
