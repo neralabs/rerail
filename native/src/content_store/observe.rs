@@ -1653,29 +1653,34 @@ const COMPONENT_PATHS: &str = "component-paths";
 /// Convert old keys once, before a reader can trust them. Two spellings can hold conflicting answers, and even
 /// a lone native row can have survived a missed delete. Retire the cursors so the next run checks what it keeps.
 fn use_native_keys(db: &Connection, sep: char) -> rusqlite::Result<()> {
-    use rusqlite::functions::FunctionFlags;
     if db.prepare("SELECT 1 FROM observer_meta WHERE key = ?1")?.exists([COMPONENT_PATHS])? {
         return Ok(());
     }
     let tx = db.unchecked_transaction()?;
-    // A concurrent writer may already have done the work while we waited for the write lock.
-    if tx.execute("INSERT OR IGNORE INTO observer_meta VALUES (?1, 1)", [COMPONENT_PATHS])? != 0 {
-        let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
-        db.create_scalar_function(c"observer_path", 1, flags, move |ctx| {
-            Ok(path_key(Path::new(ctx.get_raw(0).as_str()?), sep))
-        })?;
-        tx.execute_batch("
-            UPDATE OR REPLACE observed SET path = observer_path(path) WHERE path != observer_path(path);
-            UPDATE OR REPLACE run_record SET key = 'canonical:' || observer_path(substr(key, instr(key, ':') + 1)),
-                consulted = observer_path(consulted) WHERE key GLOB 'canonical:*';
-            UPDATE OR REPLACE run_record SET key = 'git-files:' || observer_path(substr(key, instr(key, ':') + 1))
-                WHERE key GLOB 'git-files:*';
-            UPDATE OR REPLACE observer_meta SET key = 'own:' || observer_path(substr(key, instr(key, ':') + 1))
-                WHERE key GLOB 'own:*';
-            DELETE FROM observer_meta WHERE key GLOB 'journal:*';
-        ")?;
-    }
+    merge_old_keys(&tx, sep)?;
     tx.commit()
+}
+
+fn merge_old_keys(tx: &rusqlite::Transaction<'_>, sep: char) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    // A concurrent writer may already have done the work while we waited for the write lock.
+    if tx.execute("INSERT OR IGNORE INTO observer_meta VALUES (?1, 1)", [COMPONENT_PATHS])? == 0 {
+        return Ok(());
+    }
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    tx.create_scalar_function(c"observer_path", 1, flags, move |ctx| {
+        Ok(path_key(Path::new(ctx.get_raw(0).as_str()?), sep))
+    })?;
+    tx.execute_batch("
+        UPDATE OR REPLACE observed SET path = observer_path(path) WHERE path != observer_path(path);
+        UPDATE OR REPLACE run_record SET key = 'canonical:' || observer_path(substr(key, instr(key, ':') + 1)),
+            consulted = observer_path(consulted) WHERE key GLOB 'canonical:*';
+        UPDATE OR REPLACE run_record SET key = 'git-files:' || observer_path(substr(key, instr(key, ':') + 1))
+            WHERE key GLOB 'git-files:*';
+        UPDATE OR REPLACE observer_meta SET key = 'own:' || observer_path(substr(key, instr(key, ':') + 1))
+            WHERE key GLOB 'own:*';
+        DELETE FROM observer_meta WHERE key GLOB 'journal:*';
+    ")
 }
 
 /// Bind the exact key and its indexed range of children. The byte after the separator ends the range.
