@@ -938,12 +938,16 @@ one and each worktree) share.
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
   no agent waits for it.
   `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
-  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time. Rules whose findings depend only on the edited file are the exception: they are checked on that file alone, in single-thread workers of their own outside this queue (a quarter of the cores, at least 1 and at most 4; `RERAIL_RR_LOCAL_WORKERS` replaces that). They wait for no whole-checkout run and no other checkout's check, and a cross-file pack that passes its budget does not stop them.
+  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time. Rules whose findings depend only on the edited file are the exception: they are checked on that file alone, in single-thread workers of their own outside this queue (one per core, at most 8, started as checks ask for them, those past two closed after a minute with no check; `RERAIL_RR_LOCAL_WORKERS` replaces the most). Checks of one checkout and rule set that wait for a worker run together in one run, each reporting its own files' findings. They wait for no whole-checkout run and no other checkout's check, and a cross-file pack that passes its budget does not stop them.
   A session's check after a completed run of its rules goes before every run that reads a checkout cold (a first run,
   a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
   on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process
   and records each of its rules as not checked, saying how long it waited behind how many runs, so every check's audit
-  ends within its wait and its deadline. The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
+  ends within its wait and its deadline. An edit check that missed its turn, or whose worker or run failed, is checked
+  again without another write of the file: a file-local check keeps its place in the queue, and an attempt that fails
+  again waits for the agent's next turn end. The check reports the lines written since the oldest edit no check
+  reported, once the file on disk still holds them. Ending the turn does not wait for it. A check or run stopped at a
+  budget is not tried again. The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
   machine's by default, which also bounds each child on its own; past it, the session no check used for longest and
   none is using or waiting for now is ended, and one a check waits for only once every other is). Each child's engine
   has `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period.

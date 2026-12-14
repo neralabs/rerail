@@ -13,18 +13,19 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type AuditFailure, type AuditMode, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
-import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import { steerByRevision, steerDropped, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import { steers } from "../catalog/rule-mode.js";
 import type { RrClaim, RrRunOwner, RrRunQueue, RrRunTiming } from "./rr-run-queue.js";
 import { rrRunOptions, rrRunPolicies, type RrRunOutcome } from "./rr-runner.js";
 import { leftRun, type RrRunEnd, type RrWaited } from "./rr-run-slots.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
-import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, type RrStopped, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 import { stableJsonText } from "../stable-json.js";
 
 /**
@@ -125,15 +126,124 @@ export function asWritten(root: string, file: Gathered): boolean {
   }
 }
 
+type Retry = (files: Gathered[]) => Promise<void>;
+
+/** The lane name the runtime keeps a checkout's cross-file steers' drops under: the resident checks' and the runs after edits'. */
+export const CHECKOUT_LANE = "rr-checkout";
+
+/** The files of `files` that steer one of `violations` of their own: each keeps its base until its steer is queued. */
+export function steeringFiles(files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Gathered[] {
+  return files.filter(file => file.mode === "steer" && violations.some(violation => violation.path === file.edit.path && steers(violation.mode)));
+}
+
+/** A session's newest write owns all its unreported lines, even across a handoff to a run after edits.
+ * File-local and cross-file rules report independently, as do session and repository audits. */
+export class OwedEdits {
+  readonly #latest = new Map<string, number>();
+  readonly #bases = new Map<string, ReportBase>();
+  readonly #recovering = new WeakSet<Gathered>();
+  readonly #pending = new Map<string, { file: Gathered; run: Retry }>();
+  /** Per file, the base of its last steer the runtime queued, until the next write asks whether it was dropped. */
+  readonly #sent = new Map<string, { base: ReportBase; revision: number }>();
+  readonly #root: string;
+  readonly #dropped: (path: string, revision: number) => boolean;
+
+  /** `dropped` says whether this record's steer of a file at a revision or later was dropped before reaching the agent. */
+  constructor(root: string, dropped: (path: string, revision: number) => boolean = () => false) {
+    this.#root = root;
+    this.#dropped = dropped;
+  }
+
+  note(file: Gathered, owner: AuditOwner = "session"): Gathered {
+    const path = file.edit.path;
+    this.#latest.set(path, file.revision);
+    this.#pending.delete(path);
+    if (owner !== "session") return file;
+    const sent = this.#sent.get(path);
+    this.#sent.delete(path);
+    const base = this.#bases.get(path) ?? (sent !== undefined && this.#dropped(path, sent.revision) ? sent.base : file.base);
+    this.#bases.set(path, base);
+    return { ...file, base };
+  }
+
+  /** `files` steered and their steer was queued: each still current keeps its base aside for `note`'s question. */
+  sent(files: readonly Gathered[], queued: ReadonlySet<string>): void {
+    for (const file of this.current(files)) {
+      const base = this.#bases.get(file.edit.path);
+      if (!queued.has(file.edit.path) || base === undefined) continue;
+      this.#sent.set(file.edit.path, { base, revision: file.revision });
+      this.#bases.delete(file.edit.path);
+    }
+  }
+
+  current(files: readonly Gathered[]): Gathered[] {
+    return files.filter(file => this.#latest.get(file.edit.path) === file.revision);
+  }
+
+  forget(files: readonly Gathered[]): void {
+    for (const file of files) this.#bases.delete(file.edit.path);
+  }
+
+  /**
+   * How a check that gave no findings ends: `superseded` once a newer write owns every file, else `completed` when each
+   * failure is a coverage gap (a wait or a budget kill, decision 0781 section 5), else `failed`.
+   */
+  unrun(files: readonly Gathered[], failures: AuditFailure[]): AuditResult {
+    const status = this.current(files).length === 0 ? "superseded" : failures.every(isCoverageGap) ? "completed" : "failed";
+    return { status, violations: [], failures };
+  }
+
+  /** A fresh worker can recover a failed check. If it fails too, wait for turn end rather than starting
+   * workers in a loop. A queue wait consumed no worker. Neither retry extends the first attempt's promise.
+   * A budget kill never comes here: the same run at the same budget ends the same way (decisions 0781, 0796). */
+  missed(files: readonly Gathered[], reason: "waited" | "failed", run: Retry): void {
+    const ready: Gathered[] = [];
+    for (const file of this.current(files)) {
+      if ((reason !== "waited" && this.#recovering.has(file)) || !asWritten(this.#root, file)) {
+        this.#pending.set(file.edit.path, { file, run });
+      } else {
+        this.#recovering.add(file);
+        this.#pending.delete(file.edit.path);
+        ready.push(file);
+      }
+    }
+    if (ready.length > 0) void run(ready).catch((error: unknown) => {
+      process.stderr.write(`rerail: a .rerail edit retry failed: ${String(error)}\n`);
+    });
+  }
+
+  turnEnded(): void {
+    if (this.#pending.size === 0) return;
+    for (const [run, pending] of Map.groupBy(this.#pending.values(), item => item.run))
+      this.missed(pending.map(item => item.file), "waited", run);
+  }
+
+  close(): void {
+    this.#latest.clear();
+    this.#bases.clear();
+    this.#pending.clear();
+    this.#sent.clear();
+  }
+}
+
 export class RerailEditRuns implements RrRunOwner {
   readonly #host: RerailEditRunsHost;
   readonly #gathered = new Map<string, Gathered>();
+  readonly owed: OwedEdits;
   #flight: Flight | undefined;
   #closed = false;
 
   constructor(host: RerailEditRunsHost) {
     this.#host = host;
+    this.owed = new OwedEdits(host.workspaceRoot, (path, revision) => steerDropped(host.steerTarget, path, revision, CHECKOUT_LANE));
   }
+
+  readonly #retry = async (files: Gathered[]): Promise<void> => {
+    for (const file of files) this.#gathered.set(file.edit.path, file);
+    // The queue clears its waiting owners after notifying them of a missed turn.
+    await Promise.resolve();
+    if (!this.#closed) this.#host.queue.want(this);
+  };
 
   /** Whether one of the checkout's `.rerail` rules takes a write of `path` (relative to the checkout). */
   takes(path: string): boolean {
@@ -147,10 +257,7 @@ export class RerailEditRuns implements RrRunOwner {
   gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode): void {
     if (this.#closed) return;
     const taken = edits.filter(edit => this.takes(edit.path));
-    for (const edit of taken) {
-      const waiting = this.#gathered.get(edit.path);
-      this.#gathered.set(edit.path, { edit, base: waiting?.base ?? edit, revision, scope, mode });
-    }
+    for (const edit of taken) this.#gathered.set(edit.path, this.owed.note({ edit, base: edit, revision, scope, mode }));
     if (taken.length > 0) this.#host.queue.want(this);
   }
 
@@ -160,7 +267,7 @@ export class RerailEditRuns implements RrRunOwner {
    */
   fallBack(files: readonly Gathered[]): void {
     if (this.#closed || files.length === 0) return;
-    for (const file of files) this.#regather(file);
+    for (const file of files) this.#gathered.set(file.edit.path, file);
     this.#host.queue.want(this);
   }
 
@@ -174,7 +281,7 @@ export class RerailEditRuns implements RrRunOwner {
     if (flight === undefined || this.#closed) return;
     if (rulesKey(this.#takenBy(flight.files)) === rulesKey(flight.taken)) return;
     flight.requeued = true;
-    for (const file of flight.files) this.#regather(file);
+    for (const file of this.owed.current(flight.files)) this.#gathered.set(file.edit.path, file);
     this.#host.queue.leave(this);
     this.#host.queue.want(this);
     // Its files had their quiet period: the run with the new rules starts without another.
@@ -183,27 +290,26 @@ export class RerailEditRuns implements RrRunOwner {
 
   /** The agent's turn ended: a run waiting for quiet starts now. */
   turnEnded(): void {
+    this.owed.turnEnded();
     this.#host.queue.flush();
   }
 
   /** The session ends: nothing more runs for it, and a run it is in is left, its audit interrupted. */
   close(): void {
     this.#closed = true;
+    this.owed.close();
     this.#gathered.clear();
     this.#host.queue.leave(this);
   }
 
-  /**
-   * The run this session waited for did not start within its wait (decision 0781): the files gathered by now are
-   * recorded as not checked, as an audit of their own whose rules each record the wait, and dropped; the session's next
-   * write of one gathers it again.
-   */
+  /** Record the missed turn now. The next claim checks the gathered files and rules again. */
   missed(waited: RrWaited): void {
-    const files = [...this.#gathered.values()];
+    const files = this.owed.current([...this.#gathered.values()]);
     this.#gathered.clear();
     const taken = this.#takenBy(files);
     if (this.#closed || taken.length === 0) return;
-    this.#finish({ auditId: this.#startAudit(files, taken) }, { status: "completed", violations: [], failures: rrStoppedFailures(waited, taken) });
+    this.#finish({ auditId: this.#startAudit(files, taken) }, this.owed.unrun(files, rrStoppedFailures(waited, taken)));
+    this.owed.missed(files, waited.status, this.#retry);
   }
 
   /**
@@ -237,9 +343,9 @@ export class RerailEditRuns implements RrRunOwner {
    * another writer changed since stays gathered until this session writes it again.
    */
   #takeAsWritten(): Gathered[] {
-    const ready = [...this.#gathered.values()].filter(file => asWritten(this.#host.workspaceRoot, file));
-    for (const file of ready) this.#gathered.delete(file.edit.path);
-    return ready;
+    const current = this.owed.current([...this.#gathered.values()]);
+    this.#gathered.clear();
+    return this.#asWritten(current);
   }
 
   /**
@@ -248,17 +354,17 @@ export class RerailEditRuns implements RrRunOwner {
    * removed.
    */
   #removed(): undefined {
-    const files = [...this.#gathered.values()];
+    const files = this.owed.current([...this.#gathered.values()]);
     this.#gathered.clear();
     const taken = this.#takenBy(files);
     if (taken.length > 0) this.#finish({ auditId: this.#startAudit(files, taken) }, removedCheckoutResult(this.#host.workspaceRoot));
     return undefined;
   }
 
-  /** A file of a flight that was left goes back to wait, behind any newer edit of it, keeping the older preimage. */
-  #regather(file: Gathered): void {
-    const newer = this.#gathered.get(file.edit.path);
-    this.#gathered.set(file.edit.path, newer === undefined ? file : { ...newer, base: file.base });
+  #asWritten(current: readonly Gathered[]): Gathered[] {
+    const files = current.filter(file => asWritten(this.#host.workspaceRoot, file));
+    for (const file of current) if (!files.includes(file)) this.#gathered.set(file.edit.path, file);
+    return files;
   }
 
   /**
@@ -272,44 +378,35 @@ export class RerailEditRuns implements RrRunOwner {
       this.#finish(flight, { status: flight.requeued ? "superseded" : "interrupted" });
       return;
     }
-    if (outcome.status !== "completed" && checkoutRemoved(this.#host.workspaceRoot)) {
-      this.#finish(flight, removedCheckoutResult(this.#host.workspaceRoot));
-      return;
-    }
-    const reported = flight.files.filter(file => asWritten(this.#host.workspaceRoot, file));
-    for (const file of flight.files) if (!reported.includes(file)) this.#regather(file);
-    const result = this.#results(flight, reported, outcome);
-    this.#finish(flight, result);
-    if (!this.#closed) void this.#steer(flight, reported, result.violations);
+    if (outcome.status === "completed") return this.#report(flight, outcome);
+    if (checkoutRemoved(this.#host.workspaceRoot)) return this.#finish(flight, removedCheckoutResult(this.#host.workspaceRoot));
+    this.#unrun(flight, outcome);
   }
 
-  /**
-   * The violations each of `files`' edits reports (`editViolations`), and the rules' failures. A run that passed a
-   * budget, or did not start within its wait, leaves each rule a coverage gap, which fails no audit by itself.
-   */
-  #results(flight: Flight, files: readonly Gathered[], outcome: RrRunOutcome | RrWaited): AuditResult & Pick<Required<AuditResult>, "violations" | "failures"> {
-    if (outcome.status !== "completed") {
-      const failures = [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)];
-      return { status: failures.every(isCoverageGap) ? "completed" : "failed", violations: [], failures };
-    }
+  /** A run that gave no findings records why; one that waited or failed is checked again, a budget kill is final. */
+  #unrun(flight: Flight, outcome: Exclude<RrStopped, { status: "unrun" }>): void {
+    this.#finish(flight, this.owed.unrun(flight.files, [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)]));
+    if (outcome.status !== "killed") this.owed.missed(flight.files, outcome.status, this.#retry);
+  }
+
+  #report(flight: Flight, outcome: Extract<RrRunOutcome, { status: "completed" }>): void {
+    const current = this.owed.current(flight.files);
+    if (current.length === 0) return this.#finish(flight, { status: "superseded" });
+    const files = this.#asWritten(current);
     const nested = this.#host.nestedCheckouts();
     const found = rrViolations(outcome.findings, flight.rules, path => !insideAny(nested, path));
     const violations = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
+    const steering = steeringFiles(files, violations);
+    this.owed.forget(files.filter(file => !steering.includes(file)));
     const failures = [...flight.changed, ...rrRunFailures(outcome.failures, flight.rules)];
-    return { status: failures.length > 0 ? "failed" : "completed", violations, failures };
+    this.#finish(flight, { status: failures.length > 0 ? "failed" : "completed", violations, failures });
+    if (!this.#closed && steering.length > 0) void this.#steer(flight, steering, violations);
   }
 
-  /** The steering findings of `files` whose audit steers, as one background steer at their newest revision. */
-  async #steer(flight: Flight, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
-    const steering = files.filter(file => file.mode === "steer");
-    const paths = new Set(steering.map(file => file.edit.path));
-    const own = violations.filter(violation => violation.path !== undefined && paths.has(violation.path));
-    if (own.length === 0) return;
+  /** The steering findings of `steering`, one background steer per revision; a queued one's base is set aside. */
+  async #steer(flight: Flight, steering: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
     const sourceOf = steerSourceOf(flight.rules.map(rule => rule.provenance));
-    const request = { revision: newest(steering), sourceScope: [...paths], violations: own, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
-    await deliverSteer(this.#host.steerTarget, request).catch((error: unknown) => {
-      process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-    });
+    this.owed.sent(steering, await steerByRevision(this.#host.steerTarget, steering, violations, { sourceOf, lane: CHECKOUT_LANE }));
   }
 
   /** The audit of a flight, started as it claims its files: the rules it carries and the files it was run for. */
