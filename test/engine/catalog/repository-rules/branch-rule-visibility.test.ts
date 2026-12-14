@@ -331,5 +331,59 @@ describe("branch-rule-visibility hot-path performance and packed-refs resolution
     expect(baseFiles.map(file => file.recorded?.ruleId)).toEqual(["local:old-id"]);
 
     expect(filterRecordedRulesForCheckout(otherCtx.checkoutPath, baseFiles)).toEqual([]);
+
+    // Moving HEAD on clone-other re-runs rev-list, but already-inspected ancestor commits hit commitFileIdCache
+    // (zero repeated ls-tree calls for those ancestor commits).
+    writeFileSync(join(cloneOther, "touch.txt"), "bump head\n");
+    git(cloneOther, "add", "touch.txt");
+    git(cloneOther, "commit", "--quiet", "-m", "c5: unrelated commit on clone-other");
+    vi.mocked(runGitBytes).mockClear();
+    expect(filterRecordedRulesForCheckout(otherCtx.checkoutPath, baseFiles)).toEqual([]);
+    const lsTreePerFileCalls = vi.mocked(runGitBytes).mock.calls.filter(
+      ([, args]) => args.includes("ls-tree") && args.includes(".rerail/rules/no-log.json"),
+    );
+    expect(lsTreePerFileCalls).toHaveLength(0);
+  });
+
+  it("settles missing partial-clone blobs as permanent-fail-open without retrying after backoff", { timeout: 30_000 }, async () => {
+    clearBranchVisibilityCaches();
+    const db = await temporaryDatabase();
+    const parent = physicalPath(await temporaryDirectory());
+    const main = join(parent, "main");
+    mkdirSync(main);
+    git(main, "init", "--quiet", "-b", "main");
+    writeRule(main, "partial.json", "local:partial");
+    git(main, "add", ".");
+    git(main, "commit", "--quiet", "-m", "add rule");
+    const linked = join(parent, "linked-partial");
+    git(main, "worktree", "add", "--quiet", "-b", "drop-partial", linked);
+    git(linked, "rm", "--quiet", ".rerail/rules/partial.json");
+    git(linked, "commit", "--quiet", "-m", "delete rule");
+
+    const mainCtx = recordCheckout(db, main, "person");
+    setUpRepository(db, mainCtx.repositoryKey, { packs: [] });
+    const linkedCtx = recordCheckout(db, linked, "person");
+    const installed = testBundle();
+    const realRunGitBytes = vi.mocked(runGitBytes).getMockImplementation()!;
+    vi.mocked(runGitBytes).mockImplementation((cwd, args, options) => {
+      if (args.includes("cat-file")) {
+        return { status: 128, stdout: Buffer.alloc(0), stderr: `fatal: git cat-file ${args[3] ?? "blob"}: bad file\n` };
+      }
+      return realRunGitBytes(cwd, args, options);
+    });
+    vi.useFakeTimers({ toFake: ["Date"], now: 10_000 });
+    try {
+      const cache = new RecordedRuleCache(db, () => Date.now());
+      const first = cache.files(installed, linkedCtx);
+      expect(first.map(file => file.recorded?.ruleId)).toEqual(["local:partial"]);
+      const callsAfterFirst = gitCallCount();
+      // Even well past TRANSIENT_ERROR_BACKOFF_MS, the settled permanent-fail-open cache entry never re-runs Git.
+      vi.setSystemTime(10_000 + TRANSIENT_ERROR_BACKOFF_MS * 5);
+      expect(cache.files(installed, linkedCtx)).toBe(first);
+      expect(gitCallCount()).toBe(callsAfterFirst);
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(runGitBytes).mockImplementation(realRunGitBytes);
+    }
   });
 });
