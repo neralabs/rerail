@@ -109,6 +109,19 @@ const handed = (root: string) => [{
 }];
 
 describe("a steered hook's receipt", () => {
+  it("writes the steering-delivered row directly when the session row exists and the write lock is free", { timeout: 20_000 }, async () => {
+    const root = await temporaryDirectory();
+    const seed = new Database(join(root, "rerail.sqlite"));
+    seed.prepare("INSERT INTO sessions (session_id, host, cwd, started_at) VALUES (?, ?, ?, ?)").run("session-1", "claude-code", root, 1_000);
+    seed.close();
+    const daemon = await fakeDaemon(root, "take");
+    await emitHookOutput(await steeredAnswer(root, daemon), sink());
+    expect(daemon.receipts).toEqual([]);
+    const [row] = receiptRows(root);
+    expect(row?.eventId).toMatch(/^steering-delivered:/u);
+    expect(JSON.parse(row!.payloadJson)).toEqual({ ruleIds: ["rule:a"] });
+  });
+
   it("is recorded by the hook itself at once while the database's write lock is free, handing the daemon nothing", { timeout: 20_000 }, async () => {
     const root = await temporaryDirectory();
     const daemon = await fakeDaemon(root, "take");

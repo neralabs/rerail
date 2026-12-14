@@ -52,6 +52,43 @@ export * from "./hook-adapter.js";
  * hook fails with why, as SQLite's busy error failed it before. One that read it and has not answered by then keeps it.
  */
 async function recordReceipt(link: EngineLink, configuration: EngineRuntimeConfiguration, databasePath: string, receipt: SteerReceipt): Promise<void> {
+  const { openFastReceiptWriter } = await import("../runtime/daemon/steer-receipt-fast.js");
+  const fast = openFastReceiptWriter(databasePath, receipt);
+  if (fast === undefined) {
+    await recordReceiptSlow(link, configuration, databasePath, receipt);
+    return;
+  }
+  const stop = new AbortController();
+  let refused = false;
+  let needsFallback = false;
+  try {
+    const first = fast.writeNow();
+    if (first === "written") return;
+    if (first === "fallback") {
+      needsFallback = true;
+    } else {
+      const written = fast.writeWhenFree(stop.signal).then(outcome => {
+        if (outcome === "fallback") needsFallback = true;
+        return outcome !== "timeout";
+      });
+      const handed = link.handReceipt(receipt, configuration, stop.signal).then(taken => {
+        refused = !taken;
+        return taken || written;
+      });
+      if (!await Promise.race([written, handed]) && refused) {
+        throw new Error("the steer's receipt was not recorded: another process held the database's write lock past the busy timeout, and the Rerail daemon did not take it");
+      }
+    }
+  } finally {
+    stop.abort();
+    fast.close();
+  }
+  if (needsFallback) {
+    await recordReceiptSlow(link, configuration, databasePath, receipt);
+  }
+}
+
+async function recordReceiptSlow(link: EngineLink, configuration: EngineRuntimeConfiguration, databasePath: string, receipt: SteerReceipt): Promise<void> {
   const [{ steerReceiptWrite }, { openRecordWriter }] = await Promise.all([
     import("../runtime/session-store.js"),
     import("../engine/storage/record-writes.js"),

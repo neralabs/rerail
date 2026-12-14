@@ -17,9 +17,20 @@ const SERVER_ONLY_MODULES = [
 const HEAVY_STARTUP_PREFIXES = [
   "node_modules/zod/",
   "node_modules/semver/",
+  "node_modules/better-sqlite3/",
   "src/engine/git.ts",
   "src/runtime/sqlite-repair.ts",
   "src/presentation/session-presentation.ts",
+  "src/runtime/daemon/steer-receipt-fast.ts",
+] as const;
+
+/** Heavy ORM, migration, and runtime modules that the fast steer-receipt chunk must not pull in. */
+const HEAVY_RECEIPT_PREFIXES = [
+  "node_modules/drizzle-orm/",
+  "src/runtime/session-store.ts",
+  "src/runtime/runtime.ts",
+  "src/engine/storage/migrations.ts",
+  "src/engine/storage/record-writes.ts",
 ] as const;
 
 /**
@@ -72,6 +83,43 @@ describe("the hook bundles", () => {
     expect(leaked).toEqual([]);
     const heavy = HEAVY_STARTUP_PREFIXES.filter(prefix =>
       [...staticInputs].some(input => input === prefix || input.startsWith(prefix)),
+    );
+    expect(heavy).toEqual([]);
+  }, 60_000);
+
+  it.each([
+    { script: "build:claude", entry: "src/hosts/claude/claude-hook.ts", output: "claude-hook.js" },
+    { script: "build:codex", entry: "src/hosts/codex/codex-hook.ts", output: "codex-hook.js" },
+    { script: "build:cursor", entry: "src/hosts/cursor/cursor-hook.ts", output: "cursor-hook.js" },
+  ])("keep the fast steer-receipt chunk off Drizzle, migrations, and session-store: $output", async ({ script, entry }) => {
+    const options = await scriptBundleOptions(script, entry, ".");
+    const result = await build({ ...options, write: false, metafile: true, logLevel: "silent" });
+    const receiptChunk = Object.entries(result.metafile.outputs).find(([, info]) =>
+      Object.keys(info.inputs).includes("src/runtime/daemon/steer-receipt-fast.ts"),
+    );
+    expect(receiptChunk).toBeDefined();
+    const visited = new Set<string>();
+    const queue = [receiptChunk![0]];
+    while (queue.length > 0) {
+      const current = queue.pop()!;
+      if (visited.has(current)) continue;
+      visited.add(current);
+      const info = result.metafile.outputs[current];
+      if (info === undefined) continue;
+      for (const imp of info.imports) {
+        if (imp.kind === "import-statement" && result.metafile.outputs[imp.path] !== undefined) {
+          queue.push(imp.path);
+        }
+      }
+    }
+    const receiptInputs = new Set<string>();
+    for (const chunk of visited) {
+      const info = result.metafile.outputs[chunk];
+      if (info === undefined) continue;
+      for (const input of Object.keys(info.inputs)) receiptInputs.add(input);
+    }
+    const heavy = HEAVY_RECEIPT_PREFIXES.filter(prefix =>
+      [...receiptInputs].some(input => input === prefix || input.startsWith(prefix)),
     );
     expect(heavy).toEqual([]);
   }, 60_000);
