@@ -51,7 +51,7 @@ import { repositoriesWithRuleCounts } from "../api/repository-operations.js";
 import type { ChangeFeedOptions } from "../api/change-feed.js";
 import { nativeHealth as loadNativeHealth, type NativeHealth } from "../engine/native/native.js";
 import { modelStatus } from "../engine/native/model-status.js";
-import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { loadRuleCatalog, watchInstalledRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
 import { daemonMemoryBytes } from "../engine/rr/rr-budgets.js";
 import { readRuleFilesInBackground, withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
@@ -1930,6 +1930,7 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   const memoryCeiling = daemonMemoryBytes();
   // The daemon answers every repository's hooks on one thread: the engine reads rule files off it (`rr-rule-reads.ts`).
   readRuleFilesInBackground();
+  const stopCatalogWatch = watchInstalledRuleCatalog();
   // The folders of `.rerail` children a daemon or command killed outright left behind: copies of source and findings.
   const leftovers = removeLeftoverChildFolders();
   // A signal (macOS, Linux) or a shutdown request (Windows, where `process.kill` ends a process without running any
@@ -1955,6 +1956,7 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   const way = daemonExit({
     // The icon goes first, so it never offers a daemon that is closing.
     close: async () => {
+      stopCatalogWatch();
       trayHandle?.close();
       await daemon.close();
     },

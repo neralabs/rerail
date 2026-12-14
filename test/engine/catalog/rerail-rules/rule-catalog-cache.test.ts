@@ -3,7 +3,7 @@ import type * as FsModule from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
+import { loadRuleCatalog, watchInstalledRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { setRuleSetting } from "../../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { openRerailDatabase } from "../../../../src/engine/storage/database.js";
@@ -17,12 +17,13 @@ const fsCounts = vi.hoisted(() => ({
   readFileSync: 0,
   readdirSync: 0,
   statSync: 0,
+  lstatSync: 0,
   counting: false,
 }));
 
 vi.mock("node:fs", async importOriginal => {
   const actual = await importOriginal<typeof FsModule>();
-  const wrap = <T extends (...args: never[]) => unknown>(key: "readFileSync" | "readdirSync" | "statSync", fn: T): T =>
+  const wrap = <T extends (...args: never[]) => unknown>(key: "readFileSync" | "readdirSync" | "statSync" | "lstatSync", fn: T): T =>
     ((...args: Parameters<T>) => {
       if (fsCounts.counting) fsCounts[key] += 1;
       return fn(...args);
@@ -32,6 +33,7 @@ vi.mock("node:fs", async importOriginal => {
     readFileSync: wrap("readFileSync", actual.readFileSync),
     readdirSync: wrap("readdirSync", actual.readdirSync),
     statSync: wrap("statSync", actual.statSync),
+    lstatSync: wrap("lstatSync", actual.lstatSync),
   };
 });
 
@@ -121,7 +123,24 @@ describe("loadRuleCatalog cache and CheckoutCatalogs signature scope", { timeout
       expect(singleCallStats.statsAfterSecond).toBe(singleCallStats.statsAfterFirst);
       expect(singleCallStats.statsAfterThird).toBe(singleCallStats.statsAfterFirst);
 
-      // External SQLite change inside a scope invalidates via PRAGMA data_version.
+      // Unrelated writes to sessions/events bump PRAGMA data_version but must not bust withinSignatureScope.
+      await catalogs.withinSignatureScope(async () => {
+        const before = conversation.signature();
+        external.$client
+          .prepare("INSERT INTO sessions (session_id, host, cwd, started_at) VALUES (?, 'claude-code', ?, 1)")
+          .run("s-unrelated", root);
+        external.$client
+          .prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json) VALUES ('s-unrelated', 'ev-1', 'turn-end', 1, '{}')")
+          .run();
+        fsCounts.statSync = 0;
+        fsCounts.counting = true;
+        expect(code.refresh()).toBe(false);
+        expect(conversation.signature()).toBe(before);
+        fsCounts.counting = false;
+        expect(fsCounts.statSync).toBe(0);
+      });
+
+      // External SQLite rule-configuration change inside a scope still invalidates immediately.
       await catalogs.withinSignatureScope(async () => {
         const before = conversation.signature();
         setRuleSetting(external, {
@@ -165,6 +184,51 @@ describe("loadRuleCatalog cache and CheckoutCatalogs signature scope", { timeout
     } finally {
       external.$client.close();
       catalogs.close();
+    }
+  });
+
+  it("performs zero statSync calls while watchInstalledRuleCatalog is clean and reloads on second-writer edits", async () => {
+    const installed = installPackDirectory(samplePackCopy(), "rr-sample");
+    const home = process.env.RERAIL_HOME!;
+    const stop = watchInstalledRuleCatalog(home);
+    try {
+      const first = loadRuleCatalog(home);
+      expect(first.packs.has("rr-sample")).toBe(true);
+
+      fsCounts.statSync = 0;
+      fsCounts.lstatSync = 0;
+      fsCounts.readFileSync = 0;
+      fsCounts.readdirSync = 0;
+      fsCounts.counting = true;
+      const hit = loadRuleCatalog(home);
+      fsCounts.counting = false;
+
+      expect(hit).toBe(first);
+      expect(fsCounts.statSync).toBe(0);
+      expect(fsCounts.lstatSync).toBe(0);
+      expect(fsCounts.readFileSync).toBe(0);
+      expect(fsCounts.readdirSync).toBe(0);
+
+      // Unrelated writes inside RERAIL_HOME (e.g. rerail.sqlite-wal, daemon.log) must not dirty the catalog watcher.
+      writeFileSync(join(home, "rerail.sqlite-wal"), "wal-frame\n");
+      await new Promise(resolve => setTimeout(resolve, 40));
+      fsCounts.statSync = 0;
+      fsCounts.counting = true;
+      expect(loadRuleCatalog(home)).toBe(first);
+      fsCounts.counting = false;
+      expect(fsCounts.statSync).toBe(0);
+
+      // Second-writer edit to an included .rerail file invalidates the watcher and reloads the catalog.
+      appendFileSync(join(installed, LIBRARY), "// watched external edit\n");
+      await vi.waitFor(() => {
+        const updated = loadRuleCatalog(home);
+        expect(updated).not.toBe(first);
+        expect(ruleDocumentDigest(updated.documents.get("rr-sample-print-call")!)).not.toBe(
+          ruleDocumentDigest(first.documents.get("rr-sample-print-call")!),
+        );
+      }, { timeout: 3_000, interval: 20 });
+    } finally {
+      stop();
     }
   });
 });

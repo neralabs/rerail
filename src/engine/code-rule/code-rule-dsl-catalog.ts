@@ -828,7 +828,9 @@ export class CheckoutCatalogs {
   readonly #configurationVersion: () => string;
   readonly #recordedRules: RecordedRuleCache;
   readonly #dbVersion: Database.Statement<[], { dv: number; tc: number }>;
-  readonly #signatureScope = new AsyncLocalStorage<Map<string, { readings: number; dv: number; tc: number; signature: string }>>();
+  readonly #checkoutStateVersion: Database.Statement<[], string>;
+  readonly #signatureScope = new AsyncLocalStorage<Map<string, { readings: number; ruleState: string; signature: string }>>();
+  #lastRuleState: { dv: number; tc: number; state: string } | undefined;
   #closed = false;
 
   /**
@@ -847,6 +849,27 @@ export class CheckoutCatalogs {
     this.#configurationVersion = ruleConfigurationVersionReader(this.database);
     this.#recordedRules = new RecordedRuleCache(this.database);
     this.#dbVersion = this.database.$client.prepare("SELECT (SELECT data_version FROM pragma_data_version) AS dv, total_changes() AS tc");
+    this.#checkoutStateVersion = this.database.$client
+      .prepare(
+        "SELECT (SELECT json_group_array(json_array(repository_key, started)) FROM repositories) || '|' || "
+          + "(SELECT json_group_array(json_array(checkout_path, started, accepted)) FROM checkouts)",
+      )
+      .pluck() as Database.Statement<[], string>;
+  }
+
+  /**
+   * Digest of all SQLite tables that affect checkout eligibility and rule configuration. Recomputed
+   * only when `pragma_data_version` or `total_changes()` moves, and stays unchanged across unrelated
+   * writes to `events`, `audits`, or `sessions`.
+   */
+  #ruleState(): string {
+    const { dv, tc } = this.#dbVersion.get()!;
+    if (this.#lastRuleState?.dv === dv && this.#lastRuleState.tc === tc) {
+      return this.#lastRuleState.state;
+    }
+    const state = `${this.#configurationVersion()}\0${this.#recordedCheckoutsVersion()}\0${this.#checkoutStateVersion.get() ?? ""}`;
+    this.#lastRuleState = { dv, tc, state };
+    return state;
   }
 
   /**
@@ -1135,13 +1158,12 @@ export class CheckoutCatalogs {
     if (scope !== undefined) {
       const cached = scope.get(entry.root);
       const readings = ruleFilesGeneration();
-      const { dv, tc } = this.#dbVersion.get()!;
-      if (cached !== undefined && cached.readings === readings && cached.dv === dv && cached.tc === tc) {
+      const ruleState = this.#ruleState();
+      if (cached !== undefined && cached.readings === readings && cached.ruleState === ruleState) {
         return cached.signature;
       }
       const signature = this.#computeSignature(entry);
-      const after = this.#dbVersion.get()!;
-      scope.set(entry.root, { readings: ruleFilesGeneration(), dv: after.dv, tc: after.tc, signature });
+      scope.set(entry.root, { readings: ruleFilesGeneration(), ruleState: this.#ruleState(), signature });
       return signature;
     }
     return this.#computeSignature(entry);

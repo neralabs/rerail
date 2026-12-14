@@ -6,9 +6,10 @@
  * and one that fails a check is reported in `skipped` and left out while the others load.
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import semver from "semver";
+import { physicalPath } from "./checkout-control.js";
 import { CodeRuleCompileError, EngineUnavailableError, readsLeftOutToken, relationalRulesOff, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import type { CodeRule } from "../code-rule/code-rule-schema.js";
 import { describeRerailRules, rerailRuleFiles } from "./rerail-rules/rerail-rule.js";
@@ -604,7 +605,150 @@ function isInstalledCatalogFresh(cache: InstalledCatalogCache, home: string): bo
   return true;
 }
 
+interface InstalledCatalogWatch {
+  readonly home: string;
+  readonly watchers: Map<string, FSWatcher>;
+  armed: boolean;
+  dirty: boolean;
+  events: number;
+  closed: boolean;
+}
+
 let installed: InstalledCatalogCache | undefined;
+let catalogWatch: InstalledCatalogWatch | undefined;
+
+function addWatchedDirectory(dirs: Map<string, ReadonlySet<string> | null>, dir: string, onlyNames: ReadonlySet<string> | null = null): void {
+  if (!existsSync(dir)) return;
+  const add = (target: string): void => {
+    const existing = dirs.get(target);
+    if (existing === undefined) {
+      dirs.set(target, onlyNames);
+    } else if (existing !== null) {
+      if (onlyNames === null) dirs.set(target, null);
+      else dirs.set(target, new Set([...existing, ...onlyNames]));
+    }
+  };
+  add(dir);
+  try {
+    const physical = physicalPath(dir);
+    if (physical !== dir) add(physical);
+  } catch {
+    // Keep the logical directory when physicalPath cannot resolve.
+  }
+}
+
+/**
+ * Directories whose changes can affect `cache`, mapped to the filenames that matter there (or
+ * `null` when any entry in that directory matters). Filtering `$RERAIL_HOME` to `current` and
+ * `packs` prevents SQLite WAL writes (`rerail.sqlite-wal`) and `daemon.log` writes in `$RERAIL_HOME`
+ * from constantly dirtying the rule catalog watcher.
+ */
+function watchedDirectoriesFor(cache: InstalledCatalogCache): Map<string, ReadonlySet<string> | null> {
+  const dirs = new Map<string, ReadonlySet<string> | null>();
+  addWatchedDirectory(dirs, cache.home, new Set([CURRENT_LINK, INSTALLED_PACKS_DIR]));
+  addWatchedDirectory(dirs, dirname(cache.currentPackage.path), new Set(["package.json"]));
+  addWatchedDirectory(dirs, dirname(cache.rootPackage.path), new Set(["package.json"]));
+  addWatchedDirectory(dirs, dirname(cache.recordFile.path));
+  addWatchedDirectory(dirs, cache.modulesDir.path);
+  const rawDirs = new Set<string>();
+  for (const dir of cache.scopedDirs) rawDirs.add(dir.path);
+  for (const file of cache.packFiles) rawDirs.add(dirname(file.path));
+  for (const file of cache.rerailFiles) rawDirs.add(dirname(file.path));
+  for (const dir of rawDirs) addWatchedDirectory(dirs, dir);
+  return dirs;
+}
+
+function closeWatchers(state: InstalledCatalogWatch): void {
+  for (const watcher of state.watchers.values()) {
+    try {
+      watcher.close();
+    } catch {
+      // Closing a failed watcher is best-effort.
+    }
+  }
+  state.watchers.clear();
+  state.armed = false;
+}
+
+/**
+ * Syncs `state`'s OS directory watchers with `cache` and returns whether every directory is watched.
+ * Returns `added: true` when any new watcher was opened (requiring one post-arm stat verification to
+ * close the race window between reading files and arming the watcher).
+ */
+function syncCatalogWatchers(state: InstalledCatalogWatch, cache: InstalledCatalogCache): { ok: boolean; added: boolean } {
+  if (state.closed) return { ok: false, added: false };
+  const needed = watchedDirectoriesFor(cache);
+  // Require at least the Rerail home directory to exist before trusting watchers.
+  if (!needed.has(cache.home)) {
+    closeWatchers(state);
+    return { ok: false, added: false };
+  }
+  for (const [dir, watcher] of state.watchers) {
+    if (!needed.has(dir)) {
+      try {
+        watcher.close();
+      } catch {
+        // Best-effort close.
+      }
+      state.watchers.delete(dir);
+    }
+  }
+  let added = false;
+  for (const [dir, onlyNames] of needed) {
+    if (state.watchers.has(dir)) continue;
+    try {
+      const watcher = watch(dir, { persistent: false }, (_eventType, filename) => {
+        if (onlyNames !== null && typeof filename === "string" && !onlyNames.has(filename)) return;
+        state.events += 1;
+        state.dirty = true;
+      });
+      watcher.on("error", () => {
+        state.events += 1;
+        state.dirty = true;
+        state.armed = false;
+        if (state.watchers.get(dir) === watcher) state.watchers.delete(dir);
+        try {
+          watcher.close();
+        } catch {
+          // Ignore close errors after watcher failure.
+        }
+      });
+      state.watchers.set(dir, watcher);
+      added = true;
+    } catch {
+      closeWatchers(state);
+      return { ok: false, added: false };
+    }
+  }
+  return { ok: true, added };
+}
+
+/**
+ * Enables OS directory watching for installed rule packs in `home` so a long-lived daemon can reuse
+ * its cached catalog with zero `statSync` calls while nothing in the installed pack directories has
+ * changed. Any file edit, pack install/removal, or watcher error marks the cache dirty so the next
+ * `loadRuleCatalog(home)` verifies on disk. Returns the function that stops watching.
+ */
+export function watchInstalledRuleCatalog(home: string = defaultRerailHome()): () => void {
+  if (catalogWatch !== undefined) {
+    catalogWatch.closed = true;
+    closeWatchers(catalogWatch);
+  }
+  const state: InstalledCatalogWatch = {
+    home,
+    watchers: new Map(),
+    armed: false,
+    dirty: true,
+    events: 0,
+    closed: false,
+  };
+  catalogWatch = state;
+  return () => {
+    state.closed = true;
+    closeWatchers(state);
+    if (catalogWatch === state) catalogWatch = undefined;
+  };
+}
 
 /**
  * The catalog of the packs installed in the Rerail home `home`, checked against its active core and the engine. It is
@@ -616,7 +760,27 @@ let installed: InstalledCatalogCache | undefined;
  * (`packCompileChecks`), so only a pack it has not seen under this engine is compiled.
  */
 export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog {
+  const activeWatch = catalogWatch !== undefined && !catalogWatch.closed && catalogWatch.home === home ? catalogWatch : undefined;
+  if (
+    activeWatch !== undefined &&
+    activeWatch.armed &&
+    !activeWatch.dirty &&
+    installed !== undefined &&
+    installed.home === home &&
+    !installed.rerailFilesDirty &&
+    installed.readings === ruleFilesGeneration()
+  ) {
+    return installed.catalog;
+  }
+  const eventsBefore = activeWatch?.events ?? 0;
   if (installed !== undefined && isInstalledCatalogFresh(installed, home)) {
+    if (activeWatch !== undefined) {
+      const { ok, added } = syncCatalogWatchers(activeWatch, installed);
+      if (ok && (!added || isInstalledCatalogFresh(installed, home)) && activeWatch.events === eventsBefore) {
+        activeWatch.armed = true;
+        activeWatch.dirty = false;
+      }
+    }
     return installed.catalog;
   }
   const prefix = installedPacksPrefix(home);
@@ -642,7 +806,7 @@ export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog
   const rerailFiles = collectRerailFileStamps(catalog);
   const rerailFilesDirty = !rerailFilesAsRead(catalog);
   const fullCatalog: RuleCatalog = { ...catalog, skipped: [...catalog.skipped, ...unrecorded] };
-  installed = {
+  const nextCache: InstalledCatalogCache = {
     home,
     readings,
     rerailFilesDirty,
@@ -657,5 +821,14 @@ export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog
     rerailFiles,
     catalog: fullCatalog,
   };
+  installed = nextCache;
+  if (activeWatch !== undefined && !rerailFilesDirty) {
+    const armEvents = activeWatch.events;
+    const { ok, added } = syncCatalogWatchers(activeWatch, nextCache);
+    if (ok && (!added || isInstalledCatalogFresh(nextCache, home)) && activeWatch.events === armEvents) {
+      activeWatch.armed = true;
+      activeWatch.dirty = false;
+    }
+  }
   return fullCatalog;
 }
