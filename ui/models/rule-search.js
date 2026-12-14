@@ -17,7 +17,7 @@
  */
 import { andList, fmt, plural } from "../format.js";
 import { categoryLabel, CUSTOM_PACK, CUSTOM_RULES, IN_REPO, isCustomPack, isLog, isRerailPack, isRunning, isWorktreePack, publisherLabel, RISK_LABELS } from "../derive.js";
-import { data, ui, attachedPackOf, dimensionsOf, fires, isAttached, isCustomRule, onCustomRules, packById, packGroups, packOfRule, packRuleOf, rulesArray, searchText } from "../state.js";
+import { data, ui, attachedPackOf, dimensionsOf, fires, isAttached, isCustomRule, onCustomRules, packById, packDefinitionPending, packGroups, packOfRule, packRuleOf, rulesArray, searchText } from "../state.js";
 import { languageIds, languageName, languagesFor } from "./languages.js";
 
 /* ---------- the pages ---------- */
@@ -419,6 +419,12 @@ function sectioned(shown) {
 }
 
 /**
+ * Whether a rule's place is known, so a pack's page can count it among the other places: a rule whose pack definition
+ * is still pending has no pack yet, and would be counted as a custom rule until `/api/rule-packs` answers.
+ */
+const placed = stored => !packDefinitionPending(stored);
+
+/**
  * The rule table's rows for `shown`, a page's rules as filtered and sorted. Search and a language's page list every
  * rule from the start, under where it lives, and each tick or typed word narrows the list at once. A pack's page
  * lists its rules under the pack's groups; under a filter or a typed word it, and Custom rules, end with how many
@@ -429,7 +435,7 @@ export function tableRows(shown) {
   const rows = sectioned(shown);
   if (!filtering()) return rows;
   const here = onCustomRules() ? stored => homePack(stored) === undefined : stored => homePack(stored)?.id === ui.pack;
-  const elsewhere = rulesArray().filter(stored => !here(stored) && keeps(stored));
+  const elsewhere = rulesArray().filter(stored => !here(stored) && placed(stored) && keeps(stored));
   if (elsewhere.length === 0) return rows;
   // "In other packs", unless this is Custom rules (every pack is another place) or some matches are custom rules.
   const where = onCustomRules() ? "in packs" : elsewhere.some(stored => homePack(stored) === undefined) ? "elsewhere" : "in other packs";
@@ -445,7 +451,7 @@ export const languageRules = language => rulesArray().filter(stored => languages
 export const packLanguage = pack => (pack.category === "language" ? languagesFor({ language: pack.id })[0] ?? null : null);
 /** The repository's rules that run on `pack`'s language and live somewhere else: another pack, or Custom rules. */
 export const alsoRules = pack => (packLanguage(pack) === null ? []
-  : languageRules(packLanguage(pack)).filter(stored => homeOf(stored).key !== pack.id));
+  : languageRules(packLanguage(pack)).filter(stored => placed(stored) && homeOf(stored).key !== pack.id));
 
 /* ---------- the menu ---------- */
 
