@@ -23,7 +23,7 @@ import {
   type SteerLines,
 } from "../../harness/hook-adapter.js";
 import { conflictLine, headlineText, steerHeadlines } from "../../engine/code-rule/rerail-steer.js";
-import { linkDeliveries, linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
+import { hookSessionStartNote, linkedByAnswer, linkHookDeliveries } from "../../presentation/hook-presentation.js";
 
 const CODEX_EVENTS: EventTable = {
   SessionStart: true,
@@ -154,8 +154,8 @@ export async function handleCodexEvent(
   }
   // The runtime records no links; the rules point at this checkout's dashboard only here.
   const cwd = requiredText(input, "cwd");
-  const note = hook === "SessionStart" ? await presentedSessionStartNote({ host: "codex", sessionId, cwd }, answered) : undefined;
+  const note = hook === "SessionStart" ? await hookSessionStartNote({ host: "codex", sessionId, cwd }, answered) : undefined;
   const routed = await routeDeliveries(path, hook, found, CONTEXT_EVENTS, undefined, lock);
-  // `linkDeliveries` copies each delivery, so a held steer keeps its `late` mark.
-  return codexHookOutput(hook, await linkDeliveries(routed, cwd, answered), note);
+  // `linkHookDeliveries` copies each delivery, so a held steer keeps its `late` mark.
+  return codexHookOutput(hook, await linkHookDeliveries(routed, cwd, answered), note);
 }

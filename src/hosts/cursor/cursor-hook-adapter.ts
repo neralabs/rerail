@@ -1,6 +1,5 @@
 import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { z } from "zod/v4";
 import {
   answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type CallEffect, type EventAnswerFacts, type RerailEventLoop,
   type SteerRule,
@@ -25,7 +24,7 @@ import {
   withSessionLock,
 } from "../../harness/hook-adapter.js";
 import { headlineText, steerHeadlines } from "../../engine/code-rule/rerail-steer.js";
-import { linkDeliveries, linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
+import { hookSessionStartNote, linkedByAnswer, linkHookDeliveries } from "../../presentation/hook-presentation.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 
 export type CursorHookInput = HookInput;
@@ -41,7 +40,9 @@ const { required: requiredText, optional: optionalText } = hookText("Cursor");
 export const CURSOR_FOLLOWUP_LOOP_LIMIT = 3;
 
 /** 0 on a run's first stop; a missing or malformed count reads as that. */
-const loopCountSchema = z.number().int().nonnegative().catch(0);
+function parseLoopCount(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+}
 
 /** A drive-letter path in each form Cursor may send it on Windows: `C:\repo`, `C:/repo`, `/c:/repo` (a URI's path), `/c/repo`. */
 const WINDOWS_DRIVE_PATH = /^(?:\/([A-Za-z]):?|([A-Za-z]):)(?=[\\/]|$)/u;
@@ -450,10 +451,10 @@ async function cursorAnswer(
     // "completed", or none, as an older Cursor sends), never one the person aborted or that failed: Cursor submits the
     // follow-up as the person's next message, which would start the agent again.
     ...((cloud || missedSteerDigestEnabled()) && (input.status === undefined || input.status === "completed")
-      && loopCountSchema.parse(input.loop_count) < CURSOR_FOLLOWUP_LOOP_LIMIT ? { stop: true } : {}),
+      && parseLoopCount(input.loop_count) < CURSOR_FOLLOWUP_LOOP_LIMIT ? { stop: true } : {}),
   });
   // The runtime records no links; the rules point at this checkout's dashboard only here.
-  return cursorHookOutput(hook, await linkDeliveries(available, descriptor.cwd, answered), await answerNote(hook, { descriptor, path, answered, cloud }));
+  return cursorHookOutput(hook, await linkHookDeliveries(available, descriptor.cwd, answered), await answerNote(hook, { descriptor, path, answered, cloud }));
 }
 
 /** The session-start note this hook's answer carries: at a session's start, or a Cursor cloud session's first `postToolUse`. */
@@ -461,5 +462,5 @@ async function answerNote(hook: string, { descriptor, path, answered, cloud }: O
   if (hook === "postToolUse") return cloud ? await owedCloudNote(path, descriptor, answered) : undefined;
   if (hook !== "sessionStart") return undefined;
   if (cloud) await recordCloudNoteGiven(path);
-  return await presentedSessionStartNote(descriptor, answered);
+  return await hookSessionStartNote(descriptor, answered);
 }

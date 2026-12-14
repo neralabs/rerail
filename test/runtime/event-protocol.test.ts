@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  decodeEngineRefusal,
   decodeRerailEventFrame,
   decodeRerailEventResult,
   encodeRerailEventResult,
   RERAIL_EVENT_MAX_FRAME_BYTES,
 } from "../../src/runtime/event-protocol.js";
+import { engineRequestBody, parseEngineRequest, parseReceiptRequest } from "../../src/runtime/daemon/engine-client.js";
 
 describe("Rerail event protocol", () => {
   it("decodes one strict lifecycle event frame", () => {
@@ -62,5 +64,26 @@ describe("Rerail event protocol", () => {
     // A daemon that predates deliveries carrying their rules names none.
     const { rules: _rules, ...older } = delivery;
     expect(decodeRerailEventResult(JSON.stringify({ eventId: "session-1:prompt-1", deliveries: [older] })).deliveries).toEqual([{ ...older, rules: [] }]);
+  });
+
+  it("validates engine and receipt requests strictly without Zod", () => {
+    const body = engineRequestBody({
+      kind: "call",
+      eventId: "e1",
+      sessionId: "s1",
+      toolCallId: "t1",
+      toolName: "Write",
+      input: { path: "a.ts" },
+      effect: { kind: "edit", files: ["/repo/a.ts"] },
+    }, { storageRoot: "/tmp/s", modelPath: "/tmp/m", workspaceRoot: "/repo" });
+    expect(parseEngineRequest(JSON.parse(body)).event.kind).toBe("call");
+
+    expect(() => parseEngineRequest({ event: { kind: "call", eventId: "e1", sessionId: "s1", toolCallId: "t1", toolName: "Write", input: {}, extra: 1 } })).toThrow();
+    expect(() => decodeRerailEventResult(JSON.stringify({ eventId: "e1", deliveries: [], extra: true }))).toThrow();
+    expect(decodeEngineRefusal(JSON.stringify({ error: "gone", code: "inactive-session" }))).toEqual({ code: "inactive-session", message: "gone" });
+    expect(decodeEngineRefusal(JSON.stringify({ error: "gone", code: "unknown-code" }))).toBeUndefined();
+    expect(() => parseReceiptRequest({
+      receipt: { session: { host: "claude-code", sessionId: "s1", cwd: "/repo" }, receiptId: "r1", ruleIds: ["a"], extra: 1 },
+    })).toThrow();
   });
 });

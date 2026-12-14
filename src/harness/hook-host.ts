@@ -3,9 +3,9 @@ import { join } from "node:path";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailHost } from "../engine/adapter-contract.js";
 import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import { readRepositoryState } from "../presentation/session-presentation.js";
+import { readHookRepositoryState } from "../presentation/hook-presentation.js";
 import { engineLink, engineRequestBody, type EngineLink, type EngineRuntimeConfiguration } from "../runtime/daemon/engine-client.js";
-import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
+import { RERAIL_EVENT_MAX_FRAME_BYTES, type SteerReceipt } from "../runtime/daemon/event-protocol-wire.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
@@ -37,7 +37,6 @@ import {
   type SessionLock,
 } from "./hook-adapter.js";
 import type { SemanticEmbedder } from "../engine/native/semantic-types.js";
-import type { SteerReceipt } from "../runtime/event-protocol.js";
 import { rerailRunsIn } from "../engine/catalog/repository-model.js";
 
 export * from "./hook-adapter.js";
@@ -104,7 +103,7 @@ async function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): Pr
  */
 export async function hookRerailStarted(host: RerailHost, workspace: string, databasePath?: string): Promise<boolean> {
   if (databasePath === undefined && await daemonLeftEventUntaken() === undefined) {
-    const answered = await readRepositoryState(workspace, host);
+    const answered = await readHookRepositoryState(workspace, host);
     if (answered !== null) return rerailRunsIn(answered);
   }
   const { isRerailStarted } = await import("../runtime/repository-start.js");

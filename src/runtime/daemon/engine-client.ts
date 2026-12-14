@@ -1,9 +1,7 @@
 import { Agent, request, type ClientRequest } from "node:http";
-import { z } from "zod/v4";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
 import {
-  AdapterEventSchema,
   decodeEngineRefusal,
   decodeRerailEventResult,
   EVENT_ANSWER_HEADER,
@@ -11,40 +9,23 @@ import {
   RERAIL_EVENT_MAX_FRAME_BYTES,
   type RerailEventErrorCode,
   type RerailEventSuccessFrame,
-  SteerReceiptSchema,
   type SteerReceipt,
-} from "../event-protocol.js";
+  validateAdapterEvent,
+  validateSteerReceipt,
+} from "./event-protocol-wire.js";
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
 /** The path a hook posts the receipt of a steer its answer carried to (`EngineLink.handReceipt`). */
 export const RECEIPTS_PATH = "/receipts";
 
-export const ConfigurationSchema = z
-  .object({
-    storageRoot: z.string().min(1),
-    modelPath: z.string().min(1),
-    /** Absent selects the engine service's own database. */
-    databasePath: z.string().min(1).optional(),
-    workspaceRoot: z.string().min(1).optional(),
-  })
-  .strict();
-
-export type EngineRuntimeConfiguration = z.infer<typeof ConfigurationSchema>;
-
-export const RequestSchema = z
-  .object({
-    event: AdapterEventSchema,
-    configuration: ConfigurationSchema.optional(),
-  })
-  .strict();
-
-export const ReceiptRequestSchema = z
-  .object({
-    receipt: SteerReceiptSchema,
-    configuration: ConfigurationSchema.optional(),
-  })
-  .strict();
+export interface EngineRuntimeConfiguration {
+  storageRoot: string;
+  modelPath: string;
+  /** Absent selects the engine service's own database. */
+  databasePath?: string | undefined;
+  workspaceRoot?: string | undefined;
+}
 
 /** One event as a hook hands it to the engine service, with the configuration of the runtime that takes it. */
 export interface EngineRequest {
@@ -52,15 +33,62 @@ export interface EngineRequest {
   configuration: EngineRuntimeConfiguration | undefined;
 }
 
+/** One steer receipt handed to the engine service, with the configuration of the runtime that takes it. */
+export interface EngineReceiptRequest {
+  receipt: SteerReceipt;
+  configuration: EngineRuntimeConfiguration | undefined;
+}
+
+const CONFIGURATION_KEYS = new Set(["storageRoot", "modelPath", "databasePath", "workspaceRoot"]);
+const REQUEST_KEYS = new Set(["event", "configuration"]);
+const RECEIPT_REQUEST_KEYS = new Set(["receipt", "configuration"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function assertKeys(value: unknown, what: string, allowed: ReadonlySet<string>): Record<string, unknown> {
+  if (!isRecord(value)) throw new Error(`Invalid ${what}`);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new Error(`Invalid ${what}: unrecognized key ${key}`);
+  }
+  return value;
+}
+
+function validateConfiguration(value: unknown): EngineRuntimeConfiguration {
+  const r = assertKeys(value, "EngineRuntimeConfiguration", CONFIGURATION_KEYS);
+  if (typeof r.storageRoot !== "string" || r.storageRoot.length === 0) throw new Error("Invalid configuration.storageRoot");
+  if (typeof r.modelPath !== "string" || r.modelPath.length === 0) throw new Error("Invalid configuration.modelPath");
+  if (r.databasePath !== undefined && (typeof r.databasePath !== "string" || r.databasePath.length === 0)) throw new Error("Invalid configuration.databasePath");
+  if (r.workspaceRoot !== undefined && (typeof r.workspaceRoot !== "string" || r.workspaceRoot.length === 0)) throw new Error("Invalid configuration.workspaceRoot");
+  return {
+    storageRoot: r.storageRoot,
+    modelPath: r.modelPath,
+    ...(r.databasePath === undefined ? {} : { databasePath: r.databasePath }),
+    ...(r.workspaceRoot === undefined ? {} : { workspaceRoot: r.workspaceRoot }),
+  };
+}
+
 /** `value`, read from a request's body or an untaken event's file, as a request the engine service takes; throws when it is not one. */
 export function parseEngineRequest(value: unknown): EngineRequest {
-  const { event, configuration } = RequestSchema.parse(value);
+  const r = assertKeys(value, "EngineRequest", REQUEST_KEYS);
+  const event = validateAdapterEvent(r.event);
+  const configuration = r.configuration === undefined ? undefined : validateConfiguration(r.configuration);
   return { event, configuration };
+}
+
+/** `value`, read from a receipt request's body, as a receipt request the engine service takes; throws when it is not one. */
+export function parseReceiptRequest(value: unknown): EngineReceiptRequest {
+  const r = assertKeys(value, "ReceiptRequest", RECEIPT_REQUEST_KEYS);
+  const receipt = validateSteerReceipt(r.receipt);
+  const configuration = r.configuration === undefined ? undefined : validateConfiguration(r.configuration);
+  return { receipt, configuration };
 }
 
 /** The body that hands `event` to the engine service: over its socket, or left untaken in the home (`untaken-events.ts`). */
 export function engineRequestBody(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): string {
-  const body = JSON.stringify(RequestSchema.parse({ event, configuration }));
+  const validated = parseEngineRequest({ event, configuration });
+  const body = JSON.stringify(validated.configuration === undefined ? { event: validated.event } : validated);
   if (Buffer.byteLength(body) > RERAIL_EVENT_MAX_FRAME_BYTES) throw new RangeError("Kernel event exceeds frame limit");
   return body;
 }
@@ -197,7 +225,8 @@ async function handEngineReceipt(
   configuration: EngineRuntimeConfiguration | undefined,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const { sent, answer } = post(RECEIPTS_PATH, JSON.stringify(ReceiptRequestSchema.parse({ receipt, configuration })));
+  const validated = parseReceiptRequest({ receipt, configuration });
+  const { sent, answer } = post(RECEIPTS_PATH, JSON.stringify(validated.configuration === undefined ? { receipt: validated.receipt } : validated));
   const drop = (): void => void sent.destroy(new Error("The hook stopped waiting for the Rerail daemon"));
   signal?.addEventListener("abort", drop, { once: true });
   try {

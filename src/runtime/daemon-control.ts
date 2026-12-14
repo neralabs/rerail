@@ -9,11 +9,10 @@ import { isAbsolute, join, resolve } from "node:path";
 import { Readable, type Duplex } from "node:stream";
 import { connect as tlsConnect, type ConnectionOptions } from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
-import semver from "semver";
 import { spawn, spawnShown } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { programOnPath, windowsSystemProgram } from "../engine/system-programs.js";
-import { trustedPathEntries, trustedProgramOnPath } from "../engine/git.js";
+import { trustedPathEntries, trustedProgramOnPath } from "../engine/git-guard/trusted-path.js";
 import { loadNativeBinding } from "../engine/native/native.js";
 import {
   forgetHomeDaemonHolder,
@@ -26,7 +25,7 @@ import {
 import { forgetMainInstanceHolder, mainInstanceLockHeld } from "../engine/native/main-instance.js";
 import { withHomeLock } from "../engine/native/file-lock.js";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
-import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
+import type { SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./daemon/engine-proof.js";
 import { untakenFor } from "../engine/storage/hook-records/untaken-events.js";
@@ -1085,12 +1084,21 @@ function noProofVerdict(state: DaemonState, signalable: boolean): ProofVerdict {
   return signalable && predatesProof(state.version) ? PROOF_VERDICT["no-proof"] : "gone";
 }
 
-/** The first release whose engine gives the proof. */
-const PROOF_RELEASE = "0.1.5";
+/** Strict semver parser (`major.minor.patch`, optional prerelease and build) matching `semver.valid`. */
+const SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
-/** Whether `version`, as a state records it, is of a release before the engine's proof; one that does not parse is not. */
+/** Whether `version`, as a state records it, is of a release before the engine's proof (0.1.5); one that does not parse is not. */
 function predatesProof(version: string): boolean {
-  return semver.valid(version) !== null && semver.lt(version, PROOF_RELEASE);
+  const match = SEMVER_RE.exec(version.trim());
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  const prerelease = match[4];
+  if (prerelease !== undefined && prerelease.split(".").some(part => /^0\d+$/u.test(part))) return false;
+  if (major !== 0) return false;
+  if (minor !== 1) return minor < 1;
+  return patch < 5 || (patch === 5 && prerelease !== undefined);
 }
 
 /**
@@ -1367,10 +1375,13 @@ export interface DaemonControl {
  * puts the rebuild and any unrepairable failure in front of whoever ran `rerail daemon start` rather than in the log.
  */
 async function repairSqlite(control: DaemonControl, machine: DaemonMachine): Promise<void> {
-  const repair = control.ensureSqlite ?? (async (packageRoot: string) => await ensureSqlite(packageRoot, {
-    executable: machine.nodeExecutable(),
-    log: line => process.stderr.write(`${line}\n`),
-  }));
+  const repair = control.ensureSqlite ?? (async (packageRoot: string) => {
+    const { ensureSqlite } = await import("./sqlite-repair.js");
+    return await ensureSqlite(packageRoot, {
+      executable: machine.nodeExecutable(),
+      log: line => process.stderr.write(`${line}\n`),
+    });
+  });
   const result = await repair(control.packageRoot);
   if (result.rebuilt) process.stderr.write(`Rebuilt better-sqlite3 in ${result.prefix}\n`);
 }

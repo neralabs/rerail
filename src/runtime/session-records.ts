@@ -1,7 +1,6 @@
 import { constants } from "node:fs";
 import { type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
-import { z } from "zod/v4";
 import type { AdapterDelivery, CallEffect, ConflictNotice, SteerRule } from "../engine/adapter-contract.js";
 import { VIOLATION_IDENTITY } from "../engine/audit/violation-identity.js";
 import { ledgerPreimage, type Preimage } from "../engine/code-rule/edit-findings/ledger-preimage.js";
@@ -324,16 +323,38 @@ function withValues(record: Readonly<Record<string, unknown>>, values: Readonly<
   return changed.length === 0 ? record : { ...record, ...Object.fromEntries(changed) };
 }
 
-export const CursorToolCallsSchema = z.array(z.object({ key: z.string(), toolUseId: z.string() }).strict());
-export type KeptCall = z.infer<typeof CursorToolCallsSchema>[number];
+export interface KeptCall {
+  key: string;
+  toolUseId: string;
+}
 
-export const CursorTranscriptStateSchema = z.object({
-  path: z.string().nullable(),
-  offset: z.number().int().nonnegative(),
-  latestAssistantText: z.string(),
-  nativeTextMode: z.boolean(),
-}).strict();
-export type CursorTranscriptState = z.infer<typeof CursorTranscriptStateSchema>;
+export interface CursorTranscriptState {
+  path: string | null;
+  offset: number;
+  latestAssistantText: string;
+  nativeTextMode: boolean;
+}
+
+/** Parses one Cursor kept tool-call entry strictly, returning undefined on extra or malformed fields. */
+export function parseKeptCall(value: unknown): KeptCall | undefined {
+  if (!isRecord(value)) return undefined;
+  const keys = Object.keys(value);
+  if (keys.length !== 2 || typeof value.key !== "string" || typeof value.toolUseId !== "string") return undefined;
+  return { key: value.key, toolUseId: value.toolUseId };
+}
+
+/** Parses Cursor's transcript sidecar state strictly, returning undefined on extra or malformed fields. */
+export function parseCursorTranscriptState(value: unknown): CursorTranscriptState | undefined {
+  if (!isRecord(value)) return undefined;
+  const keys = Object.keys(value);
+  if (keys.length !== 4) return undefined;
+  const { path, offset, latestAssistantText, nativeTextMode } = value;
+  if ((path !== null && typeof path !== "string")
+    || typeof offset !== "number" || !Number.isInteger(offset) || offset < 0
+    || typeof latestAssistantText !== "string"
+    || typeof nativeTextMode !== "boolean") return undefined;
+  return { path, offset, latestAssistantText, nativeTextMode };
+}
 
 /** What Cursor's tool-call file keeps of each call as written: the digest of its tool and input, and Cursor's id for it. */
 const TOOL_CALL_KEPT: ReadonlySet<keyof KeptCall> = new Set(["key", "toolUseId"] satisfies Array<keyof KeptCall>);

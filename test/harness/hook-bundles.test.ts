@@ -13,6 +13,15 @@ const SERVER_ONLY_MODULES = [
   "src/runtime/repository-start.ts",
 ] as const;
 
+/** Heavy parsing, Git, repair, and presentation modules that one-shot hooks must not statically load on startup. */
+const HEAVY_STARTUP_PREFIXES = [
+  "node_modules/zod/",
+  "node_modules/semver/",
+  "src/engine/git.ts",
+  "src/runtime/sqlite-repair.ts",
+  "src/presentation/session-presentation.ts",
+] as const;
+
 /**
  * Once the Node set-up recorded is gone, the hooks fall back to `node` on PATH: Codex's and Cursor's through their shell
  * command, Claude Code's through `sh` or, on Windows, the hook launcher. On a Node older than Rerail needs, each hook
@@ -61,5 +70,9 @@ describe("the hook bundles", () => {
     }
     const leaked = SERVER_ONLY_MODULES.filter(mod => staticInputs.has(mod));
     expect(leaked).toEqual([]);
+    const heavy = HEAVY_STARTUP_PREFIXES.filter(prefix =>
+      [...staticInputs].some(input => input === prefix || input.startsWith(prefix)),
+    );
+    expect(heavy).toEqual([]);
   }, 60_000);
 });

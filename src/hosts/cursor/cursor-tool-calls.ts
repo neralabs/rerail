@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { stableJsonText } from "../../engine/stable-json.js";
 import { heldList, readHeldList, type HeldRead } from "../../harness/pending/held-file.js";
-import { CURSOR_TOOL_CALLS, CursorToolCallsSchema, writeRecord, type KeptCall } from "../../runtime/session-records.js";
+import { CURSOR_TOOL_CALLS, parseKeptCall, writeRecord, type KeptCall } from "../../runtime/session-records.js";
 import type { HookInput } from "../../harness/hook-adapter.js";
 import { hookName } from "./cursor-transcript.js";
 
@@ -37,7 +37,10 @@ function callKey(input: HookInput): string | undefined {
 /** The session's open calls (`readHeldList`, `read` saying how), for the hook `input`; an entry that is not one is passed over. */
 async function readCalls(pending: string, input: HookInput, read?: HeldRead): Promise<KeptCall[]> {
   const entries = await readHeldList(`${pending}${CALLS_SUFFIX}`, OPEN_CALLS, hookName(input), read);
-  return entries.flatMap(entry => CursorToolCallsSchema.element.safeParse(entry).data ?? []);
+  return entries.flatMap(entry => {
+    const kept = parseKeptCall(entry);
+    return kept === undefined ? [] : [kept];
+  });
 }
 
 /**
