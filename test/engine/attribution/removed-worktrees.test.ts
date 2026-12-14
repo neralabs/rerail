@@ -122,15 +122,19 @@ it.each(["starting", "reached"])("keeps the submodule a shell wrote in under a %
   const sub = join(parent, "sub");
   git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", s.main, "sub");
   setUpTestRepository(sub, { library: [{ kind: "code", rule: codeRule("sub:print", { mode: "log" }) }] }, s.databasePath);
+  const opening = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
   const a = await s.session("a", s.main);
-  if (parent === other) await a.write(join(parent, "src", "app.py"), CLEAN);
   await a.write(join(root, "src", "app.py"), CLEAN);
+  if (parent === other) await a.write(join(parent, "src", "app.py"), CLEAN);
+  await s.settle();
   const file = join(sub, "src", "app.py");
   const releases = vi.spyOn(GitIgnoreMatchers.prototype, "releaseRoot");
-  await a.run("python3 gen.py", () => writeFile(file, BREAKS), { touches: file });
+  await a.run("python3 gen.py", () => writeFile(file, BREAKS), { cwd: parent, touches: file });
   await a.turnEnd();
   await s.settle();
+  await opening.mock.contexts.find(context => context instanceof CodeRuleBridge)?.settleGeneratedEdits();
   expect(s.auditsOf(file).flatMap(audit => audit.ruleIds)).toContain("sub:print");
+  expect(s.registered()).not.toContain(sub);
 
   await removeFolder(root);
   await a.turnEnd();
