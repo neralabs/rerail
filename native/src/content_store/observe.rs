@@ -488,11 +488,8 @@ impl Observer {
         }
         let Some(reader) = k.reader.as_ref() else { return };
         let at = unit.to_string_lossy();
-        // What is under `at`: `at/…`, or `/…` under the root itself (not `//…`).
-        let under = if at.ends_with('/') { at.to_string() } else { format!("{at}/") };
-        let (from, to) = (under.clone(), format!("{under}\u{10ffff}"));
-        if let Ok(mut st) = reader.prepare_cached("SELECT path, kind, dev, ino, size, mtime_ns, ctime_ns, digest, listing, recorded_ns FROM observed WHERE path = ?1 OR (path >= ?2 AND path < ?3)")
-            && let Ok(rows) = st.query_map(params![at, from, to], |r| {
+        if let Ok(mut st) = reader.prepare_cached("SELECT path, kind, dev, ino, size, mtime_ns, ctime_ns, digest, listing, recorded_ns FROM observed WHERE path = ?1 OR (path >= ?2 AND path < ?3) OR (path >= ?4 AND path < ?5)")
+            && let Ok(rows) = st.query_map(subtree(&at), |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, [r.get::<_, i64>(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?], r.get::<_, Option<Vec<u8>>>(7)?, r.get::<_, Option<Vec<u8>>>(8)?, r.get::<_, i64>(9)?))
             })
         {
@@ -506,9 +503,8 @@ impl Observer {
             }
         }
         let key = format!("{CANONICAL}{at}");
-        let (from, to) = (format!("{CANONICAL}{under}"), format!("{CANONICAL}{under}\u{10ffff}"));
-        if let Ok(mut st) = reader.prepare_cached("SELECT key, consulted FROM run_record WHERE key = ?1 OR (key >= ?2 AND key < ?3)")
-            && let Ok(rows) = st.query_map(params![key, from, to], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        if let Ok(mut st) = reader.prepare_cached("SELECT key, consulted FROM run_record WHERE key = ?1 OR (key >= ?2 AND key < ?3) OR (key >= ?4 AND key < ?5)")
+            && let Ok(rows) = st.query_map(subtree(&key), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         {
             for (key, consulted) in rows.flatten() {
                 if let Some(p) = key.strip_prefix(CANONICAL) {
@@ -1070,15 +1066,13 @@ impl Observer {
             k.writer.send(move |db| {
                 let Ok(tx) = db.transaction() else { return };
                 {
-                    let Ok(mut del) = tx.prepare_cached("DELETE FROM observed WHERE path = ?1 OR (path >= ?2 AND path < ?3)") else { return };
+                    let Ok(mut del) = tx.prepare_cached("DELETE FROM observed WHERE path = ?1 OR (path >= ?2 AND path < ?3) OR (path >= ?4 AND path < ?5)") else { return };
                     for g in &gone {
-                        let at = g.to_string_lossy();
-                        let _ = del.execute(params![at, format!("{at}/"), format!("{at}/\u{10ffff}")]);
+                        let _ = del.execute(subtree(&g.to_string_lossy()));
                     }
-                    let Ok(mut canon) = tx.prepare_cached("DELETE FROM run_record WHERE key = ?1 OR (key >= ?2 AND key < ?3)") else { return };
+                    let Ok(mut canon) = tx.prepare_cached("DELETE FROM run_record WHERE key = ?1 OR (key >= ?2 AND key < ?3) OR (key >= ?4 AND key < ?5)") else { return };
                     for g in &gone {
-                        let at = format!("{CANONICAL}{}", g.display());
-                        let _ = canon.execute(params![at, format!("{at}/"), format!("{at}/\u{10ffff}")]);
+                        let _ = canon.execute(subtree(&format!("{CANONICAL}{}", g.display())));
                     }
                     let Ok(mut one) = tx.prepare_cached("DELETE FROM observed WHERE path = ?1") else { return };
                     for l in &listings {
@@ -1581,15 +1575,25 @@ fn owned_by(own: &Path, path: &Path) -> bool {
     first.len() > name.len() && first.starts_with(name) && matches!(first[name.len()], b'.' | b'-')
 }
 
+/// Bind the exact key and the indexed ranges of its children for both reads and invalidations.
+/// Keys keep their original spelling. Windows joins names with `\` but also accepts `/`;
+/// elsewhere a backslash belongs to the name. Strip a root's final separator before adding one.
+fn subtree(at: &str) -> impl rusqlite::Params + '_ {
+    let dir = at.trim_end_matches(std::path::is_separator);
+    let native = cfg!(windows).then(|| format!("{dir}\\"));
+    let end = native.as_ref().map(|prefix| format!("{prefix}\u{10ffff}"));
+    (at, format!("{dir}/"), format!("{dir}/\u{10ffff}"), native, end)
+}
+
 /// Whether `path` is `root` or under it, as `Path::starts_with` answers, by its bytes: a root's prefix ending at a
 /// separator. `Path::starts_with` parses both into components at each call, and the observer asks it of each root for
 /// each path several times (on PostHog its scans were most of the main thread's own time in phase 1's loads, notes/t40).
-/// Paths whose components would normalize away bytes (`//`, `/.`, a trailing `/`) are asked of `Path::starts_with`.
+/// Let `Path` handle Windows prefixes and both separators, and components that normalize away bytes elsewhere.
 fn under(path: impl AsRef<Path>, root: impl AsRef<Path>) -> bool {
     let (path, root) = (path.as_ref(), root.as_ref());
     let (p, r) = (path.as_os_str().as_encoded_bytes(), root.as_os_str().as_encoded_bytes());
     let odd = |b: &[u8]| b.windows(2).any(|w| w == b"//" || w == b"/.") || (b.len() > 1 && b.ends_with(b"/"));
-    if odd(p) || odd(r) || r.is_empty() || p.first() == Some(&b'.') {
+    if cfg!(windows) || odd(p) || odd(r) || r.is_empty() || p.first() == Some(&b'.') {
         return path.starts_with(root);
     }
     p.starts_with(r) && (p.len() == r.len() || p[r.len()] == b'/' || r == b"/")
@@ -1981,7 +1985,7 @@ mod tests {
     /// `under` answers as `Path::starts_with` for every pair of a set of paths, odd spellings among them.
     #[test]
     fn under_answers_as_path_starts_with() {
-        let paths = ["/", "/a", "/a/", "/a/b", "/ab", "/a/b/c", "/a//b", "/a/./b", "/a/.b", "a", "a/b", "ab", "./a", "", "/b/a"];
+        let paths = ["/", "/a", "/a/", "/a/b", "/ab", "/a/b/c", "/a//b", "/a/./b", "/a/.b", "a", "a/b", "ab", "./a", "", "/b/a", r"C:\a", r"C:\a\b", "C:/a/b"];
         for p in paths {
             for r in paths {
                 assert_eq!(under(Path::new(p), Path::new(r)), Path::new(p).starts_with(r), "{p:?} under {r:?}");
@@ -2333,19 +2337,17 @@ mod tests {
         // The setup's events delivered before the first run's cursor (decision 0105): a later one names the file, read
         // again (safe, and not what this test is of).
         std::thread::sleep(std::time::Duration::from_millis(300));
-        // ctime is not settable: wait out the racy window by recording later than it.
-        let mut first = Observer::open(Some(&store));
-        first.validate_every = 0;
-        let d1 = first.digest(&file).unwrap();
-        // Recorded with a time after ctime + RACY_NS, as a later run would.
-        for e in first.entries.values_mut() {
-            e.recorded_ns += 2 * RACY_NS;
-        }
-        first.dirty = first.entries.keys().cloned().collect();
-        first.flush();
-        first.written();
+        let d1 = with(Some(&store), |first| {
+            let digest = first.digest(&file).unwrap();
+            // End the run past the racy window, as a longer check would.
+            first.settle_racy(now_ns() + 2 * RACY_NS);
+            first.flush();
+            digest
+        });
+        forget(&store);
         let mut second = Observer::open(Some(&store));
         second.validate_every = 0;
+        second.preload(dir.path());
         assert_eq!(second.digest(&file), Some(d1));
         assert_eq!((second.counts.hashed, second.counts.reused), (0, 1), "unchanged: one stat, no read");
         std::fs::write(&file, "x = 2\n").unwrap();
@@ -2682,11 +2684,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("p0.files");
         let entry = |size| Entry { kind: Kind::File, stat: Stat { size, ..Stat::default() }, digest: [0; 32], listing: None, recorded_ns: 0 };
-        let paths = ["/x/a/f", "/x/a/g", "/y/b/f", "/y/b/g"].map(PathBuf::from);
+        // A directory can hold both Git's slash paths and paths joined by the host.
+        let pkg = Path::new("/y/b/pkg");
+        let paths = [PathBuf::from("/x/a/f"), Path::new("/x/a").join("g"), pkg.join("f"), PathBuf::from("/y/b/g")];
         let mut first = Observer::open(Some(&store));
         for p in &paths {
             first.entries.insert(p.clone(), entry(1));
             first.dirty.push(p.clone());
+            first.canonical_resolved(p.clone(), p.clone());
         }
         first.flush();
         first.written();
@@ -2696,12 +2701,14 @@ mod tests {
         assert_eq!(o.known(&paths[0]).map(|e| e.stat.size), Some(1));
         let held: Vec<&Path> = o.entries.keys().map(PathBuf::as_path).collect();
         assert_eq!(held, [paths[0].as_path(), paths[1].as_path()], "only /x/a read");
+        assert_eq!(o.kept_canonical(&paths[1]), Some(paths[1].clone()));
         // Memory ahead of the store: a part read later keeps what memory holds.
         o.entries.insert(paths[3].clone(), entry(9));
         // Forgotten before /y/b is read: the store's row is deleted first, not read back.
-        o.forget(Path::new("/y"), &[paths[2].clone()], None, "");
-        assert!(o.known(&paths[2]).is_none(), "forgotten, not read back");
+        o.forget(Path::new("/y"), &[pkg.to_owned()], None, "");
         assert_eq!(o.known(&paths[3]).map(|e| e.stat.size), Some(9), "memory wins");
+        assert!(o.known(&paths[2]).is_none(), "forgotten, not read back");
+        assert!(o.kept_canonical(&paths[2]).is_none(), "its canonical form goes too");
     }
 
     /// `collect` drops what no run asks any more, and keeps the rest.
