@@ -28,6 +28,7 @@ import { editViolations, type ReportBase } from "../code-rule/edit-findings/gene
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import type { CheckoutRrSession, RrSessionCheck, RrSessionFindings } from "./rr-checkout-session.js";
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
+import { RerailOwedChecks } from "./rr-owed-checks.js";
 import { ruleSetFingerprints } from "./rr-over-budget.js";
 import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -50,6 +51,8 @@ export interface RerailEditChecksHost {
   readonly session: CheckoutRrSession;
   /** Hands files to the runs after edits: those this check cannot report. */
   readonly fallBack: (files: readonly Gathered[]) => void;
+  /** Shared owner of unrun/owed checks for this checkout session; defaults to a lane-local instance in standalone tests. */
+  readonly owed?: RerailOwedChecks | undefined;
 }
 
 /** One check: its files, whose change it is, the rules its run carries, and its audit. */
@@ -89,6 +92,8 @@ function ranRules(failures: RrSessionFindings["failures"], rules: readonly Rerai
 
 export class RerailEditChecks {
   readonly #host: RerailEditChecksHost;
+  readonly #owed: RerailOwedChecks;
+  readonly #ownsOwed: boolean;
   /** Per file, the preimage of its oldest edit whose generated lines no check has reported yet. */
   readonly #bases = new Map<string, ReportBase>();
   /** Per file, the revision of its newest check: an older check of it reports nothing for it. */
@@ -99,6 +104,18 @@ export class RerailEditChecks {
 
   constructor(host: RerailEditChecksHost) {
     this.#host = host;
+    this.#ownsOwed = host.owed === undefined;
+    this.#owed = host.owed ?? new RerailOwedChecks(host.workspaceRoot);
+    this.#owed.register("cross", {
+      isCurrent: file => this.#newest.get(file.edit.path) === file.revision,
+      canRecheckNow: () => !this.#closed && this.#host.session.turnFree && this.#host.session.takesChecks && !this.#host.session.overBudget,
+      mayRetryLater: () => !this.#closed && this.#host.session.takesChecks && !this.#host.session.overBudget,
+      quickAtTurnEnd: () => false,
+      clearBase: path => {
+        this.#bases.delete(path);
+      },
+      recheck: (files, owner) => this.#runWritten(files, owner),
+    });
   }
 
   /**
@@ -110,10 +127,22 @@ export class RerailEditChecks {
   async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
     if (this.#closed) return;
     this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner);
-    const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, revision, scope, mode));
+    const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, revision, scope, mode, owner));
     const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
     this.#handOver(files.filter(file => !written.includes(file)), owner);
     if (written.length === 0) return;
+    await this.#runWritten(written, owner);
+  }
+
+  async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
+    if (this.#closed) return;
+    if (checkoutRemoved(this.#host.workspaceRoot)) {
+      for (const file of written) {
+        this.#bases.delete(file.edit.path);
+        this.#owed.settled("cross", file.edit.path, owner, Number.POSITIVE_INFINITY);
+      }
+      return;
+    }
     const check = this.#begin(written, owner);
     if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
     const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), fingerprints: ruleSetFingerprints(check.rules) });
@@ -143,15 +172,17 @@ export class RerailEditChecks {
    */
   close(): void {
     this.#closed = true;
+    if (this.#ownsOwed) this.#owed.close();
     this.#bases.clear();
     for (const check of [...this.#open]) this.#finish(check, { status: "interrupted" });
   }
 
   /** `edit` as a check's file: it reports what was written since the oldest edit of it no check reported. */
-  #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode): Gathered {
+  #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Gathered {
     const base = this.#bases.get(edit.path) ?? edit;
     this.#bases.set(edit.path, base);
     this.#newest.set(edit.path, revision);
+    this.#owed.settled("cross", edit.path, owner, revision - 1);
     return { edit, base, revision, scope, mode };
   }
 
@@ -183,7 +214,10 @@ export class RerailEditChecks {
       return checkoutRemoved(this.#host.workspaceRoot) ? this.#removed(check, current) : this.#unchecked(check, current, ran.outcome);
     const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
     this.#handOver(current.filter(file => !reported.includes(file)), check.owner);
-    for (const file of reported) this.#bases.delete(file.edit.path);
+    for (const file of reported) {
+      this.#bases.delete(file.edit.path);
+      this.#owed.settled("cross", file.edit.path, check.owner, file.revision);
+    }
     const found = rrViolations(ran.outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
     const own = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
     const violations = [...own, ...this.#causedElsewhere(check, found, ran.before)];
@@ -203,13 +237,34 @@ export class RerailEditChecks {
    */
   #unchecked(check: Check, current: readonly Gathered[], outcome: RrStopped): void {
     const failures = [...check.changed, ...rrStoppedFailures(outcome, check.rules)];
-    const gap = outcome.status === "waited" || (outcome.status === "unrun" && outcome.overBudget) || (outcome.status === "killed" && outcome.reason !== "aborted");
-    if (!gap) {
-      this.#handOver(current, check.owner);
-      this.#finish(check, { status: outcome.status === "killed" ? "interrupted" : "failed", violations: [], failures });
+    if (outcome.status === "waited") {
+      // No lane closes an unrun turn-wait expiry as completed: keep bases and hand the edit to the owed-checks owner.
+      const status = current.length === 0 ? "superseded" : "failed";
+      this.#finish(check, { status, violations: [], failures });
+      if (current.length > 0) this.#owed.owe("cross", current, check.owner, "waited");
       return;
     }
-    if (outcome.status !== "waited") for (const file of current) this.#bases.delete(file.edit.path);
+    if (outcome.status === "killed" && outcome.reason === "aborted") {
+      const status = current.length === 0 ? "superseded" : "interrupted";
+      if (!this.#closed && this.#host.session.takesChecks && !this.#host.session.overBudget) {
+        this.#finish(check, { status, violations: [], failures });
+        if (current.length > 0) this.#owed.owe("cross", current, check.owner, "aborted");
+        return;
+      }
+      this.#handOver(current, check.owner);
+      this.#finish(check, { status, violations: [], failures });
+      return;
+    }
+    const budgetStop = (outcome.status === "unrun" && outcome.overBudget) || (outcome.status === "killed" && outcome.reason !== "aborted");
+    if (!budgetStop) {
+      this.#handOver(current, check.owner);
+      this.#finish(check, { status: "failed", violations: [], failures });
+      return;
+    }
+    for (const file of current) {
+      this.#bases.delete(file.edit.path);
+      this.#owed.settled("cross", file.edit.path, check.owner, Number.POSITIVE_INFINITY);
+    }
     const status = current.length === 0 ? "superseded" : failures.every(isCoverageGap) ? "completed" : "failed";
     this.#finish(check, { status, violations: [], failures });
   }
@@ -219,7 +274,10 @@ export class RerailEditChecks {
    * go nowhere, as nothing is left there to check, and the check ends `interrupted`, saying the checkout was removed.
    */
   #removed(check: Check, current: readonly Gathered[]): void {
-    for (const file of current) this.#bases.delete(file.edit.path);
+    for (const file of current) {
+      this.#bases.delete(file.edit.path);
+      this.#owed.settled("cross", file.edit.path, check.owner, Number.POSITIVE_INFINITY);
+    }
     this.#finish(check, removedCheckoutResult(this.#host.workspaceRoot));
   }
 

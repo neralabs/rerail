@@ -61,6 +61,11 @@ export class RrRunQueue {
     this.#slots = slots;
   }
 
+  /** Whether no fallback run is running here and the process pool's turn is free now. */
+  get turnFree(): boolean {
+    return this.#running === undefined && this.#slots.pending === 0;
+  }
+
   /** `owner` wrote files it has gathered: it joins the next run, which starts once the checkout is quiet. */
   want(owner: RrRunOwner): void {
     this.#waiting.add(owner);

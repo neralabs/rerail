@@ -102,6 +102,8 @@ export class RrLocalPool {
   readonly #measured = new Map<string, number>();
   /** Checkouts share a warm-up by policy set, but only its starting checkout may run the second pass. */
   readonly #warming = new Map<string, { root: string; promise: Promise<void> }>();
+  /** Listeners woken synchronously when a worker finishes, before `#drain` starts newer queued checks. */
+  readonly #onWorkerFree = new Set<() => void>();
   #holders = 0;
 
   constructor(
@@ -119,6 +121,11 @@ export class RrLocalPool {
   /** Whether a check asked now can start immediately on an idle or newly spawned worker without queuing. */
   get hasCapacity(): boolean {
     if (this.#queue.length > 0) return false;
+    return this.hasFreeWorker;
+  }
+
+  /** Whether an idle live worker is free or a new one can spawn now (ignoring queued checks waiting behind owed work). */
+  get hasFreeWorker(): boolean {
     this.#pruneDead();
     if (this.#workers.some(worker => !worker.busy && worker.live)) return true;
     try {
@@ -126,6 +133,14 @@ export class RrLocalPool {
     } catch {
       return false;
     }
+  }
+
+  /** Registers `listener` to run when a worker finishes, ahead of newer queued checks. Returns an unsubscribe callback. */
+  onWorkerFree(listener: () => void): () => void {
+    this.#onWorkerFree.add(listener);
+    return () => {
+      this.#onWorkerFree.delete(listener);
+    };
   }
 
   /** How many file-local checks are currently queued waiting for a worker. */
@@ -321,7 +336,20 @@ export class RrLocalPool {
       return { status: "failed", message: error instanceof Error ? error.message : String(error) };
     } finally {
       worker.busy = false;
+      this.#notifyWorkerFree();
       this.#drain();
+    }
+  }
+
+  /** Wakes owed-check owners synchronously while the freed worker can be taken ahead of newer queued checks. */
+  #notifyWorkerFree(): void {
+    for (const listener of [...this.#onWorkerFree]) {
+      if (!this.hasFreeWorker) break;
+      try {
+        listener();
+      } catch (error) {
+        process.stderr.write(`rerail: a file-local worker-free listener failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
     }
   }
 

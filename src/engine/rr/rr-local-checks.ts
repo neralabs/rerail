@@ -8,13 +8,14 @@
  * check (`!asWritten`), it keeps the oldest unreported preimage (`#bases`) so the newer edit's check reports the
  * combined lines — never spawning an uncached whole-checkout `rr-edit-runs` fallback.
  */
-import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
+import { RerailOwedChecks } from "./rr-owed-checks.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -35,6 +36,8 @@ export interface RerailLocalChecksHost {
   /** Folders of the checkout that are checkouts of their own: findings there are theirs, not this checkout's. */
   readonly nestedCheckouts: () => readonly string[];
   readonly pool: RrLocalPool;
+  /** Shared owner of unrun/owed checks for this checkout session; defaults to a lane-local instance in standalone tests. */
+  readonly owed?: RerailOwedChecks | undefined;
 }
 
 /** One in-flight file-local check. */
@@ -68,14 +71,15 @@ function sameLanguageGroups(matching: readonly RerailRuleEntry[], active: readon
 
 export class RerailLocalChecks {
   readonly #host: RerailLocalChecksHost;
+  readonly #owed: RerailOwedChecks;
+  readonly #ownsOwed: boolean;
+  readonly #unsubWorkerFree: (() => void) | undefined;
   /** Per file (session edits only), the preimage of the oldest edit whose generated lines no local check has reported yet. */
   readonly #bases = new Map<string, ReportBase>();
   /** Per file (session edits only), the revision of the newest local check: an older check reports nothing for it. */
   readonly #newest = new Map<string, number>();
   /** Per file (repository edits only), the revision of the newest local check. */
   readonly #repoNewest = new Map<string, number>();
-  /** Per file (session edits only), edits skipped because disk differed (`!asWritten`), retried on `turnEnded()`. */
-  readonly #deferred = new Map<string, Gathered>();
   /** Checks whose audit was started and not yet recorded as ended. */
   readonly #open = new Set<LocalCheck>();
   /** How long the last completed check's run took here; fallback when `quickWithin` is called without specific edits. */
@@ -84,6 +88,26 @@ export class RerailLocalChecks {
 
   constructor(host: RerailLocalChecksHost) {
     this.#host = host;
+    this.#ownsOwed = host.owed === undefined;
+    this.#owed = host.owed ?? new RerailOwedChecks(host.workspaceRoot);
+    this.#owed.register("local", {
+      isCurrent: (file, owner) => (owner === "session" ? this.#newest : this.#repoNewest).get(file.edit.path) === file.revision,
+      canRecheckNow: () => this.#host.pool.hasFreeWorker ?? true,
+      mayRetryLater: () => !this.#closed,
+      quickAtTurnEnd: files => {
+        if (this.#host.pool.hasCapacity === false) return false;
+        const edits = files.map(file => file.edit);
+        if (this.#host.pool.measuredWallMs === undefined) return this.#lastWallMs + QUICK_MARGIN_MS <= 1_000;
+        return this.quickWithin(1_000, edits);
+      },
+      clearBase: (path, owner) => {
+        if (owner === "session") this.#bases.delete(path);
+      },
+      recheck: (files, owner) => this.#runWritten(files, owner),
+    });
+    if (this.#ownsOwed) {
+      this.#unsubWorkerFree = this.#host.pool.onWorkerFree?.(() => this.#owed.wake("local"));
+    }
   }
 
   /**
@@ -114,9 +138,8 @@ export class RerailLocalChecks {
     const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, revision, scope, mode, owner));
     const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
     if (owner === "session") {
-      for (const file of files) {
-        if (!written.includes(file)) this.#deferred.set(file.edit.path, file);
-      }
+      const mismatched = files.filter(file => !written.includes(file));
+      if (mismatched.length > 0) this.#owed.owe("local", mismatched, owner, "disk-mismatch");
     }
     if (written.length === 0) return;
     await this.#runWritten(written, owner);
@@ -124,16 +147,11 @@ export class RerailLocalChecks {
 
   /**
    * Retries any session edits that were deferred because disk differed (`!asWritten`) and now match disk again;
-   * returns the check promise when any run started so `settleUnwaited` waits for it at turn end.
+   * returns the check promise only when it can finish promptly at turn end.
    */
   turnEnded(): Promise<void> | undefined {
-    if (this.#closed || this.#deferred.size === 0) return undefined;
-    const ready = [...this.#deferred.values()].filter(
-      file => this.#newest.get(file.edit.path) === file.revision && asWritten(this.#host.workspaceRoot, file),
-    );
-    if (ready.length === 0) return undefined;
-    for (const file of ready) this.#deferred.delete(file.edit.path);
-    return this.#runWritten(ready, "session");
+    if (this.#closed || !this.#ownsOwed) return undefined;
+    return this.#owed.recheckAtTurnEnd();
   }
 
   /**
@@ -154,8 +172,9 @@ export class RerailLocalChecks {
   /** Ends all open local checks immediately as `interrupted` while the audit store is still open. */
   close(): void {
     this.#closed = true;
+    this.#unsubWorkerFree?.();
+    if (this.#ownsOwed) this.#owed.close();
     this.#bases.clear();
-    this.#deferred.clear();
     for (const check of [...this.#open]) {
       check.controller.abort();
       this.#finish(check, { status: "interrupted" });
@@ -164,11 +183,9 @@ export class RerailLocalChecks {
 
   async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
     if (checkoutRemoved(this.#host.workspaceRoot)) {
-      if (owner === "session") {
-        for (const file of written) {
-          this.#bases.delete(file.edit.path);
-          this.#deferred.delete(file.edit.path);
-        }
+      for (const file of written) {
+        if (owner === "session") this.#bases.delete(file.edit.path);
+        this.#owed.settled("local", file.edit.path, owner, Number.POSITIVE_INFINITY);
       }
       return;
     }
@@ -212,12 +229,13 @@ export class RerailLocalChecks {
   #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Gathered {
     if (owner !== "session") {
       this.#repoNewest.set(edit.path, revision);
+      this.#owed.settled("local", edit.path, owner, revision - 1);
       return { edit, base: edit, revision, scope, mode };
     }
     const base = this.#bases.get(edit.path) ?? edit;
     this.#bases.set(edit.path, base);
     this.#newest.set(edit.path, revision);
-    this.#deferred.delete(edit.path);
+    this.#owed.settled("local", edit.path, owner, revision - 1);
     return { edit, base, revision, scope, mode };
   }
 
@@ -241,35 +259,32 @@ export class RerailLocalChecks {
     const current = check.files.filter(file => newest.get(file.edit.path) === file.revision);
     if (leftRun(outcome)) {
       this.#finish(check, { status: current.length === 0 ? "superseded" : "interrupted" });
+      if (current.length > 0 && !this.#closed) this.#owed.owe("local", current, check.owner, "aborted");
       return;
     }
     if (outcome.status !== "completed") {
       if (checkoutRemoved(this.#host.workspaceRoot)) {
-        if (check.owner === "session") {
-          for (const file of current) {
-            this.#bases.delete(file.edit.path);
-            this.#deferred.delete(file.edit.path);
-          }
+        for (const file of current) {
+          if (check.owner === "session") this.#bases.delete(file.edit.path);
+          this.#owed.settled("local", file.edit.path, check.owner, Number.POSITIVE_INFINITY);
         }
         this.#finish(check, removedCheckoutResult(this.#host.workspaceRoot));
         return;
       }
       const failures = [...check.changed, ...rrStoppedFailures(outcome, check.rules)];
-      const gap = outcome.status === "waited" || (outcome.status === "killed" && outcome.reason !== "aborted");
-      const status = current.length === 0 ? "superseded" : gap && failures.every(isCoverageGap) ? "completed" : "failed";
+      // No lane closes an unrun check (queue expiry, worker kill, or worker failure) as completed: it is owed.
+      const status = current.length === 0 ? "superseded" : "failed";
       this.#finish(check, { status, violations: [], failures });
+      if (current.length > 0) this.#owed.owe("local", current, check.owner, outcome.status);
       return;
     }
     this.#lastWallMs = outcome.wallMs;
     const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
+    for (const file of reported) this.#owed.settled("local", file.edit.path, check.owner, file.revision);
     if (check.owner === "session") {
-      for (const file of reported) {
-        this.#bases.delete(file.edit.path);
-        this.#deferred.delete(file.edit.path);
-      }
-      for (const file of current) {
-        if (!reported.includes(file)) this.#deferred.set(file.edit.path, file);
-      }
+      for (const file of reported) this.#bases.delete(file.edit.path);
+      const mismatched = current.filter(file => !reported.includes(file));
+      if (mismatched.length > 0) this.#owed.owe("local", mismatched, check.owner, "disk-mismatch");
     }
     const found = rrViolations(outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
     const violations = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));

@@ -18,6 +18,7 @@ import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js"
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import { RerailOwedChecks } from "./rr-owed-checks.js";
 import type { RrClaim, RrRunOwner, RrRunQueue, RrRunTiming } from "./rr-run-queue.js";
 import { rrRunOptions, rrRunPolicies, type RrRunOutcome } from "./rr-runner.js";
 import { leftRun, type RrRunEnd, type RrWaited } from "./rr-run-slots.js";
@@ -100,6 +101,8 @@ export interface RerailEditRunsHost {
   /** Folders of the checkout that are checkouts of their own: findings there are theirs, not this checkout's. */
   readonly nestedCheckouts: () => readonly string[];
   readonly queue: RrRunQueue;
+  /** Shared owner of unrun/owed checks for this checkout session; defaults to a lane-local instance in standalone tests. */
+  readonly owed?: RerailOwedChecks | undefined;
 }
 
 /** The highest revision of `files`. */
@@ -127,12 +130,32 @@ export function asWritten(root: string, file: Gathered): boolean {
 
 export class RerailEditRuns implements RrRunOwner {
   readonly #host: RerailEditRunsHost;
+  readonly #owed: RerailOwedChecks;
+  readonly #ownsOwed: boolean;
   readonly #gathered = new Map<string, Gathered>();
+  readonly #newest = new Map<string, number>();
   #flight: Flight | undefined;
   #closed = false;
 
   constructor(host: RerailEditRunsHost) {
     this.#host = host;
+    this.#ownsOwed = host.owed === undefined;
+    this.#owed = host.owed ?? new RerailOwedChecks(host.workspaceRoot);
+    this.#owed.register("fallback", {
+      isCurrent: file =>
+        (this.#newest.get(file.edit.path) ?? file.revision) === file.revision
+        && !this.#gathered.has(file.edit.path)
+        && !(this.#flight?.files.some(active => active.edit.path === file.edit.path && active.revision >= file.revision) ?? false),
+      canRecheckNow: () => !this.#closed && (this.#host.queue.turnFree ?? true),
+      mayRetryLater: () => !this.#closed,
+      quickAtTurnEnd: () => false,
+      clearBase: () => undefined,
+      recheck: files => {
+        this.fallBack(files);
+        this.#host.queue.flush();
+        return Promise.resolve();
+      },
+    });
   }
 
   /** Whether one of the checkout's `.rerail` rules takes a write of `path` (relative to the checkout). */
@@ -149,6 +172,8 @@ export class RerailEditRuns implements RrRunOwner {
     const taken = edits.filter(edit => this.takes(edit.path));
     for (const edit of taken) {
       const waiting = this.#gathered.get(edit.path);
+      this.#newest.set(edit.path, Math.max(this.#newest.get(edit.path) ?? -1, revision));
+      this.#owed.settled("fallback", edit.path, "session", revision - 1);
       this.#gathered.set(edit.path, { edit, base: waiting?.base ?? edit, revision, scope, mode });
     }
     if (taken.length > 0) this.#host.queue.want(this);
@@ -160,7 +185,11 @@ export class RerailEditRuns implements RrRunOwner {
    */
   fallBack(files: readonly Gathered[]): void {
     if (this.#closed || files.length === 0) return;
-    for (const file of files) this.#regather(file);
+    for (const file of files) {
+      this.#newest.set(file.edit.path, Math.max(this.#newest.get(file.edit.path) ?? -1, file.revision));
+      this.#owed.settled("fallback", file.edit.path, "session", file.revision - 1);
+      this.#regather(file);
+    }
     this.#host.queue.want(this);
   }
 
@@ -189,21 +218,22 @@ export class RerailEditRuns implements RrRunOwner {
   /** The session ends: nothing more runs for it, and a run it is in is left, its audit interrupted. */
   close(): void {
     this.#closed = true;
+    if (this.#ownsOwed) this.#owed.close();
     this.#gathered.clear();
     this.#host.queue.leave(this);
   }
 
   /**
-   * The run this session waited for did not start within its wait (decision 0781): the files gathered by now are
-   * recorded as not checked, as an audit of their own whose rules each record the wait, and dropped; the session's next
-   * write of one gathers it again.
+   * The run this session waited for did not start within its wait: record the failed wait audit (never completed) and
+   * report the gathered files to the owed-checks owner so they retry once the slot opens without another write.
    */
   missed(waited: RrWaited): void {
     const files = [...this.#gathered.values()];
     this.#gathered.clear();
     const taken = this.#takenBy(files);
     if (this.#closed || taken.length === 0) return;
-    this.#finish({ auditId: this.#startAudit(files, taken) }, { status: "completed", violations: [], failures: rrStoppedFailures(waited, taken) });
+    this.#finish({ auditId: this.#startAudit(files, taken) }, { status: "failed", violations: [], failures: rrStoppedFailures(waited, taken) });
+    this.#owed.owe("fallback", files, "session", "waited");
   }
 
   /**
@@ -250,6 +280,7 @@ export class RerailEditRuns implements RrRunOwner {
   #removed(): undefined {
     const files = [...this.#gathered.values()];
     this.#gathered.clear();
+    for (const file of files) this.#owed.settled("fallback", file.edit.path, "session", Number.POSITIVE_INFINITY);
     const taken = this.#takenBy(files);
     if (taken.length > 0) this.#finish({ auditId: this.#startAudit(files, taken) }, removedCheckoutResult(this.#host.workspaceRoot));
     return undefined;
@@ -270,9 +301,11 @@ export class RerailEditRuns implements RrRunOwner {
     if (this.#flight === flight) this.#flight = undefined;
     if (leftRun(outcome)) {
       this.#finish(flight, { status: flight.requeued ? "superseded" : "interrupted" });
+      if (!flight.requeued && !this.#closed) this.#owed.owe("fallback", flight.files, "session", "aborted");
       return;
     }
     if (outcome.status !== "completed" && checkoutRemoved(this.#host.workspaceRoot)) {
+      for (const file of flight.files) this.#owed.settled("fallback", file.edit.path, "session", Number.POSITIVE_INFINITY);
       this.#finish(flight, removedCheckoutResult(this.#host.workspaceRoot));
       return;
     }
@@ -280,17 +313,27 @@ export class RerailEditRuns implements RrRunOwner {
     for (const file of flight.files) if (!reported.includes(file)) this.#regather(file);
     const result = this.#results(flight, reported, outcome);
     this.#finish(flight, result);
-    if (!this.#closed) void this.#steer(flight, reported, result.violations);
+    if (outcome.status === "completed") {
+      for (const file of reported) this.#owed.settled("fallback", file.edit.path, "session", file.revision);
+      if (!this.#closed) void this.#steer(flight, reported, result.violations);
+      return;
+    }
+    if (!this.#closed) {
+      if (outcome.status === "waited") this.#owed.owe("fallback", reported, "session", "waited");
+      else if (outcome.status === "failed") this.#owed.owe("fallback", reported, "session", "failed");
+    }
   }
 
   /**
    * The violations each of `files`' edits reports (`editViolations`), and the rules' failures. A run that passed a
-   * budget, or did not start within its wait, leaves each rule a coverage gap, which fails no audit by itself.
+   * budget leaves each rule a coverage gap, which fails no audit by itself; a run that did not start within its wait
+   * (`waited`) never closes as completed.
    */
   #results(flight: Flight, files: readonly Gathered[], outcome: RrRunOutcome | RrWaited): AuditResult & Pick<Required<AuditResult>, "violations" | "failures"> {
     if (outcome.status !== "completed") {
       const failures = [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)];
-      return { status: failures.every(isCoverageGap) ? "completed" : "failed", violations: [], failures };
+      const status = outcome.status === "waited" ? "failed" : failures.every(isCoverageGap) ? "completed" : "failed";
+      return { status, violations: [], failures };
     }
     const nested = this.#host.nestedCheckouts();
     const found = rrViolations(outcome.findings, flight.rules, path => !insideAny(nested, path));

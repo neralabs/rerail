@@ -14,6 +14,7 @@ import { RerailEditChecks } from "./rr-edit-checks.js";
 import { editRunTiming, type Gathered, RerailEditRuns } from "./rr-edit-runs.js";
 import { RerailLocalChecks } from "./rr-local-checks.js";
 import { LOCAL_POOL, type RrLocalPool } from "./rr-local-pool.js";
+import { RerailOwedChecks } from "./rr-owed-checks.js";
 import { type RrRunTiming, RrRunQueue, rrRunQueue } from "./rr-run-queue.js";
 import { RrRunSlots } from "./rr-run-slots.js";
 import { budgetStopNote } from "./rr-violations.js";
@@ -72,6 +73,8 @@ const OPEN_WAIT_MS = 5_000;
 
 export class CheckoutRerailRuns {
   readonly #host: CheckoutRerailHost;
+  readonly #owed: RerailOwedChecks;
+  readonly #unsubWorkerFree: (() => void) | undefined;
   readonly #session: CheckoutRrSession;
   readonly #localPool: RrLocalPool;
   readonly #local: RerailLocalChecks;
@@ -93,12 +96,14 @@ export class CheckoutRerailRuns {
     const localRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal === true);
     const crossRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal !== true);
     const catalogRevision = (): string => host.catalog.status.version;
+    this.#owed = new RerailOwedChecks(host.workspaceRoot);
     this.#localPool = localPool;
     this.#localPool.hold();
-    this.#local = new RerailLocalChecks({ ...host, rules: localRules, catalogRevision, pool: this.#localPool });
-    this.#edits = new RerailEditRuns({ ...host, rules: crossRules, catalogRevision, queue: editQueue(host.workspaceRoot) });
+    this.#local = new RerailLocalChecks({ ...host, rules: localRules, catalogRevision, pool: this.#localPool, owed: this.#owed });
+    this.#edits = new RerailEditRuns({ ...host, rules: crossRules, catalogRevision, queue: editQueue(host.workspaceRoot), owed: this.#owed });
     this.#session = holdCheckoutRrSession(host.workspaceRoot);
-    this.#checks = new RerailEditChecks({ ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files) });
+    this.#checks = new RerailEditChecks({ ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files), owed: this.#owed });
+    this.#unsubWorkerFree = this.#localPool.onWorkerFree?.(() => this.#owed.wake("local"));
   }
 
   /**
@@ -218,6 +223,7 @@ export class CheckoutRerailRuns {
    */
   rulesChanged(): void {
     this.#edits.rulesChanged();
+    this.#owed.wakeAll();
     const changed = this.#warmed !== undefined;
     const warmed = this.#warm();
     if (!changed || warmed === undefined) return;
@@ -255,10 +261,10 @@ export class CheckoutRerailRuns {
     return local === undefined ? { cross } : { cross, local };
   }
 
-  /** The agent's turn ended: a run after edits waiting for quiet starts now, and deferred local edits retry if disk matches. */
+  /** The agent's turn ended: a run after edits waiting for quiet starts now, and owed edits recheck without stalling turn end. */
   turnEnded(): void {
     this.#edits.turnEnded();
-    const retried = this.#local.turnEnded();
+    const retried = this.#owed.recheckAtTurnEnd();
     if (retried !== undefined) this.#leaveUnwaited(retried, true);
   }
 
@@ -322,6 +328,8 @@ export class CheckoutRerailRuns {
    * that child has exited.
    */
   async close(): Promise<void> {
+    this.#unsubWorkerFree?.();
+    this.#owed.close();
     this.#local.close();
     this.#checks.close();
     this.#edits.close();
