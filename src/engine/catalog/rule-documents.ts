@@ -8,6 +8,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, opendirSync, re
 import { join } from "node:path";
 import { openNoFollowSync } from "../no-follow.js";
 import { compareDeterministicStrings } from "../stable-json.js";
+import type { FolderEntries, RuleFileReads } from "./watch/rule-file-reads.js";
 import { parseJsonWithoutDuplicateKeys } from "../json-duplicate-keys.js";
 import { codeRuleSchema, CODE_RULE_FORMAT } from "../code-rule/code-rule-schema.js";
 import { conversationRuleSchema, reportedIssue } from "./rule-schema.js";
@@ -146,6 +147,22 @@ export function listRulesFolder(path: string, budget: EntryBudget): Dirent[] | u
     folder.closeSync();
   }
   return entries.sort((left, right) => compareDeterministicStrings(left.name, right.name));
+}
+
+/**
+ * {@link listRulesFolder} through a freshness check's `reads`: the listing is kept while the daemon's watch reports no
+ * change in the folder. It lists one budget's worth and more, and counts what it lists against `budget`.
+ */
+export function listRulesFolderThrough(reads: RuleFileReads, path: string, budget: EntryBudget): Dirent[] | undefined {
+  let listed: FolderEntries;
+  try {
+    listed = reads.list(path, MAX_RULES_FOLDER_ENTRIES + 1);
+  } catch {
+    return undefined;
+  }
+  budget.left -= listed.entries.length;
+  if (budget.left < 0 || listed.more) throw new TooManyRuleEntriesError();
+  return [...listed.entries].sort((left, right) => compareDeterministicStrings(left.name, right.name));
 }
 
 /** The lstat of `path`, or undefined when nothing is there. */
