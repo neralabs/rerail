@@ -1594,11 +1594,47 @@ fn owned_by(own: &Path, path: &Path) -> bool {
     first.len() > name.len() && first.starts_with(name) && matches!(first[name.len()], b'.' | b'-')
 }
 
-/// SQLite compares text, not path components. Give a name from the journal or Git the same separators as a
-/// native walk before binding it as a key, whether for a write, a lookup or a delete. Unix backslashes are data.
+/// SQLite compares text. Write the components `Path` compares in memory, including `..`: cancelling it against
+/// the preceding name would change the path through a symlink. Only the drive letter ignores case.
 fn store_path(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    if cfg!(windows) && text.contains('/') { text.replace('/', "\\") } else { text.into_owned() }
+    path_key(path, std::path::MAIN_SEPARATOR)
+}
+
+fn path_key(path: &Path, sep: char) -> String {
+    use std::path::Component;
+    let mut key = String::with_capacity(path.as_os_str().len());
+    let mut between = false;
+    for part in path.components() {
+        match part {
+            Component::Prefix(p) => key.push_str(&prefix_key(&p)),
+            Component::RootDir => key.push(sep),
+            _ => {
+                if between {
+                    key.push(sep);
+                }
+                key.push_str(&part.as_os_str().to_string_lossy());
+                between = true;
+            }
+        }
+    }
+    if sep == '\\' {
+        uppercase_drive(&mut key);
+    }
+    key
+}
+
+/// Only Windows parses prefixes. A verbatim name can contain literal slashes.
+fn prefix_key<'a>(prefix: &'a std::path::PrefixComponent<'_>) -> std::borrow::Cow<'a, str> {
+    let text = prefix.as_os_str().to_string_lossy();
+    if prefix.kind().is_verbatim() || !text.contains('/') { text } else { text.replace('/', "\\").into() }
+}
+
+fn uppercase_drive(key: &mut str) {
+    match key.as_bytes() {
+        [b'a'..=b'z', b':', ..] => key[..1].make_ascii_uppercase(),
+        [b'\\', b'\\', b'?', b'\\', b'a'..=b'z', b':', ..] => key[4..5].make_ascii_uppercase(),
+        _ => {}
+    }
 }
 
 fn canonical_key(path: &Path) -> String {
@@ -1607,7 +1643,7 @@ fn canonical_key(path: &Path) -> String {
 
 /// Only a Git file list names a path among the run records asked by key. Other keys and payloads are opaque.
 fn record_key(key: &str) -> std::borrow::Cow<'_, str> {
-    if cfg!(windows) && let Some(root) = key.strip_prefix("git-files:") {
+    if let Some(root) = key.strip_prefix("git-files:") {
         return format!("git-files:{}", store_path(Path::new(root))).into();
     }
     key.into()
@@ -2661,6 +2697,50 @@ mod tests {
         assert_eq!(next.digest(&file), None);
         assert_eq!(next.canonical(&file), None);
         assert!(next.listing(&pkg).unwrap().is_empty());
+    }
+
+    /// After a gap in the journal, the next run trusts the answers checked under the new cursor.
+    #[test]
+    fn rechecking_another_spelling_replaces_the_answer_the_next_run_trusts() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let mut drive = base.join("drive").to_str().unwrap().to_owned();
+        if cfg!(windows) {
+            drive[..1].make_ascii_lowercase();
+        }
+        let volume = *b"rerail-watchman\0";
+        let sep = std::path::MAIN_SEPARATOR;
+        let double = PathBuf::from(format!("{}{sep}{sep}double", base.display()));
+        for alias in [PathBuf::from(drive), base.join(".").join("dot"), double, base.join("end").join("")] {
+            let root = base.join(alias.file_name().unwrap());
+            let store = root.with_extension("p0.files");
+            std::fs::create_dir(&root).unwrap();
+            let file = root.join("b.py");
+            std::fs::write(&file, "old").unwrap();
+            let mut first = Observer::open(Some(&store));
+            first.digest(&file).unwrap();
+            first.listing(&root).unwrap();
+            first.flush();
+            drop(first);
+
+            std::fs::write(&file, "edited").unwrap();
+            std::fs::write(root.join("a.py"), "").unwrap();
+            let mut changed = Observer::open(Some(&store));
+            changed.preload(&root);
+            changed.roots.push(Root { path: root.clone(), real: root.clone(), asked: 0, trusted: false, cursor: None, pending: Some((Some(volume), "c:1:2".into())), checked: Default::default(), resolved: Default::default() });
+            changed.digest(&alias.join("b.py")).unwrap();
+            changed.listing(&alias).unwrap();
+            changed.flush();
+            drop(changed);
+
+            let mut next = Observer::open(Some(&store));
+            let cursor = next.db.as_ref().unwrap().stored[&cursor_key(&root, volume)].clone();
+            assert_eq!(cursor, "c:1:2");
+            next.roots.push(Root { path: root.clone(), real: root.clone(), asked: 0, trusted: true, cursor: Some(cursor), pending: None, checked: Default::default(), resolved: Default::default() });
+            assert_eq!(next.digest(&file), Some(Sha256::digest(b"edited").into()), "{alias:?}");
+            assert_eq!(next.listing(&root).unwrap().as_slice(), &[("a.py".into(), false), ("b.py".into(), false)], "{alias:?}");
+            assert_eq!(next.counts.trusted, 2, "both answers came from the store");
+        }
     }
 
     /// Older observers kept each spelling separately and could advance a cursor past a missed delete.
