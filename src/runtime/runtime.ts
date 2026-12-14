@@ -4291,6 +4291,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state.codeRuleBridge?.updateSettings(settings);
     if (state.auditRequestWork !== undefined) return;
     if (version !== undefined) state.controlsVersion = version;
+    if (state.codeRuleOpening === true) {
+      state.controlsVersion = undefined;
+      return;
+    }
+    if (!this.#controls.hasQueuedRequest(sessionId)) return;
     const work = this.#runAuditRequests(sessionId);
     state.auditRequestWork = work;
     void work.catch((error: unknown) => {

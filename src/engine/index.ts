@@ -38,7 +38,16 @@ export {
   LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
 } from "./audit/audit.js";
 export { loadPackRuleDocuments } from "./catalog/rule-documents.js";
-export { INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, notRunReason, readRuleCatalog } from "./catalog/rule-catalog.js";
+export {
+  INSTALLED_PACKS_DIR,
+  installedPackDirectories,
+  installedPacksPrefix,
+  loadRuleCatalog,
+  notRunReason,
+  readRuleCatalog,
+  watchInstalledRuleCatalog,
+} from "./catalog/rule-catalog.js";
+export type { TreeNotice, TreeWatch } from "./code-rule/tree-watch.js";
 export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
 export { RULE_PACK_LIST } from "./catalog/pack-list.generated.js";
 export { ConversationRuleRegistry } from "./catalog/registry.js";

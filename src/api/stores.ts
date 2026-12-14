@@ -8,13 +8,13 @@ import { onRecordsWritten, openRecordWriter, type RecordWrite, type RecordWriter
 import { SqliteAuditReader } from "../engine/audit/audit-store.js";
 import { SqlitePresentationPreferenceStore } from "../runtime/presentation-preference-store.js";
 import type { RuleCatalog, CheckoutContext, RepositoryStartState } from "../engine/catalog/repository-model.js";
-import { createCheckoutResolver } from "../engine/catalog/repository-registry.js";
+import { checkoutAcceptance, createCheckoutResolver, resolverPlaced, stillPlaces, type KeptLocation } from "../engine/catalog/repository-registry.js";
 import { workspaceStartState, startStateReader } from "../runtime/repository-start.js";
 import { SqliteAuditControlStore } from "../engine/audit/audit-control.js";
 import { SqliteSessionReader, SqliteSessionStore } from "../runtime/session-store.js";
-import type { CodingAgentState } from "../engine/adapter-contract.js";
+import type { CodingAgentState, RerailHost } from "../engine/adapter-contract.js";
 import { createMergeAssistService, type MergeAssistRuntime, type MergeAssistService } from "../runtime/merge-assist/service.js";
-import type { RerailApiStores } from "./operation.js";
+import type { RepositoryPresentation, RerailApiStores } from "./operation.js";
 import type { PublishedRulePackReader } from "../engine/catalog/rule-packs.js";
 import { databaseChangeFeed, type ChangeFeed, type ChangeFeedOptions } from "./change-feed.js";
 import type { presentationDaemonSchema } from "./session-contracts.js";
@@ -53,7 +53,14 @@ export class DatabaseApiStores implements RerailApiStores {
   #database: RerailDatabase | undefined;
   /** {@link dataVersion}'s statement on its own connection (`#versionReader`), once asked for. */
   #dataVersion: { get(): number | undefined } | undefined;
+  #presentationTablesVersion: { get(): string | undefined } | undefined;
   #versionReader: RerailDatabase | undefined;
+  readonly #presentationCache = new Map<string, {
+    dataVersion: string;
+    readonly tablesVersion: string;
+    readonly kept: KeptLocation;
+    readonly value: RepositoryPresentation;
+  }>();
   #startStates: ((workspace: string, spelling?: string) => RepositoryStartState) | undefined;
   #checkouts: ((workspace: string) => CheckoutContext | undefined) | undefined;
   #mergeAssist: MergeAssistService | undefined;
@@ -218,11 +225,58 @@ export class DatabaseApiStores implements RerailApiStores {
     return this.#startStates(workspace, spelling);
   }
 
+  repositoryPresentation(repository: string, host: RerailHost, spelling?: string): RepositoryPresentation | undefined {
+    // Do not create the database on a passive presentation read.
+    if (!existsSync(this.#path)) return undefined;
+    const dataVersion = this.dataVersion();
+    const key = `${repository}\0${host}\0${spelling ?? ""}`;
+    const cached = this.#presentationCache.get(key);
+    const tablesVersionStmt = this.#presentationTablesVersionStmt();
+    if (cached !== undefined && stillPlaces(cached.kept)) {
+      if (cached.dataVersion === dataVersion) return cached.value;
+      const tablesVersion = tablesVersionStmt.get();
+      if (tablesVersion !== undefined && cached.tablesVersion === tablesVersion) {
+        cached.dataVersion = dataVersion;
+        return cached.value;
+      }
+    }
+    const tablesVersion = tablesVersionStmt.get();
+    const presence = this.preferences().effective(repository, host);
+    const repositoryState = this.repositoryState(repository, spelling);
+    const checkout = this.checkouts()(repository);
+    const scope = checkout === undefined ? null : { repositoryKey: checkout.repositoryKey, checkoutPath: checkout.checkoutPath };
+    const unaccepted = checkout !== undefined && repositoryState === "not-set-up" && checkoutAcceptance(this.database(), checkout) === "unaccepted"
+      ? { accepted: false as const }
+      : {};
+    const value: RepositoryPresentation = { presence, repositoryState, scope, ...unaccepted };
+    const kept = resolverPlaced(this.checkouts(), repository);
+    if (tablesVersion !== undefined && kept !== undefined && kept.remote === undefined) {
+      this.#presentationCache.set(key, { dataVersion, tablesVersion, kept, value });
+      if (this.#presentationCache.size > 64) {
+        const oldest = this.#presentationCache.keys().next().value;
+        if (oldest !== undefined) this.#presentationCache.delete(oldest);
+      }
+    } else {
+      this.#presentationCache.delete(key);
+    }
+    return value;
+  }
+
+  #presentationTablesVersionStmt(): { get(): string | undefined } {
+    this.#presentationTablesVersion ??= this.#versionConnection().$client.prepare<[], string>(
+      "SELECT COALESCE((SELECT json_group_array(json_array(repository_key, aliases_json, started, configured_at)) FROM repositories), '') "
+      + "|| '|' || COALESCE((SELECT json_group_array(json_array(checkout_path, repository_key, started, accepted, clone_id)) FROM checkouts), '') "
+      + "|| '|' || COALESCE((SELECT json_group_array(json_array(repository, host, presence)) FROM presentation_preferences), '')",
+    ).pluck();
+    return this.#presentationTablesVersion;
+  }
+
   close(): void {
     // Its hook commands get SIGTERM, its passes end at their next Git read, and its late answers record nothing, before
     // the database closes under them: a stop with no wait does all that in its call.
     void this.#ownMergeAssist?.stop(0);
     this.#closing.abort();
+    this.#presentationCache.clear();
     this.#records?.close();
     this.#stopConflicts?.();
     this.#stopRecords?.();

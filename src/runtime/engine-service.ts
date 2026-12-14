@@ -31,6 +31,7 @@ import {
   type EngineRuntimeConfiguration,
 } from "./daemon/engine-client.js";
 import { defaultRerailDatabasePath, failWhileWriteLocked, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
+import { watchInstalledRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isBusy } from "../engine/storage/sqlite-wal.js";
 import { waitForWriteLock } from "../engine/storage/write-lock-wait.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
@@ -1546,8 +1547,16 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     gitIgnoreMatchers: new GitIgnoreMatchers(),
     timingLog: options.timingLog,
   };
+  // Watch installed `.rerail` pack directories so per-event catalog checks skip statSync when unchanged.
+  const stopCatalogWatch = watchInstalledRuleCatalog(options.untakenEvents?.home);
   // Walks a caller gave are the caller's to close.
-  const closeWalks = options.worktreeWalks === undefined ? () => routing.worktreeWalks.close() : () => undefined;
+  const closeWalks = (): void => {
+    try {
+      stopCatalogWatch();
+    } finally {
+      if (options.worktreeWalks === undefined) routing.worktreeWalks.close();
+    }
+  };
   const untaken = untakenTaker(options, async (request, caller) => await routeEngineEvent(request, options, routing, caller));
   // Hooks skip a daemon an event still waits for, so a change notice of the folder lost on its way (the system dropped
   // it, or it came while the watch followed the folder again) would leave every later event waiting with no pass.

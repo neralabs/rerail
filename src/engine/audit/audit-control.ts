@@ -340,7 +340,21 @@ function writerEnded(owner: OwnedOpenSession, live: (processId: number) => boole
 export class SqliteAuditControlStore {
   readonly path: string;
   readonly #database: RerailDatabase;
-  constructor(databasePath: string, database?: RerailDatabase) { this.path = databasePath; this.#database = database ?? openRerailDatabase(databasePath); }
+  readonly #dataVersionStmt: { get(): number | undefined };
+  readonly #settingsByWorkspaceStmt: { get(workspaceRoot: string): SettingsRow | undefined };
+  readonly #hasQueuedStmt: { get(sessionId: string): number | undefined };
+
+  constructor(databasePath: string, database?: RerailDatabase) {
+    this.path = databasePath;
+    this.#database = database ?? openRerailDatabase(databasePath);
+    this.#dataVersionStmt = this.#database.$client.prepare<[], number>("PRAGMA data_version").pluck();
+    this.#settingsByWorkspaceStmt = this.#database.$client.prepare<[string], SettingsRow>(
+      "SELECT workspace_root AS workspaceRoot, settings_json AS settings, updated_at AS updatedAt FROM audit_settings WHERE workspace_root = ?",
+    );
+    this.#hasQueuedStmt = this.#database.$client.prepare<[string], number>(
+      "SELECT 1 FROM audit_requests WHERE session_id = ? AND status = 'queued' LIMIT 1",
+    ).pluck();
+  }
 
   /**
    * `work` in one transaction, which no lock wait of this thread's takes the lock during (`apartFromLockWaits`): each
@@ -356,7 +370,9 @@ export class SqliteAuditControlStore {
    * database, and stays put otherwise, so a poller can tell that nothing it reads here changed without reading it.
    */
   dataVersion(): number {
-    return z.number().int().parse(this.#database.$client.pragma("data_version", { simple: true }));
+    const version = this.#dataVersionStmt.get();
+    if (typeof version !== "number" || !Number.isInteger(version)) throw new Error("SQLite PRAGMA data_version did not return an integer");
+    return version;
   }
 
   /**
@@ -419,7 +435,10 @@ export class SqliteAuditControlStore {
    */
   #settingsRow(workspaceRoot: string, spelt: SpeltFolder, database = this.#database): SettingsRow | undefined {
     const earlier = this.#earlierKey(workspaceRoot, spelt.cwd);
-    if (earlier === workspaceRoot) return database.select(SETTINGS_COLUMNS).from(auditSettings).where(eq(auditSettings.workspaceRoot, workspaceRoot)).get();
+    if (earlier === workspaceRoot) {
+      if (database === this.#database) return this.#settingsByWorkspaceStmt.get(workspaceRoot);
+      return database.select(SETTINGS_COLUMNS).from(auditSettings).where(eq(auditSettings.workspaceRoot, workspaceRoot)).get();
+    }
     const rows = this.#underEither(database).all({ stored: workspaceRoot, earlier });
     return rows.find(row => row.workspaceRoot === workspaceRoot) ?? rows.find(row => this.#savedHere(row, spelt));
   }
@@ -812,8 +831,7 @@ export class SqliteAuditControlStore {
   }
   /** Whether a scan request for the session waits in its queue, not yet claimed. */
   hasQueuedRequest(sessionId: string): boolean {
-    return this.#database.select({ id: auditRequests.id }).from(auditRequests)
-      .where(and(eq(auditRequests.sessionId, sessionId), eq(auditRequests.status, "queued"))).limit(1).get() !== undefined;
+    return this.#hasQueuedStmt.get(sessionId) !== undefined;
   }
   /** The session's scan requests, oldest first, without those whose stored text does not read (`#readRequest`). */
   listAuditRequests(sessionId: string): AuditRequest[] {
@@ -839,6 +857,7 @@ export class SqliteAuditControlStore {
   }
   /** Atomically claims one queued request for the owning live runtime. */
   claim(sessionId: string, claim: PolicyOwnerClaim): AuditRequest | undefined {
+    if (!this.hasQueuedRequest(sessionId)) return undefined;
     return this.#transactionApart(() => {
       const owner = this.#owner(sessionId);
       if (owner?.active !== true || owner.token !== claim.token || owner.processId !== process.pid) return undefined;

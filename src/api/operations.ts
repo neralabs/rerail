@@ -720,6 +720,11 @@ export const operations: readonly Operation[] = [
     }).strict(),
     output: presentationResponseSchema,
     handler: (stores, input, caller) => {
+      if (caller.kind !== "agent" && input.sessionId === undefined) {
+        const spelling = typeof input.spelling === "string" && isAbsolute(input.spelling) ? input.spelling : undefined;
+        const cached = stores.repositoryPresentation?.(input.repository, input.host, spelling);
+        if (cached !== undefined) return cached;
+      }
       let session = input.sessionId === undefined ? null : sessionResponse(stores, caller, input.sessionId);
       let repository = input.repository;
       // A coding agent asks about presence where it works: its repository, or a checkout inside its own that what Rerail

@@ -327,13 +327,18 @@ export class RepositoryStartWatch {
   readonly #workspace: string;
   readonly #resolveCheckout: (workspace: string) => CheckoutContext | undefined;
   readonly #versionStmt: { get(): number | undefined };
-  #cached: { readonly version: number; readonly started: boolean; readonly kept: KeptLocation } | undefined;
+  readonly #tablesVersionStmt: { get(): string | undefined };
+  #cached: { dataVersion: number; readonly tablesVersion: string; readonly started: boolean; readonly kept: KeptLocation } | undefined;
 
   constructor(databasePath: string, workspace: string) {
     this.#workspace = workspace;
     this.#database = openRerailDatabase(databasePath, { readonly: true });
     this.#resolveCheckout = createCheckoutResolver(this.#database);
     this.#versionStmt = this.#database.$client.prepare<[], number>("PRAGMA data_version").pluck();
+    this.#tablesVersionStmt = this.#database.$client.prepare<[], string>(
+      "SELECT COALESCE((SELECT json_group_array(json_array(repository_key, aliases_json, started, configured_at)) FROM repositories), '') "
+      + "|| '|' || COALESCE((SELECT json_group_array(json_array(checkout_path, repository_key, started, accepted, clone_id)) FROM checkouts), '')",
+    ).pluck();
   }
 
   /**
@@ -346,14 +351,22 @@ export class RepositoryStartWatch {
   }
 
   started(): boolean {
-    const version = this.#versionStmt.get();
+    const dataVersion = this.#versionStmt.get();
     const cached = this.#cached;
-    if (cached !== undefined && version !== undefined && cached.version === version && stillPlaces(cached.kept)) {
-      return cached.started;
+    if (cached !== undefined && dataVersion !== undefined && stillPlaces(cached.kept)) {
+      if (cached.dataVersion === dataVersion) return cached.started;
+      const tablesVersion = this.#tablesVersionStmt.get();
+      if (tablesVersion !== undefined && cached.tablesVersion === tablesVersion) {
+        cached.dataVersion = dataVersion;
+        return cached.started;
+      }
     }
+    const tablesVersion = this.#tablesVersionStmt.get();
     const started = checkoutStatus(this.#database, this.checkout()).started;
     const kept = resolverPlaced(this.#resolveCheckout, this.#workspace);
-    this.#cached = version === undefined || kept === undefined ? undefined : { version, started, kept };
+    this.#cached = dataVersion === undefined || tablesVersion === undefined || kept === undefined || kept.remote !== undefined
+      ? undefined
+      : { dataVersion, tablesVersion, started, kept };
     return started;
   }
 

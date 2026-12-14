@@ -9,7 +9,8 @@ import type { RerailDatabase } from "../engine/storage/database.js";
 import type { AuditReader } from "../engine/audit/audit-store.js";
 import type { SqlitePresentationPreferenceStore } from "../runtime/presentation-preference-store.js";
 import type { ApiCaller, RuleCatalog, CheckoutContext, RepositoryStartState } from "../engine/catalog/repository-model.js";
-import type { CodingAgentState } from "../engine/adapter-contract.js";
+import type { CodingAgentState, RerailHost } from "../engine/adapter-contract.js";
+import type { PresentationPresence } from "../engine/storage/presentation-presence.js";
 import type { PublishedRulePackReader } from "../engine/catalog/rule-packs.js";
 import type { SqliteAuditControlStore } from "../engine/audit/audit-control.js";
 import type { SqliteSessionReader, SqliteSessionStore } from "../runtime/session-store.js";
@@ -18,6 +19,14 @@ import type { MergeAssistService } from "../runtime/merge-assist/service.js";
 import type { ChangeFeed } from "./change-feed.js";
 import { InvalidCursorError } from "../engine/storage/page-cursor.js";
 import { experimentEnabled, experimentOffMessage, experimentVariable, type ExperimentalFeature } from "../engine/experimental-features.js";
+
+/** Repository-level answer to `presentation_get` when no session is requested. */
+export interface RepositoryPresentation {
+  readonly presence: PresentationPresence;
+  readonly repositoryState: RepositoryStartState;
+  readonly scope: { readonly repositoryKey: string; readonly checkoutPath: string } | null;
+  readonly accepted?: false;
+}
 
 export interface RerailApiStores {
   /** Read-only view; tolerates a database that does not exist yet. */
@@ -64,6 +73,11 @@ export interface RerailApiStores {
    * `spelling`, the folder as a Windows host spelt it, also what Rerail 0.1.4 saved under it.
    */
   repositoryState(workspace: string, spelling?: string): RepositoryStartState;
+  /**
+   * Cached repository-level presentation (`presence`, `repositoryState`, `scope`, `accepted`) for non-agent
+   * `presentation_get` without `sessionId`; undefined when the database does not exist yet or the store cannot cache.
+   */
+  repositoryPresentation?(repository: string, host: RerailHost, spelling?: string): RepositoryPresentation | undefined;
   /** `http://host:port` of the dashboard. */
   dashboardOrigin(): string;
   health(): z.infer<typeof presentationDaemonSchema>;
