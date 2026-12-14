@@ -47,20 +47,22 @@ describe("engine service answers a hook no longer waits for", () => {
     expect(await service.deliveriesOf(STEER)).toBe(1);
   });
 
-  it("keeps a steer for the session's next hook when the daemon writes the answer before it has read the hook's close", async ({ task }) => {
+  it("keeps a steer for the session's next hook when the daemon writes the answer before it has read the hook's close", async () => {
     const service = await checkingService();
-    const responses = serverResponses(2);
+    const responses = serverResponses(1);
     const stop = hook(service.socketPath, turnEnd("stop-1", service.root));
     await service.checking;
-    // The session's next hook asks meanwhile and waits behind the turn's end, as a hook does on a busy daemon.
-    const next = ingestEngineEvent(service.engine, prompt("prompt-2"));
-    const [answer, queued] = await responses;
-    await vi.waitFor(() => expect(queued?.req.readableEnded).toBe(true), { timeout: task.timeout, interval: 10 });
-    await new Promise<void>(done => setImmediate(done));
-    // The hook goes as its answer is written, before the daemon can read its close: the write is refused.
-    atItsAnswer(answer, stop.destroy);
+    const [answer] = await responses;
+    // The hook goes as its answer is written, before the daemon can read its close: the write is refused, and a next
+    // hook arriving right then still receives the returned steer once Phase 3 gives it back.
+    let next: Promise<readonly AdapterDelivery[]> | undefined;
+    atItsAnswer(answer, () => {
+      stop.destroy();
+      next = ingestEngineEvent(service.engine, prompt("prompt-2"));
+    });
     service.finishCheck();
-    expect(contents(await next)).toEqual([STEER]);
+    await stop.closed;
+    expect(contents(await next!)).toEqual([STEER]);
     expect(await ingestEngineEvent(service.engine, prompt("prompt-3"))).toEqual([]);
   });
 

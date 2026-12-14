@@ -3551,13 +3551,15 @@ export class CodeRuleBridge {
   }
 
   /**
-   * A failed command may still have written files, so command results reconcile regardless of `failed`. With
-   * `rewindable` the call's own captures are kept for `rewind` until `release`. `reported` is what the tool's result
-   * says the files it wrote held before (`ReportedPreimage`): each file's edit is read against the entry for it where
-   * the call's own capture already holds the write, as it does when the call reached Rerail only after the tool ran.
-   * Such an edit is never rolled back (`RewindableEdit`), so a rewind of it leaves the file as it is.
+   * Begins finishing a tool call in the session's ordered lane: closes its tool-call window and provenance claim, and
+   * for an edit reads the written files and queues their audit before a later call can overwrite them. For a command,
+   * returns a `complete` callback that runs the directory walk outside the session's lane.
    */
-  async finish(toolCallId: string, failed = false, options: FinishOptions = {}): Promise<readonly CodeRuleResponse[]> {
+  async beginFinish(
+    toolCallId: string,
+    failed = false,
+    options: FinishOptions = {},
+  ): Promise<{ readonly responses: readonly CodeRuleResponse[]; readonly complete?: () => Promise<readonly CodeRuleResponse[]> }> {
     const discovery = this.#requireDiscovery();
     const at = await this.#toolCallClock();
     // A command left running in the background goes on after its result: it ends at `backgroundEnded`.
@@ -3566,11 +3568,28 @@ export class CodeRuleBridge {
       this.#finishClaim(toolCallId, at, options.interrupted === true ? "interrupted" : failed ? "failed" : "ok");
     }
     if (this.#commands.delete(toolCallId)) {
-      const responses = await this.#reconcile(discovery);
-      await this.#noteIgnoreRules([]);
-      return responses;
+      return {
+        responses: [],
+        complete: async () => {
+          const responses = await this.#reconcile(discovery);
+          await this.#noteIgnoreRules([]);
+          return responses;
+        },
+      };
     }
-    return await this.#enqueue(async () => await this.#finishEdit(discovery, toolCallId, failed, options));
+    return { responses: await this.#enqueue(async () => await this.#finishEdit(discovery, toolCallId, failed, options)) };
+  }
+
+  /**
+   * A failed command may still have written files, so command results reconcile regardless of `failed`. With
+   * `rewindable` the call's own captures are kept for `rewind` until `release`. `reported` is what the tool's result
+   * says the files it wrote held before (`ReportedPreimage`): each file's edit is read against the entry for it where
+   * the call's own capture already holds the write, as it does when the call reached Rerail only after the tool ran.
+   * Such an edit is never rolled back (`RewindableEdit`), so a rewind of it leaves the file as it is.
+   */
+  async finish(toolCallId: string, failed = false, options: FinishOptions = {}): Promise<readonly CodeRuleResponse[]> {
+    const started = await this.beginFinish(toolCallId, failed, options);
+    return started.complete === undefined ? started.responses : await started.complete();
   }
 
   /** The queued part of `finish` for a call that edits files: its edits read against their preimages and audited. */
@@ -3845,21 +3864,36 @@ export class CodeRuleBridge {
   }
 
   /**
-   * Resolves after every requested walk has run, so the checkpoint's violations are delivered with this boundary; a walk
-   * that outlasts the boundary's wait is reported pending, and what it finds reaches a later boundary.
+   * Closes open non-background tool windows and claims for `checkpoint` in the session's ordered lane, then returns a
+   * `complete` callback that runs the discovery walk outside the lane so later events do not wait behind it and are
+   * never closed by this checkpoint's `finishAll`.
    */
-  async checkpoint(checkpoint: Extract<CodeRuleCheckpoint, "turn" | "final">): Promise<CodeRuleResponse> {
+  async beginCheckpoint(
+    checkpoint: Extract<CodeRuleCheckpoint, "turn" | "final">,
+  ): Promise<{ readonly complete: () => Promise<CodeRuleResponse> }> {
     const discovery = this.#requireDiscovery();
     const at = await this.#toolCallClock();
     if (discovery.toolCalls.finishAll(at, this.#callPrefix, new Set([...this.#background].map(id => this.#callKey(id))))) this.#callsEndedAt = at;
     // A call still open at the turn's end was interrupted: its result never checked it, so it names no write.
     this.#interruptClaims(at, this.#background);
-    await this.#awaitDiscovery(discovery, checkpoint, checkpoint);
-    await this.#noteIgnoreRules([]);
-    // Once the edits queued so far reached the auditor, runs waiting for their checkout to go quiet start now.
-    void this.#queue.then(() => this.#auditor.turnEnded?.());
-    this.#assertDiscovery(discovery);
-    return this.#discoveryResponse(discovery, checkpoint);
+    return {
+      complete: async () => {
+        await this.#awaitDiscovery(discovery, checkpoint, checkpoint);
+        await this.#noteIgnoreRules([]);
+        // Once the edits queued so far reached the auditor, runs waiting for their checkout to go quiet start now.
+        void this.#queue.then(() => this.#auditor.turnEnded?.());
+        this.#assertDiscovery(discovery);
+        return this.#discoveryResponse(discovery, checkpoint);
+      },
+    };
+  }
+
+  /**
+   * Resolves after every requested walk has run, so the checkpoint's violations are delivered with this boundary; a walk
+   * that outlasts the boundary's wait is reported pending, and what it finds reaches a later boundary.
+   */
+  async checkpoint(checkpoint: Extract<CodeRuleCheckpoint, "turn" | "final">): Promise<CodeRuleResponse> {
+    return await (await this.beginCheckpoint(checkpoint)).complete();
   }
 
   /**

@@ -576,19 +576,37 @@ async function routeEngineEvent(
     // The event's work holds its runtime until it has ended: nothing closes it for want of use meanwhile, under an end
     // too, which notes no use.
     const release = state.kept.claim(runtimeKey);
-    const queued = waits?.begin("earlier-events");
-    const execution = state.lanes.run(lane, async () => {
-      queued?.();
-      // Every event, not only a start: a session whose start was lost still uses this runtime until it ends.
-      if (event.kind !== "session-end") noteSessionUse(state, sessionId, runtimeKey, (options.now ?? Date.now)());
-      const deliveries = await runtime.ingest(event, { signal, observedAt, waits });
+    const answerInLane = async (deliveries: readonly AdapterDelivery[]): Promise<RoutedEvent> => {
       // Read in the session's lane, so the facts are this event's and not those of the session's next one.
       const routed = { deliveries, facts: readFacts === undefined ? undefined : guardedFacts(() => readFacts(runtime, deliveries)) };
       // A hook past its own limit has closed its connection: the steers its answer took go to the session's next
       // answer.
       if (answer !== undefined) await keepUnheard(answer(routed), () => runtime.returnUndelivered(sessionId, deliveries));
       return routed;
-    });
+    };
+    let routed: RoutedEvent | undefined;
+    let notedUse = false;
+    // Run slow walks, edit checks, and Merge Assist waits outside the session lane so later events of this session
+    // can answer immediately without queueing behind this event's wait, while still entering through runtime.ingest.
+    const runInLane = <T>(work: () => Promise<T>): Promise<T> => {
+      const queued = waits?.begin("earlier-events");
+      return state.lanes.run(lane, async () => {
+        queued?.();
+        if (!notedUse) {
+          notedUse = true;
+          // Every event, not only a start: a session whose start was lost still uses this runtime until it ends.
+          if (event.kind !== "session-end") noteSessionUse(state, sessionId, runtimeKey, (options.now ?? Date.now)());
+        }
+        return await work();
+      });
+    };
+    const onDeliveries = async (deliveries: readonly AdapterDelivery[]): Promise<void> => {
+      routed = await answerInLane(deliveries);
+    };
+    const execution = (async (): Promise<RoutedEvent> => {
+      const deliveries = await runtime.ingest(event, { signal, observedAt, waits, runInLane, onDeliveries });
+      return routed ?? await runInLane(() => answerInLane(deliveries));
+    })();
     void execution.then(release, release);
     track(state, execution);
     return await execution;

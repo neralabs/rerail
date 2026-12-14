@@ -853,6 +853,8 @@ interface ResultWindow {
   /** The subagent that made the call; absent for the session's own agent. Only that agent's steer rides the result. */
   readonly agentId?: string | undefined;
   readonly steers: Promise<void>[];
+  /** Aborts when the result's caller stops waiting, so a later boundary may take any steer reserved for it. */
+  readonly signal?: AbortSignal | undefined;
 }
 
 /**
@@ -940,8 +942,14 @@ interface RuntimeSessionState {
   pendingSteers: PendingSteer[];
   /** How the session's code-rule steers reach the agent; read with its audit settings. */
   steerStrategy: SteerStrategy;
-  /** Open while a tool call's result is ingested; unset otherwise. */
-  resultWindow: ResultWindow | undefined;
+  /** Open while checked tool calls' results are waiting on their edit checks, keyed by toolCallId. */
+  resultWindows: Map<string, ResultWindow>;
+  /** Number of events of this session currently waiting outside the session lane (walks, edit checks, Merge Assist). */
+  activeEventWaits: number;
+  /** Monotonic counter incremented when a checked tool call's result starts, so an earlier Stop cannot overtake it. */
+  editSequence: number;
+  /** Aborted when the session closes, waking any event still waiting outside the session lane. */
+  closeAbort: AbortController;
   /** While an event that happened earlier is ingested, when it happened (`IngestOptions.observedAt`); unset otherwise. */
   observedAt: number | undefined;
   codeRuleRevision: number;
@@ -1623,6 +1631,54 @@ export interface IngestOptions extends EventHandover {
    * in the daemon log when they are slow or their hook gives up. Without one nothing is timed.
    */
   waits?: EventWaits | undefined;
+  /**
+   * Wraps each ordered lane phase (entry, completion, abort cleanup) while running the async wait outside it,
+   * so callers with their own per-session lane (such as `EngineService`) release that lane during slow waits
+   * while still entering through `RerailRuntime.ingest`.
+   */
+  runInLane?: (<T>(work: () => Promise<T>) => Promise<T>) | undefined;
+  /** Invoked inside the session lane right after deliveries are finalized so facts and answers match that lane turn. */
+  onDeliveries?: ((deliveries: readonly AdapterDelivery[]) => Promise<void> | void) | undefined;
+}
+
+/**
+ * Result of the ordered entry phase of `RerailRuntime.beginIngest`. Fast events complete in one lane turn (`done`).
+ * Events with an async wait (turn-end walks/edit checks, checked edit results, Merge Assist conflict detection) release
+ * the session lane during `wait()` so later events of the same session can answer immediately, then re-enter the lane
+ * in `finish()` (or `abort()` on error) to deliver steers and clean up wait state.
+ */
+export type IngestStep =
+  | { readonly kind: "done"; readonly deliveries: readonly AdapterDelivery[] }
+  | {
+    readonly kind: "wait";
+    readonly wait: () => Promise<void>;
+    readonly finish: () => Promise<readonly AdapterDelivery[]>;
+    readonly abort: () => Promise<void>;
+  };
+
+/** Deferred wait prepared in Phase 1 (inside the session lane) to run in Phase 2 (outside the session lane). */
+interface PreparedEventWait {
+  readonly wait: () => Promise<void>;
+  readonly cleanup: () => Promise<void>;
+  readonly owningToolCallId?: string | undefined;
+}
+
+function combineSignals(signal: AbortSignal | undefined, closeSignal: AbortSignal): AbortSignal {
+  return signal === undefined ? closeSignal : AbortSignal.any([signal, closeSignal]);
+}
+
+async function settledWithinOrAborted(work: Promise<unknown>, ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return false;
+  const stopped = Promise.withResolvers<false>();
+  const onAbort = (): void => stopped.resolve(false);
+  signal.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => stopped.resolve(false), ms);
+  try {
+    return await Promise.race([work.then(() => true, () => true), stopped.promise]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
 }
 
 export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
@@ -1876,27 +1932,89 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     return this.#startWatch !== undefined && !this.#startWatch.started();
   }
 
-  ingest(event: AdapterEvent, options: IngestOptions = {}): Promise<readonly AdapterDelivery[]> {
+  async ingest(event: AdapterEvent, options: IngestOptions = {}): Promise<readonly AdapterDelivery[]> {
+    const runLane = <T>(work: () => Promise<T>): Promise<T> => options.runInLane === undefined ? work() : options.runInLane(work);
+    const step = await runLane(async () => {
+      const entered = await this.beginIngest(event, options);
+      if (entered.kind === "done") await options.onDeliveries?.(entered.deliveries);
+      return entered;
+    });
+    if (step.kind === "done") return step.deliveries;
+    let waitError: unknown;
+    let failed = false;
+    try {
+      await step.wait();
+    } catch (error) {
+      waitError = error;
+      failed = true;
+    }
+    if (failed) {
+      await runLane(() => step.abort());
+      throw waitError;
+    }
+    return await runLane(async () => {
+      const deliveries = await step.finish();
+      await options.onDeliveries?.(deliveries);
+      return deliveries;
+    });
+  }
+
+  /**
+   * Runs the ordered entry phase of `event` in its session's lane. Returns `done` when the event needs no async wait;
+   * returns `wait` when the event must wait on walks, edit checks, or Merge Assist so callers such as `EngineService`
+   * can release their own per-session lane while `wait()` runs and re-enter it for `finish()`.
+   */
+  beginIngest(event: AdapterEvent, options: IngestOptions = {}): Promise<IngestStep> {
     const sessionId = event.kind === "session-start" ? event.session.sessionId : event.sessionId;
-    if (this.#stopped() && event.kind !== "session-end") return Promise.resolve([]);
+    if (this.#stopped() && event.kind !== "session-end") return Promise.resolve({ kind: "done", deliveries: [] });
     const { waits } = options;
     const queued = waits?.begin("earlier-events");
-    return this.#ingestLanes.run(sessionId, async () => {
+    return this.#ingestLanes.run(sessionId, async (): Promise<IngestStep> => {
       queued?.();
       // Checked again in the lane: an event accepted while started can run after a stop committed elsewhere.
       if (this.#stopped()) {
         if (event.kind === "session-end") await this.#endWhileStopped(sessionId);
-        return [];
+        return { kind: "done", deliveries: [] };
       }
       const sourceSignature = this.#sessions.get(sessionId)?.ruleSync?.sourceSignature;
-      const deliveries = await this.#ingestOrDropOwed(event, options);
-      if (event.kind !== "assistant-delta" || event.final
-          || sourceSignature !== this.#sessions.get(sessionId)?.ruleSync?.sourceSignature) {
-        await waitingFor(waits, "rules", () => this.#sessionRulesBuilt(sessionId));
-        this.recordRuleCoverage(sessionId);
+      const entered = await this.#enterOrDropOwed(event, options);
+      if (entered.kind === "done") {
+        await this.#afterIngestRules(sessionId, event, sourceSignature, waits);
+        return entered;
       }
-      return deliveries;
+      const { state, prepared, yields, agentId } = entered;
+      return {
+        kind: "wait",
+        wait: prepared.wait,
+        finish: () => {
+          const finishQueued = waits?.begin("earlier-events");
+          return this.#ingestLanes.run(sessionId, async () => {
+            finishQueued?.();
+            await prepared.cleanup();
+            if (this.#stopped() || state.closed || this.#sessions.get(sessionId) !== state) return [];
+            const deliveries = await this.#finishEventInLane(state, event, yields, options.signal, agentId, prepared.owningToolCallId);
+            await this.#afterIngestRules(sessionId, event, sourceSignature, waits);
+            return deliveries;
+          });
+        },
+        abort: () => this.#ingestLanes.run(sessionId, async () => {
+          await prepared.cleanup();
+        }),
+      };
     });
+  }
+
+  async #afterIngestRules(
+    sessionId: string,
+    event: AdapterEvent,
+    sourceSignature: string | undefined,
+    waits: EventWaits | undefined,
+  ): Promise<void> {
+    if (event.kind !== "assistant-delta" || event.final
+        || sourceSignature !== this.#sessions.get(sessionId)?.ruleSync?.sourceSignature) {
+      await waitingFor(waits, "rules", () => this.#sessionRulesBuilt(sessionId));
+      this.recordRuleCoverage(sessionId);
+    }
   }
 
   /**
@@ -1912,13 +2030,25 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * `#ingest`, and for a session's end that could not open the session (its folder gone, its evaluator failing), the
-   * `owed` entry its ledger keeps emptied before the failure goes on: an end drops what the session owed, as any end
-   * does, and the session's next start under the same id would take it back. Its engine service ends its record.
+   * `#enterIngest`, and for a session's end that could not open the session (its folder gone, its evaluator failing),
+   * the `owed` entry its ledger keeps emptied before the failure goes on: an end drops what the session owed, as any
+   * end does, and the session's next start under the same id would take it back. Its engine service ends its record.
    */
-  async #ingestOrDropOwed(event: AdapterEvent, options: IngestOptions): Promise<readonly AdapterDelivery[]> {
+  async #enterOrDropOwed(
+    event: AdapterEvent,
+    options: IngestOptions,
+  ): Promise<
+    | { readonly kind: "done"; readonly deliveries: readonly AdapterDelivery[] }
+    | {
+      readonly kind: "wait";
+      readonly state: RuntimeSessionState;
+      readonly prepared: PreparedEventWait;
+      readonly yields: boolean;
+      readonly agentId: string | undefined;
+    }
+  > {
     try {
-      return await this.#ingest(event, options);
+      return await this.#enterIngest(event, options);
     } catch (error) {
       if (event.kind === "session-end" && !this.#sessions.has(event.sessionId)) {
         // An ended session is owed nothing from now on.
@@ -1976,9 +2106,23 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     this.#session(sessionId).turn = turn;
   }
 
-  /** One event in its session's lane, waited for and timed as `IngestOptions` says. */
-  async #ingest(event: AdapterEvent, { signal, observedAt, waits }: IngestOptions): Promise<readonly AdapterDelivery[]> {
-    if (event.kind === "session-start") return await this.#ingestSessionStart(event, observedAt, waits);
+  /** Ordered Phase 1 of one event in its session's lane; completes inline when no async wait is needed. */
+  async #enterIngest(
+    event: AdapterEvent,
+    { signal, observedAt, waits }: IngestOptions,
+  ): Promise<
+    | { readonly kind: "done"; readonly deliveries: readonly AdapterDelivery[] }
+    | {
+      readonly kind: "wait";
+      readonly state: RuntimeSessionState;
+      readonly prepared: PreparedEventWait;
+      readonly yields: boolean;
+      readonly agentId: string | undefined;
+    }
+  > {
+    if (event.kind === "session-start") {
+      return { kind: "done", deliveries: await this.#ingestSessionStart(event, observedAt, waits) };
+    }
 
     const { active, descriptor } = this.#resolveEventSession(event);
     if (active === undefined) {
@@ -1990,24 +2134,60 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     const yields = event.kind === "turn-end" && ADAPTER_CAPABILITIES[descriptor.host].toolSurface !== "native";
     // The event's records, a boundary it met before the code rules opened included, and the run of its tool call, at the
     // time it happened.
+    let prepared: PreparedEventWait | undefined;
     state.observedAt = observedAt;
     try {
-      await this.#ingestInSession(state, event, yields, signal, waits);
+      prepared = await this.#ingestInSession(state, event, yields, signal, waits);
     } finally {
       state.observedAt = undefined;
     }
-    if (event.kind === "session-end") return [];
-    const deliveries = await this.#boundaryDeliveries(state, event.eventId, yields, signal, agentId, NOTE_POINTS[event.kind] === true);
+    if (event.kind === "session-end") return { kind: "done", deliveries: [] };
+    if (prepared !== undefined) {
+      // Untaken events replayed from disk (`observedAt !== undefined`) must finish in order before the live hook
+      // that triggered `untaken.taken()` reads their findings, and they carry no live caller waiting for an answer.
+      if (observedAt !== undefined) {
+        state.observedAt = observedAt;
+        try {
+          await prepared.wait();
+        } finally {
+          state.observedAt = undefined;
+          await prepared.cleanup();
+        }
+        return { kind: "done", deliveries: await this.#finishEventInLane(state, event, yields, signal, agentId, prepared.owningToolCallId) };
+      }
+      return { kind: "wait", state, prepared, yields, agentId };
+    }
+    return { kind: "done", deliveries: await this.#finishEventInLane(state, event, yields, signal, agentId) };
+  }
+
+  /** Ordered Phase 3: collects the event's deliveries inside the session lane and nudges quiet-file readers. */
+  async #finishEventInLane(
+    state: RuntimeSessionState,
+    event: AdapterEvent,
+    yields: boolean,
+    signal: AbortSignal | undefined,
+    agentId: string | undefined,
+    owningToolCallId?: string,
+  ): Promise<readonly AdapterDelivery[]> {
+    const deliveries = await this.#boundaryDeliveries(
+      state,
+      event.eventId,
+      yields,
+      signal,
+      agentId,
+      NOTE_POINTS[event.kind] === true,
+      owningToolCallId,
+    );
     // Once this answer is out, a reader looks again where a changed-file note waits for its file to be quiet: the note
     // rides a later answer, as a person still editing the file changes it meanwhile.
     if (state.codeRuleReady && (event.kind === "result" || event.kind === "user-prompt")) state.codeRuleBridge?.lookAgainForQuietFiles();
     return deliveries;
   }
 
-  /** The work of `event` in its open session, before what its answer delivers. */
+  /** The ordered Phase 1 work of `event` in its open session; returns an out-of-lane wait when one is needed. */
   async #ingestInSession(
     state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined, waits: EventWaits | undefined,
-  ): Promise<void> {
+  ): Promise<PreparedEventWait | undefined> {
     this.#writeOwedClaim(state);
     this.#scheduleAuditRequests(state.descriptor.sessionId);
     // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
@@ -2023,7 +2203,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
     });
     await this.#noteTurnWindow(state, event);
-    await this.#ingestEventWork(state, bridge, event, yields, signal, since, waits);
+    return await this.#ingestEventWork(state, bridge, event, yields, signal, since, waits);
   }
 
   /**
@@ -2063,59 +2243,113 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /**
    * The event's own work around the host router's: a call's record, a session end's settling of the calls still waiting
    * (no result comes after it), a result's edit check, a turn end's waits. `since` is when a call that waited for the
-   * rules while its hook gave up was taken up (`#codeRuleWorkspaceNow`).
+   * rules while its hook gave up was taken up (`#codeRuleWorkspaceNow`). Returns an out-of-lane wait when the event
+   * must wait on walks, edit checks, or Merge Assist.
    */
   async #ingestEventWork(
     state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: AdapterEvent, yields: boolean, signal: AbortSignal | undefined, since: number | undefined,
     waits: EventWaits | undefined,
-  ): Promise<void> {
+  ): Promise<PreparedEventWait | undefined> {
     if (event.kind === "call") await this.#recordCall(state, bridge, event, signal, since);
     if (event.kind === "agent-start" && state.codeRuleReady) await state.codeRuleBridge?.agentStarted(event.agentId, event.cwd);
     if (event.kind === "background-ended" && state.codeRuleReady) await state.codeRuleBridge?.backgroundEnded(event.toolCallId);
     if (event.kind === "session-end") await this.#settleUnresolvedCalls(state, true);
     await this.#router(state.descriptor.host).ingest(event);
     noteCallsAwaitingResult(state.callsAwaitingResult, event);
-    if (event.kind === "result") await waitingFor(waits, "edit-checks", () => this.#ingestResult(state, bridge, event));
-    if (event.kind === "turn-end") await waitingFor(waits, "edit-checks", () => this.#ingestTurnEnd(state, bridge, yields, signal));
-    if (event.kind === "agent-stop") await waitingFor(waits, "edit-checks", () => this.#ingestAgentStop(state, signal));
+    if (event.kind === "result") return await this.#prepareResultWait(state, bridge, event, signal, waits);
+    if (event.kind === "turn-end") return await this.#prepareTurnEndWait(state, bridge, yields, signal, waits);
+    if (event.kind === "agent-stop") return this.#prepareAgentStopWait(state, signal, waits);
+    return undefined;
   }
 
   /**
-   * A turn's end: the boundary waits for the source walk, then for the turn's own edit checks (all of them where it
-   * `yields`, until `signal` says no one waits for the answer).
+   * Phase 1 of a turn's end: settles unresolved calls and closes tool windows inside the session lane, then returns
+   * Phase 2 to run the source walk and edit-check wait outside the lane so later events of the same session do not
+   * wait behind it.
    */
-  async #ingestTurnEnd(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, yields: boolean, signal: AbortSignal | undefined): Promise<void> {
+  async #prepareTurnEndWait(
+    state: RuntimeSessionState,
+    bridge: CodeRuleBridge | undefined,
+    yields: boolean,
+    signal: AbortSignal | undefined,
+    waits: EventWaits | undefined,
+  ): Promise<PreparedEventWait> {
     const { sessionId } = state.descriptor;
-    // The source walk checks the shell writes it finds as generated edits, so the boundary waits from its start.
-    await this.#waitingForEditChecks(state, yields, async () => {
+    const snapshotRevision = state.codeRuleRevision;
+    const editSeqAtStart = state.editSequence;
+    state.editCheckWaits += 1;
+    if (yields) state.yieldWaits += 1;
+    state.activeEventWaits += 1;
+    let pendingCheckpoint: Awaited<ReturnType<CodeRuleBridge["beginCheckpoint"]>> | undefined;
+    try {
       // Before the walk, which checks their files again from here on.
       if (yields) await this.#settleUnresolvedCalls(state);
-      const walkStartedAt = performance.now();
-      await bridge?.checkpoint("turn");
-      this.#reportSlowTurnEndWait(sessionId, "the source walk", walkStartedAt);
-      // The turn's own edits, not unrelated audits: the session-start repository audit runs for minutes on a
-      // large checkout, and a turn boundary that waited for it held the session's request lane past the host's timeout.
-      // A hook host's stop hook ends the agent's run and carries the turn's steers, so it waits for them within the
-      // budget of a run's end (`RUN_END_WAIT_MS`); OMP and Pi, whose turn ends at every model call, wait within the cap.
-      const settleStartedAt = performance.now();
-      if (yields) await this.#settleWhileAnswerWaited(state, bridge, signal);
-      else await this.#awaitEditChecks(state, bridge, NATIVE_EDIT_CHECK_MS);
-      this.#reportSlowTurnEndWait(sessionId, "generated-edit audits", settleStartedAt);
-    });
+      pendingCheckpoint = bridge === undefined ? undefined : await bridge.beginCheckpoint("turn");
+    } catch (error) {
+      state.editCheckWaits -= 1;
+      if (yields) state.yieldWaits -= 1;
+      state.activeEventWaits -= 1;
+      throw error;
+    }
+    const effectiveSignal = combineSignals(signal, state.closeAbort.signal);
+    return {
+      wait: () => waitingFor(waits, "edit-checks", async () => {
+        const walkStartedAt = performance.now();
+        if (pendingCheckpoint !== undefined) {
+          try {
+            await pendingCheckpoint.complete();
+          } catch (error) {
+            if (!state.closed) throw error;
+          }
+        }
+        this.#reportSlowTurnEndWait(sessionId, "the source walk", walkStartedAt);
+        if (state.closed) return;
+        // The turn's own edits, not unrelated audits: a hook host's stop waits within `RUN_END_WAIT_MS` while its
+        // answer is waited for; OMP and Pi wait within `NATIVE_EDIT_CHECK_MS`.
+        const settleStartedAt = performance.now();
+        if (yields) await this.#settleWhileAnswerWaited(state, bridge, effectiveSignal);
+        else await this.#awaitEditChecks(state, bridge, NATIVE_EDIT_CHECK_MS, undefined, state.closeAbort.signal);
+        this.#reportSlowTurnEndWait(sessionId, "generated-edit audits", settleStartedAt);
+      }),
+      cleanup: async () => {
+        state.editCheckWaits -= 1;
+        if (yields) state.yieldWaits -= 1;
+        state.activeEventWaits -= 1;
+        if (yields && !state.closed) {
+          // Only advance past edits that arrived before this turn-end started unless no newer edit began meanwhile.
+          const reached = state.editSequence === editSeqAtStart ? state.codeRuleRevision : snapshotRevision;
+          state.yieldRevision = Math.max(state.yieldRevision, reached);
+        }
+      },
+    };
   }
 
   /**
-   * A subagent's stop, a boundary of that agent alone: it waits for the walks as a turn end does, within the same limit,
-   * so what the subagent's shell wrote is found, then for the session's edit checks while its answer is waited for. It
-   * ends no call and no turn: the session's own agent and its other subagents go on.
+   * Phase 1 of a subagent's stop: records wait counters inside the lane, then waits for walks and edit checks outside
+   * the lane so the session's main agent and sibling subagents do not queue behind it.
    */
-  async #ingestAgentStop(state: RuntimeSessionState, signal: AbortSignal | undefined): Promise<void> {
+  #prepareAgentStopWait(
+    state: RuntimeSessionState,
+    signal: AbortSignal | undefined,
+    waits: EventWaits | undefined,
+  ): PreparedEventWait | undefined {
     const bridge = state.codeRuleReady ? state.codeRuleBridge : undefined;
-    if (bridge === undefined) return;
-    await this.#waitingForEditChecks(state, true, async () => {
-      await this.#walksWithin(bridge);
-      await this.#settleWhileAnswerWaited(state, bridge, signal);
-    }, /* ownYield */ false);
+    if (bridge === undefined) return undefined;
+    state.editCheckWaits += 1;
+    state.yieldWaits += 1;
+    state.activeEventWaits += 1;
+    const effectiveSignal = combineSignals(signal, state.closeAbort.signal);
+    return {
+      wait: () => waitingFor(waits, "edit-checks", async () => {
+        await this.#walksWithin(bridge);
+        if (!state.closed) await this.#settleWhileAnswerWaited(state, bridge, effectiveSignal);
+      }),
+      cleanup: async () => {
+        state.editCheckWaits -= 1;
+        state.yieldWaits -= 1;
+        state.activeEventWaits -= 1;
+      },
+    };
   }
 
   /** The bridge's walks (`awaitWalks`), waited for as long as a turn end waits for its walk; past that they carry on. */
@@ -2134,9 +2368,15 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * unrecorded. `notes`: the answer starts no turn, so a changed-file note may ride it.
    */
   async #boundaryDeliveries(
-    state: RuntimeSessionState, eventId: string, yields: boolean, signal: AbortSignal | undefined, agentId: string | undefined, notes: boolean,
+    state: RuntimeSessionState,
+    eventId: string,
+    yields: boolean,
+    signal: AbortSignal | undefined,
+    agentId: string | undefined,
+    notes: boolean,
+    owningToolCallId?: string,
   ): Promise<AdapterDelivery[]> {
-    const deliveries = signal?.aborted === true ? [] : await this.#heldForAgent(state, yields, agentId, notes);
+    const deliveries = signal?.aborted === true ? [] : await this.#heldForAgent(state, yields, agentId, notes, owningToolCallId);
     deliveries.push(...(state.eventDeliveries.get(eventId) ?? []));
     state.eventDeliveries.delete(eventId);
     return deliveries;
@@ -2146,9 +2386,15 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * The Merge Assist notes and steers pending for `agentId`'s agent, its changed-file notes with `notes`, and the missed
    * digest where the agent `yields`.
    */
-  async #heldForAgent(state: RuntimeSessionState, yields: boolean, agentId: string | undefined, notes: boolean): Promise<AdapterDelivery[]> {
+  async #heldForAgent(
+    state: RuntimeSessionState,
+    yields: boolean,
+    agentId: string | undefined,
+    notes: boolean,
+    owningToolCallId?: string,
+  ): Promise<AdapterDelivery[]> {
     this.#offerMergeAssistNotes(state);
-    const deliveries = await this.#collectPendingSteers(state, agentId, notes);
+    const deliveries = await this.#collectPendingSteers(state, agentId, notes, owningToolCallId);
     if (yields) {
       const digest = await this.#takeMissedDigest(state);
       if (digest !== undefined) deliveries.push(digest);
@@ -2157,38 +2403,99 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * A tool call's result: the call's edit check finishes while the result is ingested, so a steer from it rides the
-   * result; and an edit's result runs Merge Assist's detection, waiting for it only as `#detectAfterEditResult` says.
+   * Phase 1 of a tool call's result: closes the call's window and queues its edit inside the session lane, then
+   * returns an out-of-lane wait only when the call is checked (`call.checked`) or Merge Assist holds notes. Unchecked
+   * calls (such as `Read`) never wait on earlier edit checks.
    */
-  async #ingestResult(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: Extract<AdapterEvent, { kind: "result" }>): Promise<void> {
+  async #prepareResultWait(
+    state: RuntimeSessionState,
+    bridge: CodeRuleBridge | undefined,
+    event: Extract<AdapterEvent, { kind: "result" }>,
+    signal: AbortSignal | undefined,
+    waits: EventWaits | undefined,
+  ): Promise<PreparedEventWait | undefined> {
     const heldNotes = this.#detectAfterEditResult(state, event.toolCallId);
     const index = state.pendingCodeRuleCalls.findIndex((call) => call.id === event.toolCallId);
-    if (index >= 0) {
-      const [call] = state.pendingCodeRuleCalls.splice(index, 1);
-      // While the result is ingested, a steer from the call's edit check rides it, and a `rewind` one may roll the edit
-      // back (`#rewind`).
-      const window: ResultWindow | undefined = bridge === undefined
-        ? undefined
-        : { toolCallId: call!.id, steers: [], ...(call!.agentId === undefined ? {} : { agentId: call!.agentId }) };
-      state.resultWindow = window;
-      try {
-        // From the finish on, which may check the edit before it returns, to the end of the wait.
-        await this.#waitingForEditChecks(state, false, async () => {
-          await this.#finishCall(state, bridge, event);
-          await this.#append(state, { type: "policy-result", toolCallId: call!.id });
-          // The call's own edit may steer; a walk's `log` edits queued around it steer no one, so the result waits for none.
-          await this.#awaitEditChecks(state, bridge, editCheckWaitMs(state.descriptor.host), "steering");
-        });
-      } finally {
+    if (index < 0) {
+      if (heldNotes === undefined) return undefined;
+      state.activeEventWaits += 1;
+      return {
+        wait: () => waitingFor(waits, "edit-checks", async () => { await heldNotes; }),
+        cleanup: async () => { state.activeEventWaits -= 1; },
+      };
+    }
+    const [call] = state.pendingCodeRuleCalls.splice(index, 1);
+    if (!call!.checked) {
+      if (bridge === undefined) await this.#finishUnwatched(state, call!.id, event.failed === true);
+      else await bridge.beginFinish(call!.id, event.failed === true);
+      await this.#append(state, { type: "policy-result", toolCallId: call!.id });
+      if (heldNotes === undefined) return undefined;
+      state.activeEventWaits += 1;
+      return {
+        wait: () => waitingFor(waits, "edit-checks", async () => { await heldNotes; }),
+        cleanup: async () => { state.activeEventWaits -= 1; },
+      };
+    }
+    // While a checked result is waiting, a steer from the call's edit check rides it, and a `rewind` one may roll it back.
+    const window: ResultWindow | undefined = bridge === undefined
+      ? undefined
+      : {
+        toolCallId: call!.id,
+        steers: [],
+        signal,
+        ...(call!.agentId === undefined ? {} : { agentId: call!.agentId }),
+      };
+    if (window !== undefined) state.resultWindows.set(call!.id, window);
+    state.editSequence += 1;
+    state.editCheckWaits += 1;
+    state.activeEventWaits += 1;
+    let pendingFinish: Awaited<ReturnType<CodeRuleBridge["beginFinish"]>> | undefined;
+    try {
+      if (bridge === undefined) await this.#finishUnwatched(state, call!.id, event.failed === true);
+      else pendingFinish = await bridge.beginFinish(call!.id, event.failed === true, { rewindable: true, reported: event.reported });
+      await this.#append(state, { type: "policy-result", toolCallId: call!.id });
+    } catch (error) {
+      state.editCheckWaits -= 1;
+      state.activeEventWaits -= 1;
+      if (window !== undefined) {
+        state.resultWindows.delete(call!.id);
+        bridge!.release(call!.id);
+        await Promise.all(window.steers);
+      }
+      throw error;
+    }
+    if (bridge === undefined && heldNotes === undefined) {
+      state.editCheckWaits -= 1;
+      state.activeEventWaits -= 1;
+      return undefined;
+    }
+    return {
+      owningToolCallId: call!.id,
+      wait: () => waitingFor(waits, "edit-checks", async () => {
+        if (pendingFinish?.complete !== undefined) {
+          try {
+            await pendingFinish.complete();
+          } catch (error) {
+            if (!state.closed) throw error;
+          }
+        }
+        // The call's own edit may steer; a walk's `log` edits queued around it steer no one, so the result waits for none.
+        if (bridge !== undefined && !state.closed) {
+          await this.#awaitEditChecks(state, bridge, editCheckWaitMs(state.descriptor.host), "steering", state.closeAbort.signal);
+        }
+        await heldNotes;
+      }),
+      cleanup: async () => {
+        state.editCheckWaits -= 1;
+        state.activeEventWaits -= 1;
         if (window !== undefined) {
           // A steer from now on is a message; one that already rolled the edit back is queued before this answers.
-          state.resultWindow = undefined;
+          state.resultWindows.delete(call!.id);
           bridge!.release(call!.id);
           await Promise.all(window.steers);
         }
-      }
-    }
-    await heldNotes;
+      },
+    };
   }
 
   /**
@@ -2233,11 +2540,18 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * While checks an earlier boundary stopped waiting for still drain, a wait that would sit behind them answers at once
    * rather than spend the cap again (`waitsBehind`), and those steers wait for the yield digest.
    */
-  async #awaitEditChecks(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, capMs: number, only?: "steering"): Promise<void> {
+  async #awaitEditChecks(
+    state: RuntimeSessionState,
+    bridge: CodeRuleBridge | undefined,
+    capMs: number,
+    only?: "steering",
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (bridge === undefined || waitsBehind(state.overdueEditChecks, only)) return;
     const settled = bridge.settleGeneratedEdits(only);
-    if (await settledWithin(settled, capMs)) return;
-    this.#leaveOverdue(state, settled, overdueKinds(only, bridge.steeringWaitsForLog()));
+    const done = signal === undefined ? settledWithin(settled, capMs) : settledWithinOrAborted(settled, capMs, signal);
+    if (await done) return;
+    if (signal?.aborted !== true) this.#leaveOverdue(state, settled, overdueKinds(only, bridge.steeringWaitsForLog()));
   }
 
   /**
@@ -2350,19 +2664,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     } else if (event.kind === "turn-end") {
       await state.codeRuleBridge?.unwatchedResult(TURN_WINDOW_ID);
     }
-  }
-
-  /**
-   * Finishes a tool call on the open evaluator, with what the tool's result says the files it wrote held, where its
-   * adapter read that from the result (`ProvenanceCapabilities.editReport`). One answered while the evaluator opened
-   * ends its window (`unwatchedResult`), and is checked once it is open when the ledger held it open (`#checkWhenOpen`).
-   */
-  async #finishCall(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, result: Extract<AdapterEvent, { kind: "result" }>): Promise<void> {
-    if (bridge === undefined) {
-      await this.#finishUnwatched(state, result.toolCallId, result.failed === true);
-      return;
-    }
-    await bridge.finish(result.toolCallId, result.failed === true, { rewindable: true, reported: result.reported });
   }
 
   async #finishUnwatched(state: RuntimeSessionState, toolCallId: string, failed: boolean): Promise<void> {
@@ -2489,14 +2790,20 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /**
    * The steers pending for `agentId`'s agent, the session's own when absent; every other agent's stay queued for that
    * agent's own next call or stop, never handed to another. A changed-file note goes only with `notes` (`NOTE_POINTS`).
+   * A steer tagged for an edit result whose window is still open and waited for is reserved for that result.
    */
-  async #collectPendingSteers(state: RuntimeSessionState, agentId?: string, notes = false): Promise<AdapterDelivery[]> {
+  async #collectPendingSteers(state: RuntimeSessionState, agentId?: string, notes = false, owningToolCallId?: string): Promise<AdapterDelivery[]> {
     const deliveries = await this.#takeOwed(state, agentId);
     // An evaluator still opening may yet fail, and what it observed with it.
     if (!state.codeRuleReady) return deliveries;
     // Delivery removes entries from the list, so iterate a snapshot.
     for (const pending of state.pendingSteers.slice()) {
       if (pending.delivery.agentId !== agentId || (pending.note === "changed-file" && !notes)) continue;
+      const reservedFor = pending.delivery.toolCallId;
+      if (reservedFor !== undefined && reservedFor !== owningToolCallId) {
+        const openWindow = state.resultWindows.get(reservedFor);
+        if (openWindow !== undefined && openWindow.signal?.aborted !== true) continue;
+      }
       const delivery = await this.#deliverSteer(state, pending, false);
       if (delivery === undefined) continue;
       deliveries.push(delivery);
@@ -3470,7 +3777,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       eventDeliveries: new Map(),
       pendingSteers: [],
       steerStrategy,
-      resultWindow: undefined,
+      resultWindows: new Map(),
+      activeEventWaits: 0,
+      editSequence: 0,
+      closeAbort: new AbortController(),
       observedAt: this.#startsAt.get(session.sessionId),
       codeRuleRevision: 0,
       codeRuleSourceVersions: new Map(),
@@ -3715,7 +4025,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   #owesAgent(state: RuntimeSessionState): boolean {
     const ownAgentSteers = ownSteers(state.pendingSteers).filter(steer => steer.delivery.agentId === undefined);
-    return state.callsAwaitingResult.size > 0 || anyOverdue(state.overdueEditChecks)
+    return state.activeEventWaits > 0 || state.callsAwaitingResult.size > 0 || anyOverdue(state.overdueEditChecks)
       || ownAgentSteers.length > 0 || state.missedFindings.length > 0 || owedNow(state) > 0 || this.#owesScan(state);
   }
 
@@ -3777,6 +4087,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   #markClosed(sessionId: string, state: RuntimeSessionState): number | null {
     state.closed = true;
+    state.closeAbort.abort();
     const endedAt = state.suspending ? null : state.endsAt ?? Date.now();
     this.#closedSessions.set(sessionId, {
       descriptor: state.descriptor, startedAt: state.startedAt, endedAt, repositoryKey: this.#repositoryKey(state.checkout),
@@ -4278,10 +4589,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * agent that made the call: the host can put the steer into that result.
    */
   #ownResultWindow(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): ResultWindow | undefined {
-    const window = state.resultWindow;
-    const own = window !== undefined && metadata?.generatedEdit !== undefined && window.agentId === pending.delivery.agentId
-      && state.codeRuleBridge?.checks(window.toolCallId, metadata.revision, metadata.scope) === true;
-    return own ? window : undefined;
+    if (metadata?.generatedEdit === undefined || state.codeRuleBridge === undefined) return undefined;
+    for (const window of state.resultWindows.values()) {
+      if (window.agentId === pending.delivery.agentId
+        && state.codeRuleBridge.checks(window.toolCallId, metadata.revision, metadata.scope)) {
+        return window;
+      }
+    }
+    return undefined;
   }
 
   /** Under the `subagent` steer strategy, the steer goes out asking the coding agent to hand the fix to a subagent; under any other, it is left as it is. */
@@ -4317,9 +4632,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * behind an overdue `steering` wait (`waitsBehind`).
    */
   #boundaryPassed(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): boolean {
-    if (state.resultWindow !== undefined) return this.#ownResultWindow(state, pending, metadata) === undefined;
+    if (this.#ownResultWindow(state, pending, metadata) !== undefined) return false;
+    if (state.yieldWaits > 0 && pending.revision > state.yieldRevision) return false;
+    if (state.resultWindows.size > 0) return true;
     if (pending.revision <= state.yieldRevision) return true;
-    if (state.yieldWaits > 0) return false;
     return state.editCheckWaits === 0 || state.overdueEditChecks.steering !== undefined;
   }
 
