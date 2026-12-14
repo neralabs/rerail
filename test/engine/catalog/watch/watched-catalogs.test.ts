@@ -130,9 +130,10 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
     session(at.checkout);
     const before = session(at.checkout);
     edit(at);
-    const fresh = freshSession(at.checkout).digest;
-    expect(fresh).not.toBe(before.digest);
-    await afterTheWatchHasIt(() => expect(session(at.checkout).digest).toBe(fresh));
+    // The fresh read builds the checkout's catalogs over a copy of the installed one, which replaces what the checkout
+    // keeps: it comes after the check, so the check meets the session catalog kept before the edit.
+    await afterTheWatchHasIt(() => expect(session(at.checkout).digest).not.toBe(before.digest));
+    expect(session(at.checkout).digest).toBe(freshSession(at.checkout).digest);
   });
 });
 
