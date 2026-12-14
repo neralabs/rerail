@@ -5,8 +5,8 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type Database from "better-sqlite3";
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { loadRuleCatalog } from "../catalog/rule-catalog.js";
@@ -809,6 +809,45 @@ interface CheckoutEntry {
   /** Whether its folder's own row is one no person accepted into its repository, which reads as `unrecorded` here. */
   unaccepted: boolean;
   catalog: CheckoutCodeRuleCatalog | undefined;
+  /** `#ruleState()` digest at which this entry was last read from SQLite. */
+  readRuleState?: string | undefined;
+  /** Racy-clean filesystem stamp of root, `.git`, and clone-id file at the last `placeAgain` read. */
+  placeStamp?: string | undefined;
+  /** Memoized `ruleConfigurationSignature` across events while `#ruleState()` and catalog digest match. */
+  cachedConfigSig?: {
+    readonly ruleState: string;
+    readonly catalogDigest: string;
+    readonly repositoryKey: string;
+    readonly ownersKey: string;
+    readonly signature: string;
+  } | undefined;
+}
+
+const CHECKOUT_RACY_NS = 2_000_000_000n;
+
+function racyCleanStamp(path: string, nowNs: bigint): string | undefined {
+  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (info === undefined) return "-";
+  if (nowNs - info.mtimeNs <= CHECKOUT_RACY_NS) return undefined;
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+}
+
+function checkoutPlaceStamp(entry: CheckoutEntry): string | undefined {
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  const rootInfo = lstatSync(entry.root, { bigint: true, throwIfNoEntry: false });
+  if (rootInfo === undefined || !rootInfo.isDirectory()) return undefined;
+  const gitStamp = racyCleanStamp(join(entry.root, ".git"), nowNs);
+  if (gitStamp === undefined) return undefined;
+  const idPath = entry.location?.location.identityPath;
+  const idStamp = idPath === undefined ? "-" : racyCleanStamp(idPath, nowNs);
+  if (idStamp === undefined) return undefined;
+  const topRoot = entry.location?.location.workspaceRoot;
+  if (topRoot !== undefined && topRoot !== entry.root) {
+    const topGitStamp = racyCleanStamp(join(topRoot, ".git"), nowNs);
+    if (topGitStamp === undefined) return undefined;
+    return `${rootInfo.dev}:${rootInfo.ino}|${gitStamp}|${idStamp}|${topGitStamp}`;
+  }
+  return `${rootInfo.dev}:${rootInfo.ino}|${gitStamp}|${idStamp}`;
 }
 
 /**
@@ -851,8 +890,8 @@ export class CheckoutCatalogs {
     this.#dbVersion = this.database.$client.prepare("SELECT (SELECT data_version FROM pragma_data_version) AS dv, total_changes() AS tc");
     this.#checkoutStateVersion = this.database.$client
       .prepare(
-        "SELECT (SELECT json_group_array(json_array(repository_key, started)) FROM repositories) || '|' || "
-          + "(SELECT json_group_array(json_array(checkout_path, started, accepted)) FROM checkouts)",
+        "SELECT IFNULL((SELECT json_group_array(json_array(repository_key, started, configured_at)) FROM (SELECT repository_key, started, configured_at FROM repositories ORDER BY repository_key)), '[]') || '|' || "
+          + "IFNULL((SELECT json_group_array(json_array(checkout_path, repository_key, clone_id, started, accepted, main)) FROM (SELECT checkout_path, repository_key, clone_id, started, accepted, main FROM checkouts ORDER BY checkout_path)), '[]')",
       )
       .pluck() as Database.Statement<[], string>;
   }
@@ -957,7 +996,11 @@ export class CheckoutCatalogs {
   placeAgain(root: string): void {
     this.#signatureScope.getStore()?.delete(root);
     const entry = this.#entries.get(root);
-    if (entry !== undefined) entry.weighed = undefined;
+    if (entry !== undefined) {
+      entry.weighed = undefined;
+      entry.placeStamp = undefined;
+      entry.readRuleState = undefined;
+    }
   }
 
   /**
@@ -1112,15 +1155,31 @@ export class CheckoutCatalogs {
    * replaced a recorded checkout. `placeAgain`: each recorded folder is asked whether it is still the clone it was read as.
    */
   #read(entries: readonly CheckoutEntry[], placeAgain: boolean): void {
-    const roots = entries.map(entry => entry.root);
-    let recorded = ownRows(entries, this.#recorded.read(roots), placeAgain);
+    const ruleState = this.#ruleState();
+    const stale: CheckoutEntry[] = [];
+    for (const entry of entries) {
+      if (entry.readRuleState === ruleState && entry.checkout !== undefined) {
+        if (!placeAgain) continue;
+        const stamp = checkoutPlaceStamp(entry);
+        if (stamp !== undefined && entry.placeStamp === stamp) continue;
+      }
+      stale.push(entry);
+    }
+    if (stale.length === 0) return;
+    const roots = stale.map(entry => entry.root);
+    let recorded = ownRows(stale, this.#recorded.read(roots), placeAgain);
     // One pass over Git's registries for every worktree this read records, and a worktree recorded here may hold another
     // of the entries, so all of them are read again with its row.
     const registries = new WorktreeRegistryPass();
-    if (entries.filter(entry => !recorded.has(entry.root) && this.#recordWorktree(entry, registries)).length > 0) {
-      recorded = ownRows(entries, this.#recorded.read(roots), false);
+    if (stale.filter(entry => !recorded.has(entry.root) && this.#recordWorktree(entry, registries)).length > 0) {
+      recorded = ownRows(stale, this.#recorded.read(roots), false);
     }
-    for (const entry of entries) this.#apply(entry, recorded.get(entry.root));
+    const afterRuleState = this.#ruleState();
+    for (const entry of stale) {
+      this.#apply(entry, recorded.get(entry.root));
+      entry.readRuleState = afterRuleState;
+      entry.placeStamp = entry.checkout !== undefined ? checkoutPlaceStamp(entry) : undefined;
+    }
   }
 
   #apply(entry: CheckoutEntry, recorded: RecordedCheckoutStatus | undefined): void {
@@ -1172,7 +1231,28 @@ export class CheckoutCatalogs {
   #computeSignature(entry: CheckoutEntry): string {
     this.#read([entry], true);
     if (entry.checkout === undefined) return entry.eligibility;
-    const signature = ruleConfigurationSignature(this.database, this.#ruleCatalogOf(entry.checkout), entry.checkout.repositoryKey, this.ownerCheckoutPaths(entry.root));
+    const ruleState = this.#ruleState();
+    const catalog = this.#ruleCatalogOf(entry.checkout);
+    const owners = this.ownerCheckoutPaths(entry.root);
+    const ownersKey = owners.join("\0");
+    const cached = entry.cachedConfigSig;
+    if (
+      cached !== undefined
+      && cached.ruleState === ruleState
+      && cached.catalogDigest === catalog.digest
+      && cached.repositoryKey === entry.checkout.repositoryKey
+      && cached.ownersKey === ownersKey
+    ) {
+      return `${entry.eligibility}\0${cached.signature}`;
+    }
+    const signature = ruleConfigurationSignature(this.database, catalog, entry.checkout.repositoryKey, owners);
+    entry.cachedConfigSig = {
+      ruleState: this.#ruleState(),
+      catalogDigest: catalog.digest,
+      repositoryKey: entry.checkout.repositoryKey,
+      ownersKey,
+      signature,
+    };
     return `${entry.eligibility}\0${signature}`;
   }
 

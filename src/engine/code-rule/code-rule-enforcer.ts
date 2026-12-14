@@ -1,4 +1,4 @@
-import { type Dirent, type Stats } from "node:fs";
+import { lstatSync, readFileSync, type Dirent, type Stats } from "node:fs";
 import { lstat, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
@@ -398,6 +398,116 @@ export type SourceFactsCache = {
   serverGraphs: Map<string, Promise<ReadonlySet<string> | null>>;
 };
 
+const MANIFEST_STAMPEES = ["package.json", ".npmignore", ".gitignore", "tsconfig.json", "jsconfig.json"] as const;
+const MANIFEST_RACY_NS = 2_000_000_000n;
+const MAX_CONFIG_EXTENDS_CHECK_BYTES = 256 * 1024;
+
+function isManifestOrConfigPath(path: string): boolean {
+  const name = posix.basename(path);
+  return name === "package.json" || name === ".npmignore" || name === ".gitignore" || name === "tsconfig.json" || name === "jsconfig.json";
+}
+
+function ancestorDirs(relPath: string): string[] {
+  const dirs: string[] = [];
+  let current = posix.dirname(relPath);
+  if (current === ".") current = "";
+  for (;;) {
+    dirs.push(current);
+    if (current === "" || current === "/") break;
+    const parent = posix.dirname(current);
+    current = parent === "." || parent === current ? "" : parent;
+  }
+  return dirs;
+}
+
+/**
+ * Reuses one native `PackageFactsReader` across consecutive edits in a workspace while every
+ * ancestor directory's identity and manifest/config file stamps (`package.json`, `.npmignore`,
+ * `.gitignore`, `tsconfig.json`, `jsconfig.json`) stay unchanged and racy-clean (> 2 s old).
+ * Resets immediately on any edit, creation, deletion, symlink swap, racy timestamp, or
+ * tsconfig/jsconfig `extends` reference so second-writer edits are always seen.
+ */
+class PersistentManifestFacts {
+  readonly #root: string;
+  #reader: NativePackageFactsReader | undefined;
+  readonly #dirStamps = new Map<string, string>();
+  readonly #folders = new Map<string, boolean>();
+  readonly #extendsChecked = new Map<string, boolean>();
+
+  constructor(root: string) {
+    this.#root = root;
+  }
+
+  invalidate(): void {
+    this.#reader = undefined;
+    this.#dirStamps.clear();
+    this.#folders.clear();
+  }
+
+  #stampDirectory(dir: string, nowNs: bigint): string | undefined {
+    const absDir = dir === "" ? this.#root : resolve(this.#root, dir);
+    const dirInfo = lstatSync(absDir, { bigint: true, throwIfNoEntry: false });
+    if (dirInfo === undefined || !dirInfo.isDirectory()) return undefined;
+    const parts: string[] = [`d:${dirInfo.dev}:${dirInfo.ino}`];
+    for (const file of MANIFEST_STAMPEES) {
+      const full = join(absDir, file);
+      const info = lstatSync(full, { bigint: true, throwIfNoEntry: false });
+      if (info === undefined) {
+        parts.push("-");
+        continue;
+      }
+      if (!info.isFile() || nowNs - info.mtimeNs <= MANIFEST_RACY_NS) return undefined;
+      const stamp = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+      if (file === "tsconfig.json" || file === "jsconfig.json") {
+        const key = `${full}\0${stamp}`;
+        let hasExtends = this.#extendsChecked.get(key);
+        if (hasExtends === undefined) {
+          hasExtends = true;
+          if (info.size <= BigInt(MAX_CONFIG_EXTENDS_CHECK_BYTES)) {
+            try {
+              hasExtends = readFileSync(full, "utf8").includes("extends");
+            } catch {
+              hasExtends = true;
+            }
+          }
+          if (this.#extendsChecked.size >= 256) this.#extendsChecked.clear();
+          this.#extendsChecked.set(key, hasExtends);
+        }
+        if (hasExtends) return undefined;
+      }
+      parts.push(stamp);
+    }
+    return parts.join("|");
+  }
+
+  cacheFor(paths: readonly string[]): SourceFactsCache {
+    const nowNs = BigInt(Date.now()) * 1_000_000n;
+    const uniqueDirs = new Set<string>();
+    for (const path of paths) {
+      for (const dir of ancestorDirs(path)) uniqueDirs.add(dir);
+    }
+    const nextStamps = new Map<string, string>();
+    for (const dir of uniqueDirs) {
+      const stamp = this.#stampDirectory(dir, nowNs);
+      if (stamp === undefined) {
+        this.invalidate();
+        return sourceFactsCache();
+      }
+      nextStamps.set(dir, stamp);
+    }
+    for (const [dir, stamp] of nextStamps) {
+      const prior = this.#dirStamps.get(dir);
+      if (prior !== undefined && prior !== stamp) {
+        this.invalidate();
+        break;
+      }
+    }
+    for (const [dir, stamp] of nextStamps) this.#dirStamps.set(dir, stamp);
+    this.#reader ??= new (loadNativeBinding().PackageFactsReader)(this.#root);
+    return { folders: this.#folders, reader: this.#reader, serverGraphs: new Map() };
+  }
+}
+
 export function sourceFactsCache(): SourceFactsCache {
   return { folders: new Map(), serverGraphs: new Map() };
 }
@@ -694,6 +804,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #gitIgnoreOpenAgainAt = 0;
   /** The ignore-read errors this lane has logged: each distinct one once, however many paths ask. */
   readonly #gitIgnoreReported = new Set<string>();
+  readonly #manifestFacts: PersistentManifestFacts;
   #scope: AuditScope;
   #mode: AuditMode;
   #workspace: PreparedWorkspace | undefined;
@@ -807,6 +918,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   ) {
     this.#catalog = catalog;
     this.#workspaceRoot = resolve(options.workspaceRoot);
+    this.#manifestFacts = new PersistentManifestFacts(this.#workspaceRoot);
     this.#steerDelivery = options.steerDelivery;
     this.#scope = options.scope ?? DEFAULT_AUDIT_SETTINGS.scope;
     this.#mode = options.mode ?? DEFAULT_AUDIT_SETTINGS.mode;
@@ -2476,7 +2588,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const packages = this.#workspacePackages.get(workspace);
     if (packages === undefined) throw new Error("Policy workspace was disposed");
     const serverGraph = workspace.readsServerGraph();
-    const cache = pass ?? sourceFactsCache();
+    if (pass === undefined && isManifestOrConfigPath(edit.path)) this.#manifestFacts.invalidate();
+    const cache = pass
+      ?? (hasGeneratedText(edit) && loadNativeBinding().readsPackageManifests(edit.language)
+        ? this.#manifestFacts.cacheFor([edit.path])
+        : sourceFactsCache());
     const overlay = pass === undefined ? overlayOf(edit) : undefined;
     // An edit that deletes its source, or has no generated text, sends no file of its own and waits for no facts.
     const own: WorkspaceFile[] = hasGeneratedText(edit)
@@ -2509,7 +2625,17 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   async #applyTogether(workspace: NativeCodeRuleDslWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
     const packages = this.#workspacePackages.get(workspace);
     if (packages === undefined) throw new Error("Policy workspace was disposed");
-    const context = { packages, cache: sourceFactsCache(), serverGraph: workspace.readsServerGraph(), sent: new Set(edits.map(edit => edit.path)) };
+    const hasManifestEdit = edits.some(edit => isManifestOrConfigPath(edit.path));
+    if (hasManifestEdit) this.#manifestFacts.invalidate();
+    const manifestPaths = !hasManifestEdit
+      ? edits.filter(edit => hasGeneratedText(edit) && loadNativeBinding().readsPackageManifests(edit.language)).map(edit => edit.path)
+      : [];
+    const context = {
+      packages,
+      cache: manifestPaths.length > 0 ? this.#manifestFacts.cacheFor(manifestPaths) : sourceFactsCache(),
+      serverGraph: workspace.readsServerGraph(),
+      sent: new Set(edits.map(edit => edit.path)),
+    };
     const files: WorkspaceFile[] = [];
     const repackaged = new Map<string, CodeRuleEdit[]>();
     for (const edit of edits) {

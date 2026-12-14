@@ -4,8 +4,9 @@
  * unchanged (`loadRuleCatalog`): a named pipe at an include's path, which a read would wait on for as long as nothing
  * writes to it, is no file it can read, and holds nothing up. POSIX only: Windows has no FIFO in its file system.
  */
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -63,5 +64,32 @@ describe.skipIf(process.platform === "win32")("a rule file's fingerprint", { tim
     const { rules, failures } = unchangedRules([{ id: "a", files }]);
     expect(rules).toEqual([]);
     expect(failures).toEqual([expect.objectContaining({ ruleId: "a", message: expect.stringContaining(include) })]);
+  });
+
+  it("caches SHA-256 for racy-clean unchanged files and rehashes immediately when a second writer edits the file", () => {
+    const rule = join(folder, "cached.rerail");
+    writeFileSync(rule, '.policy "cached" revision 1\n');
+    const past = new Date(Date.now() - 10_000);
+    utimesSync(rule, past, past);
+
+    const first = ruleFileSha256(rule);
+    expect(first).toMatch(/^[0-9a-f]{64}$/u);
+
+    const hashProto = Object.getPrototypeOf(createHash("sha256")) as { update: (...args: unknown[]) => unknown };
+    const updateSpy = vi.spyOn(hashProto, "update");
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        expect(ruleFileSha256(rule)).toBe(first);
+      }
+      expect(updateSpy).not.toHaveBeenCalled();
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    // Second-writer edit of identical byte length must invalidate immediately even if written rapidly.
+    writeFileSync(rule, '.policy "cached" revision 2\n');
+    const second = ruleFileSha256(rule);
+    expect(second).toMatch(/^[0-9a-f]{64}$/u);
+    expect(second).not.toBe(first);
   });
 });

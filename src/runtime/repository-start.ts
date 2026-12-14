@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, lstatSync } from "node:fs";
+import { basename, join } from "node:path";
+import type Database from "better-sqlite3";
 import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { rerailRunsIn, type CheckoutContext, type EffectiveRule, type RepositoryKey, type RepositoryStartState, type RepositoryStatus } from "../engine/catalog/repository-model.js";
@@ -314,20 +315,96 @@ export function createWorkspaceStartProbe(databasePath: string, workspace: strin
   };
 }
 
+function watchLstatStamp(path: string): string {
+  try {
+    const info = lstatSync(path, { bigint: true });
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  } catch {
+    return "-";
+  }
+}
+
+interface StartWatchSnapshot {
+  readonly stateDigest: string;
+  readonly workspaceStamp: string;
+  readonly checkoutPath: string | null;
+  readonly checkoutStamp: string;
+  readonly gitStamp: string;
+  readonly checkout: CheckoutContext | undefined;
+  readonly started: boolean;
+}
+
 /**
  * The per-event check of a resident runtime. OMP and Pi sessions outlive a stop issued from another
- * session, the CLI or the dashboard, so they read the state again on every event: a few indexed rows
- * over a connection held for the runtime's life.
+ * session, the CLI or the dashboard, so they read the state again on every event: validated on
+ * `PRAGMA data_version`, a single prepared `(repositories, checkouts)` state digest, and workspace
+ * `lstat` stamps so unrelated `events`/`audits` commits incur zero Drizzle queries.
  */
 export class RepositoryStartWatch {
   readonly #database: RerailDatabase;
   readonly #workspace: string;
   readonly #resolveCheckout: (workspace: string) => CheckoutContext | undefined;
+  readonly #dataVersionStmt: Database.Statement<[], number>;
+  readonly #stateDigestStmt: Database.Statement<[], string>;
+  #lastDataVersion: number | undefined;
+  #lastStateDigest: string | undefined;
+  #snapshot: StartWatchSnapshot | undefined;
 
   constructor(databasePath: string, workspace: string) {
     this.#workspace = workspace;
     this.#database = openRerailDatabase(databasePath, { readonly: true });
     this.#resolveCheckout = createCheckoutResolver(this.#database);
+    this.#dataVersionStmt = this.#database.$client.prepare<[], number>("PRAGMA data_version").pluck() as Database.Statement<[], number>;
+    this.#stateDigestStmt = this.#database.$client
+      .prepare<[], string>(
+        "SELECT IFNULL((SELECT json_group_array(json_array(repository_key, started, configured_at)) FROM (SELECT repository_key, started, configured_at FROM repositories ORDER BY repository_key)), '[]')"
+          + " || '|' || IFNULL((SELECT json_group_array(json_array(checkout_path, repository_key, clone_id, started, accepted, main)) FROM (SELECT checkout_path, repository_key, clone_id, started, accepted, main FROM checkouts ORDER BY checkout_path)), '[]')",
+      )
+      .pluck() as Database.Statement<[], string>;
+  }
+
+  #stateDigest(): string {
+    const version = this.#dataVersionStmt.get()!;
+    if (this.#lastDataVersion !== version || this.#lastStateDigest === undefined) {
+      this.#lastDataVersion = version;
+      this.#lastStateDigest = this.#stateDigestStmt.get() ?? "";
+    }
+    return this.#lastStateDigest;
+  }
+
+  #current(): StartWatchSnapshot {
+    const stateDigest = this.#stateDigest();
+    const workspaceStamp = watchLstatStamp(this.#workspace);
+    const cached = this.#snapshot;
+    if (
+      cached !== undefined
+      && cached.stateDigest === stateDigest
+      && cached.workspaceStamp === workspaceStamp
+    ) {
+      if (
+        cached.checkoutPath === null
+        || (
+          watchLstatStamp(cached.checkoutPath) === cached.checkoutStamp
+          && watchLstatStamp(join(cached.checkoutPath, ".git")) === cached.gitStamp
+        )
+      ) {
+        return cached;
+      }
+    }
+    const checkout = this.#resolveCheckout(this.#workspace);
+    const started = checkoutStatus(this.#database, checkout).started;
+    const checkoutPath = checkout?.checkoutPath ?? null;
+    const next: StartWatchSnapshot = {
+      stateDigest,
+      workspaceStamp,
+      checkoutPath,
+      checkoutStamp: checkoutPath === null ? "-" : watchLstatStamp(checkoutPath),
+      gitStamp: checkoutPath === null ? "-" : watchLstatStamp(join(checkoutPath, ".git")),
+      checkout,
+      started,
+    };
+    this.#snapshot = next;
+    return next;
   }
 
   /**
@@ -336,11 +413,11 @@ export class RepositoryStartWatch {
    * whose remote Git reads again once they change. Undefined where Rerail records no checkout there.
    */
   checkout(): CheckoutContext | undefined {
-    return this.#resolveCheckout(this.#workspace);
+    return this.#current().checkout;
   }
 
   started(): boolean {
-    return checkoutStatus(this.#database, this.checkout()).started;
+    return this.#current().started;
   }
 
   close(): void {

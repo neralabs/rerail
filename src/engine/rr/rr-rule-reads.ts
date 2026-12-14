@@ -24,7 +24,7 @@
  * a regular file of at most `MAX_RULE_FILE_BYTES`, has no fingerprint, so it never holds the daemon's thread.
  */
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from "node:fs";
 import { dirname, sep } from "node:path";
 import { MAX_RULE_FILE_BYTES } from "../catalog/rule-documents.js";
 import type { RrDescription } from "../native/native.js";
@@ -86,23 +86,80 @@ let generation = 0;
 /** The reads a read under `withRuleFilesRead` asked for, while it runs. */
 let asked: Set<Promise<void>> | undefined;
 
+interface CachedRuleFileSha {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly sha256: string;
+}
+
+const MAX_RULE_SHA_CACHE = 2048;
+/** Only trust stat-cached SHA-256 once the file's mtime is older than 2 s (racy-clean window). */
+const RACY_CLEAN_AGE_NS = 2_000_000_000n;
+const ruleFileShaCache = new Map<string, CachedRuleFileSha>();
+
 /**
  * The SHA-256 of the file at `path` in hex, or undefined when it cannot be read, is no regular file or is larger than
- * `MAX_RULE_FILE_BYTES`: opened without waiting and checked before it is read, so a named pipe at a rule file's path
- * or an include's never holds the calling thread.
+ * `MAX_RULE_FILE_BYTES`: checked before reading so a named pipe never holds the calling thread. Caches racy-clean
+ * regular files by `(dev, ino, size, mtimeNs, ctimeNs)` so repeated edit checks do not reopen and rehash unchanged
+ * pack rules.
  */
 export function ruleFileSha256(path: string): string | undefined {
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  try {
+    const info = statSync(path, { bigint: true });
+    if (!info.isFile() || info.size > BigInt(MAX_RULE_FILE_BYTES)) {
+      ruleFileShaCache.delete(path);
+      return undefined;
+    }
+    const cached = ruleFileShaCache.get(path);
+    if (
+      cached !== undefined
+      && cached.dev === info.dev
+      && cached.ino === info.ino
+      && cached.size === info.size
+      && cached.mtimeNs === info.mtimeNs
+      && cached.ctimeNs === info.ctimeNs
+      && nowNs - info.mtimeNs > RACY_CLEAN_AGE_NS
+    ) {
+      return cached.sha256;
+    }
+  } catch {
+    ruleFileShaCache.delete(path);
+    return undefined;
+  }
   let descriptor: number;
   try {
     descriptor = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   } catch {
+    ruleFileShaCache.delete(path);
     return undefined;
   }
   try {
-    const info = fstatSync(descriptor);
-    if (!info.isFile() || info.size > MAX_RULE_FILE_BYTES) return undefined;
-    return createHash("sha256").update(readFileSync(descriptor)).digest("hex");
+    const info = fstatSync(descriptor, { bigint: true });
+    if (!info.isFile() || info.size > BigInt(MAX_RULE_FILE_BYTES)) {
+      ruleFileShaCache.delete(path);
+      return undefined;
+    }
+    const sha256 = createHash("sha256").update(readFileSync(descriptor)).digest("hex");
+    if (BigInt(Date.now()) * 1_000_000n - info.mtimeNs > RACY_CLEAN_AGE_NS) {
+      if (ruleFileShaCache.size >= MAX_RULE_SHA_CACHE) ruleFileShaCache.clear();
+      ruleFileShaCache.set(path, {
+        dev: info.dev,
+        ino: info.ino,
+        size: info.size,
+        mtimeNs: info.mtimeNs,
+        ctimeNs: info.ctimeNs,
+        sha256,
+      });
+    } else {
+      ruleFileShaCache.delete(path);
+    }
+    return sha256;
   } catch {
+    ruleFileShaCache.delete(path);
     return undefined;
   } finally {
     closeSync(descriptor);
