@@ -17,7 +17,7 @@ import { GIT_OPEN_AGAIN_MS, gitReadTimedOut, nativeGitAccess } from "../native/g
 import type { NativeGitAccess, NativeGitIgnoreMatcher } from "../native/native.js";
 import { NativeCodeRuleEnforcer } from "./code-rule-enforcer.js";
 import { GitIgnoreMatchers } from "../native/git-ignore-matchers.js";
-import type { GitIgnoreLook } from "../native/git-ignore-answers.js";
+import type { GitIgnoreLook, TrackedIndexPaths } from "../native/git-ignore-answers.js";
 import type {
   AuditorCloseOptions,
   CodeRuleEdit,
@@ -364,7 +364,7 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
    * folder holding `.git` and each folder its parent's checkout ignores get the full lookup. A checkout recorded while
    * the walk runs owns its files from the next walk.
    */
-  walkView(root?: string): Required<WalkView> {
+  walkView(root?: string, tracked?: TrackedIndexPaths): Required<WalkView> {
     const real = this.#realBelow(root);
     const owners = new WalkFolderOwners(
       folder => this.#owner(resolve(this.#sessionRoot, folder), real),
@@ -373,7 +373,7 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
     // Git's ignore answers come from those every session's walks learnt of the checkout, checked once per walk against
     // the facts that end them (`GitIgnoreMatchers.look`); while they hold, a file's second question, whether a lane
     // reads it, takes the answer its first learnt.
-    const look = this.#gitIgnoreMatchers.look();
+    const look = this.#gitIgnoreMatchers.look(tracked);
     return {
       acceptsPath: path => this.#accepts(owners.file(path), look),
       ignoresPath: (path, directory) =>

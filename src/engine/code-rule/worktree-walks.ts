@@ -20,6 +20,7 @@ import { fileStamp } from "../file-stamp.js";
 import { gitFirstSightListing, GitReads, gitTrackedIgnoredReader, gitUnmergedReader, type HeadListing } from "../git.js";
 import { readGitHead } from "../git-head-reader.js";
 import { CheckoutReaders } from "./attribution/checkout-reader.js";
+import { GitBlobDigestCache } from "./attribution/git-index-digests.js";
 import { RepositoryClaims } from "./attribution/claims.js";
 import { CheckoutRegistrations } from "./attribution/registrations.js";
 import type { ObservedSource, ScanError, SessionReaders, Source, SourceScan } from "./code-rule-bridge.js";
@@ -1134,6 +1135,8 @@ export class RepositoryWorktreeWalks {
    * changes they handed (`CheckoutReaders`): a checkout one reads, no walk of the other worktrees reads.
    */
   readonly readers: SessionReaders = new CheckoutReaders();
+  /** Shared Git-index blob digest cache so peer worktrees hash each clean committed blob once during baseline walks. */
+  readonly blobDigests = new GitBlobDigestCache();
   /**
    * By repository, the walk its sessions watch, dropped once none does: nothing of an idle walk is worth keeping, and
    * a folder the catalog does not know is a repository of its own.
@@ -1182,6 +1185,7 @@ export class RepositoryWorktreeWalks {
   /** Releases the engine watch and every handle it holds; the sessions, closed first, have let go of their worktrees. */
   close(): void {
     this.#treeWatch?.close();
+    this.blobDigests.clear();
   }
 }
 

@@ -900,8 +900,8 @@ describe("a shell command's result reads the session folder by its change notice
       expect(watchCalls.length).toBeLessThanOrEqual(5);
     }
 
-    // 2) Daemon-wide concurrency cap across simultaneous sessions (4 x 16 = 64 unthrottled -> <= 32 capped).
-    const roots = await Promise.all([workspace(6), workspace(6), workspace(6), workspace(6)]);
+    // 2) Daemon-wide concurrency cap across simultaneous sessions (5 x 16 = 80 unthrottled -> <= 64 capped).
+    const roots = await Promise.all([workspace(6), workspace(6), workspace(6), workspace(6), workspace(6)]);
     const watch = platformWatch();
     const shared = new SharedTreeWatch(watch);
     watches.push(shared);
@@ -924,10 +924,10 @@ describe("a shell command's result reads the session folder by its change notice
     await Promise.all(created.map(bridge => bridge.settleWalk()));
     looked.on = false;
 
-    expect(looked.paths.length).toBeGreaterThan(40);
-    expect(looked.most).toBeLessThanOrEqual(32);
+    expect(looked.paths.length).toBeGreaterThan(50);
+    expect(looked.most).toBeLessThanOrEqual(64);
 
-    // 3) Under foreground hook priority, concurrent baseline observations stay <= 8 across simultaneous sessions.
+    // 3) Under foreground hook priority, fair per-walk concurrency stays <= 8 per walk (<= 16 across 2 walks).
     const fgRoots = await Promise.all([workspace(6), workspace(6)]);
     const fgShared = new SharedTreeWatch(platformWatch());
     watches.push(fgShared);
@@ -952,6 +952,6 @@ describe("a shell command's result reads the session folder by its change notice
     });
     looked.on = false;
     expect(looked.paths.length).toBeGreaterThan(20);
-    expect(looked.most).toBeLessThanOrEqual(8);
+    expect(looked.most).toBeLessThanOrEqual(16);
   });
 });

@@ -159,6 +159,18 @@ function folderOf(path: string): string {
   return slash < 0 ? "" : path.slice(0, slash);
 }
 
+/**
+ * Tracked files and ancestor directories parsed from one checkout's checksum-verified `.git/index`.
+ * Git never ignores a tracked path (`native/src/git_ignore.rs:tracked`), so walks matching the same index checksum
+ * can answer `false` directly without crossing N-API per file.
+ */
+export interface TrackedIndexPaths {
+  readonly root: string;
+  readonly checksumHex: string;
+  readonly files: ReadonlySet<string>;
+  readonly dirs: ReadonlySet<string>;
+}
+
 /** The answers learnt through one checkout's matcher, by folder, with the facts that end them (this file's head). */
 export class GitIgnoreAnswers {
   readonly #root: string;
@@ -174,6 +186,15 @@ export class GitIgnoreAnswers {
   constructor(root: string, matcher: NativeGitIgnoreMatcher) {
     this.#root = root;
     this.#matcher = matcher;
+  }
+
+  get root(): string {
+    return this.#root;
+  }
+
+  /** Whether the currently validated index carries Git's trailing SHA-1 `checksumHex`. */
+  indexMatchesChecksum(checksumHex: string): boolean {
+    return this.#index !== undefined && this.#index.startsWith("checksum ") && this.#index.endsWith(checksumHex);
   }
 
   /** Whether Git ignores `path` (relative to the checkout, `/`-separated): the answer kept, else the matcher's, kept. */
@@ -283,10 +304,12 @@ export class GitIgnoreAnswers {
  */
 export class GitIgnoreLook {
   readonly #answersOf: (matcher: NativeGitIgnoreMatcher) => GitIgnoreAnswers | undefined;
+  readonly #tracked: TrackedIndexPaths | undefined;
   readonly #checked = new Map<GitIgnoreAnswers, CheckedInWalk | undefined>();
 
-  constructor(answersOf: (matcher: NativeGitIgnoreMatcher) => GitIgnoreAnswers | undefined) {
+  constructor(answersOf: (matcher: NativeGitIgnoreMatcher) => GitIgnoreAnswers | undefined, tracked?: TrackedIndexPaths) {
     this.#answersOf = answersOf;
+    this.#tracked = tracked;
   }
 
   /** Whether Git ignores `path` (relative to `matcher`'s checkout), by the answers kept for `matcher`. */
@@ -294,6 +317,16 @@ export class GitIgnoreLook {
     const answers = this.#answersOf(matcher);
     if (answers === undefined) return matcher.ignored(path, directory);
     if (!this.#checked.has(answers)) this.#checked.set(answers, answers.check());
-    return answers.ignored(path, directory, this.#checked.get(answers));
+    const checked = this.#checked.get(answers);
+    if (
+      checked !== undefined
+      && this.#tracked !== undefined
+      && answers.root === this.#tracked.root
+      && answers.indexMatchesChecksum(this.#tracked.checksumHex)
+      && (directory ? this.#tracked.dirs.has(path) : this.#tracked.files.has(path))
+    ) {
+      return false;
+    }
+    return answers.ignored(path, directory, checked);
   }
 }

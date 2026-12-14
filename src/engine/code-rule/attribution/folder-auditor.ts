@@ -62,7 +62,7 @@ export function folderAuditor(auditor: CodeRuleAuditor, paths: FolderPaths): Cod
     ...optional("rulesBuiltAhead", async () => await auditor.rulesBuiltAhead!()),
     ...optional("updateSettings", settings => auditor.updateSettings!(settings)),
     ...optional("ignoresPath", (path, directory) => auditor.ignoresPath!(toSession(path), directory)),
-    ...optional("walkView", root => view(auditor.walkView!(root))),
+    ...optional("walkView", (root, tracked) => view(auditor.walkView!(root, tracked))),
     ...optional("ignoredEdit", path => auditor.ignoredEdit!(toSession(path))),
     ...optional("sourceRoot", path => auditor.sourceRoot!(toSession(path))),
     ...optional("workingCheckout", path => auditor.workingCheckout!(toSession(path))),

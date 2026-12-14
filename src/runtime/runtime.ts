@@ -1959,7 +1959,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         return deliveries;
       });
     };
-    const foreground = event.kind !== "session-start" && event.kind !== "turn-end" && event.kind !== "agent-stop";
+    const foreground = event.kind === "call" || event.kind === "result";
     return foreground ? await withForegroundEventPriority(run) : await run();
   }
 
@@ -3594,6 +3594,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       // The session reads its folder through the reader the daemon's sessions there share, and is handed the changes
       // any reader attributes to it.
       readers: this.#worktreeWalks.readers,
+      blobDigests: this.#worktreeWalks.blobDigests,
       // A tie another session's evaluator audited steers this session too, as its own audit's steer would.
       onTiedSteer: async (content, metadata) => await steerDelivery.requestSteer(session.sessionId, "steer", content, metadata),
       // A change no agent made to a file the session's agent wrote reaches it as a note once the file is quiet.

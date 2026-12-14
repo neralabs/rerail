@@ -290,6 +290,35 @@ type AppliedTogether = {
   /** Marks `sources` as sent with facts no later edit matches, as `#apply`'s `unreported` does for a superseded edit. */
   unreported: (sources: readonly CodeRuleEdit[]) => void;
 };
+const MAX_READS_PATH_VERSIONS = 32;
+const MAX_READS_PATH_ENTRIES = 50_000;
+/**
+ * Shared path-acceptance cache keyed by compiled rule-catalog version digest (>= 32 chars) so peer worktrees running
+ * the same rules skip repeated native scope checks for identical repository paths.
+ */
+const readsPathByVersion = new Map<string, Map<string, boolean>>();
+
+function readsPathCache(version: string): Map<string, boolean> {
+  let cache = readsPathByVersion.get(version);
+  if (cache !== undefined) return cache;
+  if (readsPathByVersion.size >= MAX_READS_PATH_VERSIONS) {
+    const oldest = readsPathByVersion.keys().next().value;
+    if (oldest !== undefined) readsPathByVersion.delete(oldest);
+  }
+  cache = new Map<string, boolean>();
+  readsPathByVersion.set(version, cache);
+  return cache;
+}
+
+function cacheReadsPath(cache: Map<string, boolean>, path: string, accepted: boolean): boolean {
+  if (cache.size >= MAX_READS_PATH_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(path, accepted);
+  return accepted;
+}
+
 type PreparedWorkspace = {
   workspace: NativeCodeRuleDslWorkspace;
   version: string;
@@ -953,16 +982,24 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   /** What the native workspace's code rules read: `readsPath` apart from the `.rerail` rules. */
   #readsPath(path: string): boolean {
+    const prepared = this.#replacement ?? this.#workspace;
+    const workspace = prepared?.workspace;
+    const cache = prepared !== undefined && prepared.version.length >= 32 ? readsPathCache(prepared.version) : undefined;
+    const cached = cache?.get(path);
+    if (cached !== undefined) return cached;
     const language = languageFor(path);
-    const workspace = (this.#replacement ?? this.#workspace)?.workspace;
-    if (language === undefined) return (workspace?.acceptsTextPath(path) ?? false) && !sensitiveByName(path);
+    if (language === undefined) {
+      const accepted = (workspace?.acceptsTextPath(path) ?? false) && !sensitiveByName(path);
+      return cache === undefined ? accepted : cacheReadsPath(cache, path, accepted);
+    }
     const graphInput = loadNativeBinding().readsPackageManifests(language) || inAppFolder(path);
-    return (
+    const accepted = (
       ((manifestDirectory(path) !== undefined || ignoreFileDirectory(path) !== undefined || isModuleConfig(path)) &&
         (workspace?.readsPackageManifests() ?? true)) ||
       (workspace?.readsServerGraph() === true && graphInput) ||
       (workspace?.acceptsPath(path) ?? true)
     );
+    return cache === undefined ? accepted : cacheReadsPath(cache, path, accepted);
   }
 
   /**

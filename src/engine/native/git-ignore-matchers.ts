@@ -11,7 +11,7 @@
  * Each shared matcher keeps the answers the walks learn through it, for every router's walks (`GitIgnoreAnswers`,
  * asked through a `look`), for as long as the matcher lives.
  */
-import { GitIgnoreAnswers, GitIgnoreLook } from "./git-ignore-answers.js";
+import { GitIgnoreAnswers, GitIgnoreLook, type TrackedIndexPaths } from "./git-ignore-answers.js";
 import { nativeGitAccess } from "./git-access.js";
 import type { NativeGitAccess, NativeGitIgnoreMatcher } from "./native.js";
 
@@ -93,8 +93,8 @@ export class GitIgnoreMatchers {
   }
 
   /** The questions of one walk: a matcher opened here answers by the answers kept for it, any other by itself. */
-  look(): GitIgnoreLook {
-    return new GitIgnoreLook(matcher => this.#answers.get(matcher));
+  look(tracked?: TrackedIndexPaths): GitIgnoreLook {
+    return new GitIgnoreLook(matcher => this.#answers.get(matcher), tracked);
   }
 
   /** Ends `user`'s use of every matcher; one no user holds is dropped, and its index with it. */

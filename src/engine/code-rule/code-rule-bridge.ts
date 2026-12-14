@@ -53,6 +53,7 @@ import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./igno
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
 import { WorktreeLooks } from "./worktree-look.js";
 import { type ObservedFiles, shareObservation } from "./attribution/observation-strings.js";
+import { type GitBlobDigestCache, readWorktreeGitIndex, type WorktreeGitIndex } from "./attribution/git-index-digests.js";
 import { CheckoutReaders, type CheckoutReader } from "./attribution/checkout-reader.js";
 import { FolderPaths, folderAuditor } from "./attribution/folder-auditor.js";
 import { type CallOutcome, type ClaimingCall, RepositoryClaims } from "./attribution/claims.js";
@@ -93,22 +94,27 @@ const OBSERVATION_CONCURRENCY = 16;
  * instead of multiplying into 8 x 16 = 128 concurrent libuv jobs, and yield to live foreground hook events
  * unless a turn-end or shell checkpoint is actively awaiting discovery.
  */
-const BASELINE_OBSERVATION_SLOTS = 32;
-/** Concurrent baseline observations allowed while foreground hook events are active (leaves libuv capacity free). */
-const FOREGROUND_BASELINE_SLOTS = 8;
+const BASELINE_OBSERVATION_SLOTS = 64;
+/** Fair per-walk concurrency while live foreground hook events run so no session starves behind another. */
+const FOREGROUND_WALK_SLOTS = 8;
 let activeBaselineObservations = 0;
 let foregroundEventsActive = 0;
 let baselineDemandCount = 0;
 const baselineObservationWaiters: Array<() => void> = [];
+const foregroundWalkWakeups = new Set<() => void>();
+
+function perWalkBaselineLimit(): number {
+  return foregroundEventsActive > 0 && baselineDemandCount === 0
+    ? FOREGROUND_WALK_SLOTS
+    : OBSERVATION_CONCURRENCY;
+}
 
 function canStartBaselineObservation(): boolean {
-  const limit = foregroundEventsActive > 0 && baselineDemandCount === 0
-    ? FOREGROUND_BASELINE_SLOTS
-    : BASELINE_OBSERVATION_SLOTS;
-  return activeBaselineObservations < limit;
+  return baselineDemandCount > 0 || activeBaselineObservations < BASELINE_OBSERVATION_SLOTS;
 }
 
 function drainBaselineObservationWaiters(): void {
+  for (const wake of foregroundWalkWakeups) wake();
   while (baselineObservationWaiters.length > 0 && canStartBaselineObservation()) {
     activeBaselineObservations += 1;
     baselineObservationWaiters.shift()!();
@@ -1422,6 +1428,12 @@ interface SourceWalk {
   readonly beforeExpand?: (folders: readonly string[]) => void;
   /** Child folders queued for the next batched `beforeExpand` watch call before any of them is listed. */
   readonly pendingWatchFolders?: Set<string>;
+  /** Validated `.git/index` snapshot for clean committed baseline digest reuse across peer worktrees. */
+  readonly gitIndex?: WorktreeGitIndex;
+  /** Daemon-wide cache of content SHA-256 digests keyed by `(commonGitDir, blobSha1, fileSize)`. */
+  readonly blobDigests?: GitBlobDigestCache;
+  /** Session-relative paths verified clean against `.git/index` during this baseline scan. */
+  readonly cleanInIndex?: Set<string>;
   /** Where the walk starts: a folder reached again from another is not walked twice. */
   readonly roots: ReadonlySet<string>;
   /**
@@ -2698,6 +2710,7 @@ export class CodeRuleBridge {
   /** The `.gitignore` files walks found new, changed or gone since the last look at the ignore rules, session-relative. */
   readonly #walkedIgnoreChanges = new Set<string>();
   readonly #worktreeWalkGapMs: number | undefined;
+  readonly #blobDigests: GitBlobDigestCache | undefined;
   /** The most of `#texts` first-sight text may take (`FIRST_SIGHT_TEXT_BYTES`), and how much it takes now. */
   readonly #firstSightTextBytes: number;
   #firstSightBytes = 0;
@@ -2844,6 +2857,8 @@ export class CodeRuleBridge {
        * session's folder by default.
        */
       readerRoot?: string;
+      /** Shared Git blob digest cache for reusing clean committed baseline hashes across peer worktrees. */
+      blobDigests?: GitBlobDigestCache;
     } = {},
   ) {
     this.#cwd = resolve(cwd);
@@ -2864,6 +2879,7 @@ export class CodeRuleBridge {
     this.#onIgnoredEdit = options.onIgnoredEdit;
     this.#onIgnoreRulesChanged = options.onIgnoreRulesChanged;
     this.#worktreeWalkGapMs = options.worktreeWalkGapMs;
+    this.#blobDigests = options.blobDigests;
     this.#worktreeWalks = options.worktreeWalks;
     this.#claims = options.claims;
     this.#claimsOfCheckout = options.claimsOfCheckout;
@@ -4694,8 +4710,9 @@ export class CodeRuleBridge {
       // The whole walk notes each linked file again: counted twice, they could reach the bound they are under.
       reads.linked.restart();
     }
-    const whole: WalkStart = { ...walk, view: this.#auditor.walkView?.(discovery.root) };
-    const scan = await this.#scanSources(discovery, whole, worktrees, reads.linked);
+    const gitIndex = walk.baseline && this.#blobDigests !== undefined ? await readWorktreeGitIndex(discovery.root) : undefined;
+    const whole: WalkStart = { ...walk, view: this.#auditor.walkView?.(discovery.root, gitIndex?.trackedPaths) };
+    const scan = await this.#scanSources(discovery, whole, worktrees, reads.linked, gitIndex);
     return { walk: whole, scan, seen: scan.seen };
   }
 
@@ -4704,9 +4721,11 @@ export class CodeRuleBridge {
     walk: WalkStart,
     worktrees: readonly string[],
     linked: LinkedFiles,
+    gitIndex?: WorktreeGitIndex,
   ): Promise<SourceScan & { readonly seen: WorktreeRead }> {
     // An earlier session's baseline of this workspace lets unchanged sources skip the read.
     const seed = walk.baseline ? this.#observations?.get(discovery.root) : undefined;
+    const cleanInIndex = gitIndex === undefined ? undefined : new Set<string>();
     const scan = { ...emptyScan(), linked, seen: { folders: new Set<string>(), leftOut: new Set<string>() } };
     await this.#observeSources({
       ...this.#sessionTraversal(discovery, walk, scan),
@@ -4714,9 +4733,10 @@ export class CodeRuleBridge {
       stack: [discovery.root], roots: new Set([discovery.root, ...worktrees]),
       beforeExpand: folders => discovery.notices.followBeforeRead(folders),
       pendingWatchFolders: new Set<string>(),
+      ...(gitIndex === undefined || this.#blobDigests === undefined || cleanInIndex === undefined ? {} : { gitIndex, blobDigests: this.#blobDigests, cleanInIndex }),
     });
     // Read off the lane, as the scan is, so tool calls are not held up behind it.
-    await this.#readFirstSeenTexts(discovery, walk, scan);
+    await this.#readFirstSeenTexts(discovery, walk, scan, cleanInIndex);
     await this.#readPassedCheckouts(discovery, walk, scan);
     return scan;
   }
@@ -6138,7 +6158,8 @@ export class CodeRuleBridge {
     let inFlight = 0;
     const done = Promise.withResolvers<void>();
     const launch = (): void => {
-      while (!discovery.cancelled && inFlight < OBSERVATION_CONCURRENCY && stack.length > 0) {
+      const limit = perWalkBaselineLimit();
+      while (!discovery.cancelled && inFlight < limit && stack.length > 0) {
         const absolute = stack.pop()!;
         inFlight += 1;
         void runInBaselineSlot(() => this.#observePath(walk, absolute)).then(
@@ -6155,8 +6176,13 @@ export class CodeRuleBridge {
       }
       if (discovery.cancelled || (inFlight === 0 && stack.length === 0)) done.resolve();
     };
-    launch();
-    await done.promise;
+    foregroundWalkWakeups.add(launch);
+    try {
+      launch();
+      await done.promise;
+    } finally {
+      foregroundWalkWakeups.delete(launch);
+    }
   }
 
   async #observePath(walk: SourceWalk, absolute: string): Promise<void> {
@@ -6312,6 +6338,35 @@ export class CodeRuleBridge {
     if (!walk.view.acceptsPath(location.path)) return { ...stamped, ...knownDigest(previous) };
     const unread = await unreadFile(location, info);
     if (unread !== undefined) return { ...stamped, modifiedAt, ...unread };
+    const blobKey = !walk.captureChanges && previous === undefined && walk.commandRuns?.() !== true
+      && modifiedAt < walk.discovery.startedAt
+      ? walk.gitIndex?.matchKey(location.path, info.exact)
+      : undefined;
+    if (blobKey !== undefined && walk.blobDigests !== undefined) {
+      const reused = await walk.blobDigests.takeOrLead(blobKey);
+      if (reused.kind === "hit") {
+        if (walk.discovery.cancelled) return undefined;
+        walk.cleanInIndex?.add(location.path);
+        return { ...stamped, modifiedAt, digest: reused.digest };
+      }
+      if (reused.kind === "lead") {
+        try {
+          const observed = await walk.buffers.lend(
+            location.absolute, info.size, async read => await this.#readObservedFile(walk, location, { ...stamped, modifiedAt }, previous, read),
+          );
+          const stableDigest = observed !== undefined && observed.readError === undefined && observed.text === undefined
+            && observed.modifiedAt === modifiedAt && observed.digest !== undefined
+            ? observed.digest
+            : undefined;
+          if (stableDigest !== undefined) walk.cleanInIndex?.add(location.path);
+          reused.finish(stableDigest);
+          return observed;
+        } catch (error) {
+          reused.finish(undefined);
+          throw error;
+        }
+      }
+    }
     return await walk.buffers.lend(
       location.absolute, info.size, async read => await this.#readObservedFile(walk, location, { ...stamped, modifiedAt }, previous, read),
     );
@@ -6553,8 +6608,8 @@ export class CodeRuleBridge {
    * that its checkout's index may not hold (`gitModifiedOrUntrackedPaths`): changed before the session, neither its
    * index nor its `HEAD` blob is the preimage of the session's next shell write to it.
    */
-  async #readFirstSeenTexts(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan): Promise<void> {
-    await this.#takeFirstSeenTexts(discovery, await this.#firstSeenModifiedOrUntracked(discovery, walk, scan), scan);
+  async #readFirstSeenTexts(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan, cleanInIndex?: ReadonlySet<string>): Promise<void> {
+    await this.#takeFirstSeenTexts(discovery, await this.#firstSeenModifiedOrUntracked(discovery, walk, scan, cleanInIndex), scan);
   }
 
   /**
@@ -6593,10 +6648,13 @@ export class CodeRuleBridge {
    * would be measured whole at the session's next shell write to it; had it waited for a second listing, or failed,
    * what it found would be checked at a later boundary.
    */
-  async #firstSeenModifiedOrUntracked(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan): Promise<string[]> {
+  async #firstSeenModifiedOrUntracked(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan, cleanInIndex?: ReadonlySet<string>): Promise<string[]> {
     const firstSeen = [...scan.sources.keys()].filter(path => this.#firstSeen(discovery, walk, path));
     const listed: string[] = [];
     for (const [checkout, paths] of this.#byOwningCheckout(discovery.root, firstSeen, path => path, walk).owned) {
+      if (checkout === discovery.root && cleanInIndex !== undefined && paths.every(path => cleanInIndex.has(path))) {
+        continue;
+      }
       const seen = new Set(paths);
       const changed = await discovery.git.run(signal => gitModifiedOrUntrackedPaths(checkout, { signal }));
       if (changed === undefined) {

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { SteerRule } from "../adapter-contract.js";
 import type { AuditAttributed, AuditFailure, AuditMode, AuditScope } from "../audit/audit.js";
 import type { RuleMode } from "../catalog/rule-mode.js";
+import type { TrackedIndexPaths } from "../native/git-ignore-answers.js";
 import { sensitiveByName } from "../path-boundary.js";
 import type { CodeRuleDialectLabel, CodeRuleLanguageId } from "./code-rule-languages.js";
 import type { CodeRuleDslSemanticAstRuleFields, CodeRuleDslSemanticCompareText, CodeRuleDslSuppress } from "./code-rule-semantic.js";
@@ -1647,7 +1648,7 @@ export interface CodeRuleAuditor {
    * of a folder for the rest of the walk, and what each listing told it (`WalkView.folderListed`), so a walk costs a
    * lookup per folder holding `.git` where the auditor would make one per file. Absent: the walk asks the auditor itself.
    */
-  walkView?(root?: string): WalkView;
+  walkView?(root?: string, tracked?: TrackedIndexPaths): WalkView;
   /**
    * Why an edit of the file `path` (as for `acceptsPath`) goes unchecked though the rules would read it: the pattern
    * by which Git ignores it, while the session follows `.gitignore`, with its file (absolute) and line. Undefined for a
