@@ -19,6 +19,7 @@ import type {
 } from "./code-rule.js";
 import { type AgentRef, type CallEffect, UNKNOWN_EFFECT, writtenFiles } from "../adapter-contract.js";
 import { appendToGroup } from "./code-rule.js";
+import { ledgerPreimage, type Preimage } from "./edit-findings/ledger-preimage.js";
 import type { AuditAttributed, AuditMode } from "../audit/audit.js";
 import { fileStamp, stampTime } from "../file-stamp.js";
 import {
@@ -100,36 +101,7 @@ const OBSERVATION_CONCURRENCY = 16;
 const LISTINGS_AGAIN_AT_ONCE = 4;
 const LISTING_AGAIN_WAIT_MS = 1_000;
 
-/**
- * A source as a tool call found it: its text, why it could not be read, or neither when it did not exist. A file named
- * like one holding secrets (`sensitiveByName`) keeps only its SHA-256 and size (`withheld`): preimages go into the
- * session ledger in the checkout, so its text is never captured, and `rewind` refuses to put it back. A preimage whose
- * text holds a secret is written to the ledger the same way ({@link ledgerPreimage}), though the session keeps its text,
- * and so is one of a file named so only where it really is (`secretTarget`).
- */
-export interface Preimage {
-  readonly text?: string;
-  readonly readError?: string;
-  readonly withheld?: { readonly sha256: string; readonly bytes: number };
-  /**
-   * The text is of a file named like one holding secrets where it really is (`Source.secretTarget`), not as the call
-   * spells it: the session keeps it, so `rewind` can put the file back, and the ledger keeps only its digest and size.
-   */
-  readonly secretTarget?: true;
-}
-
-/**
- * `preimage` as the session ledger records it: text holding a secret (`containsSecret`), or of a file named like one
- * holding secrets where it really is (`secretTarget`), is withheld, its SHA-256 and size kept, so a session resumed from
- * the ledger still finds the file unchanged by its digest but cannot put it back; a read error is scrubbed. The live
- * session keeps the text it captured.
- */
-export function ledgerPreimage(preimage: Preimage): Preimage {
-  if (preimage.text !== undefined && (preimage.secretTarget === true || containsSecret(preimage.text))) {
-    return { withheld: { sha256: createHash("sha256").update(preimage.text).digest("hex"), bytes: Buffer.byteLength(preimage.text) } };
-  }
-  return preimage.readError === undefined ? preimage : { ...preimage, readError: scrubSecrets(preimage.readError) };
-}
+export { ledgerPreimage, type Preimage };
 
 /**
  * What `begin` takes in place of preimages for a call no one saw start, which may have run already (its hook left it

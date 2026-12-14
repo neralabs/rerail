@@ -8,6 +8,7 @@ const manifestSchema = z.object({ scripts: z.record(z.string(), z.string()) });
 /** The esbuild option each flag of the package's build scripts sets; an output path lands under `root`. */
 const FLAGS: Readonly<Record<string, (value: string, root: string) => BuildOptions>> = {
   "--bundle": () => ({ bundle: true }),
+  "--splitting": () => ({ splitting: true }),
   "--platform": value => ({ platform: z.enum(["node", "browser", "neutral"]).parse(value) }),
   "--format": value => ({ format: z.enum(["esm", "cjs", "iife"]).parse(value) }),
   "--target": value => ({ target: value }),

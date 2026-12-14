@@ -8,7 +8,6 @@ import {
   type CursorHookOutput,
 } from "./cursor-hook-adapter.js";
 import { serveHookEntry } from "../../harness/hook-adapter.js";
-import { offHereNote } from "../../harness/off-here.js";
 import { answerAutostartOff, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
 import { isCursorCloud } from "./cursor-cloud.js";
 
@@ -35,7 +34,9 @@ export async function runCursorHook(
   const workspace = cursorWorkspace(input);
   const startsSession = input.hook_event_name === "sessionStart";
   if (!await hookRerailStarted("cursor", workspace, options.databasePath)) {
-    const note = startsSession ? offHereNote("cursor", workspace, options.databasePath) : undefined;
+    const note = startsSession
+      ? (await import("../../harness/off-here.js")).offHereNote("cursor", workspace, options.databasePath)
+      : undefined;
     return note === undefined ? {} : cursorOffHereLine(note);
   }
   const cloud = isCursorCloud(options.databasePath);
