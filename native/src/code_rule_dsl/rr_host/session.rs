@@ -31,6 +31,33 @@ impl RrSession {
     pub fn run(&self, request_json: String) -> AsyncTask<RrSessionRunTask> {
         AsyncTask::new(RrSessionRunTask { handle: self.handle.clone(), request: request_json })
     }
+
+    /// Forget the records for one output directory without waiting for its files to disappear.
+    #[napi]
+    pub fn retire_output(&self, directory: String) -> AsyncTask<RetireOutputTask> {
+        AsyncTask::new(RetireOutputTask { handle: self.handle.clone(), directory })
+    }
+}
+
+pub struct RetireOutputTask {
+    handle: Handle,
+    directory: String,
+}
+
+impl Task for RetireOutputTask {
+    type Output = ();
+    type JsValue = ();
+
+    fn compute(&mut self) -> Result<()> {
+        crate::panic_boundary::contain_panic(std::any::type_name::<Self>(), || {
+            self.handle.retire_output(std::path::Path::new(&self.directory));
+            Ok(())
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: ()) -> Result<()> {
+        Ok(output)
+    }
 }
 
 pub struct RrSessionRunTask {
