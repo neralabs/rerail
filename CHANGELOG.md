@@ -6,7 +6,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## 0.3.0 (unreleased)
 
-0.3.0 is a breaking update to `.rerail`, requiring declared cross-file placement, typed `doc`/`place`/`line`/`token` columns, and explicit guest relations (`guest_of`, `guest_place`, `doc_grammar`), and pairs with `0.3.0` rule packs. The `rerail` rule pack ships installable rules to help port `0.2.x` `.rerail` rules and packs to `0.3.0`.
+0.3.0 is a breaking update to `.rerail`, the language Rerail's rules are written in. A rule file can now name the engine version it targets, so a Rerail too old for it refuses it instead of misreading it. Every rule pack is rewritten for 0.3.0, and packs written for earlier versions are reported as incompatible: run `rerail packs update` after you update. If you wrote your own `.rerail` rules, port them with the table of changes in docs/writing-rules.md.
 
 ## 0.2.7 (2026-12-11)
 

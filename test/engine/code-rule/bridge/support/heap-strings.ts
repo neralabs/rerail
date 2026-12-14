@@ -21,7 +21,10 @@ interface HeapString {
   readonly backing: string | undefined;
 }
 
-/** Reads the marked strings in array order. A slice's parent text is limited to V8's first 1,024 characters. */
+/**
+ * Reads the marked strings in array order. Only slices report backing text: the first 1,024 characters V8 gives for
+ * the direct parent. This does not reveal an absolute backing behind a joined string.
+ */
 export async function readHeapStrings(names: CheckedStrings): Promise<readonly HeapString[]> {
   const chunks: Buffer[] = [];
   for await (const chunk of getHeapSnapshot()) chunks.push(chunk);
