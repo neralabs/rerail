@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-duplicate-enum-values" revision 7
+.engine "0.3.0"
 .description "Give each TypeScript enum member a distinct value; duplicates make members indistinguishable at runtime."
 .language typescript
 .mode steer

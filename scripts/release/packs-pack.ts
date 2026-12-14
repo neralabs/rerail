@@ -32,7 +32,7 @@ function fail(lines: string[]): never {
 }
 
 /** How long a worker may take over one request of the fixture scoring before the gate fails, naming it. */
-const REQUEST_LIMIT_MS = 10 * 60_000;
+const REQUEST_LIMIT_MS = 25 * 60_000;
 
 /** Runs the pack tests for `ids`, check 4's fixture scoring left out; their failures, empty when every pack passes. */
 function testPacks(ids: string[], scratch: string): string[] {

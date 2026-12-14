@@ -152,10 +152,10 @@ rad_moves_at(dd, ft) :- rad_moves_data(f), al_term(f, dd, ft).
 rad_names_at(dd, ft, q) :- al_step(f, "upgrade"), kind(n, "identifier"), al_in_step(n, f), sym_of(n, q), al_term(f, dd, ft).
 // rad_moves_const(q): module constant q holds UPDATE or INSERT text, stated in its own file (rad_moves_const_at). The
 // run's such constants, by qualified name: it spans files on purpose (cross_file), no node.
-.decl rad_moves_const_at(d: number, q: symbol)
+.decl rad_moves_const_at(d: doc, q: symbol) staged
 rad_moves_const_at(d, q) :- al_const_def(d, q, v), unparen(v, s), text(s, x), y = @lower(x),
     (contains("update ", y) ; contains("insert ", y)).
-.decl rad_moves_const(q: symbol) cross_file
+.decl rad_moves_const(q: symbol) cross_file staged
 rad_moves_const(q) :- rad_moves_const_at(_, q).
 .decl rad_moves(dd: number, ft: symbol)
 rad_moves(dd, ft) :- rad_moves_at(dd, ft).

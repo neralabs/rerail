@@ -1,4 +1,5 @@
 .policy "sqlfluff-am01-ambiguous-distinct" revision 2
+.engine "0.3.0"
 .description "Avoid DISTINCT in a SQL SELECT that already has GROUP BY; the grouping already makes the rows unique."
 .language sql
 .mode steer

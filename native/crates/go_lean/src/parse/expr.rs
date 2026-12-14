@@ -47,7 +47,7 @@ impl<'a> P<'a> {
         let n = self.open_in(K::ExpressionList, s);
         loop {
             self.expr(EXPR)?;
-            if self.peek() != T::Comma {
+            if self.peek() != T::Comma || self.at_nl() {
                 break;
             }
             self.tk(K::ExpressionList, K::TComma)?;
@@ -116,7 +116,7 @@ impl<'a> P<'a> {
         self.deeper()?;
         let o = self.unary(slot(f::OPERAND, Ctx::Expr))?;
         self.depth -= 1;
-        if o.ty {
+        if o.ty || (op == K::TStar && o.n.kind == K::TypeConversionExpression) {
             return self.refuse();
         }
         self.close(n);
@@ -242,7 +242,8 @@ impl<'a> P<'a> {
             match self.kind_at(j) {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    let Some(next) = depth.checked_sub(1) else { return self.refuse() };
+                    depth = next;
                     if depth == 0 {
                         break;
                     }
@@ -302,6 +303,9 @@ impl<'a> P<'a> {
                 self.close(n);
                 return Ok(Operand { n, ty: false });
             }
+            if !self.literal_type(o.n) {
+                return self.refuse();
+            }
             let n = self.wrap(o.n, K::TypeInstantiationExpression, s, slot(f::TYPE, Ctx::Type));
             self.list(K::TypeInstantiationExpression, T::RBracket, false, true, |p| p.ty(TYPE).map(|_| ()))?;
             self.close(n);
@@ -328,7 +332,8 @@ impl<'a> P<'a> {
                 match t.kind {
                     T::LBracket | T::LParen => depth += 1,
                     T::RBracket | T::RParen => {
-                        depth -= 1;
+                        let Some(next) = depth.checked_sub(1) else { return false };
+                        depth = next;
                         if depth == length {
                             length = usize::MAX;
                         }
@@ -381,7 +386,8 @@ impl<'a> P<'a> {
             match t {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    let Some(next) = depth.checked_sub(1) else { return false };
+                    depth = next;
                     if depth == 0 {
                         break;
                     }
@@ -521,14 +527,15 @@ impl<'a> P<'a> {
                     depth += 1;
                 }
                 T::RParen | T::RBracket | T::RBrace => {
-                    depth -= 1;
+                    let Some(next) = depth.checked_sub(1) else { return false };
+                    depth = next;
                     if depth == 0 {
                         break;
                     }
                 }
                 T::Name => typed |= matches!(t.word, w::MAP | w::CHAN | w::FUNC | w::STRUCT | w::INTERFACE),
                 T::LtMinus => typed = true,
-                T::Eof => return false,
+                T::DotDotDot | T::Eof => return false,
                 _ => {}
             }
             j += 1;

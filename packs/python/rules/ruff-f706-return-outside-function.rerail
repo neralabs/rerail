@@ -1,4 +1,5 @@
 .policy "ruff-f706-return-outside-function" revision 2
+.engine "0.3.0"
 .description "Keep return inside a function; at module level or directly in a class body it is a Python syntax error."
 .language python
 .mode steer

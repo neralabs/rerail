@@ -1,4 +1,5 @@
 .policy "clippy-decimal-literal-representation-threshold" revision 3
+.engine "0.3.0"
 .description "Write Rust integer literals of 16,777,215 and up in hexadecimal when they are a power of two or a bit mask; the hex form shows the bit pattern."
 .language rust
 .mode steer

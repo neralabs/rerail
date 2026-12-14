@@ -1,4 +1,5 @@
 .policy "ruff-pt030-pytest-warns-too-broad" revision 3
+.engine "0.3.0"
 .description "Pass a match pattern to pytest.warns for Warning, UserWarning or DeprecationWarning, or expect a more specific warning; a generic warning also catches unrelated ones."
 .language python
 .mode steer
@@ -32,8 +33,11 @@ PT030(w, cat("Give `pytest.warns(", x, ")` a non-empty `match=` regex, or expect
 PT030(w, cat("`pytest.warns(", x, ", func)` ignores `match=`; call the function inside `with pytest.warns(", x,
         ", match=...):` instead, or expect a more specific warning class.")) :- broad_warn(c, w), form(c, "func"), text(w, x).
 
+.decl pt_warns_call(c: node)
+pt_warns_call(c) :- exc_call(c, "pytest.warns").
+pt_warns_call(c) :- typedef_node(c), kind(c, "call"), field(c, "function", f), exc_qual(f, "pytest.warns").
 .decl broad_warn(c: node, w: node)
-broad_warn(c, w) :- exc_call(c, "pytest.warns"), !untyped(c), warning(c, w), shown(w, s),
+broad_warn(c, w) :- pt_warns_call(c), !untyped(c), warning(c, w), shown(w, s),
     pytest_match_for("warns", p), glob(p, s), loose(c).
 // untyped(c): c is in a tree parsed from a string that Ruff does not read as a type (one in `Literal[...]`, or one
 // whose text starts with a space: F722), or from a complex one, or from a string inside a complex one.
@@ -53,7 +57,7 @@ deep_complex(n) :- host(n, s), deep_complex(s).
 // after the first `*args`, parentheses off. Not python/exceptions' exc_arg: in a tree parsed from a string,
 // kind(l, "argument_list") does not hold (NOTES-python-05, gap 2).
 .decl item(c: node, a: node, j: number)
-item(c, a, j) :- kind(c, "call"), field(c, "arguments", l), !kind(l, "generator_expression"), child(l, a, j),
+item(c, a, j) :- pt_warns_call(c), field(c, "arguments", l), !kind(l, "generator_expression"), child(l, a, j),
     kind(a, k), k != "keyword_argument", k != "dictionary_splat", k != "comment".
 .decl splat_by(c: node, j: number)  // a `*xs` at or before position j
 splat_by(c, j) :- item(c, _, j), item(c, s, k), kind(s, "list_splat"), k <= j.
@@ -67,9 +71,9 @@ warning(c, w) :- arg(c, 0, w), !kwarg(c, "expected_warning", _).
 // one, also holds on a tree parsed from a string where arg has the row (NOTES-python-24, engine gap 1).
 .decl form(c: node, f: symbol)
 form(c, "func") :- arg(c, 1, _).
-form(c, "with") :- kind(c, "call"), !arg(c, 1, _).
+form(c, "with") :- pt_warns_call(c), !arg(c, 1, _).
 .decl loose(c: node)
-loose(c) :- kind(c, "call"), !kwarg(c, "match", _).
+loose(c) :- pt_warns_call(c), !kwarg(c, "match", _).
 loose(c) :- kwarg(c, "match", m), !full(m).
 
 // shown(w, s): the name Ruff matches the option's globs against: a builtin read by its bare name without
@@ -81,7 +85,7 @@ shown(w, q) :- exc_qual(w, q), unparen(w, m), !miss(m, _).
 
 // full(e): e, a match= value or a field of an f-string in one, is not empty.
 .decl looked(e: node)  // the expressions Ruff's check looks at
-looked(m) :- exc_call(c, "pytest.warns"), kwarg(c, "match", m).
+looked(m) :- pt_warns_call(c), kwarg(c, "match", m).
 looked(x) :- looked(e), piece(e, p), child(p, i, _), kind(i, "interpolation"), field(i, "expression", x0), unparen(x0, x).
 .decl piece(e: node, p: node)
 piece(e, e) :- looked(e), kind(e, "string").
@@ -89,7 +93,7 @@ piece(e, p) :- looked(e), kind(e, "concatenated_string"), child(e, p, _), kind(p
 // blank(p): a str literal with nothing between its quotes. Read from the text: value() has no rows in a tree parsed
 // from a string (NOTES-python-05, gap 1).
 .decl blank(p: node)
-blank(p) :- piece(_, p), text(p, t), match("[rRuU]?(\"\"|''|\"\"\"\"\"\"|'''''')", t).
+blank(p) :- piece(_, p), match("[rRuU]?(\"\"|''|\"\"\"\"\"\"|'''''')", p).
 .decl full(e: node)
 full(e) :- looked(e), kind(e, k), k != "none", k != "string", k != "concatenated_string".
 full(e) :- piece(e, p), strprefix(p, x), !contains("f", x), !blank(p).   // bytes, a t-string, "a"

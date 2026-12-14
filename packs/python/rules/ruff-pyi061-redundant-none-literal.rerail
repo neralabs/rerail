@@ -1,4 +1,5 @@
 .policy "ruff-pyi061-redundant-none-literal" revision 3
+.engine "0.3.0"
 .description "Write None as plain None or in a union with None, not inside a Literal type; the meaning is the same and the union reads more clearly."
 .language python
 .mode steer

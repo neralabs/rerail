@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-import-type-side-effects" revision 4
+.engine "0.3.0"
 .description "Use a top-level import type when every imported name is an inline type import; otherwise a side-effect import stays at runtime."
 .language typescript
 .mode steer
@@ -24,12 +25,12 @@ specifier(i, s) :- kind(i, "import_statement"), child(i, c, _), kind(c, "import_
 specifier(i, s) :- kind(i, "import_statement"), child(i, c, _), kind(c, "import_clause"), child(c, n, _),
     kind(n, "named_imports"), child(n, s, _), kind(s, "import_specifier").
 .decl inline_type(s: node)  // `type A` inside the braces
-inline_type(s) :- kind(s, "import_specifier"), first_token(s, t), text(t, "type"), field(s, "name", n), t != n.
+inline_type(s) :- kind(s, "import_specifier"), node_to_first_token(s, t), token_text(t, "type"), field(s, "name", n), t != n.
 
 // Each inline `type` goes with the blanks after it, and one is added after `import`.
 hoist_type(i) :- specifier(i, s), spec_type(s, t) => delete(t).
 // `import` is i's first word (its kind implies it; the tape keeps none).
 hoist_type(i) :- specifier(i, _), match("(?s)(?<t>import)\\b.*", i) => replace(t, `$t type`).
 // spec_type(s, t): s's inline `type` and the blanks after it, the first word of s's own text.
-.decl spec_type(s: node, t: span)
+.decl spec_type(s: node, t: match)
 spec_type(s, t) :- inline_type(s), match("(?s)(?<t>type\\s+).*", s).

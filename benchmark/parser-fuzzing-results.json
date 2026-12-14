@@ -1,0 +1,997 @@
+{
+  "campaign_date": "2026-12-03",
+  "branch": "jeremybarnes/benchmarks-on-integration",
+  "source_revision": "6f64b0191604c2164032fda0688ecaec053013dc",
+  "initial_revision": "6c098f3dd5a5c4b1a1a2238f2e7a341113b10a4e",
+  "revision_note": "The benchmarks branch advanced during the campaign. The only change between these revisions is the Relax standard-library patch. All runs here used Cargo. The parser and tape reader sources are identical.",
+  "summary": {
+    "file_dialects": 29,
+    "generated_files": 45056,
+    "generated_file_failures": 238,
+    "layouts_per_file": 6,
+    "priority_dialects": [
+      "rr",
+      "python",
+      "json",
+      "java",
+      "rust"
+    ],
+    "cases_per_priority_dialect": 4096,
+    "priority_failures": 0,
+    "fragment_cases": 1024,
+    "literal_cases": 5632,
+    "reader_mismatches": 0
+  },
+  "findings": [
+    {
+      "dialect": "uglykl",
+      "affected_cases": 238,
+      "tested_cases": 1024,
+      "detail": "Restoring the macro-expanded guest with its source map fails. Each failing macro input contains CRLF and fails in every layout. Converting the same text to LF makes it pass.",
+      "example_case_numbers": [
+        1,
+        10,
+        13
+      ],
+      "failing_layout_attempts": 1428,
+      "layouts": [
+        "16",
+        "16z",
+        "17",
+        "17p",
+        "17l",
+        "17b"
+      ],
+      "failing_inputs_with_crlf": 238,
+      "passing_after_lf_conversion": 238,
+      "diagnostic": "embedded program segments do not fit the texts they link",
+      "source": [
+        "native/crates/lean_tapes/src/code_rule_dsl/tape/uglykl.rs",
+        "native/crates/lang/src/code_rule_dsl/embed/segments.rs"
+      ]
+    },
+    {
+      "dialect": "cpp",
+      "detail": "The lean parser accepts two unnamed pointer parameters in this header. Tree-sitter flags the asterisk of each parameter, in both the original and the CRLF variant.",
+      "path": "forest/src/mldb/block/compute_kernel_call_utils.h",
+      "lines": [
+        35,
+        44
+      ],
+      "clang": "Clang accepted both declarations together in a self-contained C++17 syntax check. The reduced source still gives the same lean-parser vs tree-sitter disagreement.",
+      "original_byte_ranges": [
+        [
+          1270,
+          1271
+        ],
+        [
+          1570,
+          1571
+        ]
+      ],
+      "crlf_byte_ranges": [
+        [
+          1304,
+          1305
+        ],
+        [
+          1613,
+          1614
+        ]
+      ]
+    }
+  ],
+  "generated_files": {
+    "platform": "Linux arm64",
+    "first_case": 0,
+    "priority_cases_per_dialect": 4096,
+    "other_cases_per_dialect": 1024,
+    "distinct_dialects": 29,
+    "total_cases": 45056,
+    "failing_cases": 238,
+    "total_layout_attempts": 270336,
+    "tree_sitter_fallbacks": 4169,
+    "nodes_in_passing_cases": 3624430,
+    "layouts": [
+      "16",
+      "16z",
+      "17",
+      "17p",
+      "17l",
+      "17b"
+    ],
+    "by_dialect": {
+      "rr": {
+        "cases": 4096,
+        "failures": 0,
+        "tree_sitter_fallbacks": 0,
+        "passing_node_records": 271848
+      },
+      "python": {
+        "cases": 4096,
+        "failures": 0,
+        "tree_sitter_fallbacks": 399,
+        "passing_node_records": 469862
+      },
+      "json": {
+        "cases": 4096,
+        "failures": 0,
+        "tree_sitter_fallbacks": 950,
+        "passing_node_records": 65980
+      },
+      "java": {
+        "cases": 4096,
+        "failures": 0,
+        "tree_sitter_fallbacks": 498,
+        "passing_node_records": 458379
+      },
+      "rust": {
+        "cases": 4096,
+        "failures": 0,
+        "tree_sitter_fallbacks": 488,
+        "passing_node_records": 359783
+      },
+      "typescript": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 83,
+        "passing_node_records": 80605
+      },
+      "tsx": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 108,
+        "passing_node_records": 98639
+      },
+      "javascript": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 106,
+        "passing_node_records": 87743
+      },
+      "php": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 115,
+        "passing_node_records": 88780
+      },
+      "blade": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 0,
+        "passing_node_records": 127593
+      },
+      "sql": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 96,
+        "passing_node_records": 96827
+      },
+      "vue": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 125,
+        "passing_node_records": 124200
+      },
+      "percent-format": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 0,
+        "passing_node_records": 15769
+      },
+      "brace-format": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 0,
+        "passing_node_records": 18454
+      },
+      "eslint-directive": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 0,
+        "passing_node_records": 3266
+      },
+      "csharp": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 125,
+        "passing_node_records": 86509
+      },
+      "html": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 124,
+        "passing_node_records": 41632
+      },
+      "css": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 125,
+        "passing_node_records": 115003
+      },
+      "markdown": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 11,
+        "passing_node_records": 140874
+      },
+      "markdown-inline": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 3,
+        "passing_node_records": 58613
+      },
+      "kotlin": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 112,
+        "passing_node_records": 79223
+      },
+      "swift": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 120,
+        "passing_node_records": 119880
+      },
+      "scala": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 98,
+        "passing_node_records": 107813
+      },
+      "go": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 108,
+        "passing_node_records": 82209
+      },
+      "c": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 126,
+        "passing_node_records": 84629
+      },
+      "cpp": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 126,
+        "passing_node_records": 87745
+      },
+      "regex": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 0,
+        "passing_node_records": 43731
+      },
+      "uglykl": {
+        "cases": 1024,
+        "failures": 238,
+        "tree_sitter_fallbacks": 0,
+        "passing_node_records": 125413
+      },
+      "uglykl-expanded": {
+        "cases": 1024,
+        "failures": 0,
+        "tree_sitter_fallbacks": 123,
+        "passing_node_records": 83428
+      }
+    },
+    "checks": "Parse in each layout, write and read back the image, reject one incomplete primary image, restore the document and examine the nodes. Compare text, spans, links, flags and kinds against format 16, including direct guest documents. Check tree-sitter-backed dialects against tree-sitter, Rerail against its statement parser, Blade against Forte, and JSON against the runnable registered implementations and Bitlex. Other dialects use the round-trip and cross-layout checks.",
+    "counting": "Cases are seeded draws. Different draws can yield identical texts. Node records are counted once per passing case. Tree-sitter fallback counts are included in totals and indicate refusal by the selected parser.",
+    "json_arm64_routes": [
+      "simdjson v9np: arm64, SHA2",
+      "simdjson v9np: arm64",
+      "simdjson DOM, the index writer"
+    ]
+  },
+  "json_x86_64": {
+    "platform": "Linux x86_64",
+    "first_case": 0,
+    "cases": 2048,
+    "failures": 0,
+    "tree_sitter_fallbacks": 470,
+    "passing_node_records": 33097,
+    "routes": [
+      "simdjson v9np: haswell, SHA-NI",
+      "simdjson v9np: haswell",
+      "simdjson v9np: westmere, SHA-NI",
+      "simdjson v9np: westmere",
+      "simdjson DOM, the index writer"
+    ],
+    "note": "Case numbers 0 through 2047 are also in the arm64 sweep."
+  },
+  "unavailable_json_kernels": [
+    "simdjson v9np: icelake",
+    "simdjson v9np: icelake, SHA-NI"
+  ],
+  "unavailable_reason": "These kernels were unavailable on the test CPUs. A separate AVX-512 feature request found no usable host.",
+  "fragments": {
+    "cases_per_start": 256,
+    "starts": [
+      "annotation",
+      "python-pattern",
+      "jsx",
+      "html-element"
+    ],
+    "total_cases": 1024,
+    "layouts": [
+      "16",
+      "16z",
+      "17",
+      "17p",
+      "17l",
+      "17b"
+    ],
+    "failures": 0
+  },
+  "literal_grammars": {
+    "cases_per_grammar": 512,
+    "total_cases": 5632,
+    "grammars": [
+      "percentFormat",
+      "identifierWords",
+      "pythonFString",
+      "braceFormat",
+      "annotation",
+      "eslintDirective",
+      "printfFormat",
+      "scanfFormat",
+      "phpDoc",
+      "rustFormat",
+      "regex"
+    ],
+    "failures": 0,
+    "check": "Compare the generated parse tree with its flat subtree reader and verify that node ranges select valid UTF-8 text."
+  },
+  "tape_readers": {
+    "rust_and_cranelift": {
+      "trees": 256,
+      "nodes": 93211,
+      "layouts": [
+        "16",
+        "16z",
+        "17",
+        "17p",
+        "17l",
+        "17b"
+      ],
+      "failures": 0,
+      "check": "A generated preorder model checks Rust, then Cranelift reads the same tape with a separate cache for 16z."
+    },
+    "metal": {
+      "trees": 34,
+      "nodes": 12428,
+      "layouts": [
+        "16",
+        "16z",
+        "17",
+        "17p",
+        "17l",
+        "17b"
+      ],
+      "failures": 0,
+      "actual_device": true
+    },
+    "cuda": {
+      "trees": 34,
+      "nodes": 12428,
+      "layouts": [
+        "16",
+        "16z",
+        "17",
+        "17p",
+        "17l",
+        "17b"
+      ],
+      "failures": 0,
+      "actual_device": true
+    },
+    "ukl_cpu_vector": {
+      "trees": 16,
+      "nodes_per_tree": 513,
+      "layouts": [
+        "16",
+        "17p",
+        "17",
+        "17l",
+        "17b"
+      ],
+      "modes": [
+        "interpreter",
+        "JIT"
+      ],
+      "byte_offsets": [
+        0,
+        8,
+        24
+      ],
+      "failures": 0
+    },
+    "auxiliary_index": {
+      "test": "aux_index_tests::the_aux_indexes_ukl_reads_are_its_rust_reads",
+      "result": "passed"
+    }
+  },
+  "additional_parsers": {
+    "rr_compiled": {
+      "edited_and_original_texts": 9897,
+      "accepted_whole": 9897,
+      "differences": 0
+    },
+    "python_compiled": {
+      "inputs": 384,
+      "matched_reference": 384,
+      "differences": 0
+    },
+    "kotlin_compiled": {
+      "inputs": 384,
+      "matched_reference": 250,
+      "reference_refusals": 134,
+      "differences_on_compared_inputs": 0
+    },
+    "json_aot_vs_jit": {
+      "layouts": [
+        "16",
+        "16z",
+        "17p",
+        "17"
+      ],
+      "equal_tapes": 2204,
+      "matching_refusals": 640,
+      "differences": 0
+    },
+    "json_lean_vs_simdjson": {
+      "inputs": 1505,
+      "stage_one_matches": 1505,
+      "accepted": 978,
+      "matching_refusals": 527
+    },
+    "generated_bitlex": {
+      "grammars": 54,
+      "documents": 4536,
+      "parsed": 2947,
+      "fallbacks": 1589,
+      "compiler_refusals": 0,
+      "differences": 0,
+      "comparisons": [
+        "interpreter vs reference evaluator",
+        "Cranelift vs interpreter"
+      ]
+    }
+  },
+  "repository_survey": {
+    "seed": 735942,
+    "submitted": 1383,
+    "counts": [
+      {
+        "dialect": "c",
+        "outcome": "same",
+        "files": 24,
+        "bytes": 23122
+      },
+      {
+        "dialect": "c",
+        "outcome": "refused-error",
+        "files": 48,
+        "bytes": 226421
+      },
+      {
+        "dialect": "cpp",
+        "outcome": "same",
+        "files": 31,
+        "bytes": 94930
+      },
+      {
+        "dialect": "cpp",
+        "outcome": "refused-error",
+        "files": 71,
+        "bytes": 274108
+      },
+      {
+        "dialect": "cpp",
+        "outcome": "accepted-error",
+        "files": 2,
+        "bytes": 4506
+      },
+      {
+        "dialect": "css",
+        "outcome": "same",
+        "files": 24,
+        "bytes": 101924
+      },
+      {
+        "dialect": "css",
+        "outcome": "refused-error",
+        "files": 12,
+        "bytes": 30060
+      },
+      {
+        "dialect": "html",
+        "outcome": "same",
+        "files": 2,
+        "bytes": 7538
+      },
+      {
+        "dialect": "html",
+        "outcome": "refused-error",
+        "files": 1,
+        "bytes": 3121
+      },
+      {
+        "dialect": "javascript",
+        "outcome": "same",
+        "files": 57,
+        "bytes": 150985
+      },
+      {
+        "dialect": "javascript",
+        "outcome": "refused-error",
+        "files": 22,
+        "bytes": 23998
+      },
+      {
+        "dialect": "json",
+        "outcome": "same",
+        "files": 155,
+        "bytes": 625410
+      },
+      {
+        "dialect": "json",
+        "outcome": "refused",
+        "files": 1,
+        "bytes": 0
+      },
+      {
+        "dialect": "json",
+        "outcome": "refused-error",
+        "files": 79,
+        "bytes": 133133
+      },
+      {
+        "dialect": "markdown",
+        "outcome": "same",
+        "files": 71,
+        "bytes": 283648
+      },
+      {
+        "dialect": "markdown",
+        "outcome": "refused-error",
+        "files": 1,
+        "bytes": 6335
+      },
+      {
+        "dialect": "markdown-inline",
+        "outcome": "same",
+        "files": 1458,
+        "bytes": 194016
+      },
+      {
+        "dialect": "markdown-inline",
+        "outcome": "refused",
+        "files": 1,
+        "bytes": 83
+      },
+      {
+        "dialect": "php",
+        "outcome": "same",
+        "files": 60,
+        "bytes": 94083
+      },
+      {
+        "dialect": "php",
+        "outcome": "refused-error",
+        "files": 12,
+        "bytes": 21473
+      },
+      {
+        "dialect": "python",
+        "outcome": "same",
+        "files": 189,
+        "bytes": 408708
+      },
+      {
+        "dialect": "python",
+        "outcome": "refused",
+        "files": 3,
+        "bytes": 4738
+      },
+      {
+        "dialect": "python",
+        "outcome": "refused-error",
+        "files": 48,
+        "bytes": 70578
+      },
+      {
+        "dialect": "rust",
+        "outcome": "same",
+        "files": 170,
+        "bytes": 772021
+      },
+      {
+        "dialect": "rust",
+        "outcome": "refused-error",
+        "files": 66,
+        "bytes": 172213
+      },
+      {
+        "dialect": "sql",
+        "outcome": "same",
+        "files": 7,
+        "bytes": 8178
+      },
+      {
+        "dialect": "sql",
+        "outcome": "refused",
+        "files": 6,
+        "bytes": 6475
+      },
+      {
+        "dialect": "sql",
+        "outcome": "refused-error",
+        "files": 26,
+        "bytes": 64395
+      },
+      {
+        "dialect": "swift",
+        "outcome": "same",
+        "files": 11,
+        "bytes": 26252
+      },
+      {
+        "dialect": "swift",
+        "outcome": "refused-error",
+        "files": 4,
+        "bytes": 6435
+      },
+      {
+        "dialect": "tsx",
+        "outcome": "same",
+        "files": 48,
+        "bytes": 11513
+      },
+      {
+        "dialect": "tsx",
+        "outcome": "refused",
+        "files": 1,
+        "bytes": 41
+      },
+      {
+        "dialect": "tsx",
+        "outcome": "refused-error",
+        "files": 17,
+        "bytes": 2782
+      },
+      {
+        "dialect": "typescript",
+        "outcome": "same",
+        "files": 48,
+        "bytes": 229498
+      },
+      {
+        "dialect": "typescript",
+        "outcome": "refused",
+        "files": 2,
+        "bytes": 18604
+      },
+      {
+        "dialect": "typescript",
+        "outcome": "refused-error",
+        "files": 22,
+        "bytes": 60292
+      },
+      {
+        "dialect": "vue",
+        "outcome": "same",
+        "files": 19,
+        "bytes": 8436
+      },
+      {
+        "dialect": "vue",
+        "outcome": "refused-error",
+        "files": 8,
+        "bytes": 1378
+      },
+      {
+        "dialect": "vue-program-js",
+        "outcome": "same",
+        "files": 10,
+        "bytes": 2079
+      },
+      {
+        "dialect": "vue-program-ts",
+        "outcome": "same",
+        "files": 7,
+        "bytes": 3010
+      },
+      {
+        "dialect": "vue-program-tsx",
+        "outcome": "same",
+        "files": 2,
+        "bytes": 392
+      }
+    ],
+    "findings": [
+      {
+        "dialect": "cpp",
+        "outcome": "accepted-error",
+        "path": "forest/src/mldb/block/compute_kernel_call_utils.h",
+        "edit": "original",
+        "size": 2219,
+        "sha256": "ba9e394243db889d36197a03c8a2aa443b7abda18bc4f0ee85de8dfec8538447",
+        "detail": "tree-sitter syntax error regions: [1270..1271, 1570..1571]"
+      },
+      {
+        "dialect": "cpp",
+        "outcome": "accepted-error",
+        "path": "forest/src/mldb/block/compute_kernel_call_utils.h",
+        "edit": "crlf",
+        "size": 2287,
+        "sha256": "6e3f943f46b1fdcfd2671df2f1168d5dcff45e54ab4d5e6f8db845837df118c8",
+        "detail": "tree-sitter syntax error regions: [1304..1305, 1613..1614]"
+      }
+    ],
+    "checked_including_embedded_texts": 2846,
+    "outcomes": {
+      "accepted-error": 2,
+      "refused": 14,
+      "refused-error": 437,
+      "same": 2393
+    },
+    "method": "Original text, CRLF conversion and a seeded character prefix. The survey deduplicates identical texts per dialect and adds extracted embedded texts."
+  },
+  "run_from_repository_root": {
+    "all_dialects": "nice -n 19 scripts/dev/test-remote --os linux --arch arm64 -- env RERAIL_FUZZ_CASES=4096 nice -n 19 cargo test -q -p rerail-tests-tape --lib --features test-hooks -- --exact code_rule_dsl::tape::corpus_parity::generated::generated_sources_match_across_tape_formats --ignored --nocapture",
+    "x86_json": "nice -n 19 scripts/dev/test-remote --os linux --arch x86_64 --cpu-feature avx2 -- env RERAIL_FUZZ_CASES=2048 RERAIL_FUZZ_DIALECT=json nice -n 19 cargo test -q -p rerail-tests-tape --lib --features test-hooks -- --exact code_rule_dsl::tape::corpus_parity::generated::generated_sources_match_across_tape_formats --ignored --nocapture",
+    "one_uglykl_case": "nice -n 19 scripts/dev/test-remote --os linux -- env RERAIL_FUZZ_DIALECT=uglykl RERAIL_FUZZ_FIRST=1 RERAIL_FUZZ_CASES=1 nice -n 19 cargo test -q -p rerail-tests-tape --lib --features test-hooks -- --exact code_rule_dsl::tape::corpus_parity::generated::generated_sources_match_across_tape_formats --ignored --nocapture",
+    "fragments": "nice -n 19 scripts/dev/test-remote --os linux -- nice -n 19 cargo test -q -p rerail-tests-tape --lib --features test-hooks -- --exact code_rule_dsl::tape::corpus_parity::generated::generated_fragments_match_across_tape_formats --ignored --nocapture",
+    "literals": "nice -n 19 scripts/dev/test-remote --os linux -- nice -n 19 cargo test -q -p rerail-tests-tape --lib --features test-hooks -- --exact code_rule_dsl::tape::corpus_parity::generated::generated_literals_preserve_nodes_in_the_subtree_reader --ignored --nocapture",
+    "cpu_readers": "nice -n 19 scripts/dev/test-remote --os linux -- env RERAIL_FUZZ_TREES=256 nice -n 19 cargo test -q -p rerail-tape-format --lib --features test-hooks -- --exact f16::tests::generated_trees_match_the_rust_and_compiled_readers --ignored --nocapture",
+    "metal_readers": "nice -n 19 scripts/dev/test-remote --os macos -- env RERAIL_FUZZ_TREES=34 nice -n 19 cargo test -q -p rerail-tape-format --lib --features test-hooks -- --exact f16::tests::generated_trees_match_the_device_readers --ignored --nocapture",
+    "cuda_readers": "nice -n 19 scripts/dev/test-remote --os linux --arch arm64 -- env RERAIL_FUZZ_TREES=34 nice -n 19 cargo test -q -p rerail-tape-format --lib --features test-hooks -- --exact f16::tests::generated_trees_match_the_device_readers --ignored --nocapture  # Requires a CUDA device.",
+    "cpu_vector_one_seed": "nice -n 19 scripts/dev/test-remote --os linux -- env RERAIL_FUZZ_TAPE_SEED=1234 nice -n 19 cargo test -q -p rerail-ukl-vec --lib --features test-hooks -- --exact tape_reads_tests::the_tapes_ukl_reads_are_its_rust_reads_in_every_format --nocapture",
+    "compiled_parsers": "nice -n 19 scripts/dev/test-remote --os linux --arch arm64 --dir . -- nice -n 19 python3 scripts/dev/fuzz-compiled-parsers",
+    "repository_survey": "nice -n 19 scripts/dev/test-remote --dir . -- nice -n 19 python3 scripts/dev/fuzz-parser-survey"
+  },
+  "all_failing_generated_cases": {
+    "uglykl": [
+      1,
+      10,
+      13,
+      16,
+      22,
+      25,
+      34,
+      37,
+      40,
+      46,
+      49,
+      58,
+      61,
+      64,
+      67,
+      70,
+      73,
+      79,
+      82,
+      88,
+      91,
+      94,
+      97,
+      103,
+      106,
+      112,
+      115,
+      118,
+      121,
+      130,
+      136,
+      139,
+      142,
+      145,
+      154,
+      160,
+      163,
+      166,
+      169,
+      175,
+      178,
+      184,
+      187,
+      190,
+      193,
+      199,
+      202,
+      208,
+      211,
+      214,
+      217,
+      226,
+      232,
+      235,
+      238,
+      241,
+      247,
+      250,
+      256,
+      259,
+      265,
+      268,
+      274,
+      280,
+      283,
+      289,
+      292,
+      295,
+      298,
+      304,
+      307,
+      313,
+      316,
+      322,
+      328,
+      331,
+      337,
+      340,
+      343,
+      346,
+      352,
+      355,
+      361,
+      364,
+      367,
+      370,
+      376,
+      379,
+      385,
+      388,
+      394,
+      400,
+      403,
+      409,
+      412,
+      418,
+      424,
+      427,
+      433,
+      436,
+      442,
+      448,
+      451,
+      457,
+      460,
+      466,
+      469,
+      472,
+      475,
+      481,
+      484,
+      490,
+      493,
+      496,
+      499,
+      505,
+      508,
+      514,
+      517,
+      520,
+      523,
+      529,
+      532,
+      538,
+      541,
+      544,
+      547,
+      553,
+      556,
+      562,
+      565,
+      568,
+      571,
+      577,
+      580,
+      586,
+      589,
+      592,
+      595,
+      601,
+      604,
+      610,
+      613,
+      616,
+      619,
+      625,
+      628,
+      634,
+      637,
+      640,
+      643,
+      646,
+      649,
+      652,
+      658,
+      661,
+      667,
+      670,
+      673,
+      676,
+      682,
+      685,
+      691,
+      694,
+      697,
+      700,
+      706,
+      709,
+      715,
+      718,
+      721,
+      724,
+      730,
+      733,
+      739,
+      742,
+      745,
+      748,
+      754,
+      757,
+      763,
+      766,
+      769,
+      772,
+      778,
+      781,
+      787,
+      790,
+      793,
+      796,
+      802,
+      805,
+      811,
+      814,
+      817,
+      820,
+      826,
+      829,
+      835,
+      838,
+      844,
+      850,
+      853,
+      859,
+      862,
+      868,
+      874,
+      877,
+      883,
+      886,
+      892,
+      898,
+      901,
+      907,
+      910,
+      916,
+      922,
+      925,
+      931,
+      934,
+      940,
+      946,
+      949,
+      955,
+      958,
+      964,
+      970,
+      973,
+      979,
+      982,
+      988,
+      994,
+      997,
+      1003,
+      1006,
+      1012,
+      1018,
+      1021
+    ]
+  }
+}

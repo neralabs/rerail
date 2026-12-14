@@ -1,0 +1,90 @@
+.policy "rr-aggregate-pitfalls" revision 1
+.engine "0.3.0"
+.description "Avoid min/max aggregates over symbol columns that compare intern IDs and avoid binding two aggregates to the same variable."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+
+// Two subtle aggregate bugs:
+// RR523: `min x : { ... }` or `max x : { ... }` where `x` holds a `symbol` compares opaque symbol-table intern IDs
+// instead of lexicographic string order! Use a `.lattice` with `@shortlex_min` / `@lex_min`, or aggregate over a number.
+// RR524: assigning two distinct aggregates in the same clause to the same variable (`g = count : { ... }, g = count : { ... }`)
+// silently equates both counts instead of binding two variables.
+
+.violation min_max_on_symbol(at: node, op_name: symbol, v: symbol) code "RR523"
+    "{op_name} over symbol variable {v} compares opaque intern IDs rather than string order: use a .lattice or aggregate over a number"
+.violation duplicate_aggregate_var(at: node, v: symbol) code "RR524"
+    "Variable {v} is assigned by two aggregates in the same clause: bind each aggregate to a distinct variable and compare them explicitly"
+    fix safe split_agg_var "Bind second aggregate to `{v}_2` and compare `{v} = {v}_2`"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+// ---- RR523: min/max aggregate over a symbol-typed variable -----------------------------------------------------
+
+.decl decl_sym_col(d: doc, r: symbol, i: number)
+decl_sym_col(d, r, i) :- (kind(dc, "declaration") ; kind(dc, "violation_declaration")), !in_test(dc),
+    field(dc, "name", n), text(n, r), field(dc, "columns", cl), child(cl, col, i),
+    field(col, "type", t), field(t, "name", tn), text(tn, "symbol"), docof(dc, d).
+
+.decl builtin_sym_col(r: symbol, i: number)
+builtin_sym_col("text", 1). builtin_sym_col("name", 1). builtin_sym_col("kind", 1).
+builtin_sym_col("value", 1). builtin_sym_col("str", 1). builtin_sym_col("comment", 1).
+builtin_sym_col("doc", 1). builtin_sym_col("doc", 2). builtin_sym_col("document_path", 1).
+builtin_sym_col("path_part", 1). builtin_sym_col("file_name", 1).
+
+.decl minmax_agg(ag: node, op_name: symbol, v: symbol)
+minmax_agg(ag, op_name, v) :- kind(ag, "aggregate"), !in_test(ag),
+    op(ag, op_name), (op_name = "min" ; op_name = "max"),
+    field(ag, "value", val), kind(val, "variable"), text(val, v).
+
+.decl agg_atom_var(ag: node, r: symbol, i: number, x: symbol)
+agg_atom_var(ag, r, i, x) :- minmax_agg(ag, _, _), field(ag, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", rn), text(rn, r),
+    field(a, "arguments", al), child(al, vn, i), kind(vn, "variable"), text(vn, x).
+
+.decl agg_var_is_symbol(ag: node, v: symbol)
+agg_var_is_symbol(ag, v) :- agg_atom_var(ag, r, i, v), builtin_sym_col(r, i).
+agg_var_is_symbol(ag, v) :- agg_atom_var(ag, r, i, v), docof(ag, d), decl_sym_col(d, r, i).
+
+min_max_on_symbol(ag, op_name, v) :- minmax_agg(ag, op_name, v), agg_var_is_symbol(ag, v).
+
+// ---- RR524: two distinct aggregates in one clause bound to the same variable -----------------------------------
+
+.decl alt(x: node)
+alt(x) :- kind(g, "disjunction"), within(x, g).
+
+.decl nested_in_agg(q: node)
+nested_in_agg(q) :- kind(q, "comparison"), kind(g, "aggregate"), within(q, g).
+
+.decl top_agg_bind(c: node, q: node, ag: node, v: symbol)
+top_agg_bind(c, q, ag, v) :- kind(c, "clause"), !in_test(c), field(c, "body", b),
+    kind(q, "comparison"), within(q, b), !alt(q), !nested_in_agg(q), op(q, "="),
+    ((field(q, "left", vn), field(q, "right", ag)) ; (field(q, "right", vn), field(q, "left", ag))),
+    kind(vn, "variable"), text(vn, v), kind(ag, "aggregate").
+
+.decl clause_uses_var(c: node, v: symbol)
+clause_uses_var(c, v) :- kind(c, "clause"), !in_test(c), kind(vn, "variable"), within(vn, c), text(vn, v).
+
+duplicate_aggregate_var(ag2, v) :- top_agg_bind(c, _, ag1, v), top_agg_bind(c, _, ag2, v),
+    node(_, ag1, _, s1, _), node(_, ag2, _, s2, _), s2 > s1.
+split_agg_var(ag2, v) :- top_agg_bind(c, _, ag1, v), top_agg_bind(c, q2, ag2, v),
+    node(_, ag1, _, s1, _), node(_, ag2, _, s2, _), s2 > s1,
+    v2 = cat(v, "_2"), !clause_uses_var(c, v2)
+    => replace(q2, `$v2 = $ag2, $v = $v2`).
+
+.test aggregate_pitfalls_are_reported exactly
+    .fixture "agg.rerail" ```
+        .decl item(k: node, name: symbol, pos: number)
+        .decl bad_min(k: node, m: symbol)
+        bad_min(k, m) :- item(k, _, _), m = min s : { item(k, s, _) }.
+        .decl ok_min(k: node, m: number)
+        ok_min(k, m) :- item(k, _, _), m = min p : { item(k, _, p) }.
+        .decl bad_dup(k: node, g: number)
+        bad_dup(k, g) :- item(k, _, _), g = count : { item(k, _, _) }, g = count : { other(k, _) }.
+        .decl ok_two(k: node, g1: number, g2: number)
+        ok_two(k, g1, g2) :- item(k, _, _), g1 = count : { item(k, _, _) }, g2 = count : { other(k, _) }.
+        ```
+    .expect RR523 at "agg.rerail":3
+    .expect RR524 at "agg.rerail":7
+.end

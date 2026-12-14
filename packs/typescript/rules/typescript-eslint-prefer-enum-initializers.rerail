@@ -1,4 +1,5 @@
 .policy "typescript-eslint-prefer-enum-initializers" revision 5
+.engine "0.3.0"
 .description "Give every TypeScript enum member an explicit value; implicit numbering shifts when members are added or reordered."
 .language typescript
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-pt010-pytest-raises-without-exception" revision 2
+.engine "0.3.0"
 .description "Name the expected exception when using pytest.raises; a call with no exception, match or check fails at runtime."
 .language python
 .mode steer

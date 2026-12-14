@@ -1,4 +1,5 @@
 .policy "ruff-pt023-pytest-incorrect-mark-parentheses-style" revision 2
+.engine "0.3.0"
 .description "Write pytest markers that take no arguments without empty parentheses, so every marker decorator follows one consistent style."
 .language python
 .mode steer

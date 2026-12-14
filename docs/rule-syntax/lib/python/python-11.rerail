@@ -53,8 +53,8 @@ td_sym(e, q0) :- td_chain(e, q0, "import"), !td_export(e, q0, _).
 // py_names' exports, read at the path of the file the tree's string is in (upgrade's up_export; python/names'
 // export_at). Read per file: resolve_export's table of every file's names put e in the cross-file part (0677).
 .decl td_export(e: node, q0: symbol, q: symbol)
-td_export(e, q0, q) :- td_chain(e, q0, "import"), split_dot(q0, m, x), td_node(e, h), docof(h, d), doc(d, p, _),
-    py_names__reads_at(p, m), py_names__exports(m, x, q).
+td_export(e, q0, q) :- td_chain(e, q0, "import"), td_node(e, h), docof(h, d), doc(d, p, _),
+    py_names__asked_at(p, q0), py_names__resolved(q0, q).
 td_sym(e, q) :- td_chain(e, q, "def").
 td_sym(e, @dot("builtins", x)) :- td_node(e, _), kind(e, "identifier"), head_ref(e, e, x), td_walk(e, x, m),
     kind(m, "module"), !bound_in(m, x), builtin(x).
@@ -63,6 +63,26 @@ td_chain(e, cat(r, @slice(de, strlen(x), strlen(de))), how) :- td_node(e, _), he
     site_root(site, r, how), dotted_expr(e, de).
 .decl td_builtin(e: node, x: symbol)
 td_builtin(e, x) :- td_sym(e, q), split_dot(q, "builtins", x).
+// Per-host-string qualified name lookup for shared tape values (e.g. `"Text"` in one file importing typing.Text
+// and another file defining `Text = str | bytes`).
+.decl td_walk_at(h: node, hs: node, x: symbol, s: node)
+td_walk_at(h, hs, x, s) :- td_node(h, hs), head_ref(_, h, x), nearest(hs, s, lscope).
+td_walk_at(h, hs, x, p) :- td_walk_at(h, hs, x, s), !bound_in(s, x), nearest(s, p, lfscope).
+.decl td_site_at(h: node, hs: node, site: node)
+td_site_at(h, hs, site) :- td_walk_at(h, hs, x, s), bound_in(s, x),
+    k = max i : { binding(s, x, st, _), visit_index(st, i) }, binding(s, x, site, _), visit_index(site, k).
+.decl td_chain_at(e: node, hs: node, q: symbol, how: symbol)
+td_chain_at(e, hs, cat(r, @slice(de, strlen(x), strlen(de))), how) :- td_node(e, hs), head_ref(e, h, x),
+    td_site_at(h, hs, site), site_root(site, r, how), dotted_expr(e, de).
+.decl td_export_at(e: node, hs: node, q0: symbol, q: symbol)
+td_export_at(e, hs, q0, q) :- td_chain_at(e, hs, q0, "import"), docof(hs, d), doc(d, p, _),
+    py_names__asked_at(p, q0), py_names__resolved(q0, q).
+.decl td_sym_at(e: node, hs: node, q: symbol)
+td_sym_at(e, hs, q) :- td_export_at(e, hs, _, q).
+td_sym_at(e, hs, q0) :- td_chain_at(e, hs, q0, "import"), !td_export_at(e, hs, q0, _).
+td_sym_at(e, hs, q) :- td_chain_at(e, hs, q, "def").
+td_sym_at(e, hs, @dot("builtins", x)) :- td_node(e, hs), kind(e, "identifier"), head_ref(e, e, x),
+    td_walk_at(e, hs, x, m), kind(m, "module"), !bound_in(m, x), builtin(x).
 
 // ---- calls --------------------------------------------------------------------------------------------------------
 .decl td_call(c: node, f: node)
@@ -72,8 +92,7 @@ td_arglist(c, a, j) :- td_node(c, _), field(c, "arguments", l), kind(l, "argumen
     !kind(a, "comment").
 td_arglist(c, g, 0) :- td_node(c, _), field(c, "arguments", g), kind(g, "generator_expression").
 .decl td_nonpos(c: node, j: number)  // argument j of c is a keyword, `*xs` or `**kw`
-td_nonpos(c, j) :- td_arglist(c, a, j), (kind(a, "keyword_argument") ; kind(a, "list_splat") ;
-    kind(a, "dictionary_splat")).
+td_nonpos(c, j) :- td_arglist(c, a, j), kind(a, kk_1), ks_456911_1(kk_1).
 .decl td_nonpos_before(c: node, j: number)
 td_nonpos_before(c, j) :- td_arglist(c, _, j), td_nonpos(c, k), k < j.
 .decl td_arg(c: node, i: number, a: node)
@@ -89,3 +108,7 @@ td_onearg(c, a) :- td_arglist(c, a, 0), !td_arglist(c, _, 1).
 // ast's plain_str reads `value`, which has no rows for these trees; `str` has.
 .decl td_str(e: node, v: symbol)
 td_str(e, v) :- td_node(e, _), string_form(e, "str"), !fstring(e), str(e, v).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_456911_1(k: symbol)
+ks_456911_1("keyword_argument"). ks_456911_1("list_splat"). ks_456911_1("dictionary_splat").

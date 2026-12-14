@@ -1,9 +1,9 @@
 # 0173: A program is a flat image, mapped and edited in place
 
-Status: draft (2026-11-13), for review; stage 1 built (see "Built"). Would replace `front::Program`'s tree as the form a program is stored,
-read, planned and changed in. Builds on decisions 0074 (rules as facts), 0140 and 0161 (the tape image), 0032 (slabs
-read in place by the device), 0111, 0160 and 0170 (the store's atoms), 0155 and 0162 (a stored program and its
-reader), and 0166 and 0172 (names and shared lists).
+Status: built (audited 2026-11-23). Draft (2026-11-13), for review; stage 1 built (see "Built"). Would replace
+`front::Program`'s tree as the form a program is stored, read, planned and changed in. Builds on decisions 0074 (rules
+as facts), 0140 and 0161 (the tape image), 0032 (slabs read in place by the device), 0111, 0160 and 0170 (the store's
+atoms), 0155 and 0162 (a stored program and its reader), and 0166 and 0172 (names and shared lists).
 
 ## Intro
 
@@ -829,7 +829,8 @@ with nothing left that wants their trees.
 
 Every making of one program from another in a dl1 run was traced, with both programs (`RERAIL_VERSION_TRACE=<dir>`,
 `logic/version_trace.rs`, hooked at the survey's sites E1 to E6). The trace was then replayed through each form a
-program could take, by `crates/logic/examples/versions.rs`. Each form is given the same delta for each making (which
+program could take, by `crates/logic/examples/versions.rs` (removed with the tree under decision 0276 step 6; the
+last commit that has it is a0320b907). Each form is given the same delta for each making (which
 of `from`'s items are kept, and which of `to`'s are new), and the replay measures three things:
 
 - **make:** making `to` from `from`;

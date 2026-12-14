@@ -7,7 +7,7 @@ description = "The rule engine's own .rerail parser: a .rerail file's statements
 
 [features]
 default = ["all-languages", "dump-cli", "python-syntax-error", "tape-cache"]
-all-languages = ["lang-c", "lang-cpp", "lang-csharp", "lang-css", "lang-go", "lang-html", "lang-java", "lang-markdown"]
+all-languages = ["lang-c", "lang-cpp", "lang-csharp", "lang-css", "lang-go", "lang-html", "lang-java", "lang-kotlin", "lang-markdown", "lang-scala", "lang-swift"]
 lang-blade = []
 lang-csharp = []
 lang-css = []
@@ -18,12 +18,15 @@ lang-c = []
 lang-cpp = []
 lang-javascript = []
 lang-json = []
+lang-kotlin = []
 lang-markdown = []
 lang-php = []
 lang-python = []
 lang-rr = []
 lang-rust = []
+lang-scala = []
 lang-sql = []
+lang-swift = []
 lang-typescript = []
 lang-vue = []
 headless = []
@@ -34,9 +37,14 @@ system-allocator = []
 code-rule-profile = []
 p-anchor-corpus = []
 metal-tests = []
-test-hooks = []
+test-hooks = ["rerail-blocks/test-hooks", "rerail-context/test-hooks", "rerail-tape-format/test-hooks"]
 
 [dependencies]
+# Its structures lie in blocks (`rerail_blocks::vector::Vector`, `maps`), as the engine\'s do.
+rerail-blocks = { path = "../blocks" }
+rerail-section = { path = "../section" }
+# The names' table is the shared object's (decision 0442).
+rerail-context = { path = "../context" }
 base64 = "=0.22.1"
 ed25519-dalek = { version = "=3.0.0", default-features = false }
 ast-grep-core = "=0.51.0"

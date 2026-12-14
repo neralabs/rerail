@@ -1,0 +1,20 @@
+[package]
+name = "rerail-delta-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The floor under the delta executor (decision 0736): the block formats every reader and writer shares, no_std and with no allocator, so nothing built on them can hold rows on the heap."
+
+[features]
+# The read census's hook (`col::census`): the engine's test builds (`rerail-blocks`' `test-hooks`).
+census = []
+# Compile-time trust boundary opt-in: when enabled, mapped blocks and structures may be trusted
+# instead of defensively validated/bounded. Off by default so untrusted/hardened mode cannot be
+# turned off at runtime or via `--no-default-features`.
+trust-mapped = []
+# Compile-time opt-in to > 4 GiB single blocks (off by default: 32-bit block sizes and offsets).
+blocks-64bit = []
+
+[dependencies]
+rerail-simd = { path = "../simd" }
+rerail-ukl-lanes = { path = "../ukl_lanes" }

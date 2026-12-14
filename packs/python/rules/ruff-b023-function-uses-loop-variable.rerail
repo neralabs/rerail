@@ -1,4 +1,5 @@
 .policy "ruff-b023-function-uses-loop-variable" revision 2
+.engine "0.3.0"
 .description "Pass loop variables into functions and lambdas defined inside a loop as arguments or defaults; otherwise they all see the variable's last value."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-useless-constructor" revision 6
+.engine "0.3.0"
 .description "Remove TypeScript constructors that are empty or only pass their arguments to super; the class behaves the same without them."
 .language typescript
 .mode steer
@@ -30,8 +31,7 @@ no_useless_constructor(m) :- ctor(m), fn_block(m, b), derived(m), stmts(b, 1), c
 .decl kept(m: node)
 kept(m) :- ctor(m), access(m, a), (a = "private" ; a = "protected").
 kept(m) :- ctor(m), access(m, "public"), derived(m).
-kept(m) :- ctor(m), fn_param(m, p, _), child(p, c, _), (kind(c, "accessibility_modifier") ; kind(c, "override_modifier") ;
-    kind(c, "decorator")).
+kept(m) :- ctor(m), fn_param(m, p, _), child(p, c, _), kind(c, kk_1), ks_b796e7_1(kk_1).
 kept(m) :- ctor(m), fn_param(m, p, _), (kind(p, "required_parameter") ; kind(p, "optional_parameter")), op(p, "readonly").
 .decl access(m: node, a: symbol)
 access(m, a) :- ctor(m), child(m, c, _), kind(c, "accessibility_modifier"), text(c, a).
@@ -55,9 +55,13 @@ odd_param(m) :- fn_param(m, p, _), ctor(m), !name_of(p, _, _).
 passes_on(m, c) :- ctor(m), within(c, m), call_arg(c, a, 0), !call_arg(c, _, 1), kind(a, "spread_element"), child(a, x, 0),
     kind(x, "identifier"), text(x, "arguments").
 passes_on(m, c) :- ctor(m), within(c, m), kind(c, "call_expression"), field(c, "function", f), kind(f, "super"),
-    k = count : { fn_param(m, _, _) }, k = count : { call_arg(c, _, _) },
+    k = count : { fn_param(m, _, _) }, k_2 = count : { call_arg(c, _, _) }, k = k_2,
     count : { fn_param(m, p, i), !same_arg(p, c, i) } = 0.
 .decl same_arg(p: node, c: node, i: number)
 same_arg(p, c, i) :- fn_param(m, p, i), ctor(m), within(c, m), call_arg(c, a, i), name_of(p, x, 0), kind(a, "identifier"), text(a, x).
 same_arg(p, c, i) :- fn_param(m, p, i), ctor(m), within(c, m), call_arg(c, a, i), name_of(p, x, 1), kind(a, "spread_element"),
     child(a, y, 0), kind(y, "identifier"), text(y, x).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_b796e7_1(k: symbol)
+ks_b796e7_1("accessibility_modifier"). ks_b796e7_1("override_modifier"). ks_b796e7_1("decorator").

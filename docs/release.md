@@ -30,12 +30,15 @@ publishing.
    - Beside each kernel, the tray icon program for the same system (`scripts/build/release-tray.mjs`). On Linux it is
      built for musl and must be a static binary; on Windows it is checked for the Visual C++ runtime as the kernel is.
 2. Smoke-test native loading and device storage on each host.
-3. Build the runtime and bundled UI. Pack the six engine packages from the six `native/*.node` files and their tray
+3. Compile the fixed GPU kernels ahead of time for every target a release ships (decision 0645), without a GPU:
+   Metal's tiers on macOS, CUDA's (NVRTC 13, and 12 for the V100) and AMD's (ROCm's hiprtc) on Linux, CUDA's on
+   Windows. They are packed in core, in `native/rerail-kernels/`; the engines are packed apart (step 4).
+4. Build the runtime and bundled UI. Pack the six engine packages from the six `native/*.node` files and their tray
    programs, which fails if one is absent, then pack core against them, so core pins each one's version and integrity
    ([Engine packages](#engine-packages)).
-4. Install core's tarball and the runner's engine package into a scratch prefix; check `rerail --help`, the bundled UI
+5. Install core's tarball and the runner's engine package into a scratch prefix; check `rerail --help`, the bundled UI
    and `nativeHealth()`.
-5. On Windows x64, Linux x64 and macOS arm64, install it as a user would and exercise the managed runtime:
+6. On Windows x64, Linux x64 and macOS arm64, install it as a user would and exercise the managed runtime:
    `scripts/host/windows-install-smoke.ps1` on Windows, the environment matrix's `scripts/host/azure/guest.sh` through
    `matrix.mjs local` on Linux and macOS. Each serves the seven tarballs from a registry of its own, as npmjs will,
    and fails unless the managed install holds that machine's engine package and no other. Nothing publishes unless

@@ -191,7 +191,7 @@ compiled_sql_surface(c) :- compiled_grammar(c).
 // ---- compile_aliases: `name = self._attr` in a step's compile ----
 .decl compile_aliases(method: node, name: symbol, attr: symbol)
 compile_aliases(m, n, attr) :- step_methods(m, _, "compile"), assignments_fn(a, m), assignments(a, l), kind(l, "identifier"), text(l, n),
-    assignments_value(a, v), attributes(v, attr, _, "self"), @substr(attr, 1, 1) = "_".
+    assignments_value(a, v), attributes(v, attr, _, "self"), @substr(attr, 0, 1) = "_".
 
 // ---- callback_links ----
 // A post_op/post_op_with_refs/on_commit/on_rollback keyword naming a function, of a CompiledStep owned by a step's
@@ -214,7 +214,7 @@ authority_type("SyncSqlConnection"). authority_type("WriteTransaction").
 authority_parameters(f, p, n, i) :- parameters(f, p, n, i), parameters_annotation(p, t), descendants(t, x), kind(x, "identifier"), text(x, s),
     authority_type(s).
 // Keyed by (__path, name): the document is a column.
-.decl authority_returns(d: number, name: symbol)
+.decl authority_returns(d: doc, name: symbol)
 authority_returns(d, n) :- functions(f, n), docof(f, d), field(f, "return_type", t), descendants(t, x), kind(x, "identifier"), text(x, s),
     authority_type(s).
 .decl post_op_keyword(name: symbol)

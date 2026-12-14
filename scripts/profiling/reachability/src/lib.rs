@@ -9,7 +9,9 @@ mod table;
 
 // Compile the production tracer directly, without the native engine's full test target.
 #[cfg(all(test, not(feature = "extension")))]
-mod code_rule_dsl;
+extern crate self as rerail_prof;
+#[cfg(all(test, not(feature = "extension")))]
+pub(crate) mod code_rule_dsl;
 
 use graph::{Graph, Registry, failure};
 #[cfg(feature = "extension")]

@@ -1,4 +1,5 @@
 .policy "eslint-no-empty" revision 5
+.engine "0.3.0"
 .description "Avoid empty blocks and switch statements in JavaScript; add the missing code or a comment explaining why it is empty."
 .language typescript
 .mode steer

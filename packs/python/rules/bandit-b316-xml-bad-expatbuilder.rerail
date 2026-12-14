@@ -1,4 +1,5 @@
 .policy "bandit-b316-xml-bad-expatbuilder" revision 2
+.engine "0.3.0"
 .description "Use defusedxml instead of xml.dom.expatbuilder to parse XML; the standard parser is open to entity-expansion and other XML attacks on untrusted input."
 .language python
 .mode steer

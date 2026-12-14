@@ -1,4 +1,5 @@
 .policy "bladestan-if-always-true" revision 2
+.engine "0.3.0"
 .description "Remove if conditions in Blade templates that are always true from values the template itself sets; the check is redundant or hides a bug."
 .language blade
 .mode steer

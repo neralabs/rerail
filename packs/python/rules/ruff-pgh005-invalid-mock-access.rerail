@@ -1,4 +1,5 @@
 .policy "ruff-pgh005-invalid-mock-access" revision 3
+.engine "0.3.0"
 .description "Call mock assertion methods instead of only referencing them, and use their real assert-prefixed names; a bare attribute or an invented method name verifies nothing."
 .language python
 .mode steer

@@ -530,10 +530,12 @@ impl<'a> P<'a> {
                 self.modifiers()?;
                 let k = keyword(self.tok().word).expect("implicit or explicit");
                 self.leaf(k, f::NONE, C_NONE)?;
+                let mut saw_operator = false;
                 loop {
                     // An interface stands before `operator` (`implicit I.operator T`), the type after.
                     if self.is_word(w::OPERATOR) || self.is_word(w::CHECKED) {
                         let operator = self.is_word(w::OPERATOR);
+                        saw_operator |= operator;
                         let k = keyword(self.tok().word).expect("a keyword");
                         self.leaf(k, f::NONE, C_NONE)?;
                         if operator && !self.is_word(w::CHECKED) {
@@ -544,6 +546,9 @@ impl<'a> P<'a> {
                     } else {
                         break;
                     }
+                }
+                if !saw_operator {
+                    return self.refuse();
                 }
                 self.ty(slot(f::TYPE, Ctx::Type))?;
                 self.parameter_list(K::ParameterList, f::PARAMETERS)?;

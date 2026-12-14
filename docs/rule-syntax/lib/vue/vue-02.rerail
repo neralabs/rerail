@@ -47,11 +47,15 @@ vv_param(n, x, a) :- vv_arrow(a), field(a, "parameters", ps), within(n, ps), vv_
 vv_binding(n) :- kind(n, "identifier"), child(p, n, _), kind(p, "formal_parameters").
 vv_binding(n) :- kind(n, "identifier"), field(p, "pattern", n), (kind(p, "required_parameter") ; kind(p, "optional_parameter")).
 vv_binding(n) :- vv_pattern_name(n).
+.decl vv_pat_container(k: symbol)
+vv_pat_container("object_pattern"). vv_pat_container("array_pattern"). vv_pat_container("rest_pattern").
 .decl vv_pattern_name(n: node)
 vv_pattern_name(n) :- (kind(n, "identifier") ; kind(n, "shorthand_property_identifier_pattern")), child(p, n, _),
-    (kind(p, "object_pattern") ; kind(p, "array_pattern") ; kind(p, "rest_pattern") ;
-     kind(p, "pair_pattern"), field(p, "value", n) ;
-     (kind(p, "assignment_pattern") ; kind(p, "object_assignment_pattern")), field(p, "left", n)).
+    kind(p, k), vv_pat_container(k).
+vv_pattern_name(n) :- (kind(n, "identifier") ; kind(n, "shorthand_property_identifier_pattern")), child(p, n, _),
+    kind(p, "pair_pattern"), field(p, "value", n).
+vv_pattern_name(n) :- (kind(n, "identifier") ; kind(n, "shorthand_property_identifier_pattern")), child(p, n, _),
+    (kind(p, "assignment_pattern") ; kind(p, "object_assignment_pattern")), field(p, "left", n).
 .decl vv_destructured(n: node)
 vv_destructured(n) :- vv_param(n, _, _), (kind(n, "shorthand_property_identifier_pattern") ;
     inside(n, _, "pair_pattern") ; inside(n, _, "array_pattern")).
@@ -62,6 +66,8 @@ vv_read(r, n) :- vv_site(r, m), vv_moved(m, n).
 // vv_moved(m, n): slot parameter m names what the same element's earlier v-for alias n does, which reads resolve to.
 .decl vv_moved(m: node, n: node)
 vv_moved(m, n) :- vv_param(m, x, o), vv_param(n, x, a), vv_same_element(a, o), within(o, a), vv_attr_first(n, m).
+.shape within bound o
+.shape vv_param bound a, x
 
 // A second view node in a body needs its own docof (or a structural atom such as within) to the view: without one it
 // has no rows (an engine gap, NOTES-vue-02.md).
@@ -88,30 +94,29 @@ vv_declares(n) :- vv_pattern_scope(n, _).
 // `(a: T)` too, whose required_parameter tsx/names tests through `k = …`), a catch parameter's pattern in its
 // clause, a `for (const … of)` loop's in the loop.
 .decl vv_pattern_scope(n: node, s: node)
-vv_pattern_scope(n, s) :- vv_pattern_name(n), nearest(n, d, "variable_declarator"), field(d, "name", l), within(n, l),
+vv_pattern_scope(n, s) :- vv_pattern_name(n), nearest_in_field(n, d, "variable_declarator", "name"),
     nearest(n, f, fn_scope), nearest(d, f, fn_scope), child(v, d, _),
     (kind(v, "lexical_declaration"), nearest(d, s, block_scope) ; kind(v, "variable_declaration"), s = f).
-vv_pattern_scope(n, f) :- vv_binding(n), nearest(n, f, fn_scope), field(f, "parameters", ps), within(n, ps).
-vv_pattern_scope(n, c) :- vv_pattern_name(n), nearest(n, c, "catch_clause"), field(c, "parameter", p), within(n, p),
+vv_pattern_scope(n, f) :- vv_binding(n), nearest_in_field(n, f, fn_scope, "parameters").
+vv_pattern_scope(n, c) :- vv_pattern_name(n), nearest_in_field(n, c, "catch_clause", "parameter"),
     nearest(n, f, fn_scope), nearest(c, f, fn_scope).
-vv_pattern_scope(n, l) :- vv_pattern_name(n), nearest(n, l, "for_in_statement"), field(l, "left", p), within(n, p),
+vv_pattern_scope(n, l) :- vv_pattern_name(n), nearest_in_field(n, l, "for_in_statement", "left"),
     nearest(n, f, fn_scope), nearest(l, f, fn_scope), (op(l, "let") ; op(l, "const")).
 
 .decl vv_module_name(k: node)
 vv_module_name(k) :- bind_name(k, s), (site_scope(s, "module") ; site_scope(s, "global")).
-vv_module_name(k) :- vv_pattern_name(k), nearest(k, d, "variable_declarator"), field(d, "name", l), within(k, l),
+vv_module_name(k) :- vv_pattern_name(k), nearest_in_field(k, d, "variable_declarator", "name"),
     child(v, d, _), (kind(v, "lexical_declaration") ; kind(v, "variable_declaration")), child(p, v, _),
     kind(p, "program"), nearest(k, p, fn_scope).
 vv_module_name(k) :- kind(k, "type_identifier"), field(t, "name", k),
-    (kind(t, "type_alias_declaration") ; kind(t, "interface_declaration") ; kind(t, "class_declaration") ;
-     kind(t, "abstract_class_declaration")), nearest(t, p, block_scope), kind(p, "program").
+    kind(t, kk_1), ks_f0e8f5_1(kk_1), nearest(t, p, block_scope), kind(p, "program").
 // An enum's name is an identifier, but tsx/names declares nothing for it.
 vv_module_name(k) :- kind(k, "identifier"), field(t, "name", k), kind(t, "enum_declaration"),
     nearest(t, p, block_scope), kind(p, "program").
 
 .decl vv_marked(o: node)
 vv_marked(o) :- kind(o, "object"), inside(o, p, "program"), has(p, c, "comment"), text(c, t),
-    contains("@vue/component", t), end_line(c, l), line(o, lo), lo = l + 1.
+    contains("@vue/component", t), node_end_line_number(c, l), node_line_number(o, lo), lo = l + 1.
 
 .decl vv_setup_stmt(s: node)
 vv_setup_stmt(s) :- precedes(m, s), vv_marker(m, "setup"), !vv_reopened(s).
@@ -124,3 +129,7 @@ vv_marker(m, k) :- kind(m, "empty_statement"), host_node(m, t), kind(t, "start_t
 .decl vv_setup_tag(t: node)
 vv_setup_tag(t) :- kind(t, "start_tag"),
     match("<script(?:\\s+[^\\s\"'<>/=]+(?:\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s\"'<>=`]+))?)*\\s+setup(?:[\\s/>=]|$).*", t).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_f0e8f5_1(k: symbol)
+ks_f0e8f5_1("type_alias_declaration"). ks_f0e8f5_1("interface_declaration"). ks_f0e8f5_1("class_declaration"). ks_f0e8f5_1("abstract_class_declaration").

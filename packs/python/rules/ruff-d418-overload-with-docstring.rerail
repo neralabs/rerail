@@ -1,4 +1,5 @@
 .policy "ruff-d418-overload-with-docstring" revision 2
+.engine "0.3.0"
 .description "Document an overloaded Python function on its implementation instead of its overload signatures, which the implementation replaces at runtime."
 .language python
 .mode steer

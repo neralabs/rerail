@@ -71,12 +71,12 @@ snn_col(c, "<column>") :- al_call(c, "alter_column", _), !snn_col_named(c).
 // `nullable=` for column x of existing table t, outside test code and outside another database's branch of its own
 // file. snn_set(d, ct, t, x, ft): it sets the column NOT NULL: `nullable=False`, not `existing_nullable=False` (already
 // NOT NULL: a no-op), and no test function of another module rules PostgreSQL out (al_np_ext).
-.decl snn_cand(c: node, t: symbol, x: symbol, f: node, d: number, ct: symbol, ft: symbol)
+.decl snn_cand(c: node, t: symbol, x: symbol, f: node, d: doc, ct: symbol, ft: symbol)
 snn_cand(c, t, x, f, d, ct, ft) :- al_on_existing(c, "alter_column", t, f), al_kw(c, "nullable", _), !al_non_pg(c),
     docof(c, d), al_migration_doc(d), !al_test_doc(d), snn_col(c, x), al_term(c, d, ct), al_term(f, d, ft).
-.decl snn_cand_at(d: number, ct: symbol, t: symbol, x: symbol, ft: symbol)
+.decl snn_cand_at(d: doc, ct: symbol, t: symbol, x: symbol, ft: symbol)
 snn_cand_at(d, ct, t, x, ft) :- snn_cand(_, t, x, _, d, ct, ft).
-.decl snn_set(d: number, ct: symbol, t: symbol, x: symbol, ft: symbol)
+.decl snn_set(d: doc, ct: symbol, t: symbol, x: symbol, ft: symbol)
 snn_set(d, ct, t, x, ft) :- snn_cand_at(d, ct, t, x, ft), al_flag_t(d, ct, "nullable", "false"),
     !al_flag_t(d, ct, "existing_nullable", "false"), !al_np_ext(d, ct).
 
@@ -88,18 +88,18 @@ snn_in_concat(n) :- kind(n, "string"), child(p, n, _), kind(p, "concatenated_str
 .decl snn_sql(n: node, s: symbol)
 snn_sql(n, y) :- kind(n, "concatenated_string"), text(n, s), y = @lower(s).
 snn_sql(n, y) :- kind(n, "string"), !snn_in_concat(n), text(n, s), y = @lower(s).
-.decl snn_sql_at(d: number, s: symbol)
+.decl snn_sql_at(d: doc, s: symbol)
 snn_sql_at(d, s) :- snn_sql(n, s), contains(" is not null", s), docof(n, d).
 // snn_validates_at(d, ft, nm): upgrade step ft of document d runs `VALIDATE CONSTRAINT nm` (nm lowercased, as written).
-.decl snn_validates_at(d: number, ft: symbol, nm: symbol)
+.decl snn_validates_at(d: doc, ft: symbol, nm: symbol)
 snn_validates_at(d, ft, nm) :- snn_cand(_, _, _, f, d, _, ft), snn_sql(n, s), al_in_step(n, f),
     match("(?s).*validate constraint\\s+(?<nm>[^\\s\"';]+).*", s).
 // snn_validated(d, ft, x): upgrade step ft of revision d validates a constraint that is a NOT NULL check of column x
 // (a string that spells `x IS NOT NULL`, bare or double-quoted), added by SQL (`ADD CONSTRAINT {NOT_NULL_CHECK} CHECK
 // (x IS NOT NULL) NOT VALID`, a string that names the constraint and spells the check) or by create_check_constraint
 // whose condition spells it, anywhere in the run. It joins a revision to the strings and checks of the others, so it
-// spans files on purpose (cross_file), keyed by documents, terms and values: no node.
-.decl snn_validated(d: number, ft: symbol, x: symbol) cross_file
+// spans files on purpose (cross_file staged), keyed by documents, terms and values: no node.
+.decl snn_validated(d: doc, ft: symbol, x: symbol) cross_file staged
 snn_validated(d, ft, x) :- snn_set(d, _, _, x, ft), snn_validates_at(d, ft, nm), snn_sql_at(_, s), contains(nm, s),
     lx = @lower(x), (contains(cat(lx, " is not null"), s) ; contains(cat(cat("\"", lx), "\" is not null"), s)).
 snn_validated(d, ft, x) :- snn_set(d, _, t, x, ft), snn_validates_at(d, ft, nm), snn_check_at(e, kt, t, s),
@@ -108,19 +108,19 @@ snn_validated(d, ft, x) :- snn_set(d, _, t, x, ft), snn_validates_at(d, ft, nm),
 // snn_check_at(d, kt, t, s): create_check_constraint of term kt in document d, on table t, has the condition s
 // (lowercased) that spells a NOT NULL check. snn_check_name_at(d, kt, en, how): its name, lowercased: a name value
 // (how "value") or an identifier's text (how "ident", which a VALIDATE's placeholder may spell in part).
-.decl snn_check_at(d: number, kt: symbol, t: symbol, s: symbol)
+.decl snn_check_at(d: doc, kt: symbol, t: symbol, s: symbol)
 snn_check_at(d, kt, t, s) :- al_call(k, "create_check_constraint", fm), al_table(k, t), snn_condition(k, fm, s),
     contains(" is not null", s), al_term(k, d, kt).
-.decl snn_check_name_at(d: number, kt: symbol, en: symbol, how: symbol)
+.decl snn_check_name_at(d: doc, kt: symbol, en: symbol, how: symbol)
 snn_check_name_at(d, kt, y, "value") :- al_call(k, "create_check_constraint", _), al_role(k, "name", e), unparen(e, u),
     al_name_value(u, en), y = @lower(en), al_term(k, d, kt).
 snn_check_name_at(d, kt, y, "ident") :- al_call(k, "create_check_constraint", _), al_role(k, "name", e), unparen(e, u),
     kind(u, "identifier"), text(u, en), y = @lower(en), al_term(k, d, kt).
 // snn_check_added(d, t, x): revision d itself adds that check validated: no postgresql_not_valid, or False.
-.decl snn_check_added(d: number, t: symbol, x: symbol)
+.decl snn_check_added(d: doc, t: symbol, x: symbol)
 snn_check_added(d, t, x) :- snn_set(d, _, t, x, _), snn_check_at(d, kt, t, s), lx = @lower(x),
     (contains(cat(lx, " is not null"), s) ; contains(cat(cat("\"", lx), "\" is not null"), s)), !snn_not_valid(d, kt).
-.decl snn_not_valid(d: number, kt: symbol)
+.decl snn_not_valid(d: doc, kt: symbol)
 snn_not_valid(d, kt) :- al_kw_at(d, kt, "postgresql_not_valid"), !al_flag_t(d, kt, "postgresql_not_valid", "false").
 // snn_condition(k, fm, s): create_check_constraint k's condition, lowercased: its text, or a module constant's value.
 .decl snn_condition_arg(k: node, fm: symbol, e: node)
@@ -133,7 +133,7 @@ snn_condition(k, fm, y) :- snn_condition_arg(k, fm, e), unparen(e, u), kind(u, "
     y = @lower(s).
 
 // snn_safe(d, ct): the column alter_column ct sets is validated as NOT NULL first, or checked in the same revision.
-.decl snn_safe(d: number, ct: symbol)
+.decl snn_safe(d: doc, ct: symbol)
 snn_safe(d, ct) :- snn_set(d, ct, _, x, ft), snn_validated(d, ft, x).
 snn_safe(d, ct) :- snn_set(d, ct, t, x, _), snn_check_added(d, t, x).
 

@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/quad.rerail",
+      "content": ".decl elem(k: node, i: number, x: symbol)\n.decl has_dup(k: node)\nhas_dup(k) :- elem(k, i, x), elem(k, j, x), i < j.\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/linear.rerail",
+      "content": ".decl elem(k: node, i: number, x: symbol)\n.decl elem_val(k: node, x: symbol)\nelem_val(k, x) :- elem(k, _, x).\n.decl has_dup(k: node)\nhas_dup(k) :- elem(k, _, _), n_all = count : { elem(k, _, _) }, n_uniq = count : { elem_val(k, _) }, n_uniq < n_all.\n"
+    }
+  ]
+}

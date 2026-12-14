@@ -1,5 +1,5 @@
 .policy "react-practice-fresh-dependency" revision 2
-.guests off
+.engine "0.3.0"
 .description "Keep values rebuilt on every render, such as filter or map results and the props object, out of effect, memo and callback dependency arrays."
 .language typescript
 .mode steer
@@ -39,8 +39,7 @@ derived(x, m, how) :- dep_fn(x, fn), field(fn, "body", b), kind(b, "statement_bl
     kind(n, "identifier"), text(n, t), text(x, t), field(d, "value", v), fresh(v, m, how).
 .decl fresh(v: node, m: symbol, how: symbol)  // in parentheses, a cast or `!`, or not
 fresh(v, m, how) :- fresh_call(v, m, how).
-fresh(v, m, how) :- (kind(v, "parenthesized_expression") ; kind(v, "as_expression") ; kind(v, "satisfies_expression") ;
-    kind(v, "non_null_expression")), first_named(v, w), fresh(w, m, how).
+fresh(v, m, how) :- kind(v, kk_1), ks_df5bb0_1(kk_1), first_named(v, w), fresh(w, m, how).
 .decl fresh_call(c: node, m: symbol, how: symbol)
 fresh_call(c, x, "array") :- method_call(c, f), field(f, "property", p), kind(p, "property_identifier"), text(p, x),
     (x = "filter" ; x = "map" ; x = "flatMap" ; x = "split").
@@ -65,10 +64,13 @@ props_param(fn, t) :- field(fn, "parameters", ps), kind(ps, "formal_parameters")
 fd_param(p, t) :- kind(p, "identifier"), text(p, t).
 fd_param(p, t) :- kind(p, "required_parameter"), field(p, "pattern", i), kind(i, "identifier"), text(i, t),
     !field(p, "value", _), !scalar_type(p).
+.decl scalar_type_kind(k: symbol)
+scalar_type_kind("array_type"). scalar_type_kind("tuple_type"). scalar_type_kind("function_type").
+scalar_type_kind("literal_type").
 .decl scalar_type(p: node)
-scalar_type(p) :- field(p, "type", a), kind(a, "type_annotation"), child(a, y, _),
-    (kind(y, "array_type") ; kind(y, "tuple_type") ; kind(y, "function_type") ; kind(y, "literal_type") ;
-     kind(y, "predefined_type"), match("string|number|boolean|symbol|bigint", y)).
+scalar_type(p) :- field(p, "type", a), kind(a, "type_annotation"), child(a, y, _), kind(y, k), scalar_type_kind(k).
+scalar_type(p) :- field(p, "type", a), kind(a, "type_annotation"), child(a, y, _), kind(y, "predefined_type"),
+    match("string|number|boolean|symbol|bigint", y).
 // A second parameter is a forwarded ref: `ref`, `forwardedRef`, `ref: Ref<T>`.
 .decl odd_second(ps: node)
 odd_second(ps) :- second_named(ps, p), !ref_param(p).
@@ -94,7 +96,7 @@ memoized(fn) :- dep_fn(_, fn), child(a, fn, _), kind(a, "arguments"), child(c, a
     child(a2, c, _), kind(a2, "arguments"), child(m, a2, _), memo_call(m).
 memoized(fn) :- dep_fn(_, fn), (field(fn, "name", n) ; field(d, "value", fn), kind(d, "variable_declarator"),
     field(d, "name", n)), kind(n, "identifier"), text(n, t), docof(fn, doc), memo_arg(doc, t).
-.decl memo_arg(doc: number, t: symbol)
+.decl memo_arg(doc: doc, t: symbol)
 memo_arg(doc, t) :- memo_call(m), field(m, "arguments", a), first_named(a, i), kind(i, "identifier"), text(i, t),
     docof(m, doc).
 .decl memo_call(m: node)
@@ -130,7 +132,7 @@ counted(p) :- kind(p, k), (k = "parenthesized_expression" ; k = "as_expression" 
 // dep_doc(d): document d lists a dependency of a React Hook. Every count above is read for a dependency of its own
 // file, so the counts are made only there: over every list of every file they cost seconds a checkout without React
 // could not use.
-.decl dep_doc(d: number)
+.decl dep_doc(d: doc)
 dep_doc(d) :- dep(x, _, _, _), docof(x, d).
 
 // The verb for the Hook: an effect reruns, useMemo recomputes, useCallback returns a new function.
@@ -156,6 +158,11 @@ FRESH_PROPS_MEMO(x, t, ht) :- props(x, _), dep(x, c, f, h), passed_on(x, c), (h 
     text(x, t), text(f, ht), docof(x, d), react_doc(d).
 
 // The pack's example pair: the caught example is reported, the passing one is not.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_df5bb0_1(k: symbol)
+ks_df5bb0_1("parenthesized_expression"). ks_df5bb0_1("as_expression"). ks_df5bb0_1("satisfies_expression"). ks_df5bb0_1("non_null_expression").
+
 .test the_caught_example_is_reported
     .fixture "src/components/TodoList.tsx" ```
         import { useEffect, useState } from 'react';

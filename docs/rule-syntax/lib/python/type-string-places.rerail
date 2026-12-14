@@ -28,7 +28,7 @@
 #include "python/python-03.rerail"   // parsed_in for every string type definition
 
 .decl str_tree(s: node, n: node)
-str_tree(s, n) :- string_annotation(s), parsed(s, "annotation", r), (n = r ; within(n, r)).
+str_tree(s, n) :- string_annotation(s), !concat_part(s), parsed(s, "annotation", r), (n = r ; within(n, r)).
 str_tree(s2, n) :- str_tree(_, s2), ann_str(s2), parsed(s2, "annotation", r), (n = r ; within(n, r)).
 .decl simple_string(s: node)
 simple_string(s) :- kind(s, "string"), !child(s, _, 3), !has(s, _, "escape_sequence").

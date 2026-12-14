@@ -1,4 +1,5 @@
 .policy "eslint-no-multi-str" revision 4
+.engine "0.3.0"
 .description "Avoid multiline strings built with backslash line continuations; use a template literal or concatenation instead."
 .language typescript
 .mode steer
@@ -18,6 +19,8 @@
 no_multi_str(n) :- kind(n, "string"), match("[\\s\\S]*[\\r\\n\\u2028\\u2029][\\s\\S]*", n), !jsx_parent(n).
 .decl jsx_parent(n: node)
 // ESLint asks whether the parent's type starts with JSX; a kind is no text, so the grammar's JSX kinds are listed.
-jsx_parent(n) :- estree_parent(n, p), (kind(p, "jsx_element") ; kind(p, "jsx_self_closing_element") ; kind(p, "jsx_opening_element") ;
-    kind(p, "jsx_closing_element") ; kind(p, "jsx_attribute") ; kind(p, "jsx_expression") ; kind(p, "jsx_namespace_name") ;
-    kind(p, "jsx_text")).
+jsx_parent(n) :- estree_parent(n, p), kind(p, kk_1), ks_ec1565_1(kk_1).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_ec1565_1(k: symbol)
+ks_ec1565_1("jsx_element"). ks_ec1565_1("jsx_self_closing_element"). ks_ec1565_1("jsx_opening_element"). ks_ec1565_1("jsx_closing_element"). ks_ec1565_1("jsx_attribute"). ks_ec1565_1("jsx_expression"). ks_ec1565_1("jsx_namespace_name"). ks_ec1565_1("jsx_text").

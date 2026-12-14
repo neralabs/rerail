@@ -1,4 +1,5 @@
 .policy "eslint-no-redeclare" revision 6
+.engine "0.3.0"
 .description "Don't declare a variable twice in the same JavaScript scope or redeclare a built-in global, including in global comments; the duplicate hides a mistake."
 .language typescript
 .mode steer
@@ -18,7 +19,7 @@
 //   var a; class C { static { var a; } }   fine: two scopes
 // In a module or CommonJS file the top level is not the global scope, so `var Object` there is fine.
 // Option builtinGlobals (default true). Items with the setting `off` declare nothing.
-.violation no_redeclare(at: loc, msg: symbol) code "no-redeclare" "{msg}"
+.violation no_redeclare(at: place, msg: symbol) code "no-redeclare" "{msg}"
     suppress eslint "no-redeclare"
     suppress oxlint "no-redeclare"
     suppress biome "lint/suspicious/noRedeclare"
@@ -53,16 +54,16 @@ comment_redeclares(c, x, cat("Remove this duplicate '", x, "' from the global co
 // item_name(c, x, g): g is the first name x in comment c's list. A name is what follows white space or a comma up to
 // the next white space, comma, colon or the comment's end (`/*globals a,b: off*/`: a, b, off), as ESLint's
 // `[\s,]name(?:$|[\s,:])` finds it.
-.decl item_name(c: node, x: symbol, g: span)
-item_name(c, x, g) :- comment_redeclares(c, x, _), item_token(c, g), text(g, x), line(g, l), col(g, k),
-    l * 1000000 + k = min lo * 1000000 + ko : { item_token(c, o), text(o, x), line(o, lo), col(o, ko) }.
-.decl item_token(c: node, g: span)
+.decl item_name(c: node, x: symbol, g: match)
+item_name(c, x, g) :- comment_redeclares(c, x, _), item_token(c, g), match_text(g, x), match_line_number(g, l), match_start_column(g, k),
+    l * 1000000 + k = min lo * 1000000 + ko : { item_token(c, o), match_text(o, x), match_line_number(o, lo), match_start_column(o, ko) }.
+.decl item_token(c: node, g: match)
 item_token(c, N) :- kind(c, "comment"), global_item(c, _, _, _), match_all("[\\s,](?<N>[^\\s,:*/]+)", c).
 
 // builtin_doc(d, x): with builtinGlobals, x is a built-in global of document d. A `/* global x */` comment
 // does not change that: the built-in is still the variable's first declaration, and the comment a later one.
-.decl builtin_doc(d: number, x: symbol)
-builtin_doc(d, x) :- program(d, _), !option("builtinGlobals", "false"), global_var(d, x), (es_builtin(x) ; es_global(x)).
+.decl builtin_doc(d: doc, x: symbol)
+builtin_doc(d, x) :- program(d, _), !option("builtinGlobals", "false"), es_global(x).
 // builtin_in(s, x): x is a built-in global and s the global scope's block, so a declaration there redeclares it.
 //   var Object;  let JSON;  class Reflect {}      in a script: all three
 .decl builtin_in(s: node, x: symbol)
@@ -81,6 +82,6 @@ script_declared(p, x) :- global_scope(p), (var_site(p, x, _) ; lexical_site(p, x
 //   /* global a:off */ /* global a */   the second is a duplicate      /* global a */ /* global a:off */   neither
 .decl listed(c: node, x: symbol, l: number)
 listed(c, x, l) :- global_item(c, x, _, l), docof(c, d), !turned_off(d, x).
-.decl turned_off(d: number, x: symbol)
+.decl turned_off(d: doc, x: symbol)
 turned_off(d, x) :- global_item(c, x, "off", _), docof(c, d), node(d, c, _, a, _),
     count : { global_item(o, x, v, _), v != "off", docof(o, d), node(d, o, _, b, _), b > a } = 0.

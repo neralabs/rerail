@@ -98,6 +98,7 @@ recent merged PRs.`
 
 ```rerail draft
 .policy "local:parse-headers-in-dependencies" revision 1
+.engine "0.3.0"
 .description "Read request headers in FastAPI dependencies and inject the value, not inside route handlers; routes only delegate."
 .language python
 .mode steer

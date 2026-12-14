@@ -284,6 +284,7 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
     for (const bridge of new Set(opening.mock.contexts as CodeRuleBridge[])) {
       await bridge.settleWalk();
       await bridge.settleWorktreeWalk();
+      await bridge.settle().catch(() => undefined);
     }
   };
 

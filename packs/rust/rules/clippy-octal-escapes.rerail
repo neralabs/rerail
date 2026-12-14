@@ -1,4 +1,5 @@
 .policy "clippy-octal-escapes" revision 2
+.engine "0.3.0"
 .description "Avoid a null escape followed by digits in Rust string literals; Rust has no octal escapes, so it yields a NUL then digits, not the intended character."
 .language rust
 .mode steer

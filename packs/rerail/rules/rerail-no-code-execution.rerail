@@ -1,4 +1,5 @@
 .policy "rerail-no-code-execution" revision 2
+.engine "0.3.0"
 .description "Read a rule pack's match and a repository's config as data without running their code, and install packs with npm's lifecycle scripts turned off."
 .language typescript
 .mode log
@@ -18,7 +19,7 @@
 .violation RUNS_CODE(at: node) "Read a pack's match or a repository's config as data in the matcher or the config parser, and decide from globs, dependency names and parsed values; never run their code."
 RUNS_CODE(n) :- runs_code(n), docof(n, d), reads_data(d).
 // reads_data(d): d reads a pack's match or a repository's config.
-.decl reads_data(d: number)
+.decl reads_data(d: doc)
 reads_data(d) :- doc(d, p, _),
     glob("src/{engine/catalog/**,setup/rule-pack-store.ts,cli/packs-cli.ts,cli/repository-setup.ts,runtime/repository-start.ts}", p).
 // runs_code(n): n loads a module that runs processes or code (child_process, vm, worker_threads, wasi, repl,

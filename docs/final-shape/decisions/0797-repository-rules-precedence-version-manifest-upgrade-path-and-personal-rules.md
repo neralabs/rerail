@@ -1,6 +1,6 @@
 # 0797. Repository rules precedence, version manifest, upgrade path and personal rules
 
-Status: decided (2026-12-11). §1, §4 (experimental gate `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`), and §5 built in PR #1575; §2 (#1607), §3, and non-experimental personal-rules UX (#1608) planned as follow-up issues. Complements decision 0796 (per-file `.engine "<semver>"` in `.rerail` rules).
+Status: decided (2026-12-11). §1, §4 (experimental gate `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`), and §5 built in PR #1575; §2 (#1607), §3, and non-experimental personal-rules UX (#1608) planned as follow-up issues. Complements decision 0798 (per-file `.engine "<semver>"` in `.rerail` rules).
 
 ## Intro
 
@@ -29,7 +29,7 @@ The guiding rule for all three: easiest to maintain, least UX friction, and zero
      { "core": ">=0.4.0" }
      ```
    - Putting the manifest outside `.rerail/rules/` ensures older Rerails (which scan every `*.json` directly inside `.rerail/rules/` as a rule document) ignore it completely, and leaves `.rerail/packs.json`'s strict `rerail.packs/1` schema untouched.
-   - Range checking reuses the exact semver range logic installed packs already use (`src/engine/catalog/rule-catalog.ts`). This complements decision 0796 (per-file `.engine "<semver>"` in `.rerail` rules) by covering the whole `.rerail/` directory (JSON rules, `.rerail` rules, `.rerail/packs.json`, and future repo-level settings) in one check.
+   - Range checking reuses the exact semver range logic installed packs already use (`src/engine/catalog/rule-catalog.ts`). This complements decision 0798 (per-file `.engine "<semver>"` in `.rerail` rules) by covering the whole `.rerail/` directory (JSON rules, `.rerail` rules, `.rerail/packs.json`, and future repo-level settings) in one check.
    - The file is optional: absent means no version floor. It is created or bumped only when a repository explicitly adopts a newer format or feature (such as via `rerail rules migrate` or hand-edit), never written automatically on `rerail update`.
    - **One behavior everywhere (hard gate, matching packs):** when the running Rerail is outside `core`, sessions skip `.rerail/` and `rerail scan` fails with one clear message: `"This repository needs Rerail ≥ X (you have Y). Run rerail update."`
    - Recorded copies from a main checkout carry or check that main checkout's `.rerail/rerail.json` range, so linked worktrees on older branches get the same upgrade message instead of a raw schema refusal.

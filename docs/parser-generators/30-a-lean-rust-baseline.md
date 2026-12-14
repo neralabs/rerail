@@ -13,7 +13,10 @@ That is about 1,780 instructions a node.
 
 So this page adds a second Rust parser, written for the tape alone,
 and measures the compiled grammar against it.
-It is a baseline only, not on the product's path.
+It is also the product's parser of a rule file's tape:
+the engine writes a `.rr` file's tape with it
+(`TapeImage::encode_rr`, through `formats::rr_tape` and `lean::tape_to`).
+The engine's own parser (`syntax::Parser`) still gives the statements and the syntax errors.
 
 ## The lean parser
 

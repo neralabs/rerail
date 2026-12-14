@@ -1,4 +1,5 @@
 .policy "ruff-pyi048-stub-body-multiple-statements" revision 2
+.engine "0.3.0"
 .description "Give each function in a stub file a body of exactly one statement such as an ellipsis; stubs only declare types and are never executed."
 .language python
 .mode steer

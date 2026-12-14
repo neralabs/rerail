@@ -1,4 +1,5 @@
 .policy "eslint-max-classes-per-file" revision 3
+.engine "0.3.0"
 .description "Keep to one class per file, counting class expressions too."
 .language typescript
 .mode steer

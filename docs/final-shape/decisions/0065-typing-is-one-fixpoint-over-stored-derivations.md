@@ -1,7 +1,9 @@
 # 0065: Typing's cross-file facts are one fixpoint, recorded by the store, keyed by type terms
 
-Status: draft for review (2026-11-07). Reverses parts of 03 §13 (an adopted Typing-branch resolution), I10, I11,
-I18, 0035, 0047 and 0056, so it needs that branch's agreement before any code changes. Replaces 0059 and 0064.
+Status: partly built (audited 2026-11-23). Left: §3's instantiation as facts about signatures (inst_ret, widening) not
+found; §2's stored cross-file derivation replaced by 0090/0092's maintenance. Draft for review (2026-11-07). Reverses
+parts of 03 §13 (an adopted Typing-branch resolution), I10, I11, I18, 0035, 0047 and 0056, so it needs that branch's
+agreement before any code changes. Replaces 0059 and 0064.
 
 ## Intro
 
@@ -119,6 +121,16 @@ py_import (a loaded document's) ← load: the engine's answer, as a new wave
    uses (0048, `magic::gate_negations`), keyed by the negated atom's bound arguments. It is sound when `N(t)`
    reads only requests that `t` determines, which holds for import resolution. A directory is answered whole,
    and a new document adds new keys, not rows under an old one.
+
+   An aggregate inside the component waits the same way (the user, 2026-11-20: "Gate aggregates per key"; Q409).
+   Its key is the columns of its atom that the literals before it bind: the group it aggregates. `n = count : {
+   got(x, _) }` after `want(x)` becomes `done_got_bf(x), n = count : { got(x, _) }`, the aggregate's atom gated, so
+   the stratifier counts its edge as positive (`front::graph`, as for a gated negation). An `ask` writes the
+   literals before it as the rewrite does, so an earlier negation or aggregate of the component is gated there too.
+   Found on the 57 data-layer rule files: the shared `rr_value_req` puts `plain_str`'s `join` over a parsed
+   string's nodes inside the parse demand's component (decision 0431 §8), and a parsed string is answered whole.
+   Rejected: a request relation per reader where a shared one closes a loading cycle, and `value` kept eager for
+   the readers the demand reaches (both specific to the cycle found; the gate holds for any program).
 4. **A document's answer is the per-file part.** The per-file memo gives it by content hash, as for a workspace
    file. A miss is parsed. Both go through the run's chunk path, and the memo is read in bulk, one statement per
    batch of documents.

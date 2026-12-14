@@ -1,4 +1,5 @@
 .policy "ruff-log002-invalid-get-logger-argument" revision 2
+.engine "0.3.0"
 .description "Pass __name__ to logging.getLogger() instead of __file__ or __cached__; logger names should be dotted module names, not file paths."
 .language python
 .mode steer

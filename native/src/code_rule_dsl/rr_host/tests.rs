@@ -184,7 +184,7 @@ fn a_describe_keeps_its_images_in_a_few_transactions() {
     written.push(("lib/calls.rerail", CALLS));
     let root = folder("rr-host-describe-waves", &written);
     // Held through the describe, so its writer lives on: `written` waits for every wave the describe sealed.
-    let store = crate::code_rule_dsl::logic::rr::images::store().expect("the image store");
+    let store = crate::code_rule_dsl::logic::rr::image_store().expect("the image store");
     store.written().expect("the writes before");
     let before = store.written_so_far();
     let rows = describe::describe(&files.iter().map(|(name, _)| root.join(name)).collect::<Vec<_>>());
@@ -393,7 +393,7 @@ fn a_finding_in_a_blade_views_php_spans_its_node_in_the_template() {
 #[test]
 fn a_finding_in_a_string_annotation_spans_its_node_inside_the_string() {
     let text = "def f(x: \"shout(1)\"):\n    pass\ndef g(y: \"shout(\\\"a\\\")\"):\n    pass\n";
-    let calls = ".policy \"rr-host-annotation-calls\" revision 1\n.language python\n.mode log\n.violation Call(at: node) \"shout() is called here\"\nCall(p) :- kind(s, \"string\"), parsed(s, \"annotation\", p), kind(p, \"call\"), field(p, \"function\", f), text(f, \"shout\").\n";
+    let calls = ".policy \"rr-host-annotation-calls\" revision 1\n.language python\n.mode log\n.violation Call(at: node) \"shout() is called here\"\nCall(c) :- kind(s, \"string\"), parsed(s, \"annotation\", p), child(p, c, 0), kind(c, \"call\"), field(c, \"function\", f), text(f, \"shout\").\n";
     let root = folder("rr-host-annotation-guest", &[("a.py", text)]);
     let rules = folder("rr-host-annotation-guest-rules", &[("calls.rerail", calls)]);
     let result = run_over(&root, &[rules.join("calls.rerail")]);
@@ -447,7 +447,7 @@ fn keyword_policy(at: &str) -> String {
     format!(".policy \"rr-host-keyword-{at}\" revision 1\n.language typescript\n.mode log\n\
              .violation Kw(at: {at}, k: symbol) \"a '{{k}}' statement\"\n\
              Kw({head}, k) :- (kind(d, \"variable_declaration\") ; kind(d, \"lexical_declaration\")),\n    \
-             match(\"(?s)(?<t>[a-z]+)\\\\b.*\", d), text(t, k).\n")
+             match(\"(?s)(?<t>[a-z]+)\\\\b.*\", d), match_text(t, k).\n")
 }
 
 /// Each finding's span belongs to its message, as their rows pair them: several findings of a `.violation` on one
@@ -475,17 +475,17 @@ fn each_findings_span_is_the_one_of_its_message() {
 }
 
 /// A library whose text relation is `extensible`, and the look-alike `q`s of its words, at match spans in a word's span.
-const LOOK: &str = ".decl look_text(t: loc) extensible
-.decl look_word(t: loc, w: span)
-look_word(t, w) :- look_text(t), match_all(\"(?<w>[a-z]+)\", t).
-.decl look_char(t: loc, ch: span)
-look_char(t, ch) :- look_word(t, w), match_all(\"(?<ch>q)\", w).
+const LOOK: &str = ".decl look_text(t: node) extensible
+.decl look_word(t: node, w: match)
+look_word(t, w) :- look_text(t), node_regex_match(\"[a-z]+\", t, w).
+.decl look_char(t: node, ch: match)
+look_char(t, ch) :- look_word(t, w), match_regex_match(\"q\", w, ch).
 ";
 
 /// A policy that adds `rows` to the library's text relation and reports each `q` of them.
 fn look_policy(id: &str, rows: &str) -> String {
     format!(".policy \"{id}\" revision 1\n.language python\n.mode log\n#include \"lib/look.rerail\"\n\
-             .violation Look(at: span, ch: symbol) \"{{ch}} looks like q\"\nLook(c, x) :- look_text(p), look_char(p, c), text(c, x).\n{rows}\n")
+             .violation Look(at: span, ch: symbol) \"{{ch}} looks like q\"\nLook(c, x) :- look_text(p), look_char(p, c), match_text(c, x).\n{rows}\n")
 }
 
 /// Decision 0168: a batch's policies run as one pack find what each finds alone. Two policies that add different rows
@@ -536,7 +536,11 @@ fn a_finding_at_a_line_spans_its_text_and_one_at_the_file_its_start() {
     assert_eq!((line.start_byte, line.end_byte, line.start_line, line.start_column, line.end_line, line.end_column), (6, 14, 1, 0, 1, 8));
     let whole = file.span(None, 0).unwrap();
     assert_eq!((whole.start_byte, whole.end_byte, whole.start_line, whole.end_line), (0, 0, 0, 0));
-    assert!(file.span(None, 3).is_none());
+    // The file's lines are the facts' (decision 0612, core.rerail's `src_line`): the empty line after the final
+    // terminator is line 3, at the file's end; past it, none.
+    let last = file.span(None, 3).unwrap();
+    assert_eq!((last.start_byte, last.end_byte, last.start_line, last.start_column, last.end_line, last.end_column), (15, 15, 2, 0, 2, 0));
+    assert!(file.span(None, 4).is_none());
 }
 
 /// A Vue file whose `<script>` holds calls: its own nodes are the template's and the script element's, the calls a
@@ -1081,8 +1085,8 @@ const DIALECTS: &str = r#".policy "rr-host-dialects" revision 1
 .scope include "**/*.js", "**/*.ts"
 .violation P(at: span) code "p" "a no-break space"
 .violation Q(at: span) code "q" "a line"
-P(W) :- src_line(_, _, sp), match_all("(?<W>\\x{A0}+)", sp).
-Q(sp) :- src_line(_, _, sp).
+P(W) :- document_line(_, sp), line_regex_match("\\x{A0}+", sp, W).
+Q(sp) :- document_line(_, sp), line_text(sp, t), t != "".
 "#;
 
 /// A run given its files runs in the dialects they are of (`corpus::run_dialects`), and a run of one dialect reads a
@@ -1161,7 +1165,7 @@ fn a_match_span_is_on_eslints_line_and_column() {
         ("e.js", "a\rb\u{a0};\n"),
     ];
     let root = folder("rr-host-match-separator", &files);
-    let policy = ".policy \"rr-host-match-separator\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation P(at: span) code \"p\" \"p\"\nP(W) :- source(_, sp), match_all(\"(?<W>[\\\\x{0B}\\\\x{A0}]+|[\\\\x{2028}\\\\x{2029}])\", sp).\n";
+    let policy = ".policy \"rr-host-match-separator\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation P(at: span) code \"p\" \"p\"\nP(W) :- document_source(_, sp), line_regex_match(\"[\\\\x{0B}\\\\x{A0}]+|[\\\\x{2028}\\\\x{2029}]\", sp, W).\n";
     let rules = folder("rr-host-match-separator-rules", &[("p.rerail", policy)]);
     let result = run_over(&root, &[rules.join("p.rerail")]);
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
@@ -1220,24 +1224,32 @@ fn a_run_given_secret_names_reads_no_file_so_named() {
     let quoted = r#".policy "rr-host-secret-quoted" revision 1
 .language json
 .mode steer
-.violation Leak(at: node, x: symbol) "Unused value {x}"
-Leak(n, x) :- kind(n, "document"), kind(s, "string"), text(s, x), prefix("\"-----BEGIN", x).
+.decl json_path(d: doc, p: symbol)
+json_path(d, p) :- doc(d, p, _).
+.decl secret_text(d: doc, x: symbol)
+secret_text(d, x) :- kind(s, "string"), docof(s, d), text(s, x), prefix("\"-----BEGIN", x).
+.violation Leak(at: place, x: symbol) cross_file "Unused value {x}"
+Leak(@place(p, 1), x) :- json_path(_, p), secret_text(_, x).
 "#;
     let input = r#".policy "rr-host-secret-input" revision 1
 .language json
 .mode steer
+.decl json_path(d: doc, p: symbol)
+json_path(d, p) :- doc(d, p, _).
 .decl key_line(n: number, e: symbol)
 .input key_line(IO=lines, filename="config/service-account.json")
-.violation Read(at: node, x: symbol) "Line {x}"
-Read(n, x) :- kind(n, "document"), key_line(_, x), contains("BEGIN", x).
+.violation Read(at: place, x: symbol) cross_file "Line {x}"
+Read(@place(p, 1), x) :- json_path(_, p), key_line(_, x), contains("BEGIN", x).
 "#;
     let linked = r#".policy "rr-host-secret-linked" revision 1
 .language json
 .mode steer
+.decl json_path(d: doc, p: symbol)
+json_path(d, p) :- doc(d, p, _).
 .decl kube_line(n: number, e: symbol)
 .input kube_line(IO=lines, filename="k/config")
-.violation ReadLinked(at: node, x: symbol) "Line {x}"
-ReadLinked(n, x) :- kind(n, "document"), kube_line(_, x), contains("BEGIN", x).
+.violation ReadLinked(at: place, x: symbol) cross_file "Line {x}"
+ReadLinked(@place(p, 1), x) :- json_path(_, p), kube_line(_, x), contains("BEGIN", x).
 "#;
     let rules = folder("rr-host-secret-files-rules", &[("quoted.rerail", quoted), ("input.rerail", input), ("linked.rerail", linked)]);
     let policies = [rules.join("quoted.rerail"), rules.join("input.rerail"), rules.join("linked.rerail")];
@@ -1320,7 +1332,7 @@ Wrapped(n, cat(\"The comment `\", cat(c, \"{close}\"))) :- kind(n, \"comment\"),
 #[test]
 fn describe_reports_whether_a_policy_is_file_local() {
     let local = ".policy \"rr-host-local\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.violation Call(at: node) \"call\"\nCall(c) :- kind(c, \"call\").\n";
-    let cross = ".policy \"rr-host-cross\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.violation Dup(at: node) \"duplicate\"\nDup(a) :- kind(a, \"identifier\"), text(a, x), docof(a, d1), kind(b, \"identifier\"), text(b, x), docof(b, d2), d1 != d2.\n";
+    let cross = ".policy \"rr-host-cross\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.decl Ident(d: doc, p: symbol, x: symbol)\nIdent(d, p, x) :- kind(a, \"identifier\"), text(a, x), docof(a, d), doc(d, p, _).\n.violation Dup(at: place) cross_file \"duplicate\"\nDup(@place(p, 1)) :- Ident(d1, p, x), Ident(d2, _, x), d1 != d2.\n";
     let phased = ".policy \"rr-host-phased\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.decl py_names__reads_at(p: symbol, m: symbol) by_path 1\n.decl py_names__defined(m: symbol, n: symbol) keyed\n.violation Def(at: node) \"defined\"\nDef(a) :- kind(a, \"identifier\"), text(a, x), docof(a, d), doc(d, p, _), py_names__reads_at(p, m), py_names__defined(m, x).\n";
     let tool = ".policy \"rr-host-tool\" revision 1\n.mode steer\n.scope tool_calls\n.violation Push(at: symbol) code \"no-push\" \"push\"\nPush(c) :- tool_input(c, \"command\", s), match(\"git push\", s).\n";
     let rules = folder(

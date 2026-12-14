@@ -1,4 +1,5 @@
 .policy "ruff-sim118-in-dict-keys" revision 2
+.engine "0.3.0"
 .description "Test membership in or iterate over a dict directly instead of calling .keys() on it; the keys view adds nothing."
 .language python
 .mode steer

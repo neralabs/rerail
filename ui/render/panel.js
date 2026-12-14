@@ -1,6 +1,6 @@
 /**
  * The sheet. A rule, as the v8 design reads it: the switch and "Edit with coding agent" in the header, then what
- * Rerail does on a violation (with the Steer · Log only choice), its numbers (logged and declined in the range, logged since install),
+ * Rerail does on a violation (with the Steer · Log only choice), its numbers (found and declined in the range, found since install),
  * its description, where it came from and when, where it
  * applies, what the coding agent sees (Edit hands a new text to the coding agent), its recent violations, and for a
  * rule created by you a Delete in a footer at the end. A rule pack's contents render here too (`pack-panel.js`).
@@ -8,7 +8,7 @@
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
 import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, isBudgetStopped, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
-import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, packDefinitionPending, packsAnswer, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
+import { data, ui, rangeLabel, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, packDefinitionPending, packsAnswer, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
@@ -57,9 +57,9 @@ function buildRule() {
   // Each card reads the same three lines, so their numbers and words line up: how many, what, over when.
   const stat = (what, tip) => h("div", { title: tip }, h("b.num"), h("span", null, what), h("small"));
   el.stats = h("div.pstats", null,
-    stat("logged", "Violations of this rule Rerail logged in the range, steered or not."),
+    stat("found", "Violations of this rule Rerail found in the range, steered or not."),
     stat("declined", "Violations whose steer the coding agent declined, recording why with rerail feedback."),
-    stat("logged", "Violations of this rule Rerail logged since it was installed."));
+    stat("found", "Violations of this rule Rerail found since it was installed."));
   el.statsNone = h("p.pstats-none");
   el.description = h("p.desc");
   el.source = h("dl.kv");
@@ -116,23 +116,23 @@ function renderModes(stored) {
   // A rule that runs nowhere does nothing on a violation: the line says what it is set to, for when it runs again.
   setText(p.modeText, notRunningReason(stored) === null
     ? MODE_PLAIN[ruleMode(stored)] ?? ""
-    : `Set to ${modeLabel(stored)}. Nothing is logged or steered while it does not run.`);
+    : `Set to ${modeLabel(stored)}. This rule does not run here.`);
 }
 
-/** The three cards' count and caption: logged and declined in the range, logged since install; dashes if uncounted. */
+/** The three cards' count and caption: found and declined in the range, found since install; dashes if uncounted. */
 function statCards(id) {
   if (!isMeasured(id)) return Array.from({ length: 3 }, () => ["–", "not counted yet"]);
-  const when = rangeCaption();
+  const when = rangeLabel();
   return [[fmt(fires(id)), when], [fmt(outcomesOf(id).declined), when], [fmt(allFires(id)), "since install"]];
 }
 
 function renderStats(stored, id) {
-  // A measured rule that never logged one says so in a line; the three cells would all read nothing.
+  // A measured rule that never found one says so in a line; the three cells would all read nothing.
   const none = isMeasured(id) && allFires(id) === 0;
   setAttr(p.stats, "hidden", none);
   setAttr(p.statsNone, "hidden", !none);
   // Off is off in every folder: `enabled` also reads off for a rule on in only some of them.
-  if (none) { setText(p.statsNone, stored.folderStates.every(state => !state.on) ? "Off. Nothing is logged or steered." : "No violations logged yet."); return; }
+  if (none) { setText(p.statsNone, stored.folderStates.every(state => !state.on) ? "This rule is off. It finds and steers nothing." : "No violations yet."); return; }
   statCards(id).forEach(([count, caption], i) => {
     const card = p.stats.children[i];
     setText(card.firstChild, count);
@@ -301,7 +301,7 @@ function renderRecent(stored, id) {
   const top = ruleFindings(id).slice(0, RECENT_SHOWN), all = allFires(id), total = ruleFindingsTotal(id);
   const said = agentSees(stored, id);
   setContent(p.recent, `${id}|${top.map(x => `${x.auditId}:${x.id}`).join(",")}|${total}|${all}|${ui.range}|${said}`, () => {
-    // A measured rule that never logged one already says so above the description.
+    // A measured rule that never found one already says so above the description.
     if (top.length === 0) return h("p.muted", null, all ? "Nothing in this range."
       : isMeasured(id) ? "None yet." : "Not counted in this release.");
     return [h("div.ract", null, top.map(x => violationRow(x, said))),

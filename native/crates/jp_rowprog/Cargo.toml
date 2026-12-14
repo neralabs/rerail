@@ -1,0 +1,9 @@
+[package]
+name = "rerail-jp-rowprog"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A join part's row program (join class crates, step b): a batch of rows' columns read, tested and bound into slots."
+
+[dependencies]
+rerail-join-chunk = { path = "../join_chunk" }

@@ -322,7 +322,8 @@ describe("a read of a clone's legacy id from Git's config, whose Git gives no an
     const top = checkout();
     const database = openRerailDatabase(join(root, `legacy-${made}.sqlite`));
     try {
-      expect(recordCheckout(database, top, "person").cloneId).toMatch(/^git:[0-9a-f-]{36}$/u);
+      // The common Git folder's own id (`checkoutIdentity`), or a new random one where its file system keeps no birth time.
+      expect(recordCheckout(database, top, "person").cloneId).toMatch(/^git:(fs-[0-9a-f]{64}|[0-9a-f-]{36})$/u);
     } finally {
       database.$client.close();
     }

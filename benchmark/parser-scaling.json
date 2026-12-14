@@ -1,0 +1,1799 @@
+{
+  "date": "2026-12-04",
+  "checkout_before_benchmark": "cec5a41b5e",
+  "benchmark_branch": "origin/jeremybarnes/benchmarks-on-integration",
+  "benchmark_tip": "bb1ef9abc9119ef9927915705ec5d7b108850fe0",
+  "revision_scope": "Changes on the benchmark branch since the previous campaign affect downstream scope/reference analysis. The file parsers, embedder and tape readers examined here are unchanged.",
+  "method": {
+    "workloads": {
+      "complete": "Ordinary syntax with a repeated record and a complete ending. Measures parsing only. Duplicate declarations need not typecheck.",
+      "editor": "The complete file cut off during its last record, with any closing wrapper also absent.",
+      "interior": "One unfinished record inserted halfway through a complete file. Normal text follows the edit.",
+      "saved_error": "Unmodified repository seeds for file dialects, timed in 16 when the reference or routed document identifies a syntax error. Seeds with decoding or restore failures are recorded separately.",
+      "complete_nesting": "Prior fixed corpus of valid grouped expressions in the five priority grammars, sampled from 8 to 192 levels. Measures the bytes that copying source spans would require without performing those copies."
+    },
+    "scales": [
+      8,
+      16,
+      32,
+      64,
+      128,
+      256,
+      512
+    ],
+    "layouts": [
+      "16",
+      "16z",
+      "17",
+      "17p",
+      "17l",
+      "17b"
+    ],
+    "clock": "Monotonic wall time. One warm-up per operation, then seven batches, each with 1 to 128 calls selected to target 0.35 ms. The sample triplet is the second, fourth and sixth ordered batch means in ns/call. Destruction of each returned value is inside the timed loop.",
+    "stages": {
+      "parse_ns": "Public file route to encoded FileImage, including fallback and any embedded programs.",
+      "direct_ns": "Selected parser alone, measured on layout 16. A declined file only includes the cost to decline. Some dialects use a built-in route with no registered direct parser.",
+      "restore_ns": "Restore a document from an already prepared image. Includes line table construction, document binding and any per-document compressed-block cache.",
+      "walk_ns": "Forward preorder walk of the restored host CPU tape with kind and span reads. Reuses the restored document. Guests are included in parse/restore when applicable.",
+      "embedding_ns": "On Vue layout 16, run each registered embedding over the already parsed host. These are independent timings of the same work."
+    },
+    "replication": "Two fresh test processes on the same shared Linux ARM64 machine. Size order changes from 64,8,256,32,512,16,128 to its reverse. CPU frequency and other tenants were uncontrolled.",
+    "start_of_timed_runs": [
+      {
+        "arch": "aarch64",
+        "load_1m": 5.85,
+        "logical_cpus": 20,
+        "os": "linux"
+      },
+      {
+        "arch": "aarch64",
+        "load_1m": 7.02,
+        "logical_cpus": 20,
+        "os": "linux"
+      }
+    ],
+    "profile": "Cargo test profile with test-hooks. Workspace defaults to opt-level 1 with opt-level 3 overrides for many parsers and the tape format crate.",
+    "growth_calculation": "OLS regression of log median time on log input bytes for parsing and log node count for restore and traversal. Use the four largest sizes. An exponent of 1 denotes linear growth and 2 denotes quadratic growth. These finite-size measurements do not establish an asymptotic upper bound.",
+    "screen": "Descriptive screen for sustained superlinear growth. Both fits exceed 1.35 and both of the last two doubling ratios exceed 2.45 in both runs. The report distinguishes a step followed by a plateau from sustained growth.",
+    "limitations": "Source files and CPU file routes were measured. A failed encode has a parse time and no reader time. Tolerant grammars can accept an edit as ordinary text. GPU execution, arbitrary corrupt binary tapes, RSS and general worst-case bounds were outside these measurements."
+  },
+  "coverage": {
+    "file_dialects": 29,
+    "distinct_synthetic_dialect_cases": 609,
+    "synthetic_cases_by_family": {
+      "complete": 203,
+      "editor": 203,
+      "interior": 203
+    },
+    "per_run_synthetic_input_layout_pairs": 3654,
+    "per_run_pairs_reaching_restore_and_walk": 3612,
+    "per_run_saved_error_seeds_timed": 41,
+    "file_seed_catalog_rows": 415,
+    "skipped_seed_rows": [
+      {
+        "dialect": "uglykl",
+        "line": 380,
+        "reason": "restore"
+      },
+      {
+        "dialect": "uglykl",
+        "line": 381,
+        "reason": "restore"
+      },
+      {
+        "dialect": "uglykl",
+        "line": 382,
+        "reason": "restore"
+      },
+      {
+        "dialect": "uglykl",
+        "line": 383,
+        "reason": "restore"
+      },
+      {
+        "dialect": "uglykl",
+        "line": 384,
+        "reason": "restore"
+      },
+      {
+        "dialect": "uglykl",
+        "line": 385,
+        "reason": "restore"
+      },
+      {
+        "dialect": "uglykl",
+        "line": 386,
+        "reason": "restore"
+      },
+      {
+        "dialect": "uglykl",
+        "line": 387,
+        "reason": "restore"
+      },
+      {
+        "dialect": "uglykl",
+        "line": 388,
+        "reason": "restore"
+      },
+      {
+        "dialect": "uglykl",
+        "line": 389,
+        "reason": "restore"
+      }
+    ],
+    "dialects_with_observed_syntax_error": {
+      "editor": 21,
+      "interior": 21
+    },
+    "depth_controls": 30,
+    "timed_rows_in_raw_file": 7420
+  },
+  "findings": {
+    "vue": {
+      "affected_stage": "Construction of the embedded script view traverses the host tape. The registered Vue parser alone took a small fraction of the routed time. The isolated ScriptBlock measurement reproduced most of the routed time.",
+      "algorithm": "The view reads each element and resolves its tag name via the next named sibling. The host node locates its parent by descending again from the root, scanning siblings along the way. Visiting successive children this way has a quadratic term. A forward traversal that keeps the current parent and siblings avoids that search.",
+      "sources": [
+        "native/crates/lang_ecma/src/code_rule_dsl/vue/view.rs#Element::read",
+        "native/crates/lang_ecma/src/code_rule_dsl/vue/template.rs#tag_name",
+        "native/crates/lang/src/code_rule_dsl/embed/host.rs#HostNode::parent"
+      ],
+      "format16_complete": [
+        [
+          {
+            "records": 64,
+            "bytes": 887,
+            "nodes": 401,
+            "routed_ms": 0.3046,
+            "direct_ms": 0.0419,
+            "script_block_ms": 0.2638,
+            "direct_declined": false
+          },
+          {
+            "records": 128,
+            "bytes": 1719,
+            "nodes": 785,
+            "routed_ms": 0.8443,
+            "direct_ms": 0.0763,
+            "script_block_ms": 0.7799,
+            "direct_declined": false
+          },
+          {
+            "records": 256,
+            "bytes": 3383,
+            "nodes": 1553,
+            "routed_ms": 2.6634,
+            "direct_ms": 0.1447,
+            "script_block_ms": 2.5905,
+            "direct_declined": false
+          },
+          {
+            "records": 512,
+            "bytes": 6711,
+            "nodes": 3089,
+            "routed_ms": 9.4188,
+            "direct_ms": 0.2786,
+            "script_block_ms": 9.3275,
+            "direct_declined": false
+          }
+        ],
+        [
+          {
+            "records": 64,
+            "bytes": 887,
+            "nodes": 401,
+            "routed_ms": 0.2983,
+            "direct_ms": 0.0402,
+            "script_block_ms": 0.2602,
+            "direct_declined": false
+          },
+          {
+            "records": 128,
+            "bytes": 1719,
+            "nodes": 785,
+            "routed_ms": 0.829,
+            "direct_ms": 0.0727,
+            "script_block_ms": 0.7577,
+            "direct_declined": false
+          },
+          {
+            "records": 256,
+            "bytes": 3383,
+            "nodes": 1553,
+            "routed_ms": 2.6156,
+            "direct_ms": 0.138,
+            "script_block_ms": 2.5109,
+            "direct_declined": false
+          },
+          {
+            "records": 512,
+            "bytes": 6711,
+            "nodes": 3089,
+            "routed_ms": 9.2622,
+            "direct_ms": 0.2687,
+            "script_block_ms": 9.1772,
+            "direct_declined": false
+          }
+        ]
+      ],
+      "format16_unfinished_in_middle": [
+        [
+          {
+            "records": 64,
+            "bytes": 891,
+            "nodes": 404,
+            "routed_ms": 0.5547,
+            "direct_ms": 0.0168,
+            "script_block_ms": 0.2727,
+            "direct_declined": true
+          },
+          {
+            "records": 128,
+            "bytes": 1723,
+            "nodes": 788,
+            "routed_ms": 1.2878,
+            "direct_ms": 0.0308,
+            "script_block_ms": 0.778,
+            "direct_declined": true
+          },
+          {
+            "records": 256,
+            "bytes": 3387,
+            "nodes": 1556,
+            "routed_ms": 3.5663,
+            "direct_ms": 0.0592,
+            "script_block_ms": 2.5835,
+            "direct_declined": true
+          },
+          {
+            "records": 512,
+            "bytes": 6715,
+            "nodes": 3092,
+            "routed_ms": 11.2052,
+            "direct_ms": 0.1152,
+            "script_block_ms": 9.2484,
+            "direct_declined": true
+          }
+        ],
+        [
+          {
+            "records": 64,
+            "bytes": 891,
+            "nodes": 404,
+            "routed_ms": 0.5409,
+            "direct_ms": 0.0161,
+            "script_block_ms": 0.2663,
+            "direct_declined": true
+          },
+          {
+            "records": 128,
+            "bytes": 1723,
+            "nodes": 788,
+            "routed_ms": 1.2788,
+            "direct_ms": 0.0296,
+            "script_block_ms": 0.7661,
+            "direct_declined": true
+          },
+          {
+            "records": 256,
+            "bytes": 3387,
+            "nodes": 1556,
+            "routed_ms": 3.4948,
+            "direct_ms": 0.0564,
+            "script_block_ms": 2.54,
+            "direct_declined": true
+          },
+          {
+            "records": 512,
+            "bytes": 6715,
+            "nodes": 3092,
+            "routed_ms": 11.1023,
+            "direct_ms": 0.1102,
+            "script_block_ms": 9.1514,
+            "direct_declined": true
+          }
+        ]
+      ],
+      "format16_unfinished_at_eof": [
+        [
+          {
+            "records": 64,
+            "bytes": 855,
+            "nodes": 392,
+            "routed_ms": 0.2536,
+            "direct_ms": 0.0304,
+            "script_block_ms": 0.0002,
+            "direct_declined": true
+          },
+          {
+            "records": 128,
+            "bytes": 1687,
+            "nodes": 776,
+            "routed_ms": 0.4904,
+            "direct_ms": 0.058,
+            "script_block_ms": 0.0002,
+            "direct_declined": true
+          },
+          {
+            "records": 256,
+            "bytes": 3351,
+            "nodes": 1544,
+            "routed_ms": 0.9624,
+            "direct_ms": 0.1138,
+            "script_block_ms": 0.0002,
+            "direct_declined": true
+          },
+          {
+            "records": 512,
+            "bytes": 6679,
+            "nodes": 3080,
+            "routed_ms": 1.9182,
+            "direct_ms": 0.2311,
+            "script_block_ms": 0.0002,
+            "direct_declined": true
+          }
+        ],
+        [
+          {
+            "records": 64,
+            "bytes": 855,
+            "nodes": 392,
+            "routed_ms": 0.2478,
+            "direct_ms": 0.0292,
+            "script_block_ms": 0.0002,
+            "direct_declined": true
+          },
+          {
+            "records": 128,
+            "bytes": 1687,
+            "nodes": 776,
+            "routed_ms": 0.4812,
+            "direct_ms": 0.0557,
+            "script_block_ms": 0.0002,
+            "direct_declined": true
+          },
+          {
+            "records": 256,
+            "bytes": 3351,
+            "nodes": 1544,
+            "routed_ms": 0.9366,
+            "direct_ms": 0.1083,
+            "script_block_ms": 0.0002,
+            "direct_declined": true
+          },
+          {
+            "records": 512,
+            "bytes": 6679,
+            "nodes": 3080,
+            "routed_ms": 1.8798,
+            "direct_ms": 0.2276,
+            "script_block_ms": 0.0002,
+            "direct_declined": true
+          }
+        ]
+      ],
+      "sustained_growth_across_layouts": [
+        {
+          "dialect": "vue",
+          "family": "complete",
+          "format": "16",
+          "stage": "parse_ns",
+          "exponents": [
+            1.696,
+            1.698
+          ],
+          "last_doublings": [
+            [
+              3.15,
+              3.54
+            ],
+            [
+              3.16,
+              3.54
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "complete",
+          "format": "16z",
+          "stage": "parse_ns",
+          "exponents": [
+            1.614,
+            1.609
+          ],
+          "last_doublings": [
+            [
+              3.04,
+              3.37
+            ],
+            [
+              3.02,
+              3.37
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "complete",
+          "format": "17",
+          "stage": "parse_ns",
+          "exponents": [
+            1.686,
+            1.685
+          ],
+          "last_doublings": [
+            [
+              3.16,
+              3.48
+            ],
+            [
+              3.15,
+              3.49
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "complete",
+          "format": "17b",
+          "stage": "parse_ns",
+          "exponents": [
+            1.694,
+            1.698
+          ],
+          "last_doublings": [
+            [
+              3.18,
+              3.49
+            ],
+            [
+              3.15,
+              3.52
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "complete",
+          "format": "17l",
+          "stage": "parse_ns",
+          "exponents": [
+            1.683,
+            1.686
+          ],
+          "last_doublings": [
+            [
+              3.16,
+              3.47
+            ],
+            [
+              3.13,
+              3.49
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "complete",
+          "format": "17p",
+          "stage": "parse_ns",
+          "exponents": [
+            1.691,
+            1.698
+          ],
+          "last_doublings": [
+            [
+              3.16,
+              3.5
+            ],
+            [
+              3.18,
+              3.5
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "interior",
+          "format": "16",
+          "stage": "parse_ns",
+          "exponents": [
+            1.491,
+            1.496
+          ],
+          "last_doublings": [
+            [
+              2.77,
+              3.14
+            ],
+            [
+              2.73,
+              3.18
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "interior",
+          "format": "16z",
+          "stage": "parse_ns",
+          "exponents": [
+            1.454,
+            1.453
+          ],
+          "last_doublings": [
+            [
+              2.74,
+              3.05
+            ],
+            [
+              2.71,
+              3.04
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "interior",
+          "format": "17",
+          "stage": "parse_ns",
+          "exponents": [
+            1.497,
+            1.496
+          ],
+          "last_doublings": [
+            [
+              2.76,
+              3.15
+            ],
+            [
+              2.74,
+              3.15
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "interior",
+          "format": "17b",
+          "stage": "parse_ns",
+          "exponents": [
+            1.502,
+            1.502
+          ],
+          "last_doublings": [
+            [
+              2.78,
+              3.16
+            ],
+            [
+              2.75,
+              3.17
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "interior",
+          "format": "17l",
+          "stage": "parse_ns",
+          "exponents": [
+            1.496,
+            1.496
+          ],
+          "last_doublings": [
+            [
+              2.77,
+              3.15
+            ],
+            [
+              2.74,
+              3.15
+            ]
+          ]
+        },
+        {
+          "dialect": "vue",
+          "family": "interior",
+          "format": "17p",
+          "stage": "parse_ns",
+          "exponents": [
+            1.503,
+            1.501
+          ],
+          "last_doublings": [
+            [
+              2.76,
+              3.16
+            ],
+            [
+              2.75,
+              3.17
+            ]
+          ]
+        }
+      ]
+    },
+    "priority_file_routes": {
+      "format16_routed_exponents": {
+        "rr": {
+          "editor": [
+            0.95,
+            0.948
+          ],
+          "interior": [
+            0.958,
+            0.958
+          ]
+        },
+        "python": {
+          "editor": [
+            1.005,
+            1.013
+          ],
+          "interior": [
+            0.998,
+            1.003
+          ]
+        },
+        "json": {
+          "editor": [
+            0.851,
+            0.84
+          ],
+          "interior": [
+            0.853,
+            0.861
+          ]
+        },
+        "java": {
+          "editor": [
+            0.975,
+            0.975
+          ],
+          "interior": [
+            0.945,
+            0.956
+          ]
+        },
+        "rust": {
+          "editor": [
+            0.978,
+            0.976
+          ],
+          "interior": [
+            0.901,
+            0.9
+          ]
+        }
+      },
+      "range_on_malformed_across_six_layouts": [
+        0.669,
+        1.013
+      ],
+      "interpretation": "Within the measured sizes, each priority route tracked input size or grew more slowly. JSON has a fixed cost that lowers its fitted exponent."
+    },
+    "other_file_routes": {
+      "format16_exponent_range_on_error_fixtures_excluding_vue": [
+        0.665,
+        1.013
+      ]
+    },
+    "forward_tape_walk": {
+      "exponent_range_for_nonconstant_node_counts": [
+        0.685,
+        1.084
+      ],
+      "stage": "Warm host CPU reader, six layouts",
+      "note": "Format 16z restore shows allocation steps as the compressed-block cache changes capacity. The same cache size can serve successive input sizes.",
+      "rr_editor_16z": [
+        {
+          "records": 8,
+          "nodes": 50,
+          "cache_bytes": 200768,
+          "restore_us": 9.27
+        },
+        {
+          "records": 16,
+          "nodes": 98,
+          "cache_bytes": 398400,
+          "restore_us": 17.45
+        },
+        {
+          "records": 32,
+          "nodes": 194,
+          "cache_bytes": 398400,
+          "restore_us": 17.58
+        },
+        {
+          "records": 64,
+          "nodes": 386,
+          "cache_bytes": 793664,
+          "restore_us": 33.83
+        },
+        {
+          "records": 128,
+          "nodes": 770,
+          "cache_bytes": 1584192,
+          "restore_us": 71.49
+        },
+        {
+          "records": 256,
+          "nodes": 1538,
+          "cache_bytes": 3165248,
+          "restore_us": 141.66
+        },
+        {
+          "records": 512,
+          "nodes": 3074,
+          "cache_bytes": 3165248,
+          "restore_us": 134.36
+        }
+      ]
+    },
+    "parity_harness": {
+      "span_copying": "Both the native and restored parity-record tables own the full source slice of every node. The aggregate bytes are the sum of overlapping spans, quadratic on a nested chain.",
+      "existing_valid_json": [
+        {
+          "levels": 8,
+          "source_bytes": 17,
+          "bytes_copied_per_record_table": 98
+        },
+        {
+          "levels": 32,
+          "source_bytes": 65,
+          "bytes_copied_per_record_table": 1154
+        },
+        {
+          "levels": 64,
+          "source_bytes": 129,
+          "bytes_copied_per_record_table": 4354
+        },
+        {
+          "levels": 96,
+          "source_bytes": 193,
+          "bytes_copied_per_record_table": 9602
+        },
+        {
+          "levels": 128,
+          "source_bytes": 257,
+          "bytes_copied_per_record_table": 16898
+        },
+        {
+          "levels": 192,
+          "source_bytes": 385,
+          "bytes_copied_per_record_table": 37634
+        }
+      ],
+      "sibling_reads": "The parity walker requests prev() on each node. The production implementation scans earlier siblings for an individual lookup. All such lookups under a parent with k children visit k*(k-1)/2 earlier siblings. The timed forward scan never requests prev().",
+      "earlier_siblings_on_python_editor_inputs": {
+        "64": 2287,
+        "128": 8655,
+        "256": 33679,
+        "512": 132879
+      },
+      "sources": [
+        "native/crates/tests_tape/src/code_rule_dsl/tape/corpus_parity.rs#native_records",
+        "native/crates/tests_tape/src/code_rule_dsl/tape/corpus_parity.rs#tape_records",
+        "native/crates/lang/src/code_rule_dsl/tape.rs#TapeNode::prev_sibling"
+      ]
+    },
+    "encoding_failures": [
+      {
+        "dialect": "css",
+        "family": "interior",
+        "input_layout_pairs_per_run": 42,
+        "error": "code Entry { kind: 126, field: 0, flags: 4, alias: None, classes: [] } is not in the language's table"
+      }
+    ]
+  },
+  "sustained_growth_screen": [
+    {
+      "dialect": "vue",
+      "family": "complete",
+      "format": "16",
+      "stage": "parse_ns",
+      "exponents": [
+        1.696,
+        1.698
+      ],
+      "last_doublings": [
+        [
+          3.15,
+          3.54
+        ],
+        [
+          3.16,
+          3.54
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "complete",
+      "format": "16z",
+      "stage": "parse_ns",
+      "exponents": [
+        1.614,
+        1.609
+      ],
+      "last_doublings": [
+        [
+          3.04,
+          3.37
+        ],
+        [
+          3.02,
+          3.37
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "complete",
+      "format": "17",
+      "stage": "parse_ns",
+      "exponents": [
+        1.686,
+        1.685
+      ],
+      "last_doublings": [
+        [
+          3.16,
+          3.48
+        ],
+        [
+          3.15,
+          3.49
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "complete",
+      "format": "17b",
+      "stage": "parse_ns",
+      "exponents": [
+        1.694,
+        1.698
+      ],
+      "last_doublings": [
+        [
+          3.18,
+          3.49
+        ],
+        [
+          3.15,
+          3.52
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "complete",
+      "format": "17l",
+      "stage": "parse_ns",
+      "exponents": [
+        1.683,
+        1.686
+      ],
+      "last_doublings": [
+        [
+          3.16,
+          3.47
+        ],
+        [
+          3.13,
+          3.49
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "complete",
+      "format": "17p",
+      "stage": "parse_ns",
+      "exponents": [
+        1.691,
+        1.698
+      ],
+      "last_doublings": [
+        [
+          3.16,
+          3.5
+        ],
+        [
+          3.18,
+          3.5
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "interior",
+      "format": "16",
+      "stage": "parse_ns",
+      "exponents": [
+        1.491,
+        1.496
+      ],
+      "last_doublings": [
+        [
+          2.77,
+          3.14
+        ],
+        [
+          2.73,
+          3.18
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "interior",
+      "format": "16z",
+      "stage": "parse_ns",
+      "exponents": [
+        1.454,
+        1.453
+      ],
+      "last_doublings": [
+        [
+          2.74,
+          3.05
+        ],
+        [
+          2.71,
+          3.04
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "interior",
+      "format": "17",
+      "stage": "parse_ns",
+      "exponents": [
+        1.497,
+        1.496
+      ],
+      "last_doublings": [
+        [
+          2.76,
+          3.15
+        ],
+        [
+          2.74,
+          3.15
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "interior",
+      "format": "17b",
+      "stage": "parse_ns",
+      "exponents": [
+        1.502,
+        1.502
+      ],
+      "last_doublings": [
+        [
+          2.78,
+          3.16
+        ],
+        [
+          2.75,
+          3.17
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "interior",
+      "format": "17l",
+      "stage": "parse_ns",
+      "exponents": [
+        1.496,
+        1.496
+      ],
+      "last_doublings": [
+        [
+          2.77,
+          3.15
+        ],
+        [
+          2.74,
+          3.15
+        ]
+      ]
+    },
+    {
+      "dialect": "vue",
+      "family": "interior",
+      "format": "17p",
+      "stage": "parse_ns",
+      "exponents": [
+        1.503,
+        1.501
+      ],
+      "last_doublings": [
+        [
+          2.76,
+          3.16
+        ],
+        [
+          2.75,
+          3.17
+        ]
+      ]
+    }
+  ],
+  "by_dialect": {
+    "blade": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.97,
+          0.97
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.967,
+          0.967
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.966,
+          0.972
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      }
+    },
+    "brace-format": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.97,
+          0.963
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.743,
+          0.744
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.616,
+          0.621
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      }
+    },
+    "c": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.943,
+          0.945
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.981,
+          0.981
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.976,
+          0.967
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "cpp": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.946,
+          0.95
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.992,
+          0.991
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.978,
+          0.997
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "csharp": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.937,
+          0.954
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.983,
+          0.987
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.932,
+          0.949
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "css": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.965,
+          0.958
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.987,
+          0.983
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.982,
+          0.982
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": false
+      }
+    },
+    "eslint-directive": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.59,
+          0.599
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.358,
+          0.358
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.566,
+          0.583
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      }
+    },
+    "go": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.941,
+          0.932
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.987,
+          0.982
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.975,
+          0.984
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "html": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.976,
+          0.973
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.983,
+          0.98
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.949,
+          0.945
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "java": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.963,
+          0.957
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.975,
+          0.975
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.945,
+          0.956
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "javascript": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.933,
+          0.937
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.969,
+          0.978
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.968,
+          0.963
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "json": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.848,
+          0.858
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.851,
+          0.84
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.853,
+          0.861
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "kotlin": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.91,
+          0.914
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.973,
+          0.979
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.665,
+          0.966
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "markdown": {
+      "complete": {
+        "format16_routed_exponent": [
+          1.019,
+          1.034
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          1.019,
+          1.039
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          1.027,
+          1.038
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      }
+    },
+    "markdown-inline": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.954,
+          0.967
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.964,
+          0.972
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.989,
+          1.011
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      }
+    },
+    "percent-format": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.949,
+          0.957
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.919,
+          0.924
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.859,
+          0.857
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      }
+    },
+    "php": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.969,
+          0.957
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.994,
+          0.994
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.994,
+          0.994
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "python": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.921,
+          0.938
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          1.005,
+          1.013
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.998,
+          1.003
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "regex": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.966,
+          0.962
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.942,
+          0.93
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.936,
+          0.933
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      }
+    },
+    "rr": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.983,
+          0.878
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.95,
+          0.948
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.958,
+          0.958
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "rust": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.926,
+          0.918
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.978,
+          0.976
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.901,
+          0.9
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "scala": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.937,
+          0.942
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.983,
+          0.985
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.982,
+          0.982
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "sql": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.975,
+          0.973
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.981,
+          0.985
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.915,
+          0.921
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "swift": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.967,
+          0.985
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.999,
+          0.997
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.984,
+          0.976
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "tsx": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.947,
+          0.934
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.98,
+          0.978
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.958,
+          0.96
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "typescript": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.934,
+          0.929
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.975,
+          0.984
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.961,
+          0.96
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "uglykl": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.909,
+          0.927
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.969,
+          0.981
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.966,
+          0.968
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      }
+    },
+    "uglykl-expanded": {
+      "complete": {
+        "format16_routed_exponent": [
+          0.941,
+          0.948
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.983,
+          0.98
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          0.964,
+          0.971
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    },
+    "vue": {
+      "complete": {
+        "format16_routed_exponent": [
+          1.696,
+          1.698
+        ],
+        "reference_or_tape_error_at_all_sizes": false,
+        "all_tapes_available": true
+      },
+      "editor": {
+        "format16_routed_exponent": [
+          0.984,
+          0.984
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      },
+      "interior": {
+        "format16_routed_exponent": [
+          1.491,
+          1.496
+        ],
+        "reference_or_tape_error_at_all_sizes": true,
+        "all_tapes_available": true
+      }
+    }
+  },
+  "raw_samples": {
+    "file": "parser-scaling-samples.jsonl.gz",
+    "sha256": "19b188b663b442573089beaf0520c3d751e5031d80a3fd7304c0eeea0fcad596",
+    "format": "Gzip-compressed JSON Lines, one row per benchmark observation. The run field distinguishes depth controls and the two scale orders."
+  },
+  "replay": {
+    "from_repo_root": "nice -n 19 scripts/dev/test-remote --os linux --arch arm64 --tree native/grammars/tree-sitter-sql/src -- nice -n 19 cargo test -q -p rerail-tests-tape --lib --features test-hooks -- --ignored --exact code_rule_dsl::tape::corpus_parity::generated::scaling::editor_snapshots --nocapture",
+    "reverse_order": "After the farm -- separator, prefix the command with env RERAIL_SCALING_REVERSE=1.",
+    "generate_depth_controls": "nice -n 19 python3 scripts/dev/parser_fuzz/expression_cases.py tmp/scaling-expression-cases",
+    "depth_controls": "nice -n 19 scripts/dev/test-remote --os linux --arch arm64 --tree native/grammars/tree-sitter-sql/src --tree tmp/scaling-expression-cases --dir . -- sh -c 'export RERAIL_EXPRESSION_CASES=\"$PWD/tmp/scaling-expression-cases\"; cd native && exec nice -n 19 cargo test -q -p rerail-tests-tape --lib --features test-hooks -- --ignored --exact code_rule_dsl::tape::corpus_parity::generated::scaling::depth_controls --nocapture'"
+  }
+}

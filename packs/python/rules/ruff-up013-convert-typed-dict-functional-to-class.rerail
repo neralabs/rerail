@@ -1,4 +1,5 @@
 .policy "ruff-up013-convert-typed-dict-functional-to-class" revision 2
+.engine "0.3.0"
 .description "Define typed dictionaries with class syntax instead of the functional TypedDict call; the class form is easier to read."
 .language python
 .mode steer

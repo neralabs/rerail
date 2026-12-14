@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/old-lines.rerail",
+      "content": ".policy \"old-lines\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.violation BAD_LINE(at: line) \"bad\"\nBAD_LINE(sp) :- src_line_lf(d, _, sp), text(sp, t), contains(\"TODO\", t).\n\n.violation BAD_UNTYPED(at: node) \"bad\"\nBAD_UNTYPED(n) :- kind(n, \"call\"), line(n, l), col(n, c), l > 1, c > 0.\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/new-lines.rerail",
+      "content": ".policy \"new-lines\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.violation GOOD_LINE(at: line) \"good\"\nGOOD_LINE(sp) :- document_line(d, sp), line_text(sp, t), contains(\"TODO\", t).\n\n.violation GOOD_NODE(at: node) \"good\"\nGOOD_NODE(n) :- kind(n, \"call\"), node_line_number(n, l), node_start_column(n, c), l > 1, c > 0.\n"
+    }
+  ]
+}

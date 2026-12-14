@@ -1,4 +1,5 @@
 .policy "next-no-script-component-in-head" revision 3
+.engine "0.3.0"
 .description "Place next/script Script components outside Head from next/head; scripts inside Head are not loaded as intended."
 .language typescript
 .mode steer

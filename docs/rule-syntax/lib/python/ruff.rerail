@@ -56,9 +56,13 @@ ruff_qual(e, cat("builtins.", x)) :- unparen(e, m), kind(m, "identifier"), look(
 //   import decimal
 //   class decimal: ...
 //   decimal.Decimal(0.1)        decimal is the class here, not the module
+.decl last_import_before(r: node, a: node)
+last_import_before(r, a) :- qn(r, _), look(r, x, s), a = max imp : { binding(s, x, imp, "import"), imp < r }.
 .decl rebound(r: node)
 rebound(r) :- qn(r, _), look(r, x, s), binding(s, x, b, f), f != "import", b < r, !within(r, b),
-    count : { binding(s, x, a, "import"), b < a, a < r } = 0.
+    !last_import_before(r, _).
+rebound(r) :- qn(r, _), look(r, x, s), binding(s, x, b, f), f != "import", b < r, !within(r, b),
+    last_import_before(r, a), a <= b.
 .decl call_q(c: node, q: symbol)
 call_q(c, q) :- kind(c, "call"), field(c, "function", f), ruff_qual(f, q).
 
@@ -66,7 +70,7 @@ call_q(c, q) :- kind(c, "call"), field(c, "function", f), ruff_qual(f, q).
 // The argument list as Ruff's Arguments: `args` (positional and `*xs`, in order) and `keywords` (`k=v`, `**kw`).
 // A lone generator argument, `f(x for x in y)`, is the arguments node itself in tree-sitter.
 .decl call_item(c: node, a: node, j: number)
-call_item(c, a, j) :- kind(c, "call"), field(c, "arguments", al), kind(al, "argument_list"), child(al, a, j),
+call_item(c, a, j) :- kind(c, "call"), field(c, "arguments", al), !kind(al, "generator_expression"), child(al, a, j),
     !kind(a, "comment"), !kind(a, "line_continuation").
 .decl pos_item(a: node)
 pos_item(a) :- call_item(_, a, _), !kind(a, "keyword_argument"), !kind(a, "dictionary_splat").
@@ -180,7 +184,7 @@ ann_type(ann, t) :- ann_base(ann, h), ruff_qual(h, q), (q = "builtins.int", t = 
     (q = "typing.Dict" ; q = "typing_extensions.Dict"), t = "dict").
 // ann_base(ann, h): an annotation without its `type` wrapper, parentheses and subscript: `dict[str, int]` gives dict.
 .decl ann_base(ann: node, h: node)
-ann_base(ann, h) :- (kind(a, "assignment") ; kind(a, "typed_parameter") ; kind(a, "typed_default_parameter")),
+ann_base(ann, h) :- kind(a, kk_1), ks_c66f9d_1(kk_1),
     field(a, "type", ann), ann_bare_of(ann, m), (kind(m, "subscript"), field(m, "value", h) ;
     kind(m, "generic_type"), child(m, h, 0) ; !kind(m, "subscript"), !kind(m, "generic_type"), h = m).
 .decl ann_bare_of(ann: node, m: node)
@@ -211,7 +215,7 @@ call_param(c, x, v) :- call_q(c, q), param_slot(q, x, _), call_kwarg(c, x, v).
 // conditional expression or comprehension `if`, the operand of `not`, the argument of `bool(…)`, or an operand
 // of `and` / `or` that is itself such a test. Parentheses do not matter.
 .decl bool_test(e: node)
-bool_test(m) :- (kind(s, "if_statement") ; kind(s, "elif_clause") ; kind(s, "while_statement")),
+bool_test(m) :- kind(s, kk_2), ks_c66f9d_2(kk_2),
     field(s, "condition", c), unparen(c, m).
 bool_test(m) :- kind(s, "assert_statement"), child(s, c, 0), unparen(c, m).
 bool_test(m) :- kind(s, "conditional_expression"), child(s, c, 1), unparen(c, m).
@@ -241,9 +245,7 @@ empty_initializer(x) :- call_nargs(x, 0), call_nkwargs(x, 0), field(x, "function
 // ruff_safe_operand(e): Ruff's is_known_safe_binop_operand: a str, bytes or number literal, True, False, None,
 // `...`, an f-string, or a list, tuple, set or dict display or comprehension.
 .decl ruff_safe_operand(e: node)
-ruff_safe_operand(e) :- unparen(e, m), kind(m, k), (k = "string" ; k = "concatenated_string" ; k = "integer" ;
-    k = "float" ; k = "true" ; k = "false" ; k = "none" ; k = "ellipsis" ; k = "list" ; k = "tuple" ; k = "set" ;
-    k = "dictionary" ; k = "list_comprehension" ; k = "set_comprehension" ; k = "dictionary_comprehension"),
+ruff_safe_operand(e) :- unparen(e, m), kind(m, k), ks_c66f9d_3(k),
     !tstring_lit(m).
 // tstring_lit(m): m is a t-string (PEP 750), alone or among adjacent literals: a Template, not a str.
 .decl tstring_lit(m: node)
@@ -305,3 +307,11 @@ fstring_inner_field(i, m) :- has(m, i, "interpolation"), inside(i, j, "interpola
 .decl fstring_field_text(c: node, m: node)  // c is text inside an interpolation of m, not m's own text
 fstring_field_text(c, m) :- has(m, c, "string_content"), inside(c, i, "interpolation"), within(i, m).
 fstring_field_text(c, m) :- has(m, c, "escape_sequence"), inside(c, i, "interpolation"), within(i, m).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_c66f9d_1(k: symbol)
+ks_c66f9d_1("assignment"). ks_c66f9d_1("typed_parameter"). ks_c66f9d_1("typed_default_parameter").
+.decl ks_c66f9d_2(k: symbol)
+ks_c66f9d_2("if_statement"). ks_c66f9d_2("elif_clause"). ks_c66f9d_2("while_statement").
+.decl ks_c66f9d_3(k: symbol)
+ks_c66f9d_3("string"). ks_c66f9d_3("concatenated_string"). ks_c66f9d_3("integer"). ks_c66f9d_3("float"). ks_c66f9d_3("true"). ks_c66f9d_3("false"). ks_c66f9d_3("none"). ks_c66f9d_3("ellipsis"). ks_c66f9d_3("list"). ks_c66f9d_3("tuple"). ks_c66f9d_3("set"). ks_c66f9d_3("dictionary"). ks_c66f9d_3("list_comprehension"). ks_c66f9d_3("set_comprehension"). ks_c66f9d_3("dictionary_comprehension").

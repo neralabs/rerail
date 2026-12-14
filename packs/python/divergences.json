@@ -78,13 +78,5 @@
     "line": 7,
     "kind": "not-comparable",
     "evidence": "`f\"\" f\"\" f\"` ends in an unterminated f-string. Ruff's 7:1 finding comes from its lexer recovery, and the line sits in one of the 3 error regions where Rerail's AST clauses do not run (port-check source-partial). The equivalent valid pair on line 6 is not reported by Ruff either, which shows this finding depends on recovery."
-  },
-  {
-    "rule": "ruff-f523-string-dot-format-extra-positional-arguments",
-    "source": "fixtures",
-    "path": "rerail/probes/UP030-generator-and-annotation.py",
-    "line": 7,
-    "kind": "rerail-unknown",
-    "evidence": "Ruff reports F523 on `'{0} {0}'.format(a, b)` inside the string annotation `y: \"...\"` because it runs expression rules over parsed string type definitions. In Rerail the call can only be reached through `parse: annotation`, and the engine refuses `formatArgs` there (compile error: \"`formatArgs` is not supported inside parse (annotation trees)\"). The DSL reference also lets an annotation rule nest only `parse: annotation`, not braceFormat, so there is no way to count fields against arguments inside a string annotation."
   }
 ]

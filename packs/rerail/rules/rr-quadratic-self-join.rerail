@@ -1,0 +1,147 @@
+.policy "rr-quadratic-self-join" revision 1
+.engine "0.3.0"
+.description "Replace quadratic self-joins for argmin, universal negation, duplicate detection, and gap checks with aggregates or lattices."
+.language rr
+.mode log
+.scope include "**/*.rerail"
+
+// Four O(n^2) self-join patterns that can be rewritten in O(n) with aggregates or lattices:
+// RR509: argmin/shortlex via `R_later(k, r) :- A(k, r), A(k, s), s < r` negated by `!R_later` -> use `min` or `.lattice`.
+// RR510: universal negation via `R(k, x0, v), S(k, x), !R(k, x, v)` -> compare `count` of R vs S.
+// RR511: duplicate-existence via `A(k, i, x), A(k, j, x), i < j` with i, j, x absent from head -> compare distinct count vs total count.
+// RR512: range-emptiness `count : { ..., m > a, m < j } = 0` inside a pair loop `a < j` -> precompute `min m > a`.
+
+.violation argmin_self_join(at: node, rel: symbol) code "RR509"
+    "Quadratic argmin/shortlex self-join on {rel} (negated elsewhere): use a `min` aggregate or `.lattice` instead of pairwise comparison"
+.violation universal_negation_self_join(at: node, rel: symbol) code "RR510"
+    "Quadratic universal-negation self-join on {rel}: compare `count` of matching rows against total rows instead"
+.violation duplicate_existence_self_join(at: node, rel: symbol) code "RR511"
+    "Quadratic duplicate-existence self-join on {rel}: compare count of distinct values against total count instead"
+.violation range_emptiness_in_pair_loop(at: node) code "RR512"
+    "Quadratic range-emptiness aggregate (`m > a, m < j`) inside a pair loop: precompute `min m : {{ ..., m > a }}` once"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+.decl in_neg(a: node)
+in_neg(a) :- kind(a, "atom"), kind(g, "negation"), within(a, g).
+
+.decl in_agg(a: node)
+in_agg(a) :- kind(a, "atom"), kind(g, "aggregate"), within(a, g).
+
+.decl clause_head(c: node, r: symbol, hd: node)
+clause_head(c, r, hd) :- kind(c, "clause"), !in_test(c), field(c, "head", hd), field(hd, "relation", rn), text(rn, r).
+
+.decl pos_atom(c: node, a: node, r: symbol)
+pos_atom(c, a, r) :- clause_head(c, _, _), field(c, "body", b), kind(a, "atom"), within(a, b),
+    !in_neg(a), !in_agg(a), field(a, "relation", rn), text(rn, r).
+
+.decl neg_atom(c: node, a: node, r: symbol)
+neg_atom(c, a, r) :- clause_head(c, _, _), field(c, "body", b), kind(a, "atom"), within(a, b),
+    in_neg(a), !in_agg(a), field(a, "relation", rn), text(rn, r).
+
+.decl atom_var(a: node, i: number, x: symbol)
+atom_var(a, i, x) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x), x != "_".
+
+.decl head_var(c: node, x: symbol)
+head_var(c, x) :- clause_head(c, _, hd), kind(v, "variable"), within(v, hd), text(v, x), x != "_".
+
+// Order comparison `lo < hi` or `hi > lo` (either directly on variables or on `@strlen(lo) < @strlen(hi)`).
+.decl cmp_lt(c: node, lo: symbol, hi: symbol)
+cmp_lt(c, lo, hi) :- clause_head(c, _, _), field(c, "body", b), kind(q, "comparison"), within(q, b), !in_agg(q),
+    op(q, "<"), field(q, "left", l), field(q, "right", r),
+    kind(vl, "variable"), (vl = l ; within(vl, l)), text(vl, lo),
+    kind(vr, "variable"), (vr = r ; within(vr, r)), text(vr, hi), lo != hi.
+cmp_lt(c, lo, hi) :- clause_head(c, _, _), field(c, "body", b), kind(q, "comparison"), within(q, b), !in_agg(q),
+    op(q, ">"), field(q, "left", l), field(q, "right", r),
+    kind(vl, "variable"), (vl = l ; within(vl, l)), text(vl, hi),
+    kind(vr, "variable"), (vr = r ; within(vr, r)), text(vr, lo), lo != hi.
+
+// ---- RR509: argmin/shortlex self-join negated elsewhere --------------------------------------------------------
+
+.decl negated_rel(d: doc, r: symbol)
+negated_rel(d, r) :- neg_atom(c, _, r), docof(c, d).
+
+// symbol_col(d, rel, i): column i of rel in file d is declared `symbol`. Comparing symbols with `<` is
+// lexicographic (whereas `min` on symbols compares symbol IDs), so only flag numeric/node argmin self-joins.
+.decl symbol_col(d: doc, rel: symbol, i: number)
+symbol_col(d, rel, i) :- kind(dc, "declaration"), !in_test(dc), field(dc, "name", n), text(n, rel),
+    field(dc, "columns", cl), child(cl, col, i), field(col, "type", ty), field(ty, "name", tn), text(tn, "symbol"),
+    docof(dc, d).
+
+argmin_self_join(c, rel) :- clause_head(c, h, _), docof(c, d), negated_rel(d, h),
+    pos_atom(c, a1, rel), pos_atom(c, a2, rel), node(_, a1, _, s1, _), node(_, a2, _, s2, _), s1 < s2,
+    rel != "kind", rel != "field", rel != "child", rel != "node",
+    atom_var(a1, ki, k), atom_var(a2, ki, k),
+    atom_var(a1, vi, r), atom_var(a2, vi, s), vi != ki, r != s,
+    !symbol_col(d, rel, vi),
+    head_var(c, k), head_var(c, r), !head_var(c, s),
+    cmp_lt(c, s, r).
+
+// ---- RR510: universal-negation self-join R(k, x0, v), S(k, x), !R(k, x, v) ------------------------------------
+
+universal_negation_self_join(na, rel) :- pos_atom(c, a1, rel), neg_atom(c, na, rel),
+    rel != "kind", rel != "field", rel != "child", rel != "within", rel != "nearest",
+    atom_var(a1, ki, k), atom_var(na, ki, k),
+    atom_var(a1, vi, v), atom_var(na, vi, v), vi != ki, v != k,
+    atom_var(a1, xi, x0), atom_var(na, xi, x), xi != ki, xi != vi, x0 != x,
+    !head_var(c, x0),
+    pos_atom(c, sa, srel), sa != a1, srel != rel, atom_var(sa, _, k), atom_var(sa, _, x).
+
+// ---- RR511: duplicate-existence self-join A(k, i, x), A(k, j, x), i < j ---------------------------------------
+
+duplicate_existence_self_join(c, rel) :- clause_head(c, _, _),
+    pos_atom(c, a1, rel), pos_atom(c, a2, rel), node(_, a1, _, s1, _), node(_, a2, _, s2, _), s1 < s2,
+    rel != "kind", rel != "field", rel != "child", rel != "node",
+    atom_var(a1, ki, k), atom_var(a2, ki, k),
+    atom_var(a1, xi, x), atom_var(a2, xi, x), xi != ki, x != k,
+    atom_var(a1, ii, i), atom_var(a2, ii, j), ii != ki, ii != xi, i != j,
+    (cmp_lt(c, i, j) ; cmp_lt(c, j, i)),
+    head_var(c, k), !head_var(c, i), !head_var(c, j), !head_var(c, x).
+
+// ---- RR512: range-emptiness aggregate inside pair loop ---------------------------------------------------------
+
+.decl agg_cmp_lt(ag: node, lo: symbol, hi: symbol)
+agg_cmp_lt(ag, lo, hi) :- kind(ag, "aggregate"), !in_test(ag), field(ag, "body", b),
+    kind(q, "comparison"), within(q, b), op(q, "<"),
+    field(q, "left", l), kind(l, "variable"), text(l, lo),
+    field(q, "right", r), kind(r, "variable"), text(r, hi), lo != hi.
+agg_cmp_lt(ag, lo, hi) :- kind(ag, "aggregate"), !in_test(ag), field(ag, "body", b),
+    kind(q, "comparison"), within(q, b), op(q, ">"),
+    field(q, "left", l), kind(l, "variable"), text(l, hi),
+    field(q, "right", r), kind(r, "variable"), text(r, lo), lo != hi.
+
+.decl zero_count_agg(c: node, ag: node)
+zero_count_agg(c, ag) :- clause_head(c, _, _), field(c, "body", b), kind(q, "comparison"), within(q, b), op(q, "="),
+    ((field(q, "left", ag), field(q, "right", z)) ; (field(q, "right", ag), field(q, "left", z))),
+    kind(ag, "aggregate"), kind(z, "number"), text(z, "0").
+
+range_emptiness_in_pair_loop(ag) :- zero_count_agg(c, ag), cmp_lt(c, a, j),
+    agg_cmp_lt(ag, a, m), agg_cmp_lt(ag, m, j), a != m, m != j.
+
+.test quadratic_self_join_shapes_are_reported exactly
+    .fixture "quad.rerail" ```
+        .decl cand(k: node, r: number)
+        .decl later(k: node, r: number)
+        later(k, r) :- cand(k, r), cand(k, s), s < r.
+        .decl best(k: node, r: number)
+        best(k, r) :- cand(k, r), !later(k, r).
+
+        .decl has_v(k: node, x: node, v: symbol)
+        .decl item(k: node, x: node)
+        .decl not_all(k: node, v: symbol)
+        not_all(k, v) :- has_v(k, x0, v), item(k, x), !has_v(k, x, v).
+
+        .decl elem(k: node, i: number, x: symbol)
+        .decl has_dup(k: node)
+        has_dup(k) :- elem(k, i, x), elem(k, j, x), i < j.
+
+        .decl sec(d: doc, line: number)
+        .decl adj(d: doc, a: number, j: number)
+        adj(d, a, j) :- sec(d, a), sec(d, j), a < j, count : { sec(d, m), m > a, m < j } = 0.
+        ```
+    .expect RR509 at "quad.rerail":3
+    .expect RR510 at "quad.rerail":10
+    .expect RR511 at "quad.rerail":14
+    .expect RR512 at "quad.rerail":18
+.end
