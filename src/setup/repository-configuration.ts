@@ -17,6 +17,7 @@ import {
   type PublishedPack,
   type RepositoryPack,
 } from "../engine/catalog/packs-file/packs-file.js";
+import { checkRepositoryManifest } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { ruleFilesIn, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 
 /** A pack the repository's `.rerail/packs.json` lists, as set-up shows it. */
@@ -57,6 +58,10 @@ function repositoryPackSummary(root: string, pack: RepositoryPack): ConfiguredPa
  */
 export function repositoryConfiguration(root: string): RepositoryConfiguration | undefined {
   const ownRules = ruleFilesIn(worktreeRulesDirectory(root))?.length ?? 0;
+  const manifest = checkRepositoryManifest(root);
+  if (!manifest.ok) {
+    return { ownRules, packs: [], problem: manifest.reason };
+  }
   let declared: DeclaredPack[] | undefined;
   let problem: string | undefined;
   try {

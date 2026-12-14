@@ -116,4 +116,31 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
       catalogs.close();
     }
   });
+
+  it("skips both .rerail/rules and .rerail/packs.json repository packs with a single skipped entry when .rerail/rerail.json excludes the running Rerail", () => {
+    const root = checkout();
+    writeRules(join(root, ".rerail", "rules"), { "own-rule": "OWN" });
+    const manifestPath = join(root, ".rerail", "rerail.json");
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=99.0.0" }));
+    const installed = loadRuleCatalog();
+
+    const gated = sessionRuleCatalog(installed, root, [], "0.2.7");
+    expect(gated.packs.has("design-rerail")).toBe(false);
+    expect(gated.packs.has("worktree")).toBe(false);
+    expect(gated.skipped.slice(installed.skipped.length)).toEqual([
+      {
+        path: manifestPath,
+        packageName: null,
+        version: null,
+        reason: "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.",
+      },
+    ]);
+
+    // Lowering the floor to a satisfied range reloads both .rerail/packs.json repository packs and .rerail/rules.
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=0.1.0" }));
+    const loaded = sessionRuleCatalog(installed, root, [], "0.2.7");
+    expect(loaded.packs.has("design-rerail")).toBe(true);
+    expect(loaded.packs.has("worktree")).toBe(true);
+    expect(loaded.skipped.slice(installed.skipped.length)).toEqual([]);
+  });
 });

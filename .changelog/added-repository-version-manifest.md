@@ -1,0 +1,1 @@
+Repositories can declare a minimum Rerail version in an optional `.rerail/rerail.json` file (`{ "core": ">=0.4.0" }`). When the installed Rerail falls outside that range, sessions skip `.rerail/`, `rerail scan` fails, and `rerail packs list` and the dashboard report the required version and `rerail update`, including across linked worktrees.

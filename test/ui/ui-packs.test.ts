@@ -236,6 +236,18 @@ describe("the worktree's left-out rule files", () => {
 
     expect(worktreeLeftOut(skipped, "/work/a")).toEqual([{ file: "b.json", reason: "rule x is already in a.json" }]);
   });
+
+  it("surfaces .rerail/rerail.json for the checkout, a linked worktree's main checkout, and repository scope", () => {
+    const reason = "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.";
+    const skipped = [
+      { path: "/home/me/.rerail/packs/node_modules/@acme/rerail-pack-sql", reason: "an installed pack" },
+      { path: "/work/main/.rerail/rerail.json", reason },
+    ];
+    expect(worktreeLeftOut(skipped, "/work/main")).toEqual([{ file: ".rerail/rerail.json", reason }]);
+    expect(worktreeLeftOut(skipped, "/work/wt")).toEqual([{ file: ".rerail/rerail.json", reason }]);
+    expect(worktreeLeftOut(skipped, null)).toEqual([{ file: ".rerail/rerail.json", reason }]);
+    expect(worktreeLeftOut([{ path: "C:\\work\\main\\.rerail\\rerail.json", reason }], "C:\\work\\wt")).toEqual([{ file: ".rerail/rerail.json", reason }]);
+  });
 });
 
 describe("a pack page's rules", () => {

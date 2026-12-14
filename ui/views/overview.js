@@ -143,14 +143,17 @@ function renderUpdate(root) {
   h("button.x", { "data-act": "dismissupdate", "aria-label": "Dismiss" }, "✕"))));
 }
 
-/** The repo's `.rerail/rules` files left out, each with why; they run nothing until fixed. Not dismissible. */
+/** The repo's `.rerail/` files (`.rerail/rerail.json` or `.rerail/rules`) left out, each with why; they run nothing until fixed. Not dismissible. */
 function renderLeftOut(root) {
   const leftOut = data.loaded ? worktreeLeftOut(data.packsSkipped, data.checkout?.checkoutPath) : [];
   const n = leftOut.length;
+  const manifestOnly = n > 0 && leftOut.every(({ file }) => file === ".rerail/rerail.json");
   setContent(root, JSON.stringify(leftOut), () => (n === 0 ? null : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-    h("b", null, `${fmt(n)} ${plural(n, "file")} in the repo's .rerail/rules ${n === 1 ? "was" : "were"} left out, so ${n === 1 ? "its rule does" : "their rules do"} not run.`),
+    h("b", null, manifestOnly
+      ? "This repository's .rerail/ configuration was left out, so its rules do not run."
+      : `${fmt(n)} ${plural(n, "file")} in the repo's .rerail/rules ${n === 1 ? "was" : "were"} left out, so ${n === 1 ? "its rule does" : "their rules do"} not run.`),
     ...leftOut.map(({ file, reason }) => h("p", null, h("span.mono", null, file), `: ${reason}`)),
-    h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the repo says the same.")))));
+    h("p", null, ...(manifestOnly ? [] : ["Fix the file and this updates on its own. "]), h("span.mono", null, "rerail packs list"), " in the repo says the same.")))));
 }
 
 /**

@@ -13,6 +13,7 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
+import { checkRepositoryManifest, repositoryManifestStamp } from "../repository-rules/repository-manifest.js";
 import { entryBudget, listRulesFolder, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareRulePacks, type RulePack } from "../rule-packs.js";
 import { describeKept } from "../rerail-rules/created-rerail-rule.js";
@@ -143,15 +144,49 @@ function withListedPacks(installed: RuleCatalog, declared: RuleCatalog, director
  * fails a check is in `skipped`, with why, and the others load. The same object is returned until `installed`, the
  * file or a listed pack's files change.
  */
-export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string): RuleCatalog {
+export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, coreVersion: string = activeCoreVersion()): RuleCatalog {
   const fileStampNow = pathStamp(join(checkoutRoot, PACKS_FILE));
   if (fileStampNow === "-") {
     checkoutCatalogs.delete(checkoutRoot);
     return installed;
   }
+  const manifestStamp = repositoryManifestStamp(checkoutRoot);
+  const manifest = checkRepositoryManifest(checkoutRoot, coreVersion);
+  if (!manifest.ok) {
+    const stamp = `manifest\0${fileStampNow}\0${coreVersion}\0${manifestStamp}\0${manifest.reason}`;
+    const cached = checkoutCatalogs.get(checkoutRoot);
+    if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) {
+      checkoutCatalogs.delete(checkoutRoot);
+      checkoutCatalogs.set(checkoutRoot, cached);
+      return cached.catalog;
+    }
+    const alreadyReported = installed.skipped.some(entry => entry.path === manifest.path && entry.reason === manifest.reason);
+    const catalog = alreadyReported
+      ? installed
+      : {
+        ...installed,
+        skipped: [
+          ...installed.skipped,
+          {
+            path: manifest.path,
+            packageName: null,
+            version: null,
+            reason: manifest.reason,
+          },
+        ],
+      };
+    checkoutCatalogs.delete(checkoutRoot);
+    checkoutCatalogs.set(checkoutRoot, { installed, stamp, catalog });
+    while (checkoutCatalogs.size > MAX_CACHED_CATALOGS) {
+      const oldest = checkoutCatalogs.keys().next().value;
+      if (oldest === undefined) break;
+      checkoutCatalogs.delete(oldest);
+    }
+    return catalog;
+  }
   const { listed, skipped } = listedFolders(checkoutRoot);
   const stamped = stampedFolders(listed, skipped);
-  const stamp = [fileStampNow, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
+  const stamp = [fileStampNow, coreVersion, manifestStamp, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
   const cached = checkoutCatalogs.get(checkoutRoot);
   if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) {
     checkoutCatalogs.delete(checkoutRoot);
@@ -159,7 +194,7 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string):
     return cached.catalog;
   }
   const directories: DeclaredPackDirectory[] = stamped.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
-  const declared = directories.length === 0 ? undefined : declaredPackCatalog(directories, { coreVersion: activeCoreVersion(), compile: true });
+  const declared = directories.length === 0 ? undefined : declaredPackCatalog(directories, { coreVersion, compile: true });
   const merged = declared === undefined ? installed : withListedPacks(installed, declared, directories);
   const catalog = skipped.length === 0 ? merged : { ...merged, skipped: [...merged.skipped, ...skipped] };
   checkoutCatalogs.delete(checkoutRoot);
@@ -177,6 +212,11 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string):
  * in the repository (`listedPackCatalog`), and its own rules (`worktreeRuleCatalog`) with `recorded`, those its
  * repository's other checkouts hold (`recordedRuleFiles`).
  */
-export function sessionRuleCatalog(installed: RuleCatalog, checkoutRoot: string, recorded: readonly RuleFile[]): RuleCatalog {
-  return worktreeRuleCatalog(listedPackCatalog(installed, checkoutRoot), checkoutRoot, describeKept, recorded);
+export function sessionRuleCatalog(
+  installed: RuleCatalog,
+  checkoutRoot: string,
+  recorded: readonly RuleFile[],
+  coreVersion: string = activeCoreVersion(),
+): RuleCatalog {
+  return worktreeRuleCatalog(listedPackCatalog(installed, checkoutRoot, coreVersion), checkoutRoot, describeKept, recorded, coreVersion);
 }

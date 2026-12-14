@@ -11,6 +11,13 @@ import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/cata
 import type { RuleCatalog, RuleConfig } from "../engine/catalog/repository-model.js";
 import { activeCoreVersion, installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
 import {
+  checkRepositoryManifest,
+  checkRepositoryManifestText,
+  MAX_REPOSITORY_MANIFEST_BYTES,
+  REPOSITORY_MANIFEST_FILE,
+  RepositoryManifestError,
+} from "../engine/catalog/repository-rules/repository-manifest.js";
+import {
   checkPackFolders,
   declaredPackCatalog,
   declaredPackLabel,
@@ -89,6 +96,37 @@ const isRegularMode = (mode: number): boolean => mode === 0o100644 || mode === 0
 
 /** Whether `path` is a folder in `source`'s tree: each part of it a tree, so a symbolic link on the way is none. */
 const isFolderAt = (source: NativeGitRevisionSource, path: string): boolean => source.pathStatus(`${path}/`).status === "selected";
+
+/**
+ * Verifies the scan tree's optional `.rerail/rerail.json` against the running core version: the working tree's file,
+ * or the file at `--rules-ref` (`at`). Throws `RepositoryManifestError` with the actionable upgrade or validation
+ * message when the running Rerail is outside `core` or the manifest is malformed/unreadable.
+ */
+export function checkScanRepositoryManifest(
+  root: string,
+  at: RulesRefTree | undefined,
+  coreVersion: string = activeCoreVersion(),
+): void {
+  if (at === undefined) {
+    const check = checkRepositoryManifest(root, coreVersion);
+    if (!check.ok) throw new RepositoryManifestError(check.reason);
+    return;
+  }
+  const label = `${at.ref}:${REPOSITORY_MANIFEST_FILE}`;
+  const [folder, name] = [
+    REPOSITORY_MANIFEST_FILE.slice(0, REPOSITORY_MANIFEST_FILE.lastIndexOf("/")),
+    REPOSITORY_MANIFEST_FILE.slice(REPOSITORY_MANIFEST_FILE.lastIndexOf("/") + 1),
+  ];
+  if (!isFolderAt(at.source, folder)) return;
+  const entry = (at.source.readDirectory(folder) ?? []).find(found => found.name === name);
+  if (entry === undefined) return;
+  if (!isRegularMode(entry.mode)) throw new RepositoryManifestError(`${label} is not a regular file`);
+  const read = at.source.readSourceChecked(REPOSITORY_MANIFEST_FILE, MAX_REPOSITORY_MANIFEST_BYTES);
+  if (read.status === "too-large") throw new RepositoryManifestError(`${label} is larger than 1 MiB`);
+  if (read.status === "absent") return;
+  const check = checkRepositoryManifestText(read.bytes.toString("utf8"), label, coreVersion, label);
+  if (!check.ok) throw new RepositoryManifestError(check.reason);
+}
 
 /**
  * The packs the scan's tree declares: the working tree's `.rerail/packs.json`, or the file in the tree `at` names

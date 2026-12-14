@@ -16,7 +16,7 @@ import {
   SIBLING_READ_INTERVAL_MS,
   writeRuleIntoCheckout,
 } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
-import { checkoutRuleFiles, checkouts } from "../../../../src/engine/storage/schema.js";
+import { checkoutManifests, checkoutRuleFiles, checkouts } from "../../../../src/engine/storage/schema.js";
 import { eq } from "drizzle-orm";
 import { exportRulesDump, importRulesDump, type RulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
 import { loadCheckoutRuleSet, setUpRepository } from "../../../../src/engine/catalog/rule-configuration.js";
@@ -714,5 +714,77 @@ describe("review invariants: security, auto-registered main, single-pass recordi
     const beforeForget = worktreeCatalogCacheSize();
     forgetCheckoutCatalog(last);
     expect(worktreeCatalogCacheSize()).toBe(beforeForget - 1);
+  });
+
+  it("propagates a main checkout's unsatisfied .rerail/rerail.json to linked worktrees on older branches without deleting checkout_rule_files", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("older-branch");
+    const installed = testBundle();
+    const mainContext = recordCheckout(db, main, "person");
+    const linkedContext = recordCheckout(db, linked, "person");
+
+    // Seed main with a future-format rule row (simulating a newer Rerail having recorded it) plus an unsatisfied manifest.
+    const futureText = `${JSON.stringify({ format: "rerail.policy/v2", id: "future-v2", revision: 1, mode: "steer" })}\n`;
+    writeRule(main, "future-v2.json", futureText);
+    db.insert(checkoutRuleFiles).values({
+      checkoutPath: main,
+      fileName: "future-v2.json",
+      ruleId: "future-v2",
+      document: { kind: "json", text: futureText },
+      payloadHash: "sha256:future-v2",
+      recordedAt: 1,
+    }).run();
+    const mainManifestPath = join(main, ".rerail", "rerail.json");
+    writeFileSync(mainManifestPath, JSON.stringify({ core: ">=99.0.0" }));
+
+    // Linked worktree has NO .rerail/rerail.json on disk, yet gets the single clear upgrade message instead of raw schema errors.
+    const recorded = recordedRuleFiles(db, installed, linkedContext, "0.2.7");
+    const linkedCatalog = sessionRuleCatalog(installed, linked, recorded, "0.2.7");
+    expect(linkedCatalog.packs.has(WORKTREE_PACK_ID)).toBe(false);
+    expect(linkedCatalog.skipped).toEqual([
+      {
+        path: mainManifestPath,
+        packageName: null,
+        version: null,
+        reason: "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.",
+      },
+    ]);
+    // Repository-level catalog (dashboard repository view) surfaces the same upgrade message.
+    const repoCatalog = recordedRuleCatalog(installed, mainContext.repositoryKey, recorded);
+    expect(repoCatalog.skipped).toEqual(linkedCatalog.skipped);
+
+    // Main's manifest range is persisted additively in checkout_manifests, and existing checkout_rule_files rows are preserved.
+    expect(db.select({ path: checkoutManifests.checkoutPath, coreRange: checkoutManifests.coreRange }).from(checkoutManifests).all())
+      .toEqual([{ path: main, coreRange: ">=99.0.0" }]);
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["future-v2"]);
+
+    // Updating main's manifest to a satisfied range clears the gate and lets compatible rules load again.
+    writeRule(main, "compat.json", jsonRule("compat", "steer"));
+    rmSync(join(main, ".rerail", "rules", "future-v2.json"));
+    writeFileSync(mainManifestPath, JSON.stringify({ core: ">=0.1.0" }));
+    const afterUpdate = recordedRuleFiles(db, installed, linkedContext, "0.2.7");
+    const updatedCatalog = sessionRuleCatalog(installed, linked, afterUpdate, "0.2.7");
+    expect(updatedCatalog.packs.get(WORKTREE_PACK_ID)?.rules.map(rule => rule.id)).toEqual(["compat"]);
+    expect(updatedCatalog.skipped).toEqual([]);
+    expect(db.select({ coreRange: checkoutManifests.coreRange }).from(checkoutManifests).where(eq(checkoutManifests.checkoutPath, main)).get())
+      .toEqual({ coreRange: ">=0.1.0" });
+
+    // Removing main's manifest removes the checkout_manifests row.
+    rmSync(mainManifestPath);
+    recordedRuleFiles(db, installed, linkedContext, "0.2.7");
+    expect(db.select().from(checkoutManifests).where(eq(checkoutManifests.checkoutPath, main)).all()).toEqual([]);
+
+    // Even when a stored checkout_manifests row exists without the file on disk (e.g. read-only DB), ruleFilesRecordedFor honors it.
+    db.insert(checkoutManifests).values({ checkoutPath: main, coreRange: ">=99.0.0", recordedAt: 2 }).run();
+    const fromStoredManifest = ruleFilesRecordedFor(db, mainContext.repositoryKey, "0.2.7");
+    const storedCatalog = worktreeRuleCatalog(installed, linked, undefined, fromStoredManifest, "0.2.7");
+    expect(storedCatalog.packs.has(WORKTREE_PACK_ID)).toBe(false);
+    expect(storedCatalog.skipped).toEqual([
+      expect.objectContaining({
+        path: mainManifestPath,
+        reason: "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.",
+      }),
+    ]);
   });
 });

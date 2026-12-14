@@ -57,7 +57,7 @@ import { libraryRules, repositories } from "../engine/storage/schema.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
 import type { PackStore } from "../setup/rule-pack-store.js";
-import { declaredPacksOf, declaredScanPacks, type DeclaredPacks, type DeclaredScanPacks, type RulesRefTree, type ScanPack, type ScanPackAttachment } from "./scan-packs.js";
+import { checkScanRepositoryManifest, declaredPacksOf, declaredScanPacks, type DeclaredPacks, type DeclaredScanPacks, type RulesRefTree, type ScanPack, type ScanPackAttachment } from "./scan-packs.js";
 
 export const SCAN_SCHEMA = "rerail.scan/1";
 
@@ -1172,8 +1172,15 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
   const { root, requested } = scanRoot(options);
   // The ref is resolved once, before anything is read at it.
   const refTree = options.rulesRef === undefined ? undefined : resolveRulesRef(root, options.rulesRef, resolve(options.repo));
-  // `--pack` replaces the declared packs: the file is not read, and the scan runs the home's installed version of each.
-  const declared = options.rr?.length || options.packs.length > 0 ? undefined : await declaredPacksOf(root, refTree);
+  let declared: DeclaredPacks | undefined;
+  try {
+    if (!options.rr?.length) checkScanRepositoryManifest(root, refTree);
+    // `--pack` replaces the declared packs: the file is not read, and the scan runs the home's installed version of each.
+    declared = options.rr?.length || options.packs.length > 0 ? undefined : await declaredPacksOf(root, refTree);
+  } catch (error) {
+    refTree?.source.close?.();
+    throw error;
+  }
   const analysisScope: ScanReport["analysisScope"] = options.analysisScope === undefined
     ? { kind: "directory", path: relative(root, requested).split(sep).join("/") || "." }
     : { kind: "named", name: options.analysisScope };

@@ -45,17 +45,20 @@ export const packOriginName = pack => (isWorktreePack(pack) ? CUSTOM_RULES : isR
 export const UNKNOWN_PACK_ORIGIN = "From a rule pack";
 
 /**
- * The files of the worktree at `checkoutPath` in its `.rerail/rules` that were left out (`GET /api/rule-packs?checkout=`
+ * The files of the worktree at `checkoutPath` in its `.rerail/rules` (or its `.rerail/rerail.json` repository version
+ * manifest, including one propagated from its repository's main checkout) that were left out (`GET /api/rule-packs`
  * `skipped`), each by its name in the folder (the folder's own name when the whole folder was), with why. A file left
  * out only while Rerail reads it (`beingRead`) is not: nothing is wrong with it, and it loads once read.
  */
 export function worktreeLeftOut(skipped, checkoutPath) {
-  if (checkoutPath === undefined || checkoutPath === null) return [];
   const slashed = path => path.replaceAll("\\", "/");
-  const folder = `${slashed(checkoutPath).replace(/\/$/u, "")}/.rerail/rules`;
+  const root = checkoutPath === undefined || checkoutPath === null ? null : slashed(checkoutPath).replace(/\/$/u, "");
+  const folder = root === null ? null : `${root}/.rerail/rules`;
   return skipped.flatMap(({ path, reason, beingRead }) => {
     if (beingRead === true) return [];
     const at = slashed(path);
+    if (at === ".rerail/rerail.json" || at.endsWith("/.rerail/rerail.json")) return [{ file: ".rerail/rerail.json", reason }];
+    if (folder === null) return [];
     if (at === folder) return [{ file: ".rerail/rules", reason }];
     return at.startsWith(`${folder}/`) ? [{ file: at.slice(folder.length + 1), reason }] : [];
   });

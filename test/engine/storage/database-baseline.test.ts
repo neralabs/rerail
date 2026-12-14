@@ -15,7 +15,7 @@ import {
   addColumn,
   type Migration,
 } from "../../../src/engine/storage/migrations.js";
-import { checkoutRuleFiles, checkouts, repositories, ruleSettings } from "../../../src/engine/storage/schema.js";
+import { checkoutManifests, checkoutRuleFiles, checkouts, repositories, ruleSettings } from "../../../src/engine/storage/schema.js";
 import { listRepositoryRules, loadRuleCatalog } from "../../../src/engine/index.js";
 import { RERAIL_SCHEMA_STATEMENTS } from "../../../src/engine/storage/schema-sql.generated.js";
 import { RERAIL_BASELINE_SCHEMA_STATEMENTS } from "../../../src/engine/storage/baseline-schema.js";
@@ -143,13 +143,18 @@ describe("the baseline schema", () => {
         { checkoutPath: "/kept/wt", fileName: "r2.json", ruleId: "r2", document: doc, payloadHash: "sha256:2", recordedAt: 2 },
         { checkoutPath: "/dropped/main", fileName: "r3.json", ruleId: "r3", document: doc, payloadHash: "sha256:3", recordedAt: 3 },
       ]).run();
+      newer.insert(checkoutManifests).values([
+        { checkoutPath: "/kept/main", coreRange: ">=0.4.0", recordedAt: 1 },
+        { checkoutPath: "/kept/wt", coreRange: ">=0.4.0", recordedAt: 2 },
+        { checkoutPath: "/dropped/main", coreRange: ">=0.4.0", recordedAt: 3 },
+      ]).run();
     } finally {
       newer.$client.close();
     }
 
-    // An older Rerail opens the file with PRAGMA foreign_keys = ON and knows nothing about checkout_rule_files:
+    // An older Rerail opens the file with PRAGMA foreign_keys = ON and knows nothing about checkout_rule_files or checkout_manifests:
     // its schema floor matches, its tables read and write normally, and deleting a checkout or repository cascades cleanly.
-    const olderStatements = RERAIL_SCHEMA_STATEMENTS.filter(statement => !statement.includes("checkout_rule_files"));
+    const olderStatements = RERAIL_SCHEMA_STATEMENTS.filter(statement => !statement.includes("checkout_rule_files") && !statement.includes("checkout_manifests"));
     const older = openRerailDatabase(path);
     try {
       for (const statement of olderStatements) older.$client.exec(statement);
@@ -166,21 +171,24 @@ describe("the baseline schema", () => {
     try {
       expect(reopened.select({ path: checkoutRuleFiles.checkoutPath, ruleId: checkoutRuleFiles.ruleId }).from(checkoutRuleFiles).all())
         .toEqual([{ path: "/kept/main", ruleId: "r1" }]);
+      expect(reopened.select({ path: checkoutManifests.checkoutPath, coreRange: checkoutManifests.coreRange }).from(checkoutManifests).all())
+        .toEqual([{ path: "/kept/main", coreRange: ">=0.4.0" }]);
     } finally {
       reopened.$client.close();
     }
 
-    // Upgrading an older database that predates checkout_rule_files adds the table cleanly on writable or read-only open
-    // without raising user_version, while openRerailDatabaseAsIs refuses without mutating the file.
+    // Upgrading an older database that predates checkout_rule_files and checkout_manifests adds both tables cleanly on writable
+    // or read-only open without raising user_version, while openRerailDatabaseAsIs refuses without mutating the file.
     const prePath = await temporaryDatabase();
-    stampedFile(prePath, "DROP TABLE checkout_rule_files;");
+    stampedFile(prePath, "DROP TABLE checkout_rule_files; DROP TABLE checkout_manifests;");
     const beforeUpgrade = settledBytes(prePath);
-    expect(() => openRerailDatabaseAsIs(prePath)).toThrow(/checkout_rule_files/u);
+    expect(() => openRerailDatabaseAsIs(prePath)).toThrow(/checkout_rule_files|checkout_manifests/u);
     expect(readFileSync(prePath)).toEqual(beforeUpgrade);
 
     const upgraded = openRerailDatabase(prePath, { readonly: true });
     try {
       expect(upgraded.select().from(checkoutRuleFiles).all()).toEqual([]);
+      expect(upgraded.select().from(checkoutManifests).all()).toEqual([]);
     } finally {
       upgraded.$client.close();
     }

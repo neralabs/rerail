@@ -38,7 +38,21 @@ export {
   LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
 } from "./audit/audit.js";
 export { loadPackRuleDocuments } from "./catalog/rule-documents.js";
-export { admitsPreBreakingCore, INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, notRunReason, readRuleCatalog, RERAIL_PACK_CORE_FLOOR } from "./catalog/rule-catalog.js";
+export { admitsPreBreakingCore, INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, isOlderThanCoreRange, loadRuleCatalog, notRunReason, readRuleCatalog, RERAIL_PACK_CORE_FLOOR, satisfiesCoreRange } from "./catalog/rule-catalog.js";
+export {
+  checkRepositoryManifest,
+  checkRepositoryManifestRange,
+  checkRepositoryManifestText,
+  isRepositoryManifestPath,
+  manifestCoreRangeMessage,
+  MAX_REPOSITORY_MANIFEST_BYTES,
+  REPOSITORY_MANIFEST_FILE,
+  RepositoryManifestError,
+  repositoryManifestStamp,
+  repositoryManifestStampAsync,
+  type RepositoryManifest,
+  type RepositoryManifestCheck,
+} from "./catalog/repository-rules/repository-manifest.js";
 export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
 export { RULE_PACK_LIST } from "./catalog/pack-list.generated.js";
 export { ConversationRuleRegistry } from "./catalog/registry.js";
@@ -216,6 +230,7 @@ export {
   presentationPreferences,
   repositories,
   repositoryAudits,
+  checkoutManifests,
   checkoutRuleFiles,
   setupReviews,
   ruleAttachments,
