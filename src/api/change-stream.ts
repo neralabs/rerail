@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { OpenAPIHono } from "@hono/zod-openapi";
-import { mainCheckoutsOnDisk } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { mainCheckoutsOnDiskAsync } from "../engine/catalog/repository-rules/recorded-rules.js";
 import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../engine/catalog/repository-model.js";
 import { worktreeRulesStamp } from "../engine/catalog/worktree-pack.js";
 import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
@@ -36,7 +36,7 @@ async function repositoryMainRulesStamp(
   try {
     const repositoryKey = streamRepositoryKey(stores, checkout, repository);
     if (repositoryKey === undefined) return "";
-    const paths = mainCheckoutsOnDisk(stores.database(), repositoryKey);
+    const paths = await mainCheckoutsOnDiskAsync(stores.database(), repositoryKey);
     if (paths.length === 0) return "";
     const stamps = await Promise.all(paths.map(async path => {
       const stamp = await worktreeRulesStamp(path);
