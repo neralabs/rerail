@@ -8,8 +8,8 @@ states each rule Rerail keeps on Windows, the defect behind it, and the module o
 
 ## Where Windows is tested
 
-CI runs the JavaScript unit suite and selected Rust tests on Windows. Checks and tests on Linux also catch changes
-that break Windows rules.
+CI runs the JavaScript unit suite and selected Rust tests on Windows.
+So each Windows rule is also held by a check, or by a test that fails on Linux when its Windows code is reverted.
 
 - **Checks.** `npm run check` runs the ones below on every platform: Windows-safe paths, and the built-ins only one
   module may use (child processes, renames, checkout keys and no-follow opens).
