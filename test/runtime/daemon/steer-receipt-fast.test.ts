@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { deserialize } from "node:v8";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -155,4 +157,59 @@ describe("openFastReceiptWriter", () => {
     rollback.close();
     expect(openFastReceiptWriter(rollbackDb, receiptFor(root))).toBeUndefined();
   });
+
+  it("uses built-in node:sqlite without loading better-sqlite3 in standalone hook processes and honors cross-process locks", async () => {
+    const root = await temporaryDirectory();
+    const databasePath = join(root, "rerail.sqlite");
+    seedSession(databasePath, "session-1", root);
+    const moduleUrl = pathToFileURL(fileURLToPath(new URL("../../../src/runtime/daemon/steer-receipt-fast.ts", import.meta.url))).href;
+
+    const runChild = (receiptId: string): { outcome: string; loadedBetter: boolean } => {
+      const script = `
+        import { createRequire } from "node:module";
+        import { openFastReceiptWriter } from ${JSON.stringify(moduleUrl)};
+        const w = openFastReceiptWriter(${JSON.stringify(databasePath)}, {
+          session: { host: "claude-code", sessionId: "session-1", cwd: ${JSON.stringify(root)} },
+          receiptId: ${JSON.stringify(receiptId)},
+          ruleIds: ["rule:b", "rule:a"],
+        });
+        const outcome = w ? w.writeNow() : "undefined";
+        w?.close();
+        const loadedBetter = Object.keys(createRequire(import.meta.url).cache).some(k => k.includes("better-sqlite3"));
+        console.log(JSON.stringify({ outcome, loadedBetter }));
+      `;
+      const out = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { encoding: "utf8" });
+      return JSON.parse(out.trim()) as { outcome: string; loadedBetter: boolean };
+    };
+
+    // 1. Standalone write succeeds via node:sqlite without loading better-sqlite3.
+    const free = runChild("child-free");
+    expect(free).toEqual({ outcome: "written", loadedBetter: false });
+
+    const verify = new Database(databasePath, { readonly: true });
+    try {
+      const row = verify
+        .prepare("SELECT payload_json, payload_v8 FROM events WHERE event_id = 'steering-delivered:child-free'")
+        .get() as { payload_json: string; payload_v8: Buffer } | undefined;
+      expect(row?.payload_json).toBe('{"ruleIds":["rule:b","rule:a"]}');
+      expect(deserialize(row!.payload_v8)).toEqual({ ruleIds: ["rule:b", "rule:a"] });
+    } finally {
+      verify.close();
+    }
+
+    // 2. While another OS process (parent) holds BEGIN IMMEDIATE via better-sqlite3, child reports busy.
+    const holder = new Database(databasePath);
+    holder.exec("BEGIN IMMEDIATE");
+    try {
+      const contested = runChild("child-busy");
+      expect(contested).toEqual({ outcome: "busy", loadedBetter: false });
+    } finally {
+      holder.exec("ROLLBACK");
+      holder.close();
+    }
+
+    // 3. Once the lock is released, child writes cleanly.
+    const afterRelease = runChild("child-busy");
+    expect(afterRelease).toEqual({ outcome: "written", loadedBetter: false });
+  }, 20_000);
 });

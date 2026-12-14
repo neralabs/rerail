@@ -1,14 +1,24 @@
 /**
  * Fast direct SQLite path for recording a one-shot hook's steer receipt without loading Drizzle,
  * migrations, or the full session store when the database is already openable at the current
- * schema baseline and the session row exists. Any edge case (missing file, older or newer schema,
- * missing session row after a reset, non-WAL journal, or write error) returns `"fallback"` so the
- * caller delegates to the full `session-store` + `record-writes` path.
+ * schema baseline and the session row exists.
+ *
+ * In standalone one-shot hook processes where `better-sqlite3` has not been loaded into the
+ * process, uses Node 24's built-in `node:sqlite` (`DatabaseSync`) to avoid ~15-20 ms of native
+ * addon discovery and `dlopen` on every steered hook. When `better-sqlite3` is already loaded in
+ * the same process (tests, embedded runtimes), reuses `better-sqlite3` so same-process connections
+ * share SQLite's in-process lock table on POSIX.
+ *
+ * Any edge case (missing file, older or newer schema, missing session row after a reset, non-WAL
+ * journal, or write error) returns `"fallback"` so the caller delegates to the full
+ * `session-store` + `record-writes` path.
  */
 import { accessSync, constants, existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname } from "node:path";
+import type { DatabaseSync as NodeDatabaseSync } from "node:sqlite";
 import { serialize } from "node:v8";
-import Database from "better-sqlite3";
+import type BetterDatabase from "better-sqlite3";
 import { stableJsonText } from "../../engine/stable-json.js";
 import { isBusy } from "../../engine/storage/sqlite-wal.js";
 import type { SteerReceipt } from "./event-protocol-wire.js";
@@ -34,6 +44,97 @@ export interface FastReceiptWriter {
   close(): void;
 }
 
+interface DirectSqliteHandle {
+  exec(sql: string): void;
+  pragmaScalar(name: string): unknown;
+  insertReceipt(sessionId: string, eventId: string, observedAt: number, payloadJson: string, payloadV8: Buffer): void;
+  close(): void;
+}
+
+const localRequire = createRequire(import.meta.url);
+
+function isSqliteBusy(error: unknown): boolean {
+  if (isBusy(error)) return true;
+  if (typeof error === "object" && error !== null && "errcode" in error && typeof error.errcode === "number") {
+    const primary = error.errcode & 0xff;
+    return primary === 5 || primary === 6;
+  }
+  return false;
+}
+
+function hasLoadedBetterSqlite(): boolean {
+  for (const key of Object.keys(localRequire.cache)) {
+    if (key.includes("better-sqlite3") || key.endsWith("better_sqlite3.node")) return true;
+  }
+  return false;
+}
+
+function openNodeSqliteHandle(databasePath: string): DirectSqliteHandle | undefined {
+  try {
+    const mod = localRequire("node:sqlite") as { DatabaseSync?: typeof NodeDatabaseSync };
+    if (typeof mod.DatabaseSync !== "function") return undefined;
+    const db = new mod.DatabaseSync(databasePath);
+    let insertStmt: ReturnType<NodeDatabaseSync["prepare"]> | undefined;
+    return {
+      exec(sql: string): void {
+        db.exec(sql);
+      },
+      pragmaScalar(name: string): unknown {
+        const row = db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
+        return row === undefined ? undefined : Object.values(row)[0];
+      },
+      insertReceipt(sessionId, eventId, observedAt, payloadJson, payloadV8): void {
+        insertStmt ??= db.prepare(INSERT_RECEIPT_SQL);
+        insertStmt.run(sessionId, eventId, observedAt, payloadJson, payloadV8);
+      },
+      close(): void {
+        db.close();
+      },
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function openBetterSqliteHandle(databasePath: string): DirectSqliteHandle | undefined {
+  try {
+    const DatabaseCtor = localRequire("better-sqlite3") as typeof BetterDatabase;
+    const db = new DatabaseCtor(databasePath);
+    const begin = db.prepare("BEGIN IMMEDIATE");
+    const commit = db.prepare("COMMIT");
+    const rollback = db.prepare("ROLLBACK");
+    let insertStmt: BetterDatabase.Statement | undefined;
+    return {
+      exec(sql: string): void {
+        if (sql === "BEGIN IMMEDIATE") begin.run();
+        else if (sql === "COMMIT") commit.run();
+        else if (sql === "ROLLBACK") rollback.run();
+        else db.exec(sql);
+      },
+      pragmaScalar(name: string): unknown {
+        return db.pragma(name, { simple: true });
+      },
+      insertReceipt(sessionId, eventId, observedAt, payloadJson, payloadV8): void {
+        insertStmt ??= db.prepare(INSERT_RECEIPT_SQL);
+        insertStmt.run(sessionId, eventId, observedAt, payloadJson, payloadV8);
+      },
+      close(): void {
+        db.close();
+      },
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function openDirectSqlite(databasePath: string): DirectSqliteHandle | undefined {
+  if (!hasLoadedBetterSqlite()) {
+    const builtIn = openNodeSqliteHandle(databasePath);
+    if (builtIn !== undefined) return builtIn;
+  }
+  return openBetterSqliteHandle(databasePath);
+}
+
 function busyPauseMs(tries: number): number {
   return BUSY_PAUSES_MS[tries] ?? LAST_BUSY_PAUSE_MS;
 }
@@ -52,10 +153,10 @@ function pauseFor(ms: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
-function isExpectedDatabaseShape(client: Database.Database): boolean {
-  const mode = client.pragma("journal_mode", { simple: true });
+function isExpectedDatabaseShape(handle: DirectSqliteHandle): boolean {
+  const mode = handle.pragmaScalar("journal_mode");
   if (typeof mode !== "string" || mode.toLowerCase() !== "wal") return false;
-  const version = client.pragma("user_version", { simple: true });
+  const version = handle.pragmaScalar("user_version");
   return version === FAST_RECEIPT_SCHEMA_VERSION;
 }
 
@@ -73,40 +174,29 @@ export function openFastReceiptWriter(databasePath: string, receipt: SteerReceip
     return undefined;
   }
 
-  let client: Database.Database;
-  try {
-    client = new Database(databasePath);
-  } catch {
-    return undefined;
-  }
+  const handle = openDirectSqlite(databasePath);
+  if (handle === undefined) return undefined;
 
   let verified = false;
   try {
-    client.pragma("busy_timeout = 0");
-    client.pragma("foreign_keys = ON");
-    client.pragma("synchronous = NORMAL");
-    client.pragma("secure_delete = ON");
+    handle.exec("PRAGMA busy_timeout = 0; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;");
     try {
-      if (!isExpectedDatabaseShape(client)) {
-        client.close();
+      if (!isExpectedDatabaseShape(handle)) {
+        handle.close();
         return undefined;
       }
       verified = true;
     } catch (error) {
-      if (!isBusy(error)) {
-        client.close();
+      if (!isSqliteBusy(error)) {
+        handle.close();
         return undefined;
       }
     }
   } catch {
-    client.close();
+    handle.close();
     return undefined;
   }
 
-  const begin = client.prepare("BEGIN IMMEDIATE");
-  const commit = client.prepare("COMMIT");
-  const rollback = client.prepare("ROLLBACK");
-  let insert: Database.Statement | undefined;
   let closed = false;
 
   const payload = { ruleIds: [...receipt.ruleIds] };
@@ -119,26 +209,34 @@ export function openFastReceiptWriter(databasePath: string, receipt: SteerReceip
   const writeNow = (): FastSteerReceiptOutcome => {
     if (closed) throw new TypeError("The database connection is not open");
     try {
-      begin.run();
+      handle.exec("BEGIN IMMEDIATE");
     } catch (error) {
-      if (isBusy(error)) return "busy";
+      if (isSqliteBusy(error)) return "busy";
       return "fallback";
     }
+    let inTx = true;
     try {
       if (!verified) {
-        if (!isExpectedDatabaseShape(client)) {
-          rollback.run();
+        if (!isExpectedDatabaseShape(handle)) {
+          handle.exec("ROLLBACK");
+          inTx = false;
           return "fallback";
         }
         verified = true;
       }
-      insert ??= client.prepare(INSERT_RECEIPT_SQL);
-      insert.run(sessionId, eventId, observedAt, payloadJson, payloadV8);
-      commit.run();
+      handle.insertReceipt(sessionId, eventId, observedAt, payloadJson, payloadV8);
+      handle.exec("COMMIT");
+      inTx = false;
       return "written";
     } catch (error) {
-      if (client.inTransaction) rollback.run();
-      return isBusy(error) ? "busy" : "fallback";
+      if (inTx) {
+        try {
+          handle.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback failure on an already aborted transaction.
+        }
+      }
+      return isSqliteBusy(error) ? "busy" : "fallback";
     }
   };
 
@@ -157,7 +255,7 @@ export function openFastReceiptWriter(databasePath: string, receipt: SteerReceip
   const close = (): void => {
     if (closed) return;
     closed = true;
-    client.close();
+    handle.close();
   };
 
   return { writeNow, writeWhenFree, close };

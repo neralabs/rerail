@@ -138,14 +138,19 @@ describe("the hook bundles", () => {
       }
     }
     const receiptInputs = new Set<string>();
+    const receiptExternals = new Set<string>();
     for (const chunk of visited) {
       const info = result.metafile.outputs[chunk];
       if (info === undefined) continue;
       for (const input of Object.keys(info.inputs)) receiptInputs.add(input);
+      for (const imp of info.imports) {
+        if (imp.kind === "import-statement" && imp.external) receiptExternals.add(imp.path);
+      }
     }
     const heavy = HEAVY_RECEIPT_PREFIXES.filter(prefix =>
       [...receiptInputs].some(input => input === prefix || input.startsWith(prefix)),
     );
     expect(heavy).toEqual([]);
+    expect(receiptExternals.has("better-sqlite3")).toBe(false);
   }, 60_000);
 });
