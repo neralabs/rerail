@@ -59,9 +59,16 @@ const KERNELS_LOCK_WAIT_MS = KERNELS_INSTALL_TIMEOUT_MS + 5 * 60_000;
  * another version. `needed` null (no GPU of a shipped target, or a device that did not open) and undefined (an
  * engine built before the kernels packages) change nothing: a package of another GPU only misses, and a device that
  * failed to open this once still needs it. Returns the line to say, or undefined where nothing changed. A failed
- * install or signature check leaves the prefix as it was and says so: never an error.
+ * install, signature check or swap leaves the prefix as it was and says so, as does another process holding the
+ * install's lock past `lockWaitMs`: never an error.
  */
-export async function installGpuKernels(home: string, version: string, needed: string | null | undefined, runner: NpmRunner = runNpm): Promise<string | undefined> {
+export async function installGpuKernels(
+  home: string,
+  version: string,
+  needed: string | null | undefined,
+  runner: NpmRunner = runNpm,
+  { lockWaitMs = KERNELS_LOCK_WAIT_MS }: { readonly lockWaitMs?: number } = {},
+): Promise<string | undefined> {
   if (needed === undefined || needed === null) return undefined;
   // What the engine and the update state name goes to npm as one spec: a name and a version, never a path or a URL.
   if (!KERNELS_PACKAGE_NAME.test(needed) || !RELEASE_VERSION.test(version)) {
@@ -69,15 +76,22 @@ export async function installGpuKernels(home: string, version: string, needed: s
   }
   const spec = `${needed}@${version}`;
   // One install at a time per home: two set-ups, or a set-up and an update, never replace the prefix under each other.
-  return await withHomeLock(home, {
-    name: "kernels",
-    waitMs: KERNELS_LOCK_WAIT_MS,
-    busy: holder => new Error(`another Rerail process (${holder === undefined ? "starting" : `pid ${holder.pid}`}) is installing the GPU kernels package`),
-  }, async () => {
-    const recorded = await recordedSpecs(installedKernelsPrefix(home));
-    return recorded.length === 1 && recorded[0] === spec ? undefined : await installKernels(home, spec, runner);
-  });
+  try {
+    return await withHomeLock(home, {
+      name: KERNELS_LOCK,
+      waitMs: lockWaitMs,
+      busy: holder => new Error(`another Rerail process (${holder === undefined ? "starting" : `pid ${holder.pid}`}) is installing the GPU kernels package`),
+    }, async () => {
+      const recorded = await recordedSpecs(installedKernelsPrefix(home));
+      return recorded.length === 1 && recorded[0] === spec ? undefined : await installKernels(home, spec, runner);
+    });
+  } catch (error) {
+    return `GPU kernels: could not install ${spec} (${firstLine(error)}). ${COMPILED_INSTEAD}`;
+  }
 }
+
+/** The home lock an install of the kernels package holds: `locks/kernels.lock`. */
+export const KERNELS_LOCK = "kernels";
 
 /**
  * Installs `spec` alone into a staging prefix beside `home`'s kernels prefix, checks its signature, and only then puts
@@ -98,10 +112,31 @@ async function installKernels(home: string, spec: string, runner: NpmRunner): Pr
     const left = await removeWithRetry(staging).then(() => "", (removal: unknown) => ` ${staging} could not be removed (${firstLine(removal)}); the next set-up removes it.`);
     return `GPU kernels: could not install ${spec} (${firstLine(error)}). ${COMPILED_INSTEAD}${left}`;
   }
-  // A package of another GPU or version goes with the prefix it is in.
-  await removeWithRetry(prefix);
-  await renameWithRetry(staging, prefix);
+  await swapIntoPlace(staging, prefix);
   return `GPU kernels: installed ${spec} for this machine's GPU${unsigned}`;
+}
+
+/**
+ * Puts `staging` in `prefix`'s place. The prefix is moved aside first and moved back where the swap fails, so a swap
+ * that fails (a file Windows holds past the retries) keeps the package installed before; the package of another GPU
+ * or version it held is removed only once the new one is in place. Throws where the swap fails.
+ */
+async function swapIntoPlace(staging: string, prefix: string): Promise<void> {
+  const aside = `${prefix}.old`;
+  // One a swap that was stopped left behind.
+  await removeWithRetry(aside);
+  const moved = await renameWithRetry(prefix, aside).then(() => true, (error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  });
+  try {
+    await renameWithRetry(staging, prefix);
+  } catch (error) {
+    if (moved) await renameWithRetry(aside, prefix);
+    throw error;
+  }
+  // Best effort: the next swap removes what this one could not.
+  await removeWithRetry(aside).catch(() => undefined);
 }
 
 /** An error's first line. */

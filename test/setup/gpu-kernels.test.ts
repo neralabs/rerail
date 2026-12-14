@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { installedKernelsDirectories, installedKernelsPrefix } from "../../src/engine/index.js";
+import { installedKernelsDirectories, installedKernelsPrefix, withHomeLock } from "../../src/engine/index.js";
 import type { NpmRunner } from "../../src/runtime/index.js";
-import { installGpuKernels, setUpGpuKernels } from "../../src/setup/gpu-kernels.js";
+import { installGpuKernels, KERNELS_LOCK, setUpGpuKernels } from "../../src/setup/gpu-kernels.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 
 const homes: string[] = [];
@@ -108,6 +108,29 @@ describe("the GPU kernels package (decision 0651)", () => {
     expect(await installGpuKernels(home, "0.3.0", METAL, npm)).toContain(`installed ${METAL}@0.3.0`);
     expect(existsSync(left)).toBe(false);
     expect(installedKernelsDirectories(home)).toEqual([join(installedKernelsPrefix(home), "node_modules", "@neralabs", "rerail-kernels-metal")]);
+  });
+
+  it("removes what a stopped swap left aside, and leaves nothing aside once the new package is in place", async () => {
+    const home = temporaryHome();
+    const prefix = installedKernelsPrefix(home);
+    installed(home, METAL, "0.2.9");
+    const aside = installed(home, "@neralabs/rerail-kernels-cuda-sm8-linux", "0.2.8", `${prefix}.old`);
+    const { npm } = fakeNpm(home);
+    expect(await installGpuKernels(home, "0.3.0", METAL, npm)).toContain(`installed ${METAL}@0.3.0`);
+    expect(existsSync(aside)).toBe(false);
+    expect(existsSync(`${prefix}.old`)).toBe(false);
+    expect(JSON.parse(readFileSync(join(prefix, "package.json"), "utf8"))).toEqual({ dependencies: { [METAL]: "0.3.0" } });
+  });
+
+  it("says another process is installing, runs no npm and keeps what is installed, while that process holds the lock", async () => {
+    const home = temporaryHome();
+    const old = installed(home, METAL, "0.2.9");
+    const { npm, calls } = fakeNpm(home);
+    const busy = (): Error => new Error("held by this test");
+    const line = await withHomeLock(home, { name: KERNELS_LOCK, busy }, async () => await installGpuKernels(home, "0.3.0", METAL, npm, { lockWaitMs: 0 }));
+    expect(line).toMatch(new RegExp(`^GPU kernels: could not install ${METAL}@0\\.3\\.0 \\(another Rerail process \\(pid \\d+\\) is installing the GPU kernels package\\)\\. Rerail compiles`, "u"));
+    expect(calls).toEqual([]);
+    expect(installedKernelsDirectories(home)).toEqual([old]);
   });
 
   it("installs nothing for a name that is no kernels package, or a version that is no release's", async () => {

@@ -126,6 +126,8 @@ export interface SetupContext {
    * null where nobody can be asked.
    */
   askUninstall?: UninstallQuestion | null;
+  /** Installs the GPU kernels package of `version` for this machine's GPU (`setUpGpuKernels`) unless a test names another. */
+  gpuKernels?: (home: string, version: string) => Promise<string | undefined>;
 }
 
 interface RegistrationArguments {
@@ -987,7 +989,7 @@ function recordedUpdate(marker: string): unknown {
 /** The GPU kernels package of the active version ({@link setUpGpuKernels}): its line, or undefined. */
 async function activeGpuKernels(context: SetupContext): Promise<string | undefined> {
   const version = await context.updater.readState().then(({ current }) => current.version, () => undefined);
-  return version === undefined ? undefined : await setUpGpuKernels(context.home, version);
+  return version === undefined ? undefined : await (context.gpuKernels ?? setUpGpuKernels)(context.home, version);
 }
 
 /** Prints `line` on stdout, when there is one. */
