@@ -1201,12 +1201,9 @@ interface SourceDiscovery {
   passes: number;
 }
 
-/**
- * Samples the clock file timestamps are stamped with. `Date.now()` is not that clock: on Linux file stamps
- * advance per scheduler tick and lag it, so a write made right after session start carries an earlier mtime,
- * while on macOS stamps carry sub-millisecond precision that `Date.now()` truncates away.
- */
-export async function filesystemClock(): Promise<number> {
+let queuedClockProbe: Promise<number> | undefined;
+
+async function sampleFilesystemClock(): Promise<number> {
   try {
     const probe = await mkdtemp(join(tmpdir(), "rerail-clock-"));
     try {
@@ -1220,6 +1217,26 @@ export async function filesystemClock(): Promise<number> {
   } catch {
     return Date.now();
   }
+}
+
+/**
+ * Samples the clock file timestamps are stamped with. `Date.now()` is not that clock: on Linux file stamps
+ * advance per scheduler tick and lag it, so a write made right after session start carries an earlier mtime,
+ * while on macOS stamps carry sub-millisecond precision that `Date.now()` truncates away.
+ *
+ * Callers arriving in the same microtask turn share one probe that starts strictly after all of them called
+ * `filesystemClock()`, preserving linearizability across preceding and following writes without redundant
+ * temp-folder churn during concurrent hook bursts.
+ */
+export function filesystemClock(): Promise<number> {
+  if (queuedClockProbe === undefined) {
+    const pending = Promise.resolve().then(() => {
+      if (queuedClockProbe === pending) queuedClockProbe = undefined;
+      return sampleFilesystemClock();
+    });
+    queuedClockProbe = pending;
+  }
+  return queuedClockProbe;
 }
 
 /**

@@ -706,4 +706,26 @@ describe("the file system's clock", () => {
     expect(clock).toBeGreaterThan(0);
     expect(existsSync(refused[0]!)).toBe(false);
   });
+
+  it("batches concurrent filesystemClock calls into one probe while staying linearizable across sequential writes", async () => {
+    const { lstat, rm: actualRm } = await vi.importActual<typeof FileSystem>("node:fs/promises");
+    let clockProbes = 0;
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (/rerail-clock-[^\\/]+$/u.test(String(path))) clockProbes += 1;
+      return await actualRm(path, options);
+    });
+    const concurrent = await Promise.all(Array.from({ length: 16 }, () => filesystemClock()));
+    expect(clockProbes).toBe(1);
+    expect(new Set(concurrent).size).toBe(1);
+    expect(concurrent[0]).toBeGreaterThan(0);
+
+    // A sequential call after a file write must take a fresh probe whose timestamp is at least the file's mtime.
+    const root = await workspace();
+    const target = join(root, "src", "clock-order.ts");
+    await writeFile(target, "export const x = 1;\n");
+    const fileStat = await lstat(target);
+    const afterWrite = await filesystemClock();
+    expect(clockProbes).toBe(2);
+    expect(afterWrite).toBeGreaterThanOrEqual(Math.min(fileStat.mtimeMs, fileStat.ctimeMs));
+  });
 });

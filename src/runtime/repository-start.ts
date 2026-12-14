@@ -16,10 +16,13 @@ import {
   parentCheckouts,
   recordCheckout,
   refuseUnacceptedForAgent,
+  resolverPlaced,
   shownCheckoutStatus,
   spelledCheckout,
   startEverRecorded,
   startedRepositoryNames,
+  stillPlaces,
+  type KeptLocation,
 } from "../engine/catalog/repository-registry.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -323,11 +326,14 @@ export class RepositoryStartWatch {
   readonly #database: RerailDatabase;
   readonly #workspace: string;
   readonly #resolveCheckout: (workspace: string) => CheckoutContext | undefined;
+  readonly #versionStmt: { get(): number | undefined };
+  #cached: { readonly version: number; readonly started: boolean; readonly kept: KeptLocation } | undefined;
 
   constructor(databasePath: string, workspace: string) {
     this.#workspace = workspace;
     this.#database = openRerailDatabase(databasePath, { readonly: true });
     this.#resolveCheckout = createCheckoutResolver(this.#database);
+    this.#versionStmt = this.#database.$client.prepare<[], number>("PRAGMA data_version").pluck();
   }
 
   /**
@@ -340,10 +346,19 @@ export class RepositoryStartWatch {
   }
 
   started(): boolean {
-    return checkoutStatus(this.#database, this.checkout()).started;
+    const version = this.#versionStmt.get();
+    const cached = this.#cached;
+    if (cached !== undefined && version !== undefined && cached.version === version && stillPlaces(cached.kept)) {
+      return cached.started;
+    }
+    const started = checkoutStatus(this.#database, this.checkout()).started;
+    const kept = resolverPlaced(this.#resolveCheckout, this.#workspace);
+    this.#cached = version === undefined || kept === undefined ? undefined : { version, started, kept };
+    return started;
   }
 
   close(): void {
+    this.#cached = undefined;
     this.#database.$client.close();
   }
 }

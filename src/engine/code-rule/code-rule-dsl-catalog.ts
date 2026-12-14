@@ -3,6 +3,7 @@
  * configuration makes present and places each one per folder (on at a mode, or off), so one native workspace
  * evaluates every folder of the checkout. Executables are compiled once per process and shared by every catalog.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -825,6 +826,7 @@ export class CheckoutCatalogs {
   readonly #recorded: RecordedCheckouts;
   readonly #configurationVersion: () => string;
   readonly #recordedRules: RecordedRuleCache;
+  readonly #eventSignatures = new AsyncLocalStorage<Map<CheckoutEntry, { readonly readings: number; readonly signature: string }>>();
   #closed = false;
 
   /**
@@ -1101,14 +1103,31 @@ export class CheckoutCatalogs {
   }
 
   /**
+   * Deduplicates repeated `#signature` checks for the same checkout within one event's ingest turn
+   * (conversation rule sync + code-rule refresh + bridge call/finish refresh), while keeping consecutive
+   * events and concurrent sessions completely isolated and invalidating if `ruleFilesGeneration()` moves.
+   */
+  withEventSignatureScope<T>(work: () => Promise<T>): Promise<T> {
+    return this.#eventSignatures.run(new Map(), work);
+  }
+
+  /**
    * `<eligibility>` while unrecorded, else `<eligibility>\0<configuration signature>`; see `configurationSignatureOf`.
    * Read as the checkout's rules are, so its folder is asked whether it is still the clone recorded there.
    */
   #signature(entry: CheckoutEntry): string {
+    const scoped = this.#eventSignatures.getStore();
+    const readings = ruleFilesGeneration();
+    if (scoped !== undefined) {
+      const cached = scoped.get(entry);
+      if (cached !== undefined && cached.readings === readings) return cached.signature;
+    }
     this.#read([entry], true);
-    if (entry.checkout === undefined) return entry.eligibility;
-    const signature = ruleConfigurationSignature(this.database, this.#ruleCatalogOf(entry.checkout), entry.checkout.repositoryKey, this.ownerCheckoutPaths(entry.root));
-    return `${entry.eligibility}\0${signature}`;
+    const signature = entry.checkout === undefined
+      ? entry.eligibility
+      : `${entry.eligibility}\0${ruleConfigurationSignature(this.database, this.#ruleCatalogOf(entry.checkout), entry.checkout.repositoryKey, this.ownerCheckoutPaths(entry.root))}`;
+    scoped?.set(entry, { readings, signature });
+    return signature;
   }
 
   #ruleSet(entry: CheckoutEntry): CheckoutRuleSet | undefined {
